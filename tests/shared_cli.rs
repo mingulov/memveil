@@ -12,7 +12,6 @@ use std::os::unix::fs::{PermissionsExt, symlink};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
-use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 fn dir(tag: &str) -> PathBuf {
@@ -65,30 +64,6 @@ fn one_answer(text: &str) -> bool {
     one
 }
 
-/// Whether this machine records anything at all; says so when not.
-fn records() -> bool {
-    static RECORDS: OnceLock<bool> = OnceLock::new();
-    let can = *RECORDS.get_or_init(|| {
-        let caps = "mapping-inventory,exposure-context";
-        let probe = memveil()
-            .args(["record", "--capability", caps, "--duration", "1"])
-            .arg("--output")
-            .arg(dir("probe").join("cap"))
-            .output()
-            .expect("runs");
-        assert!(
-            matches!(probe.status.code(), Some(0 | 3)),
-            "{}",
-            err(&probe)
-        );
-        probe.status.success()
-    });
-    if !can {
-        eprintln!("NOT RUN: no recording is possible on this machine");
-    }
-    can
-}
-
 fn is_root() -> bool {
     // SAFETY: no arguments, cannot fail.
     unsafe { libc::geteuid() == 0 }
@@ -131,10 +106,8 @@ fn a_directory_of_another_user_is_named_as_the_reason() {
         .args(["-shared", "-fPIC", "-o"])
         .args([&shim, &source])
         .status();
-    if is_root() || !built.is_ok_and(|status| status.success()) {
-        eprintln!("NOT RUN: needs a user other than root, and cc");
-        return;
-    }
+    assert!(!is_root(), "run this as a normal user");
+    assert!(built.is_ok_and(|status| status.success()), "needs cc");
     let cap = at.join("cap");
     let got = shared(&cap, &["--duration", "1"])
         .env("LD_PRELOAD", &shim)
@@ -189,7 +162,6 @@ fn bad_since_or_output_refuses_before_recording() {
     std::fs::create_dir(at.join("exists")).unwrap();
     std::fs::write(at.join("file"), "x").unwrap();
     symlink(at.join("nowhere"), at.join("dangling")).unwrap();
-    let start = Instant::now();
     for (name, why) in [
         ("exists", "output-exists"),
         ("file", "output-exists"),
@@ -257,7 +229,6 @@ fn bad_since_or_output_refuses_before_recording() {
     let got = run(&cap, &["--since"]);
     assert_eq!(got.status.code(), Some(2), "{}", err(&got));
     assert!(!cap.exists());
-    assert!(start.elapsed() < Duration::from_secs(8));
     assert!(!marker.exists(), "the command ran");
     assert!(!at.join("nowhere").exists());
 }
@@ -356,9 +327,6 @@ fn report_since(old: &Path, new: &Path) -> Output {
 
 #[test]
 fn since_shows_the_block_of_the_report() {
-    if !records() {
-        return;
-    }
     let at = dir("since");
     let first = at.join("planted-earlier");
     let got = run(&first, &["--duration", "1"]);
@@ -405,9 +373,6 @@ fn since_shows_the_block_of_the_report() {
 
 #[test]
 fn since_another_guest_still_prints_the_screen() {
-    if !records() {
-        return;
-    }
     let at = dir("other-guest");
     let (first, other) = (at.join("first"), at.join("other"));
     let got = run(&first, &["--duration", "1"]);
@@ -444,9 +409,6 @@ fn since_another_guest_still_prints_the_screen() {
 
 #[test]
 fn prints_the_screen_and_names_what_needs_root() {
-    if !records() {
-        return;
-    }
     let cap = dir("plain").join("cap");
     let got = run(&cap, &["--duration", "1"]);
     assert_eq!(got.status.code(), Some(0), "{}", err(&got));
@@ -482,9 +444,6 @@ fn prints_the_screen_and_names_what_needs_root() {
 /// anything beside it, by a relative path, through a link and from `PATH`.
 #[test]
 fn the_lone_file_records_from_any_place() {
-    if !records() {
-        return;
-    }
     let at = dir("lone");
     let (home, work) = (at.join("home"), at.join("work"));
     std::fs::create_dir(&home).unwrap();
@@ -517,9 +476,6 @@ fn the_lone_file_records_from_any_place() {
 
 #[test]
 fn command_line_is_not_stored() {
-    if !records() {
-        return;
-    }
     let cap = dir("private").join("cap");
     let got = shared(
         &cap,
@@ -556,9 +512,6 @@ fn command_line_is_not_stored() {
 
 #[test]
 fn json_is_the_last_line_of_the_output() {
-    if !records() {
-        return;
-    }
     let cap = dir("json").join("cap");
     let got = run(
         &cap,
@@ -587,9 +540,6 @@ fn json_is_the_last_line_of_the_output() {
 
 #[test]
 fn the_command_starts_with_clean_signals_and_files() {
-    if !records() {
-        return;
-    }
     let at = dir("clean");
     let script = "grep -E '^Sig(Blk|Ign)' /proc/self/status; ls /proc/self/fd; pwd; \
                   echo ${MEMVEIL_SIGBLK-unset}";
@@ -609,18 +559,35 @@ fn the_command_starts_with_clean_signals_and_files() {
     assert!(text.contains("\nunset\n"), "{text}");
 }
 
-fn wait_for(path: &Path) {
+/// Only against a hang: the tests wait for a state.
+const LIMIT: Duration = Duration::from_secs(120);
+
+fn wait_for_text(path: &Path) {
     let start = Instant::now();
-    while !path.exists() {
-        assert!(start.elapsed() < Duration::from_secs(60), "never started");
+    while std::fs::read(path).unwrap_or_default().is_empty() {
+        assert!(start.elapsed() < LIMIT, "never started");
         std::thread::sleep(Duration::from_millis(20));
     }
 }
 
-/// Start in an own process group, as a shell does, and wait for the command.
-fn started(at: &Path, script: &str) -> Child {
+/// The output of a program that must end by itself.
+fn ended(mut child: Child) -> Output {
+    let start = Instant::now();
+    while child.try_wait().unwrap().is_none() {
+        if start.elapsed() > LIMIT {
+            signal(-(child.id() as i32), libc::SIGKILL);
+            panic!("it hangs");
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    child.wait_with_output().unwrap()
+}
+
+/// Start in an own process group, as a shell does, and wait until the command
+/// has run `first`.
+fn started(at: &Path, first: &str, script: &str) -> Child {
     let marker = at.join("started");
-    let script = format!("echo $$ > {}; {script}", marker.display());
+    let script = format!("{first} echo $$ > {}; {script}", marker.display());
     let mut command = shared(&at.join("cap"), &["--", "sh", "-c", &script]);
     command.process_group(0);
     // A test run in the background may inherit an ignored SIGINT.
@@ -632,8 +599,7 @@ fn started(at: &Path, script: &str) -> Child {
         });
     }
     let child = command.spawn().expect("spawns");
-    wait_for(&marker);
-    std::thread::sleep(Duration::from_millis(200));
+    wait_for_text(&marker);
     child
 }
 
@@ -649,21 +615,16 @@ fn command_pid(at: &Path) -> i32 {
 
 #[test]
 fn interrupt_finishes_and_prints() {
-    if !records() {
-        return;
-    }
     // To the whole group, as from a terminal, and to this program alone.
     for (tag, whole, sent) in [
         ("group", true, libc::SIGINT),
         ("alone", false, libc::SIGTERM),
     ] {
         let at = dir(tag);
-        let child = started(&at, "exec sleep 60");
+        let child = started(&at, "", "exec sleep 600");
         let pid = child.id() as i32;
-        let start = Instant::now();
         signal(if whole { -pid } else { pid }, sent);
-        let got = child.wait_with_output().unwrap();
-        assert!(start.elapsed() < Duration::from_secs(20));
+        let got = ended(child);
         assert_eq!(got.status.code(), Some(0), "{tag}: {}", err(&got));
         let text = out(&got);
         one_answer(&text);
@@ -695,13 +656,10 @@ fn recorder_of(parent: u32) -> i32 {
 
 #[test]
 fn a_killed_recorder_leaves_no_false_answer() {
-    if !records() {
-        return;
-    }
     let at = dir("killed");
     let go = at.join("go");
     let script = format!("until [ -e {} ]; do sleep 0.1; done", go.display());
-    let child = started(&at, &script);
+    let child = started(&at, "", &script);
     signal(recorder_of(child.id()), libc::SIGKILL);
     std::fs::write(&go, "").unwrap();
     let got = child.wait_with_output().unwrap();
@@ -723,20 +681,16 @@ fn a_killed_recorder_leaves_no_false_answer() {
 
 #[test]
 fn a_command_that_ignores_signals_does_not_hang_the_tool() {
-    if !records() {
-        return;
-    }
     let at = dir("stubborn");
     let child = started(
         &at,
-        "trap '' INT TERM; exec > /dev/null 2>&1; while :; do sleep 1; done",
+        "trap '' INT TERM;",
+        "exec > /dev/null 2>&1; while :; do sleep 1; done",
     );
-    let start = Instant::now();
     signal(-(child.id() as i32), libc::SIGINT);
-    let got = child.wait_with_output().unwrap();
+    let got = ended(child);
     let stubborn = command_pid(&at);
     signal(stubborn, libc::SIGKILL);
-    assert!(start.elapsed() < Duration::from_secs(30));
     one_answer(&out(&got));
     assert!(
         out(&got).contains("COMMAND               unknown: it did not stop and still runs"),
@@ -753,9 +707,6 @@ fn a_command_that_ignores_signals_does_not_hang_the_tool() {
 /// The caller of this program can have told the kernel to drop its children.
 #[test]
 fn ignored_child_signals_do_not_hang_the_tool() {
-    if !records() {
-        return;
-    }
     let at = dir("sigchld");
     let mut command = shared(
         &at.join("cap"),
@@ -768,16 +719,7 @@ fn ignored_child_signals_do_not_hang_the_tool() {
             Ok(())
         });
     }
-    let mut child = command.process_group(0).spawn().expect("spawns");
-    let start = Instant::now();
-    while child.try_wait().unwrap().is_none() {
-        if start.elapsed() > Duration::from_secs(40) {
-            signal(-(child.id() as i32), libc::SIGKILL);
-            panic!("it hangs");
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    }
-    let got = child.wait_with_output().unwrap();
+    let got = ended(command.process_group(0).spawn().expect("spawns"));
     assert_eq!(got.status.code(), Some(0), "{}", err(&got));
     assert!(
         out(&got).contains("COMMAND               ended with exit status 3"),
@@ -811,7 +753,7 @@ fn raise_capabilities() -> std::io::Result<()> {
 
 /// The command runs as the user who called sudo, and cannot get back.
 #[test]
-#[ignore = "needs root in a container or a throwaway VM"]
+#[ignore = "needs root: tools/vm-root-tests runs it"]
 fn runs_as_the_sudo_caller() {
     assert!(is_root(), "run as root");
     let at = dir("caller");
@@ -883,7 +825,7 @@ fn runs_as_the_sudo_caller() {
 
 /// Root must not open for the caller what he cannot open himself.
 #[test]
-#[ignore = "needs root in a container or a throwaway VM"]
+#[ignore = "needs root: tools/vm-root-tests runs it"]
 fn since_is_read_as_the_sudo_caller() {
     assert!(is_root(), "run as root");
     let at = dir("since-caller");

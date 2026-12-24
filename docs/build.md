@@ -52,7 +52,6 @@ RUSTUP_TOOLCHAIN cargo ...`).
 | `scripts/` | `package-tarball.py`, `package-deb.py`, `package-rpm.py`, `gen-man.py`, `gen-completions.py`, `gen-docs.py` |
 | `packaging/` | deb templates, rpm spec, and the static runtime's licence texts |
 | `tools/vm-*` | Checks in virtual machines; see `CONTRIBUTING.md` |
-| `bpf/include/memveil_events.h` | Shared wire-contract header for the C oracles |
 | `schemas/`, `profiles/` | Capture and report formats, and kernel profiles |
 | `tests/` | Rust and Python tests, fixtures, and test kernel modules |
 
@@ -86,8 +85,9 @@ The tests that install the DEB and the RPM on the machine,
 run the program as root and remove it again run only with
 `MV_INSTALL_JOURNEY=1`, on a machine that can be thrown away.
 Then a missing `dpkg`, `rpm` or passwordless `sudo` fails them.
-CI sets it. The same journey in a Fedora container needs
-nothing set; `MV_INSTALL_JOURNEY=0` turns it off.
+CI sets it. The same journey in a Fedora container always
+runs, and fails without docker; `MV_INSTALL_JOURNEY=0`
+leaves it out.
 
 The full `cargo test --workspace` suite needs a git
 checkout: the `package_*` tests clone and stage

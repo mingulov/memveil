@@ -189,9 +189,8 @@ fn export_tree_passes_provenance_gate() {
     // End-to-end: a HEAD archive export passes its own
     // provenance gate from its own tree (the gate's archive
     // mode), proving the sealed file set carries the gate.
-    if !h::tool_present("git") || !h::tool_present("python3") || !h::tool_present("tar") {
-        eprintln!("skip: export gate run needs git plus python3 plus tar");
-        return;
+    for tool in ["git", "python3", "tar"] {
+        assert!(h::tool_present(tool), "needs {tool}");
     }
     let tmp = h::scratch("export-gate");
     let archive = tmp.join("head.tar");

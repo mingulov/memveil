@@ -1,11 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! CLI parity tests: dispatch, exits, and output shapes.
 //!
-//! Ungated tests pin exit codes and output shapes through the built
-//! binary. The Mojo byte-equality differentials below retired at
-//! the cutover (no Mojo binary exists anymore) and skip
-//! permanently with cause; byte-identical behavior stays pinned
-//! by the fixture and golden tests.
+//! Exit codes and output of the built program; the exact text of reports
+//! is in the golden tests.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -20,14 +17,6 @@ fn repo_root() -> PathBuf {
 
 fn fixture(name: &str) -> PathBuf {
     repo_root().join("tests/fixtures/reader").join(name)
-}
-
-/// The Mojo-built comparison binary: permanently retired at the
-/// cutover (no Mojo binary exists anymore). Kept returning None
-/// so the differentials below skip with cause instead of
-/// disappearing silently.
-fn mojo_bin() -> Option<PathBuf> {
-    None
 }
 
 fn run(bin: &Path, args: &[&str]) -> Output {
@@ -908,100 +897,6 @@ Example:
     }
 }
 
-#[test]
-fn report_bytes_equal_mojo_over_sealed() {
-    let Some(mojo) = mojo_bin() else {
-        eprintln!("skip: Mojo control retired at cutover");
-        return;
-    };
-    for name in ["sealed-complete", "sealed-empty", "sealed-partial"] {
-        for extra in [
-            vec![],
-            vec!["--strict"],
-            vec!["--format", "json"],
-            vec!["--format", "markdown"],
-            vec!["--format", "json", "--strict"],
-        ] {
-            let dir = fixture(name);
-            let ours = run_report(&bin(), &extra, &dir);
-            let want = run_report(&mojo, &extra, &dir);
-            assert_eq!(
-                ours.status.code(),
-                want.status.code(),
-                "{name} {extra:?} exit"
-            );
-            assert_eq!(ours.stdout, want.stdout, "{name} {extra:?} stdout bytes");
-            assert_eq!(ours.stderr, want.stderr, "{name} {extra:?} stderr bytes");
-        }
-    }
-}
-
-#[test]
-fn report_maximal_bytes_equal_mojo() {
-    let Some(mojo) = mojo_bin() else {
-        eprintln!("skip: Mojo control retired at cutover");
-        return;
-    };
-    let dir = maximal_capture_dir("mojo");
-    let ours = run_report(&bin(), &[], &dir);
-    let want = run_report(&mojo, &[], &dir);
-    assert_eq!(ours.status.code(), want.status.code(), "maximal exit");
-    assert_eq!(ours.stdout, want.stdout, "maximal stdout bytes");
-    assert_eq!(ours.stderr, want.stderr, "maximal stderr bytes");
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
-#[test]
-fn report_long_lived_bytes_equal_mojo() {
-    let Some(mojo) = mojo_bin() else {
-        eprintln!("skip: Mojo control retired at cutover");
-        return;
-    };
-    let open = lifecycle("open-at-end");
-    let nested = lifecycle("lifecycle-nested");
-    let cases: Vec<(&Path, Vec<&str>)> = vec![
-        (&open, vec!["--long-lived-after", "1s"]),
-        (&nested, vec!["--long-lived-after", "1s"]),
-    ];
-    for (dir, extra) in cases {
-        let ours = run_report(&bin(), &extra, dir);
-        let want = run_report(&mojo, &extra, dir);
-        assert_eq!(
-            ours.status.code(),
-            want.status.code(),
-            "{dir:?} {extra:?} exit"
-        );
-        assert_eq!(ours.stdout, want.stdout, "{dir:?} {extra:?} stdout bytes");
-        assert_eq!(ours.stderr, want.stderr, "{dir:?} {extra:?} stderr bytes");
-    }
-}
-
-#[test]
-fn checkpoint_bytes_equal_mojo() {
-    let Some(mojo) = mojo_bin() else {
-        eprintln!("skip: Mojo control retired at cutover");
-        return;
-    };
-    let dir = checkpoint_capture_dir("mojo");
-    for extra in [vec![], vec!["--allow-partial"]] {
-        let ours = run_report(&bin(), &extra, &dir);
-        let want = run_report(&mojo, &extra, &dir);
-        assert_eq!(
-            ours.status.code(),
-            want.status.code(),
-            "report {extra:?} exit"
-        );
-        assert_eq!(ours.stdout, want.stdout, "report {extra:?} stdout bytes");
-        assert_eq!(ours.stderr, want.stderr, "report {extra:?} stderr bytes");
-    }
-    let ours = run_top(&bin(), &["--allow-partial"], &dir);
-    let want = run_top(&mojo, &["--allow-partial"], &dir);
-    assert_eq!(ours.status.code(), want.status.code(), "top exit");
-    assert_eq!(ours.stdout, want.stdout, "top stdout bytes");
-    assert_eq!(ours.stderr, want.stderr, "top stderr bytes");
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
 fn run_top(bin: &Path, extra: &[&str], dir: &Path) -> Output {
     let dir = dir.to_string_lossy().into_owned();
     let mut args: Vec<&str> = vec!["top", "--interval", "1s"];
@@ -1185,7 +1080,7 @@ fn top_long_lived_policy() {
 #[test]
 fn top_sigint_finishes_final() {
     use std::process::{Command, Stdio};
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
     let dir = lifecycle("lifecycle-nested").to_string_lossy().into_owned();
     let mut child = Command::new(bin())
         .args(["top", "--interval", "1s", &dir])
@@ -1194,14 +1089,16 @@ fn top_sigint_finishes_final() {
         .stderr(Stdio::piped())
         .spawn()
         .expect("spawn top");
-    // One boundary refresh sleeps a full interval before the final,
-    // so the process is guaranteed to be sleeping at 0.5s.
-    std::thread::sleep(Duration::from_millis(500));
-    assert!(
-        child.try_wait().expect("poll").is_none(),
-        "top exited before the signal"
-    );
     let pid = child.id() as i32;
+    // It sleeps a full interval before the final refresh.
+    let start = Instant::now();
+    let wchan = format!("/proc/{pid}/wchan");
+    while !std::fs::read_to_string(&wchan).is_ok_and(|at| at.contains("nanosleep")) {
+        let ended = child.try_wait().expect("poll");
+        assert!(ended.is_none(), "top ended before the signal");
+        assert!(start.elapsed() < Duration::from_secs(120), "no sleep");
+        std::thread::sleep(Duration::from_millis(5));
+    }
     // SAFETY: SIGINT to the spawned child only.
     let rc = unsafe { libc::kill(pid, libc::SIGINT) };
     assert_eq!(rc, 0);
@@ -1259,42 +1156,6 @@ fn top_live_mode_refusals() {
     assert!(!out.stderr.contains(&0x1b));
     assert!(!live_out.exists());
     let _ = std::fs::remove_dir_all(&tmp);
-}
-
-#[test]
-fn top_bytes_equal_mojo_over_fixtures() {
-    let Some(mojo) = mojo_bin() else {
-        eprintln!("skip: Mojo control retired at cutover");
-        return;
-    };
-    let nested = lifecycle("lifecycle-nested");
-    let open = lifecycle("open-at-end");
-    let escape = fixture("escape");
-    let sel = fixture("selection-retained");
-    let cases: Vec<(&Path, Vec<&str>)> = vec![
-        (&nested, vec![]),
-        (&nested, vec!["--device", "dev-1"]),
-        (&nested, vec!["--device", "testdev0"]),
-        (&nested, vec!["--device", "nope"]),
-        (&nested, vec!["--strict"]),
-        (&nested, vec!["--long-lived-after", "1s"]),
-        (&open, vec![]),
-        (&open, vec!["--long-lived-after", "1s"]),
-        (&escape, vec![]),
-        (&sel, vec![]),
-        (&sel, vec!["--device", "nope"]),
-    ];
-    for (dir, extra) in cases {
-        let ours = run_top(&bin(), &extra, dir);
-        let want = run_top(&mojo, &extra, dir);
-        assert_eq!(
-            ours.status.code(),
-            want.status.code(),
-            "{dir:?} {extra:?} exit"
-        );
-        assert_eq!(ours.stdout, want.stdout, "{dir:?} {extra:?} stdout bytes");
-        assert_eq!(ours.stderr, want.stderr, "{dir:?} {extra:?} stderr bytes");
-    }
 }
 
 #[test]
@@ -1455,69 +1316,4 @@ fn doctor_usage_errors() {
         out.stderr,
         b"memveil doctor: unknown capability: nope; valid capabilities: attempt-trace, mapping-lifecycle, copy-actual, conversion-observe, conversion-journal, census, object-lifetimes, dma-paths, shared-buffers, host-interfaces, mapping-inventory, exposure-context, all\n"
     );
-}
-
-#[test]
-fn task2_errors_equal_mojo() {
-    let Some(mojo) = mojo_bin() else {
-        eprintln!("skip: Mojo control retired at cutover");
-        return;
-    };
-    let nested = lifecycle("lifecycle-nested").to_string_lossy().into_owned();
-    let open = lifecycle("open-at-end").to_string_lossy().into_owned();
-    for args in [
-        vec!["top"],
-        vec!["top", "--interval", "nope", nested.as_str()],
-        vec!["top", "--nope", nested.as_str()],
-        vec!["top", "--long-lived-after", "0s", nested.as_str()],
-        vec!["top", "--max-events-bytes", "64", nested.as_str()],
-        vec!["top", "--max-line-bytes", "99999999", nested.as_str()],
-        vec!["top", nested.as_str(), "--output", "o"],
-        vec!["top", "--output", "o", "--allow-partial"],
-        vec!["top", "--output", "o", "--duration", "nope"],
-        vec!["top", nested.as_str(), "--profiles-dir", "/alt"],
-        vec!["top", "--output", "o", "--max-events-bytes", "5"],
-        vec!["top", "--interval", "1s", "--allow-partial", open.as_str()],
-        vec!["doctor", "--bogus"],
-        vec!["doctor", "--profiles-dir"],
-        vec!["doctor", "--capability"],
-        vec![
-            "doctor",
-            "--capability",
-            "attempt-trace,nope",
-            "--profiles-dir",
-            "profiles",
-        ],
-    ] {
-        let ours = run(&bin(), &args);
-        let want = run(&mojo, &args);
-        assert_eq!(ours.status.code(), want.status.code(), "{args:?} exit");
-        assert_eq!(ours.stdout, want.stdout, "{args:?} stdout bytes");
-        assert_eq!(ours.stderr, want.stderr, "{args:?} stderr bytes");
-    }
-}
-
-#[test]
-fn report_errors_equal_mojo() {
-    let Some(mojo) = mojo_bin() else {
-        eprintln!("skip: Mojo control retired at cutover");
-        return;
-    };
-    let dir = fixture("sealed-complete").to_string_lossy().into_owned();
-    for args in [
-        vec!["report"],
-        vec!["report", "--format", "yaml", dir.as_str()],
-        vec!["report", "--long-lived-after", "bogus", dir.as_str()],
-        vec!["report", "--max-line-bytes", "65537", dir.as_str()],
-        vec!["report", "tests/fixtures/reader/no-such-dir"],
-        vec!["record", "--output", "o", "--bogus"],
-        vec!["record"],
-        vec!["frobnicate"],
-    ] {
-        let ours = run(&bin(), &args);
-        let want = run(&mojo, &args);
-        assert_eq!(ours.status.code(), want.status.code(), "{args:?} exit");
-        assert_eq!(ours.stdout, want.stdout, "{args:?} stdout bytes");
-        assert_eq!(ours.stderr, want.stderr, "{args:?} stderr bytes");
-    }
 }

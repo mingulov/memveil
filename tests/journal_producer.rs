@@ -2,17 +2,8 @@
 //! Conversion-journal producer: native source, caller handling, profile
 //! admission, collector orchestration, and the CLI refusal matrix.
 //!
-//! Port of the Mojo-era producer checks (`test_journal_callers`,
-//! `test_journal_collection`, `test_producer.py`, `test_cli.py`) against
-//! the Rust journal producer. Every leg is offline: the native
-//! [`JournalKernel`] implementation is exercised through closed-state
-//! and refused-open legs plus typed injection of a scripted source,
-//! never through a live load/attach (real verifier/load/attach
-//! stays lease-gated for final integration). The Aya program's
-//! wire layout is pinned byte-for-byte against the carried C
-//! header by
-//! `tests/journal/producer_reference.py`, which consumes the corpus
-//! this suite dumps (see `dump_wire_corpus`).
+//! Nothing here loads or attaches: the native [`JournalKernel`] is driven
+//! closed and refused, and through a scripted source.
 
 use memveil::capture::buffers::{
     BUFFERS_NATIVE_COUNTERS, BuffersCounters, BuffersKernel, BuffersPoll, BuffersScan,
@@ -1031,10 +1022,7 @@ fn built_journal_object() -> Option<Vec<u8>> {
 
 #[test]
 fn native_kernel_prepare_real_object_is_safe_offline() {
-    let Some(elf) = built_journal_object() else {
-        eprintln!("skip: no built journal object under target/");
-        return;
-    };
+    let elf = built_journal_object().expect("a built journal object under target/");
     assert!(!elf.is_empty());
     let mut kernel = NativeJournalKernel::new();
     kernel.setup(elf, false);

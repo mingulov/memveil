@@ -2,9 +2,8 @@
 //! Native fault-injection tests: fail-closed behavior for a flooded ring,
 //! wrapped kernel counters, and a wrong probe argc.
 //!
-//! The live equivalents seed BPF maps on a privileged host
-//! (`map_write` under `MEMVEIL_TEST_BPF_LIVE`); these tests pin the same
-//! fail-closed contracts natively by scripting the public [`KernelSource`]
+//! `bpf_session.rs` damages a live offset table as root; these tests pin
+//! the same fail-closed contracts by scripting the public [`KernelSource`]
 //! cuts a flood, a wrap, or an argc mismatch produces, then driving a full
 //! [`Collector::run`] over a real [`LiveWriter`] capture:
 //!

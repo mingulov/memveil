@@ -2868,10 +2868,7 @@ mod tests {
         // its errno. Unprivileged the map syscall refuses EPERM;
         // root loads outright and yields nothing.
         // SAFETY: pure id query.
-        if unsafe { libc::geteuid() } == 0 {
-            eprintln!("SKIP load_errno_replay_still_recovers_errno: running as root");
-            return;
-        }
+        assert_ne!(unsafe { libc::geteuid() }, 0, "run this as a normal user");
         let elf = crate::platform::runtime::embedded_object("attempt").expect("embedded attempt");
         assert_eq!(load_errno(elf, Some(Channel::Attempt)), Some(1));
     }
@@ -3033,10 +3030,7 @@ mod tests {
     #[test]
     fn load_eperm_unprivileged() {
         // Loading the shipped object without privilege fails with the EPERM code.
-        if unsafe { libc::geteuid() } == 0 {
-            eprintln!("SKIP load_eperm_unprivileged: running as root");
-            return;
-        }
+        assert_ne!(unsafe { libc::geteuid() }, 0, "run this as a normal user");
         let elf = crate::platform::runtime::embedded_object("attempt")
             .expect("embedded attempt")
             .to_vec();
@@ -3365,15 +3359,11 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "needs root: tools/vm-root-tests runs it"]
     fn live_invalid_fallback_keeps_attempt_known() {
         // Live-path regression for the invalid-fallback arm:
         // poisoned fallback flags report ok:true with the
         // infix-free detail string through a real load/attach.
-        // SAFETY: pure id query.
-        if unsafe { libc::geteuid() } != 0 {
-            eprintln!("SKIP live_invalid_fallback_keeps_attempt_known: requires root");
-            return;
-        }
         let attempt = crate::platform::runtime::embedded_object("attempt").expect("embedded");
         let copy = crate::platform::runtime::embedded_object("copy").expect("embedded");
         let mut kernel = AyaKernel::with_channels(
@@ -3385,20 +3375,9 @@ mod tests {
             copy.to_vec(),
             true,
         );
-        if !kernel.open_session().ok {
-            eprintln!("SKIP live_invalid_fallback_keeps_attempt_known: embedded open refused");
-            return;
-        }
-        if !kernel.load().ok {
-            eprintln!("SKIP live_invalid_fallback_keeps_attempt_known: load refused here");
-            let _ = kernel.close();
-            return;
-        }
-        if !kernel.attach().ok {
-            eprintln!("SKIP live_invalid_fallback_keeps_attempt_known: attach refused here");
-            let _ = kernel.close();
-            return;
-        }
+        assert!(kernel.open_session().ok);
+        assert!(kernel.load().ok);
+        assert!(kernel.attach().ok);
         // Attached, but no count to start from yet: unknown, not zero.
         let m = kernel.recursion_misses();
         assert!(!m.ok, "{m:?}");
@@ -3422,16 +3401,12 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "needs root: tools/vm-root-tests runs it"]
     fn copy_load_installs_field_table() {
         // Aya-family copy sessions resolve the field table from
         // live kernel BTF at load: the map reads back a valid
         // table afterwards (pre-fix it stayed zeroed and every
         // firing was refused). Needs root + loadable BPF here.
-        // SAFETY: pure id query.
-        if unsafe { libc::geteuid() } != 0 {
-            eprintln!("SKIP copy_load_installs_field_table: requires root");
-            return;
-        }
         use memveil_ebpf_common::{MV_COPY_OFFS_MAGIC, MV_COPY_OFFS_VERSION};
         let runtime = crate::platform::runtime::embedded_object;
         let mut kernel = AyaKernel::with_channels(
@@ -3443,11 +3418,7 @@ mod tests {
             runtime("copy").expect("embedded").to_vec(),
             true,
         );
-        if !kernel.open_session().ok || !kernel.load().ok {
-            eprintln!("SKIP copy_load_installs_field_table: load refused here");
-            let _ = kernel.close();
-            return;
-        }
+        assert!(kernel.open_session().ok && kernel.load().ok);
         let back = kernel
             .ch2
             .sess
@@ -3468,16 +3439,12 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "needs root: tools/vm-root-tests runs it"]
     fn lifecycle_load_verifies_dirs_live() {
         // Lifecycle sessions verify the frozen direction
         // encodings against live kernel BTF at load: on this
         // (normal 0/1/2) kernel the load passes with the check
         // in place. Needs root + loadable BPF here.
-        // SAFETY: pure id query.
-        if unsafe { libc::geteuid() } != 0 {
-            eprintln!("SKIP lifecycle_load_verifies_dirs_live: requires root");
-            return;
-        }
         let runtime = crate::platform::runtime::embedded_object;
         let mut kernel = AyaKernel::with_channels(
             runtime("attempt").expect("embedded").to_vec(),
@@ -3488,11 +3455,7 @@ mod tests {
             Vec::new(),
             false,
         );
-        if !kernel.open_session().ok || !kernel.load().ok {
-            eprintln!("SKIP lifecycle_load_verifies_dirs_live: load refused here");
-            let _ = kernel.close();
-            return;
-        }
+        assert!(kernel.open_session().ok && kernel.load().ok);
         let _ = kernel.close();
     }
 

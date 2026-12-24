@@ -274,10 +274,7 @@ fn a_directory_others_can_write_is_not_the_packaged_one() {
 #[test]
 fn an_unreadable_profiles_directory_says_what_to_do() {
     // SAFETY: geteuid has no preconditions.
-    if unsafe { libc::geteuid() } == 0 {
-        eprintln!("SKIPPED: root reads every directory");
-        return;
-    }
+    assert_ne!(unsafe { libc::geteuid() }, 0, "run this as a normal user");
     let tree = Tree::new("unreadable");
     let program = tree.program("shared/bin/memveil");
     tree.planted("shared/profiles");

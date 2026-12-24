@@ -88,21 +88,13 @@ fn repo_tree_files(root: &std::path::Path, subdir: &str, suffix: &str) -> BTreeS
     found
 }
 
-fn need_rpm() -> bool {
-    match j::tool_gate("rpm", h::tool_present("rpm"), "header pins need `rpm -qp`") {
-        j::JourneyGate::Proceed => true,
-        j::JourneyGate::Skip(reason) => {
-            eprintln!("skip: {reason}");
-            false
-        }
-    }
+fn need_rpm() {
+    j::need_tool("rpm", h::tool_present("rpm"), "header pins need `rpm -qp`");
 }
 
 #[test]
 fn rpm_header() {
-    if !need_rpm() {
-        return;
-    }
+    need_rpm();
     let rpm = h::ensure_rpm();
     let db = scratch_db("rpm-header");
     let out = h::rpm_query(
@@ -141,9 +133,7 @@ fn rpm_header() {
 fn rpm_format_and_digests() {
     // Format 4 reads natively on rpm 4.14 and newer; the SHA-256
     // digests let a FIPS system check it without MD5 or SHA-1.
-    if !need_rpm() {
-        return;
-    }
+    need_rpm();
     let rpm = h::ensure_rpm();
     let db = scratch_db("rpm-format");
     let tags = h::run_ok("rpm", &["--querytags"], None);
@@ -175,9 +165,7 @@ fn rpm_format_and_digests() {
 
 #[test]
 fn rpm_requires_nothing() {
-    if !need_rpm() {
-        return;
-    }
+    need_rpm();
     let rpm = h::ensure_rpm();
     let db = scratch_db("rpm-deps");
     let out = h::rpm_query(&rpm, &db, &["-qp", "--requires"]);
@@ -211,9 +199,7 @@ fn rpm_requires_nothing() {
 
 #[test]
 fn rpm_file_list_exact() {
-    if !need_rpm() {
-        return;
-    }
+    need_rpm();
     let rpm = h::ensure_rpm();
     let db = scratch_db("rpm-list");
     let listing = h::rpm_listing(&rpm, &db);
@@ -312,9 +298,7 @@ fn rpm_file_list_exact() {
 
 #[test]
 fn rpm_modes_owners() {
-    if !need_rpm() {
-        return;
-    }
+    need_rpm();
     let rpm = h::ensure_rpm();
     let db = scratch_db("rpm-modes");
     let listing = h::rpm_listing(&rpm, &db);
@@ -346,17 +330,11 @@ fn rpm_modes_owners() {
 
 #[test]
 fn rpm_payload_mirrors_repo() {
-    match j::tool_gate(
+    j::need_tool(
         "rpm2cpio/cpio",
         h::tool_present("rpm2cpio") && h::tool_present("cpio"),
         "cannot extract the payload",
-    ) {
-        j::JourneyGate::Proceed => {}
-        j::JourneyGate::Skip(reason) => {
-            eprintln!("skip: {reason}");
-            return;
-        }
-    }
+    );
     let rpm = h::ensure_rpm();
     let dest = h::rpm_extract(&rpm, "rpm-mirror");
     // Installed trees mirror the checkout tree.
@@ -480,60 +458,18 @@ fn fedora_image_ready() -> bool {
         .success()
 }
 
-/// Decide the Fedora container journey entry (pure: test the matrix directly).
-///
-/// Docker/image absence skips with a reason.
-fn fedora_gate(docker_usable: bool, image_ready: bool) -> j::JourneyGate {
-    if !docker_usable || !image_ready {
-        let reason = if !docker_usable {
-            "docker unusable on this host: the Fedora journey cannot run here".to_string()
-        } else {
-            format!("{FEDORA_IMAGE} image unavailable (offline?): the container journey needs it")
-        };
-        return j::JourneyGate::Skip(reason);
-    }
-    j::JourneyGate::Proceed
-}
-
-#[test]
-fn fedora_gate_matrix() {
-    // Usable docker with the image proceeds; either half
-    // missing skips naming the missing half.
-    assert_eq!(fedora_gate(true, true), j::JourneyGate::Proceed);
-    for (usable, ready, missing) in [
-        (false, false, "docker unusable"),
-        (false, true, "docker unusable"),
-        (true, false, "fedora:41 image unavailable"),
-    ] {
-        match fedora_gate(usable, ready) {
-            j::JourneyGate::Skip(reason) => {
-                assert!(reason.contains(missing), "{reason}");
-            }
-            other => panic!("must skip cleanly, got {other:?}"),
-        }
-    }
-}
-
 #[test]
 fn rpm_fedora_journey() {
-    if !need_rpm() {
-        return;
-    }
-    // A container leaves this machine as it is, so it needs no
-    // opt-in. The opt-out comes before any docker check or pull.
+    need_rpm();
+    // A container leaves this machine as it is, so it needs no opt-in.
     if j::journey_setting().as_deref() == Some("0") {
-        eprintln!("skip: {}", j::OPT_OUT_REASON);
         return;
     }
-    let usable = docker_usable();
-    let ready = usable && fedora_image_ready();
-    match fedora_gate(usable, ready) {
-        j::JourneyGate::Proceed => {}
-        j::JourneyGate::Skip(reason) => {
-            eprintln!("skip: {reason}");
-            return;
-        }
-    }
+    assert!(
+        docker_usable() && fedora_image_ready(),
+        "needs docker and {FEDORA_IMAGE}; {}=0 leaves this test out",
+        j::JOURNEY_ENV
+    );
     let rpm = h::ensure_rpm();
     let script = h::scripts_dir().join("rpm-journey.sh");
     assert!(script.is_file(), "missing scripts/rpm-journey.sh");
@@ -806,17 +742,11 @@ fn spec_build_spells_pinned_inputs() {
 fn rpmspec_parse() {
     let spec = h::packaging_dir().join("rpm").join("memveil.spec");
     assert!(spec.is_file());
-    match j::tool_gate(
+    j::need_tool(
         "rpmspec",
         h::tool_present("rpmspec"),
         "the spec check needs `rpmspec -P`",
-    ) {
-        j::JourneyGate::Proceed => {}
-        j::JourneyGate::Skip(reason) => {
-            eprintln!("skip: {reason}");
-            return;
-        }
-    }
+    );
     let out = h::run("rpmspec", &["-P", spec.to_str().unwrap()], None);
     assert!(
         out.status.success(),

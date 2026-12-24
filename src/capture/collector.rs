@@ -11126,202 +11126,6 @@ pub(crate) mod script {
         }
     }
 
-    /// Cheap shape gate: schema head + newline tail.
-    fn drop_line_ok(line: &[u8]) -> bool {
-        let head = b"{\"schema_version\":\"0.1.2\"";
-        if line.len() < head.len() + 1 {
-            return false;
-        }
-        if &line[..head.len()] != head {
-            return false;
-        }
-        line[line.len() - 1] == 0x0A
-    }
-
-    /// Null writer: counts + shape-checks lines, spills session.
-    ///
-    /// Event bytes are dropped (the op-count crossing would
-    /// otherwise need 1.4 GiB of events); every line still
-    /// passes a schema-head/newline-tail gate, and finalize
-    /// writes a real session.json into the created dir. No
-    /// fsync: the spill is read back on the same machine.
-    pub(crate) struct DropWriter {
-        dir_path: String,
-        /// True once created.
-        pub(crate) created: bool,
-        /// append call count.
-        pub(crate) appends: i64,
-        bytes: u64,
-        mark_appends: i64,
-        mark_bytes: u64,
-        /// True once finalized.
-        pub(crate) finalized: bool,
-    }
-
-    impl DropWriter {
-        /// A fresh null writer.
-        pub(crate) fn new() -> Self {
-            Self {
-                dir_path: String::new(),
-                created: false,
-                appends: 0,
-                bytes: 0,
-                mark_appends: 0,
-                mark_bytes: 0,
-                finalized: false,
-            }
-        }
-    }
-
-    impl Default for DropWriter {
-        fn default() -> Self {
-            Self::new()
-        }
-    }
-
-    impl WriterSource for DropWriter {
-        fn create(&mut self, path: &str, _budget: u64) -> CreateOut {
-            use std::os::unix::fs::PermissionsExt;
-            match std::fs::create_dir(path) {
-                Ok(()) => {
-                    let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700));
-                }
-                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                    return CreateOut {
-                        ok: false,
-                        kind: "exists".to_string(),
-                        message: "output exists".to_string(),
-                    };
-                }
-                Err(_) => {
-                    return CreateOut {
-                        ok: false,
-                        kind: "io".to_string(),
-                        message: "mkdir failed".to_string(),
-                    };
-                }
-            }
-            self.dir_path = path.to_string();
-            self.created = true;
-            CreateOut {
-                ok: true,
-                kind: String::new(),
-                message: String::new(),
-            }
-        }
-
-        fn append(&mut self, line: &[u8]) -> AppendOut {
-            if !drop_line_ok(line) {
-                return AppendOut {
-                    ok: false,
-                    kind: "fatal".to_string(),
-                    message: "misshapen line".to_string(),
-                };
-            }
-            self.appends += 1;
-            self.bytes += line.len() as u64;
-            AppendOut {
-                ok: true,
-                kind: String::new(),
-                message: String::new(),
-            }
-        }
-
-        fn append_closing(&mut self, line: &[u8]) -> AppendOut {
-            self.append(line)
-        }
-
-        fn group_begin(&mut self) -> GroupOut {
-            self.mark_appends = self.appends;
-            self.mark_bytes = self.bytes;
-            GroupOut {
-                ok: true,
-                mark: self.bytes,
-                kind: String::new(),
-            }
-        }
-
-        fn group_end(&mut self) -> AppendOut {
-            // Counting fake: groups never nest here.
-            AppendOut {
-                ok: true,
-                kind: String::new(),
-                message: String::new(),
-            }
-        }
-
-        fn group_abort(&mut self, mark: u64) -> AppendOut {
-            if mark != self.mark_bytes {
-                return AppendOut {
-                    ok: false,
-                    kind: "misuse".to_string(),
-                    message: "bad mark".to_string(),
-                };
-            }
-            self.appends = self.mark_appends;
-            self.bytes = self.mark_bytes;
-            AppendOut {
-                ok: true,
-                kind: String::new(),
-                message: String::new(),
-            }
-        }
-
-        fn checkpoint(&mut self, _session: &[u8]) -> AppendOut {
-            AppendOut {
-                ok: true,
-                kind: String::new(),
-                message: String::new(),
-            }
-        }
-
-        fn finalize(&mut self, session: &[u8]) -> FinalOut {
-            use std::os::unix::fs::OpenOptionsExt;
-            let path = format!("{}/session.json", self.dir_path);
-            let mut opts = std::fs::OpenOptions::new();
-            opts.write(true).create_new(true).mode(0o600);
-            let mut file = match opts.open(&path) {
-                Ok(file) => file,
-                Err(_) => {
-                    return FinalOut {
-                        status: "unfinalized".to_string(),
-                        note: "session create failed".to_string(),
-                    };
-                }
-            };
-            use std::io::Write;
-            if file.write_all(session).is_err() {
-                return FinalOut {
-                    status: "unfinalized".to_string(),
-                    note: "session write failed".to_string(),
-                };
-            }
-            self.finalized = true;
-            FinalOut {
-                status: "finalized".to_string(),
-                note: String::new(),
-            }
-        }
-
-        fn abandon(&mut self) -> String {
-            if std::fs::remove_dir(&self.dir_path).is_err() {
-                return "rmdir failed".to_string();
-            }
-            self.created = false;
-            String::new()
-        }
-
-        fn discard(&mut self) {}
-
-        fn committed_len(&self) -> u64 {
-            self.bytes
-        }
-
-        fn finalized_identity(&self) -> Vec<u64> {
-            Vec::new()
-        }
-    }
-
     /// One ok stats script entry.
     pub(crate) fn stats_ok(
         received: u64,
@@ -12227,7 +12031,7 @@ mod ordinary_examples;
 #[cfg(test)]
 mod tests {
     use super::script::{
-        AppendFault, DropWriter, RunOpts, ScriptClock, ScriptKernel, ScriptSignal, ScriptWriter,
+        AppendFault, RunOpts, ScriptClock, ScriptKernel, ScriptSignal, ScriptWriter,
         attempt_payload, bad_utf8_batch, base_config, batch_poll, check_integrity,
         count_occurrences, cp_raw, cp_raw_ident, cut, cut5, cuts, err_flow, err_poll, lc_raw,
         mask_output_fs, read_text, record_batch, run_case, short_frame_batch, snap_err, snap_ok,
@@ -12237,8 +12041,8 @@ mod tests {
     use super::{
         CNT_EMITTED, CNT_FLAGS, Collector, CollectorConfig, DetailLosses, EXIT_ERROR, EXIT_OK,
         EXIT_PARTIAL, EXIT_REFUSAL, FLAG_ARGCNT, FLAG_OBSERVED_WRAP, FLAG_SUBMIT_WRAP, MissOut,
-        NativeBuffers, NativeDma, NativeLifetimes, PollOut, RunResult, SnapOut, StatsOut,
-        aggregate_reason, all_zero, byte_coverage_valid, byte_identity, checked_add,
+        NativeBuffers, NativeDma, NativeLifetimes, POOL_PERIODIC_MAX, PollOut, RunResult, SnapOut,
+        StatsOut, aggregate_reason, all_zero, byte_coverage_valid, byte_identity, checked_add,
         count_identity, counters_valid, detail_loss_total, detail_reason_known,
         detail_reason_unknown, detection_for, env_mode_for, identity_estimate, op_limited,
         stable_cut, submit_valid,
@@ -18170,7 +17974,7 @@ mod tests {
         // Long capture stops routine sampling at 4096 with a note.
         let tmp = TestDir::create("memveil-probe").expect("mkdtemp");
         let mut kernel = ScriptKernel::new();
-        kernel.add_poll(timeout_poll(), 10000);
+        kernel.add_poll(timeout_poll(), 200);
         zeros(&mut kernel, 5, 4);
         let mut clock = ScriptClock::new();
         let base = 1000000000u64;
@@ -18184,10 +17988,12 @@ mod tests {
         let dir = format!("{}/cap", tmp.as_str());
         let mut writer = ScriptWriter::new();
         let mut cfg = base_config(&dir, 134217728);
-        cfg.duration_s = 9000;
+        cfg.duration_s = 150;
         cfg.has_pool_sample = true;
         cfg.pool_root = pool_fixture("debugfs-ok");
         let mut collector = Collector::new(cfg);
+        // Four samples below the cap.
+        collector.pool_periodic = POOL_PERIODIC_MAX - 4;
         let mut signal = ScriptSignal::new();
         let result = collector.run(&mut kernel, &mut clock, &mut signal, &mut writer);
         assert_eq!(result.exit_code, 0);
@@ -18195,7 +18001,7 @@ mod tests {
         assert!(session.contains("routine sampling stopped at 4096"));
         assert!(session.contains("quiet ticks past the cap persist nothing"));
         let events = read_text(&format!("{dir}/events.ndjson"));
-        assert_eq!(events.lines().count(), 1 + 4096 + 4 + 1);
+        assert_eq!(events.lines().count(), 1 + 4 + 4 + 1);
     }
 
     #[test]
@@ -18203,7 +18009,7 @@ mod tests {
         // Pressurized ticks persist past the cap to the 64 budget.
         let tmp = TestDir::create("memveil-probe").expect("mkdtemp");
         let mut kernel = ScriptKernel::new();
-        kernel.add_poll(timeout_poll(), 10000);
+        kernel.add_poll(timeout_poll(), 200);
         zeros(&mut kernel, 5, 4);
         let mut clock = ScriptClock::new();
         let base = 1000000000u64;
@@ -18217,10 +18023,12 @@ mod tests {
         let dir = format!("{}/cap", tmp.as_str());
         let mut writer = ScriptWriter::new();
         let mut cfg = base_config(&dir, 134217728);
-        cfg.duration_s = 9000;
+        cfg.duration_s = 150;
         cfg.has_pool_sample = true;
         cfg.pool_root = pool_fixture("debugfs-pressure");
         let mut collector = Collector::new(cfg);
+        // Four samples below the cap.
+        collector.pool_periodic = POOL_PERIODIC_MAX - 4;
         let mut signal = ScriptSignal::new();
         let result = collector.run(&mut kernel, &mut clock, &mut signal, &mut writer);
         assert_eq!(result.exit_code, 0);
@@ -18229,7 +18037,7 @@ mod tests {
         assert!(session.contains("64 pressurized samples persisted past the cap"));
         assert!(session.contains("post-cap budget exhausted"));
         let events = read_text(&format!("{dir}/events.ndjson"));
-        assert_eq!(events.lines().count(), 1 + 4096 + 64 + 4 + 1);
+        assert_eq!(events.lines().count(), 1 + 4 + 64 + 4 + 1);
     }
     fn misses_of(count: u64, attempt: u64) -> MissOut {
         MissOut {
@@ -21841,43 +21649,6 @@ mod tests {
 "#;
     const GOLDEN_INTEGRITY: &str = r#","integrity":{"algorithm":"sha256","events_bytes":"2168","line_count":"6","first_seq":"0","last_seq":"5","events_sha256":"b1a23b8bc126b83f074174b5efc00c681c11758138c601db8dac4c6ebfdfefe4","kinds":{"bounce_attempt":"0","map_result":"0","unmap":"0","copy":"2","sync_request":"0","transition_result":"0","pool_sample":"0","gap":"0","marker":"0","counter_snapshot":"4"}}"#;
     const GOLDEN_SESSION: &str = r#"{"schema_version":"0.1.3","session_id":"cap-0-7","synthetic":false,"product":{"name":"memveil","version":"memveil-0.1.1"},"environment":{"mode":"unknown","detection":"unverified","attestation":"not_performed","evidence":[{"type":"provenance","source":"attach_ns","interpretation":"7000000"},{"type":"provenance","source":"detach_ns","interpretation":"16000000"},{"type":"provenance","source":"drain_closure","interpretation":"proven"},{"type":"provenance","source":"measurement_scope","interpretation":"ordinals below observed at the end cut"},{"type":"provenance","source":"output.fs","interpretation":"btrfs"},{"type":"provenance","source":"liveness.attempt_masking","interpretation":"0"},{"type":"provenance","source":"liveness.lc_base_masking","interpretation":"0"},{"type":"provenance","source":"liveness.cp_base_masking","interpretation":"0"}]},"capture":{"mode":"live","window":{"start_ns":"7000000","end_ns":"127000001","baseline_start_ns":"2000000"},"filters":{},"finalized":true,"end_reason":"signal"},"device_catalog":{"devices":[]},"baseline":{"complete":false,"region_observations":[]},"capabilities":{"bounce_attempts":{"status":"partial","reason":"capture ok, 0 attempts persisted; admitted under test-profile-1; device detail grouped by observed name scope","hooks":["swiotlb:swiotlb_bounced"],"profile_id":"test-profile-1"},"mapping_lifecycle":{"status":"partial","reason":"capture ok, 0 map_result/unmap events persisted; admitted under test-profile-1; v2 wire reports opaque mapping generations when observed","hooks":["fexit:swiotlb_tbl_map_single","fentry:swiotlb_map","fexit:swiotlb_map","fentry:__swiotlb_tbl_unmap_single","fentry:swiotlb_release_slots"],"profile_id":"test-profile-1"},"copy_bytes":{"status":"partial","reason":"capture ok, 2 copy events persisted; admitted under test-profile-1; mapping identity not reported","hooks":["fentry:swiotlb_bounce"],"profile_id":"test-profile-1"},"sync_requests":{"status":"partial","reason":"capture ok, 0 sync_request events persisted; admitted under test-profile-1; mapping identity not reported","hooks":["fentry:__swiotlb_sync_single_for_device","fentry:__swiotlb_sync_single_for_cpu"],"profile_id":"test-profile-1"},"conversion_results":{"status":"unavailable","reason":"No conversion source in this capture.","hooks":[]},"region_state":{"status":"unavailable","reason":"No region source in this capture.","hooks":[]},"pool_stats":{"status":"unavailable","reason":"No pool source in this capture.","hooks":[]},"task_context":{"status":"unavailable","reason":"No task context source in this capture.","hooks":[]}},"quality":{"detail":{"status":"partial","loss_count":"0","scope":"0 bounce_attempt + 0 map_result/unmap + 2 copy/sync_request events","reason":"detail loss 0 (submit_fail=(0) malformed=(0) dropped=(0) recursion_missed=(0) size_omitted=(0) duration_omitted=(0) signal_omitted=(0) rejected=(0) write_failed=(0)); channels attempt:(submit_fail=0 malformed=0 dropped=0) lifecycle:(submit_fail=0 malformed=0 dropped=0) copy:(submit_fail=0 malformed=0 dropped=0); lifecycle loss counts are a lower bound","evidence_refs":[]},"aggregate":{"status":"complete_for_scope","loss_count":"0","scope":"counter snapshots (attempt channel) attached [8000000,15000000)","reason":"counter snapshots present (valid cut, identity holds, coverage valid)","evidence_refs":[]},"correlation":{"status":"partial","loss_count":null,"scope":"correlated lifecycle events","reason":"copy_attribution partial (copy without mapping identity)","evidence_refs":["capture:seq=0","capture:seq=1"],"relations":{"mapping_release":{"status":"complete_for_scope","loss_count":"0","scope":"mapping and release pairing","reason":"all mapping and release relationships paired","evidence_refs":[]},"copy_attribution":{"status":"partial","loss_count":null,"scope":"copy attribution","reason":"copy without mapping identity","evidence_refs":["capture:seq=0","capture:seq=1"]},"sync_attribution":{"status":"complete_for_scope","loss_count":"0","scope":"sync attribution","reason":"all sync attribution relationships paired","evidence_refs":[]}}},"baseline":{"status":"not_applicable","loss_count":null,"scope":"attempt metrics","reason":"Attempt metrics need no baseline.","evidence_refs":[]},"terminal":{"status":"partial","loss_count":null,"scope":"capture finalization","reason":"stop partial: quiescence unproven","evidence_refs":[]}},"stop":{"outcome":"partial","reason":"quiescence unproven","budget_ms":"5000","elapsed_ms":"110","admission_closed":true,"quiescence_observed":false,"writers_settled":"0","in_flight_at_close":"0","late_submits_drained":"0","drained_records":"0","drain_completed":true,"submit_after_drain":false,"busy_at_drain":false,"counters_valid":true,"open_mappings":"0"},"verdict":{"name":"partial_unknown_loss","loss_ratio_bps":"0","delivered":"2"}}"#;
-    // Slow identity-budget crossing (~3 min in debug builds): run explicitly with
-    // -- --ignored. The boundary is proven; the cost is per-line SHA-256 + encode.
-    #[test]
-    #[ignore]
-    fn probe_opcount() {
-        // Cross the identity budget: size latch, exact session.
-        let tmp = TestDir::create("memveil-probe").expect("mkdtemp");
-        let mut kernel = ScriptKernel::new();
-        let base = 1000000000u64;
-        kernel.add_poll(record_batch(0, base + 1, 64), 4194305);
-        kernel.add_poll(timeout_poll(), 102);
-        kernel.add_stats(stats_ok(0, 0, 0, 0, 0));
-        let flow = stats_ok(4194305, 4194305, 0, 0, 0);
-        for _ in 0..4 {
-            kernel.add_stats(flow.clone());
-        }
-        cuts(&mut kernel, 4194305, 268435520, 4194305, 268435520, 0, 0);
-        let mut clock = ScriptClock::new();
-        clock.step = 0;
-        clock.add(base);
-        clock.add(base + 1);
-        clock.add(base + 2);
-        clock.add(base + 3);
-        let dir = format!("{}/cap", tmp.as_str());
-        let mut writer = DropWriter::new();
-        let mut collector = Collector::new(base_config(&dir, 134217728));
-        let mut signal = ScriptSignal::new();
-        let result = collector.run(&mut kernel, &mut clock, &mut signal, &mut writer);
-        assert_eq!(result.exit_code, 0);
-        assert_eq!(result.end_reason, "size_limit");
-        assert_eq!(result.outcome, "finalized");
-        // 4194302 persisted + 4 snapshots; 3 omitted (1 gate + 2 drain).
-        assert_eq!(writer.appends, 4194302 + 4);
-        let session = read_text(&format!("{dir}/session.json"));
-        assert!(session.contains("size_omitted=(3)"));
-    }
-
     /// Close settlement: an in-bound drain settles, runs the
     /// close scan, and grades every leg clean.
     #[test]

@@ -93,7 +93,12 @@ fn tarball_layout() {
             fs::read(h::pristine_root().join(schema)).expect("schema in source"),
         );
     }
-    for name in ["README.md", "run.sh", "check-window.py"] {
+    for name in [
+        "README.md",
+        "run.sh",
+        "check-window.py",
+        "snapshot-control.py",
+    ] {
         let rel = format!("examples/ordinary-observations/{name}");
         let staged =
             fs::read(set.bundle.join(&rel)).expect("bundle lacks ordinary observation example");
@@ -701,10 +706,7 @@ fn planted_loadable_section_refuses() {
     // runs its original bytes (the dumped manifest names the
     // pristine digests); only the digest binding may refuse
     // this input.
-    if !h::tool_present("objcopy") {
-        eprintln!("skip: objcopy absent on this host: planting needs it");
-        return;
-    }
+    assert!(h::tool_present("objcopy"), "needs objcopy");
     let root = h::pristine_root();
     let binary = h::ensure_release_binary();
     let out = h::bpf_out_dir();
@@ -1436,10 +1438,7 @@ fn staged_bpf_swap_refuses() {
     // state that shipped embedded_bpf=original with
     // files=replacement. Only the staged-vs-executable binding
     // may refuse this run.
-    if !h::tool_present("cc") {
-        eprintln!("skip: cc absent on this host: the swap shim needs it");
-        return;
-    }
+    assert!(h::tool_present("cc"), "needs cc");
     let root = h::pristine_root();
     let binary = h::ensure_release_binary();
     let out = h::bpf_out_dir();
@@ -1591,10 +1590,7 @@ fn staged_binary_exec_split_refuses() {
     // manifest and the --bpf-dir check see V2: exactly the state
     // that shipped embedded_bpf=V2 with files=V1. Only the
     // staged-executable re-dump binding may refuse this run.
-    if !h::tool_present("cc") {
-        eprintln!("skip: cc absent on this host: the swap shim needs it");
-        return;
-    }
+    assert!(h::tool_present("cc"), "needs cc");
     let root = h::pristine_root();
     let binary = h::ensure_release_binary();
     let out = h::bpf_out_dir();
@@ -1817,10 +1813,7 @@ fn staged_binary_mismatch_skips_probe() {
     // Pre-fix the seal probed the mismatch (marker present);
     // post-fix the probe is skipped (marker absent) and the
     // refusal names the mismatch, never a probe error.
-    if !h::tool_present("cc") {
-        eprintln!("skip: cc absent on this host: the swap shim needs it");
-        return;
-    }
+    assert!(h::tool_present("cc"), "needs cc");
     let root = h::pristine_root();
     let binary = h::ensure_release_binary();
     let tmp = h::scratch("binary-mismatch");
@@ -1977,10 +1970,7 @@ fn failed_rebuild_keeps_prior_bundle() {
     // A run that fails before staging (missing --binary) must
     // not delete the previous valid bundle for its tag: only
     // runs that reach staging own the tag outputs.
-    if !h::tool_present("readelf") {
-        eprintln!("skip: readelf absent on this host");
-        return;
-    }
+    assert!(h::tool_present("readelf"), "needs readelf");
     let root = h::pristine_root();
     let tmp = h::scratch("rebuild-keeps");
     let dest = tmp.join("out");
@@ -2063,10 +2053,7 @@ fn explicit_tag_staging_is_tag_scoped() {
     // A run for one tag must not touch bare .stage: parallel
     // runs for separate tags share the output directory, so
     // each run stages under its own tag-scoped directory.
-    if !h::tool_present("readelf") {
-        eprintln!("skip: readelf absent on this host");
-        return;
-    }
+    assert!(h::tool_present("readelf"), "needs readelf");
     let root = h::pristine_root();
     let binary = h::ensure_release_binary();
     let tmp = h::scratch("tag-staging");
@@ -2882,30 +2869,13 @@ fn shared_grant_text_pinned() {
 }
 
 #[test]
-fn vendored_exception_matches_host() {
-    // The FSF exception grant is immutable: wherever the Fedora
-    // host text exists, the shipped copy must be byte-identical.
-    let host = std::path::Path::new("/usr/share/licenses/libgcc/COPYING.RUNTIME");
-    if !host.is_file() {
-        eprintln!("skip: no Fedora host exception text to compare here");
-        return;
-    }
-    let set = h::ensure_tarball();
-    let vendored = h::packaging_dir().join("RUNTIME.LIBRARY.EXCEPTION");
-    assert!(
-        vendored.is_file(),
-        "missing packaging/RUNTIME.LIBRARY.EXCEPTION"
-    );
-    let staged = fs::read(set.bundle.join("licenses/RUNTIME.LIBRARY.EXCEPTION")).unwrap();
+fn the_shipped_exception_text_is_the_published_one() {
+    // The FSF text is immutable. This is the hash of Fedora's copy in
+    // /usr/share/licenses/libgcc.
+    let text = h::packaging_dir().join("RUNTIME.LIBRARY.EXCEPTION");
     assert_eq!(
-        staged,
-        fs::read(host).unwrap(),
-        "staged != Fedora host text"
-    );
-    assert_eq!(
-        staged,
-        fs::read(&vendored).unwrap(),
-        "staged != vendored text"
+        h::sha256_file(&text),
+        "9d6b43ce4d8de0c878bf16b54d8e7a10d9bd42b75178153e3af6a815bdc90f74"
     );
 }
 

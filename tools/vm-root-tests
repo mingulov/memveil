@@ -2,10 +2,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Run the Rust tests that need root, as root in a throwaway guest.
 
-Without root, or without the variable that asks for them, these tests say
-SKIP and pass, so a plain `cargo test` never fails for them. Here a SKIP
-is a failure. Their names come from the tests' own SKIP lines, so a new
-one is found by itself. The guest has a disk behind swiotlb=force that is
+They are ignored tests with one reason, `needs root: tools/vm-root-tests runs
+it`, by which this tool finds them, so a new one is found by itself. The guest has a disk behind swiotlb=force that is
 read all the time: some tests need traffic through the bounce buffer.
 
 Needs vng and qemu. Exit 0 when all pass, 1 when not, 2 on bad usage, 3
@@ -29,12 +27,12 @@ sys.path.insert(0, str(ROOT / "tests" / "vm"))
 import vm_kernels as vk
 
 DEFAULT_ROWS = ("7.4",)
-# A test says that it is one of them in the first words of its SKIP line.
 NEEDS_ROOT = re.compile(
-    r'"SKIP (\w+): (?:(?:needs|requires) root|set MEMVEIL_\w+=1 )')
+    r'#\[ignore = "needs root: tools/vm-root-tests runs it"\]\n'
+    r'\s*(?:pub )?fn (\w+)\(')
 BOOT_TIMEOUT = 480
 GUEST = """
-export MEMVEIL_TEST_BPF_LIVE=1 MEMVEIL_CHAIN_LIVE=1 TMPDIR=/tmp HOME=/root
+export TMPDIR=/tmp HOME=/root
 while sleep 0.05; do
     dd if=/dev/%(disk)s of=/dev/null bs=64k count=4 iflag=direct 2>/dev/null
 done &
@@ -75,8 +73,7 @@ def build(targets):
 
 def judge(tests, out):
     """What is wrong with the output of the guest, line by line."""
-    wrong = [line for line in out.splitlines()
-             if "SKIP" in line or "panicked at" in line]
+    wrong = [line for line in out.splitlines() if "panicked at" in line]
     for target, names in tests.items():
         part = out.partition("== %s\n" % target)[2].partition("\n== ")[0]
         want = "test result: ok. %d passed; 0 failed; 0 ignored" % len(names)
@@ -107,7 +104,7 @@ def main(argv):
         print("NOT CHECKED %s: %s" % (args.row, exc))
         return 3
     start = time.monotonic()
-    runs = "\n".join("echo '== %s'\n%s --nocapture --test-threads=1 %s 2>&1"
+    runs = "\n".join("echo '== %s'\n%s --ignored --nocapture --test-threads=1 %s 2>&1"
                      % (target, shlex.quote(binaries[target]),
                         " ".join(names)) for target, names in tests.items())
     with tempfile.TemporaryDirectory(prefix="memveil-root-") as work:

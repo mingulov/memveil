@@ -464,9 +464,7 @@ mod tests {
         // the repair reports unattempted and stays silent.
         // The root-only transfer probes stay with the
         // ownership suite, which runs them under sudo.
-        if geteuid_live() == 0 {
-            return;
-        }
+        assert_ne!(geteuid_live(), 0, "run this as a normal user");
         let repair = restore_capture_ownership("/nonexistent-cap", &[]);
         assert!(!repair.attempted);
         assert!(!repair.repaired);

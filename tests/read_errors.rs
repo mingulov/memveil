@@ -171,13 +171,9 @@ fn open_failures_print_cause_and_fix() {
     for verb in ["report", "top"] {
         for case in cases() {
             if case.unreadable_member.is_some() {
-                // Root reads through file modes, so the denial
-                // cases only run unprivileged.
+                // Root reads through file modes.
                 // SAFETY: pure id query.
-                if unsafe { libc::geteuid() } == 0 {
-                    eprintln!("SKIP {} {verb}: requires non-root", case.name);
-                    continue;
-                }
+                assert_ne!(unsafe { libc::geteuid() }, 0, "run this as a normal user");
             }
             let dir = scratch(case.name);
             let target = if case.missing {

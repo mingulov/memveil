@@ -850,10 +850,7 @@ fn gen_completions_covers_frozen() {
             assert!(zsh.contains(flag), "zsh lacks memveil {verb} {flag}");
         }
     }
-    if !on_path("bash") {
-        eprintln!("skip: bash absent, syntax gate runs where bash exists");
-        return;
-    }
+    assert!(on_path("bash"), "needs bash");
     let status = Command::new("bash")
         .arg("-n")
         .arg(out.join("memveil"))
@@ -894,10 +891,7 @@ fn gen_completions_bash_functional() {
     // Drive the generated _memveil function directly: stub out
     // `complete`, set COMP_WORDS/COMP_CWORD, read back COMPREPLY.
     // Proves the completion table, not just file tokens.
-    if !on_path("bash") {
-        eprintln!("skip: bash absent, functional gate runs where bash exists");
-        return;
-    }
+    assert!(on_path("bash"), "needs bash");
     let script = scripts_dir().join("gen-completions.py");
     let dir = tmp_dir("bash");
     let out = dir.join("comp");
@@ -980,10 +974,7 @@ fn gen_completions_bash_functional() {
 
 #[test]
 fn gen_completions_zsh_syntax() {
-    if !on_path("zsh") {
-        eprintln!("skip: zsh absent, syntax gate runs where zsh exists");
-        return;
-    }
+    assert!(on_path("zsh"), "needs zsh");
     let script = scripts_dir().join("gen-completions.py");
     let dir = tmp_dir("zshsyn");
     let out = dir.join("comp");
