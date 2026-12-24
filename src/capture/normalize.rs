@@ -5,8 +5,7 @@
 //! attempt probe, assigns stable per-capture device ids, and maps
 //! decoded fields onto normalized attempt records.
 //!
-//! Byte layout, check order, and reason vocabulary mirror
-//! `bpf/include/memveil_events.h`. Wire decoding delegates to the
+//! Wire decoding delegates to the
 //! shared wire crate; this module maps its verdicts onto the
 //! shared `PAY_*` reason vocabulary.
 

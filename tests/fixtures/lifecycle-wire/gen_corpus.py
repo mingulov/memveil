@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Lifecycle/copy-vector corpus generator (single source for C and Mojo tests).
+"""Lifecycle/copy-vector corpus generator.
 
 Emits tests/fixtures/lifecycle-wire/corpus.bin (length-prefixed inputs)
 and corpus.txt (one expectation line per record):
@@ -17,7 +17,7 @@ effective vectors always carry verdict OK with fields:
 
 The bin record for kind effective is 25 bytes: u64 size, i64
 tlb_offset, u64 alloc_size, u8 orig_valid. Verdicts are the shared
-reason vocabulary from bpf/include/memveil_events.h. Regeneration
+reason vocabulary of crates/ebpf-common. Regeneration
 is byte-identical; `--check` fails on any drift.
 """
 

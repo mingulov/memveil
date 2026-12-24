@@ -9,10 +9,7 @@
 //! means `ready_for_attachment`, never actual attachment or platform
 //! qualification.
 //!
-//! The C decoder in `bpf/include/memveil_journal.h` is the wire oracle: the
-//! contract test decodes every native vector with both decoders and requires
-//! field-for-field agreement. Normative prose lives in
-//! `docs/conversion-journal.md`. All numbers below are frozen; the 0.2.0
+//! Normative prose lives in `docs/conversion-journal.md`. All numbers below are frozen; the 0.2.0
 //! journal family stays versioned as-is, separate from the 0.3.0 exposure
 //! family.
 

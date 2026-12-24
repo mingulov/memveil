@@ -155,8 +155,8 @@ in `session.json` and `events.ndjson`; a JSON report does not repeat them.
 ## Fixed wire
 
 The kernel program sends one record of exactly 72 packed little-endian bytes,
-version 1, magic `MVJR` (0x524a564d), declared in
-`bpf/include/memveil_journal.h`. Read it by byte offset, never by casting.
+version 1, magic `MVJR` (0x524a564d). Read it by byte offset,
+never by casting.
 
 | Offset | Width | Field |
 | --- | --- | --- |

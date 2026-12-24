@@ -1,7 +1,7 @@
 //! SPDX-License-Identifier: GPL-2.0-or-later
 //! MemVeil eBPF/host shared wire record types and decoders.
 //!
-//! Layouts mirror `bpf/include/memveil_events.h`: attempt 98 B,
+//! Record sizes: attempt 98 B,
 //! lifecycle 44 B, copy 56 B, offsets table 24 B.
 
 #![cfg_attr(not(feature = "user"), no_std)]
