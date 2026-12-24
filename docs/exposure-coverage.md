@@ -374,4 +374,4 @@ Refusal reasons:
 
 The policies under `examples/policies/` show how a policy names a source and
 what result it gives when that source is not in the capture; see
-[their page](../examples/policies/README.md).
+`examples/policies/README.md`.

@@ -37,8 +37,8 @@ gh attestation verify memveil-0.6.0-linux-x86_64-musl.tar.gz --repo mingulov/mem
   --source-ref refs/tags/v0.6.0
 ```
 
-A build you made yourself, or one from a pull request, has no release
-attestation. To check its checksums, save both files in one directory and use
+There is no release attestation for a build that you made yourself or took from
+a pull request. To check its checksums, save both files in one directory and use
 `sha256sum -c SHA256SUMS`. The `SHA256SUMS` of a release lists every other file
 of it; use `sha256sum -c --ignore-missing SHA256SUMS` if you downloaded only
 some of them. The [DEB and RPM](install.md) hold
