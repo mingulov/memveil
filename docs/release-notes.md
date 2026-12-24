@@ -88,6 +88,7 @@ holds.
 | Policy files 0.1.0 | Set `schema_version` to `0.2.0`. In `applies_to`, replace `"profile": "P"` with `"source_profiles": {"SOURCE": "P"}`, with one entry for each source that the policy requires or judges. See [policies](exposure-policy.md) |
 | Files for `--lc-object` and `--cp-object` built for an older version | Files built for this version |
 | The examples `examples/exposure/` and `examples/cleanup-050`, and two policies | `examples/policies/` has the ones that can give a result |
+| The targets for replay rate and recording overhead in [performance](performance.md) | Nothing: no job measured them. A report of 600,000 attempts in at most 60 seconds and 256 MiB is still tested |
 | The scripts in `examples/ordinary-storage-io/` | `memveil shared -- COMMAND`, or `record` and a [read with `dd iflag=direct`](ordinary-io.md#virtio-and-swiotlb) |
 
 ### Unknown is now said as unknown
@@ -122,6 +123,9 @@ are no longer written.
   place.
 - A recording of `mapping-inventory` or `exposure-context` that was killed can be
   recovered with `report --allow-partial`.
+- A user who is not root but has the needed capabilities (`CAP_BPF`,
+  `CAP_PERFMON`, `CAP_DAC_READ_SEARCH`, `CAP_SYSLOG`) is no longer refused with
+  `tracefs-denied`.
 - A refusal names what is missing and what to do, also when the disk is full
   (`no-space`), and an unknown command is named. `report` and `top` no longer
   advise to take over the ownership of a directory that is no recording, such as
