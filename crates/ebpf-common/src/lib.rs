@@ -1875,6 +1875,13 @@ pub const fn mv_dm_offset_usable(off: u64) -> bool {
     off < MV_DMA_OFF_MAX && off & 3 == 0
 }
 
+/// True when a kernel function returned no object: 0 or an error pointer,
+/// which is one of the last 4095 addresses.
+#[inline(always)]
+pub const fn mv_ptr_failed(ret: u64) -> bool {
+    ret == 0 || ret >= -4095i64 as u64
+}
+
 /// Where one kernel keeps the parts of `struct scatterlist`, in bytes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SgLayout {
@@ -3122,6 +3129,16 @@ mod tests {
                     0,
                 )
             })
+        }
+    }
+
+    #[test]
+    fn a_null_or_error_pointer_is_a_failure() {
+        for ret in [0, u64::MAX, -12i64 as u64, -4095i64 as u64] {
+            assert!(mv_ptr_failed(ret), "{ret:#x}");
+        }
+        for ret in [1, 4095, 0xffff_8880_0000_0000, -4096i64 as u64] {
+            assert!(!mv_ptr_failed(ret), "{ret:#x}");
         }
     }
 
