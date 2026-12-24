@@ -807,53 +807,56 @@ fn pair(name: &str, value: &str) -> String {
     format!("{name}=({value})")
 }
 
-/// All that a detail loss consists of, by name. The total and the
-/// sentence both come from this list, so they cannot differ.
-pub type DetailLosses = [(&'static str, u64); 9];
+/// The parts of a detail loss, in the order of every list of them. The
+/// first [`DETAIL_LOSS_READ`] are read from the kernel and the reader and
+/// can be unavailable; the collector counts the others itself.
+const DETAIL_LOSS_NAMES: [&str; 9] = [
+    "submit_fail",
+    "malformed",
+    "dropped",
+    "recursion_missed",
+    "size_omitted",
+    "duration_omitted",
+    "signal_omitted",
+    "rejected",
+    "write_failed",
+];
+const DETAIL_LOSS_READ: usize = 4;
+
+/// The number of each part. The total and the sentence both come from
+/// this list, so they cannot differ.
+pub type DetailLosses = [u64; DETAIL_LOSS_NAMES.len()];
 
 /// Sum of all losses; `None` when it does not fit.
 pub fn detail_loss_total(losses: &DetailLosses) -> Option<u64> {
     losses
         .iter()
-        .try_fold(0u64, |total, (_, part)| total.checked_add(*part))
+        .try_fold(0u64, |total, part| total.checked_add(*part))
+}
+
+fn detail_pairs(values: impl Iterator<Item = String>) -> String {
+    let pairs: Vec<String> = DETAIL_LOSS_NAMES
+        .iter()
+        .zip(values)
+        .map(|(name, value)| pair(name, &value))
+        .collect();
+    pairs.join(" ")
 }
 
 /// Strict `detail loss <N> (<9 pairs>)` grammar.
 pub fn detail_reason_known(total: u64, losses: &DetailLosses) -> String {
-    let pairs: Vec<String> = losses
-        .iter()
-        .map(|(name, part)| pair(name, &format_u64(*part)))
-        .collect();
-    let pairs = pairs.join(" ");
+    let pairs = detail_pairs(losses.iter().map(|part| format_u64(*part)));
     format!("detail loss {} ({pairs})", format_u64(total))
 }
 
 /// Strict `detail loss unknown (<cause>; known: ...)` grammar.
-#[allow(clippy::too_many_arguments)]
 pub fn detail_reason_unknown(
     cause: &str,
-    submit_fail: &str,
-    malformed: &str,
-    dropped: &str,
-    recursion_missed: &str,
-    size_omitted: u64,
-    duration_omitted: u64,
-    signal_omitted: u64,
-    rejected: u64,
-    write_failed: u64,
+    read: &[String; DETAIL_LOSS_READ],
+    counted: &[u64; DETAIL_LOSS_NAMES.len() - DETAIL_LOSS_READ],
 ) -> String {
-    let mut pairs = pair("submit_fail", submit_fail);
-    pairs += &format!(" {}", pair("malformed", malformed));
-    pairs += &format!(" {}", pair("dropped", dropped));
-    pairs += &format!(" {}", pair("recursion_missed", recursion_missed));
-    pairs += &format!(" {}", pair("size_omitted", &format_u64(size_omitted)));
-    pairs += &format!(
-        " {}",
-        pair("duration_omitted", &format_u64(duration_omitted))
-    );
-    pairs += &format!(" {}", pair("signal_omitted", &format_u64(signal_omitted)));
-    pairs += &format!(" {}", pair("rejected", &format_u64(rejected)));
-    pairs += &format!(" {}", pair("write_failed", &format_u64(write_failed)));
+    let counted = counted.iter().map(|part| format_u64(*part));
+    let pairs = detail_pairs(read.iter().cloned().chain(counted));
     format!("detail loss unknown ({cause}; known: {pairs})")
 }
 
@@ -8215,26 +8218,33 @@ impl Collector {
         Some(total)
     }
 
+    /// The losses that the collector counts itself, the last ones of
+    /// [`DETAIL_LOSS_NAMES`].
+    fn counted_losses(&self) -> [u64; DETAIL_LOSS_NAMES.len() - DETAIL_LOSS_READ] {
+        [
+            self.size_omitted,
+            self.duration_omitted,
+            self.signal_omitted,
+            self.rejected,
+            self.write_failed,
+        ]
+    }
+
     /// The parts of the detail loss: `None` when the first of them
     /// overflows (the caller voids the closure to unknown rather than
     /// reporting a wrapped count).
     fn detail_losses(&self) -> Option<DetailLosses> {
+        let [size, duration, signal, rejected, write] = self.counted_losses();
         Some([
-            ("submit_fail", self.submit_fail_total()?),
-            (
-                "malformed",
-                self.stats_final.malformed - self.stats_start.malformed,
-            ),
-            (
-                "dropped",
-                self.stats_final.dropped - self.stats_start.dropped,
-            ),
-            ("recursion_missed", self.recursion_missed),
-            ("size_omitted", self.size_omitted),
-            ("duration_omitted", self.duration_omitted),
-            ("signal_omitted", self.signal_omitted),
-            ("rejected", self.rejected),
-            ("write_failed", self.write_failed),
+            self.submit_fail_total()?,
+            self.stats_final.malformed - self.stats_start.malformed,
+            self.stats_final.dropped - self.stats_start.dropped,
+            self.recursion_missed,
+            size,
+            duration,
+            signal,
+            rejected,
+            write,
         ])
     }
 
@@ -8531,7 +8541,7 @@ impl Collector {
     }
 
     /// Kernel/bridge components as decimal-or-unavailable.
-    fn loss_pairs(&self) -> Vec<String> {
+    fn loss_pairs(&self) -> [String; DETAIL_LOSS_READ] {
         let mut submit = "unavailable".to_string();
         let mut malformed = "unavailable".to_string();
         let mut dropped = "unavailable".to_string();
@@ -8548,7 +8558,7 @@ impl Collector {
             malformed = format_u64(self.stats_final.malformed - self.stats_start.malformed);
             dropped = format_u64(self.stats_final.dropped - self.stats_start.dropped);
         }
-        vec![submit, malformed, dropped, missed]
+        [submit, malformed, dropped, missed]
     }
 
     /// Convert a last measured nanosecond to the exclusive end of a
@@ -8913,18 +8923,8 @@ impl Collector {
         } else {
             out.q_detail.status = "partial".to_string();
             out.q_detail.has_loss_count = false;
-            out.q_detail.reason = detail_reason_unknown(
-                &self.unknown_cause,
-                &pairs[0],
-                &pairs[1],
-                &pairs[2],
-                &pairs[3],
-                self.size_omitted,
-                self.duration_omitted,
-                self.signal_omitted,
-                self.rejected,
-                self.write_failed,
-            );
+            out.q_detail.reason =
+                detail_reason_unknown(&self.unknown_cause, &pairs, &self.counted_losses());
         }
         out.q_detail.reason += &self.channel_loss_suffix();
         if !self.unknown_copy_first.is_empty() {
@@ -8991,18 +8991,8 @@ impl Collector {
             out.q_detail.status = "partial".to_string();
             out.q_detail.has_loss_count = false;
             out.q_detail.loss_count = 0;
-            out.q_detail.reason = detail_reason_unknown(
-                "reason too long",
-                &pairs[0],
-                &pairs[1],
-                &pairs[2],
-                &pairs[3],
-                self.size_omitted,
-                self.duration_omitted,
-                self.signal_omitted,
-                self.rejected,
-                self.write_failed,
-            );
+            out.q_detail.reason =
+                detail_reason_unknown("reason too long", &pairs, &self.counted_losses());
         }
         out.q_detail.scope = scope;
         if self.snapshots_present && !self.attempt_interval_known() {
@@ -12481,23 +12471,13 @@ mod tests {
     fn detail_known_grammar() {
         // Each part is a power of two: one that is left out, or counted
         // twice, shows in the total.
-        let mut losses: DetailLosses = [
-            ("submit_fail", 1),
-            ("malformed", 2),
-            ("dropped", 4),
-            ("recursion_missed", 8),
-            ("size_omitted", 16),
-            ("duration_omitted", 32),
-            ("signal_omitted", 64),
-            ("rejected", 128),
-            ("write_failed", 256),
-        ];
+        let mut losses: DetailLosses = [1, 2, 4, 8, 16, 32, 64, 128, 256];
         assert_eq!(detail_loss_total(&losses), Some(511));
         assert_eq!(
             detail_reason_known(511, &losses),
             "detail loss 511 (submit_fail=(1) malformed=(2) dropped=(4) recursion_missed=(8) size_omitted=(16) duration_omitted=(32) signal_omitted=(64) rejected=(128) write_failed=(256))"
         );
-        losses[8].1 = u64::MAX;
+        losses[8] = u64::MAX;
         assert_eq!(detail_loss_total(&losses), None);
     }
 
@@ -12505,15 +12485,8 @@ mod tests {
     fn detail_unknown_grammar() {
         let got = detail_reason_unknown(
             "drain budget exhausted",
-            "unavailable",
-            "3",
-            "0",
-            "unavailable",
-            0,
-            9,
-            0,
-            0,
-            0,
+            &["unavailable", "3", "0", "unavailable"].map(String::from),
+            &[0, 9, 0, 0, 0],
         );
         assert_eq!(
             got,
@@ -16435,15 +16408,8 @@ mod tests {
         let big = super::format_u64(u64::MAX);
         let reason = super::detail_reason_unknown(
             "reason too long",
-            &big,
-            &big,
-            &big,
-            &big,
-            u64::MAX,
-            u64::MAX,
-            u64::MAX,
-            u64::MAX,
-            u64::MAX,
+            &[(); 4].map(|()| big.clone()),
+            &[u64::MAX; 5],
         );
         assert!(reason.chars().count() <= super::DETAIL_REASON_MAX_CHARS);
         assert!(reason.starts_with("detail loss unknown (reason too long; known: "));
@@ -16660,7 +16626,7 @@ mod tests {
         collector.rejected = 128;
         collector.write_failed = 256;
         let losses = collector.detail_losses().expect("no overflow");
-        assert_eq!(losses.map(|(_, n)| n), [1, 2, 4, 8, 16, 32, 64, 128, 256]);
+        assert_eq!(losses, [1, 2, 4, 8, 16, 32, 64, 128, 256]);
         // A count that overflows the sum voids it instead of wrapping.
         collector.recursion_missed = u64::MAX;
         let losses = collector.detail_losses().expect("no overflow");
