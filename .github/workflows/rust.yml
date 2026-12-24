@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Rust gates: supply-chain policy (cargo-deny over the root
-# and eBPF manifests), formatting (cargo fmt --check), lints
+# Rust gates: supply-chain policy (cargo-deny over every
+# lock file), formatting (cargo fmt --check), lints
 # (clippy with warnings denied), the full workspace test
 # suite, the audited offline pytest selection
 # (tests/pytest-ci-selection.json), the privacy suite
@@ -15,8 +15,8 @@
 # nightly-2026-05-20 for the eBPF child build
 # (rust-toolchain.toml, build.rs BPF_TOOLCHAIN),
 # bpf-linker 0.10.4 (build.rs prerequisite),
-# cargo-deny 0.21.0 (validated in-tree: see the eBPF
-# deny.toml comment). The advisory DB needs network.
+# cargo-deny 0.21.0 (scripts/check-dependencies.sh). The
+# advisory DB needs network.
 name: rust
 
 on:
@@ -68,12 +68,13 @@ jobs:
           tar -xzf /tmp/deny.tar.gz -C /tmp/deny-dist
           echo "/tmp/deny-dist/cargo-deny-$VER-x86_64-unknown-linux-musl" >> "$GITHUB_PATH"
           /tmp/deny-dist/cargo-deny-$VER-x86_64-unknown-linux-musl/cargo-deny --version
-      - name: Check root manifest
-        run: |
-          cargo-deny check
-      - name: Check eBPF manifest
-        run: |
-          cd crates/ebpf && cargo-deny check
+      - name: Check bans, licenses and sources of every lock file
+        run: scripts/check-dependencies.sh policy
+      # A new notice is not the fault of the change under review: only a
+      # warning in a pull request, an error on main.
+      - name: Check advisories and yanked crates of every lock file
+        continue-on-error: ${{ github.event_name == 'pull_request' }}
+        run: scripts/check-dependencies.sh advisories
 
   rust-test:
     if: github.event.action != 'closed'

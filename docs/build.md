@@ -135,10 +135,20 @@ isolated-runner preflight.
 
 Rust crates come from the crates.io registry pinned by
 `Cargo.lock` and `crates/ebpf/Cargo.lock`; there are no
-vendored or patched dependencies. `cargo-deny` gates
-advisories, bans, licenses, and sources for both
-manifests (see `deny.toml` and
-`crates/ebpf/deny.toml`). The eBPF crates link no
+vendored or patched dependencies. `cargo-deny` checks
+every `Cargo.lock` of the repository
+(`scripts/check-dependencies.sh`, with `deny.toml` and
+`crates/ebpf/deny.toml`):
+
+- `policy`: bans, licenses, sources, and a list of the
+  crates that may have a build script. It depends only on
+  the change itself and is always required.
+- `advisories`: known holes, yanked crates, and direct
+  dependencies without a maintainer. A new notice can turn
+  it red without a change, so it only warns in a pull
+  request and is an error on `main`.
+
+The eBPF crates link no
 libbpf: Aya loads through its own statically linked
 runtime.
 
@@ -186,7 +196,7 @@ a change shows, but it is not refused.
 | Rust toolchains | `rust-toolchain.toml` plus `crates/ebpf/rust-toolchain.toml`, cross-checked against `mise.toml` and `build.rs` | Provenance gate, build refusal |
 | Crate closures | `Cargo.lock` plus `crates/ebpf/Cargo.lock` with `--locked` builds | `cargo build`, provenance gate |
 | `bpf-linker` | Version pin in `build.rs` | Build refusal |
-| `cargo-deny` | 0.21.0, validated in-tree | CI deny jobs |
+| `cargo-deny` | 0.21.0 with its hash in `rust.yml` | CI `deny` job |
 | rpm Source0 | Owned selection: an owning checkout contributes tracked plus unignored-untracked files, never a parent's set | Packager refusal |
 | Native `cc` and linker | Ambient, availability checked | Tests compile shims and oracles on demand |
 | Packaging helpers (`dpkg-deb`, `rpmbuild`, `readelf`, `sha256sum`) | Ambient, availability checked | Packager refusal, manifest records versions |
