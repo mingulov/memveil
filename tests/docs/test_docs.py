@@ -315,12 +315,9 @@ def main():
             # Package documentation and its examples have different
             # roots in the source tree. Check the source files even
             # on machines with an older installed copy of MemVeil.
-            prefix = "/usr/share/memveil/docs/"
+            prefix = "/usr/share/memveil/"
             if span.startswith(prefix):
-                suffix = span[len(prefix):]
-                source = suffix if suffix.startswith("examples/") else \
-                    os.path.join("docs", suffix)
-                targets = [os.path.join(ROOT, source)]
+                targets = [os.path.join(ROOT, span[len(prefix):])]
             else:
                 targets = [os.path.join(os.path.dirname(path), span),
                            os.path.join(ROOT, span)]

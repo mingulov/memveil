@@ -72,12 +72,10 @@ STATIC_INPUTS = [
     "crates/ebpf/rust-toolchain.toml",
     "crates/ebpf/deny.toml",
     "crates/ebpf-common/Cargo.toml",
-    "packaging/deb/control.in",
-    "packaging/deb/copyright",
-    "packaging/deb/lintian-overrides",
-    "packaging/rpm/memveil.spec",
-    "packaging/GPL-3.0.txt",
-    "packaging/RUNTIME.LIBRARY.EXCEPTION",
+    "packaging/deb/control",
+    "packaging/copyright",
+    "packaging/memveil.spec",
+    "packaging/runtime/SOURCES.md",
     "rust-toolchain.toml", "mise.toml",
 ]
 
@@ -643,16 +641,6 @@ def _cargo_version(text):
     return match.group(1) if match else ""
 
 
-def _package_version(engine):
-    """An engine version as the package scripts write it."""
-    spec = importlib.util.spec_from_file_location(
-        "memveil_package_deb",
-        os.path.join(ROOT, "scripts", "package-deb.py"))
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module.package_version(engine)
-
-
 def _toolchain_channel(text):
     match = re.search(r'^channel\s*=\s*"([^"]+)"', text, re.M)
     return match.group(1) if match else ""
@@ -790,14 +778,6 @@ def main(argv):
     check("schemas-pinned-present", not missing, "; ".join(missing[:5]))
     check("schemas-retained-consistent", not inconsistent,
           "; ".join(inconsistent[:5]))
-
-    with open(os.path.join(ROOT, "packaging", "rpm",
-                           "memveil.spec")) as handle:
-        spec = handle.read()
-    mspec = re.search(r"^Version:\s*(\S+)", spec, re.M)
-    check("spec-version-matches-cargo",
-          bool(mspec) and mspec.group(1) == _package_version(product_version),
-          mspec.group(1) if mspec else "no Version line")
 
     missing = [rel for rel in STATIC_INPUTS
                if not os.path.isfile(os.path.join(ROOT, rel))]

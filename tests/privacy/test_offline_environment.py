@@ -4,8 +4,7 @@
 
 Replays a fixture capture under a scrubbed environment
 (PATH-only, foreign cwd): output is byte-identical to the
-normal run, and a strace audit (shared with the packaging
-lane) proves no network, BPF, BTF, tracefs, or checkout
+normal run, and a strace audit proves no network, BPF, BTF, tracefs, or checkout
 access.
 """
 
@@ -17,7 +16,7 @@ import tempfile
 
 TESTS = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 REPO = os.path.dirname(TESTS)
-sys.path.insert(0, os.path.join(REPO, "tests", "package"))
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from cleanroom import audit_trace  # noqa: E402
 
 from support.program import PROGRAM

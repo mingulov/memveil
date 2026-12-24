@@ -49,8 +49,6 @@ def main(argv):
     version = versions.VERSION
     done = {rel for rel, pattern in versions.VERSION_COPIES
             if rewrite(rel, pattern, new)}
-    done |= {rel for rel, pattern in versions.PACKAGE_COPIES
-             if rewrite(rel, pattern, new.replace("-", "~", 1))}
     if "-" not in new:
         done |= {rel for rel, pattern in versions.PUBLISHED_COPIES
                  if rewrite(rel, pattern, new)}

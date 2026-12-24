@@ -1,0 +1,11 @@
+Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
+Source: https://github.com/mingulov/memveil
+Comment: BUILD.json in this directory names the commit.
+
+Files: *
+Copyright: 2026 MemVeil contributors
+License: GPL-3.0-or-later
+ The full text is in LICENSE, on Debian systems also in
+ /usr/share/common-licenses/GPL-3. The eBPF programs inside the
+ program are GPL-2.0-only: LICENSES. The licences of the crates and of
+ the static runtime are in THIRD-PARTY-LICENSES.txt.

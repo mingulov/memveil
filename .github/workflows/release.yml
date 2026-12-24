@@ -104,73 +104,18 @@ jobs:
       - uses: ./.github/actions/rust
         with:
           cache: "false"
-      - name: Build the static program, the deb and the rpm
+      - name: Build the program and pack it
         run: |
           set -eu
-          export SOURCE_DATE_EPOCH=$(git log -1 --format=%ct HEAD)
-          python3 scripts/package-tarball.py --build --root . \
-            --out dist
-          python3 scripts/package-deb.py \
-            --bundle "dist/memveil-$VERSION" --out dist/deb
-          python3 scripts/package-rpm.py --work dist/work/rpm \
-            --out dist/rpm --bundle "dist/memveil-$VERSION"
-          mkdir -p dist/artifacts
-          # GitHub renames "~" in an asset to ".": do it here, so
-          # SHA256SUMS and the SBOM name the published files.
-          for package in dist/deb/*.deb dist/rpm/*.rpm; do
-            name=${package##*/}
-            cp "$package" "dist/artifacts/${name//\~/.}"
-          done
-      - name: Pack the same program as archive and single file
-        run: |
-          set -euo pipefail
-          asset="memveil-$VERSION-linux-x86_64-musl"
-          python3 scripts/package-portable.py \
-            --bundle "dist/memveil-$VERSION"
-          scratch=$(mktemp -d)
-          trap 'rm -rf -- "$scratch"' EXIT
-          tar -xzf "dist/portable/$asset.tar.gz" -C "$scratch" --strip-components=1
-          cmp "dist/portable/$asset" "$scratch/bin/memveil"
-          cmp "dist/portable/$asset" "dist/memveil-$VERSION/bin/memveil"
-          python3 - "$scratch/BUILD.json" "$HEAD" "$VERSION" <<'PY_CHECK'
+          python3 scripts/package.py --out dist/artifacts
+          cat dist/artifacts/SHA256SUMS
+          program=dist/artifacts/memveil-$VERSION-linux-x86_64-musl
+          python3 -c '
           import json, sys
-          with open(sys.argv[1], encoding="utf-8") as file:
-              build = json.load(file)
-          if (build["source_commit"], build["version"], build["userspace_target"]) != (
-              sys.argv[2], sys.argv[3], "x86_64-unknown-linux-musl"
-          ):
-              raise SystemExit("portable BUILD.json does not match the checkout")
-          PY_CHECK
-          python3 tests/package/verify_portable.py "$scratch"
-          cp "dist/portable/$asset" "dist/portable/$asset.tar.gz" dist/artifacts/
-      - name: Emit the SBOM, then the checksums of the other five files
-        run: |
-          set -eu
-          export SOURCE_DATE_EPOCH=$(git log -1 --format=%ct HEAD)
-          cargo build -p memveil-release-entry \
-            --locked --offline
-          asset="memveil-$VERSION-linux-x86_64-musl"
-          DEB=$(echo dist/artifacts/*.deb)
-          RPM=$(echo dist/artifacts/*.rpm)
-          target/debug/memveil-release-entry sbom-emit \
-            --manifest "dist/memveil-$VERSION/MANIFEST.json" \
-            --out dist/artifacts/memveil.spdx.json \
-            --bundle "dist/memveil-$VERSION.tar.gz" \
-            --archive "dist/artifacts/$asset.tar.gz" \
-            --program "dist/artifacts/$asset" \
-            --deb "$DEB" \
-            --rpm "$RPM" \
-            --lock Cargo.lock \
-            --ebpf-lock crates/ebpf/Cargo.lock
-          (
-            cd dist/artifacts
-            sha256sum -- * > ../SHA256SUMS
-            mv ../SHA256SUMS SHA256SUMS
-            cat SHA256SUMS
-          )
-          python3 scripts/release-rules.py check-assets "$VERSION" dist/artifacts
-          PROGRAM_SHA=$(sha256sum "dist/artifacts/$asset" | cut -d' ' -f1)
-          echo "program-sha256: $PROGRAM_SHA" | tee -a "$GITHUB_STEP_SUMMARY"
+          assert json.load(sys.stdin)["source_commit"] == sys.argv[1]
+          ' "$HEAD" < <(tar -xzOf "$program.tar.gz" --wildcards "*/BUILD.json")
+          echo "program-sha256: $(sha256sum < "$program" | cut -d' ' -f1)" |
+            tee -a "$GITHUB_STEP_SUMMARY"
       - name: Compare the program with the one the tag names
         if: github.event_name == 'push'
         run: |
@@ -178,9 +123,15 @@ jobs:
           git for-each-ref --format='%(contents)' "$GITHUB_REF" |
             python3 scripts/release-rules.py program-hash "dist/artifacts/memveil-$VERSION-linux-x86_64-musl"
       - name: Attest all six files in the build job
+        id: attest
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: dist/artifacts/*
+      # With this file nobody needs a login to check the others.
+      - name: Put the attestation beside the files
+        env:
+          BUNDLE: ${{ steps.attest.outputs.bundle-path }}
+        run: cp "$BUNDLE" dist/artifacts/memveil.attestation.json
       - name: Upload the release payload
         id: upload
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -312,7 +263,7 @@ jobs:
             {
               echo "Source commit: $SOURCE_COMMIT."
               echo
-              echo "Verify a downloaded asset with \`gh attestation verify <file> --repo $GITHUB_REPOSITORY --source-ref $GITHUB_REF\`."
+              echo "Who built a file: \`gh attestation verify <file> --bundle memveil.attestation.json --repo $GITHUB_REPOSITORY --source-ref $GITHUB_REF\`."
               echo
               python3 scripts/release-rules.py notes "$tag" \
                 "$GITHUB_REPOSITORY" docs/release-notes.md

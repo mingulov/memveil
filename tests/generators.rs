@@ -4,7 +4,7 @@
 //! `scripts/gen-man.py` embeds the exact `--help`
 //! bytes deterministically; `scripts/gen-completions.py`
 //! renders static completions cross-pinned against the live CLI
-//! surface; `scripts/gen-docs.py` stages both for packaging.
+//! surface.
 //!
 //! The `FROZEN_*` pins below are independent literals: the guards
 //! bind them to the live binary first, then to the generator's own
@@ -867,34 +867,4 @@ fn staged_files(root: &Path) -> Vec<(String, Vec<u8>)> {
     }
     found.sort();
     found
-}
-
-#[test]
-fn gen_docs_driver_stages_man_and_completions() {
-    let bin = bin();
-    let driver = scripts_dir().join("gen-docs.py");
-    assert!(driver.is_file(), "missing {}", driver.display());
-    let dir = tmp_dir("docs");
-    let staged = dir.join("staged");
-    let status = Command::new(&driver)
-        .arg("--binary")
-        .arg(&bin)
-        .arg("--out")
-        .arg(&staged)
-        .status()
-        .unwrap_or_else(|err| panic!("cannot run {}: {err}", driver.display()));
-    assert!(status.success(), "gen-docs exits");
-    // The driver stages exactly what the generators emit.
-    let expect = dir.join("expect");
-    gen_man(&scripts_dir().join("gen-man.py"), &bin, &expect.join("man"));
-    gen_completions(
-        &scripts_dir().join("gen-completions.py"),
-        &expect.join("completions"),
-    );
-    assert_eq!(
-        staged_files(&staged),
-        staged_files(&expect),
-        "driver stages generator output"
-    );
-    let _ = std::fs::remove_dir_all(&dir);
 }

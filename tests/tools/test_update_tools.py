@@ -33,8 +33,8 @@ def copy(files, target):
 
 
 def test_set_version_leaves_only_the_headings(tmp_path, monkeypatch, capsys):
-    tables = (versions.VERSION_COPIES, versions.PACKAGE_COPIES,
-              versions.PUBLISHED_COPIES, versions.VERSION_TOML)
+    tables = (versions.VERSION_COPIES, versions.PUBLISHED_COPIES,
+              versions.VERSION_TOML)
     copy({rel for table in tables for rel, _ in table}
          | {"Cargo.toml", "Cargo.lock", "CHANGELOG.md",
             "tests/support/versions.py"}, tmp_path)
@@ -44,7 +44,7 @@ def test_set_version_leaves_only_the_headings(tmp_path, monkeypatch, capsys):
     tool.main(["9.8.7"])
     left = capsys.readouterr().out.split("For you:\n")[1].splitlines()
     assert [line.split()[1].rstrip(":") for line in left] == [
-        "docs/release-notes.md", "CHANGELOG.md", "memveil.spec"], left
+        "docs/release-notes.md", "CHANGELOG.md"], left
     # A development version leaves the download commands at the release.
     monkeypatch.setattr(versions, "LAST_PUBLISHED", "9.8.7")
     tool.main(["9.9.0-dev"])
@@ -56,8 +56,8 @@ def test_set_version_leaves_only_the_headings(tmp_path, monkeypatch, capsys):
 
 def test_set_toolchain_moves_every_place(tmp_path, monkeypatch):
     files = ("rust-toolchain.toml", "crates/ebpf/rust-toolchain.toml",
-             "build.rs", "mise.toml", "scripts/package-tarball.py",
-             "packaging/portable/README.md")
+             "build.rs", "mise.toml", "scripts/package.py",
+             "packaging/runtime/SOURCES.md")
     copy(files, tmp_path)
     old = re.search(r'"(.*)"', (tmp_path / files[0]).read_text())[1]
     tool = load("set-toolchain")
@@ -77,7 +77,7 @@ def test_set_toolchain_moves_every_place(tmp_path, monkeypatch):
     for rel in files[-2:]:
         for new in ("9.8.7", "1.9.9", "99.1.0", "b" * 40):
             assert new in text[rel], (rel, new)
-    assert "a" * 40 in text["packaging/portable/README.md"]
+    assert "a" * 40 in text["packaging/runtime/SOURCES.md"]
 
 
 def test_kernel_row_takes_only_what_stays():

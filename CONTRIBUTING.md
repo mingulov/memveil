@@ -24,8 +24,8 @@ cargo fmt --all --check && cargo clippy --workspace --locked --all-targets -- -D
 
 CI does the same in five jobs (`.github/workflows/ci.yml`). `build`
 makes the static program as a release does. `tests` runs the Rust
-tests, for the static target. `packages` runs the tests of the
-packages and the Python tests on the program of `build`. `probes` and
+tests, for the static target. `packages` packs the program of
+`build`, installs it on six distributions and runs the Python tests. `probes` and
 `numbers` boot virtual machines, see below. After a merge the jobs run
 again only if `main` has other files than the pull request had.
 
@@ -34,9 +34,8 @@ The Python tests start
 `MEMVEIL_BIN` names, as a normal user, and need
 `python3-pytest`, `python3-jsonschema`, `python3-yaml`,
 `strace` and a C compiler. The ones under
-`tests/package` need the bundle that
-`cargo test --locked -p memveil-package-tests` leaves in
-`target/package-test`. A test that cannot run fails: no test is
+`tests/package` need the static program and the packaging
+tools. A test that cannot run fails: no test is
 skipped. See [build](docs/build.md) for the tools and
 why `RUSTC` is pinned.
 

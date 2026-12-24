@@ -33,14 +33,6 @@ LAST_PUBLISHED = "0.6.1"
 
 # Copies of the tree's own version.
 VERSION_COPIES = (
-    ("THIRD-PARTY-NOTICES.md",
-     r"# Third-party notices \(memveil (" + VERSION + r")\)"),
-    ("docs/build.md",
-     r"dist/memveil-(" + VERSION + r")"),
-    ("docs/install.md",
-     r"dist/memveil-(" + VERSION + r")"),
-    ("packaging/rpm/memveil.spec",
-     r"dist/memveil-(" + VERSION + r")"),
     # Test and assertion copies: the 0.2.0 bump left
     # these stale while the gate stayed green, so they
     # are pinned here like every other literal copy.
@@ -74,12 +66,6 @@ VERSION_COPIES = (
      r"- engine: memveil-(" + VERSION + r")"),
     ("tests/golden/report-mapping.md",
      r"- engine: memveil-(" + VERSION + r")"),
-)
-
-# The tree's version as RPM and DEB carry it: ~SUFFIX.
-PACKAGE_COPIES = (
-    ("packaging/rpm/memveil.spec",
-     r"^Version:\s+(" + VERSION + r")\s*$"),
 )
 
 # Copies naming what people can download today.
@@ -142,25 +128,13 @@ PUBLISHED_COPIES = (
 # TOML copies of the product version: (relative path,
 # dotted key path into the parsed document).
 VERSION_TOML = (
-    ("crates/release-entry/Cargo.toml",
-     ("package", "version")),
-    ("crates/remap-flags/Cargo.toml",
-     ("package", "version")),
     ("Cargo.toml",
      ("dev-dependencies", "memveil", "version")),
-    ("crates/package-tests/Cargo.toml",
-     ("dev-dependencies", "memveil-release-entry", "version")),
-    ("Cargo.toml",
-     ("dev-dependencies", "memveil-remap-flags", "version")),
-    ("Cargo.toml",
-     ("build-dependencies", "memveil-remap-flags", "version")),
 )
 
 # Cargo.lock [[package]] entries tracking the product
 # version (the 0.0.0 workspace members are not copies).
-VERSION_LOCK_CRATES = (
-    "memveil", "memveil-release-entry", "memveil-remap-flags",
-)
+VERSION_LOCK_CRATES = ("memveil",)
 
 
 def version_forms():
@@ -206,7 +180,6 @@ def version_copies():
     if not re.fullmatch(VERSION, truth or "") or "~" in truth:
         return ["Cargo.toml [package] version %r is not X.Y.Z"
                 " or X.Y.Z-SUFFIX" % (truth,)]
-    package = truth.replace("-", "~", 1)
     published = LAST_PUBLISHED if "-" in truth else truth
     for rel, keys in VERSION_TOML:
         with open(os.path.join(ROOT, rel), "rb") as handle:
@@ -228,7 +201,6 @@ def version_copies():
             errors.append("Cargo.lock %s is %r, want %s"
                           % (name, locked.get(name), truth))
     for copies, want in ((VERSION_COPIES, truth),
-                         (PACKAGE_COPIES, package),
                          (PUBLISHED_COPIES, published)):
         for rel, pattern in copies:
             with open(os.path.join(ROOT, rel),
@@ -248,19 +220,4 @@ def version_copies():
                             truth, published)
     errors += release_heads("CHANGELOG.md", "Changelog",
                             "Unreleased", truth, published)
-    # The spec changelog is newest-first: only its head
-    # entry tracks the product version; older entries are
-    # history and stay frozen.
-    with open(os.path.join(ROOT, "packaging", "rpm",
-                           "memveil.spec"),
-              encoding="utf-8") as handle:
-        _head, _sep, tail = handle.read().partition(
-            "%changelog")
-    match = re.search(r"^\* .* - (" + VERSION + r")-1\s*$",
-                      tail, re.MULTILINE)
-    if match is None:
-        errors.append("memveil.spec: no %changelog head entry")
-    elif match.group(1) != package:
-        errors.append("memveil.spec %%changelog head is %s, "
-                      "want %s" % (match.group(1), package))
     return errors

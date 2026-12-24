@@ -11,11 +11,9 @@ separate host/shared runtime dependency.
 - musl 1.2.5 notice: [upstream release sources](https://musl.libc.org/releases/).
   The Rust tree above also records the build and patches under
   `src/ci/docker/scripts/musl-toolchain.sh` and `src/ci/docker/host-x86_64/dist-x86_64-musl/Dockerfile`.
+  They hold the fixes for CVE-2026-6042 and CVE-2026-40200, which scanners name
+  for plain 1.2.5.
 - LLVM libunwind notice: [Rust's LLVM source pin](https://github.com/rust-lang/llvm-project/tree/0a5579eb649d3634a9c30ac873300cc2944fa070/libunwind).
 - GCC runtime/startup notices: GCC 9.4.0 startup objects in the Rust
   toolchain, covered by the included GPL-3.0 and Runtime Library Exception
   texts. [GCC 9.4.0 source](https://gcc.gnu.org/releases.html).
-
-The bundle root contains MemVeil's own license texts and a record of the
-source revision and runtime dependency notices. The bare executable
-release asset is byte-identical to the executable inside that bundle.

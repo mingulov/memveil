@@ -924,7 +924,7 @@ pub fn assess_doctor(opts: &DoctorOptions) -> DoctorReport2 {
     } else {
         String::new()
     };
-    out.example = find_example(&opts.profiles_dir);
+    out.example = std::env::current_exe().map_or_else(|_| String::new(), |exe| find_example(&exe));
     out.program = typed_program();
     if opts.has_profile {
         // Every row judges the named document, so the report names it too.
@@ -1796,14 +1796,14 @@ fn translate_signal(code: &str) -> Option<String> {
     None
 }
 
-/// The worked example beside the profiles: in the archive, else as the
-/// packages install it. "" when there is none, or when its path could not
-/// be pasted into a shell.
-fn find_example(profiles_dir: &str) -> String {
-    ["examples", "docs/examples"]
+/// The worked example of the archive or package this program is in. "" when
+/// there is none, or when its path could not be pasted into a shell.
+fn find_example(exe: &Path) -> String {
+    ["examples", "share/memveil/examples"]
         .iter()
         .filter_map(|dir| {
-            std::fs::canonicalize(format!("{profiles_dir}/../{dir}/real-capture")).ok()
+            let root = exe.parent()?.parent()?;
+            std::fs::canonicalize(root.join(dir).join("real-capture")).ok()
         })
         .filter_map(|path| path.into_os_string().into_string().ok())
         .find(|path| pasteable(path))
@@ -3592,19 +3592,15 @@ mod tests {
     fn example_is_found_in_the_archive_and_in_a_package() {
         let tmp = TestDir::create("memveil-example").expect("mkdtemp");
         let root = std::fs::canonicalize(tmp.path()).expect("root");
-        for tree in ["archive/examples", "usr/share/memveil/docs/examples"] {
-            let example = root.join(tree).join("real-capture");
+        for (top, tree) in [("archive", "examples"), ("usr", "share/memveil/examples")] {
+            let example = root.join(top).join(tree).join("real-capture");
             std::fs::create_dir_all(&example).expect("mkdir");
-            let base = root.join(tree.strip_suffix("examples").expect("tree"));
-            let base = base.to_str().expect("utf-8").trim_end_matches("docs/");
-            std::fs::create_dir_all(format!("{base}/profiles")).expect("mkdir");
             assert_eq!(
-                super::find_example(&format!("{base}/profiles")),
+                super::find_example(&root.join(top).join("bin/memveil")),
                 example.to_str().expect("utf-8")
             );
         }
-        assert_eq!(super::find_example(built_in_profiles::DIR), "");
-        assert_eq!(super::find_example(&format!("{}/none", tmp.as_str())), "");
+        assert_eq!(super::find_example(&root.join("memveil")), "");
     }
 
     #[test]

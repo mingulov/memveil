@@ -3,8 +3,9 @@
 """The release rules the workflow applies, as testable commands.
 
     release-rules.py check-assets VERSION DIR
-        DIR holds exactly the six release files and SHA256SUMS
-        names the other five with their real hashes.
+        DIR holds exactly the six release files, with or without
+        their attestation, and SHA256SUMS names the other five with
+        their real hashes.
     release-rules.py prerelease TAG
         Print true for vX.Y.Z-SUFFIX and false for vX.Y.Z.
     release-rules.py program-hash [PROGRAM]
@@ -28,6 +29,7 @@ import sys
 TAG = re.compile(r"v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?")
 HASH_LINE = re.compile(r"program-sha256: ([0-9a-f]{64})")
 LINK = re.compile(r"\]\((?![a-z][a-z0-9+.-]*:)([^)\s]+)")
+ATTESTATION = "memveil.attestation.json"
 SUMS_LINE = re.compile(r"([0-9a-f]{64})  ([^/\s]+)")
 
 
@@ -45,13 +47,12 @@ def asset_patterns(version):
 
     GitHub turns "~" in a file name into ".", so the packages
     carry a pre-release version with "." in their file names.
-    The RPM name may carry the distribution it was built on.
     """
     static = re.escape("memveil-%s-linux-x86_64-musl" % version)
     package = re.escape(version.replace("-", ".", 1))
     return (static, static + r"\.tar\.gz",
             "memveil_" + package + r"-1_amd64\.deb",
-            "memveil-" + package + r"-1(\.[a-z0-9]+)?\.x86_64\.rpm",
+            "memveil-" + package + r"-1\.x86_64\.rpm",
             r"memveil\.spdx\.json", "SHA256SUMS")
 
 
@@ -66,6 +67,9 @@ def check_assets(version, directory):
         if os.path.islink(path) or not os.path.isfile(path):
             refuse("not a regular file: " + found[0])
         left.remove(found[0])
+    if ATTESTATION in left:
+        left.remove(ATTESTATION)
+        names.remove(ATTESTATION)
     if left:
         refuse("not a release file: " + ", ".join(left))
     listed = {}

@@ -1,9 +1,11 @@
 Package: memveil
-Version: @UPSTREAM@-1
+Version: @VERSION@-1
 Section: utils
 Priority: optional
 Architecture: amd64
+Installed-Size: @SIZE@
 Maintainer: Denis Mingulov <denis@mingulov.com>
+Homepage: https://github.com/mingulov/memveil
 Description: guest-side memory sharing and I/O tracing for x86-64 Linux
  MemVeil helps investigate which I/O paths a Linux guest uses to
  share memory, how long mappings last and how much data the CPU
@@ -13,11 +15,3 @@ Description: guest-side memory sharing and I/O tracing for x86-64 Linux
  Start with: sudo memveil shared. It shows what memory the host can
  read. The total needs an AMD SEV-SNP guest that is not on Hyper-V.
  MemVeil trusts the guest kernel and cannot show what the host read.
- .
- Third-party binary package: built outside the archive from the
- MemVeil sources with the pinned Rust toolchain. Installed
- runs need no flags or environment: profiles resolve from
- the installed share dir.
-X-Memveil-Revision: @REVISION@
-X-Memveil-Cargo-Lock: @CARGO_LOCK@
-X-Memveil-Build-Tools: @BUILD_TOOLS@
