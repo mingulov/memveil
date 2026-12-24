@@ -770,7 +770,9 @@ impl<
             self.note_unpaired_mapping();
             // An explicit failure is an independent fact: it
             // counts even though it opens no lifetime.
-            if !ev.map_result.success {
+            if ev.map_result.success {
+                self.unlinked_maps += 1;
+            } else {
                 self.failed =
                     checked_add(self.failed, 1).map_err(|e| MappingError::new(e.message))?;
             }
@@ -830,8 +832,7 @@ impl<
                 Err(_) => acc.mapped_overflow = true,
             }
         }
-        // A DMA call without an attempt never had a device: its rows stay.
-        self.unlinked_maps += usize::from(!has_dev && self.level == Some(MappingLevel::Bounce));
+        self.unlinked_maps += usize::from(!has_dev);
         if self.live.len() >= ACTIVE_N {
             self.refused_active += 1;
             self.invalidate_live("Active mapping table exhausted");
@@ -1421,6 +1422,7 @@ impl<
         let Some(threshold) = self.lifetime_threshold else {
             return Ok(());
         };
+        let first = rows.len();
         let unresolved = self
             .allocations
             .checked_sub(self.completed)
@@ -1495,6 +1497,7 @@ impl<
             ));
         }
         self.append_extent_tail(rows, threshold, &cohort, &coverage, unresolved)?;
+        self.name_level(&mut rows[first..]);
         Ok(())
     }
 
@@ -2790,6 +2793,55 @@ mod tests {
             peak.notes
         );
         assert!(t.limitations().iter().any(|n| n.contains("pre-window")));
+    }
+
+    #[test]
+    fn unpaired_bounce_release_beside_dma_releases_withholds_live() {
+        // Unpaired DMA releases explain the producer claim. An
+        // unpaired bounce release does not: its mapping stays open.
+        let unpaired = |hook: &str, seq: u64| {
+            let mut ev = base("unmap", seq, 200 + seq);
+            ev.source_hook = hook.to_string();
+            ev.source_correlation = "unpaired".to_string();
+            ev
+        };
+        let mut t: MappingTracker = MappingTracker::new();
+        t.set_relation_split(true);
+        t.set_level(Some(MappingLevel::Bounce));
+        t.consume(&map("op1", true, "m1", 4096, 100, 1)).unwrap();
+        t.consume(&unpaired("fentry:dma_unmap_phys", 2)).unwrap();
+        assert!(t.releases_explain_mapping_claim());
+        let rows = t.metrics("w", false).unwrap();
+        assert_eq!(global(&rows, "live_observed_allocation_bytes").value, 4096);
+        t.consume(&unpaired("fentry:__swiotlb_tbl_unmap_single", 3))
+            .unwrap();
+        t.consume(&unpaired("fentry:dma_unmap_phys", 4)).unwrap();
+        assert!(!t.releases_explain_mapping_claim());
+        let rows = t.metrics("w", false).unwrap();
+        for name in [
+            "live_observed_allocation_bytes",
+            "peak_live_observed_allocation_bytes",
+            "open_mappings",
+        ] {
+            assert!(!global(&rows, name).has_value, "{name}");
+        }
+    }
+
+    #[test]
+    fn an_unpaired_bounce_success_is_no_zero_of_a_device() {
+        let mut t: MappingTracker = MappingTracker::new();
+        t.consume(&attempt("op1", "d1", 1)).unwrap();
+        t.consume(&map("op1", true, "m1", 4096, 100, 2)).unwrap();
+        let count = |t: &MappingTracker| {
+            let rows = t.metrics("w", false).unwrap();
+            let m = find(&rows, "successful_allocations", "d1");
+            (m.has_value.then_some(m.value), m.notes.clone())
+        };
+        assert_eq!(count(&t).0, Some(1));
+        let mut loose = map("op2", true, "", 4096, 100, 3);
+        loose.source_correlation = "unpaired".to_string();
+        t.consume(&loose).unwrap();
+        assert_eq!(count(&t), (None, MAPS_NOT_LINKED.to_string()));
     }
 
     #[test]

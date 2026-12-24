@@ -100,7 +100,7 @@ impl<'a> View<'a> {
         };
         let overlaps = a.detail_gap_overlap();
         let mut out = format!(
-            "{{\"format\":\"activity-v1\",\"basis\":\"retained-events\",\"synthetic\":{},\"integrity\":\"{}\",\"commitment_verified\":{},\"finalized\":{},\"detail\":\"{}\",\"detail_loss\":{},\"terminal\":\"{}\",\"peak_attempt_bin\":{},\"peak_copy_bin\":{},\"active_attempt_bins\":{},\"unlocated_detail_gaps\":{},\"shortest_90pct_retained_span\":{{\"attempts\":{},\"executed_copy_bytes\":{}}},\"totals\":{{{}}},\"bins\":[",
+            "{{\"format\":\"activity-v1\",\"basis\":\"retained-events\",\"synthetic\":{},\"integrity\":\"{}\",\"commitment_verified\":{},\"finalized\":{},\"detail\":\"{}\",\"detail_loss\":{},\"terminal\":\"{}\",\"peak_attempt_bin\":{},\"peak_copy_bin\":{},\"active_attempt_bins\":{},\"unlocated_detail_gaps\":{},\"map_level\":{},\"shortest_90pct_retained_span\":{{\"attempts\":{},\"executed_copy_bytes\":{}}},\"totals\":{{{}}},\"bins\":[",
             s.synthetic,
             self.integrity(),
             self.capture.commitment_verified,
@@ -112,6 +112,11 @@ impl<'a> View<'a> {
             opt(a.peak(|b| b.inbound + b.outbound)),
             active,
             a.unlocated_detail_gaps,
+            match a.map_level() {
+                Some(MappingLevel::Bounce) => "\"bounce\"",
+                Some(MappingLevel::DmaApi) => "\"dma-api\"",
+                None => "null",
+            },
             self.concentration_json(Family::Attempts),
             self.concentration_json(Family::ExecutedCopy),
             self.json_values(&a.total)
@@ -217,7 +222,7 @@ impl<'a> View<'a> {
             .unwrap();
         }
         out.push_str("Counts are retained records, not hardware totals. A zero is no retained observation in this bin; - means the source was not measured. Gap markers do not locate the events that were missed. Peak ties select the earliest bin.\n");
-        if a.level == Some(MappingLevel::DmaApi) {
+        if a.map_level() == Some(MappingLevel::DmaApi) {
             out.push_str("Maps are DMA API mappings, not bounce allocations.\n");
         }
         if let Some(pool) = pool {
