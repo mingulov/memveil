@@ -259,6 +259,15 @@ impl RecoveryFiles {
         Ok(fd)
     }
 
+    fn has_no_checkpoint(&self) -> bool {
+        // SAFETY: a zeroed stat and a literal outlive the call; live fd.
+        let mut st: libc::stat = unsafe { std::mem::zeroed() };
+        let name = c"checkpoint.json".as_ptr();
+        // SAFETY: as above.
+        let rc = unsafe { libc::fstatat(self.directory, name, &mut st, libc::AT_SYMLINK_NOFOLLOW) };
+        rc != 0 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ENOENT)
+    }
+
     /// Pin the capture directory and both members.
     pub fn open(&mut self, path: &str) -> Result<(), CaptureError> {
         self.open_os(OsStr::new(path))
@@ -283,6 +292,12 @@ impl RecoveryFiles {
         // SAFETY: pure id query.
         let euid = unsafe { libc::geteuid() as u64 };
         if self.directory_ids[4] != euid {
+            // Any directory can be named here, so say first that it is none.
+            if self.has_no_checkpoint() {
+                return Err(CaptureError::new(
+                    "checkpoint.json: cannot open regular capture file".to_string(),
+                ));
+            }
             return Err(CaptureError::new(
                 "capture directory not owned by reader".to_string(),
             ));

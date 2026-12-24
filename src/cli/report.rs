@@ -283,9 +283,43 @@ fn is_scrub_sep(b: u8) -> bool {
     b == 0x20 || b == 0x09 || b == 0x0a || b == 0x0d
 }
 
+/// Whether a word is a path of the system, which names nothing of the user.
+fn is_system_path(word: &[u8]) -> bool {
+    let Ok(word) = std::str::from_utf8(word) else {
+        return false;
+    };
+    let path = word.trim_start_matches(['(', '[', '"', '\'', '`']);
+    let mut parts = path.split('/');
+    if parts.next() != Some("") {
+        return false;
+    }
+    let top = parts.next().unwrap_or_default();
+    // A user can have files below these.
+    let own = match top {
+        "sys" => &[][..],
+        "proc" => &["root", "cwd", "fd", "map_files", "task"],
+        "dev" => &["shm", "fd", "mqueue"],
+        "usr" => &["home", "local"],
+        _ => return false,
+    };
+    let mut rest = parts.peekable();
+    rest.peek().is_some_and(|part| !part.is_empty())
+        && !path.contains(":/")
+        && rest.all(|part| part != ".." && !own.contains(&part))
+}
+
+/// Whether the next word goes on with a path that has a space in it.
+fn next_is_a_part(rest: &[u8]) -> bool {
+    let next = rest
+        .split(|&b| is_scrub_sep(b))
+        .find(|word| !word.is_empty());
+    next.is_some_and(|word| word[0] != b'/' && word.contains(&b'/'))
+}
+
 /// Drop directory components from stderr diagnostics.
 ///
-/// Every whitespace-delimited token keeps only the bytes after
+/// Paths below `/sys`, `/proc`, `/dev` and `/usr` stay whole. Every other
+/// whitespace-delimited token keeps only the bytes after
 /// its last slash, so loader messages, refused paths, and echoed
 /// arguments cannot smuggle home directories or machine layout
 /// into logs. Basenames survive as operational identifiers.
@@ -308,6 +342,10 @@ pub fn scrub_paths(text: &str) -> String {
         let start = i;
         while i < raw.len() && !is_scrub_sep(raw[i]) {
             i += 1;
+        }
+        if is_system_path(&raw[start..i]) && !next_is_a_part(&raw[i..]) {
+            out.extend_from_slice(&raw[start..i]);
+            continue;
         }
         let mut has_slash = false;
         let mut cut = start;
@@ -2731,6 +2769,33 @@ mod tests {
         assert_eq!(scrub_paths(""), "");
         assert_eq!(scrub_paths("/"), "");
         assert_eq!(scrub_paths("reads/writes"), "writes");
+    }
+
+    #[test]
+    fn paths_of_the_system_stay_whole_and_no_others() {
+        for whole in [
+            "tracefs not mounted at /sys/kernel/tracing (no tracefs entry in /proc/mounts)",
+            "cannot open /dev/sev-guest: denied",
+            "see \"/usr/share/doc/memveil\", /proc/sys/kernel/kptr_restrict.",
+        ] {
+            assert_eq!(scrub_paths(whole), whole);
+        }
+        for (said, want) in [
+            ("open /sys/../home/alice/x", "open x"),
+            ("open /proc/1/root/home/alice/x", "open x"),
+            ("open /proc/self/cwd/alice/x", "open x"),
+            ("open /dev/shm/alice/x", "open x"),
+            ("open /usr/home/alice/x", "open x"),
+            ("open /usr/local/alice/x", "open x"),
+            ("open /sysadmin/alice/x", "open x"),
+            ("open /home/alice/sys/x", "open x"),
+            ("open /usr/my dir/alice/x", "open x"),
+            ("open /dev/x:/home/alice/x", "open x"),
+            ("open --log=/sys/x", "open x"),
+            ("open /home/alice /sys/x", "open /sys/x"),
+        ] {
+            assert_eq!(scrub_paths(said), want, "{said}");
+        }
     }
 
     #[test]

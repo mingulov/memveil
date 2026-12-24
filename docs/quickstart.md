@@ -104,7 +104,7 @@ identity variables, or a `cannot restore capture
 ownership` warning on stderr), hand the capture to your
 user before the unprivileged replay below:
 
-    sudo cp -r /tmp/cap1 ~/cap1 && sudo chown -R $USER ~/cap1
+    sudo tar -C /tmp -c cap1 | tar -C ~ -x
     chmod 700 ~/cap1 && chmod 600 ~/cap1/*
 
 An idle machine usually records zero attempts with complete

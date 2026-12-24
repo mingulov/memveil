@@ -4,7 +4,7 @@
 use crate::analysis::exposure_compare::{ExtractedSide, extract_side_from_open_files};
 use crate::capture::reader::{DEFAULT_MAX_EVENTS_BYTES, DEFAULT_MAX_SESSION_BYTES};
 use crate::cli::compare::{DeclaredWork, ReferenceBinding, json_escape, run_compare_bound};
-use crate::cli::report::{sanitize_diagnostic, write_stderr};
+use crate::cli::report::{sanitize_diagnostic, write_stderr, write_stderr_trusted};
 use crate::model::exposure::is_opaque_id;
 use crate::platform::policy_reader::{Json, parse_decimal_u64, parse_json};
 use crate::platform::stdout::write_stdout;
@@ -436,7 +436,7 @@ pub fn run_profile_os(raw: &[OsString]) -> i64 {
     }
     let Some(mode @ ("save" | "compare")) = args.first().map(String::as_str) else {
         let code = fail("expected save or compare");
-        return if write_stderr(&profile_usage()).is_err() {
+        return if write_stderr_trusted(&profile_usage()).is_err() {
             1
         } else {
             code

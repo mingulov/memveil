@@ -64,6 +64,10 @@
 - **Clearer refusals.** An unknown command is named before the usage text.
   `memveil shared --output` refuses with a `code:` and a `fix:` line, as `record`
   does. The refusal of an ordinary 0.6.0 recording says that 0.6.0 reads it.
+- **No advice that breaks a system.** `report` and `top` on a directory that is
+  no recording, such as `/etc`, advised to take over its ownership. They now say
+  that it is no recording, and never advise that again. Paths
+  such as `/sys/kernel/tracing` are printed whole in the messages of `shared`.
 - **CI checks the numbers.** On two kernels the packaged program records traffic
   of known size, and its totals and list sizes must equal the kernel's own.
 - **An unknown share of a device is not 0.** The rows of one device said

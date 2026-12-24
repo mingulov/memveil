@@ -82,7 +82,7 @@ pub fn read_remedy(cause: &str) -> Option<&'static str> {
             Some("pass a capture directory (a directory holding session.json and events.ndjson)")
         }
         "capture directory not owned by reader" => Some(
-            "take ownership as the reading user (for example: sudo chown -R $(id -u):$(id -g) DIR)",
+            "this recording was cut off: read it as its owner, or read a copy that belongs to you",
         ),
         "not a memveil capture: expected session.json/events.ndjson" => {
             Some("pass a capture directory (session.json and events.ndjson)")
@@ -99,7 +99,7 @@ pub fn read_remedy(cause: &str) -> Option<&'static str> {
         _ => {
             if cause.ends_with(": not owned by reader") {
                 Some(
-                    "take ownership as the reading user (for example: sudo chown -R $(id -u):$(id -g) DIR)",
+                    "this recording was cut off: read it as its owner, or read a copy that belongs to you",
                 )
             } else if cause.ends_with(": member is a symlink") {
                 Some("replace the symlinked capture member with a regular file")
@@ -2837,15 +2837,15 @@ mod tests {
             ),
             (
                 "capture directory not owned by reader",
-                "take ownership as the reading user (for example: sudo chown -R $(id -u):$(id -g) DIR)",
+                "this recording was cut off: read it as its owner, or read a copy that belongs to you",
             ),
             (
                 "checkpoint.json: not owned by reader",
-                "take ownership as the reading user (for example: sudo chown -R $(id -u):$(id -g) DIR)",
+                "this recording was cut off: read it as its owner, or read a copy that belongs to you",
             ),
             (
                 "events.ndjson: not owned by reader",
-                "take ownership as the reading user (for example: sudo chown -R $(id -u):$(id -g) DIR)",
+                "this recording was cut off: read it as its owner, or read a copy that belongs to you",
             ),
             (
                 "checkpoint.json: member is a symlink",
