@@ -364,21 +364,9 @@ fn rpm_payload_mirrors_repo() {
 }
 
 #[test]
+#[ignore = "installs on this machine: CI runs it by name"]
 fn rpm_install_doctor_uninstall_smoke() {
-    match j::journey_gate(
-        "rpm",
-        h::tool_present("rpm"),
-        j::have_passwordless_sudo(),
-        j::journey_setting().as_deref(),
-    )
-    .unwrap_or_else(|reason| panic!("{reason}"))
-    {
-        j::JourneyGate::Proceed => {}
-        j::JourneyGate::Skip(reason) => {
-            eprintln!("skip: {reason}");
-            return;
-        }
-    }
+    j::need_install_tools("rpm");
     let rpm = h::ensure_rpm();
     let version = h::engine_version();
     let probe = h::run("rpm", &["-q", "memveil"], None);
@@ -461,14 +449,9 @@ fn fedora_image_ready() -> bool {
 #[test]
 fn rpm_fedora_journey() {
     need_rpm();
-    // A container leaves this machine as it is, so it needs no opt-in.
-    if j::journey_setting().as_deref() == Some("0") {
-        return;
-    }
     assert!(
         docker_usable() && fedora_image_ready(),
-        "needs docker and {FEDORA_IMAGE}; {}=0 leaves this test out",
-        j::JOURNEY_ENV
+        "needs docker and {FEDORA_IMAGE}"
     );
     let rpm = h::ensure_rpm();
     let script = h::scripts_dir().join("rpm-journey.sh");
