@@ -1,16 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Pinned artifact files: snapshots, root joining, ownership repair.
+//! Artifact files: root joining, ownership repair.
 //!
-//! Collection resolves the bridge pathname once, pins it behind
-//! one open file description, and hashes through the pin's
-//! /proc/self/fd/N alias. Captures finalized by a root run are handed back to the
+//! Captures finalized by a root run are handed back to the
 //! invoking user through retained descriptors with dev/inode
 //! continuity. Helpers return explicit owned results and never
 //! write diagnostics; callers render those.
 
-use super::hash::sha256_hex;
-use super::narrow::MAX_NARROW_OBJECT_BYTES;
-use super::reader::{geteuid_live, read_host_file};
+use super::reader::geteuid_live;
 
 /// Join an evidence root with an absolute member path.
 pub fn join_root(root: &str, path: &str) -> String {
@@ -18,99 +14,6 @@ pub fn join_root(root: &str, path: &str) -> String {
         return path.to_string();
     }
     format!("{root}{path}")
-}
-
-/// One pinned bridge file: the hashed bytes are the loaded bytes.
-///
-/// The resolved pathname opens once with O_RDONLY and
-/// stays open; the loader and the admission hash both
-/// name that same open file description through
-/// /proc/self/fd/N, so a pathname swap after
-/// resolution changes neither. The pin defeats
-/// rename and symlink swaps, not in-place writes to
-/// the pinned inode itself; the threat assumption is
-/// unchanged. `sha` is the bare hex sha256 of the
-/// pinned bytes, "" when the bridge is uncheckable;
-/// `load_path` is the fd alias when pinned, else
-/// the plain pathname for the loader's own failure.
-/// Hold the snapshot until the load it guards
-/// completes; dropping it closes the fd.
-#[derive(Debug)]
-pub struct BridgeSnapshot {
-    /// The pinned fd, or -1 when degraded.
-    pub fd: i32,
-    /// The fd alias when pinned, else the plain pathname.
-    pub load_path: String,
-    /// The hex sha256 of the pinned bytes, or "".
-    pub sha: String,
-}
-
-impl BridgeSnapshot {
-    fn empty() -> Self {
-        Self {
-            fd: -1,
-            load_path: String::new(),
-            sha: String::new(),
-        }
-    }
-}
-
-impl Drop for BridgeSnapshot {
-    fn drop(&mut self) {
-        if self.fd >= 0 {
-            // SAFETY: pinned fd, closed once here.
-            unsafe {
-                libc::close(self.fd);
-            }
-        }
-    }
-}
-
-/// Pin one bridge file for hashing and loading.
-///
-/// Opens `path` O_RDONLY (following a final symlink
-/// once, at open) and hashes the open description
-/// through its /proc/self/fd/N alias; the loader
-/// receives the same alias. When the open or the
-/// alias read fails, the snapshot degrades to the
-/// plain pathname with an empty hash: admission
-/// cannot bind and the loader reports its own
-/// failure, exactly as before. Never fails.
-pub fn open_bridge_snapshot(path: &str) -> BridgeSnapshot {
-    let mut snap = BridgeSnapshot::empty();
-    if path.is_empty() {
-        return snap;
-    }
-    let cpath = to_cstr(path);
-    // SAFETY: NUL-terminated path with AT_FDCWD.
-    let fd = unsafe {
-        libc::openat(
-            libc::AT_FDCWD,
-            cpath.as_ptr().cast::<libc::c_char>(),
-            libc::O_RDONLY,
-            0 as libc::c_uint,
-        )
-    };
-    if fd < 0 {
-        snap.load_path = path.to_string();
-        return snap;
-    }
-    let alias = format!("/proc/self/fd/{fd}");
-    match read_host_file(&alias, "bridge", MAX_NARROW_OBJECT_BYTES) {
-        Ok(raw) => {
-            snap.sha = sha256_hex(&raw);
-            snap.fd = fd;
-            snap.load_path = alias;
-        }
-        Err(_) => {
-            // SAFETY: just-opened fd, closed once here.
-            unsafe {
-                libc::close(fd);
-            }
-            snap.load_path = path.to_string();
-        }
-    }
-    snap
 }
 
 /// Parse a SUDO_UID/SUDO_GID value, or -1 when insane.
@@ -497,11 +400,10 @@ pub fn restore_capture_ownership(output: &str, want: &[u64]) -> OwnershipRepair 
 #[cfg(test)]
 mod tests {
     use super::{
-        join_root, open_bridge_snapshot, own_child_ok, own_fd_matches, own_fd_uid,
-        own_fstat_devino, own_fstat_ids, parse_sudo_id, restore_capture_ownership,
+        join_root, own_child_ok, own_fd_matches, own_fd_uid, own_fstat_devino, own_fstat_ids,
+        parse_sudo_id, restore_capture_ownership,
     };
-    use crate::platform::hash::sha256_hex;
-    use crate::platform::reader::{geteuid_live, read_host_file};
+    use crate::platform::reader::geteuid_live;
     use crate::platform::test_support::TestDir;
 
     #[test]
@@ -522,51 +424,6 @@ mod tests {
         assert_eq!(parse_sudo_id("-1"), -1);
         assert_eq!(parse_sudo_id("00001"), 1);
         assert_eq!(parse_sudo_id(" 1"), -1);
-    }
-
-    #[test]
-    fn snapshot_missing_degrades() {
-        let snap = open_bridge_snapshot("/nonexistent/memveil-bridge.so.1");
-        assert_eq!(snap.sha, "");
-        assert_eq!(snap.load_path, "/nonexistent/memveil-bridge.so.1");
-    }
-
-    #[test]
-    fn snapshot_empty_path_stays_empty() {
-        let snap = open_bridge_snapshot("");
-        assert_eq!(snap.sha, "");
-        assert_eq!(snap.load_path, "");
-    }
-
-    #[test]
-    fn snapshot_directory_degrades() {
-        // A directory opens but never streams bytes, so the
-        // snapshot falls back to the plain pathname.
-        let tmp = TestDir::create("memveil-snap").expect("mkdtemp");
-        let snap = open_bridge_snapshot(tmp.as_str());
-        assert_eq!(snap.sha, "");
-        assert_eq!(snap.load_path, tmp.as_str());
-    }
-
-    #[test]
-    fn snapshot_survives_pathname_swap() {
-        // Snapshot P, then rename a replacement over P: the
-        // snapshot hash and load path must still see the
-        // original bytes while the pathname sees the swap.
-        let tmp = TestDir::create("memveil-snap").expect("mkdtemp");
-        let path = tmp.path().join("bridge.so");
-        let repl = tmp.path().join("replacement.so");
-        std::fs::write(&path, b"ORIGINAL-BRIDGE-BYTES\n").expect("write orig");
-        std::fs::write(&repl, b"SWAPPED-BRIDGE-BYTES\n").expect("write repl");
-        let spath = path.to_str().unwrap().to_string();
-        let snap = open_bridge_snapshot(&spath);
-        assert_ne!(snap.sha, "");
-        std::fs::rename(&repl, &path).expect("rename over");
-        let now = read_host_file(&spath, "bridge", 4096).expect("pathname reads");
-        assert_eq!(now, b"SWAPPED-BRIDGE-BYTES\n");
-        let pinned = read_host_file(&snap.load_path, "bridge", 4096).expect("alias reads");
-        assert_eq!(pinned, b"ORIGINAL-BRIDGE-BYTES\n");
-        assert_eq!(snap.sha, sha256_hex(&pinned));
     }
 
     #[test]

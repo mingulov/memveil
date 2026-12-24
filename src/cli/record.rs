@@ -2,7 +2,7 @@
 //! memveil record: admitted attempt capture, optional channels.
 //!
 //! `run_record` implements `record --duration SEC --max-events-bytes
-//! N --output DIR [--object PATH] [--bridge PATH] [--profile ID]
+//! N --output DIR [--object PATH] [--profile ID]
 //! [--capability IDS] [--lc-object PATH] [--cp-object PATH]
 //! [--device NAME] [--strict]` against
 //! the live host. `run_record_with` is the same flow against an
@@ -42,7 +42,7 @@ pub fn record_usage() -> String {
     concat!(
         "usage: memveil record --output DIR [--object PATH]\n",
         "       [--duration SEC] [--max-events-bytes N] [--observe-after-ms N]\n",
-        "       [--bridge PATH] [--profile ID|PATH]\n",
+        "       [--profile ID|PATH]\n",
         "       [--profiles-dir DIR] [--capability IDS]\n",
         "       [--lc-object PATH] [--cp-object PATH]\n",
         "       [--journal-object PATH] [--journal-callers]\n",
@@ -109,8 +109,6 @@ pub fn record_usage() -> String {
         "--strict exits 4 unless the record verdict is complete.\n",
         "\n",
         "artifact overrides (rarely needed):\n",
-        "--bridge only names a file whose hash the session\n",
-        "keeps: the statically linked loader reads none.\n",
         "Without --object, --lc-object, or --cp-object, each\n",
         "channel loads its embedded object bytes; explicit\n",
         "paths win verbatim.\n",
@@ -179,7 +177,6 @@ const RECORD_VALUE_FLAGS: &[&str] = &[
     "--observe-after-ms",
     "--output",
     "--object",
-    "--bridge",
     "--profile",
     "--profiles-dir",
     "--lc-object",
@@ -271,20 +268,6 @@ pub fn parse_record_args(args: &[String]) -> Result<RecordOptions, CliError> {
                 });
             }
             opts.object = args[i + 1].clone();
-            i += 2;
-        } else if tok == "--bridge" {
-            if i + 1 >= args.len() {
-                return Err(CliError {
-                    message: "--bridge needs a value".to_string(),
-                });
-            }
-            if args[i + 1].is_empty() {
-                return Err(CliError {
-                    message: "--bridge needs a value".to_string(),
-                });
-            }
-            opts.bridge = args[i + 1].clone();
-            opts.has_bridge = true;
             i += 2;
         } else if tok == "--profile" {
             if i + 1 >= args.len() {
@@ -527,8 +510,8 @@ fn record_done_line(end_reason: &str, outcome: &str, exit_code: i64) -> String {
 /// Run the record flow against explicit roots; return exit code.
 ///
 /// `root` is the evidence root ("" for the live host) and
-/// `profiles_dir` holds `manifest.txt`. Absent bridge
-/// and object paths fall back to the linked loader and
+/// `profiles_dir` holds `manifest.txt`. Absent object
+/// paths fall back to the
 /// embedded objects (explicit user input wins verbatim
 /// and is never root-joined). Refusals print one
 /// diagnostic and exit 3 before any BPF or output
@@ -653,7 +636,6 @@ mod tests {
         assert!(!opts.has_profiles_dir);
         assert_eq!(opts.duration_s, 60);
         assert_eq!(opts.max_events_bytes, 1073741824);
-        assert!(!opts.has_bridge);
         assert!(!opts.has_profile);
         assert_eq!(opts.device, "");
         assert!(!opts.has_device);
@@ -698,24 +680,20 @@ mod tests {
     }
 
     #[test]
-    fn record_args_bridge_profile_object() {
+    fn record_args_profile_object() {
         let opts = parse_record_args(&base(&[
-            "--bridge",
-            "br.so",
             "--profile",
             "prof",
             "--duration",
             "3600",
             "--strict",
         ]))
-        .expect("bridge/profile parse");
-        assert_eq!(opts.bridge, "br.so");
-        assert!(opts.has_bridge);
+        .expect("profile parses");
         assert_eq!(opts.profile, "prof");
         assert!(opts.has_profile);
         assert_eq!(opts.duration_s, 3600);
         assert!(opts.strict);
-        for flag in ["--object", "--bridge", "--profile", "--output"] {
+        for flag in ["--object", "--profile", "--output"] {
             let err = parse_record_args(&base(&[flag, ""])).expect_err("empty rejects");
             assert_eq!(err.message, format!("{flag} needs a value"));
         }
@@ -799,7 +777,6 @@ mod tests {
             "--duration=10s",
             "--max-events-bytes=131072",
             "--object=obj.o",
-            "--bridge=br.so",
             "--profile=prof",
             "--profiles-dir=qd",
             "--lc-object=lc.o",
@@ -813,8 +790,6 @@ mod tests {
         assert_eq!(opts.duration_s, 10);
         assert_eq!(opts.max_events_bytes, 131072);
         assert_eq!(opts.object, "obj.o");
-        assert_eq!(opts.bridge, "br.so");
-        assert!(opts.has_bridge);
         assert_eq!(opts.profile, "prof");
         assert!(opts.has_profile);
         assert_eq!(opts.profiles_dir, "qd");
@@ -1038,9 +1013,7 @@ mod tests {
         assert!(text.starts_with("usage: memveil record --output DIR [--object PATH]"));
         assert!(text.contains("[--object PATH]"));
         assert!(text.contains("embedded"));
-        assert!(text.contains("statically linked loader"));
         assert!(!text.contains("discover"));
-        assert!(!text.contains("LMB_NATIVE_LIB"));
         assert!(text.contains("--device NAME"));
         assert!(text.contains("literal"));
         assert!(text.contains("Example:"));

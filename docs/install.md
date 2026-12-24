@@ -151,7 +151,7 @@ build above, then on (or in) a Fedora target run install,
 `ldd` answering `not a dynamic executable`,
 zero-env `memveil record`, uninstall, and the residue check.
 Expected outputs are the ones inline above; every step
-must pass with no `--bridge`, `--object`, or
+must pass with no `--object` or
 `--profiles-dir` anywhere. Record the `.rpm` sha256 and the
 Fedora release with the result.
 

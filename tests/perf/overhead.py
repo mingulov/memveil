@@ -169,9 +169,6 @@ def snapshot_campaign(tmp, sub, ledger_name, validate_ledger):
                 REPO, "build", "bpf", "swiotlb_lifecycle.bpf.o")),
             ("cp_sha", os.path.join(
                 REPO, "build", "bpf", "swiotlb_copy.bpf.o")),
-            ("bridge_sha", os.path.join(
-                REPO, "build", "deps", "lmb", "lib",
-                "libbpf_mojo.so.1")),
             ("ko_sha", ORACLE_KO)):
         if identity[key] != sha_file(path):
             raise ValueError("guest artifact mismatch: " + key)
@@ -189,9 +186,6 @@ def snapshot_campaign(tmp, sub, ledger_name, validate_ledger):
                 "swiotlb_lifecycle-test.bpf.o")),
             ("cp_test_sha", os.path.join(
                 REPO, "build", "bpf", "swiotlb_copy-test.bpf.o")),
-            ("bridge_sha", os.path.join(
-                REPO, "build", "deps", "lmb", "lib",
-                "libbpf_mojo.so.1")),
             ("profile_sha", os.path.join(
                 REPO, "build", "vm", "gate-profile.json"))):
         if artifacts[key] != sha_file(path):

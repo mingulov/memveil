@@ -260,7 +260,7 @@ def execute(args):
     if not vng or not os.access('/dev/kvm', os.R_OK | os.W_OK):
         raise ValueError('owned unprivileged QEMU needs vng and writable /dev/kvm')
     harness = check_harness_versions(vng)
-    config = {key: str(getattr(args, key).resolve(strict=True)) for key in ('binary', 'object', 'bridge', 'profile')}
+    config = {key: str(getattr(args, key).resolve(strict=True)) for key in ('binary', 'object', 'profile')}
     config['shim'] = str((ROOT / 'build/shim/capture_faults.so').resolve(strict=True))
     if digest(config['binary']) != args.binary_sha256:
         raise ValueError('candidate executable hash mismatch')
@@ -406,7 +406,7 @@ def main():
         print('capture-durability: SKIP: needs MEMVEIL_VM_CAPTURE_FAILURES=1 and owned guest inputs')
         return 77
     parser = argparse.ArgumentParser(description=__doc__)
-    for name in ('binary', 'object', 'bridge', 'profile', 'kernel', 'kernel-config', 'modules', 'out'):
+    for name in ('binary', 'object', 'profile', 'kernel', 'kernel-config', 'modules', 'out'):
         parser.add_argument('--' + name, type=Path, required=True)
     parser.add_argument('--binary-sha256', required=True)
     parser.add_argument('--expected-release', required=True)

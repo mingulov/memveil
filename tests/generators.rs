@@ -47,7 +47,6 @@ const FROZEN_FLAGS: [(&str, &[&str]); 8] = [
     (
         "record",
         &[
-            "--bridge",
             "--capability",
             "--cp-object",
             "--device",
@@ -138,7 +137,6 @@ const FROZEN_FLAGS: [(&str, &[&str]); 8] = [
         "top",
         &[
             "--allow-partial",
-            "--bridge",
             "--capability",
             "--compare-at",
             "--cp-object",
@@ -170,7 +168,6 @@ const FROZEN_FLAGS: [(&str, &[&str]); 8] = [
     (
         "doctor",
         &[
-            "--bridge",
             "--capability",
             "--cp-object",
             "--help",

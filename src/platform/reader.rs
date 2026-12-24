@@ -274,12 +274,6 @@ pub fn geteuid_live() -> i64 {
     unsafe { libc::geteuid() as i64 }
 }
 
-/// Return the live real uid.
-pub fn getuid_live() -> i64 {
-    // SAFETY: pure id query.
-    unsafe { libc::getuid() as i64 }
-}
-
 /// Parse a meta.txt euid: decimal digits, 0..2**31-1.
 fn parse_euid(text: &str) -> Result<i64, EvidenceError> {
     if text.is_empty() {
@@ -1764,7 +1758,6 @@ mod tests {
         // SAFETY: pure id queries.
         unsafe {
             assert_eq!(geteuid_live(), libc::geteuid() as i64);
-            assert_eq!(getuid_live(), libc::getuid() as i64);
         }
     }
 

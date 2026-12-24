@@ -122,9 +122,8 @@ Implemented in `src/` with owning tests per feature:
   parsing and accounting are never moved into C or Python.
 - Explicit checked `u64` arithmetic helpers that fail
   closed instead of wrapping.
-- A statically linked Aya loader: offline commands work
-  with no bridge library, and `--bridge` names only a
-  file whose hash the session keeps.
+- A statically linked Aya loader: no command needs an
+  external library.
 - Atomic no-replace publication: if the target already
   exists the run refuses to overwrite it instead of
   replacing it.

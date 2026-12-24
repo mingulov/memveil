@@ -51,8 +51,6 @@ def guest_artifact_paths(sub, repo):
                                "swiotlb_copy-test.bpf.o"
                                if sub == "saturation"
                                else "swiotlb_copy.bpf.o"),
-        "bridge_sha": os.path.join(repo, "build", "deps", "lmb",
-                                   "lib", "libbpf_mojo.so.1"),
     }
     if sub != "bundle":
         table["consume_sha"] = os.path.join(

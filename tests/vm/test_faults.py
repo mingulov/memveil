@@ -14,7 +14,7 @@ not substitute: every scenario drives the real binary, real
 attach, and real rings.
 
 The guest runs the dev-tree record binary directly with
-the guest-matched profile and no bridge; it never invokes
+the guest-matched profile; it never invokes
 the dev consumer. The host measures the dev inputs
 (binary plus three channel objects plus profile), the
 locked guest kernel, and the pinned-guest oracle fixture

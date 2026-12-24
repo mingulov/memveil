@@ -16,10 +16,7 @@
 //! stays with the calling command. Argument parsing and
 //! presentation stay in the commands.
 //!
-//! Objects resolve explicitly or from the linked-in
-//! artifacts ("": the statically linked loader needs no
-//! bridge file, so an empty bridge is the normal case,
-//! not a refusal).
+//! An empty object path means the linked-in object.
 
 use super::buffers::NativeBuffers;
 use super::buffers::{BUFFERS_PROFILE_NOT_ADMITTED, BuffersScope, buffers_gate};
@@ -61,7 +58,7 @@ use crate::model::host::{HOST_PROFILE_NOT_ADMITTED, HostSelection};
 use crate::model::journal::{JOURNAL_PROFILE_NOT_ADMITTED, JournalSelection, select_journal};
 use crate::model::session::{EvidenceItem, GUEST_SOURCE_UNREAD, HYPERVISOR_ISOLATION};
 use crate::model::validate::check_opaque_id;
-use crate::platform::artifact_files::{join_root, open_bridge_snapshot, restore_capture_ownership};
+use crate::platform::artifact_files::{join_root, restore_capture_ownership};
 use crate::platform::btf::{read_btf_copy_fb, read_btf_maps, read_btf_maps_ring};
 use crate::platform::clock::{MonoClock, TimensOut, check_timens};
 use crate::platform::evidence::{
@@ -82,8 +79,8 @@ use crate::platform::profiles::{
     load_profiles, named_profile, select_attempt_hook, select_profile, tracing_gap,
     under_named_profile, verify_live_interfaces,
 };
-use crate::platform::reader::{open_evidence_reader, read_evidence, read_host_file, readlink_self};
-use crate::platform::runtime::{discover_bridge, discover_object, embedded_object, live_uids};
+use crate::platform::reader::{open_evidence_reader, read_evidence, read_host_file};
+use crate::platform::runtime::{discover_object, embedded_object};
 use crate::platform::signal::LiveSignalSource;
 use crate::platform::tracefs::{probe_tracefs, tracefs_translate};
 
@@ -124,10 +121,6 @@ pub struct RecordOptions {
     pub output: String,
     /// Explicit attempt object path.
     pub object: String,
-    /// Explicit bridge path.
-    pub bridge: String,
-    /// True when --bridge was passed.
-    pub has_bridge: bool,
     /// Explicit profile id or path.
     pub profile: String,
     /// True when --profile was passed.
@@ -174,8 +167,6 @@ impl Default for RecordOptions {
             max_events_bytes: DEFAULT_MAX_EVENTS_BYTES,
             output: String::new(),
             object: String::new(),
-            bridge: String::new(),
-            has_bridge: false,
             profile: String::new(),
             has_profile: false,
             profiles_dir: String::new(),
@@ -2170,17 +2161,6 @@ pub(crate) fn resolve_channel_object(path: &str, kind: &str) -> Result<Vec<u8>, 
     embedded_object(kind).map(|b| b.to_vec()).ok_or(())
 }
 
-/// Explicit --bridge verbatim, else zero-config discovery.
-///
-/// Thin delegate over discover_bridge: the ambient env
-/// value, live uids, and kernel-resolved executable path
-/// feed the pure order. Never argv[0], PATH, or the working directory.
-pub fn resolve_bridge(bridge: &str, has_bridge: bool) -> String {
-    let exe_path = readlink_self().unwrap_or_default();
-    let env_value = std::env::var("LMB_NATIVE_LIB").unwrap_or_default();
-    discover_bridge(bridge, has_bridge, &env_value, live_uids(), &exe_path)
-}
-
 /// Explicit object path verbatim, else the linked-in artifact.
 ///
 /// `kind` is attempt, lifecycle, or copy. An explicit
@@ -2479,7 +2459,6 @@ fn run_evidence(
     guest: &GuestInfo,
     no_timens: bool,
     loss: Option<&LossCheck>,
-    bridge: &LiveValue,
     armed: Option<&JournalArmed>,
 ) -> Vec<EvidenceItem> {
     let mut evidence = Vec::new();
@@ -2542,11 +2521,6 @@ fn run_evidence(
         &decision.measured_format,
     ));
     evidence.push(render_provenance("image.sha256", &decision.measured_image));
-    evidence.push(render_provenance("bridge.sha256", bridge));
-    evidence.push(value_item(
-        "bridge.abi".to_string(),
-        "abi-v1 (required)".to_string(),
-    ));
     if let Some(armed) = armed {
         push_journal_evidence(&mut evidence, &armed.profile_id, &armed.evidence);
         if let Some(text) = &armed.exercise {
@@ -2960,8 +2934,8 @@ fn journal_takes_ordinary_path(selection_attempts: bool, caps: &[String]) -> boo
 /// Run admission plus collection; return the raw outcome.
 ///
 /// `root` is the evidence root ("" for the live host) and
-/// `profiles_dir` holds `manifest.txt`. Absent bridge
-/// and object paths are discovered (explicit user input
+/// `profiles_dir` holds `manifest.txt`. Absent
+/// object paths are discovered (explicit user input
 /// wins verbatim and is never root-joined). Pre-run
 /// refusals return exit 3 with an empty end reason and
 /// the diagnostic unprefixed; the caller adds its verb
@@ -3255,27 +3229,6 @@ pub fn run_collector_with<W: WriterSource>(
     }
     if let Some(refusal) = check_record_budget(opts.max_events_bytes) {
         return refusal;
-    }
-    // The statically linked loader needs no bridge file:
-    // an empty bridge is the normal case, not a refusal.
-    // Its hash only reaches the provenance below; an
-    // unreadable file is marked uncheckable there.
-    let bridge = resolve_bridge(&opts.bridge, opts.has_bridge);
-    let bridge_sha = open_bridge_snapshot(&bridge).sha.clone();
-    let mut bridge_v = LiveValue {
-        state: String::new(),
-        value: String::new(),
-        detail: String::new(),
-    };
-    if !bridge_sha.is_empty() {
-        bridge_v.state = "value".to_string();
-        bridge_v.value = bridge_sha.clone();
-    } else if bridge.is_empty() {
-        bridge_v.state = "uncheckable".to_string();
-        bridge_v.detail = "no bridge file (statically linked loader)".to_string();
-    } else {
-        bridge_v.state = "uncheckable".to_string();
-        bridge_v.detail = "bridge unreadable".to_string();
     }
     let object_path = resolve_object(&opts.object);
     let lc_object = resolve_object(&opts.lc_object);
@@ -3614,7 +3567,6 @@ pub fn run_collector_with<W: WriterSource>(
         &env.guest,
         timens.ok && !timens.message.is_empty(),
         loss.as_ref(),
-        &bridge_v,
         journal_armed.as_ref(),
     );
     let mut kernel = AyaKernel::with_channels(
@@ -3855,18 +3807,12 @@ pub(crate) fn largest_mix_evidence() -> Vec<EvidenceItem> {
         },
         exercise: Some("seen".to_string()),
     };
-    let bridge = LiveValue {
-        state: String::new(),
-        value: String::new(),
-        detail: String::new(),
-    };
     run_evidence(
         &decision,
         "7.0.0",
         &guest,
         true,
         Some(&LossCheck::LowerBound),
-        &bridge,
         Some(&armed),
     )
 }
@@ -3877,7 +3823,7 @@ mod tests {
         ExtraChannel, RecordOptions, ScanDecision, attempt_loss_evidence, decide_record,
         is_load_errno_failure, journal_owned_module_stable, journal_takes_ordinary_path,
         lifetimes_pre_decision, lifetimes_runtime_decision, load_fail_channel, ownership_warning,
-        parse_requested_caps, refusal_fix, render_provenance, repair_warning_for, resolve_bridge,
+        parse_requested_caps, refusal_fix, render_provenance, repair_warning_for,
         resolve_channel_object, resolve_explicit_doc, resolve_object, run_collector_with,
         split_site, stamp_load_refusal_code,
     };
@@ -4920,8 +4866,10 @@ mod tests {
     }
 
     #[test]
-    fn resolve_bridge_explicit_verbatim() {
-        assert_eq!(resolve_bridge("/x/y.so", true), "/x/y.so");
+    fn a_new_recording_has_no_bridge_rows() {
+        let rows = super::largest_mix_evidence();
+        assert!(rows.iter().any(|row| row.source == "image.sha256"));
+        assert!(rows.iter().all(|row| !row.source.starts_with("bridge")));
     }
 
     #[test]
@@ -4998,8 +4946,6 @@ mod tests {
     fn run_opts() -> RecordOptions {
         RecordOptions {
             output: "/nonexistent-refusal/cap".to_string(),
-            bridge: "test-bridge".to_string(),
-            has_bridge: true,
             ..Default::default()
         }
     }
@@ -5019,19 +4965,14 @@ mod tests {
     }
 
     #[test]
-    fn service_run_no_bridge_proceeds() {
-        // The statically linked loader needs no bridge
-        // file: an empty bridge proceeds to evidence,
-        // which "" (live host) opens, then to profiles.
+    fn service_run_missing_profiles_refuse() {
+        // The evidence root "" (live host) opens first.
         let tmp = TestDir::create("memveil-run").expect("mkdtemp");
         let mut opts = run_opts();
-        opts.has_bridge = false;
-        opts.bridge = String::new();
         opts.profiles_dir = format!("{}/no-profiles", tmp.as_str());
         let mut writer = NullWriter;
         let out = run_collector_with("", &opts.profiles_dir.clone(), opts, &mut writer);
         assert_eq!(out.exit_code, EXIT_REFUSAL);
-        // Past bridge resolution, the missing profiles dir refuses.
         assert!(out.diagnostic.contains("cannot load profiles"));
         assert!(!out.trusted);
     }

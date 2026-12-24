@@ -76,10 +76,9 @@ it, so it can be longer by the time the start takes.
 Normal exit 0 includes finalized output with partial terminal evidence,
 including zero-event and signal stops; inspect the recorded verdict. With
 `--strict`, partial evidence returns 4. Exit 3 names the refusal reason
-(profile, bridge, privilege); exit 2 is a usage error; exit 1 is an error.
+(profile, privilege); exit 2 is a usage error; exit 1 is an error.
 `--object`, `--lc-object`, and `--cp-object` are optional
-overrides for non-embedded artifacts, taken verbatim;
-`--bridge` only names a file whose hash the session keeps.
+overrides for non-embedded artifacts, taken verbatim.
 Without them the embedded objects and the linked loader
 run.
 

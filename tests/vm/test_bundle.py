@@ -30,7 +30,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from consume import parse_oracle_log
 import gate_kernel  # noqa: E402
 import guest_lifecycle  # noqa: E402
-from lifecycle_env import (BRIDGE, COPY_PROBE, LIFECYCLE_PROBE,
+from lifecycle_env import (COPY_PROBE, LIFECYCLE_PROBE,
                            ensure_oracle_module,
                            require_lifecycle_env)
 from test_record3 import (ATTEMPT_PROBE, SPEC, _events,
@@ -97,7 +97,7 @@ def require_bundle_env():
     if os.environ.get("MEMVEIL_VM_LIFECYCLE") != "1":
         pytest.skip(UNARMED_SKIP)
     require_lifecycle_env(LIFECYCLE_PROBE, COPY_PROBE,
-                          ATTEMPT_PROBE, BRIDGE,
+                          ATTEMPT_PROBE,
                           retired_to="the battery record3 case and "
                           "the package install smokes")
 
@@ -448,20 +448,19 @@ def test_bundle_identity_carries_no_consumer(
     from vm_boot import guest_artifact_paths
     table = guest_artifact_paths("bundle", "/nonexistent-repo")
     assert "consume_sha" not in table
-    assert set(table) == {"lc_sha", "cp_sha", "bridge_sha"}
+    assert set(table) == {"lc_sha", "cp_sha"}
     assert "consume_sha" in guest_artifact_paths(
         "copy", "/nonexistent-repo")
     work = tmp_path / "gate"
     work.mkdir()
     files = {}
-    for key in ("bridge", "lc", "cp", "ko"):
+    for key in ("consume", "lc", "cp", "ko"):
         path = work / key
         path.write_bytes(key.encode())
         files[key] = str(path)
     gate = guest_lifecycle.Gate.__new__(guest_lifecycle.Gate)
     gate.sub = "bundle"
     gate.consume = None
-    gate.bridge = files["bridge"]
     gate.lc_obj = files["lc"]
     gate.cp_obj = files["cp"]
     gate.lc_test_obj = files["lc"]
@@ -474,8 +473,8 @@ def test_bundle_identity_carries_no_consumer(
     doc = gate.identity()
     assert "consume_sha" not in doc
     assert set(doc) == {"release", "swiotlb_force", "config_sha",
-                        "btf_sha", "bridge_sha", "lc_sha",
+                        "btf_sha", "lc_sha",
                         "cp_sha", "ko_sha"}
     gate.sub = "copy"
-    gate.consume = files["bridge"]
+    gate.consume = files["consume"]
     assert "consume_sha" in gate.identity()

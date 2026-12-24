@@ -25,7 +25,7 @@ from evidence_retention import (expected_from_verified,
                                 retain_failure)
 import gate_kernel  # noqa: E402
 import guest_lifecycle
-from lifecycle_env import (BRIDGE, COPY_PROBE, LIFECYCLE_PROBE,
+from lifecycle_env import (COPY_PROBE, LIFECYCLE_PROBE,
                            ensure_oracle_module,
                            require_lifecycle_env)
 from test_attempt_capture import cleanup
@@ -76,7 +76,7 @@ def _blocks(text):
 
 def test_topwalk_live_top_walkthrough():
     require_lifecycle_env(LIFECYCLE_PROBE, COPY_PROBE,
-                          ATTEMPT_PROBE, BRIDGE,
+                          ATTEMPT_PROBE,
                           retired_to="the top suite and the battery "
                           "record3 case; live-top-in-guest is dropped "
                           "(no admitted row claims it)")

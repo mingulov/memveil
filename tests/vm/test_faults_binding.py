@@ -203,11 +203,6 @@ def test_decision_shape_matches_product():
         "(profile unvalidated)" in run_rs
 
 
-def test_static_loader_phrase_in_record_source():
-    record_rs = Path(REPO, "src", "cli", "record.rs").read_text()
-    assert "the statically linked loader reads none" in record_rs
-
-
 # -- Consumer/bridge removal proof --------------------------
 
 def _guest_function(name):
@@ -247,7 +242,7 @@ def test_faults_flow_invokes_record_directly():
     init, _ = _guest_function("__init__")
     setup = ast.get_source_segment(source, init)
     assert 'sub in ("bundle", "faults")' in setup
-    assert 'None if sub == "faults"' in setup
+    assert "bridge" not in setup
     insmod, _ = _guest_function("insmod")
     assert "--force" not in ast.get_source_segment(source, insmod)
 
@@ -257,8 +252,7 @@ def test_shipped_binary_needs_no_bridge_lib(tmp_path):
 
     Its bytes never name one (a dynamic dependency would
     embed the name verbatim), and its own record help
-    declares the statically linked loader for bridgeless
-    runs.
+    offers no option for one.
     """
     root = tmp_path / "bundle"
     with tarfile.open(dist_tarball(), "r:gz") as archive:
@@ -274,7 +268,8 @@ def test_shipped_binary_needs_no_bridge_lib(tmp_path):
         [str(binary), "record", "--help"],
         capture_output=True, text=True, timeout=30)
     assert proc.returncode == 0, proc.stderr[-500:]
-    assert "the statically linked loader reads none" in proc.stdout
+    assert "--object" in proc.stdout
+    assert "--bridge" not in proc.stdout
 
 
 def test_oracle_fixture_accepts():

@@ -429,7 +429,6 @@ def main():
 
     # Live-mode failures: no collection starts.
     live_env = dict(os.environ)
-    live_env.pop("LMB_NATIVE_LIB", None)
     live_out = os.path.join(
         tempfile.mkdtemp(prefix="mvtoplive"), "cap")
 
@@ -470,8 +469,8 @@ def main():
 
     # Profile resolution runs past the kernel-floor gate, so
     # the admission checks below need x86_64 kernel >= 7,
-    # mirroring the record lane; parser, replay, and
-    # no-bridge checks stay unconditional.
+    # mirroring the record lane; parser and replay
+    # checks stay unconditional.
     eligible = False
     major = platform.release().split(".")[0]
     if (platform.machine() == "x86_64" and len(major) > 0
@@ -486,7 +485,7 @@ def main():
         missing = os.path.join(
             tempfile.mkdtemp(prefix="mvtopprof"), "no-such-dir")
         p = run(["top", "--output", live_out, "--object", dummy,
-                 "--bridge", dummy, "--profiles-dir", missing],
+                 "--profiles-dir", missing],
                 env=live_env)
         check("live-profiles-missing", p.returncode == 3,
               "exit %d" % p.returncode)
@@ -505,7 +504,7 @@ def main():
         with open(os.path.join(bad, "manifest.txt"), "w") as fh:
             fh.write("linux-x86_64-7.0-reference.json\n\n")
         p = run(["top", "--output", live_out, "--object", dummy,
-                 "--bridge", dummy, "--profiles-dir", bad],
+                 "--profiles-dir", bad],
                 env=live_env)
         check("live-profiles-bad-manifest", p.returncode == 3,
               "exit %d" % p.returncode)
@@ -560,12 +559,12 @@ def main():
             tempfile.mkdtemp(prefix="mvtoptop"), "cap")
         rec = run(["record", "--output", rec_out,
                    "--object", ok_obj, "--lc-object", lc_obj,
-                   "--bridge", ok_obj, "--profiles-dir", alt,
+                   "--profiles-dir", alt,
                    "--capability", "attempt-trace,mapping-lifecycle"],
                   env=live_env)
         top = run(["top", "--output", top_out,
                    "--object", ok_obj, "--lc-object", lc_obj,
-                   "--bridge", ok_obj, "--profiles-dir", alt,
+                   "--profiles-dir", alt,
                    "--capability", "attempt-trace,mapping-lifecycle"],
                   env=live_env)
         check("live-other-machine-record-exit", rec.returncode == 3,
@@ -586,7 +585,7 @@ def main():
 
     # Refusal precedes any write: an occupied dir stays
     # untouched when admission refuses first. The exact
-    # exists-refusal needs a bridge, so the VM walkthrough
+    # exists-refusal needs an admitted kernel, so the VM walkthrough
     # pins exit 3 naming the clash there.
     busy = tempfile.mkdtemp(prefix="mvtopbusy")
     with open(os.path.join(busy, "session.json"), "w") as fh:

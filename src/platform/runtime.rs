@@ -5,42 +5,12 @@
 //! this module instead of requiring flags or environment
 //! setup. Retarget note: the Rust binary embeds the three
 //! channel ELFs at compile time (see
-//! [`embedded_object`]); there is no bridge shared object
-//! (the Aya loader links statically) and no `.bpf.o` files
+//! [`embedded_object`]); there are no `.bpf.o` files
 //! to find on disk. Explicit paths stay authoritative
 //! user overrides and are returned verbatim, never probed;
 //! without an explicit path, discovery yields "" and the
 //! caller uses the embedded bytes. Discovery never loads
-//! anything. Callers inject the kernel-resolved executable
-//! path, keeping this module free of ambient reads.
-
-use super::reader::{geteuid_live, getuid_live};
-
-/// Real and effective uids sampled together.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct UidPair {
-    /// Real uid.
-    pub ruid: i64,
-    /// Effective uid.
-    pub euid: i64,
-}
-
-/// Sample the live real and effective uids.
-pub fn live_uids() -> UidPair {
-    UidPair {
-        ruid: getuid_live(),
-        euid: geteuid_live(),
-    }
-}
-
-/// True for root or shifted-identity execution.
-///
-/// euid 0 covers sudo and root; euid != ruid covers setuid
-/// and capability-shaped identity shifts. No setuid ships
-/// with MemVeil; the second arm is defense in depth.
-pub fn is_privileged(ids: UidPair) -> bool {
-    ids.euid == 0 || ids.euid != ids.ruid
-}
+//! anything.
 
 /// Lexical parent: "/a/b" -> "/a", "a/b" -> "a".
 ///
@@ -147,27 +117,6 @@ pub fn embedded_manifest() -> [(&'static str, &'static str); 12] {
     ]
 }
 
-/// Resolve the native bridge path, or "" when none applies.
-///
-/// Retargeted: the Rust binary links the Aya loader
-/// statically, so only an explicit path ever resolves;
-/// "" otherwise names the linked loader. The retired
-/// env/bundle/system lanes stay in the signature so the
-/// Mojo call shape (and the privilege policy around it)
-/// keeps compiling at future call sites.
-pub fn discover_bridge(
-    explicit: &str,
-    has_explicit: bool,
-    _env_value: &str,
-    _ids: UidPair,
-    _exe_path: &str,
-) -> String {
-    if has_explicit {
-        return explicit.to_string();
-    }
-    String::new()
-}
-
 /// Resolve one channel's BPF object path, or "" when none.
 ///
 /// Retargeted: only an explicit path (an override file)
@@ -185,53 +134,10 @@ pub fn discover_object(_kind: &str, explicit: &str, has_explicit: bool, _exe_pat
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        UidPair, discover_bridge, discover_object, embedded_digest, embedded_manifest,
-        embedded_object, exe_root, is_privileged, live_uids,
-    };
+    use super::{discover_object, embedded_digest, embedded_manifest, embedded_object, exe_root};
     use crate::platform::hash::sha256_hex;
 
     const EXE: &str = "tests/fixtures/runtime/bin/memveil";
-    const ENV_BRIDGE: &str = "tests/fixtures/runtime/env-bridge.so";
-    const ABSENT: &str = "tests/fixtures/runtime/lib/memveil/absent.so";
-
-    fn user() -> UidPair {
-        UidPair {
-            ruid: 1001,
-            euid: 1001,
-        }
-    }
-
-    #[test]
-    fn bridge_explicit_wins_verbatim() {
-        // Explicit wins even when the path does not exist: it is
-        // returned verbatim, never probed.
-        let got = discover_bridge(ABSENT, true, ENV_BRIDGE, user(), EXE);
-        assert_eq!(got, ABSENT);
-    }
-
-    #[test]
-    fn bridge_explicit_empty() {
-        let got = discover_bridge("", true, ENV_BRIDGE, user(), EXE);
-        assert_eq!(got, "");
-    }
-
-    #[test]
-    fn bridge_without_explicit_is_linked() {
-        // Retarget: the Rust binary links the Aya loader, so no
-        // bridge file is ever discovered; "" names the linked
-        // loader, whatever the env, privilege, or exe path.
-        assert_eq!(discover_bridge("", false, ENV_BRIDGE, user(), EXE), "");
-        let root = UidPair { ruid: 0, euid: 0 };
-        assert_eq!(discover_bridge("", false, ENV_BRIDGE, root, EXE), "");
-        let setuid = UidPair {
-            ruid: 1001,
-            euid: 0,
-        };
-        assert_eq!(discover_bridge("", false, ENV_BRIDGE, setuid, EXE), "");
-        assert_eq!(discover_bridge("", false, "", user(), ""), "");
-        assert_eq!(discover_bridge("", false, "", user(), "memveil"), "");
-    }
 
     #[test]
     fn object_explicit_wins_verbatim() {
@@ -347,31 +253,5 @@ mod tests {
         assert_eq!(exe_root("bin/memveil"), "");
         assert_eq!(exe_root("memveil"), "");
         assert_eq!(exe_root(""), "");
-    }
-
-    #[test]
-    fn privilege_policy() {
-        assert!(!is_privileged(user()));
-        assert!(is_privileged(UidPair { ruid: 0, euid: 0 }));
-        assert!(is_privileged(UidPair {
-            ruid: 1001,
-            euid: 0
-        }));
-        assert!(is_privileged(UidPair {
-            ruid: 0,
-            euid: 1001
-        }));
-    }
-
-    #[test]
-    fn live_uids_match_libc() {
-        let ids = live_uids();
-        assert!(ids.ruid >= 0);
-        assert!(ids.euid >= 0);
-        // SAFETY: getuid/geteuid take no arguments and always succeed.
-        let (ruid, euid) = unsafe { (libc::getuid(), libc::geteuid()) };
-        assert_eq!(ids.ruid, i64::from(ruid));
-        assert_eq!(ids.euid, i64::from(euid));
-        assert_eq!(is_privileged(ids), ids.euid == 0 || ids.euid != ids.ruid);
     }
 }

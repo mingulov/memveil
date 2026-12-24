@@ -141,7 +141,6 @@ pub fn record_probe(tmp: &Path) {
         .expect("record");
     let stderr = String::from_utf8_lossy(&record.stderr);
     for missing in [
-        "no bridge",
         "no object",
         "missing --object",
         "cannot load profiles",

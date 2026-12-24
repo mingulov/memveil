@@ -313,7 +313,7 @@ def test_export_healthy_lifecycle_identity(tmp_path,monkeypatch):
     import vm_boot
     from export_validation import validate_lifecycle_exports
     doc=dict(release='7.0.0-34-generic',swiotlb_force=True)
-    doc.update({k:'a'*64 for k in ('config_sha','btf_sha','bridge_sha','consume_sha','lc_sha','cp_sha','ko_sha')})
+    doc.update({k:'a'*64 for k in ('config_sha','btf_sha','consume_sha','lc_sha','cp_sha','ko_sha')})
     path=tmp_path/'identity.json';path.write_text(json.dumps(doc))
     validate_lifecycle_exports({'identity.json':path},'oracle')
 

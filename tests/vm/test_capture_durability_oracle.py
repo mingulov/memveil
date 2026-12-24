@@ -102,7 +102,7 @@ class BarrierTests(unittest.TestCase):
             argv = ['capture-durability', '--out', str(path), '--binary-sha256', 'a' * 64,
                    '--expected-release', '7.0.14-070014-generic', '--expected-kernel-sha256', 'b' * 64,
                    '--expected-modules-sha256', 'c' * 64, '--expected-btf-sha256', 'd' * 64]
-            for name in ('binary', 'object', 'bridge', 'profile', 'kernel', 'kernel-config', 'modules'):
+            for name in ('binary', 'object', 'profile', 'kernel', 'kernel-config', 'modules'):
                 argv += ['--' + name, '/missing']
             with patch.dict(os.environ, MEMVEIL_VM_CAPTURE_FAILURES='1'), patch.object(sys, 'argv', argv), \
                  patch.object(capture_durability, 'execute', side_effect=ValueError('preflight refusal')):
@@ -240,7 +240,7 @@ class IdentityTests(unittest.TestCase):
     OTHER = '7.1.13-070113-generic'
     BTF = 'b' * 64
     MODS = 'm' * 64
-    INPUT_KEYS = ('binary', 'object', 'bridge', 'profile', 'shim')
+    INPUT_KEYS = ('binary', 'object', 'profile', 'shim')
     INPUT_SHAS = {'/staged/' + key: hashlib.sha256(key.encode()).hexdigest()
                   for key in INPUT_KEYS}
 
@@ -469,7 +469,7 @@ class HostBindingTests(unittest.TestCase):
         (root / 'tests' / 'vm' / 'kernels.lock.json').write_text(json.dumps(lock))
         pin = {}
         for name, data in (('binary', b'candidate'), ('object', b'object'),
-                           ('bridge', b'bridge'), ('profile', b'profile'),
+                           ('profile', b'profile'),
                            ('kernel-config', b'CONFIG_X=y\n')):
             path = root / 'inputs' / name
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -483,7 +483,6 @@ class HostBindingTests(unittest.TestCase):
     def make_args(self, stage, **override):
         params = dict(binary=stage.root / 'inputs' / 'binary',
                       object=stage.root / 'inputs' / 'object',
-                      bridge=stage.root / 'inputs' / 'bridge',
                       profile=stage.root / 'inputs' / 'profile',
                       kernel=stage.kernel,
                       kernel_config=stage.root / 'inputs' / 'kernel-config',
@@ -518,7 +517,7 @@ class HostBindingTests(unittest.TestCase):
 
     def fake_boots(self, stage, statuses, tamper=None, tamper_at=1):
         calls = []
-        inputs = {key: stage.pin[key] for key in ('binary', 'object', 'bridge', 'profile')}
+        inputs = {key: stage.pin[key] for key in ('binary', 'object', 'profile')}
         inputs['shim'] = hashlib.sha256(b'shim').hexdigest()
 
         def one(vng, config_path, kernel, scenario, nonce, disk, export, qmp, phase, logs):

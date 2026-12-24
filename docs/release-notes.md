@@ -112,6 +112,11 @@
   `--lc-object` or `--cp-object` must declare the maps of this version. Older
   objects are refused before recording starts, with the reason, for
   example the missing map.
+- **`--bridge` is gone.** `record`, `top` and `doctor` refuse it as an unknown
+  option (exit 2), and `LMB_NATIVE_LIB` is not read. The option only named a
+  file whose hash the recording kept; no such library exists any more. New
+  recordings have no `bridge.sha256` and `bridge.abi` evidence rows. Finished
+  recordings that have them still open.
 
 ## 0.6.0 - What the host can read, on one screen
 

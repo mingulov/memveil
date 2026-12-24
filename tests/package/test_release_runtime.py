@@ -226,7 +226,7 @@ def test_bare_env_record_fails_past_discovery(bundle, tmp_path):
     proc = run(str(root / "bin" / "memveil"), "record",
                "--output", str(cap),
                "--duration", "1", cwd=str(tmp_path), env={})
-    for missing in ("no bridge", "no object", "missing --object",
+    for missing in ("no object", "missing --object",
                     "cannot load profiles",
                     "cannot resolve profiles"):
         assert missing not in proc.stderr, proc.stderr

@@ -376,9 +376,8 @@ preflight notes.
   in the binary with the loader statically linked, so no
   environment setup is needed and plain `sudo` works.
   `record`, live `top`, and `doctor --load-check` take
-  explicit `--object`/`--lc-object`/`--cp-object` paths and
-  `--bridge` verbatim, defaulting to the embedded objects
-  and the linked loader.
+  explicit `--object`/`--lc-object`/`--cp-object` paths
+  verbatim, defaulting to the embedded objects.
 
 ## Kernel generations
 
@@ -626,7 +625,7 @@ Historical notes (0.1.0 rows only):
 | doctor | none (passive)                             | exit 3 with per-hook reasons          |
 | report | read access to the capture directory       | exit 2 on invalid input               |
 | top    | replay: read access to the capture directory; live: root like `record` | replay: exit 2 on invalid input; live: exit 3 on refusal |
-| record | root: BPF load plus tracefs                | exit 3 naming profile/bridge/privilege|
+| record | root: BPF load plus tracefs                | exit 3 naming profile/privilege       |
 
 Captures are created mode 0600 (session, events) inside a mode
 0700 directory. A capture recorded under `sudo` is handed
@@ -649,7 +648,7 @@ details live in `permissions.md`; surprises go to
   attempt and 32 MiB each for lifecycle and copy (72 MiB
   with all three channels). `record` loads the embedded
   channel objects with the statically linked loader;
-  explicit `--bridge`/`--object`/`--lc-object`/`--cp-object`
+  explicit `--object`/`--lc-object`/`--cp-object`
   paths win verbatim.
   Extra channels are opt-in per run (`--capability`,
   with `--lc-object`/`--cp-object` as optional

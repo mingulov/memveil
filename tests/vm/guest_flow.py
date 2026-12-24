@@ -317,17 +317,17 @@ def percpu_stats():
 
 
 def main():
-    if len(sys.argv) not in (9, 10):
+    if len(sys.argv) not in (8, 9):
         print(
-            "usage: guest_flow.py MODE WORK EXPORT REPO PROFILE OBJECT BRIDGE DURATION [PINGS]",
+            "usage: guest_flow.py MODE WORK EXPORT REPO PROFILE OBJECT DURATION [PINGS]",
             file=sys.stderr,
         )
         return 2
-    mode, work, export, repo, profile, obj, bridge, dur = sys.argv[1:9]
+    mode, work, export, repo, profile, obj, dur = sys.argv[1:8]
     duration = int(dur)
     # Optional workload size for small example captures; the gate
     # omits it and keeps 5000.
-    pings = sys.argv[9] if len(sys.argv) == 10 else "5000"
+    pings = sys.argv[8] if len(sys.argv) == 9 else "5000"
     if not pings.isdigit() or int(pings) < 1:
         fail(f"bad PINGS {pings}")
     if mode not in ("correctness", "saturation"):
@@ -368,7 +368,6 @@ def main():
             "--duration", str(duration),
             "--output", cap,
             "--object", obj,
-            "--bridge", bridge,
             "--profile", profile,
         ],
         stdout=subprocess.PIPE,

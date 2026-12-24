@@ -8,8 +8,7 @@ guest-targeted oracle fixture: the consumer legs
 (matrix/copy/canonical/saturation/stop/skipsync) drive the
 same consumer binary with measured dev-tree objects,
 while the record legs (faults/record3) run the dev-tree
-record directly with the bound reference profile and no
-bridge.
+record directly with the bound reference profile.
 
 This module binds every executed byte (dev inputs,
 oracle fixture, pinned guest kernel, profile), writes and

@@ -1135,7 +1135,7 @@ PYEOF
 
     # Match sonames only: resolved paths inherit the checkout directory, so a path containing "bpf" is not linkage.
     if ldd "$BIN" 2>/dev/null | awk '{print $1}' | grep -qi bpf; then
-        report_bad "isolation: binary references bpf (native bridge leak)"
+        report_bad "isolation: binary references bpf"
     else
         report_ok "isolation (no bpf linkage)"
     fi
@@ -1994,66 +1994,38 @@ PYEOF
         failed=1
     fi
 
-    # Passive doctor is bridge-independent: with
-    # LMB_NATIVE_LIB aimed at a blocking stdin pipe,
-    # doctor still completes promptly (regression pin
-    # for the /dev/stdin hang) and its trace shows no
-    # probe or open of the env-selected path or any
-    # bridge candidate.
+    # Doctor does not wait for stdin: with a pipe that
+    # never delivers, it still ends in time.
     mkfifo "$TMP/dstdin"
     exec 9<>"$TMP/dstdin"
-    # LeakSanitizer cannot run under ptrace; the audit keeps ASan/UBSan
-    # while leak checking stays covered by the unstrace'd runs.
-    # (Plain binaries ignore LSAN_OPTIONS.)
-    (cd "$ROOT" && timeout 20 strace -f -o "$TMP/dstdin.trace" \
-        -e trace=openat,open,openat2,access,faccessat \
-        env LSAN_OPTIONS=detect_leaks=0 LMB_NATIVE_LIB=/dev/stdin \
-        "$BIN" doctor \
+    (cd "$ROOT" && timeout 20 "$BIN" doctor \
         <"$TMP/dstdin" >"$TMP/dstdin.out" 2>"$TMP/dstdin.err")
     rc=$?
     exec 9>&-
     if [ "$rc" -ne 3 ]; then
-        echo "doctor: hostile LMB_NATIVE_LIB exit $rc, want 3" >&2
+        echo "doctor: blocking stdin exit $rc, want 3" >&2
         failed=1
     elif [ ! -s "$TMP/dstdin.out" ]; then
-        echo "doctor: hostile LMB_NATIVE_LIB left stdout empty" >&2
-        failed=1
-    elif grep -qE '"/dev/stdin"' "$TMP/dstdin.trace"; then
-        echo "doctor: trace shows env-selected stream touched" >&2
-        failed=1
-    # Tripwire: the statically linked binary must never reference
-    # the deleted bridge; a match means the bridge came back.
-    elif grep -q "libbpf_mojo" "$TMP/dstdin.trace"; then
-        echo "doctor: trace shows bridge candidate touched" >&2
+        echo "doctor: blocking stdin left stdout empty" >&2
         failed=1
     else
-        echo "ok doctor hostile-env (exit 3, no bridge touch)"
+        echo "ok doctor blocking-stdin (exit 3 in time)"
     fi
 
-    # Same hostile run with an explicit capability set.
+    # Same run with an explicit capability set.
     exec 9<>"$TMP/dstdin"
-    (cd "$ROOT" && timeout 20 strace -f -o "$TMP/dstdin-all.trace" \
-        -e trace=openat,open,openat2,access,faccessat \
-        env LSAN_OPTIONS=detect_leaks=0 LMB_NATIVE_LIB=/dev/stdin \
-        "$BIN" doctor --capability all \
+    (cd "$ROOT" && timeout 20 "$BIN" doctor --capability all \
         <"$TMP/dstdin" >"$TMP/dstdin-all.out" 2>"$TMP/dstdin-all.err")
     rc=$?
     exec 9>&-
     if [ "$rc" -ne 3 ]; then
-        echo "doctor: hostile --capability all exit $rc, want 3" >&2
+        echo "doctor: blocking stdin --capability all exit $rc, want 3" >&2
         failed=1
     elif [ ! -s "$TMP/dstdin-all.out" ]; then
-        echo "doctor: hostile --capability all left stdout empty" >&2
-        failed=1
-    elif grep -qE '"/dev/stdin"' "$TMP/dstdin-all.trace"; then
-        echo "doctor: trace shows env-selected stream touched" >&2
-        failed=1
-    # Tripwire: see above.
-    elif grep -q "libbpf_mojo" "$TMP/dstdin-all.trace"; then
-        echo "doctor: trace shows bridge candidate touched" >&2
+        echo "doctor: blocking stdin --capability all left stdout empty" >&2
         failed=1
     else
-        echo "ok doctor hostile-env-all (exit 3, no bridge touch)"
+        echo "ok doctor blocking-stdin-all (exit 3 in time)"
     fi
 
     if [ "$failed" -ne 0 ]; then
@@ -2126,19 +2098,14 @@ suite_record() {
         --device "$devlong"
     rexpect budget-low 3 "below 131072" "$TMP/r-low" -- \
         --output "$TMP/r-low" --object "$ROOT/tests/fixtures/elf/ok.o" \
-        --bridge "$TMP/nolib.so" --max-events-bytes 131071
+        --max-events-bytes 131071
     rexpect budget-high 3 "above 4294967296" "$TMP/r-high" -- \
         --output "$TMP/r-high" --object "$ROOT/tests/fixtures/elf/ok.o" \
-        --bridge "$TMP/nolib.so" --max-events-bytes 4294967297
+        --max-events-bytes 4294967297
     # The binary embeds its channel objects, so a missing-object
     # discovery refusal is unreachable; refusal coverage stays in
     # record-failures + the explicit-path record cases below.
     echo "record-cli: no-object skipped (binary embeds objects)"
-    # The loader is statically linked, so a missing-bridge
-    # discovery refusal is unreachable; refusal coverage stays
-    # in record-failures + the explicit-path record cases
-    # below.
-    echo "record-cli: no-bridge skipped (loader is static)"
     host_ok=0
     if [ "$(uname -m)" = "x86_64" ]; then
         kmaj=$(uname -r | cut -d. -f1)
@@ -2151,28 +2118,25 @@ suite_record() {
         rexpect bad-object 3 "object refused: not a BPF object" \
             "$TMP/r-badobj" -- \
             --output "$TMP/r-badobj" \
-            --object "$ROOT/tests/fixtures/elf/badarch.o" \
-            --bridge "$TMP/nolib.so"
+            --object "$ROOT/tests/fixtures/elf/badarch.o"
         rexpect profile-miss 3 "unknown --profile" "$TMP/r-miss" -- \
             --output "$TMP/r-miss" \
             --object "$ROOT/tests/fixtures/elf/ok.o" \
-            --bridge "$TMP/nolib.so" --profile definitely-not-a-profile
+            --profile definitely-not-a-profile
         rexpect bad-capability 2 "unknown capability: nope" \
             "$TMP/r-badcap" -- \
             --output "$TMP/r-badcap" \
             --object "$ROOT/tests/fixtures/elf/ok.o" \
-            --bridge "$TMP/nolib.so" --capability attempt-trace,nope
+            --capability attempt-trace,nope
         # The kernel gate refuses denied tracefs before any format read.
         if [ ! -r /sys/kernel/tracing/events ] || [ ! -x /sys/kernel/tracing/events ]; then
             rexpect tracefs-denied 3 "code: tracefs-denied" "$TMP/r-nofmt" -- \
                 --output "$TMP/r-nofmt" \
-                --object "$ROOT/tests/fixtures/elf/ok.o" \
-                --bridge "$TMP/nolib.so"
+                --object "$ROOT/tests/fixtures/elf/ok.o"
         elif [ ! -f /sys/kernel/tracing/events/swiotlb/swiotlb_bounced/format ]; then
             rexpect no-format 3 "format unreadable" "$TMP/r-nofmt" -- \
                 --output "$TMP/r-nofmt" \
-                --object "$ROOT/tests/fixtures/elf/ok.o" \
-                --bridge "$TMP/nolib.so"
+                --object "$ROOT/tests/fixtures/elf/ok.o"
         else
             echo "record-cli: no-format skipped (live hook present)"
         fi
