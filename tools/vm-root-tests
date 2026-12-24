@@ -110,7 +110,8 @@ def main(argv):
     binaries = build(tests)
     try:
         kernel = probe_load.ensure_row(args.vng, row)
-    except (RuntimeError, OSError, subprocess.SubprocessError) as exc:
+    except (RuntimeError, ValueError, OSError,
+            subprocess.SubprocessError) as exc:
         print("NOT CHECKED %s: %s" % (args.row, exc))
         return 3
     start = time.monotonic()
