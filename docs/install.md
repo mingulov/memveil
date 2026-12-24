@@ -27,31 +27,44 @@ it. The packages depend on no other package. A capability that
 needs a newer kernel or more privilege says so when you run it;
 it never blocks the install.
 
-## Check a download before you copy it
+## Download and check
 
-`gh` needs a network and a GitHub login. Run the check on another
-machine and copy only the checked file into the VM:
+No account is needed. Set `file` to the package that you want:
 
+```sh
+file=memveil_0.6.1-1_amd64.deb        # or memveil-0.6.1-1.x86_64.rpm
+url=https://github.com/mingulov/memveil/releases/download/v0.6.1
+curl -fsSLO "$url/$file" &&
+curl -fsSLO "$url/SHA256SUMS" &&
+sha256sum -c --ignore-missing SHA256SUMS
+```
 
-    gh release download v0.6.0 --repo mingulov/memveil --pattern '*.deb' --pattern '*.rpm'
-    gh attestation verify memveil_0.6.0-1_amd64.deb --repo mingulov/memveil \
-        --source-ref refs/tags/v0.6.0
-    gh attestation verify memveil-0.6.0-1.x86_64.rpm --repo mingulov/memveil \
-        --source-ref refs/tags/v0.6.0
-    scp memveil_0.6.0-1_amd64.deb VM:      # or the .rpm
+`sha256sum` finds a broken download. It does not find a changed release, because
+the list comes from the same place.
 
+The packages are not signed; use `dnf install ./FILE` or `apt install ./FILE`.
 
-Keep `--source-ref`: builds made to test a commit are attested too, and
-only the tag marks a release. The check says which workflow
-and commit built the file. It says
-nothing about the machine you run it on.
+### Who built it
+
+The GitHub CLI `gh` shows which workflow and commit built the file:
+
+```sh
+gh attestation verify "$file" --repo mingulov/memveil \
+  --source-ref refs/tags/v0.6.1
+```
+
+It needs `gh` 2.49 or newer, a network and a GitHub login. The `gh` packages of
+Ubuntu 24.04 and Debian 13 are older. Any machine will do: check the file there
+and copy it into the VM. Keep `--source-ref`: builds made to test a commit are
+attested too, and only the tag marks a release. The check says nothing about the
+machine that you run the file on.
 
 ## .deb: install, use, uninstall
 
 Install the file on Debian or Ubuntu:
 
 
-    sudo dpkg -i memveil_0.6.0-1_amd64.deb
+    sudo apt install ./memveil_0.6.1-1_amd64.deb
     dpkg -s memveil            # Status: install ok installed
     dpkg --verify memveil      # empty output, exit 0
 
@@ -95,7 +108,7 @@ contributor toolchain from [build](build.md) plus
 
     python3 scripts/package-tarball.py --build --out dist
     python3 scripts/package-rpm.py --work build/rpm --out dist \
-        --bundle "$PWD/dist/memveil-0.6.1-dev"
+        --bundle "$PWD/dist/memveil-0.6.1"
 
 
 The last line names the `.rpm` in `dist/` (the release may
@@ -106,8 +119,8 @@ On Fedora, AlmaLinux and other Enterprise Linux systems,
 install the file with `sudo dnf install ./FILE.rpm`:
 
 
-    sudo dnf install ./memveil-0.6.0-1*.x86_64.rpm
-    rpm -q memveil            # memveil-0.6.0-1...
+    sudo dnf install ./memveil-0.6.1-1*.x86_64.rpm
+    rpm -q memveil            # memveil-0.6.1-1...
     rpm -V memveil            # empty output, exit 0
 
 
@@ -115,7 +128,7 @@ In a VM without a network, `dnf` stops because it cannot
 read its repositories. The package needs nothing from them:
 
 
-    sudo dnf install --disablerepo='*' ./memveil-0.6.0-1*.x86_64.rpm
+    sudo dnf install --disablerepo='*' ./memveil-0.6.1-1*.x86_64.rpm
 
 
 Use exactly like the `.deb` (same layout, same zero-flag
