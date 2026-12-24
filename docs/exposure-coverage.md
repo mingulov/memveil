@@ -1,24 +1,15 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 # Exposure coverage beyond SWIOTLB
 
-This document describes what the exposure
-capabilities cover, what each claim requires, and what
-stays unknown. Census and mapping-inventory shipped in
-0.3.0; exposure-context, object-lifetimes, dma-paths,
-shared-buffers and host-interfaces shipped in 0.4.0. The
-machine-readable companion is the
-[exposure catalog](../profiles/exposure/catalog.json):
-capability, source, platform, record, reason, reservation,
-exit and scenario entries. No reader consumes the catalog.
-Its capability statuses follow the product; the source rows
-and platform lists are the planning freeze made for 0.3.0.
-The [support table](support.md#capabilities-by-mode) says
-what records now.
+This page says what the exposure capabilities record and what stays unknown.
+The [support table](support.md#capabilities-by-mode) says where each one
+records. [The exposure catalog](../profiles/exposure/catalog.json) lists their
+names, records and reasons in machine-readable form; MemVeil does not read it.
 
 Tested on AMD SEV-SNP on AWS. Intel TDX and Hyper-V confidential VMs are not supported for shared totals yet.
-[Support](support.md#what-was-tested-for-shared-totals) lists the kernels.
+[Support](support.md#what-06x-was-tested-on) lists the kernels.
 
-All seven exposure capabilities have a record channel.
+There are seven exposure capabilities.
 Census, mapping-inventory and exposure-context attach no
 hook, so a profile need not declare them: they join any
 selection that a profile admits for its other
@@ -38,21 +29,19 @@ host, the mapping inventory and the egress facts:
     sudo memveil record --output DIR \
         --capability census,object-lifetimes,mapping-inventory,exposure-context
 
-`record --capability census` runs a hookless
-sweep (candidate status:
-pool files and event counts are read passively,
-semantics unproven) plus a direct-map traversal
+`record --capability census` reads the bounce pool
+files and event counts without hooks (a candidate
+source) and runs a direct-map traversal
 (attach-time interval baseline and close-time
 re-measurement over guest page tables, reconciled
 into exact per-class deltas; needs BPF plus readable
 kallsyms, 4- or 5-level paging, degrades per source)
 and writes a 0.3.2 session with sweep and traversal
 coverage rows plus byte, count, and traversal
-baseline samples,
-`record --capability mapping-inventory` runs a hookless
-mapping scan (candidate
-status: `/proc/iomem` and bus listings are read
-passively, semantics unproven) and writes a 0.3.2
+baseline samples.
+`record --capability mapping-inventory` reads
+`/proc/iomem` and the bus listings without hooks (a
+candidate source) and writes a 0.3.2
 session with a coverage row, a count baseline sample,
 and one fact event per label-matched MMIO/DAX entry:
 classes match kernel label keywords (labels are
@@ -68,33 +57,22 @@ For a uniquely bound, commitment-verified mapping sample, the text report
 locates the sweep's measured read span relative to capture start. That short
 snapshot is not a continuous description of the capture window.
 
-`record --capability exposure-context` runs a hookless
-egress resample (candidate
-status: swap, dump, hibernation, and module control
-files are read passively at open, one-second
-resamples, and close, semantics unproven) and writes a
-0.3.2 session with a coverage row, a count baseline
-sample, and one fact event per control sample: denied
-reads stay unknown, missed ticks read as explicit
-per-control interval gaps (gap-intervals and
-gap-ticks totals plus gap-{control}-{index}-from/to
-boundary counters on the count sample, derived from
-scheduled ticks plus per-control read outcomes, so a
-successfully read idle swap tick covers its tick; a
-skipped tail with no following covered tick counts
-in refused-record loss), the usable-facts counter
-carries the observed facts with a known control value
-for the mint gate (observed singletons whose mode
-stays unknown observe nothing usable), and
-the channel, nic, and device controls have no live
-source and stay explicit gaps.
+`record --capability exposure-context` reads the swap,
+dump, hibernation and module settings at the start, once a
+second and at the end, without hooks (a candidate source),
+and writes a 0.3.2 session with a coverage row, a count
+baseline sample and one record for each setting sample. A
+denied read stays unknown. A missed tick is an explicit gap
+for its setting (`gap-intervals`, `gap-ticks` and
+`gap-{control}-{index}-from/to` in the count sample).
+Network channels, NICs and devices have no source and stay
+explicit gaps.
 `object-lifetimes`, `dma-paths`, `shared-buffers` and
 `host-interfaces` attach hooks and record on the profiles
 and guests the support table names; elsewhere they refuse
-(exit 3). The reserved `conversion-observe` name parses and
-refuses the same way, having no record channel.
-Ordinary-Linux evidence never qualifies a
-confidential-guest claim.
+(exit 3). `conversion-observe` is a known name that records
+nothing and refuses the same way. A result from an ordinary
+Linux guest says nothing about a confidential guest.
 
 On ordinary Linux, `swap-pages-in` and `swap-pages-out` in the
 `egress-controls` observation count kernel-reported pages across adjacent
@@ -114,19 +92,15 @@ between samples nor measure swap-page activity or device behavior.
 
 ## Capability families
 
-| Capability | Covers | Minimum positive proof |
-| --- | --- | --- |
-| `census` | Existing sharing and an honest late-attach baseline | Exact owned increase/decrease deltas with interval, alias and race bounds |
-| `object-lifetimes` | Region and object identity, lifetime and expected cleanup | One live owned shared-to-private lifecycle against an independent ledger |
-| `dma-paths` | Persistent coherent DMA, virtio queues and operation paths | One real persistent queue path plus bounced and admitted non-bounced cases |
-| `shared-buffers` | Explicit shared heaps and DMA-BUF retention | Shared-origin allocation with multi-reference retention and release |
-| `host-interfaces` | Guest/host interface metadata | Covered activity on the matching cell with a rejection-source catalog |
-| `mapping-inventory` | MMIO, device and DAX mapping inventory | Supported mapping-class observation plus presence, absence and unsupported fixtures |
-| `exposure-context` | Egress, control and configuration facts | Independently configured swap, dump, driver and NIC-mode facts |
-
-Journal-sourced rows below depend on the
-[`conversion-journal`](conversion-journal.md) capability, which
-records on SEV-SNP guests.
+| Capability | Covers |
+| --- | --- |
+| `census` | What is already shared, with a late-attach baseline |
+| `object-lifetimes` | The life of each shared region, with expected cleanup |
+| `dma-paths` | Coherent DMA, virtio queues and operation paths |
+| `shared-buffers` | Shared heaps and DMA-BUF retention |
+| `host-interfaces` | Metadata of guest and host interface calls |
+| `mapping-inventory` | MMIO, device and DAX mappings |
+| `exposure-context` | Settings that let data leave the guest |
 
 ## Claim strength and limits
 
@@ -142,20 +116,14 @@ content hashes, raw addresses, command lines and
 environment dumps are never collected; see
 [privacy](privacy.md).
 
-## Sources and cells
+## Sources and platforms
 
-Every fact names its catalog source, the exact admitted
-platform cell, and the address namespace of its fields.
-Namespaces never mix: guest_virtual, guest_physical,
-session_token, interface_register and channel_relid
-values stay separate, and no token is a physical
-address. The required cells
-are one exact SNP guest, one standalone TDX guest and
-one Hyper-V guest with its paravisor topology; ordinary
-Linux is the reference cell for ordinary capabilities
-only. None of the three confidential cells is qualified, so
-a confidential result is unproven even where a capability
-records there.
+Every fact names its catalog source, the platform it was recorded on and the
+address namespace of its fields. Namespaces never mix: `guest_virtual`,
+`guest_physical`, `session_token`, `interface_register` and `channel_relid`
+values stay separate, and no token is a physical address. MemVeil was tested on
+AMD SEV-SNP. TDX and Hyper-V confidential guests have not been tested, so what a
+capability records there is unproven.
 
 ## Fail, partial and not-applicable rules
 
@@ -181,8 +149,7 @@ identity, baseline and terminal channel. Scans stay
 bounded: 65,536 live objects, 262,144 reference edges,
 4,294,967,296 visited entries and as many returned
 records per scan (the direct-map traversal visited
-cap; smaller scans use small fractions), with census
-inside one second on its admitted reference cell.
+cap; smaller scans use small fractions).
 
 The direct-map traversal takes one step per
 page-table entry and counts all pages under it, from
@@ -262,10 +229,9 @@ there are no exposure observations (report 0.4.0 carries
 those, with or without policy_results); it never embeds
 the records themselves. Exposure captures emit session
 0.3.2 (0.3.3 with the conversion journal, 0.3.4 with a
-workload boundary) and 0.3.0 exposure fact lines. Standalone policy 0.2.0 is likewise current
-for authored files, with 0.1.0 retained. See
-[format compatibility](format-compatibility.md) for the
-reservation table.
+workload boundary) and 0.3.0 exposure fact lines. An
+authored policy file is version 0.2.0. See
+[format compatibility](format-compatibility.md).
 
 ## Capture comparison compatibility
 
@@ -293,15 +259,14 @@ first, then the right; within a capture, in order:
 A blank string is invalid everywhere it carries
 meaning: blank means empty or ASCII-whitespace-only
 (space, tab, line feed, carriage return, vertical
-tab, form feed), identically in the comparator and
-its independent oracle. A blank string counts as
+tab, form feed). A blank string counts as
 missing where its content is interpreted: a blank
 source meaning, clock domain or unit is unknown,
 never equal to another blank and never a change or
 a mismatch; a blank value reason explains nothing,
 so the capture refuses as `invalid-value`. Units
-compare only when both sides name the frozen
-catalog vocabulary (`bytes`, `count`, `unknown`); any other
+compare only when both sides name the catalog
+vocabulary (`bytes`, `count`, `unknown`); any other
 unit label refuses its metric as `unit-unknown`
 with no delta and records the result unit as
 `unknown`, never the invalid input label. A
@@ -315,16 +280,14 @@ input and refuses the whole comparison: meanings as
 `invalid-meaning`, clocks as `invalid-clock`, reasons
 as `invalid-value`. Blank is checked first, so ASCII
 whitespace stays missing rather than malformed.
-Malformed clocks also refuse at parse once the
-capture reader lands; the comparator never repairs
-or guesses one.
+The comparator never repairs or guesses a value.
 
 Checks run in order; the first failure names the reason:
 
 | Order | Reason | Meaning |
 | --- | --- | --- |
-| 1 | `metric-missing` | Metric absent on one side; reported `unavailable`, recording the present side's unit when it names the frozen vocabulary and `unknown` otherwise |
-| 2 | `unit-unknown` | A side names a unit outside the frozen `bytes`/`count`/`unknown` vocabulary; a blank unit counts as no unit and the row records `unknown` |
+| 1 | `metric-missing` | Metric absent on one side; reported `unavailable`, recording the present side's unit when it names the vocabulary and `unknown` otherwise |
+| 2 | `unit-unknown` | A side names a unit outside the `bytes`/`count`/`unknown` vocabulary; a blank unit counts as no unit and the row records `unknown` |
 | 3 | `unit-mismatch` | Units differ; no delta across units |
 | 4 | `scope-mismatch` | Scopes differ; scan scopes stay distinct |
 | 5 | `epoch-mismatch` | Epochs differ; counters restarted |
@@ -367,20 +330,19 @@ never become verdicts about the guest.
 ## CLI capability selection
 
 A capability list names what to collect as comma-separated
-ids from the frozen exposure catalog. An absent list
+ids from the exposure catalog. An absent list
 selects the default `attempt-trace` channel; the sole item
 `all` expands to the three ordinary channels and never
 implies an opt-in channel. Splitting is strict, so a
 spaced item names nothing; duplicates collapse with the
-first occurrence winning. The four partitions behave
+first occurrence winning. The three groups behave
 differently:
 
-| Partition | Ids | Attempt hook | Outcome |
+| Group | Ids | Attempt hook | Outcome |
 | --- | --- | --- | --- |
 | Ordinary | `attempt-trace`, `mapping-lifecycle`, `copy-actual` | Always required when selected, and `attempt-trace` is the mandatory base | Selects |
 | Journal (opt-in) | `conversion-observe`, `conversion-journal` | Never required, and never implied by the default or `all` | `conversion-journal` records after checking the running kernel; `conversion-observe` refuses, it has no record channel |
-| Shipped exposure | `census`, `mapping-inventory`, `exposure-context`, `object-lifetimes`, `dma-paths`, `shared-buffers`, `host-interfaces` | Hookless sweep, scan, or resample attaches nothing and needs no attempt base; `object-lifetimes` attaches conversion-wrapper hooks, `dma-paths` attaches dm-trace hooks, `shared-buffers` attaches bf-trace hooks plus a dmabuf iterator, and `host-interfaces` attaches pairing or tracepoint hooks through host admission | The first three select under any admitted profile, the others on profiles declaring them (candidate); exposure-only runs record no attempts |
-| Planned exposure | None: every planned id ships | — | — |
+| Exposure | `census`, `mapping-inventory`, `exposure-context`, `object-lifetimes`, `dma-paths`, `shared-buffers`, `host-interfaces` | Hookless sweep, scan, or resample attaches nothing and needs no attempt base; `object-lifetimes` attaches conversion-wrapper hooks, `dma-paths` attaches dm-trace hooks, `shared-buffers` attaches bf-trace hooks plus a dmabuf iterator, and `host-interfaces` attaches pairing or tracepoint hooks after the checks of its platform | The first three work with any profile that passes the checks, the others with profiles that declare them (candidate); exposure-only runs record no attempts |
 
 Any selection containing an ordinary channel keeps the
 existing attempt dependency. A literal device filter selects
@@ -395,9 +357,8 @@ proved violation (5), strict incomplete evidence (4),
 else 0. Recovery stays partial regardless of policy
 flags; a comparison with refused requested metrics is
 partial for the same reason. A non-strict valid report
-stays 0 with its policy field shown independently. The
-comparison skeleton reads the comparator verdict rows
-and refuses malformed requests; per-metric reasons
+stays 0 with its policy field shown independently.
+`compare` refuses malformed requests; per-metric reasons
 stay attached to their metrics, and no summary claims
 the pair is healthy.
 
@@ -411,7 +372,7 @@ Refusal reasons:
 | `attempt-trace-required` | An ordinary channel without the attempt base |
 | `invalid-device` | An empty or overlong device filter |
 | `device-hides-global-evidence` | A device filter with a journal selection |
-| `no-record-channel` | A parsed journal or planned selection with nowhere to record |
+| `no-record-channel` | A selection with nowhere to record, such as `conversion-observe` |
 | `invalid-capture` | A comparison side that failed validation |
 | `no-requested-metrics` | A comparison with no requested rows |
 | `duplicate-metric` | A comparison naming one metric twice |
@@ -419,9 +380,6 @@ Refusal reasons:
 
 ## Worked examples
 
-The ordinary exercise examples illustrate the request
-and refusal shapes above on a provisional build (live
-legs executed 2026-11-29): the exercise index at
-`examples/exposure/README.md` links every coverage
-request to its case or blocker. The examples change no
-coverage claim.
+The five policies under `examples/exposure/` show how a policy names a source and
+what result it gives when that source is not in the capture; see the
+[index](../examples/exposure/README.md).

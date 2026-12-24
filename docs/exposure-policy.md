@@ -1,9 +1,9 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 # Authored sharing policy
 
-This document freezes the planned policy file format,
-its evaluation rules and the comparison contract. Policy
-files are local, authored and immutable for a run. There
+This page describes the policy file format, how it is
+evaluated and what `compare` checks. Policy
+files are local, written by you and fixed for a run. There
 is no learning and no automatic broadening of an
 allowlist. `memveil report --policy FILE` evaluates it and
 shows per-rule results beside the report. `memveil compare`
@@ -12,14 +12,11 @@ captures.
 
 ## Status
 
-The evaluator is an experimental offline API in
-the 0.x series. The `report --policy` option calls it from
-the command line; deeper experiments reach it through the
-test and example harnesses. Run `memveil report --policy FILE DIR` to
-show per-rule results beside the report, adding
-`--strict` for the enforcing exits; JSON policy
-documents ride the exposure report line. Refusal codes
-and reason text are unstable
+Policies are experimental in the 0.x series. Run
+`memveil report --policy FILE DIR` to show the result of each
+rule beside the report, adding `--strict` to get exit codes
+that enforce it. In JSON the results are part of the
+exposure report. Refusal codes and reason text are not stable
 and may change between 0.x releases; only the verdict
 ladder (violates, inconclusive, deviates_known,
 conforms, unavailable) and the fail-closed direction are
@@ -59,13 +56,13 @@ capture causes exit 2.
 
 A checked, finalized capture needs a version 4 commitment covering the
 copy capability and matching observed records. The cap uses the half-open
-capture window on the guest monotonic clock. For the live producer the
-descriptor must bind both entry and recovery hooks. The timestamp records
+capture window on the guest monotonic clock. A live recording
+must have used both copy hooks (entry and exit). The timestamp records
 emission. A retained lower bound above the cap proves a violation even
 with detail loss. A result at or below the cap needs a verified source,
 complete detail and terminal coverage, a settled stop and observed positive
-bytes in the chosen direction to conform. The current partial live producer
-can establish an overage only. A quiet direction, filtered capture, source
+bytes in the chosen direction to conform. A live copy recording is always
+partial at its end, so it can only show that the cap was exceeded. A quiet direction, filtered capture, source
 mismatch or missing binding leaves the rule inconclusive. The whole report
 can still exit 4 under strict checks when a rule conforms.
 
@@ -107,6 +104,19 @@ bindings, rules and bounded exceptions:
 }
 ```
 
+Each source belongs to one capability:
+
+| Capability | Sources |
+| --- | --- |
+| `census` | `sharing-census`, `direct-map-census` |
+| `object-lifetimes` | `object-lineage` |
+| `dma-paths` | `dma-virtio-paths` |
+| `shared-buffers` | `heap-dmabuf-objects` |
+| `host-interfaces` | `ghcb-exceptions`, `tdx-conversions`, `tdx-ve-metadata`, `vmbus-channels` |
+| `mapping-inventory` | `mapping-inventory-scan` |
+| `exposure-context` | `egress-controls` |
+| `conversion-journal` | `conversion-requests` |
+
 `source_profiles` names the profile that each source must have
 in the capture. Every source in `required_sources` needs an
 entry; a policy without one is refused with exit 2. Add an entry
@@ -122,9 +132,9 @@ Rules have stable ids, selector AND constraints over
 finite enumerated fields and exact labels, a permitted
 operation and direction, per-operation or window limits,
 and an optional admitted lifecycle obligation. Selector
-fields come from the frozen catalog vocabularies; kind,
-direction, caller and counter labels stay unusable until
-their deferred freeze. There are no arbitrary
+fields take only the values that the catalog lists; kind,
+direction, caller and counter labels cannot be used.
+There are no arbitrary
 expressions and no unrestricted patterns. All applicable
 rules intersect; an exception names one rule, one field,
 and the admitted values, and cannot bypass others.
@@ -150,21 +160,18 @@ every arm. Capture validity,
 source quality, policy outcome and external trust
 context stay separate fields.
 
-Evaluation takes a verified scope, never bare caller flags:
-production builds the whole bundle from sealed bytes, which
-verifies the seal, replays the fact lines and session objects
-bound to the snapshot's own capture, and derives seal,
-settlement, usability, platform, and one profile for each
-source by fixed rules, refusing incoherent snapshots and
-snapshots with more than one platform. Sealed means the
-capture's local integrity digest verifies. Settlement needs
-a complete terminal with known-zero loss plus finalization,
-and the session must carry the exposure session version: a
-ordinary session with a borrowed exposure section evaluates
-nothing. Scopes attest inside the crate from genuine
-verification artifacts; the scope id stays a join key
-naming which policy evaluates the run. Scopes run on the
-schema-defined capture-window frame.
+The evaluation trusts only what the capture itself proves. It
+checks the seal, reads the records and session objects that
+belong to that capture, and works out the seal, settlement,
+usability, platform and one profile for each source by fixed
+rules. It refuses captures that do not fit together and
+captures with more than one platform. Sealed means that the
+capture's local integrity digest verifies. Settlement needs a
+complete terminal with no lost records and a finalized
+capture, and the session must have the exposure session
+version: an ordinary session with a copied exposure section
+evaluates nothing. The policy's scope id names which policy
+evaluates the run.
 A scope or platform mismatch refuses the whole input. Profiles
 are compared for each source with usable evidence that a rule
 covers, and for each required source with usable evidence, which
@@ -187,9 +194,9 @@ whose owning sources are not all required or usable stays
 unresolved on the absence path, as does an explicit source
 the named capability does not own.
 Only a sealed, settled capture with complete usable sources
-can conform, and every source the rule reasons over —
-required, explicitly selected, capability-implied, or
-class-global — additionally needs a complete detail stream:
+can conform, and every source the rule reasons over
+(required, explicitly selected, capability-implied, or
+class-global) additionally needs a complete detail stream:
 complete status with known-zero loss over rows covering the
 capture window within each observed (subject, phase) group.
 Rows never pool time across groups: a handoff split over two
@@ -202,10 +209,10 @@ nonempty gap wholly outside the capture window blocks
 nothing, while a gap that cannot state a span (equal or
 reversed endpoints) blocks wherever it sits. Objects the
 session itself marks uncertain stay out of verdicts the same
-way. An empty evaluation is inconclusive, never a vacuous
-pass. (The snapshot verdict answers the complementary
-question — whether the collection ran — not whether the
-policy holds.) Results keep absent and lossy sources in
+way. An evaluation without any rule result is inconclusive.
+A rule that no record matches can conform, when its sources are
+complete. (The snapshot verdict answers another question,
+whether the collection ran, not whether the policy holds.) Results keep absent and lossy sources in
 separate fields: `missing_sources` names required sources
 without usable evidence, while `detail_gaps` names sources
 the rule reasons over whose detail stream is incomplete. A
@@ -225,14 +232,14 @@ evaluation with a proved violation reports the violation; without
 a violation but with required evidence incomplete it
 reports incomplete, never conforming; complete scope
 with no violation conforms or explicitly permits a
-known deviation. The exact exit numbers live in the
-[exposure catalog](../profiles/exposure/catalog.json)
-exit table.
+known deviation. With `report --policy` the exit is 2 for
+invalid input, 4 for recovery or incomplete strict evidence, 5
+for a proved violation under `--strict`, and 0 otherwise.
 
 ## Comparison
 
-The offline compare verb emits compatible
-per-metric deltas with typed refusals. Every requested
+`compare` gives a difference for each compatible
+metric and a typed reason for each one it refuses. Every requested
 metric checks identity, profile, workload, window and
 unit compatibility first; incomparable fields refuse
 individually with a reason and carry no numeric delta.
@@ -265,24 +272,22 @@ it does not estimate a rate or infer a change between runs.
 A policy file is at most 1 MiB with at most 1,024
 rules, 64 exceptions per rule, and 64 admitted labels
 per exception; identifiers are at most 64 ASCII
-characters. These are initial constraints, not
-permission to relax budgets after a failure. See
+characters. See
 [exposure coverage](exposure-coverage.md) for the
 capabilities a policy can require.
 
 ## Worked policies
 
-Five authored policies in this file format ship with
-the ordinary exercise examples: the healthy allowlist,
-the strict seeded allowlist, the lifecycle boundary, the
-baseline scope, and the inconclusive context policy.
+Five example policies in this file format ship in
+`examples/exposure/`: an allowlist with one exception,
+a strict allowlist, a lifecycle rule, a baseline rule
+and a rule over settings.
 Each names the placeholder profile `pinned-at-execution`
 for each source; write the capture's profile there before
 `report --policy`. With the placeholder no rule can conform
 or violate.
-See the exercise index at `examples/exposure/README.md`;
-each case directory holds its policy beside its README
-and answer sheet.
+See `examples/exposure/README.md`;
+each case directory holds its policy beside its page.
 
 ## Known limits
 

@@ -11,8 +11,7 @@ Ranges are monotonic within each session, not a cross-run wall clock.
 Device filtering does not narrow capture-wide measurements. The original
 records remain in the capture. Source and profile labels are visible;
 raw object tokens and offsets are not exported by this summary. Policy results remain separate from observation completeness.
-Ordinary reports without exposure still use 0.1.4; journal uses 0.2.0.
-
+Ordinary reports without exposure use 0.1.4; journal uses 0.2.0.
 
 These are self-contained JSON Schema Draft 2020-12 **producer contracts**;
 validation never fetches references from the network. The product implements
@@ -80,7 +79,7 @@ approximation must be labeled `measurement = estimated`, identify its
 resolution, and retain the completed sample count. Do not manufacture
 precision from a histogram.
 
-The initial bounded lifetime histogram uses 65 integer-nanosecond buckets:
+The lifetime histogram uses 65 integer-nanosecond buckets:
 bucket 0 contains 0; bucket `b` from 1 through 64 contains
 `[2^(b-1), 2^b-1]`. Find the bucket containing nearest rank `ceil(p*n)` and
 report its upper edge. Exact mean/count/min/max remain separate metrics.
@@ -256,23 +255,19 @@ that the selected workload succeeded. The ordinary arithmetic
 mode intentionally refuses workload sessions. Native `memveil report`
 remains usable without Python or any schema validator installed.
 
-## Reconstruction notes
+## Choices these schemas make
 
-These schemas were reconstructed from the specification's field-meaning
-notes after the original companion files proved absent. The following
-choices resolve points the notes left open; they are versioned with the
-schemas and any incompatible change requires the documented version policy:
+An incompatible change to one of these needs a new schema version:
 
 - `source.backend` is a bounded free string (examples: `tracepoint`,
   `tracing`, `synthetic`) rather than a closed enum, so new backends do
   not break the major version.
-- `source.correlation` is `direct` or `unpaired`. No weaker in-between
-  strength is representable in 0.1.0.
+- `source.correlation` is `direct` or `unpaired`, with nothing in between.
 - `pool_sample.unit` is `bytes` or `unknown`; unknown units disable ratio
   rules. Wider unit vocabularies need a minor version with reader rules.
-- `capture.end_reason` enumerates `duration`, `size_limit`, `signal`,
-  `error`, and `unknown`; null means the capture was not finalized with a
-  recorded reason.
+- `capture.end_reason` is `duration`, `size_limit`, `signal`, `error`,
+  `unknown` or, in a checkpoint, `checkpoint`; null means the capture was not
+  finalized with a recorded reason.
 - Report `aggregation` is nullable for metrics (such as unavailable ones)
   where no aggregation applies.
 - Mean/quantile/histogram conventions above are part of this contract:

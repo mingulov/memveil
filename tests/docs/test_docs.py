@@ -228,7 +228,7 @@ VERSION_COPIES = (
 
 # The tree's version as RPM and DEB carry it: ~SUFFIX.
 PACKAGE_COPIES = (
-    ("docs/support.md",
+    ("docs/oracles.md",
      r"dist/memveil_(" + VERSION + r")-1_amd64\.deb"),
     ("packaging/rpm/memveil.spec",
      r"^Version:\s+(" + VERSION + r")\s*$"),
@@ -264,8 +264,6 @@ PUBLISHED_COPIES = (
      r"cd memveil-(" + VERSION + r")-linux-x86_64-musl"),
     ("docs/quickstart.md",
      r"# memveil-(" + VERSION + r"), exit 0"),
-    ("docs/recipes/ordinary-linux.md",
-     r"which the (" + VERSION + r")\s+bundle does not ship"),
     ("docs/support.md",
      r"^# .* \((" + VERSION + r")\)$"),
     ("README.md",

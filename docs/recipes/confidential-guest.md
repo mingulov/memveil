@@ -1,20 +1,19 @@
-# Confidential-guest admission and owned request checks
+# Checking conversion requests on a confidential guest
 
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 
-This recipe separates native owned-allocation safety, ordinary transport,
-real platform admission and product request/result comparison. It does not
-provision infrastructure, authorize spending, change system policy or load
-anything by default. SNP, standalone TDX, Hyper-V SNP and Hyper-V TDX require
-separate source and environment admission. I/O qualification is separate.
-No request/result comparison establishes persistent region state or what a
-host read.
+This is a page for people who test MemVeil. A test kernel module allocates its
+own pages, shares them and takes them back; MemVeil records the calls; the two
+lists must agree. Nothing here sets up machines, spends money, changes system
+settings or loads anything by itself. SEV-SNP, TDX, Hyper-V SNP and Hyper-V TDX
+each need their own checks. Agreement of requests and results does not show that
+memory stayed in a state, or what the host read.
 
-Machine-readable requirements are in `tests/confidential/recipe.json`.
-Journal eligibility starts at Linux 6.11, with BTF required and a qualification
-ceiling of 7.4. The version alone never admits a kernel. Review the exact
-kernel conversion wrapper, callback, partial-failure and full-range restore
-semantics before any real platform run. Inventory flags alone are insufficient.
+The requirements are also in `tests/confidential/recipe.json`. The live checks
+decide which kernel can record, not its version; BTF is required, and the
+qualification ceiling is 7.4. Before a run on a real platform, read the source
+of the kernel's conversion functions: what they call, how they fail part of the
+way and how a whole range is restored.
 
 ## Safety and ordinary transport first
 
@@ -24,17 +23,14 @@ Run its offline native failure matrix, obtain an independent allocation,
 conversion, unwind and unload review, and build against the selected guest
 headers. The ordinary guest runner then exercises per-CPU bpftrace counters,
 zero-retention control, retained/revert and repeated normal load/unload.
-A successful host-header compile is not an ordinary guest transport receipt.
-Missing matching headers or an unexecuted guest gate remains pending.
+Compiling against host headers is not a test in a guest.
 
 The oracle owns one zeroed 1 to 256 page allocation and one test epoch per
 load. It serializes nonnested native calls. A module reference pins any
 potentially exposed allocation. Failed decryption triggers full-range restore;
 failed restoration retains the allocation and module until guest reboot.
 Never force unload. Never deliberately force a fatal SNP restore failure.
-Injected failures belong to the offline stub tests only. After two failed
-safety fix rounds, stop this oracle and require a separately safe equivalent;
-a report-only attestation stimulus is not a substitute.
+Injected failures belong to the offline stub tests only.
 
 ## Real platform prerequisites
 
@@ -42,8 +38,8 @@ Run `python3 tests/confidential/inventory.py /owned-export/inventory.json`
 for the supported inventory checks. Its existing SNP/TDX inventory does not
 admit Hyper-V variants. Each selected cell needs independent enabled-platform
 proof, boot/kernel/config/BTF identity, permitted attachment, exact oracle and
-product artifacts, and a source-reviewed profile and bounded caller label.
-No profile is admitted by this recipe or by a passing synthetic fixture.
+program, and a profile and caller name checked against the kernel source.
+A passing test on made-up data does not replace them.
 
 During an authorized real run, start the separately admitted product collector
 with caller processing before issuing oracle commands. Collect zero-retention
@@ -55,14 +51,14 @@ Missing, duplicate, foreign, ambiguous, lost or censored observations fail.
 A wrapper return must never be promoted to an allocation lifetime or
 persistent-state observation.
 
-## Evidence validators
+## Checking the results
 
-`tools/test confidential-ranges` and `tools/test confidential-real` are
-implemented evidence validators. They neither collect a live journal nor
-boot, load or provision a guest. The product journal-to-projection adapter
-is not implemented here; it needs separate integration and qualification.
-The historical `confidential-ranges` name now checks the controlled owned
-request sequence, without inferring persistent range identity.
+`tools/test confidential-ranges` and `tools/test confidential-real` check files
+that you bring. They record nothing and they boot, load and set up nothing. No
+program turns a journal capture into the `observations.json` file below yet, so
+a run cannot be checked end to end today. `confidential-ranges` compares the
+ordered requests of the test module; it does not follow one range through its
+life.
 
 Unarmed wrappers return 77 (SKIPPED). An armed wrapper with missing or invalid
 required evidence returns 1 (FAIL), never a successful skip:
@@ -106,7 +102,8 @@ provenance review remain necessary before any live qualification claim.
 
 Do not retain PFNs, pointers, raw addresses, stack frames, task names,
 payloads, content hashes or full kernel/boot logs. Capture-file hashes are
-allowed. Keep the exact command, artifact identities, native outcomes,
-independent counts, losses and cleanup in the surrounding qualification
-receipt. No support claim follows from this recipe. What was tested on real guests is in
-[support](../support.md#what-was-tested-for-shared-totals).
+allowed. Keep the exact command, the file identities, the
+outcomes, the independent counts, the losses and the cleanup with the record of
+the test. Nothing on this page shows that a machine is supported. What was tested
+on real guests is in
+[support](../support.md#what-06x-was-tested-on).

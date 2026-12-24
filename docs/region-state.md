@@ -5,9 +5,11 @@
 Region tracking reduces `transition_result` events and retained
 baseline observations into conversion request counts and
 guest-physical state unions. It runs offline over any capture
-that carries those records; live conversion probes are not
-qualified, so live captures carry no region source and every
-region row stays unavailable with its reason. Unmapping is not
+that carries those records. No live recording names memory
+regions yet, so in live captures every region row is
+unavailable, with its reason. The
+[conversion journal](conversion-journal.md) records conversion
+requests, without regions. Unmapping is not
 erasure or reprivatization: an unmap/release ends a mapping
 lifetime and never mutates region state.
 

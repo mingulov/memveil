@@ -24,8 +24,7 @@ Without root it usually ends with `verdict: unavailable`, because only root can
 read the tracing files. That verdict is about I/O tracing, not about `shared`.
 
 It prints `profile-source: built-in`. See
-[where profiles come from](profiles.md#where-profiles-come-from). Releases up
-to 0.5.0 needed the archive for `doctor` and `record`.
+[where profiles come from](profiles.md#where-profiles-come-from).
 
 ## The bundle
 
@@ -38,11 +37,11 @@ gh attestation verify memveil-0.6.0-linux-x86_64-musl.tar.gz --repo mingulov/mem
   --source-ref refs/tags/v0.6.0
 ```
 
-Local and PR candidates have no release provenance.
-For candidate checksums, save both assets in one directory and use
-`sha256sum -c SHA256SUMS`. For downloaded release assets, the shared
-`SHA256SUMS` lists every other file; use `sha256sum -c --ignore-missing SHA256SUMS`
-if you downloaded only some of them. The [DEB and RPM](install.md) hold
+A build you made yourself, or one from a pull request, has no release
+attestation. To check its checksums, save both files in one directory and use
+`sha256sum -c SHA256SUMS`. The `SHA256SUMS` of a release lists every other file
+of it; use `sha256sum -c --ignore-missing SHA256SUMS` if you downloaded only
+some of them. The [DEB and RPM](install.md) hold
 the same executable. The archive's `BUILD.json`
 identifies the source commit, executable and embedded BPF objects.
 
@@ -94,18 +93,17 @@ Show a compact replay of the lifecycle and copy example:
 ```
 
 The first report replays a real attempt-only capture and shows
-30 attempts with zero recorded detail loss and verified integrity. Replay does
-not qualify collection on the current machine.
-The authored policies in `examples/policies` can be evaluated against matching
-evidence; missing inputs are not policy passes.
+30 attempts with zero recorded detail loss and verified integrity. A replay says
+nothing about whether this machine can record.
+The policies in `examples/policies` can be checked against a capture that holds
+what they ask for; a missing input is not a pass.
 
 The bundled `bpf/` files are for inspection. MemVeil loads its own embedded
 objects without them. The reference profile directory is located relative to
 `bin/memveil` even if you start it from another working directory; without
-one, the profiles inside the executable are used. BPF
-tracing needs an eligible Linux kernel and privileges, and some
-experimental channels require a matching host-specific profile or measured
-binding. See `docs/support.md` and `docs/quickstart.md`. Use
+one, the profiles inside the executable are used. Tracing needs root and a
+kernel that passes the live checks, and some experimental capabilities need a
+profile made for the machine. See `docs/support.md` and `docs/quickstart.md`. Use
 `--profiles-dir DIR` to select another profile tree.
 Offline `version`, `report`, `top`, and `compare` need no kernel profile.
 On ordinary Linux the hookless `mapping-inventory,exposure-context`

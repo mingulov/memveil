@@ -18,22 +18,17 @@ from individual sources. See [requirements](support.md#requirements).
 | `top --output` (live) | root: same admission as `record` | retains a capture while printing prefix summaries |
 | `record` | root for BPF tracing. Selected snapshots can run without root | creates the capture directory and reads the selected sources |
 
-`record` loads the embedded BPF objects with the
-statically linked loader: an explicit `--object`
-wins verbatim. `--profile`
-optionally pins one semantic profile.
-Profiles resolve from the executable location
+`record` loads the BPF programs inside the binary; `--object` uses another file
+instead. `--profile` names one profile. Profiles come from the program's own
+directory or from inside the program
 (`<root>/bin/memveil` reads `<root>/profiles`), never from the
 working directory. Without `--profile`, the first validated
-profile passing full identity binding wins, then the first
-covering profile that passes the live checks, else
-attempt-only recording runs partial; an explicit `--profile` that
-fails binding refuses. One distinct case is not a refusal:
-an explicit profile whose bindings note is unparseable can
-never have been identity-checked, so it proceeds as an
-unbound partial (`explicit <id> (unbound, no bindings)` for
-`validated` documents, `(reference, no bindings)` otherwise)
-with "validated" reserved for successful binding checks.
+profile whose hashes all match wins, then the first profile that passes the
+live checks, else only attempts are recorded, with the grade `partial`. A named
+`--profile` whose hashes do not match refuses. When its note with the hashes
+cannot be read, nothing could be compared, so the recording goes on as partial
+(`explicit <id> (unbound, no bindings)` for a `validated` profile,
+`(reference, no bindings)` otherwise).
 
 ## Capture ownership and file modes
 
@@ -53,44 +48,31 @@ directory must not exist, and a refused run creates nothing.
 
 ## Running under sudo
 
-No environment setup is needed: the embedded objects and
-the linked loader run, so plain `sudo` works. `--object`
-is an optional override for a non-embedded
-artifact:
+The programs and the loader are inside the binary, so plain `sudo` works without
+any environment setup. `--object` loads another BPF file:
 
     sudo ./bin/memveil record \
         --object /path/to/swiotlb_attempt.bpf.o --output /tmp/cap1
 
-## Refusal catalog
+## Refusals
 
-Every refusal exits 3, prints one stderr line, and leaves no
-capture directory. `record` validates in gate order and names
-the first failing gate, so a later problem hides behind an
-earlier refusal:
+A refusal before recording exits 3, prints one line on stderr and leaves no
+capture directory. `record` checks in this order and names the first failure:
 
-1. Usage and `--max-events-bytes` budget (exit 2 for usage,
-   exit 3 for an out-of-range budget).
-2. Profiles load: `cannot load profiles: ...` when the
-   shipped `profiles/` cannot be read.
-3. Explicit `--profile`: `unknown --profile: <id>`, or
+1. Usage (exit 2), and a `--max-events-bytes` outside its range (exit 3).
+2. Loading the profiles: `cannot load profiles: ...`.
+3. A named `--profile`: `unknown --profile: <id>`, or
    `profile does not cover this kernel`.
-4. Coverage: `no profile covers this kernel` without
-   `--profile`.
-5. Object: `object unreadable` (explicit path missing),
-   `object refused: ...` (not a BPF object),
-   `object ring too large`. Absent flags load the
-   embedded objects.
-6. Hook admission: `format unreadable` (tracefs not
-   readable, the usual unprivileged refusal),
-   `layout: ...` (unreadable layout; offset-only drift
-   instead probes table offsets and binds against a
-   re-authored profile), `bad hook site`.
-7. Binding: `binding failed: ...` (an unparseable bindings
-   note is not a refusal: it proceeds as an unbound
-   partial, since no identity check could have run).
-8. Live collection: load, offset-table install,
-   attach, and privilege failures surface as sanitized
-   diagnostics once every gate above passes.
+4. Without `--profile`: `no profile covers this kernel`.
+5. The program file named with `--object`: `object unreadable`,
+   `object refused: ...` (not a BPF object) or `object ring too large`.
+6. The hook: `format unreadable` (tracefs cannot be read, the usual refusal
+   without root), `layout: ...` (a tracepoint field is missing or has another
+   type or size) or `bad hook site`. A field that only moved is read at its
+   new place.
+7. A profile with recorded hashes: `binding failed: ...`.
+8. Loading and attaching the programs: a failure or missing privilege is
+   reported with its reason.
 
 `doctor` reports the same availability passively (exit 3 with
 per-hook reasons) without attaching anything. See

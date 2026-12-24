@@ -2,15 +2,15 @@
 # Evolution and support policy
 
 This policy covers releases from v0.1.0. It states how
-long formats, kernels, packages, and receipts stay
-supported, how each evolves, and how to report a
+long formats, kernels and packages stay
+supported, how each changes, and how to report a
 vulnerability. Every `vX.Y.Z` named here must exist as
 a git tag (pinned by the docs gate); future releases
 are named without the `v` prefix until they are tagged.
 
 ## Schema and format windows
 
-Each schema family versions independently; the frozen
+Each schema family has its own versions; the
 set in [format compatibility](format-compatibility.md)
 is the only supported input. Until 1.0, a release may drop a
 format version that a newer one replaces: the release notes
@@ -24,9 +24,9 @@ profiles 0.1.3. Session/event/report 0.2.0 are the conversion
 journal line. See the [integrity/recovery contract](capture-integrity.md)
 for the normal/strict exit table.
 
-The adversarial CLI gate reads one fixture per accepted session
-version plus a fixture with both copy markers, and refuses the
-dropped and unknown versions.
+A test reads one capture for each accepted session version and one with
+both copy markers, and checks that dropped and unknown versions are
+refused.
 
 ## Kernel cadence and the 7.5 watch
 
@@ -63,10 +63,7 @@ Captures are your files: the product never
 deletes, moves, uploads, or phones them home.
 Keep a capture as long as its conclusions
 matter; delete the directory when they no
-longer do. Gate and matrix evidence retention
-follows [evidence retention](evidence-retention.md):
-a support claim keeps its row receipts until a
-newer qualified run supersedes them.
+longer do.
 
 ## Security response
 

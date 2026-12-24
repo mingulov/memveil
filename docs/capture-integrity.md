@@ -6,9 +6,7 @@ exact kind counts. Offline readers verify these bindings while streaming, and
 refuse a session without them. Verification detects accidental changes; it
 does not authenticate a capture against an actor who can rewrite its digest.
 
-Checkpoint recovery and finalization reserves are implemented. See the
-[current release limitations](release-notes.md#known-issues). Versions are
-independent of the product and the BPF wire; see
+Format versions are independent of the program version; see
 [format compatibility](format-compatibility.md).
 
 ## Committed-byte record
@@ -35,13 +33,10 @@ sequence, and SHA-256
 Otherwise persisted sequence numbers are exactly 0..N-1, with first 0 and
 last N-1, not merely increasing. Kind counts sum to the line count.
 
-Normalization or encoding failure consumes no persisted sequence. Roll back
-a torn append before advancing counts or digest; failed rollback poisons
-the writer and prevents a finalized-valid claim. Incremental
-`Sha256.update` and non-destructive `copy_finish` must support snapshots;
-an `Integrity` snapshot includes only committed bytes. Check arithmetic
-before updating any field. A capture-file digest hashes allowlisted metadata,
-not observed memory contents. It detects accidental edits and truncation;
+A record that cannot be encoded takes no sequence number. A torn append is
+rolled back before the counts and digest move on; if the rollback fails, the
+capture cannot be finalized as valid. The digest covers the stored records, not
+any memory contents. It detects accidental edits and truncation;
 an actor able to rewrite both stream and digest defeats it.
 It supplies no authenticity, attestation or host-access verdict.
 
@@ -96,9 +91,7 @@ streams in every supported format version. Open nonblocking, validate the type
 on the same descriptor used for reading, and reject FIFOs, devices and directories
 with exit 2. Finalized regular symlinks and hardlinks remain
 readable; checkpoint recovery keeps its stricter ownership and no-symlink rules.
-A finalized capture is not an ongoing producer stream. The performance harness's
-former FIFO pacing transport is replaced by bounded, test-only regular-file read
-pacing; see [the performance protocol](performance.md#replay-protocol-and-targets).
+A finalized capture is not a stream that is still being written.
 
 Verify streams incrementally with bounded memory. A finalized byte,
 line, sequence, kind count or digest mismatch is `READ_INVALID` (exit 2),
@@ -115,8 +108,6 @@ necessary but never sufficient for complete evidence: detail, aggregate,
 correlation, baseline and terminal quality stay independent. Unknown is not
 zero, and finalized is not settled.
 
-The following table applies to implemented report behavior.
-
 | Input | Normal report | Strict report | Evidence rule |
 | --- | --- | --- | --- |
 | Valid finalized, complete evidence | 0 | 0 | Integrity alone does not prove completeness |
@@ -130,7 +121,7 @@ The following table applies to implemented report behavior.
 | Valid finalized exposure capture, `--policy` with incomplete evidence | 0, inconclusive shown | 4 | Never conforms on incomplete evidence |
 | Recovered capture, `--policy` with a finding | 4, finding shown | 4 | Recovery precedes the strict violation exit |
 
-Current `record`, `report`, replay/live `top` already return 0 for valid
+`record`, `report` and `top` return 0 for valid
 finalized output even when evidence is partial; `--strict` returns 4 unless
 the verdict is complete. Runtime/internal or output failures return 1,
 invalid usage/input/schema returns 2, and explicitly requested unavailable
@@ -154,16 +145,12 @@ session-shaped snapshot with `finalized=false`,
 generation and partial quality. It does not claim a closed measurement
 window. A stalled loop does not promise at most ten seconds of loss.
 
-Preserve held-directory-fd identity checks and no-replace final-session
-publication. Refuse an existing target, symlink traversal, a concurrent
-writer or a special-file target as a fresh capture. Use a verified dirfd,
-owned regular files, `O_NOFOLLOW`, exclusive temporary creation and mode
-0600 within the mode 0700 capture directory. Stale temporary files never
-authorize overwriting unrelated files. Hold an exclusive nonblocking
-directory advisory lock from verified creation through close; a recovery
-reader takes a shared nonblocking lock on that verified directory and
-refuses an active writer. Locking supplements identity/no-overwrite checks.
-Races and swapped directory entries need explicit failure tests.
+`record` refuses an existing target, a symlink, a second writer and a special
+file. It holds the capture directory open and checks that it is still the same
+one, creates files with mode 0600 inside a mode 0700 directory, follows no
+symlinks, never replaces a final session, and holds an exclusive lock on the
+directory until it closes. A recovery reader takes a shared lock and refuses a
+directory that is still being written.
 
 Commit order is append events, sync the prefix, write and sync a private
 temporary checkpoint, atomically rename it, and sync its containing
@@ -180,48 +167,28 @@ rather than trigger raw suffix salvage.
 
 ## Reserve, finalization and signals
 
-Allocate a real non-sparse **17 MiB reserve** before readiness: 16 MiB for
-the maximum session plus 1 MiB margin. Establish an owned finalization
-staging file before recording. Unsupported allocation must use actual writes
-or refuse startup; verify allocation and sync it before readiness. Release
-reserved space during finalization. Sync events, write and sync the final
-session, rename without replacing another final session, then sync the
-directory and its parent before announcing success. Only then remove the
-checkpoint and sync that removal.
+Before the `ready` line, `record` allocates a real **17 MiB reserve** (16 MiB for
+the largest session and 1 MiB of margin) and a staging file, and refuses to start
+if it cannot. It releases the reserve when it finalizes. It syncs the events,
+writes and syncs the final session, renames it without replacing another one,
+syncs the directory and its parent, and only then removes the checkpoint. If an
+I/O failure still prevents this, `record` fails and keeps the last checkpoint.
+No file system is promised to survive a storage failure.
 
-A controlled full-disk test must finalize on the admitted test filesystem.
-If I/O or metadata failure still prevents finalization, return failure and
-preserve the last durable checkpoint. There is no filesystem-independent
-promise against storage failure. Failed fsync cannot pass. Process-SIGKILL
-recovery and filesystem crash durability are distinct gates: a controlled
-ext4 guest disk must survive hard power-cut after readiness/checkpoint,
-remount and independent prefix verification. Other filesystems need their
-own durability admission.
+SIGHUP stops a recording like SIGINT and SIGTERM. SIGPIPE is ignored. When the
+final summary cannot be written to stdout after the capture was published, the
+path is reported on stderr and the exit is that of the capture.
 
-SIGHUP must follow SIGINT/SIGTERM's orderly stop latch. Ignore SIGPIPE before
-the existing re-exec boundary. After durable capture publication, a failed
-final stdout summary reports the capture path on stderr and preserves the
-capture exit. Failure to create a requested report output remains an output
-error. A lost final summary preserves the capture exit; standalone report output failures still return 1.
+## Limits
 
-## Bounds and evidence
+A record line is at most 64 KiB including its newline, a session or report at
+most 16 MiB, and JSON depth at most 64. The default recording is 60 seconds and
+at most 1 GiB of events. The ring buffers are 8 MiB for attempts and 32 MiB each
+for lifecycle and copies.
 
-Preserve 64 KiB per event line including newline, 16 MiB per session/report,
-JSON depth 64, default duration 60 seconds and event cap 1 GiB. Streaming
-verification stays within the 256 MiB reference userspace RSS target;
-report BPF memory separately. Existing rings remain 8 MiB for attempts and
-32 MiB each for lifecycle/copy.
-
-Implementation and qualification must independently recount bytes, lines,
-kinds, sequence and digest, including empty captures and values above 2^53.
-Exercise first/middle/last deletion, edit, append, reorder, duplicate, torn
-line, count/kind/hash mismatch and unknown version in normal, strict and
-partial modes. Exercise every write/sync/rename failure boundary, readiness
-and successive checkpoints, stale temporary files, active writers, symlink
-and directory swaps, unverified suffixes, SIGKILL, storage exhaustion and
-hard power-cut. Synthetic tests prove their own boundaries; live filesystem
-and exact packaged-artifact receipts remain separate requirements.
-
-Checkpoint generations are positive canonical u64 values and increase on every attempted checkpoint, so failures may leave gaps. Checkpoints carry `finalized=false`, `end_reason="checkpoint"`, and partial terminal evidence. New final sessions and checkpoints record `stop.checkpoint_failures`. Recovery requires owned regular files and refuses symlinks, active writers, and replaced directory entries. Storage admission still requires separate full-filesystem and power-cut tests.
-
-Replacement uses an atomic exchange and checks the displaced checkpoint identity before retiring it. Checkpoints are forbidden inside a rollback group; final publication commits a successfully completed closing group. Reserve release precedes the final events sync. A failed checkpoint rollback or rollback sync poisons the writer and prevents a finalized-success claim.
+Checkpoint generations are positive numbers that grow with every attempt, so a
+failed checkpoint leaves a gap. Checkpoints have `finalized=false`,
+`end_reason="checkpoint"` and partial terminal quality, and final sessions and
+checkpoints count `stop.checkpoint_failures`. A new checkpoint replaces the old
+one in one atomic exchange after checking it; no checkpoint is written inside a
+group of records that may still be rolled back.

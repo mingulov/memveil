@@ -71,7 +71,7 @@ state of the pages nor host access can be inferred from these records.
 | `./bin/memveil report examples/ordinary-dma-synthetic` | 3 map/allocation results (2 successful, 1 failed), 1 linked bounce and 2 covered nonmatches. 2 queue generations; one use window with 3 observed hook calls. | **Synthetic native collector replay**. Hook calls are not I/O requests, and a covered nonmatch does not establish a physical DMA path. |
 | `./bin/memveil report examples/ordinary-buffers-synthetic` | 2 generations: one released, one pre-existing. One confirmed allocation, one unresolved descriptor association, two successful mmaps, one importer map and one final release. | **Synthetic native collector replay**. An observed put is not a destruction. Missing attempt tracing is not a measured zero. |
 | `./bin/memveil report examples/tdx-interfaces` | Five synthetic facts: two conversion request/result pairs and one separate VE observation. The signed restore result is −5. | The native fixture records the **requested** direction. A wrapper outcome does not establish a host action, page state or confidentiality. |
-| `./bin/memveil report --format json examples/tdx-interfaces` | `observations.sources` gives window, status/reason and independently qualified detail/aggregate/identity/baseline/terminal channels; `fact_counts` counts retained facts | Schema 0.4.0 summarizes capture-wide evidence without exposing object tokens or offsets. A null loss count is not a measured zero. Read the capture for full records. |
+| `./bin/memveil report --format json examples/tdx-interfaces` | `observations.sources` gives window, status/reason and separate detail/aggregate/identity/baseline/terminal channels; `fact_counts` counts retained facts | Schema 0.4.0 summarizes capture-wide evidence without exposing object tokens or offsets. A null loss count is not a measured zero. Read the capture for full records. |
 
 ## Compare: changed, quiet and missing
 
@@ -144,6 +144,6 @@ Read the per-source reasons; do not turn an unavailable channel into zero.
 
 For DMA/virtio and DMA-BUF, see the [ordinary I/O guide](ordinary-io.md).
 An observed queue generation differs from a use window and a use-hook call;
-a retained reference differs from an observed final release. Ordinary
-results never qualify confidential guests. Consult the [support table](support.md)
+a retained reference differs from an observed final release. A result from an
+ordinary guest says nothing about a confidential one. Consult the [support table](support.md)
 before attempting a live journal, object-lifetime or guest-interface source.

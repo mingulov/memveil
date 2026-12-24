@@ -2,19 +2,19 @@
 # Troubleshooting
 
 Start with `memveil doctor`: it reports what this host can and
-cannot do without attaching anything. `record` refusals name
-the first failing gate in validation order (see
-`permissions.md`); fix that gate before suspecting a later one.
+cannot do without attaching anything. A `record` refusal names
+the first check that failed (see `permissions.md`); fix that one
+before looking for a later problem.
 
 ## `record` refuses
 
 | stderr | Meaning | Fix |
 |---|---|---|
 | `unknown --profile: ...` | typo or unshipped id | drop `--profile` for auto-select, or check `profiles/manifest.txt` |
-| `object unreadable` | `--object` path missing | point at the shipped `bpf/swiotlb_attempt.bpf.o` |
-| `object refused: ...` | file is not a usable BPF object | use the shipped object; ELFs from other tools are refused |
-| `format unreadable` | tracefs not readable here | run as root on a kernel the profile covers |
-| `binding failed: ...` | hook bindings do not hold | the profile does not match this kernel; stay unbound or author a bound document for this kernel |
+| `object unreadable` | the `--object` file is missing | drop `--object`: the program carries its own |
+| `object refused: ...` | the file is not a usable BPF object | drop `--object`; files of other tools are refused |
+| `format unreadable` | tracefs cannot be read | run as root |
+| `binding failed: ...` | the hashes of the named profile do not match | drop `--profile`, or use a profile for this kernel |
 | `cannot load profiles: ...` | shipped profiles unreadable | without read permission, run with sudo; else keep `profiles/` beside `bin/` (`<root>/bin/memveil` reads `<root>/profiles`); profiles resolve from the executable, never the working directory |
 
 A refused run exits 3 and creates nothing: there is no partial
@@ -23,9 +23,9 @@ capture to clean up.
 ## Reports look wrong
 
 - Normal exit 0 means a valid capture/report was produced; inspect the
-  verdict for completeness. Terminal quality stays partial while quiescence
-  is unproven (no kernel protocol; `measurement-windows.md`), so `--strict`
-  returns 4 on that healthy partial capture. Exit 2 means invalid input.
+  verdict for completeness. A recording with lifecycle or copy records always
+  ends partial (see `measurement-windows.md`), so `--strict` returns 4 on such a
+  healthy capture. Exit 2 means invalid input.
   A report recovered with `--allow-partial` returns 4 even without `--strict`.
 - Zeros versus unavailable: a valid empty capture replays
   `bounce_attempts = 0`; rows without usable evidence
@@ -50,21 +50,18 @@ capture to clean up.
   takes about ten seconds. The final summary matches
   `report` on the same capture.
 
-## Hook liveness causes
+## Silent hooks
 
-- `hooks silent: <equation> (<lhs> > <rhs>)` in detail
-  quality: one side of a hook pair fired with no matching
-  firings on the other side and no loss to explain the gap
-  (for example maps with no copies). Check for another
-  tracer detaching or replacing the probes, a disabled
-  tracer (`kernel.ftrace_enabled=0` silences the attempt
-  channel), and ring-full or recursion loss beyond the
-  reported terms; then rerun. If the cause persists, the
-  hook pair genuinely did not fire together on this kernel.
+- `hooks silent: <rule> (<left> > <right>)` in the detail
+  quality: one hook fired and its counterpart did not, and no
+  loss explains the difference (for example maps without
+  copies). Check that no other tracer detached or replaced the
+  probes and that tracing is not off (`kernel.ftrace_enabled=0`
+  silences the attempt channel), then record again. If it stays,
+  these hooks do not fire together on this kernel.
 - `copy liveness unverified: lifecycle not captured` in
-  detail quality: the run captured the copy channel without
-  lifecycle, so no equation can verify it. Rerun
-  requesting lifecycle with copy
+  detail quality: copies were recorded without mappings, so
+  nothing can check them. Record mappings too
   (`--capability attempt-trace,mapping-lifecycle,copy-actual`).
 
 ## Startup and loading failures
@@ -72,8 +69,6 @@ capture to clean up.
 - `memveil` prints nothing and exits 1: stdout is blocked
   (closed pipe, full disk). Free the sink and rerun; output
   is never silently dropped.
-- A 0.5.0 package fails with a `GLIBC_` error: that version needs
-  glibc 2.35. Install 0.6.0, whose program needs none.
 - `doctor` exits 3: collection is unavailable or unknown on
-  this host. Read its per-hook reasons; they name the exact
+  this host. Read its reasons; they name the exact
   missing piece (BTF, tracefs, profile coverage).
