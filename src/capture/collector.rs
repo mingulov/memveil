@@ -26,7 +26,7 @@ use super::budget::{BudgetLoader, BudgetVerdict, enter_loader};
 use super::buffer_ledger::{
     BuffersInput as BuffersLedgerInput, resolve_buffers as resolve_buffers_ledger,
 };
-use super::correlation::CorrelationRegistry;
+use super::correlation::{CorrelationRegistry, empty_relation_under_loss};
 use super::direct_map;
 use super::dma::{
     DMA_NATIVE_COUNTERS, DmaCapture, DmaCloseHealth, DmaKernel, NativeDma, build_dma_coverage,
@@ -331,6 +331,9 @@ pub trait KernelSource {
     fn install_offsets(&mut self, table: &[u8]) -> OpOut;
     /// Attach every present channel or none.
     fn attach(&mut self) -> OpOut;
+    /// Start every attached channel at once; nothing is recorded or
+    /// counted before this, and misses count from here.
+    fn open_gate(&mut self) -> OpOut;
     /// Write the copy fallback armed slot (copy channel only).
     fn set_copy_armed(&mut self, armed: bool) -> OpOut;
     /// Poll one batch with a staging capacity.
@@ -5021,20 +5024,24 @@ impl Collector {
                 return admitted;
             }
         }
-        // The window floor is read BEFORE activation: a firing
-        // between link activation and a post-attach timestamp
-        // would persist below the declared window and the reader
-        // would reject the capture. Nothing can fire before the
-        // links exist, so a pre-attach floor stays tight without
-        // backdating across the init gap.
-        self.attach_ns = clock.now();
         if self.cfg.has_attempt {
             let attached = kernel.attach();
             if !attached.ok {
                 return format!("attach: {}", attached.message);
             }
-            // Attempt attaches last, so attach completion bounds
-            // the attempt hook's live interval from below on the
+        }
+        // The window floor: every link exists, and no probe
+        // records before the gate opens below, so no event is
+        // older than the floor (the reader would refuse it) and
+        // all channels cover the window from its start.
+        self.attach_ns = clock.now();
+        if self.cfg.has_attempt {
+            let opened = kernel.open_gate();
+            if !opened.ok {
+                return format!("open gate: {}", opened.message);
+            }
+            // The attempt gate opens last, so this bounds the
+            // attempt hook's live interval from below on the
             // same clock as the window.
             self.attempt_attach_done_ns = clock.now();
         } else {
@@ -5043,7 +5050,7 @@ impl Collector {
             self.attempt_attach_done_ns = self.attach_ns;
         }
         if self.cfg.has_copy {
-            // Arm only after every copy link exists, so no bare exit inflates recoveries.
+            // Arm only after the gate: a call missed before it must not count as recovered.
             let armed = kernel.set_copy_armed(true);
             if !armed.ok {
                 return format!("arm copy: {}", armed.message);
@@ -5240,6 +5247,10 @@ impl Collector {
             snapshot.q_detail.status = "partial".to_string();
             snapshot.q_detail.has_loss_count = false;
             snapshot.q_detail.reason = snapshot.stop.reason.clone();
+            if self.extra_channels() {
+                // An open window loses records it cannot count yet.
+                self.fill_correlation(&mut snapshot);
+            }
             // The preserved sweep row re-grades to the
             // checkpoint's own partial quality: an open window
             // never claims complete detail or a loss count,
@@ -6852,6 +6863,27 @@ impl Collector {
             window_end_ns: self.end_ns,
         };
         encode_event_line(&ev)
+    }
+
+    /// Relation quality over the pairing registry and `out.q_detail`.
+    fn fill_correlation(&self, out: &mut Session) {
+        let mut health = self.registry.health_full();
+        let detail = &out.q_detail;
+        if self.cfg.has_lifecycle {
+            let seen = self.persisted_map > 0 || self.persisted_unmap > 0;
+            empty_relation_under_loss(&mut health.mapping_release, seen, "map or unmap", detail);
+        }
+        if self.cfg.has_copy {
+            let seen = self.persisted_copy > 0;
+            empty_relation_under_loss(&mut health.copy_attribution, seen, "copy", detail);
+            let seen = self.persisted_sync > 0;
+            empty_relation_under_loss(&mut health.sync_attribution, seen, "sync", detail);
+        }
+        out.q_correlation = self.registry.aggregate_of(&health);
+        out.has_corr_relations = true;
+        out.q_corr_mapping = health.mapping_release;
+        out.q_corr_copy = health.copy_attribution;
+        out.q_corr_sync = health.sync_attribution;
     }
 
     /// The three section 4.1 emission gates.
@@ -9036,17 +9068,7 @@ impl Collector {
         // attempt channel archives counter snapshots.
         out.q_aggregate.scope = self.aggregate_scope();
         if self.extra_channels() {
-            let health = self.registry.health_full();
-            out.q_correlation.status = health.aggregate.status.clone();
-            out.q_correlation.has_loss_count = health.aggregate.has_loss_count;
-            out.q_correlation.loss_count = health.aggregate.loss_count;
-            out.q_correlation.scope = health.aggregate.scope.clone();
-            out.q_correlation.reason = health.aggregate.reason.clone();
-            out.q_correlation.evidence_refs = health.aggregate.evidence_refs.clone();
-            out.has_corr_relations = true;
-            out.q_corr_mapping = health.mapping_release;
-            out.q_corr_copy = health.copy_attribution;
-            out.q_corr_sync = health.sync_attribution;
+            self.fill_correlation(&mut out);
         } else {
             out.q_correlation.status = "not_applicable".to_string();
             out.q_correlation.has_loss_count = false;
@@ -10199,13 +10221,17 @@ pub(crate) mod script {
         pub(crate) attach_out: OpOut,
         /// attach call count.
         pub(crate) attach_calls: i64,
-        /// Run inside attach, to spend scripted time.
+        /// Run inside attach.
         pub(crate) on_attach: Option<Box<dyn FnMut()>>,
+        /// Run while the gate opens, to spend scripted time in the window.
+        pub(crate) on_gate: Option<Box<dyn FnMut()>>,
+        /// gate outcome.
+        pub(crate) gate_out: OpOut,
         /// arm outcome.
         pub(crate) arm_out: OpOut,
         /// disarm outcome.
         pub(crate) disarm_out: OpOut,
-        /// Call log (attach/arm/disarm/detach).
+        /// Call log (attach/gate/arm/disarm/detach).
         pub(crate) calls: Vec<String>,
         /// detach outcome.
         pub(crate) detach_out: OpOut,
@@ -10291,6 +10317,8 @@ pub(crate) mod script {
                 attach_out: ok.clone(),
                 attach_calls: 0,
                 on_attach: None,
+                on_gate: None,
+                gate_out: ok.clone(),
                 arm_out: ok.clone(),
                 disarm_out: ok.clone(),
                 calls: Vec::new(),
@@ -10467,6 +10495,14 @@ pub(crate) mod script {
                 hook();
             }
             self.attach_out.clone()
+        }
+
+        fn open_gate(&mut self) -> OpOut {
+            self.calls.push("gate".to_string());
+            if let Some(hook) = &mut self.on_gate {
+                hook();
+            }
+            self.gate_out.clone()
         }
 
         fn set_copy_armed(&mut self, armed: bool) -> OpOut {
@@ -12690,7 +12726,7 @@ mod tests {
         }));
         let mut kernel = ScriptKernel::new();
         let spent = time.clone();
-        kernel.on_attach = Some(Box::new(move || spent.set(spent.get() + 9_800_000_000)));
+        kernel.on_gate = Some(Box::new(move || spent.set(spent.get() + 9_800_000_000)));
         zeros(&mut kernel, 5, 4);
         kernel.add_poll(timeout_poll(), 2000);
         let result = collector.run(
@@ -12745,6 +12781,89 @@ mod tests {
         assert_eq!(collector.attach_ns, 6000);
         assert_eq!(collector.attempt_attach_done_ns, 7000);
         assert_eq!(collector.ready_ns, 8000);
+    }
+
+    /// A config and a scripted kernel for one start of all three channels.
+    fn start_case(tmp: &TestDir) -> (CollectorConfig, ScriptKernel) {
+        let cfg = CollectorConfig {
+            output: format!("{}/cap", tmp.as_str()),
+            max_events_bytes: 134217728,
+            profile_id: "ts-probe".to_string(),
+            pid: 4242,
+            has_lifecycle: true,
+            lifecycle_ring_bytes: 8388608,
+            has_copy: true,
+            copy_ring_bytes: 8388608,
+            ..Default::default()
+        };
+        let mut kernel = ScriptKernel::new();
+        kernel.channels = 3;
+        for channel in 0..3 {
+            zero_snaps(&mut kernel, channel);
+            kernel.add_stats_at(channel, stats_ok(0, 0, 0, 0, 0));
+        }
+        zero_stats(&mut kernel);
+        (cfg, kernel)
+    }
+
+    #[test]
+    fn links_then_floor_then_gate_then_ready() {
+        let tmp = TestDir::create("memveil-collector-ts").expect("mkdtemp");
+        let (cfg, mut kernel) = start_case(&tmp);
+        let mut clock = ScriptClock::new();
+        clock.step = 1000;
+        clock.add(1000);
+        // Clock reads done when every link exists, and when the gate opens.
+        let linked = std::rc::Rc::new(std::cell::Cell::new(0));
+        let gate = std::rc::Rc::new(std::cell::Cell::new(0));
+        let (reads, seen) = (clock.shared_reads.clone(), linked.clone());
+        kernel.on_attach = Some(Box::new(move || seen.set(reads.get())));
+        let (reads, seen) = (clock.shared_reads.clone(), gate.clone());
+        kernel.on_gate = Some(Box::new(move || seen.set(reads.get())));
+        let mut collector = Collector::new(cfg);
+        let refusal = collector.startup(
+            &mut kernel,
+            &mut clock,
+            &mut ScriptSignal::new(),
+            &mut ScriptWriter::new(),
+        );
+        assert_eq!(refusal, "");
+        assert_eq!(kernel.calls, ["attach", "gate", "arm"]);
+        // One read lies between: the window floor.
+        assert_eq!(gate.get(), linked.get() + 1);
+        assert_eq!(collector.attach_ns, gate.get() * 1000);
+        assert!(collector.attach_ns < collector.attempt_attach_done_ns);
+        assert!(collector.attempt_attach_done_ns < collector.ready_ns);
+    }
+
+    #[test]
+    fn failed_attach_or_gate_ends_the_start() {
+        let failed = |message: &str| OpOut {
+            ok: false,
+            message: message.to_string(),
+        };
+        for (attach, calls, want) in [
+            (true, vec!["attach"], "attach: no link"),
+            (false, vec!["attach", "gate"], "open gate: no write"),
+        ] {
+            let tmp = TestDir::create("memveil-collector-ts").expect("mkdtemp");
+            let (cfg, mut kernel) = start_case(&tmp);
+            if attach {
+                kernel.attach_out = failed("no link");
+            } else {
+                kernel.gate_out = failed("no write");
+            }
+            let mut collector = Collector::new(cfg);
+            let refusal = collector.startup(
+                &mut kernel,
+                &mut ScriptClock::new(),
+                &mut ScriptSignal::new(),
+                &mut ScriptWriter::new(),
+            );
+            assert_eq!(refusal, want);
+            assert_eq!(kernel.calls, calls);
+            assert_eq!(collector.ready_ns, 0);
+        }
     }
 
     #[test]
@@ -18339,7 +18458,8 @@ mod tests {
     ) -> super::script::CaseOut {
         use super::script::{LiveOpts, live_attach, live_clock_values, run_live_case};
         let vals = live_clock_values(1000000000, true, true);
-        let attach = live_attach(&vals, true, true);
+        // Maps count for map->copy only past the start guard.
+        let start = live_attach(&vals, true, true) + 1_250_000_000;
         let mut payloads = Vec::new();
         for i in 0..100 {
             payloads.push(lc_raw(
@@ -18347,7 +18467,7 @@ mod tests {
                 1,
                 1,
                 9100 + i,
-                attach + i * 30000000,
+                start + i * 30000000,
                 4096,
                 9100 + i,
             ));
@@ -18358,7 +18478,7 @@ mod tests {
                 3,
                 1,
                 9300 + i as u64,
-                attach + i as u64 * 30000000,
+                start + i as u64 * 30000000,
                 4096,
                 4096,
                 0,
@@ -19417,9 +19537,7 @@ mod tests {
         assert_eq!(c.exit_code, EXIT_REFUSAL);
         assert_eq!(c.outcome, "refused");
         assert!(c.diagnostic.contains("arm copy"));
-        assert_eq!(c.calls.len(), 2);
-        assert_eq!(c.calls[0], "attach");
-        assert_eq!(c.calls[1], "arm");
+        assert_eq!(c.calls, ["attach", "gate", "arm"]);
     }
 
     #[test]
@@ -19453,15 +19571,42 @@ mod tests {
     }
 
     #[test]
+    fn lost_records_leave_an_empty_relation_open() {
+        // One copy, no sync: complete only while nothing was lost.
+        for (lost, want) in [
+            (
+                0,
+                "\"sync_attribution\":{\"status\":\"complete_for_scope\",\"loss_count\":\"0\"",
+            ),
+            (
+                1,
+                "\"sync_attribution\":{\"status\":\"partial\",\"loss_count\":null",
+            ),
+        ] {
+            let tmp = TestDir::create("memveil-lc").expect("mkdtemp");
+            let c = run_case(
+                tmp.as_str(),
+                vec![cp_raw(2, 3, 1, 101, 1001, 4096, 4096, 0)],
+                zero_cut(),
+                zero_cut(),
+                0,
+                cut(1, 4096, 1, 4096),
+                1,
+                &RunOpts {
+                    ch1mal: lost,
+                    ..RunOpts::default()
+                },
+            );
+            assert!(c.session.contains(want), "{}", c.session);
+        }
+    }
+
+    #[test]
     fn copy_arm_disarm_bracket_the_capture() {
         // The arm write lands after attach, the disarm before detach.
         let tmp = TestDir::create("memveil-lc").expect("mkdtemp");
         let c = one_copy_run(&tmp, misses_of(0, 0));
-        assert_eq!(c.calls.len(), 4);
-        assert_eq!(c.calls[0], "attach");
-        assert_eq!(c.calls[1], "arm");
-        assert_eq!(c.calls[2], "disarm");
-        assert_eq!(c.calls[3], "detach");
+        assert_eq!(c.calls, ["attach", "gate", "arm", "disarm", "detach"]);
     }
 
     #[test]
@@ -19470,11 +19615,7 @@ mod tests {
         let tmp = TestDir::create("memveil-lc").expect("mkdtemp");
         let c = error_copy_run(&tmp, misses_of(0, 0));
         assert_eq!(c.outcome, "error");
-        assert_eq!(c.calls.len(), 4);
-        assert_eq!(c.calls[0], "attach");
-        assert_eq!(c.calls[1], "arm");
-        assert_eq!(c.calls[2], "disarm");
-        assert_eq!(c.calls[3], "detach");
+        assert_eq!(c.calls, ["attach", "gate", "arm", "disarm", "detach"]);
     }
     #[test]
     fn stable_second_miss_read_keeps_exact_loss() {
@@ -20918,7 +21059,8 @@ mod tests {
         use super::script::{LiveOpts, live_attach, live_clock_values, run_live_case};
         let tmp = TestDir::create("memveil-lc").expect("mkdtemp");
         let vals = live_clock_values(1000000000, true, true);
-        let attach = live_attach(&vals, true, true);
+        // Maps count for map->copy only past the start guard.
+        let start = live_attach(&vals, true, true) + 1_250_000_000;
         let mut payloads = Vec::new();
         for i in 0..100 {
             payloads.push(lc_raw(
@@ -20926,7 +21068,7 @@ mod tests {
                 1,
                 1,
                 7600 + i,
-                attach + i * 30000000,
+                start + i * 30000000,
                 4096,
                 7600 + i,
             ));
@@ -20937,7 +21079,7 @@ mod tests {
                 3,
                 1,
                 7700 + i,
-                attach + i * 33000000,
+                start + i * 33000000,
                 4096,
                 4096,
                 0,

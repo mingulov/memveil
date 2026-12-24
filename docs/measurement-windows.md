@@ -12,8 +12,12 @@ evidence may claim.
 Recording begins only after the collector proves readiness:
 the BPF object is loaded, every expected map has its admitted
 geometry, attachment succeeded, and the first counter read
-established the session epoch. Events observed before readiness
-are not part of the window and never appear in the capture.
+established the session epoch.
+
+The bounce-buffer channels (attempts, map and unmap, copies and
+syncs) start together. The window starts when the last of their
+hooks is attached; only then do they begin to record and count,
+so none of them covers a longer part of the window than another.
 
 The `ready` line is printed later, once every selected source listens, and
 `--duration` counts from it. The window can therefore be longer than the

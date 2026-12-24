@@ -251,20 +251,34 @@ impl CorrelationRegistry {
         let mapping_release = self.class_channel(CLS_MAPPING);
         let copy_attribution = self.class_channel(CLS_COPY);
         let sync_attribution = self.class_channel(CLS_SYNC);
-        let aggregate = rollup_correlation(
-            &mapping_release,
-            &copy_attribution,
-            &sync_attribution,
-            &self._cause_order_map,
-            &self._cause_order_copy,
-            &self._cause_order_sync,
-        );
-        CorrelationHealth {
-            aggregate,
+        let mut health = CorrelationHealth {
+            aggregate: Channel::default(),
             mapping_release,
             copy_attribution,
             sync_attribution,
-        }
+        };
+        health.aggregate = self.aggregate_of(&health);
+        health
+    }
+
+    /// Aggregate rollup of the given classes. A class that is not
+    /// complete without an unpaired record names its own reason.
+    pub(crate) fn aggregate_of(&self, health: &CorrelationHealth) -> Channel {
+        let causes = |class: &Channel, order: &[String]| {
+            if order.is_empty() && class.status != "complete_for_scope" {
+                vec![class.reason.clone()]
+            } else {
+                order.to_vec()
+            }
+        };
+        rollup_correlation(
+            &health.mapping_release,
+            &health.copy_attribution,
+            &health.sync_attribution,
+            &causes(&health.mapping_release, &self._cause_order_map),
+            &causes(&health.copy_attribution, &self._cause_order_copy),
+            &causes(&health.sync_attribution, &self._cause_order_sync),
+        )
     }
 
     /// Correlation quality aggregate: paired scope or causes.
@@ -1108,6 +1122,27 @@ pub(crate) fn rollup_correlation_reason(
         }
     }
     render_rollup(&statuses, &kept_map, &kept_copy, &kept_sync)
+}
+
+/// A relation without a record is complete only if nothing was lost.
+///
+/// Zero unpaired records among zero kept ones proves nothing once
+/// detail loss is unknown or above zero: the lost records may be
+/// all of this relation. The producer and the analyzer apply it.
+pub(crate) fn empty_relation_under_loss(
+    class: &mut Channel,
+    has_records: bool,
+    kinds: &str,
+    detail: &Channel,
+) {
+    let lost = !detail.has_loss_count || detail.loss_count > 0;
+    if has_records || !lost || class.status != "complete_for_scope" {
+        return;
+    }
+    class.status = "partial".to_string();
+    class.has_loss_count = false;
+    class.loss_count = 0;
+    class.reason = format!("no {kinds} records, and detail loss may hide them");
 }
 
 /// Aggregate channel over three relation classes, same rule.

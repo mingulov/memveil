@@ -75,6 +75,9 @@ impl KernelSource for IdleKernel {
     fn attach(&mut self) -> OpOut {
         ok()
     }
+    fn open_gate(&mut self) -> OpOut {
+        ok()
+    }
     fn set_copy_armed(&mut self, _armed: bool) -> OpOut {
         ok()
     }
@@ -186,6 +189,9 @@ impl KernelSource for AttemptKernel {
         ok()
     }
     fn attach(&mut self) -> OpOut {
+        ok()
+    }
+    fn open_gate(&mut self) -> OpOut {
         ok()
     }
     fn set_copy_armed(&mut self, _armed: bool) -> OpOut {
@@ -1148,6 +1154,9 @@ impl KernelSource for ScriptedKernel {
     fn attach(&mut self) -> OpOut {
         ok()
     }
+    fn open_gate(&mut self) -> OpOut {
+        ok()
+    }
     fn set_copy_armed(&mut self, _armed: bool) -> OpOut {
         ok()
     }
@@ -1809,6 +1818,9 @@ impl KernelSource for LateAttemptKernel {
     fn attach(&mut self) -> OpOut {
         ok()
     }
+    fn open_gate(&mut self) -> OpOut {
+        ok()
+    }
     fn set_copy_armed(&mut self, _armed: bool) -> OpOut {
         ok()
     }
@@ -2003,6 +2015,9 @@ impl KernelSource for LossyKernel {
     fn attach(&mut self) -> OpOut {
         ok()
     }
+    fn open_gate(&mut self) -> OpOut {
+        ok()
+    }
     fn set_copy_armed(&mut self, _armed: bool) -> OpOut {
         ok()
     }
@@ -2182,6 +2197,9 @@ impl KernelSource for MissMoveKernel {
     fn attach(&mut self) -> OpOut {
         ok()
     }
+    fn open_gate(&mut self) -> OpOut {
+        ok()
+    }
     fn set_copy_armed(&mut self, _armed: bool) -> OpOut {
         ok()
     }
@@ -2275,6 +2293,9 @@ impl KernelSource for BadIdentityKernel {
         ok()
     }
     fn attach(&mut self) -> OpOut {
+        ok()
+    }
+    fn open_gate(&mut self) -> OpOut {
         ok()
     }
     fn set_copy_armed(&mut self, _armed: bool) -> OpOut {
@@ -2498,6 +2519,9 @@ impl KernelSource for DetachFailKernel {
     fn attach(&mut self) -> OpOut {
         ok()
     }
+    fn open_gate(&mut self) -> OpOut {
+        ok()
+    }
     fn set_copy_armed(&mut self, _armed: bool) -> OpOut {
         ok()
     }
@@ -2586,6 +2610,9 @@ impl KernelSource for FlakyStatsKernel {
         ok()
     }
     fn attach(&mut self) -> OpOut {
+        ok()
+    }
+    fn open_gate(&mut self) -> OpOut {
         ok()
     }
     fn set_copy_armed(&mut self, _armed: bool) -> OpOut {
@@ -3028,6 +3055,9 @@ impl KernelSource for BadFlagsKernel {
     fn attach(&mut self) -> OpOut {
         ok()
     }
+    fn open_gate(&mut self) -> OpOut {
+        ok()
+    }
     fn set_copy_armed(&mut self, _armed: bool) -> OpOut {
         ok()
     }
@@ -3124,6 +3154,9 @@ impl KernelSource for FailEndKernel {
         ok()
     }
     fn attach(&mut self) -> OpOut {
+        ok()
+    }
+    fn open_gate(&mut self) -> OpOut {
         ok()
     }
     fn set_copy_armed(&mut self, _armed: bool) -> OpOut {

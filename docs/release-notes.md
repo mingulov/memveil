@@ -140,6 +140,13 @@
   file whose hash the recording kept; no such library exists any more. New
   recordings have no `bridge.sha256` and `bridge.abi` evidence rows. Finished
   recordings that have them still open.
+- **All bounce-buffer hooks of a recording start together.** They went live one
+  after the other. On a busy machine that took up to seconds, and a recording
+  that lost records could have copies but no sync or unmap at all, while the
+  report called sync attribution complete. Now nothing is recorded or counted
+  until the last hook is attached, and the window starts there. Attribution
+  without a single record is `partial` when records were lost, also in reports
+  on older recordings.
 
 ## 0.6.0 - What the host can read, on one screen
 

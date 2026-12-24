@@ -445,6 +445,7 @@ def main():
     # pointer from its own BPF stack (used only as a claim-map
     # key, never emitted); common carries one map-slot
     # volatile load (shared-map access, not a kernel read);
+    # gate reads only its own map slot;
     # lifecycle reads nothing (fentry args only); channel
     # bins wire programs and maps without reads. A new probe
     # file, or a new read in an old file, fails here until
@@ -496,6 +497,7 @@ def main():
         # The words above a program's context and the call before the caller
         # they name; both stay in the probe (`direct_caller`).
         "common.rs": (0, 2, 1),
+        "gate.rs": (0, 0, 0),
         "bin/attempt.rs": (0, 0, 0),
         "bin/copy.rs": (0, 0, 0),
         "bin/lifecycle.rs": (0, 0, 0),

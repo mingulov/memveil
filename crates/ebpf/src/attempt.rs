@@ -39,6 +39,7 @@ use memveil_ebpf_common::{
 };
 
 use crate::common::{count_fetch_add, count_or};
+use crate::gate::gate_open;
 
 /// Attempt ring capacity in bytes (8 MiB, the production `MV_RING_BYTES`).
 const MV_RING_BYTES: u32 = 8_388_608;
@@ -98,6 +99,9 @@ fn mv_loc_ok(off: u32, dlen: u32, ctx_len: u32, floor: u32) -> bool {
 
 #[tracepoint(name = "swiotlb_bounced", category = "swiotlb")]
 pub fn mv_swiotlb_attempt(ctx: TracePointContext) -> u32 {
+    if !gate_open() {
+        return 0;
+    }
     // Step 1: every firing advances observed first.
     let Some(observed) = MV_COUNTS.get_ptr_mut(MV_CNT_OBSERVED as u32) else {
         return 0;

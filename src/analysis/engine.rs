@@ -855,6 +855,50 @@ mod tests {
     }
 
     #[test]
+    fn empty_relation_is_not_complete_after_loss() {
+        // A recording that lost every sync record said this of itself.
+        let run = |loss: Option<u64>, sync_events: bool, selected: bool| {
+            let mut s = split_complete_session();
+            s.q_corr_sync.reason = "all sync attribution relationships paired".to_string();
+            s.q_detail.status = "partial".to_string();
+            s.q_detail.has_loss_count = loss.is_some();
+            s.q_detail.loss_count = loss.unwrap_or(0);
+            s.q_detail.reason = "detail loss unknown (drain budget exhausted)".to_string();
+            s.cap_sync_requests.status =
+                if selected { "partial" } else { "unavailable" }.to_string();
+            let mut a = Analyzer::new(s);
+            a.consume(&attempt("op1", 1)).unwrap();
+            a.consume(&map("op1", "m1", 1300000000, 2)).unwrap();
+            a.consume(&copy("op1", 1024, 3)).unwrap();
+            if sync_events {
+                a.consume(&sync("op1", "m1", 4)).unwrap();
+            }
+            a.finish(2300000000, false).unwrap()
+        };
+        for loss in [None, Some(7)] {
+            let rep = run(loss, false, true);
+            assert_eq!(rep.q_corr_sync.status, "partial");
+            assert!(!rep.q_corr_sync.has_loss_count);
+            assert_eq!(
+                rep.q_corr_sync.reason,
+                "no sync records, and detail loss may hide them"
+            );
+            assert_eq!(rep.q_correlation.status, "partial");
+            assert!(rep.q_correlation.reason.contains("no sync records"));
+            assert_eq!(rep.q_corr_copy.status, "complete_for_scope");
+        }
+        // Nothing lost, a record kept, or a source nobody asked for.
+        for (loss, events, selected) in [
+            (Some(0), false, true),
+            (None, true, true),
+            (None, false, false),
+        ] {
+            let rep = run(loss, events, selected);
+            assert_eq!(rep.q_corr_sync.status, "complete_for_scope");
+        }
+    }
+
+    #[test]
     fn split_observed_mapping_loss_withholds_occupancy() {
         // Replay probe: complete split headers, one known open
         // mapping, one additional unpaired successful map_result:

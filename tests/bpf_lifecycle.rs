@@ -102,6 +102,7 @@ fn lifecycle_map_geometries_match_c() {
         names,
         [
             "mv_counts",
+            "mv_gate",
             "mv_gen_next",
             "mv_gen_table",
             "mv_lc_pending",
@@ -112,6 +113,10 @@ fn lifecycle_map_geometries_match_c() {
         ],
         "lifecycle object must carry exactly the frozen maps"
     );
+    let gate = object.maps.get("mv_gate").expect("start gate map");
+    assert_eq!(gate.map_type(), BPF_MAP_TYPE_ARRAY, "mv_gate type");
+    assert_eq!((gate.key_size(), gate.value_size()), (4, 8), "mv_gate");
+    assert_eq!(gate.max_entries(), 1, "mv_gate entries");
     for (name, value_size) in [("mv_premap", 16), ("mv_unmapping", 8)] {
         let map = object.maps.get(name).expect("shared identity map");
         assert_eq!(map.map_type(), 9, "{name}: LRU hash");

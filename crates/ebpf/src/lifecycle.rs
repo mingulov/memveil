@@ -56,6 +56,7 @@ use crate::common::{
     count_cas, count_fetch_add, count_or, func_arg_cnt, GenKey, PremapVal, MV_GEN_TABLE_ENTRIES,
     MV_PREMAP_ENTRIES, MV_UNMAPPING_ENTRIES,
 };
+use crate::gate::gate_open;
 
 /// Expected `swiotlb_tbl_map_single` argument count (verified live, not assumed).
 const MV_ARGS_MAP_SINGLE: i64 = 6;
@@ -349,6 +350,9 @@ pub fn mv_map_result(ctx: FExitContext) -> i32 {
 }
 
 fn try_mv_map_result(ctx: &FExitContext) {
+    if !gate_open() {
+        return;
+    }
     if unsafe { func_arg_cnt(ctx.as_ptr()) } != MV_ARGS_MAP_SINGLE {
         mv_raise(MV_FLAG_ARGCNT);
         return;
@@ -457,6 +461,9 @@ pub fn mv_unmap(ctx: FEntryContext) -> i32 {
 }
 
 fn try_mv_unmap(ctx: &FEntryContext) {
+    if !gate_open() {
+        return;
+    }
     if unsafe { func_arg_cnt(ctx.as_ptr()) } != MV_ARGS_UNMAP {
         mv_raise(MV_FLAG_ARGCNT);
         return;
@@ -519,6 +526,9 @@ pub fn mv_release(ctx: FEntryContext) -> i32 {
 }
 
 fn try_mv_release(ctx: &FEntryContext) {
+    if !gate_open() {
+        return;
+    }
     if unsafe { func_arg_cnt(ctx.as_ptr()) } != MV_ARGS_RELEASE {
         mv_raise(MV_FLAG_ARGCNT);
         return;
@@ -578,6 +588,9 @@ pub fn mv_map_enter(ctx: FEntryContext) -> i32 {
 }
 
 fn try_mv_map_enter(ctx: &FEntryContext) {
+    if !gate_open() {
+        return;
+    }
     if unsafe { func_arg_cnt(ctx.as_ptr()) } != MV_ARGS_MAP_OUTER {
         mv_raise(MV_FLAG_ARGCNT);
         return;
@@ -632,6 +645,9 @@ pub fn mv_map_outer(ctx: FExitContext) -> i32 {
 }
 
 fn try_mv_map_outer(ctx: &FExitContext) {
+    if !gate_open() {
+        return;
+    }
     if unsafe { func_arg_cnt(ctx.as_ptr()) } != MV_ARGS_MAP_OUTER {
         mv_raise(MV_FLAG_ARGCNT);
         return;

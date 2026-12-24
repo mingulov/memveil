@@ -272,7 +272,7 @@ records the copy. `mv_bounce_exit` releases the claim and
 records the copy only when no matching claim exists and the
 fallback is armed, so each copy is recorded once. The fentry
 program attaches before the fexit program; the armed slot in
-`mv_copy_fb` (written after attach, cleared before detach)
+`mv_copy_fb` (written after the start gate, cleared before detach)
 keeps a bare exit from counting recoveries, so the gate plus
 entry-first order make the count exact. A full probe window
 leaves the copy to `mv_bounce_exit` and counts deferred in
@@ -326,10 +326,14 @@ The eleven persisted names are `copy.mv_bounce_misses`,
 `lifecycle.mv_map_outer_misses`,
 `lifecycle.mv_unmap_misses`, `lifecycle.mv_release_misses`,
 `copy.deferred` and `copy.recovered`.
+Misses count from the start gate: the collector reads each
+program's counter right before it opens the gate and subtracts
+it. A miss between the two is counted as loss, never hidden, and
+an unreadable first read leaves the misses unknown.
 Arming is a capture gate, not evidence: the armed slot is set
-after every copy link attaches and cleared before detach, a
-failed arm write refuses the capture, a failed disarm write
-leaves copy detail unknown, and a disarmed exit records nothing.
+after the start gate and cleared before detach, a failed arm
+write refuses the capture, a failed disarm write leaves copy
+detail unknown, and a disarmed exit records nothing.
 
 After the end cut, the collector re-reads every recursion
 counter and compares it with the first read, which is
@@ -447,12 +451,14 @@ detail unreadable: ...` without a copy channel).
 ## Hook liveness check
 
 After close, the collector judges five one-sided equations
-over two windows: forward F from attach to one second
+over two windows: forward F from the start to one second
 before detach begins, reverse R from one second after
 readiness to one second before detach begins. Forward
 equations count causes in F and effects over the whole run;
 reverse equations count effects in R and causes over the
-whole run. The five are attempt->map, map->copy, copy->map,
+whole run. Maps in map->copy count from R too: a map record
+follows its copy, which may have run just before the start.
+The five are attempt->map, map->copy, copy->map,
 unmap->copy, and copy->unmap. Each channel carries its own
 loss term of observed-minus-read records plus the recursion
 misses of its unconditionally-emitting programs (the outer
@@ -505,9 +511,15 @@ captures whose records predate attach replay
 byte-identical. Error paths never judge liveness.
 
 Channels attach copy, then lifecycle, then attempt, and
-detach in the reverse order; inside the copy object the
-bounce entry attaches before the bounce exit and the sync
-hooks, so a sync record never precedes a live bounce hook.
+detach in the reverse order. Attaching can take most of a
+second on a busy machine, so no attached program records or
+counts anything until its object's `mv_gate` slot is 1. After
+the last link exists the collector reads the window start and
+then opens the gates in the attach order, microseconds apart;
+a failed write ends the start with an error. A call that began
+before the gate may leave only its second record: an unmap
+whose map is older than the recording, or a map without its
+copy.
 
 ## Explicitly unsupported
 

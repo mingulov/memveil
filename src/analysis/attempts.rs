@@ -29,7 +29,7 @@ use crate::capture::buffer_ledger::{
     BF_FACT_BUFFER_TRANSITION, BF_FACT_EDGE_TRANSITION, BF_SOURCE, BF_TRACE_BACKEND,
     BF_TRANSITIONS_HOOK,
 };
-use crate::capture::correlation::rollup_correlation;
+use crate::capture::correlation::{empty_relation_under_loss, rollup_correlation};
 use crate::model::event::Event;
 use crate::model::exposure::ExposureFact;
 use crate::model::metric::{Finding, Metric};
@@ -1140,7 +1140,7 @@ impl AttemptAnalyzer {
     // line-for-line for auditability; a single literal
     // would bury the conditional channel logic.
     #[allow(clippy::field_reassign_with_default)]
-    fn build_correlation(&mut self) -> (Channel, Channel, Channel, Channel) {
+    fn build_correlation(&mut self, detail: &Channel) -> (Channel, Channel, Channel, Channel) {
         let producer = self.session.q_correlation.clone();
         let mut rel_mapping = Channel::default();
         let mut rel_copy = Channel::default();
@@ -1149,6 +1149,17 @@ impl AttemptAnalyzer {
             rel_mapping = self.session.q_corr_mapping.clone();
             rel_copy = self.session.q_corr_copy.clone();
             rel_sync = self.session.q_corr_sync.clone();
+            let selected = |cap: &Capability| cap.status != "unavailable";
+            if selected(&self.session.cap_mapping_lifecycle) {
+                let seen = self.saw_map || self.saw_unmap;
+                empty_relation_under_loss(&mut rel_mapping, seen, "map or unmap", detail);
+            }
+            if selected(&self.session.cap_copy_bytes) {
+                empty_relation_under_loss(&mut rel_copy, self.saw_copy, "copy", detail);
+            }
+            if selected(&self.session.cap_sync_requests) {
+                empty_relation_under_loss(&mut rel_sync, self.saw_sync, "sync", detail);
+            }
         }
         if self.corr_gaps == 0 {
             if !self.session.has_corr_relations {
@@ -1795,7 +1806,7 @@ impl AttemptAnalyzer {
         let order = self.group_order();
         out.q_detail = self.build_detail(partial, whole);
         out.q_aggregate = self.build_aggregate(noun, &order);
-        let (agg, rel_mapping, rel_copy, rel_sync) = self.build_correlation();
+        let (agg, rel_mapping, rel_copy, rel_sync) = self.build_correlation(&out.q_detail);
         out.q_correlation = agg;
         if self.session.has_corr_relations {
             out.has_corr_relations = true;
