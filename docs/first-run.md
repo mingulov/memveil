@@ -338,10 +338,7 @@ establish final release. If no pair qualifies, the answer stays unknown.
 
 ## Optional local controls
 
-If you want to test the observation setup, use the bundled
-`examples/ordinary-storage-io/README.md`. Its `--local-controls SEED` mode
-balances idle, two memory-only sizes and an owned direct-file read in two
-blocks. Each run has the same configured cap, not necessarily the same
-elapsed time; inspect actual windows and the path-specific witness. Completed
-logical bytes alone are not DMA bytes. Do not subtract idle activity as if
+To test the observation setup, record once while idle and once while you
+[read a file from the disk](ordinary-io.md#virtio-and-swiotlb). The bytes that
+the read completed are not DMA bytes. Do not subtract idle activity as if
 it were attributable to a process. Saving a reference is optional.

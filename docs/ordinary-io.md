@@ -63,26 +63,25 @@ The full `dma-paths` profile needs virtio built into the kernel. Where virtio is
 a module, the page/coherent profile above still records the page mappings and
 coherent allocations of drivers.
 
-Use the unpacked bundle root. Prepare the separate workload file on the
-authorized guest scratch disk **before either recording window**. A
-temporary filesystem such as `/tmp` is suitable for bounded capture
-output, but a workload file there may never reach the test disk.
+To learn whether a command moves its data through memory that the host can
+read, [`memveil shared -- COMMAND`](shared.md) is the short way. This section is for the
+details of the DMA path.
+
+Use the unpacked bundle root. Write the file to read on the guest disk that
+you want to test, **before either recording window**. `/tmp` is suitable for
+the recordings, but a file there may never reach the test disk.
 
 ```sh
 profiles="$PWD/profiles"
 profile="$profiles/linux-7.0.14-x86-dma-ordinary.json"
 caps=attempt-trace,dma-paths
-lab_scratch=/path/to/your/guest-disk/scratch
-workload=$(bash examples/ordinary-storage-io/run.sh prepare "$lab_scratch")
-printf 'Prepared workload directory: %s\n' "$workload"
+workload=/path/to/your/guest-disk/memveil-read
+dd if=/dev/urandom of="$workload" bs=1M count=64 conv=fsync
 work=$(mktemp -d)
-bash examples/ordinary-storage-io/run.sh preflight "$workload" "$work"
 ```
 
-If preflight reports the same mounted device for both paths, choose a
-capture parent on a different filesystem before recording. This check
-does not establish physical isolation. Use the **same explicit profile
-and capabilities** for `doctor` and both recordings. A passive check is not a guarantee of successful attachment.
+Use the **same explicit profile and capabilities** for `doctor` and both
+recordings. A passive check is not a guarantee of successful attachment.
 If it refuses, do not interpret a missing capture as a negative result.
 
 ```sh
@@ -94,34 +93,29 @@ If it refuses, do not interpret a missing capture as a negative result.
   --duration 20 --max-events-bytes 33554432 --output "$work/dma-idle"
 ```
 
-Run the bounded direct-read helper described in
-`ordinary-storage-io/README.md` in the examples directory for the active
-window. It runs its own passive check first, waits for
-the same recorder to become ready, then reads the prepared 64 MiB file
-exactly once. It does not raise privileges.
+Start the second recording, and read the file in another terminal as soon as
+`record` prints `ready`. `iflag=direct` reads from the disk and not from the
+page cache.
 
 ```sh
-python3 examples/ordinary-storage-io/run-window.py --memveil ./bin/memveil \
-  --profiles-dir "$profiles" --profile "$profile" --capability "$caps" \
-  --duration 20 "$workload" "$work/dma-active"
+./bin/memveil record --profiles-dir "$profiles" --profile "$profile" --capability "$caps" \
+  --duration 20 --max-events-bytes 33554432 --output "$work/dma-active"
 ```
 
-Check `dma-active/workload-window.json` before using this as an active
-control. `contained` means the completed read fit before the requested
-cutoff and inside the independently verified capture window. A late,
-short or failed read is not a successful control. Look in
-`dma-active/read.stdout` for mounted block counters if they were
-available. These are ambient counts, not attributed to this file.
-Neither timing success nor a counter change establishes DMA, virtio or
-SWIOTLB. Inspect partial scope and byte-budget stops before comparing
-windows.
+```sh
+dd if=/path/to/your/guest-disk/memveil-read of=/dev/null bs=1M iflag=direct
+```
+
+The read must end before the recording does. A completed read alone does not
+establish DMA, virtio or SWIOTLB. Inspect partial scope and byte-budget stops
+before comparing windows.
 
 ```sh
 ./bin/memveil report --format text "$work/dma-idle"
 ```
 
 ```sh
-./bin/memveil report --format markdown "$work/dma-active/capture"
+./bin/memveil report --format markdown "$work/dma-active"
 ```
 
 - A virtio queue generation can be retained without proved use. Use-hook
@@ -154,7 +148,7 @@ For captures produced with the full DMA profile and a retained split,
 show the four hook counts separately:
 
 ```sh
-./bin/memveil report --format virtio-hook-mix "$work/dma-active/capture"
+./bin/memveil report --format virtio-hook-mix "$work/dma-active"
 ```
 
 This view reconciles with the saved queue-use records. Add, kick, and

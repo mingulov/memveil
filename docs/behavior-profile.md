@@ -55,7 +55,7 @@ Run the self-contained positive, unchanged, zero and refusal controls:
 python3 examples/copy-profile-050/run.py --memveil ./bin/memveil
 ```
 
-For a real operation use the [owned, read-only storage control](ordinary-io.md).
+For a real operation [read a prepared file from the disk](ordinary-io.md#virtio-and-swiotlb).
 Keep the same device, profile, I/O size, completed bytes, concurrency, duration
 and follow-up between repeats; vary only a named factor. Request
 `--observe-after-ms 250` to bracket the declared completion with a committed
