@@ -22,7 +22,7 @@ HEADERS = ('linux/bitmap.h', 'linux/cc_platform.h', 'linux/gfp.h', 'linux/init.h
            'linux/ioport.h', 'linux/irqflags.h', 'linux/kernel.h', 'linux/ktime.h', 'linux/mm.h',
            'linux/module.h', 'linux/mutex.h', 'linux/pgtable.h', 'linux/sched.h',
            'linux/set_memory.h', 'linux/slab.h', 'linux/string.h',
-           'asm/coco.h', 'linux/mem_encrypt.h')
+           'asm/coco.h', 'linux/mem_encrypt.h', 'linux/swiotlb.h')
 STUB = r'''
 #define _GNU_SOURCE
 #include <assert.h>
@@ -52,13 +52,17 @@ typedef u64 resource_size_t;
 #define PFN_DOWN(x) ((x) >> PAGE_SHIFT)
 #define PAGE_OFFSET 0xffff888000000000UL
 #define __va(x) ((void *)((unsigned long)(x) + PAGE_OFFSET))
+#ifndef __START_KERNEL_map
 #define __START_KERNEL_map 0xffffffff80000000UL
+#endif
 #define KERNEL_IMAGE_SIZE (1UL << 30)
 #define min(a, b) ((a) < (b) ? (a) : (b))
 #define max(a, b) ((a) > (b) ? (a) : (b))
 #define ARRAY_SIZE(a) (sizeof(a) / sizeof((a)[0]))
 #define READ_ONCE(x) (*(assert(irqs_off), &(x)))
 #define WRITE_ONCE(x, v) ((x) = (v))
+#define noinline __attribute__((noinline))
+#define barrier() __asm__ volatile("" ::: "memory")
 #define THIS_MODULE NULL
 #define MODULE_LICENSE(x)
 #define MODULE_AUTHOR(x)
@@ -162,9 +166,21 @@ struct seg { unsigned long first, last; int level; unsigned long val; };
 static struct seg segs[512];
 static int nsegs, lookups, split_race;
 static pte_t *owned_entry(unsigned long a, unsigned *level);
+/* The bounce pool: pages 0 to 2047 of the direct map, in 2 MiB entries. */
+struct io_tlb_mem { struct { u64 start, end; } defpool; };
+static struct io_tlb_mem io_tlb;
+static unsigned long pool_pte[2048];
+static int pool_split[4], pool_splits;
+static pte_t *pool_entry(unsigned long a, unsigned *level) {
+    unsigned long at = (a - PAGE_OFFSET) >> 12; int i;
+    if (!pool_pte[0]) for (i = 0; i < 2048; ++i) pool_pte[i] = _PAGE_PRESENT | _PAGE_NX;
+    *level = pool_split[at / 512] ? PG_LEVEL_4K : PG_LEVEL_2M;
+    return (pte_t *)&pool_pte[pool_split[at / 512] ? at : at & ~511UL];
+}
 static pte_t *lookup_address(unsigned long a, unsigned *level) {
     static pte_t entry; int i;
     if (a < PAGE_OFFSET) return owned_entry(a, level);
+    if (io_tlb.defpool.end) return pool_entry(a, level);
     assert(!(a & (PAGE_SIZE - 1)) && locked && irqs_off);
     ++lookups;
     for (i = 0; i < nsegs; ++i)
@@ -191,14 +207,16 @@ static int walk_iomem_res_desc(unsigned long d, unsigned long f, u64 s, u64 e, v
     return rc;
 }
 /* Owned pages: the state is kept here, apart from the module's own. */
-struct block { char *mem; unsigned pages; char exposed[1024], freed[1024]; pte_t pte[1024]; int uc, split; };
+struct block { char *mem; unsigned pages; char exposed[1024], freed[1024]; pte_t pte[1024]; int uc, split, small; };
 static struct block blocks[512];
+static int small_blocks; /* the first blocks that small entries map */
 static int nblocks, fail_alloc, dec_rc, enc_rc, fail_enc_at = -1, decs, encs, frees;
 static void *alloc_pages_exact(size_t n, int g) {
     struct block *b = &blocks[nblocks];
     assert((g & __GFP_ZERO) && (g & __GFP_NOWARN) && !irqs_off);
     if (fail_alloc) return NULL;
     assert(nblocks < 512); ++nblocks;
+    b->small = nblocks <= small_blocks;
     b->pages = n / PAGE_SIZE; b->mem = aligned_alloc(PAGE_SIZE, n); memset(b->mem, 0, n);
     for (unsigned i = 0; i < b->pages; ++i) b->pte[i].pte = _PAGE_PRESENT | _PAGE_NX;
     return b->mem;
@@ -239,23 +257,28 @@ static void free_pages_exact(void *p, size_t n) {
 static int fail_uc, stay_large;
 static pte_t *owned_entry(unsigned long a, unsigned *level) {
     unsigned at; struct block *b = find(a, &at);
-    *level = b->split ? PG_LEVEL_4K : PG_LEVEL_2M;
-    return &b->pte[at];
+    *level = b->split || b->small ? PG_LEVEL_4K : PG_LEVEL_2M;
+    return &b->pte[*level == PG_LEVEL_4K ? at : at & ~511U];
 }
 static int set_memory_uc(unsigned long a, int n) {
+    if (a >= PAGE_OFFSET) {
+        if (fail_uc) return -ENOMEM;
+        assert(n == 1); ++pool_splits; pool_split[((a - PAGE_OFFSET) >> 12) / 512] = 1; return 0;
+    }
     unsigned at; struct block *b = find(a, &at);
     assert(!at && (unsigned)n == b->pages && !decs);
     if (fail_uc) return -ENOMEM;
     b->uc = 1; b->split = !stay_large; return 0;
 }
 static int set_memory_wb(unsigned long a, int n) {
+    if (a >= PAGE_OFFSET) return 0;
     unsigned at; struct block *b = find(a, &at);
     assert(!at && (unsigned)n == b->pages && b->uc); b->uc = 0; return 0;
 }
 /* Pages of all blocks whose entry lacks the no-execute bit. */
 static int unmarked(void) {
     int i, n = 0; unsigned j;
-    for (i = 0; i < nblocks; ++i) for (j = 0; j < blocks[i].pages; ++j) n += !(blocks[i].pte[j].pte & _PAGE_NX);
+    for (i = 0; i < nblocks; ++i) for (j = 0; j < blocks[i].pages; ++j) n += !(blocks[i].pte[blocks[i].split || blocks[i].small ? j : j & ~511U].pte & _PAGE_NX);
     return n;
 }
 static int exposed(void) {
@@ -327,7 +350,7 @@ def print_calls(code):
 def print_problems(code):
     """Printing calls with a conversion or an argument that is not a known plain number."""
     numbers = {'start_ns', 'end_ns', 'id', 'offset', 'pages', 'rc', 'leaked', 'tally.mapped',
-               'tally.shared', 'tally.ram_mapped', 'tally.ram_shared'}
+               'tally.shared', 'tally.ram_mapped', 'tally.ram_shared', 'slot->pages', 'large'}
     problems = []
     for name, text in print_calls(code):
         match = re.fullmatch(r'\s*"((?:[^"\\]|\\.)*)"\s*(?:,(.*))?', text, re.S)
@@ -351,7 +374,7 @@ class SourceRules(unittest.TestCase):
         # Every use of the ledger macro was looked at, not only some.
         self.assertEqual(len(re.findall(r'\bwitness_log\b', self.code)) - 1,
                          sum(name == 'witness_log' for name, _ in print_calls(self.code)))
-        self.assertEqual(6, sum(name == 'witness_log' for name, _ in print_calls(self.code)))
+        self.assertEqual(8, sum(name == 'witness_log' for name, _ in print_calls(self.code)))
         self.assertNotRegex(self.code, r'\b(dump_stack|print_hex_dump|trace_printk)\b')
 
     def test_a_printed_pointer_is_noticed(self):
@@ -412,11 +435,19 @@ class SharesAndReturns(Harness):
                               'return id=0 offset=2 pages=2 rc=0 start_ns=50 end_ns=60\n'
                               'share id=0 pages=1 rc=0 start_ns=70 end_ns=80\n')
 
+    def test_shared_pages_can_be_shared_again(self):
+        out = self.run_ok('''arm = true; assert(!witness_init()); assert(!cmd("share 0 4"));
+            memset(blocks[0].exposed, 0, 4); assert(!cmd("again 0")); assert(decs == 2);
+            assert(!cmd("return 0 0 1")); assert(cmd("again 0") == -EINVAL);
+            assert(!cmd("return 0 1 3")); assert(!exposed()); show();''')
+        self.assertIn('again id=0 pages=4 rc=0 start_ns=3 end_ns=4\n', out)
+
     def test_bad_commands_touch_nothing(self):
         bad = ['', 'bogus', 'walk 1', 'share', 'share 0', 'share 16 1', 'share 0 0', 'share 0 1025',
                'share 0 1 1', 'share -1 1', 'share 0 4294967297', 'share 0 0x1', 'return 0 0 1',
                'return 16 0 1', 'return 1 0 0', 'return 1 4 1', 'return 1 3 2', 'return 1 4294967295 2',
-               'return 1 0 1025', 'return 1 0', 'image', 'image 0 1000',
+               'return 1 0 1025', 'return 1 0', 'large', 'large 16', 'large 0 1', 'again', 'again 2',
+               'again 16', 'pool', 'pool zz', 'image', 'image 0 1000',
                'image ffffffff81000000 ffffffff81000000', 'image ffffffff82000000 ffffffff81000000',
                'image ffffffff81000000 ffffffffffffffff', 'image ffffffff7ffff000 ffffffff81000000',
                'image zz ffffffff81000000']
@@ -611,6 +642,36 @@ class Pretends(Harness):
             self.run_ok(f'''arm = true; pretend = true; cc_mode = 0; {fault} = 1; assert(!witness_init());
                 assert(cmd("share 0 4") == {code}); assert(!decs && frees == 4);
                 {fault} = 0; assert(!cmd("share 0 4")); assert(unmarked() == 4);''')
+
+    def test_a_large_share_is_one_entry_and_comes_back_whole(self):
+        out = self.run_ok('''arm = true; pretend = true; cc_mode = 0; small_blocks = 2; assert(!witness_init());
+            assert(!cmd("large 0")); assert(nblocks == 3 && frees == 1024);
+            assert(!blocks[2].split && unmarked() == 512 && exposed() == 512);
+            assert(blocks[2].pte[1].pte & _PAGE_NX);
+            assert(cmd("return 0 0 1") == -EINVAL); assert(cmd("return 0 1 511") == -EINVAL);
+            assert(cmd("again 0") == -EINVAL);
+            assert(!cmd("return 0 0 512")); assert(!unmarked() && !exposed() && frees == 1536);
+            assert(!cmd("large 1")); witness_exit(); assert(!unmarked() && !exposed()); show();''')
+        self.assertTrue(out.startswith('share id=0 pages=512 rc=0 '))
+        self.run_ok('''arm = true; pretend = true; cc_mode = 0; small_blocks = 500; assert(!witness_init());
+            assert(cmd("large 0") == -ENOMEM); assert(!decs && frees == nblocks * 512);''')
+
+    def test_the_pool_keeps_its_large_entries(self):
+        body = '''arm = true; pretend = true; cc_mode = 0; assert(!witness_init());
+            unsigned long i, n = 0; char text[64];
+            io_tlb.defpool.start = %d * PAGE_SIZE; io_tlb.defpool.end = %d * PAGE_SIZE; %s
+            snprintf(text, sizeof(text), "pool %%lx", (unsigned long)&io_tlb);
+            int rc = cmd(text); if (rc) return rc == %d ? 0 : 1;
+            for (i = 0; i < 2048; ++i) n += !(pool_pte[pool_split[i / 512] ? i : i & ~511UL] & _PAGE_NX);
+            printf("%%lu %%d\\n", n, pool_splits); show();'''
+        have = ('WITNESS_HAVE_CC_MKDEC', 'WITNESS_HAVE_DEFPOOL', '__START_KERNEL_map=((unsigned long)&io_tlb)')
+        self.assertEqual(self.run_ok(body % (512, 1536, '', 0), defines=have),
+                         '1024 0\npool pages=1024 large=1024\n')
+        self.assertEqual(self.run_ok(body % (500, 1540, '', 0), defines=have),
+                         '1040 2\npool pages=1040 large=1024\n')
+        self.assertEqual('', self.run_ok(body % (500, 1540, 'fail_uc = 1;', -12), defines=have))
+        self.assertEqual('', self.run_ok(body % (0, 512, 'pretend = false;', -22), defines=have))
+        self.assertEqual('', self.run_ok(body % (0, 512, '', -95)))
 
     def test_the_walk_counts_pages_without_the_bit(self):
         for defines in ((), ('WITNESS_HAVE_CC_MKDEC',)):

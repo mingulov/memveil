@@ -20,6 +20,7 @@
 #include <linux/set_memory.h>
 #include <linux/slab.h>
 #include <linux/string.h>
+#include <linux/swiotlb.h>
 #ifdef WITNESS_HAVE_CC_MKDEC
 #include <asm/coco.h>
 #else
@@ -29,6 +30,9 @@
 #define WITNESS_SLOTS 16U
 #define WITNESS_MAX_PAGES 1024U
 #define WITNESS_RESCHED_STEPS 4096U
+#define WITNESS_LARGE_PAGES 512U
+#define WITNESS_LARGE_TRIES 64U
+#define WITNESS_POOL_SPLITS 4U
 
 /* The longest line of each command; its size is the room it needs. */
 #define WITNESS_U64 "18446744073709551615"
@@ -39,6 +43,7 @@
 #define WITNESS_IMAGE_LINE "image pages=" WITNESS_U64 " shared=" WITNESS_U64 "\n"
 #define WITNESS_SHARE_LINE "share id=15 pages=1024 rc=-2147483648 " \
 	WITNESS_TIMES "\n"
+#define WITNESS_POOL_LINE "pool pages=1073741824 large=1073741824\n"
 #define WITNESS_RETURN_LINE "return id=15 offset=1023 pages=1024 " \
 	"rc=-2147483648 " WITNESS_TIMES "\n"
 
@@ -55,6 +60,8 @@ MODULE_PARM_DESC(pretend, "Without memory encryption: a no-execute bit stands fo
 struct witness_slot {
 	void *mem;
 	unsigned int pages;
+	/* Mapped by one 2 MiB entry: returned whole. */
+	bool large;
 	/* Shared by a call that succeeded and not returned since. */
 	DECLARE_BITMAP(shared, WITNESS_MAX_PAGES);
 	/* State unknown after a failed call: never converted or freed. */
@@ -335,7 +342,8 @@ static void witness_mark(void *mem, unsigned int pages, bool private)
 {
 	unsigned int i, level;
 
-	for (i = 0; pretend && i < pages; i++) {
+	for (i = 0; pretend && i < pages;
+	     i += page_level_size(level) / PAGE_SIZE) {
 		pte_t *pte = lookup_address((unsigned long)mem + i * PAGE_SIZE,
 					    &level);
 
@@ -346,7 +354,48 @@ static void witness_mark(void *mem, unsigned int pages, bool private)
 	}
 }
 
-static int witness_share(unsigned int id, unsigned int pages)
+/* A block that one 2 MiB entry maps, or NULL. */
+static void *witness_large_block(void)
+{
+	void *held = NULL, *mem = NULL, *next;
+	unsigned int level, tries;
+
+	for (tries = 0; tries < WITNESS_LARGE_TRIES; tries++) {
+		mem = alloc_pages_exact(PMD_SIZE,
+					GFP_KERNEL | __GFP_ZERO | __GFP_NOWARN);
+		if (!mem || (lookup_address((unsigned long)mem, &level) &&
+			     level == PG_LEVEL_2M))
+			break;
+		/* Keep it until the end, else the next try gets it again. */
+		*(void **)mem = held;
+		held = mem;
+		mem = NULL;
+	}
+	for (; held; held = next) {
+		next = *(void **)held;
+		free_pages_exact(held, PMD_SIZE);
+	}
+	return mem;
+}
+
+/* Two callers with names of their own; barrier() keeps them on the stack. */
+static noinline int witness_decrypt(void *mem, unsigned int pages)
+{
+	int rc = set_memory_decrypted((unsigned long)mem, pages);
+
+	barrier();
+	return rc;
+}
+
+static noinline int witness_decrypt_large(void *mem)
+{
+	int rc = set_memory_decrypted((unsigned long)mem, WITNESS_LARGE_PAGES);
+
+	barrier();
+	return rc;
+}
+
+static int witness_share(unsigned int id, unsigned int pages, bool large)
 {
 	struct witness_slot *slot;
 	u64 start_ns, end_ns;
@@ -359,11 +408,14 @@ static int witness_share(unsigned int id, unsigned int pages)
 		return -EBUSY;
 	if (witness_full(sizeof(WITNESS_SHARE_LINE)))
 		return -ENOSPC;
-	slot->mem = alloc_pages_exact((size_t)pages * PAGE_SIZE,
-				      GFP_KERNEL | __GFP_ZERO | __GFP_NOWARN);
+	slot->mem = large ? witness_large_block() :
+			    alloc_pages_exact((size_t)pages * PAGE_SIZE,
+					      GFP_KERNEL | __GFP_ZERO |
+					      __GFP_NOWARN);
 	if (!slot->mem)
 		return -ENOMEM;
-	rc = witness_split(slot->mem, pages);
+	slot->large = large;
+	rc = large ? 0 : witness_split(slot->mem, pages);
 	if (rc) {
 		free_pages_exact(slot->mem, (size_t)pages * PAGE_SIZE);
 		slot->mem = NULL;
@@ -371,7 +423,8 @@ static int witness_share(unsigned int id, unsigned int pages)
 	}
 	slot->pages = pages;
 	start_ns = ktime_get_ns();
-	rc = set_memory_decrypted((unsigned long)slot->mem, pages);
+	rc = large ? witness_decrypt_large(slot->mem) :
+		     witness_decrypt(slot->mem, pages);
 	if (!rc)
 		witness_mark(slot->mem, pages, false);
 	end_ns = ktime_get_ns();
@@ -383,6 +436,82 @@ static int witness_share(unsigned int id, unsigned int pages)
 	witness_log("share id=%u pages=%u rc=%d start_ns=%llu end_ns=%llu\n",
 		    id, pages, rc, start_ns, end_ns);
 	return rc;
+}
+
+/* Share all pages of an ID once more: they are shared already. */
+static int witness_again(unsigned int id)
+{
+	struct witness_slot *slot;
+	u64 start_ns, end_ns;
+	int rc;
+
+	if (id >= WITNESS_SLOTS)
+		return -EINVAL;
+	slot = &witness_slots[id];
+	if (!slot->mem || slot->large ||
+	    find_next_zero_bit(slot->shared, slot->pages, 0) < slot->pages)
+		return -EINVAL;
+	if (witness_full(sizeof(WITNESS_SHARE_LINE)))
+		return -ENOSPC;
+	start_ns = ktime_get_ns();
+	rc = witness_decrypt(slot->mem, slot->pages);
+	end_ns = ktime_get_ns();
+	if (rc) {
+		bitmap_clear(slot->shared, 0, slot->pages);
+		bitmap_set(slot->lost, 0, slot->pages);
+	}
+	witness_log("again id=%u pages=%u rc=%d start_ns=%llu end_ns=%llu\n",
+		    id, slot->pages, rc, start_ns, end_ns);
+	return rc;
+}
+
+/* pretend=1: take the mark from the default bounce pool, whose description
+ * is at that address. Large entries stay, but for those at its two ends.
+ * Only a reboot sets the mark again.
+ */
+static int witness_pool(unsigned long at)
+{
+#ifdef WITNESS_HAVE_DEFPOOL
+	const struct io_tlb_mem *mem = (const struct io_tlb_mem *)at;
+	unsigned long addr, end, size, pages = 0, large = 0;
+	unsigned int level, splits = 0;
+	pte_t *pte;
+	int rc;
+
+	if (!pretend || at < __START_KERNEL_map ||
+	    at >= __START_KERNEL_map + KERNEL_IMAGE_SIZE)
+		return -EINVAL;
+	if (witness_full(sizeof(WITNESS_POOL_LINE)))
+		return -ENOSPC;
+	addr = (unsigned long)__va(mem->defpool.start);
+	end = (unsigned long)__va(mem->defpool.end);
+	while (addr < end) {
+		pte = lookup_address(addr, &level);
+		if (!pte)
+			return -EIO;
+		size = page_level_size(level);
+		if ((addr & (size - 1)) || size > end - addr) {
+			/* As in witness_split(). */
+			if (++splits > WITNESS_POOL_SPLITS)
+				return -EIO;
+			rc = set_memory_uc(addr, 1);
+			if (!rc)
+				rc = set_memory_wb(addr, 1);
+			if (rc)
+				return rc;
+			continue;
+		}
+		clear_bit(_PAGE_BIT_NX, (unsigned long *)pte);
+		pages += size >> PAGE_SHIFT;
+		if (level != PG_LEVEL_4K)
+			large += size >> PAGE_SHIFT;
+		addr += size;
+	}
+	witness_log("pool pages=%lu large=%lu\n", pages, large);
+	return 0;
+#else
+	return -EOPNOTSUPP;
+#endif
 }
 
 /* Every page of the run must be shared. */
@@ -429,6 +558,8 @@ static int witness_return(unsigned int id, unsigned int offset,
 	if (!slot->mem || !pages || offset >= slot->pages ||
 	    pages > slot->pages - offset)
 		return -EINVAL;
+	if (slot->large && pages != slot->pages)
+		return -EINVAL;
 	if (find_next_zero_bit(slot->shared, offset + pages, offset) <
 	    offset + pages)
 		return -EINVAL;
@@ -459,13 +590,20 @@ static int witness_run(int argc, char **argv)
 			return -EINVAL;
 		return witness_image(start, end);
 	}
-	if (argc < 3 || argc > 4)
+	if (argc == 2 && !strcmp(argv[0], "pool"))
+		return kstrtoul(argv[1], 16, &start) ? -EINVAL :
+						       witness_pool(start);
+	if (argc < 2 || argc > 4)
 		return -EINVAL;
 	for (i = 1; i < argc; i++)
 		if (kstrtouint(argv[i], 10, &n[i - 1]))
 			return -EINVAL;
+	if (argc == 2 && !strcmp(argv[0], "large"))
+		return witness_share(n[0], WITNESS_LARGE_PAGES, true);
+	if (argc == 2 && !strcmp(argv[0], "again"))
+		return witness_again(n[0]);
 	if (argc == 3 && !strcmp(argv[0], "share"))
-		return witness_share(n[0], n[1]);
+		return witness_share(n[0], n[1], false);
 	if (argc == 4 && !strcmp(argv[0], "return"))
 		return witness_return(n[0], n[1], n[2]);
 	return -EINVAL;

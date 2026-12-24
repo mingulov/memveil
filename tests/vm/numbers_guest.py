@@ -35,12 +35,14 @@ CHANNELS = "attempt-trace,mapping-lifecycle,copy-actual,dma-paths"
 OPS = 64
 # Rounds of the burst; each maps 2177 bounce slots.
 BURST = 100
+# Bytes; tests/vm/numbers_check.py has the sum in pages.
+DMA_POOLS = {"pool_size_dma": 12288, "pool_size_kernel": 8192}
 WITNESS = "memveil_shared_witness"
 WITNESS_FILES = Path("/sys/module", WITNESS, "parameters")
 # Shared before the recording; the recording sees only returns of it.
-BEFORE = ("share 0 8",)
-DURING = ("share 1 4", "return 1 0 2", "share 2 1", "share 3 16",
-          "return 3 0 16", "return 0 0 3", "share 4 5")
+BEFORE = ("share 0 8", "large 6")
+DURING = ("share 1 4", "return 1 0 2", "share 2 1", "again 2", "large 5",
+          "share 3 16", "return 3 0 16", "return 0 0 3", "share 4 5")
 # After the end of the command that ran the lines above.
 LATE = ("return 4 0 5",)
 
@@ -124,22 +126,29 @@ def pretend_encryption():
         "%s d sme_me_mask" % mask[0] if line.endswith(" sme_me_mask")
         else line for line in symbols))
     Path("/dev/sev-guest").touch()
-    # Such a guest shares these pools; here none of their pages is.
+    # Such a guest shares these pools. Here a few pages of the module stand
+    # for them: the program takes the size from these files.
     for pool in Path("/sys/kernel/debug/dma_pools").glob("pool_size_*"):
-        replace_file(str(pool), "0\n")
+        replace_file(str(pool), "%d\n" % DMA_POOLS.get(pool.name, 0))
 
 
 def image_section():
     """Bounds of the part of the kernel image that such a guest shares."""
-    found = {}
-    for line in Path("/proc/kallsyms").read_text().split("\n"):
-        fields = line.split()
-        if len(fields) == 3 and "_bss_decrypted" in fields[2]:
-            found[fields[2]] = fields[0]
+    found = kernel_symbols()
     start = found.get("__start_bss_decrypted")
     end = found.get("__start_bss_decrypted_unused",
                     found.get("__end_bss_decrypted"))
     return (start, end) if start and start != end else None
+
+
+def kernel_symbols():
+    """Addresses of the kernel's own symbols by name."""
+    found = {}
+    for line in Path("/proc/kallsyms").read_text().split("\n"):
+        fields = line.split()
+        if len(fields) == 3:
+            found.setdefault(fields[2], fields[0])
+    return found
 
 
 def witness(command):
@@ -151,9 +160,13 @@ def measure_shared(program, module, out, end):
     subprocess.run(["insmod", module, "arm=1", "pretend=1"],
                    stdin=subprocess.DEVNULL, check=True)
     section = image_section()
+    pool = "pool " + kernel_symbols()["io_tlb_default_mem"]
     pretend_encryption()
-    for command in ("walk", *BEFORE):
+    for command in ("walk", *BEFORE, pool):
         witness(command)
+    run([program, "shared", "--duration", "1", "--output",
+         "/tmp/numbers/before"], os.path.join(out, "before.txt"), end)
+    witness("walk")
     lines = ["echo '%s' > %s/command" % (command, WITNESS_FILES)
              for command in DURING]
     late = ["echo '%s' > %s/command" % (command, WITNESS_FILES)
@@ -162,9 +175,12 @@ def measure_shared(program, module, out, end):
     script = " && ".join(["sleep 0.5", *lines, "sleep 0.5"])
     script += " && { (sleep 1; %s) > /dev/null 2>&1 & }" % " && ".join(late)
     run([program, "shared", "--format", "json", "--after", "5", "--output",
-         "/tmp/numbers/witnessed", "--", "sh", "-c", script],
+         "/tmp/numbers/witnessed", "--since", "/tmp/numbers/before", "--", "sh", "-c", script],
         os.path.join(out, "witnessed.json"), end)
     witness("walk")
+    shutil.copy("/sys/kernel/debug/swiotlb/io_tlb_nslabs",
+                os.path.join(out, "nslabs.txt"))
+    shutil.copy("/proc/meminfo", os.path.join(out, "meminfo.txt"))
     if section:
         witness("image %s %s" % section)
     shutil.copy(WITNESS_FILES / "ledger", os.path.join(out, "ledger.txt"))

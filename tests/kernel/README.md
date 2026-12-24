@@ -197,6 +197,14 @@ time to `command` (root only):
   `pages` is the number of mapped pages, which can be below the size.
 - `share ID PAGES` allocates 1 to 1024 pages under an ID from 0 to 15 and
   shares them. An ID is free again when all its pages are returned.
+- `large ID` shares one 2 MiB block that a single entry maps, and leaves it
+  one entry. It comes back only as a whole: `return ID 0 512`.
+- `again ID` shares all pages of an ID once more, while they are shared.
+- `pool ADDRESS` works only with `pretend=1`: it takes the mark from the
+  default bounce pool, in large entries where the pool has them. The
+  hexadecimal address is `io_tlb_default_mem` from `/proc/kallsyms`. Only a
+  reboot sets the mark again. Kernels before 6.7 describe the pool in another
+  way and refuse it.
 - `return ID OFFSET PAGES` makes part of them private again. Every page
   in the range must still be shared.
 
@@ -206,6 +214,8 @@ time to `command` (root only):
 walk start_ns=N end_ns=N mapped=N shared=N ram_mapped=N ram_shared=N
 image pages=N shared=N
 share id=N pages=N rc=N start_ns=N end_ns=N
+again id=N pages=N rc=N start_ns=N end_ns=N
+pool pages=N large=N
 return id=N offset=N pages=N rc=N start_ns=N end_ns=N
 ```
 

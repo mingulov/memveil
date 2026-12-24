@@ -438,60 +438,102 @@ def overload(out):
 # Loading or unloading the probes changes a few mapped pages.
 MAPPED_NEAR = 8
 PAGE = 4096
+SLOT = 2048
 WITNESS = "memveil_shared_witness"
+# Pages that numbers_guest.py lets the kernel's DMA pools have.
+DMA_POOL_PAGES = 5
 LEDGER = re.compile(r"^(share|return) id=(\d+) (?:offset=\d+ )?pages=(\d+) "
                     r"rc=(-?\d+) start_ns=(\d+) end_ns=(\d+)$", re.M)
-WALK = re.compile(r"^walk .* mapped=(\d+) shared=(\d+) ", re.M)
+AGAIN = re.compile(r"^again id=(\d+) pages=\d+ rc=0 ", re.M)
+WALK = re.compile(r"^walk .* mapped=(\d+) shared=(\d+) .*$", re.M)
+POOL = re.compile(r"^pool pages=(\d+) large=(\d+)$", re.M)
 IMAGE = re.compile(r"^image pages=(\d+) shared=0$", re.M)
+# A block of this many pages has one entry in the page tables.
+LARGE = 512
+# The functions of the module that share, by the size of the share.
+SHARERS = {True: "witness_decrypt_large", False: "witness_decrypt"}
 
 
 def shared_facts(out):
-    """The facts of the screen by id, those of callers as a list."""
-    code = read(out, "witnessed.json.exit").strip()
-    if code != "0":
-        raise Missing("shared", "exit 0", code)
-    facts, callers = {}, []
+    """The facts of the screen by id; those that repeat as lists."""
+    for name in ("before.txt", "witnessed.json"):
+        code = read(out, name + ".exit").strip()
+        if code != "0":
+            raise Missing("shared", "exit 0 of " + name, code)
+    facts, callers, changes = {}, [], []
     for fact in read_json(out, "witnessed.json")["facts"]:
         if fact["id"] == "called-from":
             callers.append(fact)
+        elif fact["id"] == "change":
+            changes.append(fact["values"])
         else:
             facts[fact["id"]] = fact
-    return facts, callers
+    return facts, callers, changes
+
+
+def size_text(pages):
+    """A size as the screen writes it, up to 1 GiB."""
+    kib = pages * PAGE // 1024
+    return "%d KiB" % kib if kib < 1024 else "%.1f MiB" % (kib / 1024)
+
+
+def calls_of(text):
+    return [(kind, *map(int, rest)) for kind, *rest in LEDGER.findall(text)]
 
 
 def sharing(out):
     """Failures of `memveil shared` against the module that shared.
 
-    The module's ledger has each call; it walked the page tables before all
-    of them and after the end of the recording.
+    The module's ledger has each call. It walked the page tables before all
+    of them, after the first recording, whose screen is text, and after the
+    second one, whose screen is JSON and compares itself with the first.
     """
-    facts, callers = shared_facts(out)
+    facts, callers, changes = shared_facts(out)
     ledger = read(out, "ledger.txt")
-    calls = [(kind, *map(int, rest)) for kind, *rest in LEDGER.findall(ledger)]
-    walks = WALK.findall(ledger)
-    if len(walks) != 2 or not calls or any(rc for _, _, _, rc, _, _ in calls):
-        raise Missing("sharing module", "every call done, and a walk",
+    calls = calls_of(ledger)
+    walks = list(WALK.finditer(ledger))
+    pool = POOL.search(ledger)
+    again = AGAIN.findall(ledger)
+    if (len(walks) != 3 or not calls or not pool or not again
+            or any(rc for _, _, _, rc, _, _ in calls)):
+        raise Missing("sharing module", "every call done, and three walks",
                       "not all")
     image = IMAGE.search(ledger)
     image = int(image[1]) if image else 0
-    (_, code), (mapped, shared) = [tuple(map(int, w)) for w in walks]
-    # The first share came before the recording, which sees its returns only.
-    before = {calls[0][1]}
+    pool, pool_large = int(pool[1]), int(pool[2])
+    code, before, shared = [int(walk[2]) for walk in walks]
+    mapped = int(walks[2][1])
+    # The second recording sees only returns of these.
+    early = calls_of(ledger[:walks[1].start()])
+    old = {ident for _, ident, *_ in early}
     ranges = {ident: pages for kind, ident, pages, *_ in calls
-              if kind == "share" and ident not in before}
+              if kind == "share" and ident not in old}
     back = Counter()
     for kind, ident, pages, *_ in calls:
         if kind == "return":
             back[ident] += pages
     kept = {ident: pages - back[ident] for ident, pages in ranges.items()
             if pages > back[ident]}
-    # Two witnesses of the module: its calls, and its walks at both ends.
-    # The first one finds the pages with code, which have no such mark.
-    every = code + sum(p if kind == "share" else -p for kind, _, p, *_ in calls)
     fails = []
-    if shared != every:
-        fails.append(Failure("sharing module, pages without the mark", every,
-                             shared))
+    # Large entries are the usual ones on a real guest: some of each kind.
+    if not pool_large or LARGE not in kept.values() or LARGE not in [
+            pages for _, _, pages, *_ in early]:
+        fails.append(Failure("sharing module, 2 MiB entries",
+                             "in the pool, before and during the recording",
+                             "not all"))
+    slots = int(read(out, "nslabs.txt"))
+    if pool * PAGE != slots * SLOT:
+        fails.append(Failure("sharing module, pages of the bounce pool",
+                             slots * SLOT // PAGE, pool))
+    # Two witnesses of the module: its calls, and its walks. The first walk
+    # finds the pages with code, which have no such mark.
+    for name, some, walked in (("before", early, before),
+                               ("after", calls, shared)):
+        every = code + pool + sum(p if kind == "share" else -p
+                                  for kind, _, p, *_ in some)
+        if walked != every:
+            fails.append(Failure("sharing module, pages without the mark "
+                                 + name, every, walked))
 
     def value(fact, key):
         found = facts.get(fact)
@@ -502,18 +544,19 @@ def sharing(out):
         return found["values"].get(key, "no value")
 
     returned = sum(back[ident] for ident in ranges)
+    other = shared - pool - DMA_POOL_PAGES
     for fact, key, want in (
             ("guest", "platform", "AMD SEV-SNP"),
             ("shared-at-end", "shared-pages", shared + image),
             ("shared-at-end", "shared-bytes", (shared + image) * PAGE),
-            ("bounce-pool", "pages", 0),
-            ("dma-pools", "pages", 0),
-            ("other", "pages", shared),
+            ("bounce-pool", "pages", pool),
+            ("dma-pools", "pages", DMA_POOL_PAGES),
+            ("other", "pages", other),
             ("not-given-back", "ranges", len(kept)),
             ("not-given-back", "pages", sum(kept.values())),
             ("given-back", "pages", returned),
             ("given-back", "pages-returned-without-a-share-seen",
-             sum(back[ident] for ident in before)),
+             sum(back[ident] for ident in old)),
             ("failed-returns", "pages", 0),
             ("page-table-check", "pages-more-shared-than-the-calls-say", 0),
             ("given-back-late", "ranges", 1),
@@ -530,18 +573,53 @@ def sharing(out):
     if not got.isdigit() or abs(int(got) - mapped) > MAPPED_NEAR:
         fails.append(Failure("shared, mapped pages", "%d, give or take %d"
                              % (mapped, MAPPED_NEAR), got))
-    # All calls of the module come through one function.
-    want = {"module": WITNESS, "module-loaded-at-end": "true",
-            "ranges": str(len(kept)), "pages": str(sum(kept.values()))}
-    got = [{key: fact["values"].get(key, "none") for key in want}
-           for fact in callers]
-    if got != [want]:
+    names = {ident: SHARERS[pages == LARGE] for ident, pages in ranges.items()}
+    by_name = {}
+    for ident, pages in kept.items():
+        by_name.setdefault(names[ident], []).append(pages)
+    want = sorted((name, WITNESS, "true", str(len(pages)), str(sum(pages)))
+                  for name, pages in by_name.items())
+    got = sorted(tuple(fact["values"].get(key, "none") for key in (
+        "function", "module", "module-loaded-at-end", "ranges", "pages"))
+        for fact in callers)
+    if got != want:
         fails.append(Failure("shared, called from", want, got))
-    fails += [Failure("shared, called from", "a function of the module",
-                      fact["values"].get("function"))
-              for fact in callers
-              if not fact["values"].get("function", "").startswith("witness_")]
+    fails += changed(changes, before + image, shared + image, other - (
+        shared - before))
+    fails += screen(out, (
+        ("SHARED AT THE END", before + image),
+        ("I/O bounce pool", pool), ("DMA pools", DMA_POOL_PAGES),
+        ("kernel image", image), ("other", before - pool - DMA_POOL_PAGES)))
     return fails + held(calls, ranges, value)
+
+
+def changed(changes, before, after, other):
+    """Failures of what `--since` says of the total."""
+    grown = after - before
+    want = [("shared-total", None, before, after),
+            ("shared-total", "other", other, other + grown)]
+    got = [(change["part"], change.get("place"), change.get("from-bytes"),
+            change.get("to-bytes")) for change in changes
+           if change["part"] == "shared-total"]
+    want = [(part, place, str(a * PAGE), str(b * PAGE))
+            for part, place, a, b in want]
+    return [] if got == want else [Failure("shared, since", want, got)]
+
+
+def screen(out, sizes):
+    """Failures of the sizes in the text of the first recording."""
+    text = read(out, "before.txt")
+    fails = []
+    for label, pages in sizes:
+        if not pages:
+            continue
+        line = re.search(r"^ *%s +(\S+ [KMG]iB)\b" % re.escape(label), text,
+                         re.M)
+        got = line[1] if line else "no line"
+        if got != size_text(pages):
+            fails.append(Failure("shared, text, " + label, size_text(pages),
+                                 got))
+    return fails
 
 
 def held(calls, ranges, value):

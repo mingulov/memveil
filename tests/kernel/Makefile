@@ -15,6 +15,9 @@ ifdef KERNELRELEASE
 ifneq ($(shell grep -sw cc_mkdec $(objtree)/Module.symvers),)
 CFLAGS_memveil_shared_witness.o += -DWITNESS_HAVE_CC_MKDEC
 endif
+ifneq ($(shell grep -sw defpool $(srctree)/include/linux/swiotlb.h),)
+CFLAGS_memveil_shared_witness.o += -DWITNESS_HAVE_DEFPOOL
+endif
 endif
 
 KDIR ?= /lib/modules/$(shell uname -r)/build
