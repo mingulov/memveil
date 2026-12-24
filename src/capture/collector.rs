@@ -108,8 +108,9 @@ use crate::platform::signal::{LiveSignalSource, SignalOut};
 /// The coverage reason of a scan that had not ended at a checkpoint.
 const UNENDED_REASON: &str = "channel-not-recorded";
 /// The evidence line beside that reason.
-const COPIES_MISSING_LABEL: &str = "; copies missing, loss unknown (map->copy)";
 const UNENDED_SCAN: &str = "the scan had not ended when this checkpoint was written";
+/// Why a copy loss has no count, when another rule is named already.
+const COPIES_MISSING_LABEL: &str = "; copies missing, loss unknown (map->copy)";
 
 /// Clean finalized exit.
 pub const EXIT_OK: i64 = 0;

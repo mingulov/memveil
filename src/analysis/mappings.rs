@@ -101,6 +101,7 @@ impl MappingLevel {
 
 /// Prefix of a row note when only DMA API calls were recorded.
 const DMA_API_NOTE: &str = "DMA API mappings, not bounce allocations. ";
+
 /// What the session says about the private-pool marker of its copies.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum PrivatePools {
@@ -2198,13 +2199,13 @@ impl<
     }
 
     /// Where a row has no value it has none for every device of the recording.
-    fn row_devices(&self) -> BTreeMap<&String, DeviceCopy> {
+    fn row_devices(&self) -> BTreeMap<&String, (DeviceCopy, bool)> {
         let mut devices = BTreeMap::new();
         if self.unlinked_maps > 0 || (self.saw_copy && self.copies_not_all_linked()) {
-            let unseen = |dev| (dev, DeviceCopy::default());
+            let unseen = |dev| (dev, (DeviceCopy::default(), false));
             devices.extend(self.attempt_devices.iter().map(unseen));
         }
-        devices.extend(self.devices.iter().map(|(dev, acc)| (dev, acc.clone())));
+        devices.extend(self.devices.iter().map(|(dev, acc)| (dev, (acc.clone(), true))));
         devices
     }
 
@@ -2214,7 +2215,8 @@ impl<
         // Families follow the same source gates as the global
         // rows: null without their own source kinds.
         let devices = self.row_devices();
-        for (dev, acc) in devices.into_iter().take(MAX_MAPPING_DEVICES) {
+        for (dev, (acc, seen)) in devices.into_iter().take(MAX_MAPPING_DEVICES) {
+            let first = out.len();
             let scope = format!("{window}; device {dev}");
             let dev_cov = self.coverage_device(overlay_detail_loss);
             let (m_measurement, m_coverage, m_agg, m_notes) = if self.unlinked_maps > 0 {
@@ -2400,6 +2402,11 @@ impl<
                 scope: scope.clone(),
                 ..Default::default()
             });
+            // No record of the device is not a 0 for it.
+            if !seen {
+                let rows = out.split_off(first);
+                out.extend(rows.into_iter().filter(|row| !row.has_value));
+            }
         }
     }
 }

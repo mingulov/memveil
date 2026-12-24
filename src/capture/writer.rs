@@ -22,6 +22,17 @@ pub const MAX_EVENTS_BUDGET: u64 = 4294967296;
 pub const CLOSING_RESERVE: u64 = 65536;
 /// Preallocated finalization space (17 MiB).
 pub(crate) const FINALIZE_RESERVE_BYTES: u64 = 17 * 1024 * 1024;
+
+/// The end of a message about a full disk; the reserve is the 17 MiB in it.
+pub(crate) const NO_SPACE: &str = ", no space left there; it needs more than 17 MiB";
+
+fn no_space(errno: i32) -> &'static str {
+    if [libc::ENOSPC, libc::EDQUOT].contains(&errno) {
+        NO_SPACE
+    } else {
+        ""
+    }
+}
 /// Stuck-artifact bit: the owned events file survived construction unwind.
 pub const RESIDUAL_EVENTS: u8 = 1;
 /// Stuck-artifact bit: the owned output dir survived construction unwind.
@@ -603,12 +614,7 @@ impl EventWriter {
                 && allocated != libc::ENOSYS
                 && allocated != libc::EINVAL
             {
-                let full = if [libc::ENOSPC, libc::EDQUOT].contains(&allocated) {
-                    let needs = FINALIZE_RESERVE_BYTES >> 20;
-                    format!(", no space left there; it needs more than {needs} MiB")
-                } else {
-                    String::new()
-                };
+                let full = no_space(allocated);
                 return Err(WriteError::new(
                     "io",
                     format!("reserve allocation failed: errno {allocated}{full}"),
@@ -631,7 +637,11 @@ impl EventWriter {
                     continue;
                 }
                 if n <= 0 {
-                    return Err(WriteError::new("io", "reserve allocation write failed"));
+                    let full = if n < 0 { no_space(errno_now()) } else { "" };
+                    return Err(WriteError::new(
+                        "io",
+                        format!("reserve allocation write failed{full}"),
+                    ));
                 }
                 offset += n;
             }
@@ -1904,6 +1914,7 @@ mod tests {
         CLOSING_RESERVE, CommittedStream, EventWriter, MAX_EVENTS_BUDGET, MIN_EVENTS_BUDGET,
         RESIDUAL_DIR, RESIDUAL_EVENTS, residual_text,
     };
+    use super::{FINALIZE_RESERVE_BYTES, NO_SPACE};
     use crate::model::integrity::{INTEGRITY_KIND_COUNT, integrity_kind};
     use crate::platform::capturefiles::RecoveryFiles;
     use crate::platform::hash::sha256_hex;
@@ -3123,19 +3134,25 @@ mod tests {
 
     #[test]
     fn a_full_disk_is_named() {
-        for (errno, full) in [(libc::ENOSPC, true), (libc::EIO, false)] {
+        assert!(NO_SPACE.contains(&format!("{} MiB", FINALIZE_RESERVE_BYTES >> 20)));
+        for (errno, write_errno, full) in [
+            (libc::ENOSPC, None, true),
+            (libc::EIO, None, false),
+            (libc::EOPNOTSUPP, Some(libc::ENOSPC), true),
+            (libc::EOPNOTSUPP, Some(libc::EIO), false),
+        ] {
             let tmp = scratch();
             let path = tmp.path().join("cap");
             let mut w = EventWriter::new(path.to_str().unwrap(), MIN_EVENTS_BUDGET).unwrap();
             let _armed = arm(FaultPlan {
                 fallocate_errno: Some(errno),
+                pwrite_fail_from: write_errno.map(|_| 1),
+                pwrite_fail_errno: write_errno.unwrap_or(0),
+                pwrite_fail_tags: vec![".finalization-reserve"],
                 ..Default::default()
             });
             let err = w.prepare().unwrap_err();
-            let named = err
-                .message
-                .contains("no space left there; it needs more than 17 MiB");
-            assert_eq!(named, full, "{}", err.message);
+            assert_eq!(err.message.ends_with(NO_SPACE), full, "{}", err.message);
         }
     }
 

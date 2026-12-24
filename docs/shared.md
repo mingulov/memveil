@@ -95,8 +95,9 @@ not be named, the line says `if this is a virtual machine`.
 
 This screen needs a kernel that reports no memory encryption, with nothing that
 contradicts it, and no isolation that Hyper-V states. `--format json` still has
-every line about sharing as `unknown`, with the reason `no-memory-encryption` and
-the sentence above as its `note`, so `--strict` exits 4.
+every line about sharing as `unknown` with the sentence above as its `note`, so
+`--strict` exits 4. The reason is `no-memory-encryption`, or `encryption-not-known`
+where no hypervisor is reported and only the page tables could tell.
 `CHANGED SINCE LAST` has one line for the total and the sharers there; JSON keeps
 both.
 
@@ -365,7 +366,7 @@ itself is killed with SIGKILL, the recording stops, but the command runs on.
 
 Only the disks need no root, except for the cipher of dm-crypt: without root such
 a disk is `cipher not read`. `DEVICE MEMORY` is `unknown: needs root`, because
-the kernel hides the addresses. On an SEV-SNP guest the screen also says
+the kernel hides the addresses. Root of a container is not enough for it. On an SEV-SNP guest the screen also says
 `The shared total needs root: sudo memveil shared`. The guest type is not
 identified without root there, but it can be seen that `/dev/sev-guest` exists and
 that only root can read it.

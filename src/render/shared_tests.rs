@@ -738,6 +738,19 @@ fn a_guest_with_the_sev_flag_alone_gets_the_long_screen() {
     }
 }
 
+#[test]
+fn root_of_a_container_is_not_told_to_use_sudo() {
+    let mut screen = show(&ordinary());
+    let at = screen.lines.iter().position(|f| f.id == "device-memory");
+    let hidden = Fact::unknown("device-memory", "needs-root", "needs root").with("note", "sudo");
+    screen.lines[at.unwrap()] = hidden;
+    needs_root_outside(&mut screen);
+    let page = text(&screen);
+    let want = "DEVICE MEMORY         unknown: needs root outside a container, the kernel hides the addresses\n";
+    assert!(page.contains(want), "{page}");
+    assert!(!json(&screen).contains("sudo"));
+}
+
 /// A VM can hide its hypervisor: in no state does that read as good news.
 #[test]
 fn a_missing_hypervisor_is_never_good_news() {
@@ -790,8 +803,9 @@ fn a_missing_hypervisor_is_never_good_news() {
         .lines
         .push(Fact::unknown("root", "root-can-show-more", ""));
     let page = text(&screen);
-    let both = format!("{answer}\nRoot can show more: sudo memveil shared\n");
-    assert!(page.contains(&both), "{page}");
+    assert!(page.contains(answer), "{page}");
+    let root = page.matches("Root can show more: sudo memveil shared\n");
+    assert_eq!(root.count(), 1, "{page}");
     // A type that was not identified stays that.
     let screen = show(&edited(sev_flag(None), |s| {
         s.exposure.guest_facts.as_mut().unwrap().hypervisor = "none".into();

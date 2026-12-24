@@ -302,10 +302,20 @@ fn is_system_path(word: &[u8]) -> bool {
         "usr" => &["home", "local"],
         _ => return false,
     };
-    let mut rest = parts.peekable();
-    rest.peek().is_some_and(|part| !part.is_empty())
-        && !path.contains(":/")
-        && rest.all(|part| part != ".." && !own.contains(&part))
+    let rest: Vec<_> = parts.collect();
+    let named_by_users = match rest.as_slice() {
+        ["fs", "bpf" | "cgroup", ..] => top == "sys" && rest.len() > 2,
+        // A directory in /dev can be a volume group.
+        _ => top == "dev" && rest.len() > 1,
+    };
+    // A second path can follow after a sign such as `,` or `=`.
+    let joined = |pair: &[u8]| {
+        pair[1] == b'/' && !pair[0].is_ascii_alphanumeric() && !b"._-@+".contains(&pair[0])
+    };
+    !rest.first().is_none_or(|part| part.is_empty())
+        && !named_by_users
+        && !path.as_bytes().windows(2).any(joined)
+        && rest.iter().all(|part| *part != ".." && !own.contains(part))
 }
 
 /// Whether the next word goes on with a path that has a space in it.
@@ -2776,6 +2786,7 @@ mod tests {
         for whole in [
             "tracefs not mounted at /sys/kernel/tracing (no tracefs entry in /proc/mounts)",
             "cannot open /dev/sev-guest: denied",
+            "cannot open /sys/fs/bpf or /sys/fs/cgroup",
             "see \"/usr/share/doc/memveil\", /proc/sys/kernel/kptr_restrict.",
         ] {
             assert_eq!(scrub_paths(whole), whole);
@@ -2792,6 +2803,12 @@ mod tests {
             ("open /usr/my dir/alice/x", "open x"),
             ("open /dev/x:/home/alice/x", "open x"),
             ("open --log=/sys/x", "open x"),
+            ("open /sys/fs/bpf/alice/x", "open x"),
+            ("open /sys/fs/cgroup/user.slice/alice.service/x", "open x"),
+            ("open /dev/vg_alice/home", "open home"),
+            ("open /sys/x,/home/alice/y", "open y"),
+            ("open /sys/x;/home/alice/y", "open y"),
+            ("open /sys/x=/home/alice/y", "open y"),
             ("open /home/alice /sys/x", "open /sys/x"),
         ] {
             assert_eq!(scrub_paths(said), want, "{said}");

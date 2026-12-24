@@ -182,7 +182,10 @@ fn device_memory_that_the_kernel_hides_needs_root() {
     rep.exposure = session.exposure.clone();
     let mmio = row(&project(&rep, &session), "mmio-extents").clone();
     assert_eq!((mmio.outcome, mmio.reason), ("unknown", "needs-root"));
-    assert!(mmio.next_check.starts_with("Needs root: "));
+    assert!(
+        mmio.next_check
+            .starts_with("Needs root outside a container: ")
+    );
     // Another failure is not a matter of rights.
     session.exposure.sources[1].reason = "source-error".into();
     rep.exposure = session.exposure.clone();

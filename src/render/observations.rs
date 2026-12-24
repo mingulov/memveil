@@ -98,7 +98,7 @@ pub(super) fn render(rep: &Report) -> String {
         q(&s.source_id), q(&s.capability), q(&s.profile_id), q(&s.subject_id), q(&s.platform_cell), q(&s.phase), q(&s.address_namespace), q(&s.status), q(&s.reason), s.window_start_ns, s.window_end_ns, quality(&s.quality)
     )));
     let samples = rows(rep.exposure.samples.iter().map(|s| {
-        let selected: BTreeMap<_, _> = s.counts.iter().filter(|(k,_)| named_counter(&s.source_id,&s.units,k)).map(|(k,v)|(k.as_str(),*v)).collect();
+        let selected: BTreeMap<_, _> = s.counts.iter().filter(|(k,v)| named_counter(&s.source_id,&s.units,k) && !s.is_untracked_peak(k,*v)).map(|(k,v)|(k.as_str(),*v)).collect();
         let omitted = s.counts.len() - selected.len();
         let counts = selected.into_iter().map(|(k,v)|format!("{}: \"{v}\"", q(k))).collect::<Vec<_>>().join(", ");
         format!("{{\"source_id\": {}, \"scope\": {}, \"start_ns\": \"{}\", \"end_ns\": \"{}\", \"units\": {}, \"counts\": {{{counts}}}, \"omitted_counters\": \"{omitted}\", \"visited\": \"{}\", \"returned\": \"{}\", \"bounded\": {}, \"atomicity\": {}, \"quality\": {}}}", q(&s.source_id),q(&s.scope),s.start_time,s.end_time,q(&s.units),s.visited,s.returned,s.bounded,q(&s.atomicity),quality(&s.quality))

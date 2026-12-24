@@ -466,8 +466,7 @@ fn mapping(input: Sample<'_>, mmio: bool) -> AssessmentRow {
     ] = keys.map(|k| count(pair.1, k))
     else {
         if pair.0.reason == "access-denied" {
-            r.next_check =
-                "Needs root: without it the kernel hides the addresses. Record again with sudo.";
+            r.next_check = "Needs root outside a container: the kernel hides the addresses from everybody else. Record again as root of the machine.";
             return r.unknown(NEEDS_ROOT);
         }
         return r.unknown("extent-breakdown-unavailable");

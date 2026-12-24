@@ -222,12 +222,14 @@ impl<'a> View<'a> {
             )
             .unwrap();
         }
-        out.push_str("Counts are retained records, not hardware totals. A zero is no retained observation in this bin; - means the source was not measured. Gap markers do not locate the events that were missed. Peak ties select the earliest bin.\n");
+        let unmeasured = if a.only_other_maps() {
+            "the source was not measured, or only DMA API mappings were recorded and no bounce allocations"
+        } else {
+            "the source was not measured"
+        };
+        writeln!(out, "Counts are retained records, not hardware totals. A zero is no retained observation in this bin; - means {unmeasured}. Gap markers do not locate the events that were missed. Peak ties select the earliest bin.").unwrap();
         if a.map_level() == Some(MappingLevel::DmaApi) {
             out.push_str("Maps are DMA API mappings, not bounce allocations.\n");
-        }
-        if a.only_other_maps() {
-            out.push_str("Only DMA API mappings were recorded, no bounce allocations.\n");
         }
         if let Some(pool) = pool {
             pool_view::write_text(&mut out, pool, s.window_start_ns, self.copy);

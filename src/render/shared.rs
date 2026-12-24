@@ -524,6 +524,24 @@ fn name_words(reason: &str) -> &'static str {
 
 const CIPHER_UNREAD: &str = "dm-crypt, its cipher could not be read";
 
+/// Root of a container is not enough, and sudo does not help there.
+pub(crate) fn needs_root_outside(screen: &mut Screen) {
+    for fact in screen.lines.iter_mut().filter(|f| f.reason == NEEDS_ROOT) {
+        for (key, value) in &mut fact.values {
+            match *key {
+                "why" => {
+                    *value =
+                        "needs root outside a container, the kernel hides the addresses".into();
+                }
+                "note" => {
+                    *value = "Record again as root of the machine, not of a container.".into()
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
 /// Without root no cipher can be read, so say what would help.
 pub(crate) fn cipher_needs_root(screen: &mut Screen) {
     for fact in &mut screen.lines {
@@ -815,10 +833,7 @@ pub(crate) fn text(screen: &Screen) -> String {
     header(&mut page);
     match one_answer(page.machine) {
         None => sharing_lines(&mut page),
-        Some(answer) => {
-            page.line(ONE_ANSWER, answer);
-            root_line(&mut page);
-        }
+        Some(answer) => page.line(ONE_ANSWER, answer),
     }
     page.fact("command", "COMMAND", |f| {
         match (f.get("exit-status"), f.get("signal")) {
@@ -913,11 +928,6 @@ fn header(page: &mut Page<'_>) {
         page.out
             .push_str("State at the end of the recording, as the guest kernel sees it.\n");
     }
-    root_line(page);
-    page.gap();
-}
-
-fn root_line(page: &mut Page<'_>) {
     for fact in page.all("root") {
         let what = match fact.reason.as_str() {
             "the-shared-total-needs-root" => "The shared total needs root",
@@ -925,6 +935,7 @@ fn root_line(page: &mut Page<'_>) {
         };
         writeln!(page.out, "{what}: sudo memveil shared").unwrap();
     }
+    page.gap();
 }
 
 fn place_lines(page: &mut Page<'_>) {
