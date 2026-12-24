@@ -50,9 +50,8 @@ use crate::analysis::exposure_compare::{
 };
 use crate::cli::report::{sanitize_diagnostic, write_stderr};
 use crate::model::exposure::{
-    COMPATIBILITIES, DEFAULT_CAPABILITY, ORDINARY_CAPABILITIES, POLICY_MAX_ID_LEN,
-    is_adapter_shipped, is_id, is_journal_capability, is_ordinary_capability,
-    is_planned_capability, split_capability_items,
+    COMPATIBILITIES, DEFAULT_CAPABILITY, ORDINARY_CAPABILITIES, POLICY_MAX_ID_LEN, is_id,
+    is_journal_capability, is_ordinary_capability, split_capability_items,
 };
 use crate::platform::policy_reader::parse_decimal_u64;
 use crate::platform::stdout::write_stdout;
@@ -214,9 +213,6 @@ pub fn resolve_cli_selection(request: &SelectionRequest) -> SelectionOutcome {
     };
     let has_ordinary = ids.iter().any(|id| is_ordinary_capability(id));
     let has_journal = ids.iter().any(|id| is_journal_capability(id));
-    let has_planned = ids
-        .iter()
-        .any(|id| is_planned_capability(id) && !is_adapter_shipped(id));
     if has_ordinary && !ids.iter().any(|id| id == DEFAULT_CAPABILITY) {
         return parse_refusal("attempt-trace-required");
     }
@@ -229,9 +225,8 @@ pub fn resolve_cli_selection(request: &SelectionRequest) -> SelectionOutcome {
         }
     }
     let hook = has_ordinary;
-    // Unwired planned ids parse and refuse channel-less
-    // like journal ids; shipped adapters select cleanly.
-    if has_journal || has_planned {
+    // Journal ids parse and refuse channel-less.
+    if has_journal {
         return SelectionOutcome {
             exit: EXIT_REFUSAL,
             reason: Some("no-record-channel".to_string()),

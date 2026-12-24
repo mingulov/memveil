@@ -217,7 +217,6 @@
               "attempt-trace",
               "mapping-lifecycle",
               "copy-actual",
-              "conversion-observe",
               "census",
               "object-lifetimes",
               "dma-paths",

@@ -73,7 +73,6 @@ and both digests together.
 Session 0.3.4 requires metadata commitment v4. It preserves the v3
 commitment inputs and additionally binds the synthetic flag, capture mode
 and end reason, recorded environment mode and detection labels,
-the recorded attestation label (a declaration, not independent appraisal),
 product version, filter state, the conversion capability descriptor,
 baseline completeness and quality, aggregate and
 correlation quality, and the typed workload boundary. Checkpoint recovery does not claim a committed workload boundary.

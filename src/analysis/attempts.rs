@@ -1662,7 +1662,6 @@ impl AttemptAnalyzer {
                 has_asserted_mode: self.session.has_asserted_mode,
                 asserted_mode: self.session.asserted_mode.clone(),
                 asserted_mode_present: self.session.asserted_mode_present,
-                attestation: self.session.env_attestation.clone(),
                 evidence: self.session.evidence.clone(),
             },
             devices: self.session.devices.clone(),
@@ -1690,11 +1689,6 @@ impl AttemptAnalyzer {
             &self.session.cap_conversion_results.clone(),
         );
         echo_cap(&mut out, "pool_stats", &self.session.cap_pool_stats.clone());
-        echo_cap(
-            &mut out,
-            "task_context",
-            &self.session.cap_task_context.clone(),
-        );
         let window = window_label(self.session.window_start_ns, end_ns);
         let mut noun = "capture";
         if self.session.synthetic {
@@ -3267,7 +3261,6 @@ mod tests {
             product_version: "0.0.0".to_string(),
             env_mode: "unknown".to_string(),
             env_detection: "unverified".to_string(),
-            env_attestation: "not_performed".to_string(),
             capture_mode: "live".to_string(),
             window_start_ns: 0,
             window_end_ns: 1000000000,
@@ -3498,7 +3491,6 @@ mod tests {
             product_version: "0.0.0".to_string(),
             env_mode: "unknown".to_string(),
             env_detection: "unverified".to_string(),
-            env_attestation: "not_performed".to_string(),
             capture_mode: "live".to_string(),
             window_start_ns: 0,
             window_end_ns: 1000000000,

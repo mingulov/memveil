@@ -1110,8 +1110,6 @@ pub fn canonical_commitment_v4(session: &Session) -> Result<String, EncodeError>
     put_str(&mut buf, &session.env_mode)?;
     buf.push(b',');
     put_str(&mut buf, &session.env_detection)?;
-    buf.push(b',');
-    put_str(&mut buf, &session.env_attestation)?;
     buf.extend_from_slice(b"],\"version\":");
     put_str(&mut buf, &session.product_version)?;
     buf.extend_from_slice(b",\"filter\":[");
@@ -1196,7 +1194,6 @@ fn put_commitment_fields(buf: &mut Vec<u8>, session: &Session) -> Result<(), Enc
         &session.cap_sync_requests,
         &session.cap_conversion_results,
         &session.cap_pool_stats,
-        &session.cap_task_context,
     ];
     for (i, cap) in caps.iter().enumerate() {
         if i > 0 {
@@ -1280,15 +1277,6 @@ fn put_stop(buf: &mut Vec<u8>, st: &StopState) -> Result<(), EncodeError> {
     put_key(buf, "quiescence_observed")?;
     put_bool(buf, st.quiescence_observed);
     sep(buf);
-    put_key(buf, "writers_settled")?;
-    put_qu64(buf, st.writers_settled);
-    sep(buf);
-    put_key(buf, "in_flight_at_close")?;
-    put_qu64(buf, st.in_flight_at_close);
-    sep(buf);
-    put_key(buf, "late_submits_drained")?;
-    put_qu64(buf, st.late_submits_drained);
-    sep(buf);
     put_key(buf, "drained_records")?;
     put_qu64(buf, st.drained_records);
     if st.has_drain_completed {
@@ -1296,20 +1284,12 @@ fn put_stop(buf: &mut Vec<u8>, st: &StopState) -> Result<(), EncodeError> {
         put_key(buf, "drain_completed")?;
         put_bool(buf, st.drain_completed);
     }
-    if st.has_submit_after_drain {
-        sep(buf);
-        put_key(buf, "submit_after_drain")?;
-        put_bool(buf, st.submit_after_drain);
-    }
     sep(buf);
     put_key(buf, "busy_at_drain")?;
     put_bool(buf, st.busy_at_drain);
     sep(buf);
     put_key(buf, "counters_valid")?;
     put_bool(buf, st.counters_valid);
-    sep(buf);
-    put_key(buf, "open_mappings")?;
-    put_qu64(buf, st.open_mappings);
     buf.push(b'}');
     Ok(())
 }
@@ -1783,9 +1763,6 @@ pub fn encode_session(s: &Session) -> Result<String, EncodeError> {
         put_opt_str(&mut buf, s.has_asserted_mode, &s.asserted_mode)?;
     }
     buf.push(b',');
-    put_key(&mut buf, "attestation")?;
-    put_str(&mut buf, &s.env_attestation)?;
-    buf.push(b',');
     put_key(&mut buf, "evidence")?;
     buf.push(b'[');
     for (i, it) in s.evidence.iter().enumerate() {
@@ -1901,9 +1878,6 @@ pub fn encode_session(s: &Session) -> Result<String, EncodeError> {
     buf.push(b',');
     put_key(&mut buf, "pool_stats")?;
     put_capability(&mut buf, &s.cap_pool_stats)?;
-    buf.push(b',');
-    put_key(&mut buf, "task_context")?;
-    put_capability(&mut buf, &s.cap_task_context)?;
     buf.extend_from_slice(b"}");
     buf.push(b',');
     put_key(&mut buf, "quality")?;
@@ -2286,7 +2260,6 @@ mod tests {
             product_version: "0.0.0".to_string(),
             env_mode: "unknown".to_string(),
             env_detection: "unverified".to_string(),
-            env_attestation: "not_performed".to_string(),
             capture_mode: "live".to_string(),
             window_start_ns: 10,
             window_end_ns: 20,
@@ -2302,7 +2275,6 @@ mod tests {
             &mut s.cap_sync_requests,
             &mut s.cap_conversion_results,
             &mut s.cap_pool_stats,
-            &mut s.cap_task_context,
         ] {
             cap.status = "unavailable".to_string();
             cap.reason = "r".to_string();
@@ -2790,7 +2762,6 @@ mod tests {
         s.verdict_delivered = 50;
         s.stop.has_drain_completed = true;
         s.stop.drain_completed = true;
-        s.stop.has_submit_after_drain = true;
         let text = encode_session(&s).unwrap();
         let order = [
             "\"schema_version\"",
@@ -2823,15 +2794,10 @@ mod tests {
             "\"elapsed_ms\"",
             "\"admission_closed\"",
             "\"quiescence_observed\"",
-            "\"writers_settled\"",
-            "\"in_flight_at_close\"",
-            "\"late_submits_drained\"",
             "\"drained_records\"",
             "\"drain_completed\"",
-            "\"submit_after_drain\"",
             "\"busy_at_drain\"",
             "\"counters_valid\"",
-            "\"open_mappings\"",
         ];
         let mut sat = 0;
         for key in stop_order {

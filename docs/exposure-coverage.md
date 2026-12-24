@@ -36,8 +36,7 @@ On an AMD SEV-SNP guest one recording can carry four of them:
 
 `object-lifetimes`, `dma-paths`, `shared-buffers` and `host-interfaces` hook
 kernel functions. They record on the profiles and guests that the support table
-names; elsewhere they refuse (exit 3). `conversion-observe` is a known name that
-records nothing and refuses the same way. A result from an ordinary Linux guest
+names; elsewhere they refuse (exit 3). A result from an ordinary Linux guest
 says nothing about a confidential guest.
 
 ## The three sources without hooks
@@ -334,7 +333,7 @@ differently:
 | Group | Ids | Attempt hook | Outcome |
 | --- | --- | --- | --- |
 | Ordinary | `attempt-trace`, `mapping-lifecycle`, `copy-actual` | Always required when selected, and `attempt-trace` is the mandatory base | Selects |
-| Journal (opt-in) | `conversion-observe`, `conversion-journal` | Never required, and never implied by the default or `all` | `conversion-journal` records after checking the running kernel; `conversion-observe` refuses, it has no record channel |
+| Journal (opt-in) | `conversion-journal` | Never required, and never implied by the default or `all` | `conversion-journal` records after checking the running kernel |
 | Exposure | `census`, `mapping-inventory`, `exposure-context`, `object-lifetimes`, `dma-paths`, `shared-buffers`, `host-interfaces` | Hookless sweep, scan, or resample attaches nothing and needs no attempt base; `object-lifetimes` attaches conversion-wrapper hooks, `dma-paths` attaches dm-trace hooks, `shared-buffers` attaches bf-trace hooks plus a dmabuf iterator, and `host-interfaces` attaches pairing or tracepoint hooks after the checks of its platform | The first three work with any profile that passes the checks, the others with profiles that declare them (candidate); exposure-only runs record no attempts |
 
 Any selection containing an ordinary channel keeps the
@@ -365,7 +364,7 @@ Refusal reasons:
 | `attempt-trace-required` | An ordinary channel without the attempt base |
 | `invalid-device` | An empty or overlong device filter |
 | `device-hides-global-evidence` | A device filter with a journal selection |
-| `no-record-channel` | A selection with nowhere to record, such as `conversion-observe` |
+| `no-record-channel` | A comparison that selects `conversion-journal` |
 | `invalid-capture` | A comparison side that failed validation |
 | `no-requested-metrics` | A comparison with no requested rows |
 | `duplicate-metric` | A comparison naming one metric twice |

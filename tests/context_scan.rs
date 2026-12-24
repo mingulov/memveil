@@ -1208,7 +1208,6 @@ fn base_session() -> Session {
         product_version: "0.0.0".to_string(),
         env_mode: "unknown".to_string(),
         env_detection: "unverified".to_string(),
-        env_attestation: "not_performed".to_string(),
         capture_mode: "live".to_string(),
         window_start_ns: 10,
         window_end_ns: 20,
@@ -1223,7 +1222,6 @@ fn base_session() -> Session {
         &mut s.cap_sync_requests,
         &mut s.cap_conversion_results,
         &mut s.cap_pool_stats,
-        &mut s.cap_task_context,
     ] {
         cap.status = "unavailable".to_string();
         cap.reason = "r".to_string();

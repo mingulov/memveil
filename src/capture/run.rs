@@ -49,10 +49,10 @@ use super::loadcheck::{LoadDiag, LoadRefusal, diagnose_load, parse_load_refusal}
 use super::loss_check::{LossCheck, check_live};
 use super::reader::DEFAULT_MAX_EVENTS_BYTES as REPLAY_MAX_EVENTS_BYTES;
 use crate::model::exposure::{
-    CAP_ATTEMPT_TRACE, CAP_CENSUS, CAP_CONVERSION_JOURNAL, CAP_CONVERSION_OBSERVE, CAP_COPY_ACTUAL,
-    CAP_DMA_PATHS, CAP_EXPOSURE_CONTEXT, CAP_HOST_INTERFACES, CAP_MAPPING_INVENTORY,
-    CAP_MAPPING_LIFECYCLE, CAP_OBJECT_LIFETIMES, CAP_SHARED_BUFFERS, ORDINARY_CAPABILITIES,
-    is_adapter_shipped, is_ordinary_capability, is_planned_capability, split_capability_items,
+    CAP_ATTEMPT_TRACE, CAP_CENSUS, CAP_CONVERSION_JOURNAL, CAP_COPY_ACTUAL, CAP_DMA_PATHS,
+    CAP_EXPOSURE_CONTEXT, CAP_HOST_INTERFACES, CAP_MAPPING_INVENTORY, CAP_MAPPING_LIFECYCLE,
+    CAP_OBJECT_LIFETIMES, CAP_SHARED_BUFFERS, ORDINARY_CAPABILITIES, is_ordinary_capability,
+    split_capability_items,
 };
 use crate::model::host::{HOST_PROFILE_NOT_ADMITTED, HostSelection};
 use crate::model::journal::{JOURNAL_PROFILE_NOT_ADMITTED, JournalSelection, select_journal};
@@ -452,22 +452,8 @@ pub struct CapsOut {
     pub ok: bool,
     /// Requested caps in order.
     pub caps: Vec<String>,
-    /// Requested caps with no record channel yet, in order.
-    pub unwired: Vec<String>,
     /// Parse failure; empty when ok.
     pub err: String,
-}
-
-/// Requested ids with no record channel yet: planned ids
-/// whose collection adapter has not shipped. Consumers
-/// refuse `no-record-channel` (exit 3) on a non-empty list
-/// before attach or output creation, never as unknown
-/// (exit 2).
-pub fn unwired_caps(caps: &[String]) -> Vec<String> {
-    caps.iter()
-        .filter(|cap| is_planned_capability(cap) && !is_adapter_shipped(cap))
-        .cloned()
-        .collect()
 }
 
 /// Resolve the capability list plus journal options into a selection.
@@ -512,11 +498,7 @@ pub fn collection_selection(
 /// Requests naming an ordinary capability resolve attempt-trace
 /// implicitly when it is missing: the attempt channel stays the
 /// mandatory base channel without refusing wellformed lists.
-/// Journal-only lists (conversion-journal and conversion-observe,
-/// which name global conversion collection) need no
-/// attempt hook; every consumer refuses them explicitly
-/// (exit 3), never as unknown (exit 2). Planned ids parse
-/// and land in `unwired` for the same exit-3 treatment.
+/// A list with conversion-journal alone needs no attempt hook.
 pub fn parse_requested_caps(want: &str) -> CapsOut {
     let mut out = CapsOut::default();
     if want == "all" {
@@ -565,7 +547,6 @@ pub fn parse_requested_caps(want: &str) -> CapsOut {
         caps.extend(out.caps.iter().cloned());
         out.caps = caps;
     }
-    out.unwired = unwired_caps(&out.caps);
     out.ok = true;
     out
 }
@@ -1529,18 +1510,6 @@ pub fn decide_record(
     if !ask.ok {
         return refuse_scan(ask.err);
     }
-    // Unwired channels refuse before profiles, hooks, or
-    // objects are even considered: a mixed request never
-    // records its wired half alone.
-    if !ask.unwired.is_empty() {
-        return refuse_scan_code(
-            format!(
-                "capability {} has no record channel",
-                ask.unwired.join(", ")
-            ),
-            "no-record-channel",
-        );
-    }
     let mut want_lc = false;
     let mut want_cp = false;
     // Hookless requests (census-only, mapping-only,
@@ -1557,12 +1526,6 @@ pub fn decide_record(
         }
         if cap == CAP_ATTEMPT_TRACE {
             want_attempt_hook = true;
-        }
-        if cap == CAP_CONVERSION_OBSERVE {
-            return refuse_scan_code(
-                format!("capability {CAP_CONVERSION_OBSERVE} has no record channel"),
-                "no-record-channel",
-            );
         }
         if cap == CAP_CONVERSION_JOURNAL {
             return refuse_scan(JOURNAL_PROFILE_NOT_ADMITTED.to_string());
@@ -3027,21 +2990,6 @@ pub fn run_collector_with<W: WriterSource>(
     } else {
         None
     };
-    if precheck.ok && !precheck.unwired.is_empty() {
-        return RunResult {
-            exit_code: EXIT_REFUSAL,
-            end_reason: String::new(),
-            outcome: String::new(),
-            diagnostic: format!(
-                "capability {} has no record channel",
-                precheck.unwired.join(", ")
-            ),
-            fix: String::new(),
-            code: "no-record-channel".to_string(),
-            unknown: false,
-            trusted: true,
-        };
-    }
     // Host interfaces record alone: any other capability
     // alongside refuses here, before admission, attach, or
     // output, on every entry path.
@@ -3416,8 +3364,7 @@ pub fn run_collector_with<W: WriterSource>(
         // Added here only: `doctor` has its own line for each profile code.
         let lacks = opts.has_profile
             && decision.fix.is_empty()
-            && decision.refusal.starts_with("capability ")
-            && !decision.refusal.ends_with(" has no record channel");
+            && decision.refusal.starts_with("capability ");
         let fix = if lacks {
             OWN_CHOICE.to_string()
         } else {
@@ -3950,8 +3897,7 @@ mod tests {
         let journal = parse_requested_caps("conversion-journal");
         assert!(journal.ok);
         assert_eq!(journal.caps, vec!["conversion-journal".to_string()]);
-        let observe = parse_requested_caps("conversion-observe");
-        assert!(observe.ok);
+        assert!(!parse_requested_caps("conversion-observe").ok);
         let mixed_journal = parse_requested_caps("copy-actual,conversion-journal");
         assert!(mixed_journal.ok);
         assert_eq!(mixed_journal.caps[0], "attempt-trace");
@@ -3961,26 +3907,19 @@ mod tests {
 
     #[test]
     fn caps_planned_parse_shipped() {
-        // Every planned id ships its adapter, so every
-        // planned request parses with an empty unwired
-        // list; the exit-3 unwired treatment below waits
-        // for the next planned id. Attempt injection still
-        // fires beside planned ids.
+        // Attempt injection still fires beside exposure ids.
         let solo = parse_requested_caps("host-interfaces");
         assert!(solo.ok, "{}", solo.err);
         assert_eq!(solo.caps, vec!["host-interfaces".to_string()]);
-        assert!(solo.unwired.is_empty());
         let mixed = parse_requested_caps("attempt-trace,host-interfaces");
         assert!(mixed.ok, "{}", mixed.err);
         assert_eq!(mixed.caps, vec!["attempt-trace", "host-interfaces"]);
-        assert!(mixed.unwired.is_empty());
         let injected = parse_requested_caps("mapping-lifecycle,host-interfaces");
         assert!(injected.ok, "{}", injected.err);
         assert_eq!(
             injected.caps,
             vec!["attempt-trace", "mapping-lifecycle", "host-interfaces"]
         );
-        assert!(injected.unwired.is_empty());
         for planned in [
             "census",
             "object-lifetimes",
@@ -3992,46 +3931,34 @@ mod tests {
         ] {
             let parsed = parse_requested_caps(planned);
             assert!(parsed.ok, "{planned}: {}", parsed.err);
-            assert!(parsed.unwired.is_empty(), "{planned} ships");
         }
         let wired = parse_requested_caps("attempt-trace,mapping-lifecycle");
         assert!(wired.ok, "{}", wired.err);
-        assert!(wired.unwired.is_empty());
         let journal = parse_requested_caps("conversion-journal");
         assert!(journal.ok);
-        assert!(journal.unwired.is_empty());
-        // Shipped adapters parse with nothing unwired.
         let census = parse_requested_caps("census");
         assert!(census.ok, "{}", census.err);
         assert_eq!(census.caps, vec!["census".to_string()]);
-        assert!(census.unwired.is_empty());
         let mapping = parse_requested_caps("mapping-inventory");
         assert!(mapping.ok, "{}", mapping.err);
         assert_eq!(mapping.caps, vec!["mapping-inventory".to_string()]);
-        assert!(mapping.unwired.is_empty());
         let context = parse_requested_caps("exposure-context");
         assert!(context.ok, "{}", context.err);
         assert_eq!(context.caps, vec!["exposure-context".to_string()]);
-        assert!(context.unwired.is_empty());
         let both = parse_requested_caps("census,mapping-inventory");
         assert!(both.ok, "{}", both.err);
-        assert!(both.unwired.is_empty());
         let census_mixed = parse_requested_caps("attempt-trace,census");
         assert!(census_mixed.ok, "{}", census_mixed.err);
-        assert!(census_mixed.unwired.is_empty());
         let dma = parse_requested_caps("dma-paths");
         assert!(dma.ok, "{}", dma.err);
         assert_eq!(dma.caps, vec!["dma-paths".to_string()]);
-        assert!(dma.unwired.is_empty());
         let dma_mixed = parse_requested_caps("attempt-trace,dma-paths");
         assert!(dma_mixed.ok, "{}", dma_mixed.err);
         let buffers = parse_requested_caps("shared-buffers");
         assert!(buffers.ok, "{}", buffers.err);
         assert_eq!(buffers.caps, vec!["shared-buffers".to_string()]);
-        assert!(buffers.unwired.is_empty());
         let buffers_mixed = parse_requested_caps("attempt-trace,shared-buffers");
         assert!(buffers_mixed.ok, "{}", buffers_mixed.err);
-        assert!(dma_mixed.unwired.is_empty());
     }
 
     #[test]
@@ -4722,29 +4649,6 @@ mod tests {
         );
         assert!(!decision.ok);
         assert!(decision.refusal.contains("unknown capability"));
-    }
-
-    #[test]
-    fn service_conversion_cap_refuses() {
-        let profiles = scan_profiles();
-        let decision = decide_record(
-            &fixture("tests/fixtures/scan/ok"),
-            &scan_kernel(),
-            &profiles,
-            "",
-            false,
-            &fixture("tests/fixtures/elf/ok.o"),
-            "",
-            "",
-            "attempt-trace,conversion-observe",
-        );
-        assert!(!decision.ok);
-        assert!(
-            decision
-                .refusal
-                .contains("conversion-observe has no record channel")
-        );
-        assert_eq!(decision.refusal_code, "no-record-channel");
     }
 
     #[test]

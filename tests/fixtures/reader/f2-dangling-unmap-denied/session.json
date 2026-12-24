@@ -11,7 +11,6 @@
     "mode": "unknown",
     "detection": "unverified",
     "asserted_mode": null,
-    "attestation": "not_performed",
     "evidence": []
   },
   "capture": {
@@ -47,7 +46,7 @@
     "commitment": {
       "version": "3",
       "algorithm": "sha256",
-      "sealed_sha256": "804428a09720e46f861c1db99844264876bebd80aa5d3863a4e9a3df4cce4f60"
+      "sealed_sha256": "e7bbb15f3da2d65dc8f093a9b042ad575d94e625dc5fb2a176c62ffd88b2e057"
     }
   },
   "device_catalog": {
@@ -103,12 +102,6 @@
     "pool_stats": {
       "status": "unavailable",
       "reason": "No pool source in this fixture.",
-      "hooks": [],
-      "profile_id": null
-    },
-    "task_context": {
-      "status": "unavailable",
-      "reason": "No observer context in this fixture.",
       "hooks": [],
       "profile_id": null
     }
@@ -177,12 +170,8 @@
     "elapsed_ms": "0",
     "admission_closed": false,
     "quiescence_observed": false,
-    "writers_settled": "0",
-    "in_flight_at_close": "0",
-    "late_submits_drained": "0",
     "drained_records": "0",
     "busy_at_drain": false,
-    "counters_valid": false,
-    "open_mappings": "0"
+    "counters_valid": false
   }
 }

@@ -17,9 +17,8 @@
 //! that says so.
 
 use crate::model::exposure::{
-    CAP_ATTEMPT_TRACE, CAP_CENSUS, CAP_CONVERSION_OBSERVE, CAP_COPY_ACTUAL, CAP_DMA_PATHS,
-    CAP_EXPOSURE_CONTEXT, CAP_MAPPING_INVENTORY, CAP_MAPPING_LIFECYCLE, CAP_OBJECT_LIFETIMES,
-    CAP_SHARED_BUFFERS,
+    CAP_ATTEMPT_TRACE, CAP_CENSUS, CAP_COPY_ACTUAL, CAP_DMA_PATHS, CAP_EXPOSURE_CONTEXT,
+    CAP_MAPPING_INVENTORY, CAP_MAPPING_LIFECYCLE, CAP_OBJECT_LIFETIMES, CAP_SHARED_BUFFERS,
 };
 use crate::model::scan::{
     Scanner, array_is_empty, array_next, expect_colon, object_is_empty, object_next,
@@ -925,7 +924,6 @@ fn parse_capability(scan: &mut Scanner<'_>) -> Result<ProfileCapability, Validat
                 if v != CAP_ATTEMPT_TRACE
                     && v != CAP_MAPPING_LIFECYCLE
                     && v != CAP_COPY_ACTUAL
-                    && v != CAP_CONVERSION_OBSERVE
                     && v != CAP_CENSUS
                     && v != CAP_MAPPING_INVENTORY
                     && v != CAP_EXPOSURE_CONTEXT
@@ -2886,15 +2884,6 @@ mod tests {
             .to_string()
     }
 
-    #[test]
-    fn parse_conversion_capability() {
-        let doc =
-            minimal_doc().replace("\"id\":\"attempt-trace\"", "\"id\":\"conversion-observe\"");
-        let p = parse_profile_bytes(doc.as_bytes()).expect("parses");
-        assert_eq!(p.caps.len(), 1);
-        assert_eq!(p.caps[0].id, "conversion-observe");
-    }
-
     fn note_doc(n: usize) -> String {
         let pad = "x".repeat(n);
         minimal_doc().replace(
@@ -2971,18 +2960,6 @@ mod tests {
              \"runtime_binding\":{\"technology\":\"snp\",\"topology\":\"\"}}",
         );
         expect_reject(&doc);
-    }
-
-    #[test]
-    fn admitted_profiles_lack_conversion() {
-        // Guard: no shipped profile declares conversion hooks
-        // until kernel-source evidence admits them.
-        let ps = load_profiles(&profiles_dir()).expect("loads");
-        for p in &ps {
-            for c in &p.caps {
-                assert_ne!(c.id, "conversion-observe");
-            }
-        }
     }
 
     #[test]

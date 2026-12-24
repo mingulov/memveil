@@ -1361,7 +1361,6 @@ fn live_template(requested: &str) -> Session {
         product_version: ENGINE_VERSION.to_string(),
         env_mode: "unknown".to_string(),
         env_detection: "unverified".to_string(),
-        env_attestation: "not_performed".to_string(),
         capture_mode: "live".to_string(),
         window_end_ns: u64::MAX,
         live_prefix: true,
@@ -2620,7 +2619,7 @@ mod tests {
             assert_eq!(
                 err.message,
                 "unknown capability: bogus; valid capabilities: attempt-trace, \
-                 mapping-lifecycle, copy-actual, conversion-observe, conversion-journal, census, object-lifetimes, dma-paths, shared-buffers, host-interfaces, mapping-inventory, exposure-context, all"
+                 mapping-lifecycle, copy-actual, conversion-journal, census, object-lifetimes, dma-paths, shared-buffers, host-interfaces, mapping-inventory, exposure-context, all"
             );
         }
     }
@@ -3383,7 +3382,7 @@ mod tests {
             "(live, engine ",
             "window: [100,200)",
             "duration: 0.000000100 s (100 ns)",
-            "environment: mode=unknown detection=unverified attestation=not_performed (recorded, not verified by memveil) evidence=0",
+            "environment: mode=unknown detection=unverified evidence=0",
             "recorded kernel.release: unavailable (no captured provenance)",
             "recorded profile.decision: unavailable (no captured provenance)",
             "recorded measurement_scope: unavailable (no captured provenance)",
@@ -3395,7 +3394,7 @@ mod tests {
             "- synthetic: no",
             "- window: [100,200)",
             "- duration: 0.000000100 s (100 ns)",
-            "- environment: mode=unknown detection=unverified attestation=not_performed (recorded, not verified by memveil) evidence=0",
+            "- environment: mode=unknown detection=unverified evidence=0",
             "- recorded kernel.release: unavailable (no captured provenance)",
             "- recorded profile.decision: unavailable (no captured provenance)",
             "- recorded measurement\\_scope: unavailable (no captured provenance)",
@@ -3596,7 +3595,6 @@ mod tests {
             product_version: "0.0.0".to_string(),
             env_mode: "unknown".to_string(),
             env_detection: "unverified".to_string(),
-            env_attestation: "not_performed".to_string(),
             capture_mode: "replay".to_string(),
             window_start_ns: 100,
             window_end_ns: 1000,

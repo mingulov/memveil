@@ -15,7 +15,7 @@
 use super::context::{hypervisor_isolation, measured_duration, recorded_value};
 use super::filter::resolve_device_filter;
 use super::text::{
-    attestation_text, escape_text, exposure_operation_marker, integrity_line, journal_losses_text,
+    NO_ATTESTATION, escape_text, exposure_operation_marker, integrity_line, journal_losses_text,
     journal_summary_lines, push_exposure_fact_window, push_unknown_size, summary_lines,
     verdict_line,
 };
@@ -338,8 +338,6 @@ pub fn render_markdown(rep: &Report, device_filter: &str) -> String {
     out.push_str(&escape_text(&rep.env.mode));
     out.push_str(" detection=");
     out.push_str(&escape_text(&rep.env.detection));
-    out.push_str(" attestation=");
-    out.push_str(&attestation_text(&rep.env.attestation));
     if rep.env.has_asserted_mode {
         out.push_str(" asserted=");
         out.push_str(&escape_text(&rep.env.asserted_mode));
@@ -347,6 +345,8 @@ pub fn render_markdown(rep: &Report, device_filter: &str) -> String {
     out.push_str(&escape_markdown(&hypervisor_isolation(&rep.env.evidence)));
     out.push_str(" evidence=");
     out.push_str(&rep.env.evidence.len().to_string());
+    out.push_str("\n- ");
+    out.push_str(NO_ATTESTATION);
     for source in ["kernel.release", "profile.decision", "measurement_scope"] {
         out.push_str("\n- recorded ");
         out.push_str(&escape_markdown(source));
@@ -522,8 +522,6 @@ pub fn render_journal_markdown(
     out.push_str(&escape_text(&rep.env.mode));
     out.push_str(" detection=");
     out.push_str(&escape_text(&rep.env.detection));
-    out.push_str(" attestation=");
-    out.push_str(&attestation_text(&rep.env.attestation));
     if rep.env.has_asserted_mode {
         out.push_str(" asserted=");
         out.push_str(&escape_text(&rep.env.asserted_mode));
@@ -531,6 +529,8 @@ pub fn render_journal_markdown(
     out.push_str(&escape_markdown(&hypervisor_isolation(&rep.env.evidence)));
     out.push_str(" evidence=");
     out.push_str(&rep.env.evidence.len().to_string());
+    out.push_str("\n- ");
+    out.push_str(NO_ATTESTATION);
     for source in ["kernel.release", "profile.decision", "measurement_scope"] {
         out.push_str("\n- recorded ");
         out.push_str(&escape_markdown(source));
@@ -886,10 +886,12 @@ mod tests {
     }
 
     #[test]
-    fn attested_capture_marks_attestation_unverified_markdown() {
-        let rep = analyze_fixture("tests/fixtures/reader/attested-external");
-        let md = render_markdown(&rep, "");
-        assert!(md.contains("attestation=external_verified (recorded, not verified by memveil)"));
+    fn report_says_that_no_attestation_is_done_markdown() {
+        let rep = analyze_fixture("tests/fixtures/attempts");
+        let line = "
+- MemVeil performs no attestation.
+";
+        assert_eq!(render_markdown(&rep, "").matches(line).count(), 1);
     }
 
     #[test]

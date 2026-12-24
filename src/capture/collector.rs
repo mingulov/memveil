@@ -1418,15 +1418,10 @@ impl Collector {
                 elapsed_ms: 0,
                 admission_closed: false,
                 quiescence_observed: false,
-                writers_settled: 0,
-                in_flight_at_close: 0,
-                late_submits_drained: 0,
                 drained_records: 0,
                 has_drained: false,
-                submit_after_drain: false,
                 busy_at_drain: false,
                 counters_valid: false,
-                open_mappings: 0,
             },
             has_stop_evidence: false,
             live: LivenessTally::new(),
@@ -1720,17 +1715,6 @@ impl Collector {
         EXIT_PARTIAL
     }
 
-    fn stop_open_mappings(&self) -> i64 {
-        let mut open = 0u64;
-        if self.persisted_map_ok > self.persisted_unmap {
-            open = self.persisted_map_ok - self.persisted_unmap;
-        }
-        if open > i64::MAX as u64 {
-            return i64::MAX;
-        }
-        open as i64
-    }
-
     /// Finalize stop evidence over the close-out window.
     ///
     /// Elapsed runs detach to the finalize stamp (one
@@ -1766,19 +1750,13 @@ impl Collector {
                 elapsed_ms: ms,
                 admission_closed: false,
                 quiescence_observed: false,
-                writers_settled: 0,
-                in_flight_at_close: 0,
-                late_submits_drained: 0,
                 drained_records: 0,
                 has_drained: false,
-                submit_after_drain: false,
                 busy_at_drain: false,
                 counters_valid: false,
-                open_mappings: 0,
             };
         } else {
-            let open = self.stop_open_mappings();
-            match self.stop_ctl.finalize_over_budget(ms, open) {
+            match self.stop_ctl.finalize_over_budget(ms) {
                 Ok(ev) => {
                     self.stop_evidence = ev;
                 }
@@ -1793,15 +1771,10 @@ impl Collector {
                         elapsed_ms: ms,
                         admission_closed: false,
                         quiescence_observed: false,
-                        writers_settled: 0,
-                        in_flight_at_close: 0,
-                        late_submits_drained: 0,
                         drained_records: 0,
                         has_drained: false,
-                        submit_after_drain: false,
                         busy_at_drain: false,
                         counters_valid: false,
-                        open_mappings: 0,
                     };
                 }
             }
@@ -8528,7 +8501,6 @@ impl Collector {
         out.env_detection = detection_for(&self.cfg.guest);
         out.has_asserted_mode = false;
         out.asserted_mode_present = false;
-        out.env_attestation = "not_performed".to_string();
         out.capture_mode = "live".to_string();
         // Test-only ordinary fixtures never load or observe a real adapter.
         #[cfg(test)]
@@ -8770,10 +8742,6 @@ impl Collector {
         } else {
             Self::unavailable_cap(&mut out.cap_pool_stats, "No pool source in this capture.");
         }
-        Self::unavailable_cap(
-            &mut out.cap_task_context,
-            "No task context source in this capture.",
-        );
         let pairs = self.loss_pairs();
         let mut scope = format!("{} bounce_attempt", format_u64(self.persisted_attempt));
         if self.cfg.has_lifecycle {
@@ -9021,17 +8989,11 @@ impl Collector {
         out.stop.elapsed_ms = stop.elapsed_ms as u64;
         out.stop.admission_closed = stop.admission_closed;
         out.stop.quiescence_observed = stop.quiescence_observed;
-        out.stop.writers_settled = stop.writers_settled as u64;
-        out.stop.in_flight_at_close = stop.in_flight_at_close as u64;
-        out.stop.late_submits_drained = stop.late_submits_drained as u64;
         out.stop.drained_records = stop.drained_records as u64;
         out.stop.drain_completed = stop.has_drained;
-        out.stop.submit_after_drain = stop.submit_after_drain;
         out.stop.has_drain_completed = true;
-        out.stop.has_submit_after_drain = true;
         out.stop.busy_at_drain = stop.busy_at_drain;
         out.stop.counters_valid = stop.counters_valid;
-        out.stop.open_mappings = stop.open_mappings as u64;
         if self.stop_complete() {
             out.q_terminal.status = "complete_for_scope".to_string();
             out.q_terminal.has_loss_count = true;
@@ -12867,13 +12829,9 @@ mod tests {
         assert!(s.stop.elapsed_ms <= 5000);
         assert!(s.stop.admission_closed);
         assert!(!s.stop.quiescence_observed);
-        assert_eq!(s.stop.writers_settled, 0);
-        assert_eq!(s.stop.in_flight_at_close, 0);
-        assert_eq!(s.stop.late_submits_drained, 0);
         assert_eq!(s.stop.drained_records, 3);
         assert!(!s.stop.busy_at_drain);
         assert!(s.stop.counters_valid);
-        assert_eq!(s.stop.open_mappings, 0);
     }
 
     #[test]
@@ -18353,7 +18311,6 @@ mod tests {
         assert_eq!(s.cap_sync_requests.grade, "candidate");
         assert!(!s.cap_pool_stats.has_grade);
         assert!(!s.cap_conversion_results.has_grade);
-        assert!(!s.cap_task_context.has_grade);
     }
 
     /// Correlation label of the first event line naming `needle`.
@@ -18945,87 +18902,9 @@ mod tests {
     }
 
     #[test]
-    fn stop_open_mappings_exact() {
-        // Two successful maps, one unmap, one failed map:
-        // the stop wire reports exactly one open mapping
-        // (failed maps never count as opened).
-        let tmp = TestDir::create("memveil-lc").expect("mkdtemp");
-        let payloads = vec![
-            lc_raw(1, 1, 1, 121, 1021, 4096, 41),
-            lc_raw(1, 1, 1, 122, 1022, 4096, 42),
-            lc_raw(2, 3, 2, 123, 1023, 4096, 41),
-            lc_raw(1, 0, 1, 124, 1024, 4096, 0),
-        ];
-        let c = run_case(
-            tmp.as_str(),
-            payloads,
-            zero_cut(),
-            cut(4, 16384, 4, 16384),
-            4,
-            zero_cut(),
-            0,
-            &RunOpts::default(),
-        );
-        assert_eq!(c.exit_code, EXIT_OK);
-        assert_eq!(c.outcome, "finalized");
-        assert!(c.session.contains("\"open_mappings\":\"1\""));
-        assert!(c.session.contains("\"outcome\":\"partial\""));
-    }
-
-    #[test]
-    fn stop_open_mappings_saturate() {
-        // A failed map plus an unpaired unmap: unmaps outrun
-        // successful maps, so open mappings saturate at zero
-        // instead of wrapping.
-        let tmp = TestDir::create("memveil-lc").expect("mkdtemp");
-        let payloads = vec![
-            lc_raw(1, 0, 1, 131, 1031, 4096, 0),
-            lc_raw(2, 3, 2, 132, 1032, 4096, 9),
-        ];
-        let c = run_case(
-            tmp.as_str(),
-            payloads,
-            zero_cut(),
-            cut(2, 8192, 2, 8192),
-            2,
-            zero_cut(),
-            0,
-            &RunOpts::default(),
-        );
-        assert_eq!(c.exit_code, EXIT_OK);
-        assert_eq!(c.outcome, "finalized");
-        assert!(c.session.contains("\"open_mappings\":\"0\""));
-    }
-
-    #[test]
-    fn stop_open_mappings_balance_limit() {
-        // The wire count is a persisted-event balance, not an
-        // inventory: an unpaired unmap masks a still-open map
-        // made after it.
-        let tmp = TestDir::create("memveil-lc").expect("mkdtemp");
-        let payloads = vec![
-            lc_raw(2, 3, 2, 141, 1041, 4096, 9),
-            lc_raw(1, 1, 1, 142, 1042, 4096, 41),
-        ];
-        let c = run_case(
-            tmp.as_str(),
-            payloads,
-            zero_cut(),
-            cut(2, 8192, 2, 8192),
-            2,
-            zero_cut(),
-            0,
-            &RunOpts::default(),
-        );
-        assert_eq!(c.exit_code, EXIT_OK);
-        assert_eq!(c.outcome, "finalized");
-        assert!(c.session.contains("\"open_mappings\":\"0\""));
-    }
-
-    #[test]
-    fn stop_open_mappings_churn() {
+    fn mapping_churn_persists_every_pair() {
         // 500 map/unmap cycles persist as 1000 paired records
-        // plus 4 snapshots; the balance closes at zero.
+        // plus 4 snapshots.
         let tmp = TestDir::create("memveil-lc").expect("mkdtemp");
         let mut payloads = Vec::new();
         for i in 0..500 {
@@ -19051,7 +18930,6 @@ mod tests {
         assert_eq!(lines.len(), 1004);
         assert!(lines[0].contains("\"mapping_id\":\"gen-100\""));
         assert!(lines[1].contains("\"mapping_id\":\"gen-100\""));
-        assert!(c.session.contains("\"open_mappings\":\"0\""));
     }
 
     #[test]
@@ -21634,7 +21512,7 @@ mod tests {
 {"schema_version":"0.1.2","session_id":"cap-0-7","seq":"5","ts_ns":"121000000","kind":"counter_snapshot","source":{"hook":"swiotlb:swiotlb_bounced","backend":"tracepoint","profile_id":"test-profile-1","measurement":"observed","correlation":"direct"},"data":{"counter_id":"swiotlb.requested_bytes","epoch":"0","scope":{"profile_id":"test-profile-1"},"value":"0","unit":"bytes"}}
 "#;
     const GOLDEN_INTEGRITY: &str = r#","integrity":{"algorithm":"sha256","events_bytes":"2168","line_count":"6","first_seq":"0","last_seq":"5","events_sha256":"b1a23b8bc126b83f074174b5efc00c681c11758138c601db8dac4c6ebfdfefe4","kinds":{"bounce_attempt":"0","map_result":"0","unmap":"0","copy":"2","sync_request":"0","transition_result":"0","pool_sample":"0","gap":"0","counter_snapshot":"4"}}"#;
-    const GOLDEN_SESSION: &str = r#"{"schema_version":"0.1.3","session_id":"cap-0-7","synthetic":false,"product":{"name":"memveil","version":"memveil-0.1.1"},"environment":{"mode":"unknown","detection":"unverified","attestation":"not_performed","evidence":[{"type":"provenance","source":"attach_ns","interpretation":"7000000"},{"type":"provenance","source":"detach_ns","interpretation":"16000000"},{"type":"provenance","source":"drain_closure","interpretation":"proven"},{"type":"provenance","source":"measurement_scope","interpretation":"ordinals below observed at the end cut"},{"type":"provenance","source":"output.fs","interpretation":"btrfs"},{"type":"provenance","source":"liveness.attempt_masking","interpretation":"0"},{"type":"provenance","source":"liveness.lc_base_masking","interpretation":"0"},{"type":"provenance","source":"liveness.cp_base_masking","interpretation":"0"}]},"capture":{"mode":"live","window":{"start_ns":"7000000","end_ns":"127000001","baseline_start_ns":"2000000"},"filters":{},"finalized":true,"end_reason":"signal"},"device_catalog":{"devices":[]},"baseline":{"complete":false},"capabilities":{"bounce_attempts":{"status":"partial","reason":"capture ok, 0 attempts persisted; admitted under test-profile-1; device detail grouped by observed name scope","hooks":["swiotlb:swiotlb_bounced"],"profile_id":"test-profile-1"},"mapping_lifecycle":{"status":"partial","reason":"capture ok, 0 map_result/unmap events persisted; admitted under test-profile-1; v2 wire reports opaque mapping generations when observed","hooks":["fexit:swiotlb_tbl_map_single","fentry:swiotlb_map","fexit:swiotlb_map","fentry:__swiotlb_tbl_unmap_single","fentry:swiotlb_release_slots"],"profile_id":"test-profile-1"},"copy_bytes":{"status":"partial","reason":"capture ok, 2 copy events persisted; admitted under test-profile-1; mapping identity not reported","hooks":["fentry:swiotlb_bounce"],"profile_id":"test-profile-1"},"sync_requests":{"status":"partial","reason":"capture ok, 0 sync_request events persisted; admitted under test-profile-1; mapping identity not reported","hooks":["fentry:__swiotlb_sync_single_for_device","fentry:__swiotlb_sync_single_for_cpu"],"profile_id":"test-profile-1"},"conversion_results":{"status":"unavailable","reason":"No conversion source in this capture.","hooks":[]},"pool_stats":{"status":"unavailable","reason":"No pool source in this capture.","hooks":[]},"task_context":{"status":"unavailable","reason":"No task context source in this capture.","hooks":[]}},"quality":{"detail":{"status":"partial","loss_count":"0","scope":"0 bounce_attempt + 0 map_result/unmap + 2 copy/sync_request events","reason":"detail loss 0 (submit_fail=(0) malformed=(0) dropped=(0) recursion_missed=(0) size_omitted=(0) duration_omitted=(0) signal_omitted=(0) rejected=(0) write_failed=(0)); channels attempt:(submit_fail=0 malformed=0 dropped=0) lifecycle:(submit_fail=0 malformed=0 dropped=0) copy:(submit_fail=0 malformed=0 dropped=0); lifecycle loss counts are a lower bound","evidence_refs":[]},"aggregate":{"status":"complete_for_scope","loss_count":"0","scope":"counter snapshots (attempt channel) attached [8000000,15000000)","reason":"counter snapshots present (valid cut, identity holds, coverage valid)","evidence_refs":[]},"correlation":{"status":"partial","loss_count":null,"scope":"correlated lifecycle events","reason":"copy_attribution partial (copy without mapping identity)","evidence_refs":["capture:seq=0","capture:seq=1"],"relations":{"mapping_release":{"status":"complete_for_scope","loss_count":"0","scope":"mapping and release pairing","reason":"all mapping and release relationships paired","evidence_refs":[]},"copy_attribution":{"status":"partial","loss_count":null,"scope":"copy attribution","reason":"copy without mapping identity","evidence_refs":["capture:seq=0","capture:seq=1"]},"sync_attribution":{"status":"complete_for_scope","loss_count":"0","scope":"sync attribution","reason":"all sync attribution relationships paired","evidence_refs":[]}}},"baseline":{"status":"not_applicable","loss_count":null,"scope":"attempt metrics","reason":"Attempt metrics need no baseline.","evidence_refs":[]},"terminal":{"status":"partial","loss_count":null,"scope":"capture finalization","reason":"stop partial: quiescence unproven","evidence_refs":[]}},"stop":{"outcome":"partial","reason":"quiescence unproven","budget_ms":"5000","elapsed_ms":"110","admission_closed":true,"quiescence_observed":false,"writers_settled":"0","in_flight_at_close":"0","late_submits_drained":"0","drained_records":"0","drain_completed":true,"submit_after_drain":false,"busy_at_drain":false,"counters_valid":true,"open_mappings":"0"},"verdict":{"name":"partial_unknown_loss","loss_ratio_bps":"0","delivered":"2"}}"#;
+    const GOLDEN_SESSION: &str = r#"{"schema_version":"0.1.3","session_id":"cap-0-7","synthetic":false,"product":{"name":"memveil","version":"memveil-0.1.1"},"environment":{"mode":"unknown","detection":"unverified","evidence":[{"type":"provenance","source":"attach_ns","interpretation":"7000000"},{"type":"provenance","source":"detach_ns","interpretation":"16000000"},{"type":"provenance","source":"drain_closure","interpretation":"proven"},{"type":"provenance","source":"measurement_scope","interpretation":"ordinals below observed at the end cut"},{"type":"provenance","source":"output.fs","interpretation":"btrfs"},{"type":"provenance","source":"liveness.attempt_masking","interpretation":"0"},{"type":"provenance","source":"liveness.lc_base_masking","interpretation":"0"},{"type":"provenance","source":"liveness.cp_base_masking","interpretation":"0"}]},"capture":{"mode":"live","window":{"start_ns":"7000000","end_ns":"127000001","baseline_start_ns":"2000000"},"filters":{},"finalized":true,"end_reason":"signal"},"device_catalog":{"devices":[]},"baseline":{"complete":false},"capabilities":{"bounce_attempts":{"status":"partial","reason":"capture ok, 0 attempts persisted; admitted under test-profile-1; device detail grouped by observed name scope","hooks":["swiotlb:swiotlb_bounced"],"profile_id":"test-profile-1"},"mapping_lifecycle":{"status":"partial","reason":"capture ok, 0 map_result/unmap events persisted; admitted under test-profile-1; v2 wire reports opaque mapping generations when observed","hooks":["fexit:swiotlb_tbl_map_single","fentry:swiotlb_map","fexit:swiotlb_map","fentry:__swiotlb_tbl_unmap_single","fentry:swiotlb_release_slots"],"profile_id":"test-profile-1"},"copy_bytes":{"status":"partial","reason":"capture ok, 2 copy events persisted; admitted under test-profile-1; mapping identity not reported","hooks":["fentry:swiotlb_bounce"],"profile_id":"test-profile-1"},"sync_requests":{"status":"partial","reason":"capture ok, 0 sync_request events persisted; admitted under test-profile-1; mapping identity not reported","hooks":["fentry:__swiotlb_sync_single_for_device","fentry:__swiotlb_sync_single_for_cpu"],"profile_id":"test-profile-1"},"conversion_results":{"status":"unavailable","reason":"No conversion source in this capture.","hooks":[]},"pool_stats":{"status":"unavailable","reason":"No pool source in this capture.","hooks":[]}},"quality":{"detail":{"status":"partial","loss_count":"0","scope":"0 bounce_attempt + 0 map_result/unmap + 2 copy/sync_request events","reason":"detail loss 0 (submit_fail=(0) malformed=(0) dropped=(0) recursion_missed=(0) size_omitted=(0) duration_omitted=(0) signal_omitted=(0) rejected=(0) write_failed=(0)); channels attempt:(submit_fail=0 malformed=0 dropped=0) lifecycle:(submit_fail=0 malformed=0 dropped=0) copy:(submit_fail=0 malformed=0 dropped=0); lifecycle loss counts are a lower bound","evidence_refs":[]},"aggregate":{"status":"complete_for_scope","loss_count":"0","scope":"counter snapshots (attempt channel) attached [8000000,15000000)","reason":"counter snapshots present (valid cut, identity holds, coverage valid)","evidence_refs":[]},"correlation":{"status":"partial","loss_count":null,"scope":"correlated lifecycle events","reason":"copy_attribution partial (copy without mapping identity)","evidence_refs":["capture:seq=0","capture:seq=1"],"relations":{"mapping_release":{"status":"complete_for_scope","loss_count":"0","scope":"mapping and release pairing","reason":"all mapping and release relationships paired","evidence_refs":[]},"copy_attribution":{"status":"partial","loss_count":null,"scope":"copy attribution","reason":"copy without mapping identity","evidence_refs":["capture:seq=0","capture:seq=1"]},"sync_attribution":{"status":"complete_for_scope","loss_count":"0","scope":"sync attribution","reason":"all sync attribution relationships paired","evidence_refs":[]}}},"baseline":{"status":"not_applicable","loss_count":null,"scope":"attempt metrics","reason":"Attempt metrics need no baseline.","evidence_refs":[]},"terminal":{"status":"partial","loss_count":null,"scope":"capture finalization","reason":"stop partial: quiescence unproven","evidence_refs":[]}},"stop":{"outcome":"partial","reason":"quiescence unproven","budget_ms":"5000","elapsed_ms":"110","admission_closed":true,"quiescence_observed":false,"drained_records":"0","drain_completed":true,"busy_at_drain":false,"counters_valid":true},"verdict":{"name":"partial_unknown_loss","loss_ratio_bps":"0","delivered":"2"}}"#;
     /// Close settlement: an in-bound drain settles, runs the
     /// close scan, and grades every leg clean.
     #[test]

@@ -11,7 +11,6 @@
     "mode": "unknown",
     "detection": "unverified",
     "asserted_mode": null,
-    "attestation": "not_performed",
     "evidence": []
   },
   "capture": {
@@ -90,12 +89,6 @@
       "reason": "No source for this channel in this synthetic request-only fixture.",
       "hooks": [],
       "profile_id": null
-    },
-    "task_context": {
-      "status": "unavailable",
-      "reason": "No source for this channel in this synthetic request-only fixture.",
-      "hooks": [],
-      "profile_id": null
     }
   },
   "quality": {
@@ -158,13 +151,9 @@
     "elapsed_ms": "0",
     "admission_closed": false,
     "quiescence_observed": false,
-    "writers_settled": "0",
-    "in_flight_at_close": "0",
-    "late_submits_drained": "0",
     "drained_records": "0",
     "busy_at_drain": false,
-    "counters_valid": false,
-    "open_mappings": "0"
+    "counters_valid": false
   },
   "journal": {
     "profile_id": "linux-7.0.14-x86-journal-provisional",

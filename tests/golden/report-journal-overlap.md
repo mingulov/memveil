@@ -8,7 +8,8 @@
 - verdict: partial_unknown_loss (loss not known, 2 delivered)
 - window: [1000000000,2500000000)
 - duration: 1.500000000 s (1500000000 ns)
-- environment: mode=unknown detection=unverified attestation=not_performed (recorded, not verified by memveil) evidence=0
+- environment: mode=unknown detection=unverified evidence=0
+- MemVeil performs no attestation.
 - recorded kernel.release: unavailable (no captured provenance)
 - recorded profile.decision: unavailable (no captured provenance)
 - recorded measurement\_scope: unavailable (no captured provenance)
@@ -29,7 +30,6 @@
 | sync\_requests | unavailable | none | No source for this channel in this synthetic request-only fixture. |
 | conversion\_results | verified | none | Synthetic contract fixture only. |
 | pool\_stats | unavailable | none | No source for this channel in this synthetic request-only fixture. |
-| task\_context | unavailable | none | No source for this channel in this synthetic request-only fixture. |
 
 ## Quality
 

@@ -13,7 +13,7 @@ from support.recording import require
 
 
 CAP_ORDER = ('bounce_attempts', 'mapping_lifecycle', 'copy_bytes',
-             'sync_requests', 'conversion_results', 'pool_stats', 'task_context')
+             'sync_requests', 'conversion_results', 'pool_stats')
 
 
 def canon_str(value):
@@ -332,7 +332,7 @@ def canonical_commitment_v4(session):
         mode=capture['mode'],
         synthetic=session['synthetic'],
         end_reason=capture.get('end_reason'),
-        environment=[session['environment'][key] for key in ('mode', 'detection', 'attestation')],
+        environment=[session['environment'][key] for key in ('mode', 'detection')],
         version=session['product']['version'],
         filter=[device is not None or 'matched' in filters,
                 device is not None or filters.get('matched', False), device or ''],

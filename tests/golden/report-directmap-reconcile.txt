@@ -7,7 +7,8 @@ integrity: verified (verified bytes=0, events=0); literal capture bytes match SH
 memveil report synthetic-census-directmap-pair (synthetic, engine memveil-0.7.0-dev)
 window: [10000000,20000000)
 duration: 0.010000000 s (10000000 ns)
-environment: mode=unknown detection=unverified attestation=not_performed (recorded, not verified by memveil) evidence=0
+environment: mode=unknown detection=unverified evidence=0
+MemVeil performs no attestation.
 recorded kernel.release: unavailable (no captured provenance)
 recorded profile.decision: unavailable (no captured provenance)
 recorded measurement_scope: unavailable (no captured provenance)
@@ -19,7 +20,6 @@ capabilities:
   sync_requests: unavailable - Synthetic control did not select this source.
   conversion_results: unavailable - Synthetic control did not select this source.
   pool_stats: unavailable - Synthetic control did not select this source.
-  task_context: unavailable - Synthetic control did not select this source.
 quality:
   detail: unavailable loss=unknown
     scope: attempt source did not run

@@ -310,9 +310,6 @@ fn selection_covers_edge_cases() {
             "{bad:?} must refuse"
         );
     }
-    // Reserved observe-only name resolves as ordinary, never journal.
-    let observe = select_journal("conversion-observe", false, false, false).expect("observe");
-    assert!(observe.attempts && !observe.journal);
     // A device filter narrows ordinary channels on their own.
     select_journal("copy-actual", false, true, false).expect("ordinary device");
     // A device filter without an ordinary channel refuses:

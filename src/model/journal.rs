@@ -94,10 +94,7 @@ pub fn select_journal(
             } else if is_ordinary_capability(item) || is_journal_capability(item) {
                 ordinary = true;
             }
-            // Planned ids set neither flag: exposure-only
-            // requests skip the journal block below and reach
-            // the ordinary decision, which refuses unwired
-            // channels before attach or output creation.
+            // Exposure ids set neither flag.
         }
     }
     if (callers || journal_object) && !journal {

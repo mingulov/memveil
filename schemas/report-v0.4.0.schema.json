@@ -48,7 +48,6 @@
       "required": [
         "mode",
         "detection",
-        "attestation",
         "evidence"
       ],
       "additionalProperties": false,
@@ -81,13 +80,6 @@
             null
           ]
         },
-        "attestation": {
-          "enum": [
-            "not_performed",
-            "external_verified",
-            "failed"
-          ]
-        },
         "evidence": {
           "type": "array",
           "maxItems": 64,
@@ -108,8 +100,7 @@
         "copy_bytes",
         "sync_requests",
         "conversion_results",
-        "pool_stats",
-        "task_context"
+        "pool_stats"
       ],
       "additionalProperties": false,
       "properties": {
@@ -129,9 +120,6 @@
           "$ref": "#/$defs/capability"
         },
         "pool_stats": {
-          "$ref": "#/$defs/capability"
-        },
-        "task_context": {
           "$ref": "#/$defs/capability"
         }
       }

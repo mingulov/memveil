@@ -666,9 +666,7 @@ pub fn expand_flag_eq_os(args: &[OsString], value_flags: &[&[u8]]) -> Vec<OsStri
     out
 }
 
-/// Accepted `--capability` ids: the three record channels, the two
-/// journal-only names and the seven planned names (all parseable,
-/// refused later as channel-less), and the `all` alias. Built
+/// Accepted `--capability` ids and the `all` alias. Built
 /// from the model-owned family lists so the error vocabulary
 /// cannot drift from the parser.
 pub fn capability_ids() -> String {
@@ -2281,7 +2279,7 @@ mod tests {
         assert_eq!(
             msg,
             "unknown capability: bogus; valid capabilities: attempt-trace, mapping-lifecycle, \
-             copy-actual, conversion-observe, conversion-journal, census, object-lifetimes, dma-paths, shared-buffers, host-interfaces, mapping-inventory, exposure-context, all"
+             copy-actual, conversion-journal, census, object-lifetimes, dma-paths, shared-buffers, host-interfaces, mapping-inventory, exposure-context, all"
         );
     }
 

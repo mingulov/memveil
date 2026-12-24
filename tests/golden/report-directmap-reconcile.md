@@ -10,7 +10,8 @@
 - verdict: partial_unknown_loss (loss not known, 0 delivered)
 - window: [10000000,20000000)
 - duration: 0.010000000 s (10000000 ns)
-- environment: mode=unknown detection=unverified attestation=not_performed (recorded, not verified by memveil) evidence=0
+- environment: mode=unknown detection=unverified evidence=0
+- MemVeil performs no attestation.
 - recorded kernel.release: unavailable (no captured provenance)
 - recorded profile.decision: unavailable (no captured provenance)
 - recorded measurement\_scope: unavailable (no captured provenance)
@@ -31,7 +32,6 @@
 | sync\_requests | unavailable | none | Synthetic control did not select this source. |
 | conversion\_results | unavailable | none | Synthetic control did not select this source. |
 | pool\_stats | unavailable | none | Synthetic control did not select this source. |
-| task\_context | unavailable | none | Synthetic control did not select this source. |
 
 ## Quality
 

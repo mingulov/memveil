@@ -1249,13 +1249,10 @@ fn parse_compat_duplicates_error_and_lifecycle_resolves() {
     let mixed = parse_requested_caps("copy-actual,conversion-journal");
     assert!(mixed.ok);
     assert_eq!(mixed.caps[0], "attempt-trace");
-    // Journal-only and observe-only need no attempts.
+    // Journal-only needs no attempts.
     let journal = parse_requested_caps("conversion-journal");
     assert!(journal.ok);
     assert_eq!(journal.caps, vec!["conversion-journal"]);
-    let observe = parse_requested_caps("conversion-observe");
-    assert!(observe.ok);
-    assert_eq!(observe.caps, vec!["conversion-observe"]);
     // Unknown ids and empty items still refuse.
     assert!(!parse_requested_caps("attempt-trace,nope").ok);
     assert!(!parse_requested_caps("attempt-trace,,copy-actual").ok);
@@ -1712,34 +1709,6 @@ fn scan_kernel() -> KernelInfo {
     KernelInfo {
         release: "7.0.0-test".to_string(),
         arch: "x86_64".to_string(),
-    }
-}
-
-#[test]
-fn conversion_observe_still_refused() {
-    // No observe contract exists in this stack: the channel-less
-    // refusal stays, through fixtures (no live host reads).
-    let profiles = load_profiles("tests/fixtures/scan/profiles").expect("scan profiles load");
-    for want in ["conversion-observe", "attempt-trace,conversion-observe"] {
-        let decision = decide_record(
-            "tests/fixtures/scan/ok",
-            &scan_kernel(),
-            &profiles,
-            "",
-            false,
-            "tests/fixtures/elf/ok.o",
-            "",
-            "",
-            want,
-        );
-        assert!(!decision.ok, "{want}");
-        assert!(
-            decision
-                .refusal
-                .contains("conversion-observe has no record channel"),
-            "{want}: {}",
-            decision.refusal
-        );
     }
 }
 

@@ -108,20 +108,3 @@ def test_record_refusals():
             check("signal-residue-%d" % i, False, out)
     check("signals", True)
 
-    # Unwired channels refuse before attach or output creation:
-    # standalone and mixed requests alike exit 3 naming the
-    # channel, and the output path stays absent.
-    for tag, caps in (("solo", "conversion-observe"),
-                      ("mixed", "attempt-trace,conversion-observe")):
-        ud = tempfile.mkdtemp(prefix="mvunwired")
-        out = os.path.join(ud, "cap")
-        run = subprocess.run(
-            [BIN, "record", "--output", out, "--capability", caps],
-            capture_output=True, text=True)
-        check("unwired-%s-exit" % tag, run.returncode == 3,
-              "exit %d stderr %r" % (run.returncode, run.stderr[:160]))
-        check("unwired-%s-names" % tag,
-              "capability conversion-observe has no record channel" in run.stderr,
-              "stderr %r" % run.stderr[:160])
-        check("unwired-%s-no-output" % tag,
-              not os.path.exists(out), "output %r created" % out)

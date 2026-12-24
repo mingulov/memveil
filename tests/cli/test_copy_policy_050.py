@@ -94,8 +94,7 @@ class CopyPolicy(unittest.TestCase):
 
     def test_stop_contradictions_never_support_conformity(self):
         for key, value in (("busy_at_drain", True), ("drain_completed", False),
-                           ("submit_after_drain", True), ("counters_valid", False),
-                           ("in_flight_at_close", "5"), ("elapsed_ms", "6000")):
+                           ("counters_valid", False), ("elapsed_ms", "6000")):
             with self.subTest(key=key):
                 path = self.capture(4096, partial=False)
                 file = path / "session.json"

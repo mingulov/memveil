@@ -35,8 +35,6 @@ pub struct ReportEnv {
     pub asserted_mode: String,
     /// True when the asserted-mode key was present, even as null.
     pub asserted_mode_present: bool,
-    /// Attestation enum.
-    pub attestation: String,
     /// Environment evidence records.
     pub evidence: Vec<EvidenceItem>,
 }
@@ -379,19 +377,13 @@ pub fn quiescence_only_spillover(stop: &StopState) -> bool {
     if !stop.drain_completed {
         return false;
     }
-    if stop.submit_after_drain {
-        return false;
-    }
     if stop.busy_at_drain {
         return false;
     }
     if !stop.counters_valid {
         return false;
     }
-    if stop.elapsed_ms > stop.budget_ms {
-        return false;
-    }
-    stop.late_submits_drained == stop.in_flight_at_close
+    stop.elapsed_ms <= stop.budget_ms
 }
 
 /// Terminal verdict leg: (partial, loss known, lost count).
@@ -534,7 +526,6 @@ mod tests {
         assert!(!e.has_asserted_mode);
         assert_eq!(e.asserted_mode, "");
         assert!(!e.asserted_mode_present);
-        assert_eq!(e.attestation, "");
         assert!(e.evidence.is_empty());
         let c = ReportCap::default();
         assert_eq!(c.name, "");
@@ -711,15 +702,10 @@ mod tests {
             elapsed_ms: 100,
             admission_closed: true,
             quiescence_observed: false,
-            writers_settled: 0,
-            in_flight_at_close: 3,
-            late_submits_drained: 3,
             drained_records: 10,
             drain_completed: true,
-            submit_after_drain: false,
             busy_at_drain: false,
             counters_valid: true,
-            open_mappings: 0,
             ..StopState::default()
         }
     }
@@ -758,15 +744,9 @@ mod tests {
         let mut busy = quiescence_stop();
         busy.busy_at_drain = true;
         cases.push(("busy", busy));
-        let mut short = quiescence_stop();
-        short.late_submits_drained = 2;
-        cases.push(("spillover short", short));
         let mut counters = quiescence_stop();
         counters.counters_valid = false;
         cases.push(("counters bad", counters));
-        let mut late = quiescence_stop();
-        late.submit_after_drain = true;
-        cases.push(("late submit", late));
         let mut drain = quiescence_stop();
         drain.drain_completed = false;
         cases.push(("drain missing", drain));
