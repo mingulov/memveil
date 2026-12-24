@@ -953,11 +953,25 @@ pub fn is_denied(reader: &EvidenceReader, path: &str) -> bool {
     reader.denied.iter().any(|d| d == path)
 }
 
+/// Ask with the rights that an open would have, not those of the real user.
+fn effective_access(cpath: &[u8], mode: i32) -> bool {
+    // SAFETY: `to_cstr_local` ends the path with NUL.
+    let r = unsafe {
+        libc::faccessat(
+            libc::AT_FDCWD,
+            cpath.as_ptr().cast::<libc::c_char>(),
+            mode,
+            libc::AT_EACCESS,
+        )
+    };
+    r == 0
+}
+
 /// Classify one evidence path: OK, ABSENT, or DENIED.
 ///
 /// Fixture-declared denied paths report DENIED even when the
 /// fixture holds their content, so a fixture can model a live
-/// refusal. Otherwise access() decides, with errno telling
+/// refusal. Otherwise faccessat() decides, with errno telling
 /// absence from refusal: only ENOENT is ABSENT. Any other
 /// failure (EACCES on the path or a parent, ELOOP, exotic
 /// errors) is DENIED, since absence is unproven. Present and
@@ -968,12 +982,8 @@ pub fn file_state(reader: &EvidenceReader, path: &str) -> i32 {
     }
     let mapped = evidence_path(reader, path);
     let cpath = to_cstr_local(&mapped);
-    // SAFETY: NUL-terminated mapped path.
-    let r = unsafe { libc::access(cpath.as_ptr().cast::<libc::c_char>(), libc::F_OK) };
-    if r == 0 {
-        // SAFETY: as above.
-        let r2 = unsafe { libc::access(cpath.as_ptr().cast::<libc::c_char>(), libc::R_OK) };
-        if r2 == 0 {
+    if effective_access(&cpath, libc::F_OK) {
+        if effective_access(&cpath, libc::R_OK) {
             return EVIDENCE_OK;
         }
         return EVIDENCE_DENIED;
@@ -1006,16 +1016,7 @@ pub fn exists_f_ok(reader: &EvidenceReader, path: &str) -> bool {
     }
     let mapped = evidence_path(reader, path);
     let cpath = to_cstr_local(&mapped);
-    // SAFETY: NUL-terminated mapped path with AT_FDCWD.
-    let r = unsafe {
-        libc::faccessat(
-            libc::AT_FDCWD,
-            cpath.as_ptr().cast::<libc::c_char>(),
-            libc::F_OK,
-            libc::AT_EACCESS,
-        )
-    };
-    r == 0
+    effective_access(&cpath, libc::F_OK)
 }
 
 /// Read one evidence file, capped at `cap` bytes.
