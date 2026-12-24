@@ -17,6 +17,11 @@ MemVeil the message is `recorded by an earlier MemVeil, record it again`.
 MemVeil 0.6.0 is the last release that reads session 0.1.6 and event 0.1.1;
 for these the message ends with `or read it with MemVeil 0.6.0`.
 
+The other way round, 0.6.0 cannot read ordinary recordings (session 0.1.7) of
+0.6.1, although it accepts that number. It refuses them with
+`commitment mismatch` or names a value that it does not know. Read them with
+0.6.1.
+
 The runtime constants and the schema pins in `tests/provenance/test_provenance.py` define the implemented set.
 Every line must have the version that its session writes. In a session with both
 a journal and exposure, exposure facts have 0.3.0 and all other lines 0.2.0.
