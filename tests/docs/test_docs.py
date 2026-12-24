@@ -25,6 +25,7 @@ import tomllib
 
 ROOT = os.path.dirname(os.path.dirname(
     os.path.dirname(os.path.abspath(__file__))))
+from support.links import dead_links, slug
 from support.program import PROGRAM
 
 BIN = PROGRAM
@@ -139,7 +140,6 @@ def verb_line(text, verb):
             return line
     return ""
 
-LINK_RE = re.compile(r"\[[^\]]*\]\(([^)\s]+)\)")
 VERB_RE = re.compile(r"memveil\s+([a-z][a-z-]*)")
 FLAG_RE = re.compile(r"--[a-z][a-z-]*")
 CODE_RE = re.compile(r"```.*?```|`[^`\n]+`", re.S)
@@ -467,12 +467,6 @@ def doc_files():
     return found
 
 
-def slug(text):
-    text = text.strip().lower()
-    text = re.sub(r"[^a-z0-9 _-]", "", text)
-    return text.replace(" ", "-")
-
-
 def git_tags():
     """Tag set, or None when ROOT owns no git tree.
 
@@ -499,35 +493,6 @@ def git_tags():
     if proc.returncode != 0:
         return None
     return set(proc.stdout.split())
-
-
-def headings_of(path):
-    slugs = set()
-    for line in open(path, encoding="utf-8"):
-        match = re.match(r"#{1,6}\s+(.*)", line)
-        if match:
-            title = re.sub(r"`([^`]*)`", r"\1", match.group(1))
-            slugs.add(slug(title))
-    return slugs
-
-
-def dead_links(path, root):
-    """The local links of one Markdown file that lead nowhere."""
-    with open(path, encoding="utf-8") as handle:
-        text = handle.read()
-    rel = os.path.relpath(path, root)
-    dead = []
-    for target in LINK_RE.findall(text):
-        if re.match(r"(https?://|mailto:)", target):
-            continue
-        file_part, _, anchor = target.partition("#")
-        resolved = path if not file_part else os.path.normpath(
-            os.path.join(os.path.dirname(path), file_part))
-        if not os.path.isfile(resolved):
-            dead.append("%s -> %s" % (rel, target))
-        elif anchor and anchor not in headings_of(resolved):
-            dead.append("%s -> %s (no heading)" % (rel, target))
-    return dead
 
 
 def main():

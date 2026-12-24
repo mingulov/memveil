@@ -731,6 +731,19 @@ fn lintian_overrides_exact() {
         }
     }
     assert_eq!(tags.len(), 2);
+    // Every page and every probe of the package has its line, and no other.
+    let (files, _) = h::deb_listing(&deb);
+    let shipped: BTreeSet<String> = files
+        .keys()
+        .filter(|f| f.starts_with("usr/share/man/") || f.ends_with(".bpf.o"))
+        .cloned()
+        .collect();
+    let named: BTreeSet<String> = lines
+        .iter()
+        .filter_map(|l| l.split(['[', ']']).nth(1))
+        .map(str::to_string)
+        .collect();
+    assert_eq!(named, shipped);
 }
 
 /// CI runs both install journeys by name; a renamed one must not vanish.

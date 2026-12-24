@@ -4,11 +4,14 @@
 
 import argparse
 import hashlib
-import importlib.util
 import json
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from support import links
 
 
 def require(condition, context):
@@ -18,13 +21,9 @@ def require(condition, context):
 
 def dead_links(bundle):
     """Run the link check of the docs suite on every page of the archive."""
-    script = Path(__file__).resolve().parents[1] / "docs/test_docs.py"
-    spec = importlib.util.spec_from_file_location("test_docs", script)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
     pages = sorted(bundle.rglob("*.md"))
     require(bundle / "QUICKSTART.md" in pages, "the archive has no QUICKSTART.md")
-    return [link for page in pages for link in module.dead_links(str(page), str(bundle))]
+    return [link for page in pages for link in links.dead_links(str(page), str(bundle))]
 
 
 def verify_synthetic_replays(cli, root, schema_version):
