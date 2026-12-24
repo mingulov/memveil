@@ -25,7 +25,7 @@ use super::buffer_residency::withheld_fact_may_affect_turnover;
 use super::exposure_context::SOURCE_ID as EGRESS_CONTEXT_SOURCE;
 use super::mappings::MappingLevel;
 use crate::ENGINE_VERSION;
-use crate::analysis::gaps::{StreamGaps, known_loss, says_no_loss};
+use crate::analysis::gaps::{DmaShare, StreamGaps, known_loss, says_no_loss};
 use crate::capture::buffer_ledger::{
     BF_FACT_BUFFER_TRANSITION, BF_FACT_EDGE_TRANSITION, BF_SOURCE, BF_TRACE_BACKEND,
     BF_TRANSITIONS_HOOK,
@@ -394,8 +394,9 @@ pub struct AttemptAnalyzer {
     ctrs: Vec<CounterGroup>,
     ctr_index: BTreeMap<String, usize>,
     pub(crate) detail: StreamGaps,
-    /// DMA records that are known to be missing.
-    pub(crate) dma_missing: u64,
+    /// The DMA records kept and missing, and those among `detail_total`.
+    pub(crate) dma: DmaShare,
+    dma_detail: u64,
     agg_gaps: usize,
     agg_unknown: bool,
     agg_lost: u64,
@@ -444,7 +445,8 @@ impl AttemptAnalyzer {
             ctrs: Vec::new(),
             ctr_index: BTreeMap::new(),
             detail: StreamGaps::default(),
-            dma_missing: 0,
+            dma: DmaShare::default(),
+            dma_detail: 0,
             agg_gaps: 0,
             agg_unknown: false,
             agg_lost: 0,
@@ -526,6 +528,11 @@ impl AttemptAnalyzer {
 
     /// Fold one validated event into the reduction.
     pub fn consume(&mut self, ev: &Event) {
+        if ev.kind == "map_result" || ev.kind == "unmap" {
+            // Also an allocation, which is no mapping of the DMA level.
+            let hook = ev.source_hook.rsplit(':').next().unwrap_or_default();
+            self.dma_detail += u64::from(hook.starts_with("dma_"));
+        }
         if ev.kind == "bounce_attempt" {
             self.consume_bounce(ev);
         } else if ev.kind == "counter_snapshot" {
@@ -1825,15 +1832,21 @@ impl AttemptAnalyzer {
         } else {
             self.detail.lost
         };
+        // The missing DMA records are missing from all that were kept, also
+        // from those that are no mapping event, or outside the period.
+        let mut measured = self.detail_total as u64;
+        if self.dma.missing > 0 {
+            measured = (measured - self.dma_detail).saturating_add(self.dma.kept);
+        }
         out.verdict = verdict_for_counts(
             !out.counter_disagreement,
             out.q_detail.has_loss_count,
-            detail_lost.saturating_add(self.dma_missing),
+            detail_lost.saturating_add(self.dma.missing),
             out.q_detail.status != "complete_for_scope",
             term.0,
             term.1,
             term.2,
-            self.detail_total as u64,
+            measured,
         );
         let mut causes: Vec<String> = Vec::new();
         let mut refs: Vec<String> = Vec::new();

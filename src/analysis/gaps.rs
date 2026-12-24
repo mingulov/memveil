@@ -68,7 +68,7 @@ enum Dma {
         kept: u64,
         seen: u64,
     },
-    /// So many records are missing, for this reason.
+    /// So many records did not reach the recorder, or were not kept.
     Part(u64, String),
 }
 
@@ -153,12 +153,25 @@ pub(crate) fn known_loss(session: &Session) -> u64 {
     Skipped::of(session, false).records()
 }
 
-/// DMA records that are known to be missing.
-pub(crate) fn dma_missing(session: &Session, operations: u64) -> u64 {
+/// All DMA records that a recording kept and that it missed, whatever they
+/// were. Both 0 when one of them is not known.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct DmaShare {
+    pub kept: u64,
+    pub missing: u64,
+}
+
+pub(crate) fn dma_share(session: &Session, operations: u64) -> DmaShare {
     match Gaps::dma(session, operations, false) {
-        Dma::Whole => 0,
-        Dma::Sample { kept, seen } => seen.saturating_sub(kept),
-        Dma::Part(n, _) => n,
+        Dma::Sample { kept, seen } => DmaShare {
+            kept,
+            missing: seen.saturating_sub(kept),
+        },
+        Dma::Part(missing, _) => match counted(session, DMA_TOTALS, "emitted") {
+            Some(kept) => DmaShare { kept, missing },
+            None => DmaShare::default(),
+        },
+        Dma::Whole => DmaShare::default(),
     }
 }
 

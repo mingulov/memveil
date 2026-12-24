@@ -139,7 +139,7 @@ The report says what is missing:
   does not take that for "no loss". The number is cut, so `"0"` can also stand
   for a small loss, such as 1 of 131,385 records: the number of lost records is in
   `quality.detail.loss_count`. For a sample of the DMA records, the records that
-  are not in it count as lost here.
+  are not in it count as lost here, and all 65,536 that are in it as kept.
 - When the recorder could not count its loss, every number that depends on it
   says `at least`. The counters of skipped probes still go into the ratio. Other
   numbers that stand only in the words of `quality.detail.reason` do not.

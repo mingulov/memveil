@@ -19,7 +19,7 @@ use super::mappings::{MappingLevel, MappingTracker};
 use super::pools::PoolTracker;
 use super::regions::RegionTracker;
 use super::shared_total::private_pools;
-use crate::analysis::gaps::{Gaps, dma_missing, dma_results, note_end};
+use crate::analysis::gaps::{Gaps, dma_results, dma_share, note_end};
 use crate::capture::correlation::{detail_may_be_lost, rollup_correlation};
 use crate::model::event::Event;
 use crate::model::metric::Metric;
@@ -321,7 +321,7 @@ impl Analyzer {
         let has_regions = self.regions.sees_regions();
         let ended = strict || self.session.finalized;
         if strict {
-            self.attempts.dma_missing = dma_missing(&self.session, self.dma_operations);
+            self.attempts.dma = dma_share(&self.session, self.dma_operations);
         }
         let mut rep: Report;
         if strict {
