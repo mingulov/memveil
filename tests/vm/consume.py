@@ -26,7 +26,7 @@ sys.path.insert(0, HERE)
 
 from oracle_ledger import OracleLedger, bucket_of, bucket_upper_edge
 from oracle_ledger import nearest_rank
-from support.seal import seal
+from support.seal import related, seal
 
 LC_SIZES = (512, 1024, 2048, 4096)
 
@@ -956,10 +956,11 @@ def translate_session(lc_events, cp_events, ops_log, out_dir,
                           "loss_count": None,
                           "scope": "counter snapshots",
                           "reason": "No counter snapshots."},
-            "correlation": {"status": "partial",
-                            "loss_count": "0",
-                            "scope": "size-paired live events",
-                            "reason": "Request-size reconstruction does not prove observational pairing."},
+            "correlation": related({
+                "status": "partial",
+                "loss_count": "0",
+                "scope": "size-paired live events",
+                "reason": "Request-size reconstruction does not prove observational pairing."}),
             "baseline": {"status": "not_applicable",
                          "loss_count": None,
                          "scope": "lifecycle metrics",
@@ -968,7 +969,8 @@ def translate_session(lc_events, cp_events, ops_log, out_dir,
                          "loss_count": "0",
                          "scope": "gate finalization",
                          "reason": "Reconstructed fixture; writer quiescence not proved."}},
-        "stop": {"outcome": "partial",
+        "stop": {"checkpoint_failures": "0",
+                 "outcome": "partial",
                  "reason": "Reconstructed fixture; writer quiescence not proved.",
                  "budget_ms": "5000",
                  "elapsed_ms": "0",
@@ -1032,9 +1034,9 @@ def author_reducer_fixture(reconstruction_dir, fixture_dir):
     session["session_id"] = "authored-" + session["session_id"]
     session["quality"]["detail"]["scope"] = "authored synthetic fixture"
     session["quality"]["detail"]["reason"] = "Authored synthetic records; original laboratory window checked separately."
-    session["quality"]["correlation"] = dict(status="complete_for_scope", loss_count="0",
+    session["quality"]["correlation"] = related(dict(status="complete_for_scope", loss_count="0",
         scope="authored relations in synthetic reducer fixture",
-        reason="Authored identities from unique-size rule; observational pairing remains unproved.")
+        reason="Authored identities from unique-size rule; observational pairing remains unproved."))
     session["quality"]["terminal"]["status"] = "partial"
     session["quality"]["terminal"]["reason"] = "Synthetic reconstruction; writer quiescence not proved."
     for cap in session["capabilities"].values():

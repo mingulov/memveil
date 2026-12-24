@@ -1408,7 +1408,6 @@ fn write_duplicate_sample_control(tag: &str, values: &[Option<u64>], sibling: u6
     let mut writer = LiveWriter::new();
     let created = writer.create(dir.to_str().unwrap(), 1 << 20);
     assert!(created.ok, "{}", created.message);
-    session.has_integrity = true;
     session.integrity = CommittedStream::new().snapshot();
     session.has_commitment = true;
     session.commitment.version = "3".to_string();

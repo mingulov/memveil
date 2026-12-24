@@ -574,9 +574,8 @@ impl CaptureReader {
     /// Device membership, per-(kind, operation) uniqueness, mapping
     /// creation/release pairing, and deferred copy/sync references agree
     /// with the schema validator: unmap needs a prior live creation unless
-    /// the mapping-release class (or the aggregate without relations) is
-    /// partial or unavailable, in which case the id is remembered; a repeat
-    /// release refuses as released twice and a later creation as duplicate.
+    /// the mapping-release class is partial or unavailable, in which case
+    /// the id is remembered; a repeat release refuses as released twice and a later creation as duplicate.
     /// Copy/sync references resolve when the stream ends so forward
     /// references stay valid.
     fn check_identities(&mut self, ev: &Event, lineno: usize) -> Result<(), ReadError> {
@@ -743,10 +742,6 @@ impl CaptureReader {
 
     /// True when one class excuses a dangling reference.
     fn class_expected(&self, cls_status: &str) -> bool {
-        if !self.session.has_corr_relations {
-            let corr = &self.session.q_correlation.status;
-            return corr == "partial" || corr == "unavailable";
-        }
         cls_status == "partial" || cls_status == "unavailable"
     }
 
@@ -755,8 +750,7 @@ impl CaptureReader {
     /// References the session's correlation evidence declares unpairable
     /// (partial or unavailable) are expected: v2 syncs keep record-local
     /// ids that never match gen-N keys and copies keep operation id only.
-    /// The analyzer counts them as unpaired lifecycle events. Without
-    /// relations the aggregate excuses either kind; with relations each
+    /// The analyzer counts them as unpaired lifecycle events. Each
     /// kind needs its own class, so copy uncertainty never excuses a
     /// dangling sync reference. A dangling reference while the session
     /// claims complete correlation contradicts the capture and refuses.
@@ -1662,7 +1656,8 @@ mod tests {
     fn reader_unavailable_dangling_ok() {
         let mut r = CaptureReader::new();
         r.session.integrity.events_sha256 = sha256_hex(b"");
-        r.session.q_correlation.status = "unavailable".to_string();
+        r.session.q_corr_copy.status = "unavailable".to_string();
+        r.session.q_corr_sync.status = "unavailable".to_string();
         r.note_copy_ref("lc-9", 8);
         r.note_sync_ref("lc-10", 9);
         r.finish_checks().expect("excused");

@@ -742,10 +742,11 @@
         "status",
         "loss_count",
         "scope",
-        "reason"
+        "reason",
+        "relations"
       ],
       "additionalProperties": false,
-      "description": "Correlation quality: the aggregate rollup plus an optional per-relation-class breakdown. Absent relations mean legacy-conservative expansion of the aggregate to every class.",
+      "description": "Correlation quality: the aggregate rollup and its breakdown into relation classes.",
       "properties": {
         "status": {
           "enum": [
@@ -792,7 +793,7 @@
             "sync_attribution"
           ],
           "additionalProperties": false,
-          "description": "Per-class correlation evidence. All three classes are required when present.",
+          "description": "Per-class correlation evidence.",
           "properties": {
             "mapping_release": {
               "$ref": "#/$defs/channel"
@@ -822,7 +823,8 @@
         "drained_records",
         "busy_at_drain",
         "counters_valid",
-        "open_mappings"
+        "open_mappings",
+        "checkpoint_failures"
       ],
       "additionalProperties": false,
       "description": "Terminal stop evidence: which of the six stop stages proved what. outcome complete carries an empty reason; outcome partial carries the first unproven stage. drained_records counts consumed close-out batches; payloads stay undecoded by design.",

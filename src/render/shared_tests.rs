@@ -188,7 +188,6 @@ fn snp() -> Pair {
             source: "kernel.release".into(),
             interpretation: "7.0.0-1021-aws".into(),
         }],
-        has_integrity: true,
         has_commitment: true,
         commitment: Commitment {
             version: "4".into(),

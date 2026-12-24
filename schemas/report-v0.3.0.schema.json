@@ -635,7 +635,7 @@
         "reason"
       ],
       "additionalProperties": false,
-      "description": "Correlation quality: the aggregate rollup plus an optional per-relation-class breakdown. Absent relations mean legacy-conservative expansion of the aggregate to every class.",
+      "description": "Correlation quality: the aggregate rollup and its breakdown into relation classes. When a recording also has other sources, the report on its conversion journal has no relations.",
       "properties": {
         "status": {
           "enum": [

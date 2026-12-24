@@ -127,7 +127,27 @@
     "status": "complete_for_scope",
     "loss_count": "0",
     "scope": "synthetic census snapshot",
-    "reason": "Synthetic control; this capture is synthetic."
+    "reason": "Synthetic control; this capture is synthetic.",
+    "relations": {
+      "mapping_release": {
+        "status": "complete_for_scope",
+        "loss_count": "0",
+        "scope": "synthetic census snapshot",
+        "reason": "Synthetic control; this capture is synthetic."
+       },
+      "copy_attribution": {
+        "status": "complete_for_scope",
+        "loss_count": "0",
+        "scope": "synthetic census snapshot",
+        "reason": "Synthetic control; this capture is synthetic."
+       },
+      "sync_attribution": {
+        "status": "complete_for_scope",
+        "loss_count": "0",
+        "scope": "synthetic census snapshot",
+        "reason": "Synthetic control; this capture is synthetic."
+       }
+    }
    },
    "baseline": {
     "status": "complete_for_scope",
@@ -143,6 +163,7 @@
    }
   },
   "stop": {
+   "checkpoint_failures": "0",
    "outcome": "complete",
    "reason": "",
    "budget_ms": "60000",

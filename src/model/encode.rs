@@ -699,24 +699,22 @@ fn put_channel(buf: &mut Vec<u8>, ch: &Channel) -> Result<(), EncodeError> {
     Ok(())
 }
 
-/// Encode quality.correlation with its optional relations.
+/// Encode quality.correlation with its relations.
 fn put_correlation(buf: &mut Vec<u8>, s: &Session) -> Result<(), EncodeError> {
     buf.push(b'{');
     put_channel_body(buf, &s.q_correlation)?;
-    if s.has_corr_relations {
-        buf.push(b',');
-        put_key(buf, "relations")?;
-        buf.push(b'{');
-        put_key(buf, "mapping_release")?;
-        put_channel(buf, &s.q_corr_mapping)?;
-        buf.push(b',');
-        put_key(buf, "copy_attribution")?;
-        put_channel(buf, &s.q_corr_copy)?;
-        buf.push(b',');
-        put_key(buf, "sync_attribution")?;
-        put_channel(buf, &s.q_corr_sync)?;
-        buf.push(b'}');
-    }
+    buf.push(b',');
+    put_key(buf, "relations")?;
+    buf.push(b'{');
+    put_key(buf, "mapping_release")?;
+    put_channel(buf, &s.q_corr_mapping)?;
+    buf.push(b',');
+    put_key(buf, "copy_attribution")?;
+    put_channel(buf, &s.q_corr_copy)?;
+    buf.push(b',');
+    put_key(buf, "sync_attribution")?;
+    put_channel(buf, &s.q_corr_sync)?;
+    buf.push(b'}');
     buf.push(b'}');
     Ok(())
 }
@@ -1179,10 +1177,7 @@ pub fn canonical_commitment_v4(session: &Session) -> Result<String, EncodeError>
     boundary
         .validate(session.window_start_ns, session.window_end_ns)
         .map_err(|e| EncodeError::new("workload_boundary", e.to_string()))?;
-    if !session.finalized
-        || !session.has_integrity
-        || session.synthetic != (session.capture_mode == "synthetic")
-    {
+    if !session.finalized || session.synthetic != (session.capture_mode == "synthetic") {
         return Err(EncodeError::new(
             "workload_boundary",
             "invalid capture context",
@@ -1359,11 +1354,9 @@ fn put_stop(buf: &mut Vec<u8>, st: &StopState) -> Result<(), EncodeError> {
         }
         first = false;
     };
-    if st.has_checkpoint_failures {
-        sep(buf);
-        put_key(buf, "checkpoint_failures")?;
-        put_qu64(buf, st.checkpoint_failures);
-    }
+    sep(buf);
+    put_key(buf, "checkpoint_failures")?;
+    put_qu64(buf, st.checkpoint_failures);
     sep(buf);
     put_key(buf, "outcome")?;
     put_str(buf, &st.outcome)?;
@@ -1799,10 +1792,7 @@ pub fn encode_session(s: &Session) -> Result<String, EncodeError> {
         ));
     }
     if let Some(boundary) = &s.workload_boundary {
-        if !s.has_commitment
-            || !s.has_integrity
-            || !s.finalized
-            || s.commitment.version != WORKLOAD_COMMITMENT_VERSION
+        if !s.has_commitment || !s.finalized || s.commitment.version != WORKLOAD_COMMITMENT_VERSION
         {
             return Err(EncodeError::new(
                 "workload_boundary",
@@ -1946,14 +1936,12 @@ pub fn encode_session(s: &Session) -> Result<String, EncodeError> {
         put_key(&mut buf, "checkpoint_generation")?;
         put_qu64(&mut buf, s.checkpoint_generation);
     }
-    if s.has_integrity {
-        buf.push(b',');
-        put_key(&mut buf, "integrity")?;
-        s.integrity
-            .validate()
-            .map_err(|e| EncodeError::new("capture.integrity", e.to_string()))?;
-        put_integrity(&mut buf, &s.integrity)?;
-    }
+    buf.push(b',');
+    put_key(&mut buf, "integrity")?;
+    s.integrity
+        .validate()
+        .map_err(|e| EncodeError::new("capture.integrity", e.to_string()))?;
+    put_integrity(&mut buf, &s.integrity)?;
     if s.has_commitment {
         buf.push(b',');
         put_key(&mut buf, "commitment")?;
@@ -2480,7 +2468,6 @@ mod tests {
             window_start_ns: 10,
             window_end_ns: 20,
             finalized: true,
-            has_integrity: true,
             has_commitment: true,
             ..Session::default()
         };
@@ -2509,6 +2496,13 @@ mod tests {
         s.q_correlation.status = "not_applicable".to_string();
         s.q_correlation.scope = "sc".to_string();
         s.q_correlation.reason = "rs".to_string();
+        for relation in [
+            &mut s.q_corr_mapping,
+            &mut s.q_corr_copy,
+            &mut s.q_corr_sync,
+        ] {
+            *relation = s.q_correlation.clone();
+        }
         s.q_baseline.status = "not_applicable".to_string();
         s.q_baseline.scope = "sc".to_string();
         s.q_baseline.reason = "rs".to_string();
@@ -2532,7 +2526,6 @@ mod tests {
         let mut s = base_session();
         s.window_start_ns = 1_000_000_000;
         s.window_end_ns = 1_100_000_001;
-        s.has_integrity = true;
         s.has_commitment = true;
         s.synthetic = true;
         s.capture_mode = "synthetic".to_string();
@@ -2706,7 +2699,6 @@ mod tests {
     fn sharing_round_trips_and_moves_the_commitment() {
         use super::super::exposure::CoverageSource;
         let mut s = base_session();
-        s.has_integrity = true;
         s.has_exposure = true;
         s.exposure.sources = vec![CoverageSource::example()];
         let bare = (
@@ -2750,7 +2742,6 @@ mod tests {
     fn guest_facts_round_trip_and_move_the_commitment() {
         use super::super::exposure::CoverageSource;
         let mut s = base_session();
-        s.has_integrity = true;
         s.has_exposure = true;
         s.exposure.sources = vec![CoverageSource::example()];
         let bare = canonical_commitment(&s).unwrap();
@@ -2788,7 +2779,6 @@ mod tests {
         use super::super::exposure::{BaselineSample, CoverageSource, ExposureObject};
         use super::super::session::SessionExposure;
         let mut s = base_session();
-        s.has_integrity = true;
         s.has_exposure = true;
         s.exposure = SessionExposure {
             sources: vec![CoverageSource::example()],
@@ -2815,7 +2805,6 @@ mod tests {
         use super::super::exposure::{CoverageSource, UNVERIFIED_CELL};
         use super::super::session::SessionExposure;
         let mut s = base_session();
-        s.has_integrity = true;
         s.has_exposure = true;
         s.exposure = SessionExposure {
             sources: vec![CoverageSource {
@@ -2860,7 +2849,6 @@ mod tests {
         use super::super::exposure::BaselineSample;
         use super::super::session::SessionExposure;
         let mut s = base_session();
-        s.has_integrity = true;
         s.has_exposure = true;
         let mut sample = BaselineSample::example();
         sample.counts = vec![("z-last".to_string(), 1), ("a-first".to_string(), 2)];
@@ -2895,7 +2883,6 @@ mod tests {
         use super::super::session::SessionExposure;
         use crate::platform::hash::sha256_hex;
         let mut s = base_session();
-        s.has_integrity = true;
         s.has_exposure = true;
         let mut sample = BaselineSample::example();
         sample.counts = vec![("z-last".to_string(), 1), ("a-first".to_string(), 2)];
@@ -3020,7 +3007,6 @@ mod tests {
         // A checkpoint session: unfinalized with integrity, so the
         // generation key survives the reparse validity rules.
         s.finalized = false;
-        s.has_integrity = true;
         s.has_end_reason = true;
         s.end_reason = "checkpoint".to_string();
         s.has_checkpoint_generation = true;
@@ -3029,7 +3015,6 @@ mod tests {
         s.verdict_name = "complete".to_string();
         s.verdict_loss_bps = 0;
         s.verdict_delivered = 50;
-        s.stop.has_checkpoint_failures = true;
         s.stop.has_drain_completed = true;
         s.stop.drain_completed = true;
         s.stop.has_submit_after_drain = true;
@@ -3176,11 +3161,9 @@ mod tests {
     #[test]
     fn integrity_session_roundtrip_boundaries() {
         let mut s = base_session();
-        s.has_integrity = true;
         let empty = encode_session(&s).unwrap();
         assert!(empty.contains("\"schema_version\":\"0.1.7\""));
         let back = parse_session(empty.as_bytes()).unwrap();
-        assert!(back.has_integrity);
         assert!(!back.integrity.has_seq);
         assert_eq!(encode_session(&back).unwrap(), empty);
         for size in [9_007_199_254_740_993u64, u64::MAX] {
@@ -3202,8 +3185,7 @@ mod tests {
 
     #[test]
     fn integrity_session_rejects_bad_metadata() {
-        let mut s = base_session();
-        s.has_integrity = true;
+        let s = base_session();
         let text = encode_session(&s).unwrap();
         let corruptions = [
             text.replace("\"algorithm\":\"sha256\"", "\"algorithm\":\"sha512\""),
@@ -3229,7 +3211,6 @@ mod tests {
     #[test]
     fn integrity_session_rejects_malformed_digest() {
         let mut s = base_session();
-        s.has_integrity = true;
         s.integrity.events_bytes = 1;
         s.integrity.line_count = 1;
         s.integrity.has_seq = true;
@@ -3253,7 +3234,6 @@ mod tests {
     #[test]
     fn integrity_session_rejects_overflowed_kind_sum() {
         let mut s = base_session();
-        s.has_integrity = true;
         s.integrity.events_bytes = u64::MAX;
         s.integrity.line_count = u64::MAX;
         s.integrity.has_seq = true;

@@ -127,6 +127,11 @@
   MemVeil writes one into every recording except a journal-only one. Before,
   `report` read such a file and only said `commitment=absent`. A refusal of an
   unfinished recording names `checkpoint.json`; it named `session.json`.
+- A recording without `quality.correlation.relations` or
+  `stop.checkpoint_failures` is refused with exit 2 and a reason that names the
+  missing key. Every release that wrote a format read here wrote both. In the
+  refreshes of live `top`, a copy or sync without its mapping now makes only the
+  copy or sync rows partial, as in the report on the finished recording.
 - In a recording with a journal or with exposure sources, a line in the version
   of an ordinary recording is refused.
 - A recording of `mapping-inventory` or `exposure-context` that was killed can be

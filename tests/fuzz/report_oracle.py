@@ -286,10 +286,9 @@ def canonical_commitment_v4(session):
         return out
 
     correlation = json.loads(canon_channel(quality['correlation']))
-    if 'relations' in quality['correlation']:
-        relations = quality['correlation']['relations']
-        correlation['relations'] = {name: json.loads(canon_channel(relations[name]))
-                                    for name in ('mapping_release', 'copy_attribution', 'sync_attribution')}
+    relations = quality['correlation']['relations']
+    correlation['relations'] = {name: json.loads(canon_channel(relations[name]))
+                                for name in ('mapping_release', 'copy_attribution', 'sync_attribution')}
     table.update(
         mode=capture['mode'],
         synthetic=session['synthetic'],

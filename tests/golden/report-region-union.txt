@@ -30,8 +30,8 @@ quality:
     scope: counter snapshots
     reason: No counter snapshots in this fixture.
   correlation: complete_for_scope loss=0
-    scope: correlated region events
-    reason: Authored fixture: every relationship pairs.
+    scope: correlated lifecycle events
+    reason: all lifecycle events paired
   baseline: complete_for_scope loss=0
     scope: region baseline
     reason: Authored fixture: known-empty initial state.

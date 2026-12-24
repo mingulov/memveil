@@ -1917,7 +1917,6 @@ fn matrix_writer_reader_roundtrip() {
     let session_bytes = std::fs::read(out.join("session.json")).expect("session file");
     let session = parse_session(&session_bytes).expect("session parses");
     assert!(session.has_journal);
-    assert!(session.has_integrity);
     assert_eq!(session.journal.counters[0].value, 1);
     let _ = std::fs::remove_dir_all(&root);
 }

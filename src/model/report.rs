@@ -94,7 +94,7 @@ pub struct Report {
     pub q_aggregate: Channel,
     /// Correlation quality channel.
     pub q_correlation: Channel,
-    /// True when relation classes were reported.
+    /// False only in the journal report of a recording with other sources.
     pub has_corr_relations: bool,
     /// Mapping-release relation channel.
     pub q_corr_mapping: Channel,

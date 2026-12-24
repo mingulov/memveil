@@ -11,6 +11,14 @@ KINDS = ('bounce_attempt', 'map_result', 'unmap', 'copy', 'sync_request',
          'transition_result', 'pool_sample', 'gap', 'marker', 'counter_snapshot')
 
 
+RELATIONS = ('mapping_release', 'copy_attribution', 'sync_attribution')
+
+
+def related(channel):
+    """A correlation channel that says the same of each relation."""
+    return dict(channel, relations={name: dict(channel) for name in RELATIONS})
+
+
 def integrity(raw):
     """The integrity record of event bytes already numbered from zero."""
     kinds = dict.fromkeys(KINDS, 0)

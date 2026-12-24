@@ -77,7 +77,6 @@ fn guest() -> Pair {
         window_end_ns: 100,
         env_mode: "sev_snp".into(),
         env_detection: "kernel_reported".into(),
-        has_integrity: true,
         has_commitment: true,
         commitment: Commitment {
             version: "3".into(),

@@ -135,7 +135,27 @@
       "status": "partial",
       "loss_count": "0",
       "scope": "attempt counting",
-      "reason": "checkpoint: measurement window remains open"
+      "reason": "checkpoint: measurement window remains open",
+      "relations": {
+        "mapping_release": {
+          "status": "partial",
+          "loss_count": "0",
+          "scope": "attempt counting",
+          "reason": "checkpoint: measurement window remains open"
+        },
+        "copy_attribution": {
+          "status": "partial",
+          "loss_count": "0",
+          "scope": "attempt counting",
+          "reason": "checkpoint: measurement window remains open"
+        },
+        "sync_attribution": {
+          "status": "partial",
+          "loss_count": "0",
+          "scope": "attempt counting",
+          "reason": "checkpoint: measurement window remains open"
+        }
+      }
     },
     "baseline": {
       "status": "not_applicable",
@@ -151,6 +171,7 @@
     }
   },
   "stop": {
+    "checkpoint_failures": "0",
     "outcome": "partial",
     "reason": "checkpoint: measurement window remains open",
     "budget_ms": "5000",

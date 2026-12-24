@@ -40,7 +40,7 @@
 | --- | --- | --- | --- | --- |
 | detail | unavailable | unknown | attempt source did not run | Producer detail status unavailable (loss unknown); attempt source did not run. |
 | aggregate | unavailable | unknown | counter snapshots | No counter snapshots in this fixture. |
-| correlation | not_applicable | unknown | event relations | No related event channels. |
+| correlation | not_applicable | unknown | correlated lifecycle events | no cross-event correlation in scope |
 | baseline | not_applicable | unknown | attempt baseline | No attempt baseline asserted. |
 | terminal | partial | unknown | capture finalization | Synthetic control does not assert live settlement. |
 

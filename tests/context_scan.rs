@@ -348,7 +348,6 @@ fn page_activity_persists_only_comparable_kernel_view_intervals() {
     ctx.end_ns = 5_000_000_101;
     let (coverage, sample) = build_coverage(&scan, &ctx);
     let mut session = base_session();
-    session.has_integrity = true;
     session.has_commitment = true;
     session.has_exposure = true;
     session.exposure = SessionExposure {
@@ -429,7 +428,6 @@ fn missing_source_provenance_survives_coverage_counts() {
         );
     }
     let mut session = base_session();
-    session.has_integrity = true;
     session.has_commitment = true;
     session.has_exposure = true;
     session.exposure = SessionExposure {
@@ -1242,6 +1240,13 @@ fn base_session() -> Session {
     s.q_correlation.status = "not_applicable".to_string();
     s.q_correlation.scope = "sc".to_string();
     s.q_correlation.reason = "rs".to_string();
+    for relation in [
+        &mut s.q_corr_mapping,
+        &mut s.q_corr_copy,
+        &mut s.q_corr_sync,
+    ] {
+        *relation = s.q_correlation.clone();
+    }
     s.q_baseline.status = "not_applicable".to_string();
     s.q_baseline.scope = "sc".to_string();
     s.q_baseline.reason = "rs".to_string();
@@ -1303,7 +1308,6 @@ fn coverage_sample_persists_gap_accounting() {
         );
     }
     let mut session = base_session();
-    session.has_integrity = true;
     session.has_commitment = true;
     session.has_exposure = true;
     session.exposure = SessionExposure {
@@ -1531,7 +1535,6 @@ fn scan_skipped_swap_tick_persists_boundaries_for_that_control() {
         );
     }
     let mut session = base_session();
-    session.has_integrity = true;
     session.has_commitment = true;
     session.has_exposure = true;
     session.exposure = SessionExposure {
@@ -1609,7 +1612,6 @@ fn all_unknown_resample_mints_nothing_usable() {
     assert_eq!(scan.returned, 4);
     let (coverage, sample) = build_coverage(&scan, &coverage_ctx());
     let mut session = base_session();
-    session.has_integrity = true;
     session.has_commitment = true;
     session.has_exposure = true;
     session.exposure = SessionExposure {
@@ -1654,7 +1656,6 @@ fn gap_boundaries_round_trip_at_the_replay_limit() {
     let (coverage, sample) = build_coverage(&scan, &coverage_ctx());
     assert_eq!(sample.counts.len(), 4095);
     let mut session = base_session();
-    session.has_integrity = true;
     session.has_commitment = true;
     session.has_exposure = true;
     session.exposure = SessionExposure {

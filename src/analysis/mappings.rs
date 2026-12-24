@@ -251,7 +251,6 @@ pub struct MappingTracker<
     byte_us: u64,
     byte_us_overflow: bool,
     saw_correlation_gap: bool,
-    split_relations: bool,
     completed: u64,
     lifetime_threshold: Option<NonZeroU64>,
     completed_at_threshold: u64,
@@ -329,7 +328,6 @@ impl<
             byte_us: 0,
             byte_us_overflow: false,
             saw_correlation_gap: false,
-            split_relations: false,
             completed: 0,
             lifetime_threshold: None,
             completed_at_threshold: 0,
@@ -423,17 +421,6 @@ impl<
         self.unpaired_sync
     }
 
-    /// Select split relation-class interpretation.
-    ///
-    /// Legacy mode (default) propagates analyzer-observed
-    /// unpaired copies and syncs coarsely to every mapping-row
-    /// family. Split mode degrades only the affected family:
-    /// copy uncertainty preserves proven occupancy, and sync
-    /// uncertainty preserves everything but the sync row.
-    pub fn set_relation_split(&mut self, split: bool) {
-        self.split_relations = split;
-    }
-
     /// Invalidate live state and degrade aggregates.
     ///
     /// Producer-claimed loss may hide a release, exactly like an
@@ -441,8 +428,8 @@ impl<
     /// withheld; cumulative counters keep their values with
     /// partial coverage. This covers producer-claimed loss and
     /// recovered tails the event stream never shows. The loss
-    /// is shared across every row family, including split
-    /// copy and sync coverage.
+    /// is shared across every row family, including copy
+    /// and sync coverage.
     pub fn note_detail_loss(&mut self) {
         self.quality.detail_lost = true;
         self.invalidate_live(&detail_loss_cause());
@@ -518,34 +505,22 @@ impl<
     fn note_unpaired_mapping(&mut self) {
         self.unpaired += 1;
         self.unpaired_map += 1;
-        if self.split_relations {
-            // Observed mapping loss makes the mapping/release
-            // class partial, and valued occupancy needs that
-            // class complete: withhold it.
-            self.invalidate_live("Unpaired mapping observed");
-        } else {
-            self.degrade("unpaired lifecycle evidence");
-        }
+        // Observed mapping loss makes the mapping/release class
+        // partial, and valued occupancy needs that class
+        // complete: withhold it.
+        self.invalidate_live("Unpaired mapping observed");
     }
 
     fn note_unpaired_copy(&mut self) {
         self.unpaired += 1;
         self.unpaired_copy += 1;
-        if self.split_relations {
-            self.degrade_copy("unpaired copy evidence");
-        } else {
-            self.degrade("unpaired lifecycle evidence");
-        }
+        self.degrade_copy("unpaired copy evidence");
     }
 
     fn note_unpaired_sync(&mut self) {
         self.unpaired += 1;
         self.unpaired_sync += 1;
-        if self.split_relations {
-            self.degrade_sync("unpaired sync evidence");
-        } else {
-            self.degrade("unpaired lifecycle evidence");
-        }
+        self.degrade_sync("unpaired sync evidence");
     }
 
     fn note_live_level(&mut self) {
@@ -1179,14 +1154,9 @@ impl<
     }
 
     fn coverage_copy(&self, overlay_detail_loss: bool) -> String {
-        // Copy-family coverage: coarse in legacy, scoped in split.
-        //
-        // Split scoping still shares consumed detail loss across
+        // Copy-family coverage: scoping still shares consumed detail loss across
         // every family; only mapping-only correlation loss stays
         // out of this family's verdict.
-        if !self.split_relations {
-            return self.coverage(overlay_detail_loss);
-        }
         if self.quality.degraded_copy || self.quality.detail_lost || overlay_detail_loss {
             return "partial".to_string();
         }
@@ -1194,14 +1164,9 @@ impl<
     }
 
     fn coverage_sync(&self, overlay_detail_loss: bool) -> String {
-        // Sync-family coverage: coarse in legacy, scoped in split.
-        //
-        // Split scoping still shares consumed detail loss across
+        // Sync-family coverage: scoping still shares consumed detail loss across
         // every family; only mapping-only correlation loss stays
         // out of this family's verdict.
-        if !self.split_relations {
-            return self.coverage(overlay_detail_loss);
-        }
         if self.quality.degraded_sync || self.quality.detail_lost || overlay_detail_loss {
             return "partial".to_string();
         }
@@ -1211,13 +1176,9 @@ impl<
     fn coverage_device(&self, overlay_detail_loss: bool) -> String {
         // Device-row coverage: mapping or copy loss degrades.
         //
-        // Per-device rows carry attribution, so in split mode they
-        // degrade under either mapping or copy uncertainty; the
-        // sync row is the only family sync loss touches. Legacy
-        // mode stays coarse.
-        if !self.split_relations {
-            return self.coverage(overlay_detail_loss);
-        }
+        // Per-device rows carry attribution, so they degrade
+        // under either mapping or copy uncertainty; the sync row
+        // is the only family sync loss touches.
         if self.quality.degraded || self.quality.degraded_copy || overlay_detail_loss {
             return "partial".to_string();
         }
@@ -2806,7 +2767,6 @@ mod tests {
             ev
         };
         let mut t: MappingTracker = MappingTracker::new();
-        t.set_relation_split(true);
         t.set_level(Some(MappingLevel::Bounce));
         t.consume(&map("op1", true, "m1", 4096, 100, 1)).unwrap();
         t.consume(&unpaired("fentry:dma_unmap_phys", 2)).unwrap();
@@ -3274,9 +3234,8 @@ mod tests {
         let cp = global(&rows, "copy_original_to_bounce_bytes");
         assert!(!cp.has_value);
         assert_eq!(global(&rows, "successful_allocations").coverage, "partial");
-        // Legacy mode keeps the coarse verdict: coverage
-        // degrades but occupancy stays valued.
-        assert!(global(&rows, "live_observed_allocation_bytes").has_value);
+        // The unpaired map may still be open: occupancy is withheld.
+        assert!(!global(&rows, "live_observed_allocation_bytes").has_value);
     }
 
     #[test]
@@ -3294,29 +3253,26 @@ mod tests {
     #[test]
     fn unpaired_release_without_map_degrades() {
         // A dropped map with a persisting unmap degrades totals without release.
-        for split in [false, true] {
-            let mut t: MappingTracker = MappingTracker::new();
-            t.set_relation_split(split);
-            let mut ev = unmap("m-9", 1300, 1);
-            ev.source_correlation = "unpaired".to_string();
-            t.consume(&ev).unwrap();
-            assert_eq!(t.unpaired_count(), 1);
-            assert_eq!(t.unpaired_mapping_count(), 1);
-            let rows = t.metrics("window [0,1000)", false).unwrap();
-            let live = global(&rows, "live_observed_allocation_bytes");
-            assert!(!live.has_value);
-            assert_eq!(live.measurement, "unavailable");
-            assert!(!global(&rows, "open_mappings").has_value);
-            // No release invented: zero completed, never a phantom sample.
-            let done = global(&rows, "completed_lifetime_count");
-            assert!(done.has_value);
-            assert_eq!(done.value, 0);
-            assert_eq!(done.coverage, "partial");
-            // No map kind observed: allocation rows stay null with a reason.
-            let allocs = global(&rows, "successful_allocations");
-            assert!(!allocs.has_value);
-            assert_eq!(allocs.measurement, "unavailable");
-        }
+        let mut t: MappingTracker = MappingTracker::new();
+        let mut ev = unmap("m-9", 1300, 1);
+        ev.source_correlation = "unpaired".to_string();
+        t.consume(&ev).unwrap();
+        assert_eq!(t.unpaired_count(), 1);
+        assert_eq!(t.unpaired_mapping_count(), 1);
+        let rows = t.metrics("window [0,1000)", false).unwrap();
+        let live = global(&rows, "live_observed_allocation_bytes");
+        assert!(!live.has_value);
+        assert_eq!(live.measurement, "unavailable");
+        assert!(!global(&rows, "open_mappings").has_value);
+        // No release invented: zero completed, never a phantom sample.
+        let done = global(&rows, "completed_lifetime_count");
+        assert!(done.has_value);
+        assert_eq!(done.value, 0);
+        assert_eq!(done.coverage, "partial");
+        // No map kind observed: allocation rows stay null with a reason.
+        let allocs = global(&rows, "successful_allocations");
+        assert!(!allocs.has_value);
+        assert_eq!(allocs.measurement, "unavailable");
     }
 
     #[test]
@@ -3357,8 +3313,8 @@ mod tests {
     #[test]
     fn unpaired_failure_counted() {
         // An explicit failed inner allocation with no mapping
-        // identity is one observed failure, not a silent drop;
-        // it opens no lifetime.
+        // identity is one observed failure, not a silent drop.
+        // Occupancy needs every mapping record paired.
         let mut t: MappingTracker = MappingTracker::new();
         let mut ev = map("lc-103", false, "", 0, 100, 1);
         ev.source_correlation = "unpaired".to_string();
@@ -3371,8 +3327,8 @@ mod tests {
         assert!(allocs.has_value);
         assert_eq!(allocs.value, 0);
         let opened = global(&rows, "open_mappings");
-        assert!(opened.has_value);
-        assert_eq!(opened.value, 0);
+        assert!(!opened.has_value);
+        assert_eq!(opened.coverage, "unavailable");
         assert!(!global(&rows, "completed_lifetime_count").has_value);
     }
 
@@ -3566,33 +3522,11 @@ mod tests {
     }
 
     #[test]
-    fn legacy_unpaired_copy_degrades_all_rows() {
-        // Default legacy mode: one unpaired copy degrades every
-        // mapping-row family coarsely.
-        let mut t: MappingTracker = MappingTracker::new();
-        t.consume(&attempt("op1", "dev1", 1)).unwrap();
-        let mut cp = copy("op1", "", "original_to_bounce", 1024, 2);
-        cp.source_correlation = "unpaired".to_string();
-        t.consume(&cp).unwrap();
-        t.consume(&map("op1", true, "m1", 4096, 5000, 3)).unwrap();
-        let rows = t.metrics("window [0,6000)", false).unwrap();
-        let live = global(&rows, "live_observed_allocation_bytes");
-        assert!(live.has_value);
-        assert_eq!(live.value, 4096);
-        assert_eq!(live.coverage, "partial");
-        assert_eq!(global(&rows, "successful_allocations").coverage, "partial");
-        let o2b = global(&rows, "copy_original_to_bounce_bytes");
-        assert_eq!(o2b.value, 1024);
-        assert_eq!(o2b.coverage, "partial");
-    }
-
-    #[test]
     fn split_unpaired_copy_preserves_mapping_coverage() {
-        // Split mode: copy-attribution-only uncertainty preserves
+        // Copy-attribution-only uncertainty preserves
         // proven occupancy with complete mapping coverage while
         // only copy and device-attribution rows degrade.
         let mut t: MappingTracker = MappingTracker::new();
-        t.set_relation_split(true);
         t.consume(&attempt("op1", "dev1", 1)).unwrap();
         let mut cp = copy("op1", "", "original_to_bounce", 1024, 2);
         cp.source_correlation = "unpaired".to_string();
@@ -3625,7 +3559,6 @@ mod tests {
     #[test]
     fn split_unpaired_sync_scoped_to_sync_row() {
         let mut t: MappingTracker = MappingTracker::new();
-        t.set_relation_split(true);
         t.consume(&attempt("op1", "dev1", 1)).unwrap();
         t.consume(&map("op1", true, "m1", 4096, 5000, 2)).unwrap();
         let mut sy = sync("op1", "m1", 1024, 3);
@@ -3650,7 +3583,6 @@ mod tests {
     #[test]
     fn split_unpaired_release_withholds_live_only() {
         let mut t: MappingTracker = MappingTracker::new();
-        t.set_relation_split(true);
         t.consume(&attempt("op1", "dev1", 1)).unwrap();
         t.consume(&map("op1", true, "m1", 4096, 5000, 2)).unwrap();
         t.consume(&copy("op1", "m1", "original_to_bounce", 512, 3))
@@ -3672,7 +3604,6 @@ mod tests {
     #[test]
     fn split_producer_copy_loss_scoped() {
         let mut t: MappingTracker = MappingTracker::new();
-        t.set_relation_split(true);
         t.consume(&attempt("op1", "dev1", 1)).unwrap();
         t.consume(&map("op1", true, "m1", 4096, 5000, 2)).unwrap();
         t.consume(&copy("op1", "m1", "original_to_bounce", 512, 3))
@@ -3695,7 +3626,6 @@ mod tests {
     #[test]
     fn split_producer_sync_loss_scoped() {
         let mut t: MappingTracker = MappingTracker::new();
-        t.set_relation_split(true);
         t.consume(&attempt("op1", "dev1", 1)).unwrap();
         t.consume(&map("op1", true, "m1", 4096, 5000, 2)).unwrap();
         t.consume(&sync("op1", "m1", 1024, 3)).unwrap();
@@ -3710,7 +3640,6 @@ mod tests {
     #[test]
     fn split_gap_correlation_hits_mapping_only() {
         let mut t: MappingTracker = MappingTracker::new();
-        t.set_relation_split(true);
         t.consume(&attempt("op1", "dev1", 1)).unwrap();
         t.consume(&map("op1", true, "m1", 4096, 5000, 2)).unwrap();
         t.consume(&copy("op1", "m1", "original_to_bounce", 512, 3))
@@ -3730,11 +3659,10 @@ mod tests {
 
     #[test]
     fn split_producer_detail_loss_degrades_copy_and_sync() {
-        // Split mode: producer-declared detail loss is shared
+        // Producer-declared detail loss is shared
         // across every family, so copy bytes and sync requests
         // degrade even though no attribution loss occurred.
         let mut t: MappingTracker = MappingTracker::new();
-        t.set_relation_split(true);
         t.consume(&attempt("op1", "dev1", 1)).unwrap();
         t.consume(&map("op1", true, "m1", 4096, 5000, 2)).unwrap();
         t.consume(&copy("op1", "m1", "original_to_bounce", 1024, 3))
@@ -3753,10 +3681,9 @@ mod tests {
 
     #[test]
     fn split_consumed_detail_gap_degrades_copy_and_sync() {
-        // Split mode: a consumed detail gap carries the same
+        // A consumed detail gap carries the same
         // shared loss as a producer declaration.
         let mut t: MappingTracker = MappingTracker::new();
-        t.set_relation_split(true);
         t.consume(&attempt("op1", "dev1", 1)).unwrap();
         t.consume(&map("op1", true, "m1", 4096, 5000, 2)).unwrap();
         t.consume(&copy("op1", "m1", "original_to_bounce", 1024, 3))
@@ -3775,11 +3702,10 @@ mod tests {
 
     #[test]
     fn split_unpaired_map_withholds_occupancy() {
-        // Split mode: an observed unpaired mapping invalidates
+        // An observed unpaired mapping invalidates
         // occupancy (mapping/release evidence incomplete) while
         // copy rows keep their scoped coverage.
         let mut t: MappingTracker = MappingTracker::new();
-        t.set_relation_split(true);
         t.consume(&attempt("op1", "dev1", 1)).unwrap();
         t.consume(&map("op1", true, "m1", 4096, 5000, 2)).unwrap();
         t.consume(&copy("op1", "m1", "original_to_bounce", 512, 3))

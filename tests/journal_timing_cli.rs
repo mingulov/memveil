@@ -191,7 +191,6 @@ fn verified_retained_rows_need_direct_wrapper_evidence_for_lifetime_widths() {
             .commit(&line, &ev.kind)
             .expect("account written line");
     }
-    session.has_integrity = true;
     session.integrity = stream.snapshot();
     session.has_commitment = true;
     session.commitment.version = "3".to_string();

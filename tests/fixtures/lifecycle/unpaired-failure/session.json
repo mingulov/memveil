@@ -139,7 +139,30 @@
       "loss_count": null,
       "scope": "correlated lifecycle events",
       "reason": "Authored fixture: failure carries no identity.",
-      "evidence_refs": []
+      "evidence_refs": [],
+      "relations": {
+        "mapping_release": {
+          "status": "partial",
+          "loss_count": null,
+          "scope": "correlated lifecycle events",
+          "reason": "Authored fixture: failure carries no identity.",
+          "evidence_refs": []
+        },
+        "copy_attribution": {
+          "status": "partial",
+          "loss_count": null,
+          "scope": "correlated lifecycle events",
+          "reason": "Authored fixture: failure carries no identity.",
+          "evidence_refs": []
+        },
+        "sync_attribution": {
+          "status": "partial",
+          "loss_count": null,
+          "scope": "correlated lifecycle events",
+          "reason": "Authored fixture: failure carries no identity.",
+          "evidence_refs": []
+        }
+      }
     },
     "baseline": {
       "status": "not_applicable",
@@ -155,6 +178,7 @@
     }
   },
   "stop": {
+    "checkpoint_failures": "0",
     "outcome": "partial",
     "reason": "fixture predates stop evidence",
     "budget_ms": "5000",

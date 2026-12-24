@@ -30,7 +30,27 @@
       "status": "unavailable",
       "loss_count": null,
       "scope": "region lifetimes",
-      "reason": "No region lifetime source."
+      "reason": "No region lifetime source.",
+      "relations": {
+        "mapping_release": {
+          "status": "unavailable",
+          "loss_count": null,
+          "scope": "region lifetimes",
+          "reason": "No region lifetime source."
+        },
+        "copy_attribution": {
+          "status": "unavailable",
+          "loss_count": null,
+          "scope": "region lifetimes",
+          "reason": "No region lifetime source."
+        },
+        "sync_attribution": {
+          "status": "unavailable",
+          "loss_count": null,
+          "scope": "region lifetimes",
+          "reason": "No region lifetime source."
+        }
+      }
     },
     "baseline": {
       "status": "unavailable",

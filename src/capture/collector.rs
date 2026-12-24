@@ -5224,7 +5224,6 @@ impl Collector {
                     }
                 }
             }
-            snapshot.has_integrity = true;
             snapshot.integrity = self.committed_stream.snapshot();
             if snapshot.integrity.events_bytes != writer.committed_len()
                 || snapshot.integrity.line_count != self.next_seq
@@ -6883,7 +6882,6 @@ impl Collector {
             empty_relation_under_loss(&mut health.sync_attribution, &kinds, detail);
         }
         out.q_correlation = self.registry.aggregate_of(&health);
-        out.has_corr_relations = true;
         out.q_corr_mapping = health.mapping_release;
         out.q_corr_copy = health.copy_attribution;
         out.q_corr_sync = health.sync_attribution;
@@ -8087,7 +8085,6 @@ impl Collector {
         }
         let assembled: Session = match self.assemble() {
             Ok(mut assembled) => {
-                assembled.has_integrity = true;
                 assembled.integrity = integrity;
                 if let Some(workload) = &self.workload {
                     assembled.workload_boundary = Some(workload.boundary());
@@ -9083,7 +9080,6 @@ impl Collector {
             out.q_correlation.scope = "attempt counting".to_string();
             out.q_correlation.reason =
                 "Attempt counting needs no cross-event correlation.".to_string();
-            out.has_corr_relations = true;
             out.q_corr_mapping = Channel {
                 status: "not_applicable".to_string(),
                 scope: CORR_SCOPE_MAPPING.to_string(),
@@ -9108,7 +9104,6 @@ impl Collector {
         out.q_baseline.scope = "attempt metrics".to_string();
         out.q_baseline.reason = "Attempt metrics need no baseline.".to_string();
         let stop = self.stop_evidence.clone();
-        out.stop.has_checkpoint_failures = true;
         out.stop.checkpoint_failures = self.checkpoint_failures;
         out.stop.outcome = stop.outcome.clone();
         out.stop.reason = stop.reason.clone();
@@ -11776,7 +11771,6 @@ pub(crate) mod script {
             return;
         }
         let s = parse_session(session.as_bytes()).expect("parse session");
-        assert!(s.has_integrity);
         assert_eq!(s.integrity.events_bytes, events.len() as u64);
         assert_eq!(s.integrity.events_sha256, sha256_hex(events.as_bytes()));
         let lines: Vec<&str> = events.lines().collect();
@@ -14352,7 +14346,6 @@ mod tests {
         c.session_id = "cap-900-4242".to_string();
         c.stop_reason = "duration".to_string();
         let mut session = c.assemble().expect("close");
-        session.has_integrity = true;
         session.integrity = c.committed_stream.snapshot();
         session.has_commitment = true;
         let text = crate::model::encode::encode_session(&session).expect("encodes");
@@ -16355,7 +16348,6 @@ mod tests {
             close: Some(heavy(TRAVERSAL_CLOSE_HANDLE)),
         });
         let mut session = collector.assemble().expect("assemble");
-        session.has_integrity = true;
         session.integrity = collector.committed_stream.snapshot();
         session.has_commitment = true;
         let encoded = encode_session(&session).expect("encode");
@@ -21757,7 +21749,6 @@ mod tests {
 
     fn without_zero_checkpoint_failures(session: &str) -> String {
         let parsed = parse_session(session.as_bytes()).expect("parse");
-        assert!(parsed.stop.has_checkpoint_failures);
         assert_eq!(parsed.stop.checkpoint_failures, 0);
         let field = r#""stop":{"checkpoint_failures":"0","#;
         assert!(session.contains(field));

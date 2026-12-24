@@ -134,7 +134,27 @@
       "status": "partial",
       "loss_count": "2",
       "scope": "optional cross-event correlation",
-      "reason": "Optional correlation marked partial with 2 lost."
+      "reason": "Optional correlation marked partial with 2 lost.",
+      "relations": {
+        "mapping_release": {
+          "status": "partial",
+          "loss_count": "2",
+          "scope": "optional cross-event correlation",
+          "reason": "Optional correlation marked partial with 2 lost."
+        },
+        "copy_attribution": {
+          "status": "partial",
+          "loss_count": "2",
+          "scope": "optional cross-event correlation",
+          "reason": "Optional correlation marked partial with 2 lost."
+        },
+        "sync_attribution": {
+          "status": "partial",
+          "loss_count": "2",
+          "scope": "optional cross-event correlation",
+          "reason": "Optional correlation marked partial with 2 lost."
+        }
+      }
     },
     "baseline": {
       "status": "not_applicable",
@@ -150,6 +170,7 @@
     }
   },
   "stop": {
+    "checkpoint_failures": "0",
     "outcome": "partial",
     "reason": "fixture predates stop evidence",
     "budget_ms": "5000",

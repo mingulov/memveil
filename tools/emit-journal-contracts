@@ -230,6 +230,8 @@ def main():
         for channel in ('baseline', 'terminal'):
             s['quality'][channel].update(status='unavailable', loss_count=None, scope='global journal ' + channel, reason='Request-only source; pre-window state and global closure are unproved.')
         s['quality']['correlation'].update(status='unavailable', loss_count=None, scope='region lifetimes', reason='No region lifetime source.')
+        for relation in s['quality']['correlation']['relations'].values():
+            relation.update({key: s['quality']['correlation'][key] for key in relation})
         s['quality']['detail'].update(scope='synthetic journal results', reason='Authored metadata; never a real-platform admission.')
         checkpoint = name in ('initial-checkpoint', 'open-checkpoint')
         if checkpoint:

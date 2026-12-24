@@ -28,7 +28,9 @@ class Uncertainty(unittest.TestCase):
         self.events = [json.loads(line) for line in (path / 'events.ndjson').read_text().splitlines()]
 
     def quality(self, channel, status='partial'):
-        self.session['quality'][channel].update(status=status, loss_count='1', reason='Producer evidence lost')
+        lost = self.session['quality'][channel]
+        for part in (lost, *lost.get('relations', {}).values()):
+            part.update(status=status, loss_count='1', reason='Producer evidence lost')
 
     def gap(self, channel, template):
         ev = copy.deepcopy(template)
@@ -222,31 +224,6 @@ class Uncertainty(unittest.TestCase):
         self.assertEqual(cp['value'], '1024')
         self.assertEqual(cp['coverage'], 'partial')
         self.incomplete(r)
-
-    def test_relations_legacy_copy_degrades_coarsely(self):
-        self.load('lifecycle/relations-legacy-copy')
-        r = self.report()
-        live = self.metric(r, 'live_observed_allocation_bytes')
-        self.assertEqual(live['value'], '0')
-        self.assertEqual(live['coverage'], 'partial')
-        self.assertEqual(
-            self.metric(r, 'successful_allocations')['coverage'],
-            'partial')
-        self.assertNotIn('relations', r['quality']['correlation'])
-        self.assertEqual(len(r['findings']), 1)
-        self.assertEqual(r['findings'][0]['code'], 'UNPAIRED_LIFECYCLE')
-
-    def test_relations_legacy_sync_degrades_coarsely(self):
-        self.load('lifecycle/relations-legacy-sync')
-        r = self.report()
-        self.assertEqual(
-            self.metric(r, 'sync_requests')['coverage'], 'partial')
-        self.assertEqual(
-            self.metric(r, 'live_observed_allocation_bytes')['coverage'],
-            'partial')
-        self.assertNotIn('relations', r['quality']['correlation'])
-        self.assertEqual(len(r['findings']), 1)
-        self.assertEqual(r['findings'][0]['code'], 'UNPAIRED_LIFECYCLE')
 
     def test_reordered_delivery_withholds_peak(self):
         self.load('lifecycle/reordered-peak')

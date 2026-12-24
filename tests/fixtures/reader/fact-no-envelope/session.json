@@ -126,7 +126,27 @@
       "status": "complete_for_scope",
       "loss_count": "0",
       "scope": "attempt counting",
-      "reason": "Attempt counting needs no cross-event correlation."
+      "reason": "Attempt counting needs no cross-event correlation.",
+      "relations": {
+        "mapping_release": {
+          "status": "complete_for_scope",
+          "loss_count": "0",
+          "scope": "attempt counting",
+          "reason": "Attempt counting needs no cross-event correlation."
+        },
+        "copy_attribution": {
+          "status": "complete_for_scope",
+          "loss_count": "0",
+          "scope": "attempt counting",
+          "reason": "Attempt counting needs no cross-event correlation."
+        },
+        "sync_attribution": {
+          "status": "complete_for_scope",
+          "loss_count": "0",
+          "scope": "attempt counting",
+          "reason": "Attempt counting needs no cross-event correlation."
+        }
+      }
     },
     "baseline": {
       "status": "not_applicable",
@@ -142,6 +162,7 @@
     }
   },
   "stop": {
+    "checkpoint_failures": "0",
     "outcome": "complete",
     "reason": "",
     "budget_ms": "5000",

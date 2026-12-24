@@ -41,7 +41,7 @@
 | --- | --- | --- | --- | --- |
 | detail | complete_for_scope | 0 | 3 bounce\_attempt events | Authored fixture: no loss. |
 | aggregate | unavailable | unknown | counter snapshots | No counter snapshots in this fixture. |
-| correlation | complete_for_scope | 0 | attempt counting | Attempt counting needs no cross-event correlation. |
+| correlation | complete_for_scope | 0 | correlated lifecycle events | all lifecycle events paired |
 | baseline | not_applicable | unknown | attempt metrics | Attempt metrics need no baseline. |
 | terminal | complete_for_scope | 0 | authored fixture finalization | Authored fixture: finalized. |
 
