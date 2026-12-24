@@ -88,6 +88,7 @@ holds.
 | Policy files 0.1.0 | Set `schema_version` to `0.2.0`. In `applies_to`, replace `"profile": "P"` with `"source_profiles": {"SOURCE": "P"}`, with one entry for each source that the policy requires or judges. See [policies](exposure-policy.md) |
 | Files for `--lc-object` and `--cp-object` built for an older version | Files built for this version |
 | The examples `examples/exposure/` and `examples/cleanup-050`, and two policies | `examples/policies/` has the ones that can give a result |
+| The scripts in `examples/ordinary-storage-io/` | `memveil shared -- COMMAND`, or `record` and a [read with `dd iflag=direct`](ordinary-io.md#virtio-and-swiotlb) |
 
 ### Unknown is now said as unknown
 

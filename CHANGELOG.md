@@ -106,6 +106,7 @@ Formats:
 
 Removed:
 
+- The example scripts in `examples/ordinary-storage-io/`.
 - `qualify`, `bind-profile` and receipts; a recording with the grade
   `local-auto` is refused.
 - `profile residence`, `profile cleanup`, the state residence lines and the
