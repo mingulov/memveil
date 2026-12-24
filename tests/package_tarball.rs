@@ -2496,7 +2496,7 @@ fn bare_env_record_passes_discovery() {
         .output()
         .expect("run record");
     let stderr = String::from_utf8_lossy(&out.stderr);
-    for missing in ["no bridge", "no object", "missing --object"] {
+    for missing in ["no object", "missing --object"] {
         assert!(!stderr.contains(missing), "{stderr}");
     }
     assert!(

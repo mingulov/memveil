@@ -216,7 +216,7 @@ pub fn top_usage() -> String {
         "   or: memveil top DIR --compare-at DURATION [--allow-partial]\n",
         "   or: memveil top --output DIR [--object PATH]\n",
         "       [--duration SEC] [--max-events-bytes N]\n",
-        "       [--bridge PATH] [--profile ID|PATH]\n",
+        "       [--profile ID|PATH]\n",
         "       [--profiles-dir DIR] [--capability IDS]\n",
         "       [--lc-object PATH] [--cp-object PATH]\n",
         "       [--journal-object PATH] [--journal-callers]\n",
@@ -283,9 +283,9 @@ pub fn top_usage() -> String {
         "                    instead of the short headlines block.\n",
         "\n",
         "artifact overrides (rarely needed):\n",
-        "Live collection resolves absent --bridge, --object,\n",
+        "Live collection resolves absent --object,\n",
         "--lc-object, and --cp-object paths as memveil record\n",
-        "does: embedded objects and the linked loader unless\n",
+        "does: embedded objects unless\n",
         "explicit paths name files.\n",
         "\n",
         "Example:\n",
@@ -424,7 +424,6 @@ fn is_live_flag(tok: &str) -> bool {
         tok,
         "--output"
             | "--object"
-            | "--bridge"
             | "--profile"
             | "--profiles-dir"
             | "--capability"
@@ -455,7 +454,6 @@ const TOP_VALUE_FLAGS: &[&str] = &[
     "--max-events-bytes",
     "--output",
     "--object",
-    "--bridge",
     "--profile",
     "--profiles-dir",
     "--capability",
@@ -480,7 +478,6 @@ const TOP_VALUE_FLAGS_OS: &[&[u8]] = &[
     b"--max-events-bytes",
     b"--output",
     b"--object",
-    b"--bridge",
     b"--profile",
     b"--profiles-dir",
     b"--capability",
@@ -737,7 +734,6 @@ fn is_live_flag_os(tok: &[u8]) -> bool {
         tok,
         b"--output"
             | b"--object"
-            | b"--bridge"
             | b"--profile"
             | b"--profiles-dir"
             | b"--capability"

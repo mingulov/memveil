@@ -62,7 +62,7 @@ not a confidential-guest signal.
 - Quality per channel (detail, aggregate, correlation,
   baseline, terminal) with loss counts and reasons.
 - Provenance: identity hashes of the admission inputs (BPF
-  object, bridge library, kernel BTF/config/image/build-id,
+  object, kernel BTF/config/image/build-id,
   tracepoint format), attach/detach timestamps, output
   filesystem type, guest-mode signals, and the kernel release as
   text, for example `7.0.0-1021-aws`. These identify the

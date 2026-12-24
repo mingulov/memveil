@@ -136,12 +136,6 @@ def guest_bpf_objects(repo):
                 repo, "build", "bpf", "swiotlb_copy.bpf.o")}
 
 
-def guest_bridge_input(repo):
-    """Bridge-path input for guest setup: the dev bridge fixture."""
-    return os.path.join(
-        repo, "build", "deps", "lmb", "lib", "libbpf_mojo.so.1")
-
-
 def topwalk_product_paths(repo):
     """(memveil, attempt object) for a topwalk leg."""
     return (os.path.join(repo, "build", "memveil"),
@@ -184,11 +178,6 @@ class Gate:
         # carry no consumer prerequisite.
         self.consume = None if sub in ("bundle", "faults") \
             else os.path.join(repo, "build", "vm", "mv_consume")
-        # The faults leg loads through the statically linked
-        # record loader, so it carries no bridge prerequisite
-        # either; every other leg keeps its bridge input.
-        self.bridge = None if sub == "faults" \
-            else guest_bridge_input(repo)
         resolved = guest_bpf_objects(repo)
         self.lc_obj = resolved["lc_obj"]
         self.cp_obj = resolved["cp_obj"]
@@ -210,7 +199,7 @@ class Gate:
         os.makedirs(work, exist_ok=True)
         os.makedirs(export, exist_ok=True)
         required = [path for path in
-                    (self.consume, self.bridge, self.lc_obj,
+                    (self.consume, self.lc_obj,
                      self.cp_obj, self.ko)
                     if path is not None]
         for path in required:
@@ -278,8 +267,7 @@ class Gate:
         from lifecycle_env import module_build_identity
         config_btf = module_build_identity()
         doc = {"release": release, "swiotlb_force": "swiotlb=force" in cmdline,
-               "config_sha": config_btf["config_sha"], "btf_sha": config_btf["btf_sha"],
-               "bridge_sha": sha_file(self.bridge)}
+               "config_sha": config_btf["config_sha"], "btf_sha": config_btf["btf_sha"]}
         if self.consume is not None:
             doc["consume_sha"] = sha_file(self.consume)
         doc.update({
@@ -1082,7 +1070,6 @@ def run_record3(gate):
          "--object", attempt_obj,
          "--lc-object", gate.lc_obj,
          "--cp-object", gate.cp_obj,
-         "--bridge", gate.bridge,
          "--profile", profile,
          "--capability",
          "attempt-trace,mapping-lifecycle,copy-actual"],
@@ -1326,7 +1313,6 @@ def run_topwalk(gate):
     cap = os.path.join(gate.work, "cap")
     live_txt = os.path.join(gate.work, "live.txt")
     live_err = os.path.join(gate.work, "live.err")
-    env = dict(os.environ, LMB_NATIVE_LIB=gate.bridge)
     writer = subprocess.Popen(
         ["timeout", "60", "bash", "-c",
          f"while true; do dd if=/dev/zero of={dev} bs=64k "
@@ -1339,7 +1325,6 @@ def run_topwalk(gate):
          "--object", attempt_obj,
          "--lc-object", gate.lc_obj,
          "--cp-object", gate.cp_obj,
-         "--bridge", gate.bridge,
          "--profile", profile,
          "--capability",
          "attempt-trace,mapping-lifecycle,copy-actual",
@@ -1347,7 +1332,6 @@ def run_topwalk(gate):
          "--interval", "1s"],
         stdout=open(live_txt, "w"),
         stderr=open(live_err, "w"),
-        env=env,
         start_new_session=True)
     try:
         rc = proc.wait(timeout=180)
@@ -1431,11 +1415,7 @@ def bundle_run_inputs(repo):
 
 
 def bundle_record_argv(bundle_bin, objects, profile, cap):
-    """Record argv for the bundle leg.
-
-    The statically linked loader runs without --bridge; the
-    bundle carries no bridge library in either mode.
-    """
+    """Record argv for the bundle leg."""
     return [bundle_bin, "record",
             "--duration", "150",
             "--output", cap,

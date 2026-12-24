@@ -40,8 +40,6 @@ LIFECYCLE_PROBE = os.path.join(
     REPO, "build", "bpf", "swiotlb_lifecycle.bpf.o")
 COPY_PROBE = os.path.join(REPO, "build", "bpf", "swiotlb_copy.bpf.o")
 CONSUMER = os.path.join(REPO, "build", "vm", "mv_consume")
-BRIDGE = os.path.join(
-    REPO, "build", "deps", "lmb", "lib", "libbpf_mojo.so.1")
 KERNEL_DIR = os.path.join(REPO, "tests", "kernel")
 ORACLE_KO = os.path.join(REPO, "build", "vm", "oracle", "memveil_dma_oracle.ko")
 BIN = os.path.join(REPO, "build", "memveil")

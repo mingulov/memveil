@@ -66,7 +66,7 @@ def identity(doc,sub=None):
     if sub=='faults':
         faults_identity(doc)
         return
-    required=('release','swiotlb_force','config_sha','btf_sha','bridge_sha',
+    required=('release','swiotlb_force','config_sha','btf_sha',
               'consume_sha','lc_sha','cp_sha','ko_sha')
     if sub=='bundle':
         # The bundle leg runs the packaged record, never the
@@ -358,7 +358,7 @@ def _overhead_common(doc, schema):
     artifacts = doc['artifacts']
     keys(artifacts, ('memveil_sha', 'attempt_sha', 'lc_sha',
                      'cp_sha', 'lc_test_sha', 'cp_test_sha',
-                     'bridge_sha', 'profile_sha', 'profile_id'))
+                     'profile_sha', 'profile_id'))
     for key, value in artifacts.items():
         if key == 'profile_id':
             if type(value) is not str or not value:

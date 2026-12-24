@@ -350,6 +350,30 @@ fn record_unknown_option_exits_two() {
 }
 
 #[test]
+fn the_removed_bridge_option_is_a_usage_error() {
+    let dir = std::env::temp_dir().join(format!("memveil-no-bridge-{}", std::process::id()));
+    let dir = dir.to_str().unwrap();
+    for (verb, extra) in [
+        ("record", vec!["--output", dir]),
+        ("top", vec!["--output", dir]),
+        ("doctor", vec![]),
+    ] {
+        for form in [vec!["--bridge", "x.so"], vec!["--bridge=x.so"]] {
+            let mut args = vec![verb];
+            args.extend(&extra);
+            args.extend(&form);
+            let out = run(&bin(), &args);
+            let err = String::from_utf8_lossy(&out.stderr);
+            assert_eq!(out.status.code(), Some(2), "{args:?}: {err}");
+            assert!(out.stdout.is_empty(), "{args:?}");
+            let want = format!("memveil {verb}: unknown option: {}\n", form[0]);
+            assert_eq!(err, want, "{args:?}");
+            assert!(!Path::new(dir).exists(), "{args:?}");
+        }
+    }
+}
+
+#[test]
 fn record_refusal_leaves_no_residue() {
     let tmp = std::env::temp_dir().join(format!("memveil-cli-test-{}", std::process::id()));
     let outdir = tmp.join("newdir");
@@ -532,7 +556,7 @@ Results are descriptive; a single pair is not a regression or safety verdict.
 "#;
     const RECORD_HELP: &str = r#"usage: memveil record --output DIR [--object PATH]
        [--duration SEC] [--max-events-bytes N] [--observe-after-ms N]
-       [--bridge PATH] [--profile ID|PATH]
+       [--profile ID|PATH]
        [--profiles-dir DIR] [--capability IDS]
        [--lc-object PATH] [--cp-object PATH]
        [--journal-object PATH] [--journal-callers]
@@ -599,8 +623,6 @@ The conversion journal is global and rejects --device.
 --strict exits 4 unless the record verdict is complete.
 
 artifact overrides (rarely needed):
---bridge only names a file whose hash the session
-keeps: the statically linked loader reads none.
 Without --object, --lc-object, or --cp-object, each
 channel loads its embedded object bytes; explicit
 paths win verbatim.
@@ -703,7 +725,7 @@ https://github.com/mingulov/memveil/blob/main/docs/support.md
    or: memveil top DIR --compare-at DURATION [--allow-partial]
    or: memveil top --output DIR [--object PATH]
        [--duration SEC] [--max-events-bytes N]
-       [--bridge PATH] [--profile ID|PATH]
+       [--profile ID|PATH]
        [--profiles-dir DIR] [--capability IDS]
        [--lc-object PATH] [--cp-object PATH]
        [--journal-object PATH] [--journal-callers]
@@ -770,9 +792,9 @@ Diagnostics go to stderr.
                     instead of the short headlines block.
 
 artifact overrides (rarely needed):
-Live collection resolves absent --bridge, --object,
+Live collection resolves absent --object,
 --lc-object, and --cp-object paths as memveil record
-does: embedded objects and the linked loader unless
+does: embedded objects unless
 explicit paths name files.
 
 Example:
@@ -799,7 +821,7 @@ https://github.com/mingulov/memveil/blob/main/docs/support.md
     const DOCTOR_HELP: &str = r#"usage: memveil doctor [--json] [--profiles-dir DIR]
        [--capability LIST] [--object PATH]
        [--lc-object PATH] [--cp-object PATH]
-       [--bridge PATH] [--profile ID|PATH]
+       [--profile ID|PATH]
        [--journal-object PATH] [--journal-callers]
        [--host-object PATH] [--host-profile ID|PATH]
        [--load-check]
@@ -813,7 +835,7 @@ capabilities are available, 3 when requested collection
 is unavailable or unknown, 2 on usage or internal errors.
 Profiles come from the package this program is in, else from
 inside the program, never from the caller's working directory.
-Passive by default: no BPF load, no bridge access;
+Passive by default: no BPF load;
 --load-check checks attempt, lifecycle and copy objects without attaching.
 DMA, buffers, object-lifetimes, journal and host objects stay load-unchecked.
 A ready census does not prove its optional direct-map traversal.
@@ -845,8 +867,6 @@ artifact overrides (rarely needed):
                     embedded).
   --cp-object PATH  copy channel object (default:
                     embedded).
-  --bridge PATH     accepted without effect: the loader is
-                    linked in.
   --profile ID|PATH shipped profile id, else a file (name
                     a file with a path: ./my-host.json).
   --journal-object PATH

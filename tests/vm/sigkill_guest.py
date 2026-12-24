@@ -31,7 +31,7 @@ from sigkill_verify import (SCENARIOS, MARKERS, RESERVE_BYTES,
                             validate_result)
 from capture_prefix import independent
 
-INPUT_KEYS = ('binary', 'object', 'bridge', 'profile', 'shim')
+INPUT_KEYS = ('binary', 'object', 'profile', 'shim')
 FAULT = {'readiness': 'none', 'checkpoint': 'checkpoint-2',
          'finalization': 'final-stop'}
 DURATIONS = {'readiness': '300', 'checkpoint': '180', 'finalization': '60'}
@@ -324,8 +324,6 @@ def collector_argv(config, capture, scenario):
            '--duration', DURATIONS[scenario], '--object', config['object'],
            '--profile', config['profile'],
            '--max-events-bytes', MAX_EVENTS_BYTES]
-    if config.get('bridge'):
-        argv += ['--bridge', config['bridge']]
     return argv
 
 

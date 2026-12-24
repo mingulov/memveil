@@ -177,10 +177,7 @@ fn record_report_top_live_chain() {
     }
     let work = workdir("live");
     let cap = work.join("cap");
-    // Leg 0: record a real 2 s capture. No --bridge: an empty
-    // bridge is the normal case for record (the loader links
-    // statically); the install journeys cover the
-    // explicit-bridge path.
+    // Leg 0: record a real 2 s capture.
     let record = run(&[
         "record",
         "--duration",

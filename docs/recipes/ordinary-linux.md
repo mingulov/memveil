@@ -32,8 +32,8 @@ with the same three channels and no oracle module, see
 - The frozen harness: `vng` 1.41, `qemu-system-x86_64`
   10.2.2, `/dev/kvm`, and passwordless sudo for the guest
   runner.
-- Artifacts from a single build: use one build's binary,
-  BPF objects, and bridge throughout. A rebuilt object
+- Artifacts from a single build: use one build's binary
+  and BPF objects throughout. A rebuilt object
   needs fresh evidence; building never earns collection
   qualification by itself.
 - The oracle module source in `tests/kernel` (module
@@ -109,8 +109,7 @@ source. From a checkout without packaging, build the
 bundle first (`python3 scripts/package-tarball.py --out
 dist`) and point `$ROOT` at the extracted bundle: the
 raw checkout keeps the binary at
-`target/release/memveil` with embedded objects and no
-bridge file. The
+`target/release/memveil` with embedded objects. The
 guest sees the host tree read-only, with private overlays
 for `/tmp`, `/dev`, `/proc`, `/sys`, and `/run`: all
 guest outputs below go under `/tmp/rec/`, which step 2
@@ -183,7 +182,6 @@ substitution step is needed.
            --object "$ROOT/bpf/swiotlb_attempt.bpf.o" \
            --lc-object "$ROOT/bpf/swiotlb_lifecycle.bpf.o" \
            --cp-object "$ROOT/bpf/swiotlb_copy.bpf.o" \
-           --bridge "$ROOT/bin/memveil" \
            --profile "$ROOT/profiles/linux-x86_64-7.0-reference.json" \
            --capability attempt-trace,mapping-lifecycle,copy-actual \
            >/tmp/rec/record.out 2>/tmp/rec/record.err &
@@ -451,7 +449,7 @@ mode; their rows render unavailable with reasons.
 ## Evidence
 
 Record the kernel image/config/BTF/format/build-id bytes,
-the binary/BPF/bridge/profile hashes, the oracle module
+the binary/BPF/profile hashes, the oracle module
 source hash and scenario parameters, the workload, the
 command, expected and actual results, losses, cleanup, and
 artifact hashes. Distinguish PASS, FAIL, BLOCKED, SKIPPED,

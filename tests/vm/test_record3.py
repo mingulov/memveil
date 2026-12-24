@@ -4,7 +4,7 @@
 
 SUPERSEDED by tests/vm/test_battery.py case `record3`
 (battery port: the sealed-candidate record runs directly
-under the bound reference profile with no bridge); kept
+under the bound reference profile); kept
 until the reviewed removal step.
 
 Boots the guest, runs the real `memveil record` with the
@@ -27,7 +27,7 @@ from consume import parse_oracle_log
 from evidence_retention import (expected_from_verified,
                                 retain_failure)
 import gate_kernel  # noqa: E402
-from lifecycle_env import (BRIDGE, COPY_PROBE, LIFECYCLE_PROBE,
+from lifecycle_env import (COPY_PROBE, LIFECYCLE_PROBE,
                            ensure_oracle_module,
                            require_lifecycle_env)
 from test_attempt_capture import evidence
@@ -343,7 +343,7 @@ def check_record3_witness(ops_log, events, tag, per_op):
 
 def test_record3_three_channel_capture():
     require_lifecycle_env(LIFECYCLE_PROBE, COPY_PROBE,
-                          ATTEMPT_PROBE, BRIDGE,
+                          ATTEMPT_PROBE,
                           retired_to="the battery record3 case")
     ensure_oracle_module()
     _mint_profile()

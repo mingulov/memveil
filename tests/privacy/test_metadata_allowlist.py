@@ -7,8 +7,7 @@ payload/key/address/cmdline/environment property; the eBPF
 probes read only their frozen per-file kernel sites (checked
 probe reads plus one map-slot volatile load) with no
 user-memory, skb, debug, or perf-output helper; Rust reads
-only allowlisted environment names (LMB_NATIVE_LIB read
-then ignored for artifact selection, MEMVEIL_SIGBLK for the
+only allowlisted environment names (MEMVEIL_SIGBLK for the
 signal guard, SUDO_UID and SUDO_GID ownership-only for sudo
 capture hand-back, never persisted or attested, plus the
 MEMVEIL_* test-child coordination namespace) and no /proc
@@ -60,7 +59,7 @@ FORBIDDEN_PROPS = {
 # data source beyond the journal channel, and never export
 # addresses, frames, or task names.
 ALLOWED_FLAGS = {
-    "--allow-partial", "--bridge", "--capability", "--cp-object",
+    "--allow-partial", "--capability", "--cp-object",
     "--device", "--duration", "--format", "--full", "--help",
     "--interval", "--json", "--lc-object", "--load-check",
     "--long-lived-after", "--max-events-bytes", "--max-line-bytes",
@@ -99,11 +98,10 @@ ALLOWED_FLAGS = {
 # and to open the capture of --since with that user's rights only.
 # PATH: `shared` looks its command up there and names no result;
 # `doctor` looks whether it finds this program there.
-# LMB_NATIVE_LIB is read then ignored (the statically linked
-# loader takes no environment-selected bridge); MEMVEIL_SIGBLK
+# MEMVEIL_SIGBLK
 # arms the signal guard; MEMVEIL_* is otherwise the
 # test-child coordination namespace.
-ALLOWED_ENV = {"LMB_NATIVE_LIB", "MEMVEIL_SIGBLK", "PATH", "SUDO_UID", "SUDO_GID"}
+ALLOWED_ENV = {"MEMVEIL_SIGBLK", "PATH", "SUDO_UID", "SUDO_GID"}
 
 FORBIDDEN_BPF = (
     "bpf_probe_read_user", "bpf_probe_read_compat",
@@ -141,11 +139,11 @@ def self_check_extractor():
     # Every read spelling must be audited: a forbidden name
     # in any form has to surface here otherwise env-frozen
     # below would pass it silently.
-    direct = ('let a = std::env::var("LMB_NATIVE_LIB");\n'
+    direct = ('let a = std::env::var("MEMVEIL_DIRECT");\n'
               'let b = env::var("FORBIDDEN_DIRECT");\n'
               'let c = std::env::var_os("FORBIDDEN_OS");')
     check("env-pattern-direct",
-          env_names_in(direct) == {"LMB_NATIVE_LIB", "FORBIDDEN_DIRECT",
+          env_names_in(direct) == {"MEMVEIL_DIRECT", "FORBIDDEN_DIRECT",
                                    "FORBIDDEN_OS"},
           sorted(env_names_in(direct)))
     indirect = ('const SENTINEL: &str = "MEMVEIL_SIGBLK";\n'

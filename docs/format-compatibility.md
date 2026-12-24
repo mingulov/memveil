@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 # Format compatibility
 
-Product versions, BPF wire versions, native bridge ABI versions and each
+Product versions, BPF wire versions and each
 external schema family are independent. The current exact contracts are:
 
 | Family | Accepted input | Current output |

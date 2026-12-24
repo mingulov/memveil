@@ -26,7 +26,6 @@ import pytest
 
 REPO = Path(__file__).resolve().parent.parent.parent
 MEMVEIL = REPO / "build" / "memveil"
-BRIDGE = REPO / "build" / "deps" / "lmb" / "lib" / "libbpf_mojo.so.1"
 PROD_OBJ = REPO / "build" / "bpf" / "swiotlb_attempt.bpf.o"
 SAT_OBJ = REPO / "build" / "bpf" / "swiotlb_attempt-test.bpf.o"
 GUEST_FLOW = REPO / "tests" / "vm" / "guest_flow.py"
@@ -110,7 +109,7 @@ def run_guest(mode, profile, obj, duration):
         f"--rwdir=/tmp/export={export}",
         "--exec",
         f"python3 {GUEST_FLOW} {mode} {work} /tmp/export {REPO}"
-        f" {profile} {obj} {BRIDGE} {duration}",
+        f" {profile} {obj} {duration}",
     ]
     from vm_process import run_owned_guest
     proc = run_owned_guest(cmd, timeout=900)
@@ -274,12 +273,11 @@ def check_provenance(session, release):
     assert len(bid) >= 16, bid
     for key in (
         "object.sha256", "config.sha256", "btf.sha256",
-        "format.sha256", "image.sha256", "bridge.sha256",
+        "format.sha256", "image.sha256",
     ):
         val = evidence(session, key)
         assert re.fullmatch(r"[0-9a-f]{64}", val or ""), (key, val)
     assert evidence(session, "config.src") in ("gz", "file")
-    assert evidence(session, "bridge.abi") == "abi-v1 (required)"
     fstype = evidence(session, "output.fs")
     assert fstype and not fstype.startswith("unavailable"), fstype
     ring = evidence(session, "ring.bytes")

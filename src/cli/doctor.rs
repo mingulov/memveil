@@ -89,7 +89,6 @@ const DOCTOR_VALUE_FLAGS: &[&str] = &[
     "--object",
     "--lc-object",
     "--cp-object",
-    "--bridge",
     "--profile",
     "--journal-object",
     "--host-object",
@@ -102,7 +101,6 @@ const DOCTOR_VALUE_FLAGS_OS: &[&[u8]] = &[
     b"--object",
     b"--lc-object",
     b"--cp-object",
-    b"--bridge",
     b"--profile",
     b"--journal-object",
     b"--host-object",
@@ -118,7 +116,7 @@ pub fn doctor_usage() -> String {
         "usage: memveil doctor [--json] [--profiles-dir DIR]\n",
         "       [--capability LIST] [--object PATH]\n",
         "       [--lc-object PATH] [--cp-object PATH]\n",
-        "       [--bridge PATH] [--profile ID|PATH]\n",
+        "       [--profile ID|PATH]\n",
         "       [--journal-object PATH] [--journal-callers]\n",
         "       [--host-object PATH] [--host-profile ID|PATH]\n",
         "       [--load-check]\n",
@@ -132,7 +130,7 @@ pub fn doctor_usage() -> String {
         "is unavailable or unknown, 2 on usage or internal errors.\n",
         "Profiles come from the package this program is in, else from\n",
         "inside the program, never from the caller's working directory.\n",
-        "Passive by default: no BPF load, no bridge access;\n",
+        "Passive by default: no BPF load;\n",
         "--load-check checks attempt, lifecycle and copy objects without attaching.\n",
         "DMA, buffers, object-lifetimes, journal and host objects stay load-unchecked.\n",
         "A ready census does not prove its optional direct-map traversal.\n",
@@ -164,8 +162,6 @@ pub fn doctor_usage() -> String {
         "                    embedded).\n",
         "  --cp-object PATH  copy channel object (default:\n",
         "                    embedded).\n",
-        "  --bridge PATH     accepted without effect: the loader is\n",
-        "                    linked in.\n",
         "  --profile ID|PATH shipped profile id, else a file (name\n",
         "                    a file with a path: ./my-host.json).\n",
         "  --journal-object PATH\n",
@@ -430,10 +426,6 @@ pub struct DoctorOptions {
     pub lc_object: String,
     /// Copy channel object override.
     pub cp_object: String,
-    /// Bridge library override.
-    pub bridge: String,
-    /// True when --bridge was passed.
-    pub has_bridge: bool,
     /// Explicit profile id or path: the journal document for
     /// the journal row, and the ordinary explicit profile for
     /// the ordinary rows and the whole-set verdict, like record.
@@ -465,8 +457,6 @@ impl Default for DoctorOptions {
             object: String::new(),
             lc_object: String::new(),
             cp_object: String::new(),
-            bridge: String::new(),
-            has_bridge: false,
             profile: String::new(),
             has_profile: false,
             journal_object: String::new(),
@@ -1493,7 +1483,7 @@ fn decide_doctor_whole(
 
 /// Judge every requested capability through record admission.
 ///
-/// Passive: no BPF load, no attach, no bridge access. Each of the three
+/// Passive: no BPF load, no attach. Each of the three
 /// record capabilities runs `decide_record` over its own set for its
 /// display row, and the verdict judges the requested set through one
 /// more call; conversion-observe has no record channel and the
@@ -1512,8 +1502,6 @@ fn decide_doctor_whole(
 /// from the same reader; error reports keep them empty. Observed
 /// facts append `preflight ...` notes after the existing ones, so
 /// the JSON keeps its schema and empty facts render nothing.
-///
-/// The loader links statically, so the bridge override has no effect.
 /// Census traversal readiness lines (passive): input
 /// resolvability plus the lockdown hard block. Display only:
 /// unreadiness degrades the traversal row at capture time,
@@ -2291,8 +2279,6 @@ fn assess_doctor_inner(
             target_for_cap[i] = targets.len() as i64;
             targets.push(target);
         }
-        // The loader links statically, so loads never depend on a
-        // bridge file.
         let results: Vec<LoadResult> = if targets.is_empty() {
             Vec::new()
         } else {
@@ -3066,8 +3052,7 @@ pub fn render_doctor_text2(rep: &DoctorReport2) -> String {
 /// `root` is the evidence root ("" for the live host) and
 /// `profiles_dir` holds `manifest.txt`. Wrapper over the
 /// admission-judging pipeline with discovery for every object and
-/// capabilities `all`. Doctor is bridge-independent: it never
-/// discovers, opens, or hashes the bridge or any
+/// capabilities `all`. It opens no
 /// environment-selected stream. The report goes to stdout;
 /// failures go to stderr with exit 2.
 pub fn run_doctor_with(root: &str, profiles_dir: &str, as_json: bool) -> i64 {
@@ -3090,7 +3075,7 @@ pub fn run_doctor_with(root: &str, profiles_dir: &str, as_json: bool) -> i64 {
 /// matching record; a present but malformed tree keeps the
 /// loader diagnostic with exit 2. Otherwise the report goes to
 /// stdout with exit 0 when the requested set is ready and 3 when
-/// it is unavailable. No run touches the bridge.
+/// it is unavailable.
 pub fn run_doctor_opts(opts: &DoctorOptions) -> i64 {
     let ask = parse_requested_caps(&opts.capabilities);
     if !ask.ok {
@@ -3197,8 +3182,6 @@ pub fn run_doctor(args: &[String]) -> i64 {
     let mut object = String::new();
     let mut lc_object = String::new();
     let mut cp_object = String::new();
-    let mut bridge = String::new();
-    let mut has_bridge = false;
     let mut profile = String::new();
     let mut has_profile = false;
     let mut journal_object = String::new();
@@ -3252,13 +3235,6 @@ pub fn run_doctor(args: &[String]) -> i64 {
                 return doctor_failed("--cp-object needs a value");
             }
             cp_object = args[i + 1].clone();
-            i += 2;
-        } else if tok == "--bridge" {
-            if i + 1 >= args.len() || args[i + 1].is_empty() {
-                return doctor_failed("--bridge needs a value");
-            }
-            bridge = args[i + 1].clone();
-            has_bridge = true;
             i += 2;
         } else if tok == "--profile" {
             if i + 1 >= args.len() || args[i + 1].is_empty() {
@@ -3319,8 +3295,6 @@ pub fn run_doctor(args: &[String]) -> i64 {
         object,
         lc_object,
         cp_object,
-        bridge,
-        has_bridge,
         profile,
         has_profile,
         journal_object,
@@ -3376,8 +3350,6 @@ fn parse_doctor_args_os(args: &[OsString]) -> Result<DoctorOptions, OsDoctorFail
     let mut object = String::new();
     let mut lc_object = String::new();
     let mut cp_object = String::new();
-    let mut bridge = String::new();
-    let mut has_bridge = false;
     let mut profile = String::new();
     let mut has_profile = false;
     let mut journal_object = String::new();
@@ -3441,13 +3413,6 @@ fn parse_doctor_args_os(args: &[OsString]) -> Result<DoctorOptions, OsDoctorFail
                 ));
             }
             cp_object = args[i + 1].to_str().unwrap_or(UNREADABLE_PATH).to_string();
-            i += 2;
-        } else if tok == b"--bridge" {
-            if i + 1 >= args.len() || args[i + 1].is_empty() {
-                return Err(OsDoctorFail::Message("--bridge needs a value".to_string()));
-            }
-            bridge = args[i + 1].to_str().unwrap_or(UNREADABLE_PATH).to_string();
-            has_bridge = true;
             i += 2;
         } else if tok == b"--profile" {
             if i + 1 >= args.len() || args[i + 1].is_empty() {
@@ -3523,8 +3488,6 @@ fn parse_doctor_args_os(args: &[OsString]) -> Result<DoctorOptions, OsDoctorFail
         object,
         lc_object,
         cp_object,
-        bridge,
-        has_bridge,
         profile,
         has_profile,
         journal_object,
@@ -3627,8 +3590,6 @@ mod tests {
             object: obj.to_string(),
             lc_object: lc.to_string(),
             cp_object: cp.to_string(),
-            bridge: String::new(),
-            has_bridge: false,
             profile: String::new(),
             has_profile: false,
             journal_object: String::new(),
@@ -7104,7 +7065,6 @@ mod tests {
             b"--object=o.o".as_slice(),
             b"--lc-object=lc.o".as_slice(),
             b"--cp-object=cp.o".as_slice(),
-            b"--bridge=br.so".as_slice(),
         ]))
         .expect("eq forms parse");
         assert_eq!(opts.profiles_dir, "qd");
@@ -7112,8 +7072,6 @@ mod tests {
         assert_eq!(opts.object, "o.o");
         assert_eq!(opts.lc_object, "lc.o");
         assert_eq!(opts.cp_object, "cp.o");
-        assert_eq!(opts.bridge, "br.so");
-        assert!(opts.has_bridge);
         let opts = super::parse_doctor_args_os(&os(&[
             b"--capability=conversion-journal".as_slice(),
             b"--profile=PROF".as_slice(),
@@ -7259,15 +7217,6 @@ mod tests {
         ]))
         .expect("cp routes");
         assert_eq!(opts.cp_object, "\0");
-        let opts = super::parse_doctor_args_os(&os(&[
-            b"--bridge".as_slice(),
-            b"\xff".as_slice(),
-            b"--profiles-dir".as_slice(),
-            profiles_dir().as_bytes(),
-        ]))
-        .expect("bridge routes");
-        assert_eq!(opts.bridge, "\0");
-        assert!(opts.has_bridge);
         let opts =
             super::parse_doctor_args_os(&os(&[b"--profiles-dir".as_slice(), b"\xff".as_slice()]))
                 .expect("profiles dir routes");

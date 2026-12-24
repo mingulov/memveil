@@ -74,8 +74,7 @@ def main():
     for case in cases:
         target = case if os.path.isabs(case) else os.path.join(tmp, case)
         p = subprocess.run([BIN, "record", "--output", target,
-                            "--object", ELF, "--bridge",
-                            os.path.join(tmp, "nolib.so")],
+                            "--object", ELF],
                            capture_output=True, text=True, cwd=tmp)
         name = case.replace(os.sep, "_")
         check("refuse-%s" % name, p.returncode in (2, 3),

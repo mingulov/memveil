@@ -104,7 +104,7 @@ def identity(config):
     return dict(kernel_config_sha256=observed, config_status=status, kernel=release,
                 boot_id=Path('/proc/sys/kernel/random/boot_id').read_text().strip(),
                 btf_sha256=btf, modules_manifest_sha256=observed_mods,
-                inputs={key: digest(config[key]) for key in ('binary', 'object', 'bridge', 'profile', 'shim')})
+                inputs={key: digest(config[key]) for key in ('binary', 'object', 'profile', 'shim')})
 
 
 def wait_marker(child, marker, deadline):
@@ -234,7 +234,7 @@ def main():
         env = dict(os.environ, LD_PRELOAD=config['shim'], MV_CAPTURE_FAULT=mode, MV_FAULT_MARKER=str(marker))
         env.pop('MEMVEIL_TEST_NO_BPF', None)
         argv = [config['binary'], 'record', '--output', str(capture), '--duration', '60',
-                '--object', config['object'], '--bridge', config['bridge'], '--profile', config['profile']]
+                '--object', config['object'], '--profile', config['profile']]
         with (export / 'record.stderr').open('wb') as err:
             child = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=err, env=env)
             if scenario in ('readiness', 'checkpoint'):

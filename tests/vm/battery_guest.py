@@ -13,7 +13,7 @@ battery case: the consumer legs (matrix/copy/canonical/
 saturation/stop/skipsync) drive the test-only Rust consumer
 with digest-pinned candidate objects, while the record
 legs (faults/record3) run the sealed candidate record
-directly with the bound reference profile and no bridge.
+directly with the bound reference profile.
 
 Exit 0 means the choreography completed (the host judges
 every case from the exports and never trusts guest
@@ -884,8 +884,7 @@ def run_skipsync(gate):
 def record_argv(gate, duration, caps, cap, objects=None):
     """Record argv for the staged release binary.
 
-    The statically linked loader runs without --bridge and
-    loads its embedded objects; the bound reference profile
+    The program loads its embedded objects; the bound reference profile
     admits the channels through live-interface verification.
     Only fault-injection negatives pass objects: explicit
     object paths win verbatim over the embedded bytes, so a

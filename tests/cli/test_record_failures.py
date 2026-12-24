@@ -33,13 +33,9 @@ SHIM = os.path.join(REPO, "build", "shim", "mvshim.so")
 # files they prefer retired with the C/Mojo tree; the committed
 # fixtures preserve the comparison (the refusal under test roots
 # at tracefs probing either way).
-BRIDGE = os.path.join(REPO, "build", "deps", "lmb", "lib",
-                      "libbpf_mojo.so.1")
 ATTEMPT_O = os.path.join(REPO, "build", "bpf",
                          "swiotlb_attempt.bpf.o")
 ELF = os.path.join(REPO, "tests", "fixtures", "elf", "ok.o")
-if not os.path.isfile(BRIDGE):
-    BRIDGE = ELF
 if not os.path.isfile(ATTEMPT_O):
     ATTEMPT_O = ELF
 ATTEMPTS = os.path.join(REPO, "tests", "fixtures", "attempts")
@@ -106,8 +102,7 @@ def main():
     for i in range(100):
         out = os.path.join(cyc, "cap-%d" % i)
         p = subprocess.run(
-            [BIN, "record", "--output", out, "--object", ELF,
-             "--bridge", os.path.join(cyc, "nolib.so")],
+            [BIN, "record", "--output", out, "--object", ELF],
             capture_output=True, text=True)
         if p.returncode not in (2, 3) or os.path.exists(out):
             check("cycle-%d" % i, False, "exit %d residue %s"
@@ -126,8 +121,7 @@ def main():
     for i in range(20):
         out = os.path.join(sigdir, "cap-%d" % i)
         child = subprocess.Popen(
-            [BIN, "record", "--output", out, "--object", ELF,
-             "--bridge", os.path.join(sigdir, "nolib.so")],
+            [BIN, "record", "--output", out, "--object", ELF],
             stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         time.sleep(rng.random() * 0.01)
         child.send_signal(rng.choice([signal.SIGINT, signal.SIGTERM]))
@@ -151,7 +145,6 @@ def main():
     fd = tempfile.mkdtemp(prefix="mvstderr")
     decoy = os.path.join(fd, "decoy.log")
     env = dict(os.environ)
-    env.pop("LMB_NATIVE_LIB", None)
     env["LD_PRELOAD"] = _preload(SHIM)
     env["MVSHIM"] = "stderr_decoy:%s" % decoy
     p = subprocess.run(
@@ -172,20 +165,18 @@ def main():
     # a root must exist, and the base refusal must depend
     # on the root probe (lockdown and config refusals fire
     # before it, so they would compare equal either way).
-    for path, name in ((BRIDGE, "bridge"), (ATTEMPT_O, "object")):
-        if not os.path.isfile(path):
-            print("FAIL record-failures: missing %s %s "
-                  "(run cargo build --release first)" % (name, path))
-            sys.exit(1)
+    if not os.path.isfile(ATTEMPT_O):
+        print("FAIL record-failures: missing object %s "
+              "(run cargo build --release first)" % ATTEMPT_O)
+        sys.exit(1)
     roots = ["/sys/kernel/debug/tracing", "/sys/kernel/tracing"]
     check("eaccess-root-present",
           any(os.path.exists(r) for r in roots),
           "no tracefs root on this host")
     gd = tempfile.mkdtemp(prefix="mveaccess")
     gate_env = dict(os.environ)
-    gate_env.pop("LMB_NATIVE_LIB", None)
     gate_argv = [BIN, "record", "--output", os.path.join(gd, "cap"),
-                 "--object", ATTEMPT_O, "--bridge", BRIDGE]
+                 "--object", ATTEMPT_O]
     base = subprocess.run(gate_argv, capture_output=True, text=True,
                           env=gate_env)
     check("eaccess-base-exit", base.returncode == 3,

@@ -103,7 +103,7 @@ LEG_ERROR_CODES = frozenset((
     "lab-never-ready", "lab-exit",
     "missing-memveil", "missing-attempt-obj",
     "missing-lc-obj", "missing-cp-obj",
-    "missing-bridge", "missing-profile",
+    "missing-profile",
     "record-not-ready", "sigterm-failed",
     "record-would-not-die", "unknown-mode",
     "bpf-unsettled", "unexpected",
@@ -413,8 +413,7 @@ def start_product(ctx, gate, tag, capabilities):
             ("missing-attempt-obj", ctx["attempt_obj"]),
             ("missing-profile", ctx["profile"]),
             ("missing-lc-obj", ctx["lc_obj"]),
-            ("missing-cp-obj", ctx["cp_obj"]),
-            ("missing-bridge", ctx["bridge"])):
+            ("missing-cp-obj", ctx["cp_obj"])):
         if not os.path.isfile(path):
             raise LegError(code, detail="missing %s" % path)
     proc = spawn(
@@ -424,7 +423,6 @@ def start_product(ctx, gate, tag, capabilities):
          "--object", ctx["attempt_obj"],
          "--lc-object", ctx["lc_obj"],
          "--cp-object", ctx["cp_obj"],
-         "--bridge", ctx["bridge"],
          "--profile", ctx["profile"],
          "--capability", ",".join(capabilities)],
         stderr_path=errpath,
@@ -764,7 +762,6 @@ def build_ctx(gate, iface, dev):
         "cp_obj": gate.cp_obj,
         "lc_test_obj": gate.lc_test_obj,
         "cp_test_obj": gate.cp_test_obj,
-        "bridge": gate.bridge,
         "profile": os.path.join(repo, "build", "vm",
                                 "gate-profile.json"),
         "gateway": GATEWAY,
@@ -782,7 +779,6 @@ def record_artifacts(ctx):
         "cp_sha": sha_file(ctx["cp_obj"]),
         "lc_test_sha": sha_file(ctx["lc_test_obj"]),
         "cp_test_sha": sha_file(ctx["cp_test_obj"]),
-        "bridge_sha": sha_file(ctx["bridge"]),
         "profile_sha": sha_file(ctx["profile"]),
         "profile_id": profile_id(ctx["profile"]),
     }
@@ -842,7 +838,7 @@ def run_overhead(gate):
     iface, dev = setup_fixture(gate)
     ctx = build_ctx(gate, iface, dev)
     for key in ("memveil", "attempt_obj", "lc_obj", "cp_obj",
-                "lc_test_obj", "cp_test_obj", "bridge", "profile"):
+                "lc_test_obj", "cp_test_obj", "profile"):
         if not os.path.isfile(ctx[key]):
             fail("missing %s" % ctx[key])
     fixture = {
@@ -895,7 +891,7 @@ def run_overhead_probe(gate):
     iface, dev = setup_fixture(gate)
     ctx = build_ctx(gate, iface, dev)
     for key in ("memveil", "attempt_obj", "lc_obj", "cp_obj",
-                "bridge", "profile"):
+                "profile"):
         if not os.path.isfile(ctx[key]):
             fail("missing %s" % ctx[key])
     fixture = {

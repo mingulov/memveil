@@ -8,7 +8,7 @@ does not authenticate a capture against an actor who can rewrite its digest.
 
 Checkpoint recovery and finalization reserves are implemented. See the
 [current release limitations](release-notes.md#known-issues). Versions are
-independent of the product, BPF wire and bridge ABI; see
+independent of the product and the BPF wire; see
 [format compatibility](format-compatibility.md).
 
 ## Committed-byte record

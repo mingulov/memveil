@@ -17,7 +17,7 @@ DEFERRED = [
     {"suite": "perf-workload",
      "reason": "sealed candidate carries no retired "
                "perf-workload guest inputs (mv_consume "
-               "consumer, libbpf_mojo bridge, oracle ko)",
+               "consumer, oracle ko)",
      "nodes": []},
 ]
 

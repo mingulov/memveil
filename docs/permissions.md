@@ -19,8 +19,8 @@ from individual sources. See [requirements](support.md#requirements).
 | `record` | root for BPF tracing. Selected snapshots can run without root | creates the capture directory and reads the selected sources |
 
 `record` loads the embedded BPF objects with the
-statically linked loader: explicit `--bridge`/`--object`
-win verbatim. `--profile`
+statically linked loader: an explicit `--object`
+wins verbatim. `--profile`
 optionally pins one semantic profile.
 Profiles resolve from the executable location
 (`<root>/bin/memveil` reads `<root>/profiles`), never from the
@@ -54,11 +54,11 @@ directory must not exist, and a refused run creates nothing.
 ## Running under sudo
 
 No environment setup is needed: the embedded objects and
-the linked loader run, so plain `sudo` works. `--bridge`
-and `--object` are optional overrides for non-embedded
-artifacts:
+the linked loader run, so plain `sudo` works. `--object`
+is an optional override for a non-embedded
+artifact:
 
-    sudo ./bin/memveil record --bridge /path/to/bridge-file \
+    sudo ./bin/memveil record \
         --object /path/to/swiotlb_attempt.bpf.o --output /tmp/cap1
 
 ## Refusal catalog
@@ -88,7 +88,7 @@ earlier refusal:
 7. Binding: `binding failed: ...` (an unparseable bindings
    note is not a refusal: it proceeds as an unbound
    partial, since no identity check could have run).
-8. Live collection: bridge load, offset-table install,
+8. Live collection: load, offset-table install,
    attach, and privilege failures surface as sanitized
    diagnostics once every gate above passes.
 

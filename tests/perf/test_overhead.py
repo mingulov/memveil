@@ -116,7 +116,7 @@ def ledger(legs=None):
             "memveil_sha": "0" * 64, "attempt_sha": "1" * 64,
             "lc_sha": "2" * 64, "cp_sha": "3" * 64,
             "lc_test_sha": "4" * 64, "cp_test_sha": "5" * 64,
-            "bridge_sha": "6" * 64, "profile_sha": "7" * 64,
+            "profile_sha": "7" * 64,
             "profile_id": PROFILE,
         },
         "workload": {"gateway": "10.0.3.2",

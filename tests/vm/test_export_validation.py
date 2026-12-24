@@ -50,7 +50,7 @@ def test_untyped_attempt_metadata_refused(tmp_path):
 
 def test_saturation_identity_seals_selected_loaded_objects(tmp_path):
     paths={}
-    for name in ['bridge','consume','lc_obj','cp_obj','lc_test_obj','cp_test_obj','ko']:
+    for name in ['consume','lc_obj','cp_obj','lc_test_obj','cp_test_obj','ko']:
         p=tmp_path/name;p.write_text('independently distinct '+name);paths[name]=str(p)
     gate=SimpleNamespace(**paths,sub='saturation')
     real_open=builtins.open
@@ -197,7 +197,7 @@ def test_escaped_equivalent_json_keys_are_duplicates(tmp_path):
 
 @pytest.mark.parametrize('name,sub,doc,key',[
     ('identity.json','oracle',dict(release='7.0.9',swiotlb_force=True,
-        **{key:'a'*64 for key in ('config_sha','btf_sha','bridge_sha','consume_sha','lc_sha','cp_sha','ko_sha')}),'release'),
+        **{key:'a'*64 for key in ('config_sha','btf_sha','consume_sha','lc_sha','cp_sha','ko_sha')}),'release'),
     ('ledger.json','stop',[dict(cycle=0,mode='quiet',lc_exit=0,cp_exit=0)],'cycle'),
     ('inventory.json','cleanup',dict(
         baseline=dict(bpf=dict(progs=0,maps=0),io_tlb_used=[],files=[]),
@@ -294,7 +294,7 @@ def test_faults_ledger_done_verdict(tmp_path):
 IDENTITY_DOC = dict(
     release='7.0.0-34-generic', swiotlb_force=True,
     **{key: 'a' * 64 for key in (
-        'config_sha', 'btf_sha', 'bridge_sha', 'consume_sha',
+        'config_sha', 'btf_sha', 'consume_sha',
         'lc_sha', 'cp_sha', 'ko_sha')})
 
 # The bundle leg runs the packaged record, never the dev
@@ -302,7 +302,7 @@ IDENTITY_DOC = dict(
 BUNDLE_IDENTITY_DOC = dict(
     release='7.0.0-34-generic', swiotlb_force=True,
     **{key: 'a' * 64 for key in (
-        'config_sha', 'btf_sha', 'bridge_sha',
+        'config_sha', 'btf_sha',
         'lc_sha', 'cp_sha', 'ko_sha')})
 
 
@@ -836,7 +836,7 @@ def overhead_legs_doc(change=None):
             **{key: 'b' * 64 for key in (
                 'memveil_sha', 'attempt_sha', 'lc_sha',
                 'cp_sha', 'lc_test_sha', 'cp_test_sha',
-                'bridge_sha', 'profile_sha')},
+                'profile_sha')},
             profile_id='linux-x86_64-7.0.0-34-generic'),
         'workload': {
             'gateway': '10.0.3.2',
@@ -1365,7 +1365,6 @@ def test_expected_hashes_survive_post_verification_replacement(
         'build/vm/mv_consume': b'fake-consume',
         'build/bpf/swiotlb_lifecycle.bpf.o': b'fake-lc',
         'build/bpf/swiotlb_copy.bpf.o': b'fake-cp',
-        'build/deps/lmb/lib/libbpf_mojo.so.1': b'fake-bridge',
     }
     shas = {}
     for rel, blob in artifacts.items():
@@ -1381,7 +1380,6 @@ def test_expected_hashes_survive_post_verification_replacement(
         consume_sha=shas['build/vm/mv_consume'],
         lc_sha=shas['build/bpf/swiotlb_lifecycle.bpf.o'],
         cp_sha=shas['build/bpf/swiotlb_copy.bpf.o'],
-        bridge_sha=shas['build/deps/lmb/lib/libbpf_mojo.so.1'],
         ko_sha=hashlib.sha256(b'fake-ko').hexdigest())
     monkeypatch.setattr(vm_boot, 'REPO', fakerepo)
     monkeypatch.setattr(lifecycle_env, 'ORACLE_KO', str(ko))
@@ -1611,7 +1609,6 @@ def kernel_build_world(tmp_path, monkeypatch):
         'build/vm/mv_consume': b'fake-consume',
         'build/bpf/swiotlb_lifecycle.bpf.o': b'fake-lc',
         'build/bpf/swiotlb_copy.bpf.o': b'fake-cp',
-        'build/deps/lmb/lib/libbpf_mojo.so.1': b'fake-bridge',
     }
     shas = {}
     for rel, blob in artifacts.items():
@@ -1633,7 +1630,6 @@ def kernel_build_world(tmp_path, monkeypatch):
         consume_sha=shas['build/vm/mv_consume'],
         lc_sha=shas['build/bpf/swiotlb_lifecycle.bpf.o'],
         cp_sha=shas['build/bpf/swiotlb_copy.bpf.o'],
-        bridge_sha=shas['build/deps/lmb/lib/libbpf_mojo.so.1'],
         ko_sha=hashlib.sha256(b'fake-ko').hexdigest())
 
 
