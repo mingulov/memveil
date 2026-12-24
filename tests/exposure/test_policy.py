@@ -23,6 +23,7 @@ ROOT = os.path.dirname(os.path.dirname(
     os.path.dirname(os.path.abspath(__file__))))
 FIX = os.path.join(ROOT, "tests", "exposure", "fixtures", "policy")
 EX = os.path.join(ROOT, "examples", "policies")
+MADE_UP = os.path.join(ROOT, "tests", "fixtures", "made-up-policies")
 CATALOG = os.path.join(
     ROOT, "profiles", "exposure", "catalog.json")
 MODEL = os.path.join(
@@ -386,10 +387,12 @@ def test_model_lists_match_catalog():
 def test_examples():
     assert os.path.isdir(EX), "missing %s" % EX
     cells = set(entry["cell"] for entry in catalog()["platforms"])
-    names = ("closed-scope.json", "lifecycle-boundary.json",
-             "config-deviation.json")
-    for name in names:
-        doc = load_json(os.path.join(EX, name))
+    names = ("config-deviation.json", "dma-queue-demo.json",
+             "incomplete-observation.json")
+    made_up = ("closed-scope.json", "lifecycle-boundary.json")
+    for base, name in [(EX, name) for name in names] + \
+            [(MADE_UP, name) for name in made_up]:
+        doc = load_json(os.path.join(base, name))
         assert not static_defects(name, doc, json.dumps(doc)), \
             "%s must be a defect-free policy" % name
         prereq = doc.get("prerequisites", {})
@@ -412,7 +415,7 @@ def test_examples():
 
 def test_claim_discipline():
     hits = []
-    for base in (FIX, EX):
+    for base in (FIX, EX, MADE_UP):
         for name in sorted(os.listdir(base)):
             path = os.path.join(base, name)
             if not os.path.isfile(path):

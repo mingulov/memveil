@@ -3,7 +3,7 @@
   "schema_version": "0.2.0",
   "policy_id": "config-deviation-example",
   "subject_scope": "virtio-queue-lifetimes",
-  "applies_to": {"platform": "ordinary-linux", "source_profiles": {"egress-controls": "synthetic-offline"}},
+  "applies_to": {"platform": "ordinary-linux", "source_profiles": {"egress-controls": "pinned-at-execution"}},
   "required_sources": ["egress-controls"],
   "clock": "guest_monotonic_active",
   "role_bindings": {},
@@ -17,6 +17,6 @@
     }
   ],
   "exceptions": [],
-  "prerequisites": {"platform_cell": "ordinary-linux", "workload": "synthetic offline bundle with configuration state records"},
+  "prerequisites": {"platform_cell": "ordinary-linux", "workload": "a recording with --capability exposure-context"},
   "expected_findings": ["A configuration state record outside the authored constraints is a violation.", "The constraints are authored independently and never widen from observation."]
 }

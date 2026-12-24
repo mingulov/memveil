@@ -1,78 +1,72 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
-# Exposure coverage beyond SWIOTLB
+# Sources beyond the bounce buffers
 
-This page says what the exposure capabilities record and what stays unknown.
-The [support table](support.md#capabilities-by-mode) says where each one
-records. [The exposure catalog](../profiles/exposure/catalog.json) lists their
-names, records and reasons in machine-readable form; MemVeil does not read it.
+A confidential guest keeps its memory private and shares a part of it with its
+host on purpose. Bounce buffers are the best known part. This page is about the
+other things that `memveil record` can look at: other shared memory, device
+memory, and settings that let data leave the guest. For each it says what is
+recorded and what stays unknown.
+
+To ask what your host can read now, run [`memveil shared`](shared.md). You need
+this page when you choose single sources with `record --capability`.
 
 Tested on AMD SEV-SNP on AWS. Intel TDX and Hyper-V confidential VMs are not supported for shared totals yet.
 [Support](support.md#what-06x-was-tested-on) lists the kernels.
 
-There are seven exposure capabilities.
-Census, mapping-inventory and exposure-context attach no
-hook, so a profile need not declare them: they join any
-selection that a profile admits for its other
-capabilities. Their coverage rows name that profile and
-the platform cell of the guest. A profile that marks one
-of them `unsupported`, or declares hooks for it, still
-refuses. When only these three are requested under a
-profile with exact bindings, nothing attaches and nothing
-of the profile is compared with the kernel. The capture's
-`profile.decision` then says `nothing attaches, bindings
-not checked`, never `validated`.
+## The sources
 
-On an AMD SEV-SNP guest one recording carries the census,
-the record of memory given to and taken back from the
-host, the mapping inventory and the egress facts:
+| Name | What it shows |
+| --- | --- |
+| `census` | How much is shared, also what was shared before the recording |
+| `object-lifetimes` | Each range that the guest shares, and whether it was given back |
+| `dma-paths` | Which DMA mappings, virtio queues and driver paths the kernel used |
+| `shared-buffers` | Shared buffers (DMA-BUF) that stay alive |
+| `host-interfaces` | Calls between the guest and its host, without their content |
+| `mapping-inventory` | Device memory that is mapped into the guest (MMIO and DAX) |
+| `exposure-context` | Settings for swap, dumps, hibernation and modules |
+
+The [support table](support.md#capabilities-by-mode) says where each one
+records. [The exposure catalog](../profiles/exposure/catalog.json) lists their
+names, records and reasons in machine-readable form; MemVeil does not read it.
+
+On an AMD SEV-SNP guest one recording can carry four of them:
 
     sudo memveil record --output DIR \
         --capability census,object-lifetimes,mapping-inventory,exposure-context
 
-`record --capability census` reads the bounce pool
-files and event counts without hooks (a candidate
-source) and runs a direct-map traversal
-(attach-time interval baseline and close-time
-re-measurement over guest page tables, reconciled
-into exact per-class deltas; needs BPF plus readable
-kallsyms, 4- or 5-level paging, degrades per source)
-and writes a 0.3.2 session with sweep and traversal
-coverage rows plus byte, count, and traversal
-baseline samples.
-`record --capability mapping-inventory` reads
-`/proc/iomem` and the bus listings without hooks (a
-candidate source) and writes a 0.3.2
-session with a coverage row, a count baseline sample,
-and one fact event per label-matched MMIO/DAX entry:
-classes match kernel label keywords (labels are
-hints, classes are closed), regions with unmatched
-labels stay out of scope and uncounted, and the flat
-scan counts nested entries separately. A complete DAX bus listing can
-supply a retained device count even when both required iomem and PCI reads
-are unavailable. In that case coverage remains partial and the count
-(including zero for a readable empty listing) describes only registered
-entries in this view. A missing or unreadable DAX listing without other
-qualifying evidence does not establish zero or DAX support.
-For a uniquely bound, commitment-verified mapping sample, the text report
-locates the sweep's measured read span relative to capture start. That short
-snapshot is not a continuous description of the capture window.
+`object-lifetimes`, `dma-paths`, `shared-buffers` and `host-interfaces` hook
+kernel functions. They record on the profiles and guests that the support table
+names; elsewhere they refuse (exit 3). `conversion-observe` is a known name that
+records nothing and refuses the same way. A result from an ordinary Linux guest
+says nothing about a confidential guest.
 
-`record --capability exposure-context` reads the swap,
-dump, hibernation and module settings at the start, once a
-second and at the end, without hooks (a candidate source),
-and writes a 0.3.2 session with a coverage row, a count
-baseline sample and one record for each setting sample. A
-denied read stays unknown. A missed tick is an explicit gap
-for its setting (`gap-intervals`, `gap-ticks` and
-`gap-{control}-{index}-from/to` in the count sample).
-Network channels, NICs and devices have no source and stay
-explicit gaps.
-`object-lifetimes`, `dma-paths`, `shared-buffers` and
-`host-interfaces` attach hooks and record on the profiles
-and guests the support table names; elsewhere they refuse
-(exit 3). `conversion-observe` is a known name that records
-nothing and refuses the same way. A result from an ordinary
-Linux guest says nothing about a confidential guest.
+## The three sources without hooks
+
+`census`, `mapping-inventory` and `exposure-context` hook nothing. They were
+tested less than the shared total of `memveil shared`. Each writes a session of
+version 0.3.2.
+
+**`census`** reads the files of the bounce pool and the kernel's event counts.
+It also walks the page tables of the direct map at the start and at the end and
+counts the bytes of each class of memory. The walk needs BPF, a readable
+kallsyms and 4- or 5-level paging; when a part is missing, only that part is
+lost.
+
+**`mapping-inventory`** reads `/proc/iomem` and the bus listings. It stores one
+record for each MMIO or DAX entry whose label matches a known keyword, and a
+count. A label is only a hint. Entries with other labels are left out and not
+counted, and nested entries are counted separately. When `/proc/iomem` and the
+PCI list cannot be read but the DAX list can, the source keeps the DAX count,
+also a count of zero, and reads `partial`; the count speaks only of registered
+DAX entries. A DAX list that is missing or unreadable proves neither zero nor
+that DAX is supported. The text report says when, after the start, this short
+reading was made; it does not describe the whole recording.
+
+**`exposure-context`** reads the swap, dump, hibernation and module settings at
+the start, once a second and at the end, and stores one record for each reading.
+A read that is denied stays unknown. A missed second is stored as a gap for that
+setting (`gap-intervals`, `gap-ticks` and `gap-{control}-{index}-from/to` in the
+count sample). Network channels, NICs and devices have no source and stay gaps.
 
 On ordinary Linux, `swap-pages-in` and `swap-pages-out` in the
 `egress-controls` observation count kernel-reported pages across adjacent
@@ -90,17 +84,15 @@ retained. A class shown as `unobserved` or a tick with no retained evidence
 is not an empty reading. These point summaries neither describe the state
 between samples nor measure swap-page activity or device behavior.
 
-## Capability families
+### Profiles and these three
 
-| Capability | Covers |
-| --- | --- |
-| `census` | What is already shared, with a late-attach baseline |
-| `object-lifetimes` | The life of each shared region, with expected cleanup |
-| `dma-paths` | Coherent DMA, virtio queues and operation paths |
-| `shared-buffers` | Shared heaps and DMA-BUF retention |
-| `host-interfaces` | Metadata of guest and host interface calls |
-| `mapping-inventory` | MMIO, device and DAX mappings |
-| `exposure-context` | Settings that let data leave the guest |
+A profile need not list them: they join any recording whose profile allows the
+other sources in it. Their coverage rows name that profile and the platform of
+the guest. A profile that marks one of them `unsupported`, or declares hooks for
+it, still refuses. When only these three are asked for and the profile has exact
+bindings, nothing is hooked and nothing in the profile is compared with the
+kernel. The capture's `profile.decision` then says `nothing attaches, bindings
+not checked`, never `validated`.
 
 ## Claim strength and limits
 
@@ -380,6 +372,6 @@ Refusal reasons:
 
 ## Worked examples
 
-The five policies under `examples/exposure/` show how a policy names a source and
-what result it gives when that source is not in the capture; see the
-[index](../examples/exposure/README.md).
+The policies under `examples/policies/` show how a policy names a source and
+what result it gives when that source is not in the capture; see
+[their page](../examples/policies/README.md).

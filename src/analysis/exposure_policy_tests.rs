@@ -2297,14 +2297,19 @@ fn worked_examples_parse() {
     assert_eq!(
         names,
         vec![
-            "closed-scope.json".to_string(),
             "config-deviation.json".to_string(),
             "dma-queue-demo.json".to_string(),
-            "lifecycle-boundary.json".to_string(),
+            "incomplete-observation.json".to_string(),
         ]
     );
-    for name in names {
-        let policy = read_policy_file(&dir.join(&name)).unwrap_or_else(|_| panic!("{name} parses"));
+    let made_up = PathBuf::from("tests/fixtures/made-up-policies");
+    for path in names
+        .iter()
+        .map(|name| dir.join(name))
+        .chain(["closed-scope.json", "lifecycle-boundary.json"].map(|name| made_up.join(name)))
+    {
+        let name = path.display();
+        let policy = read_policy_file(&path).unwrap_or_else(|_| panic!("{name} parses"));
         assert!(
             policy.prerequisites.is_some(),
             "{name} must state prerequisites"

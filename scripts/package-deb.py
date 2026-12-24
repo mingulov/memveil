@@ -17,9 +17,8 @@ code resolves with zero flags or environment::
     usr/share/memveil/profiles/     manifest plus shipped profiles
     usr/share/memveil/docs/         the full manuals tree plus the worked
                                     examples (docs/examples/real-capture,
-                                    docs/examples/lifecycle-copy,
-                                    docs/examples/policies, and
-                                    docs/examples/exposure)
+                                    docs/examples/lifecycle-copy
+                                    and docs/examples/policies)
     usr/share/doc/memveil/          copyright stub plus every license and
                                     notice text the bundle redistributes,
                                     plus the generated changelog.Debian.gz
