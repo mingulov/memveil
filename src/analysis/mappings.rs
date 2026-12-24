@@ -20,7 +20,11 @@
 //!   Open, uncertain, and refused mappings are censored from the
 //!   statistics, never labeled leaks and never completed samples.
 //! - Device attribution needs a proven operation or mapping link.
-//!   Unattributable bytes stay in global totals with a note.
+//!   Unattributable bytes stay in global totals with a note, and
+//!   the device rows are then withheld: a part is not the whole.
+//! - One recording can hold two levels of the same mapping: the
+//!   bounce allocation and the DMA API call around it. The rows
+//!   cover one level; records of the other are only counted.
 //! - Events the correlator left unpaired degrade gracefully: an
 //!   unpaired success creates no mapping, an unpaired copy still
 //!   adds its bytes to direction totals without attribution,
@@ -37,6 +41,7 @@ use super::metrics::{QuantileBuckets, floor_mean};
 use crate::model::event::Event;
 use crate::model::identity::{ACTIVE_MAX, DEVICE_MAX_ID, PENDING_MAX, RESOLVED_MAX, RETIRED_MAX};
 use crate::model::metric::Metric;
+use crate::model::session::Session;
 use crate::model::validate::{checked_add, format_u64, parse_u64};
 
 const MAX_MAPPING_DEVICES: usize = 512;
@@ -63,6 +68,42 @@ impl std::fmt::Display for MappingError {
 }
 
 impl std::error::Error for MappingError {}
+
+/// Which call a mapping or release record describes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MappingLevel {
+    /// An allocation in the bounce pool.
+    Bounce,
+    /// A DMA API call, around any bounce allocations.
+    DmaApi,
+}
+
+impl MappingLevel {
+    /// Level of one record, from the hook it names.
+    pub fn of(ev: &Event) -> Self {
+        let hook = ev.source_hook.rsplit(':').next().unwrap_or_default();
+        if hook.starts_with("dma_map_") || hook.starts_with("dma_unmap_") {
+            Self::DmaApi
+        } else {
+            Self::Bounce
+        }
+    }
+
+    /// Bounce when the session says that its lifecycle channel ran.
+    pub fn recorded(session: &Session) -> Option<Self> {
+        matches!(
+            session.cap_mapping_lifecycle.status.as_str(),
+            "verified" | "partial"
+        )
+        .then_some(Self::Bounce)
+    }
+}
+
+/// Prefix of a row note when only DMA API calls were recorded.
+const DMA_API_NOTE: &str = "DMA API mappings, not bounce allocations. ";
+/// A device row is the whole of its device or it has no value.
+const COPIES_NOT_LINKED: &str = "Some copies are not linked to a device in this recording.";
+const MAPS_NOT_LINKED: &str = "Some mappings are not linked to a device in this recording.";
 
 #[derive(Debug, Clone, Default)]
 struct LiveMapping {
@@ -227,6 +268,11 @@ pub struct MappingTracker<
     unpaired_copy: usize,
     unpaired_sync: usize,
     unattributed_copy_bytes: u64,
+    unlinked_copies: usize,
+    unlinked_maps: usize,
+    level: Option<MappingLevel>,
+    aside: usize,
+    aside_unpaired: usize,
     refused_ops: usize,
     refused_active: usize,
     evicted_resolved: usize,
@@ -300,6 +346,11 @@ impl<
             unpaired_copy: 0,
             unpaired_sync: 0,
             unattributed_copy_bytes: 0,
+            unlinked_copies: 0,
+            unlinked_maps: 0,
+            level: None,
+            aside: 0,
+            aside_unpaired: 0,
             refused_ops: 0,
             refused_active: 0,
             evicted_resolved: 0,
@@ -336,9 +387,30 @@ impl<
         self.unpaired
     }
 
-    /// Observed unpaired mapping/release events.
+    /// Observed unpaired mapping/release events of both levels.
     pub fn unpaired_mapping_count(&self) -> usize {
-        self.unpaired_map
+        self.unpaired_map + self.aside_unpaired
+    }
+
+    /// Unpaired events of the level that the rows leave out.
+    pub fn aside_unpaired_count(&self) -> usize {
+        self.aside_unpaired
+    }
+
+    /// Paired copies whose mapping has no known device.
+    pub fn copies_without_device(&self) -> usize {
+        self.unlinked_copies - self.unpaired_copy
+    }
+
+    /// A copy without a device, or a lost one, can belong to any device.
+    fn copies_not_all_linked(&self) -> bool {
+        self.unlinked_copies > 0 || self.quality.degraded_copy
+    }
+
+    /// Name the level of the mapping rows before the first event.
+    /// Without it the first mapping record decides.
+    pub fn set_level(&mut self, level: Option<MappingLevel>) {
+        self.level = level;
     }
 
     /// Observed unpaired copy events.
@@ -381,22 +453,24 @@ impl<
         self.invalidate_live("Correlation loss may hide a release relationship");
     }
 
-    /// True when observed orphan releases explain the class.
+    /// True when observed releases explain the class.
     ///
     /// A producer mapping_release partial claim with no
     /// observed correlation gap, no unpaired mapping, and at
     /// least one paired release of an unknown mapping is
     /// explained by the expected pre-window class: those
     /// releases prove closure without touching observed
-    /// live accounting. Anything else stays fail-closed.
-    pub fn pre_window_explains_mapping_release(&self) -> bool {
+    /// live accounting. Unpaired records of the other level
+    /// explain it too: they are in no mapping row. Anything
+    /// else stays fail-closed.
+    pub fn releases_explain_mapping_claim(&self) -> bool {
         if self.saw_correlation_gap {
             return false;
         }
         if self.unpaired_map != 0 {
             return false;
         }
-        self.orphan_releases > 0
+        self.orphan_releases > 0 || self.aside_unpaired > 0
     }
 
     /// Lost copy attribution degrades copy rows only.
@@ -565,6 +639,13 @@ impl<
             }
             return Ok(());
         }
+        if kind == "map_result" || kind == "unmap" {
+            let level = MappingLevel::of(ev);
+            if *self.level.get_or_insert(level) != level {
+                self.set_aside(ev, paired);
+                return Ok(());
+            }
+        }
         if kind == "map_result" {
             self.lifecycle_events += 1;
             self.saw_map = true;
@@ -603,6 +684,19 @@ impl<
             return Ok(());
         }
         Ok(())
+    }
+
+    /// Count one mapping record of the level that the rows do not cover.
+    fn set_aside(&mut self, ev: &Event, paired: bool) {
+        self.lifecycle_events += 1;
+        self.aside += 1;
+        self.aside_unpaired += usize::from(!paired);
+        if ev.kind == "map_result"
+            && let Some(dev) = self.op_device.remove(&ev.map_result.operation_id)
+        {
+            // The device is known, its bounce allocations are not.
+            self.device_acc(&dev);
+        }
     }
 
     fn remember_op(&mut self, op: &str, dev: &str) {
@@ -736,6 +830,8 @@ impl<
                 Err(_) => acc.mapped_overflow = true,
             }
         }
+        // A DMA call without an attempt never had a device: its rows stay.
+        self.unlinked_maps += usize::from(!has_dev && self.level == Some(MappingLevel::Bounce));
         if self.live.len() >= ACTIVE_N {
             self.refused_active += 1;
             self.invalidate_live("Active mapping table exhausted");
@@ -831,6 +927,7 @@ impl<
             }
         }
         if !paired {
+            self.unlinked_copies += 1;
             self.note_unpaired_copy();
             return;
         }
@@ -851,13 +948,8 @@ impl<
                 attributed = true;
             }
         }
-        if !attributed {
-            if let Ok(v) = checked_add(self.unattributed_copy_bytes, n) {
-                self.unattributed_copy_bytes = v;
-            }
-            return;
-        }
-        if !self.device_acc(&dev) {
+        if !attributed || !self.device_acc(&dev) {
+            self.unlinked_copies += 1;
             if let Ok(v) = checked_add(self.unattributed_copy_bytes, n) {
                 self.unattributed_copy_bytes = v;
             }
@@ -1026,6 +1118,20 @@ impl<
                     self.unpaired,
                     "unpaired lifecycle event excluded from pairing-dependent state",
                     "unpaired lifecycle events excluded from pairing-dependent state"
+                )
+            ));
+        }
+        if self.aside > 0 {
+            let (other, rows) = match self.level {
+                Some(MappingLevel::DmaApi) => ("bounce-pool", "DMA API calls"),
+                _ => ("DMA API", "bounce allocations"),
+            };
+            out.push(format!(
+                "Mapping rows count {rows} only; {} not added.",
+                plural(
+                    self.aside,
+                    &format!("{other} map or unmap record is"),
+                    &format!("{other} map and unmap records are")
                 )
             ));
         }
@@ -1489,7 +1595,7 @@ impl<
         let mut out = Vec::new();
         let scope = format!("{window}; observed mappings");
         if !self.saw_map {
-            let no_map = "No map_result events in this capture.";
+            let no_map = self.no_map_note();
             out.push(self.missing("successful_allocations", "count", &scope, no_map));
             out.push(self.missing("failed_allocations", "count", &scope, no_map));
             out.push(self.missing("mapped_bytes_total", "bytes", &scope, no_map));
@@ -1915,7 +2021,28 @@ impl<
             ));
         }
         self.device_rows(&mut out, window, overlay_detail_loss);
+        self.name_level(&mut out);
         Ok(out)
+    }
+
+    fn no_map_note(&self) -> &'static str {
+        if self.aside > 0 {
+            "No bounce allocation results in this capture."
+        } else {
+            "No map_result events in this capture."
+        }
+    }
+
+    /// Say in every mapping row that it counts DMA API calls.
+    fn name_level(&self, rows: &mut [Metric]) {
+        if self.level != Some(MappingLevel::DmaApi) {
+            return;
+        }
+        for row in rows {
+            if row.name != "sync_requests" && !row.name.starts_with("copy_") {
+                row.notes.insert_str(0, DMA_API_NOTE);
+            }
+        }
     }
 
     fn byte_time_row(
@@ -2058,7 +2185,14 @@ impl<
         for (dev, acc) in self.devices.iter().take(kept) {
             let scope = format!("{window}; device {dev}");
             let dev_cov = self.coverage_device(overlay_detail_loss);
-            let (m_measurement, m_coverage, m_agg, m_notes) = if self.saw_map {
+            let (m_measurement, m_coverage, m_agg, m_notes) = if self.unlinked_maps > 0 {
+                (
+                    "unavailable".to_string(),
+                    "unavailable".to_string(),
+                    String::new(),
+                    MAPS_NOT_LINKED.to_string(),
+                )
+            } else if self.saw_map {
                 (
                     "observed".to_string(),
                     dev_cov.clone(),
@@ -2070,12 +2204,12 @@ impl<
                     "unavailable".to_string(),
                     "unavailable".to_string(),
                     String::new(),
-                    "No map_result events in this capture.".to_string(),
+                    self.no_map_note().to_string(),
                 )
             };
             out.push(Metric {
                 name: "successful_allocations".to_string(),
-                has_value: self.saw_map,
+                has_value: self.saw_map && self.unlinked_maps == 0,
                 value: acc.allocations,
                 unit: "count".to_string(),
                 confidence: "high".to_string(),
@@ -2094,7 +2228,14 @@ impl<
                     "unavailable".to_string(),
                     "unavailable".to_string(),
                     String::new(),
-                    "No map_result events in this capture.".to_string(),
+                    self.no_map_note().to_string(),
+                )
+            } else if self.unlinked_maps > 0 {
+                (
+                    "unavailable".to_string(),
+                    "unavailable".to_string(),
+                    String::new(),
+                    MAPS_NOT_LINKED.to_string(),
                 )
             } else if let Some(why) = Self::unknown_size_note(acc.unknown_sizes) {
                 (
@@ -2120,7 +2261,10 @@ impl<
             };
             out.push(Metric {
                 name: "mapped_bytes_total".to_string(),
-                has_value: self.saw_map && !acc.mapped_overflow && acc.unknown_sizes == 0,
+                has_value: self.saw_map
+                    && self.unlinked_maps == 0
+                    && !acc.mapped_overflow
+                    && acc.unknown_sizes == 0,
                 value: acc.mapped,
                 unit: "bytes".to_string(),
                 confidence: "high".to_string(),
@@ -2141,6 +2285,13 @@ impl<
                     String::new(),
                     "No copy events in this capture.".to_string(),
                 )
+            } else if self.copies_not_all_linked() {
+                (
+                    "unavailable".to_string(),
+                    "unavailable".to_string(),
+                    String::new(),
+                    COPIES_NOT_LINKED.to_string(),
+                )
             } else if acc.o2b_overflow {
                 (
                     "unavailable".to_string(),
@@ -2158,7 +2309,7 @@ impl<
             };
             out.push(Metric {
                 name: "copy_original_to_bounce_bytes".to_string(),
-                has_value: self.saw_copy && !acc.o2b_overflow,
+                has_value: self.saw_copy && !self.copies_not_all_linked() && !acc.o2b_overflow,
                 value: acc.o2b,
                 unit: "bytes".to_string(),
                 confidence: "high".to_string(),
@@ -2179,6 +2330,13 @@ impl<
                     String::new(),
                     "No copy events in this capture.".to_string(),
                 )
+            } else if self.copies_not_all_linked() {
+                (
+                    "unavailable".to_string(),
+                    "unavailable".to_string(),
+                    String::new(),
+                    COPIES_NOT_LINKED.to_string(),
+                )
             } else if acc.b2o_overflow {
                 (
                     "unavailable".to_string(),
@@ -2196,7 +2354,7 @@ impl<
             };
             out.push(Metric {
                 name: "copy_bounce_to_original_bytes".to_string(),
-                has_value: self.saw_copy && !acc.b2o_overflow,
+                has_value: self.saw_copy && !self.copies_not_all_linked() && !acc.b2o_overflow,
                 value: acc.b2o,
                 unit: "bytes".to_string(),
                 confidence: "high".to_string(),
@@ -2351,6 +2509,83 @@ mod tests {
         assert!(of("dev-2").has_value);
         assert_eq!(of("dev-2").value, 4096);
         assert_eq!(global(&metrics, "open_mappings").value, 2);
+    }
+
+    #[test]
+    fn a_device_row_is_whole_or_withheld() {
+        let mut fold: MappingTracker = MappingTracker::new();
+        for (op, device, seq) in [("op-1", "dev-1", 1), ("op-2", "dev-2", 2)] {
+            fold.consume(&attempt(op, device, seq)).unwrap();
+        }
+        fold.consume(&map("op-1", true, "gen-1", 4096, 1000, 3))
+            .unwrap();
+        fold.consume(&map("op-2", true, "gen-2", 4096, 1000, 4))
+            .unwrap();
+        fold.consume(&copy("op-3", "gen-1", "original_to_bounce", 512, 5))
+            .unwrap();
+        let rows = |fold: &MappingTracker| fold.metrics("w", false).unwrap();
+        let of = |rows: &[Metric], name: &str, device: &str| {
+            let m = find(rows, name, device);
+            (m.has_value.then_some(m.value), m.notes.clone())
+        };
+        // Every copy has a device: a zero is a true zero.
+        let all = rows(&fold);
+        let out = "copy_original_to_bounce_bytes";
+        assert_eq!(of(&all, out, "dev-1").0, Some(512));
+        assert_eq!(of(&all, out, "dev-2").0, Some(0));
+        assert_eq!(of(&all, "successful_allocations", "dev-2").0, Some(1));
+        // One copy and one mapping without a device: they can be of any.
+        fold.consume(&map("op-9", true, "gen-9", 4096, 1000, 6))
+            .unwrap();
+        fold.consume(&copy("op-9", "gen-9", "original_to_bounce", 64, 7))
+            .unwrap();
+        let part = rows(&fold);
+        for device in ["dev-1", "dev-2"] {
+            assert_eq!(of(&part, out, device), (None, COPIES_NOT_LINKED.into()));
+            assert_eq!(
+                of(&part, "mapped_bytes_total", device),
+                (None, MAPS_NOT_LINKED.into())
+            );
+        }
+        assert_eq!(global(&part, out).value, 576);
+        assert_eq!(global(&part, "successful_allocations").value, 3);
+    }
+
+    #[test]
+    fn one_level_of_mappings_is_counted_whatever_comes_first() {
+        let dma = |mut ev: Event, hook: &str| {
+            ev.source_hook = hook.to_string();
+            ev
+        };
+        let calls = [
+            dma(
+                map("op-1", true, "gen-8", 4096, 1000, 1),
+                "fexit:dma_map_phys",
+            ),
+            dma(unmap("gen-8", 1500, 2), "fentry:dma_unmap_phys"),
+        ];
+        let bounce = map("op-2", true, "gen-1", 512, 1000, 3);
+        // The session names the level: the order does not matter.
+        for order in [[0, 1, 2], [2, 0, 1], [0, 2, 1]] {
+            let events = [&calls[0], &calls[1], &bounce];
+            let mut fold: MappingTracker = MappingTracker::new();
+            fold.set_level(Some(MappingLevel::Bounce));
+            for i in order {
+                fold.consume(events[i]).unwrap();
+            }
+            let rows = fold.metrics("w", false).unwrap();
+            assert_eq!(global(&rows, "successful_allocations").value, 1);
+            assert_eq!(global(&rows, "mapped_bytes_total").value, 512);
+            assert_eq!(global(&rows, "open_mappings").value, 1);
+        }
+        // DMA calls only, in a recording of bounce allocations: no zero.
+        let mut fold: MappingTracker = MappingTracker::new();
+        fold.set_level(Some(MappingLevel::Bounce));
+        fold.consume(&calls[0]).unwrap();
+        let rows = fold.metrics("w", false).unwrap();
+        let maps = global(&rows, "successful_allocations");
+        assert!(!maps.has_value);
+        assert_eq!(maps.notes, "No bounce allocation results in this capture.");
     }
 
     fn gen_map(generation: u64, extent: u64, ts: u64, seq: u64) -> Event {
@@ -2569,7 +2804,7 @@ mod tests {
         let mut g = gap(4);
         g.gap.channel = "correlation".to_string();
         t.consume(&g).unwrap();
-        assert!(!t.pre_window_explains_mapping_release());
+        assert!(!t.releases_explain_mapping_claim());
         let rows = t.metrics("window [0,1000)", false).unwrap();
         assert!(!global(&rows, "live_observed_allocation_bytes").has_value);
     }
@@ -3107,14 +3342,19 @@ mod tests {
 
     #[test]
     fn mixed_paired_unpaired_copies() {
-        // Paired and unpaired copies sum into the global total;
-        // only the paired copy lands in the device subset, even
-        // when an unpaired copy names a resolvable mapping.
+        // Paired and unpaired copies sum into the global total.
+        // The device has a number while every copy is linked to
+        // one; an unpaired copy ends that, even when it names a
+        // resolvable mapping.
         let mut t: MappingTracker = MappingTracker::new();
         t.consume(&attempt("op1", "d1", 1)).unwrap();
         t.consume(&map("op1", true, "m1", 4096, 100, 2)).unwrap();
         t.consume(&copy("op1", "m1", "original_to_bounce", 4096, 3))
             .unwrap();
+        let rows = t.metrics("window [0,1000)", false).unwrap();
+        let linked = find(&rows, "copy_original_to_bounce_bytes", "d1");
+        assert!(linked.has_value);
+        assert_eq!(linked.value, 4096);
         let mut loose = copy("lc-9", "", "original_to_bounce", 1024, 4);
         loose.source_correlation = "unpaired".to_string();
         t.consume(&loose).unwrap();
@@ -3124,8 +3364,8 @@ mod tests {
         let rows = t.metrics("window [0,1000)", false).unwrap();
         assert_eq!(global(&rows, "copy_original_to_bounce_bytes").value, 5632);
         let subset = find(&rows, "copy_original_to_bounce_bytes", "d1");
-        assert!(subset.has_value);
-        assert_eq!(subset.value, 4096);
+        assert!(!subset.has_value);
+        assert_eq!(subset.notes, COPIES_NOT_LINKED);
     }
 
     #[test]

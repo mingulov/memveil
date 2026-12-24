@@ -2,6 +2,7 @@
 //! Offline workload phase view. Outputs only after the native reader reaches
 //! checked EOF; a half-read or corrupt sealed capture cannot print early peaks.
 use crate::analysis::activity::{Activity, Bin, Family, MAX_BINS};
+use crate::analysis::mappings::MappingLevel;
 use crate::analysis::pool_windows::{PoolWindows, WindowReport};
 use crate::capture::reader::{CaptureReader, default_limits, read_capture_os};
 use crate::cli::report::{EXIT_INTERNAL, EXIT_INVALID, write_stderr};
@@ -216,6 +217,9 @@ impl<'a> View<'a> {
             .unwrap();
         }
         out.push_str("Counts are retained records, not hardware totals. A zero is no retained observation in this bin; - means the source was not measured. Gap markers do not locate the events that were missed. Peak ties select the earliest bin.\n");
+        if a.level == Some(MappingLevel::DmaApi) {
+            out.push_str("Maps are DMA API mappings, not bounce allocations.\n");
+        }
         if let Some(pool) = pool {
             pool_view::write_text(&mut out, pool, s.window_start_ns, self.copy);
         }
@@ -267,6 +271,7 @@ fn run(args: &[OsString]) -> Result<(i64, String), String> {
     .map_err(|e| e.message)?;
     let mut a = Activity::new(c.session.window_start_ns, c.session.window_end_ns, bins)
         .ok_or("activity needs a nonempty recorded window")?;
+    a.level = MappingLevel::recorded(&c.session);
     let mut sampling = context_sampling::Sampling::new(&c.session.exposure.sources);
     while c.has_more().map_err(|e| e.message)? {
         let event = c.next_event().map_err(|e| e.message)?;

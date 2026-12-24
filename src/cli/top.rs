@@ -56,6 +56,7 @@ use crate::cli::report::{
     write_stderr_trusted,
 };
 use crate::model::event::Event;
+use crate::model::exposure::CAP_MAPPING_LIFECYCLE;
 use crate::model::report::{Report, apply_checkpoint, apply_commitment, apply_integrity};
 use crate::model::session::Session;
 use crate::model::validate::format_u64;
@@ -1384,6 +1385,12 @@ fn live_template(requested: &str) -> Session {
     } else {
         s.cap_bounce_attempts.status = "unavailable".to_string();
         s.cap_bounce_attempts.reason = "Attempt source not selected.".to_string();
+    }
+    // Which level the mapping rows count: bounce allocations
+    // when their channel runs, else DMA API calls.
+    if selected.caps.iter().any(|cap| cap == CAP_MAPPING_LIFECYCLE) {
+        s.cap_mapping_lifecycle.status = "partial".to_string();
+        s.cap_mapping_lifecycle.reason = "provisional: live prefix".to_string();
     }
     for q in [
         &mut s.q_detail,
@@ -3388,8 +3395,10 @@ mod tests {
         assert_eq!(census.cap_bounce_attempts.status, "unavailable");
         let mixed = live_template("attempt-trace,census");
         assert_eq!(mixed.cap_bounce_attempts.status, "partial");
+        assert_eq!(mixed.cap_mapping_lifecycle.status, "");
         let all = live_template("all");
         assert_eq!(all.cap_bounce_attempts.status, "partial");
+        assert_eq!(all.cap_mapping_lifecycle.status, "partial");
     }
 
     #[test]

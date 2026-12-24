@@ -15,7 +15,7 @@
 //! a visible limitation.
 
 use super::attempts::{AttemptAnalyzer, window_label};
-use super::mappings::MappingTracker;
+use super::mappings::{MappingLevel, MappingTracker};
 use super::pools::PoolTracker;
 use super::regions::RegionTracker;
 use crate::capture::correlation::rollup_correlation;
@@ -212,6 +212,7 @@ impl Analyzer {
         let threshold = threshold_ns.and_then(std::num::NonZeroU64::new);
         let mut mappings: MappingTracker = MappingTracker::with_lifetime_threshold(threshold);
         mappings.set_relation_split(session.has_corr_relations);
+        mappings.set_level(MappingLevel::recorded(&session));
         let status = session.cap_region_state.status.as_str();
         let admitted = status == "verified" || status == "partial";
         let mut regions: RegionTracker = RegionTracker::new(admitted, session.baseline_complete);
@@ -341,11 +342,12 @@ impl Analyzer {
             if self.session.has_corr_relations {
                 if rep.q_corr_mapping.status != "complete_for_scope" {
                     // A mapping_release partial fully explained
-                    // by observed pre-window releases keeps
+                    // by observed pre-window releases, or by
+                    // DMA API records that no row counts, keeps
                     // in-window live state; only the peak (whose
                     // pre-window occupancy is unknown) is
                     // withheld by the tracker.
-                    if !self.mappings.pre_window_explains_mapping_release() {
+                    if !self.mappings.releases_explain_mapping_claim() {
                         self.mappings.note_correlation_loss();
                     }
                 }
@@ -387,16 +389,26 @@ impl Analyzer {
             rep.limitations.extend(self.regions.limitations());
         }
         let unpaired = self.mappings.unpaired_count();
-        if unpaired > 0 && self.session.has_corr_relations {
+        // The quality channels keep every unpaired record, also of
+        // the mapping level that the rows leave out.
+        let left_unpaired = unpaired + self.mappings.aside_unpaired_count();
+        if left_unpaired > 0 && self.session.has_corr_relations {
             self.fold_observed_unpaired(&mut rep);
         }
-        if unpaired > 0 && !self.session.has_corr_relations {
+        if self.session.has_corr_relations
+            && rep.q_corr_copy.status == "complete_for_scope"
+            && self.mappings.copies_without_device() > 0
+        {
+            // The class is about mappings; say so beside withheld device rows.
+            rep.q_corr_copy.reason += " with a mapping; their device is not in this recording";
+        }
+        if left_unpaired > 0 && !self.session.has_corr_relations {
             rep.q_correlation.status = "partial".to_string();
             rep.q_correlation.has_loss_count = true;
-            rep.q_correlation.loss_count = unpaired as u64;
+            rep.q_correlation.loss_count = left_unpaired as u64;
             rep.q_correlation.scope = "correlated lifecycle events".to_string();
             rep.q_correlation.reason = format!(
-                "{unpaired} unpaired lifecycle events excluded from pairing-dependent totals; independent facts retained."
+                "{left_unpaired} unpaired lifecycle events excluded from pairing-dependent totals; independent facts retained."
             );
         }
         if unpaired > 0 {
