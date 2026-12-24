@@ -51,22 +51,22 @@ fn guard_total(stderr: &str, verdict: &str) -> u64 {
 fn over_budget_refuses_without_loader_markers() {
     let out = run(&[
         "--loaders",
-        "ordinary,journal,lifetimes",
+        "ordinary,lifetimes",
         "--override-charge",
         "ordinary=2147483648",
     ]);
     assert_eq!(out.status.code(), Some(3));
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
-        stderr.contains("loaders=ordinary,journal,lifetimes"),
+        stderr.contains("loaders=ordinary,lifetimes"),
         "stderr: {stderr}"
     );
     assert!(stderr.contains("ceiling=1073741824"), "stderr: {stderr}");
     // Only the ordinary declared charge is substituted;
-    // journal and lifetimes keep theirs, and per-CPU
+    // lifetimes keeps its own, and per-CPU
     // charges scale by the live count the line prints.
     let cpus = guard_field(&stderr, "over-budget", "cpus");
-    let expected = 2147483648 + 8815120 + 11321628 + 8 * cpus + 2336 * cpus;
+    let expected = 2147483648 + 11321628 + 2336 * cpus;
     assert_eq!(guard_total(&stderr, "over-budget"), expected);
     assert!(expected > 1073741824);
     assert!(
@@ -81,7 +81,7 @@ fn over_budget_refuses_without_loader_markers() {
 
 #[test]
 fn fit_orders_guard_before_loader_markers() {
-    let out = run(&["--loaders", "ordinary,journal,lifetimes"]);
+    let out = run(&["--loaders", "ordinary,lifetimes"]);
     assert_eq!(out.status.code(), Some(0));
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
@@ -94,7 +94,7 @@ fn fit_orders_guard_before_loader_markers() {
         "a marker preceding the guard fails: {stderr}"
     );
     let mut cursor = guard;
-    for id in ["ordinary", "journal", "lifetimes"] {
+    for id in ["ordinary", "lifetimes"] {
         let marker = format!("loader-enter id={id}");
         let at = stderr[cursor..]
             .find(&marker)

@@ -557,16 +557,14 @@ mod tests {
     }
 
     #[test]
-    fn schemas_list_the_same_reasons() {
+    fn the_schema_lists_the_same_reasons() {
         let section = |text: &'static str| {
             let start = text
                 .find("\"sharing\": {\n      \"type\"")
                 .expect("defined");
             &text[start..]
         };
-        let old = section(include_str!("../../schemas/session-v0.3.2.schema.json"));
-        let new = section(include_str!("../../schemas/session-v0.3.3.schema.json"));
-        assert_eq!(old, new);
+        let new = section(include_str!("../../schemas/session-v0.3.2.schema.json"));
         let list = |key: &str, first: &str, rest: &[&str]| {
             let words: Vec<_> = std::iter::once(&first)
                 .chain(rest)

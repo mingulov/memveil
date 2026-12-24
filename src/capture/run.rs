@@ -25,11 +25,6 @@ use super::dma::NativeDma;
 use super::dma::{
     DMA_OFFSETS, DMA_PAGE_PROFILE, DMA_PROFILE_NOT_ADMITTED, DmaScope, dma_preflight,
 };
-use super::journal_admission::{
-    JournalDispatch, JournalReadiness, admit_journal, fix_for_discovery, gather_journal_evidence,
-    select_journal_binding,
-};
-use super::journal_kernel::JournalKernel as NativeJournalKernel;
 use super::kernel::AyaKernel;
 use super::lifetimes::NativeLifetimes;
 use super::lifetimes::{
@@ -42,11 +37,10 @@ use super::loadcheck::{LoadDiag, LoadRefusal, diagnose_load, parse_load_refusal}
 use super::loss_check::{LossCheck, check_live};
 use super::reader::DEFAULT_MAX_EVENTS_BYTES as REPLAY_MAX_EVENTS_BYTES;
 use crate::model::exposure::{
-    CAP_ATTEMPT_TRACE, CAP_CENSUS, CAP_CONVERSION_JOURNAL, CAP_COPY_ACTUAL, CAP_DMA_PATHS,
-    CAP_EXPOSURE_CONTEXT, CAP_MAPPING_INVENTORY, CAP_MAPPING_LIFECYCLE, CAP_OBJECT_LIFETIMES,
-    ORDINARY_CAPABILITIES, is_ordinary_capability, split_capability_items,
+    CAP_ATTEMPT_TRACE, CAP_CENSUS, CAP_COPY_ACTUAL, CAP_DMA_PATHS, CAP_EXPOSURE_CONTEXT,
+    CAP_MAPPING_INVENTORY, CAP_MAPPING_LIFECYCLE, CAP_OBJECT_LIFETIMES, ORDINARY_CAPABILITIES,
+    is_ordinary_capability, split_capability_items,
 };
-use crate::model::journal::{JOURNAL_PROFILE_NOT_ADMITTED, JournalSelection, select_journal};
 use crate::model::session::{EvidenceItem, GUEST_SOURCE_UNREAD, HYPERVISOR_ISOLATION};
 use crate::model::validate::check_opaque_id;
 use crate::platform::artifact_files::{join_root, restore_capture_ownership};
@@ -88,13 +82,7 @@ pub const HOOKLESS_CAPS: [&str; 3] = [CAP_CENSUS, CAP_MAPPING_INVENTORY, CAP_EXP
 pub const SHARED_CAPS: &str = "census,object-lifetimes,mapping-inventory,exposure-context";
 const PROGRAM: &str = "mv_swiotlb_attempt";
 // Capability ids and family classifiers import from the model
-// contract, the single owner (see `model::exposure`). The
-// journal selector (`docs/conversion-journal.md`) stays
-// recognized by the parser so admission answers it with the
-// frozen admission code (exit 3) instead of as an unknown id
-// (exit 2): the record channel behind it admits only on an
-// exact rebound-evidence match, refusing before native or
-// output creation otherwise.
+// contract, the single owner (see `model::exposure`).
 const RING_LC_MAP: &str = "mv_lifecycle";
 const RING_CP_MAP: &str = "mv_copies";
 
@@ -123,16 +111,6 @@ pub struct RecordOptions {
     pub lc_object: String,
     /// Explicit copy object path.
     pub cp_object: String,
-    /// Explicit journal object path.
-    pub journal_object: String,
-    /// Explicit journal-leg profile id or path (mixed requests).
-    pub journal_profile: String,
-    /// True when --journal-profile was passed.
-    pub has_journal_profile: bool,
-    /// True when bounded journal caller processing is requested.
-    pub journal_callers: bool,
-    /// True when the sev-guest reload exercise runs before the window.
-    pub exercise_sev_guest: bool,
     /// Requested capabilities list.
     pub capabilities: String,
     /// Device selector.
@@ -157,11 +135,6 @@ impl Default for RecordOptions {
             has_profiles_dir: false,
             lc_object: String::new(),
             cp_object: String::new(),
-            journal_object: String::new(),
-            journal_profile: String::new(),
-            has_journal_profile: false,
-            journal_callers: false,
-            exercise_sev_guest: false,
             capabilities: String::new(),
             device: String::new(),
             has_device: false,
@@ -437,24 +410,19 @@ pub struct CapsOut {
     pub err: String,
 }
 
-/// Resolve the capability list plus journal options into a selection.
-///
-/// The sole item "all" expands to the three ordinary record channels
-/// (never the opt-in journal); everything else follows the frozen
-/// journal selection contract: duplicates, unknown ids, journal
-/// options without the journal, and a device filter with the
-/// journal refuse.
-pub fn collection_selection(
-    capabilities: &str,
-    callers: bool,
+/// A device filter needs an ordinary channel: hookless exposure
+/// records no attempts to narrow.
+pub fn check_device_selection(
+    caps: &[String],
     device: bool,
-    journal_object: bool,
-) -> Result<JournalSelection, crate::model::validate::ValidationError> {
-    let mut selected = capabilities.to_string();
-    if selected == "all" {
-        selected = ORDINARY_CAPABILITIES.join(",");
+) -> Result<(), crate::model::validate::ValidationError> {
+    if device && !caps.iter().any(|cap| is_ordinary_capability(cap)) {
+        return Err(crate::model::validate::ValidationError::new(
+            "device",
+            "device selects alongside ordinary channels only",
+        ));
     }
-    select_journal(&selected, callers, device, journal_object)
+    Ok(())
 }
 
 /// Parse requested capabilities in order.
@@ -465,7 +433,6 @@ pub fn collection_selection(
 /// Requests naming an ordinary capability resolve attempt-trace
 /// implicitly when it is missing: the attempt channel stays the
 /// mandatory base channel without refusing wellformed lists.
-/// A list with conversion-journal alone needs no attempt hook.
 pub fn parse_requested_caps(want: &str) -> CapsOut {
     let mut out = CapsOut::default();
     if want == "all" {
@@ -1471,9 +1438,6 @@ pub fn decide_record(
         if cap == CAP_ATTEMPT_TRACE {
             want_attempt_hook = true;
         }
-        if cap == CAP_CONVERSION_JOURNAL {
-            return refuse_scan(JOURNAL_PROFILE_NOT_ADMITTED.to_string());
-        }
     }
     // Lifetimes selections refuse live-binding failures
     // like the service channels: the legacy partial fallback
@@ -2099,15 +2063,6 @@ fn decision_item(decision: &ScanDecision) -> EvidenceItem {
     value_item("profile.decision".to_string(), text)
 }
 
-/// A profile id, and where the document came from when one was named.
-fn named_id(profile_id: &str, document_source: &str) -> String {
-    if document_source.is_empty() {
-        profile_id.to_string()
-    } else {
-        format!("{profile_id}; profile {document_source}")
-    }
-}
-
 fn value_item(source: String, value: String) -> EvidenceItem {
     EvidenceItem {
         item_type: "provenance".to_string(),
@@ -2194,21 +2149,7 @@ pub fn render_provenance(source: &str, v: &LiveValue) -> EvidenceItem {
     item
 }
 
-/// Armed journal channel: readiness plus staged object bytes.
-struct JournalArmed {
-    /// Admitted profile id.
-    profile_id: String,
-    /// Evidence class the admitted profile declares.
-    evidence_class: String,
-    /// Staged object bytes the native source loads.
-    elf: Vec<u8>,
-    /// Rebound evidence the decision matched.
-    evidence: crate::capture::journal_admission::JournalRuntimeEvidence,
-    /// `journal.exercise` provenance when the exercise was asked for.
-    exercise: Option<String>,
-}
-
-/// Budget bounds shared by the ordinary and journal-only paths.
+/// Budget bounds of one recording.
 fn check_record_budget(max_events_bytes: u64) -> Option<RunResult> {
     if max_events_bytes < MIN_RECORD_BYTES {
         return Some(RunResult {
@@ -2237,17 +2178,6 @@ fn check_record_budget(max_events_bytes: u64) -> Option<RunResult> {
     None
 }
 
-/// Resolve the journal object bytes: an explicit path wins
-/// verbatim and is never root-joined, else the embedded
-/// channel artifact. Unreadable or absent resolves to None,
-/// which refuses at the object binding.
-pub(crate) fn resolve_journal_object(explicit: &str) -> Option<Vec<u8>> {
-    if !explicit.is_empty() {
-        return std::fs::read(explicit).ok();
-    }
-    embedded_object("journal").map(|bytes| bytes.to_vec())
-}
-
 /// Give a refusal for lack of space its code and its advice.
 fn name_full_disk(out: &mut RunResult) {
     if out.code.is_empty() && out.diagnostic.contains(super::writer::NO_SPACE) {
@@ -2255,62 +2185,6 @@ fn name_full_disk(out: &mut RunResult) {
         out.fix =
             "make room there, or name a directory on another file system with --output".to_string();
     }
-}
-
-/// Strip the journal cap from a mixed capability list.
-fn strip_journal_caps(capabilities: &str) -> String {
-    capabilities
-        .split(',')
-        .filter(|item| *item != CAP_CONVERSION_JOURNAL)
-        .collect::<Vec<_>>()
-        .join(",")
-}
-
-/// Refusal code when the hooks miss what the sev-guest reload causes.
-pub const JOURNAL_EXERCISE_FAILED: &str = "journal_exercise_failed";
-
-/// Run the opt-in sev-guest exercise; Ok carries the provenance text.
-///
-/// Only on an identified SEV-SNP guest. A failed exercise refuses before
-/// any output; one that cannot run here is recorded and the capture goes on.
-fn run_sev_guest_exercise(
-    root: &str,
-    ready: &JournalReadiness,
-    elf: &[u8],
-) -> Result<String, Box<RunResult>> {
-    use crate::capture::journal_exercise::{Exercise, SysModules, exercise_sev_guest};
-    let refuse = |code: &str, diagnostic: String, fix: &str| {
-        Box::new(RunResult {
-            exit_code: EXIT_REFUSAL,
-            end_reason: String::new(),
-            outcome: String::new(),
-            diagnostic,
-            fix: fix.to_string(),
-            code: code.to_string(),
-            unknown: false,
-            trusted: true,
-        })
-    };
-    if ready.evidence.guest_tech != "snp" || !ready.evidence.guest_conflict.is_empty() {
-        return Err(refuse(
-            JOURNAL_EXERCISE_FAILED,
-            "--exercise-sev-guest needs an identified SEV-SNP guest".to_string(),
-            "drop --exercise-sev-guest on this guest",
-        ));
-    }
-    let mut journal = NativeJournalKernel::new();
-    journal.setup(elf.to_vec(), journal_owned_module_stable());
-    let mut modules = SysModules::new(root);
-    let mut clock = MonoClock::new();
-    let outcome = exercise_sev_guest(&mut journal, &mut modules, &mut clock);
-    if let Exercise::Failed(why) = &outcome {
-        return Err(refuse(
-            JOURNAL_EXERCISE_FAILED,
-            format!("sev-guest exercise failed: {why}"),
-            "the journal hooks may not see conversions on this kernel; record without the exercise only if you accept that",
-        ));
-    }
-    Ok(outcome.provenance())
 }
 
 /// The way out when the named profile lacks a capability or its hooks.
@@ -2351,7 +2225,6 @@ fn run_evidence(
     guest: &GuestInfo,
     no_timens: bool,
     loss: Option<&LossCheck>,
-    armed: Option<&JournalArmed>,
 ) -> Vec<EvidenceItem> {
     let mut evidence = Vec::new();
     evidence.push(decision_item(decision));
@@ -2413,174 +2286,7 @@ fn run_evidence(
         &decision.measured_format,
     ));
     evidence.push(render_provenance("image.sha256", &decision.measured_image));
-    if let Some(armed) = armed {
-        push_journal_evidence(&mut evidence, &armed.profile_id, &armed.evidence);
-        if let Some(text) = &armed.exercise {
-            evidence.push(value_item("journal.exercise".to_string(), text.clone()));
-        }
-    }
     evidence
-}
-
-/// Record the rebound journal evidence on the run.
-fn push_journal_evidence(
-    evidence: &mut Vec<EvidenceItem>,
-    profile_id: &str,
-    rebound: &crate::capture::journal_admission::JournalRuntimeEvidence,
-) {
-    evidence.push(value_item(
-        "journal.profile_id".to_string(),
-        named_id(profile_id, &rebound.document_source),
-    ));
-    evidence.push(value_item(
-        "journal.source".to_string(),
-        format!(
-            "{}/{}/{}",
-            rebound.release, rebound.architecture, rebound.page_size
-        ),
-    ));
-    evidence.push(value_item(
-        "journal.config.sha256".to_string(),
-        rebound.config_sha256.clone(),
-    ));
-    evidence.push(value_item(
-        "journal.btf.sha256".to_string(),
-        rebound.btf_sha256.clone(),
-    ));
-    evidence.push(value_item(
-        "journal.object.sha256".to_string(),
-        rebound.object_sha256.clone(),
-    ));
-    // The rebound guest verdict behind the runtime leg; unknown
-    // when undetectable (profiles declaring no technology
-    // record whatever the host showed, unjudged).
-    let technology = if rebound.guest_tech.is_empty() {
-        "unknown".to_string()
-    } else if rebound.guest_conflict.is_empty() {
-        rebound.guest_tech.clone()
-    } else {
-        format!("{}+conflict", rebound.guest_tech)
-    };
-    evidence.push(value_item(
-        "journal.runtime.technology".to_string(),
-        technology,
-    ));
-    if rebound.live_hooks == Some(Ok(())) {
-        evidence.push(value_item(
-            "journal.checks".to_string(),
-            "passed on this kernel: hook signatures, one symbol per hook, packaged object"
-                .to_string(),
-        ));
-    }
-}
-
-/// Run one admitted journal-only capture.
-///
-/// Owned-module stability asserted by shipping record.
-///
-/// Always false: no owned module is asserted on the
-/// recording host, so owned-module caller labels stay
-/// unresolved (zeroed) on both the journal-only and the
-/// mixed path. The conversion oracle witness relies on this
-/// shape: driven tuples carry unresolved callers and are
-/// attributed by window-bound exact ordered tuple-sequence
-/// agreement plus the window-bound independent tracer
-/// counters, never by an owned label. Any future verified
-/// stability flips this one decision (with its proof) and
-/// re-pins the witness.
-pub(crate) fn journal_owned_module_stable() -> bool {
-    false
-}
-
-/// The guest verdict admission read, as the capture header records it.
-/// An unread verdict stays unknown.
-fn rebound_guest(tech: &str, conflict: &str) -> GuestInfo {
-    GuestInfo {
-        tech: if tech.is_empty() { "unknown" } else { tech }.to_string(),
-        signals: Vec::new(),
-        asserted: false,
-        conflict: conflict.to_string(),
-    }
-}
-
-/// Collector settings for a journal-only run.
-pub(crate) fn journal_only_config(
-    root: &str,
-    opts: &RecordOptions,
-    ready: &JournalReadiness,
-    exercise: Option<String>,
-) -> CollectorConfig {
-    let mut cfg = CollectorConfig {
-        duration_s: opts.duration_s,
-        max_events_bytes: opts.max_events_bytes,
-        output: opts.output.clone(),
-        profile_id: ready.profile_id.clone(),
-        pid: std::process::id() as i64,
-        has_journal: true,
-        journal_only: true,
-        journal_callers: opts.journal_callers,
-        journal_profile: ready.profile_id.clone(),
-        journal_evidence_class: ready.evidence_class.clone(),
-        strict: opts.strict,
-        has_attempt: false,
-        guest: rebound_guest(&ready.evidence.guest_tech, &ready.evidence.guest_conflict),
-        ..Default::default()
-    };
-    if let Some(boot_id) = read_boot_id(root) {
-        cfg.has_boot_id = true;
-        cfg.boot_id = boot_id;
-    }
-    cfg.evidence.push(value_item(
-        "kernel.release".to_string(),
-        ready.evidence.release.clone(),
-    ));
-    push_journal_evidence(&mut cfg.evidence, &ready.profile_id, &ready.evidence);
-    if let Some(text) = exercise {
-        cfg.evidence
-            .push(value_item("journal.exercise".to_string(), text));
-    }
-    cfg
-}
-
-/// Budget and time-namespace gates mirror the ordinary path;
-/// ordinary profiles do not apply (the kernel
-/// floor already applied at admission; capability failures
-/// surface as prepare/attach refusals instead). No
-/// load-replay tail: journal failures are fixed messages
-/// with no verifier text to recover.
-fn run_journal_only<W: WriterSource>(
-    root: &str,
-    opts: &RecordOptions,
-    writer: &mut W,
-    ready: JournalReadiness,
-    elf: Vec<u8>,
-    exercise: Option<String>,
-) -> RunResult {
-    if let Some(refusal) = check_record_budget(opts.max_events_bytes) {
-        return refusal;
-    }
-    if let Some(refusal) = timens_refusal(&check_timens()) {
-        return refusal;
-    }
-    let cfg = journal_only_config(root, opts, &ready, exercise);
-    let mut kernel =
-        AyaKernel::with_channels(Vec::new(), "", "", Vec::new(), false, Vec::new(), false);
-    let mut journal = NativeJournalKernel::new();
-    journal.setup(elf, journal_owned_module_stable());
-    let mut clock = MonoClock::new();
-    let mut signal = LiveSignalSource::new();
-    let mut collector = Collector::new(cfg);
-    let mut lifetimes = NativeLifetimes::new();
-    let mut dma = NativeDma::new();
-    collector.run_with_journal(
-        &mut kernel,
-        &mut journal,
-        &mut lifetimes,
-        &mut dma,
-        &mut clock,
-        &mut signal,
-        writer,
-    )
 }
 
 /// What the hypervisor states about isolation, for the capture.
@@ -2690,15 +2396,6 @@ fn collector_config(
     }
 }
 
-/// True when a journal-ready request takes the ordinary
-/// path (journal armed): attempts always do, as does the
-/// combined journal-plus-lifetimes envelope. Other exposure
-/// mixes never reach here: the entry point refuses them
-/// before admission.
-fn journal_takes_ordinary_path(selection_attempts: bool, caps: &[String]) -> bool {
-    selection_attempts || caps.iter().any(|cap| cap == CAP_OBJECT_LIFETIMES)
-}
-
 /// Run admission plus collection; return the raw outcome.
 ///
 /// `root` is the evidence root ("" for the live host) and
@@ -2729,38 +2426,20 @@ pub fn run_collector_with<W: WriterSource>(
     mut opts: RecordOptions,
     writer: &mut W,
 ) -> RunResult {
-    let selection = match collection_selection(
-        &opts.capabilities,
-        opts.journal_callers,
-        opts.has_device,
-        !opts.journal_object.is_empty(),
-    ) {
-        Ok(selection) => selection,
-        Err(_) => {
-            return RunResult {
-                exit_code: EXIT_INVALID,
-                end_reason: String::new(),
-                outcome: String::new(),
-                diagnostic: "invalid capability/journal selector".to_string(),
-                fix: String::new(),
-                code: String::new(),
-                unknown: false,
-                trusted: true,
-            };
-        }
-    };
-    // Unwired channels refuse before journal admission,
-    // native setup, or output creation: standalone and
-    // mixed requests alike never record a partial set.
-    // (CLI parsing already rejected malformed lists, so a
-    // failed re-parse here falls through untouched.)
     let precheck = parse_requested_caps(&opts.capabilities);
+    if !precheck.ok {
+        return RunResult {
+            exit_code: EXIT_INVALID,
+            end_reason: String::new(),
+            outcome: String::new(),
+            diagnostic: "invalid capability selector".to_string(),
+            fix: String::new(),
+            code: String::new(),
+            unknown: false,
+            trusted: true,
+        };
+    }
     let workload = if let Some(ms) = opts.observe_after_ms {
-        if selection.journal && !journal_takes_ordinary_path(selection.attempts, &precheck.caps) {
-            return workload_refusal(
-                "the standalone journal recorder does not accept workload markers",
-            );
-        }
         let Some(ns) = ms
             .checked_mul(1_000_000)
             .filter(|ns| *ns != 0 && *ns <= crate::model::workload::MAX_FOLLOW_UP_NS)
@@ -2776,122 +2455,6 @@ pub fn run_collector_with<W: WriterSource>(
     } else {
         None
     };
-    // The session envelope carries exposure or a journal block,
-    // except for the combined envelope (session 0.3.1), which
-    // admits exactly journal-plus-lifetimes (plus legacy
-    // channels). Any other exposure id mixed with journal
-    // refuses here, before journal admission, attach, or
-    // output.
-    if selection.journal
-        && precheck.caps.iter().any(|cap| {
-            cap == CAP_CENSUS
-                || cap == CAP_MAPPING_INVENTORY
-                || cap == CAP_EXPOSURE_CONTEXT
-                || cap == CAP_DMA_PATHS
-        })
-    {
-        return RunResult {
-            exit_code: EXIT_REFUSAL,
-            end_reason: String::new(),
-            outcome: String::new(),
-            diagnostic:
-                "journal and exposure selections cannot record together: mixed envelope unsupported"
-                    .to_string(),
-            fix: String::new(),
-            code: "mixed-envelope-unsupported".to_string(),
-            unknown: false,
-            trusted: true,
-        };
-    }
-    // Capabilities the ordinary stage decides: journal requests
-    // strip the journal cap after the journal admits, so the
-    // ordinary decision never sees it.
-    let mut ordinary_caps = opts.capabilities.clone();
-    // Armed journal channel: readiness plus the staged object
-    // bytes the native source loads.
-    let mut journal_armed: Option<JournalArmed> = None;
-    if selection.journal {
-        // Admission precedes all native and output creation:
-        // discover the candidate, rebind runtime evidence at
-        // dispatch time, and admit only on an exact match.
-        // Refusals carry the bare frozen code plus the failed
-        // gate; readiness arms the channel (journal-only runs
-        // its own path, mixed requests fall through to ordinary
-        // admission below).
-        // The journal leg binds distinctly: an explicit
-        // --journal-profile wins for mixed requests, else the
-        // shared --profile (journal-only behavior unchanged).
-        let (journal_selector, journal_has_selector) = if opts.has_journal_profile {
-            (opts.journal_profile.as_str(), true)
-        } else {
-            (opts.profile.as_str(), opts.has_profile)
-        };
-        let binding =
-            match select_journal_binding(profiles_dir, journal_selector, journal_has_selector) {
-                Ok(binding) => binding,
-                Err(failure) => {
-                    return RunResult {
-                        exit_code: EXIT_REFUSAL,
-                        end_reason: String::new(),
-                        outcome: String::new(),
-                        diagnostic: JOURNAL_PROFILE_NOT_ADMITTED.to_string(),
-                        fix: fix_for_discovery(failure),
-                        code: String::new(),
-                        unknown: false,
-                        trusted: true,
-                    };
-                }
-            };
-        let elf = resolve_journal_object(&opts.journal_object);
-        let evidence = gather_journal_evidence(root, elf.as_deref(), &binding);
-        let sub = JournalSelection {
-            attempts: false,
-            journal: true,
-            callers: selection.callers,
-        };
-        match admit_journal(sub, false, &binding, &evidence) {
-            JournalDispatch::Refused(refusal) => {
-                return RunResult {
-                    exit_code: refusal.exit_code,
-                    end_reason: String::new(),
-                    outcome: String::new(),
-                    diagnostic: refusal.reason,
-                    fix: refusal.fix,
-                    code: String::new(),
-                    unknown: false,
-                    trusted: true,
-                };
-            }
-            JournalDispatch::Ready(ready) => {
-                let exercise = if opts.exercise_sev_guest {
-                    match run_sev_guest_exercise(root, &ready, elf.as_deref().unwrap_or_default()) {
-                        Ok(text) => Some(text),
-                        Err(refusal) => return *refusal,
-                    }
-                } else {
-                    None
-                };
-                if !journal_takes_ordinary_path(selection.attempts, &precheck.caps) {
-                    return run_journal_only(
-                        root,
-                        &opts,
-                        writer,
-                        ready,
-                        elf.unwrap_or_default(),
-                        exercise,
-                    );
-                }
-                ordinary_caps = strip_journal_caps(&opts.capabilities);
-                journal_armed = Some(JournalArmed {
-                    profile_id: ready.profile_id.clone(),
-                    evidence_class: ready.evidence_class.clone(),
-                    elf: elf.unwrap_or_default(),
-                    evidence: ready.evidence.clone(),
-                    exercise,
-                });
-            }
-        }
-    }
     if let Some(refusal) = check_record_budget(opts.max_events_bytes) {
         return refusal;
     }
@@ -3018,8 +2581,7 @@ pub fn run_collector_with<W: WriterSource>(
     if opts.has_profile {
         opts.profile = explicit_profile(profiles_dir, &profiles, &opts.profile);
     }
-    // The lifetimes static legs run here, after the journal
-    // leg and before the privileged ordinary gates, refusing
+    // The lifetimes static legs run here, before the privileged ordinary gates, refusing
     // case (i); the live binding legs run inside the full
     // decision, and the runtime leg runs after live binding
     // clears — each atomic with no attach or output.
@@ -3032,8 +2594,6 @@ pub fn run_collector_with<W: WriterSource>(
     ) {
         return refusal;
     }
-    // Mixed journal requests arrive with the journal cap already
-    // stripped: the ordinary decision sees ordinary caps only.
     let decision = decide_record(
         root,
         &env.kernel,
@@ -3043,7 +2603,7 @@ pub fn run_collector_with<W: WriterSource>(
         &object_path,
         &lc_object,
         &cp_object,
-        &ordinary_caps,
+        &opts.capabilities,
     );
     if !decision.ok {
         // Added here only: `doctor` has its own line for each profile code.
@@ -3135,7 +2695,7 @@ pub fn run_collector_with<W: WriterSource>(
     }
     // Offset probes gate attempt-channel runs only:
     // hookless requests admit no hook to probe.
-    if selection.attempts
+    if precheck.caps.iter().any(|cap| is_ordinary_capability(cap))
         && (decision.off_loc < 0
             || decision.off_size < 0
             || decision.off_force < 0
@@ -3167,13 +2727,6 @@ pub fn run_collector_with<W: WriterSource>(
         cells,
         decision.profile.profile_id.clone(),
     );
-    if let Some(armed) = &journal_armed {
-        cfg.has_journal = true;
-        cfg.journal_only = false;
-        cfg.journal_callers = opts.journal_callers;
-        cfg.journal_profile = armed.profile_id.clone();
-        cfg.journal_evidence_class = armed.evidence_class.clone();
-    }
     if let Some(boot_id) = read_boot_id(root) {
         cfg.has_boot_id = true;
         cfg.boot_id = boot_id;
@@ -3190,7 +2743,6 @@ pub fn run_collector_with<W: WriterSource>(
         &env.guest,
         timens.ok && !timens.message.is_empty(),
         loss.as_ref(),
-        journal_armed.as_ref(),
     );
     let mut kernel = AyaKernel::with_channels(
         decision.elf.clone(),
@@ -3208,10 +2760,6 @@ pub fn run_collector_with<W: WriterSource>(
     let want_dma = cfg.has_dma;
     let mut collector = Collector::new(cfg);
     collector.set_workload(workload);
-    let mut journal = NativeJournalKernel::new();
-    if let Some(armed) = &journal_armed {
-        journal.setup(armed.elf.clone(), journal_owned_module_stable());
-    }
     let mut lifetimes = NativeLifetimes::new();
     // Admission already verified the embedded object, so a
     // failed setup here fails closed before any loader call,
@@ -3253,10 +2801,9 @@ pub fn run_collector_with<W: WriterSource>(
     if want_dma && let Some(offsets) = dma_preflight_offsets {
         dma.set_preflighted_offsets(offsets);
     }
-    let mut out = if journal_armed.is_some() || want_lifetimes || want_dma {
-        collector.run_with_journal(
+    let mut out = if want_lifetimes || want_dma {
+        collector.run_with(
             &mut kernel,
-            &mut journal,
             &mut lifetimes,
             &mut dma,
             &mut clock,
@@ -3370,7 +2917,7 @@ pub fn repair_warning_for<W: WriterSource>(output: &str, writer: &W) -> String {
     String::new()
 }
 
-/// Evidence of attempts, lifecycle, copies and a named journal in one
+/// Evidence of attempts, lifecycle, and copies in one
 /// recording, with every optional item of a run that worked.
 #[cfg(test)]
 pub(crate) fn largest_mix_evidence() -> Vec<EvidenceItem> {
@@ -3398,24 +2945,12 @@ pub(crate) fn largest_mix_evidence() -> Vec<EvidenceItem> {
         asserted: false,
         conflict: String::new(),
     };
-    let armed = JournalArmed {
-        profile_id: "journal".to_string(),
-        evidence_class: String::new(),
-        elf: Vec::new(),
-        evidence: crate::capture::journal_admission::JournalRuntimeEvidence {
-            document_source: "file sha256:ab".to_string(),
-            live_hooks: Some(Ok(())),
-            ..Default::default()
-        },
-        exercise: Some("seen".to_string()),
-    };
     run_evidence(
         &decision,
         "7.0.0",
         &guest,
         true,
         Some(&LossCheck::LowerBound),
-        Some(&armed),
     )
 }
 
@@ -3423,11 +2958,10 @@ pub(crate) fn largest_mix_evidence() -> Vec<EvidenceItem> {
 mod tests {
     use super::{
         ExtraChannel, RecordOptions, ScanDecision, attempt_loss_evidence, decide_record,
-        is_load_errno_failure, journal_owned_module_stable, journal_takes_ordinary_path,
-        lifetimes_pre_decision, lifetimes_runtime_decision, load_fail_channel, ownership_warning,
-        parse_requested_caps, refusal_fix, render_provenance, repair_warning_for,
-        resolve_channel_object, resolve_explicit_doc, resolve_object, run_collector_with,
-        split_site, stamp_load_refusal_code,
+        is_load_errno_failure, lifetimes_pre_decision, lifetimes_runtime_decision,
+        load_fail_channel, ownership_warning, parse_requested_caps, refusal_fix, render_provenance,
+        repair_warning_for, resolve_channel_object, resolve_explicit_doc, resolve_object,
+        run_collector_with, split_site, stamp_load_refusal_code,
     };
     use crate::bpf::session::{Channel, SessionError, format_failed_link, spec_for_program};
     use crate::capture::collector::EXIT_REFUSAL;
@@ -3479,10 +3013,6 @@ mod tests {
         let suffix = format!("rrr; profile built-in sha256:{}", doc.sha256);
         assert!(decision.ends_with(&suffix), "{decision}");
         assert!(decision.len() <= 512, "{}", decision.len());
-        assert_eq!(
-            text("journal.profile_id"),
-            "journal; profile file sha256:ab"
-        );
         for (i, item) in evidence.iter().enumerate() {
             assert!(
                 !evidence[..i].contains(item),
@@ -3490,18 +3020,6 @@ mod tests {
                 item.interpretation
             );
         }
-    }
-
-    #[test]
-    fn shipping_record_asserts_no_owned_module() {
-        // Both shipping journal paths (journal-only and
-        // mixed) resolve owned-module stability through the
-        // one decision: no owned module is asserted, so the
-        // owned caller labels stay zeroed and the oracle
-        // witness attributes driven tuples by exact
-        // ordered tuple-sequence agreement plus the
-        // independent tracer counters.
-        assert!(!journal_owned_module_stable());
     }
 
     #[test]
@@ -3530,17 +3048,7 @@ mod tests {
         let noattempt = parse_requested_caps("copy-actual");
         assert!(noattempt.ok);
         assert_eq!(noattempt.caps, vec!["attempt-trace", "copy-actual"]);
-        // Journal-only lists parse without attempt hooks;
-        // mixed journal/ordinary lists keep attempts present.
-        let journal = parse_requested_caps("conversion-journal");
-        assert!(journal.ok);
-        assert_eq!(journal.caps, vec!["conversion-journal".to_string()]);
         assert!(!parse_requested_caps("conversion-observe").ok);
-        let mixed_journal = parse_requested_caps("copy-actual,conversion-journal");
-        assert!(mixed_journal.ok);
-        assert_eq!(mixed_journal.caps[0], "attempt-trace");
-        let mixed_ok = parse_requested_caps("attempt-trace,conversion-journal");
-        assert!(mixed_ok.ok);
     }
 
     #[test]
@@ -3570,8 +3078,6 @@ mod tests {
         }
         let wired = parse_requested_caps("attempt-trace,mapping-lifecycle");
         assert!(wired.ok, "{}", wired.err);
-        let journal = parse_requested_caps("conversion-journal");
-        assert!(journal.ok);
         let census = parse_requested_caps("census");
         assert!(census.ok, "{}", census.err);
         assert_eq!(census.caps, vec!["census".to_string()]);
@@ -3714,7 +3220,7 @@ mod tests {
     #[test]
     fn packaged_snp_doc_routes_both_envelope_variants() {
         // One packaged document statically routes
-        // the journal-plus-lifetimes envelope with and
+        // the lifetimes capability with and
         // without legacy channels — the static pre-decision
         // clears for both selections under explicit choice.
         use crate::model::exposure::{CAP_ATTEMPT_TRACE, CAP_OBJECT_LIFETIMES};
@@ -4248,26 +3754,6 @@ mod tests {
     }
 
     #[test]
-    fn service_journal_cap_refuses() {
-        let profiles = scan_profiles();
-        for want in ["conversion-journal", "attempt-trace,conversion-journal"] {
-            let decision = decide_record(
-                &fixture("tests/fixtures/scan/ok"),
-                &scan_kernel(),
-                &profiles,
-                "",
-                false,
-                &fixture("tests/fixtures/elf/ok.o"),
-                "",
-                "",
-                want,
-            );
-            assert!(!decision.ok, "{want}");
-            assert_eq!(decision.refusal, "journal_profile_not_admitted", "{want}");
-        }
-    }
-
-    #[test]
     fn service_unreadable_object_refuses() {
         let profiles = scan_profiles();
         let decision = decide_record(
@@ -4371,7 +3857,7 @@ mod tests {
         // Explicit bytes win verbatim; an empty path falls back to
         // the embedded artifact; unknown kinds and missing files
         // refuse. Admission and load-check share this rule.
-        for kind in ["attempt", "lifecycle", "copy", "journal"] {
+        for kind in ["attempt", "lifecycle", "copy"] {
             let got = resolve_channel_object("", kind).expect("embedded bytes");
             let want = crate::platform::runtime::embedded_object(kind).expect("embedded");
             assert_eq!(got, want.to_vec());
@@ -4496,41 +3982,6 @@ mod tests {
     }
 
     #[test]
-    fn service_run_journal_plus_exposure_refuses_pre_attach() {
-        // The session envelope carries exposure or a
-        // journal block, never both, so a mixed request
-        // refuses before journal admission, attach, or
-        // output: the nonexistent root and profiles dir
-        // below would refuse first if the check ran any
-        // later. Every exposure mix refuses alike until
-        // the mixed envelope is supported.
-        for want in [
-            "conversion-journal,exposure-context",
-            "conversion-journal,census",
-            "conversion-journal,mapping-inventory",
-            "conversion-journal,dma-paths",
-            "attempt-trace,conversion-journal,exposure-context",
-        ] {
-            let mut opts = run_opts();
-            opts.capabilities = want.to_string();
-            let mut writer = NullWriter;
-            let out = run_collector_with(
-                "/nonexistent-evidence-root-xyz",
-                "/nonexistent-profiles-dir-xyz",
-                opts,
-                &mut writer,
-            );
-            assert_eq!(out.exit_code, EXIT_REFUSAL, "want {want}");
-            assert_eq!(out.code, "mixed-envelope-unsupported", "want {want}");
-            assert!(
-                out.end_reason.is_empty() && out.outcome.is_empty(),
-                "want {want}: no capture ran"
-            );
-            assert!(out.trusted, "want {want}");
-        }
-    }
-
-    #[test]
     fn service_census_only_skips_tracing_admission() {
         // Hookless census admits on a host with no
         // tracefs, no BTF, and no config: nothing
@@ -4554,47 +4005,6 @@ mod tests {
         assert_eq!(decision.off_loc, -1);
         assert!(decision.tp_system.is_empty());
         assert_eq!(decision.measured_format.state, "unmeasured");
-    }
-
-    #[test]
-    fn journal_mixed_takes_ordinary_path() {
-        fn caps(ids: &[&str]) -> Vec<String> {
-            ids.iter().map(|id| id.to_string()).collect()
-        }
-        // Attempts always take the ordinary path.
-        assert!(journal_takes_ordinary_path(true, &caps(&[])));
-        assert!(journal_takes_ordinary_path(
-            true,
-            &caps(&["conversion-journal"])
-        ));
-        // Hookless exposure never takes the ordinary
-        // path with a journal: the entry point refuses
-        // the mix before admission (the envelope carries
-        // one block or the other, never both).
-        assert!(!journal_takes_ordinary_path(false, &caps(&["census"])));
-        assert!(!journal_takes_ordinary_path(
-            false,
-            &caps(&["mapping-inventory"])
-        ));
-        assert!(!journal_takes_ordinary_path(
-            false,
-            &caps(&["exposure-context"])
-        ));
-        assert!(!journal_takes_ordinary_path(
-            false,
-            &caps(&[
-                "conversion-journal",
-                "census",
-                "mapping-inventory",
-                "exposure-context",
-            ])
-        ));
-        // Journal alone stays journal-only.
-        assert!(!journal_takes_ordinary_path(
-            false,
-            &caps(&["conversion-journal"])
-        ));
-        assert!(!journal_takes_ordinary_path(false, &caps(&[])));
     }
 
     #[test]
@@ -4827,9 +4237,8 @@ mod tests {
         clock.add(0);
         let mut signal = ScriptSignal::new();
         signal.add("pending");
-        let result = Collector::new(cfg).run_with_journal(
+        let result = Collector::new(cfg).run_with(
             &mut ScriptKernel::new(),
-            &mut super::NativeJournalKernel::new(),
             &mut FixtureLifetimes::new(Vec::new(), vec![0; LIFETIMES_NATIVE_COUNTERS]),
             &mut FixtureDma::new(Vec::new(), vec![0; DMA_NATIVE_COUNTERS]),
             &mut clock,

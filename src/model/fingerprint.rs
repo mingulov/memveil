@@ -356,14 +356,12 @@ mod tests {
     }
 
     #[test]
-    fn schemas_list_the_same_words() {
+    fn the_schema_lists_the_same_words() {
         let section = |text: &'static str| {
             let start = text.find("\"guest_facts\": {\n      \"type\"").unwrap();
             &text[start..start + text[start..].find("\n    \"sharing\"").unwrap()]
         };
-        let old = section(include_str!("../../schemas/session-v0.3.2.schema.json"));
-        let new = section(include_str!("../../schemas/session-v0.3.3.schema.json"));
-        assert_eq!(old, new);
+        let new = section(include_str!("../../schemas/session-v0.3.2.schema.json"));
         for word in HYPERVISORS.into_iter().chain(OPTIONS) {
             assert!(new.contains(&format!("\"{word}\"")), "{word}");
         }

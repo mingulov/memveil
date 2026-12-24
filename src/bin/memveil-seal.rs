@@ -17,9 +17,6 @@ fn digest() -> Result<String, String> {
         .read_to_end(&mut text)
         .map_err(|e| e.to_string())?;
     let session = parse_session(&text).map_err(|e| e.told())?;
-    if !session.has_commitment {
-        return Err("a journal-only session has no commitment".to_string());
-    }
     let sealed = canonical_commitment(&session).map_err(|e| e.to_string())?;
     Ok(sha256_hex(sealed.as_bytes()))
 }

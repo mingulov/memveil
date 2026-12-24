@@ -67,8 +67,7 @@
               "object-lineage",
               "dma-virtio-paths",
               "mapping-inventory-scan",
-              "egress-controls",
-              "conversion-requests"
+              "egress-controls"
             ]
           },
           "additionalProperties": {
@@ -97,8 +96,7 @@
           "object-lineage",
           "dma-virtio-paths",
           "mapping-inventory-scan",
-          "egress-controls",
-          "conversion-requests"
+          "egress-controls"
         ]
       },
       "description": "An empty required scope can never produce a vacuous pass."
@@ -245,7 +243,6 @@
                   "attempt-trace",
                   "mapping-lifecycle",
                   "copy-actual",
-                  "conversion-journal",
                   "census",
                   "object-lifetimes",
                   "dma-paths",

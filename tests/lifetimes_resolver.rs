@@ -4,12 +4,11 @@
 //! Each test drives the real resolver over synthetic observations:
 //! reused address ⇒ new generation, aliased
 //! re-store ⇒ one chain, capture-end ≠ teardown, failed restore
-//! ⇒ quarantined/unknown, journal-only ⇒ no private/shared state,
-//! plus the exact-join controls (singleton link, contradiction
-//! quarantine, ambiguous unlink, window drop, validity).
+//! ⇒ quarantined/unknown, plus the window drop and
+//! the validity of what it emits.
 
 use memveil::capture::lifetime_resolver::{
-    CensusWindow, JournalCorroboration, LifetimeObservation, ResolverInput, resolve_lifetimes,
+    CensusWindow, LifetimeObservation, ResolverInput, resolve_lifetimes,
 };
 
 #[allow(clippy::too_many_arguments)]
@@ -42,31 +41,9 @@ fn obs(
     }
 }
 
-fn jr(
-    direction: u16,
-    entry_ns: u64,
-    exit_ns: u64,
-    native_result: i32,
-    n: u64,
-) -> JournalCorroboration {
-    JournalCorroboration {
-        epoch: 7,
-        direction,
-        pages: 4,
-        entry_ns,
-        exit_ns,
-        native_result,
-        evidence_id: format!("jr-{n}-0-{n}"),
-    }
-}
-
-fn input(
-    observations: Vec<LifetimeObservation>,
-    journal: Vec<JournalCorroboration>,
-) -> ResolverInput {
+fn input(observations: Vec<LifetimeObservation>) -> ResolverInput {
     ResolverInput {
         observations,
-        journal,
         window_start_ns: 50,
         window_end_ns: 1000,
         transport_loss: false,
@@ -95,18 +72,11 @@ fn line<'a>(
 
 #[test]
 fn reuse_mints_new_generation() {
-    let out = resolve_lifetimes(&input(
-        vec![
-            obs(7, 1, 0, 1, 1, 100, 150, 0),
-            obs(7, 1, 1, 3, 2, 200, 260, 0),
-            obs(7, 2, 2, 1, 1, 300, 350, 0),
-        ],
-        vec![
-            jr(1, 105, 145, 0, 1),
-            jr(2, 205, 255, 0, 2),
-            jr(1, 305, 345, 0, 3),
-        ],
-    ));
+    let out = resolve_lifetimes(&input(vec![
+        obs(7, 1, 0, 1, 1, 100, 150, 0),
+        obs(7, 1, 1, 3, 2, 200, 260, 0),
+        obs(7, 2, 2, 1, 1, 300, 350, 0),
+    ]));
     assert_eq!(out.objects.len(), 2);
     let old = line(&out, "lt-7", 1);
     assert_eq!(old.lifecycle_status, "released");
@@ -121,23 +91,20 @@ fn reuse_mints_new_generation() {
 
 #[test]
 fn alias_restore_stays_one_chain() {
-    let out = resolve_lifetimes(&input(
-        vec![
-            obs(9, 1, 0, 2, 1, 100, 150, 0),
-            obs(9, 1, 1, 2, 1, 200, 250, 0),
-        ],
-        vec![jr(1, 105, 145, 0, 5), jr(1, 205, 245, 0, 6)],
-    ));
+    let out = resolve_lifetimes(&input(vec![
+        obs(9, 1, 0, 2, 1, 100, 150, 0),
+        obs(9, 1, 1, 2, 1, 200, 250, 0),
+    ]));
     assert_eq!(out.objects.len(), 1);
     let only = line(&out, "lt-9", 1);
     assert_eq!(only.lifecycle_status, "live");
-    assert_eq!(only.state_evidence.len(), 4);
+    assert_eq!(only.state_evidence.len(), 2);
     assert_eq!(out.facts.len(), 2);
 }
 
 #[test]
 fn capture_end_keeps_open_lines() {
-    let out = resolve_lifetimes(&input(vec![obs(3, 1, 0, 1, 1, 100, 150, 0)], vec![]));
+    let out = resolve_lifetimes(&input(vec![obs(3, 1, 0, 1, 1, 100, 150, 0)]));
     assert_eq!(out.objects.len(), 1);
     let only = line(&out, "lt-3", 1);
     assert_ne!(only.lifecycle_status, "released");
@@ -148,13 +115,10 @@ fn capture_end_keeps_open_lines() {
 
 #[test]
 fn failed_restore_quarantines() {
-    let out = resolve_lifetimes(&input(
-        vec![
-            obs(5, 1, 0, 1, 1, 100, 150, 0),
-            obs(5, 1, 1, 4, 2, 200, 260, -5),
-        ],
-        vec![jr(1, 105, 145, 0, 8), jr(2, 205, 255, -5, 9)],
-    ));
+    let out = resolve_lifetimes(&input(vec![
+        obs(5, 1, 0, 1, 1, 100, 150, 0),
+        obs(5, 1, 1, 4, 2, 200, 260, -5),
+    ]));
     let only = line(&out, "lt-5", 1);
     assert_eq!(only.lifecycle_status, "quarantined");
     assert_eq!(only.state, "restore-failed");
@@ -163,65 +127,18 @@ fn failed_restore_quarantines() {
 }
 
 #[test]
-fn journal_only_yields_no_objects() {
-    let out = resolve_lifetimes(&input(vec![], vec![jr(1, 105, 145, 0, 11)]));
-    assert!(out.objects.is_empty());
-    assert!(out.facts.is_empty());
-}
-
-#[test]
-fn singleton_join_links_journal_evidence() {
-    let out = resolve_lifetimes(&input(
-        vec![obs(7, 1, 0, 1, 1, 100, 150, 0)],
-        vec![jr(1, 105, 145, 0, 1)],
-    ));
-    let only = line(&out, "lt-7", 1);
-    assert!(only.state_evidence.contains(&"lt-7-1-0".to_string()));
-    assert!(only.state_evidence.contains(&"jr-1-0-1".to_string()));
-}
-
-#[test]
-fn contradicting_result_quarantines() {
-    // Unique key but disagreeing native results: failure evidence,
-    // never a proved transition.
-    let out = resolve_lifetimes(&input(
-        vec![obs(7, 1, 0, 2, 1, 100, 150, 0)],
-        vec![jr(1, 105, 145, -5, 1)],
-    ));
-    let only = line(&out, "lt-7", 1);
-    assert_eq!(only.lifecycle_status, "quarantined");
-    assert!(!only.state_evidence.iter().any(|e| e.starts_with("jr-")));
-}
-
-#[test]
-fn ambiguous_keys_stay_unlinked() {
-    // Two identical journal rows overlap one observation: no link,
-    // wire-derived status kept, no invented attribution.
-    let out = resolve_lifetimes(&input(
-        vec![obs(7, 1, 0, 2, 1, 100, 150, 0)],
-        vec![jr(1, 105, 145, 0, 1), jr(1, 110, 140, 0, 2)],
-    ));
-    let only = line(&out, "lt-7", 1);
-    assert_eq!(only.lifecycle_status, "live");
-    assert!(!only.state_evidence.iter().any(|e| e.starts_with("jr-")));
-}
-
-#[test]
 fn out_of_window_observations_drop_counted() {
-    let out = resolve_lifetimes(&input(vec![obs(7, 1, 0, 1, 1, 10, 20, 0)], vec![]));
+    let out = resolve_lifetimes(&input(vec![obs(7, 1, 0, 1, 1, 10, 20, 0)]));
     assert!(out.objects.is_empty());
     assert_eq!(out.dropped_out_of_window, 1);
 }
 
 #[test]
 fn emitted_records_validate() {
-    let out = resolve_lifetimes(&input(
-        vec![
-            obs(7, 1, 0, 1, 1, 100, 150, 0),
-            obs(7, 1, 1, 3, 2, 200, 260, 0),
-        ],
-        vec![jr(1, 105, 145, 0, 1), jr(2, 205, 255, 0, 2)],
-    ));
+    let out = resolve_lifetimes(&input(vec![
+        obs(7, 1, 0, 1, 1, 100, 150, 0),
+        obs(7, 1, 1, 3, 2, 200, 260, 0),
+    ]));
     for object in &out.objects {
         object.validate().expect("object validates");
     }
@@ -236,14 +153,11 @@ fn census_containment_cites_sample_windows() {
     // window cites that sample; a span no sample contains cites
     // nothing. Containment is temporal co-location only, never
     // observation proof.
-    let mut with_census = input(
-        vec![
-            obs(7, 1, 0, 1, 1, 100, 150, 0),
-            obs(7, 1, 1, 2, 1, 200, 250, 0),
-            obs(8, 1, 2, 2, 1, 112, 115, 0),
-        ],
-        vec![],
-    );
+    let mut with_census = input(vec![
+        obs(7, 1, 0, 1, 1, 100, 150, 0),
+        obs(7, 1, 1, 2, 1, 200, 250, 0),
+        obs(8, 1, 2, 2, 1, 112, 115, 0),
+    ]);
     with_census.census_windows = vec![
         window(50, 1000, "census-sweep-bytes"),
         window(110, 120, "direct-map-baseline"),
@@ -281,13 +195,10 @@ fn reresolve_preserves_facts_and_objects_modulo_refs() {
     // Census inputs only add containment references: facts stay
     // byte-identical and objects differ solely by cited samples,
     // so close-time facts survive assembly-time reconciliation.
-    let base = input(
-        vec![
-            obs(7, 1, 0, 1, 1, 100, 150, 0),
-            obs(7, 1, 1, 3, 2, 200, 260, 0),
-        ],
-        vec![jr(1, 105, 145, 0, 1), jr(2, 205, 255, 0, 2)],
-    );
+    let base = input(vec![
+        obs(7, 1, 0, 1, 1, 100, 150, 0),
+        obs(7, 1, 1, 3, 2, 200, 260, 0),
+    ]);
     let plain = resolve_lifetimes(&base);
     let mut enriched = base.clone();
     enriched.census_windows = vec![window(50, 1000, "census-sweep-bytes")];

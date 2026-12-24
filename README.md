@@ -190,7 +190,6 @@ a recording against your own rules.
 | --- | --- |
 | What do the single steps behind `shared` say? | [First run](docs/first-run.md) |
 | How much data did the kernel copy for a device, and when? | [SWIOTLB tracing](examples/lifecycle-copy/README.md) |
-| Did a request to make memory private again fail? | [Conversion journal](docs/conversion-journal.md) |
 | What changed for a workload after an update? | [Behavior profiles](docs/behavior-profile.md), [comparison](examples/observations-compare/README.md) |
 | Does a recording break my sharing rules? | [Policies](docs/observations-quick-tour.md#evaluate-a-policy) |
 | Which queues did an ordinary guest use? | [DMA and virtio tracing](docs/ordinary-io.md) |

@@ -1692,7 +1692,6 @@ impl AttemptAnalyzer {
         out.q_aggregate = self.build_aggregate(noun, &order);
         let (agg, rel_mapping, rel_copy, rel_sync) = self.build_correlation(&out.q_detail);
         out.q_correlation = agg;
-        out.has_corr_relations = true;
         out.q_corr_mapping = rel_mapping;
         out.q_corr_copy = rel_copy;
         out.q_corr_sync = rel_sync;

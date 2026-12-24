@@ -218,8 +218,7 @@ Report 0.3.0 is produced when a policy evaluated and
 there are no exposure observations (report 0.4.0 carries
 those, with or without policy_results); it never embeds
 the records themselves. Exposure captures emit session
-0.3.2 (0.3.3 with the conversion journal, 0.3.4 with a
-workload boundary) and 0.3.0 exposure fact lines. An
+0.3.2 (0.3.4 with a workload boundary) and 0.3.0 exposure fact lines. An
 authored policy file is version 0.2.0. See
 [format compatibility](format-compatibility.md).
 
@@ -311,7 +310,7 @@ terminal). Only a row with an exact delta reports
 | `incompatible` | `refused` |
 | `unavailable` | `refused`, except identity is `unknown` |
 
-Incomplete journal events never enter a delta: the
+Incomplete events never enter a delta: the
 comparator reads sealed, settled metric values only. A
 comparison whose requested metrics include refused rows
 exits 4 with per-metric reasons; counts stay counts and
@@ -323,22 +322,20 @@ A capability list names what to collect as comma-separated
 ids from the exposure catalog. An absent list
 selects the default `attempt-trace` channel; the sole item
 `all` expands to the three ordinary channels and never
-implies an opt-in channel. Splitting is strict, so a
+implies an exposure channel. Splitting is strict, so a
 spaced item names nothing; duplicates collapse with the
-first occurrence winning. The three groups behave
+first occurrence winning. The two groups behave
 differently:
 
 | Group | Ids | Attempt hook | Outcome |
 | --- | --- | --- | --- |
 | Ordinary | `attempt-trace`, `mapping-lifecycle`, `copy-actual` | Always required when selected, and `attempt-trace` is the mandatory base | Selects |
-| Journal (opt-in) | `conversion-journal` | Never required, and never implied by the default or `all` | `conversion-journal` records after checking the running kernel |
 | Exposure | `census`, `mapping-inventory`, `exposure-context`, `object-lifetimes`, `dma-paths` | Hookless sweep, scan, or resample attaches nothing and needs no attempt base; `object-lifetimes` attaches conversion-wrapper hooks and `dma-paths` attaches dm-trace hooks | The first three work with any profile that passes the checks, the others with profiles that declare them (candidate); exposure-only runs record no attempts |
 
 Any selection containing an ordinary channel keeps the
 existing attempt dependency. A literal device filter selects
-alongside ordinary channels only: filtering cannot hide
-global conversion evidence, so a device filter with a
-journal selection refuses.
+alongside ordinary channels: a request with exposure
+channels alone refuses it.
 
 Stage exits follow one precedence, earliest first:
 invalid input (2), missing collection (3), recovered
@@ -361,7 +358,6 @@ Refusal reasons:
 | `empty-capability-list` | An explicitly empty list; the default applies only when absent |
 | `attempt-trace-required` | An ordinary channel without the attempt base |
 | `invalid-device` | An empty or overlong device filter |
-| `device-hides-global-evidence` | A device filter with a journal selection |
 | `invalid-capture` | A comparison side that failed validation |
 | `no-requested-metrics` | A comparison with no requested rows |
 | `duplicate-metric` | A comparison naming one metric twice |

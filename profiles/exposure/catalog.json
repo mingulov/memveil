@@ -34,14 +34,6 @@
       "description": "Observed actual CPU bounce copies."
     },
     {
-      "id": "conversion-journal",
-      "kind": "journal",
-      "status": "implemented",
-      "requires_attempt_hook": false,
-      "since": "0.4.0",
-      "description": "Opt-in conversion request/result journal. Parses; refuses without an admitted profile bound to the host's exact config, BTF, and object. The frozen 0.2.0 schemas ship for contract reference."
-    },
-    {
       "id": "census",
       "kind": "exposure",
       "status": "implemented",
@@ -84,16 +76,12 @@
   ],
   "capability_composition": {
     "default_unchanged": true,
-    "pure_journal_or_exposure": "A list containing only exposure capabilities and/or conversion-journal does not implicitly require the attempt hook.",
+    "pure_exposure": "A list containing only exposure capabilities does not implicitly require the attempt hook.",
     "mixed_with_ordinary": "Any selection containing a legacy ordinary capability keeps the existing attempt dependency.",
     "duplicates": "Duplicates are ignored; the first occurrence wins.",
-    "device_filter": "Device filtering cannot hide global conversion or policy evidence; invalid combinations refuse with reason."
+    "device_filter": "A device filter needs an ordinary capability; invalid combinations refuse with reason."
   },
   "request_refusals": {
-    "conversion-journal": {
-      "exit": 3,
-      "reason": "Parses; refuses without an admitted profile."
-    },
     "planned-exposure": {
       "exit": 3,
       "reason": "Parses; refuses as having no record channel until the adapter ships.",
@@ -119,7 +107,6 @@
       "class": "confidential",
       "status": "required-unproven",
       "for_capabilities": [
-        "conversion-journal",
         "census",
         "object-lifetimes",
         "dma-paths",
@@ -133,7 +120,6 @@
       "class": "confidential",
       "status": "required-unproven",
       "for_capabilities": [
-        "conversion-journal",
         "census",
         "object-lifetimes",
         "dma-paths",
@@ -147,7 +133,6 @@
       "class": "confidential",
       "status": "required-unproven",
       "for_capabilities": [
-        "conversion-journal",
         "census",
         "object-lifetimes",
         "dma-paths",
@@ -158,16 +143,6 @@
     }
   ],
   "sources": [
-    {
-      "source_id": "conversion-requests",
-      "capability": "conversion-journal",
-      "subject_class": "guest-kernel-memory-management",
-      "peer_class": "none-observed",
-      "address_namespace": "guest_virtual",
-      "phase": "observed",
-      "status": "unavailable",
-      "reason": "adapter-unimplemented"
-    },
     {
       "source_id": "sharing-census",
       "capability": "census",
@@ -968,16 +943,6 @@
   ],
   "scenarios": [
     {
-      "id": "conversion-request-result",
-      "family": "conversion journal",
-      "positive_setup": "Covered conversion requests complete on an admitted confidential cell with caller context recorded.",
-      "oracle": "Independent owned-operation ledger plus native result agreement; wrapper success alone never establishes state.",
-      "subject": "guest-kernel-memory-management",
-      "peer": "none-observed",
-      "namespace": "guest_virtual",
-      "source_assumptions": "Admitted journal channel, exact cell identity, safe attachment proof."
-    },
-    {
       "id": "existing-sharing-baseline",
       "family": "census",
       "positive_setup": "Boot and pre-attach sharing is inventoried with exact owned increase/decrease deltas.",
@@ -1347,71 +1312,6 @@
           "p10-host"
         ],
         "note": "Standalone and mixed requests refuse before attach or output creation, beside an admitted positive control in the same window."
-      },
-      {
-        "key": "conversion-journal-conversion-requests-ordinary-linux-7.2-refuse-binding",
-        "revision": 1,
-        "id": "conversion-journal-conversion-requests-ordinary-linux-7.2-refuse-binding-r1",
-        "supersedes": null,
-        "capability": "conversion-journal",
-        "source": "conversion-requests",
-        "platform": "ordinary-linux",
-        "kernel": "7.2",
-        "case": "refuse-binding",
-        "expected": {
-          "verdict": "refusal",
-          "code": "journal_profile_not_admitted"
-        },
-        "runner": [
-          "p10-host"
-        ],
-        "note": "No shipped admitted profile exists, so binding refuses; Standalone and mixed requests refuse before attach or output creation, beside an admitted positive control in the same window."
-      },
-      {
-        "key": "conversion-journal-conversion-requests-ordinary-linux-7.2-refuse-binding",
-        "revision": 2,
-        "id": "conversion-journal-conversion-requests-ordinary-linux-7.2-refuse-binding-r2",
-        "supersedes": "conversion-journal-conversion-requests-ordinary-linux-7.2-refuse-binding-r1",
-        "capability": "conversion-journal",
-        "source": "conversion-requests",
-        "platform": "ordinary-linux",
-        "kernel": "7.2",
-        "case": "refuse-binding",
-        "expected": {
-          "verdict": "refusal",
-          "code": "journal_profile_not_admitted"
-        },
-        "runner": [
-          "p10-host"
-        ],
-        "evidence": {
-          "workload": "record --capability conversion-journal with the provisional profile named, standalone and mixed with attempt-trace",
-          "oracle": "typed exit-3 judge with the binding code, no output, no attach, and zero strace watches beside the attempt positive control"
-        },
-        "note": "The provisional profile refuses binding; the shipped production profile refuses at the runtime leg on ordinary hosts instead (see the refuse-runtime route). Standalone and mixed requests refuse before attach or output creation, beside an admitted positive control in the same window."
-      },
-      {
-        "key": "conversion-journal-conversion-requests-ordinary-linux-7.2-refuse-runtime",
-        "revision": 1,
-        "id": "conversion-journal-conversion-requests-ordinary-linux-7.2-refuse-runtime-r1",
-        "supersedes": null,
-        "capability": "conversion-journal",
-        "source": "conversion-requests",
-        "platform": "ordinary-linux",
-        "kernel": "7.2",
-        "case": "refuse-runtime",
-        "expected": {
-          "verdict": "refusal",
-          "code": "journal_runtime_technology_not_bound"
-        },
-        "runner": [
-          "p10-host"
-        ],
-        "evidence": {
-          "workload": "record --capability conversion-journal with the explicit production profile, standalone and mixed with attempt-trace on the ordinary host",
-          "oracle": "typed exit-3 judge with the runtime-technology code, no output, no attach, and zero strace watches beside the attempt positive control"
-        },
-        "note": "An explicit otherwise-matching production selection without runtime evidence refuses at the runtime leg. Standalone and mixed requests refuse before attach or output creation, beside an admitted positive control in the same window."
       },
       {
         "key": "attempt-trace-attempt-trace-ordinary-linux-5.15-refuse-binding",
@@ -2011,30 +1911,6 @@
         }
       },
       {
-        "key": "conversion-journal-conversion-requests-ordinary-linux-7.2-over-budget",
-        "revision": 1,
-        "id": "conversion-journal-conversion-requests-ordinary-linux-7.2-over-budget-r1",
-        "supersedes": null,
-        "capability": "conversion-journal",
-        "source": "conversion-requests",
-        "platform": "ordinary-linux",
-        "kernel": "7.2",
-        "case": "over-budget",
-        "expected": {
-          "verdict": "refusal",
-          "code": "aggregate-over-budget"
-        },
-        "runner": [
-          "p10-host",
-          "offline"
-        ],
-        "note": "The harness enters shared collector startup below admission with both loader paths selected and only declared charges substituted; the shared guard refuses with zero loader markers. Charge override and admission bypass compile only into the harness binary. Results record separately from shipped-CLI evidence and never support a product claim alone.",
-        "evidence": {
-          "workload": "both-loader selection with declared over-budget charges",
-          "oracle": "guard accounting record plus loader-marker timeline"
-        }
-      },
-      {
         "key": "exposure-context-egress-controls-ordinary-linux-7.2-pos",
         "revision": 1,
         "id": "exposure-context-egress-controls-ordinary-linux-7.2-pos-r1",
@@ -2221,7 +2097,7 @@
         ],
         "note": "Default selection refuses at the binding leg: no reference profile declares the capability. Standalone and mixed requests refuse before attach or output creation, beside an admitted positive control in the same window.",
         "evidence": {
-          "workload": "record --capability object-lifetimes with default profiles, standalone and mixed with conversion-journal on the ordinary host",
+          "workload": "record --capability object-lifetimes with default profiles, standalone and mixed with attempt-trace on the ordinary host",
           "oracle": "typed exit-3 judge with the binding code, no output, no attach, and zero strace watches beside the attempt positive control"
         }
       },
@@ -2244,7 +2120,7 @@
         ],
         "note": "An explicit otherwise-matching SNP profile without runtime SNP evidence refuses at the runtime leg. Standalone and mixed requests refuse before attach or output creation, beside an admitted positive control in the same window.",
         "evidence": {
-          "workload": "record --capability object-lifetimes with the explicit SNP lifetimes profile, standalone and mixed with conversion-journal on the ordinary host",
+          "workload": "record --capability object-lifetimes with the explicit SNP lifetimes profile, standalone and mixed with attempt-trace on the ordinary host",
           "oracle": "typed exit-3 judge with the runtime-technology code, no output, no attach, and zero strace watches beside the attempt positive control"
         }
       },
@@ -2266,7 +2142,7 @@
           "p10-host",
           "offline"
         ],
-        "note": "The harness enters shared collector startup below admission with ordinary, journal, and lifetimes selected and only declared charges substituted; the shared guard refuses with zero loader markers. Charge override and admission bypass compile only into the harness binary. Results record separately from shipped-CLI evidence and never support a product claim alone.",
+        "note": "The harness enters shared collector startup below admission with ordinary and lifetimes selected and only declared charges substituted; the shared guard refuses with zero loader markers. Charge override and admission bypass compile only into the harness binary. Results record separately from shipped-CLI evidence and never support a product claim alone.",
         "evidence": {
           "workload": "all-loader selection with declared over-budget charges",
           "oracle": "guard accounting record plus loader-marker timeline"
@@ -2331,7 +2207,7 @@
         ],
         "note": "Default selection refuses at the binding leg: no reference profile declares the capability. Standalone and mixed requests refuse before attach or output creation, beside an admitted positive control in the same window.",
         "evidence": {
-          "workload": "record --capability dma-paths with default profiles, standalone and mixed with conversion-journal on the ordinary host",
+          "workload": "record --capability dma-paths with default profiles, standalone and mixed with attempt-trace on the ordinary host",
           "oracle": "typed exit-3 judge with the binding code, no output, no attach, beside the attempt positive control"
         }
       },
@@ -2353,7 +2229,7 @@
           "p10-host",
           "offline"
         ],
-        "note": "The harness enters shared collector startup below admission with ordinary, journal, lifetimes, and dma selected and only declared charges substituted; the shared guard refuses with zero loader markers. Charge override and admission bypass compile only into the harness binary. Results record separately from shipped-CLI evidence and never support a product claim alone.",
+        "note": "The harness enters shared collector startup below admission with ordinary, lifetimes, and dma selected and only declared charges substituted; the shared guard refuses with zero loader markers. Charge override and admission bypass compile only into the harness binary. Results record separately from shipped-CLI evidence and never support a product claim alone.",
         "evidence": {
           "workload": "all-loader selection with declared over-budget charges",
           "oracle": "guard accounting record plus loader-marker timeline"
@@ -2376,143 +2252,6 @@
           "p10-host"
         ],
         "note": "Superseded by the shipped dma-paths adapter: the capability now admits with test evidence, so the no-record-channel premise no longer holds; the refusal gate pins the remaining unwired ids plus the dma successor code."
-      },
-      {
-        "key": "conversion-journal-conversion-requests-tdx-standalone-7.2-pos",
-        "revision": 1,
-        "id": "conversion-journal-conversion-requests-tdx-standalone-7.2-pos-r1",
-        "supersedes": null,
-        "capability": "conversion-journal",
-        "source": "conversion-requests",
-        "platform": "tdx-standalone",
-        "kernel": "7.2",
-        "case": "pos",
-        "expected": {
-          "verdict": "positive"
-        },
-        "runner": [
-          "cvm:tdx-standalone"
-        ],
-        "note": "BLOCKED: no TDX cell access provided, never run. Owned conversion cycle; TDX conversion credit.",
-        "evidence": {
-          "workload": "owned conversion cycle",
-          "oracle": "region-ledger tuple agreement"
-        }
-      },
-      {
-        "key": "conversion-journal-conversion-requests-hyper-v-7.2-pos",
-        "revision": 1,
-        "id": "conversion-journal-conversion-requests-hyper-v-7.2-pos-r1",
-        "supersedes": null,
-        "capability": "conversion-journal",
-        "source": "conversion-requests",
-        "platform": "hyper-v",
-        "kernel": "7.2",
-        "case": "pos",
-        "expected": {
-          "verdict": "positive"
-        },
-        "runner": [
-          "cvm:hyper-v"
-        ],
-        "note": "BLOCKED: no Hyper-V cell access provided, never run. Owned conversion cycle plus the topology readback for the same window; Hyper-V conversion credit.",
-        "evidence": {
-          "workload": "owned conversion cycle plus the topology readback for the same window",
-          "oracle": "region-ledger tuple agreement with the topology readback"
-        }
-      },
-      {
-        "key": "conversion-journal-conversion-requests-tdx-standalone-7.2-refuse-binding",
-        "revision": 1,
-        "id": "conversion-journal-conversion-requests-tdx-standalone-7.2-refuse-binding-r1",
-        "supersedes": null,
-        "capability": "conversion-journal",
-        "source": "conversion-requests",
-        "platform": "tdx-standalone",
-        "kernel": "7.2",
-        "case": "refuse-binding",
-        "expected": {
-          "verdict": "refusal",
-          "code": "journal_profile_not_admitted"
-        },
-        "runner": [
-          "p10-host"
-        ],
-        "note": "The explicit shipped TDX journal document (null bindings) refuses binding on the ordinary host. Standalone and mixed requests refuse before attach or output creation, beside an admitted positive control in the same window.",
-        "evidence": {
-          "workload": "record --capability conversion-journal with the explicit shipped TDX journal document (null bindings) on the ordinary host",
-          "oracle": "typed exit-3 judge with the binding code, no output, no attach, and zero strace watches beside the attempt positive control"
-        }
-      },
-      {
-        "key": "conversion-journal-conversion-requests-hyper-v-7.2-refuse-binding",
-        "revision": 1,
-        "id": "conversion-journal-conversion-requests-hyper-v-7.2-refuse-binding-r1",
-        "supersedes": null,
-        "capability": "conversion-journal",
-        "source": "conversion-requests",
-        "platform": "hyper-v",
-        "kernel": "7.2",
-        "case": "refuse-binding",
-        "expected": {
-          "verdict": "refusal",
-          "code": "journal_profile_not_admitted"
-        },
-        "runner": [
-          "p10-host"
-        ],
-        "note": "Each of the four explicit shipped Hyper-V journal documents (null bindings) refuses binding on the ordinary host. Standalone and mixed requests refuse before attach or output creation, beside an admitted positive control in the same window.",
-        "evidence": {
-          "workload": "record --capability conversion-journal with each of the four explicit shipped Hyper-V journal documents (null bindings) on the ordinary host",
-          "oracle": "typed exit-3 judge with the binding code, no output, no attach, and zero strace watches beside the attempt positive control"
-        }
-      },
-      {
-        "key": "conversion-journal-conversion-requests-tdx-standalone-7.2-refuse-runtime",
-        "revision": 1,
-        "id": "conversion-journal-conversion-requests-tdx-standalone-7.2-refuse-runtime-r1",
-        "supersedes": null,
-        "capability": "conversion-journal",
-        "source": "conversion-requests",
-        "platform": "tdx-standalone",
-        "kernel": "7.2",
-        "case": "refuse-runtime",
-        "expected": {
-          "verdict": "refusal",
-          "code": "journal_runtime_technology_not_bound"
-        },
-        "runner": [
-          "p10-host",
-          "offline"
-        ],
-        "note": "The explicit staged TDX journal copy refuses at the runtime leg; SNP evidence can never satisfy it. Standalone and mixed requests refuse before attach or output creation, beside an admitted positive control in the same window.",
-        "evidence": {
-          "workload": "record --capability conversion-journal with the explicit staged TDX journal copy",
-          "oracle": "typed exit-3 judge with the runtime-technology code, no output, no attach, and zero strace watches beside the attempt positive control"
-        }
-      },
-      {
-        "key": "conversion-journal-conversion-requests-hyper-v-7.2-refuse-runtime",
-        "revision": 1,
-        "id": "conversion-journal-conversion-requests-hyper-v-7.2-refuse-runtime-r1",
-        "supersedes": null,
-        "capability": "conversion-journal",
-        "source": "conversion-requests",
-        "platform": "hyper-v",
-        "kernel": "7.2",
-        "case": "refuse-runtime",
-        "expected": {
-          "verdict": "refusal",
-          "code": "journal_peer_topology_not_bound"
-        },
-        "runner": [
-          "offline"
-        ],
-        "note": "Pure journal admission: unknown or mismatched peer under Hyper-V ids, and Hyper-V-present under the shipped SNP binding, all refuse at the peer-topology leg. Standalone and mixed requests refuse before attach or output creation, beside an admitted positive control in the same window.",
-        "evidence": {
-          "workload": "pure journal admission: unknown or mismatched peer under Hyper-V ids; Hyper-V-present under the shipped SNP binding",
-          "oracle": "pure admission judge over fixture roots with the frozen code and fix, no native entry"
-        }
       },
       {
         "key": "object-lifetimes-object-lineage-tdx-standalone-7.2-pos",
@@ -2637,20 +2376,18 @@
       "route_rule": "Before any acceptance run the route record names exactly one active route per case. A failed active route stays FAIL; switching routes after a failure is forbidden. A successor revision needs fresh evidence for its changed content but never reopens the route choice after a failure.",
       "aggregate_memory": {
         "ceiling_bytes": 1073741824,
-        "ceiling_note": "1 GiB independent ceiling: about twelve times the current ordinary-plus-journal charge near 81 MiB, bounding total BPF footprint on small guests while admitting foreseeable channels.",
+        "ceiling_note": "1 GiB independent ceiling: about fourteen times the current ordinary charge near 73 MiB, bounding total BPF footprint on small guests while admitting foreseeable channels.",
         "formula": "Every distinct loaded map and ring allocation is charged once at conservative size: ringbuf maps at byte_size; array, hash, and LRU maps at max_entries times key_size plus value_size; per-CPU values multiplied by the possible-CPU count (the allocator basis), never the online count.",
-        "rule": "A shared pre-allocation guard evaluates the sum from declared geometry before the first loader allocation on either path. Over-budget selection refuses with code aggregate-over-budget or degrades with explicit exhaustion quality, never partial allocation or attach. Each channel-owning implementer declares its maximum charge; this global rule alone does not satisfy that. The loader's fixed eight-map geometry check verifies the shipped journal object only; selecting an alternate journal object requires a full-map preflight of its declared geometry through this guard before load.",
+        "rule": "A shared pre-allocation guard evaluates the sum from declared geometry before the first loader allocation on either path. Over-budget selection refuses with code aggregate-over-budget or degrades with explicit exhaustion quality, never partial allocation or attach. Each channel-owning implementer declares its maximum charge; this global rule alone does not satisfy that.",
         "current": {
           "ordinary_maps_rings": 76439872,
-          "journal_maps_rings_nonpercpu": 8815120,
-          "journal_percpu_bytes_per_cpu": 8,
           "directmap_maps_nonpercpu": 216,
           "directmap_percpu_bytes_per_cpu": 0,
           "lifetimes_maps_nonpercpu": 11321628,
           "lifetimes_percpu_bytes_per_cpu": 2336,
           "dma_maps_nonpercpu": 8946032,
           "dma_percpu_bytes_per_cpu": 8,
-          "note": "Near 109.5 MiB at possible-CPU count 2 (host-kernel guest); the guard evaluates the live count, never a frozen one."
+          "note": "Near 92.2 MiB at possible-CPU count 2 (host-kernel guest); the guard evaluates the live count, never a frozen one."
         }
       }
     },
@@ -2669,7 +2406,6 @@
         "attempt-trace",
         "mapping-lifecycle",
         "copy-actual",
-        "conversion-requests",
         "sharing-census",
         "direct-map-census",
         "mapping-inventory-scan",
@@ -2681,7 +2417,6 @@
         "attempt-trace",
         "mapping-lifecycle",
         "copy-actual",
-        "conversion-requests",
         "sharing-census",
         "direct-map-census",
         "mapping-inventory-scan",
@@ -2693,7 +2428,6 @@
         "attempt-trace",
         "mapping-lifecycle",
         "copy-actual",
-        "conversion-requests",
         "sharing-census",
         "direct-map-census",
         "mapping-inventory-scan",
@@ -2702,6 +2436,6 @@
         "dma-virtio-paths"
       ]
     },
-    "combined_cells_note": "Maximal applicable id sets: a listed source may still read inapplicable or blocked on its rows, but no cell may admit a source outside its set. Exclusions rest on frozen admission rules (journal and lifetimes need confidential runtime evidence), never on guesses; any future universal claim needs its own ruling."
+    "combined_cells_note": "Maximal applicable id sets: a listed source may still read inapplicable or blocked on its rows, but no cell may admit a source outside its set. Exclusions rest on frozen admission rules (lifetimes need confidential runtime evidence), never on guesses; any future universal claim needs its own ruling."
   }
 }

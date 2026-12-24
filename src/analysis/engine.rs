@@ -690,7 +690,6 @@ mod tests {
         let o2b = find(&rep.metrics, "copy_original_to_bounce_bytes");
         assert_eq!(o2b.value, 512);
         assert_eq!(o2b.coverage, "partial");
-        assert!(rep.has_corr_relations);
         assert_eq!(rep.q_corr_mapping.status, "complete_for_scope");
         assert!(rep.q_corr_mapping.has_loss_count);
         assert_eq!(rep.q_corr_copy.status, "partial");
@@ -712,7 +711,6 @@ mod tests {
         let o2b = find(&rep.metrics, "copy_original_to_bounce_bytes");
         assert_eq!(o2b.value, 512);
         assert_eq!(o2b.coverage, "complete_for_scope");
-        assert!(rep.has_corr_relations);
         assert_eq!(rep.q_corr_mapping.status, "partial");
         assert_eq!(rep.q_corr_copy.status, "complete_for_scope");
     }
@@ -1111,7 +1109,6 @@ mod tests {
         let syncs = find(&rep.metrics, "sync_requests");
         assert_eq!(syncs.value, 1);
         assert_eq!(syncs.coverage, "complete_for_scope");
-        assert!(rep.has_corr_relations);
         assert_eq!(rep.q_corr_mapping.status, "complete_for_scope");
         assert!(rep.q_corr_mapping.has_loss_count);
         assert_eq!(rep.q_corr_mapping.loss_count, 0);
@@ -1132,7 +1129,6 @@ mod tests {
         let o2b = find(&rep.metrics, "copy_original_to_bounce_bytes");
         assert_eq!(o2b.value, 5120);
         assert_eq!(o2b.coverage, "complete_for_scope");
-        assert!(rep.has_corr_relations);
         assert_eq!(rep.q_corr_mapping.status, "partial");
         assert!(rep.q_corr_mapping.has_loss_count);
         assert_eq!(rep.q_corr_mapping.loss_count, 1);

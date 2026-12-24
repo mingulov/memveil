@@ -48,8 +48,6 @@ these was the same as an independent count:
 - a page that the test gave back 2 seconds after the command had ended
 - `--since`: exactly the 256 pages that the test had shared more, and `same` when
   nothing had changed
-- the calls that the [conversion journal](conversion-journal.md) lists: `bpftrace`,
-  with 0.6.0 only
 
 Not tested:
 
@@ -87,14 +85,13 @@ source that was not fully seen reads `partial`.
 | Shared and copy counts (`census`) | `record --capability census`: the byte counts of the bounce pool, and a walk of the direct map at the start and the end (needs BPF, a readable kallsyms and 4- or 5-level paging; each part degrades by itself). When the same recording also has `attempt-trace`, `mapping-lifecycle` or `copy-actual`, it adds their counts. Alone it hooks nothing and records no attempts | Point samples: they never prove that something was absent during the recording. Unknown classes are left out, never zero. `compare` refuses values from different windows, profiles or cut scans |
 | Mappable memory (`mapping-inventory`) | `record --capability mapping-inventory`: one record for each MMIO or DAX entry of `/proc/iomem` whose label matches a kernel keyword, and PCI and DAX counts. No hook and no BTF | Labels that match no keyword are out of scope and not counted. A scan never proves that something was absent |
 | Ways out of the guest (`exposure-context`) | `record --capability exposure-context`: swap, dump, hibernation and module settings at the start, once a second and at the end, without hooks and without BTF. One reading at the start also lists mounted filesystems and swap areas with their dm-crypt state, without mount paths | A read that is denied stays unknown. Network channels, NICs and devices have no source and show as gaps. Missed ticks show as gaps |
-| Conversion journal (experimental) | `record --capability conversion-journal`: calls that ask to share memory or to make it private again, on SEV-SNP where the running kernel passes the checks. The TDX and Hyper-V profiles that ship refuse | A successful call does not prove that bytes changed or what state memory is in; see [conversion journal](conversion-journal.md) |
-| Object lifetimes (experimental) | `record --capability object-lifetimes`: the life of each shared range. On SEV-SNP the running kernel is checked. TDX and Hyper-V need a named profile; ordinary guests refuse. With the journal in one recording it makes a combined capture | A join that is ambiguous stays unlinked. The journal alone is no evidence of a range's life. Not tested on TDX or Hyper-V |
-| DMA paths (candidate) | `record --capability dma-paths`: one line for each virtio queue seen, and a record for each map and allocation. Where the kernel has `dma_map_phys` and `dma_unmap_phys`, direct driver calls count too. Needs virtio built into the kernel; where virtio is a module, `--profile linux-x86-64-dma-page-coherent` records the page mappings and coherent allocations of drivers without virtio queues and scatter/gather lists. Cannot be combined with the journal or `object-lifetimes` | DMA functions without a hook (such as `dma_map_sgtable` and `dma_iova_link`) are named by `doctor` and in the capture, and the source is then `partial`. At most 65,536 records are kept; past that the map and unmap records are an even sample, and every number computed from them says `sample: 65536 of N records` and is a lower bound. Exact totals exist only where the recording has them: the kernel's count of map and allocation results, in the line `DMA calls:`. It is missing when the kernel skipped a probe on a busy guest. A scatter/gather size is the sum of the whole list, up to 2,560 entries, or unknown. Tested on ordinary guests only |
+| Object lifetimes (experimental) | `record --capability object-lifetimes`: the life of each shared range. On SEV-SNP the running kernel is checked. TDX and Hyper-V need a named profile; ordinary guests refuse. | A join that is ambiguous stays unlinked.  Not tested on TDX or Hyper-V |
+| DMA paths (candidate) | `record --capability dma-paths`: one line for each virtio queue seen, and a record for each map and allocation. Where the kernel has `dma_map_phys` and `dma_unmap_phys`, direct driver calls count too. Needs virtio built into the kernel; where virtio is a module, `--profile linux-x86-64-dma-page-coherent` records the page mappings and coherent allocations of drivers without virtio queues and scatter/gather lists. Cannot be combined with `object-lifetimes` | DMA functions without a hook (such as `dma_map_sgtable` and `dma_iova_link`) are named by `doctor` and in the capture, and the source is then `partial`. At most 65,536 records are kept; past that the map and unmap records are an even sample, and every number computed from them says `sample: 65536 of N records` and is a lower bound. Exact totals exist only where the recording has them: the kernel's count of map and allocation results, in the line `DMA calls:`. It is missing when the kernel skipped a probe on a busy guest. A scatter/gather size is the sum of the whole list, up to 2,560 entries, or unknown. Tested on ordinary guests only |
 | Shared memory and who shared it | `memveil shared`, or `record --capability census,object-lifetimes`, on an SEV-SNP guest that is not on Hyper-V. See [what the host can read](shared.md) | The guest's own page tables and calls, not the host's view |
 | Activity over time | `activity`, from a saved capture | `--pool-windows` shows copies between pool samples without saying which device or pool |
 | Summary while recording | `top --output DIR` records like `record` and prints summaries; `top DIR` replays a finished capture | A printed summary is provisional until the run ends |
 | Two observers, or two MemVeil runs | Not tested | |
-| Confidential guests | SEV-SNP: `memveil shared` and the conversion journal, tested on the systems [above](#what-06x-was-tested-on) | TDX and Hyper-V: no test on a confidential guest. Tests on saved data prove nothing about hardware |
+| Confidential guests | SEV-SNP: `memveil shared`, tested on the systems [above](#what-06x-was-tested-on) | TDX and Hyper-V: no test on a confidential guest. Tests on saved data prove nothing about hardware |
 
 The report fields of these sources are listed in
 [format compatibility](format-compatibility.md).
@@ -184,7 +181,7 @@ What such a guest can record:
   census reads the page-table encryption mark, which a guest behind a paravisor
   may not use, so a count of zero marked pages there does not mean shared
   memory. With an unknown isolation type these sources refuse.
-- Not the conversion journal or object lifetimes: they need a
+- Not object lifetimes: they need a
   guest type the kernel shows. The stated paravisor does not satisfy a profile
   that requires one. The conversion functions they watch may also do nothing
   behind a paravisor.
@@ -209,7 +206,7 @@ A device name persists verbatim only for the canonical 12-byte PCI scope
 session IDs with label `unresolved`; driver identity can remain unresolved.
 A scope label identifies observed device context, not causal application
 origin. Exact literal device filtering applies to device-scoped ordinary
-channels; the opt-in conversion journal has global scope.
+channels.
 
 ## Moved tracepoint fields
 

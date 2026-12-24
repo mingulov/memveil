@@ -22,12 +22,12 @@ use crate::model::encode::canonical_commitment;
 use crate::model::event::EVENT_SCHEMA_VERSION;
 use crate::model::exposure::{
     CHANNELS, ChannelQuality, CoverageSource, DETAIL, ExpectedBoundary, ExposureFact,
-    ExposureObject, Maybe, Quality, Uncertainty, WINDOW_CLOCK_DOMAIN, is_combined_version,
-    is_correlation, is_exposure_version, is_measurement, is_opaque_id,
+    ExposureObject, Maybe, Quality, Uncertainty, WINDOW_CLOCK_DOMAIN, is_correlation,
+    is_exposure_version, is_measurement, is_opaque_id,
 };
 use crate::model::integrity::{EMPTY_SHA256, INTEGRITY_KINDS, integrity_kind_index};
 use crate::model::session::{
-    SESSION_SCHEMA_VERSION_WORKLOAD, has_commitment, is_sealed_snapshot_version, parse_session,
+    ACCEPTED_SESSION_VERSIONS, SESSION_SCHEMA_VERSION_WORKLOAD, parse_session,
 };
 use crate::model::validate::COMMITMENT_MISSING;
 use crate::platform::hash::{Sha256, sha256_hex};
@@ -45,8 +45,7 @@ pub const EXPOSURE_FACT_KIND: &str = "exposure_fact";
 enum SealContract {
     /// 0.1.x sessions: the ten ordinary kinds only.
     Legacy,
-    /// 0.3.2 and combined 0.3.3 sessions: ordinary kinds plus
-    /// exposure facts, new checks.
+    /// 0.3.2 sessions: ordinary kinds plus exposure facts, new checks.
     Exposure,
 }
 
@@ -59,35 +58,25 @@ const SOURCE_BOUNDS: [(&str, usize); 3] = [("hook", 256), ("backend", 64), ("pro
 
 /// The event-line contract a session selects, or `None` when unknown.
 ///
-/// A 0.3.2 session or a combined 0.3.3 session
-/// selects the exposure contract; a 0.1.x session selects
+/// A 0.3.2 session selects the exposure contract; a 0.1.x session selects
 /// the legacy contract. The seal validates every line under
 /// the session's contract, so legacy captures verify under
 /// legacy rules while 0.3.0 lines keep the new checks, and
-/// neither side admits the other's version. A combined
-/// session's exposure leg binds facts exactly like an
-/// exposure-only capture; any journal or legacy line fails
-/// the seal, so policy never evaluates over evidence it
-/// cannot bind.
+/// neither side admits the other's version.
 fn session_contract(session: &[(String, JsonValue)]) -> Option<SealContract> {
     let version = sealed_str(session, "schema_version")?;
     if version == SESSION_SCHEMA_VERSION_WORKLOAD {
         // A workload boundary versions the session and commitment, not
-        // its event lines. This verifier has no journal-line contract;
-        // never admit such a stream, even if it happens to contain no
-        // journal rows. A separate native reader supports those captures.
-        if find_field(session, "journal").is_some() {
-            return None;
-        }
+        // its event lines.
         return match find_field(session, "exposure") {
             Some(JsonValue::Object(_)) => Some(SealContract::Exposure),
             None => Some(SealContract::Legacy),
             _ => None,
         };
     }
-    if is_exposure_version(version) || is_combined_version(version) {
+    if is_exposure_version(version) {
         Some(SealContract::Exposure)
-    } else if is_sealed_snapshot_version(version) {
+    } else if ACCEPTED_SESSION_VERSIONS.contains(&version) {
         Some(SealContract::Legacy)
     } else {
         None
@@ -2582,22 +2571,17 @@ fn verify_session_lines(
     // The metadata commitment recomputes through the one canonical
     // function over the typed-parsed session. A missing one, one that
     // does not recompute, or an unsupported version or algorithm is
-    // invalid input, never a fallback to v1 trust. A journal-only
-    // session has none and no line contract: it never verifies here.
+    // invalid input, never a fallback to v1 trust.
     if find_field(capture, "commitment").is_none() {
-        if sealed_str(session, "schema_version").is_none_or(has_commitment) {
-            return Err(SealError::new("commitment", COMMITMENT_MISSING));
-        }
-    } else {
-        let mut rendered = Vec::new();
-        render_json_object(session, &mut rendered);
-        let typed =
-            parse_session(&rendered).map_err(|err| SealError::new(err.what, err.message))?;
-        let canonical =
-            canonical_commitment(&typed).map_err(|err| SealError::new(err.what, err.message))?;
-        if sha256_hex(canonical.as_bytes()) != typed.commitment.sealed_sha256 {
-            return Err(SealError::new("commitment", "commitment mismatch"));
-        }
+        return Err(SealError::new("commitment", COMMITMENT_MISSING));
+    }
+    let mut rendered = Vec::new();
+    render_json_object(session, &mut rendered);
+    let typed = parse_session(&rendered).map_err(|err| SealError::new(err.what, err.message))?;
+    let canonical =
+        canonical_commitment(&typed).map_err(|err| SealError::new(err.what, err.message))?;
+    if sha256_hex(canonical.as_bytes()) != typed.commitment.sealed_sha256 {
+        return Err(SealError::new("commitment", "commitment mismatch"));
     }
     if !lines_ok {
         return Ok(SealReport { verified: false });
@@ -3014,10 +2998,6 @@ fn fold_source_evidence(
     }
 }
 
-/// Catalog source with no coverage row: its capture-side
-/// binding source is the journal block profile.
-pub const JOURNAL_BOUND_SOURCE: &str = "conversion-requests";
-
 /// Scope inputs read from a snapshot in one parse: the session
 /// id and version, the terminal status, capture finalization,
 /// per-source evidence folded worst-first exactly like
@@ -3040,8 +3020,6 @@ pub struct ScopeInputs {
     pub sources: Vec<(String, RequiredSourceEvidence)>,
     /// Per-source profile bindings in source-id order: the
     /// unanimous row profile, or `None` when rows disagree.
-    /// The journal-bound source binds from the journal block
-    /// and its conversion capability profile instead of rows.
     pub source_profiles: Vec<(String, Option<String>)>,
     /// Distinct row platform cells in encounter order.
     pub platforms: Vec<String>,
@@ -3163,12 +3141,6 @@ fn scope_inputs_shaped(top: &[(String, JsonValue)]) -> Result<UngatedScope, Seal
         let Some(JsonValue::Str(id)) = find_field(fields, "source_id") else {
             continue;
         };
-        // The journal-bound source has no coverage row: its
-        // binding comes from the journal block below, so rows
-        // naming it are ignored rather than folded.
-        if id.as_str() == JOURNAL_BOUND_SOURCE {
-            continue;
-        }
         if !folds.contains_key(id.as_str()) {
             order.push(id.clone());
             folds.insert(id.as_str(), SourceFold::default());
@@ -3217,45 +3189,6 @@ fn scope_inputs_shaped(top: &[(String, JsonValue)]) -> Result<UngatedScope, Seal
         .into_iter()
         .map(|(id, pin)| (id.to_string(), pin))
         .collect();
-    // The journal-bound source binds from the journal block
-    // profile, which the conversion capability profile must
-    // agree with; a missing or unequal capability profile
-    // makes the binding ambiguous. Its evidence is present
-    // but never detail-complete: no journal closure proof
-    // exists.
-    if let Some(JsonValue::Object(journal)) = find_field(session, "journal") {
-        let block = match find_field(journal, "profile_id") {
-            Some(JsonValue::Str(profile)) => Some(profile.as_str()),
-            _ => None,
-        };
-        let capability = find_field(session, "capabilities")
-            .and_then(|caps| match caps {
-                JsonValue::Object(block) => find_field(block, "conversion_results"),
-                _ => None,
-            })
-            .and_then(|results| match results {
-                JsonValue::Object(block) => find_field(block, "profile_id"),
-                _ => None,
-            })
-            .and_then(|pin| match pin {
-                JsonValue::Str(pin) => Some(pin.as_str()),
-                _ => None,
-            });
-        let pin = match (block, capability) {
-            (Some(pinned), Some(agreed)) if pinned == agreed => Some(pinned.to_string()),
-            _ => None,
-        };
-        source_profiles.push((JOURNAL_BOUND_SOURCE.to_string(), pin));
-        sources.push((
-            JOURNAL_BOUND_SOURCE.to_string(),
-            RequiredSourceEvidence {
-                present: true,
-                status: "available".to_string(),
-                quality_usable: true,
-                detail_complete: false,
-            },
-        ));
-    }
     source_profiles.sort();
     Ok(UngatedScope {
         inputs: ScopeInputs {
@@ -3330,11 +3263,8 @@ pub fn snapshot_bundle_data(text: &str) -> Result<BundleData, SealError> {
     // The version gate sits between session/scope shapes and
     // record content: a workload session (0.3.4) with exposure rows
     // verifies and refuses only here, matching the oracle order
-    // (seal, shapes, version, content). Combined sessions pass:
-    // their journal block binds the journal-bound source.
-    let admitted = is_exposure_version(&shaped.inputs.session_version)
-        || is_combined_version(&shaped.inputs.session_version);
-    if !admitted {
+    // (seal, shapes, version, content).
+    if !is_exposure_version(&shaped.inputs.session_version) {
         return Err(SealError::new(
             "version",
             format!(

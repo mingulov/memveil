@@ -182,10 +182,7 @@ class IntegrityTests(unittest.TestCase):
         # One recording per accepted version, and the two kinds of checkpoint.
         captures = {
             '0.1.7': (FIXTURES / 'sealed-complete', FIXTURES / 'open-checkpoint'),
-            '0.2.0': tuple(ROOT / 'tests/fixtures/journal' / name
-                           for name in ('success', 'open-checkpoint')),
             '0.3.2': (ROOT / 'examples/observations-compare/reference',),
-            '0.3.3': (FIXTURES / 'lifetimes-combined-040-a',),
             '0.3.4': (ROOT / 'examples/copy-profile-050/baseline',),
         }
         keys = (('quality', 'correlation', 'relations'), ('stop', 'checkpoint_failures'))

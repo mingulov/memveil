@@ -389,11 +389,10 @@ fn bpf_objects_match_build() {
         ("attempt", h::BPF_OBJECTS[0]),
         ("lifecycle", h::BPF_OBJECTS[1]),
         ("copy", h::BPF_OBJECTS[2]),
-        ("journal", h::BPF_OBJECTS[3]),
-        ("direct-map", h::BPF_OBJECTS[4]),
-        ("lifetimes", h::BPF_OBJECTS[5]),
-        ("dma", h::BPF_OBJECTS[6]),
-        ("loss-check", h::BPF_OBJECTS[7]),
+        ("direct-map", h::BPF_OBJECTS[3]),
+        ("lifetimes", h::BPF_OBJECTS[4]),
+        ("dma", h::BPF_OBJECTS[5]),
+        ("loss-check", h::BPF_OBJECTS[6]),
     ] {
         let staged = extracted.join("usr").join("lib").join("memveil").join(name);
         assert_eq!(

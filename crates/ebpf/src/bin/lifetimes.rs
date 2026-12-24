@@ -2,11 +2,10 @@
 //! MemVeil object-lifetimes BPF object: the set_memory fentry/fexit
 //! producer plus its maps, built for bpfel-unknown-none.
 //!
-//! Same four hooks as the conversion journal
-//! (`set_memory_decrypted`, `set_memory_encrypted`): entry/exit
-//! pairing per bounded task/birth/epoch/depth operation, but the
-//! retained operation feeds a per-range identity table instead of
-//! a result record. Each requested range `(start_page, pages)`
+//! Four hooks, entry and exit of `set_memory_decrypted` and
+//! `set_memory_encrypted`: entry/exit
+//! pairing per bounded task/birth/epoch/depth operation; the
+//! retained operation feeds a per-range identity table. Each requested range `(start_page, pages)`
 //! owns one opaque token; the first share mints generation 1 and
 //! every share-after-release (or share-after-quarantine) mints
 //! the next generation on the same token. Exits emit MVLT v3
@@ -33,8 +32,7 @@
 //! or shows them. No other pointer or address leaves the maps.
 //!
 //! Verifier shape: the four pairing hooks are thin stubs over BPF
-//! subprograms (`#[inline(never)]`), mirroring the journal
-//! object: counting, key build, poisoning, entry retain, and
+//! subprograms (`#[inline(never)]`): counting, key build, poisoning, entry retain, and
 //! the exit transition each verify once under their own
 //! budget. Subprogram boundaries carry scalars and borrowed
 //! pointers only.
@@ -350,7 +348,7 @@ fn mv_overflow(index: u32) {
 
 /// Checked saturating increment: 1 with the new value in `out` on
 /// success, 0 at the ceiling, on contention, or when the slot is
-/// missing. Same 16-retry CAS shape as the journal object.
+/// missing. At most 16 CAS retries.
 #[inline(never)]
 fn mv_increment(index: u32, ceiling: u64, out: &mut u64) -> u64 {
     let slot = match MV_LT_COUNTS.get_ptr_mut(index) {
@@ -468,8 +466,7 @@ fn mv_find_key(epoch: u64, out: &mut LtKey) -> u64 {
         Some(slot) => unsafe { *slot },
         None => return 0,
     };
-    // The shared usability rule (same verifier shape as the
-    // journal object once inlined): zero would read
+    // The shared usability rule: zero would read
     // task_struct at offset zero and a misaligned or absurd
     // offset would fault or alias pool memory, so an
     // unusable offset refuses pairing.

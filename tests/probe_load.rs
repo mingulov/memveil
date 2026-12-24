@@ -23,11 +23,10 @@ use memveil::platform::runtime::embedded_object;
 use std::collections::BTreeMap;
 
 /// Every embedded object kind.
-const KINDS: [&str; 8] = [
+const KINDS: [&str; 7] = [
     "attempt",
     "lifecycle",
     "copy",
-    "journal",
     "direct-map",
     "lifetimes",
     "dma",

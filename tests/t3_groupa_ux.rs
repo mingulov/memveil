@@ -146,7 +146,7 @@ fn t32_packaged_layout_unchanged() {
 
 // --- T3.5: parser core ---
 
-const VALID_IDS: &str = "attempt-trace, mapping-lifecycle, copy-actual, conversion-journal, census, object-lifetimes, dma-paths, mapping-inventory, exposure-context, all";
+const VALID_IDS: &str = "attempt-trace, mapping-lifecycle, copy-actual, census, object-lifetimes, dma-paths, mapping-inventory, exposure-context, all";
 
 #[test]
 fn t35_report_flag_eq() {

@@ -33,8 +33,6 @@ use super::dma_ledger::{
 };
 use super::exposure_census::{SWEEP_SOURCE_ID, SweepInput, sweep_census};
 use super::exposure_context_scan as context_scan;
-use super::journal_capture::{JournalCapture, JournalKernel, encode_journal_control};
-use super::journal_kernel::JournalKernel as NativeJournalKernel;
 use super::lifecycle::{
     CP_KIND_COPY, CP_LEN, CP_REASON_BOUNDS, CP_REASON_LAYOUT, CP_REASON_MASK_READ, CP_REASON_SHIFT,
     CP_REASON_SLOT_READ, DecodedCopy, DecodedLifecycle, HOOK_BOUNCE, HOOK_MAP_OUTER,
@@ -42,9 +40,7 @@ use super::lifecycle::{
     HOOK_UNMAP, LC_LEN, copy_unknown_reason_name, decode_copy, decode_lifecycle,
     normalize_copy_event, normalize_lifecycle_event,
 };
-use super::lifetime_resolver::{
-    CensusWindow, JournalCorroboration, ResolvedLifetimes, ResolverInput, resolve_lifetimes,
-};
+use super::lifetime_resolver::{CensusWindow, ResolvedLifetimes, ResolverInput, resolve_lifetimes};
 use super::lifetimes::{
     LIFETIMES_SOURCE_ID, LifetimesCapture, LifetimesCloseHealth, LifetimesKernel, NativeLifetimes,
     build_lifetimes_coverage, build_unavailable_lifetimes_coverage, encode_lifetimes_control,
@@ -419,16 +415,6 @@ pub struct CollectorConfig {
     pub has_copy: bool,
     /// Bound copy ring size.
     pub copy_ring_bytes: u32,
-    /// True when the conversion journal channel runs.
-    pub has_journal: bool,
-    /// True when the journal is the only channel (no attempt source).
-    pub journal_only: bool,
-    /// True when bounded journal caller processing runs.
-    pub journal_callers: bool,
-    /// Journal source profile identity.
-    pub journal_profile: String,
-    /// Evidence class the journal profile declares.
-    pub journal_evidence_class: String,
     /// True when a device filter selects.
     pub has_device_filter: bool,
     /// Device selector.
@@ -484,7 +470,7 @@ pub struct CollectorConfig {
     /// kernel open, load, map checks, and attach, the poll
     /// loop sleeps instead of polling rings, and close
     /// skips detach, drain, and snapshots. Pool sampling,
-    /// checkpoints, journal, the census and mapping
+    /// checkpoints, the census and mapping
     /// scans, and the context resample still run.
     /// Defaults true: every existing construction
     /// attaches.
@@ -541,11 +527,6 @@ impl Default for CollectorConfig {
             lifecycle_ring_bytes: 0,
             has_copy: false,
             copy_ring_bytes: 0,
-            has_journal: false,
-            journal_only: false,
-            journal_callers: false,
-            journal_profile: String::new(),
-            journal_evidence_class: String::new(),
             has_device_filter: false,
             device_filter: String::new(),
             attempt_loss_lower_bound: false,
@@ -1022,10 +1003,6 @@ pub struct Collector {
     stop_evidence: StopEvidence,
     has_stop_evidence: bool,
     live: LivenessTally,
-    journal_data: JournalCapture,
-    journal_counts: Vec<u64>,
-    journal_readable: bool,
-    journal_done: bool,
     lifetimes_data: LifetimesCapture,
     lifetimes_counts: Vec<u64>,
     lifetimes_close: LifetimesCloseHealth,
@@ -1049,7 +1026,7 @@ pub struct Collector {
 }
 
 /// Bounded admission-close drain budget in nanoseconds.
-const JOURNAL_STOP_NS: u64 = 5000000000;
+const ADMISSION_STOP_NS: u64 = 5000000000;
 /// Lifetimes records read in one round of the poll loop.
 const LIFETIMES_ROUND: usize = 4096;
 
@@ -1083,32 +1060,24 @@ pub fn select_loaders(cfg: &CollectorConfig) -> Vec<BudgetLoader> {
     if cfg.has_attempt {
         selected.push(BudgetLoader::Ordinary);
     }
-    if cfg.has_journal {
-        selected.push(BudgetLoader::Journal);
-    }
     if cfg.has_lifetimes && !cfg.lifetimes_cell.is_empty() {
         selected.push(BudgetLoader::Lifetimes);
     }
     if cfg.has_dma && !cfg.dma_cell.is_empty() {
         selected.push(BudgetLoader::Dma);
     }
-    if !cfg.census_cell.is_empty() && !cfg.journal_only {
+    if !cfg.census_cell.is_empty() {
         selected.push(BudgetLoader::DirectMap);
     }
     selected
 }
 
 /// Startup dispatch list: the selection minus the lazy
-/// DirectMap entry (first sweep, not startup), and minus
-/// Ordinary under journal-only (the early return never
-/// opens the ordinary session).
+/// DirectMap entry (first sweep, not startup).
 pub fn startup_loaders(cfg: &CollectorConfig) -> Vec<BudgetLoader> {
     select_loaders(cfg)
         .into_iter()
-        .filter(|loader| {
-            *loader != BudgetLoader::DirectMap
-                && (*loader != BudgetLoader::Ordinary || !cfg.journal_only)
-        })
+        .filter(|loader| *loader != BudgetLoader::DirectMap)
         .collect()
 }
 
@@ -1340,18 +1309,6 @@ impl Collector {
             },
             has_stop_evidence: false,
             live: LivenessTally::new(),
-            journal_data: JournalCapture {
-                session: crate::model::journal_session::JournalSession::default(),
-                capture_start: 0,
-                invalid_records: 0,
-                sequence_gaps: 0,
-                sequences: std::collections::HashMap::new(),
-                last_result: 0,
-                last_wire: None,
-            },
-            journal_counts: Vec::new(),
-            journal_readable: false,
-            journal_done: false,
             lifetimes_data: LifetimesCapture::new(),
             lifetimes_counts: Vec::new(),
             lifetimes_close: LifetimesCloseHealth::clean(),
@@ -1449,9 +1406,8 @@ impl Collector {
     /// point, so a stored-field failure consumes no reads.
     /// A failed conjunct is not an error: the run simply
     /// finalizes partial, exactly as today. The proof covers
-    /// the ordinary attempt stream only; journal, lifetimes,
-    /// and DMA rings each keep their own close legs, and the
-    /// journal overwrite still forces partial at assembly.
+    /// the ordinary attempt stream only; lifetimes and DMA
+    /// rings each keep their own close legs.
     fn quiescence_equivalent<K: KernelSource>(&mut self, kernel: &mut K, drain_busy: bool) -> bool {
         // Q0 eligibility: the attempt transport was attached,
         // detach succeeded, and no fexit-family channel is
@@ -1753,89 +1709,23 @@ impl Collector {
         signal: &mut G,
         writer: &mut W,
     ) -> RunResult {
-        let mut journal = NativeJournalKernel::new();
         let mut lifetimes = NativeLifetimes::new();
         let mut dma = NativeDma::new();
-        self.run_with_journal(
-            kernel,
-            &mut journal,
-            &mut lifetimes,
-            &mut dma,
-            clock,
-            signal,
-            writer,
-        )
+        self.run_with(kernel, &mut lifetimes, &mut dma, clock, signal, writer)
     }
 
-    /// Full run with explicit journal and lifetimes sources.
-    #[allow(clippy::too_many_arguments)]
-    pub fn run_with_journal<
-        K: KernelSource,
-        J: JournalKernel,
-        C: ClockSource,
-        G: SignalSource,
-        W: WriterSource,
-    >(
+    /// Full run with explicit lifetimes and DMA sources.
+    pub fn run_with<K: KernelSource, C: ClockSource, G: SignalSource, W: WriterSource>(
         &mut self,
         kernel: &mut K,
-        journal: &mut J,
         lifetimes: &mut dyn LifetimesKernel,
         dma: &mut dyn DmaKernel,
         clock: &mut C,
         signal: &mut G,
         writer: &mut W,
     ) -> RunResult {
-        let refusal =
-            self.startup_with_journal(kernel, journal, lifetimes, dma, clock, signal, writer);
+        let refusal = self.startup_with(kernel, lifetimes, dma, clock, signal, writer);
         if !refusal.is_empty() {
-            if self.cfg.journal_only {
-                // Journal-only rollback mirrors the ordinary
-                // refusal path: a clean rollback refuses with
-                // the bare reason, while a writer residual or
-                // a failed close reports
-                // refusal-rollback-failed with the detail.
-                let closed = if self.cfg.has_journal {
-                    journal.close()
-                } else {
-                    OpOut {
-                        ok: true,
-                        message: String::new(),
-                    }
-                };
-                let residual = writer.abandon();
-                if !residual.is_empty() || !closed.ok {
-                    let mut diag = refusal;
-                    if !residual.is_empty() {
-                        diag += &format!("; writer residual: {residual}");
-                    }
-                    if !closed.ok {
-                        diag += &format!("; close: {}", closed.message);
-                    }
-                    return RunResult {
-                        exit_code: EXIT_ERROR,
-                        end_reason: "unknown".to_string(),
-                        outcome: "refusal-rollback-failed".to_string(),
-                        diagnostic: diag,
-                        fix: String::new(),
-                        code: String::new(),
-                        unknown: false,
-                        trusted: false,
-                    };
-                }
-                return RunResult {
-                    exit_code: EXIT_REFUSAL,
-                    end_reason: "unknown".to_string(),
-                    outcome: "refused".to_string(),
-                    diagnostic: refusal,
-                    fix: String::new(),
-                    code: String::new(),
-                    unknown: false,
-                    trusted: false,
-                };
-            }
-            if self.cfg.has_journal {
-                let _ = journal.close();
-            }
             if self.cfg.has_lifetimes {
                 let _ = lifetimes.close();
             }
@@ -1844,13 +1734,9 @@ impl Collector {
             }
             return self.refuse(kernel, writer, refusal);
         }
-        let stop =
-            self.poll_loop_with_journal(kernel, journal, lifetimes, dma, clock, signal, writer);
+        let stop = self.poll_loop_with(kernel, lifetimes, dma, clock, signal, writer);
         if stop != "unfinalizable" {
             self.flush_held(writer);
-        }
-        if self.cfg.has_journal {
-            self.close_journal(journal, clock, writer);
         }
         let has_lifetimes = self.cfg.has_lifetimes && !self.cfg.lifetimes_cell.is_empty();
         // The closing sweep belongs inside the lifetimes window, and no other
@@ -1865,24 +1751,15 @@ impl Collector {
         if self.cfg.has_dma && !self.cfg.dma_cell.is_empty() {
             self.close_dma(dma, clock, writer);
         }
-        if stop == "unfinalizable"
-            || (self.cfg.journal_only && self.result_state == "unfinalizable")
-        {
+        if stop == "unfinalizable" {
             return self.drop_unfinalizable(writer);
         }
         // Dma resolves after the attempt channel
         // drains and reconciles, never at device
         // close: attempt coverage means a settled
         // stream, which only the close below proves.
-        // The error and journal-only paths resolve
-        // with that coverage unproved (unknown paths,
-        // outer results preserved).
-        if self.cfg.journal_only {
-            if self.cfg.has_dma && !self.cfg.dma_cell.is_empty() {
-                self.resolve_emit_dma(writer);
-            }
-            return self.finish(clock, writer);
-        }
+        // The error path resolves with that coverage
+        // unproved (unknown paths, outer results preserved).
         if stop == "error-path" {
             if self.cfg.has_dma && !self.cfg.dma_cell.is_empty() {
                 self.resolve_emit_dma(writer);
@@ -1902,175 +1779,6 @@ impl Collector {
             return self.drop_unfinalizable(writer);
         }
         self.finish(clock, writer)
-    }
-
-    /// Poll one journal record into the capture; "" continues.
-    fn journal_poll<J: JournalKernel, C: ClockSource, W: WriterSource>(
-        &mut self,
-        journal: &mut J,
-        clock: &mut C,
-        writer: &mut W,
-        wait_ms: i64,
-    ) -> String {
-        let polled = journal.poll(wait_ms);
-        if !polled.ok {
-            self.fail("error".to_string());
-            return "error-path".to_string();
-        }
-        if polled.data.is_empty() {
-            return String::new();
-        }
-        let now = clock.now();
-        if now == u64::MAX {
-            self.fail("error".to_string());
-            return "error-path".to_string();
-        }
-        match self
-            .journal_data
-            .consume(&polled.data, &self.session_id, now + 1)
-        {
-            Ok(event) => self.store_journal(event, writer),
-            Err(_) => {
-                self.fail("error".to_string());
-                "error-path".to_string()
-            }
-        }
-    }
-
-    /// Append one journal event; "" when stored. One that is not
-    /// stored counts as an invalid record: evidence is missing.
-    fn store_journal<W: WriterSource>(&mut self, mut event: Event, writer: &mut W) -> String {
-        event.seq = self.next_seq;
-        let line = match encode_event_line(&event) {
-            Ok(line) => line,
-            Err(_) => {
-                self.journal_data.not_stored();
-                self.fail("error".to_string());
-                return "error-path".to_string();
-            }
-        };
-        let wrote = writer.append(&line);
-        if !wrote.ok {
-            self.journal_data.not_stored();
-            if wrote.kind == "refused" {
-                self.latch("size_limit".to_string());
-                return "closed".to_string();
-            }
-            if wrote.kind == "fatal" || wrote.kind == "misuse" {
-                self.result_state = "unfinalizable".to_string();
-                return "unfinalizable".to_string();
-            }
-            self.fail("error".to_string());
-            return "error-path".to_string();
-        }
-        self.next_seq += 1;
-        self.account_line(&line, "transition_result");
-        if event.ts_ns > self.max_persisted_ts {
-            self.max_persisted_ts = event.ts_ns;
-        }
-        self.tap_journal_corroboration();
-        String::new()
-    }
-
-    /// Retain the latest accepted journal wire result for
-    /// lifetimes corroboration (bounded, overflow marks
-    /// transport loss). Runs after every persisted journal
-    /// line, in the poll loop and both close drains alike.
-    fn tap_journal_corroboration(&mut self) {
-        if !self.cfg.has_lifetimes || self.cfg.lifetimes_cell.is_empty() {
-            return;
-        }
-        if let Some(wire) = self.journal_data.last_wire {
-            self.lifetimes_data.push_journal(JournalCorroboration {
-                epoch: wire.epoch,
-                direction: wire.direction,
-                pages: wire.pages,
-                entry_ns: wire.entry_ns,
-                exit_ns: wire.exit_ns,
-                native_result: wire.native_result,
-                evidence_id: format!("jr-{}-{}-{}", wire.token, wire.cpu, wire.sequence),
-            });
-        }
-    }
-
-    /// Bounded admission close: close admission, drain, detach, snapshot.
-    fn close_journal<J: JournalKernel, C: ClockSource, W: WriterSource>(
-        &mut self,
-        journal: &mut J,
-        clock: &mut C,
-        writer: &mut W,
-    ) {
-        let close_ns = clock.now();
-        let start = self.journal_data.session.admission_start_ns.value;
-        let epoch = self.journal_data.session.epoch;
-        let control = encode_journal_control(
-            epoch,
-            start,
-            close_ns,
-            false,
-            true,
-            self.cfg.journal_callers,
-        );
-        let closed = journal.control(&control);
-        // Bound admitted callbacks by the completed write/readback, not by
-        // the earlier request instant: callbacks can race the map update.
-        let close_ns = clock.now();
-        if self.journal_data.closed(close_ns, closed.ok).is_err() {
-            self.fail("error".to_string());
-        }
-        let deadline = sat_add_u64(close_ns, JOURNAL_STOP_NS).0;
-        for _ in 0..10000 {
-            if clock.now() >= deadline {
-                break;
-            }
-            let result = self.journal_poll(journal, clock, writer, 10);
-            if !result.is_empty() {
-                break;
-            }
-            let counters = journal.counters();
-            if counters.ok && counters.values.len() == 15 && counters.values[12] == 0 {
-                break;
-            }
-        }
-        let disabled = journal.control(&encode_journal_control(
-            epoch,
-            start,
-            close_ns,
-            false,
-            false,
-            self.cfg.journal_callers,
-        ));
-        let detached = journal.detach();
-        // Detached/quiet is only a bounded observation cut, never closure proof.
-        for _ in 0..10000 {
-            if clock.now() >= deadline {
-                break;
-            }
-            let polled = journal.poll(0);
-            if !polled.ok || polled.data.is_empty() {
-                break;
-            }
-            let event = match self
-                .journal_data
-                .consume(&polled.data, &self.session_id, clock.now())
-            {
-                Ok(event) => event,
-                Err(_) => {
-                    self.fail("error".to_string());
-                    break;
-                }
-            };
-            if !self.store_journal(event, writer).is_empty() {
-                break;
-            }
-        }
-        let final_counters = journal.counters();
-        self.journal_counts = final_counters.values.clone();
-        self.journal_readable = final_counters.ok && disabled.ok && detached.ok;
-        self.journal_done = true;
-        if !journal.close().ok {
-            self.fail("error".to_string());
-        }
     }
 
     /// Bounded admission close: close admission, drain, detach, snapshot,
@@ -2106,7 +1814,7 @@ impl Collector {
             close.control_ok = false;
             self.fail("error".to_string());
         }
-        let deadline = sat_add_u64(close_ns, JOURNAL_STOP_NS).0;
+        let deadline = sat_add_u64(close_ns, ADMISSION_STOP_NS).0;
         // Settle proves the cutoff: ACTIVE at zero means no
         // operation is still outstanding. A deadline break
         // or iteration exhaustion without settle leaves the
@@ -2235,8 +1943,7 @@ impl Collector {
         self.emit_lifetimes_facts(writer);
     }
 
-    /// Resolve retained observations against tapped journal
-    /// corroboration over the lifetime observation window.
+    /// Resolve retained observations over the lifetime observation window.
     /// Close runs before the final window end exists, but
     /// the close stamp does exist, and the reader still
     /// enforces the session window on replay. Census inputs
@@ -2245,7 +1952,6 @@ impl Collector {
     fn resolve_lifetimes(&mut self) {
         let input = ResolverInput {
             observations: self.lifetimes_data.observations.clone(),
-            journal: self.lifetimes_data.journal.clone(),
             window_start_ns: self.lifetimes_window_start(),
             window_end_ns: self.lifetimes_window_end(u64::MAX),
             transport_loss: self.lifetimes_data.transport_loss,
@@ -2406,30 +2112,6 @@ impl Collector {
         }
     }
 
-    /// Open journal admission at readiness.
-    fn open_journal<J: JournalKernel, C: ClockSource>(
-        &mut self,
-        journal: &mut J,
-        clock: &mut C,
-    ) -> String {
-        let start = clock.now();
-        let control = encode_journal_control(
-            self.journal_data.session.epoch,
-            start,
-            0,
-            true,
-            true,
-            self.cfg.journal_callers,
-        );
-        if !journal.control(&control).ok {
-            return "journal readiness control failed".to_string();
-        }
-        if self.journal_data.opened(start).is_err() {
-            return "journal readiness clock invalid".to_string();
-        }
-        String::new()
-    }
-
     /// Records drained so far: retained observations plus
     /// invalid/marker plus retention-overflow consumptions.
     /// Submitted records (EMITTED) reconcile against this
@@ -2445,7 +2127,7 @@ impl Collector {
     /// Poll one lifetimes record into retention; "" continues.
     ///
     /// Records retain in memory for close-time resolution;
-    /// undecodable bytes fail the run (journal parity) while
+    /// undecodable bytes fail the run while
     /// unattributable markers and retention overflow count
     /// with transport loss.
     fn lifetimes_poll<C: ClockSource>(
@@ -2473,7 +2155,7 @@ impl Collector {
             self.fail("error".to_string());
             return "error-path".to_string();
         }
-        // Undecodable bytes fail closed (journal parity);
+        // Undecodable bytes fail closed;
         // markers and retention overflow stay counted loss.
         // Consume already marks transport loss; the drain
         // leg sticks failed beside it.
@@ -2590,7 +2272,7 @@ impl Collector {
             close.control_ok = false;
             self.fail("error".to_string());
         }
-        let deadline = sat_add_u64(close_ns, JOURNAL_STOP_NS).0;
+        let deadline = sat_add_u64(close_ns, ADMISSION_STOP_NS).0;
         // Settle proves the cutoff: ACTIVE at zero means no
         // operation is still outstanding. A deadline break
         // or iteration exhaustion without settle leaves the
@@ -2754,8 +2436,7 @@ impl Collector {
     /// settled attempt stream and persist fact lines
     /// plus outer events. Runs after the attempt
     /// channel drains and reconciles (or, on the error
-    /// and journal-only paths, with that coverage
-    /// unproved). Idempotent through `resolve_dma`.
+    /// path, with that coverage unproved). Idempotent through `resolve_dma`.
     fn resolve_emit_dma<W: WriterSource>(&mut self, writer: &mut W) {
         self.resolve_dma();
         self.emit_dma_facts(writer);
@@ -3656,25 +3337,6 @@ impl Collector {
         Ok(())
     }
 
-    /// Journal startup phase: capture state, then prepare.
-    /// Runs as the Journal body of the shared startup path.
-    fn startup_journal_prepare<J: JournalKernel>(&mut self, journal: &mut J) -> Result<(), String> {
-        self.journal_data = JournalCapture::new(
-            self.start_ns.max(1),
-            self.start_ns,
-            self.cfg.journal_profile.clone(),
-            self.cfg.journal_evidence_class.as_str(),
-            self.cfg.journal_callers,
-        );
-        let epoch = self.journal_data.session.epoch;
-        let callers = self.cfg.journal_callers;
-        let prepared = journal.prepare(&encode_journal_control(epoch, 0, 0, false, false, callers));
-        if !prepared.ok {
-            return Err(prepared.message);
-        }
-        Ok(())
-    }
-
     /// Lifetimes startup phase: capture state, then prepare.
     /// Runs as the Lifetimes body of the shared startup path.
     fn startup_lifetimes_prepare(
@@ -3701,18 +3363,10 @@ impl Collector {
         Ok(())
     }
 
-    /// Transactional start with an explicit journal source.
-    #[allow(clippy::too_many_arguments)]
-    pub fn startup_with_journal<
-        K: KernelSource,
-        J: JournalKernel,
-        C: ClockSource,
-        G: SignalSource,
-        W: WriterSource,
-    >(
+    /// Transactional start with explicit lifetimes and DMA sources.
+    pub fn startup_with<K: KernelSource, C: ClockSource, G: SignalSource, W: WriterSource>(
         &mut self,
         kernel: &mut K,
-        journal: &mut J,
         lifetimes: &mut dyn LifetimesKernel,
         dma: &mut dyn DmaKernel,
         clock: &mut C,
@@ -3741,7 +3395,6 @@ impl Collector {
                 &startup_loaders(&gate_cfg),
                 |loader| match loader {
                     BudgetLoader::Ordinary => self.startup_ordinary_phase(kernel, clock),
-                    BudgetLoader::Journal => self.startup_journal_prepare(journal),
                     BudgetLoader::Lifetimes => self.startup_lifetimes_prepare(lifetimes),
                     BudgetLoader::Dma => self.startup_dma_prepare(dma),
                     // Never dispatched: the lazy DirectMap entry
@@ -3752,34 +3405,9 @@ impl Collector {
         if let Err(reason) = started {
             return reason;
         }
-        if self.cfg.has_journal && self.cfg.journal_only {
-            let made = writer.create(&self.cfg.output, self.cfg.max_events_bytes);
-            if !made.ok {
-                return "journal output create failed".to_string();
-            }
-            // Nothing is observed before the journal opens, so the window
-            // starts once the probes are attached.
-            let attached = journal.attach();
-            if !attached.ok {
-                return attached.message;
-            }
-            self.attach_ns = clock.now();
-            self.journal_data.capture_start = self.attach_ns;
-            self.ready_ns = clock.now();
-            let checkpoint_note = self.checkpoint(writer, self.ready_ns);
-            if !checkpoint_note.is_empty() {
-                return checkpoint_note;
-            }
-            let note = self.open_journal(journal, clock);
-            if !note.is_empty() {
-                return note;
-            }
-            self.announce_ready();
-            return String::new();
-        }
         // Loader entries dispatched up front through the
-        // shared startup path, in ordinary, journal,
-        // lifetimes order.
+        // shared startup path, ordinary first, then
+        // lifetimes.
         let made = writer.create(&self.cfg.output, self.cfg.max_events_bytes);
         if !made.ok {
             return format!("output {}: {}", made.kind, made.message);
@@ -3823,13 +3451,6 @@ impl Collector {
                 return format!("arm copy: {}", armed.message);
             }
         }
-        if self.cfg.has_journal {
-            self.journal_data.capture_start = self.attach_ns;
-            let attached = journal.attach();
-            if !attached.ok {
-                return attached.message;
-            }
-        }
         if self.cfg.has_lifetimes && !self.cfg.lifetimes_cell.is_empty() {
             self.name_direct_map(lifetimes);
             if !lifetimes.attach().ok {
@@ -3862,12 +3483,6 @@ impl Collector {
         let checkpoint_note = self.checkpoint(writer, self.ready_ns);
         if !checkpoint_note.is_empty() {
             return format!("output readiness checkpoint: {checkpoint_note}");
-        }
-        if self.cfg.has_journal {
-            let note = self.open_journal(journal, clock);
-            if !note.is_empty() {
-                return note;
-            }
         }
         if lifetimes_on && !self.sweeps_direct_map() {
             let note = self.open_lifetimes(lifetimes, clock);
@@ -3966,22 +3581,6 @@ impl Collector {
             snapshot.has_checkpoint_generation = true;
             snapshot.checkpoint_generation = self.checkpoint_generation;
             snapshot.window_end_ns = horizon + 1;
-            if self.cfg.has_journal {
-                match self.journal_data.snapshot(
-                    snapshot.window_end_ns,
-                    false,
-                    &self.journal_counts,
-                    self.journal_readable,
-                ) {
-                    Ok(journal) => {
-                        snapshot.journal = journal;
-                        snapshot.has_journal = true;
-                    }
-                    Err(_) => {
-                        return Err(EncodeError::new("journal", "checkpoint snapshot invalid"));
-                    }
-                }
-            }
             snapshot.integrity = self.committed_stream.snapshot();
             if snapshot.integrity.events_bytes != writer.committed_len()
                 || snapshot.integrity.line_count != self.next_seq
@@ -4050,18 +3649,14 @@ impl Collector {
             snapshot.has_verdict = false;
             // The commitment seals last: it binds the final
             // checkpoint stop, quality, and coverage above.
-            // Journal-content-only sessions keep v1-only bytes.
-            let journal_content_only = snapshot.has_journal && !snapshot.has_exposure;
-            if !journal_content_only {
-                let canonical = match canonical_commitment(&snapshot) {
-                    Ok(canonical) => canonical,
-                    Err(_) => {
-                        return Err(EncodeError::new("checkpoint", "commitment unencodable"));
-                    }
-                };
-                snapshot.has_commitment = true;
-                snapshot.commitment.sealed_sha256 = sha256_hex(canonical.as_bytes());
-            }
+            let canonical = match canonical_commitment(&snapshot) {
+                Ok(canonical) => canonical,
+                Err(_) => {
+                    return Err(EncodeError::new("checkpoint", "commitment unencodable"));
+                }
+            };
+            snapshot.has_commitment = true;
+            snapshot.commitment.sealed_sha256 = sha256_hex(canonical.as_bytes());
             let text = encode_session(&snapshot)?;
             let result = writer.checkpoint(text.as_bytes());
             if result.ok {
@@ -4123,18 +3718,10 @@ impl Collector {
         retry
     }
 
-    /// Collect with an explicit journal source.
-    #[allow(clippy::too_many_arguments)]
-    pub fn poll_loop_with_journal<
-        K: KernelSource,
-        J: JournalKernel,
-        C: ClockSource,
-        G: SignalSource,
-        W: WriterSource,
-    >(
+    /// Collect with explicit lifetimes and DMA sources.
+    pub fn poll_loop_with<K: KernelSource, C: ClockSource, G: SignalSource, W: WriterSource>(
         &mut self,
         kernel: &mut K,
-        journal: &mut J,
         lifetimes: &mut dyn LifetimesKernel,
         dma: &mut dyn DmaKernel,
         clock: &mut C,
@@ -4172,20 +3759,6 @@ impl Collector {
             }
             if now >= self.checkpoint_next_ns || self.next_seq >= self.checkpoint_next_seq {
                 let _ = self.checkpoint(writer, now);
-            }
-            if self.cfg.has_journal {
-                let journal_tick = self.journal_poll(
-                    journal,
-                    clock,
-                    writer,
-                    if self.cfg.journal_only { 10 } else { 0 },
-                );
-                if !journal_tick.is_empty() {
-                    return journal_tick;
-                }
-                if self.cfg.journal_only {
-                    continue;
-                }
             }
             if self.cfg.has_lifetimes && !self.cfg.lifetimes_cell.is_empty() {
                 let lifetimes_tick = self.read_waiting_lifetimes(lifetimes, clock);
@@ -5391,8 +4964,7 @@ impl Collector {
     /// The exposure seal requires the exposure stamp on every
     /// line of an exposure session, and the reader refuses an
     /// exposure stamp outside one, so the stamp must predict the
-    /// assembled session exactly: no journal leg, plus any
-    /// exposure selection armed. Every armed selection assembles
+    /// assembled session exactly: any exposure selection armed. Every armed selection assembles
     /// its row in checkpoints and on both close paths (a failed or
     /// unended one as an unavailable row, never a skip), so armed implies an
     /// exposure session. The
@@ -5400,9 +4972,6 @@ impl Collector {
     /// is unverifiable under either stamp (no timestamp can sit
     /// inside a reversed window), so it changes no outcome.
     fn exposure_lines(&self) -> bool {
-        if self.cfg.has_journal {
-            return false;
-        }
         !self.cfg.census_cell.is_empty()
             || !self.cfg.mapping_cell.is_empty()
             || !self.cfg.context_cell.is_empty()
@@ -5412,7 +4981,6 @@ impl Collector {
 
     /// Stamp the explicit source block on one event.
     fn fill_source(&mut self, ev: &mut Event) {
-        ev.journal_version = self.cfg.has_journal;
         ev.exposure_version = self.exposure_lines();
         ev.session_id = self.session_id.clone();
         ev.seq = self.next_seq;
@@ -5437,7 +5005,6 @@ impl Collector {
 
     /// Everything but the seq, which a held record takes when persisted.
     fn fill_source_hook_static(&self, ev: &mut Event) {
-        ev.journal_version = self.cfg.has_journal;
         ev.exposure_version = self.exposure_lines();
         ev.session_id = self.session_id.clone();
         ev.source_profile_id = self.cfg.profile_id.clone();
@@ -5501,7 +5068,6 @@ impl Collector {
     fn fact_envelope(&self, hook: &str, backend: &str) -> Event {
         Event {
             session_id: self.session_id.clone(),
-            journal_version: self.cfg.has_journal,
             exposure_version: true,
             source_hook: hook.to_string(),
             source_backend: backend.to_string(),
@@ -5537,7 +5103,6 @@ impl Collector {
         let mut ev = Event {
             session_id: self.session_id.clone(),
             seq,
-            journal_version: self.cfg.has_journal,
             exposure_version: self.exposure_lines(),
             source_hook: "swiotlb:debugfs".to_string(),
             source_backend: "debugfs".to_string(),
@@ -5880,9 +5445,7 @@ impl Collector {
     /// scan, and project facts. Checkpoints never reach here
     /// (assemble without close), so stored results always
     /// describe the final read span, strictly before the
-    /// window end the finish path stamps next. Journal-only
-    /// captures skip the scan: facts never persist there,
-    /// so assembly claims nothing.
+    /// window end the finish path stamps next.
     /// Capture one direct-map traversal point and store it.
     ///
     /// Gated on the census admission token like the sweep (the
@@ -5947,7 +5510,7 @@ impl Collector {
 
     /// Whether this capture reads the direct map at both ends.
     fn sweeps_direct_map(&self) -> bool {
-        !self.cfg.census_cell.is_empty() && !self.cfg.journal_only
+        !self.cfg.census_cell.is_empty()
     }
 
     /// Store one traversal point beside its sibling.
@@ -5978,7 +5541,7 @@ impl Collector {
     /// buffers that nobody reads until it ends.
     fn opening_sweep_budget(&self) -> std::time::Duration {
         let cfg = &self.cfg;
-        if cfg.has_attempt || cfg.has_journal || cfg.has_lifetimes || cfg.has_dma {
+        if cfg.has_attempt || cfg.has_lifetimes || cfg.has_dma {
             direct_map::TRAVERSAL_COMBINED_BUDGET
         } else {
             direct_map::TRAVERSAL_BUDGET
@@ -6004,7 +5567,7 @@ impl Collector {
     }
 
     fn run_mapping_scan<C: ClockSource>(&mut self, clock: &mut C) {
-        if self.cfg.mapping_cell.is_empty() || self.cfg.journal_only {
+        if self.cfg.mapping_cell.is_empty() {
             return;
         }
         let start = clock.now();
@@ -6087,12 +5650,10 @@ impl Collector {
     /// Take the open context sample at tick zero.
     ///
     /// Runs once at readiness when the context cell is
-    /// admitted (journal-only captures skip: facts never
-    /// persist there, so assembly claims nothing). The
-    /// open stamp anchors every later tick: ticks count
+    /// admitted. The open stamp anchors every later tick: ticks count
     /// whole elapsed seconds since this read.
     fn sample_context_open<C: ClockSource>(&mut self, clock: &mut C) {
-        if self.cfg.context_cell.is_empty() || self.cfg.journal_only {
+        if self.cfg.context_cell.is_empty() {
             return;
         }
         let now = clock.now();
@@ -6126,7 +5687,7 @@ impl Collector {
     /// and the terminal gap stays explicit. Records hold
     /// in memory and persist at close, never mid-capture.
     fn maybe_sample_context(&mut self, now: u64) {
-        if self.cfg.context_cell.is_empty() || self.cfg.journal_only {
+        if self.cfg.context_cell.is_empty() {
             return;
         }
         let Some(open) = self.context_records.first().map(|record| record.ts_ns) else {
@@ -6190,7 +5751,7 @@ impl Collector {
     /// unwritten facts quarantine instead of claiming
     /// or skipping.
     fn run_context_close<C: ClockSource>(&mut self, clock: &mut C) {
-        if self.cfg.context_cell.is_empty() || self.cfg.journal_only {
+        if self.cfg.context_cell.is_empty() {
             return;
         }
         let now = clock.now();
@@ -6808,10 +6369,10 @@ impl Collector {
             return self.drop_unfinalizable(writer);
         }
         self.end_ns = top + 1;
-        if !self.cfg.journal_only && !self.evaluate().is_empty() {
+        if !self.evaluate().is_empty() {
             return self.drop_unfinalizable(writer);
         }
-        if !self.cfg.journal_only && !self.closing_records(writer).is_empty() {
+        if !self.closing_records(writer).is_empty() {
             return self.drop_unfinalizable(writer);
         }
         if !self.contained() {
@@ -6844,20 +6405,13 @@ impl Collector {
                 }
                 // The versioned commitment seals after
                 // integrity attaches (it chains the event
-                // digest). Journal-content-only sessions
-                // (0.2.0, journal-only or mixed without
-                // exposure) normally keep v1-only bytes.
-                // Opting in to a workload boundary always
-                // requires the version-4 commitment.
-                let journal_content_only = assembled.has_journal && !assembled.has_exposure;
-                if !journal_content_only || assembled.workload_boundary.is_some() {
-                    let canonical = match canonical_commitment(&assembled) {
-                        Ok(canonical) => canonical,
-                        Err(_) => return self.drop_unfinalizable(writer),
-                    };
-                    assembled.has_commitment = true;
-                    assembled.commitment.sealed_sha256 = sha256_hex(canonical.as_bytes());
-                }
+                // digest).
+                let canonical = match canonical_commitment(&assembled) {
+                    Ok(canonical) => canonical,
+                    Err(_) => return self.drop_unfinalizable(writer),
+                };
+                assembled.has_commitment = true;
+                assembled.commitment.sealed_sha256 = sha256_hex(canonical.as_bytes());
                 assembled
             }
             Err(_) => return self.drop_unfinalizable(writer),
@@ -7393,7 +6947,7 @@ impl Collector {
             verdict = self.liveness_verdict();
         }
         // The catalogue is not evidence that an unselected source ran.
-        let attempt_selected = self.cfg.has_attempt && !self.cfg.journal_only;
+        let attempt_selected = self.cfg.has_attempt;
         if attempt_selected {
             let mut cap = Capability {
                 status: "partial".to_string(),
@@ -8018,66 +7572,7 @@ impl Collector {
                 &format_u64(self.unknown_copy_shift),
             );
         }
-        if self.cfg.has_journal {
-            out.has_journal = true;
-            out.finalized = self.journal_done;
-            let cut = self
-                .end_ns
-                .max(self.attach_ns.max(self.max_persisted_ts).saturating_add(1));
-            out.window_end_ns = cut;
-            out.journal = match self.journal_data.snapshot(
-                cut,
-                self.journal_done,
-                &self.journal_counts,
-                self.journal_readable,
-            ) {
-                Ok(journal) => journal,
-                Err(_) => return Err(EncodeError::new("journal", "snapshot invalid")),
-            };
-            out.cap_conversion_results.status = "partial".to_string();
-            out.cap_conversion_results.reason =
-                "Native wrapper requests/results; callback completeness unproved.".to_string();
-            out.cap_conversion_results.profile_id = self.cfg.journal_profile.clone();
-            out.cap_conversion_results.has_profile_id = true;
-            out.cap_conversion_results.hooks = vec![
-                "set_memory_decrypted".to_string(),
-                "set_memory_encrypted".to_string(),
-            ];
-            out.q_terminal.status = "partial".to_string();
-            out.q_terminal.reason =
-                "Journal closure unproved; quiet transport is not synchronization.".to_string();
-            out.q_terminal.has_loss_count = false;
-            out.stop.outcome = "partial".to_string();
-            out.stop.reason = out.q_terminal.reason.clone();
-            out.stop.admission_closed = out.journal.admission_end_ns.has;
-            out.stop.quiescence_observed = false;
-            out.has_verdict = false;
-            if self.cfg.journal_only {
-                out.q_detail.status = "partial".to_string();
-                out.q_detail.reason =
-                    "Journal observed results; missed callbacks not observable.".to_string();
-                out.q_detail.scope = "conversion journal".to_string();
-                out.q_detail.has_loss_count = false;
-                out.q_aggregate.status = "partial".to_string();
-                out.q_aggregate.scope = "journal counters".to_string();
-                out.q_aggregate.reason =
-                    "Non-atomic snapshots; counter and detail alternatives are separate."
-                        .to_string();
-                out.q_aggregate.has_loss_count = false;
-                out.q_correlation.status = "unavailable".to_string();
-                out.q_correlation.scope = "journal operation membership".to_string();
-                out.q_correlation.reason =
-                    "Matching tokens do not prove callback completeness.".to_string();
-                out.q_correlation.has_loss_count = false;
-                out.q_baseline.status = "unavailable".to_string();
-                out.q_baseline.scope = "journal baseline".to_string();
-                out.q_baseline.reason =
-                    "Boot/pre-attach, MMIO, kexec/accept and unobserved paths excluded."
-                        .to_string();
-                out.q_baseline.has_loss_count = false;
-            }
-        }
-        if !attempt_selected && !self.cfg.journal_only {
+        if !attempt_selected {
             out.q_detail.scope = "exposure only".to_string();
         }
         // The census sweep runs at close over the final pool
@@ -8300,7 +7795,7 @@ impl Collector {
                 // their windows read here. Without census the
                 // close-time resolution stands unchanged; with
                 // census the resolution re-runs deterministically
-                // (same observations, journal, window, and loss:
+                // (same observations, window, and loss:
                 // only containment references differ). The page
                 // ledger's comparison with the sweeps persists as
                 // one bounded evidence item.
@@ -8336,7 +7831,6 @@ impl Collector {
                 } else {
                     let input = ResolverInput {
                         observations: self.lifetimes_data.observations.clone(),
-                        journal: self.lifetimes_data.journal.clone(),
                         window_start_ns: self.lifetimes_window_start(),
                         window_end_ns: self.lifetimes_window_end(u64::MAX),
                         transport_loss: self.lifetimes_data.transport_loss,
@@ -8577,17 +8071,14 @@ impl Collector {
     ///
     /// Both close paths store a scan, so this is a checkpoint. That is not
     /// checked: a missing scan must leave a row, never a gap.
-    /// Journal-only runs never scan and claim nothing.
     fn unended_ctx(&self, cell: &str) -> Option<CoverageCtx> {
-        (!cell.is_empty() && !self.cfg.journal_only && self.end_ns >= self.attach_ns).then(|| {
-            CoverageCtx {
-                profile_id: self.cfg.profile_id.clone(),
-                cell: cell.to_string(),
-                start_ns: self.attach_ns,
-                end_ns: self.end_ns,
-                terminal_status: "unavailable".to_string(),
-                terminal_loss: None,
-            }
+        (!cell.is_empty() && self.end_ns >= self.attach_ns).then(|| CoverageCtx {
+            profile_id: self.cfg.profile_id.clone(),
+            cell: cell.to_string(),
+            start_ns: self.attach_ns,
+            end_ns: self.end_ns,
+            terminal_status: "unavailable".to_string(),
+            terminal_loss: None,
         })
     }
 
@@ -10557,18 +10048,9 @@ impl Collector {
         signal: &mut G,
         writer: &mut W,
     ) -> String {
-        let mut journal = NativeJournalKernel::new();
         let mut lifetimes = NativeLifetimes::new();
         let mut dma = NativeDma::new();
-        self.startup_with_journal(
-            kernel,
-            &mut journal,
-            &mut lifetimes,
-            &mut dma,
-            clock,
-            signal,
-            writer,
-        )
+        self.startup_with(kernel, &mut lifetimes, &mut dma, clock, signal, writer)
     }
 
     /// Collect until a latch; error-path/unfinalizable/closed.
@@ -10579,18 +10061,9 @@ impl Collector {
         signal: &mut G,
         writer: &mut W,
     ) -> String {
-        let mut journal = NativeJournalKernel::new();
         let mut lifetimes = NativeLifetimes::new();
         let mut dma = NativeDma::new();
-        self.poll_loop_with_journal(
-            kernel,
-            &mut journal,
-            &mut lifetimes,
-            &mut dma,
-            clock,
-            signal,
-            writer,
-        )
+        self.poll_loop_with(kernel, &mut lifetimes, &mut dma, clock, signal, writer)
     }
 
     /// Send the ready line somewhere other than stdout.
@@ -10612,17 +10085,15 @@ mod tests {
     use super::{
         CNT_EMITTED, CNT_FLAGS, Collector, CollectorConfig, DetailLosses, EXIT_ERROR, EXIT_OK,
         EXIT_PARTIAL, EXIT_REFUSAL, FLAG_ARGCNT, FLAG_OBSERVED_WRAP, FLAG_SUBMIT_WRAP, MissOut,
-        NativeDma, NativeLifetimes, POOL_PERIODIC_MAX, PollOut, RunResult, SnapOut, StatsOut,
-        aggregate_reason, all_zero, byte_coverage_valid, byte_identity, checked_add,
-        count_identity, counters_valid, detail_loss_total, detail_reason_known,
-        detail_reason_unknown, detection_for, env_mode_for, identity_estimate, op_limited,
-        stable_cut, submit_valid,
+        NativeDma, POOL_PERIODIC_MAX, PollOut, RunResult, SnapOut, StatsOut, aggregate_reason,
+        all_zero, byte_coverage_valid, byte_identity, checked_add, count_identity, counters_valid,
+        detail_loss_total, detail_reason_known, detail_reason_unknown, detection_for, env_mode_for,
+        identity_estimate, op_limited, stable_cut, submit_valid,
     };
     use crate::analysis::exposure_policy::{EvalInput, evaluate};
     use crate::capture::exposure_records::{
         snapshot_json, snapshot_scope_inputs, verify_sealed_snapshot,
     };
-    use crate::capture::journal_capture::{JournalCounters, JournalKernel, JournalPoll};
     use crate::capture::live::WriterSource;
     use crate::model::exposure::{DETAIL, TERMINAL};
     use crate::model::session::{Session, parse_session};
@@ -10699,11 +10170,15 @@ mod tests {
         use crate::capture::collector::{startup_guarded, startup_loaders};
         let cfg = CollectorConfig {
             has_attempt: true,
-            has_journal: true,
+            has_lifetimes: true,
+            lifetimes_cell: "cell".to_string(),
             ..CollectorConfig::default()
         };
         let loaders = startup_loaders(&cfg);
-        assert_eq!(loaders, vec![BudgetLoader::Ordinary, BudgetLoader::Journal]);
+        assert_eq!(
+            loaders,
+            vec![BudgetLoader::Ordinary, BudgetLoader::Lifetimes]
+        );
         let overrides = vec![(BudgetLoader::Ordinary, u64::MAX)];
         let mut ran: Vec<BudgetLoader> = Vec::new();
         let outcome = startup_guarded(&cfg, &overrides, &loaders, |loader| {
@@ -10727,7 +10202,8 @@ mod tests {
         use crate::capture::collector::{startup_guarded, startup_loaders};
         let cfg = CollectorConfig {
             has_attempt: true,
-            has_journal: true,
+            has_lifetimes: true,
+            lifetimes_cell: "cell".to_string(),
             ..CollectorConfig::default()
         };
         let loaders = startup_loaders(&cfg);
@@ -10754,9 +10230,7 @@ mod tests {
     #[test]
     fn startup_loaders_derive_from_config() {
         // The production dispatch list is the
-        // gate selection minus the lazy DirectMap entry,
-        // and minus Ordinary under journal-only (the early
-        // return never opens the ordinary session).
+        // gate selection minus the lazy DirectMap entry.
         use crate::capture::budget::BudgetLoader;
         use crate::capture::collector::startup_loaders;
         // The default selects Ordinary (attempts on); the
@@ -10768,16 +10242,8 @@ mod tests {
         assert!(startup_loaders(&empty).is_empty());
         let ordinary = CollectorConfig::default();
         assert_eq!(startup_loaders(&ordinary), vec![BudgetLoader::Ordinary]);
-        let journal_only = CollectorConfig {
-            has_attempt: false,
-            has_journal: true,
-            journal_only: true,
-            ..CollectorConfig::default()
-        };
-        assert_eq!(startup_loaders(&journal_only), vec![BudgetLoader::Journal]);
         let mixed = CollectorConfig {
             has_attempt: true,
-            has_journal: true,
             has_lifetimes: true,
             lifetimes_cell: "cell".to_string(),
             census_cell: "cell".to_string(),
@@ -10785,28 +10251,15 @@ mod tests {
         };
         assert_eq!(
             startup_loaders(&mixed),
-            vec![
-                BudgetLoader::Ordinary,
-                BudgetLoader::Journal,
-                BudgetLoader::Lifetimes
-            ]
+            vec![BudgetLoader::Ordinary, BudgetLoader::Lifetimes]
         );
-        // Lifetimes without a cell selects nothing; a
-        // hypothetical journal-only plus attempt config
-        // still dispatches journal alone.
+        // Lifetimes without a cell selects nothing.
         let unbound = CollectorConfig {
             has_attempt: false,
             has_lifetimes: true,
             ..CollectorConfig::default()
         };
         assert!(startup_loaders(&unbound).is_empty());
-        let skewed = CollectorConfig {
-            has_attempt: true,
-            has_journal: true,
-            journal_only: true,
-            ..CollectorConfig::default()
-        };
-        assert_eq!(startup_loaders(&skewed), vec![BudgetLoader::Journal]);
     }
 
     #[test]
@@ -12701,9 +12154,8 @@ mod tests {
         cfg.census_cell = "sev-snp".to_string();
         cfg.direct_map_root = format!("{}/no-such-root", tmp.as_str());
         let mut collector = Collector::new(cfg);
-        let result = collector.run_with_journal(
+        let result = collector.run_with(
             &mut twin.kernel(),
-            &mut SilentJournal,
             &mut FixtureLifetimes::new(Vec::new(), vec![0; LIFETIMES_NATIVE_COUNTERS]),
             &mut NativeDma::new(),
             &mut twin.clock(),
@@ -12737,9 +12189,8 @@ mod tests {
         let mut kernel = twin.kernel();
         kernel.arrivals = Some((clock.shared_reads.clone(), 0));
         let mut collector = Collector::new(cfg);
-        collector.run_with_journal(
+        collector.run_with(
             &mut kernel,
-            &mut SilentJournal,
             &mut FixtureLifetimes::new(Vec::new(), vec![0; LIFETIMES_NATIVE_COUNTERS]),
             &mut NativeDma::new(),
             &mut clock,
@@ -12800,9 +12251,8 @@ mod tests {
         signal.add("none");
         signal.add("none");
         signal.add("pending");
-        c.poll_loop_with_journal(
+        c.poll_loop_with(
             &mut ScriptKernel::new(),
-            &mut SilentJournal,
             &mut fixture(100),
             &mut NativeDma::new(),
             &mut clock,
@@ -13143,25 +12593,6 @@ mod tests {
         assert_eq!(stored.facts.len(), 10);
         assert_eq!(stored.facts[5].operation_id, "egress-sample-1");
         assert_eq!(stored.facts[5].observed_start, 1_500_000_000);
-    }
-
-    #[test]
-    fn context_journal_only_skips() {
-        // Journal-only captures record no context rows:
-        // open, resample, and close all skip.
-        use crate::capture::collector::script::ScriptClock;
-        let mut cfg = base_config("/tmp/x", 1 << 20);
-        cfg.context_cell = "ordinary-linux".to_string();
-        cfg.context_root = context_fixture("full");
-        cfg.journal_only = true;
-        let mut collector = Collector::new(cfg);
-        let mut clock = ScriptClock::new();
-        clock.add(1000);
-        collector.sample_context_open(&mut clock);
-        collector.maybe_sample_context(2_000_001_000);
-        collector.run_context_close(&mut clock);
-        assert!(collector.context_records.is_empty());
-        assert!(collector.context.is_none());
     }
 
     #[test]
@@ -13977,30 +13408,24 @@ mod tests {
     #[test]
     fn a_checkpoint_of_every_kind_recovers() {
         // A line before the checkpoint has the version of the session
-        // that the checkpoint names, and every kind but the journal-only
-        // one is sealed, or the reader refuses the recording.
-        use crate::capture::journal_capture::JournalCapture;
+        // that the checkpoint names, and it is sealed, or the reader refuses the recording.
         use crate::capture::reader::{default_limits, read_capture};
         use std::os::fd::AsRawFd;
         let cell = || "ordinary-linux".to_string();
         let mapping_context: &[&str] = &["mapping-inventory-scan", "egress-controls"];
-        let cases: [(&str, &str, &[&str]); 15] = [
+        let cases: [(&str, &str, &[&str]); 11] = [
             ("census", "0.3.2", &["sharing-census"]),
             ("mapping", "0.3.2", &["mapping-inventory-scan"]),
             ("context", "0.3.2", &["egress-controls"]),
             ("mapping context", "0.3.2", mapping_context),
             ("attempt mapping context", "0.3.2", mapping_context),
-            ("journal mapping context", "0.3.3", mapping_context),
             ("lifetimes", "0.3.2", &["object-lineage"]),
-            ("journal lifetimes", "0.3.3", &["object-lineage"]),
             ("dma", "0.3.2", &["dma-virtio-paths"]),
             ("attempt", "0.1.7", &[]),
             ("attempt filter", "0.1.7", &[]),
             // The workload boundary is written only at the end.
             ("attempt workload", "0.1.7", &[]),
             ("lifetimes workload", "0.3.2", &["object-lineage"]),
-            ("journal", "0.2.0", &[]),
-            ("attempt journal", "0.2.0", &[]),
         ];
         // The readiness checkpoint has no line yet, a later one has. The
         // third form also has a fact of the first source.
@@ -14014,8 +13439,6 @@ mod tests {
             let mut cfg = base_config(&path, 1 << 20);
             let has = |word: &str| selected.split(' ').any(|part| part == word);
             cfg.has_attempt = has("attempt");
-            cfg.has_journal = has("journal");
-            cfg.journal_only = selected == "journal";
             if has("filter") {
                 cfg.has_device_filter = true;
                 cfg.device_filter = "virtio0".to_string();
@@ -14033,21 +13456,12 @@ mod tests {
             }
             cfg.has_lifetimes = has("lifetimes");
             cfg.has_dma = has("dma");
-            for profile in [
-                &mut cfg.journal_profile,
-                &mut cfg.lifetimes_profile,
-                &mut cfg.dma_profile,
-            ] {
+            for profile in [&mut cfg.lifetimes_profile, &mut cfg.dma_profile] {
                 *profile = "probe".to_string();
             }
             let mut collector = Collector::new(cfg);
             collector.attach_ns = 100;
             collector.session_id = "cap-100-4242".to_string();
-            if has("journal") {
-                collector.journal_data =
-                    JournalCapture::new(1, 100, "probe".to_string(), "synthetic", false);
-                collector.journal_data.opened(150).expect("opens");
-            }
             let (receipts, _sender) = std::io::pipe().expect("pipe");
             if has("workload") {
                 let fd = format!("/proc/self/fd/{}", receipts.as_raw_fd());
@@ -14099,7 +13513,7 @@ mod tests {
             assert_eq!(read, lines, "{what}");
             assert!(reader.checkpoint_prefix && reader.integrity_verified);
             assert_eq!(reader.unverified_bytes, 18, "{what}");
-            assert_eq!(reader.commitment_verified, version != "0.2.0", "{what}");
+            assert!(reader.commitment_verified, "{what}");
             let session = parse_session(&saved).expect("parses");
             let label = crate::model::encode::session_schema_version(&session);
             assert_eq!(label, version, "{what}");
@@ -14586,9 +14000,8 @@ mod tests {
             Collector::new(cfg).opening_sweep_budget()
         };
         assert_eq!(budget(|_| {}), TRAVERSAL_BUDGET);
-        let combined: [fn(&mut CollectorConfig); 4] = [
+        let combined: [fn(&mut CollectorConfig); 3] = [
             |cfg| cfg.has_attempt = true,
-            |cfg| cfg.has_journal = true,
             |cfg| cfg.has_lifetimes = true,
             |cfg| cfg.has_dma = true,
         ];
@@ -14867,6 +14280,14 @@ mod tests {
         }
         assert_eq!(full.last().expect("items").source, "copy_attribution");
         assert!(full.len() <= MAX_EVIDENCE_ITEMS, "{}", full.len());
+        // Fill up to the limit.
+        for i in full.len()..MAX_EVIDENCE_ITEMS {
+            let mut item = full[0].clone();
+            item.interpretation = format!("filler {i}");
+            c.cfg.evidence.push(item);
+        }
+        let full = c.assemble().expect("assemble").evidence;
+        assert_eq!(full.len(), MAX_EVIDENCE_ITEMS);
         // Failures add more than fits.
         c.signal_error = "x".to_string();
         c.secondary_causes = vec!["x".to_string()];
@@ -21176,162 +20597,6 @@ mod tests {
         }
     }
 
-    /// Silent journal transport for the mixed twin: attached but
-    /// idle, so the journal leg assembles with no records.
-    struct SilentJournal;
-
-    impl JournalKernel for SilentJournal {
-        fn prepare(&mut self, _control: &[u8]) -> OpOut {
-            OpOut {
-                ok: true,
-                message: String::new(),
-            }
-        }
-        fn attach(&mut self) -> OpOut {
-            OpOut {
-                ok: true,
-                message: String::new(),
-            }
-        }
-        fn control(&mut self, _value: &[u8]) -> OpOut {
-            OpOut {
-                ok: true,
-                message: String::new(),
-            }
-        }
-        fn poll(&mut self, _timeout_ms: i64) -> JournalPoll {
-            JournalPoll {
-                ok: true,
-                data: Vec::new(),
-            }
-        }
-        fn counters(&mut self) -> JournalCounters {
-            JournalCounters {
-                ok: true,
-                values: vec![0u64; 15],
-            }
-        }
-        fn detach(&mut self) -> OpOut {
-            OpOut {
-                ok: true,
-                message: String::new(),
-            }
-        }
-        fn close(&mut self) -> OpOut {
-            OpOut {
-                ok: true,
-                message: String::new(),
-            }
-        }
-    }
-
-    /// A journal-only run records the platform its admission saw:
-    /// the header and the provenance never disagree.
-    #[test]
-    fn journal_only_snp_session_keeps_the_known_platform() {
-        use crate::capture::journal_admission::{JournalReadiness, JournalRuntimeEvidence};
-        use crate::capture::run::{RecordOptions, journal_only_config};
-        for (tech, conflict, mode, detection) in [
-            ("snp", "", "sev_snp", "kernel_reported"),
-            ("tdx", "", "tdx", "kernel_reported"),
-            ("ordinary", "", "none", "kernel_reported"),
-            ("unknown", "nodes disagree", "unknown", "conflicting"),
-            ("", "", "unknown", "unverified"),
-        ] {
-            let tmp = TestDir::create("memveil-journal-platform").expect("mkdtemp");
-            let opts = RecordOptions {
-                duration_s: 0,
-                max_events_bytes: 134217728,
-                output: format!("{}/cap", tmp.as_str()),
-                ..Default::default()
-            };
-            let ready = JournalReadiness {
-                profile_id: "matrix-journal".to_string(),
-                evidence_class: "source_reviewed_provisional".to_string(),
-                evidence: JournalRuntimeEvidence {
-                    guest_tech: tech.to_string(),
-                    guest_conflict: conflict.to_string(),
-                    ..Default::default()
-                },
-            };
-            let twin = QRun::base("journal-platform");
-            let mut collector =
-                Collector::new(journal_only_config(tmp.as_str(), &opts, &ready, None));
-            let result = collector.run_with_journal(
-                &mut twin.kernel(),
-                &mut SilentJournal,
-                &mut NativeLifetimes::new(),
-                &mut NativeDma::new(),
-                &mut twin.clock(),
-                &mut ScriptSignal::new(),
-                &mut ScriptWriter::new(),
-            );
-            assert_eq!(result.exit_code, 0, "{tech}: {}", result.diagnostic);
-            let text = read_text(&format!("{}/cap/session.json", tmp.as_str()));
-            let session = parse_session(text.as_bytes()).expect("session parses");
-            assert_eq!(session.env_mode, mode, "{tech}");
-            assert_eq!(session.env_detection, detection, "{tech}");
-        }
-    }
-
-    /// S5: a journal leg forces terminal partial after a complete
-    /// stop.
-    ///
-    /// The control (the S2 control script, journal-free) settles;
-    /// its mixed twin reruns the same ordinary script with an
-    /// idle journal leg and must assemble terminal partial plus
-    /// `None`, stop partial, quiescence false. Kills the
-    /// journal-borrows-Q mutant and any emission-after-overwrite
-    /// reordering.
-    #[test]
-    fn journal_mixed_forces_terminal_partial_after_complete_stop() {
-        // Control precondition: the ordinary leg alone settles.
-        let (_tmp, control, _, _) = QRun::base("s5-control").run();
-        assert_eq!(control.stop.outcome, "complete", "control settles");
-        assert!(control.stop.quiescence_observed, "control settles");
-        assert_eq!(
-            control.q_terminal.status, "complete_for_scope",
-            "control settles"
-        );
-        assert!(control.q_terminal.has_loss_count, "control settles");
-        // Mixed twin: the same script plus an idle journal leg.
-        let twin = QRun::base("s5-twin");
-        let tmp = TestDir::create("memveil-b8s1").expect("mkdtemp");
-        let mut cfg = twin.config(&tmp);
-        cfg.has_journal = true;
-        cfg.journal_profile = "matrix-journal".to_string();
-        cfg.journal_evidence_class = "source_reviewed_provisional".to_string();
-        let mut kernel = twin.kernel();
-        let mut journal = SilentJournal;
-        let mut lifetimes = NativeLifetimes::new();
-        let mut dma = NativeDma::new();
-        let mut clock = twin.clock();
-        let mut signal = ScriptSignal::new();
-        let mut writer = ScriptWriter::new();
-        let mut collector = Collector::new(cfg);
-        let result = collector.run_with_journal(
-            &mut kernel,
-            &mut journal,
-            &mut lifetimes,
-            &mut dma,
-            &mut clock,
-            &mut signal,
-            &mut writer,
-        );
-        assert_eq!(result.exit_code, 0, "{}", result.diagnostic);
-        let cap = format!("{}/cap", tmp.as_str());
-        let session_text = read_text(&format!("{cap}/session.json"));
-        let s = parse_session(session_text.as_bytes()).expect("session parses");
-        assert!(s.has_journal, "twin carries a journal leg");
-        // Mixed, not journal-only: exact detail accounting
-        // survives beside the forced terminal partial.
-        assert!(s.q_detail.has_loss_count);
-        assert_eq!(s.q_terminal.status, "partial");
-        assert!(!s.q_terminal.has_loss_count);
-        assert_eq!(s.stop.outcome, "partial");
-        assert!(!s.stop.quiescence_observed);
-    }
-
     /// S8: a settled scope with nonzero detail loss never
     /// conforms on absence, while an observed violation in the
     /// twin still violates.
@@ -21574,11 +20839,8 @@ mod tests {
     /// Exposure stamp selection predicts the assembled session.
     ///
     /// Each exposure selection arms the stamp on its own; a
-    /// journal leg vetoes it however armed; a bare channel flag
-    /// without its admission cell arms nothing. Kills predicate mutants: a dropped
-    /// selection under-stamps its runs (the seal refuses), while
-    /// a dropped veto over-stamps journal and legacy runs into
-    /// reader-invalid bytes.
+    /// bare channel flag without its admission cell arms nothing. A
+    /// dropped selection under-stamps its runs, and the seal refuses.
     #[test]
     fn exposure_stamp_selection_matches_armed_runs() {
         use super::CollectorConfig;
@@ -21615,15 +20877,6 @@ mod tests {
                 cfg.dma_cell = "ordinary-linux".to_string();
             }),
             "dma selection arms the stamp"
-        );
-        assert!(
-            !stamped_with(|cfg| {
-                cfg.has_journal = true;
-                cfg.census_cell = "ordinary-linux".to_string();
-                cfg.has_lifetimes = true;
-                cfg.lifetimes_cell = "ordinary-linux".to_string();
-            }),
-            "journal leg vetoes the stamp however armed"
         );
     }
 }

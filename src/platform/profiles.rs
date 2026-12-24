@@ -110,11 +110,6 @@ fn origin_of<'a>(path: &str, origin: &'a str) -> &'a str {
     }
 }
 
-/// `ORIGIN sha256:HEX` for one document read from `path`.
-pub fn document_source(path: &str, data: &[u8], origin: &str) -> String {
-    format!("{} sha256:{}", origin_of(path, origin), sha256_hex(data))
-}
-
 /// The `--profile` value to resolve: a bare id under `explicit/` becomes
 /// its path, anything else stays as given.
 ///

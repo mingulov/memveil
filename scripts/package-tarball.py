@@ -114,7 +114,6 @@ CHANNELS = (
     ("attempt", "swiotlb_attempt.bpf.o"),
     ("lifecycle", "swiotlb_lifecycle.bpf.o"),
     ("copy", "swiotlb_copy.bpf.o"),
-    ("journal", "conversion_journal.bpf.o"),
     ("direct-map", "direct_map.bpf.o"),
     ("lifetimes", "lifetimes.bpf.o"),
     ("dma", "dma.bpf.o"),
@@ -133,7 +132,7 @@ BPF_MARKER_PREFIX = b"memveil-channel:"
 
 # Channels the `--embedded-manifest` probe must report, in
 # dump order.
-MANIFEST_CHANNELS = ("attempt", "lifecycle", "copy", "journal", "direct-map", "lifetimes", "dma", "loss-check")
+MANIFEST_CHANNELS = ("attempt", "lifecycle", "copy", "direct-map", "lifetimes", "dma", "loss-check")
 
 # GCC texts for the target's startup objects, as (staged rel,
 # repo-root rel, sha256): pinned bytes, verified before staging.
@@ -2381,7 +2380,6 @@ def main(argv):
                     "bpf/swiotlb_attempt.bpf.o": "GPL-2.0-only",
                     "bpf/swiotlb_lifecycle.bpf.o": "GPL-2.0-only",
                     "bpf/swiotlb_copy.bpf.o": "GPL-2.0-only",
-                    "bpf/conversion_journal.bpf.o": "GPL-2.0-only",
                     "bpf/direct_map.bpf.o": "GPL-2.0-only",
                     "bpf/lifetimes.bpf.o": "GPL-2.0-only",
                     "bpf/dma.bpf.o": "GPL-2.0-only",

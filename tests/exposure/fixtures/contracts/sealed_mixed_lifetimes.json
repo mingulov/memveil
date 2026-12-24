@@ -1,29 +1,7 @@
 {
   "session": {
-    "schema_version": "0.3.3",
+    "schema_version": "0.3.2",
     "session_id": "exposure-sealed-1",
-    "journal": {
-      "profile_id": "synthetic-journal-1",
-      "evidence_class": "synthetic",
-      "epoch": "1",
-      "admission_start_ns": "1000000000",
-      "admission_end_ns": "2000000000",
-      "admission_start_reason": null,
-      "admission_end_reason": null,
-      "observation_end_ns": "4000000000",
-      "callers": false,
-      "operation_capacity": "4096",
-      "nesting_capacity": "8",
-      "caller_frame_capacity": "16",
-      "ring_bytes": "8388608",
-      "closure": "unproved",
-      "closure_evidence": null,
-      "counter_reasons": {"entries": null, "exits": null, "matched_results": null, "unmatched_exits": null, "censored": null, "operation_exhaustion": null, "nesting_exhaustion": null, "token_exhaustion": null, "ring_drops": null, "invalid_records": null, "missed_callbacks": null},
-      "counters": {"entries": "0", "exits": "0", "matched_results": "0", "unmatched_exits": "0", "censored": "0", "operation_exhaustion": "0", "nesting_exhaustion": "0", "token_exhaustion": "0", "ring_drops": "0", "invalid_records": "0", "missed_callbacks": "0"},
-      "region_identity": null,
-      "region_state": null,
-      "state_reason": "request_only_source"
-    },
     "synthetic": true,
     "product": {
       "name": "memveil",
@@ -36,7 +14,12 @@
       "asserted_mode": null,
       "evidence": []
     },
-    "capture": {"commitment": {"version": "3", "algorithm": "sha256", "sealed_sha256": "226cb1fc6e63f957206bb8202ad9f3549ded501859b4332af3d879d01177693a"},  
+    "capture": {
+      "commitment": {
+        "version": "3",
+        "algorithm": "sha256",
+        "sealed_sha256": "e85c923966267389878f00e5ca401399cbe8339182596fbe6a937dfec5ebb06e"
+      },
       "mode": "synthetic",
       "window": {
         "start_ns": "1000000000",
@@ -102,7 +85,7 @@
         "status": "unavailable",
         "reason": "No conversion source in this fixture.",
         "hooks": [],
-        "profile_id": "synthetic-journal-1"
+        "profile_id": null
       },
       "pool_stats": {
         "status": "unavailable",
@@ -214,8 +197,7 @@
               "loss_count": "0"
             }
           }
-        }
-      ,
+        },
         {
           "source_id": "object-lineage",
           "capability": "object-lifetimes",
@@ -226,15 +208,34 @@
           "phase": "observed",
           "status": "available",
           "reason": "none",
-          "window": {"start_ns": "1500000000", "end_ns": "2500000000"},
+          "window": {
+            "start_ns": "1500000000",
+            "end_ns": "2500000000"
+          },
           "quality": {
-            "detail": {"status": "partial", "loss_count": null},
-            "aggregate": {"status": "complete_for_scope", "loss_count": "0"},
-            "identity": {"status": "complete_for_scope", "loss_count": "0"},
-            "baseline": {"status": "complete_for_scope", "loss_count": "0"},
-            "terminal": {"status": "complete_for_scope", "loss_count": "0"}
+            "detail": {
+              "status": "partial",
+              "loss_count": null
+            },
+            "aggregate": {
+              "status": "complete_for_scope",
+              "loss_count": "0"
+            },
+            "identity": {
+              "status": "complete_for_scope",
+              "loss_count": "0"
+            },
+            "baseline": {
+              "status": "complete_for_scope",
+              "loss_count": "0"
+            },
+            "terminal": {
+              "status": "complete_for_scope",
+              "loss_count": "0"
+            }
           }
-        }],
+        }
+      ],
       "objects": [
         {
           "object_token": "tok-1",

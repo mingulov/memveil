@@ -23,7 +23,7 @@
 
 use crate::capture::live::LiveWriter;
 use crate::capture::run::{
-    RecordOptions, collection_selection, parse_requested_caps, repair_warning_for,
+    RecordOptions, check_device_selection, parse_requested_caps, repair_warning_for,
     run_collector_with,
 };
 #[cfg(test)]
@@ -45,19 +45,7 @@ pub fn record_usage() -> String {
         "       [--profile ID|PATH]\n",
         "       [--profiles-dir DIR] [--capability IDS]\n",
         "       [--lc-object PATH] [--cp-object PATH]\n",
-        "       [--journal-object PATH] [--journal-callers]\n",
-        "       [--journal-profile ID|PATH] [--exercise-sev-guest]\n",
         "       [--device NAME] [--strict]\n",
-        "\n",
-        "conversion-journal selects only global wrapper requests/results.\n",
-        "--exercise-sev-guest (SEV-SNP, with conversion-journal) reloads the\n",
-        "sev-guest module before the window to check the hooks see its\n",
-        "conversions; a miss refuses. It skips a module that is in use.\n",
-        "Mixed lists also select attempts. Journal callers are off by default.\n",
-        "Without a journal profile the running kernel itself is checked.\n",
-        "Mixed journal-plus-lifetimes requests bind the journal leg with\n",
-        "--journal-profile (defaulting to --profile); each leg binds\n",
-        "exactly, and either refusal aborts before attach or output.\n",
         "\n",
         "Capture swiotlb bounce attempts into DIR (needs root): the\n",
         "common case is sudo memveil record --output DIR --duration 10.\n",
@@ -83,7 +71,7 @@ pub fn record_usage() -> String {
         "--capability selects extra channels as a comma-separated\n",
         "list without spaces (default: attempt-trace).\n",
         "Only mapping-lifecycle and copy-actual imply attempt-trace.\n",
-        "Snapshot and journal channels do not add attempt tracing.\n",
+        "Snapshot channels do not add attempt tracing.\n",
         "mapping-lifecycle uses --lc-object\n",
         "and copy-actual uses --cp-object when given, else the\n",
         "embedded object for that channel; the winning profile\n",
@@ -103,7 +91,6 @@ pub fn record_usage() -> String {
         "samples, and conversions are always retained, and\n",
         "the selector is recorded in the session capture\n",
         "filters with its dropped-attempt count.\n",
-        "The conversion journal is global and rejects --device.\n",
         "\n",
         "--strict exits 4 unless the record verdict is complete.\n",
         "\n",
@@ -180,8 +167,6 @@ const RECORD_VALUE_FLAGS: &[&str] = &[
     "--profiles-dir",
     "--lc-object",
     "--cp-object",
-    "--journal-object",
-    "--journal-profile",
     "--capability",
     "--device",
 ];
@@ -320,39 +305,6 @@ pub fn parse_record_args(args: &[String]) -> Result<RecordOptions, CliError> {
             }
             opts.cp_object = args[i + 1].clone();
             i += 2;
-        } else if tok == "--journal-object" {
-            if i + 1 >= args.len() {
-                return Err(CliError {
-                    message: "--journal-object needs a value".to_string(),
-                });
-            }
-            if args[i + 1].is_empty() {
-                return Err(CliError {
-                    message: "--journal-object needs a value".to_string(),
-                });
-            }
-            opts.journal_object = args[i + 1].clone();
-            i += 2;
-        } else if tok == "--journal-callers" {
-            opts.journal_callers = true;
-            i += 1;
-        } else if tok == "--exercise-sev-guest" {
-            opts.exercise_sev_guest = true;
-            i += 1;
-        } else if tok == "--journal-profile" {
-            if i + 1 >= args.len() {
-                return Err(CliError {
-                    message: "--journal-profile needs a value".to_string(),
-                });
-            }
-            if args[i + 1].is_empty() {
-                return Err(CliError {
-                    message: "--journal-profile needs a value".to_string(),
-                });
-            }
-            opts.journal_profile = args[i + 1].clone();
-            opts.has_journal_profile = true;
-            i += 2;
         } else if tok == "--capability" {
             // A repeated flag refuses instead of silently
             // keeping the last list: dropping a requested
@@ -430,26 +382,9 @@ pub fn parse_record_args(args: &[String]) -> Result<RecordOptions, CliError> {
             message: invalid_capability_message(&ask.err),
         });
     }
-    if opts.exercise_sev_guest
-        && !opts
-            .capabilities
-            .split(',')
-            .any(|cap| cap == "conversion-journal")
-    {
-        return Err(CliError {
-            message: "--exercise-sev-guest requires conversion-journal".to_string(),
-        });
-    }
-    if let Err(e) = collection_selection(
-        &opts.capabilities,
-        opts.journal_callers,
-        opts.has_device,
-        !opts.journal_object.is_empty(),
-    ) {
-        return Err(CliError {
-            message: e.to_string(),
-        });
-    }
+    check_device_selection(&ask.caps, opts.has_device).map_err(|e| CliError {
+        message: e.to_string(),
+    })?;
     Ok(opts)
 }
 
@@ -799,7 +734,7 @@ mod tests {
         assert_eq!(
             err.message,
             "unknown capability: bogus; valid capabilities: attempt-trace, mapping-lifecycle, \
-             copy-actual, conversion-journal, census, object-lifetimes, dma-paths, mapping-inventory, exposure-context, all"
+             copy-actual, census, object-lifetimes, dma-paths, mapping-inventory, exposure-context, all"
         );
         // Ordinary channels without the base resolve it implicitly.
         let opts = parse_record_args(&base(&["--capability", "copy-actual"]))
@@ -836,69 +771,6 @@ mod tests {
         ]))
         .expect_err("repeated flag rejects");
         assert_eq!(err.message, "duplicate --capability flag");
-    }
-
-    #[test]
-    fn record_args_journal_selection() {
-        // Journal options parse and validate at parse time (exit 2):
-        // options without the journal, and a device filter with
-        // the journal, refuse before admission runs.
-        let opts = parse_record_args(&base(&[
-            "--capability",
-            "conversion-journal",
-            "--journal-object",
-            "jr.o",
-            "--journal-callers",
-        ]))
-        .expect("journal selection parses");
-        assert_eq!(opts.journal_object, "jr.o");
-        assert!(opts.journal_callers);
-        let err =
-            parse_record_args(&base(&["--journal-callers"])).expect_err("callers alone reject");
-        assert!(
-            err.message.contains("requires conversion-journal"),
-            "{}",
-            err.message
-        );
-        let opts = parse_record_args(&base(&[
-            "--capability",
-            "attempt-trace,conversion-journal",
-            "--exercise-sev-guest",
-        ]))
-        .expect("exercise with the journal parses");
-        assert!(opts.exercise_sev_guest);
-        let err = parse_record_args(&base(&["--exercise-sev-guest"]))
-            .expect_err("exercise alone rejects");
-        assert_eq!(
-            err.message,
-            "--exercise-sev-guest requires conversion-journal"
-        );
-        let err = parse_record_args(&base(&["--journal-object", "jr.o"]))
-            .expect_err("object alone rejects");
-        assert!(
-            err.message.contains("requires conversion-journal"),
-            "{}",
-            err.message
-        );
-        let err = parse_record_args(&base(&["--journal-object"]))
-            .expect_err("missing object value rejects");
-        assert_eq!(err.message, "--journal-object needs a value");
-        let err = parse_record_args(&base(&[
-            "--capability",
-            "conversion-journal",
-            "--device",
-            "eth0",
-        ]))
-        .expect_err("journal device rejects");
-        assert!(err.message.contains("global"), "{}", err.message);
-        // The inline spelling shares the spaced error path.
-        let opts = parse_record_args(&base(&["--journal-object=jr.o"]))
-            .expect_err("inline object without journal rejects");
-        assert!(
-            opts.message.contains("requires conversion-journal"),
-            "{}",
-            opts.message
-        );
     }
 
     #[test]

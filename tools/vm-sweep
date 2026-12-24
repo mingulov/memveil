@@ -8,8 +8,7 @@ wrong tables must not be. With --witness the counts of 3 of 5 sweeps must
 equal the walk of memveil_shared_witness.ko, built for that kernel, and
 the others must be within a few pages of it, and shares and returns of
 the module must be recorded with their pages and name the module, loaded
-and unloaded, in a capture (tests/lifetimes_capture.rs); the conversion
-journal must see the module as the direct caller. --pool gives the
+and unloaded, in a capture (tests/lifetimes_capture.rs). --pool gives the
 guest an I/O bounce pool, which every sweep must find with the size that the
 kernel's own counter in debugfs has. --la57 emulates a CPU with 5-level
 page tables (slow, no /dev/kvm needed). Needs vng and qemu.
@@ -100,9 +99,8 @@ def main(argv):
     pools = [line for line in proc.stdout.splitlines()
              if "vm-sweep: places=" in line and "pool: Ok(" in line]
     sharers = "vm-sweep: 3 shares named the module" in proc.stdout
-    journal = "vm-sweep: the journal saw the direct caller" in proc.stdout
     ok = (proc.returncode == 0 and "test result: ok. 3 passed" in proc.stdout
-          and named == sharers == journal == bool(args.witness)
+          and named == sharers == bool(args.witness)
           and lines
           and all("levels=%d " % levels in line for line in lines)
           and len(equal) == (1 if args.witness else 0)

@@ -1,30 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Object-lifetimes resolver: normalized transitions plus journal
-//! corroboration into qualified identity lines.
+//! Object-lifetimes resolver: normalized transitions into qualified identity lines.
 //!
 //! The resolver is pure userspace over normalized lifetime
-//! transitions (the `lifetimes` wire decode), journal result
-//! corroboration (epoch, direction, pages, interval, native
-//! result, evidence id), the capture window, and the census
+//! transitions (the `lifetimes` wire decode), the capture window, and the census
 //! interval fallback (co-recorded sample windows plus the
 //! traversal enc-marked delta). It emits [`ExposureObject`]
 //! lines keyed by `(token, generation)` plus one [`ExposureFact`]
 //! detail line per resolved transition. Reuse ⇒ new generation,
-//! ambiguous joins fail, capture-end ≠ teardown, failed restore ⇒
-//! quarantine.
-//!
-//! Join rule (exact, no tolerance): an observation links a journal
-//! row iff same `(epoch, direction, pages)`, overlapping
-//! `[entry_ns, exit_ns]` intervals, equal native results, and the
-//! pairing is a bidirectional singleton. An unmatched return
-//! from either source can block a possible overlap but never
-//! prove one. An exit earlier than the other observed entry
-//! rules the unmatched row out as a competitor.
-//! Linked rows cite the journal evidence id; unique-key-but-disagreeing rows quarantine
-//! with a contradiction; non-singleton rows stay unlinked with
-//! wire-derived status and no journal citation. Journal-only input
-//! mints no line. Out-of-window observations drop counted, never
-//! silently.
+//! capture-end ≠ teardown, failed restore ⇒ quarantine.
+//! Out-of-window observations drop counted, never silently.
 //!
 //! Census reconciliation (interval fallback): an object span
 //! inside a co-recorded sample window cites that sample's
@@ -127,25 +111,6 @@ impl std::fmt::Debug for LifetimeObservation {
     }
 }
 
-/// One journal result for corroboration.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct JournalCorroboration {
-    /// Capture admission epoch.
-    pub epoch: u64,
-    /// Direction: [`LT_DIR_SHARE`] or [`LT_DIR_RESTORE`].
-    pub direction: u16,
-    /// Signed native requested pages.
-    pub pages: i32,
-    /// Entry kernel timestamp; zero means unmatched, not time zero.
-    pub entry_ns: u64,
-    /// Exit kernel timestamp.
-    pub exit_ns: u64,
-    /// Signed native result.
-    pub native_result: i32,
-    /// Journal evidence handle (`jr-{token}-{cpu}-{seq}`).
-    pub evidence_id: String,
-}
-
 /// One co-recorded census sample window for containment.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CensusWindow {
@@ -162,8 +127,6 @@ pub struct CensusWindow {
 pub struct ResolverInput {
     /// Normalized transitions in ring order.
     pub observations: Vec<LifetimeObservation>,
-    /// Journal corroboration rows.
-    pub journal: Vec<JournalCorroboration>,
     /// Capture window start, inclusive.
     pub window_start_ns: u64,
     /// Capture window end, exclusive.
@@ -201,73 +164,6 @@ fn fact_id(token: u64, generation: u64, ordinal: u64) -> String {
 /// Operation handle grouping one line's facts.
 fn operation_id(token: u64, generation: u64) -> String {
     format!("op-lt-{token}-{generation}")
-}
-
-type PairKey = (u64, u16, i32);
-
-struct Prefix {
-    start: u64,
-    best_end: u64,
-    best_index: usize,
-    second_end: u64,
-}
-
-/// Exact singleton queries over closed intervals, by compatibility key.
-/// In the prefix with start <= query end, keep the two greatest end
-/// occurrences (ties are separate rows). Zero, one or multiple overlaps
-/// are distinguished without enumerating dense candidate sets.
-struct SingletonIndex(BTreeMap<PairKey, Vec<Prefix>>);
-
-impl SingletonIndex {
-    fn new(rows: impl IntoIterator<Item = (PairKey, u64, u64, usize)>) -> Self {
-        let mut groups = BTreeMap::<_, Vec<Prefix>>::new();
-        for (key, start, end, index) in rows {
-            groups.entry(key).or_default().push(Prefix {
-                start,
-                best_end: end,
-                best_index: index,
-                second_end: 0,
-            });
-        }
-        for rows in groups.values_mut() {
-            rows.sort_unstable_by_key(|row| row.start);
-            let mut best: Option<(u64, usize)> = None;
-            let mut second_end = 0;
-            for row in rows {
-                if let Some((best_end, best_index)) = best {
-                    if row.best_end > best_end {
-                        second_end = best_end;
-                    } else {
-                        second_end = second_end.max(row.best_end);
-                        row.best_end = best_end;
-                        row.best_index = best_index;
-                    }
-                }
-                best = Some((row.best_end, row.best_index));
-                row.second_end = second_end;
-            }
-        }
-        Self(groups)
-    }
-
-    fn singleton(&self, key: PairKey, start: u64, end: u64) -> Option<usize> {
-        let group = self.0.get(&key)?;
-        let seen = group.partition_point(|row| row.start <= end);
-        let last = group[..seen].last()?;
-        if last.best_end < start || (seen > 1 && last.second_end >= start) {
-            None
-        } else {
-            Some(last.best_index)
-        }
-    }
-}
-
-fn observation_key(obs: &LifetimeObservation) -> PairKey {
-    (obs.epoch, obs.direction, obs.pages)
-}
-
-fn journal_key(row: &JournalCorroboration) -> PairKey {
-    (row.epoch, row.direction, row.pages)
 }
 
 // The only resolver output an open checkpoint publishes.
@@ -364,56 +260,6 @@ pub fn resolve_lifetimes(input: &ResolverInput) -> ResolvedLifetimes {
             dropped += 1;
         }
     }
-    // Bidirectional-singleton links, computed per observation:
-    // exactly one journal candidate and exactly one backward
-    // candidate, with agreeing native results, links; a unique
-    // forward candidate with disagreeing results contradicts
-    // (quarantine); anything else stays unlinked.
-    let mut linked: BTreeMap<(u64, u64, u64), String> = BTreeMap::new();
-    let mut contradicted: BTreeMap<(u64, u64, u64), bool> = BTreeMap::new();
-    if !kept.is_empty() && !input.journal.is_empty() {
-        let forward = SingletonIndex::new(input.journal.iter().enumerate().map(|(i, row)| {
-            // For an unknown start, zero leaves the start-side bound
-            // unconstrained; the known exit can exclude a possibility.
-            // That row blocks ambiguity but is never a positive witness.
-            (journal_key(row), row.entry_ns, row.exit_ns, i)
-        }));
-        let mut reverse = None;
-        for obs in &kept {
-            if obs.entry_ns == 0 {
-                continue;
-            }
-            let Some(i) = forward.singleton(observation_key(obs), obs.entry_ns, obs.exit_ns) else {
-                continue;
-            };
-            let row = &input.journal[i];
-            if row.entry_ns == 0 {
-                continue;
-            }
-            let reverse =
-                reverse.get_or_insert_with(|| {
-                    // In the reverse leg every observation competes, even
-                    // outside the window. An unknown start leaves the
-                    // start-side bound unconstrained, same as the forward
-                    // leg; the check above prevents it as a positive row.
-                    SingletonIndex::new(input.observations.iter().enumerate().map(|(i, other)| {
-                        (observation_key(other), other.entry_ns, other.exit_ns, i)
-                    }))
-                });
-            if reverse
-                .singleton(journal_key(row), row.entry_ns, row.exit_ns)
-                .is_none()
-            {
-                continue;
-            }
-            let key = (obs.token, obs.generation, obs.ordinal);
-            if row.native_result == obs.native_result {
-                linked.insert(key, row.evidence_id.clone());
-            } else {
-                contradicted.insert(key, true);
-            }
-        }
-    }
     // Group kept observations into (token, generation) lines.
     let mut lines: BTreeMap<(u64, u64), Vec<&LifetimeObservation>> = BTreeMap::new();
     for obs in &kept {
@@ -432,10 +278,7 @@ pub fn resolve_lifetimes(input: &ResolverInput) -> ResolvedLifetimes {
         rows.sort_by_key(|obs| (obs.exit_ns, obs.ordinal));
         let failed = rows.iter().any(|obs| obs.native_result != 0);
         let wire_quarantine = rows.iter().any(|obs| obs.transition == LT_QUARANTINED);
-        let contradicted = rows
-            .iter()
-            .any(|obs| contradicted.contains_key(&(obs.token, obs.generation, obs.ordinal)));
-        let quarantined = failed || wire_quarantine || contradicted;
+        let quarantined = failed || wire_quarantine;
         let status = if quarantined {
             "quarantined"
         } else {
@@ -459,11 +302,6 @@ pub fn resolve_lifetimes(input: &ResolverInput) -> ResolvedLifetimes {
             let fact = build_fact(obs, &name, input.transport_loss, obs.epoch);
             evidence.push(fact.evidence_id.clone());
             facts.push(fact);
-        }
-        for obs in &rows {
-            if let Some(id) = linked.get(&(obs.token, obs.generation, obs.ordinal)) {
-                evidence.push(id.clone());
-            }
         }
         // Census containment: the line span inside a sample
         // window cites that sample (temporal co-location only).
@@ -553,7 +391,6 @@ mod tests {
     fn input(observations: Vec<LifetimeObservation>) -> ResolverInput {
         ResolverInput {
             observations,
-            journal: Vec::new(),
             window_start_ns: 50,
             window_end_ns: 1000,
             transport_loss: false,
@@ -646,128 +483,6 @@ mod tests {
         ]));
         assert_eq!(out.dropped_out_of_window, 2);
         assert!(out.objects.is_empty());
-    }
-
-    #[test]
-    fn unknown_lifetime_entry_affects_only_possible_overlap() {
-        let known = obs(7, 1, 0, LT_LIVE, LT_DIR_SHARE, 100, 150, 0);
-        for (direction, exit, linked) in [
-            (LT_DIR_SHARE, 104, true),
-            (LT_DIR_SHARE, 105, false),
-            (LT_DIR_SHARE, 140, false),
-            (LT_DIR_RESTORE, 140, true),
-        ] {
-            let other = obs(8, 1, 1, LT_QUARANTINED, direction, 0, exit, 0);
-            let mut i = input(vec![known.clone(), other]);
-            i.journal = vec![jr_like(105, 145)];
-            let out = resolve_lifetimes(&i);
-            let kept = out
-                .objects
-                .iter()
-                .find(|o| o.object_token == "lt-7")
-                .unwrap();
-            let unmatched = out
-                .objects
-                .iter()
-                .find(|o| o.object_token == "lt-8")
-                .unwrap();
-            assert_eq!(kept.state_evidence.len(), if linked { 2 } else { 1 });
-            assert_eq!(unmatched.state_evidence, ["lt-8-1-1"]);
-        }
-    }
-
-    #[test]
-    fn unknown_journal_entry_proves_neither_link_nor_contradiction() {
-        let observation = obs(7, 1, 0, LT_LIVE, LT_DIR_SHARE, 100, 150, 0);
-        let mut i = input(vec![observation]);
-        for native_result in [0, -5] {
-            i.journal = vec![JournalCorroboration {
-                native_result,
-                ..jr_like(0, 170)
-            }];
-            let out = resolve_lifetimes(&i);
-            assert_eq!(out.objects[0].lifecycle_status, "live");
-            assert_eq!(out.objects[0].state_evidence, ["lt-7-1-0"]);
-        }
-    }
-
-    #[test]
-    fn unknown_journal_entry_blocks_only_a_possible_overlap() {
-        let observation = obs(7, 1, 0, LT_LIVE, LT_DIR_SHARE, 100, 150, 0);
-        let mut i = input(vec![observation]);
-        for (exit, linked) in [(99, true), (100, false), (170, false)] {
-            i.journal = vec![jr_like(105, 145), jr_like(0, exit)];
-            let out = resolve_lifetimes(&i);
-            assert_eq!(
-                out.objects[0].state_evidence.len(),
-                if linked { 2 } else { 1 }
-            );
-        }
-    }
-
-    #[test]
-    fn singleton_index_matches_every_brute_force_query_in_small_grid() {
-        let a = (7, LT_DIR_SHARE, 4);
-        let b = (7, LT_DIR_RESTORE, 4);
-        let c = (8, LT_DIR_SHARE, 4);
-        for case in 0..96u64 {
-            let groups = [a, b, c];
-            let rows: Vec<_> = (0..(case % 31) as usize)
-                .map(|i| {
-                    let k = groups[(i + case as usize / 5) % groups.len()];
-                    let l = (i as u64 * 5 + case) % 17;
-                    let r = l + (i as u64 + case * 3) % 9;
-                    (k, l, r, i)
-                })
-                .collect();
-            let index = SingletonIndex::new(rows.iter().copied());
-            for key in groups {
-                for start in 0..=26 {
-                    for end in start..=26 {
-                        let mut filtered = rows
-                            .iter()
-                            .filter(|(k, l, r, _)| *k == key && *l <= end && start <= *r);
-                        let first = filtered.next().map(|row| row.3);
-                        let exact = if filtered.next().is_none() {
-                            first
-                        } else {
-                            None
-                        };
-                        assert_eq!(index.singleton(key, start, end), exact);
-                    }
-                }
-            }
-        }
-        let ties = SingletonIndex::new([(a, 0, 0, 0), (a, 0, 0, 1)]);
-        assert_eq!(
-            ties.singleton(a, 0, 0),
-            None,
-            "ties are separate occurrences"
-        );
-    }
-
-    #[test]
-    fn outside_window_observations_can_prevent_backward_singleton() {
-        let in_window = obs(7, 1, 0, LT_LIVE, LT_DIR_SHARE, 100, 150, 0);
-        let before = obs(8, 1, 1, LT_LIVE, LT_DIR_SHARE, 99, 121, 0);
-        let mut i = input(vec![in_window, before]);
-        i.window_start_ns = 100;
-        i.journal = vec![jr_like(105, 145)];
-        let out = resolve_lifetimes(&i);
-        assert_eq!(out.dropped_out_of_window, 1);
-        assert_eq!(out.objects[0].state_evidence, ["lt-7-1-0"]);
-    }
-
-    fn jr_like(entry_ns: u64, exit_ns: u64) -> JournalCorroboration {
-        JournalCorroboration {
-            epoch: 7,
-            direction: LT_DIR_SHARE,
-            pages: 4,
-            entry_ns,
-            exit_ns,
-            native_result: 0,
-            evidence_id: "jr-1-0-1".to_string(),
-        }
     }
 
     #[test]
@@ -874,7 +589,6 @@ mod tests {
             for end in [50, 51, 150, 200, 202] {
                 let mut data = input(observations[..count].to_vec());
                 data.window_end_ns = end;
-                data.journal.push(jr_like(100, 200));
                 assert_eq!(
                     dropped_out_of_window(&data.observations, 50, end),
                     resolve_lifetimes(&data).dropped_out_of_window

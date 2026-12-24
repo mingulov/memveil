@@ -13,12 +13,6 @@ pub mod exposure_census;
 pub mod exposure_context_scan;
 pub mod exposure_records;
 pub(crate) mod guest_facts;
-#[allow(dead_code)] // tests reach parts of it that the program does not
-pub mod journal_admission;
-pub mod journal_callers;
-pub mod journal_capture;
-pub mod journal_exercise;
-pub mod journal_kernel;
 pub mod kernel;
 pub mod lifecycle;
 pub mod lifetime_resolver;

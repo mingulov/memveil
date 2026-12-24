@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Opt-in JSON for original callback intervals, leaving normal reports intact.
 
-use crate::analysis::journal_conversions::JournalReport;
-use crate::analysis::journal_timing::{Distribution, GROUP_LABELS as JOURNAL_LABELS};
+use crate::analysis::distribution::Distribution;
 use crate::analysis::lifetime_timing::{
     BoundaryDistances, GROUP_LABELS as LIFETIME_LABELS, LifetimeTiming,
 };
@@ -24,22 +23,13 @@ fn interval(value: Option<(u64, u64)>) -> String {
     )
 }
 
-fn duration_group(
-    out: &mut String,
-    direction: &str,
-    outcome: &str,
-    requested_pages_band: Option<&str>,
-    dist: &Distribution,
-) {
+fn duration_group(out: &mut String, direction: &str, outcome: &str, dist: &Distribution) {
     let _ = write!(
         out,
         "{{\"direction\":{},\"native_outcome\":{},",
         q(direction),
         q(outcome),
     );
-    if let Some(band) = requested_pages_band {
-        let _ = write!(out, "\"requested_pages_band\":{},", q(band));
-    }
     let extrema = dist.extrema();
     let _ = write!(
         out,
@@ -61,55 +51,9 @@ fn groups(out: &mut String, labels: &[(&str, &str)], outcomes: &[Distribution]) 
         if i != 0 {
             out.push(',');
         }
-        duration_group(out, dir, outcome, None, dist);
+        duration_group(out, dir, outcome, dist);
     }
     out.push(']');
-}
-
-fn journal_view(out: &mut String, reduced: &JournalReport, profile: &str) -> Option<()> {
-    let timing = reduced.timing.as_deref()?;
-    let rep = &reduced.report;
-    let journal = &reduced.summary;
-    let censored = if rep.integrity_status == "checkpoint_prefix" {
-        None
-    } else {
-        journal.censored
-    };
-    let censoring = if rep.integrity_status == "checkpoint_prefix" {
-        "checkpoint-open"
-    } else if censored.is_some() {
-        "session-counter"
-    } else {
-        "unknown"
-    };
-    let _ = write!(
-        out,
-        concat!(
-            "{{\"profile_id\":{},\"journal_verdict\":{},\"matched_operations\":\"{}\",",
-            "\"untimed_matched\":\"{}\",\"unmatched_exits\":\"{}\",",
-            "\"unmatched_by_direction\":{{\"decrypt\":\"{}\",\"encrypt\":\"{}\"}},",
-            "\"censored_operations\":{},\"censoring\":{},\"groups\":"
-        ),
-        q(profile),
-        q(&rep.verdict.name),
-        journal.requests,
-        timing.untimed_matched,
-        journal.unmatched_exits,
-        timing.unmatched_by_direction[0],
-        timing.unmatched_by_direction[1],
-        ns(censored),
-        q(censoring),
-    );
-    groups(out, &JOURNAL_LABELS, &timing.outcomes);
-    out.push_str(",\"requested_size_bands\":[");
-    for (i, (direction, outcome, band, dist)) in timing.requested_size_bands().enumerate() {
-        if i != 0 {
-            out.push(',');
-        }
-        duration_group(out, direction, outcome, Some(band), dist);
-    }
-    out.push_str("]}");
-    Some(())
 }
 
 fn admitted_status(status: &str, open_prefix: bool) -> &str {
@@ -221,17 +165,12 @@ fn phase(out: &mut String, dist: &Distribution) {
     );
 }
 
-/// Sources are independent observations; this view never nets them, even
-/// when different sources may refer to the same kernel operation.
+/// Durations of the wrapper callbacks that object lifetimes retained.
 pub(crate) fn render(
     rep: &Report,
-    journal: Option<(&JournalReport, &str)>,
-    lifetimes: Option<&LifetimeTiming>,
+    timing: &LifetimeTiming,
     objects: &[ExposureObject],
-) -> Option<(String, bool)> {
-    if journal.is_none() && lifetimes.is_none() {
-        return None;
-    }
+) -> (String, bool) {
     let open_prefix = rep.integrity_status == "checkpoint_prefix";
     let mut out = format!(
         concat!(
@@ -241,7 +180,7 @@ pub(crate) fn render(
             "\"quantiles\":\"nearest-rank-inclusive-bounds\",",
             "\"integrity\":{},\"commitment\":{},\"verified_events\":\"{}\",",
             "\"pair_accounting\":{},",
-            "\"journal\":"
+            "\"object_lifetimes\":"
         ),
         q(&rep.engine_version),
         rep.synthetic,
@@ -254,24 +193,11 @@ pub(crate) fn render(
             "\"retained-observations-only\""
         },
     );
-    if let Some((journal, profile)) = journal {
-        journal_view(&mut out, journal, profile)?;
-    } else {
-        out.push_str("null");
-    }
-    out.push_str(",\"object_lifetimes\":");
-    if let Some(timing) = lifetimes {
-        let qualified_window =
-            rep.integrity_status == "verified" && rep.commitment_status == "verified";
-        lifetime_view(&mut out, timing, open_prefix, qualified_window, objects);
-    } else {
-        out.push_str("null");
-    }
+    let qualified_window =
+        rep.integrity_status == "verified" && rep.commitment_status == "verified";
+    lifetime_view(&mut out, timing, open_prefix, qualified_window, objects);
     out.push_str("}\n");
-    Some((
-        out,
-        open_prefix || lifetimes.is_some_and(LifetimeTiming::incomplete),
-    ))
+    (out, open_prefix || timing.incomplete())
 }
 
 #[cfg(test)]
@@ -299,7 +225,7 @@ mod tests {
             commitment_status: "verified".into(),
             ..Report::default()
         };
-        let (json, _) = render(&rep, None, Some(&timing), &[]).unwrap();
+        let (json, _) = render(&rep, &timing, &[]);
         assert!(json.contains(r#""paired_callback_gap":{"status":"retained-scope","samples":"0""#));
         assert!(
             json.contains(r#""gap_ns":{"min_ns":null,"max_ns":null,"p50_ns":null,"p95_ns":null}"#)
@@ -316,7 +242,7 @@ mod tests {
                 commitment_status: commitment.into(),
                 ..Report::default()
             };
-            let (json, _) = render(&rep, None, Some(&timing), &[]).unwrap();
+            let (json, _) = render(&rep, &timing, &[]);
             assert!(json.contains(&format!(
                 r#""paired_callback_gap":{{"status":"{withheld}","samples":null,"gap_ns":null,"unpaired_boundary_distances_ns":null}}"#
             )));

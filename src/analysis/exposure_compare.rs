@@ -9,9 +9,7 @@
 //! Comparable unaffected metrics keep their own rows, so one
 //! refused metric never hides the rest.
 //!
-//! The input carries no journal channel by construction: the
-//! comparator only sees finalized metric values, so incomplete
-//! journal events can never be netted into baseline state.
+//! The comparator only sees finalized metric values.
 //! Captures admitted under different semantic profiles
 //! refuse on every metric; profile equality is a check,
 //! not a caller precondition. Malformed captures refuse

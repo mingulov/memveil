@@ -180,11 +180,8 @@ class CopyPolicy(unittest.TestCase):
                                                  .replace(b"81920", b"81921"))
         self.report(capture, 2)
 
-    def test_journal_and_recovery(self):
+    def test_recovery(self):
         fixtures = ROOT / "tests/fixtures"
-        self.report(fixtures / "journal/success", 2)
-        combined = fixtures / "reader/lifetimes-combined-040-a"
-        self.assertEqual(self.report(combined, 4)["result"], "inconclusive")
         self.assertEqual(self.report(fixtures / "reader/open-checkpoint", 4, strict=False,
                                      extra=("--allow-partial",))["result"], "inconclusive")
 

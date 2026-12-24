@@ -10,7 +10,7 @@ code resolves with zero flags or environment::
     usr/bin/memveil                 the static program, the same bytes as
                                     in every other download
     usr/lib/memveil/*.bpf.o         Aya BPF inspection objects (attempt,
-                                    lifecycle, copy, journal,
+                                    lifecycle, copy,
                                     direct-map) outside /usr/share:
                                     arch-dependent ELF under /usr/share
                                     is a packaging error
@@ -84,7 +84,6 @@ BPF_OBJECTS = (
     "swiotlb_attempt.bpf.o",
     "swiotlb_lifecycle.bpf.o",
     "swiotlb_copy.bpf.o",
-    "conversion_journal.bpf.o",
     "direct_map.bpf.o",
     "lifetimes.bpf.o",
     "dma.bpf.o",

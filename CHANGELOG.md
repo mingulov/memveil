@@ -20,6 +20,8 @@ Removed:
   and the question `dma-buf-handoff`.
 - The source `host-interfaces` (TDX, Hyper-V VMBus, GHCB): its probes, options,
   profiles and example, and the object classes `buffer` and `channel`.
+- The conversion journal (`conversion-journal`): its probes, options, profiles and
+  file formats. `object-lifetimes` and `memveil shared` stay.
 - The example scripts in `examples/ordinary-storage-io/`.
 - The targets for replay rate and recording overhead in `docs/performance.md`:
   nothing measured them.
@@ -286,8 +288,7 @@ tell you. The first-run assessment prints its trust model in one line (JSON:
 the running system: hook signatures, a single copy of each hook, the packaged
 probe, and a successful attach. It used to need a profile for one exact kernel
 build. A refusal names what is missing. TDX and Hyper-V guests still need a
-profile. See
-[which kernels it runs on](docs/conversion-journal.md#which-kernels-it-runs-on).
+profile.
 
 `object-lifetimes` on SEV-SNP no longer needs `--profile`: with no profile
 named, the packaged SNP profile is used when the running kernel has its hooks,
@@ -361,8 +362,7 @@ conversion on SEV-SNP. Before the window it reloads the `sev-guest` module
 under a short trial and needs the hooks to see at least one successful share and
 one successful restore. If they miss them, `record` refuses with
 `journal_exercise_failed`. A module that is built in or in use is left alone,
-and the capture says so. The result is recorded as `journal.exercise`. See
-[checking the hooks](docs/conversion-journal.md#checking-the-hooks-with-a-real-conversion).
+and the capture says so. The result is recorded as `journal.exercise`.
 
 Old format versions are gone. Sessions 0.1.1 to 0.1.5, 0.3.0 and 0.3.1 and
 profiles 0.1.1 and 0.1.2 are refused with exit 2: use memveil 0.5.0 to read

@@ -2,8 +2,7 @@
 //! Object-lifetimes producer: the `lifetimes` channel backend,
 //! normalization, and coverage builders.
 //!
-//! The second attach-based channel (after the conversion
-//! journal): a native backend loads the `lifetimes` object
+//! An attach-based channel: a native backend loads the `lifetimes` object
 //! transiently per capture, installs the host-resolved birth
 //! offset plus the admission control block, attaches the four
 //! set_memory hooks (exits before entries), and drains
@@ -14,7 +13,7 @@
 //! coverage row. Identity resolution itself lives in
 //! [`lifetime_resolver`](super::lifetime_resolver).
 
-use super::lifetime_resolver::{JournalCorroboration, LifetimeObservation};
+use super::lifetime_resolver::LifetimeObservation;
 use super::sharer::{MORE_FRAMES, from_caller};
 use crate::bpf::attach::{AttachKind, AttachSpec};
 use crate::bpf::maps::{BPF_MAP_TYPE_ARRAY, BPF_MAP_TYPE_HASH, BPF_MAP_TYPE_RINGBUF};
@@ -93,11 +92,6 @@ pub const EXPECTED_LT_MAPS: [(&str, u32, u32, u32, u32); 11] = [
 /// counted with transport loss; detail past the bound is
 /// unresolvable, never silently merged.
 pub const LIFETIMES_MAX_RETAINED: usize = 65536;
-/// Retained journal corroboration rows per capture. Overflow
-/// marks transport loss; joining past the bound stays
-/// unlinked, never guessed.
-pub const LIFETIMES_MAX_CORROBORATION: usize = 4096;
-
 /// Native counter count.
 pub const LIFETIMES_NATIVE_COUNTERS: usize = 15;
 /// Counter index: unmatched exits.
@@ -273,7 +267,7 @@ pub struct LifetimesCounters {
 /// Method signatures only: prepare opens the object, attach
 /// enables the hooks, control writes the admission window,
 /// poll/counters read records and counters, detach/close
-/// release. Mirrors the journal transport one channel over.
+/// release.
 pub trait LifetimesKernel {
     /// Open the lifetimes object and check it into a readable state.
     fn prepare(&mut self, control: &[u8]) -> OpOut;
@@ -1183,8 +1177,6 @@ impl LifetimesKernel for FixtureLifetimes {
 pub struct LifetimesCapture {
     /// Resolved observations in ring order.
     pub observations: Vec<LifetimeObservation>,
-    /// Journal corroboration rows in capture order.
-    pub journal: Vec<JournalCorroboration>,
     /// Undecodable records plus unattributable markers so far.
     pub invalid_records: u64,
     /// Valid observations dropped past the retention bound.
@@ -1206,7 +1198,6 @@ impl LifetimesCapture {
     pub fn new() -> Self {
         Self {
             observations: Vec::new(),
-            journal: Vec::new(),
             invalid_records: 0,
             unretained: 0,
             transport_loss: false,
@@ -1255,16 +1246,6 @@ impl LifetimesCapture {
     pub fn lose(&mut self) {
         self.transport_loss = true;
         self.records_lost = true;
-    }
-
-    /// Retain one journal result for corroboration (bounded:
-    /// overflow marks transport loss, never merges).
-    pub fn push_journal(&mut self, row: JournalCorroboration) {
-        if self.journal.len() >= LIFETIMES_MAX_CORROBORATION {
-            self.lose();
-        } else {
-            self.journal.push(row);
-        }
     }
 
     /// Fold one native counter snapshot into the loss flag: ring

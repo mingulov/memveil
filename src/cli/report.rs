@@ -20,7 +20,6 @@ use crate::analysis::engine::Analyzer;
 use crate::analysis::exposure_policy::{
     EvalInput, Evaluation, evaluate, evaluate_copy, strict_exit,
 };
-use crate::analysis::journal_conversions::{JournalAnalyzer, apply_journal_checkpoint};
 use crate::analysis::lifetime_timing::LifetimeTiming;
 use crate::analysis::profile_copy::{CopyReadout, CopyReplay, Verification};
 use crate::capture::exposure_records::snapshot_json;
@@ -29,17 +28,17 @@ use crate::capture::reader::{
     ReaderLimits, read_capture, read_capture_os, read_remedy,
 };
 use crate::cli::durations::parse_duration_ns_with_millis;
-use crate::model::exposure::{JOURNAL_CAPABILITIES, ORDINARY_CAPABILITIES, PLANNED_CAPABILITIES};
+use crate::model::exposure::{ORDINARY_CAPABILITIES, PLANNED_CAPABILITIES};
 use crate::model::policy::{CopyPolicy, validate_policy};
 use crate::model::report::{Report, apply_checkpoint, apply_commitment, apply_integrity};
 use crate::platform::policy_reader::{ReportPolicy, read_report_policy};
 use crate::platform::profiles::profiles_present;
 use crate::platform::stdout::write_stdout;
-use crate::render::journal_timing::{CONVERSION_TIMING_FORMAT, render as render_conversion_timing};
-use crate::render::json::render_journal_json;
-use crate::render::markdown::render_journal_markdown;
+use crate::render::conversion_timing::{
+    CONVERSION_TIMING_FORMAT, render as render_conversion_timing,
+};
 use crate::render::render::render;
-use crate::render::text::{escape_text, render_journal_text};
+use crate::render::text::escape_text;
 use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::OsStrExt;
 
@@ -182,7 +181,7 @@ pub fn report_usage() -> String {
         "\n",
         "  --format NAME     text (default), json, markdown, conversion-timing, virtio-hook-mix, or source-quality.\n",
         "                    conversion-timing is experimental JSON for retained\n",
-        "                    journal or object-lifetimes callback intervals.\n",
+        "                    object-lifetimes callback intervals.\n",
         "                    virtio-hook-mix reports retained queue hook types.\n",
         "                    source-quality is experimental JSON for a verified source.\n",
         "  --source ID       exact registered source id for source-quality.\n",
@@ -667,7 +666,6 @@ pub fn expand_flag_eq_os(args: &[OsString], value_flags: &[&[u8]]) -> Vec<OsStri
 /// cannot drift from the parser.
 pub fn capability_ids() -> String {
     let mut ids: Vec<&str> = ORDINARY_CAPABILITIES.to_vec();
-    ids.extend(JOURNAL_CAPABILITIES.iter());
     ids.extend(PLANNED_CAPABILITIES.iter());
     ids.push("all");
     ids.join(", ")
@@ -1260,15 +1258,6 @@ fn committed_timing_window(reader: &CaptureReader) -> bool {
         && reader.commitment_verified
 }
 
-fn report_journal_analyzer(reader: &CaptureReader, opts: &ReportOptions) -> JournalAnalyzer {
-    let analyzer = JournalAnalyzer::new(reader.session.clone());
-    if opts.format == CONVERSION_TIMING_FORMAT {
-        analyzer.with_recorded_timing()
-    } else {
-        analyzer
-    }
-}
-
 enum PreparedPolicy {
     Exposure(Evaluation),
     Copy(CopyPolicy),
@@ -1328,323 +1317,6 @@ fn render_assessment(
     )
 }
 
-/// Run the journal report pipeline; return the exit code.
-///
-/// Mirrors the ordinary pipeline with the journal reducer: duplicate
-/// tokens and mixed evidence refuse on the consume path, findings
-/// come from the reducer alone (no legacy diagnosis), the checkpoint
-/// prefix demotes any complete channel, and the journal renderers
-/// print the reduction. Exits match the ordinary convention exactly.
-fn run_journal_report(reader: &mut CaptureReader, opts: &ReportOptions) -> i64 {
-    let mut analyzer = report_journal_analyzer(reader, opts);
-    loop {
-        let more = match reader.has_more() {
-            Ok(more) => more,
-            Err(e) => {
-                return report_read_failed(&e.message);
-            }
-        };
-        if !more {
-            break;
-        }
-        let ev = match reader.next_event() {
-            Ok(ev) => ev,
-            Err(e) => {
-                return report_read_failed(&e.message);
-            }
-        };
-        if let Err(e) = analyzer.consume(&ev) {
-            return report_failed("memveil report: cannot reduce capture: ", &e.message);
-        }
-    }
-    let mut reduced = match analyzer.finish(reader.session.window_end_ns, reader.partial) {
-        Ok(reduced) => reduced,
-        Err(e) => {
-            return report_failed("memveil report: ", &analysis_error_text(&e.message));
-        }
-    };
-    if reader.checkpoint_prefix {
-        apply_journal_checkpoint(
-            &mut reduced.report,
-            reader.session.integrity.events_bytes,
-            reader.session.integrity.line_count,
-            reader.unverified_bytes,
-        );
-        apply_commitment(
-            &mut reduced.report,
-            reader.session.has_commitment,
-            reader.commitment_verified,
-        );
-    } else {
-        apply_integrity(
-            &mut reduced.report,
-            reader.integrity_verified,
-            reader.session.integrity.events_bytes,
-            reader.session.integrity.line_count,
-        );
-        apply_commitment(
-            &mut reduced.report,
-            reader.session.has_commitment,
-            reader.commitment_verified,
-        );
-    }
-    let text = match opts.format.as_str() {
-        _ if opts.assessment => render_assessment(&reduced.report, reader, opts, None, false),
-        CONVERSION_TIMING_FORMAT => {
-            let Some((text, _)) = render_conversion_timing(
-                &reduced.report,
-                Some((&reduced, &reader.session.journal.profile_id)),
-                None,
-                &[],
-            ) else {
-                let _ =
-                    write_stderr("memveil report: internal error: conversion timing unavailable\n");
-                return EXIT_INTERNAL;
-            };
-            text
-        }
-        "json" => render_journal_json(&reduced.report, &reduced.summary, ""),
-        "markdown" => {
-            render_journal_markdown(&reduced.report, &reduced.summary, &reduced.regions, "")
-        }
-        _ => render_journal_text(&reduced.report, &reduced.summary, &reduced.regions, ""),
-    };
-    if let Err(e) = check_rendered_size(&text, MAX_RENDERED_BYTES) {
-        return report_failed("memveil report: ", &e.message);
-    }
-    if write_stdout(&text).is_err() {
-        let _ = write_stderr("memveil report: cannot write stdout\n");
-        return EXIT_INTERNAL;
-    }
-    let raw = text.as_bytes();
-    if (raw.is_empty() || raw[raw.len() - 1] != 0x0a) && write_stdout("\n").is_err() {
-        let _ = write_stderr("memveil report: cannot write stdout\n");
-        return EXIT_INTERNAL;
-    }
-    if reader.checkpoint_prefix {
-        return EXIT_INCOMPLETE;
-    }
-    exit_for_report(&reduced.report, opts.strict)
-}
-
-/// Run the combined report pipeline: a journal plus attempts or
-/// exposure sources in one capture.
-///
-/// Each event line routes to its own reducer (journal lines to
-/// the journal analyzer, everything else to the ordinary one),
-/// so results (transition outcomes) and state (object
-/// lifetimes) reduce separately and stay distinct in every
-/// render. Text and Markdown concatenate the journal render
-/// ahead of the ordinary render; JSON embeds both documents
-/// under `journal`/`ordinary` (reports are output only). The
-/// ordinary JSON keeps its explicit exposure omission.
-/// Strict exits 4 unless both reductions are complete.
-fn run_combined_report(
-    reader: &mut CaptureReader,
-    opts: &ReportOptions,
-    policy: Option<PreparedPolicy>,
-    mut exposure_timing: Option<Box<LifetimeTiming>>,
-) -> i64 {
-    let mut journal = report_journal_analyzer(reader, opts);
-    let mut ordinary = Analyzer::with_lifetime_threshold(
-        reader.session.clone(),
-        opts.has_long_lived_after
-            .then_some(opts.long_lived_after_ns),
-    );
-    let copy_policy = matches!(policy, Some(PreparedPolicy::Copy(_)));
-    let mut copy_replay =
-        (opts.assessment || copy_policy).then(|| CopyReplay::new(&reader.session));
-    loop {
-        let more = match reader.has_more() {
-            Ok(more) => more,
-            Err(e) => {
-                return report_read_failed(&e.message);
-            }
-        };
-        if !more {
-            break;
-        }
-        let ev = match reader.next_event() {
-            Ok(ev) => ev,
-            Err(e) => {
-                return report_read_failed(&e.message);
-            }
-        };
-        if let Some(copy) = &mut copy_replay {
-            copy.observe(&ev);
-        }
-        let routed = if ev.has_journal && ev.journal_version {
-            journal.consume(&ev).map_err(|e| e.message.clone())
-        } else {
-            ordinary.consume(&ev).map_err(|e| e.message.clone())
-        };
-        if let Err(message) = routed {
-            return report_failed("memveil report: cannot reduce capture: ", &message);
-        }
-        if let Some(timing) = &mut exposure_timing {
-            timing.observe(&ev);
-        }
-    }
-    let mut reduced = match journal.finish(reader.session.window_end_ns, reader.partial) {
-        Ok(reduced) => reduced,
-        Err(e) => {
-            return report_failed("memveil report: ", &analysis_error_text(&e.message));
-        }
-    };
-    let mut rep = match ordinary.finish(reader.session.window_end_ns, reader.partial) {
-        Ok(rep) => rep,
-        Err(e) => {
-            return report_failed("memveil report: ", &analysis_error_text(&e.message));
-        }
-    };
-    if reader.checkpoint_prefix {
-        apply_journal_checkpoint(
-            &mut reduced.report,
-            reader.session.integrity.events_bytes,
-            reader.session.integrity.line_count,
-            reader.unverified_bytes,
-        );
-        apply_commitment(
-            &mut reduced.report,
-            reader.session.has_commitment,
-            reader.commitment_verified,
-        );
-        apply_checkpoint(
-            &mut rep,
-            reader.session.integrity.events_bytes,
-            reader.session.integrity.line_count,
-            reader.unverified_bytes,
-        );
-        apply_commitment(
-            &mut rep,
-            reader.session.has_commitment,
-            reader.commitment_verified,
-        );
-    } else {
-        apply_integrity(
-            &mut reduced.report,
-            reader.integrity_verified,
-            reader.session.integrity.events_bytes,
-            reader.session.integrity.line_count,
-        );
-        apply_commitment(
-            &mut reduced.report,
-            reader.session.has_commitment,
-            reader.commitment_verified,
-        );
-        apply_integrity(
-            &mut rep,
-            reader.integrity_verified,
-            reader.session.integrity.events_bytes,
-            reader.session.integrity.line_count,
-        );
-        apply_commitment(
-            &mut rep,
-            reader.session.has_commitment,
-            reader.commitment_verified,
-        );
-    }
-    diagnose_report(
-        &mut rep,
-        opts.has_long_lived_after,
-        opts.long_lived_after_ns,
-    );
-    let assessment_copy = match finish_policy(reader, &mut rep, policy, copy_replay) {
-        Ok(copy) => copy,
-        Err(detail) => return report_failed("memveil report: cannot evaluate policy: ", &detail),
-    };
-    let mut conversion_incomplete = false;
-    let text = match opts.format.as_str() {
-        _ if opts.assessment => render_assessment(&rep, reader, opts, assessment_copy, copy_policy),
-        CONVERSION_TIMING_FORMAT => {
-            let Some((text, incomplete)) = render_conversion_timing(
-                &reduced.report,
-                Some((&reduced, &reader.session.journal.profile_id)),
-                exposure_timing.as_deref(),
-                &reader.session.exposure.objects,
-            ) else {
-                let _ =
-                    write_stderr("memveil report: internal error: conversion timing unavailable\n");
-                return EXIT_INTERNAL;
-            };
-            conversion_incomplete = incomplete;
-            text
-        }
-        "json" => {
-            let journal_doc = render_journal_json(&reduced.report, &reduced.summary, "")
-                .trim_end()
-                .to_string();
-            let ordinary_doc = match render(&rep, &opts.format, "") {
-                Ok(text) => text.trim_end().to_string(),
-                Err(_) => {
-                    let _ = write_stderr("memveil report: internal error: cannot render report\n");
-                    return EXIT_INTERNAL;
-                }
-            };
-            format!("{{\"journal\":{journal_doc},\"ordinary\":{ordinary_doc}}}")
-        }
-        "markdown" => {
-            let journal_doc =
-                render_journal_markdown(&reduced.report, &reduced.summary, &reduced.regions, "");
-            let ordinary_doc = match render(&rep, &opts.format, "") {
-                Ok(text) => text,
-                Err(_) => {
-                    let _ = write_stderr("memveil report: internal error: cannot render report\n");
-                    return EXIT_INTERNAL;
-                }
-            };
-            format!("{}\n{}", journal_doc.trim_end(), ordinary_doc)
-        }
-        _ => {
-            let journal_doc =
-                render_journal_text(&reduced.report, &reduced.summary, &reduced.regions, "");
-            let ordinary_doc = match render(&rep, &opts.format, "") {
-                Ok(text) => text,
-                Err(_) => {
-                    let _ = write_stderr("memveil report: internal error: cannot render report\n");
-                    return EXIT_INTERNAL;
-                }
-            };
-            format!("{}\n{}", journal_doc.trim_end(), ordinary_doc)
-        }
-    };
-    if let Err(e) = check_rendered_size(&text, MAX_RENDERED_BYTES) {
-        return report_failed("memveil report: ", &e.message);
-    }
-    if write_stdout(&text).is_err() {
-        let _ = write_stderr("memveil report: cannot write stdout\n");
-        return EXIT_INTERNAL;
-    }
-    let raw = text.as_bytes();
-    if (raw.is_empty() || raw[raw.len() - 1] != 0x0a) && write_stdout("\n").is_err() {
-        let _ = write_stderr("memveil report: cannot write stdout\n");
-        return EXIT_INTERNAL;
-    }
-    if reader.checkpoint_prefix {
-        return EXIT_INCOMPLETE;
-    }
-    if opts.format == CONVERSION_TIMING_FORMAT {
-        if opts.strict
-            && (conversion_incomplete
-                || (exposure_timing.is_some() && !committed_timing_window(reader)))
-        {
-            return EXIT_INCOMPLETE;
-        }
-        return exit_for_report(&reduced.report, opts.strict);
-    }
-    if rep.has_policy_results {
-        exit_for_policy_report(
-            &rep,
-            opts.strict,
-            &rep.policy_overall,
-            reader.checkpoint_prefix,
-        )
-        .max(exit_for_report(&reduced.report, opts.strict))
-    } else {
-        exit_for_report(&reduced.report, opts.strict).max(exit_for_report(&rep, opts.strict))
-    }
-}
-
 /// Bound the policy's second read as well as the standard capture reader.
 /// For an open checkpoint only the committed prefix belongs to the input:
 /// even a single probe of the suffix would read outside that evidence.
@@ -1702,9 +1374,6 @@ fn prepare_policy(
     })?;
     let policy = match policy {
         ReportPolicy::Copy(rule) => {
-            if reader.session.journal_only() {
-                return Err("cannot evaluate copy policy on a journal-only capture".into());
-            }
             return Ok(PreparedPolicy::Copy(rule));
         }
         ReportPolicy::Exposure(policy) => policy,
@@ -1856,13 +1525,10 @@ fn run_report_parsed(opts: &ReportOptions, dir_os: Option<&OsStr>) -> i64 {
     } else {
         None
     };
-    if opts.format == CONVERSION_TIMING_FORMAT
-        && !reader.session.has_journal
-        && exposure_timing.is_none()
-    {
+    if opts.format == CONVERSION_TIMING_FORMAT && exposure_timing.is_none() {
         return report_failed(
             "memveil report: ",
-            "conversion-timing requires a conversion journal or object-lifetimes source",
+            "conversion-timing requires an object-lifetimes source",
         );
     }
     let dir_path: &std::path::Path = match dir_os {
@@ -1876,16 +1542,6 @@ fn run_report_parsed(opts: &ReportOptions, dir_os: Option<&OsStr>) -> i64 {
             Err(detail) => return report_policy_failed(&detail),
         },
     };
-    if reader.session.has_journal && !reader.session.journal_only() {
-        return run_combined_report(&mut reader, opts, policy, exposure_timing);
-    }
-    if reader.session.has_journal {
-        // Journal-only captures carry no exposure lineage, so
-        // evaluation above already refused --policy; the
-        // outcome is None here by construction.
-        debug_assert!(policy.is_none());
-        return run_journal_report(&mut reader, opts);
-    }
     let mut analyzer = Analyzer::with_lifetime_threshold(
         reader.session.clone(),
         opts.has_long_lived_after
@@ -1963,12 +1619,8 @@ fn run_report_parsed(opts: &ReportOptions, dir_os: Option<&OsStr>) -> i64 {
     let text = if opts.assessment {
         render_assessment(&rep, &reader, opts, assessment_copy, copy_policy)
     } else if let Some(timing) = exposure_timing.as_ref() {
-        let Some((text, incomplete)) =
-            render_conversion_timing(&rep, None, Some(timing), &reader.session.exposure.objects)
-        else {
-            let _ = write_stderr("memveil report: internal error: conversion timing unavailable\n");
-            return EXIT_INTERNAL;
-        };
+        let (text, incomplete) =
+            render_conversion_timing(&rep, timing, &reader.session.exposure.objects);
         conversion_incomplete = incomplete;
         text
     } else {
@@ -2040,11 +1692,7 @@ mod tests {
 
         let verified = finish("examples/real-capture", false);
         assert!(committed_timing_window(&verified));
-        let event_only = finish("tests/fixtures/journal/success", false);
-        assert!(event_only.session.finalized && event_only.integrity_verified);
-        assert!(!event_only.commitment_verified);
-        assert!(!committed_timing_window(&event_only));
-        let open = finish("tests/fixtures/journal/open-checkpoint", true);
+        let open = finish("tests/fixtures/reader/open-checkpoint", true);
         assert!(open.checkpoint_prefix);
         assert!(!committed_timing_window(&open));
     }
@@ -2241,7 +1889,7 @@ mod tests {
         assert_eq!(
             msg,
             "unknown capability: bogus; valid capabilities: attempt-trace, mapping-lifecycle, \
-             copy-actual, conversion-journal, census, object-lifetimes, dma-paths, mapping-inventory, exposure-context, all"
+             copy-actual, census, object-lifetimes, dma-paths, mapping-inventory, exposure-context, all"
         );
     }
 

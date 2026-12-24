@@ -937,8 +937,7 @@
             "object-lineage",
             "dma-virtio-paths",
             "mapping-inventory-scan",
-            "egress-controls",
-            "conversion-requests"
+            "egress-controls"
           ]
         },
         "capability": {
@@ -947,8 +946,7 @@
             "object-lifetimes",
             "dma-paths",
             "mapping-inventory",
-            "exposure-context",
-            "conversion-journal"
+            "exposure-context"
           ]
         },
         "profile_id": {
@@ -1074,8 +1072,7 @@
             "object-lineage",
             "dma-virtio-paths",
             "mapping-inventory-scan",
-            "egress-controls",
-            "conversion-requests"
+            "egress-controls"
           ]
         },
         "lifecycle_status": {
@@ -1171,8 +1168,7 @@
             "object-lineage",
             "dma-virtio-paths",
             "mapping-inventory-scan",
-            "egress-controls",
-            "conversion-requests"
+            "egress-controls"
           ]
         },
         "start_time": {

@@ -98,30 +98,21 @@ What was asked for:
 
 | Code | Meaning | What to do |
 |---|---|---|
-| `mixed-envelope-unsupported` | these sources cannot record together | record them in separate runs |
 | `unsupported` | `doctor`: the source cannot be recorded as asked | read the reason beside it |
 | `profile` | `doctor`: no profile fits the request | read the reason beside it |
 | `lifetimes_profile_not_admitted` | object lifetimes are not recorded here | read the reason; try without `--profile` |
 | `dma_profile_not_admitted` | DMA paths are not recorded here | read the reason; where only virtio or scatter/gather is the problem, add `--profile linux-x86-64-dma-page-coherent` |
-| `journal_exercise_failed` | `--exercise-sev-guest` cannot run or saw nothing | leave the option out |
-| `workload-receipt-unavailable` | `--observe-after-ms` cannot be used here | pass the end signal on a stdin pipe; it does not work with the journal alone |
+| `workload-receipt-unavailable` | `--observe-after-ms` cannot be used here | pass the end signal on a stdin pipe |
 | `no-space` | the file system of the output is full | make room, or name a directory on another file system |
 | `recorder-killed` | `shared`: the recording process was killed, mostly for lack of memory | raise `memory.max` of the cgroup, or free memory |
 | `output-exists` | the directory for `shared --output` already exists | name a new one |
 | `output-parent-missing` | the directory above it does not exist | create it, or name another one |
 | `output-denied` | the directory cannot be created there | name a directory that you can write to |
 
-The conversion journal and object lifetimes print these names
-as the reason, usually with a `fix:` line:
+Object lifetimes print these names as the reason, usually with a `fix:` line:
 
 | Code | Meaning | What to do |
 |---|---|---|
-| `journal_profile_not_admitted` | no journal profile fits | follow the `fix:` line |
-| `journal_runtime_technology_not_bound` | the guest is not of the type the journal needs, such as SEV-SNP | use such a guest, or drop the source |
-| `journal_peer_topology_not_bound` | the guest is arranged another way than the profile allows, such as behind a paravisor | drop the source |
-| `journal_hooks_not_usable` | the functions the journal watches cannot be hooked here | drop the source |
-| `journal_callers_not_admitted` | the profile does not allow `--journal-callers` | drop the option |
-| `attempts_not_admitted` | attempts cannot be recorded with the journal here | record the journal alone |
 | `lifetimes_runtime_technology_not_bound` | the guest is not of the type object lifetimes need | drop the source |
 | `lifetimes_peer_topology_not_bound` | the guest is arranged another way than the profile allows | drop the source |
 

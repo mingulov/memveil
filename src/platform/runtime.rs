@@ -14,9 +14,9 @@
 
 /// Embedded Aya ELF bytes for one channel, or None.
 ///
-/// The eight channel objects compile into the binary
+/// The seven channel objects compile into the binary
 /// through the `DEP_MEMVEIL_EBPF_<CH>_PATH` build contract;
-/// `kind` is `attempt`, `lifecycle`, `copy`, `journal`,
+/// `kind` is `attempt`, `lifecycle`, `copy`,
 /// `direct-map`, `lifetimes`, `dma`, or `loss-check`. Anything else
 /// has no artifact.
 pub fn embedded_object(kind: &str) -> Option<&'static [u8]> {
@@ -24,7 +24,6 @@ pub fn embedded_object(kind: &str) -> Option<&'static [u8]> {
         "attempt" => Some(include_bytes!(env!("DEP_MEMVEIL_EBPF_ATTEMPT_PATH"))),
         "lifecycle" => Some(include_bytes!(env!("DEP_MEMVEIL_EBPF_LIFECYCLE_PATH"))),
         "copy" => Some(include_bytes!(env!("DEP_MEMVEIL_EBPF_COPY_PATH"))),
-        "journal" => Some(include_bytes!(env!("DEP_MEMVEIL_EBPF_JOURNAL_PATH"))),
         "direct-map" => Some(include_bytes!(env!("DEP_MEMVEIL_EBPF_DIRECT_MAP_PATH"))),
         "lifetimes" => Some(include_bytes!(env!("DEP_MEMVEIL_EBPF_LIFETIMES_PATH"))),
         "dma" => Some(include_bytes!(env!("DEP_MEMVEIL_EBPF_DMA_PATH"))),
@@ -34,12 +33,11 @@ pub fn embedded_object(kind: &str) -> Option<&'static [u8]> {
 }
 
 /// (channel, digest) rows in channel order for `--embedded-manifest`.
-pub fn embedded_manifest() -> [(&'static str, &'static str); 8] {
+pub fn embedded_manifest() -> [(&'static str, &'static str); 7] {
     [
         ("attempt", env!("DEP_MEMVEIL_EBPF_ATTEMPT_DIGEST")),
         ("lifecycle", env!("DEP_MEMVEIL_EBPF_LIFECYCLE_DIGEST")),
         ("copy", env!("DEP_MEMVEIL_EBPF_COPY_DIGEST")),
-        ("journal", env!("DEP_MEMVEIL_EBPF_JOURNAL_DIGEST")),
         ("direct-map", env!("DEP_MEMVEIL_EBPF_DIRECT_MAP_DIGEST")),
         ("lifetimes", env!("DEP_MEMVEIL_EBPF_LIFETIMES_DIGEST")),
         ("dma", env!("DEP_MEMVEIL_EBPF_DMA_DIGEST")),
@@ -92,7 +90,6 @@ mod tests {
             "attempt",
             "lifecycle",
             "copy",
-            "journal",
             "direct-map",
             "lifetimes",
             "dma",
@@ -112,13 +109,12 @@ mod tests {
 
     #[test]
     fn embedded_artifacts_are_bpf_objects() {
-        // Re-verifies the build artifact contract: eight
+        // Re-verifies the build artifact contract: seven
         // embedded ELFs, EM_BPF machine.
         for kind in [
             "attempt",
             "lifecycle",
             "copy",
-            "journal",
             "direct-map",
             "lifetimes",
             "dma",
@@ -137,7 +133,7 @@ mod tests {
         // The binding is exact: each baked digest must equal
         // the SHA-256 of the bytes `embedded_object` serves
         // for that channel, and the manifest must carry the
-        // same eight rows in channel order.
+        // same seven rows in channel order.
         let manifest = embedded_manifest();
         assert_eq!(
             manifest.map(|row| row.0),
@@ -145,7 +141,6 @@ mod tests {
                 "attempt",
                 "lifecycle",
                 "copy",
-                "journal",
                 "direct-map",
                 "lifetimes",
                 "dma",
