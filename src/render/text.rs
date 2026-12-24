@@ -622,175 +622,6 @@ fn pool_occupancy(rep: &Report) -> (Option<u64>, Option<u64>, usize, usize) {
     (used, cap, full, gauges.len())
 }
 
-/// Show offline residency only once the final bytes and metadata bear
-/// a verified commitment. All counts concern the retained cohort.
-fn dma_buf_residency_lines(rep: &Report) -> Vec<String> {
-    if rep.integrity_context != "capture"
-        || rep.integrity_status != "verified"
-        || rep.commitment_status != "verified"
-    {
-        return Vec::new();
-    }
-    let Some(history) = crate::analysis::buffer_residency::summarize(rep) else {
-        return Vec::new();
-    };
-    if let Some(clipped) = history.clipped {
-        use crate::analysis::buffer_residency::TurnoverClip;
-        let reason = match clipped {
-            TurnoverClip::Candidates(n) => {
-                format!("report budget withheld {n} possible endpoint observations")
-            }
-            TurnoverClip::Unclassified => {
-                "withheld report detail could not be classified".to_string()
-            }
-        };
-        return vec![format!(
-            "DMA-BUF turnover: unavailable ({reason}; ordering and uniqueness unproven)"
-        )];
-    }
-    let mut lines = vec![format!(
-        "DMA-BUF turnover (retained lineages): {} paired, {} export only, {} final release only, {} unresolved; {} unqualified endpoint observations",
-        history.paired,
-        history.export_only,
-        history.release_only,
-        history.unresolved,
-        history.unqualified,
-    )];
-    let (Some(median), Some(longest)) = (history.median_ns, history.longest_ns) else {
-        lines.push(
-            "DMA-BUF paired timing: unavailable without a qualified ordered pair".to_string(),
-        );
-        return lines;
-    };
-    let overlap = history.peak_overlap.map_or_else(
-        || "positive overlap not established".to_string(),
-        |peak| format!("peak overlap at least {peak} among paired spans"),
-    );
-    lines.push(format!(
-        "DMA-BUF export-to-final-release observation bounds: median {}, longest {}; {overlap}",
-        buffer_observation_interval(median),
-        buffer_observation_interval(longest),
-    ));
-    lines
-}
-
-fn buffer_observation_interval((min, max): (u64, u64)) -> String {
-    let millis = |ns: u64| {
-        let whole = ns / 1_000_000;
-        let fraction = ns % 1_000_000;
-        if fraction == 0 {
-            whole.to_string()
-        } else {
-            let digits = format!("{fraction:06}");
-            format!("{whole}.{}", digits.trim_end_matches('0'))
-        }
-    };
-    if min == max {
-        format!("{} ms", millis(min))
-    } else {
-        format!("{} to {} ms", millis(min), millis(max))
-    }
-}
-
-fn dma_buf_importer_gap_line(rep: &Report) -> Option<String> {
-    if rep.integrity_context != "capture"
-        || rep.integrity_status != "verified"
-        || rep.commitment_status != "verified"
-    {
-        return None;
-    }
-    let gap = crate::analysis::buffer_residency::importer_gap(rep)?;
-    let line = "DMA-BUF importer map-to-unmap observation gap";
-    if gap.clipped {
-        return Some(format!("{line}: unavailable (retained detail clipped)"));
-    }
-    if gap.anonymous_observation {
-        return Some(format!(
-            "{line}: unavailable (an edge observation has no usable identity)"
-        ));
-    }
-    let Some(median) = gap.median_ns else {
-        return Some(format!(
-            "{line}: unavailable (no qualified ordered cycle; {} unresolved; {} unqualified edge rows)",
-            gap.unresolved, gap.unqualified
-        ));
-    };
-    Some(format!(
-        "{line}: median {} ({} paired, {} unresolved; {} unqualified edge rows); callback timing, not DMA lifetime",
-        buffer_observation_interval(median),
-        gap.paired,
-        gap.unresolved,
-        gap.unqualified,
-    ))
-}
-
-/// Only a verified final capture can establish a reference cohort.
-fn dma_buf_reference_activity_line(rep: &Report) -> Option<String> {
-    if rep.integrity_context != "capture"
-        || rep.integrity_status != "verified"
-        || rep.commitment_status != "verified"
-    {
-        return None;
-    }
-    let activity = crate::analysis::buffer_residency::reference_activity(rep)?;
-    let Some(peak) = activity.max_per_generation else {
-        return Some(format!(
-            "DMA-BUF reference activity: unavailable without a qualified generation; {} retained typed rows not grouped",
-            activity.unqualified,
-        ));
-    };
-    let inventory = if activity.iterator_excluded {
-        "recorded events-only profile; collector reported inventory not requested"
-    } else {
-        "inventory may contribute put observations"
-    };
-    Some(format!(
-        "DMA-BUF reference activity: {} qualified retained rows across {} capture-local generations, max {peak} on one, {} with both saved get and put roles; {} retained typed rows not grouped ({inventory}; not pairs or holder counts)",
-        activity.qualified,
-        activity.generations,
-        activity.generations_with_both_roles,
-        activity.unqualified,
-    ))
-}
-
-/// Render bounded diagnostic counts only alongside a verified final capture.
-/// The generic environment annotation is not itself commitment-bound.
-fn dma_buf_allocation_join_line(rep: &Report) -> Option<String> {
-    use crate::capture::buffer_ledger::{
-        ALLOCATION_JOIN_EVIDENCE, AllocationJoinCounts, AllocationJoinReason,
-    };
-    if rep.integrity_context != "capture"
-        || rep.integrity_status != "verified"
-        || rep.commitment_status != "verified"
-    {
-        return None;
-    }
-    let mut matching = rep
-        .env
-        .evidence
-        .iter()
-        .filter(|row| row.source == ALLOCATION_JOIN_EVIDENCE);
-    let value = matching.next()?;
-    if matching.next().is_some() || value.item_type != "provenance" {
-        return None;
-    }
-    let counts = AllocationJoinCounts::parse(&value.interpretation)?;
-    let confirmed = counts.count(AllocationJoinReason::Confirmed);
-    let mut line = format!(
-        "DMA-BUF allocation joins (collector annotation, not commitment-bound): {confirmed}/{} retained successful ioctl rows confirmed",
-        counts.total()
-    );
-    let causes: Vec<_> = counts
-        .withheld()
-        .map(|(n, reason)| format!("{reason}: {n}"))
-        .collect();
-    if !causes.is_empty() {
-        line.push_str("; withheld: ");
-        line.push_str(&causes.join(", "));
-    }
-    Some(line)
-}
-
 /// Show a bounded view of how retained use windows distribute over queue
 /// generations. Tokens are only join keys: display ordinals never reveal
 /// the token or the vdev/queue wire slot. Missing windows do not prove idle.
@@ -931,9 +762,7 @@ fn virtio_queue_scope_lines(rep: &Report, source: &str, total: u64) -> Vec<Strin
 /// generic bytes or equating a quiet/partial capture with absent activity.
 /// The same bounded view is used by text, Markdown and replay top.
 fn ordinary_observation_lines(rep: &Report) -> Vec<String> {
-    use crate::capture::buffer_ledger::{BF_REF_GET, BF_REF_PUT};
     const DMA: &str = "dma-virtio-paths";
-    const BUFFERS: &str = "heap-dmabuf-objects";
     let saw_source = |id| rep.exposure.sources.iter().any(|row| row.source_id == id);
     let count = |n: u64, noun| format!("{n} {noun}{}", if n == 1 { "" } else { "s" });
     let mut lines = Vec::new();
@@ -1066,91 +895,6 @@ fn ordinary_observation_lines(rep: &Report) -> Vec<String> {
             lines.extend(virtio_queue_scope_lines(rep, DMA, queues));
         }
     }
-    let buffer_facts = rep
-        .exposure_facts
-        .iter()
-        .filter(|fact| fact.source_id == BUFFERS);
-    let mut states = [0; 4];
-    for row in rep
-        .exposure
-        .objects
-        .iter()
-        .filter(|row| row.origin_source == BUFFERS && row.object_class == "buffer")
-    {
-        states[match row.state.as_str() {
-            "pre-existing" => 0,
-            "live" => 1,
-            "released" => 2,
-            _ => 3,
-        }] += 1;
-    }
-    let generations = states.iter().sum();
-    if saw_source(BUFFERS) || generations > 0 || buffer_facts.clone().next().is_some() {
-        if rep.exposure.sources.iter().any(|row| {
-            row.source_id == BUFFERS
-                && !crate::capture::buffers::BuffersScope::for_profile(&row.profile_id).scans()
-        }) {
-            lines.push("DMA-BUF scope: events only; baseline inventory and scan-dependent conclusions unavailable".to_string());
-        }
-        let mut events = [0; 5];
-        let mut references = [0; 2];
-        for fact in buffer_facts {
-            if fact.kind == "buffer-transition"
-                && fact.semantics == "result"
-                && fact.native_result == Some(0)
-            {
-                let bucket = match fact.direction.as_str() {
-                    BF_REF_GET => Some(0),
-                    BF_REF_PUT => Some(1),
-                    _ => None,
-                };
-                if let Some(bucket) = bucket {
-                    references[bucket] += 1;
-                    continue;
-                }
-            }
-            events[match (fact.kind.as_str(), fact.direction.as_str()) {
-                ("buffer-transition", "alloc-confirmed") => 0,
-                ("buffer-transition", "unknown-unjoined-fd") => 1,
-                ("buffer-transition", "use-observed") => 2,
-                ("buffer-edge-transition", "edge-mapped") => 3,
-                ("buffer-transition", "released") => 4,
-                _ => continue,
-            }] += 1;
-        }
-        if generations == 0 && events.iter().all(|n| *n == 0) {
-            if references == [0; 2] {
-                lines.push(
-                    "DMA-BUF: no generations or matching lifecycle facts retained".to_string(),
-                );
-            }
-        } else {
-            lines.push(format!(
-                "DMA-BUF: {} ({} pre-existing, {} live, {} released, {} unknown); retained facts: {}, {}, {}, {}, {}",
-                count(generations, "retained generation"), states[0], states[1], states[2], states[3],
-                count(events[0], "confirmed allocation"), count(events[1], "unresolved FD association"),
-                count(events[2], "successful mmap"), count(events[3], "importer map"),
-                count(events[4], "final release"),
-            ));
-        }
-        let mut roles = Vec::new();
-        if references[0] > 0 {
-            roles.push(count(references[0], "retained get"));
-        }
-        if references[1] > 0 {
-            roles.push(count(references[1], "retained put"));
-        }
-        if !roles.is_empty() {
-            lines.push(format!(
-                "DMA-BUF linked reference hooks: {} (not holder counts; inventory can contribute puts when enabled)",
-                roles.join(", ")
-            ));
-        }
-    }
-    lines.extend(dma_buf_reference_activity_line(rep));
-    lines.extend(dma_buf_allocation_join_line(rep));
-    lines.extend(dma_buf_residency_lines(rep));
-    lines.extend(dma_buf_importer_gap_line(rep));
     if !lines.is_empty() && rep.exposure_facts_withheld > 0 {
         lines.push("ordinary observations: additional exposure facts withheld; counts cover retained detail only".to_string());
     }
@@ -2012,7 +1756,6 @@ mod tests {
             }
         }
         let dma = "dma-virtio-paths";
-        let buffer = "heap-dmabuf-objects";
         let rep = Report {
             has_exposure: true,
             exposure_facts_withheld: 1,
@@ -2029,13 +1772,6 @@ mod tests {
                     ..fact(dma, "queue-use-window", "uses-unknown")
                 },
                 fact(dma, "queue-transition", "create"),
-                fact(buffer, "buffer-transition", "alloc-confirmed"),
-                fact(buffer, "buffer-transition", "unknown-unjoined-fd"),
-                fact(buffer, "buffer-transition", "use-observed"),
-                fact(buffer, "buffer-transition", "released"),
-                fact(buffer, "buffer-edge-transition", "edge-mapped"),
-                // A wrong source cannot add to the DMA-BUF result.
-                fact(dma, "buffer-transition", "alloc-confirmed"),
             ],
             exposure: SessionExposure {
                 objects: vec![
@@ -2047,11 +1783,6 @@ mod tests {
                     ExposureObject {
                         object_class: "queue".to_string(),
                         origin_source: dma.to_string(),
-                        ..ExposureObject::example()
-                    },
-                    ExposureObject {
-                        origin_source: buffer.to_string(),
-                        state: "released".to_string(),
                         ..ExposureObject::example()
                     },
                 ],
@@ -2066,7 +1797,7 @@ mod tests {
         ] {
             assert!(
                 out.contains(
-                    "DMA paths, only the 12 observations that this report keeps: 3 retained map/alloc results (2 successful, 1 failed, 0 unknown), 1 unmap/free observation"
+                    "DMA paths, only the 6 observations that this report keeps: 3 retained map/alloc results (2 successful, 1 failed, 0 unknown), 1 unmap/free observation"
                 ),
                 "{out}"
             );
@@ -2074,85 +1805,12 @@ mod tests {
             assert!(out.contains(
                 "virtio queues: 2 retained generations, 1 use window, 17 observed use-hook calls"
             ));
-            assert!(out.contains(
-                "DMA-BUF: 1 retained generation (0 pre-existing, 0 live, 1 released, 0 unknown)"
-            ));
-            assert!(out.contains("1 confirmed allocation, 1 unresolved FD association, 1 successful mmap, 1 importer map, 1 final release"));
             assert!(out.contains("additional exposure facts withheld"));
             assert!(
                 !out.contains("42424242"),
                 "wire offset must not be surfaced by a summary"
             );
         }
-    }
-
-    #[test]
-    fn join_diagnostics_label_unique_bounded_annotations_on_a_verified_capture() {
-        use crate::capture::buffer_ledger::ALLOCATION_JOIN_EVIDENCE;
-        use crate::model::session::EvidenceItem;
-
-        let mut rep = Report {
-            integrity_context: "capture".into(),
-            integrity_status: "verified".into(),
-            commitment_status: "verified".into(),
-            ..Default::default()
-        };
-        let row = EvidenceItem {
-            item_type: "provenance".into(),
-            source: ALLOCATION_JOIN_EVIDENCE.into(),
-            interpretation: "v1;confirmed=1;no_fd=1;competing_fd=0;no_export=0;competing_export=0;competing_reverse=1;reverse_unproved=0;work_limit=1;transport_unproved=0".into(),
-        };
-        assert_eq!(dma_buf_allocation_join_line(&rep), None);
-        rep.env.evidence.push(row.clone());
-        assert_eq!(
-            dma_buf_allocation_join_line(&rep).as_deref(),
-            Some(
-                "DMA-BUF allocation joins (collector annotation, not commitment-bound): 1/4 retained successful ioctl rows confirmed; withheld: no eligible FD install: 1, competing reverse links: 1, join work limit reached: 1"
-            )
-        );
-        rep.commitment_status = "unverified".into();
-        assert_eq!(dma_buf_allocation_join_line(&rep), None);
-        rep.commitment_status = "verified".into();
-        rep.env.evidence.push(row);
-        assert_eq!(dma_buf_allocation_join_line(&rep), None);
-        rep.env.evidence.pop();
-        for bad in ["+1", "00001", "65536", "999999", "fd-12345"] {
-            rep.env.evidence[0].interpretation = rep.env.evidence[0].interpretation.replacen(
-                "no_fd=1;",
-                &format!("no_fd={bad};"),
-                1,
-            );
-            assert_eq!(dma_buf_allocation_join_line(&rep), None);
-            rep.env.evidence[0].interpretation = rep.env.evidence[0].interpretation.replacen(
-                &format!("no_fd={bad};"),
-                "no_fd=1;",
-                1,
-            );
-        }
-    }
-
-    #[test]
-    fn join_diagnostics_does_not_assert_loss_when_transport_is_unproved() {
-        use crate::capture::buffer_ledger::ALLOCATION_JOIN_EVIDENCE;
-        use crate::model::session::EvidenceItem;
-
-        let mut rep = Report {
-            integrity_context: "capture".into(),
-            integrity_status: "verified".into(),
-            commitment_status: "verified".into(),
-            ..Default::default()
-        };
-        rep.env.evidence.push(EvidenceItem {
-            item_type: "provenance".into(),
-            source: ALLOCATION_JOIN_EVIDENCE.into(),
-            interpretation: "v1;confirmed=0;no_fd=0;competing_fd=0;no_export=0;competing_export=0;competing_reverse=0;reverse_unproved=0;work_limit=0;transport_unproved=1".into(),
-        });
-        assert_eq!(
-            dma_buf_allocation_join_line(&rep).as_deref(),
-            Some(
-                "DMA-BUF allocation joins (collector annotation, not commitment-bound): 0/1 retained successful ioctl rows confirmed; withheld: transport integrity unproved: 1"
-            )
-        );
     }
 
     #[test]
@@ -2187,39 +1845,6 @@ mod tests {
         assert!(!out.contains("virtio queues:"), "{out}");
         assert!(!out.contains("matched bounce"), "{out}");
         assert!(out.contains("SWIOTLB association not observed"), "{out}");
-    }
-
-    #[test]
-    fn buffer_reference_summary_counts_typed_hooks_only() {
-        let source = "heap-dmabuf-objects";
-        let fact = |direction: &str| ExposureFact {
-            kind: "buffer-transition".into(),
-            direction: direction.into(),
-            semantics: "result".into(),
-            ..ExposureFact::example("bfb-7-1234567-77", source, 1)
-        };
-        let report = Report {
-            exposure_facts: vec![
-                fact("ref-get-observed"),
-                fact("ref-put-observed"),
-                fact("ref-put-observed"),
-                fact("unknown-unlinked-put"),
-                ExposureFact {
-                    source_id: "dma-virtio-paths".into(),
-                    ..fact("ref-get-observed")
-                },
-                ExposureFact {
-                    native_result: Some(-1),
-                    ..fact("ref-put-observed")
-                },
-            ],
-            ..Default::default()
-        };
-        let out = ordinary_observation_lines(&report).join("\n");
-        assert!(out.contains("1 retained get, 2 retained puts"), "{out}");
-        assert!(out.contains("not holder counts"), "{out}");
-        assert!(out.contains("inventory can contribute puts"), "{out}");
-        assert!(!out.contains("1234567"), "{out}");
     }
 
     #[test]
@@ -2261,29 +1886,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn buffers_events_only_marks_inventory_unavailable() {
-        use crate::model::exposure::CoverageSource;
-        let mut rep = Report {
-            exposure: SessionExposure {
-                sources: vec![CoverageSource {
-                    source_id: "heap-dmabuf-objects".to_string(),
-                    capability: "shared-buffers".to_string(),
-                    profile_id: crate::platform::profiles::BUFFERS_EVENTS_ONLY_PROFILE.to_string(),
-                    ..CoverageSource::example()
-                }],
-                ..Default::default()
-            },
-            ..Default::default()
-        };
-        let limitation = "DMA-BUF scope: events only; baseline inventory and scan-dependent conclusions unavailable";
-        assert!(render_text(&rep, "").contains(limitation));
-        assert!(super::super::markdown::render_markdown(&rep, "").contains(limitation));
-        assert!(render_compact(&rep).contains(limitation));
-        rep.exposure.sources[0].profile_id = "linux-7.0.14-x86-buffers-ordinary".to_string();
-        assert!(!render_text(&rep, "").contains(limitation));
-    }
-
     fn queue_scope_object(token: &str, generation: u64) -> ExposureObject {
         ExposureObject {
             object_token: token.to_string(),
@@ -2322,7 +1924,7 @@ mod tests {
         uncertain.quality[2].status = "partial".to_string();
         uncertain.quality[2].loss = None;
         let mut unrelated = queue_scope_use("sensitive-b", 1, 108);
-        unrelated.source_id = "heap-dmabuf-objects".to_string();
+        unrelated.source_id = "object-lineage".to_string();
         let rep = Report {
             exposure: SessionExposure {
                 objects,

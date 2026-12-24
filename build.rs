@@ -49,7 +49,7 @@ const BPF_TOOLCHAIN: &str = "nightly-2026-05-20";
 
 /// (channel, `DEP_MEMVEIL_EBPF_<CH>_PATH` suffix): one BPF object per
 /// channel; the journal channel rides the same Aya build.
-const CHANNELS: [(&str, &str); 12] = [
+const CHANNELS: [(&str, &str); 11] = [
     ("attempt", "ATTEMPT"),
     ("lifecycle", "LIFECYCLE"),
     ("copy", "COPY"),
@@ -57,7 +57,6 @@ const CHANNELS: [(&str, &str); 12] = [
     ("direct-map", "DIRECT_MAP"),
     ("lifetimes", "LIFETIMES"),
     ("dma", "DMA"),
-    ("buffers", "BUFFERS"),
     ("host-ghcb", "HOST_GHCB"),
     ("host-tdx", "HOST_TDX"),
     ("host-vmbus", "HOST_VMBUS"),

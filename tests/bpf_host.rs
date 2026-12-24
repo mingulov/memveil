@@ -290,7 +290,6 @@ fn every_object_names_each_section_once() {
         "direct-map",
         "lifetimes",
         "dma",
-        "buffers",
         "host-ghcb",
         "host-tdx",
         "host-vmbus",
@@ -488,7 +487,7 @@ fn ghcb_entry_never_reads_return() {
 fn birth_reads_take_the_task_address_as_a_number() {
     // Older verifiers (6.12) refuse an offset added to the typed task
     // pointer (158), so the start-time read uses the plain address (35).
-    for kind in ["host-ghcb", "host-tdx", "lifetimes", "buffers"] {
+    for kind in ["host-ghcb", "host-tdx", "lifetimes"] {
         let bytes = memveil::platform::runtime::embedded_object(kind).expect("embedded object");
         let object = Object::parse(bytes).expect("object parses");
         let mut seen = std::collections::BTreeSet::new();

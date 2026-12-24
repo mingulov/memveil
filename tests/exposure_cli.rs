@@ -154,13 +154,6 @@ fn shipped_dma_selects_cleanly() {
     expect_selected(&outcome, &["dma-paths"], false, None);
 }
 
-// case: shared-buffers-selected
-#[test]
-fn shipped_shared_buffers_selects_cleanly() {
-    let outcome = resolve_cli_selection(&request(Some("shared-buffers"), None));
-    expect_selected(&outcome, &["shared-buffers"], false, None);
-}
-
 // case: mixed-ordinary-host
 #[test]
 fn mixed_ordinary_host_selects_with_hook() {
@@ -187,13 +180,6 @@ fn mixed_ordinary_census_selects_with_hook() {
 fn mixed_ordinary_dma_selects_with_hook() {
     let outcome = resolve_cli_selection(&request(Some("attempt-trace,dma-paths"), None));
     expect_selected(&outcome, &["attempt-trace", "dma-paths"], true, None);
-}
-
-// case: mixed-ordinary-shared-buffers
-#[test]
-fn mixed_ordinary_shared_buffers_selects_with_hook() {
-    let outcome = resolve_cli_selection(&request(Some("attempt-trace,shared-buffers"), None));
-    expect_selected(&outcome, &["attempt-trace", "shared-buffers"], true, None);
 }
 
 // case: mapping-selected
@@ -241,7 +227,6 @@ fn shipped_host_selects_cleanly() {
         "census",
         "object-lifetimes",
         "dma-paths",
-        "shared-buffers",
         "host-interfaces",
         "mapping-inventory",
         "exposure-context",

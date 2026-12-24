@@ -220,7 +220,6 @@
               "census",
               "object-lifetimes",
               "dma-paths",
-              "shared-buffers",
               "host-interfaces",
               "mapping-inventory",
               "exposure-context"

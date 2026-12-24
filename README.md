@@ -193,7 +193,7 @@ a recording against your own rules.
 | Did a request to make memory private again fail? | [Conversion journal](docs/conversion-journal.md) |
 | What changed for a workload after an update? | [Behavior profiles](docs/behavior-profile.md), [comparison](examples/observations-compare/README.md) |
 | Does a recording break my sharing rules? | [Policies](docs/observations-quick-tour.md#evaluate-a-policy) |
-| Which queues and buffers did an ordinary guest use? | [DMA, virtio and DMA-BUF tracing](docs/ordinary-io.md) |
+| Which queues did an ordinary guest use? | [DMA and virtio tracing](docs/ordinary-io.md) |
 
 These sources have their own limits. [Support](docs/support.md#capabilities-by-mode)
 says what each needs and where it was tested.

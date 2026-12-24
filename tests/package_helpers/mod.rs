@@ -33,7 +33,7 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 /// Shipped BPF object file names (inspection copies).
-pub const BPF_OBJECTS: [&str; 12] = [
+pub const BPF_OBJECTS: [&str; 11] = [
     "swiotlb_attempt.bpf.o",
     "swiotlb_lifecycle.bpf.o",
     "swiotlb_copy.bpf.o",
@@ -41,7 +41,6 @@ pub const BPF_OBJECTS: [&str; 12] = [
     "direct_map.bpf.o",
     "lifetimes.bpf.o",
     "dma.bpf.o",
-    "shared_buffers.bpf.o",
     "host_ghcb.bpf.o",
     "host_tdx.bpf.o",
     "host_vmbus.bpf.o",
@@ -53,7 +52,7 @@ pub const BPF_OBJECTS: [&str; 12] = [
 /// directories, and format-only files. The single source both the .deb
 /// and the .rpm fixed-set gates consume, so the two formats cannot
 /// drift (the .rpm maps each entry to its /-rooted form).
-pub const FHS_FIXED_FILES: [&str; 48] = [
+pub const FHS_FIXED_FILES: [&str; 47] = [
     "usr/bin/memveil",
     "usr/lib/memveil/swiotlb_attempt.bpf.o",
     "usr/lib/memveil/swiotlb_lifecycle.bpf.o",
@@ -62,7 +61,6 @@ pub const FHS_FIXED_FILES: [&str; 48] = [
     "usr/lib/memveil/direct_map.bpf.o",
     "usr/lib/memveil/lifetimes.bpf.o",
     "usr/lib/memveil/dma.bpf.o",
-    "usr/lib/memveil/shared_buffers.bpf.o",
     "usr/lib/memveil/host_ghcb.bpf.o",
     "usr/lib/memveil/host_tdx.bpf.o",
     "usr/lib/memveil/host_vmbus.bpf.o",

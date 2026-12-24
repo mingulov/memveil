@@ -207,7 +207,7 @@
           "generation": "1",
           "object_class": "buffer",
           "namespace": "session_token",
-          "origin_source": "heap-dmabuf-objects",
+          "origin_source": "object-lineage",
           "lifecycle_status": "live",
           "state": "shared",
           "state_evidence": [

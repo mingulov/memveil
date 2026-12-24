@@ -14,7 +14,7 @@
       "asserted_mode": null,
       "evidence": []
     },
-    "capture": {"commitment": {"version": "3", "algorithm": "sha256", "sealed_sha256": "cb1e7955e49de3b846c4554b3bac98481c2cb3f3626e6f441c063f0c2034289d"}, 
+    "capture": {"commitment": {"version": "3", "algorithm": "sha256", "sealed_sha256": "5e2c8a7f3e9384fb6c55d425eb6ab6abb8e28c1d6d219383e398777ba9cd0ccd"}, 
       "mode": "synthetic",
       "window": {
         "start_ns": "1000000000",
@@ -201,7 +201,7 @@
           "generation": "1",
           "object_class": "buffer",
           "namespace": "session_token",
-          "origin_source": "heap-dmabuf-objects",
+          "origin_source": "object-lineage",
           "lifecycle_status": "live",
           "state": "shared",
           "state_evidence": [

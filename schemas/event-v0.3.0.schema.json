@@ -921,7 +921,6 @@
                   "direct-map-census",
                   "object-lineage",
                   "dma-virtio-paths",
-                  "heap-dmabuf-objects",
                   "ghcb-exceptions",
                   "tdx-conversions",
                   "tdx-ve-metadata",

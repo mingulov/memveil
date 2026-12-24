@@ -27,7 +27,6 @@ use crate::capture::journal_admission::{
     select_journal_binding,
 };
 
-use crate::capture::buffers::{BUFFERS_PROFILE_NOT_ADMITTED, BuffersScope, buffers_gate};
 use crate::capture::dma::{DMA_PROFILE_NOT_ADMITTED, DmaScope, dma_preflight};
 use crate::capture::lifetimes::{
     LIFETIMES_PROFILE_NOT_ADMITTED, lifetimes_preflight, lifetimes_required_binding,
@@ -47,7 +46,7 @@ use crate::cli::report::{
 use crate::model::exposure::{
     CAP_ATTEMPT_TRACE, CAP_CENSUS, CAP_CONVERSION_JOURNAL, CAP_COPY_ACTUAL, CAP_DMA_PATHS,
     CAP_EXPOSURE_CONTEXT, CAP_HOST_INTERFACES, CAP_MAPPING_INVENTORY, CAP_MAPPING_LIFECYCLE,
-    CAP_OBJECT_LIFETIMES, CAP_SHARED_BUFFERS, UNVERIFIED_CELL, is_planned_capability,
+    CAP_OBJECT_LIFETIMES, UNVERIFIED_CELL, is_planned_capability,
 };
 use crate::model::host::{HOST_PROFILE_NOT_ADMITTED, HostSelection};
 use crate::model::journal::{JOURNAL_PROFILE_NOT_ADMITTED, JournalSelection};
@@ -131,7 +130,7 @@ pub fn doctor_usage() -> String {
         "inside the program, never from the caller's working directory.\n",
         "Passive by default: no BPF load;\n",
         "--load-check checks attempt, lifecycle and copy objects without attaching.\n",
-        "DMA, buffers, object-lifetimes, journal and host objects stay load-unchecked.\n",
+        "DMA, object-lifetimes, journal and host objects stay load-unchecked.\n",
         "A ready census does not prove its optional direct-map traversal.\n",
         "conversion-journal selects only global wrapper requests/results.\n",
         "--profile selects the journal document and, like record,\n",
@@ -1140,7 +1139,6 @@ fn doctor_selection_refusal(ask: &CapsOut) -> Option<ScanDecision> {
                 || cap == CAP_MAPPING_INVENTORY
                 || cap == CAP_EXPOSURE_CONTEXT
                 || cap == CAP_DMA_PATHS
-                || cap == CAP_SHARED_BUFFERS
         })
     {
         return Some(ScanDecision {
@@ -1229,42 +1227,6 @@ fn apply_lifetimes_preflight(decision: ScanDecision, root: &str, caps: &[String]
         refusal_code: LIFETIMES_PROFILE_NOT_ADMITTED.to_string(),
         refusal_unknown: preflight.unknown,
         ..Default::default()
-    }
-}
-
-/// First failing buffers leg under one evidence root, in
-/// record's leg order: the object/BTF preflight, then heap
-/// presence, then the iterator target, then tracepoint
-/// presence. `None` when every leg clears. Both doctor
-/// sites (the whole-set decision and the assess row) judge
-/// through this helper, so doctor refuses exactly where
-/// record refuses.
-fn buffers_leg_failure(root: &str, profile_id: &str) -> Option<(String, bool)> {
-    buffers_gate(root, BuffersScope::for_profile(profile_id))
-        .err()
-        .map(|failure| (failure.reason, failure.unknown))
-}
-
-/// Judge the buffers legs after a successful whole-set
-/// decision, mirroring record leg for leg. Selections
-/// without buffers, and decisions that already refused,
-/// pass through untouched.
-fn apply_buffers_preflight(decision: ScanDecision, root: &str, caps: &[String]) -> ScanDecision {
-    if !decision.ok {
-        return decision;
-    }
-    if !caps.iter().any(|cap| cap == CAP_SHARED_BUFFERS) {
-        return decision;
-    }
-    match buffers_leg_failure(root, &decision.profile.profile_id) {
-        None => decision,
-        Some((reason, unknown)) => ScanDecision {
-            ok: false,
-            refusal: reason,
-            refusal_code: BUFFERS_PROFILE_NOT_ADMITTED.to_string(),
-            refusal_unknown: unknown,
-            ..Default::default()
-        },
     }
 }
 
@@ -1357,22 +1319,18 @@ fn decide_doctor_whole(
     }
     if !ask.ok || !ask.caps.iter().any(|cap| cap == CAP_CONVERSION_JOURNAL) {
         return apply_lifetimes_runtime(
-            apply_buffers_preflight(
-                apply_dma_preflight(
-                    apply_lifetimes_preflight(
-                        decide_record(
-                            root,
-                            kernel,
-                            profiles,
-                            profile,
-                            has_profile,
-                            object_path,
-                            lc_path,
-                            cp_path,
-                            want,
-                        ),
+            apply_dma_preflight(
+                apply_lifetimes_preflight(
+                    decide_record(
                         root,
-                        &ask.caps,
+                        kernel,
+                        profiles,
+                        profile,
+                        has_profile,
+                        object_path,
+                        lc_path,
+                        cp_path,
+                        want,
                     ),
                     root,
                     &ask.caps,
@@ -1390,7 +1348,6 @@ fn decide_doctor_whole(
             || cap == CAP_MAPPING_INVENTORY
             || cap == CAP_EXPOSURE_CONTEXT
             || cap == CAP_DMA_PATHS
-            || cap == CAP_SHARED_BUFFERS
     }) {
         return ScanDecision {
             ok: false,
@@ -1424,22 +1381,18 @@ fn decide_doctor_whole(
                 };
             }
             apply_lifetimes_runtime(
-                apply_buffers_preflight(
-                    apply_dma_preflight(
-                        apply_lifetimes_preflight(
-                            decide_record(
-                                root,
-                                kernel,
-                                profiles,
-                                profile,
-                                has_profile,
-                                object_path,
-                                lc_path,
-                                cp_path,
-                                &stripped.join(","),
-                            ),
+                apply_dma_preflight(
+                    apply_lifetimes_preflight(
+                        decide_record(
                             root,
-                            &stripped,
+                            kernel,
+                            profiles,
+                            profile,
+                            has_profile,
+                            object_path,
+                            lc_path,
+                            cp_path,
+                            &stripped.join(","),
                         ),
                         root,
                         &stripped,
@@ -1938,8 +1891,6 @@ fn assess_doctor_inner(
             CAP_OBJECT_LIFETIMES.to_string()
         } else if cap == CAP_DMA_PATHS {
             CAP_DMA_PATHS.to_string()
-        } else if cap == CAP_SHARED_BUFFERS {
-            CAP_SHARED_BUFFERS.to_string()
         } else {
             format!("attempt-trace,{cap}")
         };
@@ -2061,31 +2012,6 @@ fn assess_doctor_inner(
                 "page mapping and coherent allocation only; scatter-gather and virtio queues not selected"
                     .to_string(),
             );
-        }
-        if cap == CAP_SHARED_BUFFERS {
-            // The object/BTF/heap/iterator/tracepoint legs
-            // judge after live binding clears, exactly
-            // like record: any failure demotes the row
-            // under the buffers code.
-            if !BuffersScope::for_profile(&pick.profile.profile_id).scans() {
-                entry
-                    .evidence
-                    .push("events-only scope: no iterator or baseline enumeration".to_string());
-            }
-            if let Some((reason, unknown)) =
-                buffers_leg_failure(&opts.root, &pick.profile.profile_id)
-            {
-                if unknown {
-                    entry.status = "unknown".to_string();
-                } else {
-                    entry.status = "unavailable".to_string();
-                }
-                entry.reason = clip_n(&reason, 512);
-                entry.reason_code = BUFFERS_PROFILE_NOT_ADMITTED.to_string();
-                entry.remedy = clip_n(&remedy_for(BUFFERS_PROFILE_NOT_ADMITTED), 512);
-                out.caps.push(entry);
-                continue;
-            }
         }
         if cap == CAP_OBJECT_LIFETIMES {
             let (technology, topology) = lifetimes_required_binding(&pick.profile);
@@ -3737,7 +3663,7 @@ mod tests {
 
     #[test]
     fn doctor2_does_not_blame_the_kernel_for_the_request() {
-        use super::{BUFFERS_PROFILE_NOT_ADMITTED, DMA_PROFILE_NOT_ADMITTED};
+        use super::DMA_PROFILE_NOT_ADMITTED;
         // A profile of the user's that declares a path without all of its hooks.
         let tmp = TestDir::create("memveil-doctor-wrong").expect("scratch");
         let renamed = |id: &str| {
@@ -3748,8 +3674,7 @@ mod tests {
             path.to_str().expect("utf-8").to_string()
         };
         let page = "linux-x86-64-dma-page-coherent";
-        let events = "linux-7.0.14-x86-buffers-events-only";
-        let (wrong_dma, wrong_buffers) = (renamed(page), renamed(events));
+        let wrong_dma = renamed(page);
         // Mixed requests with a limited profile, then wrong profiles: the
         // kernel is not at fault in any of them.
         for (caps, profile, id, code) in [
@@ -3760,22 +3685,10 @@ mod tests {
                 DMA_PROFILE_NOT_ADMITTED,
             ),
             (
-                "shared-buffers,mapping-lifecycle",
-                events,
-                "mapping-lifecycle",
-                BUFFERS_PROFILE_NOT_ADMITTED,
-            ),
-            (
                 "dma-paths",
                 wrong_dma.as_str(),
                 "dma-paths",
                 DMA_PROFILE_NOT_ADMITTED,
-            ),
-            (
-                "shared-buffers",
-                wrong_buffers.as_str(),
-                "shared-buffers",
-                BUFFERS_PROFILE_NOT_ADMITTED,
             ),
         ] {
             let mut opts = doctor2_opts(
@@ -5496,7 +5409,6 @@ mod tests {
                 "ready-load-unchecked",
             ),
             (true, true, true, "host-interfaces", "ready-load-unchecked"),
-            (true, true, true, "shared-buffers", "ready-load-unchecked"),
             (
                 true,
                 true,
@@ -5521,7 +5433,7 @@ mod tests {
                 "ready-load-unchecked",
             ),
             (true, true, false, "host-interfaces", "ready-load-unchecked"),
-            (false, false, false, "shared-buffers", "unavailable"),
+            (false, false, false, "dma-paths", "unavailable"),
         ] {
             let ids = names.split(',').map(str::to_owned).collect::<Vec<_>>();
             assert_eq!(
@@ -6518,7 +6430,6 @@ mod tests {
                 "mapping-inventory",
                 "exposure-context",
                 "dma-paths",
-                "shared-buffers",
             ] {
                 let rep = assess_doctor(&doctor2_opts(
                     fx(root),

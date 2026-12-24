@@ -428,7 +428,6 @@ fn host_mixed_selections_refuse_atomically() {
         "host-interfaces,object-lifetimes",
         "host-interfaces,census",
         "host-interfaces,dma-paths",
-        "host-interfaces,shared-buffers",
         "host-interfaces,mapping-inventory",
         "host-interfaces,exposure-context",
     ] {

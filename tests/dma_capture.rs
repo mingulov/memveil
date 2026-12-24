@@ -9,7 +9,6 @@
 //! frozen miss cause. Coverage rows, objects, facts, and
 //! outer events persist in every shape.
 
-use memveil::capture::buffers::FixtureBuffers;
 use memveil::capture::collector::{
     ClockSource, Collector, CollectorConfig, GeomOut, KernelSource, MAP_TYPE_ARRAY,
     MAP_TYPE_RINGBUF, MissOut, PollOut, SignalSource, SnapOut, StatsOut,
@@ -477,11 +476,6 @@ fn run_dma_capture_clocked<K: KernelSource, C: ClockSource>(
         Vec::new(),
         vec![0u64; memveil::capture::lifetimes::LIFETIMES_NATIVE_COUNTERS],
     );
-    let mut buffers_idle = FixtureBuffers::new(
-        Vec::new(),
-        vec![0u64; memveil::capture::buffers::BUFFERS_NATIVE_COUNTERS],
-        Vec::new(),
-    );
     let mut signal = QuietSignal;
     let mut writer = LiveWriter::new();
     let result = collector.run_with_journal(
@@ -489,7 +483,6 @@ fn run_dma_capture_clocked<K: KernelSource, C: ClockSource>(
         &mut journal,
         &mut lifetimes,
         dma,
-        &mut buffers_idle,
         &mut *clock,
         &mut signal,
         &mut writer,
@@ -3240,18 +3233,12 @@ fn run_dma_capture_with_writer<K: KernelSource, C: ClockSource, W: WriterSource>
         Vec::new(),
         vec![0u64; memveil::capture::lifetimes::LIFETIMES_NATIVE_COUNTERS],
     );
-    let mut buffers_idle = FixtureBuffers::new(
-        Vec::new(),
-        vec![0u64; memveil::capture::buffers::BUFFERS_NATIVE_COUNTERS],
-        Vec::new(),
-    );
     let mut signal = QuietSignal;
     let result = collector.run_with_journal(
         kernel,
         &mut journal,
         &mut lifetimes,
         dma,
-        &mut buffers_idle,
         &mut *clock,
         &mut signal,
         writer,

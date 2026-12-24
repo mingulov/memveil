@@ -38,7 +38,7 @@ class FirstRunAcceptance(unittest.TestCase):
         self.assertIn('unknown', {q['outcome'] for q in doc['questions']})
         sources = {r['id']: r for r in doc['source_declarations']}
         self.assertEqual(sources['dma-virtio-paths']['declared_status'], 'available')
-        for name in ('conversion-requests', 'heap-dmabuf-objects', 'ghcb-exceptions',
+        for name in ('conversion-requests', 'ghcb-exceptions',
                      'tdx-conversions', 'tdx-ve-metadata', 'vmbus-channels'):
             self.assertEqual(sources[name]['declared_status'], 'not-recorded', name)
         for q in doc['questions']:

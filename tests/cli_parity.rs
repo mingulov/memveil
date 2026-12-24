@@ -833,7 +833,7 @@ Profiles come from the package this program is in, else from
 inside the program, never from the caller's working directory.
 Passive by default: no BPF load;
 --load-check checks attempt, lifecycle and copy objects without attaching.
-DMA, buffers, object-lifetimes, journal and host objects stay load-unchecked.
+DMA, object-lifetimes, journal and host objects stay load-unchecked.
 A ready census does not prove its optional direct-map traversal.
 conversion-journal selects only global wrapper requests/results.
 --profile selects the journal document and, like record,
@@ -1314,6 +1314,6 @@ fn doctor_usage_errors() {
     );
     assert_eq!(
         out.stderr,
-        b"memveil doctor: unknown capability: nope; valid capabilities: attempt-trace, mapping-lifecycle, copy-actual, conversion-journal, census, object-lifetimes, dma-paths, shared-buffers, host-interfaces, mapping-inventory, exposure-context, all\n"
+        b"memveil doctor: unknown capability: nope; valid capabilities: attempt-trace, mapping-lifecycle, copy-actual, conversion-journal, census, object-lifetimes, dma-paths, host-interfaces, mapping-inventory, exposure-context, all\n"
     );
 }

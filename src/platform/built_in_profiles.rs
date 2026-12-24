@@ -14,7 +14,6 @@ macro_rules! shipped {
 }
 
 shipped! {
-    "explicit/linux-7.0.14-x86-buffers-events-only.json",
     "explicit/linux-x86-64-dma-page-coherent.json",
     "exposure/catalog.json",
     "host-candidates/linux-7.0.14-x86-host-hyperv-snp-host.json",
@@ -31,7 +30,6 @@ shipped! {
     "journal-candidates/linux-7.0.14-x86-journal-provisional.json",
     "journal-candidates/linux-7.0.14-x86-journal-snp.json",
     "journal-candidates/linux-7.0.14-x86-journal-tdx.json",
-    "linux-7.0.14-x86-buffers-ordinary.json",
     "linux-7.0.14-x86-dma-ordinary.json",
     "linux-7.0.14-x86-lifetimes-hyperv-snp-host.json",
     "linux-7.0.14-x86-lifetimes-hyperv-snp-paravisor.json",

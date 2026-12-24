@@ -103,7 +103,6 @@ What was asked for:
 | `profile` | `doctor`: no profile fits the request | read the reason beside it |
 | `lifetimes_profile_not_admitted` | object lifetimes are not recorded here | read the reason; try without `--profile` |
 | `dma_profile_not_admitted` | DMA paths are not recorded here | read the reason; where only virtio or scatter/gather is the problem, add `--profile linux-x86-64-dma-page-coherent` |
-| `buffers_profile_not_admitted` | shared buffers are not recorded here | read the reason; try without `--profile` |
 | `journal_exercise_failed` | `--exercise-sev-guest` cannot run or saw nothing | leave the option out |
 | `workload-receipt-unavailable` | `--observe-after-ms` cannot be used here | pass the end signal on a stdin pipe; it does not work with the journal or host interfaces alone |
 | `no-space` | the file system of the output is full | make room, or name a directory on another file system |

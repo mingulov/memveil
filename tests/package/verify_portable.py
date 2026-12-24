@@ -94,13 +94,6 @@ def verify_synthetic_replays(cli, root, schema_version):
             and all(n in cap["rules"][0]["reason"] for n in ("8192", "4096")),
             "shipped byte cap did not identify retained overage")
 
-    buffers = "ordinary-buffers-synthetic"
-    bounce_scope(report(buffers, 4, 12, {("heap-dmabuf-objects", "result"): "12"}), None)
-    buffers_text = cli("report", "--format", "markdown", examples / buffers).stdout
-    require("1 confirmed allocation, 1 unresolved FD association, 2 successful mmaps, "
-            "1 importer map, 1 final release" in buffers_text,
-            "DMA-BUF summary lost distinct lifecycle observations")
-
     tdx = "tdx-interfaces"
     bounce_scope(report(tdx, 4, 5, {
         ("tdx-conversions", "request"): "2",
@@ -195,7 +188,7 @@ def verify(bundle, image):
         verify_synthetic_replays(cli, root, version)
     print(f"{image or 'local'}: {digest}; {len(files)} embedded objects; doctor={doctor['verdict']}; "
           "report=30 attempts; top=168 attempts and 688128 copy bytes; compare/policy refuse input without evidence; "
-          "sealed DMA, DMA-BUF, TDX, native policy and changed/quiet/missing controls verified")
+          "sealed DMA, TDX, native policy and changed/quiet/missing controls verified")
 
 
 def verify_hookless(bundle):

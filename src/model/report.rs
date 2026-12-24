@@ -140,20 +140,12 @@ pub struct Report {
     /// Exposure-fact records reduced from the event
     /// stream, bounded like the reader entry cap.
     pub exposure_facts: Vec<ExposureFact>,
-    /// Internal envelope witness aligned with `exposure_facts`. True
-    /// only for producer-declared observed/direct buffer or edge transitions
-    /// from the native hook role. Edge witnesses also bind the covering
-    /// profile. This is not emitted by renderers.
-    pub native_buffer_transition_witnesses: Vec<bool>,
     /// Internal envelope witness aligned with `exposure_facts`. True only
     /// for producer-declared observed/direct swap facts from the matching
     /// egress snapshot hook and profile. Not a serialized field.
     pub observed_swap_snapshot_witnesses: Vec<bool>,
     /// Fact records withheld past the report budget.
     pub exposure_facts_withheld: usize,
-    /// Omitted rows that might affect DMA-BUF turnover uniqueness, if
-    /// classified by the consuming analyzer. Not a serialized field.
-    pub turnover_candidates_withheld: Option<usize>,
     /// True when a policy evaluation ran for this report.
     pub has_policy_results: bool,
     /// Per-rule outcomes, sorted by rule id; empty unless evaluated.
@@ -203,10 +195,8 @@ impl Default for Report {
             has_exposure: false,
             exposure: SessionExposure::default(),
             exposure_facts: Vec::new(),
-            native_buffer_transition_witnesses: Vec::new(),
             observed_swap_snapshot_witnesses: Vec::new(),
             exposure_facts_withheld: 0,
-            turnover_candidates_withheld: None,
             has_policy_results: false,
             policy_results: Vec::new(),
             policy_overall: String::new(),

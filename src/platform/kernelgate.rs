@@ -391,10 +391,6 @@ pub fn remedy_for(code: &str) -> String {
         return "DMA paths are not measured here; the reason says why. Without --profile, memveil picks a profile itself. Where only virtio or scatter-gather is the problem, --capability dma-paths --profile linux-x86-64-dma-page-coherent records page mappings and coherent allocations alone"
             .to_string();
     }
-    if code == "buffers_profile_not_admitted" {
-        return "shared buffers are not recorded here; the reason says why. Without --profile, memveil picks a profile itself. Where only the buffer iterator is missing, the events alone can still be recorded, see docs/ordinary-io.md"
-            .to_string();
-    }
     String::new()
 }
 
@@ -913,7 +909,7 @@ mod tests {
     fn profile_codes_do_not_blame_the_kernel() {
         // They also stand for a wrong profile, a mixed request and a missing
         // program object.
-        for leg in ["lifetimes", "dma", "buffers"] {
+        for leg in ["lifetimes", "dma"] {
             let got = remedy_for(&format!("{leg}_profile_not_admitted"));
             let why = "the reason says why. Without --profile, memveil picks a profile itself";
             assert!(got.contains(why), "{got}");

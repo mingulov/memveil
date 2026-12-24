@@ -16,6 +16,8 @@ Recording:
 
 Removed:
 
+- The source `shared-buffers` (DMA-BUF lifetimes): its probes, profiles, example
+  and the question `dma-buf-handoff`.
 - The example scripts in `examples/ordinary-storage-io/`.
 - The targets for replay rate and recording overhead in `docs/performance.md`:
   nothing measured them.

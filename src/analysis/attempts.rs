@@ -21,15 +21,10 @@
 
 use std::collections::BTreeMap;
 
-use super::buffer_residency::withheld_fact_may_affect_turnover;
 use super::exposure_context::SOURCE_ID as EGRESS_CONTEXT_SOURCE;
 use super::mappings::MappingLevel;
 use crate::ENGINE_VERSION;
 use crate::analysis::gaps::{DmaShare, StreamGaps, known_loss, says_no_loss};
-use crate::capture::buffer_ledger::{
-    BF_FACT_BUFFER_TRANSITION, BF_FACT_EDGE_TRANSITION, BF_SOURCE, BF_TRACE_BACKEND,
-    BF_TRANSITIONS_HOOK,
-};
 use crate::capture::correlation::{empty_relation_under_loss, rollup_correlation};
 use crate::model::event::Event;
 use crate::model::exposure::ExposureFact;
@@ -423,10 +418,8 @@ pub struct AttemptAnalyzer {
     disagree_refs: Vec<String>,
     scope_elided: bool,
     facts: Vec<ExposureFact>,
-    native_buffer_transition_witnesses: Vec<bool>,
     observed_swap_snapshot_witnesses: Vec<bool>,
     facts_withheld: usize,
-    turnover_candidates_withheld: usize,
 }
 
 impl AttemptAnalyzer {
@@ -470,10 +463,8 @@ impl AttemptAnalyzer {
             detail_non_observed: false,
             disagree_text: String::new(),
             facts: Vec::new(),
-            native_buffer_transition_witnesses: Vec::new(),
             observed_swap_snapshot_witnesses: Vec::new(),
             facts_withheld: 0,
-            turnover_candidates_withheld: 0,
             disagree_extra: 0,
             disagree_refs: Vec::new(),
             scope_elided: false,
@@ -562,24 +553,6 @@ impl AttemptAnalyzer {
             // mirrors the reader entry cap; excess is
             // counted, never silently kept.
             if self.facts.len() < MAX_EXPOSURE_FACTS {
-                self.native_buffer_transition_witnesses.push(
-                    ev.has_fact
-                        && ev.fact.source_id == BF_SOURCE
-                        && (ev.fact.kind == BF_FACT_BUFFER_TRANSITION
-                            || ev.fact.kind == BF_FACT_EDGE_TRANSITION)
-                        && self.session.exposure.sources.iter().any(|source| {
-                            source.source_id == BF_SOURCE
-                                && source.address_namespace
-                                    == crate::capture::buffers::BUFFERS_NAMESPACE
-                                && source.profile_id == ev.source_profile_id
-                                && source.window_start_ns <= ev.fact.observed_start
-                                && ev.fact.observed_end < source.window_end_ns
-                        })
-                        && ev.source_measurement == "observed"
-                        && ev.source_correlation == "direct"
-                        && ev.source_hook == BF_TRANSITIONS_HOOK
-                        && ev.source_backend == BF_TRACE_BACKEND,
-                );
                 self.observed_swap_snapshot_witnesses.push(
                     ev.has_fact
                         && ev.fact.source_id == EGRESS_CONTEXT_SOURCE
@@ -596,9 +569,6 @@ impl AttemptAnalyzer {
                 self.facts.push(ev.fact.clone());
             } else {
                 self.facts_withheld += 1;
-                if withheld_fact_may_affect_turnover(ev.has_fact.then_some(&ev.fact)) {
-                    self.turnover_candidates_withheld += 1;
-                }
             }
         }
     }
@@ -1928,10 +1898,8 @@ impl AttemptAnalyzer {
         // records naturally fall past early horizons); the
         // withheld count stays visible, never silent.
         out.exposure_facts = self.facts.clone();
-        out.native_buffer_transition_witnesses = self.native_buffer_transition_witnesses.clone();
         out.observed_swap_snapshot_witnesses = self.observed_swap_snapshot_witnesses.clone();
         out.exposure_facts_withheld = self.facts_withheld;
-        out.turnover_candidates_withheld = Some(self.turnover_candidates_withheld);
         out
     }
 
@@ -3185,15 +3153,6 @@ mod tests {
         }
         let rep = a.finish(100, false, false).expect("finish");
         assert_eq!(rep.exposure_facts.len(), MAX_EXPOSURE_FACTS);
-        assert_eq!(
-            rep.native_buffer_transition_witnesses.len(),
-            MAX_EXPOSURE_FACTS
-        );
-        assert!(
-            rep.native_buffer_transition_witnesses
-                .iter()
-                .all(|bit| !bit)
-        );
         assert_eq!(
             rep.observed_swap_snapshot_witnesses.len(),
             MAX_EXPOSURE_FACTS
