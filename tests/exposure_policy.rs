@@ -670,24 +670,36 @@ fn json_parser_handles_values_and_escapes() {
 }
 
 #[test]
-fn large_non_ascii_document_parses_promptly() {
-    let document = format!("[\"{}\"]", "é".repeat(200_000));
-    assert!(document.len() < 1024 * 1024, "document fits the size cap");
-    let start = std::time::Instant::now();
-    let value = parse_json(&document).expect("large document parses");
-    let elapsed = start.elapsed();
-    let Json::Arr(items) = value else {
-        panic!("want array");
-    };
-    assert_eq!(items.len(), 1);
-    let Json::Str(text) = &items[0] else {
-        panic!("want string");
-    };
-    assert_eq!(text.chars().count(), 200_000);
-    assert!(
-        elapsed < std::time::Duration::from_secs(120),
-        "parse took {elapsed:?}, want milliseconds"
-    );
+fn a_non_ascii_document_twice_as_long_takes_twice_as_long() {
+    fn elapsed_for(count: usize) -> std::time::Duration {
+        let document = format!("[\"{}\"]", "é".repeat(count));
+        assert!(document.len() < 1024 * 1024, "document fits the size cap");
+        // Best of three runs, to smooth scheduling noise.
+        let mut best = std::time::Duration::MAX;
+        for _ in 0..3 {
+            let start = std::time::Instant::now();
+            let value = parse_json(&document).expect("large document parses");
+            best = best.min(start.elapsed());
+            let Json::Arr(items) = value else {
+                panic!("want array");
+            };
+            let [Json::Str(text)] = items.as_slice() else {
+                panic!("want one string");
+            };
+            assert_eq!(text.chars().count(), count);
+        }
+        best
+    }
+    // A busy machine can slow one pair; quadratic cost fails every pair.
+    let mut pairs = Vec::new();
+    for _ in 0..10 {
+        let (small, big) = (elapsed_for(200_000), elapsed_for(400_000));
+        if big < small * 3 {
+            return;
+        }
+        pairs.push((small, big));
+    }
+    panic!("doubled input must cost well under 3x, took {pairs:?}");
 }
 
 #[test]
