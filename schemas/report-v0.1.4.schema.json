@@ -31,6 +31,11 @@
       "type": "boolean",
       "description": "Must equal the analyzed session synthetic flag; provenance survives every export."
     },
+    "end_reason": {
+      "type": ["string", "null"],
+      "enum": ["checkpoint", "duration", "size_limit", "signal", "error", "unknown", null],
+      "description": "Why the recording ended. Null when it was not recorded."
+    },
     "engine_version": {
       "type": "string",
       "minLength": 1,
@@ -699,9 +704,9 @@
           ]
         },
         "loss_ratio_bps": {
-          "type": "string",
+          "type": ["string", "null"],
           "pattern": "^(0|[1-9][0-9]{0,3}|10000)$",
-          "description": "Canonical basis-points decimal string 0..10000: no sign, leading zeros, fraction, or exponent."
+          "description": "Canonical basis-points decimal string 0..10000: no sign, leading zeros, fraction, or exponent. Null when no loss is known and more can be hidden."
         },
         "delivered": {
           "$ref": "#/$defs/u64"

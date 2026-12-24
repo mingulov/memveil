@@ -183,6 +183,8 @@ The counter also stays taken while a task is preempted inside the
 program: calls of other tasks on that CPU are skipped until it runs
 again. For `mv_map_result`, which has no fallback, this was the
 cause of the skipped calls that were traced on 7.2 and 7.4.
+The report then says `at least` for the number and size of the mappings, with
+the number of skipped calls, and has no value for failed allocations.
 
 `mv_bounce_exit` recovers those copies. `mv_bounce` claims a
 slot in the kernel-private `mv_claims` table keyed by the

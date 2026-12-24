@@ -382,11 +382,11 @@ pub(crate) fn render(
         write!(out, concat!("{{\"schema_version\":\"1\",\"kind\":\"first-run-assessment\",",
             "\"capture\":{{\"integrity\":{},\"commitment\":{},\"coverage_verdict\":{},",
             "\"synthetic_declared\":{},\"provenance\":{},\"mode_declared\":{},\"detection_declared\":{},",
-            "\"attestation_declared\":{},\"external_appraisal\":\"not-assessed\",\"attestation_used\":false,\"window_ns\":{}}},",
+            "\"attestation_declared\":{},\"end_reason\":{},\"external_appraisal\":\"not-assessed\",\"attestation_used\":false,\"window_ns\":{}}},",
             "\"limitation\":{},\"trust_model\":{},\"workload_boundary\":{},\"journal\":{},\"source_declarations\":["),
             empty_null(&rep.integrity_status), empty_null(&rep.commitment_status), q(&rep.verdict.name),
             session.synthetic, q(provenance), q(&session.env_mode), q(&session.env_detection),
-            q(&session.env_attestation), bounds(Some((rep.window_start_ns, rep.window_end_ns))), q(LIMIT), q(TRUST), workload_json(workload), journal_json(session)).unwrap();
+            q(&session.env_attestation), empty_null(&rep.end_reason), bounds(Some((rep.window_start_ns, rep.window_end_ns))), q(LIMIT), q(TRUST), workload_json(workload), journal_json(session)).unwrap();
         optional_sources_json(&mut out, session);
         out.push_str("],\"questions\":[");
         for (i, row) in rows.iter().enumerate() {
@@ -439,6 +439,9 @@ pub(crate) fn render(
         let e = escape_text;
         writeln!(out, "MemVeil first-run assessment\nGuest declaration: {} ({}, synthetic={}; external appraisal not assessed). Report coverage: {}; event integrity: {}.\n{LIMIT}\n{TRUST}",
             e(&session.env_mode), provenance, session.synthetic, e(&rep.verdict.name), e(&rep.integrity_status)).unwrap();
+        if !rep.stopped_early.is_empty() {
+            writeln!(out, "End of the recording: {}.", e(&rep.stopped_early)).unwrap();
+        }
         if session.has_unverified_source() {
             writeln!(out, "{UNVERIFIED}").unwrap();
         }

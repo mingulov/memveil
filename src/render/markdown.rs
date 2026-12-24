@@ -421,6 +421,7 @@ pub fn render_markdown(rep: &Report, device_filter: &str) -> String {
         ));
         out.push_str(" | ");
         if m.has_value {
+            out.push_str(if m.at_least { "at least " } else { "" });
             out.push_str(&format_u64(m.value));
         } else {
             out.push_str("unavailable");
@@ -841,7 +842,7 @@ mod tests {
     fn render_markdown_verdict_header() {
         let rep = analyze_fixture("tests/fixtures/attempts");
         let doc = render_markdown(&rep, "");
-        assert!(doc.contains("- verdict: partial_unknown_loss (loss >=0.00%, 3 delivered)\n"));
+        assert!(doc.contains("- verdict: partial_unknown_loss (loss not known, 3 delivered)\n"));
     }
 
     #[test]

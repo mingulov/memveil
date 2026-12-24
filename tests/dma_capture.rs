@@ -1278,8 +1278,9 @@ fn dma_copy_then_outer_failure_retains_without_mapping() {
     // beside the failed outer result and the absent
     // mapping — not just the persisted lines above.
     let text = run_report(&out, &[]);
+    // This kernel never reads its miss counters, so the count is a floor.
     assert!(
-        text.contains("copy_original_to_bounce_bytes = 4096 bytes"),
+        text.contains("copy_original_to_bounce_bytes = at least 4096 bytes"),
         "replay measures the copy's effective bytes: {text}"
     );
     assert!(

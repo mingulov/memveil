@@ -19,6 +19,7 @@ use super::mappings::{MappingLevel, MappingTracker};
 use super::pools::PoolTracker;
 use super::regions::RegionTracker;
 use super::shared_total::private_pools;
+use crate::analysis::gaps::{Gaps, dma_results, note_end};
 use crate::capture::correlation::{detail_may_be_lost, rollup_correlation};
 use crate::model::event::Event;
 use crate::model::metric::Metric;
@@ -199,6 +200,8 @@ pub struct Analyzer {
     mappings: MappingTracker,
     pools: PoolTracker,
     regions: RegionTracker,
+    /// DMA calls among the events.
+    dma_operations: u64,
     session: Session,
 }
 
@@ -223,6 +226,7 @@ impl Analyzer {
             mappings,
             pools: PoolTracker::new(),
             regions,
+            dma_operations: 0,
             session,
         }
     }
@@ -235,6 +239,9 @@ impl Analyzer {
             .map_err(|e| EngineError::new(e.message))?;
         self.pools.consume(ev);
         self.regions.consume(ev);
+        if ev.kind == "exposure_fact" && ev.fact.kind == "dma-operation" {
+            self.dma_operations += 1;
+        }
         Ok(())
     }
 
@@ -423,6 +430,19 @@ impl Analyzer {
                     .to_string(),
                 ..Default::default()
             });
+        }
+        // A prefix is still running: only the end has final counters.
+        let gaps = Gaps::of(
+            &self.session,
+            u64::try_from(rep.verdict.known_lost).unwrap_or(u64::MAX),
+            self.dma_operations,
+            strict || self.session.finalized,
+        );
+        gaps.mark(&mut rep.metrics);
+        rep.dma_sample = gaps.dma_sample();
+        if strict {
+            rep.dma_results = dma_results(&self.session);
+            note_end(&self.session, &mut rep);
         }
         let mut withheld_rows = 0;
         if rep.metrics.len() > MAX_REPORT_METRICS {

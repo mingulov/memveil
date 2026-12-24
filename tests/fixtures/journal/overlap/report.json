@@ -67,7 +67,7 @@
   },
   "verdict": {
     "name": "partial_unknown_loss",
-    "loss_ratio_bps": "0",
+    "loss_ratio_bps": null,
     "delivered": "2"
   },
   "metrics": [],

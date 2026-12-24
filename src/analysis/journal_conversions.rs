@@ -16,6 +16,7 @@ use super::journal_findings::journal_findings;
 use super::journal_regions::JournalRegions;
 use super::journal_timing::JournalTiming;
 use crate::ENGINE_VERSION;
+use crate::analysis::gaps::note_end;
 use crate::model::event::Event;
 use crate::model::journal_session::JournalSession;
 use crate::model::report::{
@@ -475,13 +476,8 @@ impl JournalAnalyzer {
         // The finding reads the same detail channel the block shows.
         let mut shown = self.session.clone();
         shown.q_detail = out.q_detail.clone();
-        let (findings, findings_truncated) = journal_findings(
-            &self.failed_refs,
-            self.failures,
-            &shown,
-            &out.verdict.name,
-            out.verdict.loss_ratio_bps,
-        );
+        let (findings, findings_truncated) =
+            journal_findings(&self.failed_refs, self.failures, &shown, &out.verdict);
         out.findings = findings;
         let request_only = if self.session.synthetic {
             JOURNAL_SYNTHETIC_LIMITATION
@@ -502,6 +498,9 @@ impl JournalAnalyzer {
                 "Failure evidence truncated: {kept} of {} failure references shown; journal.failures carries the exact count.",
                 self.failures
             ));
+        }
+        if whole {
+            note_end(&self.session, &mut out);
         }
         JournalReport {
             report: out,

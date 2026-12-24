@@ -391,7 +391,7 @@ def validate_report(report, evidence):
     delivered = int(evidence['journal']['requests']) + int(evidence['journal']['unmatched_exits'])
     dropped = sum(int(counters[key] or 0) for key in ('ring_drops', 'invalid_records'))
     ratio = dropped * 10000 // (dropped + delivered) if dropped + delivered else 0
-    need(report['verdict'] == dict(name='partial_unknown_loss', loss_ratio_bps=str(ratio), delivered=str(delivered)),
+    need(report['verdict'] == dict(name='partial_unknown_loss', loss_ratio_bps=str(ratio) if dropped else None, delivered=str(delivered)),
          'report verdict for journal-only evidence with unavailable baseline/terminal')
     findings = report['findings']
     incomplete = session['capture']['finalized'] and detail['status'] != 'complete_for_scope'

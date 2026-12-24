@@ -35,7 +35,7 @@ use crate::model::exposure::ExposureFact;
 use crate::model::metric::{Finding, Metric};
 use crate::model::report::{
     LIFECYCLE_LOWER_BOUND_LABEL, Report, ReportCap, ReportEnv, detail_loss_is_lower_bound,
-    incomplete_finding_severity, terminal_loss_leg, verdict_for_counts,
+    incomplete_finding_severity, known_detail_loss, terminal_loss_leg, verdict_for_counts,
 };
 use crate::model::session::{Capability, Channel, Session, truncate_codepoints};
 use crate::model::validate::{checked_add, format_u64};
@@ -1852,10 +1852,19 @@ impl AttemptAnalyzer {
         // channels, so a bounce-only denominator would
         // overstate it.
         out.detail_delivered = self.detail_total as u64;
+        // Without an exact count what is known stays a lower bound. A
+        // prefix cannot place the loss of the whole recording.
+        let detail_lost = if out.q_detail.has_loss_count {
+            out.q_detail.loss_count
+        } else if whole && !partial {
+            known_detail_loss(&self.session).max(self.detail_lost)
+        } else {
+            self.detail_lost
+        };
         out.verdict = verdict_for_counts(
             !out.counter_disagreement,
             out.q_detail.has_loss_count,
-            out.q_detail.loss_count,
+            detail_lost,
             out.q_detail.status != "complete_for_scope",
             term.0,
             term.1,
@@ -1930,10 +1939,7 @@ impl AttemptAnalyzer {
             }
             out.findings.push(Finding {
                 code: "CAPTURE_INCOMPLETE".to_string(),
-                severity: incomplete_finding_severity(
-                    &out.verdict.name,
-                    out.verdict.loss_ratio_bps,
-                ),
+                severity: incomplete_finding_severity(&out.verdict),
                 explanation: expl,
                 evidence_refs: refs,
                 scope: window,
