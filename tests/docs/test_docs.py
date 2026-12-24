@@ -313,14 +313,20 @@ VERSION_LOCK_CRATES = (
 
 
 # Where the source makes a refusal code: a family prefix, a code
-# field, or a named reason constant.
+# field, a named reason constant, or the code argument of the two
+# refusal helpers. Not seen: a new code outside the families that
+# reaches the user another way, such as through a variable, another
+# function, or a constant whose name has another ending.
 CODE_PATTERNS = (
     r'"((?:btf|hook|layout|signature|ftrace|tracefs|load|lockdown)'
     r'-[a-z]+(?:-[a-z]+)*|no-bpf-[a-z]+|memcg-headroom'
     r'|verifier-rejected|object-missing)"',
     r'(?:refusal_code|reason_code|code)\s*[:=]\s*"([a-z_-]+)"',
-    r'const [A-Z_]+(?:NOT_ADMITTED|NOT_BOUND|NOT_USABLE|FAILED): '
+    r'const [A-Z_]+(?:NOT_ADMITTED|NOT_BOUND|NOT_USABLE|FAILED|REFUSED): '
     r'&str =\s*"([a-z]+(?:_[a-z]+)+)"',
+    # The reason may hold commas and semicolons inside its strings.
+    r'\b(?:refuse_scan_code|live_refuse_code)\('
+    r'(?:"(?:[^"\\]|\\.)*"|[^";])*?,\s*"([a-z_-]+)",?\s*\)',
 )
 # Matches that are never printed as a refusal: only a remedy table
 # names the first, the others are an option, a status and a test value.
