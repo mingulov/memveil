@@ -111,12 +111,11 @@ fn live_sweep_is_complete_and_matches_the_witness() {
         let at = &record.outcome;
         let mapped = at.counts.slots_4k + at.counts.leaves_2m * 512 + at.counts.leaves_1g * 262_144;
         println!(
-            "vm-sweep: levels={levels} mapped={mapped} 2m={} 1g={} marked={} unmapped={} calls={} wall_ms={} witness={before:?}..{after:?} {notes:?}",
+            "vm-sweep: levels={levels} mapped={mapped} 2m={} 1g={} marked={} unmapped={} wall_ms={} witness={before:?}..{after:?} {notes:?}",
             at.counts.leaves_2m,
             at.counts.leaves_1g,
             at.counts.enc_marked,
             at.counts.unmapped,
-            backend.calls(),
             at.wall_ms,
         );
         assert!(at.complete, "{notes:?}");

@@ -364,7 +364,6 @@ Refusal reasons:
 | `attempt-trace-required` | An ordinary channel without the attempt base |
 | `invalid-device` | An empty or overlong device filter |
 | `device-hides-global-evidence` | A device filter with a journal selection |
-| `no-record-channel` | A comparison that selects `conversion-journal` |
 | `invalid-capture` | A comparison side that failed validation |
 | `no-requested-metrics` | A comparison with no requested rows |
 | `duplicate-metric` | A comparison naming one metric twice |

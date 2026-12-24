@@ -1363,8 +1363,6 @@ pub struct NativeTraversal {
     evidence: Vec<String>,
     /// Fault notes folded past the kept prefix.
     folded_faults: u64,
-    /// Probe calls of the last sweep.
-    calls: u64,
     /// The probe of the last sweep, loaded until the next one: unloading
     /// changes the direct map, and a caller may compare the counts with it.
     held: Option<aya::Ebpf>,
@@ -1383,15 +1381,8 @@ impl NativeTraversal {
             elf,
             evidence: Vec::new(),
             folded_faults: 0,
-            calls: 0,
             held: None,
         }
-    }
-
-    /// Probe calls of the last sweep.
-    #[allow(dead_code)] // only tests ask
-    pub fn calls(&self) -> u64 {
-        self.calls
     }
 
     /// Queue one note; chunk-fault notes fold past the kept
@@ -1626,7 +1617,6 @@ struct AyaProbe<'a> {
     bpf: &'a mut aya::Ebpf,
     stop: &'a mut dyn FnMut() -> bool,
     started: std::time::Instant,
-    calls: u64,
 }
 
 impl SweepProbe for AyaProbe<'_> {
@@ -1640,7 +1630,6 @@ impl SweepProbe for AyaProbe<'_> {
         write_config(self.bpf, cfg)
     }
     fn run(&mut self) -> Option<u32> {
-        self.calls += 1;
         run_chunk(self.bpf, &[0u8; 64]).ok()
     }
     fn elapsed(&mut self) -> std::time::Duration {
@@ -1718,7 +1707,6 @@ impl TraversalBackend for NativeTraversal {
     fn sweep(&mut self, plan: &SweepPlan, stopped: &mut dyn FnMut() -> bool) -> TraversalOutcome {
         use aya::EbpfLoader;
         let started = std::time::Instant::now();
-        self.calls = 0;
         self.held = None;
         let Some(elf) = self.elf else {
             return self.refused(
@@ -1803,10 +1791,8 @@ impl TraversalBackend for NativeTraversal {
             bpf: &mut bpf,
             stop: stopped,
             started,
-            calls: 0,
         };
         let outcome = drive_sweep(plan, &mut probe, &mut |detail| self.note(detail));
-        self.calls = probe.calls;
         self.held = Some(bpf);
         outcome.unwrap_or_else(|detail| self.refused(plan, detail))
     }

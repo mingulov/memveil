@@ -1170,8 +1170,6 @@ pub(crate) fn rollup_correlation(
     out
 }
 
-impl CorrelationRegistry {}
-
 #[cfg(test)]
 impl CorrelationRegistry {
     /// Correlation quality aggregate: paired scope or causes.

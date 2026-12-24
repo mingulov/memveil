@@ -6,10 +6,8 @@
 
 use memveil::analysis::exposure_quality::{RuleOutcome, evaluate_all, rule_outcome_with_facts};
 use memveil::capture::exposure_records::{
-    EvidenceKey, RequiredSourceEvidence, SNAPSHOT_MAX_LINE_BYTES, SealedEvidenceKey,
-    check_evidence_keys, normalize_record, sealed_evidence_keys, snapshot_bundle_data,
-    snapshot_facts, snapshot_objects, snapshot_scope_inputs, snapshot_source_evidence,
-    snapshot_terminal_status, verify_sealed_snapshot,
+    EvidenceKey, RequiredSourceEvidence, SNAPSHOT_MAX_LINE_BYTES, check_evidence_keys,
+    snapshot_bundle_data, snapshot_scope_inputs, snapshot_source_evidence, verify_sealed_snapshot,
 };
 use memveil::model::encode::canonical_commitment;
 use memveil::model::exposure::{
@@ -230,21 +228,17 @@ fn keys_of(facts: &[ExposureFact]) -> Vec<EvidenceKey<'_>> {
         .collect()
 }
 
-fn borrowed(keys: &[SealedEvidenceKey]) -> Vec<EvidenceKey<'_>> {
-    keys.iter()
-        .map(|key| EvidenceKey {
-            evidence_id: key.evidence_id.as_str(),
-            source_id: key.source_id.as_str(),
-            epoch: key.epoch,
-        })
-        .collect()
+fn terminal_status(snapshot: &str) -> String {
+    snapshot_scope_inputs(snapshot)
+        .expect("snapshot carries scope")
+        .terminal_status
 }
 
 #[test]
 fn unsealed_snapshot_cannot_satisfy_rule() {
     let sealed = verify_sealed_snapshot(SEALED).expect("positive control seals");
     assert!(sealed.verified());
-    let terminal = snapshot_terminal_status(SEALED).expect("control carries terminal");
+    let terminal = terminal_status(SEALED);
     assert_eq!(terminal, "complete_for_scope");
     assert_eq!(seal_verdict(SEALED), RuleOutcome::Satisfied);
 
@@ -282,9 +276,9 @@ fn duplicate_source_and_cross_epoch_evidence_rejected() {
 
     let control = verify_sealed_snapshot(SEALED).expect("positive control seals");
     assert!(control.verified());
-    let owned = sealed_evidence_keys(SEALED).expect("control replays");
+    let owned = snapshot_bundle_data(SEALED).expect("control replays").facts;
     assert!(!owned.is_empty(), "control carries fact identities");
-    check_evidence_keys(&borrowed(&owned)).unwrap();
+    check_evidence_keys(&keys_of(&owned)).unwrap();
 
     for (name, snapshot, what) in [
         ("duplicate", DUPLICATE, "evidence_id"),
@@ -295,9 +289,11 @@ fn duplicate_source_and_cross_epoch_evidence_rejected() {
         let outcome = seal_verdict(snapshot);
         assert_eq!(outcome, RuleOutcome::Inconclusive, "{name} verdict");
         assert_ne!(outcome, RuleOutcome::Satisfied, "{name} never satisfies");
-        let owned = sealed_evidence_keys(snapshot).expect("tainted replays");
+        let owned = snapshot_bundle_data(snapshot)
+            .expect("tainted replays")
+            .facts;
         assert!(owned.len() >= 2, "{name} carries two identities");
-        let err = check_evidence_keys(&borrowed(&owned)).unwrap_err();
+        let err = check_evidence_keys(&keys_of(&owned)).unwrap_err();
         assert_eq!(err.what, what);
     }
 }
@@ -310,7 +306,7 @@ fn foreign_session_and_malformed_facts_cannot_verify() {
     ] {
         let report = verify_sealed_snapshot(snapshot).expect("tainted parses");
         assert!(!report.verified(), "{name} evidence cannot verify");
-        let terminal = snapshot_terminal_status(snapshot).expect("tainted carries terminal");
+        let terminal = terminal_status(snapshot);
         assert_eq!(terminal, "complete_for_scope", "{name} stays settled");
         let outcome = seal_verdict(snapshot);
         assert_eq!(outcome, RuleOutcome::Inconclusive, "{name} verdict");
@@ -326,7 +322,7 @@ fn unknown_fact_enums_cannot_verify() {
     ] {
         let report = verify_sealed_snapshot(snapshot).expect("tainted parses");
         assert!(!report.verified(), "{name} evidence cannot verify");
-        let terminal = snapshot_terminal_status(snapshot).expect("tainted carries terminal");
+        let terminal = terminal_status(snapshot);
         assert_eq!(terminal, "complete_for_scope", "{name} stays settled");
         let outcome = seal_verdict(snapshot);
         assert_eq!(outcome, RuleOutcome::Inconclusive, "{name} verdict");
@@ -349,10 +345,10 @@ fn unknown_fact_enums_cannot_verify() {
 
 #[test]
 fn required_sources_need_matching_sealed_facts() {
-    let owned = sealed_evidence_keys(SEALED).expect("control replays");
+    let owned = snapshot_bundle_data(SEALED).expect("control replays").facts;
     let sources: Vec<&str> = owned.iter().map(|key| key.source_id.as_str()).collect();
     assert!(sources.iter().all(|source| *source == "sharing-census"));
-    let terminal = snapshot_terminal_status(SEALED).expect("control carries terminal");
+    let terminal = terminal_status(SEALED);
     let outcome = rule_outcome_with_facts(
         true,
         &terminal,
@@ -385,11 +381,13 @@ fn required_sources_need_matching_sealed_facts() {
 /// Snapshots that refuse replay carry no covering facts; the seal
 /// gate already failed them, so an empty source list is exact.
 fn replayed_sources(snapshot: &str) -> Vec<String> {
-    sealed_evidence_keys(snapshot)
-        .map(|keys| {
-            keys.iter()
-                .map(|key| key.source_id.clone())
-                .collect::<Vec<_>>()
+    snapshot_bundle_data(snapshot)
+        .map(|bundle| {
+            bundle
+                .facts
+                .into_iter()
+                .map(|fact| fact.source_id)
+                .collect()
         })
         .unwrap_or_default()
 }
@@ -405,9 +403,6 @@ fn seal_verdict(snapshot: &str) -> RuleOutcome {
     let terminal = scope.terminal_status.clone();
     let owned = replayed_sources(snapshot);
     let sources: Vec<&str> = owned.iter().map(String::as_str).collect();
-    // The batch scope read above already carries every source;
-    // no second single-shot read is needed (their equality is
-    // pinned by the shared-core test).
     let evidence = scope
         .sources
         .iter()
@@ -595,13 +590,13 @@ fn unknown_coverage_fields_cannot_satisfy() {
 fn missing_terminal_evidence_is_partial() {
     let settled = verify_sealed_snapshot(SEALED).expect("positive control seals");
     assert!(settled.verified());
-    let terminal = snapshot_terminal_status(SEALED).expect("control carries terminal");
+    let terminal = terminal_status(SEALED);
     assert_eq!(terminal, "complete_for_scope");
     assert_eq!(seal_verdict(SEALED), RuleOutcome::Satisfied);
 
     let unsettled = verify_sealed_snapshot(MISSING_TERMINAL).expect("partial parses");
     assert!(unsettled.verified(), "partial evidence still seals");
-    let terminal = snapshot_terminal_status(MISSING_TERMINAL).expect("partial carries terminal");
+    let terminal = terminal_status(MISSING_TERMINAL);
     assert_ne!(terminal, "complete_for_scope");
     let outcome = seal_verdict(MISSING_TERMINAL);
     assert_eq!(outcome, RuleOutcome::Partial);
@@ -610,20 +605,17 @@ fn missing_terminal_evidence_is_partial() {
 
 #[test]
 fn terminal_loss_shape_refuses_bogus_counts() {
-    // A malformed terminal loss count refuses at both the
-    // single-shot and batch readers: settlement never reads
-    // through a loss it cannot parse.
+    // A malformed terminal loss count refuses: settlement never
+    // reads through a loss it cannot parse.
     let needle = "\"terminal\": {\n        \"status\": \"complete_for_scope\",\n        \"loss_count\": \"0\",";
     assert_eq!(SEALED.matches(needle).count(), 1, "needle anchors terminal");
     let bogus = SEALED.replace(
         needle,
         "\"terminal\": {\n        \"status\": \"complete_for_scope\",\n        \"loss_count\": \"bogus\",",
     );
-    let err = snapshot_terminal_status(&bogus).expect_err("bogus loss refuses");
+    let err = snapshot_scope_inputs(&bogus).expect_err("bogus loss refuses");
     assert_eq!(err.what, "terminal");
     assert!(err.message.contains("loss count"), "{}", err.message);
-    let err = snapshot_scope_inputs(&bogus).expect_err("batch refuses too");
-    assert_eq!(err.what, "terminal");
 }
 
 #[test]
@@ -633,10 +625,7 @@ fn unfinalized_stream_seals_but_carries_open_capture() {
     // terminal next to the open capture instead of settling.
     let report = verify_sealed_snapshot(UNFINALIZED_STREAM).expect("unfinalized parses");
     assert!(report.verified(), "open capture still seals");
-    assert_eq!(
-        snapshot_terminal_status(UNFINALIZED_STREAM).expect("terminal reads"),
-        "complete_for_scope"
-    );
+    assert_eq!(terminal_status(UNFINALIZED_STREAM), "complete_for_scope");
     let inputs = snapshot_scope_inputs(UNFINALIZED_STREAM).expect("batch reads");
     assert!(!inputs.finalized);
     assert!(is_exposure_version(&inputs.session_version));
@@ -705,36 +694,12 @@ fn lone_surrogate_line_fails_the_seal() {
 }
 
 #[test]
-fn normalize_pins_the_depth_boundary() {
-    // Paired with the oracle's strict-parsing boundary pins:
-    // 64 nesting levels parse (failing later on shape), 65
-    // refuse on depth. Empty and scalar forms both pin, so the
-    // exact counting is observable on each side.
-    for (opens, closes, label) in [
-        ("[".repeat(64), "]".repeat(64), "empty innermost at 64"),
-        ("[".repeat(63) + "0", "]".repeat(63), "scalar at 64"),
-    ] {
-        let text = format!("{{\"a\":{opens}{closes}}}");
-        let err = normalize_record(&text).expect_err("shape, not depth");
-        assert_eq!(err.message, "unknown record shape", "{label}");
-    }
-    for (opens, closes, label) in [
-        ("[".repeat(65), "]".repeat(65), "empty innermost at 65"),
-        ("[".repeat(64) + "0", "]".repeat(64), "scalar at 65"),
-    ] {
-        let text = format!("{{\"a\":{opens}{closes}}}");
-        let err = normalize_record(&text).expect_err("depth refuses");
-        assert_eq!(err.message, "too deep", "{label}");
-    }
-}
-
-#[test]
 fn deep_line_fails_the_seal() {
     // Mirrors the oracle twin: the envelope is
     // otherwise well-formed (valid kind and sequence), so depth
     // is the refusal under test. (Content would fail next if
-    // the limit were lifted; the exact boundary pins live in
-    // normalize_pins_the_depth_boundary instead.)
+    // the limit were lifted; a unit test of the reader pins the
+    // exact boundary.)
     let base = control_line0();
     let start = base.find("\"data\":{").expect("data block") + "\"data\":".len();
     let deep = format!(
@@ -742,10 +707,6 @@ fn deep_line_fails_the_seal() {
         &base[..start],
         "[".repeat(65) + &"]".repeat(65)
     );
-    // Depth is the operative refusal, not a mangled splice:
-    // the line parses nowhere past the nesting limit.
-    let err = normalize_record(&deep).expect_err("depth refuses");
-    assert_eq!(err.message, "too deep");
     let report =
         verify_sealed_snapshot(&resealed_line0(&format!("{deep}\n"))).expect("snapshot parses");
     assert!(!report.verified(), "deep line must fail the seal");
@@ -1062,21 +1023,6 @@ fn record_shapes_validate_frozen_fields() {
 }
 
 #[test]
-fn canonical_encoding_round_trips_exactly() {
-    let canonical = include_str!("exposure/fixtures/contracts/replay_canonical.json");
-    let shuffled = include_str!("exposure/fixtures/contracts/replay_shuffled.json");
-    let first = normalize_record(canonical).unwrap();
-    assert_eq!(first, canonical.trim_end());
-    let second = normalize_record(shuffled).unwrap();
-    assert_eq!(second, canonical.trim_end());
-    assert_eq!(
-        normalize_record(&first).unwrap(),
-        first,
-        "normalization is idempotent"
-    );
-}
-
-#[test]
 fn snapshot_path_refuses_unknown_and_non_object_integrity() {
     let bogus = SEALED.replacen(
         "\"integrity\": {",
@@ -1230,13 +1176,18 @@ fn quality_channels_stay_independent() {
 
 #[test]
 fn snapshot_readers_replay_verified_records() {
-    let facts = snapshot_facts(SEALED).expect("facts replay");
+    let bundle = snapshot_bundle_data(SEALED).expect("bundle reads");
+    assert_eq!(
+        bundle.inputs,
+        snapshot_scope_inputs(SEALED).expect("scope reads")
+    );
+    let facts = bundle.facts;
     assert_eq!(facts.len(), 2);
     assert!(facts.iter().all(|fact| fact.source_id == "sharing-census"));
     for fact in &facts {
         fact.validate().expect("replayed fact validates");
     }
-    let objects = snapshot_objects(SEALED).expect("objects replay");
+    let objects = bundle.objects;
     assert_eq!(objects.len(), 1);
     assert_eq!(objects[0].object_token, "tok-1");
     assert_eq!(objects[0].generation, 1);
@@ -1246,10 +1197,7 @@ fn snapshot_readers_replay_verified_records() {
 fn snapshot_scope_inputs_match_single_shot_readers() {
     let batch = snapshot_scope_inputs(SEALED).expect("batch reads");
     assert_eq!(batch.session_id, "exposure-sealed-1");
-    assert_eq!(
-        batch.terminal_status,
-        snapshot_terminal_status(SEALED).expect("terminal reads")
-    );
+    assert_eq!(batch.terminal_status, "complete_for_scope");
     assert_eq!(batch.platforms, vec!["ordinary-linux".to_string()]);
     assert_eq!(
         batch.source_profiles,
@@ -1265,20 +1213,4 @@ fn snapshot_scope_inputs_match_single_shot_readers() {
             &snapshot_source_evidence(SEALED, id).expect("source reads")
         );
     }
-}
-
-#[test]
-fn snapshot_bundle_data_matches_single_shot_readers() {
-    // The combined read parses once but yields exactly what the
-    // three single-shot readers yield on their own parses.
-    let bundle = snapshot_bundle_data(SEALED).expect("bundle reads");
-    assert_eq!(
-        bundle.inputs,
-        snapshot_scope_inputs(SEALED).expect("scope reads")
-    );
-    assert_eq!(bundle.facts, snapshot_facts(SEALED).expect("facts read"));
-    assert_eq!(
-        bundle.objects,
-        snapshot_objects(SEALED).expect("objects read")
-    );
 }
