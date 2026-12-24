@@ -60,8 +60,8 @@ recording's directory lists the workload.
 ## Set a limit on the JSON report
 
 `memveil report --format json` prints one document, and `jq -e` turns a
-limit on it into an exit status: 0 within the limit, 1 over it or not
-answerable. Put your recording in place of `DIR` and choose your own number.
+limit on it into an exit status: 0 within the limit, any other over it or
+not answerable. Put your recording in place of `DIR` and choose your own number.
 
 At most 1 MiB copied into the bounce pool, for the whole guest:
 
@@ -72,12 +72,14 @@ At most 1 MiB copied into the bounce pool, for the whole guest:
 At most 9 retained records of one source, here `dma-virtio-paths`:
 
 ```sh
-./bin/memveil report --format json DIR | jq -e '.observations as $o | any($o.sources[]?; .source_id == "dma-virtio-paths" and .status == "available") and ([$o.fact_counts[] | select(.source_id == "dma-virtio-paths") | .retained | tonumber] | add // 0) <= 9'
+./bin/memveil report --format json DIR | jq -e '.observations as $o | $o.withheld_facts == "0" and any($o.sources[]?; .source_id == "dma-virtio-paths" and .status == "available") and ([$o.fact_counts[] | select(.source_id == "dma-virtio-paths") | .retained | tonumber] | add // 0) <= 9'
 ```
 
-Both numbers count what the recording retained. Exit 1 over the limit
-stands. Exit 0 says no more than that: when the report's verdict is
-`partial`, work that was not recorded can be above the limit. The pipe
+A report counts the first 4,096 records of all sources together; with more
+of them the second line does not pass. Both numbers count what the
+recording retained. A number over the limit stands. Exit 0 says no more than
+that: when the report's verdict is `partial`, work that was not recorded can
+be above the limit. The pipe
 hides the exit status of `memveil` itself.
 
 ## Collect on an authorized ordinary guest

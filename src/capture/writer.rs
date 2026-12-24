@@ -2405,6 +2405,9 @@ mod tests {
         let err = super::require_private_empty_dir(fd).unwrap_err();
         close_fd(fd);
         assert_eq!(err.kind, "not usable");
+        let words = "the new directory belongs to another user, as on a network share; \
+                     name a directory on a local disk with --output";
+        assert_eq!(err.message, words);
     }
 
     #[test]

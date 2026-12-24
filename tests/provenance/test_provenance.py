@@ -294,12 +294,6 @@ def piped_shell_in_workflow(text):
     return re.search(r"\|\s*(bash|sh)(\s|$|;|&)", scripts)
 
 
-def runner_is_known(workflow, runner):
-    if workflow == "portable.yml":
-        return runner == "ubuntu-24.04"
-    return runner in ("ubuntu-26.04", "[self-hosted, Linux, X64]")
-
-
 def yaml_entries(text):
     """(line number, indent, key, value) of each mapping entry.
 
@@ -485,11 +479,11 @@ def command_fault(words):
     return ""
 
 
-def workflow_faults(text):
+def workflow_faults(text, has_jobs=True):
     """What lets a job hang, or fail for a server's short fault."""
     faults = []
     jobs = workflow_jobs(text)
-    if not jobs:
+    if has_jobs and not jobs:
         faults.append("no jobs found")
     for name, keys in jobs.items():
         # GitHub allows no time limit on a call of another workflow.
@@ -523,10 +517,6 @@ def run_selftest():
           bool(piped_shell_in_workflow("run: tool | bash -s\n")))
     check("multiline-piped-shell-fails",
           bool(piped_shell_in_workflow("run: |\n  tool |\n    sh -s\n")))
-    check("portable-only-reviewed-runner",
-          runner_is_known("portable.yml", "ubuntu-24.04")
-          and not runner_is_known("portable.yml", "[self-hosted, Linux, X64]")
-          and not runner_is_known("release.yml", "ubuntu-24.04"))
     curl = "curl -fsS --retry 5 --connect-timeout 30 --max-time 300"
     good = ("on: push\ndefaults:\n  run:\n    shell: bash\n"
             "jobs:\n  one:\n    runs-on: x\n    timeout-minutes: 5\n"
@@ -749,22 +739,26 @@ def main(argv):
         ROOT, ".github", "workflows", "*.y*ml")))
     check("ci-workflows-present", len(workflows) >= 1,
           "found %d" % len(workflows))
+    # Steps that the workflows share; they have no jobs of their own.
+    actions = sorted(glob.glob(os.path.join(
+        ROOT, ".github", "actions", "*", "action.yml")))
     uses_pattern = re.compile(
         r"^\s*(?:-\s*)?uses:\s*(\S+)(?:\s+#\s*(.*?))?\s*$")
     ref_pattern = re.compile(r"^[\w.-]+/[\w.-]+@[0-9a-f]{40}$")
     tag_pattern = re.compile(r"^v\d+\.\d+\.\d+$")
-    for path in workflows:
-        base = os.path.basename(path)
+    for path in workflows + actions:
+        base = os.path.relpath(path, os.path.join(ROOT, ".github"))
         with open(path) as handle:
             text = handle.read()
         refs = []
         for lineno, line in enumerate(text.splitlines(), 1):
             match = uses_pattern.match(line)
-            if match:
+            # A shared step comes from the same commit.
+            if match and not match.group(1).startswith("./.github/actions/"):
                 refs.append((lineno, match.group(1),
                              (match.group(2) or "").strip()))
         check("ci-actions-pinned-%s" % base,
-              len(refs) >= 1
+              (refs or path in actions)
               and all(ref_pattern.match(ref) for _, ref, _ in refs)
               and all(tag_pattern.match(tag) for _, _, tag in refs),
               "; ".join("line %d: %s%s" % (lineno, ref,
@@ -778,10 +772,10 @@ def main(argv):
         runners = re.findall(r"^\s*runs-on:\s*(.+?)\s*$",
                              text, re.M)
         check("ci-runners-known-%s" % base,
-              len(runners) >= 1
-              and all(runner_is_known(base, run) for run in runners),
+              (runners or path in actions)
+              and set(runners) <= {"ubuntu-26.04"},
               "; ".join(runners)[:120])
-        faults = workflow_faults(text)
+        faults = workflow_faults(text, has_jobs=path in workflows)
         check("ci-jobs-guarded-%s" % base, not faults,
               "; ".join(faults[:5]))
 

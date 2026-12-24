@@ -59,10 +59,7 @@ schema version, and the event digest itself (chaining
 event bytes to metadata). Any committed-metadata change with fixed
 event bytes fails verification. A file without one was changed, or
 MemVeil did not write it, and is refused.
-Exposure evaluation binds replayed records to the
-snapshot's own capture id, requires the exposure session
-version, and derives sealed, settled and usability bits
-from the same bytes. The seal is unkeyed consistency
+The seal is unkeyed consistency
 evidence, not authenticity: none of this authenticates a
 capture against an actor who rewrites stream, session,
 and both digests together.
@@ -75,7 +72,7 @@ and end reason, recorded environment mode and detection labels,
 product version, filter state, the conversion capability descriptor,
 baseline completeness and quality, aggregate and
 correlation quality, and the typed workload boundary. Checkpoint recovery does not claim a committed workload boundary.
-When the executed-copy source is selected, optional `capture.copy_capability_binding: "1"` also binds the full recorded copy capability descriptor. Its absence leaves earlier v4 bytes unchanged and does not qualify the copy channel for strict comparison.
+When the executed-copy source is selected, optional `capture.copy_capability_binding: "1"` also binds the full recorded copy capability descriptor. Its absence leaves earlier v4 bytes unchanged and leaves the copy channel unbound.
 
 The boundary records the guest active monotonic clock, pre-publication
 readiness, at most one controller-declared completion interval, the native

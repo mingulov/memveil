@@ -26,7 +26,7 @@ Not released yet.
 | `--journal-profile` | `--profile` for `object-lifetimes` |
 | `--journal-object` | Nothing: the probes are inside the program |
 | `--exercise-sev-guest` | Nothing: it checked only the probes of the conversion journal |
-| The key `journal` in the JSON of `report --format conversion-timing` and of `report --assessment` | `object_lifetimes` in `conversion-timing` |
+| The key `journal` in the JSON of `report --assessment` | Nothing: it described the conversion journal |
 | Session 0.2.0 and 0.3.3, event 0.2.0, report 0.2.0 | Session 0.3.2 and event 0.3.0 for `object-lifetimes`, with report 0.4.0 |
 | The code `mixed-envelope-unsupported` | Nothing: only the conversion journal and `host-interfaces` could not record with other sources |
 | The scripts in `examples/ordinary-storage-io/` | `memveil shared -- COMMAND`, or `record` and a [read with `dd iflag=direct`](ordinary-io.md#virtio-and-swiotlb) |
@@ -35,7 +35,7 @@ Not released yet.
 | Exit status 5 (a proved policy violation) | The exit status of `jq -e`. `memveil` exits with 0, 1, 2, 3 or 4 |
 | Report 0.3.0 and its schema | Report 0.1.4 or 0.4.0 |
 | The `policy` key in the JSON of `report --assessment` | Nothing |
-| `report --format conversion-timing` | [`memveil shared`](shared.md) says when shared pages were returned |
+| `report --format conversion-timing` | [`memveil shared`](shared.md) says how much was returned and how long it was open. Nothing replaces the duration of each call |
 | `report --format virtio-hook-mix` | The counts by hook stay in `session.json`, in `exposure.baseline_samples` |
 | `report --format source-quality` and `--source`, `--source-profile`, `--require-channels` | `observations.sources` in `report --format json` has the quality of each source |
 | `compare`, with the roles, workload names and epochs that it asked for | `memveil report --since OLD NEW` [says what changed](comparison-context.md), and `shared --since OLD` records and says it. For one number, two JSON reports and `jq` |

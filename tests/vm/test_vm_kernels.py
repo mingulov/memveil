@@ -115,6 +115,8 @@ def _ci_rows(text, defaults):
     """Lock row ids that the VM tools boot in one workflow."""
     reader = _load("tests/provenance/test_provenance.py")
     ids = set()
+    matrix = {row for line in re.findall(r"^ *kernel: \[(.*)\]$", text, re.M)
+              for row in re.findall(r'"([^"]+)"', line)}
     for _, script in reader.workflow_scripts(text):
         for words in reader.shell_commands(script):
             for tool, rows in defaults.items():
@@ -130,7 +132,7 @@ def _ci_rows(text, defaults):
                         if "=" not in arg:
                             next(args, None)
                     else:
-                        named.add(arg)
+                        named |= matrix if arg == "$KERNEL" else {arg}
                 ids |= named or (set() if images else set(rows))
     return ids
 
@@ -139,7 +141,9 @@ def test_ci_rows_are_read_from_a_workflow():
     defaults = {"vm-probe-load": ("6.0", "7.4"), "vm-numbers": ("6.12",)}
 
     def rows(script):
-        return _ci_rows("jobs:\n  x:\n    steps:\n      - run: |\n"
+        return _ci_rows("jobs:\n  x:\n    strategy:\n      matrix:\n"
+                        '        kernel: ["6.1", "7.2"]\n'
+                        "    steps:\n      - run: |\n"
                         "          %s\n" % script, defaults)
 
     assert rows("tools/vm-probe-load $ACCEL --log-dir 7.1 6.6 7.2") == {
@@ -150,6 +154,7 @@ def test_ci_rows_are_read_from_a_workflow():
     assert rows("tools/vm-probe-load --kernel image") == set()
     assert rows("tools/vm-probe-load \\\n            7.3") == {"7.3"}
     assert rows("tools/vm-probe-load $ROWS") == {"$ROWS"}
+    assert rows('tools/vm-numbers --program p "$KERNEL"') == {"6.1", "7.2"}
     assert rows("# tools/vm-probe-load 7.3") == set()
 
 
@@ -162,6 +167,9 @@ def test_ci_uses_only_kernels_that_stay():
     for path in sorted((ROOT / ".github" / "workflows").glob("*.y*ml")):
         ids |= _ci_rows(path.read_text(), defaults)
     assert ids
+    text = (ROOT / ".github/workflows/ci.yml").read_text()
+    matrix = re.search(r"^ *kernel: \[(.*)\]$", text, re.M).group(1)
+    assert re.findall(r'"([^"]+)"', matrix) == list(defaults["vm-numbers"])
     rows = {row["id"]: row for row in LOCK["kernels"] + LOCK["load_only"]}
     for ident in sorted(ids):
         assert ident in rows, "CI names an unknown row %s" % ident

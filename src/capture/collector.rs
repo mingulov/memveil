@@ -14079,7 +14079,8 @@ mod tests {
         assert_eq!(result.exit_code, 0, "{}", result.diagnostic);
         let at = |what: &str| order.iter().position(|call| call == what);
         let ready = at("ready").expect("a ready line");
-        assert!(at("kernel:gate") < Some(ready), "{order:?}");
+        let gate = at("kernel:gate").expect("the gate opened");
+        assert!(gate < ready, "{order:?}");
         for source in ["lifetimes", "dma"] {
             let attach = at(&format!("{source}:attach")).expect("attached");
             let open = order[attach..ready.max(attach)]

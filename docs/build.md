@@ -22,6 +22,8 @@ RUSTUP_TOOLCHAIN cargo ...`).
 
 ## Prerequisites
 
+- A clone: `git clone --filter=blob:none` fetches old files
+  only when they are needed.
 - Rust 1.100.0 via rustup (`rust-toolchain.toml`
   selects it automatically), plus the nightly-2026-05-20
   toolchain and `bpf-linker` 0.10.4 for the eBPF child
@@ -63,7 +65,7 @@ Build, test, package, and document generation:
 export RUSTC="$(rustup which --toolchain 1.100.0 rustc)"  # one rustc for nested builds (see below)
 env -u RUSTUP_TOOLCHAIN cargo build --release --locked
 env -u RUSTUP_TOOLCHAIN cargo test --workspace --locked --no-fail-fast
-cargo fmt --check && cargo clippy --locked --all-targets -- -D warnings
+cargo fmt --all --check && cargo clippy --workspace --locked --all-targets -- -D warnings
 cargo clippy --locked -- -D warnings   # finds code that only tests reach
 python3 -m pytest tests
 python3 scripts/package-tarball.py --out dist
@@ -159,7 +161,7 @@ every `Cargo.lock` of the repository
 - `advisories`: known holes, yanked crates, and direct
   dependencies without a maintainer. A new notice can turn
   it red without a change, so it only warns in a pull
-  request and is an error on `main`.
+  request.
 
 The eBPF crates link no
 libbpf: Aya loads through its own statically linked
@@ -205,11 +207,11 @@ a change shows, but it is not refused.
 
 | Input | Immutable identity | Verified by |
 |---|---|---|
-| Automation actions | Full commit SHA plus the tag comment in `.github/workflows/*.yml` | Provenance gate |
+| Automation actions | Full commit SHA plus the tag comment in `.github/workflows` and `.github/actions` | Provenance gate |
 | Rust toolchains | `rust-toolchain.toml` plus `crates/ebpf/rust-toolchain.toml`, cross-checked against `mise.toml` and `build.rs` | Provenance gate, build refusal |
 | Crate closures | `Cargo.lock` plus `crates/ebpf/Cargo.lock` with `--locked` builds | `cargo build`, provenance gate |
 | `bpf-linker` | Version pin in `build.rs` | Build refusal |
-| `cargo-deny` | 0.21.0 with its hash in `rust.yml` | CI `deny` job |
+| `cargo-deny` | 0.21.0 with its hash in `ci.yml` | CI `tests` job |
 | rpm Source0 | Owned selection: an owning checkout contributes tracked plus unignored-untracked files, never a parent's set | Packager refusal |
 | Native `cc` and linker | Ambient, availability checked | Tests compile shims and oracles on demand |
 | Packaging helpers (`dpkg-deb`, `rpmbuild`, `readelf`, `sha256sum`) | Ambient, availability checked | Packager refusal, manifest records versions |

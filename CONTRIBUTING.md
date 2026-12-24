@@ -3,6 +3,10 @@
 
 ## Prerequisites
 
+The history is 150 MB, the files are 10 MB:
+`git clone --filter=blob:none` fetches old files only
+when they are needed.
+
 Pinned Rust 1.100.0 toolchain (plus
 nightly-2026-05-20 for the eBPF child build)
 and some system tools; see
@@ -17,10 +21,17 @@ export RUSTC="$(rustup which --toolchain 1.100.0 rustc)"
 cargo build --release --locked
 cargo test --workspace --locked
 python3 -m pytest tests
-cargo fmt --check && cargo clippy --locked --all-targets -- -D warnings
+cargo fmt --all --check && cargo clippy --workspace --locked --all-targets -- -D warnings
 ```
 
-These are the commands of CI. The Python tests start
+CI does the same in five jobs (`.github/workflows/ci.yml`). `build`
+makes the static program as a release does. `tests` runs the Rust
+tests, for the static target. `packages` runs the tests of the
+packages and the Python tests on the program of `build`. `probes` and
+`numbers` boot virtual machines, see below. After a merge the jobs run
+again only if `main` has other files than the pull request had.
+
+The Python tests start
 `target/release/memveil`, or the program that
 `MEMVEIL_BIN` names, as a normal user, and need
 `python3-pytest`, `python3-jsonschema`, `python3-yaml`,

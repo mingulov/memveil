@@ -1,0 +1,317 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# The checks of a change. The static program is built once, as a release
+# builds it; the packages, the Python tests and the numbers use that one.
+# Safe for pull requests: root stays on runners that are thrown away.
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    types: [opened, synchronize, reopened, closed]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A close (including a merge) joins the group of its pull request, stops
+# what still runs there, and skips all jobs. Each push to main has its own run.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  # A merge usually brings main the very files that passed as a pull
+  # request. Then nothing is checked again; with any doubt all is.
+  tested:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      same: ${{ steps.look.outputs.same }}
+    steps:
+      - name: Look for a good run on the same files
+        id: look
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # Nothing when it fails: gh prints the text of an error as an answer.
+          get() {
+            local answer
+            if answer=$(gh api "repos/$GITHUB_REPOSITORY/$1" --jq "$2"); then
+              echo "$answer"
+            fi
+          }
+          tree=$(get "git/commits/$GITHUB_SHA" .tree.sha)
+          same=false
+          # The job `build` of each run leaves an artifact with this name.
+          for run in $(get "actions/artifacts?name=tested-${tree:-none}" '.artifacts[].workflow_run.id'); do
+            if [ "$(get "actions/runs/$run" '.path + " " + .conclusion')" = ".github/workflows/ci.yml success" ]; then
+              same=true
+            fi
+          done
+          echo "files $tree: same=$same"
+          echo "same=$same" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: tested
+    if: ${{ !cancelled() && github.event.action != 'closed' && needs.tested.outputs.same != 'true' }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/rust
+      - name: Build the static program as a release does
+        run: python3 tests/package/build_program.py target
+      # In a tar file, because an artifact loses the mode of a program.
+      - name: Pack the program, its probes and the helper that seals recordings
+        run: |
+          cd target/x86_64-unknown-linux-musl/release
+          tar -cf "$GITHUB_WORKSPACE/program.tar" memveil memveil-seal \
+            build/memveil/*/out/memveil-ebpf-*
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: program
+          path: program.tar
+          if-no-files-found: error
+          retention-days: 7
+      # The files as they are here: for a pull request, merged into main.
+      - name: Name the files of this run
+        id: files
+        run: |
+          git rev-parse 'HEAD^{tree}' > tree
+          echo "tree=$(cat tree)" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: tested-${{ steps.files.outputs.tree }}
+          path: tree
+          if-no-files-found: error
+
+  # All that needs only the source. On main it also fills the cache that
+  # pull requests read, and looks for new advisories: so this job always runs
+  # there, and leaves out the rest when the same files have passed.
+  tests:
+    needs: tested
+    if: ${{ !cancelled() && github.event.action != 'closed' }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install system dependencies
+        if: needs.tested.outputs.same != 'true'
+        run: scripts/install-ci-packages.sh python3-jsonschema zsh
+      - uses: ./.github/actions/rust
+      - name: Install cargo-deny 0.21.0
+        run: |
+          curl -fsSL --retry 5 --retry-all-errors --connect-timeout 30 --max-time 300 -o /tmp/deny.tar.gz \
+            https://github.com/EmbarkStudios/cargo-deny/releases/download/0.21.0/cargo-deny-0.21.0-x86_64-unknown-linux-musl.tar.gz
+          echo "a2170b854ff697e79e39c4c538981c9c1bdd803addbae6719a4cb66b4585a903  /tmp/deny.tar.gz" | sha256sum --check -
+          tar -xzf /tmp/deny.tar.gz -C ~/.cargo/bin --strip-components=1 \
+            cargo-deny-0.21.0-x86_64-unknown-linux-musl/cargo-deny
+          cargo-deny --version
+      - name: Check bans, licenses and sources of every lock file
+        if: needs.tested.outputs.same != 'true'
+        run: scripts/check-dependencies.sh policy
+      # A new notice is not the fault of the change under review: only a
+      # warning in a pull request.
+      - name: Check advisories and yanked crates of every lock file
+        continue-on-error: ${{ github.event_name == 'pull_request' }}
+        run: scripts/check-dependencies.sh advisories
+      - name: Check formatting
+        if: needs.tested.outputs.same != 'true'
+        run: cargo fmt --all --check
+      - name: Run clippy
+        if: needs.tested.outputs.same != 'true'
+        run: |
+          cargo clippy --workspace --locked --all-targets -- -D warnings
+          # Without the tests the library is private: this one finds code
+          # that nothing in the program reaches.
+          cargo clippy --locked -- -D warnings
+          # The same for the eBPF programs: a type check, no link.
+          env -u RUSTC RUSTFLAGS="-D dead_code" \
+            rustup run "$(sed -n 's/^channel = "\(.*\)"/\1/p' crates/ebpf/rust-toolchain.toml)" \
+            cargo check --locked \
+            --manifest-path crates/ebpf/Cargo.toml --target-dir target/ebpf-check \
+            --target bpfel-unknown-none -Z build-std=core
+      # For the target that ships: a static program opens no host library.
+      - name: Run the Rust tests
+        if: needs.tested.outputs.same != 'true'
+        run: |
+          cargo test --workspace --exclude memveil-package-tests --locked \
+            --no-fail-fast --target x86_64-unknown-linux-musl
+
+  # All that starts the built program.
+  packages:
+    needs: build
+    if: ${{ !cancelled() && needs.build.result == 'success' }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    steps:
+      # With the tags: tests/docs compares them with the policy.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Install system dependencies
+        run: |
+          scripts/install-ci-packages.sh \
+            binutils cpio file lintian python3-jsonschema python3-pytest \
+            python3-yaml qemu-user rpm rpm2cpio strace
+          # Slim images leave pages out of an installed deb; a real
+          # system does not.
+          sudo rm -f /etc/dpkg/dpkg.cfg.d/excludes
+      - uses: ./.github/actions/rust
+        with:
+          program: "false"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: program
+      - name: Put the program where a build leaves it
+        run: |
+          mkdir -p target/x86_64-unknown-linux-musl/release
+          tar -xf program.tar -C target/x86_64-unknown-linux-musl/release
+          rm program.tar
+          target/x86_64-unknown-linux-musl/release/memveil version
+      - name: Test the archive, the deb and the rpm
+        run: cargo test --locked --no-fail-fast -p memveil-package-tests
+      # The runner is thrown away, so this one may install the deb on it.
+      # A test that is gone fails here.
+      - name: Install, run and remove the deb
+        run: |
+          cargo test --locked -p memveil-package-tests --test package_deb \
+            -- --ignored | tee journey.log
+          grep -q "1 passed; 0 failed; 0 ignored" journey.log
+      # A skipped test fails the run: tests/conftest.py.
+      - name: Run the Python tests
+        if: ${{ !cancelled() }}
+        run: |
+          program=$PWD/target/x86_64-unknown-linux-musl/release
+          MEMVEIL_BIN=$program/memveil MEMVEIL_SEAL_BIN=$program/memveil-seal \
+            python3 -m pytest tests -q --durations=10
+      - name: Start the archive and the lone program elsewhere
+        run: |
+          set -euo pipefail
+          scratch=$(mktemp -d)
+          chmod 755 "$scratch"
+          mkdir "$scratch/relocated" "$scratch/empty"
+          archive=$(echo target/package-test/portable/memveil-*.tar.gz)
+          (cd target/package-test/portable && sha256sum --strict -c SHA256SUMS)
+          tar -xzf "$archive" -C "$scratch/relocated" --strip-components=1
+          cmp "${archive%.tar.gz}" "$scratch/relocated/bin/memveil"
+          install -m 755 "${archive%.tar.gz}" "$scratch/empty/memveil"
+          version=$("$scratch/empty/memveil" version)
+          # Alone in its directory: a verdict from the built-in profiles.
+          (cd "$scratch/empty" && ./memveil doctor > ../doctor.txt) || test $? -eq 3
+          grep '^verdict: ' "$scratch/doctor.txt"
+          grep -x 'profile-source: built-in' "$scratch/doctor.txt"
+          test "$(ls "$scratch/empty")" = memveil
+          test "$(sudo chroot --userspec=65534:65534 "$scratch/empty" /memveil version)" = "$version"
+          # A processor without AVX and SSE4. The kernel stays the host's.
+          test "$(qemu-x86_64 -cpu qemu64 "$scratch/empty/memveil" version)" = "$version"
+          qemu-x86_64 -cpu qemu64 "$scratch/empty/memveil" report --format json "$scratch/relocated/examples/real-capture" |
+            python3 -c 'import json,sys; assert json.load(sys.stdin)["verdict"]["delivered"] == "30"'
+          python3 tests/package/verify_portable.py "$scratch/relocated"
+          python3 tests/package/verify_portable.py "$scratch/relocated" --hookless-only
+          for image in almalinux:9 debian:trixie-slim; do
+            # Without the image the next line fails.
+            for try in 1 2 3; do
+              docker pull "$image" && break
+              sleep $((try * 10))
+            done
+            docker image inspect "$image" --format '{{index .RepoDigests 0}}'
+            python3 tests/package/verify_portable.py "$scratch/relocated" --image "$image"
+          done
+      - name: Upload the packages
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: memveil-packages
+          path: |
+            target/package-test/rpm/*.rpm
+            target/package-test/deb/*.deb
+            target/package-test/portable/*
+          if-no-files-found: warn
+          retention-days: 7
+
+  # Every probe program through the kernel's verifier, and what needs root.
+  probes:
+    needs: tested
+    if: ${{ !cancelled() && github.event.action != 'closed' && needs.tested.outputs.same != 'true' }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/vng
+        with:
+          packages: busybox-static cpio jq rpm2cpio
+      - uses: ./.github/actions/rust
+      - name: Load every probe on the runner kernel
+        run: |
+          set -euo pipefail
+          BIN=$(cargo test --locked --test probe_load --no-run --message-format=json \
+            | jq -r 'select(.executable != null and .target.name == "probe_load") | .executable')
+          test -x "$BIN"
+          sudo "$BIN" --ignored --nocapture --test-threads=1
+      - name: Load every probe on pinned kernels in VMs
+        run: |
+          tools/vm-probe-load $ACCEL --log-dir probes-logs \
+            el9 6.0 6.1 6.12 el10 7.2 7.4
+      - name: Run the tests that need root in a VM
+        if: ${{ !cancelled() }}
+        run: tools/vm-root-tests $ACCEL --log-dir probes-logs
+      - name: Upload guest logs
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: probes-logs
+          path: probes-logs/
+          if-no-files-found: warn
+          retention-days: 7
+
+  # The program records known traffic, too much traffic and known sharing;
+  # its numbers must equal those of three test modules and of the kernel's
+  # own histograms.
+  numbers:
+    needs: build
+    if: ${{ !cancelled() && needs.build.result == 'success' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        kernel: ["6.12", "7.4"]
+    runs-on: ubuntu-26.04
+    # Room for a second run without KVM. With KVM a hang ends after 6 minutes.
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/vng
+        with:
+          # Newer kernels ask for gcc-16; the image has gcc-15.
+          packages: gcc-16 libelf1t64 make
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: program
+      - name: Compare recorded numbers with the kernel's
+        env:
+          KERNEL: ${{ matrix.kernel }}
+        run: |
+          tar -xf program.tar memveil
+          tools/vm-numbers $ACCEL --program ./memveil --log-dir numbers-logs "$KERNEL"
+      - name: Upload guest files
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: numbers-logs-${{ matrix.kernel }}
+          path: numbers-logs/
+          if-no-files-found: warn
+          retention-days: 7
