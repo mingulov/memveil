@@ -5,11 +5,13 @@
 //! leave a number too low. Such a row says "at least", and a row that could
 //! be wrong in both directions, or a 0 that proves nothing, has no value.
 
+use crate::analysis::attempts::windows_overlap;
 use crate::analysis::mappings::DMA_API_NOTE;
 use crate::capture::dma::DMA_MAX_RETAINED;
+use crate::model::event::Gap;
 use crate::model::metric::Metric;
 use crate::model::report::Report;
-use crate::model::session::Session;
+use crate::model::session::{Channel, Session};
 use crate::render::text::human_seconds;
 
 const DMA: &str = "dma-virtio-paths";
@@ -62,20 +64,120 @@ impl Missed {
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Dma {
     Whole,
-    Sample { kept: u64, seen: u64 },
-    Part(String),
+    Sample {
+        kept: u64,
+        seen: u64,
+    },
+    /// So many records are missing, for this reason.
+    Part(u64, String),
 }
 
-/// The gaps that a recording knows of.
-#[derive(Clone, Debug)]
-pub(crate) struct Gaps {
+/// Detail records that are lost: `known` of them, and more if not `exact`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Lost {
+    pub known: u64,
+    pub exact: bool,
+}
+
+/// What the gap records of the event stream say about lost detail.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct StreamGaps {
+    pub count: usize,
+    /// More can be lost than `lost`, or some of it was counted twice.
+    pub unknown: bool,
+    pub lost: u64,
+    starts: Vec<u64>,
+    ends: Vec<u64>,
+}
+
+impl StreamGaps {
+    pub fn add(&mut self, gap: &Gap) {
+        self.count += 1;
+        let (start, end) = (gap.window_start_ns, gap.window_end_ns);
+        let overlap = windows_overlap(&self.starts, &self.ends, start, end);
+        self.starts.push(start);
+        self.ends.push(end);
+        let lost = if gap.has_lost_count {
+            gap.lost_count
+        } else {
+            0
+        };
+        let sum = self.lost.checked_add(lost);
+        self.unknown |= overlap || !gap.has_lost_count || sum.is_none();
+        // Two gaps over the same time can count the same records.
+        self.lost = if overlap {
+            self.lost.max(lost)
+        } else {
+            sum.unwrap_or(u64::MAX)
+        };
+    }
+
+    /// The exact loss, if the recorder or these gaps, but not both, have one.
+    pub fn exact_loss(&self, recorder: &Channel, partial: bool) -> Option<u64> {
+        if partial || self.unknown || !recorder.has_loss_count {
+            None
+        } else if self.count == 0 {
+            Some(recorder.loss_count)
+        } else {
+            says_no_loss(recorder).then_some(self.lost)
+        }
+    }
+
+    /// The loss of a whole recording. `partial` when its end was not read.
+    pub fn loss(&self, session: &Session, partial: bool) -> Lost {
+        match self.exact_loss(&session.q_detail, partial) {
+            Some(known) => Lost { known, exact: true },
+            None => Lost {
+                // The end was not read, so the count of the recorder can be old.
+                known: if partial {
+                    self.lost
+                } else {
+                    known_loss(session).max(self.lost)
+                },
+                exact: false,
+            },
+        }
+    }
+}
+
+pub(crate) fn says_no_loss(recorder: &Channel) -> bool {
+    recorder.status == "complete_for_scope" && recorder.has_loss_count && recorder.loss_count == 0
+}
+
+/// Lost records that a recording has a number for: the count of the recorder,
+/// or without one the counters of the skipped probes.
+pub(crate) fn known_loss(session: &Session) -> u64 {
+    if session.q_detail.has_loss_count {
+        return session.q_detail.loss_count;
+    }
+    Skipped::of(session, false).records()
+}
+
+/// DMA records that are known to be missing.
+pub(crate) fn dma_missing(session: &Session, operations: u64) -> u64 {
+    match Gaps::dma(session, operations, false) {
+        Dma::Whole => 0,
+        Dma::Sample { kept, seen } => seen.saturating_sub(kept),
+        Dma::Part(n, _) => n,
+    }
+}
+
+/// Calls that the probes missed, by kind.
+#[derive(Clone, Copy, Debug)]
+struct Skipped {
     maps: Missed,
     outer: Missed,
     releases: Missed,
     copies: Missed,
     syncs: Missed,
+}
+
+/// The gaps that a recording knows of.
+#[derive(Clone, Debug)]
+pub(crate) struct Gaps {
+    skipped: Skipped,
     /// Lost records that belong to no group above.
-    lost: u64,
+    lost: Lost,
     dma: Dma,
 }
 
@@ -99,12 +201,9 @@ pub(crate) fn dma_results(session: &Session) -> Option<u64> {
     counted(session, DMA_TOTALS, "results")
 }
 
-impl Gaps {
-    /// `known_lost` counts the records that are known to be lost, for any
-    /// reason, and `dma_operations` the DMA calls among the events. An open
-    /// recording has no final counters, so `ended` says whether to ask.
-    pub fn of(session: &Session, known_lost: u64, dma_operations: u64, ended: bool) -> Self {
-        let live = ended && !session.synthetic && session.capture_mode == "live";
+impl Skipped {
+    /// `live`: a counter that is not there is not known, instead of 0.
+    fn of(session: &Session, live: bool) -> Self {
         let read = |source: &str| match noted(session, source).next().map(str::parse) {
             Some(Ok(n)) => Missed::Calls(n),
             None if !live => Missed::Calls(0),
@@ -124,17 +223,36 @@ impl Gaps {
             _ => Missed::NotKnown,
         };
         let syncs = read("copy.mv_sync_device_misses").plus(read("copy.mv_sync_cpu_misses"));
-        let placed = maps
-            .known()
-            .saturating_add(copies.known())
-            .saturating_add(syncs.known());
         Self {
             maps,
             outer,
             releases,
             copies,
             syncs,
-            lost: known_lost.saturating_sub(placed),
+        }
+    }
+
+    /// The records that are missing for it. The other two hide none, or at
+    /// most one that would say the same.
+    fn records(self) -> u64 {
+        let maps_copies = self.maps.known().saturating_add(self.copies.known());
+        maps_copies.saturating_add(self.syncs.known())
+    }
+}
+
+impl Gaps {
+    /// `loss` is the loss of detail records for any reason, and
+    /// `dma_operations` the number of DMA calls among the events. An open
+    /// recording has no final counters, so `ended` says whether to ask.
+    pub fn of(session: &Session, loss: Lost, dma_operations: u64, ended: bool) -> Self {
+        let live = ended && !session.synthetic && session.capture_mode == "live";
+        let skipped = Skipped::of(session, live);
+        Self {
+            skipped,
+            lost: Lost {
+                known: loss.known.saturating_sub(skipped.records()),
+                exact: loss.exact || !ended,
+            },
             dma: Self::dma(session, dma_operations, live),
         }
     }
@@ -145,7 +263,7 @@ impl Gaps {
             let count = |key| counted(session, DMA_TOTALS, key).unwrap_or(0);
             return match (count("not_retained"), count("ring_drops")) {
                 (0, 0) => Dma::Whole,
-                (0, drops) => Dma::Part(format!("{drops} DMA records were lost")),
+                (0, drops) => Dma::Part(drops, format!("{drops} DMA records were lost")),
                 (more, drops) => Dma::Sample {
                     kept: bound,
                     seen: bound.saturating_add(more).saturating_add(drops),
@@ -168,10 +286,13 @@ impl Gaps {
             };
         }
         if invalid > 0 {
-            return Dma::Part(format!("{invalid} DMA records were not kept"));
+            return Dma::Part(invalid, format!("{invalid} DMA records were not kept"));
         }
         if live {
-            return Dma::Part("the recording has no exact total of the DMA calls".to_string());
+            return Dma::Part(
+                0,
+                "the recording has no exact total of the DMA calls".to_string(),
+            );
         }
         Dma::Whole
     }
@@ -185,10 +306,12 @@ impl Gaps {
     }
 
     fn lost_words(&self) -> Option<String> {
-        match self.lost {
-            0 => None,
-            1 => Some("1 record was lost".to_string()),
-            n => Some(format!("{n} records were lost")),
+        match (self.lost.known, self.lost.exact) {
+            (0, true) => None,
+            (0, false) => Some("it is not known how many records were lost".to_string()),
+            (1, true) => Some("1 record was lost".to_string()),
+            (n, true) => Some(format!("{n} records were lost")),
+            (n, false) => Some(format!("at least {n} of the records were lost")),
         }
     }
 
@@ -197,14 +320,14 @@ impl Gaps {
         if dma {
             return self.of_dma();
         }
-        join([self.maps.words("map"), self.lost_words()])
+        join([self.skipped.maps.words("map"), self.lost_words()])
     }
 
     fn of_dma(&self) -> Option<String> {
         match &self.dma {
             Dma::Whole => None,
             Dma::Sample { .. } => self.dma_sample(),
-            Dma::Part(why) => Some(why.clone()),
+            Dma::Part(_, why) => Some(why.clone()),
         }
     }
 
@@ -213,14 +336,14 @@ impl Gaps {
         let outer = if dma {
             None
         } else {
-            self.outer.words("outer map")
+            self.skipped.outer.words("outer map")
         };
         join([self.of_maps(dma), outer])
     }
 
     /// Why the number of copies is too low.
     pub fn of_copies(&self) -> Option<String> {
-        join([self.copies.words("copy"), self.lost_words()])
+        join([self.skipped.copies.words("copy"), self.lost_words()])
     }
 
     /// Why the number of attempts is too low.
@@ -238,13 +361,13 @@ impl Gaps {
             let releases = if dma {
                 self.of_dma()
             } else {
-                join([self.releases.words("release"), self.lost_words()])
+                join([self.skipped.releases.words("release"), self.lost_words()])
             };
             if STATE.contains(&name) {
                 if let Some(why) = releases {
                     withhold(row, &why);
                 } else if let Some(why) = maps {
-                    at_least(row, &why);
+                    mark_low(row, Some(why));
                 }
                 continue;
             }
@@ -253,20 +376,19 @@ impl Gaps {
                     mark_low(row, self.of_attempts());
                 }
                 "successful_allocations" | "mapped_bytes_total" => mark_low(row, maps),
-                "failed_allocations" => match self.of_failures(dma) {
-                    // No failure on record is not "no failure" here.
-                    Some(why) if row.value == 0 => withhold(row, &why),
-                    why => mark_low(row, why),
-                },
+                "failed_allocations" => mark_low(row, self.of_failures(dma)),
                 _ if name.starts_with("copy_") => mark_low(row, self.of_copies()),
                 "sync_requests" => {
-                    mark_low(row, join([self.syncs.words("sync"), self.lost_words()]));
+                    mark_low(
+                        row,
+                        join([self.skipped.syncs.words("sync"), self.lost_words()]),
+                    );
                 }
                 "completed_lifetime_count" => {
                     let why = if dma {
                         maps
                     } else {
-                        join([maps, self.releases.words("release")])
+                        join([maps, self.skipped.releases.words("release")])
                     };
                     mark_low(row, why);
                 }
@@ -288,8 +410,11 @@ fn join<const N: usize>(reasons: [Option<String>; N]) -> Option<String> {
 }
 
 fn mark_low(row: &mut Metric, why: Option<String>) {
-    if let Some(why) = why {
-        at_least(row, &why);
+    match why {
+        // None on record is not "none" here.
+        Some(why) if row.value == 0 => withhold(row, &why),
+        Some(why) => at_least(row, &why),
+        None => {}
     }
 }
 

@@ -1543,19 +1543,20 @@ fn report_reads_journal_plus_every_ordinary_source() {
     for wanted in [
         "verdict: partial_unknown_loss (loss not known, 2 delivered)",
         "summary: conversion journal 2 requests (1 successes, 1 failures)",
-        "summary: attempts 3, requested bytes 16 KiB (16384 bytes)",
-        "summary copies: original-to-bounce 4 KiB (4096 bytes)",
+        // The recorder could not count its loss.
+        "summary: attempts at least 3, requested bytes at least 16 KiB (16384 bytes)",
+        "summary copies: original-to-bounce at least 4 KiB (4096 bytes)",
         "2 map_result/unmap events persisted",
-        "copy_private_pool_bytes = 4096 bytes",
+        "copy_private_pool_bytes = at least 4096 bytes",
     ] {
         assert!(text.contains(wanted), "text: {wanted}\n{text}");
     }
     for wanted in [
         "conversion journal 2 requests",
-        "attempts 3",
-        "original-to-bounce 4 KiB",
+        "attempts at least 3",
+        "original-to-bounce at least 4 KiB",
         r"2 map\_result/unmap events persisted",
-        r"| copy\_private\_pool\_bytes | all | 4096 |",
+        r"| copy\_private\_pool\_bytes | all | at least 4096 |",
     ] {
         assert!(markdown.contains(wanted), "markdown: {wanted}\n{markdown}");
     }

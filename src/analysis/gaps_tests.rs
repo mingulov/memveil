@@ -238,6 +238,10 @@ fn a_sample_of_the_dma_records_is_named() {
     assert!(text.contains(&format!("DMA records: {words}\n")), "{text}");
     let all = "DMA calls: 70000 map/alloc results in the whole recording, counted in the kernel\n";
     assert!(text.contains(all), "{text}");
+    // What the sample leaves out is lost to this report.
+    assert_eq!(rep.verdict.known_lost, 82038);
+    assert!(rep.verdict.loss_ratio_bps > 9000, "{:?}", rep.verdict);
+    assert!(!text.contains("loss not known"), "{text}");
 
     let (_, maps) = sampled(&|s| {
         s.evidence.retain(|row| row.source != DMA_TOTALS);
@@ -261,7 +265,13 @@ fn a_sample_is_known_without_the_totals() {
         note(&mut s, DMA, "dropped_out_of_window=3526");
         s
     };
-    let sample = |s: &Session, operations| Gaps::of(s, 0, operations, true).dma_sample();
+    let sample = |s: &Session, operations| {
+        let none = Lost {
+            known: 0,
+            exact: true,
+        };
+        Gaps::of(s, none, operations, true).dma_sample()
+    };
     let full = session("invalid=82038");
     let words = Some("sample: 65536 of 147574 records".to_string());
     assert_eq!(sample(&full, 62010), words);
@@ -278,4 +288,88 @@ fn a_gap_in_the_stream_touches_the_attempts() {
         m.at_least && m.notes.contains("2 records were lost"),
         "{m:?}"
     );
+}
+
+/// A gap without a count, in a recording whose recorder counted nothing.
+#[test]
+fn a_gap_without_a_count_is_not_no_loss() {
+    let rep = report("tests/fixtures/reader/detail-gap-unknown", |_| {});
+    for name in ["bounce_attempts", "requested_bounce_bytes"] {
+        let m = row(&rep, name);
+        let why = "At least; it is not known how many records were lost. ";
+        assert!(m.at_least && m.notes.starts_with(why), "{m:?}");
+        assert_eq!(m.confidence, "medium");
+    }
+}
+
+/// The recorder could not count its loss: no number is exact.
+#[test]
+fn a_loss_that_nobody_counted_touches_every_row() {
+    let uncounted = |copies: &'static str| {
+        report(BOUNCE, move |s| {
+            live(s);
+            set(s, "copy.mv_bounce_misses", copies);
+            s.q_detail.status = "partial".to_string();
+            s.q_detail.has_loss_count = false;
+            s.q_detail.loss_count = 0;
+            s.q_detail.reason = "loss not countable: drain budget exhausted".to_string();
+        })
+    };
+    let rep = uncounted("0");
+    for m in rep.metrics.iter().filter(|m| m.has_value) {
+        // Counted by the kernel, not from records.
+        let own = m.name.starts_with("counter_") || m.name.starts_with("pool_");
+        assert!(own || m.confidence == "medium", "{m:?}");
+    }
+    for name in [
+        "bounce_attempts",
+        "successful_allocations",
+        "mapped_bytes_total",
+        "copy_original_to_bounce_bytes",
+        "sync_requests",
+    ] {
+        assert!(row(&rep, name).at_least, "{name}");
+    }
+    for name in ["failed_allocations", "open_mappings"] {
+        assert!(!row(&rep, name).has_value, "{name}");
+    }
+    assert!(render_text(&rep, "").contains("(loss not known, "));
+    // The counter of the probe is still a lower bound.
+    let rep = uncounted("60");
+    assert_eq!(rep.verdict.known_lost, 60);
+    assert!(render_text(&rep, "").contains("(loss at least "));
+}
+
+#[test]
+fn a_zero_that_proves_nothing_has_no_value() {
+    for (value, shown) in [(0, false), (3, true)] {
+        let mut m = Metric {
+            name: "completed_lifetime_count".to_string(),
+            has_value: true,
+            value,
+            ..Default::default()
+        };
+        mark_low(&mut m, Some("5 records were lost".to_string()));
+        assert_eq!((m.has_value, m.at_least), (shown, shown), "{m:?}");
+    }
+}
+
+#[test]
+fn gaps_over_the_same_time_are_not_added() {
+    let gap = |start, end, lost: Option<u64>| Gap {
+        window_start_ns: start,
+        window_end_ns: end,
+        has_lost_count: lost.is_some(),
+        lost_count: lost.unwrap_or(0),
+        ..Default::default()
+    };
+    let after = |gaps: &[Gap]| {
+        let mut all = StreamGaps::default();
+        gaps.iter().for_each(|g| all.add(g));
+        (all.lost, all.unknown)
+    };
+    let (a, b) = (gap(0, 10, Some(5)), gap(10, 20, Some(3)));
+    assert_eq!(after(&[a.clone(), b.clone()]), (8, false));
+    assert_eq!(after(&[a, b, gap(5, 15, Some(4))]), (8, true));
+    assert_eq!(after(&[gap(0, 10, None)]), (0, true));
 }

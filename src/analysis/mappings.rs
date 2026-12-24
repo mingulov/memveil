@@ -2881,6 +2881,17 @@ mod tests {
         loose.source_correlation = "unpaired".to_string();
         t.consume(&loose).unwrap();
         assert_eq!(count(&t), (None, MAPS_NOT_LINKED.to_string()));
+        // d2 has an attempt and nothing else: no row of it says 0.
+        t.consume(&copy("op1", "m1", "original_to_bounce", 4096, 4))
+            .unwrap();
+        t.consume(&attempt("op3", "d2", 5)).unwrap();
+        let rows = t.metrics("w", false).unwrap();
+        let of = |device: &str| -> Vec<bool> {
+            let rows = rows.iter().filter(|m| m.device_id == device);
+            rows.map(|m| m.has_value).collect()
+        };
+        assert!(!of("d2").is_empty() && !of("d2").contains(&true));
+        assert!(of("d1").contains(&true));
     }
 
     #[test]

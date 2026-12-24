@@ -366,10 +366,10 @@ itself is killed with SIGKILL, the recording stops, but the command runs on.
 
 Only the disks need no root, except for the cipher of dm-crypt: without root such
 a disk is `cipher not read`. `DEVICE MEMORY` is `unknown: needs root`, because
-the kernel hides the addresses. Root of a container is not enough for it. On an SEV-SNP guest the screen also says
-`The shared total needs root: sudo memveil shared`. The guest type is not
-identified without root there, but it can be seen that `/dev/sev-guest` exists and
-that only root can read it.
+the kernel hides the addresses. Root of a container is not enough for it. On an
+SEV-SNP guest the screen also says `The shared total needs root: sudo memveil
+shared`. The guest type is not identified without root there, but it can be seen
+that `/dev/sev-guest` exists and that only root can read it.
 
 Where root gives no total, but can show more about the guest, it says
 `Root can show more: sudo memveil shared`: on Intel TDX, on a guest of unknown
