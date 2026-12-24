@@ -58,6 +58,7 @@ typedef u64 resource_size_t;
 #define max(a, b) ((a) > (b) ? (a) : (b))
 #define ARRAY_SIZE(a) (sizeof(a) / sizeof((a)[0]))
 #define READ_ONCE(x) (*(assert(irqs_off), &(x)))
+#define WRITE_ONCE(x, v) ((x) = (v))
 #define THIS_MODULE NULL
 #define MODULE_LICENSE(x)
 #define MODULE_AUTHOR(x)
@@ -150,14 +151,20 @@ static u64 cc_mkdec(u64 v) { return cc_mode == 1 ? v & ~ENC : cc_mode == 2 ? v |
 typedef struct { unsigned long pte; } pte_t;
 #define _PAGE_PRESENT 1UL
 #define _PAGE_PSE 0x80UL
+#define _PAGE_BIT_NX 63
+#define _PAGE_NX (1UL << _PAGE_BIT_NX)
+static void set_bit(int n, unsigned long *p) { *p |= 1UL << n; }
+static void clear_bit(int n, unsigned long *p) { *p &= ~(1UL << n); }
 static unsigned long native_pte_val(pte_t p) { return p.pte; }
 enum pg_level { PG_LEVEL_NONE, PG_LEVEL_4K, PG_LEVEL_2M, PG_LEVEL_1G, PG_LEVEL_512G };
 static unsigned long page_level_size(int l) { return 1UL << (12 + 9 * (l - 1)); }
 struct seg { unsigned long first, last; int level; unsigned long val; };
 static struct seg segs[512];
 static int nsegs, lookups, split_race;
+static pte_t *owned_entry(unsigned long a, unsigned *level);
 static pte_t *lookup_address(unsigned long a, unsigned *level) {
     static pte_t entry; int i;
+    if (a < PAGE_OFFSET) return owned_entry(a, level);
     assert(!(a & (PAGE_SIZE - 1)) && locked && irqs_off);
     ++lookups;
     for (i = 0; i < nsegs; ++i)
@@ -184,7 +191,7 @@ static int walk_iomem_res_desc(unsigned long d, unsigned long f, u64 s, u64 e, v
     return rc;
 }
 /* Owned pages: the state is kept here, apart from the module's own. */
-struct block { char *mem; unsigned pages; char exposed[1024], freed[1024]; };
+struct block { char *mem; unsigned pages; char exposed[1024], freed[1024]; pte_t pte[1024]; int uc, split; };
 static struct block blocks[512];
 static int nblocks, fail_alloc, dec_rc, enc_rc, fail_enc_at = -1, decs, encs, frees;
 static void *alloc_pages_exact(size_t n, int g) {
@@ -193,6 +200,7 @@ static void *alloc_pages_exact(size_t n, int g) {
     if (fail_alloc) return NULL;
     assert(nblocks < 512); ++nblocks;
     b->pages = n / PAGE_SIZE; b->mem = aligned_alloc(PAGE_SIZE, n); memset(b->mem, 0, n);
+    for (unsigned i = 0; i < b->pages; ++i) b->pte[i].pte = _PAGE_PRESENT | _PAGE_NX;
     return b->mem;
 }
 static struct block *find(unsigned long a, unsigned *at) {
@@ -223,6 +231,32 @@ static int set_memory_encrypted(unsigned long a, int n) {
         b->exposed[at + i] = rc ? 2 : 0;
     }
     return rc;
+}
+static void free_pages_exact(void *p, size_t n) {
+    for (size_t i = 0; i < n; i += PAGE_SIZE) free_page((unsigned long)p + i);
+}
+/* The entries of owned pages: large ones until a change of the memory type. */
+static int fail_uc, stay_large;
+static pte_t *owned_entry(unsigned long a, unsigned *level) {
+    unsigned at; struct block *b = find(a, &at);
+    *level = b->split ? PG_LEVEL_4K : PG_LEVEL_2M;
+    return &b->pte[at];
+}
+static int set_memory_uc(unsigned long a, int n) {
+    unsigned at; struct block *b = find(a, &at);
+    assert(!at && (unsigned)n == b->pages && !decs);
+    if (fail_uc) return -ENOMEM;
+    b->uc = 1; b->split = !stay_large; return 0;
+}
+static int set_memory_wb(unsigned long a, int n) {
+    unsigned at; struct block *b = find(a, &at);
+    assert(!at && (unsigned)n == b->pages && b->uc); b->uc = 0; return 0;
+}
+/* Pages of all blocks whose entry lacks the no-execute bit. */
+static int unmarked(void) {
+    int i, n = 0; unsigned j;
+    for (i = 0; i < nblocks; ++i) for (j = 0; j < blocks[i].pages; ++j) n += !(blocks[i].pte[j].pte & _PAGE_NX);
+    return n;
 }
 static int exposed(void) {
     int i, n = 0; unsigned j;
@@ -551,6 +585,41 @@ class Walks(Harness):
             fail_ranges = 1; assert(cmd("walk") == -ENOMEM); fail_ranges = 0;
             ram[1] = (struct resource){0x2000, 0x2fff}; ram_grows = 1;
             assert(cmd("walk") == -EAGAIN); assert(!range_allocs && !lookups); show();'''))
+
+
+class Pretends(Harness):
+    """pretend=1: the no-execute bit stands for the mark of encryption."""
+
+    def test_never_on_a_guest_with_encryption(self):
+        for mode, code in ((0, '0'), (1, '-EINVAL'), (2, '-EINVAL')):
+            self.run_ok(f'arm = true; pretend = true; cc_mode = {mode}; assert(witness_init() == {code});')
+
+    def test_the_mark_follows_the_calls(self):
+        for defines in ((), ('WITNESS_HAVE_CC_MKDEC',)):
+            self.run_ok('''arm = true; pretend = true; cc_mode = 0; assert(!witness_init());
+                assert(!cmd("share 0 4")); assert(unmarked() == 4 && !blocks[0].uc);
+                assert(!cmd("return 0 1 2")); assert(unmarked() == 2 && exposed() == 2);
+                assert(!(blocks[0].pte[0].pte & _PAGE_NX) && (blocks[0].pte[1].pte & _PAGE_NX));
+                witness_exit(); assert(!unmarked() && !exposed());''', defines=defines)
+
+    def test_a_failed_call_leaves_the_mark(self):
+        self.run_ok('''arm = true; pretend = true; cc_mode = 0; dec_rc = -EIO; assert(!witness_init());
+            assert(cmd("share 0 4") == -EIO); assert(!unmarked());''')
+
+    def test_large_entries_share_nothing(self):
+        for fault, code in (('fail_uc', '-ENOMEM'), ('stay_large', '-EIO')):
+            self.run_ok(f'''arm = true; pretend = true; cc_mode = 0; {fault} = 1; assert(!witness_init());
+                assert(cmd("share 0 4") == {code}); assert(!decs && frees == 4);
+                {fault} = 0; assert(!cmd("share 0 4")); assert(unmarked() == 4);''')
+
+    def test_the_walk_counts_pages_without_the_bit(self):
+        for defines in ((), ('WITNESS_HAVE_CC_MKDEC',)):
+            out = self.run_ok('''unsigned long base = PAGE_OFFSET >> 12; arm = true; pretend = true; cc_mode = 0;
+                segs[0] = (struct seg){base, base + 3, 1, 1}; nsegs = 2;
+                segs[1] = (struct seg){base + 3, base + 8, 1, 1 | _PAGE_NX};
+                nram = 1; ram[0] = (struct resource){0, 0x7fff};
+                assert(!witness_init()); assert(!cmd("walk")); show();''', defines=defines)
+            self.assertIn(' mapped=8 shared=3 ', out)
 
 
 class Mutations(unittest.TestCase):

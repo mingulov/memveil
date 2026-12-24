@@ -44,10 +44,13 @@
 
 static bool arm;
 static bool leave;
+static bool pretend;
 module_param(arm, bool, 0444);
 module_param(leave, bool, 0444);
+module_param(pretend, bool, 0444);
 MODULE_PARM_DESC(arm, "Must be true to load (disposable guests only)");
 MODULE_PARM_DESC(leave, "Keep shared pages shared, and never free them, on unload");
+MODULE_PARM_DESC(pretend, "Without memory encryption: a no-execute bit stands for the mark");
 
 struct witness_slot {
 	void *mem;
@@ -95,9 +98,17 @@ static bool witness_full(size_t room)
 	(witness_used += scnprintf(witness_ledger + witness_used, \
 				   PAGE_SIZE - witness_used, __VA_ARGS__))
 
+/* pretend=1: the bit that stands for the encryption mark. Its address is what
+ * a reader of the page tables needs, so it is a variable. The direct map sets
+ * no-execute on every page that is not code.
+ */
+static u64 witness_mask;
+
 #ifdef WITNESS_HAVE_CC_MKDEC
 static bool witness_can_tell(void)
 {
+	if (pretend)
+		return true;
 	/* The mask is nonzero if clearing or setting it changes a value. */
 	return cc_platform_has(CC_ATTR_MEM_ENCRYPT) &&
 	       (cc_mkdec(~0ULL) != ~0ULL || cc_mkdec(0) != 0);
@@ -105,16 +116,22 @@ static bool witness_can_tell(void)
 
 static bool witness_is_shared(u64 value)
 {
+	if (pretend)
+		return !(value & witness_mask);
 	return cc_mkdec(value) == value;
 }
 #else
 static bool witness_can_tell(void)
 {
+	if (pretend)
+		return true;
 	return cc_platform_has(CC_ATTR_MEM_ENCRYPT) && sme_me_mask;
 }
 
 static bool witness_is_shared(u64 value)
 {
+	if (pretend)
+		return !(value & witness_mask);
 	return !(value & sme_me_mask);
 }
 #endif
@@ -293,6 +310,42 @@ static int witness_image(unsigned long start, unsigned long end)
 	return 0;
 }
 
+/* pretend=1: map each page by an entry of its own. */
+static int witness_split(void *mem, unsigned int pages)
+{
+	unsigned long addr = (unsigned long)mem;
+	unsigned int i, level;
+	int rc;
+
+	if (!pretend)
+		return 0;
+	/* A change of the memory type splits, and changing it back does not join. */
+	rc = set_memory_uc(addr, pages);
+	if (!rc)
+		rc = set_memory_wb(addr, pages);
+	for (i = 0; !rc && i < pages; i++)
+		if (!lookup_address(addr + i * PAGE_SIZE, &level) ||
+		    level != PG_LEVEL_4K)
+			rc = -EIO;
+	return rc;
+}
+
+/* pretend=1: do to the mark what a guest with encryption does in the call. */
+static void witness_mark(void *mem, unsigned int pages, bool private)
+{
+	unsigned int i, level;
+
+	for (i = 0; pretend && i < pages; i++) {
+		pte_t *pte = lookup_address((unsigned long)mem + i * PAGE_SIZE,
+					    &level);
+
+		if (private)
+			set_bit(_PAGE_BIT_NX, (unsigned long *)pte);
+		else
+			clear_bit(_PAGE_BIT_NX, (unsigned long *)pte);
+	}
+}
+
 static int witness_share(unsigned int id, unsigned int pages)
 {
 	struct witness_slot *slot;
@@ -310,9 +363,17 @@ static int witness_share(unsigned int id, unsigned int pages)
 				      GFP_KERNEL | __GFP_ZERO | __GFP_NOWARN);
 	if (!slot->mem)
 		return -ENOMEM;
+	rc = witness_split(slot->mem, pages);
+	if (rc) {
+		free_pages_exact(slot->mem, (size_t)pages * PAGE_SIZE);
+		slot->mem = NULL;
+		return rc;
+	}
 	slot->pages = pages;
 	start_ns = ktime_get_ns();
 	rc = set_memory_decrypted((unsigned long)slot->mem, pages);
+	if (!rc)
+		witness_mark(slot->mem, pages, false);
 	end_ns = ktime_get_ns();
 	/* A failed call can have changed some pages: leak them all. */
 	if (rc)
@@ -331,6 +392,8 @@ static int witness_convert_back(struct witness_slot *slot, unsigned int offset,
 	int rc = set_memory_encrypted((unsigned long)slot->mem +
 				      offset * PAGE_SIZE, pages);
 
+	if (!rc)
+		witness_mark(slot->mem + offset * PAGE_SIZE, pages, true);
 	bitmap_clear(slot->shared, offset, pages);
 	if (rc)
 		bitmap_set(slot->lost, offset, pages);
@@ -449,6 +512,10 @@ static int __init witness_init(void)
 {
 	if (!arm)
 		return -EPERM;
+	/* Never where the kernel has a mark of its own. */
+	if (pretend && cc_platform_has(CC_ATTR_MEM_ENCRYPT))
+		return -EINVAL;
+	WRITE_ONCE(witness_mask, _PAGE_NX);
 	mutex_lock(&witness_lock);
 	witness_ready = true;
 	mutex_unlock(&witness_lock);

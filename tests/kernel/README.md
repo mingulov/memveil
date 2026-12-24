@@ -171,11 +171,20 @@ python3 tests/kernel/test_shared_witness.py
 sweep with these counts, and checks that a recording names this module, also
 after it was unloaded, and that the conversion journal sees it as the caller.
 
+`tools/vm-numbers` loads it with `pretend=1` in a guest without memory
+encryption and compares `memveil shared` with the ledger.
+
 The build asks the kernel tree whether modules can call `cc_mkdec()` and
 falls back to `sme_me_mask`; it does not look at the kernel version.
 
 Load it only in a disposable guest, with `arm=1`; it refuses to load
-otherwise. `leave=1` keeps pages shared after unload. Parameters are in
+otherwise. `leave=1` keeps pages shared after unload. `pretend=1` is for a
+guest without memory encryption, and loads only there: the no-execute bit,
+which the direct map has on every page without code, then stands for the
+mark of a private page. `share` maps its pages by 4 KiB entries and takes
+the bit from them, `return` sets it again, and `walk` counts the pages
+without it. The host sees all memory of such a guest in any case; this
+tests how the pages are counted, not how a real mark is set. Parameters are in
 `/sys/module/memveil_shared_witness/parameters/`. Write one command at a
 time to `command` (root only):
 

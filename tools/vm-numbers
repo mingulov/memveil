@@ -5,7 +5,10 @@
 Boots pinned kernels with virtme-ng and swiotlb=force. In each guest the
 two DMA test modules make mappings of known size while the program
 records; the module logs and the kernel's own trace histograms say what
-is right (tests/vm/numbers_check.py). Rows come from
+is right (tests/vm/numbers_check.py). A second recording gets more
+traffic than it can store: what it says is lost must be exact. For a third
+one the guest looks like an SEV-SNP guest, a module shares pages, and
+`memveil shared` must give the module's numbers. Rows come from
 tests/vm/kernels.lock.json and need pinned header packages there. Needs
 vng, qemu, make, dpkg-deb and gcc of the kernel's major version, or a
 gcc that knows its options.
@@ -41,14 +44,15 @@ import numbers_check
 NEWEST_ROW = "7.4"
 DEFAULT_ROWS = ("6.12", NEWEST_ROW)
 PROGRAM = ROOT / "target/x86_64-unknown-linux-musl/release/memveil"
-MODULES = ("memveil_dma_oracle", "memveil_sg_oracle")
+MODULES = ("memveil_dma_oracle", "memveil_sg_oracle",
+           "memveil_shared_witness")
 # Seconds of the recording, of all that the guest half does, and of the
 # whole guest. The program needs part of the window to write what it has
 # counted; a busy machine is slow. A program that hangs is ended at the
 # second limit, so that it fails; at the third nobody could judge it.
 WINDOW = {True: 15, False: 60}
-PROGRAM_LIMIT = {True: 180, False: 300}
-BOOT_TIMEOUT = {True: 300, False: 480}
+PROGRAM_LIMIT = {True: 180, False: 600}
+BOOT_TIMEOUT = {True: 300, False: 800}
 VERSION_TEXT = re.compile(r'^CONFIG_CC_VERSION_TEXT="\S*?(gcc-\d+) ', re.M)
 
 
@@ -84,8 +88,11 @@ def build_modules(row, work, log):
     out.mkdir()
     for name in MODULES:
         shutil.copy(ROOT / "tests/kernel" / (name + ".c"), out)
-    Path(out, "Kbuild").write_text(
-        "obj-m := %s\n" % " ".join(m + ".o" for m in MODULES))
+    # Its flags count; the other modules it lists are not needed.
+    rules = (ROOT / "tests/kernel/Makefile").read_text().splitlines(True)
+    Path(out, "Makefile").write_text(
+        "obj-m := %s\n" % " ".join(m + ".o" for m in MODULES)
+        + "".join(line for line in rules if not line.startswith("obj-m")))
     compiler = kernel_compiler(tree)
     proc = subprocess.run(
         ["make", "-C", str(tree), "M=" + str(out), "CC=" + compiler,
