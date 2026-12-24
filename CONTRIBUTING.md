@@ -57,11 +57,14 @@ modules and the kernel's own trace histograms. It needs
 the tools of `tools/vm-probe-load` and a C compiler. CI
 runs it with the packaged program.
 It does not cover the pool rows and samples, the times
-and percentiles of lifetimes, the rows of open and live
-mappings, `allocation_byte_microseconds`, or the virtio
-queue records. `NOT CHECKED`
+and percentiles of lifetimes, `unpaired_lifecycle_events`,
+the notes of a row, how a DMA call ended (except that it
+is not `direct`), or the virtio queue records. `NOT CHECKED`
 (exit code 3) means that a download, a build or the
-guest failed, not that a number is wrong.
+guest failed, not that a number is wrong. When the
+kernel skipped a probe on a busy machine and that
+explains every missing record, that kernel runs once
+more; a second time is `NOT CHECKED` too.
 A change to the check itself must still fail the released
 0.6.0 program, with `tools/vm-numbers --program FILE`: on
 both kernels for wrong list sizes, for mappings counted

@@ -4,7 +4,8 @@
 Reads the files that numbers_guest.py left. Expected values come from
 the logs of the two DMA test modules and from the kernel's own trace
 histograms, which must agree first. What is missing, unknown or lost is
-a failure, never a skip.
+a failure, never a skip. kernel_skips() tells the one loss that is worth
+another run.
 """
 
 import json
@@ -24,6 +25,13 @@ SG_DEV = "memveil-sg-oracle"
 SIZED_ENTRIES = 2048
 TOO_LONG = "scatter-list-too-long"
 NOT_LINKED = "not linked to a device"
+# The unmaps of lists have no recorded map: these rows must stay empty.
+WITHHELD = ("live_observed_allocation_bytes", "open_mappings",
+            "peak_live_observed_allocation_bytes",
+            "oldest_open_mapping_age_ns", "allocation_byte_microseconds")
+# The program's own list of what its declared loss is made of.
+ONLY_SKIPS = re.compile(r"detail loss (\d+) \((?:\w+=\(0\) )*"
+                        r"recursion_missed=\(\1\)(?: \w+=\(0\))*\)")
 SHARED_LINES = (
     "ordinary VM, no memory encryption",
     "all of it: without memory encryption the host can read all memory "
@@ -155,6 +163,7 @@ def event_name(event):
     return kind + " events"
 
 
+BOUNCE_MAPS = "map_result events, bounce slots"
 SIZE_FIELD = {"bounce_attempt": "requested_bytes", "map_result": "mapped_bytes",
               "copy": "bytes", "sync_request": "length"}
 
@@ -179,7 +188,7 @@ def counter_change(events, name):
 
 
 def call_sizes(events, singles, lists):
-    """Failures in size and direction of each call, in the order made."""
+    """Failures in size, direction and end of each call, in the order made."""
     want = singles + lists
     got = {"dma-paths map": [], "dma-paths unmap": [], "map_result": []}
     for event in events:
@@ -205,6 +214,10 @@ def call_sizes(events, singles, lists):
             if way is not None and not way.startswith(right + "-"):
                 out.append(Failure("%s direction, %s" % (channel, where),
                                    right, way))
+            if way is not None and way.endswith("-direct"):
+                # swiotlb=force: no call goes past the bounce buffers.
+                out.append(Failure("%s end, %s" % (channel, where),
+                                   "not direct", way))
             if size == str(call.size) or (
                     size is None and call.entries > SIZED_ENTRIES
                     and reason == TOO_LONG):
@@ -214,7 +227,7 @@ def call_sizes(events, singles, lists):
     return out
 
 
-def losses(session):
+def losses(session, skipped):
     """Every loss that the recording declares, or cannot state."""
     out = []
     quality = session["quality"]
@@ -224,8 +237,9 @@ def losses(session):
     parts = dict(quality, **quality["correlation"]["relations"])
     for name, part in parts.items():
         # The other parts have no number in a good recording either.
-        if part["loss_count"] not in (None, "0"):
-            out.append(Failure("declared loss, " + name, 0,
+        want = skipped if name == "detail" else 0
+        if part["loss_count"] not in (None, str(want)):
+            out.append(Failure("declared loss, " + name, want,
                                part["loss_count"]))
     return out
 
@@ -243,8 +257,11 @@ def per_device(rows, attempts):
         Failure("bounce_attempts and bytes by device", want, got)]
 
 
-def compare(out):
-    """All failures of one guest run; an empty list is a pass."""
+def compare(out, skipped=0):
+    """All failures of one guest run; an empty list is a pass.
+
+    skipped: this many map records are missing, and nothing else.
+    """
     read(out, "done.txt")
     for step in ("record.log", "report.json", "shared.txt"):
         code = read(out, step + ".exit").strip()
@@ -292,15 +309,19 @@ def compare(out):
     # The kernel's count; where it has none, the modules' logs are right.
     copied = {way: copies.get(way, made[way]) for way, _ in ways}
     session = read_json(out, "capture/session.json")
-    fails += losses(session)
+    fails += losses(session, skipped)
 
     events = [json.loads(line) for line in
               read(out, "capture/events.ndjson").splitlines()]
     found = event_totals(events)
     slots = total(calls)[0]
+    maps = (hits - skipped, size)
+    if skipped:
+        # Which ones is not known, so neither is their size.
+        maps = maps[0], found.get(BOUNCE_MAPS, maps)[1]
     for name, want in (
             ("bounce_attempt events", (hits, size)),
-            ("map_result events, bounce slots", (hits, size)),
+            (BOUNCE_MAPS, maps),
             ("copy events, original_to_bounce", copied[TO_DEVICE]),
             ("copy events, bounce_to_original", copied[FROM_DEVICE])):
         if found.get(name) != want:
@@ -332,19 +353,20 @@ def compare(out):
             ("requested_bounce_bytes", size),
             ("counter_bounce_attempts", hits),
             ("counter_requested_bounce_bytes", size),
-            ("successful_allocations", hits),
+            ("successful_allocations", maps[0]),
             ("failed_allocations", 0),
-            ("mapped_bytes_total", size),
+            ("mapped_bytes_total", maps[1]),
             ("copy_original_to_bounce_bytes", copied[TO_DEVICE][1]),
             ("copy_bounce_to_original_bytes", copied[FROM_DEVICE][1]),
             # These two against the events, which are checked above.
             ("sync_requests", synced),
-            ("completed_lifetime_count", released)):
+            ("completed_lifetime_count", released - skipped)):
         value, text = cell(rows, name)
         if value != want:
             fails.append(Failure(name, want, text))
-    # Channels that this recording does not have: never a number.
-    for name in ("conversion_request_bytes", "known_shared_region_bytes"):
+    # Not known, or not recorded here: never a number.
+    for name in ("conversion_request_bytes", "known_shared_region_bytes",
+                 *WITHHELD):
         value, text = cell(rows, name)
         if value is not None or not text.startswith("no value"):
             fails.append(Failure(name, "no value", text))
@@ -375,6 +397,26 @@ def compare(out):
         fails.insert(0, Failure("guest", "no other device in use",
                                 "active: " + ", ".join(others)))
     return fails
+
+
+def kernel_skips(out):
+    """How many map records are missing because the kernel skipped our probe.
+
+    0 unless this explains every failure: the recording declares only such
+    a loss, one of its probes was skipped as often, and all else is right.
+    """
+    try:
+        reason = read_json(out, "capture/session.json")[
+            "quality"]["detail"]["reason"]
+        only = ONLY_SKIPS.match(reason)
+        skipped = int(only[1]) if only else 0
+        counts = [int(line.split()[1])
+                  for line in read(out, "misses.txt").splitlines()]
+        if skipped and skipped in counts and not compare(out, skipped):
+            return skipped
+    except (Missing, KeyError, TypeError, ValueError, IndexError):
+        pass
+    return 0
 
 
 def check(out):

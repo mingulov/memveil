@@ -10,8 +10,12 @@ tests/vm/kernels.lock.json and need pinned header packages there. Needs
 vng, qemu, make, dpkg-deb and gcc of the kernel's major version, or a
 gcc that knows its options.
 
+On a busy machine the kernel can skip a probe. When that explains every
+missing record, the kernel runs once more in a new guest.
+
 Exit 0 when every number is right, 1 when one is wrong, 2 on bad usage,
-3 when a kernel was NOT CHECKED: a download, a build or the guest failed.
+3 when a kernel was NOT CHECKED: a download, a build or the guest failed,
+or the kernel skipped a probe in both runs.
 """
 
 import argparse
@@ -38,9 +42,12 @@ NEWEST_ROW = "7.4"
 DEFAULT_ROWS = ("6.12", NEWEST_ROW)
 PROGRAM = ROOT / "target/x86_64-unknown-linux-musl/release/memveil"
 MODULES = ("memveil_dma_oracle", "memveil_sg_oracle")
-# Seconds of the recording and of the whole guest. The program needs part
-# of the window to write what it has counted; a busy machine is slow.
+# Seconds of the recording, of all that the guest half does, and of the
+# whole guest. The program needs part of the window to write what it has
+# counted; a busy machine is slow. A program that hangs is ended at the
+# second limit, so that it fails; at the third nobody could judge it.
 WINDOW = {True: 15, False: 60}
+PROGRAM_LIMIT = {True: 180, False: 300}
 BOOT_TIMEOUT = {True: 300, False: 480}
 VERSION_TEXT = re.compile(r'^CONFIG_CC_VERSION_TEXT="\S*?(gcc-\d+) ', re.M)
 
@@ -98,8 +105,9 @@ def boot(vng, kernel, program, modules, out, kvm):
            "--cpus", "2", "--user", "root", "--append", "swiotlb=force",
            "--rwdir=/tmp/export=%s" % out]
     cmd += [] if kvm else ["--disable-kvm"]
-    cmd += ["--", "python3 %s %s %s /tmp/export %d" % (
-        ROOT / "tests/vm/numbers_guest.py", program, modules, WINDOW[kvm])]
+    cmd += ["--", "python3 %s %s %s /tmp/export %d %d" % (
+        ROOT / "tests/vm/numbers_guest.py", program, modules, WINDOW[kvm],
+        PROGRAM_LIMIT[kvm])]
     with open(Path(out, "vng.log"), "w") as log:
         proc = subprocess.Popen(cmd, cwd=ROOT, stdin=subprocess.DEVNULL,
                                 stdout=log, stderr=subprocess.STDOUT,
@@ -200,6 +208,17 @@ def main(argv):
             ap.error("%s exists: use another --log-dir" % out)
         start = time.monotonic()
         fails, why = run_row(row, args, program, out)
+        skipped_maps = numbers_check.kernel_skips(out) if fails else 0
+        if skipped_maps and not why:
+            print("%s: the kernel skipped %d map records, all else is right: "
+                  "one more run" % (row["id"], skipped_maps))
+            out += "-again"
+            os.mkdir(out)
+            fails, why = run_row(row, args, program, out)
+            skipped_maps = numbers_check.kernel_skips(out) if fails else 0
+            if skipped_maps and not why:
+                fails, why = [], ("the kernel skipped map records in both "
+                                  "runs, %d in the second" % skipped_maps)
         report(row["id"], fails, why, time.monotonic() - start)
         failed += bool(fails)
         skipped += bool(why)

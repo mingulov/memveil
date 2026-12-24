@@ -361,7 +361,8 @@ jobs:
     if: github.event.action != 'closed'
     needs: rust-test
     runs-on: ubuntu-26.04
-    timeout-minutes: 20
+    # Room for a second run of a kernel that skipped a probe.
+    timeout-minutes: 30
     permissions:
       contents: read
     steps:
