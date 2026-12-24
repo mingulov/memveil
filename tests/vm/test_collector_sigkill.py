@@ -7,6 +7,11 @@ Armed (MEMVEIL_VM_SIGKILL=1): boots one pinned guest per kill boundary
 collector exactly at the boundary, then verifies the recovered prefix
 with independent hashes/counts and the owned cleanup.
 
+The checkpoint and finalization cases stop the collector through a
+preloaded test adapter, so they need a dynamically linked test build. A
+static program, such as the packaged one, runs only the readiness case;
+the result is then PARTIAL (exit 4) and names the cases not run.
+
 Unarmed (default): runs the offline self-test, which drives the exact
 guest flow against a mock collector and mock report, plus negative
 controls proving each verdict can fail. No VM, product binary, or
@@ -37,7 +42,8 @@ sys.path.insert(0, str(ROOT / 'tests' / 'fuzz'))
 from sigkill_verify import (SCENARIOS, validate_barrier, validate_result,
                             validate_export_inventory, recompute_prefix,
                             load_json)
-from capture_durability import check_shell_inert_path
+from capture_durability import (PARTIAL_EXIT, check_shell_inert_path,
+                                linkage, split_cases, verdict_text)
 from kernel_matrix import validate_vng_token
 import sigkill_guest
 import sigkill_mock
@@ -122,6 +128,10 @@ def execute(args):
     config['expect_release'] = args.expect_release
     if digest(config['binary']) != args.binary_sha256:
         raise ValueError('candidate executable hash mismatch')
+    linked = linkage(config['binary'])
+    ran, left = split_cases(linked, SCENARIOS, [
+        name for name, mode in sigkill_guest.FAULT.items()
+        if mode != 'none'])
     inputs = {key: digest(path) for key, path in config.items()
               if key != 'expect_release'}
     args.out = args.out.parent.resolve(strict=True) / args.out.name
@@ -135,7 +145,7 @@ def execute(args):
     args.owned_out_ids = (owned.st_dev, owned.st_ino)
     config_path = args.out / 'config.json'
     config_path.write_text(json.dumps(config, indent=2) + '\n')
-    identity = dict(inputs=inputs, harness=harness,
+    identity = dict(inputs=inputs, linkage=linked, harness=harness,
                     kernel=args.kernel, expect_release=args.expect_release,
                     source=subprocess.check_output(
                         ['git', '-C', str(ROOT), 'rev-parse', 'HEAD'],
@@ -147,7 +157,7 @@ def execute(args):
     receipts = []
     with lock_path.open('a+') as lease:
         fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        for scenario in SCENARIOS:
+        for scenario in ran:
             case = args.out / scenario
             case.mkdir(mode=0o700)
             export = case / 'export'
@@ -165,8 +175,10 @@ def execute(args):
             finally:
                 stop_owned(child)
     (args.out / 'result.json').write_text(json.dumps(
-        dict(status='PASS', scenarios=list(SCENARIOS), identity=identity,
-             receipts=receipts), indent=2) + '\n')
+        dict(status='PARTIAL' if left else 'PASS', scenarios=ran,
+             not_run=left, identity=identity, receipts=receipts),
+        indent=2) + '\n')
+    return verdict_text(linked, ran, left)
 
 
 def retain_owned_failure(path, identity, reason):
@@ -778,6 +790,7 @@ class SigkillSelfTests(unittest.TestCase):
     def test_shell_rewritten_evidence_path_refused_before_boot(self):
         from types import SimpleNamespace
         from unittest import mock
+        from test_capture_durability_oracle import fake_program
         real_access = os.access
 
         def fake_access(path, mode):
@@ -790,7 +803,7 @@ class SigkillSelfTests(unittest.TestCase):
             staged = root / 'inputs'
             staged.mkdir()
             binary = staged / 'binary'
-            binary.write_bytes(b'fake candidate')
+            binary.write_bytes(fake_program())
             for name in ('object', 'profile', 'shim'):
                 (staged / name).write_bytes(b'fake ' + name.encode())
 
@@ -830,9 +843,58 @@ class SigkillSelfTests(unittest.TestCase):
                     self.assertEqual(launches.call_count, 0)
                     self.assertFalse((parent / 'ev').exists())
 
+    def test_static_program_runs_only_the_case_without_the_adapter(self):
+        from types import SimpleNamespace
+        from unittest import mock
+        from test_capture_durability_oracle import fake_program
+        here = sys.modules[__name__]
+        for interpreter, ran, status in (
+                (False, ['readiness'], 'PARTIAL'),
+                (True, list(SCENARIOS), 'PASS')):
+            with tempfile.TemporaryDirectory() as tmp, \
+                    self.subTest(status=status):
+                root = Path(tmp)
+                for name in ('object', 'profile', 'shim'):
+                    (root / name).write_bytes(b'fake')
+                binary = root / 'binary'
+                binary.write_bytes(fake_program(interpreter))
+                args = SimpleNamespace(
+                    binary=binary, object=root / 'object',
+                    profile=root / 'profile',
+                    shim=root / 'shim', kernel='v7.0.14',
+                    expect_release='7.0.14-test',
+                    binary_sha256=digest(binary), out=root / 'ev',
+                    owned_out_ids=None)
+                child = mock.Mock(returncode=0)
+                with mock.patch('shutil.which', return_value='/fake/vng'), \
+                     mock.patch('os.access', return_value=True), \
+                     mock.patch('harness_env.check_harness_versions',
+                                return_value={'vng': 'fake'}), \
+                     mock.patch('subprocess.check_output',
+                                return_value='f' * 40), \
+                     mock.patch.object(here, 'boot',
+                                       return_value=child) as boots, \
+                     mock.patch.object(here, 'stop_owned'), \
+                     mock.patch.object(here, 'host_verify',
+                                       return_value={}):
+                    verdict = execute(args)
+                self.assertEqual(
+                    [call.args[3] for call in boots.call_args_list], ran)
+                result = json.loads((root / 'ev/result.json').read_text())
+                self.assertEqual(result['status'], status)
+                self.assertEqual(result['scenarios'], ran)
+                self.assertEqual(
+                    result['not_run'],
+                    [name for name in SCENARIOS if name not in ran])
+                self.assertEqual(result['identity']['linkage'],
+                                 'dynamic' if interpreter else 'static')
+                self.assertTrue(verdict.startswith(
+                    '%s: %d of 3 cases passed with a ' % (status, len(ran))))
+
     def test_honest_evidence_path_reaches_boot(self):
         from types import SimpleNamespace
         from unittest import mock
+        from test_capture_durability_oracle import fake_program
         real_access = os.access
 
         def fake_access(path, mode):
@@ -845,7 +907,7 @@ class SigkillSelfTests(unittest.TestCase):
             staged = root / 'inputs'
             staged.mkdir()
             binary = staged / 'binary'
-            binary.write_bytes(b'fake candidate')
+            binary.write_bytes(fake_program())
             for name in ('object', 'profile', 'shim'):
                 (staged / name).write_bytes(b'fake ' + name.encode())
             parent = root / 'ok'
@@ -893,14 +955,13 @@ def main():
     args = parser.parse_args()
     args.owned_out_ids = None
     try:
-        execute(args)
+        verdict = execute(args)
     except Exception as exc:
         print('collector-sigkill: FAIL: ' + str(exc), file=sys.stderr)
         retain_owned_failure(args.out, args.owned_out_ids, str(exc))
         return 1
-    print('collector-sigkill: PASS: live kills at readiness, durable '
-          'checkpoint and finalization')
-    return 0
+    print('collector-sigkill: ' + verdict)
+    return PARTIAL_EXIT if verdict.startswith('PARTIAL') else 0
 
 
 if __name__ == '__main__':

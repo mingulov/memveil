@@ -261,6 +261,8 @@ def _guest_starters():
 
 def test_every_guest_starter_boots_a_full_machine():
     # The microvm machine of qemu 11.1 does not boot a guest with 2G.
+    # This reads the source: an option given only under a condition
+    # passes here too.
     found = {(name, function): "--disable-microvm" in words
              for name, function, words in _guest_starters()}
     assert {name for name, _ in found} >= {
