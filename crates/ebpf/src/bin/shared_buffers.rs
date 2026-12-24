@@ -64,7 +64,7 @@ use memveil_ebpf_common::{
     BfOp, MV_BF_ATTACH, MV_BF_DETACH, MV_BF_EXPORT, MV_BF_FD_INSTALL,
     MV_BF_FLAG_ATTACH_DYNAMIC, MV_BF_FLAG_PRE_EXISTING, MV_BF_GET, MV_BF_IOCTL_ALLOC, MV_BF_MAP,
     MV_BF_MMAP, MV_BF_PUT, MV_BF_RELEASE, MV_BF_TAG_SYSTEM, MV_BF_UNMAP,
-    mv_bf_offset_usable, mv_lt_birth_offset_usable, MV_BF_OFFSETS, MV_BF_OFF_MAX,
+    mv_bf_offset_usable, mv_lt_birth_offset_usable, mv_ptr_failed, MV_BF_OFFSETS, MV_BF_OFF_MAX,
     MV_BF_SLOT_ATTACH_DMABUF, MV_BF_SLOT_FSDATA, MV_BF_SLOT_HEAP_FD, MV_BF_SLOT_SIZE,
 };
 
@@ -1348,21 +1348,6 @@ fn mv_pending_consume(tid: u64, ino: u64) -> u64 {
     };
     let _ = MV_BF_PENDING.remove(&key);
     if dynamic != 0 { 1 } else { 0 }
-}
-
-/// True when a kernel pointer return is a failure: NULL or
-/// the `ERR_PTR` range (`-4095..-1`, the kernel's
-/// `MAX_ERRNO` band). The two pointer-returning sites
-/// (attach, map) both read through this predicate; the
-/// two integer-returning sites keep their own exact
-/// predicates (`dma_heap_ioctl` fails on `ret < 0` over
-/// its long return, `dma_buf_mmap_internal` fails on
-/// `ret != 0` over its 0-or-negative-errno int return),
-/// so all four fexit return predicates in this probe
-/// classify the full failure range of their site.
-#[inline(always)]
-fn mv_ptr_failed(ret: u64) -> bool {
-    ret == 0 || ret >= (u64::MAX - 4095 + 1)
 }
 
 /// fexit on `dma_buf_dynamic_attach`: mint one edge and

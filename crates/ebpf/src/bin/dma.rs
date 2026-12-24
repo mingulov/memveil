@@ -62,7 +62,9 @@ mod common;
 use crate::common::{
     count_cas, count_fetch_add, count_or, func_arg_cnt, slot_load, slot_store,
 };
-use memveil_ebpf_common::{mv_sg_size, SgLayout, MV_DMA_OFF_MAX, MV_DMA_SIZE_SHIFT, MV_SG_UNREAD};
+use memveil_ebpf_common::{
+    mv_ptr_failed, mv_sg_size, SgLayout, MV_DMA_OFF_MAX, MV_DMA_SIZE_SHIFT, MV_SG_UNREAD,
+};
 
 /// MVDM wire magic (`MVDM` in ASCII).
 const MV_DM_MAGIC: u32 = 0x4D44_564D;
@@ -1378,7 +1380,7 @@ fn mv_exit_frame(work: *mut DmExitMatch) -> u64 {
 /// Exit-side pairing and emission for creates: match, transition, submit.
 ///
 /// A matched exit applies its outcome to the queue row: a NULL
-/// return marks the row suspect (the failed generation is
+/// or error-pointer return marks the row suspect (the failed generation is
 /// unproved, so the next create mints anew) and emits the
 /// failure on the bound identity; a live return emits success.
 /// A matched exit whose bound identity no longer matches the
@@ -1434,7 +1436,7 @@ fn mv_exit_create(index: u32, num: u32, vdev_ptr: u64, ret: u64) {
         vdev,
         queue: index,
     };
-    let failed = ret == 0;
+    let failed = mv_ptr_failed(ret);
     let (wire_num, wire_flags) = if num > MV_DM_NUM_SATURATE_ABOVE {
         mv_count(MV_DM_SATURATED_NUM);
         (MV_DM_NUM_SATURATED, MV_DM_FLAG_NUM_SATURATED)
@@ -1550,7 +1552,7 @@ fn mv_exit_create(index: u32, num: u32, vdev_ptr: u64, ret: u64) {
         return;
     }
     if failed {
-        // A NULL create proves no queue: the row stays for
+        // A failed create proves no queue: the row stays for
         // the bound identity but suspect, so a retry mints
         // the next generation instead of joining a failed
         // line. A normal outer failure, not a quarantine
