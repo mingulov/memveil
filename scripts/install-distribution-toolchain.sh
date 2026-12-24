@@ -7,8 +7,8 @@ if ! command -v rustup >/dev/null; then
   tmp=$(mktemp -d)
   trap 'rm -rf -- "$tmp"' EXIT
   base=https://static.rust-lang.org/rustup/dist/x86_64-unknown-linux-gnu/rustup-init
-  curl -fsSL -o "$tmp/rustup-init" "$base"
-  curl -fsSL -o "$tmp/rustup-init.sha256" "$base.sha256"
+  curl -fsSL --retry 5 --retry-all-errors -o "$tmp/rustup-init" "$base"
+  curl -fsSL --retry 5 --retry-all-errors -o "$tmp/rustup-init.sha256" "$base.sha256"
   (cd "$tmp" && sha256sum --check rustup-init.sha256)
   chmod +x "$tmp/rustup-init"
   "$tmp/rustup-init" -y --profile minimal --default-toolchain none --no-modify-path
