@@ -92,6 +92,12 @@ Of `shared` it does not cover:
 - a share by the kernel itself instead of a module
 - a failed share or return, and lost calls
 - the lines about calls on the text screen
+- the marks of the kernel image, and its bounds
+- the times: how late a page came back, how long one is
+  open at least, how long was watched
+- the bytes of the pool in use
+- the return of a 2 MiB block
+- `--since` for anything but a total that grew
 
 It needs
 the tools of `tools/vm-probe-load` and a C compiler. CI

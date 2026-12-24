@@ -988,6 +988,46 @@ def test_the_probe_load_fails_on_another_count(
     assert word in capsys.readouterr().out
 
 
+@pytest.mark.parametrize("out,code", [
+    (_load_log(a="absent", c="loaded"), 0),
+    (_load_log().replace("total loaded", "tot"), 1),
+    (_load_log().replace("mv_a fentry/f_a: loaded", ""), 1),
+    (_load_log().replace(LOSS_LINE, ""), 1),
+    (_load_log().replace("mv_a fentry/f_a: loaded", "").replace(
+        LOSS_LINE, ""), 1),
+    (_load_log().replace("check: exact", "check: lower bound"), 1),
+    (_load_log(a="refused"), 1)])
+def test_update_lock_writes_only_an_output_that_passes(
+        monkeypatch, tmp_path, out, code):
+    tool = _load_tool("vm-probe-load")
+    path = tmp_path / "kernels.lock.json"
+    before = tool.LOCK.read_text()
+    path.write_text(before)
+    row = {"id": "7.4", "release": "7.4.0-generic", "probe_load": LOADS,
+           "source": {"kind": "archive"}}
+    monkeypatch.setattr(tool, "LOCK", path)
+    monkeypatch.setattr(tool, "build_test", lambda: "/no/test")
+    monkeypatch.setattr(tool, "lock_rows", lambda ids, load: [row])
+    monkeypatch.setattr(tool, "ensure_row", lambda vng, row: "/no/kernel")
+    monkeypatch.setattr(tool, "boot", lambda *a, **k: (True, out))
+    assert tool.main(["--update-lock", "7.4"]) == code
+    assert (path.read_text() == before) == (code == 1)
+
+
+def test_the_root_tests_say_not_checked_without_a_kernel(monkeypatch, capsys):
+    tool = _load_tool("vm-root-tests")
+    load = _load_tool("vm-probe-load")
+
+    def down(*_args):
+        raise km.HostError("package fetch exits 22")
+
+    monkeypatch.setattr(load, "ensure_row", down)
+    monkeypatch.setattr(tool, "load_tool", lambda name: load)
+    monkeypatch.setattr(tool, "build", lambda targets: {})
+    assert tool.main(["7.4"]) == 3
+    assert "NOT CHECKED 7.4: package fetch exits 22" in capsys.readouterr().out
+
+
 def test_a_package_server_that_is_down_is_not_a_failed_load(
         monkeypatch, capsys):
     tool = _load_tool("vm-probe-load")

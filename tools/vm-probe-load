@@ -18,12 +18,10 @@ busybox (static), rpm2cpio, cpio and strip.
 Every row names the programs that have no function to attach to there, or
 one with other arguments, and says how many load; anything else fails.
 
-Exit 0 when every kernel is as expected, 1 when one is not, 2 on bad usage,
-3 when a kernel was NOT CHECKED: a download or its preparation failed.
-
 Without /dev/kvm, --no-kvm emulates the guests (much slower).
 
-Exit 0 when every kernel passes, 1 on any failure, 2 on bad usage.
+Exit 0 when every kernel is as expected, 1 when one is not, 2 on bad usage,
+3 when a kernel was NOT CHECKED: a download or its preparation failed.
 """
 
 import argparse
@@ -380,9 +378,11 @@ def main(argv):
                    else "no totals; " + " / ".join(out.strip().splitlines()[-3:]))
         loss = LOSS.search(out)
         summary += "; loss check %s" % (loss[1] if loss else "missing")
-        if args.update_lock and row and ok and totals:
-            row = dict(row, probe_load=outcomes(out))
-            update_lock(LOCK, label, row["probe_load"])
+        update = args.update_lock and row and ok
+        if update:
+            # Judged as the new row; a refused program still fails.
+            got = outcomes(out)
+            row = dict(row, probe_load=dict(got, refused=[]))
         wrong = judge(row, out) if row else None
         if wrong:
             ok = False
@@ -394,6 +394,8 @@ def main(argv):
         if want and (not loss or loss[1] != want):
             ok = False
             summary += " (mainline %s expects %s)" % (row["release"], want)
+        if update and ok:
+            update_lock(LOCK, label, got)
         if not ok:
             refused = [line for line in out.splitlines()
                        if ": refused:" in line or "panicked" in line]
