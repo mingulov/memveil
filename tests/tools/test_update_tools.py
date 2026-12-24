@@ -113,3 +113,45 @@ def test_kernel_row_pins_the_packages_of_the_archive():
     rows = [{"id": "7.4"}, {"id": "7.10"}, {"id": "7.5", "release": "old"}]
     assert [r["id"] for r in tool.place(rows, row)] == ["7.4", "7.5", "7.10"]
     assert tool.place(rows, row)[1] is row
+
+
+GH = '''#!/bin/sh
+echo "$*" >> "$LOG"
+case "$1 $2" in
+  "issue list") cat "$ISSUES" ;;
+  "api --paginate") printf '%s\\n' "$JOBS" ;;
+esac
+'''
+
+
+@pytest.mark.parametrize("jobs, issues, said", [
+    # The first red run, the next one, and one after the issue was closed.
+    ("- install", "[]", ["create --title The weekly check is red"]),
+    ("- install", '[{"number": 7, "title": "Other"},'
+                  ' {"number": 8, "title": "The weekly check is red"}]',
+     ["comment 8"]),
+    ("- next-compiler", "[]", ["create --title The newest nightly"]),
+    ("- next-compiler", '[{"number": 9, "title": "The newest nightly does'
+                        ' not build kernel programs that load"}]', []),
+    ("- ci / tests\n- next-compiler", "[]",
+     ["create --title The newest nightly",
+      "create --title The weekly check is red"]),
+])
+def test_a_red_week_is_told_once(tmp_path, jobs, issues, said):
+    (tmp_path / "bin").mkdir()
+    fake = tmp_path / "bin/gh"
+    fake.write_text(GH)
+    fake.chmod(0o755)
+    (tmp_path / "issues").write_text(issues)
+    subprocess.run([ROOT / "scripts/weekly-issue.sh"], check=True, env={
+        "PATH": "%s:/usr/bin:/bin" % (tmp_path / "bin"),
+        "TMPDIR": str(tmp_path), "LOG": str(tmp_path / "log"),
+        "ISSUES": str(tmp_path / "issues"), "JOBS": jobs,
+        "GH_REPO": "a/b", "RUN": "https://example.org/1",
+        "GITHUB_RUN_ID": "1"})
+    calls = (tmp_path / "log").read_text().splitlines()
+    done = [call.removeprefix("issue ") for call in calls
+            if call.startswith(("issue create", "issue comment"))]
+    assert len(done) == len(said), calls
+    for call, want in zip(done, said):
+        assert call.startswith(want), call

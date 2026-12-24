@@ -135,8 +135,6 @@ for image in debian:13 ubuntu:22.04 ubuntu:26.04 fedora:45 almalinux:9 almalinux
   check "$image" program "${#programs[@]}" "${programs[@]}"
   if [ "$#" -lt 2 ]; then continue; fi
   case $image in
-    # 0.5.0 needs glibc 2.35, which this one lacks.
-    almalinux:9) ;;
     debian:*|ubuntu:*) check "$image" upgrade-deb "${#old_debs[@]}" "${debs[0]:-}" "${old_debs[@]}" ;;
     *) check "$image" upgrade-rpm "${#old_rpms[@]}" "${rpms[0]:-}" "${old_rpms[@]}" ;;
   esac

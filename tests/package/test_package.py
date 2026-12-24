@@ -136,6 +136,24 @@ def test_the_archive_and_both_packages_hold_the_same(made):
         == sorted(name[4:] for name in archive if name.startswith("man/"))
 
 
+def test_nothing_that_belongs_in_a_release_is_missing(made):
+    _, archive, deb, rpm = made
+    licences = {"LICENSE", "THIRD-PARTY-LICENSES.txt",
+                "LICENSES/GPL-2.0-only.txt", "LICENSES/GPL-2.0-or-later.txt"}
+    deb, rpm, archive = set(tree(deb)), set(tree(rpm)), set(tree(archive))
+    assert archive >= licences | {
+        "BUILD.json", "QUICKSTART.md", "man/memveil.1", "docs/install.md",
+        "completions/memveil", "completions/_memveil"}
+    shared = {tools.DOC + "/" + name
+              for name in licences | {"BUILD.json", "copyright"}} | {
+        tools.SHARE + "/docs/install.md",
+        "usr/share/bash-completion/completions/memveil"}
+    assert deb >= shared | {"usr/share/man/man1/memveil.1.gz",
+                            "usr/share/zsh/vendor-completions/_memveil"}
+    assert rpm >= shared | {"usr/share/man/man1/memveil.1",
+                            "usr/share/zsh/site-functions/_memveil"}
+
+
 def test_every_link_leads_somewhere(made):
     _, archive, deb, rpm = made
     pages = 0
@@ -210,6 +228,8 @@ def test_the_sbom_names_every_part_and_file(made):
     # The lock files also hold crates for tests and other systems.
     crates = {"pkg:cargo/%s@%s" % crate for crate in locked()}
     assert addresses <= crates and len(addresses) > 20
+    # What only ran in the compiler is not in the program.
+    assert not any("/syn@" in one for one in addresses)
     for name in ("aya", "aya-obj", "aya-ebpf", "libc", "crc32fast"):
         assert any(one.startswith("pkg:cargo/%s@" % name)
                    for one in addresses), name
