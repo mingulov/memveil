@@ -28,7 +28,8 @@ use crate::platform::signal::LiveSignalSource;
 use crate::platform::stdout::write_stdout;
 use crate::render::changes::{block, facts, no_block, no_facts, refusal};
 use crate::render::shared::{
-    Fact, Screen, Status, cipher_needs_root, has_unknown, json, root_helps, screen, text, words,
+    Fact, Screen, Status, cipher_needs_root, has_unknown, json, needs_root_outside, root_helps,
+    screen, text, words,
 };
 use std::ffi::{CString, OsString};
 use std::fs::File;
@@ -214,8 +215,6 @@ fn stamp(seconds: u64) -> String {
     )
 }
 
-/// Refuse at once what the recorder would refuse too. It checks again when
-/// it creates the directory, without following links.
 /// Why nothing is recorded, as `record` says it: reason, code and fix.
 struct Refusal {
     why: &'static str,
@@ -223,6 +222,8 @@ struct Refusal {
     fix: &'static str,
 }
 
+/// Refuse at once what the recorder would refuse too. It checks again when
+/// it creates the directory, without following links.
 fn check_output(output: &str) -> Result<(), Refusal> {
     let path = Path::new(output);
     if std::fs::symlink_metadata(path).is_ok() {
@@ -787,7 +788,9 @@ fn add_run(screen: &mut Screen, command: Option<Fact>, user: User, session: &Ses
         };
         screen.lines.push(Fact::not_measured("root", why));
     }
-    if !root {
+    if root {
+        needs_root_outside(screen);
+    } else {
         cipher_needs_root(screen);
     }
     if let Some(command) = &command {

@@ -1143,6 +1143,15 @@ pub struct BaselineSample {
 }
 
 impl BaselineSample {
+    /// Whether this count is a peak that cannot be one: a kernel that does
+    /// not track it shows 0, and 0.6.0 recorded that.
+    pub fn is_untracked_peak(&self, name: &str, value: u64) -> bool {
+        let used = self.counts.iter().find(|(key, _)| key == "pool-used-bytes");
+        self.source_id == "sharing-census"
+            && name == "pool-hiwater-bytes"
+            && (value == 0 || used.is_some_and(|(_, used)| value < *used))
+    }
+
     /// A valid census sample with one counter.
     pub fn example() -> Self {
         Self {

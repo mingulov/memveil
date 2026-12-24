@@ -2372,6 +2372,15 @@ pub(crate) fn resolve_host_object(explicit: &str, bin: &str) -> Option<Vec<u8>> 
     embedded_object(bin).map(|bytes| bytes.to_vec())
 }
 
+/// Give a refusal for lack of space its code and its advice.
+fn name_full_disk(out: &mut RunResult) {
+    if out.code.is_empty() && out.diagnostic.contains(super::writer::NO_SPACE) {
+        out.code = "no-space".to_string();
+        out.fix =
+            "make room there, or name a directory on another file system with --output".to_string();
+    }
+}
+
 /// Strip the journal cap from a mixed capability list.
 fn strip_journal_caps(capabilities: &str) -> String {
     capabilities
@@ -3672,6 +3681,7 @@ pub fn run_collector_with<W: WriterSource>(
     } else {
         collector.run(&mut kernel, &mut clock, &mut signal, writer)
     };
+    name_full_disk(&mut out);
     let mut replay_lines = false;
     // One parse feeds routing, replay eligibility, and the stamp
     // below: the three read the same structure, never free text.

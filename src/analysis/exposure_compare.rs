@@ -697,9 +697,14 @@ pub(crate) fn extract_side_with_readouts(
     extract_side_from_open_files(session, events, workload, epoch, show_samples)
 }
 
-/// MemVeil 0.6.0 counted every dm-crypt disk, whatever its cipher.
-fn with_cipher_not_read(sample: &BaselineSample) -> BaselineSample {
+/// MemVeil 0.6.0 counted every dm-crypt disk, whatever its cipher, and took
+/// a pool peak that the kernel does not track for one.
+fn as_known_today(sample: &BaselineSample) -> BaselineSample {
+    let as_recorded = sample;
     let mut sample = sample.clone();
+    sample
+        .counts
+        .retain(|(name, n)| !as_recorded.is_untracked_peak(name, *n));
     if !cipher_was_read(&sample) {
         for (name, _) in &mut sample.counts {
             if name == "block-crypt" {
@@ -761,7 +766,7 @@ pub(crate) fn extract_side_from_open_files(
     let mut samples = Vec::new();
     let mut readouts = RetainedSamples::new();
     for sample in &session.exposure.samples {
-        let sample = &with_cipher_not_read(sample);
+        let sample = &as_known_today(sample);
         // The virtio split is a retained-stream diagnostic, not a
         // comparable baseline (even when both sides contain one).
         if sample.source_id == crate::capture::dma::DMA_SOURCE_ID
@@ -1171,19 +1176,32 @@ mod line_budget_tests {
     #[test]
     fn an_older_dm_crypt_count_is_compared_as_not_read() {
         use super::BaselineSample;
-        use super::with_cipher_not_read;
+        use super::as_known_today;
         let names = |counts: &[&str]| -> Vec<String> {
             let sample = BaselineSample {
                 counts: counts.iter().map(|k| (k.to_string(), 2)).collect(),
                 ..BaselineSample::example()
             };
-            let sample = with_cipher_not_read(&sample);
+            let sample = as_known_today(&sample);
             sample.counts.into_iter().map(|(k, _)| k).collect()
         };
         let old = ["block-plain", "block-crypt"];
         assert_eq!(names(&old), ["block-plain", "block-cipher-unread"]);
         let new = ["block-crypt", "block-null-cipher", "block-cipher-unread"];
         assert_eq!(names(&new), new);
+    }
+
+    #[test]
+    fn an_untracked_peak_of_a_sample_is_not_compared() {
+        use super::{BaselineSample, as_known_today};
+        for (used, peak, kept) in [(4096, 0, 1), (4096, 512, 1), (4096, 4096, 2)] {
+            let counts = [("pool-used-bytes", used), ("pool-hiwater-bytes", peak)];
+            let sample = BaselineSample {
+                counts: counts.map(|(k, n)| (k.to_string(), n)).to_vec(),
+                ..BaselineSample::example()
+            };
+            assert_eq!(as_known_today(&sample).counts.len(), kept, "{used} {peak}");
+        }
     }
 
     #[test]
