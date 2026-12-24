@@ -886,6 +886,13 @@ mod tests {
             assert_eq!(rep.q_correlation.status, "partial");
             assert!(rep.q_correlation.reason.contains("no sync records"));
             assert_eq!(rep.q_corr_copy.status, "complete_for_scope");
+            // A map was kept, no unmap.
+            assert_eq!(rep.q_corr_mapping.status, "partial");
+            assert!(!rep.q_corr_mapping.has_loss_count);
+            assert_eq!(
+                rep.q_corr_mapping.reason,
+                "no unmap records, and detail loss may hide them"
+            );
         }
         // Nothing lost, a record kept, or a source nobody asked for.
         for (loss, events, selected) in [
@@ -895,6 +902,13 @@ mod tests {
         ] {
             let rep = run(loss, events, selected);
             assert_eq!(rep.q_corr_sync.status, "complete_for_scope");
+            // A map that is still open is no gap while nothing was lost.
+            let want = if loss.is_some() {
+                "complete_for_scope"
+            } else {
+                "partial"
+            };
+            assert_eq!(rep.q_corr_mapping.status, want);
         }
     }
 

@@ -151,10 +151,11 @@ under `quality.correlation.relations`, keeping the aggregate rollup
 as the channel body. The rollup is `complete_for_scope` only when
 every class is, `not_applicable` only when every class is, else
 `partial`, and its reason names every non-complete class in fixed
-class order with a bounded summary of their causes. A class without
-one record is `complete_for_scope` only when no detail was lost: with
-unknown or nonzero detail loss it is `partial`, in the recording and in
-reports over older recordings.
+class order with a bounded summary of their causes. A class that
+lacks a kind of record (a copy, a sync, or for `mapping_release` a map
+or an unmap) is `complete_for_scope` only when no detail was lost: with
+unknown or nonzero detail loss it is `partial` and its reason names the
+missing kind, in the recording and in reports over older recordings.
 
 A document without relations expands conservatively: the aggregate applies to
 every class, and analysis keeps its coarse degradation. Only a present relations

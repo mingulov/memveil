@@ -9,8 +9,10 @@
 //!
 //! - F = [T_a, T_d - GUARD] (forward: causes in F, effects over
 //!   the whole run); R = [T_r, T_d - GUARD] (reverse: effects in
-//!   R, causes over the whole run). Maps in E2f count from R:
-//!   their copy comes first, maybe before the start.
+//!   R, causes over the whole run).
+//! - A map without its copy (E2f) leaves the loss unknown; it is
+//!   silent hooks only when more than one came after the start
+//!   guard, since a map call may have copied before the start.
 //! - E1 attempt->map, E2f map->copy, E2r copy->map, E3f
 //!   unmap->copy, E3r copy->unmap.
 //!
@@ -415,6 +417,8 @@ pub struct LivenessVerdict {
     pub lc: String,
     /// Copy channel rollup.
     pub cp: String,
+    /// Maps lack copies that no loss explains: the loss is unknown.
+    pub copies_missing: bool,
 }
 
 /// Judge the hook-liveness equations; precedence silent over unverified.
@@ -548,21 +552,37 @@ pub fn evaluate_liveness(
     // double-count it) and never voids (map misses are
     // routine nesting noise, so voiding would collapse or
     // false-fire).
-    // A map record is written after its copy: one in flight at
-    // the start has its copy before the gate, so maps count
-    // only from R, past the start guard.
-    let lhs = sat_sum2(win_r.maps_ok, win_f.syncd_to);
+    // A map record is written after its copy. So without any copy
+    // every map counts, however short the run; and a call in
+    // flight at the start leaves a map without a copy. No bound on
+    // its duration holds on a stalled machine: maps past the start
+    // guard prove silent hooks, less one for such a call, and any
+    // other excess stays unverified with unknown loss.
+    let no_copy = tally.all.copies_to == 0;
+    let maps = if no_copy {
+        tally.all.maps_ok
+    } else {
+        win_f.maps_ok
+    };
+    let lhs = sat_sum2(maps, win_f.syncd_to);
+    let proven = sat_sum2(win_r.maps_ok.saturating_sub(1), win_f.syncd_to);
     let rhs = sat_sum2(tally.all.copies_to, loss.cp_bounce);
     names.push("map->copy");
     let lc_known = !has_lifecycle || loss.known_lc;
-    states.push(judge(
+    let state = judge(
         has_copy,
-        f_empty,
+        f_empty && !no_copy,
         lhs,
         rhs,
         loss.known_cp && lc_known,
         sat_f || sat_r,
-    ));
+    );
+    let copies_missing = state == "hooks_silent";
+    states.push(if copies_missing && proven <= rhs {
+        "unverified"
+    } else {
+        state
+    });
     lhs_s.push(lhs);
     rhs_s.push(rhs);
     // E2r copy->map. Bounce loss sits on the cause side
@@ -643,6 +663,7 @@ pub fn evaluate_liveness(
                 detail: format!("{} > {}", format_u64(lhs_s[i]), format_u64(rhs_s[i])),
                 lc: lc.clone(),
                 cp: cp.clone(),
+                copies_missing,
             };
         }
     }
@@ -654,6 +675,7 @@ pub fn evaluate_liveness(
             detail: String::new(),
             lc: lc.clone(),
             cp: "unverified".to_string(),
+            copies_missing,
         };
     }
     for i in 0..names.len() {
@@ -664,6 +686,7 @@ pub fn evaluate_liveness(
                 detail: format!("{} vs {}", format_u64(lhs_s[i]), format_u64(rhs_s[i])),
                 lc: lc.clone(),
                 cp: cp.clone(),
+                copies_missing,
             };
         }
     }
@@ -674,6 +697,7 @@ pub fn evaluate_liveness(
             detail: String::new(),
             lc: lc.clone(),
             cp: cp.clone(),
+            copies_missing,
         };
     }
     LivenessVerdict {
@@ -682,6 +706,7 @@ pub fn evaluate_liveness(
         detail: String::new(),
         lc,
         cp,
+        copies_missing,
     }
 }
 
@@ -749,13 +774,49 @@ mod tests {
     #[test]
     fn map_in_flight_at_the_start_is_no_dead_hook() {
         // Its copy ran before the start, its record is the first one.
-        let mut t = tally();
-        t.note_map(1_100_000_000, true);
-        let v = evaluate_liveness(&t, td(), true, true, true, &loss4(0, 0, 0, 0));
-        assert_eq!(v.state, "not_exercised");
-        t.note_map(4_000_000_000, true);
-        let v = evaluate_liveness(&t, td(), true, true, true, &loss4(0, 0, 0, 0));
-        assert_eq!(v.detail, "1 > 0");
+        // Right after the start, or stalled past the start guard.
+        for at in [1_100_000_000, 4_000_000_000] {
+            let mut t = tally();
+            t.note_map(at, true);
+            let v = evaluate_liveness(&t, td(), true, true, true, &loss4(0, 0, 0, 0));
+            assert_eq!(v.state, "unverified", "{at}");
+            assert_eq!(v.equation, "map->copy");
+            assert_eq!(v.detail, "1 vs 0");
+            assert!(v.copies_missing);
+            // Calls after it have their copies, up to the end.
+            for i in 0..50 {
+                t.note_copy(5_000_000_000 + i * 100_000_000, 1);
+                t.note_map(5_000_000_000 + i * 100_000_000, true);
+            }
+            let v = evaluate_liveness(&t, td(), true, true, true, &loss4(0, 0, 0, 0));
+            assert_eq!(v.state, "verified", "{at}");
+            assert!(!v.copies_missing);
+        }
+    }
+
+    #[test]
+    fn dead_copy_hook_is_never_complete_in_a_short_run() {
+        // A map every 10 ms, no copy, no loss, ready 20 ms after the start.
+        for (ms, state) in [
+            (200, "unverified"),
+            (1_000, "unverified"),
+            (1_500, "unverified"),
+            (2_000, "unverified"),
+            (2_250, "unverified"),
+            (2_500, "hooks_silent"),
+        ] {
+            let start = 1_000_000_000;
+            let mut t = LivenessTally::with_windows(start, start + 1_020_000_000);
+            for i in 0..ms / 10 {
+                t.note_map(start + i * 10_000_000, true);
+            }
+            let end = start + ms * 1_000_000;
+            let v = evaluate_liveness(&t, end, true, true, true, &loss4(0, 0, 0, 0));
+            assert_eq!(v.state, state, "{ms}");
+            assert_eq!(v.equation, "map->copy");
+            assert_eq!(v.cp, state);
+            assert!(v.copies_missing, "{ms}");
+        }
     }
 
     #[test]
@@ -819,10 +880,15 @@ mod tests {
         assert_eq!(ok.state, "verified");
         assert_eq!(ok.equation, "");
         assert_eq!(ok.detail, "");
-        let bad = evaluate_liveness(&t, td(), true, true, true, &loss4(0, 0, 9, 0));
+        // One missing copy may be a call from before the start.
+        let one = evaluate_liveness(&t, td(), true, true, true, &loss4(0, 0, 9, 0));
+        assert_eq!(one.state, "unverified");
+        assert_eq!(one.detail, "100 vs 99");
+        assert!(one.copies_missing);
+        let bad = evaluate_liveness(&t, td(), true, true, true, &loss4(0, 0, 8, 0));
         assert_eq!(bad.state, "hooks_silent");
         assert_eq!(bad.equation, "map->copy");
-        assert_eq!(bad.detail, "100 > 99");
+        assert_eq!(bad.detail, "100 > 98");
     }
 
     #[test]
@@ -1195,19 +1261,19 @@ mod tests {
 
     #[test]
     fn e2f_sync_miss_never_excuses_missing_copy() {
-        // Two observed maps, one observed copy, one
+        // Three observed maps, one observed copy, one
         // unrelated sync-device miss: the miss sits on the
-        // cause side, so the missing copy stays silent
+        // cause side, so the missing copies stay silent
         // instead of verifying on cross-kind tolerance.
         let mut t = tally();
-        for _ in 0..2 {
+        for _ in 0..3 {
             t.note_map(4_000_000_000, true);
         }
         t.note_copy(4_000_000_000, 1);
         let v = evaluate_liveness(&t, td(), true, true, true, &loss4(0, 0, 0, 1));
         assert_eq!(v.state, "hooks_silent");
         assert_eq!(v.equation, "map->copy");
-        assert_eq!(v.detail, "2 > 1");
+        assert_eq!(v.detail, "3 > 1");
     }
 
     #[test]
@@ -1264,6 +1330,8 @@ mod tests {
         for _ in 0..100 {
             t.note_map(9_050_000_000, true);
         }
+        // Without this copy every map counts, also past the windows.
+        t.note_copy(9_050_000_000, 1);
         let v = evaluate_liveness(&t, 10_100_000_000, true, true, true, &loss4(0, 0, 0, 0));
         assert_eq!(v.state, "not_exercised");
         assert_eq!(v.equation, "");

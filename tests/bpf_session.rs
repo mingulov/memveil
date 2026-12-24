@@ -511,7 +511,11 @@ fn live_attempt_smoke() {
     assert!(frames.is_empty(), "nothing recorded before the gate opens");
     assert_eq!(counters, [0; 6], "nothing counted before the gate opens");
     session.open_gate().expect("open gate");
-    let (frames, counters) = poll_window(&mut session, 6_000);
+    let (frames, _) = poll_window(&mut session, 6_000);
+    // Detach first: the slots are read one by one.
+    session.detach().expect("detach");
+    assert!(!session.attached());
+    let counters = session.read_counters().expect("counters");
     // counters: observed, observed_bytes, emitted, emitted_bytes,
     // submit_fail, flags.
     eprintln!(
@@ -552,8 +556,6 @@ fn live_attempt_smoke() {
         assert_eq!(stats.delivered as usize, frames.len());
         assert_eq!(stats.malformed, 0);
     }
-    session.detach().expect("detach");
-    assert!(!session.attached());
     session.close().expect("close");
     // close() is idempotent; further calls succeed.
     session.close().expect("second close");
@@ -635,8 +637,15 @@ fn live_lifecycle_and_copy_wait_for_the_gate() {
             frames.len()
         );
         assert_eq!(counters[0], counters[2] + counters[4], "{channel}");
-        assert_eq!(counters[0] > 0, !frames.is_empty(), "{channel}");
         session.close().expect("close");
+        if counters[0] == 0 {
+            eprintln!(
+                "SKIP live_lifecycle_and_copy_wait_for_the_gate {channel}: no DMA \
+                 through the bounce buffer, so the closed gate is not tested"
+            );
+            continue;
+        }
+        assert!(!frames.is_empty(), "{channel}: counted but not recorded");
     }
 }
 
