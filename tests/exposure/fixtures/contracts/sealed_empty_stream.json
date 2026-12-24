@@ -152,7 +152,8 @@
       "quiescence_observed": true,
       "drained_records": "3",
       "busy_at_drain": false,
-      "counters_valid": true
+      "counters_valid": true,
+      "open_mappings": "0"
     },
     "exposure": {
       "sources": [

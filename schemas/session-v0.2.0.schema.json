@@ -1500,6 +1500,7 @@
         "drained_records",
         "busy_at_drain",
         "counters_valid",
+        "open_mappings",
         "checkpoint_failures"
       ],
       "additionalProperties": false,
@@ -1573,6 +1574,10 @@
         },
         "counters_valid": {
           "type": "boolean"
+        },
+        "open_mappings": {
+          "$ref": "#/$defs/u64",
+          "description": "Successful maps without an unmap: bounce allocations when their channel ran, else DMA calls. A balance of the records, not below zero."
         },
         "checkpoint_failures": {
           "$ref": "#/$defs/u64"
