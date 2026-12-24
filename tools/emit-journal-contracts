@@ -84,6 +84,7 @@ def main():
     session = schema('session', '0.1.7')
     capture = session['properties']['capture']['properties']
     del capture['commitment']
+    session['properties']['capture']['required'].remove('commitment')
     del capture['filters']['properties']['matched']
     journal = obj({
         'profile_id': {'type': 'string', 'minLength': 1, 'maxLength': 128}, 'evidence_class': {'enum': ['synthetic', 'source_reviewed_provisional', 'admitted']},
@@ -135,6 +136,8 @@ def main():
     emit('schemas/session-v0.2.0.schema.json', session)
     report = schema('report', '0.1.4')
     report['required'].append('journal')
+    # A journal-only session has no commitment.
+    report['properties']['integrity']['properties']['commitment'] = {'enum': ['verified', 'absent']}
     report['properties']['journal'] = obj({
         'requests': U64, 'successes': U64, 'failures': U64, 'unmatched_exits': U64,
         'censored': NULL_U64, 'requested_bytes': NULL_U64,

@@ -102,6 +102,10 @@
   it again`. `shared --since` says it before it starts to record. 0.6.0 is the
   last release that reads them. Recordings with exposure sources, which is what
   `shared` makes, keep their format.
+- A recording that lost its metadata commitment is refused with exit 2 and `the
+  metadata commitment is missing, the file was changed after it was recorded`.
+  MemVeil writes one into every recording except a journal-only one. Before,
+  `report` read such a file and only said `commitment=absent`.
 - In a recording with a journal or with exposure sources, a line in the version
   of an ordinary recording is refused.
 - A recording of `mapping-inventory` or `exposure-context` that was killed can be

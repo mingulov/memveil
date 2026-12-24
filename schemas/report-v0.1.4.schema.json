@@ -417,7 +417,7 @@
           "$ref": "#/$defs/u64"
         },
         "commitment": {
-          "enum": ["verified", "absent"]
+          "const": "verified"
         }
       },
       "allOf": [

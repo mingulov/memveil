@@ -28,6 +28,7 @@ from preload_env import preload_env
 REPO = os.path.dirname(TESTS)
 sys.path.insert(0, os.path.join(REPO, "tests"))
 from support.dev_input import binary
+from support.seal import commit
 BIN = binary(os.path.join(REPO, "build", "memveil"))
 
 COUNT = 600000
@@ -89,7 +90,6 @@ def generate_sealed(path, sid, count):
             size += len(line)
     doc = session_doc(sid)
     doc["schema_version"] = "0.1.7"
-    doc["capture"].pop("commitment", None)
     kinds = dict.fromkeys(("bounce_attempt", "map_result", "unmap", "copy",
                            "sync_request", "transition_result", "pool_sample",
                            "gap", "marker", "counter_snapshot"), "0")
@@ -98,6 +98,7 @@ def generate_sealed(path, sid, count):
         "algorithm": "sha256", "events_bytes": str(size),
         "line_count": str(count), "first_seq": "0", "last_seq": str(count - 1),
         "events_sha256": digest.hexdigest(), "kinds": kinds}
+    commit(doc)
     with open(os.path.join(path, "session.json"), "w") as stream:
         json.dump(doc, stream)
     return total, size

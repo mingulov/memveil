@@ -25,12 +25,12 @@ a journal and exposure, exposure facts have 0.3.0 and all other lines 0.2.0.
 A `copy` can carry the true-only markers `pool_private` and
 `offset_past_allocation`. Events 0.3.0 add the `exposure_fact` kind, which
 requires an exposure session.
-Every session carries `stop` evidence and the event-integrity record. The
-metadata commitment is optional, except that 0.2.0 refuses it and 0.3.4
-requires it. An ordinary session, 0.1.7, has the key `capture.filters.matched`
-for a filter recorded without a literal. Session 0.3.2 requires the exposure
-block (coverage sources, objects, baseline samples). Session 0.3.3 requires both
-the journal and the exposure block.
+Every session carries `stop` evidence, the event-integrity record and the
+metadata commitment. Only 0.2.0 has no commitment and refuses one. An ordinary
+session, 0.1.7, has the key `capture.filters.matched` for a filter recorded
+without a literal. Session 0.3.2 requires the exposure block (coverage sources,
+objects, baseline samples). Session 0.3.3 requires both the journal and the
+exposure block.
 Session 0.3.4 is emitted only for an explicitly requested workload boundary.
 It requires finalized event integrity and metadata commitment v4, and carries
 a versioned local-controller declaration and native timing metadata. Existing

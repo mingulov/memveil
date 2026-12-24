@@ -532,7 +532,7 @@ pub struct ExtractedSample {
     /// Known (metric, unit, scope) triples in sample order.
     pub metrics: Vec<(String, String, String)>,
     /// Projected capture: `Some` exactly when the side is
-    /// commitment-verified and settled, or the sample is a finished
+    /// settled, or the sample is a finished
     /// sweep of the page tables, and one coverage row binds the
     /// sample's source.
     pub capture: Option<Capture>,
@@ -571,12 +571,9 @@ pub struct ExtractedSide {
     pub(crate) session_digest: String,
     /// Event digest verified against those same session bytes.
     pub(crate) event_digest: String,
-    /// True when the side is commitment-verified and settled:
-    /// only then does every sample project a delta-bearing capture.
+    /// True when the side is settled: only then does every sample
+    /// project a delta-bearing capture.
     pub usable: bool,
-    /// Why existing sealed sample values cannot be compared. A genuinely
-    /// absent value is still a different outcome.
-    pub unavailable_reason: Option<&'static str>,
     /// Sample identities and any known counts. Empty samples still
     /// compete with other rows bearing the same identity.
     pub samples: Vec<ExtractedSample>,
@@ -670,9 +667,9 @@ impl<R: std::io::BufRead> crate::capture::exposure_records::SealedLines for Lite
 /// a seal error, or a seal that does not verify (bytes
 /// contradicting the digest, or no digest at all) refuse the
 /// side as invalid: records never bind to an unverified seal,
-/// mirroring the policy lane; only a verified but uncommitted
-/// or unsettled side reads with no projected captures, so its
-/// requested metrics refuse downstream instead of guessing.
+/// mirroring the policy lane; only a verified but unsettled
+/// side reads with no projected captures, so its requested
+/// metrics refuse downstream instead of guessing.
 /// One capture projects per sample; a sample projects only
 /// under exactly one coverage row that contains its interval;
 /// no match stays unbound and overlapping matches stay ambiguous. The workload and epoch are the authored
@@ -734,18 +731,10 @@ pub(crate) fn extract_side_from_open_files(
     if !seal.verified() {
         return Err("snapshot unverified: records cannot bind".to_string());
     }
-    let settled = session.q_terminal.status == "complete_for_scope"
+    let usable = session.q_terminal.status == "complete_for_scope"
         && session.q_terminal.has_loss_count
         && session.q_terminal.loss_count == 0
         && session.finalized;
-    let unavailable_reason = if !seal.commitment_verified() {
-        Some("session-uncommitted")
-    } else if !settled {
-        Some("terminal-unsettled")
-    } else {
-        None
-    };
-    let usable = unavailable_reason.is_none();
     let mut rows: std::collections::HashMap<&str, Vec<&crate::model::exposure::CoverageSource>> =
         std::collections::HashMap::new();
     for row in &session.exposure.sources {
@@ -764,11 +753,9 @@ pub(crate) fn extract_side_from_open_files(
         }
         // A source can have distinct observation windows. Bind only when
         // exactly one row contains the whole sample (including point samples).
-        // A finished sweep of the page tables is a closed sample: it needs the
-        // seal, not a settled session. Every other sample needs both.
-        let sweep = sample.source_id == TRAVERSAL_SOURCE_ID
-            && seal.commitment_verified()
-            && session.finalized;
+        // A finished sweep of the page tables is a closed sample: it needs no
+        // settled session. Every other sample does.
+        let sweep = sample.source_id == TRAVERSAL_SOURCE_ID && session.finalized;
         let matching = (usable || show_samples || sweep)
             .then(|| rows.get(sample.source_id.as_str()))
             .flatten()
@@ -785,9 +772,6 @@ pub(crate) fn extract_side_from_open_files(
             });
         if show_samples {
             let readout = (|| {
-                if !seal.commitment_verified() {
-                    return Err("session-uncommitted");
-                }
                 let row = matching.ok_or("source-window-unbound")?;
                 if !matches!(row.status.as_str(), "available" | "partial") {
                     return Err("source-unavailable");
@@ -809,7 +793,7 @@ pub(crate) fn extract_side_from_open_files(
                     baseline_quality: baseline.status.clone(),
                     baseline_loss: baseline.loss,
                     bounded: sample.bounded,
-                    terminal_settled: settled,
+                    terminal_settled: usable,
                     synthetic: session.synthetic,
                 })
             })();
@@ -875,12 +859,11 @@ pub(crate) fn extract_side_from_open_files(
     Ok(ExtractedSide {
         session_id: session.session_id.clone(),
         synthetic: session.synthetic,
-        synthetic_committed: seal.commitment_verified()
-            && session.commitment.version == crate::model::integrity::WORKLOAD_COMMITMENT_VERSION,
+        synthetic_committed: session.commitment.version
+            == crate::model::integrity::WORKLOAD_COMMITMENT_VERSION,
         session_digest: crate::platform::hash::sha256_hex(session_text.as_bytes()),
         event_digest: session.integrity.events_sha256.clone(),
         usable,
-        unavailable_reason,
         samples,
         readouts,
     })
@@ -1077,12 +1060,9 @@ pub fn compare_extracted(
                     // Preserve genuine missing counts, but don't call a number
                     // absent when we retained it on both sides. A refusal never
                     // creates a delta or elevates partial coverage.
-                    let reasons = [left.unavailable_reason, right.unavailable_reason];
                     let reason = if left_metric.is_none() || right_metric.is_none() {
                         "metric-missing"
-                    } else if reasons.contains(&Some("session-uncommitted")) {
-                        "session-uncommitted"
-                    } else if reasons.contains(&Some("terminal-unsettled")) {
+                    } else if !left.usable || !right.usable {
                         "terminal-unsettled"
                     } else if ambiguous {
                         "sample-ambiguous"

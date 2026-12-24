@@ -678,23 +678,24 @@ fn frozen_sbom_binds_full_payload_once() {
 
 #[test]
 fn budget_harness_excluded_from_packages() {
-    // The test-only harness binary (charge override plus
-    // admission bypass) must never ship: no member of any
-    // format carries it.
+    // The test-only binaries (the charge override with admission
+    // bypass, and the sealer of edited sessions) must never ship:
+    // no member of any format carries them.
+    let kept_out = |name: &str| {
+        !["budget-harness", "memveil-seal"]
+            .iter()
+            .any(|bin| name.contains(bin))
+    };
     let (deb, rpm, bundle) = packages();
     for member in h::tar_members(&bundle) {
-        assert!(
-            !member.name.contains("budget-harness"),
-            "tarball ships {}",
-            member.name
-        );
+        assert!(kept_out(&member.name), "tarball ships {}", member.name);
     }
     let (files, _dirs) = h::deb_listing(&deb);
     for name in files.keys() {
-        assert!(!name.contains("budget-harness"), "deb ships {name}");
+        assert!(kept_out(name), "deb ships {name}");
     }
     let db = h::scratch("rpm-harness-excluded").join("rpmdb");
     for name in h::rpm_listing(&rpm, &db) {
-        assert!(!name.contains("budget-harness"), "rpm ships {name}");
+        assert!(kept_out(&name), "rpm ships {name}");
     }
 }

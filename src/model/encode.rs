@@ -1346,11 +1346,7 @@ fn put_commitment_fields(buf: &mut Vec<u8>, session: &Session) -> Result<(), Enc
     buf.push(b',');
     put_qu64(buf, session.window_end_ns);
     buf.extend_from_slice(b"],\"events\":");
-    if session.has_integrity {
-        put_str(buf, &session.integrity.events_sha256)?;
-    } else {
-        put_str(buf, "")?;
-    }
+    put_str(buf, &session.integrity.events_sha256)?;
     Ok(())
 }
 
@@ -2485,6 +2481,7 @@ mod tests {
             window_end_ns: 20,
             finalized: true,
             has_integrity: true,
+            has_commitment: true,
             ..Session::default()
         };
         s.cap_bounce_attempts.status = "partial".to_string();
@@ -2932,6 +2929,7 @@ mod tests {
         let template = include_str!("../../tests/fixtures/journal/success/session.json");
         let mut s = parse_session(template.as_bytes()).expect("journal parses");
         s.has_exposure = true;
+        s.has_commitment = true;
         let text = encode_session(&s).unwrap();
         assert!(text.contains("\"schema_version\":\"0.3.3\""), "{text}");
         let back = parse_session(text.as_bytes()).unwrap();

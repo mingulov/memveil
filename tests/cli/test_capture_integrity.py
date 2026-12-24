@@ -18,6 +18,7 @@ sys.path.insert(0, str(ROOT / 'tests'))
 from preload_env import preload_env
 sys.path.insert(0, str(ROOT / 'tests' / 'cli'))
 from memveil_bin import resolve_memveil_bin
+from support.seal import commit
 
 FIXTURES = ROOT / 'tests/fixtures/reader'
 BIN = Path(resolve_memveil_bin())
@@ -136,7 +137,7 @@ class IntegrityTests(unittest.TestCase):
                             self.assertEqual(doc['integrity'], {
                                 'status': 'verified', 'verified_bytes': str(len(raw)),
                                 'verified_events': sealed['line_count'],
-                                'commitment': 'verified' if 'commitment' in capture else 'absent'})
+                                'commitment': 'verified'})
                             VALIDATOR['compare_report_obj'](doc, session, summary)
                         else:
                             self.assertIn('integrity: verified', proc.stdout)
@@ -159,20 +160,25 @@ class IntegrityTests(unittest.TestCase):
                         self.assertIn('integrity: verified', proc.stdout)
 
     def test_unsealed_session_refuses_in_every_mode(self):
-        doc = json.loads((FIXTURES / 'sealed-complete/session.json').read_text())
-        del doc['capture']['integrity']
-        doc['capture'].pop('commitment', None)
+        original = json.loads((FIXTURES / 'sealed-complete/session.json').read_text())
+        changed = 'the metadata commitment is missing, the file was changed after it was recorded'
         with tempfile.TemporaryDirectory(prefix='memveil-unsealed-') as tmp:
             path = Path(tmp)
             shutil.copy(FIXTURES / 'sealed-complete/events.ndjson', path)
-            (path / 'session.json').write_text(json.dumps(doc))
-            with self.assertRaises(VALIDATOR['Error']):
-                VALIDATOR['validate_capture'](path)
-            for flags in ((), ('--strict',), ('--allow-partial',)):
-                proc = report(path, *flags)
-                self.assertEqual(proc.returncode, 2, proc.stderr)
-                self.assertEqual(proc.stdout, '')
-                self.assertIn('integrity', proc.stderr)
+            for gone, why in ((('integrity', 'commitment'), 'integrity'),
+                              (('integrity',), 'integrity'), (('commitment',), changed)):
+                doc = copy.deepcopy(original)
+                for key in gone:
+                    del doc['capture'][key]
+                (path / 'session.json').write_text(json.dumps(doc))
+                with self.assertRaises(VALIDATOR['Error']):
+                    VALIDATOR['validate_capture'](path)
+                for flags in ((), ('--strict',), ('--allow-partial',)):
+                    with self.subTest(gone=gone, flags=flags):
+                        proc = report(path, *flags)
+                        self.assertEqual(proc.returncode, 2, proc.stderr)
+                        self.assertEqual(proc.stdout, '')
+                        self.assertIn(why, proc.stderr)
 
     def test_mutations_refuse_in_every_mode(self):
         source = FIXTURES / 'sealed-complete'
@@ -239,7 +245,6 @@ class IntegrityTests(unittest.TestCase):
     def test_literal_chunk_boundaries_and_line_limit(self):
         source = FIXTURES / 'sealed-complete'
         original = json.loads((source / 'session.json').read_text())
-        original['capture'].pop('commitment', None)
         lines = (source / 'events.ndjson').read_bytes().splitlines(keepends=True)
         with tempfile.TemporaryDirectory(prefix='memveil-chunks-') as tmp:
             path = Path(tmp)
@@ -248,6 +253,7 @@ class IntegrityTests(unittest.TestCase):
                 session = copy.deepcopy(original)
                 session['capture']['integrity']['events_bytes'] = str(len(raw))
                 session['capture']['integrity']['events_sha256'] = hashlib.sha256(raw).hexdigest()
+                self.assertTrue(commit(session))
                 (path / 'session.json').write_text(json.dumps(session))
                 (path / 'events.ndjson').write_bytes(raw)
                 proc = report(path, '--format', 'json')

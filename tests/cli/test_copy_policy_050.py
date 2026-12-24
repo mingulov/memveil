@@ -11,7 +11,9 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tests" / "cli"))
+sys.path.insert(0, str(ROOT / "tests" / "support"))
 from memveil_bin import resolve_memveil_bin
+from seal import commit
 
 BIN = resolve_memveil_bin()
 EX = ROOT / "examples" / "copy-profile-050"
@@ -192,6 +194,7 @@ class CopyPolicy(unittest.TestCase):
         # to the version the reader accepts.
         checkpoint = json.loads((export / "checkpoint.json").read_text())
         checkpoint["schema_version"] = "0.1.7"
+        self.assertTrue(commit(checkpoint))
         (recovered / "checkpoint.json").write_text(json.dumps(checkpoint))
         (recovered / "events.ndjson").write_bytes((export / "prefix-events.ndjson").read_bytes())
         self.assertEqual(self.report(recovered, 4, strict=False,

@@ -799,8 +799,7 @@ impl CaptureReader {
             // The writer and the verifier share the canonical
             // bytes: any committed-metadata change with fixed
             // event bytes fails here, for ordinary and mixed
-            // captures alike. Legacy v1-only documents skip
-            // this block and keep replaying.
+            // captures alike. Only journal-only sessions have none.
             let canonical = match canonical_commitment(&self.session) {
                 Ok(canonical) => canonical,
                 Err(e) => {
@@ -1269,7 +1268,7 @@ mod tests {
         CaptureReader, READ_INVALID, READ_IO, READ_PARSE, READ_TOO_BIG, ReaderLimits,
         default_limits, read_capture, read_remedy,
     };
-    use crate::model::encode::{canonical_commitment, encode_session};
+    use crate::model::encode::{canonical_commitment, encode_session, session_schema_version};
     use crate::model::event::{Event, parse_event};
     use crate::model::session::parse_session;
     use crate::platform::hash::sha256_hex;
@@ -2177,6 +2176,62 @@ mod tests {
     }
 
     #[test]
+    fn a_capture_without_a_commitment_is_refused() {
+        let refusal = "session.json: the metadata commitment is missing, \
+                       the file was changed after it was recorded";
+        for (version, dir) in [
+            ("0.1.7", "tests/fixtures/reader/sealed-complete"),
+            ("0.3.2", "examples/ordinary-dma-synthetic"),
+            ("0.3.3", "tests/fixtures/reader/lifetimes-combined-040-a"),
+            ("0.3.4", "examples/copy-profile-050/baseline"),
+        ] {
+            let source = repo_root().join(dir);
+            let read = |name: &str| std::fs::read(source.join(name)).expect("fixture read");
+            let raw = read("events.ndjson");
+            let sealed = String::from_utf8(read("session.json")).expect("utf8");
+            assert_eq!(
+                parse_session(sealed.as_bytes()).map(|s| session_schema_version(&s)),
+                Ok(version)
+            );
+            let tmp = sealed_case(sealed.as_bytes(), &raw);
+            let mut whole = read_capture(tmp.as_str(), false, default_limits()).expect("opens");
+            drain(&mut whole).expect("control reads");
+            assert!(whole.commitment_verified, "{version}");
+
+            // Take out the block and one comma beside it.
+            let key = sealed.find("\"commitment\"").expect("commitment");
+            let end = key + sealed[key..].find('}').expect("closes") + 1;
+            let (head, tail) = (sealed[..key].trim_end(), sealed[end..].trim_start());
+            let bare = match (head.strip_suffix(','), tail.strip_prefix(',')) {
+                (Some(head), _) => format!("{head}{tail}"),
+                (None, Some(tail)) => format!("{head}{tail}"),
+                (None, None) => panic!("no comma"),
+            };
+            for allow in [false, true] {
+                let tmp = sealed_case(bare.as_bytes(), &raw);
+                let limits = default_limits();
+                expect_message(tmp.as_str(), allow, limits, READ_PARSE, 0, refusal);
+            }
+            // A checkpoint of the same kind is refused with the same words.
+            if version != "0.3.4" {
+                let tmp = TestDir::create("memveil-ckpt").expect("mkdtemp");
+                let open = bare.as_bytes();
+                std::fs::write(tmp.path().join("checkpoint.json"), open).expect("checkpoint");
+                std::fs::write(tmp.path().join("events.ndjson"), &raw).expect("events");
+                let limits = default_limits();
+                expect_message(tmp.as_str(), true, limits, READ_PARSE, 0, refusal);
+            }
+        }
+        // A journal-only recording never has one and still reads.
+        let journal = repo_root().join("tests/fixtures/journal/success");
+        let journal = journal.to_str().expect("utf8");
+        let mut reader = read_capture(journal, false, default_limits()).expect("opens");
+        drain(&mut reader).expect("journal reads");
+        assert!(reader.integrity_verified && !reader.commitment_verified);
+        assert!(!reader.session.has_commitment);
+    }
+
+    #[test]
     fn unfinalized_session_requires_checkpoint_recovery() {
         let original = fixture_bytes("reader/sealed-complete/session.json");
         let raw = fixture_bytes("reader/sealed-complete/events.ndjson");
@@ -2197,6 +2252,13 @@ mod tests {
         );
     }
 
+    /// Encode an edited session under a commitment over the edit.
+    fn sealed_again(session: &mut crate::model::session::Session) -> String {
+        let bytes = canonical_commitment(session).expect("canonical");
+        session.commitment.sealed_sha256 = sha256_hex(bytes.as_bytes());
+        encode_session(session).expect("encode")
+    }
+
     fn checkpoint_case(suffix: &[u8]) -> (TestDir, Vec<u8>) {
         let original = fixture_bytes("reader/sealed-complete/session.json");
         let raw = fixture_bytes("reader/sealed-complete/events.ndjson");
@@ -2205,12 +2267,7 @@ mod tests {
         session.end_reason = "checkpoint".to_string();
         session.has_checkpoint_generation = true;
         session.checkpoint_generation = 1;
-        session.commitment.sealed_sha256 = sha256_hex(
-            canonical_commitment(&session)
-                .expect("canonical")
-                .as_bytes(),
-        );
-        let encoded = encode_session(&session).expect("encode checkpoint");
+        let encoded = sealed_again(&mut session);
         let tmp = TestDir::create("memveil-ckpt").expect("mkdtemp");
         std::fs::write(tmp.path().join("checkpoint.json"), encoded.as_bytes()).expect("ckpt");
         std::fs::write(
@@ -2340,7 +2397,7 @@ mod tests {
 
     #[test]
     fn recovery_corrupt_prefix_never_salvages() {
-        // No commitment: only the named mutation may cause the refusal.
+        // Sealed after the mutation: only that may cause the refusal.
         let kinds = [
             "none",
             "digest",
@@ -2358,7 +2415,6 @@ mod tests {
             session.end_reason = "checkpoint".to_string();
             session.has_checkpoint_generation = true;
             session.checkpoint_generation = 1;
-            session.has_commitment = false;
             if mutation == "digest" {
                 session.integrity.events_sha256 = "f".repeat(64);
             } else if mutation == "identity" {
@@ -2370,7 +2426,7 @@ mod tests {
                 session.integrity.events_bytes = raw.len() as u64 - 1;
                 session.integrity.events_sha256 = sha256_hex(&raw[..raw.len() - 1]);
             }
-            let mut encoded = encode_session(&session).expect("encode");
+            let mut encoded = sealed_again(&mut session);
             if mutation == "unknown-version" {
                 encoded = encoded.replacen("\"0.1.7\"", "\"0.1.8\"", 1);
                 assert!(encoded.contains("\"0.1.8\""));
@@ -2417,10 +2473,9 @@ mod tests {
             session.end_reason = "checkpoint".to_string();
             session.has_checkpoint_generation = true;
             session.checkpoint_generation = 1;
-            session.has_commitment = false;
             // Neither spelling is a valid generation; rewrite at text level.
             // Canonical encode spells `"key":"value"` with no space.
-            let encoded = encode_session(&session).expect("encode").replacen(
+            let encoded = sealed_again(&mut session).replacen(
                 "\"checkpoint_generation\":\"1\"",
                 &format!("\"checkpoint_generation\":\"{spelling}\""),
                 1,
@@ -2455,8 +2510,7 @@ mod tests {
         session.end_reason = "checkpoint".to_string();
         session.has_checkpoint_generation = true;
         session.checkpoint_generation = 1;
-        session.has_commitment = false;
-        let encoded = encode_session(&session).expect("encode");
+        let encoded = sealed_again(&mut session);
         let tmp = TestDir::create("memveil-ckpt").expect("mkdtemp");
         std::fs::write(tmp.path().join("checkpoint.json"), encoded.as_bytes()).expect("ckpt");
         std::fs::write(tmp.path().join("events.ndjson"), &raw[..raw.len() - 1]).expect("events");

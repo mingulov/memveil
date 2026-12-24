@@ -46,8 +46,8 @@ an actor able to rewrite both stream and digest defeats it.
 It supplies no authenticity, attestation or host-access verdict.
 
 The event digest covers the literal event lines and their kind
-census only. Sessions 0.1.7, 0.3.2, and 0.3.3 may
-additionally carry `capture.commitment`, the version-3
+census only. Sessions 0.1.7, 0.3.2, and 0.3.3
+also carry `capture.commitment`, the version-3
 metadata seal: SHA-256 over fixed-order canonical bytes
 covering finalization, terminal settlement
 (`stop.outcome`, admission closure, quiescence), every
@@ -56,9 +56,10 @@ baseline samples used for absence, the window bounds,
 the detail channel, the baseline cut, the session id, the
 schema version, and the event digest itself (chaining
 event bytes to metadata). Any committed-metadata change with fixed
-event bytes fails verification. Journal-only 0.2.0 carries
-no commitment; a capture without one replays, but
-window-wide absence over it stays inconclusive.
+event bytes fails verification. A file that lost its commitment
+was changed after it was recorded and is refused.
+Journal-only 0.2.0 carries no commitment, and its
+reports say `absent`.
 Exposure evaluation binds replayed records to the
 snapshot's own capture id, requires the exposure session
 version, and derives sealed, settled and usability bits
@@ -120,7 +121,7 @@ The following table applies to implemented report behavior.
 | --- | --- | --- | --- |
 | Valid finalized, complete evidence | 0 | 0 | Integrity alone does not prove completeness |
 | Valid finalized, partial evidence | 0 | 4 | Preserve each quality channel and partial verdict |
-| Final session without an integrity record | 2 | 2 | Nothing to verify |
+| Final session without an integrity record, or without the commitment that its version needs | 2 | 2 | Nothing to verify, or the file was changed |
 | Altered finalized, with or without the partial flag | 2 | 2 | No checkpoint fallback |
 | No final session, valid checkpoint, no partial flag | 2 | 2 | Explain recovery command and verified prefix size |
 | No final session, valid checkpoint, `--allow-partial` | 4 | 4 | Only the verified checkpoint prefix contributes metrics |

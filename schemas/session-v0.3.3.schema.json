@@ -124,7 +124,8 @@
         "window",
         "filters",
         "finalized",
-        "integrity"
+        "integrity",
+        "commitment"
       ],
       "additionalProperties": false,
       "properties": {

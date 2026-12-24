@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tests" / "cli"))
 sys.path.insert(0, str(ROOT / "tests" / "support"))
 from memveil_bin import resolve_memveil_bin
-from seal import integrity
+from seal import commit, integrity
 BIN = Path(resolve_memveil_bin())
 SOURCES = ("kernel.release", "profile.decision", "measurement_scope")
 
@@ -35,8 +35,8 @@ class ReportContext(unittest.TestCase):
 
     def save(self):
         raw = (self.cap / "events.ndjson").read_bytes()
-        self.session["capture"].pop("commitment", None)
         self.session["capture"]["integrity"] = integrity(raw)
+        commit(self.session)
         (self.cap / "session.json").write_text(json.dumps(self.session))
 
     def report(self, fmt):
