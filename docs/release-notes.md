@@ -53,10 +53,13 @@
   the bounce allocation inside it. They now count bounce allocations only, and
   the report says how many DMA records are not added. The live and peak rows no
   longer lose their value because of a DMA release. With `dma-paths` alone the
-  numbers are the same, and the text says that they are DMA API mappings.
+  totals are the same, and the text says that they are DMA API mappings. The
+  JSON of `activity` has the new field `map_level`: `bounce`, `dma-api`, or
+  `null` when no mapping result is recorded.
 - **An unknown share of a device is not 0.** The rows of one device said
   `Attributed copies on this device` with 0 or with a part of the bytes when the
-  recording did not link every copy to a device. Such copy and mapping rows now
+  recording did not link every copy to a device. The same held for the mapping
+  rows, also with `dma-paths` alone. Such copy and mapping rows now
   have no value and say why. The totals of all devices are unchanged.
 - Since when: the double count is in 0.4.0 to 0.6.0, the zero of a device in
   0.1.0 to 0.6.0. The fault was in the report, not in the recording: `report` of

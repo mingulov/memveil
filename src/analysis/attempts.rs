@@ -23,6 +23,7 @@ use std::collections::BTreeMap;
 
 use super::buffer_residency::withheld_fact_may_affect_turnover;
 use super::exposure_context::SOURCE_ID as EGRESS_CONTEXT_SOURCE;
+use super::mappings::MappingLevel;
 use crate::ENGINE_VERSION;
 use crate::capture::buffer_ledger::{
     BF_FACT_BUFFER_TRANSITION, BF_FACT_EDGE_TRANSITION, BF_SOURCE, BF_TRACE_BACKEND,
@@ -402,6 +403,8 @@ pub struct AttemptAnalyzer {
     base_gaps: usize,
     term_gaps: usize,
     saw_map: bool,
+    map_level: Option<MappingLevel>,
+    saw_bounce_map: bool,
     saw_copy: bool,
     saw_unmap: bool,
     saw_sync: bool,
@@ -430,6 +433,7 @@ pub struct AttemptAnalyzer {
 impl AttemptAnalyzer {
     /// Empty reducer over one session's claims.
     pub fn new(session: Session) -> Self {
+        let map_level = MappingLevel::recorded(&session);
         Self {
             session,
             total_count: 0,
@@ -452,6 +456,8 @@ impl AttemptAnalyzer {
             base_gaps: 0,
             term_gaps: 0,
             saw_map: false,
+            map_level,
+            saw_bounce_map: false,
             saw_copy: false,
             saw_unmap: false,
             saw_sync: false,
@@ -533,13 +539,17 @@ impl AttemptAnalyzer {
         } else if ev.kind == "gap" {
             self.consume_gap(ev);
         } else if ev.kind == "map_result" {
+            let level = MappingLevel::of(ev);
             self.saw_map = true;
+            self.map_level.get_or_insert(level);
+            self.saw_bounce_map |= level == MappingLevel::Bounce;
             self.detail_total += 1;
         } else if ev.kind == "copy" {
             self.saw_copy = true;
             self.detail_total += 1;
         } else if ev.kind == "unmap" {
             self.saw_unmap = true;
+            self.map_level.get_or_insert(MappingLevel::of(ev));
             self.detail_total += 1;
         } else if ev.kind == "sync_request" {
             self.saw_sync = true;
@@ -1366,7 +1376,8 @@ impl AttemptAnalyzer {
         if attempt_ran && usable_detail && !self.total_overflow {
             let text = summand_text(&self.total_summands, self.total_bytes, self.total_count);
             let mut outcome_frag = format!("; allocation outcomes are unavailable in this {noun}.");
-            if self.saw_map {
+            // DMA API results say nothing about the bounce allocations.
+            if self.saw_bounce_map && self.map_level == Some(MappingLevel::Bounce) {
                 outcome_frag = "; see successful_allocations for observed outcomes.".to_string();
             }
             out.metrics.push(detail_metric(

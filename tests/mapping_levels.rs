@@ -30,11 +30,25 @@ fn run(args: &[&str]) -> String {
 }
 
 fn report(capture: &str) -> Report {
+    analyze(capture, false)
+}
+
+/// Report of a fixture; `dma_alone` drops the bounce records and their claim.
+fn analyze(capture: &str, dma_alone: bool) -> Report {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(capture);
     let mut c = read_capture_os(path.as_os_str(), false, default_limits()).unwrap();
-    let mut a = Analyzer::new(c.session.clone());
+    let mut session = c.session.clone();
+    if dma_alone {
+        session.cap_mapping_lifecycle.status = "unavailable".to_string();
+    }
+    let mut a = Analyzer::new(session);
     while c.has_more().unwrap() {
-        a.consume(&c.next_event().unwrap()).unwrap();
+        let event = c.next_event().unwrap();
+        let bounce = matches!(event.kind.as_str(), "map_result" | "unmap" | "copy")
+            && !event.source_hook.contains(":dma_");
+        if !(dma_alone && bounce) {
+            a.consume(&event).unwrap();
+        }
     }
     a.finish(c.session.window_end_ns, false).unwrap()
 }
@@ -129,6 +143,50 @@ fn dma_calls_alone_keep_their_rows_and_say_what_they_are() {
             .iter()
             .any(|n| n.starts_with("Mapping rows"))
     );
+    // Every DMA success has its device here, so the device has a number.
+    assert_eq!(
+        row(&rep, "successful_allocations", Some("d000001")).0,
+        Some(1)
+    );
+    // The bounce attempts do not point to rows of another level.
+    let requested = row(&rep, "requested_bounce_bytes", None).1;
+    assert!(!requested.contains("successful_allocations"), "{requested}");
+    let requested = row(&report(KNOWN), "requested_bounce_bytes", None).1;
+    assert!(
+        requested.contains("see successful_allocations"),
+        "{requested}"
+    );
+    let text = run(&["report", "--long-lived-after", "1ms", DMA_ONLY]);
+    let rows: Vec<_> = text.split("\n  ").collect();
+    let long: Vec<_> = rows
+        .iter()
+        .enumerate()
+        .filter(|(_, line)| line.starts_with("mapping_lifetime_") && line.contains(" = "))
+        .map(|(i, _)| rows[i + 1..i + 3].join(" "))
+        .collect();
+    assert!(long.len() >= 5, "{text}");
+    for notes in long {
+        assert!(
+            notes.contains("notes: DMA API mappings, not bounce allocations. "),
+            "{notes}"
+        );
+    }
+}
+
+#[test]
+fn a_dma_call_without_a_device_withholds_the_device_rows() {
+    // Two page calls of d000001 and one list call without a device.
+    let rep = analyze(KNOWN, true);
+    assert_eq!(value(&rep, "successful_allocations"), Some(3));
+    assert_eq!(value(&rep, "mapped_bytes_total"), Some(6656));
+    for name in ["successful_allocations", "mapped_bytes_total"] {
+        let (got, notes) = row(&rep, name, Some("d000001"));
+        assert_eq!(got, None, "{name}");
+        assert_eq!(
+            notes,
+            "DMA API mappings, not bounce allocations. Some mappings are not linked to a device in this recording."
+        );
+    }
 }
 
 #[test]
@@ -160,4 +218,13 @@ fn every_view_prints_the_same_level() {
         text.contains("Maps are DMA API mappings, not bounce allocations."),
         "{text}"
     );
+    // The JSON names the level, and does not guess it without a result.
+    for (capture, level) in [
+        (KNOWN, r#""bounce""#),
+        (DMA_ONLY, r#""dma-api""#),
+        ("examples/real-capture", "null"),
+    ] {
+        let json = run(&["activity", capture, "--format", "json"]);
+        assert!(json.contains(&format!(r#""map_level":{level},"#)), "{json}");
+    }
 }

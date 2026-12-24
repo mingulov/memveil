@@ -39,6 +39,10 @@ For a machine-readable breakdown, run the following command and look at
 | Bytes copied into bounce buffers | 688,128 | 348,160 |
 | Bytes copied back to original buffers | 409,600 | 348,160 |
 
+`map_level` says what `map_successes` and `map_failures` count: `bounce`
+for bounce-pool allocations, `dma-api` for DMA API calls, or `null` when
+the recording has no mapping result.
+
 The eighth interval holds 85 of the 100 disk reads of 4 KiB. Each read cost two
 copies, one in each direction. The CPU copied **1,097,728 bytes** in
 total. Adding both directions measures copying work. It does not tell

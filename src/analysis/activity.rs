@@ -149,6 +149,7 @@ pub struct Activity {
     pub unlocated_detail_gaps: u64,
     /// Level of the counted mapping results; the first one decides if unset.
     pub level: Option<MappingLevel>,
+    saw_map: bool,
 }
 
 impl Activity {
@@ -168,11 +169,16 @@ impl Activity {
             detail_gap_edges: vec![0; n + 1],
             unlocated_detail_gaps: 0,
             level: None,
+            saw_map: false,
         })
     }
     /// Absolute start of the recorded window, used to display relative points.
     pub(crate) fn start_ns(&self) -> u64 {
         self.start
+    }
+    /// Level of the counts, when the window has a mapping result.
+    pub fn map_level(&self) -> Option<MappingLevel> {
+        self.level.filter(|_| self.saw_map)
     }
     /// Relative nanosecond boundary, consistent with the half-open bin
     /// assignment even when the duration does not divide evenly.
@@ -191,6 +197,7 @@ impl Activity {
         };
         let t = event.ts_ns - self.start;
         if event.kind == "map_result" {
+            self.saw_map = true;
             self.level.get_or_insert(MappingLevel::of(event));
         }
         self.bins[i].add(event, self.level);
