@@ -8,7 +8,9 @@ and expects a failure that names it.
 
 import json
 import os
+import shutil
 import sys
+import time
 from importlib.machinery import SourceFileLoader
 from importlib.util import module_from_spec, spec_from_loader
 from pathlib import Path
@@ -149,7 +151,7 @@ def run(tmp_path):
         _row("completed_lifetime_count", str(HITS)),
         _row("conversion_request_bytes", None),
         _row("known_shared_region_bytes", None),
-    ] + [_row(name, None, "d1", withheld) for name in (
+    ] + [_row(name, None) for name in nc.WITHHELD] + [_row(name, None, "d1", withheld) for name in (
         "successful_allocations", "mapped_bytes_total",
         "copy_original_to_bounce_bytes", "copy_bounce_to_original_bytes")]
     known = {"status": "partial", "loss_count": "0"}
@@ -188,6 +190,30 @@ def _edit(run, name, value, device=None):
         rows.append(_row(name, value, device))
     doc["metrics"] = rows
     path.write_text(json.dumps(doc))
+
+
+REASON = ("detail loss %d (submit_fail=(0) dropped=(%d) recursion_missed=(%d) "
+          "rejected=(0)); lifecycle loss counts are a lower bound")
+
+
+def _skip(run, missing=2, declared=None, dropped=0, counts="7 0\n9 2\n"):
+    """The kernel skipped the program's probe for the last list entries."""
+    events = _slots() + _calls()
+    maps = [i for i, e in enumerate(events) if nc.event_name(e)
+            == "map_result events, bounce slots"][-missing:]
+    (run / "capture/events.ndjson").write_text(
+        _lines(e for i, e in enumerate(events) if i not in maps))
+    _edit(run, "successful_allocations", str(HITS - missing))
+    _edit(run, "mapped_bytes_total", str(SIZE - 512 * missing))
+    _edit(run, "completed_lifetime_count", str(HITS - missing))
+    declared = missing if declared is None else declared
+    path = run / "capture/session.json"
+    doc = json.loads(path.read_text())
+    doc["quality"]["detail"] = {
+        "loss_count": str(declared),
+        "reason": REASON % (declared, dropped, declared - dropped)}
+    path.write_text(json.dumps(doc))
+    (run / "misses.txt").write_text(counts)
 
 
 def _drop(run, gone):
@@ -239,6 +265,49 @@ def test_a_withheld_total_fails(run):
 def test_a_channel_that_was_not_recorded_has_no_number(run):
     _edit(run, "conversion_request_bytes", "0")
     assert _one(run) == ("conversion_request_bytes", "no value", "0")
+
+
+@pytest.mark.parametrize("name", nc.WITHHELD)
+def test_a_row_that_cannot_be_known_has_no_number(run, name):
+    _edit(run, name, "0")
+    assert _one(run) == (name, "no value", "0")
+
+
+def test_a_call_past_the_bounce_buffers_fails(run):
+    events = _slots() + _calls()
+    call = next(e for e in events if e["data"].get("kind") == "dma-operation")
+    call["data"]["direction"] = "map-to-device-direct"
+    (run / "capture/events.ndjson").write_text(_lines(events))
+    assert _one(run) == ("dma-paths map end, single mapping 0", "not direct",
+                         "to-device-direct")
+
+
+def test_a_skipped_probe_is_no_pass_and_worth_another_run(run):
+    assert nc.kernel_skips(run) == 0
+    _skip(run)
+    assert "declared loss, detail" in [f.channel for f in nc.check(run)]
+    assert nc.kernel_skips(run) == 2
+
+
+@pytest.mark.parametrize("change", [
+    {"declared": 3},
+    {"dropped": 1},
+    {"counts": "7 0\n9 1\n"},
+    {"counts": "[Errno 2] No such file\n"},
+    {"counts": ""},
+])
+def test_a_loss_that_the_kernel_does_not_explain_fails(run, change):
+    _skip(run, **change)
+    assert nc.check(run) and nc.kernel_skips(run) == 0
+
+
+@pytest.mark.parametrize("name", [
+    "successful_allocations", "completed_lifetime_count", "sync_requests",
+    "bounce_attempts", "copy_original_to_bounce_bytes"])
+def test_a_skipped_probe_excuses_no_wrong_number(run, name):
+    _skip(run)
+    _edit(run, name, "71")
+    assert nc.check(run) and nc.kernel_skips(run) == 0
 
 
 def test_a_wrong_row_of_a_device_fails(run):
@@ -479,6 +548,53 @@ def test_a_wrong_number_wins_over_a_bad_end_of_the_guest(
     assert code == 1
     assert "FAIL 6.12 guest: expected file record.log.exit" in out
     assert "NOT CHECKED 6.12: guest exited 3" in out
+
+
+@pytest.mark.parametrize("second,code,last", [
+    (0, 0, "PASS 6.12: every number is right"),
+    (2, 3, "NOT CHECKED 6.12: the kernel skipped map records in both runs, "
+           "2 in the second"),
+    ("wrong", 1, "FAIL 6.12 bounce_attempts: expected 2053, recorded 71")])
+def test_a_skipped_probe_runs_the_kernel_once_more(
+        run, tmp_path_factory, monkeypatch, capsys, second, code, last):
+    outs = []
+
+    def guest(_row, _args, _program, out):
+        outs.append(os.path.basename(out))
+        if len(outs) == 1 or second == 2:
+            _skip(run)
+        else:
+            (run / "capture/events.ndjson").write_text(
+                _lines(_slots() + _calls()))
+            (run / "capture/session.json").write_text(good_session)
+            (run / "report.json").write_text(good_report)
+        if len(outs) == 2 and second == "wrong":
+            _edit(run, "bounce_attempts", "71")
+        fails = nc.check(run)
+        shutil.copytree(run, out, dirs_exist_ok=True)
+        return fails, None
+
+    good_session = (run / "capture/session.json").read_text()
+    good_report = (run / "report.json").read_text()
+    monkeypatch.setattr(vn, "run_row", guest)
+    logs = tmp_path_factory.mktemp("tool")
+    got, out = _main(logs, monkeypatch, capsys, "exit 0\n")
+    assert outs == ["6.12", "6.12-again"]
+    assert ("6.12: the kernel skipped 2 map records, all else is right: "
+            "one more run\n") in out
+    assert got == code and last in out
+
+
+def test_a_program_that_hangs_fails_before_the_guest_ends(tmp_path):
+    import numbers_guest as ng
+    for kvm in (True, False):
+        assert vn.WINDOW[kvm] < vn.PROGRAM_LIMIT[kvm] < vn.BOOT_TIMEOUT[kvm]
+    log = str(tmp_path / "report.json")
+    start = time.monotonic()
+    ng.run(["sleep", "300"], log, start + 0.2)
+    assert time.monotonic() - start < 60
+    assert Path(log + ".exit").read_text() == (
+        "still running at the time limit\n")
 
 
 def test_a_guest_that_hangs_is_ended_with_its_children(

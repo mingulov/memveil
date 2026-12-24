@@ -27,21 +27,26 @@ HISTS = {
 }
 CHANNELS = "attempt-trace,mapping-lifecycle,copy-actual,dma-paths"
 OPS = 64
-READY_S = 600
-STOP_S = 600
 
 
-def run(args, log):
-    """Run one command; its output and exit code go to files."""
+def ended(proc, end):
+    """The exit code of the program, or that it had to be killed."""
+    try:
+        return "%d\n" % proc.wait(max(0, end - time.monotonic()))
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        return "still running at the time limit\n"
+
+
+def run(args, log, end):
+    """Run the program; its output and exit code go to files."""
     with open(log, "w") as out, open(log + ".err", "w") as err:
-        code = subprocess.run(args, stdin=subprocess.DEVNULL,
-                              stdout=out, stderr=err).returncode
-    Path(log + ".exit").write_text("%d\n" % code)
-    return code
+        proc = subprocess.Popen(args, stdin=subprocess.DEVNULL,
+                                stdout=out, stderr=err)
+        Path(log + ".exit").write_text(ended(proc, end))
 
 
-def wait_ready(proc, log):
-    end = time.monotonic() + READY_S
+def wait_ready(proc, log, end):
     while time.monotonic() < end:
         if "ready session=" in Path(log).read_text():
             return True
@@ -49,6 +54,18 @@ def wait_ready(proc, log):
             return False
         time.sleep(0.1)
     return False
+
+
+def skipped_runs(pid):
+    """The kernel's count of skipped runs of each BPF program of pid."""
+    found = {}
+    for fd in Path("/proc/%d/fd" % pid).iterdir():
+        if os.readlink(fd) != "anon_inode:bpf-prog":
+            continue
+        text = Path("/proc/%d/fdinfo" % pid, fd.name).read_text()
+        fields = dict(line.split(":", 1) for line in text.splitlines())
+        found[int(fields["prog_id"])] = int(fields["recursion_misses"])
+    return "".join("%d %d\n" % row for row in sorted(found.items()))
 
 
 def load(module, *params):
@@ -71,7 +88,9 @@ def main(argv):
 
 
 def measure(argv):
-    program, modules, out, duration = argv
+    program, modules, out, duration, limit = argv
+    # The program must end before the guest does, else nobody judges it.
+    end = time.monotonic() + int(limit)
     work = Path("/tmp/numbers")
     work.mkdir(mode=0o700)
     steps = open(os.path.join(out, "steps.txt"), "w", buffering=1)
@@ -105,10 +124,10 @@ def measure(argv):
             [program, "record", "--output", str(work / "capture"),
              "--duration", duration, "--capability", CHANNELS],
             stdin=subprocess.DEVNULL, stdout=sink, stderr=sink)
-        if not wait_ready(proc, log):
+        if not wait_ready(proc, log, end):
             # The program's own failure: the host must judge it.
-            Path(log + ".exit").write_text(
-                "not ready, exit code %s\n" % proc.poll())
+            Path(log + ".exit").write_text("not ready, exit code " +
+                                           ended(proc, end))
             Path(out, "done.txt").write_text("done\n")
             return 0
         step("recording ready")
@@ -123,23 +142,33 @@ def measure(argv):
         Path(out, "traffic.txt").write_text(
             "inside\n" if proc.poll() is None else "late\n")
         step("traffic done")
-        code = proc.wait(timeout=STOP_S)
+        try:
+            misses = skipped_runs(proc.pid)
+        except OSError as exc:
+            # It ended early: traffic.txt or its exit code says so.
+            misses = "%s\n" % exc
+        Path(out, "misses.txt").write_text(misses)
+        code = ended(proc, end)
         # At the end: other devices that bounced meanwhile are recorded too.
         for name, (event, _) in HISTS.items():
             text = (event / "hist").read_text()
             Path(out, name + ".hist").write_text(text)
         shutil.copy(TRACE / "kprobe_profile",
                     os.path.join(out, "kprobe_profile.txt"))
-    Path(log + ".exit").write_text("%d\n" % code)
+    Path(log + ".exit").write_text(code)
     step("recording done")
-    run(["dmesg"], os.path.join(out, "dmesg.txt"))
+    with open(os.path.join(out, "dmesg.txt"), "w") as sink:
+        subprocess.run(["dmesg"], stdin=subprocess.DEVNULL, stdout=sink,
+                       check=True)
     run([program, "report", "--format", "json", str(work / "capture")],
-        os.path.join(out, "report.json"))
+        os.path.join(out, "report.json"), end)
     step("report done")
     run([program, "shared", "--duration", "1", "--output",
-         str(work / "shared")], os.path.join(out, "shared.txt"))
+         str(work / "shared")], os.path.join(out, "shared.txt"), end)
     step("shared done")
-    shutil.copytree(work / "capture", os.path.join(out, "capture"))
+    # A killed recording may have left none.
+    if (work / "capture").exists():
+        shutil.copytree(work / "capture", os.path.join(out, "capture"))
     subprocess.run(["chmod", "-R", "a+rX", out], check=True)
     Path(out, "done.txt").write_text("done\n")
     return 0
