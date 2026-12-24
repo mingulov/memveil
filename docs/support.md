@@ -455,7 +455,9 @@ make the same call before the first one goes on; the kernel then
 skips the program for them and counts it. This was traced under
 heavy load on 7.2.6 and 7.4: for every skipped call another task
 stood in this program, or in the kernel's code around it, on the
-same CPU. It is not new in 7.4.
+same CPU. The skipped calls in the table were counted, not
+traced, and 7.3 was not traced. Skipped map records are not new
+in 7.4.
 
 The hooks and the tracepoint fields that MemVeil reads are the
 same in 7.3.0, 7.3.11 and 7.4, in the source and in the types of
