@@ -824,6 +824,14 @@ def test_ci_rows_are_read_from_a_workflow():
     assert rows("# tools/vm-probe-load 7.3") == set()
 
 
+def test_every_archive_row_says_what_loads_or_why_not():
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                        "kernels.lock.json")
+    for row in km.parse_lock(path)["kernels"]:
+        if row["source"]["kind"] == "archive":
+            assert "probe_load" in row, row["id"]
+
+
 def test_ci_uses_only_kernels_that_stay():
     """A living series drops its kernels: CI must not need one."""
     root = Path(__file__).resolve().parent.parent.parent
@@ -918,32 +926,58 @@ def test_probe_load_defaults_reach_the_newest_archive_row():
     assert version(rows[-1]) == newest
 
 
-COUNTS = {"loaded": 79, "absent": 4, "differs": 0, "refused": 0}
+LOADS = {"loaded": 2, "absent": ["dma mv_c"], "differs": ["copy mv_d"]}
+LOSS_LINE = "loss-check: exact: this kernel counted it\n"
 
 
-def test_any_other_count_of_programs_is_a_failure_that_says_what_to_do():
+def _load_log(**changes):
+    """What the load test prints on a kernel that fits LOADS."""
+    what = {"a": "loaded", "b": "loaded", "c": "absent", "d": "differs",
+            **changes}
+    kinds = {"c": "dma", "d": "copy"}
+    lines = ["probe-load: %s mv_%s fentry/f_%s: %s (why)\n"
+             % (kinds.get(name, "dma"), name, name, state)
+             for name, state in what.items() if state]
+    counts = [list(what.values()).count(state)
+              for state in ("loaded", "absent", "differs", "refused")]
+    return "".join(lines) + (
+        "probe-load: total loaded %d absent %d differs %d refused %d\n"
+        % tuple(counts)) + LOSS_LINE
+
+
+def test_the_names_of_the_programs_decide():
     tool = _load_tool("vm-probe-load")
-    row = {"id": "x", "probe_load": COUNTS}
-    assert tool.judge(row, ("79", "4", "0", "0")) is None
-    for totals in (("78", "5", "0", "0"), ("80", "4", "0", "0"),
-                   ("79", "3", "1", "0"), ("78", "4", "0", "1")):
-        text = tool.judge(row, totals)
-        assert "loaded 79 absent 4 differs 0 refused 0" in text
-        assert "do not change the lock" in text
-        assert "probe_load of this row" in text
-    assert "no probe_load" in tool.judge({"id": "x"}, ("79", "4", "0", "0"))
+    row = {"id": "x", "probe_load": LOADS}
+    assert tool.judge(row, _load_log()) is None
+    # The sums are the same: one program for another.
+    text = tool.judge(row, _load_log(a="absent", c="loaded"))
+    assert "now absent: dma mv_a; no longer absent or different: dma mv_c" \
+        in text
+    assert "is a fault, unless this kernel lacks the function" in text
+    assert "now differs: dma mv_b" in tool.judge(row, _load_log(b="differs"))
+    assert "now refused: dma mv_b" in tool.judge(row, _load_log(b="refused"))
+    # One more program that loads.
+    text = tool.judge(row, _load_log(e="loaded"))
+    assert "expected 2 loaded; all others as before" in text
+    assert "--update-lock" in text
+    assert "no probe_load" in tool.judge({"id": "x"}, _load_log())
+    assert tool.judge({"id": "x", "probe_load": "mostly refused"},
+                      _load_log()) == "expected: mostly refused"
 
 
-@pytest.mark.parametrize("totals,code", [
-    ("loaded 79 absent 4 differs 0 refused 0", 0),
-    ("loaded 34 absent 49 differs 0 refused 0", 1)])
+@pytest.mark.parametrize("out,code,word", [
+    (_load_log(), 0, "PASS x"),
+    (_load_log(a="absent", c="loaded"), 1, "now absent: dma mv_a"),
+    # A damaged or missing line with the totals, a lost line of a program.
+    (_load_log().replace("total loaded", "tot"), 1, "no line with the totals"),
+    ("", 1, "no line with the totals"),
+    (_load_log().replace("mv_a fentry/f_a: loaded", ""), 1, "do not add up"),
+    (_load_log().replace(LOSS_LINE, ""), 1, "loss check missing")])
 @pytest.mark.parametrize("kind", ["archive", "rpm"])
 def test_the_probe_load_fails_on_another_count(
-        monkeypatch, capsys, kind, totals, code):
+        monkeypatch, capsys, kind, out, code, word):
     tool = _load_tool("vm-probe-load")
-    out = ("probe-load: total %s\nloss-check: exact: this kernel "
-           "counted it\n" % totals)
-    row = {"id": "x", "release": "6.12.0-generic", "probe_load": COUNTS,
+    row = {"id": "x", "release": "6.12.0-generic", "probe_load": LOADS,
            "source": {"kind": kind}}
     monkeypatch.setattr(tool, "build_test", lambda: "/no/test")
     monkeypatch.setattr(tool, "lock_rows", lambda ids, load: [row])
@@ -951,7 +985,44 @@ def test_the_probe_load_fails_on_another_count(
     monkeypatch.setattr(tool, "boot", lambda *a, **k: (True, out))
     monkeypatch.setattr(tool, "boot_small", lambda *a, **k: (True, out))
     assert tool.main(["x"]) == code
-    assert ("do not change the lock" in capsys.readouterr().out) == (code == 1)
+    assert word in capsys.readouterr().out
+
+
+def test_a_package_server_that_is_down_is_not_a_failed_load(
+        monkeypatch, capsys):
+    tool = _load_tool("vm-probe-load")
+    row = {"id": "x", "release": "1", "source": {"kind": "rpm"}}
+    monkeypatch.setattr(tool, "build_test", lambda: "/no/test")
+    monkeypatch.setattr(tool, "lock_rows", lambda ids, load: [row])
+
+    def down(*_args, **_kwargs):
+        raise km.HostError("package fetch exits 22")
+
+    monkeypatch.setattr(tool, "boot_small", down)
+    assert tool.main(["x"]) == 3
+    out = capsys.readouterr().out
+    assert "NOT CHECKED x: package fetch exits 22" in out
+    assert "0 failed, 1 not checked" in out and "FAIL" not in out
+
+
+def test_update_lock_writes_what_the_kernel_did(tmp_path):
+    tool = _load_tool("vm-probe-load")
+    path = tmp_path / "kernels.lock.json"
+    path.write_text(tool.LOCK.read_text())
+    before = json.loads(path.read_text())
+    got = dict(LOADS, refused=[])
+    for ident in ("7.4", "el9", "6.12.0", "5.15"):
+        tool.update_lock(path, ident, got)
+    after = json.loads(path.read_text())
+    for old, new in zip(before["kernels"] + before["load_only"],
+                        after["kernels"] + after["load_only"]):
+        if old["id"] in ("7.4", "el9", "6.12.0", "5.15"):
+            assert new.pop("probe_load") == LOADS
+            old.pop("probe_load", None)
+        assert old == new
+    km.parse_lock(str(path))
+    with pytest.raises(SystemExit):
+        tool.update_lock(path, "7", got)
 
 
 def test_a_load_only_row_is_no_matrix_row(tmp_path):
@@ -961,7 +1032,7 @@ def test_a_load_only_row_is_no_matrix_row(tmp_path):
     with pytest.raises(SystemExit):
         tool.lock_rows(["el9"])
     good = {"id": "el", "release": "5.14.0-1.el9.x86_64",
-            "probe_load": COUNTS, "source": {
+            "probe_load": LOADS, "source": {
                 "kind": "rpm", "sha256": "0" * 64,
                 "url": "https://x/kernel-core-5.14.0-1.el9.x86_64.rpm"}}
     path = tmp_path / "kernels.lock.json"
@@ -975,8 +1046,12 @@ def test_a_load_only_row_is_no_matrix_row(tmp_path):
     source = good["source"]
     for bad in (dict(good, extra=1), dict(good, id=_lock_entry()["id"]),
                 dict(good, release="5.14.0-2.el9.x86_64"),
-                dict(good, probe_load=dict(COUNTS, refused=1)),
+                dict(good, probe_load=dict(LOADS, refused=1)),
+                dict(good, probe_load=dict(LOADS, absent=2)),
+                dict(good, probe_load=dict(LOADS, absent=["b", "a"])),
+                dict(good, probe_load=dict(LOADS, loaded=0)),
                 dict(good, probe_load={"loaded": 79}),
+                dict(good, probe_load=""),
                 dict(good, source=dict(source, sha256="0")),
                 dict(good, source=dict(source, kind="archive")),
                 dict(good, source=dict(source, url="http" + source["url"][5:]))):

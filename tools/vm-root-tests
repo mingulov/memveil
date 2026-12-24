@@ -8,7 +8,8 @@ is a failure. Their names come from the tests' own SKIP lines, so a new
 one is found by itself. The guest has a disk behind swiotlb=force that is
 read all the time: some tests need traffic through the bounce buffer.
 
-Needs vng and qemu. Exit 0 when all pass, 1 when not, 2 on bad usage.
+Needs vng and qemu. Exit 0 when all pass, 1 when not, 2 on bad usage, 3
+when the kernel could not be prepared.
 """
 
 import argparse
@@ -107,7 +108,11 @@ def main(argv):
     row = probe_load.lock_rows([args.row])[0]
     tests = root_tests()
     binaries = build(tests)
-    kernel = probe_load.ensure_row(args.vng, row)
+    try:
+        kernel = probe_load.ensure_row(args.vng, row)
+    except (RuntimeError, OSError, subprocess.SubprocessError) as exc:
+        print("NOT CHECKED %s: %s" % (args.row, exc))
+        return 3
     start = time.monotonic()
     runs = "\n".join("echo '== %s'\n%s --nocapture --test-threads=1 %s 2>&1"
                      % (target, shlex.quote(binaries[target]),

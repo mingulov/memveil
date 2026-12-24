@@ -223,8 +223,7 @@ _ENTRY_KEYS = frozenset({"id", "release", "upstream",
                         "source", "probe_load"})
 _LOAD_ONLY_KEYS = frozenset({"id", "release", "source",
                             "probe_load"})
-_PROBE_LOAD_KEYS = frozenset({"loaded", "absent", "differs",
-                             "refused"})
+_PROBE_LOAD_KEYS = frozenset({"loaded", "absent", "differs"})
 _ARCHIVE_KEYS = frozenset({"kind", "vng_version",
                           "archive_date", "vmlinuz_sha256",
                           "modules_manifest_sha256", "headers",
@@ -335,15 +334,22 @@ def _need_built_source(source, ident):
 
 
 def _need_probe_load(entry, ident):
-    """Expected outcomes of tests/probe_load.rs, by number."""
+    """Expected outcomes of tests/probe_load.rs: how many programs
+    load and the names of the others, or why there are none."""
     if "probe_load" not in entry:
         return
-    counts = entry["probe_load"]
-    _need(isinstance(counts, dict)
-          and set(counts) == _PROBE_LOAD_KEYS
-          and all(type(n) is int and n >= 0
-                  for n in counts.values())
-          and counts["loaded"] > 0 and counts["refused"] == 0,
+    value = entry["probe_load"]
+    if isinstance(value, str):
+        _need(value, "bad probe_load for " + ident)
+        return
+    _need(isinstance(value, dict)
+          and set(value) == _PROBE_LOAD_KEYS
+          and type(value["loaded"]) is int and value["loaded"] > 0
+          and all(isinstance(value[key], list)
+                  and all(isinstance(name, str) and name
+                          for name in value[key])
+                  and value[key] == sorted(set(value[key]))
+                  for key in ("absent", "differs")),
           "bad probe_load for " + ident)
 
 

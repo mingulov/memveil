@@ -15,8 +15,11 @@ image, labelled unverified. Needs vng, qemu and /dev/kvm, so it also runs
 from a container that has them and the device; for load_only rows also
 busybox (static), rpm2cpio, cpio and strip.
 
-Every row says how many programs must load, how many have no function to
-attach to, and so on; any other count fails.
+Every row names the programs that have no function to attach to there, or
+one with other arguments, and says how many load; anything else fails.
+
+Exit 0 when every kernel is as expected, 1 when one is not, 2 on bad usage,
+3 when a kernel was NOT CHECKED: a download or its preparation failed.
 
 Without /dev/kvm, --no-kvm emulates the guests (much slower).
 
@@ -47,12 +50,22 @@ import kernel_matrix as km
 # Archive rows from the oldest to the newest release.
 DEFAULT_ROWS = ("el9", "6.0", "6.1", "6.6", "6.11", "6.12", "el10", "6.18",
                 "7.0", "7.2", "7.3", "7.4")
+LOCK = ROOT / "tests/vm/kernels.lock.json"
 BOOT_TIMEOUT = 900
 DOWNLOAD_TRIES = 3
 DOWNLOAD_PAUSE = 10
 TOTAL = re.compile(r"^probe-load: total loaded (\d+) absent (\d+) "
                    r"differs (\d+) refused (\d+)$", re.M)
 COUNTS = ("loaded", "absent", "differs", "refused")
+PROGRAM = re.compile(r"^probe-load: (\S+ \S+) \S*: "
+                     r"(loaded|absent|differs|refused)\b", re.M)
+UPDATE = ("when it is right, write it with tools/vm-probe-load --update-lock "
+          "and read the difference")
+RULE = ("A program that loaded before and is now absent is a fault, unless "
+        "this kernel lacks the function: look for its name in the type data "
+        "(/sys/kernel/btf/vmlinux). One that differs now is a fault, unless "
+        "the kernel changed the arguments. A program that loads now is fine. "
+        "For what is fine, " + UPDATE)
 LOSS = re.compile(r"\bloss-check: (exact|lower bound)\b")
 TESTS = 2
 INIT = """#!/bin/busybox sh
@@ -105,7 +118,7 @@ def build_test():
 
 def lock_rows(ids, load=False):
     """Lock rows by id: archive kind, and load_only ones for a load."""
-    lock = json.loads((ROOT / "tests/vm/kernels.lock.json").read_text())
+    lock = json.loads(LOCK.read_text())
     rows = {row["id"]: row for row in lock["kernels"]}
     only = {row["id"]: row for row in lock["load_only"]}
     if load:
@@ -231,22 +244,60 @@ def boot_small(row, binary, kvm=True):
             and "guest-exit: 0" in out), out
 
 
-def judge(row, totals):
-    """What is wrong with the counts of one row, or None."""
+def outcomes(out):
+    """What became of each program: a probe_load value of the lock."""
+    names = {kind: [] for kind in COUNTS}
+    for name, what in PROGRAM.findall(out):
+        names[what].append(name)
+    return {"loaded": len(names["loaded"]), "absent": sorted(names["absent"]),
+            "differs": sorted(names["differs"]),
+            "refused": sorted(names["refused"])}
+
+
+def judge(row, out):
+    """What is wrong with the programs of one row, or None."""
+    totals = TOTAL.search(out)
+    if not totals:
+        return "no line with the totals: the test did not finish"
+    got = outcomes(out)
+    counts = [got["loaded"], *(len(got[name]) for name in COUNTS[1:])]
+    if counts != [int(n) for n in totals.groups()]:
+        return "the lines of the programs do not add up to the totals"
     want = row.get("probe_load")
-    got = {name: int(n) for name, n in zip(COUNTS, totals)}
-    if got == want:
-        return None
+    if isinstance(want, str):
+        return "expected: " + want
     if want is None:
-        return ("the row has no probe_load: add the counts to "
-                "tests/vm/kernels.lock.json when they are right")
-    return ("the lock expects %s. After an update of a crate, a compiler or "
-            "the linker this is a fault of the update: do not change the "
-            "lock. Only when you added, removed or changed a probe program "
-            "on purpose: check the lines of the log that differ, then write "
-            "the new counts to probe_load of this row in "
-            "tests/vm/kernels.lock.json"
-            % " ".join("%s %d" % (name, want[name]) for name in COUNTS))
+        return "the row has no probe_load: " + UPDATE
+    text = []
+    known = {name for kind in COUNTS[1:] for name in want.get(kind, ())}
+    for kind in COUNTS[1:]:
+        new = set(got[kind]) - set(want.get(kind, ()))
+        if new:
+            text.append("now %s: %s" % (kind, ", ".join(sorted(new))))
+    gone = known.difference(*(got[kind] for kind in COUNTS[1:]))
+    if gone:
+        text.append("no longer absent or different: " +
+                    ", ".join(sorted(gone)))
+    if text or got["loaded"] != want["loaded"]:
+        return ("expected %d loaded; %s. %s" % (
+            want["loaded"], "; ".join(text) or "all others as before", RULE))
+    return None
+
+
+def update_lock(path, ident, got):
+    """Write the outcome of one row into the text of the lock file."""
+    text = Path(path).read_text()
+    value = {kind: got[kind] for kind in ("loaded", "absent", "differs")}
+    lines = json.dumps(value, indent=2).replace("\n", "\n      ")
+    row = re.compile(r'("id": "%s",\n +"release": "[^"]+",\n)'
+                     r'(?: +"probe_load": (?:"[^"]*"|\{[^}]*\}),\n)?'
+                     % re.escape(ident))
+    text, count = row.subn(
+        lambda m: m[1] + '      "probe_load": %s,\n' % lines, text)
+    if count != 1:
+        raise SystemExit("vm-probe-load: row %r not found in the text of the "
+                         "lock" % ident)
+    Path(path).write_text(text)
 
 
 def boot(vng, kernel, binary, kvm=True, verbose=False):
@@ -284,6 +335,8 @@ def main(argv):
     ap.add_argument("--no-kvm", action="store_true",
                     help="emulate the guests (no /dev/kvm; much slower)")
     ap.add_argument("--log-dir", help="keep each guest's output here")
+    ap.add_argument("--update-lock", action="store_true",
+                    help="write what each row did into the lock file")
     args = ap.parse_args(argv)
     ids = args.rows or ([] if args.kernel else list(DEFAULT_ROWS))
     rows = lock_rows(ids, load=True)
@@ -301,11 +354,13 @@ def main(argv):
                     kernel = ensure_row(args.vng, row)
             except (RuntimeError, km.HostError, OSError,
                     subprocess.SubprocessError) as exc:
-                results.append((label, False, "cache: %s" % exc))
+                results.append((label, None, str(exc)))
+                print("NOT CHECKED %s: %s" % (label, exc), flush=True)
                 continue
         else:
             if not os.path.isfile(label):
                 results.append((label, False, "no such kernel image"))
+                print("FAIL %s: no such kernel image" % label)
                 continue
             kernel = label
         if not small:
@@ -325,12 +380,17 @@ def main(argv):
                    else "no totals; " + " / ".join(out.strip().splitlines()[-3:]))
         loss = LOSS.search(out)
         summary += "; loss check %s" % (loss[1] if loss else "missing")
-        wrong = judge(row, totals.groups()) if row and totals else None
+        if args.update_lock and row and ok and totals:
+            row = dict(row, probe_load=outcomes(out))
+            update_lock(LOCK, label, row["probe_load"])
+        wrong = judge(row, out) if row else None
         if wrong:
             ok = False
             summary += "; " + wrong
         # An enterprise kernel can have the change of 6.7 in an older one.
         want = expected_loss(row["release"]) if row and not small else None
+        if row and not loss:
+            ok = False
         if want and (not loss or loss[1] != want):
             ok = False
             summary += " (mainline %s expects %s)" % (row["release"], want)
@@ -341,13 +401,11 @@ def main(argv):
         results.append((label, ok, summary))
         print("%s %s: %s" % ("PASS" if ok else "FAIL", label, summary),
               flush=True)
-    failed = [label for label, ok, _ in results if not ok]
-    for label, ok, why in results:
-        if not ok and why.startswith(("cache", "no such")):
-            print("FAIL %s: %s" % (label, why))
-    print("vm-probe-load: %d kernel(s), %d failed"
-          % (len(results), len(failed)))
-    return 1 if failed else 0
+    failed = sum(ok is False for _, ok, _ in results)
+    unchecked = sum(ok is None for _, ok, _ in results)
+    print("vm-probe-load: %d kernel(s), %d failed, %d not checked"
+          % (len(results), failed, unchecked))
+    return 1 if failed else 3 if unchecked else 0
 
 
 if __name__ == "__main__":
