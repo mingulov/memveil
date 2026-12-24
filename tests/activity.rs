@@ -185,3 +185,28 @@ fn lost_records_make_the_counts_a_lower_bound() {
     let want = r#""end_reason":"duration","at_least":[]"#;
     assert!(json.contains(want), "{json}");
 }
+
+#[test]
+fn gap_records_count_as_in_the_report() {
+    let page = |name: &str, extra: &[&str]| {
+        let out = run(&format!("tests/fixtures/reader/{name}"), extra);
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let json = page("detail-gap", &["--format", "json"]);
+    for want in [
+        r#""detail":"partial","detail_loss":2,"#,
+        r#""at_least":["attempts"]"#,
+    ] {
+        assert!(json.contains(want), "{json}");
+    }
+    let json = page("detail-gap-unknown", &["--format", "json"]);
+    for want in [
+        r#""detail":"partial","detail_loss":null,"#,
+        r#""at_least":["attempts"]"#,
+    ] {
+        assert!(json.contains(want), "{json}");
+    }
+    let text = page("detail-gap-unknown", &[]);
+    let line = "The attempts are at least so many; it is not known how many records were lost.";
+    assert!(text.contains(line), "{text}");
+}

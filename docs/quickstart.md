@@ -136,7 +136,13 @@ The report says what is missing:
   (`loss at least 84.33%`), or `loss not known`. In JSON `loss_ratio_bps` is the
   same number in hundredths of a percent; the verdict name tells whether it is a
   lower bound. It is `null` when nothing is known, so that a script with a limit
-  does not take that for "no loss".
+  does not take that for "no loss". The number is cut, so `"0"` can also stand
+  for a small loss, such as 1 of 131,385 records: the number of lost records is in
+  `quality.detail.loss_count`. For a sample of the DMA records, the records that
+  are not in it count as lost here.
+- When the recorder could not count its loss, every number that depends on it
+  says `at least`. The counters of skipped probes still go into the ratio. Other
+  numbers that stand only in the words of `quality.detail.reason` do not.
 - The first line says when the recording ended early, for example at its size
   limit. JSON has `end_reason` for every recording that states one.
 - `at least` before a number means that some calls or records are missing. The

@@ -2,12 +2,11 @@
 //! Offline workload phase view. Outputs only after the native reader reaches
 //! checked EOF; a half-read or corrupt sealed capture cannot print early peaks.
 use crate::analysis::activity::{Activity, Bin, Family, MAX_BINS};
-use crate::analysis::gaps::{Gaps, stopped_early};
+use crate::analysis::gaps::{Gaps, Lost, stopped_early};
 use crate::analysis::mappings::MappingLevel;
 use crate::analysis::pool_windows::{PoolWindows, WindowReport};
 use crate::capture::reader::{CaptureReader, default_limits, read_capture_os};
 use crate::cli::report::{EXIT_INTERNAL, EXIT_INVALID, write_stderr};
-use crate::model::report::known_detail_loss;
 use crate::platform::stdout::write_stdout;
 use std::ffi::{OsStr, OsString};
 use std::fmt::Write as _;
@@ -27,10 +26,19 @@ struct View<'a> {
     attempt: bool,
     copy: bool,
     map: bool,
-    /// False where a 0 for failed maps would prove nothing.
-    failures: bool,
+    /// Kinds with a value. Without one a 0 would prove nothing.
+    has: Shown,
+    loss: Lost,
     /// What is known to be too low, and why.
     low: Vec<(&'static str, String)>,
+}
+struct Shown {
+    attempts: bool,
+    outbound: bool,
+    inbound: bool,
+    copies: bool,
+    maps: bool,
+    failures: bool,
 }
 impl<'a> View<'a> {
     fn new(a: &'a Activity, c: &'a CaptureReader) -> Self {
@@ -43,28 +51,43 @@ impl<'a> View<'a> {
             );
         let attempt = ran(&c.session.cap_bounce_attempts.status, a.total.attempts);
         let dma = a.map_level() == Some(MappingLevel::DmaApi);
-        let gaps = Gaps::of(
-            &c.session,
-            known_detail_loss(&c.session),
-            a.dma_operations,
-            true,
-        );
+        let loss = a.detail.loss(&c.session, c.partial);
+        let gaps = Gaps::of(&c.session, loss, a.dma_operations, true);
         let low = [
             ("attempts", gaps.of_attempts().filter(|_| attempt)),
             ("copies", gaps.of_copies().filter(|_| copy)),
             ("maps", gaps.of_maps(dma).filter(|_| map)),
         ];
+        let sum = &a.total;
+        let copies = |n: u128| copy && (n > 0 || low[1].1.is_none());
+        let has = Shown {
+            attempts: attempt && (sum.attempts > 0 || low[0].1.is_none()),
+            outbound: copies(sum.outbound),
+            inbound: copies(sum.inbound),
+            copies: copies(sum.copies.into()),
+            maps: map && (sum.maps_ok > 0 || low[2].1.is_none()),
+            failures: map && (sum.maps_failed > 0 || gaps.of_failures(dma).is_none()),
+        };
         Self {
             activity: a,
             capture: c,
             attempt,
             copy,
             map,
-            failures: map && (a.total.maps_failed > 0 || gaps.of_failures(dma).is_none()),
+            has,
+            loss,
             low: low
                 .into_iter()
                 .filter_map(|(what, why)| Some((what, why?)))
                 .collect(),
+        }
+    }
+    /// The detail status, as the report states it.
+    fn detail(&self) -> &str {
+        if self.capture.partial || self.activity.detail.count > 0 {
+            "partial"
+        } else {
+            &self.capture.session.q_detail.status
         }
     }
     fn integrity(&self) -> &'static str {
@@ -92,13 +115,13 @@ impl<'a> View<'a> {
         };
         format!(
             "\"attempts\":{},\"requested_bytes\":{},\"outbound_bytes\":{},\"inbound_bytes\":{},\"copy_events\":{},\"map_successes\":{},\"map_failures\":{},\"gap_markers\":{}",
-            count(b.attempts, self.attempt),
-            bytes(b.requested, self.attempt),
-            bytes(b.outbound, self.copy),
-            bytes(b.inbound, self.copy),
-            count(b.copies, self.copy),
-            count(b.maps_ok, self.map),
-            count(b.maps_failed, self.failures),
+            count(b.attempts, self.has.attempts),
+            bytes(b.requested, self.has.attempts),
+            bytes(b.outbound, self.has.outbound),
+            bytes(b.inbound, self.has.inbound),
+            count(b.copies, self.has.copies),
+            count(b.maps_ok, self.has.maps),
+            count(b.maps_failed, self.has.failures),
             b.gap_markers
         )
     }
@@ -114,9 +137,8 @@ impl<'a> View<'a> {
         let a = self.activity;
         let s = &self.capture.session;
         let opt = |id: Option<usize>| id.map_or("null".into(), |x| (x + 1).to_string());
-        let d = &s.q_detail;
-        let loss = if d.has_loss_count {
-            d.loss_count.to_string()
+        let loss = if self.loss.exact {
+            self.loss.known.to_string()
         } else {
             "null".into()
         };
@@ -132,7 +154,7 @@ impl<'a> View<'a> {
             self.integrity(),
             self.capture.commitment_verified,
             s.finalized,
-            d.status,
+            self.detail(),
             loss,
             s.q_terminal.status,
             if s.has_end_reason {
@@ -195,8 +217,8 @@ impl<'a> View<'a> {
             a.bins.len(),
             self.integrity(),
             if s.synthetic { ", synthetic" } else { "" },
-            s.q_detail.status,
-            match known_detail_loss(s) {
+            self.detail(),
+            match self.loss.known {
                 0 => String::new(),
                 n => format!(" ({n} records known to be lost)"),
             },
@@ -257,12 +279,12 @@ impl<'a> View<'a> {
                 i + 1,
                 a.edge(i),
                 a.edge(i + 1),
-                value(b.attempts.into(), self.attempt),
-                value(b.requested, self.attempt),
-                value(b.outbound, self.copy),
-                value(b.inbound, self.copy),
-                value(b.maps_ok.into(), self.map),
-                value(b.maps_failed.into(), self.failures),
+                value(b.attempts.into(), self.has.attempts),
+                value(b.requested, self.has.attempts),
+                value(b.outbound, self.has.outbound),
+                value(b.inbound, self.has.inbound),
+                value(b.maps_ok.into(), self.has.maps),
+                value(b.maps_failed.into(), self.has.failures),
                 b.gap_markers,
                 overlaps[i]
             )
@@ -273,8 +295,23 @@ impl<'a> View<'a> {
         } else {
             "the source was not measured"
         };
-        let unmeasured = if self.map && !self.failures {
-            format!("{unmeasured}; no failed map is on record, but some calls are missing")
+        let has = &self.has;
+        let nothing_of = [
+            (self.attempt && !has.attempts, "attempt"),
+            (self.copy && !has.outbound, "outbound copy"),
+            (self.copy && !has.inbound, "inbound copy"),
+            (self.map && !has.maps, "successful map"),
+            (self.map && !has.failures, "failed map"),
+        ];
+        let nothing_of: Vec<&str> = nothing_of
+            .iter()
+            .filter_map(|(yes, what)| yes.then_some(*what))
+            .collect();
+        let unmeasured = if !nothing_of.is_empty() {
+            format!(
+                "{unmeasured}; no {} is on record, but some calls or records can be missing",
+                nothing_of.join(" and no ")
+            )
         } else {
             unmeasured.to_string()
         };

@@ -19,7 +19,7 @@ use super::mappings::{MappingLevel, MappingTracker};
 use super::pools::PoolTracker;
 use super::regions::RegionTracker;
 use super::shared_total::private_pools;
-use crate::analysis::gaps::{Gaps, dma_results, note_end};
+use crate::analysis::gaps::{Gaps, dma_missing, dma_results, note_end};
 use crate::capture::correlation::{detail_may_be_lost, rollup_correlation};
 use crate::model::event::Event;
 use crate::model::metric::Metric;
@@ -319,6 +319,10 @@ impl Analyzer {
     fn merge(&mut self, end_ns: u64, partial: bool, strict: bool) -> Result<Report, EngineError> {
         let has_pools = self.pools.sees_pools();
         let has_regions = self.regions.sees_regions();
+        let ended = strict || self.session.finalized;
+        if strict {
+            self.attempts.dma_missing = dma_missing(&self.session, self.dma_operations);
+        }
         let mut rep: Report;
         if strict {
             rep = self
@@ -432,12 +436,14 @@ impl Analyzer {
             });
         }
         // A prefix is still running: only the end has final counters.
-        let gaps = Gaps::of(
-            &self.session,
-            u64::try_from(rep.verdict.known_lost).unwrap_or(u64::MAX),
-            self.dma_operations,
-            strict || self.session.finalized,
-        );
+        let mut loss = self.attempts.detail.loss(&self.session, partial);
+        if !strict {
+            // A prefix cannot place the loss of the whole recording.
+            let seen = self.attempts.detail.lost;
+            loss.exact &= loss.known == seen;
+            loss.known = seen;
+        }
+        let gaps = Gaps::of(&self.session, loss, self.dma_operations, ended);
         gaps.mark(&mut rep.metrics);
         rep.dma_sample = gaps.dma_sample();
         if strict {
@@ -1030,7 +1036,6 @@ mod tests {
     fn failed_map_beside_a_seen_release_keeps_open_mappings() {
         // Releases are recorded, so the failure is the whole claim.
         let mut s = split_complete_session();
-        s.q_detail.has_loss_count = false;
         s.q_corr_mapping.status = "partial".to_string();
         let mut a = Analyzer::new(s);
         a.consume(&attempt("op1", 1)).unwrap();
@@ -1354,7 +1359,8 @@ mod tests {
         );
         assert_eq!(
             find(&rep.metrics, "successful_allocations").confidence,
-            "high"
+            "medium",
+            "the tail can have more"
         );
         assert_eq!(
             find_pool(&rep.metrics, "pool_used_bytes", "p1").coverage,

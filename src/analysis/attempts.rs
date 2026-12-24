@@ -25,6 +25,7 @@ use super::buffer_residency::withheld_fact_may_affect_turnover;
 use super::exposure_context::SOURCE_ID as EGRESS_CONTEXT_SOURCE;
 use super::mappings::MappingLevel;
 use crate::ENGINE_VERSION;
+use crate::analysis::gaps::{StreamGaps, known_loss, says_no_loss};
 use crate::capture::buffer_ledger::{
     BF_FACT_BUFFER_TRANSITION, BF_FACT_EDGE_TRANSITION, BF_SOURCE, BF_TRACE_BACKEND,
     BF_TRANSITIONS_HOOK,
@@ -35,7 +36,7 @@ use crate::model::exposure::ExposureFact;
 use crate::model::metric::{Finding, Metric};
 use crate::model::report::{
     LIFECYCLE_LOWER_BOUND_LABEL, Report, ReportCap, ReportEnv, detail_loss_is_lower_bound,
-    incomplete_finding_severity, known_detail_loss, terminal_loss_leg, verdict_for_counts,
+    incomplete_finding_severity, terminal_loss_leg, verdict_for_counts,
 };
 use crate::model::session::{Capability, Channel, Session, truncate_codepoints};
 use crate::model::validate::{checked_add, format_u64};
@@ -233,7 +234,7 @@ fn group_scope_label(has_device: bool, device: &str) -> String {
     "all devices".to_string()
 }
 
-fn windows_overlap(starts: &[u64], ends: &[u64], s: u64, e: u64) -> bool {
+pub(crate) fn windows_overlap(starts: &[u64], ends: &[u64], s: u64, e: u64) -> bool {
     // True when half-open [s, e) meets any recorded window.
     for (ws, we) in starts.iter().zip(ends.iter()) {
         let lo = s.max(*ws);
@@ -392,10 +393,9 @@ pub struct AttemptAnalyzer {
     devs: Vec<DeviceAcc>,
     ctrs: Vec<CounterGroup>,
     ctr_index: BTreeMap<String, usize>,
-    detail_gaps: usize,
-    detail_unknown: bool,
-    detail_lost: u64,
-    detail_lost_overflow: bool,
+    pub(crate) detail: StreamGaps,
+    /// DMA records that are known to be missing.
+    pub(crate) dma_missing: u64,
     agg_gaps: usize,
     agg_unknown: bool,
     agg_lost: u64,
@@ -411,8 +411,6 @@ pub struct AttemptAnalyzer {
     ctrs_ignored: usize,
     fixed_notes: Vec<String>,
     data_notes: Vec<String>,
-    detail_wstart: Vec<u64>,
-    detail_wend: Vec<u64>,
     agg_wstart: Vec<u64>,
     agg_wend: Vec<u64>,
     has_detail_ts: bool,
@@ -445,10 +443,8 @@ impl AttemptAnalyzer {
             devs: Vec::new(),
             ctrs: Vec::new(),
             ctr_index: BTreeMap::new(),
-            detail_gaps: 0,
-            detail_unknown: false,
-            detail_lost: 0,
-            detail_lost_overflow: false,
+            detail: StreamGaps::default(),
+            dma_missing: 0,
             agg_gaps: 0,
             agg_unknown: false,
             agg_lost: 0,
@@ -464,8 +460,6 @@ impl AttemptAnalyzer {
             ctrs_ignored: 0,
             fixed_notes: Vec::new(),
             data_notes: Vec::new(),
-            detail_wstart: Vec::new(),
-            detail_wend: Vec::new(),
             agg_wstart: Vec::new(),
             agg_wend: Vec::new(),
             has_detail_ts: false,
@@ -738,28 +732,7 @@ impl AttemptAnalyzer {
 
     fn consume_gap(&mut self, ev: &Event) {
         if ev.gap.channel == "detail" {
-            self.detail_gaps += 1;
-            if windows_overlap(
-                &self.detail_wstart,
-                &self.detail_wend,
-                ev.gap.window_start_ns,
-                ev.gap.window_end_ns,
-            ) {
-                self.detail_unknown = true;
-            }
-            self.detail_wstart.push(ev.gap.window_start_ns);
-            self.detail_wend.push(ev.gap.window_end_ns);
-            if !ev.gap.has_lost_count {
-                self.detail_unknown = true;
-            } else {
-                match checked_add(self.detail_lost, ev.gap.lost_count) {
-                    Ok(v) => self.detail_lost = v,
-                    Err(_) => {
-                        self.detail_lost_overflow = true;
-                        self.detail_unknown = true;
-                    }
-                }
-            }
+            self.detail.add(&ev.gap);
         } else if ev.gap.channel == "aggregate" {
             self.agg_gaps += 1;
             if windows_overlap(
@@ -817,7 +790,7 @@ impl AttemptAnalyzer {
         if !whole && producer.loss_count > 0 {
             producer.has_loss_count = false;
         }
-        let gaps = self.detail_gaps > 0;
+        let gaps = self.detail.count > 0;
         if gaps || partial {
             ch.status = "partial".to_string();
         } else if producer.status == "complete_for_scope" {
@@ -834,19 +807,10 @@ impl AttemptAnalyzer {
         } else {
             ch.status = producer.status.clone();
         }
-        let producer_zero = producer.status == "complete_for_scope"
-            && producer.has_loss_count
-            && producer.loss_count == 0;
-        if partial {
-            ch.has_loss_count = false;
-        } else if gaps && producer_zero && !self.detail_unknown {
+        let producer_zero = says_no_loss(&producer);
+        if let Some(n) = self.detail.exact_loss(&producer, partial) {
             ch.has_loss_count = true;
-            ch.loss_count = self.detail_lost;
-        } else if gaps || self.detail_unknown || !producer.has_loss_count {
-            ch.has_loss_count = false;
-        } else {
-            ch.has_loss_count = true;
-            ch.loss_count = producer.loss_count;
+            ch.loss_count = n;
         }
         if gaps && !producer_zero && producer.has_loss_count {
             self.note_fixed(
@@ -870,7 +834,7 @@ impl AttemptAnalyzer {
         if gaps {
             scope += &format!(
                 ", {}",
-                plural(self.detail_gaps, "detail gap", "detail gaps")
+                plural(self.detail.count, "detail gap", "detail gaps")
             );
         }
         if partial {
@@ -888,7 +852,7 @@ impl AttemptAnalyzer {
         };
         if gaps {
             ch.reason = plural(
-                self.detail_gaps,
+                self.detail.count,
                 "Detail gap event observed; counts are lower bounds.",
                 "Detail gap events observed; counts are lower bounds.",
             );
@@ -1258,7 +1222,7 @@ impl AttemptAnalyzer {
             );
         }
         let mut gap_frag = String::new();
-        if self.detail_gaps > 0 {
+        if self.detail.count > 0 {
             gap_frag = "; counts are lower bounds.".to_string();
         }
         let mut partial_frag = String::new();
@@ -1797,14 +1761,14 @@ impl AttemptAnalyzer {
         out.q_corr_copy = rel_copy;
         out.q_corr_sync = rel_sync;
         out.q_baseline = self.build_baseline();
-        if self.detail_gaps > 0 {
+        if self.detail.count > 0 {
             let mut lost = "unknown".to_string();
-            if !self.detail_unknown {
-                lost = format_u64(self.detail_lost);
+            if !self.detail.unknown {
+                lost = format_u64(self.detail.lost);
             }
             self.note_fixed(format!(
                 "Detail loss: {} ({} lost); attempt counts are lower bounds.",
-                plural(self.detail_gaps, "gap event", "gap events"),
+                plural(self.detail.count, "gap event", "gap events"),
                 lost
             ));
         }
@@ -1857,14 +1821,14 @@ impl AttemptAnalyzer {
         let detail_lost = if out.q_detail.has_loss_count {
             out.q_detail.loss_count
         } else if whole && !partial {
-            known_detail_loss(&self.session).max(self.detail_lost)
+            known_loss(&self.session).max(self.detail.lost)
         } else {
-            self.detail_lost
+            self.detail.lost
         };
         out.verdict = verdict_for_counts(
             !out.counter_disagreement,
             out.q_detail.has_loss_count,
-            detail_lost,
+            detail_lost.saturating_add(self.dma_missing),
             out.q_detail.status != "complete_for_scope",
             term.0,
             term.1,
@@ -1873,7 +1837,7 @@ impl AttemptAnalyzer {
         );
         let mut causes: Vec<String> = Vec::new();
         let mut refs: Vec<String> = Vec::new();
-        if self.detail_gaps > 0 {
+        if self.detail.count > 0 {
             causes.push("Detail loss observed".to_string());
             refs.push("channel:detail-loss".to_string());
         }
@@ -1889,7 +1853,7 @@ impl AttemptAnalyzer {
             causes.push("terminal gap observed".to_string());
             refs.push("channel:terminal-gap".to_string());
         }
-        if self.detail_gaps == 0 && out.q_detail.status != "complete_for_scope" {
+        if self.detail.count == 0 && out.q_detail.status != "complete_for_scope" {
             causes.push(format!(
                 "Detail evidence incomplete: {}",
                 out.q_detail.reason

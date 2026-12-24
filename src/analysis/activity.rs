@@ -4,6 +4,7 @@
 //! Split the recorded capture window, not the span between first and last
 //! events: idle-looking edges stay visible. No wall clock, correlation by
 //! timestamp, addresses, payloads, per-device identity or event retention.
+use super::gaps::StreamGaps;
 use super::mappings::MappingLevel;
 use crate::model::event::Event;
 
@@ -153,6 +154,8 @@ pub struct Activity {
     other_maps: bool,
     /// DMA calls among the events.
     pub dma_operations: u64,
+    /// What the gap records say about lost detail.
+    pub(crate) detail: StreamGaps,
 }
 
 impl Activity {
@@ -175,6 +178,7 @@ impl Activity {
             saw_map: false,
             other_maps: false,
             dma_operations: 0,
+            detail: StreamGaps::default(),
         })
     }
     /// Absolute start of the recorded window, used to display relative points.
@@ -203,6 +207,9 @@ impl Activity {
     pub fn observe(&mut self, event: &Event) {
         if event.kind == "exposure_fact" && event.fact.kind == "dma-operation" {
             self.dma_operations += 1;
+        }
+        if event.kind == "gap" && event.gap.channel == "detail" {
+            self.detail.add(&event.gap);
         }
         let Some(i) = self.bin_at_ns(event.ts_ns) else {
             return;
