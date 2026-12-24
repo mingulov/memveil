@@ -824,7 +824,8 @@ pub fn detail_reason_known(total: u64, losses: &DetailLosses) -> String {
         .iter()
         .map(|(name, part)| pair(name, &format_u64(*part)))
         .collect();
-    format!("detail loss {} ({})", format_u64(total), pairs.join(" "))
+    let pairs = pairs.join(" ");
+    format!("detail loss {} ({pairs})", format_u64(total))
 }
 
 /// Strict `detail loss unknown (<cause>; known: ...)` grammar.
