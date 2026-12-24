@@ -18,6 +18,7 @@ pub mod kernelgate;
 pub mod live_hooks;
 pub mod narrow;
 pub mod outcome;
+#[allow(dead_code)] // tests reach parts of it that the program does not
 pub mod policy_reader;
 pub mod prechecks;
 pub mod preflight;
@@ -46,7 +47,13 @@ pub(crate) mod test_support {
 
     /// Name, good object, offset, bytes that must be there, bytes that
     /// replace them.
-    type ElfPatch = (&'static str, &'static str, usize, &'static [u8], &'static [u8]);
+    type ElfPatch = (
+        &'static str,
+        &'static str,
+        usize,
+        &'static [u8],
+        &'static [u8],
+    );
 
     /// Broken objects as one patch of a good one.
     #[rustfmt::skip]

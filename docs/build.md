@@ -64,6 +64,7 @@ export RUSTC="$(rustup which --toolchain 1.100.0 rustc)"  # one rustc for nested
 env -u RUSTUP_TOOLCHAIN cargo build --release --locked
 env -u RUSTUP_TOOLCHAIN cargo test --workspace --locked --no-fail-fast
 cargo fmt --check && cargo clippy --locked --all-targets -- -D warnings
+cargo clippy --locked -- -D warnings   # finds code that only tests reach
 python3 -m pytest tests
 python3 scripts/package-tarball.py --out dist
 python3 scripts/gen-docs.py --out /tmp/docs --build
@@ -121,7 +122,13 @@ release build, `vng`, `/dev/kvm`, `cryptsetup` and `dmsetup`.
 - No compiler internals or unstable APIs are used on the
   stable toolchain. `cargo fmt` keeps sources canonical;
   `cargo clippy --locked --all-targets -- -D warnings`
-  must stay clean.
+  must stay clean, and so must the same without
+  `--all-targets`: then the library is private to the
+  program, and the compiler names code that only tests
+  reach. The tests see the library through the feature
+  `test-door`, which cargo turns on for them alone. Code
+  that only tests need carries
+  `#[cfg(feature = "test-door")]`.
 
 ## Dependencies
 

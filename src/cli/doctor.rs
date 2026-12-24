@@ -3453,6 +3453,7 @@ pub fn run_doctor_os(args: &[OsString]) -> i64 {
 }
 
 /// Judge every requested capability and return the report.
+#[cfg(feature = "test-door")]
 pub fn assess_doctor(opts: &DoctorOptions) -> DoctorReport2 {
     // Selection refusals precede journal dispatch, like
     // record: every refused set never probes journal inputs

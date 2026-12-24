@@ -432,6 +432,7 @@ impl fmt::Display for SealError {
 impl std::error::Error for SealError {}
 
 /// A canonical field value for the generic record encoder.
+#[cfg(test)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FieldValue<'a> {
     /// Quoted text with canonical escapes.
@@ -513,6 +514,7 @@ fn quote_into(out: &mut impl RenderSink, text: &str) {
     out.push_byte(b'"');
 }
 
+#[cfg(test)]
 fn render_fields(fields: &[(&str, FieldValue)], out: &mut Vec<u8>) -> Result<(), RecordError> {
     let mut seen: Vec<&str> = Vec::new();
     out.push(b'{');
@@ -532,6 +534,7 @@ fn render_fields(fields: &[(&str, FieldValue)], out: &mut Vec<u8>) -> Result<(),
     Ok(())
 }
 
+#[cfg(test)]
 fn render_value(value: &FieldValue, out: &mut Vec<u8>) -> Result<(), RecordError> {
     match value {
         FieldValue::Text(text) => quote_into(&mut *out, text),
@@ -563,6 +566,7 @@ fn render_value(value: &FieldValue, out: &mut Vec<u8>) -> Result<(), RecordError
 ///
 /// Duplicate keys are refused. Callers pass the module's field-order
 /// tables; the normalizer proves the output parses back byte-equal.
+#[cfg(test)]
 pub fn render_canonical(fields: &[(&str, FieldValue)]) -> Result<String, RecordError> {
     let mut out = Vec::new();
     render_fields(fields, &mut out)?;
@@ -1081,6 +1085,7 @@ fn render_fact_data(data: &JsonValue, out: &mut impl RenderSink) -> Result<(), R
 /// and shapes without a canonical order are refused, never passed
 /// through. Normalization is idempotent: normalizing canonical bytes
 /// returns them unchanged.
+#[allow(dead_code)] // for tests of the exposure records
 pub fn normalize_record(text: &str) -> Result<String, RecordError> {
     let value = parse_value(text)?;
     let JsonValue::Object(fields) = &value else {
@@ -2200,11 +2205,13 @@ impl SealReport {
     }
 
     /// Committed stream bytes; zero when unsealed.
+    #[allow(dead_code)] // for tests of the exposure records
     pub fn bytes(&self) -> u64 {
         self.bytes
     }
 
     /// Committed line count; zero when unsealed.
+    #[allow(dead_code)] // for tests of the exposure records
     pub fn lines(&self) -> u64 {
         self.lines
     }
@@ -2845,6 +2852,7 @@ pub struct SealedEvidenceKey {
 /// skipped. Callers check [`verify_sealed_snapshot`] first; replay
 /// itself refuses unparseable lines and fact lines without a
 /// well-formed identity rather than dropping evidence silently.
+#[allow(dead_code)] // for tests of the exposure records
 pub fn sealed_evidence_keys(text: &str) -> Result<Vec<SealedEvidenceKey>, SealError> {
     let value = parse_value(text).map_err(|err| SealError::new(err.what, err.message))?;
     let JsonValue::Object(top) = &value else {
@@ -2902,6 +2910,7 @@ pub fn sealed_evidence_keys(text: &str) -> Result<Vec<SealedEvidenceKey>, SealEr
 /// alone never settles (settlement also needs known-zero loss
 /// plus finalization): callers deciding settlement use
 /// [`snapshot_scope_inputs`], which reads the bundle once.
+#[allow(dead_code)] // for tests of the exposure records
 pub fn snapshot_terminal_status(text: &str) -> Result<String, SealError> {
     let value = parse_value(text).map_err(|err| SealError::new(err.what, err.message))?;
     let JsonValue::Object(top) = &value else {
@@ -3121,6 +3130,7 @@ pub struct RequiredSourceEvidence {
 
 impl RequiredSourceEvidence {
     /// Evidence for a source id the session never names.
+    #[allow(dead_code)] // for tests of the exposure records
     pub fn absent() -> Self {
         Self {
             present: false,
@@ -3149,6 +3159,7 @@ impl RequiredSourceEvidence {
 /// row reads exactly its own status and usability. Duplicate
 /// coverage never reaches this reader under a verified seal: the
 /// seal gate refuses repeated identities first.
+#[allow(dead_code)] // for tests of the exposure records
 pub fn snapshot_source_evidence(
     text: &str,
     source_id: &str,
@@ -3332,6 +3343,7 @@ pub struct ScopeInputs {
 /// a runtime refusal): the fold costs O(n log n) worst case
 /// (per-group span sorts over one pass with hashed
 /// membership), like the seal over lines.
+#[allow(dead_code)] // for tests of the exposure records
 pub fn snapshot_scope_inputs(text: &str) -> Result<ScopeInputs, SealError> {
     let value = parse_value(text).map_err(|err| SealError::new(err.what, err.message))?;
     let JsonValue::Object(top) = &value else {
@@ -3555,6 +3567,7 @@ fn scope_inputs_shaped(top: &[(String, JsonValue)]) -> Result<UngatedScope, Seal
 /// other lines are skipped. Call only on verified snapshots:
 /// the seal enforces shape and containment, this replays the
 /// verified records into evaluation input.
+#[allow(dead_code)] // for tests of the exposure records
 pub fn snapshot_facts(text: &str) -> Result<Vec<ExposureFact>, SealError> {
     let value = parse_value(text).map_err(|err| SealError::new(err.what, err.message))?;
     let JsonValue::Object(top) = &value else {
@@ -3588,6 +3601,7 @@ fn facts_in(top: &[(String, JsonValue)]) -> Result<Vec<ExposureFact>, SealError>
 /// Objects live in the session, which the seal does not digest:
 /// they bind by shape validation plus the capture id, weaker
 /// than sealed lines. Call only on verified snapshots.
+#[allow(dead_code)] // for tests of the exposure records
 pub fn snapshot_objects(text: &str) -> Result<Vec<ExposureObject>, SealError> {
     let value = parse_value(text).map_err(|err| SealError::new(err.what, err.message))?;
     let JsonValue::Object(top) = &value else {

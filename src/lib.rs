@@ -10,25 +10,62 @@
 //! by-construction state). Tests use `expect` freely.
 
 /// The support sentence as a literal, for `concat!` help texts.
-#[macro_export]
 macro_rules! support_line {
     () => {
         "Tested on AMD SEV-SNP on AWS. Intel TDX and Hyper-V confidential VMs are not supported for shared totals yet."
     };
 }
 
+// The modules are private to the program, so a build reports code that
+// nothing reaches. `test-door` opens them for the tests; cargo turns it on
+// for tests only (see [dev-dependencies]).
+#[cfg(feature = "test-door")]
 pub mod analysis;
+#[cfg(feature = "test-door")]
 pub mod bpf;
+#[cfg(feature = "test-door")]
 pub mod capture;
+#[cfg(feature = "test-door")]
 pub mod cli;
+#[cfg(feature = "test-door")]
 pub mod model;
+#[cfg(feature = "test-door")]
 pub mod platform;
+#[cfg(feature = "test-door")]
 pub mod render;
+
+#[cfg(not(feature = "test-door"))]
+mod analysis;
+#[cfg(not(feature = "test-door"))]
+mod bpf;
+#[cfg(not(feature = "test-door"))]
+mod capture;
+#[cfg(not(feature = "test-door"))]
+mod cli;
+#[cfg(not(feature = "test-door"))]
+mod model;
+#[cfg(not(feature = "test-door"))]
+mod platform;
+mod program;
+#[cfg(not(feature = "test-door"))]
+mod render;
+
+pub use program::main;
+
+/// What the two helper programs beside `memveil` need.
+#[doc(hidden)]
+pub mod helpers {
+    pub use crate::capture::budget::{AGGREGATE_OVER_BUDGET, BudgetLoader};
+    pub use crate::capture::collector::{
+        CollectorConfig, budget_gate, select_loaders, startup_guarded,
+    };
+    pub use crate::capture::host::HostLoader;
+    pub use crate::model::encode::canonical_commitment;
+    pub use crate::model::session::parse_session;
+    pub use crate::platform::hash::sha256_hex;
+}
 
 /// Engine version reported by `--version` and embedded in reports.
 ///
 /// Single-sourced from the package manifest (name plus version).
 pub const ENGINE_VERSION: &str = concat!(env!("CARGO_PKG_NAME"), "-", env!("CARGO_PKG_VERSION"));
-
-/// The one statement of what was tested, for help and docs.
-pub const SUPPORT_LINE: &str = support_line!();

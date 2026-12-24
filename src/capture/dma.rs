@@ -1001,6 +1001,7 @@ pub const DMA_MAX_ATTEMPTS: usize = 65536;
 /// control block, so scripted joins stay exact under any
 /// scripted clock. Mirrors the lifetimes fixture one
 /// channel over.
+#[cfg(feature = "test-door")]
 pub struct FixtureDma {
     /// Scripted records in serve order.
     records: Vec<Dma>,
@@ -1014,6 +1015,7 @@ pub struct FixtureDma {
     base_ns: u64,
 }
 
+#[cfg(feature = "test-door")]
 impl FixtureDma {
     /// Script one record/counter outcome.
     pub fn new(records: Vec<Dma>, counters: Vec<u64>) -> Self {
@@ -1054,6 +1056,7 @@ impl FixtureDma {
     }
 }
 
+#[cfg(feature = "test-door")]
 impl DmaKernel for FixtureDma {
     fn prepare(&mut self, _control: &[u8]) -> OpOut {
         self.open = true;

@@ -16,9 +16,10 @@
 //! this binary, and packages do not ship it (pinned by the
 //! packaging suite).
 
-use memveil::capture::budget::{AGGREGATE_OVER_BUDGET, BudgetLoader};
-use memveil::capture::collector::{CollectorConfig, budget_gate, select_loaders, startup_guarded};
-use memveil::capture::host::HostLoader;
+use memveil::helpers::{
+    AGGREGATE_OVER_BUDGET, BudgetLoader, CollectorConfig, HostLoader, budget_gate, select_loaders,
+    startup_guarded,
+};
 use std::io::Write;
 
 fn usage() -> String {

@@ -176,6 +176,7 @@ pub struct IomemList {
 
 impl IomemList {
     /// The list of a whole text.
+    #[cfg(feature = "test-door")]
     pub fn of(text: &str) -> Self {
         let mut list = Self::default();
         for line in text.lines() {

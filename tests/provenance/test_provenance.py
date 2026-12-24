@@ -67,7 +67,7 @@ STATIC_INPUTS = [
     "profiles/manifest.txt",
     "Cargo.toml", "Cargo.lock",
     "deny.toml",
-    "build.rs", "src/lib.rs", "src/main.rs",
+    "build.rs", "src/lib.rs", "src/main.rs", "src/program.rs",
     "crates/ebpf/Cargo.toml", "crates/ebpf/Cargo.lock",
     "crates/ebpf/rust-toolchain.toml",
     "crates/ebpf/deny.toml",

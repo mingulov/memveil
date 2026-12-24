@@ -216,6 +216,7 @@ pub const PLANNED_CAPABILITIES: [&str; 7] = [
     CAP_EXPOSURE_CONTEXT,
 ];
 /// Default selection when the capability list is absent.
+#[allow(dead_code)] // of the comparison of two recordings
 pub const DEFAULT_CAPABILITY: &str = CAP_ATTEMPT_TRACE;
 /// Every catalog capability: ordinary, conversion, and exposure.
 /// Selector matching spans all three families; closed exposure
@@ -790,6 +791,7 @@ pub struct ExposureFact {
 
 impl ExposureFact {
     /// A valid census fact with the given handle, source and epoch.
+    #[cfg(feature = "test-door")]
     pub fn example(evidence_id: &str, source_id: &str, epoch: u64) -> Self {
         Self {
             evidence_id: evidence_id.to_string(),
@@ -1091,6 +1093,7 @@ pub struct PolicyResult {
 
 impl PolicyResult {
     /// A valid conforming rule evaluation.
+    #[cfg(feature = "test-door")]
     pub fn example() -> Self {
         Self {
             rule_id: "no-unexpected-queue".to_string(),

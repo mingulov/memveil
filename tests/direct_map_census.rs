@@ -551,7 +551,7 @@ fn synthetic_pair_reconcile_renders_in_text_report() {
     // emits samples only.
     use memveil::model::report::Report;
     use memveil::model::session::parse_session;
-    use memveil::render::render_text;
+    use memveil::render::text::render_text;
     let bytes = std::fs::read("tests/fixtures/reader/census-directmap-synthetic/session.json")
         .expect("fixture reads");
     let session = parse_session(&bytes).expect("recorded session parses");
@@ -578,7 +578,7 @@ fn denied_pair_reconcile_renders_unknowns_in_text_report() {
     // pair shows unknown rows with the coverage reason, never
     // zeroes. Fails while the renderer emits samples only.
     use memveil::model::report::Report;
-    use memveil::render::render_text;
+    use memveil::render::text::render_text;
     let session = synthetic_denied_session();
     let rep = Report {
         has_exposure: session.has_exposure,

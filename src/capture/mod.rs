@@ -3,7 +3,9 @@
 
 pub mod block_facts;
 pub mod budget;
+#[allow(dead_code)] // tests reach parts of it that the program does not
 pub mod buffer_ledger;
+#[allow(dead_code)] // tests reach parts of it that the program does not
 pub mod buffers;
 pub(crate) mod child;
 pub mod collector;
@@ -15,6 +17,7 @@ pub mod exposure_census;
 pub mod exposure_context_scan;
 pub mod exposure_records;
 pub(crate) mod guest_facts;
+#[allow(dead_code)] // tests reach parts of it that the program does not
 pub mod host;
 pub mod journal_admission;
 pub mod journal_callers;
