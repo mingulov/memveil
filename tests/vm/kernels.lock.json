@@ -4,11 +4,12 @@
   "archive": "https://kernel.ubuntu.com/mainline",
   "archive_queried": "2026-10-22",
   "tools": {"bpftrace": "bpftrace v0.26.0", "bpftool": "bpftool v7.7.0", "bpftrace_nobtf": "bpftrace v0.25.0-18a5ccb"},
-  "note": "The archive has kept so far x.y.0, the multiples of 5 and the last ten of a series, and deleted the rest; nobody promises more. So add an archive row only as x.y.0 or x.y.(multiple of 5); any other one needs the key kept_because with the reason why it stays (and only such a row may have it), and a CI job may use it only if its series is finished. Five rows moved for this reason on 2026-12-24, after the packages matched the CHECKSUMS of the archive: 5.15.223 to 5.15.225, 6.12.114 to 6.12.120, 6.18.58 to 6.18.70, 7.2.6 to 7.2.10, 7.3.11 to 7.3.10. The full matrix was measured on the old versions, not on the new ones. The other rows: newest point release per generation on 2026-10-22; the 7.3 and 7.4 rows were added from the archive on 2026-12-24, after the packages matched its CHECKSUMS. Until then id 7.3 named the self-built 7.3.0, which is now 7.3.0-nodyn: the archive builds set SWIOTLB_DYNAMIC, it does not. Expectations from docs/support.md Kernel generations. probe_load has the counts of tools/vm-probe-load, measured 2026-12-24. The 6.1 row was added then: doctor gave the verdicts of the 6.0 row, the full matrix was not run on it. load_only rows are booted by tools/vm-probe-load alone; their packages come from vault.almalinux.org, which keeps old releases. CentOS Stream 10 is not a row: its kernel leaves CONFIG_NET_9P unset and guests mount root over 9p. No separate SWIOTLB_DYNAMIC=n row: every built row sets it =n. debian13 kept after a boot spike. nobtf oracle bytes unproven: the kernel lacks hist triggers (EINVAL on install) so bytes stay unproven; the attempt object loads without BTF and the row asserts oracle-proven counts. tools re-pinned 2026-12-24 to the generations of the current test host (bpftrace 0.26.0, bpftool 7.7.0); rows measured before that ran with bpftrace 0.24.2 and bpftool 7.6.0. tools 2026-12-01 gains bpftrace_nobtf (bpftrace v0.25.0-18a5ccb, pinned iovisor/bpftrace v0.25.0 build): the 6.12.114-nobtf row resolves its oracle bpftrace from MV_BPFTRACE_NOBTF with an exact version check because 0.24.2 could not compile any program without BTF (not checked with 0.26.0); all other rows take bpftrace from PATH.",
+  "note": "The archive has kept so far x.y.0, the multiples of 5 and the last ten of a series, and deleted the rest; nobody promises more. So add an archive row only as x.y.0 or x.y.(multiple of 5); any other one needs the key kept_because with the reason why it stays (and only such a row may have it), and a CI job may use it only if its series is finished. Five rows moved for this reason on 2026-12-24, after the packages matched the CHECKSUMS of the archive: 5.15.223 to 5.15.225, 6.12.114 to 6.12.120, 6.18.58 to 6.18.70, 7.2.6 to 7.2.10, 7.3.11 to 7.3.10. The full matrix was measured on the old versions, not on the new ones. The other rows: newest point release per generation on 2026-10-22; the 7.3 and 7.4 rows were added from the archive on 2026-12-24, after the packages matched its CHECKSUMS. Until then id 7.3 named the self-built 7.3.0, which is now 7.3.0-nodyn: the archive builds set SWIOTLB_DYNAMIC, it does not. Expectations from docs/support.md Kernel generations. probe_load has what tools/vm-probe-load --update-lock found on 2026-12-24: how many programs load and the names of the others. CI loads el9, 6.0, 6.1, 6.12, el10, 7.2 and 7.4; no job loads the other rows, so refresh them by hand, or in a scheduled run once there is one, after a change of the programs. The 6.1 row was added then: doctor gave the verdicts of the 6.0 row, the full matrix was not run on it. load_only rows are booted by tools/vm-probe-load alone; their packages come from vault.almalinux.org, which keeps old releases. CentOS Stream 10 is not a row: its kernel leaves CONFIG_NET_9P unset and guests mount root over 9p. No separate SWIOTLB_DYNAMIC=n row: every built row sets it =n. debian13 kept after a boot spike. nobtf oracle bytes unproven: the kernel lacks hist triggers (EINVAL on install) so bytes stay unproven; the attempt object loads without BTF and the row asserts oracle-proven counts. tools re-pinned 2026-12-24 to the generations of the current test host (bpftrace 0.26.0, bpftool 7.7.0); rows measured before that ran with bpftrace 0.24.2 and bpftool 7.6.0. tools 2026-12-01 gains bpftrace_nobtf (bpftrace v0.25.0-18a5ccb, pinned iovisor/bpftrace v0.25.0 build): the 6.12.114-nobtf row resolves its oracle bpftrace from MV_BPFTRACE_NOBTF with an exact version check because 0.24.2 could not compile any program without BTF (not checked with 0.26.0); all other rows take bpftrace from PATH.",
   "kernels": [
     {
       "id": "5.15",
       "release": "5.15.225-0515225-generic",
+      "probe_load": "most programs are refused: this kernel is older than the first supported one",
       "upstream": "5.15.225",
       "expected": {
         "attempt-trace": {"verdict": "refused", "reason_class": "tp-layout"},
@@ -27,7 +28,27 @@
     {
       "id": "6.0",
       "release": "6.0.19-060019-generic",
-      "probe_load": {"loaded": 69, "absent": 12, "differs": 2, "refused": 0},
+      "probe_load": {
+        "loaded": 69,
+        "absent": [
+          "buffers mv_bf_iter",
+          "copy mv_sync_cpu",
+          "copy mv_sync_device",
+          "dma mv_dm_map_phys_enter",
+          "dma mv_dm_map_phys_exit",
+          "dma mv_dm_unmap_phys",
+          "host-tdx mv_ht_tdx_finish_enter",
+          "host-tdx mv_ht_tdx_finish_exit",
+          "host-tdx mv_ht_tdx_prepare_enter",
+          "host-tdx mv_ht_tdx_prepare_exit",
+          "lifecycle mv_release",
+          "lifecycle mv_unmap"
+        ],
+        "differs": [
+          "copy mv_bounce",
+          "copy mv_bounce_exit"
+        ]
+      },
       "upstream": "6.0.19",
       "expected": {
         "attempt-trace": {"verdict": "admitted", "reason_class": "live-verified"},
@@ -47,7 +68,23 @@
     {
       "id": "6.1",
       "release": "6.1.195-0601195-generic",
-      "probe_load": {"loaded": 73, "absent": 8, "differs": 2, "refused": 0},
+      "probe_load": {
+        "loaded": 73,
+        "absent": [
+          "buffers mv_bf_iter",
+          "copy mv_sync_cpu",
+          "copy mv_sync_device",
+          "dma mv_dm_map_phys_enter",
+          "dma mv_dm_map_phys_exit",
+          "dma mv_dm_unmap_phys",
+          "lifecycle mv_release",
+          "lifecycle mv_unmap"
+        ],
+        "differs": [
+          "copy mv_bounce",
+          "copy mv_bounce_exit"
+        ]
+      },
       "upstream": "6.1.195",
       "expected": {
         "attempt-trace": {"verdict": "admitted", "reason_class": "live-verified"},
@@ -66,7 +103,22 @@
     {
       "id": "6.6",
       "release": "6.6.160-0606160-generic",
-      "probe_load": {"loaded": 74, "absent": 7, "differs": 2, "refused": 0},
+      "probe_load": {
+        "loaded": 74,
+        "absent": [
+          "buffers mv_bf_iter",
+          "copy mv_sync_cpu",
+          "copy mv_sync_device",
+          "dma mv_dm_map_phys_enter",
+          "dma mv_dm_map_phys_exit",
+          "dma mv_dm_unmap_phys",
+          "lifecycle mv_unmap"
+        ],
+        "differs": [
+          "copy mv_bounce",
+          "copy mv_bounce_exit"
+        ]
+      },
       "upstream": "6.6.160",
       "expected": {
         "attempt-trace": {"verdict": "admitted", "reason_class": "live-verified"},
@@ -85,6 +137,22 @@
     {
       "id": "6.10",
       "release": "6.10.14-061014-generic",
+      "probe_load": {
+        "loaded": 74,
+        "absent": [
+          "buffers mv_bf_iter",
+          "copy mv_sync_cpu",
+          "copy mv_sync_device",
+          "dma mv_dm_map_phys_enter",
+          "dma mv_dm_map_phys_exit",
+          "dma mv_dm_unmap_phys",
+          "lifecycle mv_unmap"
+        ],
+        "differs": [
+          "copy mv_bounce",
+          "copy mv_bounce_exit"
+        ]
+      },
       "upstream": "6.10.14",
       "expected": {
         "attempt-trace": {"verdict": "admitted", "reason_class": "live-verified"},
@@ -104,7 +172,16 @@
     {
       "id": "6.11",
       "release": "6.11.11-061111-generic",
-      "probe_load": {"loaded": 79, "absent": 4, "differs": 0, "refused": 0},
+      "probe_load": {
+        "loaded": 79,
+        "absent": [
+          "buffers mv_bf_iter",
+          "dma mv_dm_map_phys_enter",
+          "dma mv_dm_map_phys_exit",
+          "dma mv_dm_unmap_phys"
+        ],
+        "differs": []
+      },
       "upstream": "6.11.11",
       "expected": {
         "attempt-trace": {"verdict": "admitted", "reason_class": "live-verified"},
@@ -124,7 +201,16 @@
     {
       "id": "6.12",
       "release": "6.12.120-0612120-generic",
-      "probe_load": {"loaded": 79, "absent": 4, "differs": 0, "refused": 0},
+      "probe_load": {
+        "loaded": 79,
+        "absent": [
+          "buffers mv_bf_iter",
+          "dma mv_dm_map_phys_enter",
+          "dma mv_dm_map_phys_exit",
+          "dma mv_dm_unmap_phys"
+        ],
+        "differs": []
+      },
       "upstream": "6.12.120",
       "expected": {
         "attempt-trace": {"verdict": "admitted", "reason_class": "live-verified"},
@@ -149,6 +235,16 @@
     {
       "id": "6.12.0",
       "release": "6.12.0-061200-generic",
+      "probe_load": {
+        "loaded": 79,
+        "absent": [
+          "buffers mv_bf_iter",
+          "dma mv_dm_map_phys_enter",
+          "dma mv_dm_map_phys_exit",
+          "dma mv_dm_unmap_phys"
+        ],
+        "differs": []
+      },
       "upstream": "6.12.0",
       "expected": {
         "attempt-trace": {"verdict": "admitted", "reason_class": "live-verified"},
@@ -266,7 +362,11 @@
     {
       "id": "6.18",
       "release": "6.18.70-061870-generic",
-      "probe_load": {"loaded": 83, "absent": 0, "differs": 0, "refused": 0},
+      "probe_load": {
+        "loaded": 83,
+        "absent": [],
+        "differs": []
+      },
       "upstream": "6.18.70",
       "expected": {
         "attempt-trace": {"verdict": "admitted", "reason_class": "live-verified"},
@@ -285,6 +385,11 @@
     {
       "id": "6.18.0",
       "release": "6.18.0-061800-generic",
+      "probe_load": {
+        "loaded": 83,
+        "absent": [],
+        "differs": []
+      },
       "upstream": "6.18.0",
       "expected": {
         "attempt-trace": {"verdict": "admitted", "reason_class": "live-verified"},
@@ -303,7 +408,11 @@
     {
       "id": "7.0",
       "release": "7.0.14-070014-generic",
-      "probe_load": {"loaded": 83, "absent": 0, "differs": 0, "refused": 0},
+      "probe_load": {
+        "loaded": 83,
+        "absent": [],
+        "differs": []
+      },
       "upstream": "7.0.14",
       "expected": {
         "attempt-trace": {"verdict": "admitted", "reason_class": "live-verified"},
@@ -323,6 +432,7 @@
     {
       "id": "7.0.14-lockdown",
       "release": "7.0.14-070014-generic",
+      "probe_load": "not loaded: the row needs a boot argument that only tools/kernel-matrix passes",
       "upstream": "7.0.14",
       "expected": {
         "attempt-trace": {"verdict": "refused", "reason_class": "lockdown"},
@@ -343,6 +453,11 @@
     {
       "id": "7.1",
       "release": "7.1.13-070113-generic",
+      "probe_load": {
+        "loaded": 83,
+        "absent": [],
+        "differs": []
+      },
       "upstream": "7.1.13",
       "expected": {
         "attempt-trace": {"verdict": "admitted", "reason_class": "live-verified"},
@@ -362,7 +477,11 @@
     {
       "id": "7.2",
       "release": "7.2.10-070210-generic",
-      "probe_load": {"loaded": 83, "absent": 0, "differs": 0, "refused": 0},
+      "probe_load": {
+        "loaded": 83,
+        "absent": [],
+        "differs": []
+      },
       "upstream": "7.2.10",
       "expected": {
         "attempt-trace": {"verdict": "admitted", "reason_class": "live-verified"},
@@ -381,6 +500,11 @@
     {
       "id": "7.3.0",
       "release": "7.3.0-070300-generic",
+      "probe_load": {
+        "loaded": 83,
+        "absent": [],
+        "differs": []
+      },
       "upstream": "7.3.0",
       "expected": {
         "attempt-trace": {"verdict": "admitted", "reason_class": "live-verified"},
@@ -423,7 +547,11 @@
     {
       "id": "7.3",
       "release": "7.3.10-070310-generic",
-      "probe_load": {"loaded": 83, "absent": 0, "differs": 0, "refused": 0},
+      "probe_load": {
+        "loaded": 83,
+        "absent": [],
+        "differs": []
+      },
       "upstream": "7.3.10",
       "expected": {
         "attempt-trace": {"verdict": "admitted", "reason_class": "live-verified"},
@@ -442,7 +570,11 @@
     {
       "id": "7.4",
       "release": "7.4.0-070400-generic",
-      "probe_load": {"loaded": 83, "absent": 0, "differs": 0, "refused": 0},
+      "probe_load": {
+        "loaded": 83,
+        "absent": [],
+        "differs": []
+      },
       "upstream": "7.4.0",
       "expected": {
         "attempt-trace": {"verdict": "admitted", "reason_class": "live-verified"},
@@ -491,7 +623,16 @@
     {
       "id": "el9",
       "release": "5.14.0-611.55.1.el9_7.x86_64",
-      "probe_load": {"loaded": 79, "absent": 4, "differs": 0, "refused": 0},
+      "probe_load": {
+        "loaded": 79,
+        "absent": [
+          "buffers mv_bf_iter",
+          "dma mv_dm_map_phys_enter",
+          "dma mv_dm_map_phys_exit",
+          "dma mv_dm_unmap_phys"
+        ],
+        "differs": []
+      },
       "source": {
         "kind": "rpm",
         "url": "https://vault.almalinux.org/9.7/BaseOS/x86_64/os/Packages/kernel-core-5.14.0-611.55.1.el9_7.x86_64.rpm",
@@ -501,7 +642,16 @@
     {
       "id": "el10",
       "release": "6.12.0-124.56.5.el10_1.x86_64",
-      "probe_load": {"loaded": 79, "absent": 4, "differs": 0, "refused": 0},
+      "probe_load": {
+        "loaded": 79,
+        "absent": [
+          "buffers mv_bf_iter",
+          "dma mv_dm_map_phys_enter",
+          "dma mv_dm_map_phys_exit",
+          "dma mv_dm_unmap_phys"
+        ],
+        "differs": []
+      },
       "source": {
         "kind": "rpm",
         "url": "https://vault.almalinux.org/10.1/BaseOS/x86_64/os/Packages/kernel-core-6.12.0-124.56.5.el10_1.x86_64.rpm",

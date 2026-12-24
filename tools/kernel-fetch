@@ -74,9 +74,9 @@ def fetch_package(url, want_sha, dest):
         os.unlink(dest)
     run_logged(["curl", "-sSfL", "--retry", "4",
                 "--retry-all-errors", "--connect-timeout",
-                "30", "--speed-limit", "1000", "--speed-time",
+                "30", "--speed-limit", "50000", "--speed-time",
                 "60", "-o", dest, url],
-               str(ROOT), 3600, "package fetch")
+               str(ROOT), 1200, "package fetch")
     if km.sha_file(dest) != want_sha:
         os.unlink(dest)
         raise FetchError("package sha mismatch for %s" % url)

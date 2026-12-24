@@ -52,10 +52,16 @@ CI runs it on 5.14 (EL9), 6.0, 6.1, 6.12, 6.12 (EL10),
 runner's own kernel. A parse-only test cannot see
 what the verifier refuses. Each row of
 `tests/vm/kernels.lock.json` says how many programs
-load there and how many have no function to attach
-to; any other count fails. Change these counts only
-with a change of the programs that explains them,
-never to let an update of a dependency pass.
+load there and names those that find no function to
+attach to, or one with other arguments; anything
+else fails. A program that loaded before and is now
+absent is a fault, unless this kernel really lacks
+the function: look for its name in the kernel's type
+data. A program that loads now and did not before is
+fine. For what is fine, also after a row moved to a
+newer kernel, write the row with `--update-lock` and
+read the difference. `NOT CHECKED` (exit code 3)
+means that a download failed.
 
 `tools/vm-root-tests` runs the Rust tests that need
 root or live probes in such a guest. A plain
@@ -74,10 +80,24 @@ with SEV-SNP, a third module shares and returns pages,
 and the total, the caller, what was given back and what
 is still shared in `memveil shared` must equal the
 module's own count (`pretend=1` in
-[its description](tests/kernel/README.md)). It needs
+[its description](tests/kernel/README.md)). This
+covers shares in 4 KiB and in 2 MiB entries, the
+bounce pool, two callers, a second share of the same
+pages, `--since` and the sizes on the text screen.
+Of `shared` it does not cover:
+
+- the mark that a real processor and hypervisor set
+- 1 GiB entries: a guest of 2 GB has none
+- the size of the DMA pools, which the test makes up
+- a share by the kernel itself instead of a module
+- a failed share or return, and lost calls
+- the lines about calls on the text screen
+
+It needs
 the tools of `tools/vm-probe-load` and a C compiler. CI
 runs it with the packaged program.
-It does not cover the pool rows and samples, the times
+Of a report it does not cover the pool rows and
+samples, the times
 and percentiles of lifetimes, `unpaired_lifecycle_events`,
 the notes of a row, how a DMA call ended (except that it
 is not `direct`), or the virtio queue records. `NOT CHECKED`
