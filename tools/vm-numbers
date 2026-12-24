@@ -34,7 +34,7 @@ import kernel_matrix as km
 import numbers_check
 
 # The newest pinned kernel is named only here.
-NEWEST_ROW = "7.3-rc3"
+NEWEST_ROW = "7.4"
 DEFAULT_ROWS = ("6.12", NEWEST_ROW)
 PROGRAM = ROOT / "target/x86_64-unknown-linux-musl/release/memveil"
 MODULES = ("memveil_dma_oracle", "memveil_sg_oracle")

@@ -421,7 +421,13 @@
         "vng_version": "v7.4",
         "archive_date": "2026-12-21 00:44",
         "vmlinuz_sha256": "5374c815516d1e75dbb425baf517c7cf2a3275d73a6fde4f9ba3647f3820e996",
-        "modules_manifest_sha256": "8f9f71a5143913870041cc3c0e625b24e6d422a4e4d453b850497fb3e3ffde29"
+        "modules_manifest_sha256": "8f9f71a5143913870041cc3c0e625b24e6d422a4e4d453b850497fb3e3ffde29",
+        "headers": [
+          {"url": "https://kernel.ubuntu.com/mainline/v7.4/amd64/linux-headers-7.4.0-070400_7.4.0-070400.202612202132_all.deb",
+           "sha256": "e0051aed19db8e3ab55aae2d87a42127ecf7769f419ca1bf0c30198b6fc0f131"},
+          {"url": "https://kernel.ubuntu.com/mainline/v7.4/amd64/linux-headers-7.4.0-070400-generic_7.4.0-070400.202612202132_amd64.deb",
+           "sha256": "c7f4054b2ff0701b95f5d4a458ab9eade4de7c379dfd0362c5e785c80c55b727"}
+        ]
       }
     },
     {
