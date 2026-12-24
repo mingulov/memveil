@@ -16,11 +16,11 @@
 use aya::programs::{FEntry, FExit, Iter, KProbe, ProgramError, SocketFilter, TracePoint};
 use aya::{Btf, EbpfLoader};
 use aya_obj::{Object, ProgramSection};
+use memveil::bpf::attach::AttachKind;
 use memveil::platform::btf::read_btf_func_sig;
-use memveil::platform::live_hooks::SET_MEMORY_HOOKS;
-use memveil::platform::profiles::{frozen_sig_matches, parse_profile_bytes};
+use memveil::platform::hooks::{ATTEMPT, COPY, DMA, LIFECYCLE, LIFETIMES};
+use memveil::platform::profiles::frozen_sig_matches;
 use memveil::platform::runtime::object;
-use std::collections::BTreeMap;
 
 /// Every embedded object kind.
 const KINDS: [&str; 7] = [
@@ -115,6 +115,44 @@ enum Outcome {
     Refused(String),
 }
 
+#[test]
+fn the_table_names_every_program_of_its_objects() {
+    for (kind, source) in [
+        ("attempt", &ATTEMPT),
+        ("lifecycle", &LIFECYCLE),
+        ("copy", &COPY),
+        ("lifetimes", &LIFETIMES),
+        ("dma", &DMA),
+    ] {
+        let bytes = built_in(kind);
+        let sections = section_names(bytes).expect("sections");
+        let mut built: Vec<(String, String)> = Object::parse(bytes)
+            .expect("parses")
+            .programs
+            .iter()
+            .map(|(name, program)| (name.clone(), sections[program.section_index].clone()))
+            .collect();
+        let mut table: Vec<(String, String)> = source
+            .hooks
+            .iter()
+            .chain(source.optional)
+            .map(|hook| {
+                let section = match hook.kind {
+                    AttachKind::Tracepoint => {
+                        format!("tracepoint/{}", hook.target.name.replace(':', "/"))
+                    }
+                    AttachKind::FEntry => format!("fentry/{}", hook.target.name),
+                    AttachKind::FExit => format!("fexit/{}", hook.target.name),
+                };
+                (hook.program.to_string(), section)
+            })
+            .collect();
+        built.sort();
+        table.sort();
+        assert_eq!(table, built, "{kind}");
+    }
+}
+
 /// Last lines of the verifier log, or the error itself.
 fn refusal_text(error: &ProgramError) -> String {
     match error {
@@ -138,52 +176,21 @@ fn refusal_text(error: &ProgramError) -> String {
     }
 }
 
-/// Every signature the product checks traced functions against: the
-/// packaged profiles and the conversion wrappers.
-fn known_signatures() -> BTreeMap<String, Vec<String>> {
-    let mut known: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    let mut dirs = vec![std::path::PathBuf::from(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/profiles"
-    ))];
-    while let Some(dir) = dirs.pop() {
-        for entry in std::fs::read_dir(&dir)
-            .expect("profiles directory")
-            .flatten()
-        {
-            let path = entry.path();
-            if path.is_dir() {
-                dirs.push(path);
-                continue;
-            }
-            let Ok(profile) = parse_profile_bytes(&std::fs::read(&path).expect("profile")) else {
-                continue;
-            };
-            for hook in profile.hooks.iter().filter(|h| h.kind == "tracing") {
-                let sigs = known.entry(hook.function.clone()).or_default();
-                sigs.push(hook.signature.clone());
-                sigs.extend(hook.signature_alt.iter().cloned());
-            }
-        }
-    }
-    for (function, signature) in SET_MEMORY_HOOKS {
-        known
-            .entry(function.to_string())
-            .or_default()
-            .push(signature.to_string());
-    }
-    known
-}
-
 /// True when this kernel declares `function` with other arguments than
 /// every known signature, so the live checks refuse it.
-fn declared_differently(btf: &[u8], known: &BTreeMap<String, Vec<String>>, function: &str) -> bool {
-    let Some(sigs) = known.get(function) else {
+fn declared_differently(btf: &[u8], function: &str) -> bool {
+    let Some(hook) = [&ATTEMPT, &LIFECYCLE, &COPY, &LIFETIMES, &DMA]
+        .into_iter()
+        .flat_map(|source| source.hooks.iter().chain(source.optional))
+        .find(|hook| hook.target.name == function)
+    else {
         return false;
     };
     let live = read_btf_func_sig(btf, function);
     live.ok
-        && !sigs
+        && !hook
+            .target
+            .signatures
             .iter()
             .any(|sig| frozen_sig_matches(&live, sig, function))
 }
@@ -207,7 +214,6 @@ fn every_probe_program_loads_on_this_kernel() {
     let release = release.trim();
     println!("probe-load: kernel {release}");
     let raw_btf = std::fs::read("/sys/kernel/btf/vmlinux").expect("kernel BTF bytes");
-    let known = known_signatures();
     let mut refused = Vec::new();
     let (mut loaded, mut absent, mut differs) = (0usize, 0usize, 0usize);
     for kind in KINDS {
@@ -265,7 +271,7 @@ fn every_probe_program_loads_on_this_kernel() {
                     absent += 1;
                     println!("{line}: absent ({why})");
                 }
-                Outcome::Refused(why) if declared_differently(&raw_btf, &known, fn_name) => {
+                Outcome::Refused(why) if declared_differently(&raw_btf, fn_name) => {
                     differs += 1;
                     println!("{line}: differs (other arguments on this kernel): {why}");
                 }

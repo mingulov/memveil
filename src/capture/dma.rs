@@ -16,7 +16,7 @@
 use super::dma_ledger::{
     DM_SIZE_ENDED, DM_SIZE_TOO_LONG, DM_SIZE_UNREAD, OpCompletion, OpSize, QueueObservation,
 };
-use crate::bpf::attach::{AttachKind, AttachSpec, dma_phys_specs};
+use crate::bpf::attach::{AttachKind, AttachSpec};
 use crate::bpf::maps::{BPF_MAP_TYPE_ARRAY, BPF_MAP_TYPE_HASH, BPF_MAP_TYPE_RINGBUF};
 use crate::bpf::poll::open_consumer;
 use crate::model::exposure::{ChannelQuality, CoverageSource};
@@ -24,6 +24,7 @@ use crate::platform::btf::{
     MemberNeed, OffsetRefusal, btf_funcs_present, read_btf_func_sig, resolve_btf_type,
     resolve_member,
 };
+use crate::platform::hooks::{self, DMA_UNRECORDED};
 use crate::platform::narrow::MAX_NARROW_BTF_BYTES;
 use crate::platform::outcome::OpOut;
 use crate::platform::profiles::{frozen_sig_matches, read_live_btf};
@@ -114,55 +115,36 @@ pub const DMA_PROFILE_NOT_ADMITTED: &str = "dma_profile_not_admitted";
 /// Admission control block length in bytes.
 pub const CONTROL_LEN: usize = 48;
 
-/// The direct physical-range functions, with the signatures the probe reads.
-const PHYS_SIGNATURES: [(&str, &str); 2] = [
-    (
-        "dma_map_phys",
-        "dma_addr_t dma_map_phys(struct device *dev, phys_addr_t phys, size_t size, enum dma_data_direction dir, unsigned long attrs)",
-    ),
-    (
-        "dma_unmap_phys",
-        "void dma_unmap_phys(struct device *dev, dma_addr_t addr, size_t size, enum dma_data_direction dir, unsigned long attrs)",
-    ),
-];
-
-/// Kernel DMA entry points that no hook records when the kernel has them.
-/// `dma_map_resource` ends in `dma_map_phys` where that exists.
-const UNRECORDED_PATHS: [&str; 7] = [
-    "dma_map_phys",
-    "dma_unmap_phys",
-    "dma_map_resource",
-    "dma_map_sgtable",
-    "dma_iova_link",
-    "dma_alloc_pages",
-    "dma_alloc_noncontiguous",
-];
-
-/// True when live BTF declares both direct functions as the probe reads them.
+/// True when live BTF declares the direct functions as the probe reads them.
+/// The functions that the source always hooks are judged with the source.
 pub(crate) fn phys_hooks_supported(btf: &[u8]) -> bool {
-    PHYS_SIGNATURES.iter().all(|(function, frozen)| {
+    let always = |function| hooks::DMA.hooks.iter().any(|h| h.target.name == function);
+    hooks::DMA.optional.iter().all(|hook| {
+        let function = hook.target.name;
+        if always(function) {
+            return true;
+        }
         let live = read_btf_func_sig(btf, function);
-        live.ok && frozen_sig_matches(&live, frozen, function)
+        let known = hook.target.signatures;
+        live.ok
+            && known
+                .iter()
+                .any(|sig| frozen_sig_matches(&live, sig, function))
     })
 }
 
 /// DMA entry points this kernel has and the capture does not record.
 /// `phys` tells whether the direct hooks are live.
 pub(crate) fn unrecorded_paths(btf: &[u8], phys: bool) -> Vec<String> {
-    let Some(present) = btf_funcs_present(btf, &UNRECORDED_PATHS) else {
+    let names = DMA_UNRECORDED.map(|(name, _)| name);
+    let Some(present) = btf_funcs_present(btf, &names) else {
         return vec!["unknown".to_string()];
     };
-    UNRECORDED_PATHS
+    DMA_UNRECORDED
         .iter()
         .zip(present)
-        .filter(|(name, present)| {
-            let direct = matches!(
-                **name,
-                "dma_map_phys" | "dma_unmap_phys" | "dma_map_resource"
-            );
-            *present && !(phys && direct)
-        })
-        .map(|(name, _)| name.to_string())
+        .filter(|((_, direct), present)| *present && !(phys && *direct))
+        .map(|((name, _), _)| name.to_string())
         .collect()
 }
 
@@ -225,7 +207,7 @@ pub const DM_CNT_PHYS_EXITS: usize = 19;
 
 /// Attach specs in attach order (the frozen `attach` list).
 pub fn dma_attach_specs() -> Vec<AttachSpec> {
-    crate::bpf::attach::dma_specs()
+    hooks::specs(hooks::DMA.hooks)
 }
 
 /// Encode one 48-byte admission control block.
@@ -583,7 +565,7 @@ fn check_dma_object_geometry(elf: &[u8]) -> bool {
         Err(_) => return false,
     };
     let mut specs = dma_attach_specs();
-    specs.extend(dma_phys_specs());
+    specs.extend(hooks::specs(hooks::DMA.optional));
     if object.programs.len() != specs.len() {
         return false;
     }
@@ -850,7 +832,7 @@ impl DmaKernel for NativeDma {
         let mut phys = self.scope.wants_phys() && phys_hooks_supported(&btf);
         if phys {
             let outer = session.links.len();
-            for spec in dma_phys_specs() {
+            for spec in hooks::specs(hooks::DMA.optional) {
                 match attach_spec(&mut session.bpf, &spec, &live_btf) {
                     Some(link) => session.links.push(link),
                     None => {
@@ -1504,7 +1486,10 @@ mod tests {
         let bytes = crate::platform::runtime::object::DMA;
         assert!(check_dma_object_geometry(bytes), "dma geometry gates");
         let object = aya_obj::Object::parse(bytes).expect("object parses");
-        assert_eq!(object.programs.len(), 16 + dma_phys_specs().len());
+        assert_eq!(
+            object.programs.len(),
+            16 + hooks::specs(hooks::DMA.optional).len()
+        );
         assert_eq!(object.maps.len(), EXPECTED_DM_MAPS.len());
         assert!(object.btf.is_some(), "object keeps BTF");
     }
@@ -1750,7 +1735,7 @@ mod tests {
 
     #[test]
     fn direct_map_group_marks_before_it_observes() {
-        let specs = dma_phys_specs();
+        let specs = hooks::specs(hooks::DMA.optional);
         let at = |program: &str| {
             specs
                 .iter()

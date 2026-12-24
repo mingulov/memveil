@@ -11,6 +11,7 @@ pub mod dm_table;
 pub mod evidence;
 pub mod gzip;
 pub mod hash;
+pub mod hooks;
 pub mod kernelgate;
 pub mod live_hooks;
 pub mod narrow;
