@@ -27,7 +27,7 @@ import pytest
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "support"))
-from seal import seal
+from seal import related, seal
 
 import kernel_matrix as km
 import kernel_scenarios as ks
@@ -1260,13 +1260,14 @@ def _e2e_session(sid, copy_status, reason, loss,
             "detail": chan("partial", loss, reason),
             "aggregate": chan("partial", "0",
                               "fixture"),
-            "correlation": chan("partial", "0",
-                                "fixture"),
+            "correlation": related(chan("partial", "0",
+                                        "fixture")),
             "baseline": chan("partial", "0",
                              "fixture"),
             "terminal": chan("partial", "0",
                              "fixture")},
-        "stop": {"outcome": "complete", "reason": "",
+        "stop": {"checkpoint_failures": "0",
+                 "outcome": "complete", "reason": "",
                  "budget_ms": "0", "elapsed_ms": "0",
                  "admission_closed": True,
                  "quiescence_observed": True,

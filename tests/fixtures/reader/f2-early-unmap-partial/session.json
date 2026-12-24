@@ -138,7 +138,27 @@
       "status": "partial",
       "loss_count": null,
       "scope": "one dangling unmap",
-      "reason": "Authored fixture: unmap references unknown mapping."
+      "reason": "Authored fixture: unmap references unknown mapping.",
+      "relations": {
+        "mapping_release": {
+          "status": "partial",
+          "loss_count": null,
+          "scope": "one dangling unmap",
+          "reason": "Authored fixture: unmap references unknown mapping."
+        },
+        "copy_attribution": {
+          "status": "partial",
+          "loss_count": null,
+          "scope": "one dangling unmap",
+          "reason": "Authored fixture: unmap references unknown mapping."
+        },
+        "sync_attribution": {
+          "status": "partial",
+          "loss_count": null,
+          "scope": "one dangling unmap",
+          "reason": "Authored fixture: unmap references unknown mapping."
+        }
+      }
     },
     "baseline": {
       "status": "not_applicable",
@@ -154,6 +174,7 @@
     }
   },
   "stop": {
+    "checkpoint_failures": "0",
     "outcome": "partial",
     "reason": "fixture predates stop evidence",
     "budget_ms": "5000",

@@ -178,6 +178,7 @@
     }
   },
   "stop": {
+    "checkpoint_failures": "0",
     "outcome": "partial",
     "reason": "fixture predates stop evidence",
     "budget_ms": "5000",

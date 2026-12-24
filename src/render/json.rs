@@ -80,7 +80,7 @@ fn channel_json(label: &str, ch: &Channel, level: usize) -> String {
     out
 }
 
-/// Render quality.correlation with its optional relations.
+/// Render quality.correlation; the journal report of a mixed recording has no relations.
 fn correlation_json(rep: &Report, level: usize) -> String {
     let pad = "  ".repeat(level);
     let inner = format!("{pad}  ");
@@ -875,9 +875,9 @@ mod tests {
     }
 
     #[test]
-    fn json_relations_absent_when_legacy() {
-        let rep = analyze_fixture("tests/fixtures/lifecycle/relations-legacy-copy");
-        assert!(!rep.has_corr_relations);
+    fn json_relations_absent_when_a_report_has_none() {
+        let mut rep = analyze_fixture("tests/fixtures/lifecycle/relations-copy-only");
+        rep.has_corr_relations = false;
         assert!(!render_json(&rep, "").contains("\"relations\""));
     }
 

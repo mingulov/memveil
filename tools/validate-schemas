@@ -267,13 +267,17 @@ def check_channel(channel, target):
     check_channel_body(channel, target)
 
 
-def check_quality(quality, where):
+def check_quality(quality, where, session=False):
+    # A report about a conversion journal has no relations.
     check_keys(quality, CHANNELS, (), where)
     for name in CHANNELS:
         channel = quality[name]
         target = "%s.%s" % (where, name)
         if name == "correlation":
-            check_keys(channel, ("status", "loss_count", "scope", "reason"),
+            required = ("status", "loss_count", "scope", "reason")
+            if session:
+                required += ("relations",)
+            check_keys(channel, required,
                        ("evidence_refs", "relations"), target)
             check_channel_body(channel, target)
             if "relations" in channel:
@@ -339,16 +343,16 @@ def check_environment(environment, where):
 
 
 def check_stop(stop):
-    if "checkpoint_failures" in stop:
-        check_u64(stop["checkpoint_failures"], "stop.checkpoint_failures")
     check_keys(stop,
                ("outcome", "reason", "budget_ms", "elapsed_ms",
                 "admission_closed", "quiescence_observed",
                 "writers_settled", "in_flight_at_close",
                 "late_submits_drained", "drained_records",
-                "busy_at_drain", "counters_valid", "open_mappings"),
-               ("drain_completed", "submit_after_drain", "checkpoint_failures"),
+                "busy_at_drain", "counters_valid", "open_mappings",
+                "checkpoint_failures"),
+               ("drain_completed", "submit_after_drain"),
                "stop")
+    check_u64(stop["checkpoint_failures"], "stop.checkpoint_failures")
     check_enum(stop["outcome"], ("complete", "partial"), "stop.outcome")
     check_text(stop["reason"], 512, "stop.reason", allow_empty=True)
     if stop["outcome"] == "complete" and stop["reason"] != "":
@@ -593,7 +597,7 @@ def check_session(obj):
             check_enum(capability["grade"],
                        ("validated", "candidate", "partial"),
                        "capability.%s.grade" % name)
-    check_quality(obj["quality"], "quality")
+    check_quality(obj["quality"], "quality", session=True)
     check_stop(obj["stop"])
     if "verdict" in obj:
         audit_session_verdict(obj)
@@ -937,13 +941,9 @@ def validate_stream(session, events_path):
     mappings = {}
     excused = set()
     pending_refs = []
-    corr = session.get("quality", {}).get("correlation", {})
-    relations = corr.get("relations")
-    if relations is None:
-        unmap_expected = corr.get("status") in ("partial", "unavailable")
-    else:
-        unmap_expected = relations.get("mapping_release", {}).get(
-            "status") in ("partial", "unavailable")
+    relations = session["quality"]["correlation"]["relations"]
+    unmap_expected = relations["mapping_release"]["status"] in (
+        "partial", "unavailable")
     for lineno, raw in iter_lines(events_path):
         digest.update(raw + b"\n")
         byte_count += len(raw) + 1
@@ -1025,24 +1025,18 @@ def validate_stream(session, events_path):
     # Copy/sync references the session's correlation evidence
     # declares unpairable (partial or unavailable) are expected:
     # v2 syncs keep record-local ids that never match gen-N keys
-    # and copies keep operation id only. Without relations the
-    # aggregate excuses either kind; with relations each kind
+    # and copies keep operation id only. Each kind
     # needs its own class partial, so copy uncertainty never
     # excuses a dangling sync reference. A dangling reference
     # while the session claims complete correlation contradicts
     # the capture and refuses. Unknown unmaps took the same
-    # verdict above at once: the mapping-release class, or the
-    # aggregate without relations.
+    # verdict above at once: the mapping-release class.
     for seq, ref, kind in pending_refs:
         if ref in mappings:
             continue
-        if relations is None:
-            expected = corr.get("status") in ("partial", "unavailable")
-        else:
-            cls = ("copy_attribution" if kind == "copy"
-                   else "sync_attribution")
-            expected = relations.get(cls, {}).get("status") in (
-                "partial", "unavailable")
+        cls = ("copy_attribution" if kind == "copy"
+               else "sync_attribution")
+        expected = relations[cls]["status"] in ("partial", "unavailable")
         if not expected:
             fail("unknown-mapping",
                  "seq %d references unknown mapping %s" % (seq, ref))
@@ -1747,7 +1741,8 @@ def run_selftest():
         obj = {"outcome": outcome, "reason": reason}
         for key in ("budget_ms", "elapsed_ms", "writers_settled",
                     "in_flight_at_close", "late_submits_drained",
-                    "drained_records", "open_mappings"):
+                    "drained_records", "open_mappings",
+                    "checkpoint_failures"):
             obj[key] = "0"
         for key in ("admission_closed", "quiescence_observed",
                     "busy_at_drain", "counters_valid"):
@@ -2158,10 +2153,15 @@ def run_selftest():
                                  dangling_ref_denied,
                                  "unknown-mapping"))
 
+    def set_correlation(session, status):
+        correlation = session["quality"]["correlation"]
+        for channel in (correlation, *correlation["relations"].values()):
+            channel["status"] = status
+            channel["loss_count"] = None
+
     def dangling_ref_expected():
         partial = copy.deepcopy(life_session)
-        partial["quality"]["correlation"]["status"] = "partial"
-        partial["quality"]["correlation"]["loss_count"] = None
+        set_correlation(partial, "partial")
         summary = validate_stream(
             partial,
             os.path.join(life, "events-dangling-ref.ndjson"))
@@ -2174,8 +2174,7 @@ def run_selftest():
 
     def dangling_unmap_expected():
         partial = copy.deepcopy(life_session)
-        partial["quality"]["correlation"]["status"] = "partial"
-        partial["quality"]["correlation"]["loss_count"] = None
+        set_correlation(partial, "partial")
         summary = validate_stream(
             partial,
             os.path.join(life, "events-early-unmap.ndjson"))
@@ -2188,8 +2187,7 @@ def run_selftest():
 
     def excused_unmap_repeat_denied():
         partial = copy.deepcopy(life_session)
-        partial["quality"]["correlation"]["status"] = "partial"
-        partial["quality"]["correlation"]["loss_count"] = None
+        set_correlation(partial, "partial")
         validate_stream(
             partial,
             os.path.join(life, "events-excused-unmap-repeat.ndjson"))
@@ -2200,8 +2198,7 @@ def run_selftest():
 
     def excused_unmap_remap_denied():
         partial = copy.deepcopy(life_session)
-        partial["quality"]["correlation"]["status"] = "partial"
-        partial["quality"]["correlation"]["loss_count"] = None
+        set_correlation(partial, "partial")
         validate_stream(
             partial,
             os.path.join(life, "events-excused-unmap-remap.ndjson"))
@@ -2253,6 +2250,26 @@ def run_selftest():
 
     results.append(expect_reject("session-unsealed",
                                  session_unsealed_denied,
+                                 "missing-required"))
+
+    def session_without_relations_denied():
+        obj = read_json_file(os.path.join(fixture, "session.json"),
+                             "session.json")
+        del obj["quality"]["correlation"]["relations"]
+        check_session(obj)
+
+    results.append(expect_reject("session-without-relations",
+                                 session_without_relations_denied,
+                                 "missing-required"))
+
+    def session_without_checkpoint_failures_denied():
+        obj = read_json_file(os.path.join(fixture, "session.json"),
+                             "session.json")
+        del obj["stop"]["checkpoint_failures"]
+        check_session(obj)
+
+    results.append(expect_reject("session-without-checkpoint-failures",
+                                 session_without_checkpoint_failures_denied,
                                  "missing-required"))
 
     def session_relations_shape_denied():

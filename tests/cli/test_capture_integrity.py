@@ -180,6 +180,43 @@ class IntegrityTests(unittest.TestCase):
                         self.assertEqual(proc.stdout, '')
                         self.assertIn(why, proc.stderr)
 
+    def test_session_without_a_required_key_refuses_in_every_version(self):
+        # One recording per accepted version, and the two kinds of checkpoint.
+        captures = {
+            '0.1.7': (FIXTURES / 'sealed-complete', FIXTURES / 'open-checkpoint'),
+            '0.2.0': tuple(ROOT / 'tests/fixtures/journal' / name
+                           for name in ('success', 'open-checkpoint')),
+            '0.3.2': (ROOT / 'examples/observations-compare/reference',),
+            '0.3.3': (FIXTURES / 'lifetimes-combined-040-a',),
+            '0.3.4': (ROOT / 'examples/copy-profile-050/baseline',),
+        }
+        keys = (('quality', 'correlation', 'relations'), ('stop', 'checkpoint_failures'))
+        for version, sources in captures.items():
+            for source in sources:
+                name = 'session.json' if (source / 'session.json').exists() else 'checkpoint.json'
+                original = json.loads((source / name).read_text())
+                self.assertEqual(original['schema_version'], version)
+                for key in keys:
+                    doc = copy.deepcopy(original)
+                    inner = doc
+                    for part in key[:-1]:
+                        inner = inner[part]
+                    del inner[key[-1]]
+                    why = (f"{name}: {'.'.join(key)} is missing: "
+                           'the file was changed, or MemVeil did not write it')
+                    with tempfile.TemporaryDirectory(prefix='memveil-missing-') as tmp:
+                        path = Path(tmp)
+                        shutil.copy(source / 'events.ndjson', path)
+                        (path / name).write_text(json.dumps(doc))
+                        for verb, *flags in (('report', '--allow-partial'), ('top', '--allow-partial'),
+                                             ('report', '--strict', '--allow-partial')):
+                            with self.subTest(source=source.name, key=key, verb=verb, flags=flags):
+                                proc = subprocess.run([str(BIN), verb, *flags, str(path)],
+                                                      text=True, capture_output=True)
+                                self.assertEqual(proc.returncode, 2, proc.stderr)
+                                self.assertEqual(proc.stdout, '')
+                                self.assertIn(why, proc.stderr)
+
     def test_mutations_refuse_in_every_mode(self):
         source = FIXTURES / 'sealed-complete'
         original = (source / 'session.json').read_bytes()

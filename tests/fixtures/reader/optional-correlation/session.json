@@ -134,7 +134,27 @@
       "status": "partial",
       "loss_count": null,
       "scope": "unrequested mapping lifecycle",
-      "reason": "Authored: correlation not requested for attempt counting."
+      "reason": "Authored: correlation not requested for attempt counting.",
+      "relations": {
+        "mapping_release": {
+          "status": "partial",
+          "loss_count": null,
+          "scope": "unrequested mapping lifecycle",
+          "reason": "Authored: correlation not requested for attempt counting."
+        },
+        "copy_attribution": {
+          "status": "partial",
+          "loss_count": null,
+          "scope": "unrequested mapping lifecycle",
+          "reason": "Authored: correlation not requested for attempt counting."
+        },
+        "sync_attribution": {
+          "status": "partial",
+          "loss_count": null,
+          "scope": "unrequested mapping lifecycle",
+          "reason": "Authored: correlation not requested for attempt counting."
+        }
+      }
     },
     "baseline": {
       "status": "not_applicable",
@@ -150,6 +170,7 @@
     }
   },
   "stop": {
+    "checkpoint_failures": "0",
     "outcome": "partial",
     "reason": "fixture predates stop evidence",
     "budget_ms": "5000",

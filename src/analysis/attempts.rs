@@ -290,9 +290,9 @@ fn lifecycle_lower_bound(session: &Session) -> bool {
 fn rollup_split_relations(mapping: &Channel, copy: &Channel, sync: &Channel) -> Channel {
     // Analyzer aggregate over the three relation classes.
     //
-    // The analyzer never trusts a producer aggregate in split
-    // mode: the aggregate is recomputed from the classes on
-    // every report, so any non-complete class yields partial.
+    // The analyzer never trusts a producer aggregate: it is
+    // recomputed from the classes on every report, so any
+    // non-complete class yields partial.
     let map_causes = vec![mapping.reason.clone()];
     let copy_causes = vec![copy.reason.clone()];
     let sync_causes = vec![sync.reason.clone()];
@@ -1141,29 +1141,30 @@ impl AttemptAnalyzer {
     // would bury the conditional channel logic.
     #[allow(clippy::field_reassign_with_default)]
     fn build_correlation(&mut self, detail: &Channel) -> (Channel, Channel, Channel, Channel) {
-        let producer = self.session.q_correlation.clone();
-        let mut rel_mapping = Channel::default();
-        let mut rel_copy = Channel::default();
-        let mut rel_sync = Channel::default();
-        if self.session.has_corr_relations {
-            rel_mapping = self.session.q_corr_mapping.clone();
-            rel_copy = self.session.q_corr_copy.clone();
-            rel_sync = self.session.q_corr_sync.clone();
-            let selected = |cap: &Capability| cap.status != "unavailable";
-            if selected(&self.session.cap_mapping_lifecycle) {
-                let kinds = [("map", self.saw_map), ("unmap", self.saw_unmap)];
-                empty_relation_under_loss(&mut rel_mapping, &kinds, detail);
-            }
-            if selected(&self.session.cap_copy_bytes) {
-                empty_relation_under_loss(&mut rel_copy, &[("copy", self.saw_copy)], detail);
-            }
-            if selected(&self.session.cap_sync_requests) {
-                empty_relation_under_loss(&mut rel_sync, &[("sync", self.saw_sync)], detail);
-            }
+        let mut rel_mapping = self.session.q_corr_mapping.clone();
+        let mut rel_copy = self.session.q_corr_copy.clone();
+        let mut rel_sync = self.session.q_corr_sync.clone();
+        // A live view knows no loss yet; its last block is a report on the finished recording.
+        let live = self.session.live_prefix;
+        let selected = |cap: &Capability| !live && cap.status != "unavailable";
+        if selected(&self.session.cap_mapping_lifecycle) {
+            let kinds = [("map", self.saw_map), ("unmap", self.saw_unmap)];
+            empty_relation_under_loss(&mut rel_mapping, &kinds, detail);
+        }
+        if selected(&self.session.cap_copy_bytes) {
+            empty_relation_under_loss(&mut rel_copy, &[("copy", self.saw_copy)], detail);
+        }
+        if selected(&self.session.cap_sync_requests) {
+            empty_relation_under_loss(&mut rel_sync, &[("sync", self.saw_sync)], detail);
         }
         if self.corr_gaps == 0 {
-            if !self.session.has_corr_relations {
-                return (producer, rel_mapping, rel_copy, rel_sync);
+            if live {
+                return (
+                    self.session.q_correlation.clone(),
+                    rel_mapping,
+                    rel_copy,
+                    rel_sync,
+                );
             }
             let agg = rollup_split_relations(&rel_mapping, &rel_copy, &rel_sync);
             return (agg, rel_mapping, rel_copy, rel_sync);
@@ -1176,25 +1177,8 @@ impl AttemptAnalyzer {
                 "correlation gap events observed;"
             )
         ));
-        if !self.session.has_corr_relations {
-            let ch = Channel {
-                status: "partial".to_string(),
-                scope: producer.scope.clone(),
-                reason: format!(
-                    "{} cross-event evidence may be missing.",
-                    plural(
-                        self.corr_gaps,
-                        "correlation gap event observed;",
-                        "correlation gap events observed;"
-                    )
-                ),
-                ..Default::default()
-            };
-            return (ch, rel_mapping, rel_copy, rel_sync);
-        }
-        // Split mode: a generic correlation gap is attributed
-        // to the mapping/release class; the other classes pass
-        // through untouched.
+        // A generic correlation gap is attributed to the mapping/release
+        // class; the other classes pass through untouched.
         let phrase = format!(
             "{} cross-event evidence may be missing.",
             plural(
@@ -1808,12 +1792,10 @@ impl AttemptAnalyzer {
         out.q_aggregate = self.build_aggregate(noun, &order);
         let (agg, rel_mapping, rel_copy, rel_sync) = self.build_correlation(&out.q_detail);
         out.q_correlation = agg;
-        if self.session.has_corr_relations {
-            out.has_corr_relations = true;
-            out.q_corr_mapping = rel_mapping;
-            out.q_corr_copy = rel_copy;
-            out.q_corr_sync = rel_sync;
-        }
+        out.has_corr_relations = true;
+        out.q_corr_mapping = rel_mapping;
+        out.q_corr_copy = rel_copy;
+        out.q_corr_sync = rel_sync;
         out.q_baseline = self.build_baseline();
         if self.detail_gaps > 0 {
             let mut lost = "unknown".to_string();

@@ -30,8 +30,8 @@ quality:
     scope: counter snapshots
     reason: No counter snapshots in this fixture.
   correlation: complete_for_scope loss=0
-    scope: attempt counting
-    reason: Attempt counting needs no cross-event correlation.
+    scope: correlated lifecycle events
+    reason: all lifecycle events paired
   baseline: not_applicable loss=unknown
     scope: attempt metrics
     reason: Attempt metrics need no baseline.

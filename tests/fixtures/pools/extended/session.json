@@ -134,7 +134,27 @@
       "status": "not_applicable",
       "loss_count": null,
       "scope": "pool validation",
-      "reason": "Pool samples need no correlation."
+      "reason": "Pool samples need no correlation.",
+      "relations": {
+        "mapping_release": {
+          "status": "not_applicable",
+          "loss_count": null,
+          "scope": "pool validation",
+          "reason": "Pool samples need no correlation."
+        },
+        "copy_attribution": {
+          "status": "not_applicable",
+          "loss_count": null,
+          "scope": "pool validation",
+          "reason": "Pool samples need no correlation."
+        },
+        "sync_attribution": {
+          "status": "not_applicable",
+          "loss_count": null,
+          "scope": "pool validation",
+          "reason": "Pool samples need no correlation."
+        }
+      }
     },
     "baseline": {
       "status": "not_applicable",
@@ -150,6 +170,7 @@
     }
   },
   "stop": {
+    "checkpoint_failures": "0",
     "outcome": "partial",
     "reason": "fixture predates stop evidence",
     "budget_ms": "5000",

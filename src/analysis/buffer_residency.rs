@@ -733,7 +733,6 @@ mod tests {
             let mut s = Session {
                 synthetic: true,
                 finalized: true,
-                has_integrity: true,
                 has_commitment: true,
                 has_exposure: true,
                 exposure: rep.exposure.clone(),

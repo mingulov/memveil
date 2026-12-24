@@ -32,7 +32,7 @@ quality:
     reason: No counter snapshots in this fixture.
   correlation: complete_for_scope loss=0
     scope: correlated lifecycle events
-    reason: Authored fixture: every relationship pairs.
+    reason: all lifecycle events paired
   baseline: not_applicable loss=unknown
     scope: lifecycle metrics
     reason: Lifecycle metrics need no baseline.

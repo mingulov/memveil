@@ -157,9 +157,12 @@ or an unmap) is `complete_for_scope` only when no detail was lost: with
 unknown or nonzero detail loss it is `partial` and its reason names the
 missing kind, in the recording and in reports over older recordings.
 
-A document without relations expands conservatively: the aggregate applies to
-every class, and analysis keeps its coarse degradation. Only a present relations
-object narrows uncertainty to one class: copy-attribution-only loss
+Every session needs the relations object and `stop.checkpoint_failures`. A
+session without one of them is refused with exit 2, and the message names the
+missing key. When a recording also has other sources, the report on its
+conversion journal has no relations.
+
+The relations narrow uncertainty to one class: copy-attribution-only loss
 preserves proven occupancy, while unknown or lost releases still
 withhold it, and a dangling copy reference never excuses a dangling
 sync reference.

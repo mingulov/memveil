@@ -211,7 +211,6 @@ impl Analyzer {
     pub(crate) fn with_lifetime_threshold(session: Session, threshold_ns: Option<u64>) -> Self {
         let threshold = threshold_ns.and_then(std::num::NonZeroU64::new);
         let mut mappings: MappingTracker = MappingTracker::with_lifetime_threshold(threshold);
-        mappings.set_relation_split(session.has_corr_relations);
         mappings.set_level(MappingLevel::recorded(&session));
         let status = session.cap_region_state.status.as_str();
         let admitted = status == "verified" || status == "partial";
@@ -339,26 +338,22 @@ impl Analyzer {
             self.pools.note_detail_loss();
         }
         if self.mappings.sees_lifecycle() {
-            if self.session.has_corr_relations {
-                if rep.q_corr_mapping.status != "complete_for_scope" {
-                    // A mapping_release partial fully explained
-                    // by observed pre-window releases, or by
-                    // DMA API records that no row counts, keeps
-                    // in-window live state; only the peak (whose
-                    // pre-window occupancy is unknown) is
-                    // withheld by the tracker.
-                    if !self.mappings.releases_explain_mapping_claim() {
-                        self.mappings.note_correlation_loss();
-                    }
+            if rep.q_corr_mapping.status != "complete_for_scope" {
+                // A mapping_release partial fully explained
+                // by observed pre-window releases, or by
+                // DMA API records that no row counts, keeps
+                // in-window live state; only the peak (whose
+                // pre-window occupancy is unknown) is
+                // withheld by the tracker.
+                if !self.mappings.releases_explain_mapping_claim() {
+                    self.mappings.note_correlation_loss();
                 }
-                if rep.q_corr_copy.status != "complete_for_scope" {
-                    self.mappings.note_copy_attribution_loss();
-                }
-                if rep.q_corr_sync.status != "complete_for_scope" {
-                    self.mappings.note_sync_attribution_loss();
-                }
-            } else if rep.q_correlation.status != "complete_for_scope" {
-                self.mappings.note_correlation_loss();
+            }
+            if rep.q_corr_copy.status != "complete_for_scope" {
+                self.mappings.note_copy_attribution_loss();
+            }
+            if rep.q_corr_sync.status != "complete_for_scope" {
+                self.mappings.note_sync_attribution_loss();
             }
         }
         if rep.q_baseline.status != "complete_for_scope"
@@ -392,24 +387,14 @@ impl Analyzer {
         // The quality channels keep every unpaired record, also of
         // the mapping level that the rows leave out.
         let left_unpaired = unpaired + self.mappings.aside_unpaired_count();
-        if left_unpaired > 0 && self.session.has_corr_relations {
+        if left_unpaired > 0 {
             self.fold_observed_unpaired(&mut rep);
         }
-        if self.session.has_corr_relations
-            && rep.q_corr_copy.status == "complete_for_scope"
+        if rep.q_corr_copy.status == "complete_for_scope"
             && self.mappings.copies_without_device() > 0
         {
             // The class is about mappings; say so beside withheld device rows.
             rep.q_corr_copy.reason += " with a mapping; their device is not in this recording";
-        }
-        if left_unpaired > 0 && !self.session.has_corr_relations {
-            rep.q_correlation.status = "partial".to_string();
-            rep.q_correlation.has_loss_count = true;
-            rep.q_correlation.loss_count = left_unpaired as u64;
-            rep.q_correlation.scope = "correlated lifecycle events".to_string();
-            rep.q_correlation.reason = format!(
-                "{left_unpaired} unpaired lifecycle events excluded from pairing-dependent totals; independent facts retained."
-            );
         }
         if unpaired > 0 {
             // Observed pairing evidence as a row: diagnosis
@@ -488,6 +473,9 @@ mod tests {
             q_detail: channel("complete_for_scope", true),
             q_aggregate: channel("complete_for_scope", true),
             q_correlation: channel("complete_for_scope", true),
+            q_corr_mapping: channel("complete_for_scope", true),
+            q_corr_copy: channel("complete_for_scope", true),
+            q_corr_sync: channel("complete_for_scope", true),
             q_baseline: channel("not_applicable", false),
             q_terminal: channel("complete_for_scope", false),
             cap_bounce_attempts: Capability {
@@ -641,7 +629,6 @@ mod tests {
         s.q_correlation.loss_count = 0;
         s.q_correlation.reason =
             "copy_attribution partial (copy without pending operation)".to_string();
-        s.has_corr_relations = true;
         s.q_corr_mapping.status = "complete_for_scope".to_string();
         s.q_corr_mapping.has_loss_count = true;
         s.q_corr_mapping.loss_count = 0;
@@ -665,7 +652,6 @@ mod tests {
         s.q_correlation.has_loss_count = false;
         s.q_correlation.loss_count = 0;
         s.q_correlation.reason = "mapping_release partial (release of unknown mapping)".to_string();
-        s.has_corr_relations = true;
         s.q_corr_mapping.status = "partial".to_string();
         s.q_corr_mapping.has_loss_count = false;
         s.q_corr_mapping.scope = "mapping and release pairing".to_string();
@@ -685,7 +671,6 @@ mod tests {
 
     fn split_complete_session() -> Session {
         let mut s = session();
-        s.has_corr_relations = true;
         s.q_corr_mapping.status = "complete_for_scope".to_string();
         s.q_corr_mapping.has_loss_count = true;
         s.q_corr_mapping.loss_count = 0;
@@ -1010,43 +995,6 @@ mod tests {
         assert_eq!(rep.q_corr_mapping.loss_count, 1);
         assert_eq!(rep.q_corr_copy.status, "complete_for_scope");
         assert_eq!(rep.q_corr_sync.status, "complete_for_scope");
-    }
-
-    #[test]
-    fn fixture_legacy_copy_degrades_coarsely() {
-        // The header claims complete correlation but the
-        // stream holds an unpaired copy: every mapping-row family
-        // degrades, exactly as before relation classes existed.
-        let rep = analyze_fixture("tests/fixtures/lifecycle/relations-legacy-copy");
-        assert!(!rep.has_corr_relations);
-        let live = find(&rep.metrics, "live_observed_allocation_bytes");
-        assert!(live.has_value);
-        assert_eq!(live.value, 0);
-        assert_eq!(live.coverage, "partial");
-        assert_eq!(
-            find(&rep.metrics, "successful_allocations").coverage,
-            "partial"
-        );
-        assert_eq!(
-            find(&rep.metrics, "copy_original_to_bounce_bytes").coverage,
-            "partial"
-        );
-        assert_eq!(rep.q_correlation.status, "partial");
-        assert!(rep.q_correlation.has_loss_count);
-        assert_eq!(rep.q_correlation.loss_count, 1);
-    }
-
-    #[test]
-    fn fixture_legacy_sync_degrades_coarsely() {
-        let rep = analyze_fixture("tests/fixtures/lifecycle/relations-legacy-sync");
-        assert!(!rep.has_corr_relations);
-        let live = find(&rep.metrics, "live_observed_allocation_bytes");
-        assert!(live.has_value);
-        assert_eq!(live.value, 0);
-        assert_eq!(live.coverage, "partial");
-        assert_eq!(find(&rep.metrics, "sync_requests").coverage, "partial");
-        assert_eq!(rep.q_correlation.status, "partial");
-        assert_eq!(rep.q_correlation.loss_count, 1);
     }
 
     #[test]

@@ -25,7 +25,6 @@ fn capture() -> Session {
         session_id: "controlled-copy".into(),
         window_start_ns: 1,
         window_end_ns: 101,
-        has_integrity: true,
         has_commitment: true,
         finalized: true,
         copy_capability_binding: true,

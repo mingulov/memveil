@@ -49,7 +49,7 @@ TESTS = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 REPO = os.path.dirname(TESTS)
 sys.path.insert(0, os.path.join(REPO, "tests"))
 from support.dev_input import binary
-from support.seal import seal_directory
+from support.seal import related, seal_directory
 BIN = binary(os.path.join(REPO, "build", "memveil"))
 
 # Declared workload: doubling hole counts up to the admitted
@@ -412,10 +412,10 @@ def session_doc(sid, event_count):
             "profile_id": "synthetic-regions-1"}
     base["quality"]["detail"]["scope"] = "%d benchmark events" % event_count
     base["quality"]["detail"]["reason"] = "Benchmark session: no loss."
-    base["quality"]["correlation"]["scope"] = \
-        "correlated benchmark events"
-    base["quality"]["correlation"]["reason"] = \
-        "Benchmark session: every relationship pairs."
+    base["quality"]["correlation"] = related({
+        "status": "complete_for_scope", "loss_count": "0",
+        "scope": "correlated benchmark events",
+        "reason": "Benchmark session: every relationship pairs."})
     base["quality"]["baseline"]["reason"] = \
         "Benchmark session: known-empty initial state."
     base["quality"]["terminal"]["reason"] = "Benchmark session: finalized."

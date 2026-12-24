@@ -1366,6 +1366,7 @@ fn live_template(requested: &str) -> Session {
         env_attestation: "not_performed".to_string(),
         capture_mode: "live".to_string(),
         window_end_ns: u64::MAX,
+        live_prefix: true,
         ..Session::default()
     };
     // The attempt capability row follows the live
@@ -1396,6 +1397,9 @@ fn live_template(requested: &str) -> Session {
         &mut s.q_detail,
         &mut s.q_aggregate,
         &mut s.q_correlation,
+        &mut s.q_corr_mapping,
+        &mut s.q_corr_copy,
+        &mut s.q_corr_sync,
         &mut s.q_terminal,
     ] {
         q.status = "complete_for_scope".to_string();
@@ -3297,6 +3301,40 @@ mod tests {
         run_child("sink_filter_matches_replay_render", &scratch);
     }
 
+    #[test]
+    fn live_view_shows_mappings_before_the_first_release() {
+        let mut s = live_template("attempt-trace,mapping-lifecycle,copy-actual");
+        s.window_start_ns = 100;
+        let mut a = Analyzer::new(s);
+        a.consume(&sink_attempt("op1", 0, 100)).expect("consume");
+        a.consume(&refresh_map("op1", "m1", 150, 1))
+            .expect("consume");
+        let rep = a.snapshot(200, false).expect("snapshot");
+        assert_eq!(rep.q_correlation.status, "complete_for_scope");
+        assert!(!rep.q_correlation.has_loss_count);
+        assert_eq!(rep.q_correlation.scope, "live prefix");
+        let live = refresh_find(&rep.metrics, "live_observed_allocation_bytes");
+        assert!(live.has_value);
+        assert_eq!(live.value, 4096);
+
+        // A copy without a mapping says nothing about the mappings.
+        let mut copy = unobserved_copy();
+        copy.seq = 2;
+        copy.ts_ns = 210;
+        copy.source_measurement = "observed".to_string();
+        copy.source_correlation = "unpaired".to_string();
+        copy.copy.direction = "original_to_bounce".to_string();
+        a.consume(&copy).expect("consume");
+        let rep = a.snapshot(300, false).expect("snapshot");
+        assert_eq!(rep.q_correlation.status, "partial");
+        assert_eq!(rep.q_corr_mapping.status, "complete_for_scope");
+        assert_eq!(rep.q_corr_copy.status, "partial");
+        assert_eq!(
+            refresh_find(&rep.metrics, "live_observed_allocation_bytes").value,
+            4096
+        );
+    }
+
     fn live_prefix_report() -> Report {
         let mut s = live_template("");
         s.window_start_ns = 100;
@@ -3370,7 +3408,15 @@ mod tests {
         assert!(s.baseline_regions.is_empty());
         assert_eq!(s.window_start_ns, 0);
         assert_eq!(s.window_end_ns, u64::MAX);
-        for q in [&s.q_detail, &s.q_aggregate, &s.q_correlation, &s.q_terminal] {
+        for q in [
+            &s.q_detail,
+            &s.q_aggregate,
+            &s.q_correlation,
+            &s.q_corr_mapping,
+            &s.q_corr_copy,
+            &s.q_corr_sync,
+            &s.q_terminal,
+        ] {
             assert_eq!(q.status, "complete_for_scope");
             assert!(!q.has_loss_count);
             assert_eq!(q.scope, "live prefix");
@@ -3531,6 +3577,9 @@ mod tests {
             &mut s.q_detail,
             &mut s.q_aggregate,
             &mut s.q_correlation,
+            &mut s.q_corr_mapping,
+            &mut s.q_corr_copy,
+            &mut s.q_corr_sync,
             &mut s.q_terminal,
         ] {
             q.status = "complete_for_scope".to_string();

@@ -93,7 +93,6 @@ fn site() -> (Report, Session) {
         finalized: true,
         window_start_ns: 1,
         window_end_ns: 100,
-        has_integrity: true,
         has_commitment: true,
         commitment: Commitment {
             version: "3".into(),

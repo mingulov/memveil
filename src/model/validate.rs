@@ -71,9 +71,15 @@ pub const RECORDED_EARLIER: &str = "recorded by an earlier MemVeil, record it ag
 pub const COMMITMENT_MISSING: &str =
     "the metadata commitment is missing: the file was changed, or MemVeil did not write it";
 
+/// Why a file without a key that every recording has is refused.
+pub const KEY_MISSING: &str = "missing: the file was changed, or MemVeil did not write it";
+
 impl ValidationError {
     /// The plain sentence where a user needs no field name, else the full form.
     pub fn told(&self) -> String {
+        if self.message == KEY_MISSING {
+            return format!("{} is {KEY_MISSING}", self.what);
+        }
         if [RECORDED_EARLIER, COMMITMENT_MISSING].contains(&self.message.as_str()) {
             return self.message.clone();
         }

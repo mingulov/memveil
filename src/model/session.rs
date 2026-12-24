@@ -5,7 +5,8 @@
 //! required fields, version membership, enum membership, string lengths,
 //! array item caps, and no unknown or duplicated keys. Every session is
 //! sealed: it carries event integrity metadata, and all but journal-only
-//! 0.2.0 carry a metadata commitment. Structural parsing verifies
+//! 0.2.0 carry a metadata commitment. Each one splits its correlation
+//! quality into relations and counts its checkpoint failures. Structural parsing verifies
 //! neither against the event file. The exposure versions require the exposure
 //! block with coverage, objects, and baseline samples. The observation
 //! window must satisfy start <= end; an empty window is valid and simply
@@ -29,8 +30,8 @@ use super::scan::{
 };
 use super::sharing::{Sharing, parse_sharing};
 use super::validate::{
-    COMMITMENT_MISSING, RECORDED_EARLIER, ValidationError, check_bounded_text, check_opaque_id,
-    checked_add,
+    COMMITMENT_MISSING, KEY_MISSING, RECORDED_EARLIER, ValidationError, check_bounded_text,
+    check_opaque_id, checked_add,
 };
 use super::workload::{COPY_BINDING_VERSION, WorkloadBoundary, parse_workload_boundary};
 
@@ -224,8 +225,6 @@ pub struct StopState {
     pub open_mappings: u64,
     /// Checkpoint failures.
     pub checkpoint_failures: u64,
-    /// True when the checkpoint-failures key was present.
-    pub has_checkpoint_failures: bool,
 }
 
 impl StopState {
@@ -319,8 +318,6 @@ pub struct Session {
     pub checkpoint_generation: u64,
     /// True when a checkpoint generation was reported.
     pub has_checkpoint_generation: bool,
-    /// True when integrity metadata was reported.
-    pub has_integrity: bool,
     /// Committed-byte snapshot.
     pub integrity: Integrity,
     /// True when a metadata commitment was reported.
@@ -361,14 +358,14 @@ pub struct Session {
     pub q_aggregate: Channel,
     /// Correlation quality channel.
     pub q_correlation: Channel,
-    /// True when relation classes were reported.
-    pub has_corr_relations: bool,
     /// Mapping-release relation channel.
     pub q_corr_mapping: Channel,
     /// Copy-attribution relation channel.
     pub q_corr_copy: Channel,
     /// Sync-attribution relation channel.
     pub q_corr_sync: Channel,
+    /// Set only by the live view of `top`: its channels are provisional. Never written or read.
+    pub live_prefix: bool,
     /// Baseline quality channel.
     pub q_baseline: Channel,
     /// Terminal quality channel.
@@ -907,7 +904,6 @@ fn parse_relations(scan: &mut Scanner, out: &mut Session) -> Result<(), Validati
             "missing field",
         ));
     }
-    out.has_corr_relations = true;
     Ok(())
 }
 
@@ -2395,9 +2391,11 @@ fn parse_verdict(scan: &mut Scanner, out: &mut Session) -> Result<(), Validation
     Ok(())
 }
 
-fn parse_stop(scan: &mut Scanner) -> Result<StopState, ValidationError> {
+/// The stop block, and whether it counts checkpoint failures.
+fn parse_stop(scan: &mut Scanner) -> Result<(StopState, bool), ValidationError> {
     scan.begin_object("stop")?;
     let mut out = StopState::default();
+    let mut has_checkpoint_failures = false;
     let mut has_outcome = false;
     let mut has_reason = false;
     let mut has_budget = false;
@@ -2517,14 +2515,14 @@ fn parse_stop(scan: &mut Scanner) -> Result<StopState, ValidationError> {
                 out.counters_valid = scan.parse_bool("stop")?;
                 has_counters = true;
             } else if key == "checkpoint_failures" {
-                if out.has_checkpoint_failures {
+                if has_checkpoint_failures {
                     return Err(ValidationError::new(
                         "stop.checkpoint_failures",
                         "duplicate",
                     ));
                 }
                 out.checkpoint_failures = parse_u64_field(scan, "stop.checkpoint_failures")?;
-                out.has_checkpoint_failures = true;
+                has_checkpoint_failures = true;
             } else if key == "open_mappings" {
                 if has_open {
                     return Err(ValidationError::new("stop.open_mappings", "duplicate"));
@@ -2568,7 +2566,7 @@ fn parse_stop(scan: &mut Scanner) -> Result<StopState, ValidationError> {
             "partial needs a reason",
         ));
     }
-    Ok(out)
+    Ok((out, has_checkpoint_failures))
 }
 
 /// Parse and validate one session.json document.
@@ -2590,6 +2588,8 @@ pub fn parse_session(data: &[u8]) -> Result<Session, ValidationError> {
     let mut has_caps = false;
     let mut has_quality = false;
     let mut has_stop = false;
+    let mut has_integrity = false;
+    let mut has_checkpoint_failures = false;
     let mut has_verdict_key = false;
     if !object_is_empty(&mut scan, "session")? {
         loop {
@@ -2660,7 +2660,7 @@ pub fn parse_session(data: &[u8]) -> Result<Session, ValidationError> {
                 out.finalized = c.finalized;
                 out.checkpoint_generation = c.checkpoint_generation;
                 out.has_checkpoint_generation = c.has_checkpoint_generation;
-                out.has_integrity = c.has_integrity;
+                has_integrity = c.has_integrity;
                 out.integrity = c.integrity;
                 out.has_commitment = c.has_commitment;
                 out.commitment = c.commitment;
@@ -2705,7 +2705,7 @@ pub fn parse_session(data: &[u8]) -> Result<Session, ValidationError> {
                 if has_stop {
                     return Err(ValidationError::new("stop", "duplicate"));
                 }
-                out.stop = parse_stop(&mut scan)?;
+                (out.stop, has_checkpoint_failures) = parse_stop(&mut scan)?;
                 has_stop = true;
             } else if key == "verdict" {
                 if has_verdict_key {
@@ -2753,7 +2753,7 @@ pub fn parse_session(data: &[u8]) -> Result<Session, ValidationError> {
             "contradicts capture mode",
         ));
     }
-    if !out.has_integrity {
+    if !has_integrity {
         return Err(ValidationError::new("capture.integrity", "missing"));
     }
     // Journal-only captures chain through event integrity alone.
@@ -2768,6 +2768,19 @@ pub fn parse_session(data: &[u8]) -> Result<Session, ValidationError> {
         return Err(ValidationError::new(
             "capture.commitment",
             COMMITMENT_MISSING,
+        ));
+    }
+    // A parsed channel always has a status.
+    if out.q_corr_mapping.status.is_empty() {
+        return Err(ValidationError::new(
+            "quality.correlation.relations",
+            KEY_MISSING,
+        ));
+    }
+    if !has_checkpoint_failures {
+        return Err(ValidationError::new(
+            "stop.checkpoint_failures",
+            KEY_MISSING,
         ));
     }
     let marked = out_version == SESSION_SCHEMA_VERSION_WORKLOAD;
@@ -3023,7 +3036,7 @@ mod tests {
         assert!(!s.has_filter_device);
         assert!(s.finalized);
         assert!(!s.has_checkpoint_generation);
-        assert!(s.has_integrity && s.has_commitment);
+        assert!(s.has_commitment);
         assert!(s.has_end_reason);
         assert_eq!(s.end_reason, "duration");
         assert_eq!(s.devices.len(), 1);
@@ -3051,7 +3064,9 @@ mod tests {
         assert_eq!(s.q_detail.scope, "3 bounce_attempt events");
         assert!(s.q_detail.evidence_refs.is_empty());
         assert_eq!(s.q_correlation.status, "complete_for_scope");
-        assert!(!s.has_corr_relations);
+        assert_eq!(s.q_corr_mapping, s.q_correlation);
+        assert_eq!(s.q_corr_copy, s.q_correlation);
+        assert_eq!(s.q_corr_sync, s.q_correlation);
         assert_eq!(s.stop.outcome, "complete");
         assert_eq!(s.stop.reason, "");
         assert_eq!(s.stop.budget_ms, 5000);
@@ -3065,7 +3080,7 @@ mod tests {
         assert!(!s.stop.submit_after_drain);
         assert!(!s.stop.busy_at_drain);
         assert!(s.stop.counters_valid);
-        assert!(!s.stop.has_checkpoint_failures);
+        assert_eq!(s.stop.checkpoint_failures, 0);
         assert!(s.has_verdict);
         assert_eq!(s.verdict_name, "complete");
         assert_eq!(s.verdict_loss_bps, 0);
@@ -3082,7 +3097,6 @@ mod tests {
         assert!(s.baseline_complete);
         assert_eq!(s.baseline_region_count, 0);
         assert!(!s.has_verdict);
-        assert!(!s.has_corr_relations);
         assert!(!s.stop.has_drain_completed);
         assert!(!s.stop.has_submit_after_drain);
     }
@@ -3104,7 +3118,6 @@ mod tests {
     fn fixture_sealed_complete_carries_integrity() {
         let s = parse(SEALED).unwrap();
         assert_eq!(s.session_id, "attempts-3-session");
-        assert!(s.has_integrity);
         assert_eq!(s.integrity.events_bytes, 1155);
         assert_eq!(s.integrity.line_count, 3);
         assert!(s.integrity.has_seq);
@@ -3124,7 +3137,6 @@ mod tests {
     #[test]
     fn fixture_sealed_empty_is_the_empty_stream() {
         let s = parse(SEALED_EMPTY).unwrap();
-        assert!(s.has_integrity);
         assert_eq!(s.integrity.events_bytes, 0);
         assert_eq!(s.integrity.line_count, 0);
         assert!(!s.integrity.has_seq);
@@ -3135,7 +3147,6 @@ mod tests {
     #[test]
     fn fixture_sealed_partial_matches_complete_bytes() {
         let s = parse(SEALED_PARTIAL).unwrap();
-        assert!(s.has_integrity);
         assert_eq!(s.integrity.events_bytes, 1155);
         assert_eq!(s.integrity.line_count, 3);
         assert_eq!(s.stop.outcome, "partial");
@@ -3146,7 +3157,6 @@ mod tests {
     fn fixture_f2_012_carries_relations() {
         let s = parse(SPLIT_COPY).unwrap();
         assert_eq!(s.session_id, "lifecycle-dangling-session");
-        assert!(s.has_corr_relations);
         assert_eq!(s.q_correlation.status, "partial");
         assert!(!s.q_correlation.has_loss_count);
         assert_eq!(s.q_correlation.scope, "correlated lifecycle events");
@@ -3166,7 +3176,6 @@ mod tests {
         assert!(s.has_verdict);
         assert_eq!(s.verdict_name, "complete");
         assert_eq!(s.stop.outcome, "complete");
-        assert!(s.has_integrity);
     }
 
     #[test]
@@ -3291,6 +3300,31 @@ mod tests {
         assert_eq!(
             err_of(&unsealed),
             ("capture.integrity".to_string(), "missing".to_string())
+        );
+    }
+
+    #[test]
+    fn every_session_needs_its_relations_and_checkpoint_count() {
+        let start = SEALED.find("\"relations\"").unwrap();
+        let comma = SEALED[..start].rfind(',').unwrap();
+        let end = start + SEALED[start..].find("\"baseline\"").unwrap();
+        let close = SEALED[..end].rfind('}').unwrap();
+        let object_end = SEALED[..close].rfind('}').unwrap() + 1;
+        let without = format!("{}{}", &SEALED[..comma], &SEALED[object_end..]);
+        assert_eq!(
+            err_of(&without),
+            (
+                "quality.correlation.relations".to_string(),
+                KEY_MISSING.to_string()
+            )
+        );
+        let without = SEALED.replacen("\"checkpoint_failures\": \"0\",", "", 1);
+        assert_eq!(
+            err_of(&without),
+            (
+                "stop.checkpoint_failures".to_string(),
+                KEY_MISSING.to_string()
+            )
         );
     }
 
@@ -3432,11 +3466,10 @@ mod tests {
             )
         );
         let sealed_fail = SEALED.replace(
-            "\"open_mappings\": \"0\"",
-            "\"open_mappings\": \"0\",\n    \"checkpoint_failures\": \"2\"",
+            "\"checkpoint_failures\": \"0\"",
+            "\"checkpoint_failures\": \"2\"",
         );
         let s = parse(&sealed_fail).unwrap();
-        assert!(s.stop.has_checkpoint_failures);
         assert_eq!(s.stop.checkpoint_failures, 2);
     }
 

@@ -480,16 +480,6 @@ suite_reports() {
         tests/fixtures/reader/f2-dangling-unmap-expected 4 --strict
     expect_error "dangling-unmap-denied" 2 \
         report "$ROOT/tests/fixtures/reader/f2-dangling-unmap-denied"
-    expect_json "relations-legacy-copy-json" \
-        tests/fixtures/lifecycle/relations-legacy-copy 0 \
-        "capture OK: 6 events, 1 attempts, 4096 requested bytes"
-    expect_text_exit "relations-legacy-copy-json-strict" \
-        tests/fixtures/lifecycle/relations-legacy-copy 4 --strict
-    expect_json "relations-legacy-sync-json" \
-        tests/fixtures/lifecycle/relations-legacy-sync 0 \
-        "capture OK: 6 events, 1 attempts, 4096 requested bytes"
-    expect_text_exit "relations-legacy-sync-json-strict" \
-        tests/fixtures/lifecycle/relations-legacy-sync 4 --strict
     expect_json "correlation-loss-attempts-json" \
         tests/fixtures/reader/correlation-loss-attempts 0 \
         "capture OK: 3 events, 3 attempts, 9216 requested bytes"

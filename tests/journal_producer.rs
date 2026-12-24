@@ -1333,7 +1333,6 @@ fn journal_only_collection_uses_no_attempt_source() {
     assert_eq!(event.journal.requested_bytes.value, 12288);
     let session = parse_session(&writer.session_bytes).expect("session parses");
     assert!(session.has_journal);
-    assert!(session.has_integrity);
     assert_eq!(session.journal.closure, "unproved");
     assert!(!session.journal.counters[10].has);
     assert_eq!(session.cap_bounce_attempts.status, "unavailable");

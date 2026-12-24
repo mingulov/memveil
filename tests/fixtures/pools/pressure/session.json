@@ -136,7 +136,27 @@
       "status": "complete_for_scope",
       "loss_count": "0",
       "scope": "correlated lifecycle events",
-      "reason": "Authored fixture: every relationship pairs."
+      "reason": "Authored fixture: every relationship pairs.",
+      "relations": {
+        "mapping_release": {
+          "status": "complete_for_scope",
+          "loss_count": "0",
+          "scope": "correlated lifecycle events",
+          "reason": "Authored fixture: every relationship pairs."
+        },
+        "copy_attribution": {
+          "status": "complete_for_scope",
+          "loss_count": "0",
+          "scope": "correlated lifecycle events",
+          "reason": "Authored fixture: every relationship pairs."
+        },
+        "sync_attribution": {
+          "status": "complete_for_scope",
+          "loss_count": "0",
+          "scope": "correlated lifecycle events",
+          "reason": "Authored fixture: every relationship pairs."
+        }
+      }
     },
     "baseline": {
       "status": "not_applicable",
@@ -152,6 +172,7 @@
     }
   },
   "stop": {
+    "checkpoint_failures": "0",
     "outcome": "partial",
     "reason": "fixture predates stop evidence",
     "budget_ms": "5000",

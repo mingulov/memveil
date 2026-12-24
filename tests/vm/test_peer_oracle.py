@@ -31,7 +31,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(1, str(Path(__file__).resolve().parents[1] / "support"))
 import peer_oracle
 from peer_oracle import OracleError
-from seal import commit
+from seal import commit, related
 
 REPO = Path(__file__).resolve().parent.parent.parent
 FIXTURES = Path(__file__).resolve().parent / "fixtures" \
@@ -931,9 +931,10 @@ def c9_fixture_session(events_text, start=10000000000,
                                 "hooks": []}
                          for name in CAPABILITIES_8},
         "quality": {"detail": detail, "aggregate": channel,
-                    "correlation": channel,
+                    "correlation": related(channel),
                     "baseline": channel, "terminal": channel},
-        "stop": {"outcome": "complete", "reason": "",
+        "stop": {"checkpoint_failures": "0",
+                 "outcome": "complete", "reason": "",
                  "budget_ms": "5000", "elapsed_ms": "1",
                  "admission_closed": True,
                  "quiescence_observed": True,

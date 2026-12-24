@@ -29,8 +29,8 @@ quality:
     scope: counter snapshots
     reason: No counter snapshots in this fixture.
   correlation: not_applicable loss=unknown
-    scope: event relations
-    reason: No related event channels.
+    scope: correlated lifecycle events
+    reason: no cross-event correlation in scope
   baseline: not_applicable loss=unknown
     scope: attempt baseline
     reason: No attempt baseline asserted.

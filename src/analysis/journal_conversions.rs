@@ -391,7 +391,7 @@ impl JournalAnalyzer {
             q_detail: self.session.q_detail.clone(),
             q_aggregate: self.session.q_aggregate.clone(),
             q_correlation: self.session.q_correlation.clone(),
-            has_corr_relations: self.session.has_corr_relations,
+            has_corr_relations: true,
             q_corr_mapping: self.session.q_corr_mapping.clone(),
             q_corr_copy: self.session.q_corr_copy.clone(),
             q_corr_sync: self.session.q_corr_sync.clone(),
