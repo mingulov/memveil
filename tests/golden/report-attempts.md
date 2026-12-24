@@ -5,7 +5,7 @@
 - summary pool: used unavailable of unavailable capacity
 - summary scope: proves bounce attempts were counted; does not prove bytes were copied or DMA succeeded
 - synthetic: yes
-- engine: memveil-0.6.1-dev
+- engine: memveil-0.6.1
 - integrity: verified (verified bytes=1155, events=3); literal capture bytes match SHA-256; no authenticity claim; commitment=verified
 - verdict: partial_unknown_loss (loss not known, 3 delivered)
 - window: [1000000000,4000000000)
