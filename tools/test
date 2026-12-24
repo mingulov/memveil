@@ -1752,15 +1752,15 @@ suite_docs() {
 }
 
 suite_examples() {
-    if ! python3 -m pytest --version >/dev/null 2>&1; then
-        echo "examples: pytest not importable" >&2
-        return 1
-    fi
-    if ! python3 -c 'import jsonschema, referencing' >/dev/null 2>&1; then
-        echo "examples: jsonschema not importable, or older than 4.18" >&2
-        return 1
-    fi
     python3 "$ROOT/tests/docs/test_examples.py" || return 1
+    missing=""
+    python3 -m pytest --version >/dev/null 2>&1 || missing="pytest"
+    python3 -c 'import jsonschema, referencing' >/dev/null 2>&1 ||
+        missing="${missing:+$missing and }jsonschema 4.18 or later"
+    if [ -n "$missing" ]; then
+        echo "examples: FAIL: the schema check of the recordings did not run: missing $missing" >&2
+        return 1
+    fi
     python3 -m pytest "$ROOT/tests/schemas/test_example_recordings.py" -q
 }
 

@@ -1005,6 +1005,29 @@ mod tests {
     }
 
     #[test]
+    fn failed_map_beside_a_seen_release_keeps_open_mappings() {
+        // Releases are recorded, so the failure is the whole claim.
+        let mut s = split_complete_session();
+        s.q_detail.has_loss_count = false;
+        s.q_corr_mapping.status = "partial".to_string();
+        let mut a = Analyzer::new(s);
+        a.consume(&attempt("op1", 1)).unwrap();
+        a.consume(&map("op1", "m1", 1300000000, 2)).unwrap();
+        a.consume(&map("op2", "m2", 1350000000, 3)).unwrap();
+        a.consume(&failed_map("op3", 1400000000, 4)).unwrap();
+        a.consume(&unmap("m1", 1500000000, 5)).unwrap();
+        let rep = a.finish(2300000000, false).unwrap();
+        for (name, want) in [
+            ("live_observed_allocation_bytes", 4096),
+            ("open_mappings", 1),
+        ] {
+            let row = find(&rep.metrics, name);
+            assert!(row.has_value, "{name}");
+            assert_eq!(row.value, want, "{name}");
+        }
+    }
+
+    #[test]
     fn a_relation_without_evidence_is_not_explained() {
         // One release of an unknown mapping explains a partial
         // claim, not one that has no evidence at all.
