@@ -62,11 +62,8 @@ its events only.
 
 ## Mappings still open
 
-An open DMA mapping does not delay the end. The session counts
-`open_mappings` as the successful map records minus the unmap records, not below
-zero. It is a balance of records, not an inventory: an unmap without its map can
-hide a mapping that is still open, and repeated records can skew it either way.
-Do not treat it as an exact count.
+An open DMA mapping does not delay the end. The report's `open_mappings` row
+counts the mappings that were seen opening and not closing before the end.
 
 The `drain_closure` evidence says `proven` when the close-out noted no cause
 for unknown loss, else `unknown:` and the cause. It does not claim that the other

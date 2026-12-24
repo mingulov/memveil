@@ -1,37 +1,30 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Explicit start/stop boundaries and terminal evidence.
 //!
-//! The stop protocol runs readiness, admission close, quiescence
-//! of admitted writer activity, bounded drain to a proved
-//! transport boundary, counter sampling, and finalization. Each
-//! stage records what it proved; finalization reports `complete`
-//! only when admission closed, every admitted writer settled, the
-//! drain reached its boundary, and the final counter sample
-//! succeeded. Anything less yields `partial` with a named reason,
+//! The stop protocol runs readiness, admission close, quiescence,
+//! bounded drain to a proved transport boundary, counter sampling,
+//! and finalization. Each stage records what it proved; finalization
+//! reports `complete` only when admission closed, quiescence was
+//! observed, the drain reached its boundary, and the final counter
+//! sample succeeded. Anything less yields `partial` with a named reason,
 //! never a silent complete. A failed admission close finalizes
 //! through `fail_close` with its own reason; the close is never
 //! claimed when the detach failed.
 //!
 //! A quiet ring proves nothing by itself: zero drained records
-//! with unsettled writers (or without observed quiescence) stays
-//! partial. A submit landing after the drain recorded its
-//! boundary claim likewise stays partial: the drain cannot have
-//! covered that record. A later drain re-proves the boundary.
+//! without observed quiescence stays partial.
 //!
 //! Live, `quiescence_observed` means the collector's
 //! quiescence-equivalence proof held (eligibility, a clean
 //! boundary drain, stable end cuts, exact detail accounting,
 //! nothing latched, fresh terminal revalidation, and explicit
 //! post-cut activity zeros), checked at the one call site
-//! between the drain record and the counter sample. The writer
-//! counters below stay test-only scripting for that proof's
-//! shape; a quiet ring alone still proves nothing.
-//! A new boundary claim also invalidates any earlier counter
+//! between the drain record and the counter sample.
+//! A new boundary claim invalidates any earlier counter
 //! sample, which must follow the last drain. Finalization is
 //! terminal: a second finalize raises instead of replacing
-//! the evidence. Open logical DMA mappings are reported beside the
-//! verdict and never block callback quiescence: the controller
-//! waits for BPF callbacks, not for logical mappings to end.
+//! the evidence. The controller waits for BPF callbacks, not for
+//! logical mappings to end.
 //!
 //! The default stop budget is 5000 ms of monotonic time. The
 //! budget bounds waiting; a deadline never establishes
@@ -79,24 +72,14 @@ pub struct StopEvidence {
     pub admission_closed: bool,
     /// True when quiescence was observed.
     pub quiescence_observed: bool,
-    /// Writers settled count.
-    pub writers_settled: i64,
-    /// In-flight submissions at close.
-    pub in_flight_at_close: i64,
-    /// Late submissions covered by the drain.
-    pub late_submits_drained: i64,
     /// Records the drain claimed.
     pub drained_records: i64,
     /// True when a drain ran.
     pub has_drained: bool,
-    /// True when a submit landed after the drain.
-    pub submit_after_drain: bool,
     /// True when the ring was busy at the drain.
     pub busy_at_drain: bool,
     /// True when the final counter sample succeeded.
     pub counters_valid: bool,
-    /// Mappings still open.
-    pub open_mappings: i64,
 }
 
 /// Scripted stop protocol with explicit per-stage proof.
@@ -105,16 +88,9 @@ pub struct StopController {
     ready: bool,
     closed: bool,
     close_ok: bool,
-    in_flight: i64,
-    in_flight_at_close: i64,
-    reserved: i64,
-    settled: i64,
-    late_submits: i64,
-    late_covered: i64,
     quiesced: bool,
     drained: i64,
     has_drained: bool,
-    submit_after_drain: bool,
     busy: bool,
     sampled: bool,
     counters_ok: bool,
@@ -128,16 +104,9 @@ impl StopController {
             ready: false,
             closed: false,
             close_ok: false,
-            in_flight: 0,
-            in_flight_at_close: 0,
-            reserved: 0,
-            settled: 0,
-            late_submits: 0,
-            late_covered: 0,
             quiesced: false,
             drained: 0,
             has_drained: false,
-            submit_after_drain: false,
             busy: false,
             sampled: false,
             counters_ok: false,
@@ -160,7 +129,6 @@ impl StopController {
         }
         self.closed = true;
         self.close_ok = true;
-        self.in_flight_at_close = self.in_flight;
         Ok(())
     }
 
@@ -173,28 +141,19 @@ impl StopController {
             return Err(StopError::new("fail_close twice"));
         }
         self.closed = true;
-        self.in_flight_at_close = self.in_flight;
         Ok(())
     }
 
-    /// True once every admitted writer settled.
-    pub fn try_quiescence(&mut self) -> bool {
-        if self.closed && self.in_flight == 0 {
-            self.quiesced = true;
-            return true;
-        }
-        false
-    }
-
-    /// Require quiescence; raise while writers are in flight.
+    /// Record observed quiescence; admission must be closed.
     ///
     /// Live, the collector calls this exactly once per run and
     /// only after its quiescence-equivalence proof holds; a
     /// protocol error there follows the misuse path.
     pub fn observe_quiescence(&mut self) -> Result<(), StopError> {
-        if !self.try_quiescence() {
-            return Err(StopError::new("writers still in flight"));
+        if !self.closed {
+            return Err(StopError::new("quiescence before close_admission"));
         }
+        self.quiesced = true;
         Ok(())
     }
 
@@ -209,8 +168,6 @@ impl StopController {
         }
         self.drained = records;
         self.has_drained = true;
-        self.submit_after_drain = false;
-        self.late_covered = self.late_submits;
         self.sampled = false;
         self.counters_ok = false;
         self.busy = busy;
@@ -224,11 +181,7 @@ impl StopController {
     }
 
     /// Build terminal evidence; partial unless all stages proved.
-    pub fn finalize_over_budget(
-        &mut self,
-        elapsed_ms: i64,
-        open_mappings: i64,
-    ) -> Result<StopEvidence, StopError> {
+    pub fn finalize_over_budget(&mut self, elapsed_ms: i64) -> Result<StopEvidence, StopError> {
         if !self.closed {
             return Err(StopError::new("finalize before close_admission"));
         }
@@ -250,9 +203,6 @@ impl StopController {
         } else if self.busy {
             complete = false;
             reason = "transport BUSY at drain".to_string();
-        } else if self.submit_after_drain {
-            complete = false;
-            reason = "late submit past drain".to_string();
         } else if !self.sampled || !self.counters_ok {
             complete = false;
             reason = "final counter sample failed".to_string();
@@ -268,15 +218,10 @@ impl StopController {
             elapsed_ms,
             admission_closed: self.close_ok,
             quiescence_observed: self.quiesced,
-            writers_settled: self.settled,
-            in_flight_at_close: self.in_flight_at_close,
-            late_submits_drained: self.late_covered,
             drained_records: self.drained,
             has_drained: self.has_drained,
-            submit_after_drain: self.submit_after_drain,
             busy_at_drain: self.busy,
             counters_valid: self.sampled && self.counters_ok,
-            open_mappings,
         })
     }
 }
@@ -299,7 +244,7 @@ mod tests {
         ctl.observe_quiescence().expect("quiesce");
         ctl.drain(0, false).expect("drain");
         ctl.sample_counters(true);
-        let ev = ctl.finalize_over_budget(0, 0).expect("finalize");
+        let ev = ctl.finalize_over_budget(0).expect("finalize");
         assert_eq!(ev.outcome, "complete");
         assert_eq!(ev.stop_budget_ms, STOP_BUDGET_MS);
         assert!(ev.counters_valid);
@@ -313,7 +258,7 @@ mod tests {
         ctl.observe_quiescence().expect("quiesce");
         ctl.drain(0, false).expect("drain");
         ctl.sample_counters(false);
-        let ev = ctl.finalize_over_budget(0, 0).expect("finalize");
+        let ev = ctl.finalize_over_budget(0).expect("finalize");
         assert_eq!(ev.outcome, "partial");
         assert!(!ev.counters_valid);
     }
@@ -326,7 +271,7 @@ mod tests {
         ctl.observe_quiescence().expect("quiesce");
         ctl.drain(0, true).expect("drain");
         ctl.sample_counters(true);
-        let ev = ctl.finalize_over_budget(0, 0).expect("finalize");
+        let ev = ctl.finalize_over_budget(0).expect("finalize");
         assert_eq!(ev.outcome, "partial");
         assert!(ev.busy_at_drain);
     }
@@ -340,21 +285,8 @@ mod tests {
         // observed quiescence is partial.
         ctl.drain(0, false).expect("drain");
         ctl.sample_counters(true);
-        let ev = ctl.finalize_over_budget(0, 0).expect("finalize");
+        let ev = ctl.finalize_over_budget(0).expect("finalize");
         assert_eq!(ev.outcome, "partial");
-    }
-
-    #[test]
-    fn open_mappings_do_not_block_quiescence() {
-        let mut ctl = StopController::new();
-        ctl.mark_ready();
-        ctl.close_admission().expect("close");
-        ctl.observe_quiescence().expect("quiesce");
-        ctl.drain(0, false).expect("drain");
-        ctl.sample_counters(true);
-        let ev = ctl.finalize_over_budget(0, 7).expect("finalize");
-        assert_eq!(ev.outcome, "complete");
-        assert_eq!(ev.open_mappings, 7);
     }
 
     #[test]
@@ -363,7 +295,7 @@ mod tests {
         ctl.mark_ready();
         ctl.close_admission().expect("close");
         let ev = ctl
-            .finalize_over_budget(STOP_BUDGET_MS + 1, 0)
+            .finalize_over_budget(STOP_BUDGET_MS + 1)
             .expect("finalize");
         assert_eq!(ev.outcome, "partial");
         assert_eq!(ev.elapsed_ms, STOP_BUDGET_MS + 1);
@@ -374,7 +306,7 @@ mod tests {
     fn finalize_requires_close() {
         let mut ctl = StopController::new();
         ctl.mark_ready();
-        assert!(ctl.finalize_over_budget(0, 0).is_err());
+        assert!(ctl.finalize_over_budget(0).is_err());
     }
 
     #[test]
@@ -386,7 +318,7 @@ mod tests {
         ctl.fail_close().expect("fail close");
         ctl.drain(0, false).expect("drain");
         ctl.sample_counters(true);
-        let ev = ctl.finalize_over_budget(10, 0).expect("finalize");
+        let ev = ctl.finalize_over_budget(10).expect("finalize");
         assert_eq!(ev.outcome, "partial");
         assert_eq!(ev.reason, "admission close failed");
         assert!(!ev.admission_closed);
@@ -404,11 +336,11 @@ mod tests {
         ctl.drain(0, false).expect("drain");
         ctl.sample_counters(true);
         let ev = ctl
-            .finalize_over_budget(STOP_BUDGET_MS + 1, 0)
+            .finalize_over_budget(STOP_BUDGET_MS + 1)
             .expect("finalize");
         assert_eq!(ev.outcome, "partial");
         assert_eq!(ev.reason, "stop budget exhausted");
-        assert!(ctl.finalize_over_budget(0, 0).is_err());
+        assert!(ctl.finalize_over_budget(0).is_err());
     }
 
     #[test]

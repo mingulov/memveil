@@ -216,10 +216,6 @@ pub fn render_json(rep: &Report, device_filter: &str) -> String {
         }
         out.push_str(",\n");
     }
-    out.push_str(&format!(
-        "    \"attestation\": {},\n",
-        escape_json(&rep.env.attestation)
-    ));
     if rep.env.evidence.is_empty() {
         out.push_str("    \"evidence\": []\n");
     } else {
@@ -525,10 +521,6 @@ pub fn render_journal_json(rep: &Report, summary: &JournalSummary, device_filter
         }
         out.push_str(",\n");
     }
-    out.push_str(&format!(
-        "    \"attestation\": {},\n",
-        escape_json(&rep.env.attestation)
-    ));
     if rep.env.evidence.is_empty() {
         out.push_str("    \"evidence\": []\n");
     } else {
@@ -931,7 +923,6 @@ mod tests {
         };
         rep.env.mode = "unknown".to_string();
         rep.env.detection = "unverified".to_string();
-        rep.env.attestation = "not_performed".to_string();
         rep.metrics.push(Metric {
             name: "big".to_string(),
             has_value: true,

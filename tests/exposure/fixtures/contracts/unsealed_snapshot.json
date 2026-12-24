@@ -12,7 +12,6 @@
       "mode": "unknown",
       "detection": "unverified",
       "asserted_mode": null,
-      "attestation": "not_performed",
       "evidence": []
     },
     "capture": {
@@ -67,12 +66,6 @@
       "pool_stats": {
         "status": "unavailable",
         "reason": "No pool source in this fixture.",
-        "hooks": [],
-        "profile_id": null
-      },
-      "task_context": {
-        "status": "unavailable",
-        "reason": "No task source in this fixture.",
         "hooks": [],
         "profile_id": null
       }
@@ -137,13 +130,9 @@
       "elapsed_ms": "30",
       "admission_closed": true,
       "quiescence_observed": true,
-      "writers_settled": "1",
-      "in_flight_at_close": "0",
-      "late_submits_drained": "0",
       "drained_records": "3",
       "busy_at_drain": false,
-      "counters_valid": true,
-      "open_mappings": "0"
+      "counters_valid": true
     },
     "exposure": {
       "sources": [

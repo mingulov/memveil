@@ -431,14 +431,8 @@ fn bps_percent(bps: i64) -> String {
     out
 }
 
-/// Attestation value with its honesty qualifier, no trailing newline.
-///
-/// The value is recorded capture data: memveil performs no
-/// attestation itself, so every prose rendering says the value
-/// was recorded, not verified. JSON keeps the bare value.
-pub fn attestation_text(value: &str) -> String {
-    format!("{} (recorded, not verified by memveil)", escape_text(value))
-}
+/// Printed under the environment line of every full report.
+pub(super) const NO_ATTESTATION: &str = "MemVeil performs no attestation.";
 
 /// The loss in words: exact, at least so much, or not known.
 fn loss_text(verdict: &Verdict) -> String {
@@ -1454,8 +1448,6 @@ pub fn render_text(rep: &Report, device_filter: &str) -> String {
     out.push_str(&escape_text(&rep.env.mode));
     out.push_str(" detection=");
     out.push_str(&escape_text(&rep.env.detection));
-    out.push_str(" attestation=");
-    out.push_str(&attestation_text(&rep.env.attestation));
     if rep.env.has_asserted_mode {
         out.push_str(" asserted=");
         out.push_str(&escape_text(&rep.env.asserted_mode));
@@ -1463,6 +1455,8 @@ pub fn render_text(rep: &Report, device_filter: &str) -> String {
     out.push_str(&escape_text(&hypervisor_isolation(&rep.env.evidence)));
     out.push_str(" evidence=");
     out.push_str(&rep.env.evidence.len().to_string());
+    out.push_str("\n");
+    out.push_str(NO_ATTESTATION);
     out.push('\n');
     for source in ["kernel.release", "profile.decision", "measurement_scope"] {
         out.push_str("recorded ");
@@ -1741,8 +1735,6 @@ pub fn render_journal_text(
     out.push_str(&escape_text(&rep.env.mode));
     out.push_str(" detection=");
     out.push_str(&escape_text(&rep.env.detection));
-    out.push_str(" attestation=");
-    out.push_str(&attestation_text(&rep.env.attestation));
     if rep.env.has_asserted_mode {
         out.push_str(" asserted=");
         out.push_str(&escape_text(&rep.env.asserted_mode));
@@ -1750,6 +1742,8 @@ pub fn render_journal_text(
     out.push_str(&escape_text(&hypervisor_isolation(&rep.env.evidence)));
     out.push_str(" evidence=");
     out.push_str(&rep.env.evidence.len().to_string());
+    out.push_str("\n");
+    out.push_str(NO_ATTESTATION);
     out.push('\n');
     for source in ["kernel.release", "profile.decision", "measurement_scope"] {
         out.push_str("recorded ");
@@ -2896,7 +2890,6 @@ mod tests {
         };
         rep.env.mode = "unknown".to_string();
         rep.env.detection = "unverified".to_string();
-        rep.env.attestation = "not_performed".to_string();
         rep.devices.push(DeviceEntry {
             device_id: "d9".to_string(),
             name: "eth9".to_string(),
@@ -3469,15 +3462,13 @@ mod tests {
     }
 
     #[test]
-    fn attested_capture_marks_attestation_unverified() {
-        let rep = analyze_fixture("tests/fixtures/reader/attested-external");
-        let doc = render_text(&rep, "");
-        assert!(doc.contains("attestation=external_verified (recorded, not verified by memveil)"));
-        assert!(!doc.contains("attestation=external_verified evidence="));
-        // Machine data keeps the bare recorded value.
-        let json = super::super::json::render_json(&rep, "");
-        assert!(json.contains("\"attestation\": \"external_verified\""));
-        assert!(!json.contains("recorded, not verified"));
+    fn report_says_that_no_attestation_is_done() {
+        let rep = analyze_fixture("tests/fixtures/attempts");
+        let line = "
+MemVeil performs no attestation.
+";
+        assert_eq!(render_text(&rep, "").matches(line).count(), 1);
+        assert!(!super::super::json::render_json(&rep, "").contains("attestation"));
     }
 
     #[test]

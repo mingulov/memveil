@@ -125,27 +125,6 @@ fn journal_channel_parses_without_the_hook() {
     expect_channel_refusal(&outcome, &["conversion-journal"], false);
 }
 
-// case: observe-alone
-#[test]
-fn observe_channel_parses_without_the_hook() {
-    let outcome = resolve_cli_selection(&request(Some("conversion-observe"), None));
-    expect_channel_refusal(&outcome, &["conversion-observe"], false);
-}
-
-// case: journal-pair
-#[test]
-fn journal_pair_parses_without_the_hook() {
-    let outcome = resolve_cli_selection(&request(
-        Some("conversion-journal,conversion-observe"),
-        None,
-    ));
-    expect_channel_refusal(
-        &outcome,
-        &["conversion-journal", "conversion-observe"],
-        false,
-    );
-}
-
 // case: mixed-ordinary-journal
 #[test]
 fn mixed_list_keeps_the_attempt_dependency() {

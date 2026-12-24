@@ -10,7 +10,6 @@
  "environment": {
   "mode": "none",
   "detection": "kernel_reported",
-  "attestation": "not_performed",
   "evidence": []
  },
  "capture": {
@@ -46,7 +45,7 @@
   "commitment": {
    "version": "3",
    "algorithm": "sha256",
-   "sealed_sha256": "335cc2c01d0b31222ef0a2113b3ede0a93e492275fb518ef7d5b945d6b75e56a"
+   "sealed_sha256": "edabf45c5ceee6e8675b4812b3100ec5862f2b2780bcec14299309753c6b78bc"
   }
  },
  "device_catalog": {
@@ -114,11 +113,6 @@
   "pool_stats": {
    "status": "unavailable",
    "reason": "No pool source in this capture.",
-   "hooks": []
-  },
-  "task_context": {
-   "status": "unavailable",
-   "reason": "No task context source in this capture.",
    "hooks": []
   }
  },
@@ -198,15 +192,10 @@
   "elapsed_ms": "108",
   "admission_closed": true,
   "quiescence_observed": false,
-  "writers_settled": "0",
-  "in_flight_at_close": "0",
-  "late_submits_drained": "0",
   "drained_records": "0",
   "drain_completed": true,
-  "submit_after_drain": false,
   "busy_at_drain": false,
-  "counters_valid": true,
-  "open_mappings": "0"
+  "counters_valid": true
  },
  "verdict": {
   "name": "partial_unknown_loss",

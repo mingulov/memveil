@@ -98,7 +98,6 @@ What was asked for:
 
 | Code | Meaning | What to do |
 |---|---|---|
-| `no-record-channel` | the source cannot be recorded | leave it out |
 | `mixed-envelope-unsupported` | these sources cannot record together | record them in separate runs |
 | `unsupported` | `doctor`: the source cannot be recorded as asked | read the reason beside it |
 | `profile` | `doctor`: no profile fits the request | read the reason beside it |

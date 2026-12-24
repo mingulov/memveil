@@ -9,7 +9,6 @@
     "mode": "unknown",
     "detection": "unverified",
     "asserted_mode": null,
-    "attestation": "not_performed",
     "evidence": []
   },
   "device_catalog": {
@@ -23,8 +22,7 @@
     "copy_bytes": {"status": "unavailable", "grade": null, "reason": "No copy source in this fixture."},
     "sync_requests": {"status": "unavailable", "grade": null, "reason": "No sync source in this fixture."},
     "conversion_results": {"status": "unavailable", "grade": null, "reason": "No conversion source in this fixture."},
-    "pool_stats": {"status": "unavailable", "grade": null, "reason": "No pool source in this fixture."},
-    "task_context": {"status": "unavailable", "grade": null, "reason": "No observer context in this fixture."}
+    "pool_stats": {"status": "unavailable", "grade": null, "reason": "No pool source in this fixture."}
   },
   "quality": {
     "detail": {

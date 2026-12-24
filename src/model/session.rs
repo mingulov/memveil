@@ -208,28 +208,16 @@ pub struct StopState {
     pub admission_closed: bool,
     /// True when quiescence was observed.
     pub quiescence_observed: bool,
-    /// Writers settled count.
-    pub writers_settled: u64,
-    /// In-flight submissions at close.
-    pub in_flight_at_close: u64,
-    /// Late submissions drained.
-    pub late_submits_drained: u64,
     /// Records drained.
     pub drained_records: u64,
     /// True when the drain completed.
     pub drain_completed: bool,
-    /// True when a submit landed after the drain.
-    pub submit_after_drain: bool,
     /// True when the drain key was present.
     pub has_drain_completed: bool,
-    /// True when the submit-after-drain key was present.
-    pub has_submit_after_drain: bool,
     /// True when the ring was busy at the drain.
     pub busy_at_drain: bool,
     /// True when counters were sampled.
     pub counters_valid: bool,
-    /// Mappings still open.
-    pub open_mappings: u64,
     /// Checkpoint failures.
     pub checkpoint_failures: u64,
 }
@@ -242,11 +230,9 @@ impl StopState {
             && self.admission_closed
             && self.quiescence_observed
             && (!self.has_drain_completed || self.drain_completed)
-            && !self.submit_after_drain
             && !self.busy_at_drain
             && self.counters_valid
             && self.elapsed_ms <= self.budget_ms
-            && self.in_flight_at_close == self.late_submits_drained
     }
 }
 
@@ -288,8 +274,6 @@ pub struct Session {
     pub asserted_mode: String,
     /// True when the asserted-mode key was present, even as null.
     pub asserted_mode_present: bool,
-    /// Attestation enum.
-    pub env_attestation: String,
     /// Environment evidence records.
     pub evidence: Vec<EvidenceItem>,
     /// Capture mode enum.
@@ -351,8 +335,6 @@ pub struct Session {
     pub cap_conversion_results: Capability,
     /// Pool-statistics capability.
     pub cap_pool_stats: Capability,
-    /// Task-context capability.
-    pub cap_task_context: Capability,
     /// Detail quality channel.
     pub q_detail: Channel,
     /// Aggregate quality channel.
@@ -466,13 +448,6 @@ fn check_asserted_mode(value: &str) -> Result<(), ValidationError> {
         "environment.asserted_mode",
         "bad enum",
     ))
-}
-
-fn check_attestation(value: &str) -> Result<(), ValidationError> {
-    if value == "not_performed" || value == "external_verified" || value == "failed" {
-        return Ok(());
-    }
-    Err(ValidationError::new("environment.attestation", "bad enum"))
 }
 
 fn check_capture_mode(value: &str) -> Result<(), ValidationError> {
@@ -1028,7 +1003,6 @@ fn parse_environment(scan: &mut Scanner, out: &mut Session) -> Result<(), Valida
     let mut has_mode = false;
     let mut has_detection = false;
     let mut has_asserted = false;
-    let mut has_attestation = false;
     let mut has_evidence = false;
     if !object_is_empty(scan, "environment")? {
         loop {
@@ -1066,14 +1040,6 @@ fn parse_environment(scan: &mut Scanner, out: &mut Session) -> Result<(), Valida
                     out.has_asserted_mode = true;
                 }
                 has_asserted = true;
-            } else if key == "attestation" {
-                if has_attestation {
-                    return Err(ValidationError::new("environment.attestation", "duplicate"));
-                }
-                let v = scan.parse_string("environment")?;
-                check_attestation(&v)?;
-                out.env_attestation = v;
-                has_attestation = true;
             } else if key == "evidence" {
                 if has_evidence {
                     return Err(ValidationError::new("environment.evidence", "duplicate"));
@@ -1108,7 +1074,7 @@ fn parse_environment(scan: &mut Scanner, out: &mut Session) -> Result<(), Valida
         }
     }
     scan.end_object("environment")?;
-    if !has_mode || !has_detection || !has_attestation || !has_evidence {
+    if !has_mode || !has_detection || !has_evidence {
         return Err(ValidationError::new("environment", "missing field"));
     }
     Ok(())
@@ -2162,8 +2128,6 @@ fn parse_capabilities(scan: &mut Scanner, out: &mut Session) -> Result<(), Valid
                     parse_capability(scan, "capabilities.conversion_results")?;
             } else if key == "pool_stats" {
                 out.cap_pool_stats = parse_capability(scan, "capabilities.pool_stats")?;
-            } else if key == "task_context" {
-                out.cap_task_context = parse_capability(scan, "capabilities.task_context")?;
             } else {
                 return Err(ValidationError::new("capabilities", "unknown capability"));
             }
@@ -2173,7 +2137,7 @@ fn parse_capabilities(scan: &mut Scanner, out: &mut Session) -> Result<(), Valid
         }
     }
     scan.end_object("capabilities")?;
-    if seen.len() != 7 {
+    if seen.len() != 6 {
         return Err(ValidationError::new("capabilities", "missing field"));
     }
     Ok(())
@@ -2280,13 +2244,9 @@ fn parse_stop(scan: &mut Scanner) -> Result<(StopState, bool), ValidationError> 
     let mut has_elapsed = false;
     let mut has_closed = false;
     let mut has_quiesced = false;
-    let mut has_settled = false;
-    let mut has_in_flight = false;
-    let mut has_late = false;
     let mut has_drained = false;
     let mut has_busy = false;
     let mut has_counters = false;
-    let mut has_open = false;
     if !object_is_empty(scan, "stop")? {
         loop {
             scan.skip_ws();
@@ -2337,27 +2297,6 @@ fn parse_stop(scan: &mut Scanner) -> Result<(StopState, bool), ValidationError> 
                 scan.skip_ws();
                 out.quiescence_observed = scan.parse_bool("stop")?;
                 has_quiesced = true;
-            } else if key == "writers_settled" {
-                if has_settled {
-                    return Err(ValidationError::new("stop.writers_settled", "duplicate"));
-                }
-                out.writers_settled = parse_u64_field(scan, "stop.writers_settled")?;
-                has_settled = true;
-            } else if key == "in_flight_at_close" {
-                if has_in_flight {
-                    return Err(ValidationError::new("stop.in_flight_at_close", "duplicate"));
-                }
-                out.in_flight_at_close = parse_u64_field(scan, "stop.in_flight_at_close")?;
-                has_in_flight = true;
-            } else if key == "late_submits_drained" {
-                if has_late {
-                    return Err(ValidationError::new(
-                        "stop.late_submits_drained",
-                        "duplicate",
-                    ));
-                }
-                out.late_submits_drained = parse_u64_field(scan, "stop.late_submits_drained")?;
-                has_late = true;
             } else if key == "drained_records" {
                 if has_drained {
                     return Err(ValidationError::new("stop.drained_records", "duplicate"));
@@ -2371,13 +2310,6 @@ fn parse_stop(scan: &mut Scanner) -> Result<(StopState, bool), ValidationError> 
                 scan.skip_ws();
                 out.drain_completed = scan.parse_bool("stop")?;
                 out.has_drain_completed = true;
-            } else if key == "submit_after_drain" {
-                if out.has_submit_after_drain {
-                    return Err(ValidationError::new("stop.submit_after_drain", "duplicate"));
-                }
-                scan.skip_ws();
-                out.submit_after_drain = scan.parse_bool("stop")?;
-                out.has_submit_after_drain = true;
             } else if key == "busy_at_drain" {
                 if has_busy {
                     return Err(ValidationError::new("stop.busy_at_drain", "duplicate"));
@@ -2401,12 +2333,6 @@ fn parse_stop(scan: &mut Scanner) -> Result<(StopState, bool), ValidationError> 
                 }
                 out.checkpoint_failures = parse_u64_field(scan, "stop.checkpoint_failures")?;
                 has_checkpoint_failures = true;
-            } else if key == "open_mappings" {
-                if has_open {
-                    return Err(ValidationError::new("stop.open_mappings", "duplicate"));
-                }
-                out.open_mappings = parse_u64_field(scan, "stop.open_mappings")?;
-                has_open = true;
             } else {
                 return Err(ValidationError::new("stop", "unknown stop field"));
             }
@@ -2422,13 +2348,9 @@ fn parse_stop(scan: &mut Scanner) -> Result<(StopState, bool), ValidationError> 
         || !has_elapsed
         || !has_closed
         || !has_quiesced
-        || !has_settled
-        || !has_in_flight
-        || !has_late
         || !has_drained
         || !has_busy
         || !has_counters
-        || !has_open
     {
         return Err(ValidationError::new("stop", "missing field"));
     }
@@ -2903,7 +2825,6 @@ mod tests {
         assert_eq!(s.env_detection, "unverified");
         assert!(s.asserted_mode_present);
         assert!(!s.has_asserted_mode);
-        assert_eq!(s.env_attestation, "not_performed");
         assert!(s.evidence.is_empty());
         assert_eq!(s.capture_mode, "synthetic");
         assert_eq!(s.window_start_ns, 1000000000);
@@ -2950,8 +2871,6 @@ mod tests {
         assert_eq!(s.stop.drained_records, 3);
         assert!(s.stop.has_drain_completed);
         assert!(s.stop.drain_completed);
-        assert!(s.stop.has_submit_after_drain);
-        assert!(!s.stop.submit_after_drain);
         assert!(!s.stop.busy_at_drain);
         assert!(s.stop.counters_valid);
         assert_eq!(s.stop.checkpoint_failures, 0);
@@ -2971,7 +2890,6 @@ mod tests {
         assert!(s.baseline_complete);
         assert!(!s.has_verdict);
         assert!(!s.stop.has_drain_completed);
-        assert!(!s.stop.has_submit_after_drain);
     }
 
     #[test]
@@ -3334,8 +3252,8 @@ mod tests {
     #[test]
     fn capability_membership_is_exact() {
         let unknown = EV012.replace(
-            "    \"task_context\": {",
-            "    \"zzz\": {},\n    \"task_context\": {",
+            "    \"pool_stats\": {",
+            "    \"zzz\": {},\n    \"pool_stats\": {",
         );
         assert_eq!(
             err_of(&unknown),
@@ -3350,7 +3268,7 @@ mod tests {
             ("capabilities".to_string(), "duplicate member".to_string())
         );
         let dropped = EV012.replace(
-            ",\n    \"task_context\": {\n      \"status\": \"unavailable\",\n      \"reason\": \"No observer context in this fixture.\",\n      \"hooks\": [],\n      \"profile_id\": null\n    }",
+            ",\n    \"pool_stats\": {\n      \"status\": \"unavailable\",\n      \"reason\": \"No pool source in this fixture.\",\n      \"hooks\": [],\n      \"profile_id\": null\n    }",
             "",
         );
         assert_eq!(
@@ -3736,16 +3654,6 @@ mod tests {
         assert_eq!(
             err_of(&EV012.replace("\"detection\": \"unverified\"", "\"detection\": \"bogus\"")),
             ("environment.detection".to_string(), "bad enum".to_string())
-        );
-        assert_eq!(
-            err_of(&EV012.replace(
-                "\"attestation\": \"not_performed\"",
-                "\"attestation\": \"bogus\""
-            )),
-            (
-                "environment.attestation".to_string(),
-                "bad enum".to_string()
-            )
         );
         assert_eq!(
             err_of(&EV012.replace(

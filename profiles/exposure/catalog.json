@@ -34,13 +34,6 @@
       "description": "Observed actual CPU bounce copies."
     },
     {
-      "id": "conversion-observe",
-      "kind": "journal",
-      "status": "reserved",
-      "requires_attempt_hook": false,
-      "description": "Reserved conversion-observation channel name; refuses as having no record channel."
-    },
-    {
       "id": "conversion-journal",
       "kind": "journal",
       "status": "implemented",
@@ -107,7 +100,7 @@
   ],
   "capability_composition": {
     "default_unchanged": true,
-    "pure_journal_or_exposure": "A list containing only exposure capabilities and/or conversion-journal and/or conversion-observe does not implicitly require the attempt hook.",
+    "pure_journal_or_exposure": "A list containing only exposure capabilities and/or conversion-journal does not implicitly require the attempt hook.",
     "mixed_with_ordinary": "Any selection containing a legacy ordinary capability keeps the existing attempt dependency.",
     "duplicates": "Duplicates are ignored; the first occurrence wins.",
     "device_filter": "Device filtering cannot hide global conversion or policy evidence; invalid combinations refuse with reason."
@@ -116,10 +109,6 @@
     "conversion-journal": {
       "exit": 3,
       "reason": "Parses; refuses without an admitted profile."
-    },
-    "conversion-observe": {
-      "exit": 3,
-      "reason": "Parses; refuses as having no record channel."
     },
     "planned-exposure": {
       "exit": 3,
@@ -389,7 +378,6 @@
         "unavailable"
       ],
       "atomicity": [
-        "atomic",
         "interval",
         "unknown"
       ],
@@ -410,8 +398,7 @@
         "queue",
         "buffer",
         "channel",
-        "mapping",
-        "heap_object"
+        "mapping"
       ],
       "lifecycle_statuses": [
         "created",
@@ -1594,25 +1581,6 @@
           "oracle": "typed exit-3 judge with the runtime-technology code, no output, no attach, and zero strace watches beside the attempt positive control"
         },
         "note": "An explicit otherwise-matching production selection without runtime evidence refuses at the runtime leg. Standalone and mixed requests refuse before attach or output creation, beside an admitted positive control in the same window."
-      },
-      {
-        "key": "conversion-observe-conversion-observe-ordinary-linux-7.2-refuse-binding",
-        "revision": 1,
-        "id": "conversion-observe-conversion-observe-ordinary-linux-7.2-refuse-binding-r1",
-        "supersedes": null,
-        "capability": "conversion-observe",
-        "source": "conversion-observe",
-        "platform": "ordinary-linux",
-        "kernel": "7.2",
-        "case": "refuse-binding",
-        "expected": {
-          "verdict": "refusal",
-          "code": "profile"
-        },
-        "runner": [
-          "p10-host"
-        ],
-        "note": "Scan-stage refusal; Standalone and mixed requests refuse before attach or output creation, beside an admitted positive control in the same window."
       },
       {
         "key": "attempt-trace-attempt-trace-ordinary-linux-5.15-refuse-binding",

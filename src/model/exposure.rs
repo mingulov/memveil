@@ -111,7 +111,7 @@ pub const POLICY_RESULTS: [&str; 5] = [
 /// Frozen comparison outcomes.
 pub const COMPATIBILITIES: [&str; 3] = ["compatible", "incompatible", "unavailable"];
 /// Frozen sample atomicity labels.
-pub const ATOMICITIES: [&str; 3] = ["atomic", "interval", "unknown"];
+pub const ATOMICITIES: [&str; 2] = ["interval", "unknown"];
 /// Frozen clock domains.
 pub const CLOCK_DOMAINS: [&str; 3] = [
     "guest_monotonic_active",
@@ -136,7 +136,7 @@ pub const ADDRESS_NAMESPACES: [&str; 6] = [
     "not_applicable",
 ];
 /// Frozen object classes.
-pub const OBJECT_CLASSES: [&str; 5] = ["queue", "buffer", "channel", "mapping", "heap_object"];
+pub const OBJECT_CLASSES: [&str; 4] = ["queue", "buffer", "channel", "mapping"];
 /// Frozen lifecycle statuses.
 pub const LIFECYCLE_STATUSES: [&str; 5] = ["created", "live", "released", "quarantined", "unknown"];
 /// Frozen subject classes.
@@ -182,8 +182,6 @@ pub const CAP_ATTEMPT_TRACE: &str = "attempt-trace";
 pub const CAP_MAPPING_LIFECYCLE: &str = "mapping-lifecycle";
 /// Capability id: observed actual CPU bounce copies.
 pub const CAP_COPY_ACTUAL: &str = "copy-actual";
-/// Capability id: reserved conversion-observation channel.
-pub const CAP_CONVERSION_OBSERVE: &str = "conversion-observe";
 /// Capability id: opt-in conversion journal.
 pub const CAP_CONVERSION_JOURNAL: &str = "conversion-journal";
 /// Capability id: planned sharing census.
@@ -203,10 +201,9 @@ pub const CAP_EXPOSURE_CONTEXT: &str = "exposure-context";
 /// Implemented collection channels; the selection stage admits these.
 pub const ORDINARY_CAPABILITIES: [&str; 3] =
     [CAP_ATTEMPT_TRACE, CAP_MAPPING_LIFECYCLE, CAP_COPY_ACTUAL];
-/// Reserved conversion channels; they parse but refuse as channel-less.
-pub const JOURNAL_CAPABILITIES: [&str; 2] = [CAP_CONVERSION_OBSERVE, CAP_CONVERSION_JOURNAL];
-/// Planned exposure channels; they parse and refuse as
-/// channel-less until their collection adapter ships.
+/// Conversion channels.
+pub const JOURNAL_CAPABILITIES: [&str; 1] = [CAP_CONVERSION_JOURNAL];
+/// Exposure channels.
 /// Closed exposure validation adds the reserved
 /// journal-composition feed (see [`EXPOSURE_CAPABILITIES`]).
 pub const PLANNED_CAPABILITIES: [&str; 7] = [
@@ -223,11 +220,10 @@ pub const DEFAULT_CAPABILITY: &str = CAP_ATTEMPT_TRACE;
 /// Every catalog capability: ordinary, conversion, and exposure.
 /// Selector matching spans all three families; closed exposure
 /// validation uses [`EXPOSURE_CAPABILITIES`] instead.
-pub const ALL_CAPABILITIES: [&str; 12] = [
+pub const ALL_CAPABILITIES: [&str; 11] = [
     CAP_ATTEMPT_TRACE,
     CAP_MAPPING_LIFECYCLE,
     CAP_COPY_ACTUAL,
-    CAP_CONVERSION_OBSERVE,
     CAP_CONVERSION_JOURNAL,
     CAP_CENSUS,
     CAP_OBJECT_LIFETIMES,
@@ -312,7 +308,7 @@ pub const SOURCE_REASONS: [&str; 10] = [
 /// Caller class of the block stack facts beside the sampled controls.
 pub const BLOCK_SCANNER: &str = "block-scanner";
 /// Expected-boundary types carried by exposure objects.
-pub const BOUNDARY_TYPES: [&str; 2] = ["revert_boundary", "declared_duration"];
+pub const BOUNDARY_TYPES: [&str; 1] = ["revert_boundary"];
 /// Record quality statuses.
 pub const QUALITY_STATUSES: [&str; 3] = ["complete_for_scope", "partial", "unavailable"];
 /// Channel status vocabulary including not-applicable.
@@ -345,31 +341,9 @@ pub fn is_journal_capability(value: &str) -> bool {
     is_one_of(value, &JOURNAL_CAPABILITIES)
 }
 
-/// True for an exposure-family channel, planned or shipped; pair
-/// with [`is_adapter_shipped`] to tell the two apart.
+/// True for an exposure channel.
 pub fn is_planned_capability(value: &str) -> bool {
     is_one_of(value, &PLANNED_CAPABILITIES)
-}
-
-/// Planned channels whose collection adapter shipped.
-///
-/// Ordinary and journal channels never consult this table:
-/// ordinary always records, journal refuses on its own
-/// channel-less path. Each capability batch flips its id
-/// here when the adapter, admission, and tests land.
-pub const SHIPPED_ADAPTERS: [&str; 7] = [
-    CAP_CENSUS,
-    CAP_MAPPING_INVENTORY,
-    CAP_EXPOSURE_CONTEXT,
-    CAP_OBJECT_LIFETIMES,
-    CAP_DMA_PATHS,
-    CAP_SHARED_BUFFERS,
-    CAP_HOST_INTERFACES,
-];
-
-/// True when the planned channel's collection adapter shipped.
-pub fn is_adapter_shipped(value: &str) -> bool {
-    is_one_of(value, &SHIPPED_ADAPTERS)
 }
 
 /// One raw-list shape failure: machine code plus the offending
@@ -1364,8 +1338,7 @@ mod tests {
         };
         let mut ordinary = Vec::new();
         let mut journal = Vec::new();
-        let mut planned = Vec::new();
-        let mut shipped = Vec::new();
+        let mut exposure = Vec::new();
         for entry in entries {
             let Json::Obj(fields) = entry else {
                 panic!("capability entry is an object");
@@ -1393,46 +1366,22 @@ mod tests {
                     ordinary.push(id);
                 }
                 "journal" => {
-                    let want = if id == CAP_CONVERSION_JOURNAL {
-                        "implemented"
-                    } else {
-                        "reserved"
-                    };
-                    assert_eq!(status, want, "id {id}");
+                    assert_eq!(status, "implemented", "id {id}");
                     journal.push(id);
                 }
-                "exposure" => match status.as_str() {
-                    "implemented" => shipped.push(id),
-                    "planned" => planned.push(id),
-                    other => panic!("exposure catalog status '{other}'"),
-                },
+                "exposure" => {
+                    assert_eq!(status, "implemented", "id {id}");
+                    exposure.push(id);
+                }
                 other => panic!("unknown catalog kind '{other}'"),
             }
         }
         assert_eq!(ordinary, ORDINARY_CAPABILITIES.to_vec());
         assert_eq!(journal, JOURNAL_CAPABILITIES.to_vec());
-        // Statuses track the released product: between
-        // releases the model may run ahead of the
-        // catalog. Every implemented id must have a
-        // shipped adapter, and the implemented plus
-        // planned ids must cover the exposure family
-        // exactly; the release batch restores the exact
-        // status split.
-        for id in &shipped {
-            assert!(
-                SHIPPED_ADAPTERS.contains(&id.as_str()),
-                "implemented without an adapter: {id}"
-            );
-        }
-        let mut have: Vec<&str> = shipped
-            .iter()
-            .map(String::as_str)
-            .chain(planned.iter().map(String::as_str))
-            .collect();
-        have.sort_unstable();
+        exposure.sort_unstable();
         let mut want = PLANNED_CAPABILITIES.to_vec();
         want.sort_unstable();
-        assert_eq!(have, want);
+        assert_eq!(exposure, want);
     }
 
     #[test]

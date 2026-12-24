@@ -43,7 +43,7 @@ Seen in a VM test with a vanilla v6.18 kernel, a QEMU NVMe disk and `swiotlb=for
 
 - `map_result` and `bounce_attempt` outnumber `unmap` and `sync_request` by the number of leaked segments (54592 against 53952 in one run, so 640 leaked).
 - Read maps outnumber `bounce_to_original` copies by the same number.
-- The session's `stop.open_mappings` equals that difference (640).
+- The report's `open_mappings` equals that difference (640).
 - Pool samples show `used_bytes` rising by the leaked bytes (82313216) and never falling, even after the workload has finished.
 - Lifetime metrics in `memveil report`, such as `allocation_byte_microseconds`, grow without bound, because the leaked mappings stay open until the capture ends.
 
@@ -55,7 +55,7 @@ It is a kernel leak, not memveil loss, when all of these hold:
 
 1. `quality.detail` reports loss 0, or a known loss smaller than the gap;
 2. no `hooks silent` or `liveness unverified` suffix appears;
-3. `stop.open_mappings` matches the map/unmap gap;
+3. the report's `open_mappings` matches the map/unmap gap;
 4. pool `used_bytes` stays up after the device goes idle.
 
 If any one fails, treat the gap as capture loss and read the loss reason.

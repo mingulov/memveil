@@ -255,7 +255,6 @@
                   "attempt-trace",
                   "mapping-lifecycle",
                   "copy-actual",
-                  "conversion-observe",
                   "conversion-journal",
                   "census",
                   "object-lifetimes",
@@ -290,8 +289,7 @@
                   "queue",
                   "buffer",
                   "channel",
-                  "mapping",
-                  "heap_object"
+                  "mapping"
                 ],
                 "description": "Obligation rules only; fact selectors refuse this field."
               },

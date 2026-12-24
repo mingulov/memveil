@@ -32,9 +32,6 @@ FORBIDDEN_CLAIMS = (
     "no live `top`", "live summary remains required work",
     "not yet wired", "not wired into the live collector",
 )
-# "attestation" needs a scoped exception: docs may only say it
-# is NOT performed.
-ATT_OK = "attestation\": \"not_performed"
 
 
 def check(name, cond, detail=""):

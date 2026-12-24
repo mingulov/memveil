@@ -243,7 +243,6 @@ fn no_mmio_label_is_zero_only_after_a_whole_sweep() {
 fn existing_policy_and_attestation_do_not_drive_observation_outcomes() {
     let (mut rep, session) = site();
     let observed = project(&rep, &session);
-    rep.env.attestation = "independently-asserted-not-projected".into();
     rep.has_policy_results = true;
     rep.policy_overall = "violates".into();
     assert_eq!(project(&rep, &session), observed);

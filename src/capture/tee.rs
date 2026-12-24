@@ -728,7 +728,6 @@ mod tests {
             product_version: "0.0.0".to_string(),
             env_mode: "unknown".to_string(),
             env_detection: "unverified".to_string(),
-            env_attestation: "not_performed".to_string(),
             capture_mode: "live".to_string(),
             ..Default::default()
         };

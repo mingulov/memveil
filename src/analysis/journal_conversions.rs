@@ -385,7 +385,6 @@ impl JournalAnalyzer {
                 has_asserted_mode: self.session.has_asserted_mode,
                 asserted_mode: self.session.asserted_mode.clone(),
                 asserted_mode_present: self.session.asserted_mode_present,
-                attestation: self.session.env_attestation.clone(),
                 evidence: self.session.evidence.clone(),
             },
             devices: self.session.devices.clone(),
@@ -418,7 +417,6 @@ impl JournalAnalyzer {
             &self.session.cap_conversion_results,
         );
         Self::echo_cap(&mut out, "pool_stats", &self.session.cap_pool_stats);
-        Self::echo_cap(&mut out, "task_context", &self.session.cap_task_context);
         // No counter/detail comparison is performed: counters and
         // detail events are alternative measurements, so the counters
         // leg is vacuously agreed and the verdict ranges over the

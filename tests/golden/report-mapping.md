@@ -10,7 +10,8 @@
 - verdict: complete (loss 0.00%, 1 delivered)
 - window: [1000000000,4000000000)
 - duration: 3.000000000 s (3000000000 ns)
-- environment: mode=unknown detection=unverified attestation=not_performed (recorded, not verified by memveil) evidence=0
+- environment: mode=unknown detection=unverified evidence=0
+- MemVeil performs no attestation.
 - recorded kernel.release: unavailable (no captured provenance)
 - recorded profile.decision: unavailable (no captured provenance)
 - recorded measurement\_scope: unavailable (no captured provenance)
@@ -32,7 +33,6 @@
 | sync\_requests | unavailable | none | No sync source in this fixture. |
 | conversion\_results | unavailable | none | No conversion source in this fixture. |
 | pool\_stats | unavailable | none | No pool source in this fixture. |
-| task\_context | unavailable | none | No observer context in this fixture. |
 
 ## Quality
 

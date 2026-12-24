@@ -45,10 +45,9 @@ use crate::cli::report::{
     unreadable_profiles_fix, write_stderr, write_stderr_trusted,
 };
 use crate::model::exposure::{
-    CAP_ATTEMPT_TRACE, CAP_CENSUS, CAP_CONVERSION_JOURNAL, CAP_CONVERSION_OBSERVE, CAP_COPY_ACTUAL,
-    CAP_DMA_PATHS, CAP_EXPOSURE_CONTEXT, CAP_HOST_INTERFACES, CAP_MAPPING_INVENTORY,
-    CAP_MAPPING_LIFECYCLE, CAP_OBJECT_LIFETIMES, CAP_SHARED_BUFFERS, UNVERIFIED_CELL,
-    is_adapter_shipped, is_planned_capability,
+    CAP_ATTEMPT_TRACE, CAP_CENSUS, CAP_CONVERSION_JOURNAL, CAP_COPY_ACTUAL, CAP_DMA_PATHS,
+    CAP_EXPOSURE_CONTEXT, CAP_HOST_INTERFACES, CAP_MAPPING_INVENTORY, CAP_MAPPING_LIFECYCLE,
+    CAP_OBJECT_LIFETIMES, CAP_SHARED_BUFFERS, UNVERIFIED_CELL, is_planned_capability,
 };
 use crate::model::host::{HOST_PROFILE_NOT_ADMITTED, HostSelection};
 use crate::model::journal::{JOURNAL_PROFILE_NOT_ADMITTED, JournalSelection};
@@ -1117,8 +1116,7 @@ fn doctor_verdict_name(
 
 /// Selection refusal for one parsed request, if any.
 ///
-/// Mirrors record's pre-journal prechecks exactly: unwired
-/// channels refuse `no-record-channel` first, then host
+/// Mirrors record's pre-journal prechecks exactly: host
 /// mixes refuse `mixed-envelope-unsupported`, then
 /// journal-plus-exposure mixes refuse the same code. All
 /// refuse before journal dispatch, manifest access, or
@@ -1126,17 +1124,6 @@ fn doctor_verdict_name(
 /// journal or host inputs. Returns the whole-set refusal;
 /// `None` means the set passes selection.
 fn doctor_selection_refusal(ask: &CapsOut) -> Option<ScanDecision> {
-    if !ask.unwired.is_empty() {
-        return Some(ScanDecision {
-            ok: false,
-            refusal: format!(
-                "capability {} has no record channel",
-                ask.unwired.join(", ")
-            ),
-            refusal_code: "no-record-channel".to_string(),
-            ..Default::default()
-        });
-    }
     if ask.caps.iter().any(|cap| cap == CAP_HOST_INTERFACES) && ask.caps.len() > 1 {
         return Some(ScanDecision {
             ok: false,
@@ -1171,8 +1158,7 @@ fn doctor_selection_refusal(ask: &CapsOut) -> Option<ScanDecision> {
 /// Whole-set decision with journal admission parity.
 ///
 /// Mirrors record's pre-native structure: sets without the
-/// journal, and sets where an unwired channel refuses first,
-/// judge through `decide_record` with record's explicit
+/// journal judge through `decide_record` with record's explicit
 /// profile selector. Journal-plus-exposure mixes refuse as
 /// mixed-envelope-unsupported before admission; otherwise the
 /// journal judges through the one shared passive decision
@@ -1184,7 +1170,7 @@ fn doctor_selection_refusal(ask: &CapsOut) -> Option<ScanDecision> {
 /// selector (see `assess_doctor_inner`), so rows and verdict
 /// agree under an explicit profile. `journal` is `None` when
 /// the request selects no journal channel, or when a
-/// selection refusal skipped dispatch (unwired and mixed
+/// selection refusal skipped dispatch (mixed
 /// sets return before touching it); any other journal
 /// selection without a decision refuses closed (unreachable:
 /// the helper always decides non-refused journal
@@ -1369,10 +1355,7 @@ fn decide_doctor_whole(
             },
         };
     }
-    if !ask.ok
-        || !ask.caps.iter().any(|cap| cap == CAP_CONVERSION_JOURNAL)
-        || !ask.unwired.is_empty()
-    {
+    if !ask.ok || !ask.caps.iter().any(|cap| cap == CAP_CONVERSION_JOURNAL) {
         return apply_lifetimes_runtime(
             apply_buffers_preflight(
                 apply_dma_preflight(
@@ -1486,8 +1469,7 @@ fn decide_doctor_whole(
 /// Passive: no BPF load, no attach. Each of the three
 /// record capabilities runs `decide_record` over its own set for its
 /// display row, and the verdict judges the requested set through one
-/// more call; conversion-observe has no record channel and the
-/// conversion-journal row judges its selection through journal
+/// more call; the conversion-journal row judges its selection through journal
 /// admission (readiness or the frozen refusal codes, never a
 /// blanket unsupported). A failed passive pre-check demotes an
 /// admitted capability to unavailable with that
@@ -1615,9 +1597,7 @@ fn assess_doctor_inner(
         return out;
     }
     // Record parity: selection refusals precede journal
-    // dispatch and manifest access, so every refused set —
-    // unwired requests without the journal included — skips
-    // both. Journal-only record never loads the ordinary
+    // dispatch and manifest access, so every refused set skips both. Journal-only record never loads the ordinary
     // manifest, so journal-only doctor skips it too (no
     // matched ordinary profile is reported). A refused
     // journal skips ordinary manifest access and ordinary
@@ -1774,13 +1754,6 @@ fn assess_doctor_inner(
             id: cap.clone(),
             ..DoctorCap::default()
         };
-        if cap == CAP_CONVERSION_OBSERVE {
-            entry.status = "unsupported".to_string();
-            entry.reason = format!("capability {cap} has no record channel");
-            entry.reason_code = "unsupported".to_string();
-            out.caps.push(entry);
-            continue;
-        }
         if cap == CAP_CONVERSION_JOURNAL {
             // Passive journal admission: the report's one
             // shared dispatch (discovery plus rebound
@@ -1917,19 +1890,6 @@ fn assess_doctor_inner(
                     }
                 }
             }
-            out.caps.push(entry);
-            continue;
-        }
-        // Channel-less rows need no manifest: they render
-        // even when a selection refusal skipped it, exactly
-        // as standalone. Wired rows below stay unjudged then.
-        if is_planned_capability(cap) && !is_adapter_shipped(cap) {
-            entry.status = "unsupported".to_string();
-            entry.reason = format!("capability {cap} has no record channel");
-            // Same code as conversion-observe: the doctor
-            // schema has no channel-less code, and the row
-            // means the same thing (unsupported channel).
-            entry.reason_code = "unsupported".to_string();
             out.caps.push(entry);
             continue;
         }
@@ -3497,8 +3457,7 @@ pub fn run_doctor_os(args: &[OsString]) -> i64 {
 /// Judge every requested capability and return the report.
 pub fn assess_doctor(opts: &DoctorOptions) -> DoctorReport2 {
     // Selection refusals precede journal dispatch, like
-    // record: every refused set — unwired requests without
-    // the journal included — never probes journal inputs
+    // record: every refused set never probes journal inputs
     // (zero evaluations).
     let ask = parse_requested_caps(&opts.capabilities);
     let journal_selected = ask.ok && ask.caps.iter().any(|cap| cap == CAP_CONVERSION_JOURNAL);
@@ -4020,7 +3979,7 @@ mod tests {
                     evidence: Vec::new(),
                 },
                 DoctorCap {
-                    id: "conversion-observe".to_string(),
+                    id: "conversion-journal".to_string(),
                     status: "unsupported".to_string(),
                     reason: "no channel".to_string(),
                     ..DoctorCap::default()
@@ -4044,7 +4003,7 @@ mod tests {
                 .count()
         }
         assert_eq!(blocks(&rep), 2, "{text}");
-        assert!(!text.contains("conversion-observe):"), "{text}");
+        assert!(!text.contains("conversion-journal):"), "{text}");
         // Same code but different remedies must not merge.
         rep.caps[1].remedy = "split why".to_string();
         let text = render_doctor_text2(&rep);
@@ -4566,35 +4525,7 @@ mod tests {
 
     #[test]
     fn exit_journal_admission_protocol() {
-        // Channel-less names answer via exit 3 (unsupported:
-        // no record channel for observe; every planned id
-        // ships, so no unwired name remains); unknown ids
-        // stay a usage error (exit 2). The live-campaign
-        // probe maps 3 to SKIP-with-reason and any other
-        // failure to fail. The journal and the host have
-        // their own admission-wired rows (see below), not
-        // this arm.
-        {
-            let (cap, reason, code) = (
-                "conversion-observe",
-                "capability conversion-observe has no record channel",
-                "unsupported",
-            );
-            let opts = doctor2_opts(
-                fx("ordinary-7.0"),
-                profiles_dir(),
-                cap,
-                &elf("ok.o"),
-                &elf("lc-ok.o"),
-                &elf("cp-ok.o"),
-            );
-            let rep = assess_doctor(&opts);
-            assert_eq!(rep.caps.len(), 1, "{cap}");
-            assert_eq!(rep.caps[0].status, "unsupported", "{cap}");
-            assert_eq!(rep.caps[0].reason, reason, "{cap}");
-            assert_eq!(rep.caps[0].reason_code, code, "{cap}");
-            assert_eq!(run_doctor_opts(&opts), EXIT_UNAVAILABLE, "{cap}");
-        }
+        // Unknown ids are a usage error (exit 2).
         let bad = doctor2_opts(
             fx("ordinary-7.0"),
             profiles_dir(),
@@ -5188,7 +5119,7 @@ mod tests {
 
     #[test]
     fn doctor2_selection_refusals_skip_journal_and_manifest() {
-        // Record parity: `record` rejects unwired channels and
+        // Record parity: `record` rejects
         // journal-plus-exposure mixes before reading journal
         // inputs or the ordinary manifest. Doctor must apply
         // those selection refusals first as well: the verdict
