@@ -18,7 +18,7 @@ use super::attempts::{AttemptAnalyzer, window_label};
 use super::mappings::{MappingLevel, MappingTracker};
 use super::pools::PoolTracker;
 use super::regions::RegionTracker;
-use crate::capture::correlation::rollup_correlation;
+use crate::capture::correlation::{detail_may_be_lost, rollup_correlation};
 use crate::model::event::Event;
 use crate::model::metric::Metric;
 use crate::model::report::Report;
@@ -348,7 +348,9 @@ impl Analyzer {
                 // explains it too. A class without evidence is
                 // never explained.
                 if rep.q_corr_mapping.status != "partial"
-                    || !self.mappings.releases_explain_mapping_claim()
+                    || !self
+                        .mappings
+                        .releases_explain_mapping_claim(detail_may_be_lost(&rep.q_detail))
                 {
                     self.mappings.note_correlation_loss();
                 }
@@ -974,6 +976,32 @@ mod tests {
         a.consume(&lost).unwrap();
         let rep = a.finish(2300000000, false).unwrap();
         assert!(!find(&rep.metrics, "open_mappings").has_value);
+    }
+
+    #[test]
+    fn failed_map_does_not_explain_a_lost_release() {
+        // Every release may be lost: a failure says nothing about
+        // that, whoever made the relation partial.
+        for claim in ["complete_for_scope", "partial"] {
+            for failures in [false, true] {
+                let mut s = split_complete_session();
+                s.q_detail.has_loss_count = false;
+                s.q_corr_mapping.status = claim.to_string();
+                let mut a = Analyzer::new(s);
+                a.consume(&attempt("op1", 1)).unwrap();
+                a.consume(&map("op1", "m1", 1300000000, 2)).unwrap();
+                if failures {
+                    a.consume(&failed_map("op2", 1400000000, 3)).unwrap();
+                }
+                let rep = a.finish(2300000000, false).unwrap();
+                assert_eq!(rep.q_detail.status, "complete_for_scope");
+                assert_eq!(rep.q_corr_mapping.status, "partial");
+                for name in ["live_observed_allocation_bytes", "open_mappings"] {
+                    let row = find(&rep.metrics, name);
+                    assert!(!row.has_value, "{claim} {failures} {name}");
+                }
+            }
+        }
     }
 
     #[test]

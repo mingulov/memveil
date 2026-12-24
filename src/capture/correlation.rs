@@ -1124,6 +1124,11 @@ pub(crate) fn rollup_correlation_reason(
     render_rollup(&statuses, &kept_map, &kept_copy, &kept_sync)
 }
 
+/// True unless the detail channel counted its loss and it is zero.
+pub(crate) fn detail_may_be_lost(detail: &Channel) -> bool {
+    !detail.has_loss_count || detail.loss_count > 0
+}
+
 /// A relation that lacks a kind of record is complete only if nothing
 /// was lost.
 ///
@@ -1134,13 +1139,12 @@ pub(crate) fn empty_relation_under_loss(
     kinds: &[(&str, bool)],
     detail: &Channel,
 ) {
-    let lost = !detail.has_loss_count || detail.loss_count > 0;
     let missing: Vec<&str> = kinds
         .iter()
         .filter(|(_, seen)| !seen)
         .map(|(kind, _)| *kind)
         .collect();
-    if missing.is_empty() || !lost || class.status != "complete_for_scope" {
+    if missing.is_empty() || !detail_may_be_lost(detail) || class.status != "complete_for_scope" {
         return;
     }
     class.status = "partial".to_string();

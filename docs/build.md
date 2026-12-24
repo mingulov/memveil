@@ -25,7 +25,8 @@ RUSTUP_TOOLCHAIN cargo ...`).
   on demand by the suites that use them).
 - `python3` for the packagers, doc generators, and the
   harness runner; `python3-pytest` for the pytest-driven
-  suites.
+  suites. The examples suite needs `python3-pytest` and
+  `python3-jsonschema` 4.18 or later.
 - `readelf` (ELF inspection in tests), `sha256sum`,
   `dpkg-deb`, `rpmbuild`, `rpm2cpio`, and `cpio` for the
   packaging suites; on Fedora the same set comes from

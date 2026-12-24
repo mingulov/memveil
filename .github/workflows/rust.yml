@@ -222,7 +222,8 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            binutils bpftrace bpftool cpio locales python3-pytest \
+            binutils bpftrace bpftool cpio locales \
+            python3-jsonschema python3-pytest \
             python3-yaml rpm rpm2cpio strace
           # readelf (binutils), rpmbuild (rpm), rpm2cpio,
           # cpio, and strace serve the packaging and
