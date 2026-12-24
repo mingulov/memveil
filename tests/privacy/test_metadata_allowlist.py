@@ -187,6 +187,47 @@ def self_check_schema_walker():
     check("schema-walker-finds-nested-name", found == ["comm"], found)
 
 
+# An address or a page of memory in hex, a path, or a mail address.
+PRIVATE_VALUE = re.compile(r"0x[0-9a-f]{6}|\bffff[0-9a-f]{8}|(^|[\s:=(])/[A-Za-z]|@[A-Za-z]")
+
+
+def private_in(doc):
+    """Forbidden names and values in one recorded JSON document."""
+    bad = []
+    def walk(o):
+        if isinstance(o, dict):
+            bad.extend(k for k in o if k in FORBIDDEN_PROPS)
+            for v in o.values():
+                walk(v)
+        elif isinstance(o, list):
+            for v in o:
+                walk(v)
+        elif isinstance(o, str) and PRIVATE_VALUE.search(o):
+            bad.append(o)
+    walk(doc)
+    return bad
+
+
+def audit_recorded_examples():
+    # The shipped examples that were recorded on a real machine.
+    planted = {"a": [{"comm": "x"}, "at 0xffff888100000000", "read /home/me", "me@host"]}
+    check("recorded-example-audit-finds-planted", len(private_in(planted)) == 4,
+          private_in(planted))
+    audited = []
+    for path in sorted(glob.glob(os.path.join(REPO, "examples", "*", "session.json"))):
+        with open(path) as handle:
+            session = json.load(handle)
+        if session["synthetic"]:
+            continue
+        with open(os.path.join(os.path.dirname(path), "events.ndjson")) as handle:
+            docs = [session] + [json.loads(line) for line in handle]
+        name = os.path.basename(os.path.dirname(path))
+        bad = [b for doc in docs for b in private_in(doc)]
+        check("recorded-example-%s" % name, not bad, bad[:5])
+        audited.append(name)
+    check("recorded-examples-present", audited == ["lifecycle-copy", "real-capture"], audited)
+
+
 def audit_flags(flags):
     check("flags-frozen", flags == ALLOWED_FLAGS,
           "extra %s missing %s"
@@ -426,6 +467,7 @@ def main():
     self_check_extractor()
     self_check_flag_audit()
     self_check_schema_walker()
+    audit_recorded_examples()
     schemas = sorted(glob.glob(os.path.join(REPO, "schemas", "*.json")))
     check("schemas-present", len(schemas) >= 5, "%d files" % len(schemas))
     for path in schemas:

@@ -3,9 +3,10 @@
 
 A 60-second capture with three channels
 (`attempt-trace,mapping-lifecycle,copy-actual`), recorded live with
-MemVeil 0.5.0 in a throwaway virtual machine: Fedora kernel 7.3.9,
-booted with `swiotlb=force`, and one emulated NVMe disk. The guest ran
-three bursts of direct disk I/O with pauses between them:
+a development build of MemVeil 0.6.1 in a throwaway virtual machine:
+mainline kernel 7.3.11, booted with `swiotlb=force`, and one emulated NVMe
+disk. The guest ran three bursts of direct disk I/O with pauses between
+them; udev was stopped, because it reads a disk again after each write:
 
 | Workload | Attempts | Copied to bounce | Copied back |
 | --- | ---: | ---: | ---: |
@@ -25,9 +26,12 @@ copies.
 
 ## What the capture can and cannot say
 
-- All 168 mappings were released. They lived between 178,479 ns and
-  1,529,821 ns. The pool was sampled once a second and always read 0
-  bytes in use: every mapping came and went between two samples.
+- All 168 mappings were released. They lived between 286,400 ns and
+  14,910,928 ns. The pool was sampled once a second. 60 of the 61 samples
+  read 0 bytes in use, and one, in the middle of the first burst, read
+  4,096: nearly every mapping came and went between two samples.
+- The peak use of the pool is not measured: this kernel tracks it only
+  with a boot option that was not set.
 - The verdict is partial. Detail loss is 0, but MemVeil could not prove
   that every probe had finished when it detached.
 - Every copy and every sync names the mapping it belongs to, so
@@ -43,9 +47,6 @@ copies.
   61 `pool_sample` and 4 `counter_snapshot`.
 - `session.json` - what was recorded, when, and how complete it is.
   It is sealed: `report` checks the events and the metadata against it.
-
-After the recording, only its format numbers and digests were converted, to
-those of the current MemVeil.
 
 Reviewed before inclusion: device name, byte counts, timestamps, flags
 and kernel fingerprints of a disposable guest. No payloads, raw

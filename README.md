@@ -196,7 +196,7 @@ confidential VM:
 
 The first is a [recording of an ordinary VM](examples/lifecycle-copy/README.md).
 Two samples in a row show 0 bytes of the bounce pool in use, and between them
-the kernel made 182 copies through it: a sample shows one moment, not what
+the kernel made 190 copies through it: a sample shows one moment, not what
 happened between two. The second is a **synthetic** TDX trace, in which a request
 to make memory private again fails with `-5`.
 

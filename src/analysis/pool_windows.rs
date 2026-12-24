@@ -394,6 +394,7 @@ mod tests {
         assert_eq!(rows[0].late_records, 1);
         assert_eq!(rows[0].right.unwrap().timestamp, 20);
         assert_eq!(rows[0].endpoints_status(), "equal-used-and-capacity");
+        assert_eq!(rows[0].hiwater_status(), "equal");
         assert_eq!(rows[1].copy.inbound, 8);
         assert_eq!(rows[1].late_records, 0);
         assert_eq!(rows[2].copy.outbound, 2);

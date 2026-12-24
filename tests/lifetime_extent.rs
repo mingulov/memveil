@@ -29,7 +29,7 @@ fn extent_time_completed_total_is_exact_and_opt_in() {
     assert!(out.contains(
         r#""name": "mapping_extent_time_qualified_pairs", "value": "168", "unit": "count""#
     ));
-    assert!(out.contains("342292594688 byte-ns total"));
+    assert!(out.contains("981445324800 byte-ns total"));
     assert!(out.contains("0 byte-ns from 0 pair(s) at or above 1000000000 ns"));
     assert!(out.contains(
         "168 qualified pair(s), 0 unqualified completed pair(s), 0 unresolved observed birth(s)"
