@@ -116,8 +116,7 @@ def main():
           "detail: complete_for_scope loss=0" in proc.stdout)
     for row in ("successful_allocations = unavailable",
                 "copy_original_to_bounce_bytes = unavailable",
-                "conversion_request_bytes = unavailable",
-                "known_shared_region_bytes = unavailable"):
+                "conversion_request_bytes = unavailable"):
         check("text-%s" % row.split(" ")[0], row in proc.stdout)
     check("text-verdict", "verdict: complete" in proc.stdout)
 

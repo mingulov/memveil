@@ -1952,91 +1952,6 @@ fn sync_request_valid(data: &[(String, JsonValue)]) -> bool {
     true
 }
 
-/// True when a transition-result payload keeps its schema shape.
-fn transition_result_valid(data: &[(String, JsonValue)]) -> bool {
-    const REQUIRED: [&str; 6] = [
-        "region_id",
-        "requested_state",
-        "success",
-        "return_code",
-        "offset",
-        "length",
-    ];
-    const ALLOWED: [&str; 9] = [
-        "region_id",
-        "requested_state",
-        "success",
-        "return_code",
-        "offset",
-        "length",
-        "address_space",
-        "resolution",
-        "generation",
-    ];
-    if !shaped_keys(data, &REQUIRED, &ALLOWED) {
-        return false;
-    }
-    let Some(region) = find_field(data, "region_id") else {
-        return false;
-    };
-    if !is_opaque_value(region) {
-        return false;
-    }
-    let Some(state) = find_field(data, "requested_state") else {
-        return false;
-    };
-    if !matches!(state, JsonValue::Str(text) if text == "shared" || text == "private") {
-        return false;
-    }
-    if !matches!(find_field(data, "success"), Some(JsonValue::Bool(_))) {
-        return false;
-    }
-    let Some(native) = find_field(data, "return_code") else {
-        return false;
-    };
-    if !is_null_or(native, is_bare_int_value) {
-        return false;
-    }
-    let Some(offset) = find_field(data, "offset") else {
-        return false;
-    };
-    if !is_u64_value(offset) {
-        return false;
-    }
-    let Some(length) = find_field(data, "length") else {
-        return false;
-    };
-    if !is_u64_value(length) {
-        return false;
-    }
-    if let Some(space) = find_field(data, "address_space")
-        && !matches!(space, JsonValue::Str(text)
-            if text == "guest_physical"
-                || text == "kernel_virtual"
-                || text == "iova"
-                || text == "identity_only")
-    {
-        return false;
-    }
-    if let Some(resolution) = find_field(data, "resolution")
-        && !matches!(resolution, JsonValue::Str(text) if text == "resolved" || text == "unresolved")
-    {
-        return false;
-    }
-    if let Some(value) = find_field(data, "generation") {
-        let JsonValue::Num(text) = value else {
-            return false;
-        };
-        let Ok(number) = text.parse::<i64>() else {
-            return false;
-        };
-        if number < 1 {
-            return false;
-        }
-    }
-    true
-}
-
 /// True when a pool-sample payload keeps its schema shape.
 fn pool_sample_valid(data: &[(String, JsonValue)]) -> bool {
     const REQUIRED: [&str; 4] = ["pool_id", "used_bytes", "capacity_bytes", "unit"];
@@ -2217,21 +2132,11 @@ fn legacy_payload_valid(
     devices: &HashSet<String>,
 ) -> bool {
     match kind {
-        "marker" => {
-            if !exact_keys(data, &["text"]) {
-                return false;
-            }
-            let Some(JsonValue::Str(annotation)) = find_field(data, "text") else {
-                return false;
-            };
-            is_sized_text(annotation, 256)
-        }
         "bounce_attempt" => bounce_payload_valid(data, devices),
         "map_result" => map_result_valid(data, line_version),
         "unmap" => unmap_valid(data),
         "copy" => copy_valid(data, source),
         "sync_request" => sync_request_valid(data),
-        "transition_result" => transition_result_valid(data),
         "pool_sample" => pool_sample_valid(data),
         "gap" => gap_valid(data),
         "counter_snapshot" => counter_snapshot_valid(data, devices),
@@ -4522,9 +4427,9 @@ mod tests {
     #[test]
     fn legacy_envelope_has_no_canonical_order() {
         let line = "{\"schema_version\":\"0.3.0\",\"session_id\":\"s\",\"seq\":\"0\",\
-            \"ts_ns\":\"1\",\"kind\":\"marker\",\"source\":{\"hook\":\"h\",\"backend\":\"b\",\
+            \"ts_ns\":\"1\",\"kind\":\"gap\",\"source\":{\"hook\":\"h\",\"backend\":\"b\",\
             \"profile_id\":\"p\",\"measurement\":\"observed\",\"correlation\":\"direct\"},\
-            \"data\":{\"text\":\"note\"}}";
+            \"data\":{}}";
         let err = normalize_record(line).unwrap_err();
         assert_eq!(err.what, "kind");
     }
@@ -4533,7 +4438,7 @@ mod tests {
     fn seal_parses_empty_and_extension_forms() {
         let kinds = "\"bounce_attempt\":\"0\",\"map_result\":\"0\",\"unmap\":\"0\",\"copy\":\"0\",\
             \"sync_request\":\"0\",\"transition_result\":\"0\",\"pool_sample\":\"0\",\"gap\":\"0\",\
-            \"marker\":\"0\",\"counter_snapshot\":\"0\"";
+            \"counter_snapshot\":\"0\"";
         let empty = format!(
             "{{\"algorithm\":\"sha256\",\"events_bytes\":\"0\",\"line_count\":\"0\",\
             \"first_seq\":null,\"last_seq\":null,\"events_sha256\":\"{EMPTY_SHA256}\",\
@@ -4549,8 +4454,8 @@ mod tests {
             "0".repeat(64)
         );
         let seal = parse_integrity_seal(&extended).unwrap();
-        assert_eq!(seal.kinds.len(), 11);
-        let kinds2 = kinds.replacen("\"marker\":\"0\"", "\"marker\":\"1\"", 1);
+        assert_eq!(seal.kinds.len(), 10);
+        let kinds2 = kinds.replacen("\"gap\":\"0\"", "\"gap\":\"1\"", 1);
         let legacy = format!(
             "{{\"algorithm\":\"sha256\",\"events_bytes\":\"10\",\"line_count\":\"1\",\
             \"first_seq\":\"0\",\"last_seq\":\"0\",\"events_sha256\":\"{}\",\
@@ -4558,8 +4463,8 @@ mod tests {
             "0".repeat(64)
         );
         let seal = parse_integrity_seal(&legacy).unwrap();
-        assert_eq!(seal.kinds.len(), 10);
-        let bogus = legacy.replacen("\"gap\":\"0\"", "\"gap\":\"0\",\"bogus\":\"0\"", 1);
+        assert_eq!(seal.kinds.len(), 9);
+        let bogus = legacy.replacen("\"gap\":\"1\"", "\"gap\":\"1\",\"bogus\":\"0\"", 1);
         assert!(parse_integrity_seal(&bogus).is_err());
     }
 
@@ -4762,9 +4667,9 @@ mod tests {
         .unwrap()
     }
 
-    /// One canonical marker line; `None` drops the payload entirely.
-    fn marker_line(seq: u64, data: Option<FieldValue<'_>>) -> String {
-        legacy_line(seq, "marker", Some(1_300_000_000), probe_source(), data)
+    /// One canonical gap line; `None` drops the payload entirely.
+    fn gap_line(seq: u64, data: Option<FieldValue<'_>>) -> String {
+        legacy_line(seq, "gap", Some(1_300_000_000), probe_source(), data)
     }
 
     /// One canonical legacy line; `None` timestamp or payload drops it.
@@ -4880,18 +4785,6 @@ mod tests {
         ])
     }
 
-    /// One valid transition-result payload: a shared conversion.
-    fn transition_payload() -> FieldValue<'static> {
-        FieldValue::Object(vec![
-            ("region_id", FieldValue::Text("r-1")),
-            ("requested_state", FieldValue::Text("shared")),
-            ("success", FieldValue::Bool(true)),
-            ("return_code", FieldValue::Int(0)),
-            ("offset", FieldValue::UInt(0)),
-            ("length", FieldValue::UInt(4096)),
-        ])
-    }
-
     /// One valid pool-sample payload: a byte-unit reading.
     fn pool_payload() -> FieldValue<'static> {
         FieldValue::Object(vec![
@@ -4904,10 +4797,14 @@ mod tests {
 
     /// One valid gap payload: a measured detail loss.
     fn gap_payload() -> FieldValue<'static> {
+        gap_with_reason("ring full")
+    }
+
+    fn gap_with_reason(reason: &str) -> FieldValue<'_> {
         FieldValue::Object(vec![
             ("channel", FieldValue::Text("detail")),
             ("lost_count", FieldValue::UInt(3)),
-            ("reason", FieldValue::Text("ring full")),
+            ("reason", FieldValue::Text(reason)),
             ("window_start_ns", FieldValue::UInt(100)),
             ("window_end_ns", FieldValue::UInt(200)),
         ])
@@ -4949,8 +4846,8 @@ mod tests {
     /// Each line renders through the canonical encoder and the seal
     /// commits to the literal bytes, so only the shape gates can
     /// refuse: any other refusal would be a builder bug.
-    fn sealed_lines_snapshot(lines: &[String], facts: u64, markers: u64) -> String {
-        sealed_counted_snapshot(lines, facts, markers, 0)
+    fn sealed_lines_snapshot(lines: &[String], facts: u64, gaps: u64) -> String {
+        sealed_counted_snapshot(lines, facts, gaps, 0)
     }
 
     /// One sealed snapshot with explicit coverage rows.
@@ -4960,10 +4857,10 @@ mod tests {
     fn sealed_lines_snapshot_with_rows(
         lines: &[String],
         facts: u64,
-        markers: u64,
+        gaps: u64,
         rows: &str,
     ) -> String {
-        sealed_counted_snapshot_with_rows(lines, facts, markers, 0, rows)
+        sealed_counted_snapshot_with_rows(lines, facts, gaps, 0, rows)
     }
 
     /// One coverage row binding a source and profile over the probe window.
@@ -4980,15 +4877,15 @@ mod tests {
     }
 
     /// One sealed snapshot with an explicit bounce-attempt count.
-    fn sealed_counted_snapshot(lines: &[String], facts: u64, markers: u64, bounces: u64) -> String {
-        sealed_counted_snapshot_with_rows(lines, facts, markers, bounces, &default_coverage_rows())
+    fn sealed_counted_snapshot(lines: &[String], facts: u64, gaps: u64, bounces: u64) -> String {
+        sealed_counted_snapshot_with_rows(lines, facts, gaps, bounces, &default_coverage_rows())
     }
 
     /// One sealed snapshot with explicit counts and coverage rows.
     fn sealed_counted_snapshot_with_rows(
         lines: &[String],
         facts: u64,
-        markers: u64,
+        gaps: u64,
         bounces: u64,
         rows: &str,
     ) -> String {
@@ -5008,8 +4905,8 @@ mod tests {
         let count = lines.len() as u64;
         let kinds = format!(
             "\"bounce_attempt\":\"{bounces}\",\"map_result\":\"0\",\"unmap\":\"0\",\"copy\":\"0\",\
-            \"sync_request\":\"0\",\"transition_result\":\"0\",\"pool_sample\":\"0\",\"gap\":\"0\",\
-            \"marker\":\"{markers}\",\"counter_snapshot\":\"0\",\"exposure_fact\":\"{facts}\""
+            \"sync_request\":\"0\",\"transition_result\":\"0\",\"pool_sample\":\"0\",\"gap\":\"{gaps}\",\
+            \"counter_snapshot\":\"0\",\"exposure_fact\":\"{facts}\""
         );
         let integrity = format!(
             "{{\"algorithm\":\"sha256\",\"events_bytes\":\"{bytes}\",\"line_count\":\"{count}\",\
@@ -5325,7 +5222,7 @@ mod tests {
         assert!(verified.verified());
         assert_eq!(verified.lines(), events.lines().count() as u64);
 
-        // Same records and a syntactically valid but changed marker are
+        // Same records and a syntactically valid but changed gap are
         // invalid, not a downgrade to event-only verification.
         session.workload_boundary.as_mut().unwrap().active_end_ns -= 1;
         let tampered = encode_session(&session).unwrap();
@@ -5566,7 +5463,7 @@ mod tests {
     #[test]
     fn counter_snapshot_uses_baseline_floor() {
         // Window [1e9, 4e9) with a baseline cut at 999999999: a
-        // counter at the cut verifies, a marker there does not,
+        // counter at the cut verifies, a gap there does not,
         // and without the cut neither does. The seal covers
         // lines only, so the cut splices into the session.
         let shift = |line: String| line.replacen("1300000000", "999999999", 1);
@@ -5578,13 +5475,7 @@ mod tests {
             counter_payload(),
             None,
         ));
-        let marker = shift(marker_line(
-            0,
-            Some(FieldValue::Object(vec![(
-                "text",
-                FieldValue::Text("census sealed"),
-            )])),
-        ));
+        let gap = shift(gap_line(0, Some(gap_payload())));
         let with_cut = |snapshot: String| {
             snapshot.replacen(
                 r#""start_ns":"1000000000""#,
@@ -5595,9 +5486,9 @@ mod tests {
         let snap = sealed_kind_snapshot(std::slice::from_ref(&counter), &[("counter_snapshot", 1)]);
         let report = verify_committed(&with_cut(snap)).expect("parses");
         assert!(report.verified, "counter at baseline cut verifies");
-        let snap = sealed_kind_snapshot(std::slice::from_ref(&marker), &[("marker", 1)]);
+        let snap = sealed_kind_snapshot(std::slice::from_ref(&gap), &[("gap", 1)]);
         let report = verify_committed(&with_cut(snap)).expect("parses");
-        assert!(!report.verified, "marker below start cannot verify");
+        assert!(!report.verified, "gap below start cannot verify");
         let snap = sealed_kind_snapshot(std::slice::from_ref(&counter), &[("counter_snapshot", 1)]);
         let report = verify_committed(&snap).expect("parses");
         assert!(!report.verified, "counter below start needs the cut");
@@ -5611,7 +5502,7 @@ mod tests {
         let strange = line
             .replacen("\"exposure_fact\"", "\"frobnicate\"", 1)
             .replacen("\"seq\":\"0\"", "\"seq\":\"5\"", 1);
-        // Commit a marker count so the kind sum holds; the
+        // Commit a gap count so the kind sum holds; the
         // line itself keeps its unknown kind.
         let snapshot = sealed_lines_snapshot(std::slice::from_ref(&strange), 0, 1);
         let report = verify_committed(&snapshot).expect("parses");
@@ -5782,47 +5673,41 @@ mod tests {
 
     #[test]
     fn seal_refuses_malformed_non_fact_lines() {
-        let marker = FieldValue::Object(vec![("text", FieldValue::Text("census sealed"))]);
+        let gap = gap_payload();
         let control = vec![
             fact_line(0, default_fact_data("inventory", "guest_monotonic_active")),
-            marker_line(1, Some(marker)),
+            gap_line(1, Some(gap)),
         ];
         let report =
             verify_committed(&sealed_lines_snapshot(&control, 1, 1)).expect("control parses");
-        assert!(report.verified, "valid marker must verify");
+        assert!(report.verified, "valid gap must verify");
 
-        let overlong = "x".repeat(257);
+        let overlong = "x".repeat(513);
         let payloads: Vec<(&str, Option<FieldValue>)> = vec![
             ("missing payload", None),
             ("mistyped payload", Some(FieldValue::Text("nope"))),
             ("keyless payload", Some(FieldValue::Object(vec![]))),
-            (
-                "empty annotation",
-                Some(FieldValue::Object(vec![("text", FieldValue::Text(""))])),
-            ),
-            (
-                "overlong annotation",
-                Some(FieldValue::Object(vec![(
-                    "text",
-                    FieldValue::Text(&overlong),
-                )])),
-            ),
+            ("empty reason", Some(gap_with_reason(""))),
+            ("overlong reason", Some(gap_with_reason(&overlong))),
             (
                 "extra payload key",
-                Some(FieldValue::Object(vec![
-                    ("text", FieldValue::Text("census sealed")),
-                    ("extra", FieldValue::Text("nope")),
-                ])),
+                Some(match gap_payload() {
+                    FieldValue::Object(mut keys) => {
+                        keys.push(("extra", FieldValue::Text("nope")));
+                        FieldValue::Object(keys)
+                    }
+                    other => other,
+                }),
             ),
         ];
         for (name, payload) in payloads {
             let lines = vec![
                 fact_line(0, default_fact_data("inventory", "guest_monotonic_active")),
-                marker_line(1, payload),
+                gap_line(1, payload),
             ];
             let report =
                 verify_committed(&sealed_lines_snapshot(&lines, 1, 1)).expect("tainted parses");
-            assert!(!report.verified, "marker with {name} cannot verify");
+            assert!(!report.verified, "gap with {name} cannot verify");
         }
     }
 
@@ -5886,22 +5771,18 @@ mod tests {
                 !report.verified,
                 "fact with {measurement}/{correlation} cannot verify"
             );
-            let marker = legacy_line(
+            let gap = legacy_line(
                 0,
-                "marker",
+                "gap",
                 Some(1_300_000_000),
                 probe_source_with(measurement, correlation),
-                Some(FieldValue::Object(vec![(
-                    "text",
-                    FieldValue::Text("census sealed"),
-                )])),
+                Some(gap_payload()),
             );
-            let report =
-                verify_committed(&sealed_lines_snapshot(std::slice::from_ref(&marker), 0, 1))
-                    .expect("tainted parses");
+            let report = verify_committed(&sealed_lines_snapshot(std::slice::from_ref(&gap), 0, 1))
+                .expect("tainted parses");
             assert!(
                 !report.verified,
-                "marker with {measurement}/{correlation} cannot verify"
+                "gap with {measurement}/{correlation} cannot verify"
             );
         }
     }
@@ -5928,24 +5809,18 @@ mod tests {
 
     #[test]
     fn seal_refuses_non_fact_envelope_breaks() {
-        let marker = FieldValue::Object(vec![("text", FieldValue::Text("census sealed"))]);
+        let gap = gap_payload();
         // A missing timestamp refuses.
         let lines = vec![
             fact_line(0, default_fact_data("inventory", "guest_monotonic_active")),
-            legacy_line(1, "marker", None, probe_source(), Some(marker.clone())),
+            legacy_line(1, "gap", None, probe_source(), Some(gap.clone())),
         ];
         let report =
             verify_committed(&sealed_lines_snapshot(&lines, 1, 1)).expect("tainted parses");
-        assert!(!report.verified, "marker without ts_ns cannot verify");
+        assert!(!report.verified, "gap without ts_ns cannot verify");
         // A non-canonical timestamp refuses.
-        let mistimed = legacy_line(
-            1,
-            "marker",
-            Some(1_300_000_000),
-            probe_source(),
-            Some(marker),
-        )
-        .replacen("\"ts_ns\":\"1300000000\"", "\"ts_ns\":\"01\"", 1);
+        let mistimed = legacy_line(1, "gap", Some(1_300_000_000), probe_source(), Some(gap))
+            .replacen("\"ts_ns\":\"1300000000\"", "\"ts_ns\":\"01\"", 1);
         let lines = vec![
             fact_line(0, default_fact_data("inventory", "guest_monotonic_active")),
             mistimed,
@@ -5954,16 +5829,12 @@ mod tests {
             verify_committed(&sealed_lines_snapshot(&lines, 1, 1)).expect("tainted parses");
         assert!(
             !report.verified,
-            "marker with non-canonical ts_ns cannot verify"
+            "gap with non-canonical ts_ns cannot verify"
         );
         // A foreign schema version refuses.
         let lines = vec![
             fact_line(0, default_fact_data("inventory", "guest_monotonic_active")),
-            marker_line(
-                1,
-                Some(FieldValue::Object(vec![("text", FieldValue::Text("x"))])),
-            )
-            .replacen(
+            gap_line(1, Some(gap_payload())).replacen(
                 "\"schema_version\":\"0.3.0\"",
                 "\"schema_version\":\"0.1.2\"",
                 1,
@@ -5971,10 +5842,7 @@ mod tests {
         ];
         let report =
             verify_committed(&sealed_lines_snapshot(&lines, 1, 1)).expect("tainted parses");
-        assert!(
-            !report.verified,
-            "marker with a foreign version cannot verify"
-        );
+        assert!(!report.verified, "gap with a foreign version cannot verify");
         // An unknown kind refuses.
         let lines = vec![
             fact_line(0, default_fact_data("inventory", "guest_monotonic_active")),
@@ -5983,10 +5851,7 @@ mod tests {
                 "frobnicate",
                 Some(1_300_000_000),
                 probe_source(),
-                Some(FieldValue::Object(vec![(
-                    "text",
-                    FieldValue::Text("census sealed"),
-                )])),
+                Some(gap_payload()),
             ),
         ];
         let report =
@@ -6102,15 +5967,8 @@ mod tests {
         let refused = verify_committed(&legacy).expect_err("fact under legacy contract");
         assert_eq!(refused.what, "capture.integrity.kinds");
         // A 0.3.0 line verifies nowhere under a legacy contract.
-        let marker = versioned_line(
-            0,
-            "0.3.0",
-            "marker",
-            probe_source(),
-            FieldValue::Object(vec![("text", FieldValue::Text("x"))]),
-            None,
-        );
-        let legacy = sealed_legacy_snapshot(std::slice::from_ref(&marker), &[("marker", 1)]);
+        let gap = versioned_line(0, "0.3.0", "gap", probe_source(), gap_payload(), None);
+        let legacy = sealed_legacy_snapshot(std::slice::from_ref(&gap), &[("gap", 1)]);
         let report = verify_committed(&legacy).expect("tainted parses");
         assert!(
             !report.verified,
@@ -6120,17 +5978,14 @@ mod tests {
 
     #[test]
     fn seal_validates_all_legacy_payloads() {
-        let marker_text = || FieldValue::Object(vec![("text", FieldValue::Text("census sealed"))]);
         let cases: Vec<(&'static str, FieldValue<'static>)> = vec![
             ("bounce_attempt", bounce_payload()),
             ("map_result", map_payload()),
             ("unmap", unmap_payload()),
             ("copy", copy_payload()),
             ("sync_request", sync_payload()),
-            ("transition_result", transition_payload()),
             ("pool_sample", pool_payload()),
             ("gap", gap_payload()),
-            ("marker", marker_text()),
             ("counter_snapshot", counter_payload()),
         ];
         for (kind, payload) in cases {
@@ -6148,13 +6003,9 @@ mod tests {
 
     #[test]
     fn seal_bounds_legacy_return_codes_to_i64() {
-        for kind in ["map_result", "transition_result"] {
+        for kind in ["map_result"] {
             for bound in [i64::MAX, i64::MIN] {
-                let payload = if kind == "map_result" {
-                    map_payload()
-                } else {
-                    transition_payload()
-                };
+                let payload = map_payload();
                 let line = versioned_line(0, "0.3.0", kind, probe_source(), payload, None)
                     .replacen("\"return_code\":0", &format!("\"return_code\":{bound}"), 1);
                 let snapshot = sealed_kind_snapshot(std::slice::from_ref(&line), &[(kind, 1)]);
@@ -6162,11 +6013,7 @@ mod tests {
                 assert!(report.verified, "{kind} return_code {bound} must verify");
             }
             for overflow in ["9223372036854775808", "-9223372036854775809"] {
-                let payload = if kind == "map_result" {
-                    map_payload()
-                } else {
-                    transition_payload()
-                };
+                let payload = map_payload();
                 let line = versioned_line(0, "0.3.0", kind, probe_source(), payload, None)
                     .replacen(
                         "\"return_code\":0",
@@ -6198,9 +6045,9 @@ mod tests {
 
     /// One sealed probe snapshot carrying the given raw sources array.
     fn snapshot_with_sources(sources: &str) -> String {
-        let marker = FieldValue::Object(vec![("text", FieldValue::Text("census sealed"))]);
-        let line = marker_line(0, Some(marker));
-        let snapshot = sealed_kind_snapshot(std::slice::from_ref(&line), &[("marker", 1)]);
+        let gap = gap_payload();
+        let line = gap_line(0, Some(gap));
+        let snapshot = sealed_kind_snapshot(std::slice::from_ref(&line), &[("gap", 1)]);
         snapshot.replacen(
             "\"capture\":{",
             &format!("\"exposure\":{{\"sources\":[{sources}]}},\"capture\":{{"),
@@ -6650,26 +6497,6 @@ mod tests {
             ("offset", FieldValue::UInt(128)),
             ("length", FieldValue::UInt(512)),
         ]);
-        let resolved = FieldValue::Object(vec![
-            ("region_id", FieldValue::Text("r-1")),
-            ("requested_state", FieldValue::Text("private")),
-            ("success", FieldValue::Bool(false)),
-            ("return_code", FieldValue::Null),
-            ("offset", FieldValue::UInt(0)),
-            ("length", FieldValue::UInt(4096)),
-            ("address_space", FieldValue::Text("iova")),
-            ("resolution", FieldValue::Text("unresolved")),
-            ("generation", FieldValue::Int(2)),
-        ]);
-        let zero_generation = FieldValue::Object(vec![
-            ("region_id", FieldValue::Text("r-1")),
-            ("requested_state", FieldValue::Text("shared")),
-            ("success", FieldValue::Bool(true)),
-            ("return_code", FieldValue::Int(0)),
-            ("offset", FieldValue::UInt(0)),
-            ("length", FieldValue::UInt(4096)),
-            ("generation", FieldValue::Int(0)),
-        ]);
         let unknown_pool = FieldValue::Object(vec![
             ("pool_id", FieldValue::Text("swiotlb")),
             ("used_bytes", FieldValue::Null),
@@ -6801,20 +6628,6 @@ mod tests {
                 "unknown sync offset valued",
                 "sync_request",
                 unknown_with_offset,
-                probe_source(),
-                false,
-            ),
-            (
-                "resolved transition",
-                "transition_result",
-                resolved,
-                probe_source(),
-                true,
-            ),
-            (
-                "zero transition generation",
-                "transition_result",
-                zero_generation,
                 probe_source(),
                 false,
             ),
@@ -6979,20 +6792,13 @@ mod tests {
             ))
             .expect("probe parses");
             assert_eq!(report.verified, expect, "fact with {name}");
-            let marker = versioned_line(
-                0,
-                "0.3.0",
-                "marker",
-                source,
-                FieldValue::Object(vec![("text", FieldValue::Text("census sealed"))]),
-                None,
-            );
+            let gap = versioned_line(0, "0.3.0", "gap", source, gap_payload(), None);
             let report = verify_committed(&sealed_kind_snapshot(
-                std::slice::from_ref(&marker),
-                &[("marker", 1)],
+                std::slice::from_ref(&gap),
+                &[("gap", 1)],
             ))
             .expect("probe parses");
-            assert_eq!(report.verified, expect, "marker with {name}");
+            assert_eq!(report.verified, expect, "gap with {name}");
         }
     }
 

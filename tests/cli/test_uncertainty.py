@@ -111,24 +111,6 @@ class Uncertainty(unittest.TestCase):
         r = self.report(0)
         self.assertTrue(any(f['code'] == 'POOL_PRESSURE' for f in r['findings']))
 
-    def test_region_loss(self):
-        for state in ('shared', 'private'):
-            with self.subTest(state=state):
-                self.load('regions/region-union')
-                self.events = self.events[:2]
-                self.events[-1]['data']['requested_state'] = state
-                self.events.append(self.gap('detail', self.events[-1]))
-                r = self.report()
-                for name in ('known_shared_region_bytes', 'known_private_region_bytes', 'unknown_region_bytes'):
-                    self.assertIsNone(self.metric(r, name)['value'])
-                self.assertEqual(self.metric(r, 'conversion_requests')['value'], '1')
-
-    def test_region_producer_loss(self):
-        self.load('regions/region-union')
-        self.quality('detail')
-        r = self.report()
-        self.assertIsNone(self.metric(r, 'known_shared_region_bytes')['value'])
-
     def test_estimated_copy_rejected(self):
         for strength in ('estimated', 'derived'):
             for mixed in (False, True):
@@ -237,7 +219,7 @@ class Uncertainty(unittest.TestCase):
 
     def diagnostic_capture(self, devices, triggers=True, pools=('p1',)):
         cap = Path(tempfile.mkdtemp(dir=self.tmp.name))
-        session = json.loads((ROOT / 'tests/fixtures/regions/region-union/session.json').read_text())
+        session = json.loads((ROOT / 'tests/fixtures/regions/late-attach/session.json').read_text())
         session['session_id'] = cap.name
         session['capture']['window'] = {'start_ns': '1000000000', 'end_ns': '2000000000'}
         session['device_catalog']['devices'] = [
@@ -273,11 +255,6 @@ class Uncertainty(unittest.TestCase):
                 'mapping_id': 'm1', 'return_code': None,
                 'mapped_bytes': '4096', 'wire_generation': None,
                 'wire_identity': None}, 'unpaired')
-            event('transition_result', {
-                'region_id': 'r1', 'requested_state': 'shared',
-                'success': False, 'return_code': -5, 'offset': '0',
-                'length': '8192', 'address_space': 'guest_physical',
-                'resolution': 'resolved'})
             for pool in pools:
                 used = '900' if pool == 'p1' else '100'
                 for _ in range(3):
@@ -323,7 +300,7 @@ class Uncertainty(unittest.TestCase):
                 self.assertEqual(rc, 0)
                 self.assertEqual(
                     sorted(f['code'] for f in report['findings']),
-                    ['CONVERSION_FAILED', 'POOL_PRESSURE', 'UNPAIRED_LIFECYCLE'])
+                    ['POOL_PRESSURE', 'UNPAIRED_LIFECYCLE'])
                 self.assertEqual(
                     self.metric(report, 'bounce_attempts')['value'], str(devices))
                 self.assertLessEqual(len(report['metrics']), 4096)
@@ -384,28 +361,6 @@ class Uncertainty(unittest.TestCase):
         self.load('lifecycle/quality-gap-open')
         self.quality('terminal')
         self.incomplete(self.report())
-
-    def test_release_preserves_shared_region(self):
-        self.load('regions/region-union')
-        self.events = self.events[:2]
-        lifecycle = ROOT / 'tests/fixtures/lifecycle/lifecycle-nested/events.ndjson'
-        for ev in map(json.loads, lifecycle.read_text().splitlines()):
-            if ev['kind'] in ('map_result', 'unmap'):
-                ev['session_id'] = self.session['session_id']
-                self.events.append(ev)
-        self.session['quality']['correlation'].update(status='complete_for_scope', loss_count='0')
-        r = self.report(0)
-        self.assertEqual(self.metric(r, 'live_observed_allocation_bytes')['value'], '0')
-        self.assertEqual(self.metric(r, 'known_shared_region_bytes')['value'], '8192')
-        self.assertFalse(any('exposure' in m['notes'] for m in r['metrics']))
-
-    def test_region_aggregate_gap_preserves_state(self):
-        self.load('regions/region-union')
-        self.events = self.events[:2]
-        self.events.append(self.gap('aggregate', self.events[-1]))
-        r = self.report(0)
-        self.assertEqual(self.metric(r, 'known_shared_region_bytes')['value'], '8192')
-        self.assertEqual(self.metric(r, 'known_shared_region_bytes')['coverage'], 'complete_for_scope')
 
     def test_combined_quality_reasons_fit_report(self):
         self.load('lifecycle/open-at-end')

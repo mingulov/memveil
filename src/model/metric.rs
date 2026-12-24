@@ -14,7 +14,7 @@
 ///   interpretation (attempt counts, allocation bytes,
 ///   pool gauges, completed lifetimes).
 /// - medium: observation interpreted through an admitted
-///   profile (shared/private/unknown region state).
+///   profile.
 /// - proxy: an ordinary-guest number standing in for a
 ///   confidential-exposure question. No current metric
 ///   emits proxy: exposure-framed claims stay withheld

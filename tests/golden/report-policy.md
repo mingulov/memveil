@@ -31,7 +31,6 @@
 | copy\_bytes | unavailable | none | No copy source in this fixture. |
 | sync\_requests | unavailable | none | No sync source in this fixture. |
 | conversion\_results | unavailable | none | No conversion source in this fixture. |
-| region\_state | unavailable | none | No region source in this fixture. |
 | pool\_stats | unavailable | none | No pool source in this fixture. |
 | task\_context | unavailable | none | No observer context in this fixture. |
 
@@ -82,7 +81,6 @@ overall: violates (3 rules)
 | live\_observed\_allocation\_bytes | all | unavailable | bytes | unavailable | unavailable | high | window \[1000000000,4000000000), all devices | No lifecycle source in this fixture. |
 | observed\_mapping\_lifetime\_ns | all | unavailable | nanoseconds | unavailable | unavailable | high | window \[1000000000,4000000000), all devices | No lifecycle source in this fixture. |
 | conversion\_request\_bytes | all | unavailable | bytes | unavailable | unavailable | high | window \[1000000000,4000000000), all devices | No conversion source in this fixture. |
-| known\_shared\_region\_bytes | all | unavailable | bytes | unavailable | unavailable | high | window \[1000000000,4000000000), all devices | No region source in this fixture. |
 | pool\_used\_bytes | all | unavailable | bytes | unavailable | unavailable | high | window \[1000000000,4000000000), all devices | No pool source in this fixture. |
 | pool\_capacity\_bytes | all | unavailable | bytes | unavailable | unavailable | high | window \[1000000000,4000000000), all devices | No pool source in this fixture. |
 | pool\_hiwater\_bytes | all | unavailable | bytes | unavailable | unavailable | high | window \[1000000000,4000000000), all devices | No pool source in this fixture. |
@@ -94,5 +92,5 @@ none
 ## Limitations
 
 - Synthetic fixture: every value is authored test data; no guest was booted and no hook attached.
-- This analyzer reduces bounce attempts and counter deltas only; lifecycle, copy, sync, conversion, region, pool, and task-context metrics are unavailable.
+- This analyzer reduces bounce attempts and counter deltas only; lifecycle, copy, sync, conversion, and pool metrics are unavailable.
 - No counter snapshots: attempt totals rest on the detail channel alone.

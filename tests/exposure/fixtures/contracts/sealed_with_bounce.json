@@ -19,7 +19,7 @@
       "commitment": {
         "version": "3",
         "algorithm": "sha256",
-        "sealed_sha256": "598067082c2995922d99460eaa381f0c4f865096d5dd92285d93c4e7cae851ed"
+        "sealed_sha256": "5decddc60d1f74cefa203df9773c1b6769c6b463584d89058e62c324aa5a2d93"
       },
       "mode": "synthetic",
       "window": {
@@ -33,11 +33,11 @@
       "end_reason": "duration",
       "integrity": {
         "algorithm": "sha256",
-        "events_bytes": "2693",
+        "events_bytes": "2802",
         "line_count": "4",
         "first_seq": "0",
         "last_seq": "3",
-        "events_sha256": "56563c8ea5936eae62c4d832f03ae55cc587d469317f582fbc6617bc051da6c6",
+        "events_sha256": "c73d21e201a72188a009b5291badebf5af1b6c9520ae3111e5956ee94a8ba1bf",
         "kinds": {
           "bounce_attempt": "1",
           "map_result": "0",
@@ -47,8 +47,7 @@
           "transition_result": "0",
           "pool_sample": "0",
           "gap": "0",
-          "marker": "1",
-          "counter_snapshot": "0",
+          "counter_snapshot": "1",
           "exposure_fact": "2"
         }
       }
@@ -63,8 +62,7 @@
       ]
     },
     "baseline": {
-      "complete": false,
-      "region_observations": []
+      "complete": false
     },
     "capabilities": {
       "bounce_attempts": {
@@ -94,12 +92,6 @@
       "conversion_results": {
         "status": "unavailable",
         "reason": "No conversion source in this fixture.",
-        "hooks": [],
-        "profile_id": null
-      },
-      "region_state": {
-        "status": "unavailable",
-        "reason": "No region source in this fixture.",
         "hooks": [],
         "profile_id": null
       },
@@ -292,7 +284,7 @@
   "event_lines": [
     "{\"schema_version\":\"0.3.0\",\"session_id\":\"exposure-sealed-1\",\"seq\":\"0\",\"ts_ns\":\"1100000000\",\"kind\":\"exposure_fact\",\"source\":{\"hook\":\"synthetic:exposure\",\"backend\":\"synthetic\",\"profile_id\":\"synthetic-census-1\",\"measurement\":\"observed\",\"correlation\":\"direct\"},\"data\":{\"evidence_id\":\"ev-1\",\"source_id\":\"sharing-census\",\"epoch\":\"7\",\"operation_id\":\"op-1\",\"kind\":\"census-entry\",\"direction\":\"egress\",\"object_token\":\"tok-1\",\"generation\":\"1\",\"offset\":\"0\",\"length_bytes\":\"4096\",\"native_result\":0,\"caller_class\":\"allocator\",\"peer_class\":\"none-observed\",\"clock_domain\":\"guest_monotonic_active\",\"observed_interval\":{\"start\":\"1000000000\",\"end\":\"1000000100\",\"uncertainty\":\"50\"},\"semantics\":\"inventory\",\"quality\":{\"detail\":{\"status\":\"complete_for_scope\",\"loss_count\":\"0\"},\"aggregate\":{\"status\":\"complete_for_scope\",\"loss_count\":\"0\"},\"identity\":{\"status\":\"complete_for_scope\",\"loss_count\":\"0\"},\"baseline\":{\"status\":\"complete_for_scope\",\"loss_count\":\"0\"},\"terminal\":{\"status\":\"complete_for_scope\",\"loss_count\":\"0\"}}}}\n",
     "{\"schema_version\":\"0.3.0\",\"session_id\":\"exposure-sealed-1\",\"seq\":\"1\",\"ts_ns\":\"1200000000\",\"kind\":\"exposure_fact\",\"source\":{\"hook\":\"synthetic:exposure\",\"backend\":\"synthetic\",\"profile_id\":\"synthetic-census-1\",\"measurement\":\"observed\",\"correlation\":\"direct\"},\"data\":{\"evidence_id\":\"ev-2\",\"source_id\":\"sharing-census\",\"epoch\":\"7\",\"operation_id\":\"op-2\",\"parent_operation_id\":\"op-1\",\"kind\":\"census-entry\",\"direction\":\"egress\",\"object_token\":\"tok-1\",\"generation\":\"1\",\"offset\":\"0\",\"length_bytes\":\"4096\",\"native_result\":null,\"native_result_reason\":\"withheld\",\"caller_class\":\"allocator\",\"peer_class\":\"none-observed\",\"clock_domain\":\"guest_monotonic_active\",\"observed_interval\":{\"start\":\"1000000000\",\"end\":\"1000000100\",\"uncertainty\":\"50\"},\"semantics\":\"inventory\",\"quality\":{\"detail\":{\"status\":\"complete_for_scope\",\"loss_count\":\"0\"},\"aggregate\":{\"status\":\"complete_for_scope\",\"loss_count\":\"0\"},\"identity\":{\"status\":\"complete_for_scope\",\"loss_count\":\"0\"},\"baseline\":{\"status\":\"complete_for_scope\",\"loss_count\":\"0\"},\"terminal\":{\"status\":\"complete_for_scope\",\"loss_count\":\"0\"}}}}\n",
-    "{\"schema_version\":\"0.3.0\",\"session_id\":\"exposure-sealed-1\",\"seq\":\"2\",\"ts_ns\":\"1300000000\",\"kind\":\"marker\",\"source\":{\"hook\":\"synthetic:exposure\",\"backend\":\"synthetic\",\"profile_id\":\"synthetic-census-1\",\"measurement\":\"observed\",\"correlation\":\"direct\"},\"data\":{\"text\":\"census sealed\"}}\n",
+    "{\"schema_version\":\"0.3.0\",\"session_id\":\"exposure-sealed-1\",\"seq\":\"2\",\"ts_ns\":\"1300000000\",\"kind\":\"counter_snapshot\",\"source\":{\"hook\":\"synthetic:exposure\",\"backend\":\"synthetic\",\"profile_id\":\"synthetic-census-1\",\"measurement\":\"observed\",\"correlation\":\"direct\"},\"data\":{\"counter_id\":\"swiotlb.bounce_attempts\",\"epoch\":\"1\",\"scope\":{\"profile_id\":\"synthetic-census-1\"},\"value\":\"0\",\"unit\":\"count\"}}\n",
     "{\"schema_version\":\"0.3.0\",\"session_id\":\"exposure-sealed-1\",\"seq\":\"3\",\"ts_ns\":\"1500000000\",\"kind\":\"bounce_attempt\",\"source\":{\"hook\":\"synthetic:exposure\",\"backend\":\"synthetic\",\"profile_id\":\"synthetic-census-1\",\"measurement\":\"observed\",\"correlation\":\"direct\"},\"data\":{\"device_id\":\"dev-1\",\"requested_bytes\":\"4096\",\"forced\":false,\"operation_id\":\"op-9\"}}\n"
   ]
 }

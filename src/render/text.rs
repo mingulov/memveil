@@ -2664,33 +2664,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn golden_text_region_union() {
-        let rep = analyze_fixture("tests/fixtures/regions/region-union");
-        assert_eq!(
-            render_text(&rep, ""),
-            golden("tests/golden/report-region-union.txt")
-        );
-    }
-
-    #[test]
-    fn golden_text_gen_lineage() {
-        let rep = analyze_fixture("tests/fixtures/regions/gen-lineage");
-        assert_eq!(
-            render_text(&rep, ""),
-            golden("tests/golden/report-gen-lineage.txt")
-        );
-    }
-
-    #[test]
-    fn golden_text_conversion_uncertain() {
-        let rep = analyze_fixture("tests/fixtures/regions/conversion-uncertain");
-        assert_eq!(
-            render_text(&rep, ""),
-            golden("tests/golden/report-conversion-uncertain.txt")
-        );
-    }
-
     fn capabilities_probe() -> Report {
         let mut rep = Report::default();
         rep.caps.push(ReportCap {

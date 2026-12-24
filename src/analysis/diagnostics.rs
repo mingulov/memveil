@@ -87,9 +87,6 @@ impl DiagnosisEngine {
         if !has_code(&report.findings, "UNPAIRED_LIFECYCLE") {
             self.unpaired(report, &window, &mut out);
         }
-        if !has_code(&report.findings, "CONVERSION_FAILED") {
-            self.conversion(report, &window, &mut out);
-        }
         if !has_code(&report.findings, "POOL_PRESSURE") {
             self.pressure(report, &window, &mut out);
         }
@@ -153,28 +150,6 @@ impl DiagnosisEngine {
             evidence_refs: vec!["metric:unpaired_lifecycle_events".to_string()],
             scope: window.to_string(),
             limitations: "Affected totals degrade; raw pairing detail stays out of the report."
-                .to_string(),
-        });
-    }
-
-    fn conversion(&self, report: &Report, window: &str, out: &mut Vec<Finding>) {
-        let row = valued_metric(&report.metrics, "conversion_failures", "");
-        let Some(row) = row else {
-            return;
-        };
-        if row.value == 0 {
-            return;
-        }
-        out.push(Finding {
-            code: "CONVERSION_FAILED".to_string(),
-            severity: "warning".to_string(),
-            explanation: format!(
-                "{} observed conversion requests failed; affected region state is invalid.",
-                format_u64(row.value)
-            ),
-            evidence_refs: vec!["metric:conversion_failures".to_string()],
-            scope: window.to_string(),
-            limitations: "Failures invalidate state; they prove nothing about other regions."
                 .to_string(),
         });
     }
@@ -514,15 +489,6 @@ mod tests {
     }
 
     #[test]
-    fn conversion_failures() {
-        let eng = DiagnosisEngine::new();
-        let mut r = report();
-        r.metrics.push(metric("conversion_failures", 1, ""));
-        let out = eng.evaluate(&r, &DiagnosticPolicy::default());
-        assert_eq!(codes(&out, "CONVERSION_FAILED"), 1);
-    }
-
-    #[test]
     fn requested_scope_missing() {
         let eng = DiagnosisEngine::new();
         let p = DiagnosticPolicy {
@@ -552,7 +518,6 @@ mod tests {
         let eng = DiagnosisEngine::new();
         let mut r = report();
         r.metrics.push(metric("unpaired_lifecycle_events", 1, ""));
-        r.metrics.push(metric("conversion_failures", 1, ""));
         r.metrics.push(metric("pool_pressure_samples", 3, "p1"));
         let mut names = Vec::new();
         let mut pools = Vec::new();
@@ -563,7 +528,7 @@ mod tests {
             }
         }
         let out = eng.evaluate(&r, &DiagnosticPolicy::default());
-        assert_eq!(out.len(), 3);
+        assert_eq!(out.len(), 2);
         for f in &out {
             for r in &f.evidence_refs {
                 let parts: Vec<&str> = r.split(':').collect();

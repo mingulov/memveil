@@ -37,7 +37,7 @@
       "attestation": "not_performed",
       "evidence": []
     },
-    "capture": {"commitment": {"version": "3", "algorithm": "sha256", "sealed_sha256": "f5dc3f687aa758d99a5556d65bc099f62d1e3e18bbd7ef4898c543f4fcdc0d12"},  
+    "capture": {"commitment": {"version": "3", "algorithm": "sha256", "sealed_sha256": "e3e57499a950d12043da7b4087afdcb0f56974ca8e7c5094e4bd2b7bab549063"},  
       "mode": "synthetic",
       "window": {
         "start_ns": "1000000000",
@@ -64,7 +64,6 @@
           "transition_result": "0",
           "pool_sample": "0",
           "gap": "0",
-          "marker": "0",
           "counter_snapshot": "0"
         }
       }
@@ -73,8 +72,7 @@
       "devices": []
     },
     "baseline": {
-      "complete": false,
-      "region_observations": []
+      "complete": false
     },
     "capabilities": {
       "bounce_attempts": {
@@ -106,12 +104,6 @@
         "reason": "No conversion source in this fixture.",
         "hooks": [],
         "profile_id": "synthetic-journal-1"
-      },
-      "region_state": {
-        "status": "unavailable",
-        "reason": "No region source in this fixture.",
-        "hooks": [],
-        "profile_id": null
       },
       "pool_stats": {
         "status": "unavailable",

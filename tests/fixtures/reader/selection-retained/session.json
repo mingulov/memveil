@@ -27,28 +27,27 @@
     "end_reason": "duration",
     "integrity": {
       "algorithm": "sha256",
-      "events_bytes": "2994",
-      "line_count": "7",
+      "events_bytes": "2514",
+      "line_count": "6",
       "first_seq": "0",
-      "last_seq": "6",
-      "events_sha256": "e09fa79fb4835f380ca6434857ed096aceb30a4e5d772a1c4e36ed26365fd81f",
+      "last_seq": "5",
+      "events_sha256": "9da23f2556ac427dc321d17c599141ce8bbdc193b2f4b1c4c74f2eb3a5d7e524",
       "kinds": {
         "bounce_attempt": "1",
         "map_result": "1",
         "unmap": "1",
         "copy": "1",
         "sync_request": "0",
-        "transition_result": "1",
+        "transition_result": "0",
         "pool_sample": "0",
         "gap": "0",
-        "marker": "0",
         "counter_snapshot": "2"
       }
     },
     "commitment": {
       "version": "3",
       "algorithm": "sha256",
-      "sealed_sha256": "05af70cd1fc0ac6d4ebd01d93e611469334fc656a04ccf9a802381a022e60d08"
+      "sealed_sha256": "21d5a1a7f4d5d187288820b798fc399d03f3991869b0d5215be62dcebee14b43"
     }
   },
   "device_catalog": {
@@ -62,8 +61,7 @@
     ]
   },
   "baseline": {
-    "complete": true,
-    "region_observations": []
+    "complete": true
   },
   "capabilities": {
     "bounce_attempts": {
@@ -97,20 +95,10 @@
       "profile_id": null
     },
     "conversion_results": {
-      "status": "verified",
-      "reason": "Fictional successful state for analyzer tests; this session is synthetic.",
-      "hooks": [
-        "synthetic:transition"
-      ],
-      "profile_id": "synthetic-regions-1"
-    },
-    "region_state": {
-      "status": "verified",
-      "reason": "Fictional successful state for analyzer tests; this session is synthetic.",
-      "hooks": [
-        "synthetic:transition"
-      ],
-      "profile_id": "synthetic-regions-1"
+      "status": "unavailable",
+      "reason": "No conversion source in this fixture.",
+      "hooks": [],
+      "profile_id": null
     },
     "pool_stats": {
       "status": "unavailable",

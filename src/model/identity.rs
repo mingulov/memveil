@@ -27,8 +27,6 @@ pub const RETIRED_MAX: usize = 16384;
 pub const DEVICE_MAX_ID: usize = 4096;
 /// Pool registry ceiling.
 pub const POOL_MAX: usize = 1024;
-/// Region registry ceiling.
-pub const REGION_MAX: usize = 4096;
 
 /// Accept exactly kvirt, gphys, iova, or tlb-phys.
 pub fn check_address_space(v: &str) -> Result<(), ValidationError> {

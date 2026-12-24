@@ -17,7 +17,6 @@ capabilities:
   copy_bytes: unavailable - No source for this channel in this synthetic request-only fixture.
   sync_requests: unavailable - No source for this channel in this synthetic request-only fixture.
   conversion_results: verified - Synthetic contract fixture only.
-  region_state: unavailable - No source for this channel in this synthetic request-only fixture.
   pool_stats: unavailable - No source for this channel in this synthetic request-only fixture.
   task_context: unavailable - No source for this channel in this synthetic request-only fixture.
 quality:

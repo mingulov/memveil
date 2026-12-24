@@ -365,8 +365,7 @@ def compare(out, skipped=0):
         if value != want:
             fails.append(Failure(name, want, text))
     # Not known, or not recorded here: never a number.
-    for name in ("conversion_request_bytes", "known_shared_region_bytes",
-                 *WITHHELD):
+    for name in ("conversion_request_bytes", *WITHHELD):
         value, text = cell(rows, name)
         if value is not None or not text.startswith("no value"):
             fails.append(Failure(name, "no value", text))

@@ -417,7 +417,6 @@ impl JournalAnalyzer {
             "conversion_results",
             &self.session.cap_conversion_results,
         );
-        Self::echo_cap(&mut out, "region_state", &self.session.cap_region_state);
         Self::echo_cap(&mut out, "pool_stats", &self.session.cap_pool_stats);
         Self::echo_cap(&mut out, "task_context", &self.session.cap_task_context);
         // No counter/detail comparison is performed: counters and

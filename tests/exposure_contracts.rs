@@ -45,7 +45,8 @@ const DUPLICATE_SEQ: &str = include_str!("exposure/fixtures/contracts/duplicate_
 const MISSING_CENSUS_KIND: &str =
     include_str!("exposure/fixtures/contracts/missing_census_kind.json");
 const NULL_FACT_QUALITY: &str = include_str!("exposure/fixtures/contracts/null_fact_quality.json");
-const MARKER_MISSING_TS: &str = include_str!("exposure/fixtures/contracts/marker_missing_ts.json");
+const SNAPSHOT_MISSING_TS: &str =
+    include_str!("exposure/fixtures/contracts/snapshot_missing_ts.json");
 const EMPTY_BOUNCE: &str = include_str!("exposure/fixtures/contracts/empty_bounce.json");
 const GUESS_MEASUREMENT: &str = include_str!("exposure/fixtures/contracts/guess_measurement.json");
 const SEALED_WITH_BOUNCE: &str =
@@ -434,7 +435,7 @@ fn persisted_seal_refusals_cannot_verify() {
         ("empty reason", EMPTY_REASON),
         ("duplicate seq", DUPLICATE_SEQ),
         ("null fact quality", NULL_FACT_QUALITY),
-        ("marker without ts_ns", MARKER_MISSING_TS),
+        ("snapshot without ts_ns", SNAPSHOT_MISSING_TS),
         ("empty bounce", EMPTY_BOUNCE),
         ("guessed measurement", GUESS_MEASUREMENT),
     ] {

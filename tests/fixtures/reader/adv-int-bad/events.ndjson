@@ -1,1 +1,1 @@
-{"schema_version": "0.1.2", "session_id": "adv-int-bad", "seq": "7", "ts_ns": "50", "kind": "transition_result", "source": {"hook": "h", "backend": "b", "profile_id": "p", "measurement": "observed", "correlation": "direct"}, "data": {"generation": -}}
+{"schema_version": "0.1.2", "session_id": "adv-int-bad", "seq": "7", "ts_ns": "50", "kind": "map_result", "source": {"hook": "h", "backend": "b", "profile_id": "p", "measurement": "observed", "correlation": "direct"}, "data": {"return_code": -}}

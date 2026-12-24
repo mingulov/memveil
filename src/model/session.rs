@@ -23,7 +23,6 @@ use super::integrity::{
 };
 use super::journal::JOURNAL_SCHEMA_VERSION;
 use super::journal_session::{JournalSession, parse_journal_session};
-use super::regions::{RegionObservation, check_region_space, check_region_state};
 use super::scan::parse_nullable_u64;
 use super::scan::{
     Scanner, array_is_empty, array_next, expect_colon, object_is_empty, object_next,
@@ -32,7 +31,7 @@ use super::scan::{
 use super::sharing::{Sharing, parse_sharing};
 use super::validate::{
     COMMITMENT_MISSING, KEY_MISSING, RECORDED_BY_060, RECORDED_EARLIER, ValidationError,
-    check_bounded_text, check_opaque_id, checked_add,
+    check_bounded_text, check_opaque_id,
 };
 use super::workload::{COPY_BINDING_VERSION, WorkloadBoundary, parse_workload_boundary};
 
@@ -40,8 +39,6 @@ use super::workload::{COPY_BINDING_VERSION, WorkloadBoundary, parse_workload_bou
 pub const MAX_EVIDENCE_ITEMS: usize = 64;
 /// Device catalog cap.
 pub const MAX_DEVICES: usize = 4096;
-/// Baseline region observation cap.
-pub const MAX_REGION_OBSERVATIONS: usize = 4096;
 /// Capability hook list cap.
 pub const MAX_HOOKS: usize = 32;
 /// Channel evidence reference cap.
@@ -342,10 +339,6 @@ pub struct Session {
     pub devices: Vec<DeviceEntry>,
     /// True when the baseline completed.
     pub baseline_complete: bool,
-    /// Baseline region observation count.
-    pub baseline_region_count: usize,
-    /// Baseline region observations.
-    pub baseline_regions: Vec<RegionObservation>,
     /// Bounce-attempt capability.
     pub cap_bounce_attempts: Capability,
     /// Mapping-lifecycle capability.
@@ -356,8 +349,6 @@ pub struct Session {
     pub cap_sync_requests: Capability,
     /// Conversion-result capability.
     pub cap_conversion_results: Capability,
-    /// Region-state capability.
-    pub cap_region_state: Capability,
     /// Pool-statistics capability.
     pub cap_pool_stats: Capability,
     /// Task-context capability.
@@ -439,8 +430,6 @@ struct Capture {
 #[derive(Debug, Clone, Default)]
 struct Baseline {
     complete: bool,
-    region_count: usize,
-    regions: Vec<RegionObservation>,
 }
 
 fn check_env_mode(value: &str) -> Result<(), ValidationError> {
@@ -1032,98 +1021,6 @@ fn parse_correlation_channel(scan: &mut Scanner, out: &mut Session) -> Result<()
     }
     out.q_correlation = channel;
     Ok(())
-}
-
-fn parse_region_observation(scan: &mut Scanner) -> Result<RegionObservation, ValidationError> {
-    scan.begin_object("region_observation")?;
-    let mut out = RegionObservation::default();
-    let mut has_region = false;
-    let mut has_state = false;
-    let mut has_offset = false;
-    let mut has_length = false;
-    let mut has_space = false;
-    let mut has_prov = false;
-    let mut has_generation = false;
-    if !object_is_empty(scan, "region_observation")? {
-        loop {
-            scan.skip_ws();
-            let key = scan.parse_string("region_observation")?;
-            expect_colon(scan, "region_observation")?;
-            if key == "region_id" {
-                if has_region {
-                    return Err(ValidationError::new("region_id", "duplicate"));
-                }
-                out.region_id = parse_id_field(scan, "region_id")?;
-                has_region = true;
-            } else if key == "state" {
-                if has_state {
-                    return Err(ValidationError::new("state", "duplicate"));
-                }
-                let v = scan.parse_string("region_observation")?;
-                check_region_state(&v)?;
-                out.state = v;
-                has_state = true;
-            } else if key == "offset" {
-                if has_offset {
-                    return Err(ValidationError::new("offset", "duplicate"));
-                }
-                out.offset = parse_u64_field(scan, "region_observation.offset")?;
-                has_offset = true;
-            } else if key == "length" {
-                if has_length {
-                    return Err(ValidationError::new("length", "duplicate"));
-                }
-                out.length = parse_u64_field(scan, "region_observation.length")?;
-                has_length = true;
-            } else if key == "address_space" {
-                if has_space {
-                    return Err(ValidationError::new("address_space", "duplicate"));
-                }
-                let v = scan.parse_string("region_observation")?;
-                check_region_space(&v)?;
-                out.address_space = v;
-                has_space = true;
-            } else if key == "provenance" {
-                if has_prov {
-                    return Err(ValidationError::new("provenance", "duplicate"));
-                }
-                let v = scan.parse_string("region_observation")?;
-                check_bounded_text(&v, 1, 512, "region_observation.provenance")?;
-                out.provenance = v;
-                has_prov = true;
-            } else if key == "generation" {
-                if has_generation {
-                    return Err(ValidationError::new("generation", "duplicate"));
-                }
-                scan.skip_ws();
-                let g = scan.parse_int("region_observation.generation")?;
-                if g < 1 {
-                    return Err(ValidationError::new(
-                        "region_observation.generation",
-                        "must be positive",
-                    ));
-                }
-                out.generation = g;
-                has_generation = true;
-            } else {
-                return Err(ValidationError::new(
-                    "region_observation",
-                    "unknown region_observation field",
-                ));
-            }
-            if !object_next(scan, "region_observation")? {
-                break;
-            }
-        }
-    }
-    scan.end_object("region_observation")?;
-    if !has_region || !has_state || !has_offset || !has_length || !has_space || !has_prov {
-        return Err(ValidationError::new("region_observation", "missing field"));
-    }
-    if checked_add(out.offset, out.length).is_err() {
-        return Err(ValidationError::new("region_observation", "span overflows"));
-    }
-    Ok(out)
 }
 
 fn parse_environment(scan: &mut Scanner, out: &mut Session) -> Result<(), ValidationError> {
@@ -2158,7 +2055,6 @@ fn parse_baseline(scan: &mut Scanner) -> Result<Baseline, ValidationError> {
     scan.begin_object("baseline")?;
     let mut out = Baseline::default();
     let mut has_complete = false;
-    let mut has_regions = false;
     if !object_is_empty(scan, "baseline")? {
         loop {
             scan.skip_ws();
@@ -2171,32 +2067,6 @@ fn parse_baseline(scan: &mut Scanner) -> Result<Baseline, ValidationError> {
                 scan.skip_ws();
                 out.complete = scan.parse_bool("baseline")?;
                 has_complete = true;
-            } else if key == "region_observations" {
-                if has_regions {
-                    return Err(ValidationError::new(
-                        "baseline.region_observations",
-                        "duplicate",
-                    ));
-                }
-                scan.begin_array("baseline.region_observations")?;
-                if !array_is_empty(scan, "baseline.region_observations")? {
-                    loop {
-                        scan.skip_ws();
-                        out.regions.push(parse_region_observation(scan)?);
-                        out.region_count += 1;
-                        if out.region_count > MAX_REGION_OBSERVATIONS {
-                            return Err(ValidationError::new(
-                                "baseline.region_observations",
-                                "too many items",
-                            ));
-                        }
-                        if !array_next(scan, "baseline.region_observations")? {
-                            break;
-                        }
-                    }
-                }
-                scan.end_array("baseline.region_observations")?;
-                has_regions = true;
             } else {
                 return Err(ValidationError::new("baseline", "unknown baseline field"));
             }
@@ -2206,7 +2076,7 @@ fn parse_baseline(scan: &mut Scanner) -> Result<Baseline, ValidationError> {
         }
     }
     scan.end_object("baseline")?;
-    if !has_complete || !has_regions {
+    if !has_complete {
         return Err(ValidationError::new("baseline", "missing field"));
     }
     Ok(out)
@@ -2290,8 +2160,6 @@ fn parse_capabilities(scan: &mut Scanner, out: &mut Session) -> Result<(), Valid
             } else if key == "conversion_results" {
                 out.cap_conversion_results =
                     parse_capability(scan, "capabilities.conversion_results")?;
-            } else if key == "region_state" {
-                out.cap_region_state = parse_capability(scan, "capabilities.region_state")?;
             } else if key == "pool_stats" {
                 out.cap_pool_stats = parse_capability(scan, "capabilities.pool_stats")?;
             } else if key == "task_context" {
@@ -2305,7 +2173,7 @@ fn parse_capabilities(scan: &mut Scanner, out: &mut Session) -> Result<(), Valid
         }
     }
     scan.end_object("capabilities")?;
-    if seen.len() != 8 {
+    if seen.len() != 7 {
         return Err(ValidationError::new("capabilities", "missing field"));
     }
     Ok(())
@@ -2698,8 +2566,6 @@ pub fn parse_session(data: &[u8]) -> Result<Session, ValidationError> {
                 }
                 let b = parse_baseline(&mut scan)?;
                 out.baseline_complete = b.complete;
-                out.baseline_region_count = b.region_count;
-                out.baseline_regions = b.regions;
                 has_baseline = true;
             } else if key == "capabilities" {
                 if has_caps {
@@ -2912,7 +2778,6 @@ mod tests {
         include_str!("../../tests/fixtures/reader/complete-stop/session.json");
     const BADKIND_SESS: &str = include_str!("../../tests/fixtures/reader/badkind/session.json");
     const BADSEQ_SESS: &str = include_str!("../../tests/fixtures/reader/badseq/session.json");
-    const F3_BASELINE: &str = include_str!("../../tests/fixtures/reader/f3-baseline/session.json");
     const PROVENANCE: &str = include_str!("../../tests/fixtures/reader/provenance/session.json");
     const F6_DRIVER: &str =
         include_str!("../../tests/fixtures/reader/f6-absent-driver/session.json");
@@ -3058,8 +2923,6 @@ mod tests {
         assert_eq!(s.devices[0].driver, "synthetic-test");
         assert_eq!(s.devices[0].identity_status, "resolved");
         assert!(!s.baseline_complete);
-        assert_eq!(s.baseline_region_count, 0);
-        assert!(s.baseline_regions.is_empty());
         assert_eq!(s.cap_bounce_attempts.status, "verified");
         assert_eq!(
             s.cap_bounce_attempts.reason,
@@ -3106,7 +2969,6 @@ mod tests {
         assert_eq!(s.window_end_ns, 2500000000);
         assert_eq!(s.devices.len(), 1);
         assert!(s.baseline_complete);
-        assert_eq!(s.baseline_region_count, 0);
         assert!(!s.has_verdict);
         assert!(!s.stop.has_drain_completed);
         assert!(!s.stop.has_submit_after_drain);
@@ -3193,31 +3055,6 @@ mod tests {
     fn fixture_badkind_and_badseq_sessions_parse() {
         assert!(parse(BADKIND_SESS).is_ok());
         assert!(parse(BADSEQ_SESS).is_ok());
-    }
-
-    #[test]
-    fn fixture_f3_baseline_region_span_overflows() {
-        assert_eq!(
-            err_of(F3_BASELINE),
-            (
-                "region_observation".to_string(),
-                "span overflows".to_string()
-            )
-        );
-        // With a valid offset the observation parses to exact values.
-        let fixed =
-            F3_BASELINE.replace("\"offset\": \"18446744073709551615\"", "\"offset\": \"0\"");
-        let s = parse(&fixed).unwrap();
-        assert_eq!(s.baseline_region_count, 1);
-        assert_eq!(s.baseline_regions.len(), 1);
-        let region = &s.baseline_regions[0];
-        assert_eq!(region.region_id, "r-1");
-        assert_eq!(region.state, "shared");
-        assert_eq!(region.offset, 0);
-        assert_eq!(region.length, 1);
-        assert_eq!(region.address_space, "iova");
-        assert_eq!(region.provenance, "synthetic-test");
-        assert_eq!(region.generation, 1);
     }
 
     #[test]
@@ -3633,7 +3470,7 @@ mod tests {
             )
         );
         assert_eq!(
-            err_of(&SEALED.replace("        \"marker\": \"0\",\n", "")),
+            err_of(&SEALED.replace("        \"gap\": \"0\",\n", "")),
             (
                 "capture.integrity.kinds".to_string(),
                 "missing kind".to_string()
@@ -3641,8 +3478,8 @@ mod tests {
         );
         assert_eq!(
             err_of(&SEALED.replace(
-                "\"marker\": \"0\",",
-                "\"marker\": \"0\",\n        \"marker\": \"0\","
+                "\"gap\": \"0\",",
+                "\"gap\": \"0\",\n        \"gap\": \"0\","
             )),
             (
                 "capture.integrity.kinds".to_string(),
@@ -3651,8 +3488,8 @@ mod tests {
         );
         assert_eq!(
             err_of(&SEALED.replace(
-                "\"marker\": \"0\",",
-                "\"marker\": \"0\",\n        \"zzz\": \"0\","
+                "\"gap\": \"0\",",
+                "\"gap\": \"0\",\n        \"zzz\": \"0\","
             )),
             (
                 "capture.integrity.kinds".to_string(),
@@ -3935,41 +3772,6 @@ mod tests {
     }
 
     #[test]
-    fn region_observation_errors_match() {
-        let fixed =
-            F3_BASELINE.replace("\"offset\": \"18446744073709551615\"", "\"offset\": \"0\"");
-        // Generation key absent defaults to 1.
-        assert_eq!(parse(&fixed).unwrap().baseline_regions[0].generation, 1);
-        let with_gen = fixed.replace(
-            "\"provenance\": \"synthetic-test\"",
-            "\"provenance\": \"synthetic-test\",\n      \"generation\": 2",
-        );
-        assert_eq!(parse(&with_gen).unwrap().baseline_regions[0].generation, 2);
-        let gen0 = fixed.replace(
-            "\"provenance\": \"synthetic-test\"",
-            "\"provenance\": \"synthetic-test\",\n      \"generation\": 0",
-        );
-        assert_eq!(
-            err_of(&gen0),
-            (
-                "region_observation.generation".to_string(),
-                "must be positive".to_string()
-            )
-        );
-        assert_eq!(
-            err_of(&fixed.replace("\"state\": \"shared\"", "\"state\": \"bogus\"")),
-            ("region_state".to_string(), "bad enum".to_string())
-        );
-        assert_eq!(
-            err_of(&fixed.replace(
-                "\"address_space\": \"iova\"",
-                "\"address_space\": \"bogus\""
-            )),
-            ("address_space".to_string(), "bad enum".to_string())
-        );
-    }
-
-    #[test]
     fn corpus_walk_matches_pinned_verdicts() {
         // Every reader fixture parses, except the pinned per-line and
         // per-session refusals below. Each pin is verified against the
@@ -3991,44 +3793,27 @@ mod tests {
             ("badkind", 0, "kind", "unknown event kind"),
             ("corrupt-tail", 2, "event", "want : in event"),
             ("f3-span-sync", 1, "sync_request", "span overflows"),
-            (
-                "f3-span-transition",
-                1,
-                "transition_result",
-                "span overflows",
-            ),
             ("interior-corrupt", 1, "event", "expected byte 34"),
             ("open-checkpoint", 3, "source", "unexpected end of input"),
             ("size-ok", 0, "event", "expected byte 123"),
             ("size-over", 0, "event", "expected byte 123"),
             ("unsanitized-error", 0, "event", "unknown event field"),
             // Bare integer failures (Mojo ScanError): one fixture
-            // per message class through transition.generation.
-            ("adv-int-bad", 0, "transition.generation", "bad integer"),
-            (
-                "adv-int-leading-zero",
-                0,
-                "transition.generation",
-                "leading zero",
-            ),
-            (
-                "adv-int-overflow",
-                0,
-                "transition.generation",
-                "integer overflow",
-            ),
+            // per message class through map_result.return_code.
+            ("adv-int-bad", 0, "integer", "bad integer"),
+            ("adv-int-leading-zero", 0, "integer", "leading zero"),
+            ("adv-int-overflow", 0, "integer", "integer overflow"),
         ];
         // Cursor offsets for the bare integer fixtures above,
         // verified against the Mojo parser's ScanError offsets.
         let int_offsets: &[(&str, usize, usize)] = &[
-            ("adv-int-bad", 0, 16),
-            ("adv-int-leading-zero", 0, 16),
-            ("adv-int-overflow", 0, 34),
+            ("adv-int-bad", 0, 17),
+            ("adv-int-leading-zero", 0, 17),
+            ("adv-int-overflow", 0, 35),
         ];
         let session_rejects: &[(&str, &str, &str)] = &[
             ("compat-major", "schema_version", "unsupported version"),
             ("baseline-after-window", "window", "baseline after start"),
-            ("f3-baseline", "region_observation", "span overflows"),
             (
                 "f2-contradictory-provenance",
                 "synthetic",

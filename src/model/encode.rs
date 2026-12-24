@@ -11,9 +11,7 @@
 //! Output always reparses: any value the parser would reject
 //! also fails the round-trip tests gating this module, so
 //! validation checks are NOT duplicated here (a second copy
-//! of every enum list would drift). Baseline region detail
-//! round-trips exactly: the parser retains every observation
-//! and the encoder reproduces the array in order.
+//! of every enum list would drift).
 
 use super::event::{EVENT_SCHEMA_VERSION, Event};
 use super::exposure::{
@@ -27,7 +25,6 @@ use super::integrity::{
 use super::journal::JOURNAL_SCHEMA_VERSION;
 use super::journal_event::encode_journal_event;
 use super::journal_session::{JournalSession, encode_journal_session, journal_counter_name};
-use super::regions::RegionObservation;
 use super::session::{
     Capability, Channel, DeviceEntry, EvidenceItem, PRODUCT_NAME, SESSION_SCHEMA_VERSION,
     SESSION_SCHEMA_VERSION_COMBINED, SESSION_SCHEMA_VERSION_EXPOSURE,
@@ -474,30 +471,6 @@ fn put_data(buf: &mut Vec<u8>, ev: &Event) -> Result<(), EncodeError> {
             .map_err(|_| EncodeError::new("journal", "invalid request/result payload"))?;
         buf.extend_from_slice(text.as_bytes());
         return Ok(());
-    } else if ev.kind == "transition_result" {
-        let t = &ev.transition;
-        buf.extend_from_slice(b"{\"region_id\":");
-        put_str(buf, &t.region_id)?;
-        buf.extend_from_slice(b",\"requested_state\":");
-        put_str(buf, &t.requested_state)?;
-        buf.extend_from_slice(b",\"success\":");
-        put_bool(buf, t.success);
-        buf.extend_from_slice(b",\"return_code\":");
-        put_opt_i64(buf, t.has_return_code, t.return_code);
-        buf.extend_from_slice(b",\"offset\":");
-        put_qu64(buf, t.offset);
-        buf.extend_from_slice(b",\"length\":");
-        put_qu64(buf, t.length);
-        if t.has_address_space {
-            buf.extend_from_slice(b",\"address_space\":");
-            put_str(buf, &t.address_space)?;
-        }
-        if t.has_resolution {
-            buf.extend_from_slice(b",\"resolution\":");
-            put_str(buf, &t.resolution)?;
-        }
-        buf.extend_from_slice(b",\"generation\":");
-        put_i64(buf, t.generation);
     } else if ev.kind == "pool_sample" {
         let p = &ev.pool;
         buf.extend_from_slice(b"{\"pool_id\":");
@@ -536,9 +509,6 @@ fn put_data(buf: &mut Vec<u8>, ev: &Event) -> Result<(), EncodeError> {
         put_qu64(buf, g.window_start_ns);
         buf.extend_from_slice(b",\"window_end_ns\":");
         put_qu64(buf, g.window_end_ns);
-    } else if ev.kind == "marker" {
-        buf.extend_from_slice(b"{\"text\":");
-        put_str(buf, &ev.marker.text)?;
     } else if ev.kind == "counter_snapshot" {
         let n = &ev.snapshot;
         buf.extend_from_slice(b"{\"counter_id\":");
@@ -729,33 +699,6 @@ fn put_evidence_item(buf: &mut Vec<u8>, it: &EvidenceItem) -> Result<(), EncodeE
     buf.push(b',');
     put_key(buf, "interpretation")?;
     put_str(buf, &it.interpretation)?;
-    buf.push(b'}');
-    Ok(())
-}
-
-/// Encode one baseline observation in schema key order.
-fn put_region_observation(buf: &mut Vec<u8>, o: &RegionObservation) -> Result<(), EncodeError> {
-    buf.push(b'{');
-    put_key(buf, "region_id")?;
-    put_str(buf, &o.region_id)?;
-    buf.push(b',');
-    put_key(buf, "state")?;
-    put_str(buf, &o.state)?;
-    buf.push(b',');
-    put_key(buf, "offset")?;
-    put_qu64(buf, o.offset);
-    buf.push(b',');
-    put_key(buf, "length")?;
-    put_qu64(buf, o.length);
-    buf.push(b',');
-    put_key(buf, "address_space")?;
-    put_str(buf, &o.address_space)?;
-    buf.push(b',');
-    put_key(buf, "provenance")?;
-    put_str(buf, &o.provenance)?;
-    buf.push(b',');
-    put_key(buf, "generation")?;
-    put_i64(buf, o.generation);
     buf.push(b'}');
     Ok(())
 }
@@ -1177,20 +1120,11 @@ pub fn canonical_commitment_v4(session: &Session) -> Result<String, EncodeError>
     put_bool(&mut buf, session.filter_matched);
     buf.push(b',');
     put_str(&mut buf, &session.filter_device)?;
-    buf.extend_from_slice(b"],\"region_state\":");
-    put_capability(&mut buf, &session.cap_region_state)?;
-    buf.extend_from_slice(b",\"conversion_results\":");
+    buf.extend_from_slice(b"],\"conversion_results\":");
     put_capability(&mut buf, &session.cap_conversion_results)?;
     buf.extend_from_slice(b",\"baseline_complete\":");
     put_bool(&mut buf, session.baseline_complete);
-    buf.extend_from_slice(b",\"baseline_regions\":[");
-    for (i, region) in session.baseline_regions.iter().enumerate() {
-        if i != 0 {
-            buf.push(b',');
-        }
-        put_region_observation(&mut buf, region)?;
-    }
-    buf.extend_from_slice(b"],\"baseline_quality\":");
+    buf.extend_from_slice(b",\"baseline_quality\":");
     put_canonical_terminal(&mut buf, &session.q_baseline)?;
     buf.extend_from_slice(b",\"aggregate_quality\":");
     put_canonical_terminal(&mut buf, &session.q_aggregate)?;
@@ -1261,7 +1195,6 @@ fn put_commitment_fields(buf: &mut Vec<u8>, session: &Session) -> Result<(), Enc
         &session.cap_copy_bytes,
         &session.cap_sync_requests,
         &session.cap_conversion_results,
-        &session.cap_region_state,
         &session.cap_pool_stats,
         &session.cap_task_context,
     ];
@@ -1947,16 +1880,7 @@ pub fn encode_session(s: &Session) -> Result<String, EncodeError> {
     buf.push(b'{');
     put_key(&mut buf, "complete")?;
     put_bool(&mut buf, s.baseline_complete);
-    buf.push(b',');
-    put_key(&mut buf, "region_observations")?;
-    buf.push(b'[');
-    for (i, o) in s.baseline_regions.iter().enumerate() {
-        if i > 0 {
-            buf.push(b',');
-        }
-        put_region_observation(&mut buf, o)?;
-    }
-    buf.extend_from_slice(b"]}");
+    buf.push(b'}');
     buf.push(b',');
     put_key(&mut buf, "capabilities")?;
     buf.push(b'{');
@@ -1974,9 +1898,6 @@ pub fn encode_session(s: &Session) -> Result<String, EncodeError> {
     buf.push(b',');
     put_key(&mut buf, "conversion_results")?;
     put_capability(&mut buf, &s.cap_conversion_results)?;
-    buf.push(b',');
-    put_key(&mut buf, "region_state")?;
-    put_capability(&mut buf, &s.cap_region_state)?;
     buf.push(b',');
     put_key(&mut buf, "pool_stats")?;
     put_capability(&mut buf, &s.cap_pool_stats)?;
@@ -2225,40 +2146,6 @@ mod tests {
     }
 
     #[test]
-    fn transition_exact() {
-        let mut ev = base_event();
-        ev.kind = "transition_result".to_string();
-        ev.transition.region_id = "r-1".to_string();
-        ev.transition.requested_state = "shared".to_string();
-        ev.transition.success = true;
-        ev.transition.has_return_code = true;
-        ev.transition.return_code = 0;
-        ev.transition.offset = 0;
-        ev.transition.length = 4096;
-        ev.transition.has_address_space = true;
-        ev.transition.address_space = "guest_physical".to_string();
-        ev.transition.has_resolution = true;
-        ev.transition.resolution = "resolved".to_string();
-        ev.transition.generation = 2;
-        assert_eq!(
-            encode_event(&ev).unwrap(),
-            concat!(
-                "{\"schema_version\":\"0.1.2\",\"session_id\":\"s1\",",
-                "\"seq\":\"7\",\"ts_ns\":\"123\",\"kind\":\"transition_result\",",
-                "\"source\":{\"hook\":\"h\",\"backend\":\"tracepoint\",",
-                "\"profile_id\":\"p\",\"measurement\":\"observed\",",
-                "\"correlation\":\"direct\"},\"data\":{\"region_id\":",
-                "\"r-1\",\"requested_state\":\"shared\",\"success\":true,",
-                "\"return_code\":0,\"offset\":\"0\",\"length\":\"4096\",",
-                "\"address_space\":\"guest_physical\",\"resolution\":",
-                "\"resolved\",\"generation\":2}}",
-            ),
-        );
-        let back = parse_event(encode_event(&ev).unwrap().as_bytes()).unwrap();
-        assert_eq!(back.transition.generation, 2);
-    }
-
-    #[test]
     fn event_fixture_shape() {
         let mut ev = Event {
             session_id: "cap-31673397184-520".to_string(),
@@ -2357,7 +2244,7 @@ mod tests {
                 .contains("\"schema_version\":\"0.1.2\"")
         );
         let mut other = base_event();
-        other.kind = "marker".to_string();
+        other.kind = "gap".to_string();
         other.copy.pool_private = true;
         assert!(
             encode_event(&other)
@@ -2379,70 +2266,18 @@ mod tests {
     #[test]
     fn line_cap_boundary() {
         let mut ev = base_event();
-        ev.kind = "marker".to_string();
+        ev.kind = "gap".to_string();
         let base = encode_event(&ev).unwrap();
         // Room for text so the newline-terminated line is exactly 64 KiB.
         let room = MAX_LINE_BYTES - 1 - base.len();
-        ev.marker.text = "x".repeat(room);
+        ev.gap.reason = "x".repeat(room);
         let line = encode_event_line(&ev).unwrap();
         assert_eq!(line.len(), MAX_LINE_BYTES);
         assert_eq!(encode_event(&ev).unwrap().len() + 1, MAX_LINE_BYTES);
-        ev.marker.text.push('x');
+        ev.gap.reason.push('x');
         let err = encode_event_line(&ev).unwrap_err();
         assert_eq!(err.what, "event");
         assert!(encode_event(&ev).is_err());
-    }
-
-    #[test]
-    fn generation_sweep() {
-        let vals: [i64; 12] = [
-            1,
-            2,
-            3,
-            127,
-            128,
-            255,
-            256,
-            65535,
-            65536,
-            2_147_483_647,
-            2_147_483_648,
-            9_223_372_036_854_775_807,
-        ];
-        for g in vals {
-            let mut ev = base_event();
-            ev.kind = "transition_result".to_string();
-            ev.transition.region_id = "r-1".to_string();
-            ev.transition.requested_state = "shared".to_string();
-            ev.transition.success = true;
-            ev.transition.has_return_code = true;
-            ev.transition.offset = 0;
-            ev.transition.length = 4096;
-            ev.transition.generation = g;
-            let line = encode_event(&ev).unwrap();
-            let back = parse_event(line.as_bytes()).unwrap();
-            assert_eq!(back.transition.generation, g);
-            assert_eq!(encode_event(&back).unwrap(), line);
-
-            let mut s = base_session();
-            s.baseline_complete = true;
-            s.baseline_region_count = 1;
-            let o = RegionObservation {
-                region_id: "r1".to_string(),
-                state: "shared".to_string(),
-                length: 8192,
-                address_space: "guest_physical".to_string(),
-                provenance: "sweep".to_string(),
-                generation: g,
-                ..RegionObservation::default()
-            };
-            s.baseline_regions.push(o);
-            let text = encode_session(&s).unwrap();
-            let bs = parse_session(text.as_bytes()).unwrap();
-            assert_eq!(bs.baseline_regions.len(), 1);
-            assert_eq!(bs.baseline_regions[0].generation, g);
-            assert_eq!(encode_session(&bs).unwrap(), text);
-        }
     }
 
     fn base_session() -> Session {
@@ -2466,7 +2301,6 @@ mod tests {
             &mut s.cap_copy_bytes,
             &mut s.cap_sync_requests,
             &mut s.cap_conversion_results,
-            &mut s.cap_region_state,
             &mut s.cap_pool_stats,
             &mut s.cap_task_context,
         ] {
@@ -2579,16 +2413,6 @@ mod tests {
             let actual = parse_session(replaced.as_bytes());
             assert!(actual.map_or(true, |v| digest(&v) != sealed), "{tamper:?}");
         }
-        let mut baseline_tamper = s.clone();
-        baseline_tamper.baseline_regions.push(RegionObservation {
-            region_id: "r1".to_string(),
-            state: "shared".to_string(),
-            length: 4096,
-            address_space: "guest_physical".to_string(),
-            provenance: "sweep".to_string(),
-            ..RegionObservation::default()
-        });
-        assert_ne!(digest(&baseline_tamper), sealed);
         let mut quality_tamper = s.clone();
         quality_tamper.q_baseline.reason = "not equivalent".to_string();
         assert_ne!(digest(&quality_tamper), sealed);
@@ -2939,45 +2763,6 @@ mod tests {
     }
 
     #[test]
-    fn session_regions_roundtrip() {
-        let mut s = base_session();
-        s.baseline_complete = true;
-        s.baseline_region_count = 2;
-        let first = RegionObservation {
-            region_id: "r1".to_string(),
-            state: "shared".to_string(),
-            length: 8192,
-            address_space: "guest_physical".to_string(),
-            provenance: "seed-a".to_string(),
-            generation: 2,
-            ..RegionObservation::default()
-        };
-        let second = RegionObservation {
-            region_id: "r2".to_string(),
-            state: "unknown".to_string(),
-            offset: 8192,
-            length: 4096,
-            address_space: "iova".to_string(),
-            provenance: "seed-b".to_string(),
-            ..RegionObservation::default()
-        };
-        s.baseline_regions.push(first);
-        s.baseline_regions.push(second);
-        let text = encode_session(&s).unwrap();
-        assert!(text.contains("\"region_id\":\"r1\""));
-        assert!(text.contains("\"length\":\"4096\""));
-        assert!(text.contains("\"generation\":2"));
-        assert!(text.contains("\"generation\":1"));
-        let back = parse_session(text.as_bytes()).unwrap();
-        assert_eq!(back.baseline_regions.len(), 2);
-        assert_eq!(back.baseline_regions[0].region_id, "r1");
-        assert_eq!(back.baseline_regions[0].generation, 2);
-        assert_eq!(back.baseline_regions[1].address_space, "iova");
-        assert_eq!(back.baseline_regions[1].generation, 1);
-        assert_eq!(encode_session(&back).unwrap(), text);
-    }
-
-    #[test]
     fn session_key_order_is_fixed() {
         let mut s = base_session();
         s.has_boot_id = true;
@@ -3131,7 +2916,7 @@ mod tests {
                 "\"kinds\":{\"bounce_attempt\":\"0\",\"map_result\":\"0\",",
                 "\"unmap\":\"0\",\"copy\":\"0\",\"sync_request\":\"0\",",
                 "\"transition_result\":\"0\",\"pool_sample\":\"0\",\"gap\":\"0\",",
-                "\"marker\":\"0\",\"counter_snapshot\":\"0\"}}",
+                "\"counter_snapshot\":\"0\"}}",
             ),
         );
     }
@@ -3183,9 +2968,9 @@ mod tests {
                 "\"events_bytes\":\"18446744073709551616\"",
             ),
             text.replace("\"first_seq\":null", "\"first_seq\":\"0\""),
-            text.replace("\"marker\":\"0\",", ""),
-            text.replace("\"marker\":\"0\"", "\"marker\":\"1\""),
-            text.replace("\"marker\":\"0\"", "\"marker\":\"0\",\"marker\":\"0\""),
+            text.replace("\"gap\":\"0\",", ""),
+            text.replace("\"gap\":\"0\"", "\"gap\":\"1\""),
+            text.replace("\"gap\":\"0\"", "\"gap\":\"0\",\"gap\":\"0\""),
             text.replace(
                 "\"schema_version\":\"0.1.7\"",
                 "\"schema_version\":\"0.1.4\"",
@@ -3229,7 +3014,7 @@ mod tests {
         s.integrity.kinds[0] = u64::MAX;
         let text = encode_session(&s).unwrap();
         parse_session(text.as_bytes()).unwrap();
-        let bad = text.replace("\"marker\":\"0\"", "\"marker\":\"1\"");
+        let bad = text.replace("\"gap\":\"0\"", "\"gap\":\"1\"");
         let err = parse_session(bad.as_bytes()).unwrap_err();
         assert!(err.message.contains("overflow"));
     }
@@ -3419,24 +3204,6 @@ mod tests {
                 ref_member("offset", ref_opt_u64(r.has_offset, r.offset)),
                 ref_member("length", ref_ju64(r.length)),
             ]
-        } else if kind == "transition_result" {
-            let t = &ev.transition;
-            let mut parts = vec![
-                ref_member("region_id", ref_quote(&t.region_id)),
-                ref_member("requested_state", ref_quote(&t.requested_state)),
-                ref_member("success", ref_jbool(t.success)),
-                ref_member("return_code", ref_opt_i64(t.has_return_code, t.return_code)),
-                ref_member("offset", ref_ju64(t.offset)),
-                ref_member("length", ref_ju64(t.length)),
-            ];
-            if t.has_address_space {
-                parts.push(ref_member("address_space", ref_quote(&t.address_space)));
-            }
-            if t.has_resolution {
-                parts.push(ref_member("resolution", ref_quote(&t.resolution)));
-            }
-            parts.push(ref_member("generation", t.generation.to_string()));
-            parts
         } else if kind == "pool_sample" {
             let p = &ev.pool;
             let mut parts = vec![
@@ -3470,8 +3237,6 @@ mod tests {
                 ref_member("window_start_ns", ref_ju64(g.window_start_ns)),
                 ref_member("window_end_ns", ref_ju64(g.window_end_ns)),
             ]
-        } else if kind == "marker" {
-            vec![ref_member("text", ref_quote(&ev.marker.text))]
         } else if kind == "counter_snapshot" {
             let n = &ev.snapshot;
             let mut scope = Vec::new();
@@ -3597,10 +3362,8 @@ mod tests {
             "unmap",
             "copy",
             "sync_request",
-            "transition_result",
             "pool_sample",
             "gap",
-            "marker",
             "counter_snapshot",
         ]
     }
@@ -3701,18 +3464,6 @@ mod tests {
         ev.sync.has_offset = bit(mask, 1);
         ev.sync.offset = p.u();
         ev.sync.length = p.u();
-        ev.transition.region_id = p.s();
-        ev.transition.requested_state = p.s();
-        ev.transition.success = bit(mask, 0);
-        ev.transition.has_return_code = bit(mask, 1);
-        ev.transition.return_code = p.i();
-        ev.transition.offset = p.u();
-        ev.transition.length = p.u();
-        ev.transition.has_address_space = bit(mask, 2);
-        ev.transition.address_space = p.s();
-        ev.transition.has_resolution = bit(mask, 3);
-        ev.transition.resolution = p.s();
-        ev.transition.generation = p.i();
         ev.pool.pool_id = p.s();
         ev.pool.has_used = bit(mask, 0);
         ev.pool.used_bytes = p.u();
@@ -3731,7 +3482,6 @@ mod tests {
         ev.gap.reason = p.s();
         ev.gap.window_start_ns = p.u();
         ev.gap.window_end_ns = p.u();
-        ev.marker.text = p.s();
         ev.snapshot.counter_id = p.s();
         ev.snapshot.epoch = p.u();
         ev.snapshot.has_scope_device = bit(mask, 0);
@@ -3836,8 +3586,6 @@ mod tests {
                 ev.copy.bytes = *v;
                 ev.sync.offset = *v;
                 ev.sync.length = *v;
-                ev.transition.offset = *v;
-                ev.transition.length = *v;
                 ev.pool.used_bytes = *v;
                 ev.pool.capacity_bytes = *v;
                 ev.pool.unit_bytes = *v;
@@ -3852,8 +3600,6 @@ mod tests {
             for v in &vs {
                 let mut ev = build(kind, 63, &mut p);
                 ev.map_result.return_code = *v;
-                ev.transition.return_code = *v;
-                ev.transition.generation = *v;
                 assert!(assert_same(&ev));
             }
         }
@@ -3904,9 +3650,7 @@ mod tests {
         "compat-major/session.json",
         "corrupt-tail/events.ndjson",
         "f2-contradictory-provenance/session.json",
-        "f3-baseline/session.json",
         "f3-span-sync/events.ndjson",
-        "f3-span-transition/events.ndjson",
         "interior-corrupt/events.ndjson",
         "open-checkpoint/events.ndjson",
         "size-ok/events.ndjson",

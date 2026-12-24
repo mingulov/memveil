@@ -18,7 +18,6 @@ capabilities:
   copy_bytes: unavailable - Synthetic control did not select this source.
   sync_requests: unavailable - Synthetic control did not select this source.
   conversion_results: unavailable - Synthetic control did not select this source.
-  region_state: unavailable - Synthetic control did not select this source.
   pool_stats: unavailable - Synthetic control did not select this source.
   task_context: unavailable - Synthetic control did not select this source.
 quality:
@@ -50,7 +49,7 @@ exposure direct-map reconcile (5):
   direct-1g-leaves: delta +0 [compatible]
   direct-unmapped-slots: delta +0 [compatible]
   direct-enc-marked-slots: delta +0 [compatible]
-metrics (12):
+metrics (11):
   bounce_attempts = unavailable count [unavailable, unavailable, high]
     scope: window [10000000,20000000), all devices
     notes: No attempt source in this fixture.
@@ -75,9 +74,6 @@ metrics (12):
   conversion_request_bytes = unavailable bytes [unavailable, unavailable, high]
     scope: window [10000000,20000000), all devices
     notes: No conversion source in this fixture.
-  known_shared_region_bytes = unavailable bytes [unavailable, unavailable, high]
-    scope: window [10000000,20000000), all devices
-    notes: No region source in this fixture.
   pool_used_bytes = unavailable bytes [unavailable, unavailable, high]
     scope: window [10000000,20000000), all devices
     notes: No pool source in this fixture.
@@ -98,5 +94,5 @@ findings (2):
     refs: 
 limitations (3):
   - Synthetic fixture: every value is authored test data; no guest was booted and no hook attached.
-  - This analyzer reduces bounce attempts and counter deltas only; lifecycle, copy, sync, conversion, region, pool, and task-context metrics are unavailable.
+  - This analyzer reduces bounce attempts and counter deltas only; lifecycle, copy, sync, conversion, and pool metrics are unavailable.
   - No counter snapshots: attempt totals rest on the detail channel alone.

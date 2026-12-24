@@ -183,9 +183,6 @@ mod tests {
             "tests/golden/report-lifecycle-nested.txt",
             "tests/golden/report-copy-before-failure.txt",
             "tests/golden/report-pool-pressure.txt",
-            "tests/golden/report-region-union.txt",
-            "tests/golden/report-gen-lineage.txt",
-            "tests/golden/report-conversion-uncertain.txt",
         ] {
             assert!(!golden(name).is_empty(), "{name} must be non-empty");
         }

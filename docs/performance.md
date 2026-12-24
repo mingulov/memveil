@@ -10,13 +10,6 @@ most 60 seconds, and so must one with 65,536 mappings open at the same time. A
 file above `--max-events-bytes` is refused before it is read. The limits are in
 [resource limits](resource-limits.md).
 
-The region reducer keeps sorted, disjoint intervals separately for each
-lineage. An update finds its overlap with two binary searches, replaces that
-span, and merges adjacent equal states. Only the affected lineage's tail moves;
-unrelated lineages are never rebuilt or sorted. The global segment budget is
-checked on the merged result before anything changes. Exhaustion invalidates the
-affected lineage and excludes its state.
-
 ## Recording
 
 No job measures what a recording costs the workload, and no number is promised.

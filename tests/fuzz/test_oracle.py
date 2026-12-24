@@ -30,13 +30,7 @@ def authored_workload_boundary():
     capture = session['capture']
     capture['window'] = {'start_ns': str(start), 'end_ns': str(start + 80_000_001)}
     capture['filters'] = {'matched': False}
-    session['baseline'] = {
-        'complete': True,
-        'region_observations': [{'region_id': 'synthetic-region', 'state': 'private',
-                                 'offset': '0', 'length': '4096',
-                                 'address_space': 'guest_physical', 'provenance': 'sweep',
-                                 'generation': 1}],
-    }
+    session['baseline'] = {'complete': True}
     session['workload_boundary'] = {
         'version': '1', 'clock': 'guest_monotonic_active', 'supplier': 'local-controller',
         'readiness_ns': str(start), 'active_end_ns': str(start + 80_000_000),
@@ -110,7 +104,7 @@ class OracleTests(unittest.TestCase):
 
         for mutate in (
             lambda s: s['workload_boundary']['receipt'].update(received_ns='9007199264741994'),
-            lambda s: s['baseline']['region_observations'][0].update(length='8192'),
+            lambda s: s['baseline'].update(complete=False),
             lambda s: s['quality']['baseline'].update(reason='other baseline reason'),
             lambda s: s['capabilities']['conversion_results'].update(hooks=['other-hook']),
             lambda s: s['capture']['filters'].update(matched=True),

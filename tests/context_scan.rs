@@ -1222,7 +1222,6 @@ fn base_session() -> Session {
         &mut s.cap_copy_bytes,
         &mut s.cap_sync_requests,
         &mut s.cap_conversion_results,
-        &mut s.cap_region_state,
         &mut s.cap_pool_stats,
         &mut s.cap_task_context,
     ] {

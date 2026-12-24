@@ -247,10 +247,10 @@ class IntegrityTests(unittest.TestCase):
             elif field == 'line_count':
                 integrity[field] = str(len(lines) + 1)
                 integrity['last_seq'] = str(len(lines))
-                integrity['kinds']['marker'] = '1'
+                integrity['kinds']['gap'] = '1'
             elif field == 'kinds':
                 integrity['kinds']['bounce_attempt'] = str(int(integrity['kinds']['bounce_attempt']) - 1)
-                integrity['kinds']['marker'] = '1'
+                integrity['kinds']['gap'] = '1'
             else:
                 integrity[field] = '0' * 64
             session_edits[field] = json.dumps(changed).encode()

@@ -305,12 +305,12 @@ def test_top():
     check("sel-replay-filter",
           "(filter: testdev0)" in p.stdout)
     check("sel-replay-global",
-          "conversion_requests = 1" in p.stdout)
+          "counter_bounce_attempts = 8" in p.stdout)
     p = run(["top", "--interval", "1s", "--device", "nope", SEL])
     check("sel-display-exit", p.returncode == 0)
     check("sel-display-none", "{device=" not in p.stdout)
     check("sel-display-global",
-          "conversion_requests = 1" in p.stdout)
+          "counter_bounce_attempts = 8" in p.stdout)
     check("sel-display-warn-once",
           p.stderr.count("matches no known device") == 1,
           repr(p.stderr))

@@ -42,14 +42,13 @@
         "transition_result": "0",
         "pool_sample": "0",
         "gap": "0",
-        "marker": "0",
         "counter_snapshot": "1"
       }
     },
     "commitment": {
       "version": "3",
       "algorithm": "sha256",
-      "sealed_sha256": "b52db14e65476cf2642779ede7f19794e0dd1a330ff4b64f6c0f86748ba4f828"
+      "sealed_sha256": "8c90c8bb09fe8c6ca6a85b7045e8fc1a99db2f63b9b06ee43530b9837694e2ef"
     }
   },
   "device_catalog": {
@@ -63,8 +62,7 @@
     ]
   },
   "baseline": {
-    "complete": false,
-    "region_observations": []
+    "complete": false
   },
   "capabilities": {
     "bounce_attempts": {
@@ -96,12 +94,6 @@
     "conversion_results": {
       "status": "unavailable",
       "reason": "No conversion source in this fixture.",
-      "hooks": [],
-      "profile_id": null
-    },
-    "region_state": {
-      "status": "unavailable",
-      "reason": "No region source in this fixture.",
       "hooks": [],
       "profile_id": null
     },
