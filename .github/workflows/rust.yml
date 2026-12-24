@@ -49,9 +49,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
       - name: Install Rust 1.100.0 (cargo metadata only, no build)
         run: |
-          curl -fsSL --retry 5 --retry-all-errors -o /tmp/rustup-init \
+          curl -fsSL --retry 5 --retry-all-errors --connect-timeout 30 --max-time 300 -o /tmp/rustup-init \
             https://static.rust-lang.org/rustup/dist/x86_64-unknown-linux-gnu/rustup-init
-          curl -fsSL --retry 5 --retry-all-errors -o /tmp/rustup-init.sha256 \
+          curl -fsSL --retry 5 --retry-all-errors --connect-timeout 30 --max-time 300 -o /tmp/rustup-init.sha256 \
             https://static.rust-lang.org/rustup/dist/x86_64-unknown-linux-gnu/rustup-init.sha256
           (cd /tmp && sha256sum --check rustup-init.sha256)
           chmod +x /tmp/rustup-init
@@ -62,7 +62,7 @@ jobs:
         run: |
           VER=0.21.0
           TARBALL="cargo-deny-$VER-x86_64-unknown-linux-musl.tar.gz"
-          curl -fsSL --retry 5 --retry-all-errors -o /tmp/deny.tar.gz \
+          curl -fsSL --retry 5 --retry-all-errors --connect-timeout 30 --max-time 300 -o /tmp/deny.tar.gz \
             "https://github.com/EmbarkStudios/cargo-deny/releases/download/$VER/$TARBALL"
           echo "a2170b854ff697e79e39c4c538981c9c1bdd803addbae6719a4cb66b4585a903  /tmp/deny.tar.gz" | sha256sum --check -
           mkdir -p /tmp/deny-dist
@@ -94,9 +94,9 @@ jobs:
           sudo rm -f /etc/dpkg/dpkg.cfg.d/excludes
       - name: Install Rust toolchains
         run: |
-          curl -fsSL --retry 5 --retry-all-errors -o /tmp/rustup-init \
+          curl -fsSL --retry 5 --retry-all-errors --connect-timeout 30 --max-time 300 -o /tmp/rustup-init \
             https://static.rust-lang.org/rustup/dist/x86_64-unknown-linux-gnu/rustup-init
-          curl -fsSL --retry 5 --retry-all-errors -o /tmp/rustup-init.sha256 \
+          curl -fsSL --retry 5 --retry-all-errors --connect-timeout 30 --max-time 300 -o /tmp/rustup-init.sha256 \
             https://static.rust-lang.org/rustup/dist/x86_64-unknown-linux-gnu/rustup-init.sha256
           (cd /tmp && sha256sum --check rustup-init.sha256)
           chmod +x /tmp/rustup-init
@@ -240,9 +240,9 @@ jobs:
           sudo locale-gen de_DE
       - name: Install Rust toolchains
         run: |
-          curl -fsSL --retry 5 --retry-all-errors -o /tmp/rustup-init \
+          curl -fsSL --retry 5 --retry-all-errors --connect-timeout 30 --max-time 300 -o /tmp/rustup-init \
             https://static.rust-lang.org/rustup/dist/x86_64-unknown-linux-gnu/rustup-init
-          curl -fsSL --retry 5 --retry-all-errors -o /tmp/rustup-init.sha256 \
+          curl -fsSL --retry 5 --retry-all-errors --connect-timeout 30 --max-time 300 -o /tmp/rustup-init.sha256 \
             https://static.rust-lang.org/rustup/dist/x86_64-unknown-linux-gnu/rustup-init.sha256
           (cd /tmp && sha256sum --check rustup-init.sha256)
           chmod +x /tmp/rustup-init
@@ -319,9 +319,9 @@ jobs:
           ls -l /dev/kvm || echo "no /dev/kvm: guests run emulated"
       - name: Install Rust toolchains
         run: |
-          curl -fsSL --retry 5 --retry-all-errors -o /tmp/rustup-init \
+          curl -fsSL --retry 5 --retry-all-errors --connect-timeout 30 --max-time 300 -o /tmp/rustup-init \
             https://static.rust-lang.org/rustup/dist/x86_64-unknown-linux-gnu/rustup-init
-          curl -fsSL --retry 5 --retry-all-errors -o /tmp/rustup-init.sha256 \
+          curl -fsSL --retry 5 --retry-all-errors --connect-timeout 30 --max-time 300 -o /tmp/rustup-init.sha256 \
             https://static.rust-lang.org/rustup/dist/x86_64-unknown-linux-gnu/rustup-init.sha256
           (cd /tmp && sha256sum --check rustup-init.sha256)
           chmod +x /tmp/rustup-init

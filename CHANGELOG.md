@@ -5,6 +5,13 @@
 
 The development version is 0.7.0-dev.
 
+Inside:
+
+- CI does not turn red without a fault: its test kernels stay in the archive, a
+  new advisory only warns in a pull request, package lists of other vendors are
+  not read, and downloads are tried again. Every lock file is checked, and only
+  listed crates may have a build script.
+
 ## 0.6.1
 
 The [release notes](docs/release-notes.md) say what to do for each point that

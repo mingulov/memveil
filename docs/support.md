@@ -384,8 +384,8 @@ kernel never released those mappings; see [kernel issues](kernel-issues.md).
 
 Tested on 2026-12-24 with a development build of 0.6.1, in a local VM with the
 bounce pool forced on. An independent `bpftrace` program counted the same calls;
-in every run the bytes agreed with the disk's own counters. The kernels are the
-mainline builds named in `tests/vm/kernels.lock.json`.
+in every run the bytes agreed with the disk's own counters. The kernels are
+mainline builds from https://kernel.ubuntu.com/mainline/.
 
 | Kernel | Runs passed | Attempts, unmaps, copies, syncs | Mapping records missing |
 | --- | --- | --- | --- |

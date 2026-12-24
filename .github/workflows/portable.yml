@@ -92,7 +92,11 @@ jobs:
             python3 -c 'import json,sys; assert json.load(sys.stdin)["verdict"]["delivered"] == "30"'
           python3 tests/package/verify_portable.py "$scratch/relocated"
           for image in almalinux:9 debian:trixie-slim; do
-            docker pull "$image"
+            # Without the image the next line fails.
+            for try in 1 2 3; do
+              docker pull "$image" && break
+              sleep $((try * 10))
+            done
             docker image inspect "$image" --format '{{index .RepoDigests 0}}'
             python3 tests/package/verify_portable.py "$scratch/relocated" --image "$image"
           done

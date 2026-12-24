@@ -4,12 +4,12 @@
   "archive": "https://kernel.ubuntu.com/mainline",
   "archive_queried": "2026-10-22",
   "tools": {"bpftrace": "bpftrace v0.26.0", "bpftool": "bpftool v7.7.0", "bpftrace_nobtf": "bpftrace v0.25.0-18a5ccb"},
-  "note": "The archive keeps for good only x.y.0, the multiples of 5 and the last ten of a series, and deletes the rest. So add an archive row only as x.y.0 or x.y.(multiple of 5); any other one needs the key kept_because with the reason why it stays, and a CI job may use it only if its series is finished. Rows 6.12 and 6.18 moved to 6.12.120 and 6.18.70 on 2026-12-24 for this reason, after the packages matched the CHECKSUMS of the archive; the measurements of the full matrix ran on 6.12.114 and 6.18.58. The other rows: newest point release per generation on 2026-10-22; the 7.3 and 7.4 rows were added from the archive on 2026-12-24, after the packages matched its CHECKSUMS. Until then id 7.3 named the self-built 7.3.0, which is now 7.3.0-nodyn: the archive builds set SWIOTLB_DYNAMIC, it does not. Expectations from docs/support.md Kernel generations. CentOS Stream 10 is not a row: its kernel leaves CONFIG_NET_9P unset and guests mount root over 9p. No separate SWIOTLB_DYNAMIC=n row: every built row sets it =n. debian13 kept after a boot spike. nobtf oracle bytes unproven: the kernel lacks hist triggers (EINVAL on install) so bytes stay unproven; the attempt object loads without BTF and the row asserts oracle-proven counts. tools re-pinned 2026-12-24 to the generations of the current test host (bpftrace 0.26.0, bpftool 7.7.0); rows measured before that ran with bpftrace 0.24.2 and bpftool 7.6.0. tools 2026-12-01 gains bpftrace_nobtf (bpftrace v0.25.0-18a5ccb, pinned iovisor/bpftrace v0.25.0 build): the 6.12.114-nobtf row resolves its oracle bpftrace from MV_BPFTRACE_NOBTF with an exact version check because 0.24.2 could not compile any program without BTF (not checked with 0.26.0); all other rows take bpftrace from PATH.",
+  "note": "The archive has kept so far x.y.0, the multiples of 5 and the last ten of a series, and deleted the rest; nobody promises more. So add an archive row only as x.y.0 or x.y.(multiple of 5); any other one needs the key kept_because with the reason why it stays (and only such a row may have it), and a CI job may use it only if its series is finished. Five rows moved for this reason on 2026-12-24, after the packages matched the CHECKSUMS of the archive: 5.15.223 to 5.15.225, 6.12.114 to 6.12.120, 6.18.58 to 6.18.70, 7.2.6 to 7.2.10, 7.3.11 to 7.3.10. The full matrix was measured on the old versions, not on the new ones. The other rows: newest point release per generation on 2026-10-22; the 7.3 and 7.4 rows were added from the archive on 2026-12-24, after the packages matched its CHECKSUMS. Until then id 7.3 named the self-built 7.3.0, which is now 7.3.0-nodyn: the archive builds set SWIOTLB_DYNAMIC, it does not. Expectations from docs/support.md Kernel generations. CentOS Stream 10 is not a row: its kernel leaves CONFIG_NET_9P unset and guests mount root over 9p. No separate SWIOTLB_DYNAMIC=n row: every built row sets it =n. debian13 kept after a boot spike. nobtf oracle bytes unproven: the kernel lacks hist triggers (EINVAL on install) so bytes stay unproven; the attempt object loads without BTF and the row asserts oracle-proven counts. tools re-pinned 2026-12-24 to the generations of the current test host (bpftrace 0.26.0, bpftool 7.7.0); rows measured before that ran with bpftrace 0.24.2 and bpftool 7.6.0. tools 2026-12-01 gains bpftrace_nobtf (bpftrace v0.25.0-18a5ccb, pinned iovisor/bpftrace v0.25.0 build): the 6.12.114-nobtf row resolves its oracle bpftrace from MV_BPFTRACE_NOBTF with an exact version check because 0.24.2 could not compile any program without BTF (not checked with 0.26.0); all other rows take bpftrace from PATH.",
   "kernels": [
     {
       "id": "5.15",
-      "release": "5.15.223-0515223-generic",
-      "upstream": "5.15.223",
+      "release": "5.15.225-0515225-generic",
+      "upstream": "5.15.225",
       "expected": {
         "attempt-trace": {"verdict": "refused", "reason_class": "tp-layout"},
         "mapping-lifecycle": {"verdict": "refused", "reason_class": "tp-layout"},
@@ -18,11 +18,10 @@
       "oracle": {"omitted": ["unmap", "rel", "syncc", "syncd"]},
       "source": {
         "kind": "archive",
-        "vng_version": "v5.15.223",
-        "kept_because": "one of the last ten of a series that ends in December 2026; no CI job uses it",
-        "archive_date": "2026-10-15 23:02",
-        "vmlinuz_sha256": "969497f74d035d0be6549fa358ebc75f63cb429fd6d4a73e7300ffc896822baa",
-        "modules_manifest_sha256": "807d295984d4e2efd163ab67f38f993dc211f80a8614d7e033b4cfe2b99e3a25"
+        "vng_version": "v5.15.225",
+        "archive_date": "2026-11-07 14:38",
+        "vmlinuz_sha256": "fc56d07102177ac053566d4191aa90417ce0cc424626eaa376136c7d4ef704df",
+        "modules_manifest_sha256": "a0ce7e157d8fda1ab8e7c6f65e65ddf7838d384319b385297cccd3adba796643"
       }
     },
     {
@@ -337,8 +336,8 @@
     },
     {
       "id": "7.2",
-      "release": "7.2.6-070206-generic",
-      "upstream": "7.2.6",
+      "release": "7.2.10-070210-generic",
+      "upstream": "7.2.10",
       "expected": {
         "attempt-trace": {"verdict": "admitted", "reason_class": "live-verified"},
         "mapping-lifecycle": {"verdict": "admitted", "reason_class": "live-verified"},
@@ -347,11 +346,10 @@
       "oracle": {"omitted": []},
       "source": {
         "kind": "archive",
-        "vng_version": "v7.2.6",
-        "kept_because": "one of the last ten of a finished series, which ended with 7.2.15",
-        "archive_date": "2026-09-14 17:53",
-        "vmlinuz_sha256": "e9c0d5ad717f0173d6722b9e24a9cc773306a52729f103cccd36e9724713084b",
-        "modules_manifest_sha256": "87726dfe69574d90ac0a6bda37dc61ffb5b876df257c9490b1e481fc7555a42c"
+        "vng_version": "v7.2.10",
+        "archive_date": "2026-11-04 21:35",
+        "vmlinuz_sha256": "eef6944e6b577b648fe3f633a745153574a6d415176ad85393304f724a731e7e",
+        "modules_manifest_sha256": "3bc3ef4048875b14286554eb5c764a149d2234ae8ccf467c4920f3b498486545"
       }
     },
     {
@@ -398,8 +396,8 @@
     },
     {
       "id": "7.3",
-      "release": "7.3.11-070311-generic",
-      "upstream": "7.3.11",
+      "release": "7.3.10-070310-generic",
+      "upstream": "7.3.10",
       "expected": {
         "attempt-trace": {"verdict": "admitted", "reason_class": "live-verified"},
         "mapping-lifecycle": {"verdict": "admitted", "reason_class": "live-verified"},
@@ -408,11 +406,10 @@
       "oracle": {"omitted": []},
       "source": {
         "kind": "archive",
-        "vng_version": "v7.3.11",
-        "kept_because": "newest 7.3 on 2026-12-24; will go while the series lives: then take a multiple of 5; no CI job uses it",
-        "archive_date": "2026-12-23 14:49",
-        "vmlinuz_sha256": "afbb85013fd21c0061461b4579424d769766ab68813e33f949690fdff74712a9",
-        "modules_manifest_sha256": "f4e8685a8b2542a9f689f9092719c0c2b353a223d0ed79e7f4a4f6c369a3017a"
+        "vng_version": "v7.3.10",
+        "archive_date": "2026-12-19 18:50",
+        "vmlinuz_sha256": "38ff5a835d549eae35dd0efa27fe57637f155fe1a8db84928196ad47294306ab",
+        "modules_manifest_sha256": "da4577bffda9d42ed9172b227b1feb5d1c6d449f09be1fd7a486f3a8763efd82"
       }
     },
     {
