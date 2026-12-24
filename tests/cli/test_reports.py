@@ -35,9 +35,6 @@ def refused(done, code=2):
     ("lifecycle/lifecycle-nested", (), "lifecycle-nested.txt"),
     ("lifecycle/copy-before-failure", (), "copy-before-failure.txt"),
     ("pools/pressure", (), "pool-pressure.txt"),
-    ("regions/region-union", (), "region-union.txt"),
-    ("regions/gen-lineage", (), "gen-lineage.txt"),
-    ("regions/conversion-uncertain", (), "conversion-uncertain.txt"),
     ("attempts", ("--max-line-bytes", 65536, "--max-session-bytes", 16777216,
                   "--max-events-bytes", 4294967296), "attempts.txt")])
 def test_the_text_is_the_stored_one(name, flags, golden):
@@ -59,10 +56,6 @@ lifecycle/relations-lost-release 6 1 4096 4
 reader/f2-dangling-unmap-expected 8 2 5120 4
 reader/correlation-loss-attempts 3 3 9216 4
 pools/pressure 4 1 512 4
-regions/region-union 4 1 4096 4
-regions/gen-lineage 2 1 4096 4
-regions/conversion-uncertain 3 1 4096 4
-regions/ordinary-noop 2 1 4096 4
 regions/late-attach 1 1 4096 4
 reader/multidev 3 3 7168 4
 reader/counters 7 3 9216 4
@@ -88,7 +81,7 @@ reader/f9-filtered-global 5 3 9216 4
 reader/complete-stop 3 3 9216 0
 reader/optional-correlation 3 3 9216 4
 reader/literal-filter 3 3 9216 4
-reader/selection-retained 7 1 4096 4
+reader/selection-retained 6 1 4096 4
 reader/selection-unmatched 2 0 0 4
 reader/selection-long 2 0 0 4
 reader/provenance 0 0 0 4
@@ -187,17 +180,12 @@ def test_a_device_filter_is_named_where_it_counts():
     out = text("literal-filter")
     assert "recorded devices (filter: testdev0)" in out
     assert "all devices" not in out
-    lines = text("selection-retained").split("\n")
-    out = "\n".join(lines)
+    out = text("selection-retained")
     for part in ("recorded devices (filter: testdev0)",
                  "successful_allocations = 1",
                  "copy_original_to_bounce_bytes = 4096",
                  "counter comparison inconclusive"):
         assert part in out
-    # The filter does not apply to conversions.
-    [row] = [i for i, line in enumerate(lines)
-             if "conversion_requests = 1 count" in line]
-    assert "filter:" not in "\n".join(lines[row:row + 2])
 
 
 def test_a_filter_that_matched_nothing_is_said_and_not_repeated():

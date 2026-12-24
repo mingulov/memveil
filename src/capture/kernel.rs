@@ -3367,6 +3367,47 @@ mod tests {
 
     #[test]
     #[ignore = "needs root: tools/vm-root-tests runs it"]
+    fn a_failed_attach_detaches_the_other_channels() {
+        let runtime = crate::platform::runtime::embedded_object;
+        let mut kernel = AyaKernel::with_channels(
+            runtime("attempt").expect("embedded").to_vec(),
+            "swiotlb",
+            "swiotlb_bounced",
+            runtime("lifecycle").expect("embedded").to_vec(),
+            true,
+            runtime("copy").expect("embedded").to_vec(),
+            true,
+        );
+        let attached = |slot: &ChannelSlot| slot.sess.as_ref().expect("open").attached();
+        assert!(kernel.open_session().ok && kernel.load().ok);
+        // The attempt channel comes last and is attached already: it fails.
+        assert!(kernel.ch0.attach().ok);
+        let failed = kernel.attach();
+        assert!(!failed.ok);
+        assert!(failed.message.contains("already attached"), "{failed:?}");
+        assert!(!failed.message.contains("rollback"), "{failed:?}");
+        assert!(!attached(&kernel.ch1) && !attached(&kernel.ch2));
+        assert!(kernel.ch0.detach().ok);
+        for _ in 0..2 {
+            let again = kernel.attach();
+            assert!(again.ok, "{again:?}");
+            assert!(
+                [&kernel.ch0, &kernel.ch1, &kernel.ch2]
+                    .into_iter()
+                    .all(attached)
+            );
+            assert!(kernel.detach().ok);
+            assert!(
+                ![&kernel.ch0, &kernel.ch1, &kernel.ch2]
+                    .into_iter()
+                    .any(attached)
+            );
+        }
+        assert!(kernel.close().ok);
+    }
+
+    #[test]
+    #[ignore = "needs root: tools/vm-root-tests runs it"]
     fn lifecycle_load_verifies_dirs_live() {
         // Lifecycle sessions verify the frozen direction
         // encodings against live kernel BTF at load: on this

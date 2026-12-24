@@ -48,7 +48,10 @@ def test_record_refuses_and_leaves_nothing(tmp_path, args, code, reason):
 
 
 def test_record_refuses_a_file_that_is_no_probe(tmp_path):
-    refused("record", tmp_path / "out", ("--object", ELF / "badarch.o"), 3,
+    data = bytearray((ELF / "ok.o").read_bytes())
+    data[18] = 62  # e_machine: x86-64
+    (tmp_path / "x86.o").write_bytes(data)
+    refused("record", tmp_path / "out", ("--object", tmp_path / "x86.o"), 3,
             ["object refused: not a BPF object"])
 
 
@@ -69,8 +72,8 @@ def test_record_needs_an_output_and_has_a_help():
     (("--journal-object", "absent.o"), 2, ("requires conversion-journal",)),
     (("--capability", "attempt-trace,attempt-trace"), 2,
      ("duplicate capability: attempt-trace",)),
-    (("--capability", "conversion-observe", *OBJECT), 3,
-     ("conversion-observe has no record channel",)),
+    (("--capability", "conversion-observe", *OBJECT), 2,
+     ("unknown capability: conversion-observe",)),
     (("--capability", "conversion-journal", "--device", "device"), 2,
      ("global",))], ids=str)
 def test_journal_selections_are_refused(tmp_path, verb, args, code, reasons):
