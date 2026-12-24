@@ -1125,6 +1125,10 @@ def compare_report_obj(obj, session, summary):
                 "quality", "verdict", "metrics", "findings",
                 "limitations", "integrity"),
                ("capabilities", "end_reason"), "report")
+    if obj.get("end_reason") is not None:
+        check_enum(obj["end_reason"],
+                   ("duration", "size_limit", "signal", "error", "unknown", "checkpoint"),
+                   "report.end_reason")
     if obj.get("end_reason") != session["end_reason"]:
         fail("end-mismatch", "report end reason differs from session")
     if obj["schema_version"] != REPORT_VERSION:
