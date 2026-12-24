@@ -1,0 +1,80 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Write a new version of MemVeil into every file that names it.
+
+Usage: tools/set-version X.Y.Z[-dev]
+
+The places are the tables of tests/support/versions.py. A version without
+a suffix goes into the download commands too. Headings and notes stay for
+a person: the tool prints which ones.
+"""
+
+import os
+import re
+import sys
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(ROOT, "tests"))
+sys.dont_write_bytecode = True  # a second run must read the new table
+
+from support import versions
+
+
+def rewrite(rel, pattern, new, flags=re.MULTILINE):
+    """Put `new` in place of the one group of every match."""
+    path = os.path.join(ROOT, rel)
+    with open(path, encoding="utf-8") as handle:
+        text = handle.read()
+
+    def put(match):
+        start, end = match.span(1)
+        whole = match.group(0)
+        return (whole[:start - match.start()] + new
+                + whole[end - match.start():])
+
+    changed, count = re.subn(pattern, put, text, flags=flags)
+    if not count:
+        raise SystemExit("set-version: %s: no match for %r" % (rel, pattern))
+    if changed != text:
+        with open(path, "w", encoding="utf-8") as handle:
+            handle.write(changed)
+    return changed != text
+
+
+def main(argv):
+    if len(argv) != 1 or not re.fullmatch(versions.VERSION, argv[0]) \
+            or "~" in argv[0]:
+        raise SystemExit("usage: tools/set-version X.Y.Z[-dev]")
+    new = argv[0]
+    version = versions.VERSION
+    done = {rel for rel, pattern in versions.VERSION_COPIES
+            if rewrite(rel, pattern, new)}
+    done |= {rel for rel, pattern in versions.PACKAGE_COPIES
+             if rewrite(rel, pattern, new.replace("-", "~", 1))}
+    if "-" not in new:
+        done |= {rel for rel, pattern in versions.PUBLISHED_COPIES
+                 if rewrite(rel, pattern, new)}
+        rewrite("tests/support/versions.py",
+                r'^LAST_PUBLISHED = "(%s)"$' % version, new)
+    places = {("Cargo.toml", ("package", "version")), *versions.VERSION_TOML}
+    for rel, keys in places:
+        # `version = "..."` in the section, or in the braces of a crate.
+        section = (r'^\[package\]\n(?:[^\[\n].*\n)*?version = "(%s)"$'
+                   if keys[0] == "package" else
+                   r'^' + re.escape(keys[1]) + r' = \{.*version = "=?(%s)"')
+        if rewrite(rel, section % version, new):
+            done.add(rel)
+    for name in versions.VERSION_LOCK_CRATES:
+        if rewrite("Cargo.lock",
+                   r'^name = "%s"\nversion = "(%s)"$' % (name, version), new):
+            done.add("Cargo.lock")
+    print("%s in %d files" % (new, len(done)))
+    left = versions.version_copies()
+    if left:
+        print("For you:")
+        print("\n".join("- " + line for line in left))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

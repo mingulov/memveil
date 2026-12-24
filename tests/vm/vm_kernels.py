@@ -31,6 +31,12 @@ def lock_rows(ids, load=False):
     return [rows[ident] for ident in ids]
 
 
+def newest_row():
+    """The mainline row with the highest version."""
+    return max(json.loads(LOCK.read_text())["kernels"],
+               key=lambda row: [int(part) for part in row["id"].split(".")])
+
+
 def cache_base(row):
     """Where vng keeps the kernel of a row."""
     return Path.home() / ".cache/virtme-ng" / row["source"][

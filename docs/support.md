@@ -33,7 +33,8 @@ for any machine or kernel.
 | 0.6.1, development build | local VM | Rocky Linux 9 | 5.14.0-741.37.1.el9_9 | 2026-12-23 | which disks are reported as encrypted |
 
 A version was tested only where the table names it. 0.6.1 was not tested again on
-Hyper-V: the results there are of 0.6.0.
+Hyper-V: the results there are of 0.6.0. A release that only updates
+dependencies is tested in local virtual machines, not on these systems again.
 
 Every AWS guest was AMD SEV-SNP at VMPL0: c6a.large with 2 CPUs and 4 GiB of
 memory, and once, with 0.6.0, r6a.4xlarge with 16 CPUs and 128 GiB. These tests

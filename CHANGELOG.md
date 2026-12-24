@@ -3,8 +3,6 @@
 
 ## Unreleased
 
-The development version is 0.7.0-dev.
-
 Recording:
 
 - The check for tracefs uses the rights that the program has, not those of the

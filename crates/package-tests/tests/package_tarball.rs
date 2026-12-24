@@ -60,7 +60,6 @@ fn tarball_layout() {
         "licenses/GPL-3.0.txt",
         "licenses/RUNTIME.LIBRARY.EXCEPTION",
         "licenses/toolchain/musl-COPYRIGHT",
-        "licenses/crates/bytes-1.12.2/LICENSE",
         "THIRD-PARTY-NOTICES.md",
         "MANIFEST.json",
     ] {
@@ -141,10 +140,6 @@ fn manifest_identity() {
         "unqualified-local-build"
     );
     // Toolchain proof: the repo pin wins over ambient overrides.
-    assert_eq!(
-        h::json_probe(&manifest, "d['toolchain']['cargo']['version']"),
-        "1.100.0"
-    );
     assert_eq!(
         h::json_probe(&manifest, "d['toolchain']['cargo']['version']"),
         h::pinned_cargo_version()
@@ -2636,8 +2631,7 @@ const SHARED_GRANT_SHA: &str = "62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796
 
 #[test]
 fn shared_grant_text_pinned() {
-    // Exactly the three text-less aya crates take the shared-grant
-    // fallback; every other record stages its own locked texts.
+    // Only aya crates may come without a text of their own.
     let set = h::ensure_tarball();
     let manifest = set.bundle.join("MANIFEST.json");
     let records = manifest_crate_records(&manifest);
@@ -2646,16 +2640,12 @@ fn shared_grant_text_pinned() {
         .filter(|r| r.fallback)
         .map(|r| (r.name.clone(), r.version.clone()))
         .collect();
-    assert_eq!(
-        fallback,
-        BTreeSet::from([
-            ("aya-ebpf".to_string(), "0.2.1".to_string()),
-            ("aya-ebpf-bindings".to_string(), "0.2.0".to_string()),
-            ("aya-ebpf-macros".to_string(), "0.2.0".to_string()),
-        ]),
-        "{fallback:?}"
-    );
     for (name, version) in &fallback {
+        assert!(
+            ["aya-ebpf", "aya-ebpf-bindings", "aya-ebpf-macros"].contains(&name.as_str()),
+            "{name} has no licence text in its package: look for it in the \
+             project's repository, then name the crate here"
+        );
         let dir = set
             .bundle
             .join("licenses")
@@ -2670,7 +2660,8 @@ fn shared_grant_text_pinned() {
         assert_eq!(
             h::sha256_file(&file),
             SHARED_GRANT_SHA,
-            "{name} grant drift"
+            "read {file:?}: if it is the whole Apache-2.0 text, change \
+             SHARED_GRANT_SHA"
         );
         let text = fs::read_to_string(&file).unwrap();
         assert!(

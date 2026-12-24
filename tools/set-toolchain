@@ -1,0 +1,128 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Move the compilers: write the new versions and the facts that follow.
+
+Usage: tools/set-toolchain [--rust 1.2.3] [--ebpf nightly-YYYY-MM-DD]
+                           [--linker 0.1.2]
+
+Installs the toolchain with rustup if it is missing. For --rust it reads
+from the new toolchain which musl and GCC parts go into the static program,
+and asks GitHub for the commit of its libunwind. docs/maintenance.md says
+when to move which one, and what to test afterwards.
+"""
+
+import argparse
+import importlib.util
+import json
+import re
+import subprocess
+import sys
+import urllib.request
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+PACKAGER = "scripts/package-tarball.py"
+NOTICES = "packaging/portable/README.md"
+
+
+def packager():
+    spec = importlib.util.spec_from_file_location("packager", ROOT / PACKAGER)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def put(rel, pattern, new, count=1):
+    """Replace the group of a pattern that must stand `count` times."""
+    path = ROOT / rel
+    text = path.read_text()
+    found = list(re.finditer(pattern, text, re.M))
+    if len(found) != count:
+        raise SystemExit("set-toolchain: %s: %d places for %r, not %d"
+                         % (rel, len(found), pattern, count))
+    for match in reversed(found):
+        start, end = match.span(1)
+        text = text[:start] + new + text[end:]
+    path.write_text(text)
+
+
+def rustc(version, *args):
+    return subprocess.run(["rustup", "run", version, "rustc", *args],
+                          check=True, capture_output=True, text=True).stdout
+
+
+def libunwind_commit(rust_commit):
+    """The commit of llvm-project that this Rust was built from."""
+    url = ("https://api.github.com/repos/rust-lang/rust/contents/"
+           "src/llvm-project?ref=" + rust_commit)
+    with urllib.request.urlopen(url, timeout=30) as answer:
+        return json.load(answer)["sha"]
+
+
+def set_rust(version):
+    tools = packager()
+    subprocess.run(["rustup", "toolchain", "install", "--no-self-update", version, "--profile",
+                    "minimal", "-c", "clippy", "-c", "rustfmt",
+                    "-t", tools.TARGET], check=True)
+    commit = re.search(r"^commit-hash: ([0-9a-f]{40})$",
+                       rustc(version, "-vV"), re.M)[1]
+    musl, gcc = tools.linked_runtime(
+        rustc(version, "--print", "sysroot").strip())
+    unwind = libunwind_commit(commit)
+    put("rust-toolchain.toml", r'^channel = "(.*)"$', version)
+    put("mise.toml", r'^rust = "(.*)"$', version)
+    put(PACKAGER, r'^RUST_WITH_RUNTIME_NOTICES = "(.*)"$', version)
+    put(PACKAGER, r'\{"name": "musl", "version": "(.*?)"', musl)
+    put(PACKAGER, r'\{"name": "llvm-libunwind",\n +"version": "(.*?)"', unwind)
+    put(PACKAGER, r'\{"name": "gcc-startup-objects", "version": "(.*?)"', gcc)
+    put(NOTICES, r"^Rust ([\d.]+)'s", version)
+    put(NOTICES, r"\[Rust ([\d.]+) source\]", version)
+    put(NOTICES, r"rust-lang/rust/tree/([0-9a-f]{40})", commit)
+    put(NOTICES, r"^- musl ([\d.]+) notice", musl)
+    put(NOTICES, r"llvm-project/tree/([0-9a-f]{40})", unwind)
+    put(NOTICES, r"GCC (\d+\.\d+\.\d+) (?:startup|source)", gcc, 2)
+    print("Rust %s (musl %s, GCC %s, libunwind %s)"
+          % (version, musl, gcc, unwind[:12]))
+    print("Look at once: did the licence texts in packaging/portable change "
+          "in these sources?")
+
+
+def set_ebpf(nightly):
+    subprocess.run(["rustup", "toolchain", "install", "--no-self-update", nightly, "--profile",
+                    "minimal", "-c", "rust-src"], check=True)
+    put("crates/ebpf/rust-toolchain.toml", r'^channel = "(.*)"$', nightly)
+    print("eBPF compiler %s" % nightly)
+
+
+def main(argv):
+    ap = argparse.ArgumentParser(description="Move the compilers.")
+    ap.add_argument("--rust", type=wanted(r"\d+\.\d+\.\d+"))
+    ap.add_argument("--ebpf", type=wanted(r"nightly-\d{4}-\d\d-\d\d"))
+    ap.add_argument("--linker", type=wanted(r"\d+\.\d+\.\d+"))
+    args = ap.parse_args(argv)
+    if not (args.rust or args.ebpf or args.linker):
+        ap.error("name at least one version")
+    if args.rust:
+        set_rust(args.rust)
+    if args.ebpf:
+        set_ebpf(args.ebpf)
+    if args.linker:
+        put("build.rs", r'^const BPF_LINKER_VERSION: &str = "(.*)";$',
+            args.linker)
+        print("bpf-linker %s: cargo install bpf-linker --version %s --locked"
+              % (args.linker, args.linker))
+    print("Now: git diff, a build, cargo test, tools/vm-probe-load")
+    return 0
+
+
+def wanted(pattern):
+    def check(text):
+        if not re.fullmatch(pattern, text):
+            raise argparse.ArgumentTypeError("%r is not like %s"
+                                             % (text, pattern))
+        return text
+    return check
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

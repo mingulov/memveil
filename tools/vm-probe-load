@@ -11,7 +11,8 @@ checked before boot), or from its load_only list:
 enterprise kernels, which have no filesystem that vng can use as root
 without modules. They boot with a small root of their own, made of
 busybox, the test and its libraries. --kernel adds any other kernel
-image, labelled unverified. Needs vng, qemu and /dev/kvm, so it also runs
+image, or a version of the archive such as v7.5-rc3; its hashes are not
+checked, and a version must load what the newest row loads. Needs vng, qemu and /dev/kvm, so it also runs
 from a container that has them and the device; for load_only rows also
 busybox (static), rpm2cpio, cpio and strip.
 
@@ -158,6 +159,10 @@ def boot_small(row, binary, kvm=True):
             and "guest-exit: 0" in out), out
 
 
+# A kernel of the archive that is not in the lock file.
+VERSION = re.compile(r"v\d+\.\d+(?:\.\d+)?(?:-rc\d+)?")
+
+
 def outcomes(out):
     """What became of each program: a probe_load value of the lock."""
     names = {kind: [] for kind in COUNTS}
@@ -243,7 +248,7 @@ def main(argv):
                     help="lock row ids (default: %s)"
                     % " ".join(DEFAULT_ROWS))
     ap.add_argument("--kernel", action="append", default=[],
-                    help="extra kernel image to boot (unverified)")
+                    help="extra kernel image or vX.Y version (unverified)")
     ap.add_argument("--vng", default="vng", help="virtme-ng launcher")
     ap.add_argument("--no-kvm", action="store_true",
                     help="emulate the guests (no /dev/kvm; much slower)")
@@ -271,7 +276,16 @@ def main(argv):
                 print("NOT CHECKED %s: %s" % (label, exc), flush=True)
                 continue
         else:
-            if not os.path.isfile(label):
+            if VERSION.fullmatch(label):
+                got = subprocess.run(
+                    [args.vng, "--run", label, "--dry-run"],
+                    stdin=subprocess.DEVNULL, capture_output=True, text=True)
+                if got.returncode:
+                    results.append((label, None, "download failed"))
+                    print("NOT CHECKED %s: %s" % (
+                        label, got.stderr.strip()[-300:]), flush=True)
+                    continue
+            elif not os.path.isfile(label):
                 results.append((label, False, "no such kernel image"))
                 print("FAIL %s: no such kernel image" % label)
                 continue
@@ -298,7 +312,9 @@ def main(argv):
             # Judged as the new row; a refused program still fails.
             got = outcomes(out)
             row = dict(row, probe_load=dict(got, refused=[]))
-        wrong = judge(row, out) if row else None
+        # A new kernel must load what the newest row loads.
+        like = row or (vk.newest_row() if VERSION.fullmatch(label) else None)
+        wrong = judge(like, out) if like else None
         if wrong:
             ok = False
             summary += "; " + wrong

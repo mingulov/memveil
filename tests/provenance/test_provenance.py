@@ -722,13 +722,6 @@ def main(argv):
     check("toolchain-mise-agrees",
           bool(mise_rust) and mise_rust.group(1) == host_channel,
           mise_rust.group(1) if mise_rust else "no rust pin")
-    with open(os.path.join(ROOT, "build.rs")) as handle:
-        build_rs = handle.read()
-    bpf_toolchain = re.search(
-        r'BPF_TOOLCHAIN[^\n"]*"([^"\n]+)"', build_rs)
-    check("toolchain-ebpf-agrees-build",
-          bool(bpf_toolchain) and bpf_toolchain.group(1) == ebpf_channel,
-          bpf_toolchain.group(1) if bpf_toolchain else "no BPF pin")
     for rel in ("Cargo.lock", "crates/ebpf/Cargo.lock",
                 "deny.toml", "crates/ebpf/deny.toml"):
         path = os.path.join(ROOT, rel)
@@ -753,8 +746,8 @@ def main(argv):
         refs = []
         for lineno, line in enumerate(text.splitlines(), 1):
             match = uses_pattern.match(line)
-            # A shared step comes from the same commit.
-            if match and not match.group(1).startswith("./.github/actions/"):
+            # A shared step or workflow comes from the same commit.
+            if match and not match.group(1).startswith("./.github/"):
                 refs.append((lineno, match.group(1),
                              (match.group(2) or "").strip()))
         check("ci-actions-pinned-%s" % base,

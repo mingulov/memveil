@@ -7,17 +7,15 @@ The history is 150 MB, the files are 10 MB:
 `git clone --filter=blob:none` fetches old files only
 when they are needed.
 
-Pinned Rust 1.100.0 toolchain (plus
-nightly-2026-05-20 for the eBPF child build)
-and some system tools; see
-[build](docs/build.md), `rust-toolchain.toml`,
-and `Cargo.lock`. No bridge library, no
-vendored native dependencies.
+Pinned compilers and some system tools; see
+[build](docs/build.md). To update a compiler, a
+crate or a test kernel, and when CI is red without
+a change: [maintenance](docs/maintenance.md).
 
 ## Build and test
 
 ```sh
-export RUSTC="$(rustup which --toolchain 1.100.0 rustc)"
+export RUSTC="$(rustup which rustc)"
 cargo build --release --locked
 cargo test --workspace --locked
 python3 -m pytest tests

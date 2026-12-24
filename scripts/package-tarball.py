@@ -440,6 +440,40 @@ def cargo_tool_versions(rust_dir):
     return (cargo.stdout.split()[1], rustc_proc.stdout.split()[1])
 
 
+def linked_runtime(sysroot):
+    """(musl, GCC) versions of what the target links into the program."""
+    parts = os.path.join(sysroot, "lib", "rustlib", TARGET, "lib",
+                         "self-contained")
+    found = []
+    for name, pattern in (("libc.a", rb"\0(1\.\d+\.\d+)\0"),
+                          ("crtbegin.o", rb"GCC: \(GNU\) (\d+\.\d+\.\d+)")):
+        with open(os.path.join(parts, name), "rb") as handle:
+            versions = set(re.findall(pattern, handle.read()))
+        if len(versions) != 1:
+            fail("%s names %d versions" % (name, len(versions)))
+        found.append(versions.pop().decode())
+    return tuple(found)
+
+
+def check_runtime_notices(rust_dir, rustc_version):
+    """The licence list must name what this toolchain links."""
+    advice = "run tools/set-toolchain --rust %s" % rustc_version
+    if rustc_version != RUST_WITH_RUNTIME_NOTICES:
+        fail("the licence list is for rustc %s, this is %s: %s"
+             % (RUST_WITH_RUNTIME_NOTICES, rustc_version, advice))
+    env = dict(os.environ)
+    env.pop("RUSTUP_TOOLCHAIN", None)
+    sysroot = subprocess.run(["rustc", "--print", "sysroot"], check=True,
+                             stdout=subprocess.PIPE, text=True, env=env,
+                             cwd=rust_dir).stdout.strip()
+    listed = {part["name"]: part["version"] for part in STATIC_RUNTIME}
+    want = (listed["musl"], listed["gcc-startup-objects"])
+    if linked_runtime(sysroot) != want:
+        fail("the licence list names musl %s and GCC %s, rustc %s links "
+             "musl %s and GCC %s: %s"
+             % (*want, rustc_version, *linked_runtime(sysroot), advice))
+
+
 def bpf_linker_version(rust_dir):
     """bpf-linker version under the repository pin.
 
@@ -686,7 +720,7 @@ def resolve_target_dir(root):
 
 
 # Environment redirects that steer cargo outputs away from the
-# source root. Verified on cargo 1.100.0 (`cargo build --help`
+# source root. Verified (`cargo build --help`
 # plus share/doc/rust/html/cargo/reference/config.html, and
 # live precedence probes): the --target-dir CLI flag beats
 # CARGO_TARGET_DIR/CARGO_BUILD_TARGET_DIR, which beat the
@@ -1925,9 +1959,7 @@ def main(argv):
         cargo_version, rustc_version = cargo_tool_versions(rust_dir)
         print("package-tarball: cargo %s rustc %s (RUSTUP_TOOLCHAIN "
               "stripped)" % (cargo_version, rustc_version))
-        if rustc_version != RUST_WITH_RUNTIME_NOTICES:
-            fail("update packaging/portable for rustc %s"
-                 % rustc_version)
+        check_runtime_notices(rust_dir, rustc_version)
         if build:
             fresh_target = fresh_target_dir()
         binary_input = resolve_binary(root, binary_opt, build,

@@ -3,18 +3,14 @@
 
 This repository builds with a pinned Rust toolchain plus
 system C tooling for test shims and fixtures. Pinned
-versions live in `rust-toolchain.toml` (Rust 1.100.0),
-`crates/ebpf/rust-toolchain.toml` (nightly-2026-05-20 for
+versions live in `rust-toolchain.toml`,
+`crates/ebpf/rust-toolchain.toml` (a nightly for
 the eBPF child build), `Cargo.lock` plus
 `crates/ebpf/Cargo.lock` (exact dependency closures), and
-`build.rs` (`BPF_TOOLCHAIN`, `BPF_LINKER_VERSION`).
+`build.rs` (`BPF_LINKER_VERSION`).
 `cargo build --locked` refuses any drift from the locks.
 
-Move the nightly only when a crate or a kernel forces you,
-and then to the oldest one that is new enough. After the
-move run `tools/vm-probe-load`. If a kernel refuses a
-program, see the two rules at the head of
-`crates/ebpf/src/common.rs`.
+To move a version see [maintenance](maintenance.md).
 
 If your environment forces `RUSTUP_TOOLCHAIN`, unset it
 first so the repository pins win (`env -u
@@ -24,10 +20,12 @@ RUSTUP_TOOLCHAIN cargo ...`).
 
 - A clone: `git clone --filter=blob:none` fetches old files
   only when they are needed.
-- Rust 1.100.0 via rustup (`rust-toolchain.toml`
-  selects it automatically), plus the nightly-2026-05-20
-  toolchain and `bpf-linker` 0.10.4 for the eBPF child
-  build (`build.rs` refuses anything else).
+- Rust via rustup, which reads the version from
+  `rust-toolchain.toml`: run `rustup toolchain install`
+  here and once more in `crates/ebpf`.
+- `bpf-linker` in the version that `build.rs` names (it
+  refuses any other):
+  `cargo install bpf-linker --version VERSION --locked`.
 - A native `clang` for the C test shims, the C wire
   oracles, and the perf pacing adapters (compiled
   on demand by the suites that use them).
@@ -62,7 +60,7 @@ What each check compares is in [how the numbers are checked](oracles.md).
 Build, test, package, and document generation:
 
 ```sh
-export RUSTC="$(rustup which --toolchain 1.100.0 rustc)"  # one rustc for nested builds (see below)
+export RUSTC="$(rustup which rustc)"  # one rustc for nested builds (see below)
 env -u RUSTUP_TOOLCHAIN cargo build --release --locked
 env -u RUSTUP_TOOLCHAIN cargo test --workspace --locked --no-fail-fast
 cargo fmt --all --check && cargo clippy --workspace --locked --all-targets -- -D warnings
