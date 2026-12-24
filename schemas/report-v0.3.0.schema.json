@@ -107,7 +107,6 @@
         "copy_bytes",
         "sync_requests",
         "conversion_results",
-        "region_state",
         "pool_stats",
         "task_context"
       ],
@@ -126,9 +125,6 @@
           "$ref": "#/$defs/capability"
         },
         "conversion_results": {
-          "$ref": "#/$defs/capability"
-        },
-        "region_state": {
           "$ref": "#/$defs/capability"
         },
         "pool_stats": {

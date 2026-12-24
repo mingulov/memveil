@@ -37,8 +37,7 @@
     ]
   },
   "baseline": {
-    "complete": false,
-    "region_observations": []
+    "complete": false
   },
   "capabilities": {
     "bounce_attempts": {
@@ -70,12 +69,6 @@
     "conversion_results": {
       "status": "unavailable",
       "reason": "No conversion source in this fixture.",
-      "hooks": [],
-      "profile_id": null
-    },
-    "region_state": {
-      "status": "unavailable",
-      "reason": "No region source in this fixture.",
       "hooks": [],
       "profile_id": null
     },

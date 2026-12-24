@@ -29,7 +29,6 @@
 | copy\_bytes | unavailable | none | No source for this channel in this synthetic request-only fixture. |
 | sync\_requests | unavailable | none | No source for this channel in this synthetic request-only fixture. |
 | conversion\_results | verified | none | Synthetic contract fixture only. |
-| region\_state | unavailable | none | No source for this channel in this synthetic request-only fixture. |
 | pool\_stats | unavailable | none | No source for this channel in this synthetic request-only fixture. |
 | task\_context | unavailable | none | No source for this channel in this synthetic request-only fixture. |
 

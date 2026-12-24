@@ -129,54 +129,6 @@ pub struct SyncRequest {
     pub wire: bool,
 }
 
-/// One region-transition result.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TransitionResult {
-    /// Opaque session-local region identity.
-    pub region_id: String,
-    /// Requested state enum.
-    pub requested_state: String,
-    /// True when the transition applied.
-    pub success: bool,
-    /// True when a return code was reported.
-    pub has_return_code: bool,
-    /// The return code; zero unless `has_return_code`.
-    pub return_code: i64,
-    /// Offset relative to the region identity.
-    pub offset: u64,
-    /// Interval length in bytes.
-    pub length: u64,
-    /// True when an address space was reported.
-    pub has_address_space: bool,
-    /// The address space; empty unless `has_address_space`.
-    pub address_space: String,
-    /// True when a resolution was reported.
-    pub has_resolution: bool,
-    /// The resolution; empty unless `has_resolution`.
-    pub resolution: String,
-    /// Mapping generation; starts at 1.
-    pub generation: i64,
-}
-
-impl Default for TransitionResult {
-    fn default() -> Self {
-        Self {
-            region_id: String::new(),
-            requested_state: String::new(),
-            success: false,
-            has_return_code: false,
-            return_code: 0,
-            offset: 0,
-            length: 0,
-            has_address_space: false,
-            address_space: String::new(),
-            has_resolution: false,
-            resolution: String::new(),
-            generation: 1,
-        }
-    }
-}
-
 /// One pool utilization sample.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PoolSample {
@@ -230,13 +182,6 @@ pub struct Gap {
     pub window_start_ns: u64,
     /// Window end in nanoseconds.
     pub window_end_ns: u64,
-}
-
-/// One operator annotation.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Marker {
-    /// Annotation text.
-    pub text: String,
 }
 
 /// One monotonic counter reading.
@@ -298,14 +243,10 @@ pub struct Event {
     pub has_journal: bool,
     /// Typed journal payload; default unless `has_journal`.
     pub journal: JournalEvent,
-    /// Transition-result payload.
-    pub transition: TransitionResult,
     /// Pool-sample payload.
     pub pool: PoolSample,
     /// Gap payload.
     pub gap: Gap,
-    /// Marker payload.
-    pub marker: Marker,
     /// Counter-snapshot payload.
     pub snapshot: CounterSnapshot,
     /// True when the line carried the exposure schema version.
@@ -339,7 +280,6 @@ fn check_kind(value: &str) -> Result<(), ValidationError> {
         || value == "transition_result"
         || value == "pool_sample"
         || value == "gap"
-        || value == "marker"
         || value == "counter_snapshot"
         || value == "exposure_fact"
     {
@@ -805,131 +745,6 @@ fn parse_sync(scan: &mut Scanner, out: &mut Event) -> Result<(), ValidationError
     Ok(())
 }
 
-fn parse_transition(scan: &mut Scanner, out: &mut Event) -> Result<(), ValidationError> {
-    scan.begin_object("transition_result")?;
-    let mut has_region = false;
-    let mut has_state = false;
-    let mut has_success = false;
-    let mut has_code = false;
-    let mut has_offset = false;
-    let mut has_length = false;
-    let mut has_generation = false;
-    let mut has_space = false;
-    let mut has_resolution = false;
-    if !object_is_empty(scan, "transition_result")? {
-        loop {
-            scan.skip_ws();
-            let key = scan.parse_string("transition_result")?;
-            expect_colon(scan, "transition_result")?;
-            if key == "region_id" {
-                if has_region {
-                    return Err(ValidationError::new("region_id", "duplicate"));
-                }
-                out.transition.region_id = parse_id_field(scan, "transition.region_id")?;
-                has_region = true;
-            } else if key == "requested_state" {
-                if has_state {
-                    return Err(ValidationError::new("requested_state", "duplicate"));
-                }
-                let v = scan.parse_string("transition_result")?;
-                if v != "shared" && v != "private" {
-                    return Err(ValidationError::new(
-                        "transition.requested_state",
-                        "bad enum",
-                    ));
-                }
-                out.transition.requested_state = v;
-                has_state = true;
-            } else if key == "success" {
-                if has_success {
-                    return Err(ValidationError::new("success", "duplicate"));
-                }
-                scan.skip_ws();
-                out.transition.success = scan.parse_bool("transition_result")?;
-                has_success = true;
-            } else if key == "return_code" {
-                if has_code {
-                    return Err(ValidationError::new("return_code", "duplicate"));
-                }
-                let m = parse_nullable_int(scan, "transition_result")?;
-                if m.has {
-                    out.transition.return_code = m.value;
-                    out.transition.has_return_code = true;
-                }
-                has_code = true;
-            } else if key == "offset" {
-                if has_offset {
-                    return Err(ValidationError::new("offset", "duplicate"));
-                }
-                out.transition.offset = parse_u64_field(scan, "transition.offset")?;
-                has_offset = true;
-            } else if key == "length" {
-                if has_length {
-                    return Err(ValidationError::new("length", "duplicate"));
-                }
-                out.transition.length = parse_u64_field(scan, "transition.length")?;
-                has_length = true;
-            } else if key == "generation" {
-                if has_generation {
-                    return Err(ValidationError::new("generation", "duplicate"));
-                }
-                scan.skip_ws();
-                let g = scan.parse_int("transition.generation")?;
-                if g < 1 {
-                    return Err(ValidationError::new(
-                        "transition.generation",
-                        "must be positive",
-                    ));
-                }
-                out.transition.generation = g;
-                has_generation = true;
-            } else if key == "address_space" {
-                if has_space {
-                    return Err(ValidationError::new("address_space", "duplicate"));
-                }
-                let v = scan.parse_string("transition_result")?;
-                if v != "guest_physical"
-                    && v != "kernel_virtual"
-                    && v != "iova"
-                    && v != "identity_only"
-                {
-                    return Err(ValidationError::new("transition.address_space", "bad enum"));
-                }
-                out.transition.address_space = v;
-                out.transition.has_address_space = true;
-                has_space = true;
-            } else if key == "resolution" {
-                if has_resolution {
-                    return Err(ValidationError::new("resolution", "duplicate"));
-                }
-                let v = scan.parse_string("transition_result")?;
-                if v != "resolved" && v != "unresolved" {
-                    return Err(ValidationError::new("transition.resolution", "bad enum"));
-                }
-                out.transition.resolution = v;
-                out.transition.has_resolution = true;
-                has_resolution = true;
-            } else {
-                return Err(ValidationError::new(
-                    "transition_result",
-                    "unknown transition_result field",
-                ));
-            }
-            if !object_next(scan, "transition_result")? {
-                break;
-            }
-        }
-    }
-    scan.end_object("transition_result")?;
-    if !has_region || !has_state || !has_success || !has_code || !has_offset || !has_length {
-        return Err(ValidationError::new("transition_result", "missing field"));
-    }
-    if checked_add(out.transition.offset, out.transition.length).is_err() {
-        return Err(ValidationError::new("transition_result", "span overflows"));
-    }
-    Ok(())
-}
-
 fn parse_pool(scan: &mut Scanner, out: &mut Event) -> Result<(), ValidationError> {
     scan.begin_object("pool_sample")?;
     let mut has_pool = false;
@@ -1104,37 +919,6 @@ fn parse_gap(scan: &mut Scanner, out: &mut Event) -> Result<(), ValidationError>
     scan.end_object("gap")?;
     if !has_channel || !has_lost || !has_reason || !has_start || !has_end {
         return Err(ValidationError::new("gap", "missing field"));
-    }
-    Ok(())
-}
-
-fn parse_marker(scan: &mut Scanner, out: &mut Event) -> Result<(), ValidationError> {
-    scan.begin_object("marker")?;
-    let mut has_text = false;
-    if !object_is_empty(scan, "marker")? {
-        loop {
-            scan.skip_ws();
-            let key = scan.parse_string("marker")?;
-            expect_colon(scan, "marker")?;
-            if key == "text" {
-                if has_text {
-                    return Err(ValidationError::new("text", "duplicate"));
-                }
-                let v = scan.parse_string("marker")?;
-                check_bounded_text(&v, 1, 256, "marker.text")?;
-                out.marker.text = v;
-                has_text = true;
-            } else {
-                return Err(ValidationError::new("marker", "unknown marker field"));
-            }
-            if !object_next(scan, "marker")? {
-                break;
-            }
-        }
-    }
-    scan.end_object("marker")?;
-    if !has_text {
-        return Err(ValidationError::new("marker", "missing field"));
     }
     Ok(())
 }
@@ -1632,14 +1416,15 @@ pub(crate) fn parse_data_span(
             out.journal = parse_journal_event(&mut scan)?;
             out.has_journal = true;
         } else {
-            parse_transition(&mut scan, out)?;
+            return Err(ValidationError::new(
+                "transition_result",
+                "needs line version 0.2.0",
+            ));
         }
     } else if kind == "pool_sample" {
         parse_pool(&mut scan, out)?;
     } else if kind == "gap" {
         parse_gap(&mut scan, out)?;
-    } else if kind == "marker" {
-        parse_marker(&mut scan, out)?;
     } else if kind == "counter_snapshot" {
         parse_snapshot(&mut scan, out)?;
     } else if kind == "exposure_fact" {
@@ -1799,8 +1584,6 @@ mod tests {
     use super::*;
 
     const EV012: &str = include_str!("../../tests/fixtures/reader/ev012/events.ndjson");
-    const RETAINED: &str =
-        include_str!("../../tests/fixtures/reader/selection-retained/events.ndjson");
     const BADKIND: &str = include_str!("../../tests/fixtures/reader/badkind/events.ndjson");
     const BADSEQ: &str = include_str!("../../tests/fixtures/reader/badseq/events.ndjson");
     const COMPAT_LINE: &str =
@@ -1820,6 +1603,9 @@ mod tests {
         let err = parse(text).unwrap_err();
         (err.what, err.message)
     }
+
+    /// Small valid data, for tests of the envelope.
+    const UNMAP: &str = r#"{"mapping_id": "m", "wire_generation": null, "wire_identity": null}"#;
 
     fn doc(kind: &str, data: &str) -> String {
         format!(
@@ -1871,48 +1657,6 @@ mod tests {
         assert_eq!(third.copy.bytes, 4096);
         assert!(third.copy.pool_private);
         assert!(third.copy.offset_past_allocation);
-    }
-
-    #[test]
-    fn fixture_selection_retained_covers_seven_kinds() {
-        let lines = lines_of(RETAINED);
-        assert_eq!(lines.len(), 7);
-        let kinds: Vec<String> = lines.iter().map(|l| parse(l).unwrap().kind).collect();
-        assert_eq!(
-            kinds,
-            [
-                "bounce_attempt",
-                "transition_result",
-                "map_result",
-                "copy",
-                "unmap",
-                "counter_snapshot",
-                "counter_snapshot"
-            ]
-        );
-        let transition = parse(lines[1]).unwrap();
-        assert_eq!(transition.transition.region_id, "r1");
-        assert_eq!(transition.transition.requested_state, "shared");
-        assert!(transition.transition.success);
-        assert!(transition.transition.has_return_code);
-        assert_eq!(transition.transition.offset, 0);
-        assert_eq!(transition.transition.length, 8192);
-        assert!(transition.transition.has_address_space);
-        assert_eq!(transition.transition.address_space, "guest_physical");
-        assert!(transition.transition.has_resolution);
-        assert_eq!(transition.transition.resolution, "resolved");
-        assert_eq!(transition.transition.generation, 1);
-        let unmap = parse(lines[4]).unwrap();
-        assert!(unmap.unmap.has_mapping_id);
-        assert_eq!(unmap.unmap.mapping_id, "m-1");
-        let snap = parse(lines[5]).unwrap();
-        assert_eq!(snap.snapshot.counter_id, "swiotlb.bounce_attempts");
-        assert_eq!(snap.snapshot.epoch, 3);
-        assert!(!snap.snapshot.has_scope_device);
-        assert_eq!(snap.snapshot.scope_profile_id, "synthetic-regions-1");
-        assert_eq!(snap.snapshot.value, 0);
-        assert_eq!(snap.snapshot.unit, "count");
-        assert_eq!(parse(lines[6]).unwrap().snapshot.value, 8);
     }
 
     #[test]
@@ -2117,15 +1861,22 @@ mod tests {
     }
 
     #[test]
+    fn transition_results_need_the_journal_line_version() {
+        let (what, message) = err_of(&doc("transition_result", "{}"));
+        assert_eq!(what, "transition_result");
+        assert_eq!(message, "needs line version 0.2.0");
+    }
+
+    #[test]
     fn observer_context_is_an_unknown_field() {
         // No version writes process names; an event that carries them is refused.
         let line = concat!(
             "{\"schema_version\": \"0.1.2\", \"session_id\": \"s\", \"seq\": \"0\", ",
-            "\"ts_ns\": \"1\", \"kind\": \"marker\", \"source\": {\"hook\": \"h\", ",
+            "\"ts_ns\": \"1\", \"kind\": \"unmap\", \"source\": {\"hook\": \"h\", ",
             "\"backend\": \"b\", \"profile_id\": \"p\", \"measurement\": \"observed\", ",
             "\"correlation\": \"direct\"}, \"observer_context\": ",
             "{\"comm\": \"x\", \"relation\": \"execution_context_only\"}, ",
-            "\"data\": {\"text\": \"t\"}}"
+            "\"data\": {\"mapping_id\": \"m\", \"wire_generation\": null, \"wire_identity\": null}}"
         );
         let err = parse_event(line.as_bytes()).unwrap_err();
         assert_eq!(
@@ -2236,24 +1987,24 @@ mod tests {
     #[test]
     fn key_order_is_free() {
         // Data before kind exercises the deferred span.
-        let line = "{\"data\": {\"text\": \"t\"}, \"source\": {\"hook\": \"h\", \"backend\": \"b\", \
+        let line = "{\"data\": {\"mapping_id\": \"m\", \"wire_generation\": null, \"wire_identity\": null}, \"source\": {\"hook\": \"h\", \"backend\": \"b\", \
              \"profile_id\": \"p\", \"measurement\": \"observed\", \"correlation\": \"direct\"}, \
-             \"kind\": \"marker\", \"ts_ns\": \"50\", \"seq\": \"7\", \
+             \"kind\": \"unmap\", \"ts_ns\": \"50\", \"seq\": \"7\", \
              \"session_id\": \"s1\", \"schema_version\": \"0.1.2\"}";
         let event = parse(line).unwrap();
-        assert_eq!(event.kind, "marker");
-        assert_eq!(event.marker.text, "t");
+        assert_eq!(event.kind, "unmap");
+        assert_eq!(event.unmap.mapping_id, "m");
         assert_eq!(event.seq, 7);
     }
 
     #[test]
     fn duplicate_keys_refuse() {
-        let base = doc("marker", r#"{"text": "t"}"#);
+        let base = doc("unmap", UNMAP);
         let dup = base.replace("\"seq\": \"7\"", "\"seq\": \"7\", \"seq\": \"8\"");
         assert_eq!(err_of(&dup), ("seq".to_string(), "duplicate".to_string()));
         let dup = base.replace(
-            "\"kind\": \"marker\"",
-            "\"kind\": \"marker\", \"kind\": \"gap\"",
+            "\"kind\": \"unmap\"",
+            "\"kind\": \"unmap\", \"kind\": \"gap\"",
         );
         assert_eq!(err_of(&dup), ("kind".to_string(), "duplicate".to_string()));
         let dup = base.replace("\"hook\": \"h\"", "\"hook\": \"h\", \"hook\": \"h2\"");
@@ -2273,7 +2024,7 @@ mod tests {
 
     #[test]
     fn unknown_fields_refuse() {
-        let base = doc("marker", r#"{"text": "t"}"#);
+        let base = doc("unmap", UNMAP);
         let line = base.replace("\"seq\": \"7\"", "\"seq\": \"7\", \"zzz\": 1");
         assert_eq!(
             err_of(&line),
@@ -2311,8 +2062,8 @@ mod tests {
             err_of("{}"),
             ("event".to_string(), "missing field".to_string())
         );
-        let base = doc("marker", r#"{"text": "t"}"#);
-        let line = base.replace(", \"data\": {\"text\": \"t\"}", "");
+        let base = doc("unmap", UNMAP);
+        let line = base.replace(&format!(", \"data\": {UNMAP}"), "");
         assert_eq!(
             err_of(&line),
             ("event".to_string(), "missing field".to_string())
@@ -2336,12 +2087,7 @@ mod tests {
     fn integer_and_u64_token_failure_shapes() {
         // Integers fail bare with the cursor offset (Mojo
         // ScanError); u64 tokens wrap under the field.
-        let base = doc("marker", r#"{"text": "t"}"#);
-        let err = parse(&doc("transition_result", r#"{"generation": 01}"#)).unwrap_err();
-        assert_eq!(err.what, "transition.generation");
-        assert_eq!(err.message, "leading zero");
-        // Span-relative: data re-parses on its own cursor.
-        assert_eq!(err.offset, Some(16));
+        let base = doc("unmap", UNMAP);
         let map = |data: &str| doc("map_result", data);
         let err = parse(&map(
             r#"{"operation_id": "op", "success": true, "mapping_id": "m", "return_code": 01, "mapped_bytes": "4", "wire_generation": null, "wire_identity": null}"#,
@@ -2527,16 +2273,6 @@ mod tests {
             )),
             ("sync_request".to_string(), "span overflows".to_string())
         );
-        assert_eq!(
-            err_of(&doc(
-                "transition_result",
-                r#"{"region_id": "r", "requested_state": "shared", "success": true, "return_code": null, "offset": "18446744073709551615", "length": "1"}"#,
-            )),
-            (
-                "transition_result".to_string(),
-                "span overflows".to_string()
-            )
-        );
     }
 
     #[test]
@@ -2548,17 +2284,6 @@ mod tests {
         assert_eq!(
             err_of(&copy),
             ("copy.direction".to_string(), "bad enum".to_string())
-        );
-        let transition = doc(
-            "transition_result",
-            r#"{"region_id": "r", "requested_state": "unknown", "success": true, "return_code": null, "offset": "0", "length": "8"}"#,
-        );
-        assert_eq!(
-            err_of(&transition),
-            (
-                "transition.requested_state".to_string(),
-                "bad enum".to_string()
-            )
         );
         let pool = doc(
             "pool_sample",
@@ -2584,7 +2309,7 @@ mod tests {
             err_of(&gap),
             ("gap.channel".to_string(), "bad enum".to_string())
         );
-        let base = doc("marker", r#"{"text": "t"}"#);
+        let base = doc("unmap", UNMAP);
         assert_eq!(
             err_of(&base.replace("\"measurement\": \"observed\"", "\"measurement\": \"felt\"")),
             ("source.measurement".to_string(), "bad enum".to_string())
@@ -2593,29 +2318,10 @@ mod tests {
             err_of(&base.replace("\"correlation\": \"direct\"", "\"correlation\": \"nearby\"")),
             ("source.correlation".to_string(), "bad enum".to_string())
         );
-        let transition = doc(
-            "transition_result",
-            r#"{"region_id": "r", "requested_state": "shared", "success": true, "return_code": null, "offset": "0", "length": "8", "address_space": "far"}"#,
-        );
-        assert_eq!(
-            err_of(&transition),
-            (
-                "transition.address_space".to_string(),
-                "bad enum".to_string()
-            )
-        );
-        let transition = doc(
-            "transition_result",
-            r#"{"region_id": "r", "requested_state": "shared", "success": true, "return_code": null, "offset": "0", "length": "8", "resolution": "maybe"}"#,
-        );
-        assert_eq!(
-            err_of(&transition),
-            ("transition.resolution".to_string(), "bad enum".to_string())
-        );
     }
 
     #[test]
-    fn pool_gap_marker_accept_paths() {
+    fn pool_gap_accept_paths() {
         let pool = doc(
             "pool_sample",
             r#"{"pool_id": "p", "used_bytes": "3", "capacity_bytes": null, "unit": "bytes", "allocator": "slab", "unit_bytes": "512", "hiwater_bytes": null, "reason": "denied"}"#,
@@ -2671,10 +2377,6 @@ mod tests {
         assert_eq!(event.gap.lost_count, 2);
         assert_eq!(event.gap.reason, "ring full");
         assert_eq!(
-            err_of(&doc("marker", r#"{"text": ""}"#)),
-            ("marker.text".to_string(), "too short".to_string())
-        );
-        assert_eq!(
             err_of(&doc(
                 "gap",
                 r#"{"channel": "detail", "lost_count": null, "reason": "", "window_start_ns": "1", "window_end_ns": "2"}"#,
@@ -2710,30 +2412,6 @@ mod tests {
     }
 
     #[test]
-    fn transition_generation_defaults_to_one() {
-        let plain = doc(
-            "transition_result",
-            r#"{"region_id": "r", "requested_state": "shared", "success": true, "return_code": null, "offset": "0", "length": "8"}"#,
-        );
-        assert_eq!(parse(&plain).unwrap().transition.generation, 1);
-        let with_gen = doc(
-            "transition_result",
-            r#"{"region_id": "r", "requested_state": "shared", "success": true, "return_code": null, "offset": "0", "length": "8", "generation": 2}"#,
-        );
-        assert_eq!(parse(&with_gen).unwrap().transition.generation, 2);
-        assert_eq!(
-            err_of(&doc(
-                "transition_result",
-                r#"{"region_id": "r", "requested_state": "shared", "success": true, "return_code": null, "offset": "0", "length": "8", "generation": 0}"#,
-            )),
-            (
-                "transition.generation".to_string(),
-                "must be positive".to_string()
-            )
-        );
-    }
-
-    #[test]
     fn data_must_be_an_object() {
         assert_eq!(
             err_of(&doc("bounce_attempt", "5")),
@@ -2755,18 +2433,18 @@ mod tests {
     fn deep_data_hits_the_depth_cap() {
         let arrays = |n: usize| format!("{}1{}", "[".repeat(n), "]".repeat(n));
         assert_eq!(
-            err_of(&doc("marker", &arrays(63))),
-            ("marker".to_string(), "expected byte 123".to_string())
+            err_of(&doc("unmap", &arrays(63))),
+            ("unmap".to_string(), "expected byte 123".to_string())
         );
         assert_eq!(
-            err_of(&doc("marker", &arrays(64))),
+            err_of(&doc("unmap", &arrays(64))),
             ("data".to_string(), "nesting too deep".to_string())
         );
     }
 
     #[test]
     fn source_text_bounds_are_exact() {
-        let base = doc("marker", r#"{"text": "t"}"#);
+        let base = doc("unmap", UNMAP);
         assert_eq!(
             err_of(&base.replace("\"hook\": \"h\"", "\"hook\": \"\"")),
             ("source.hook".to_string(), "too short".to_string())

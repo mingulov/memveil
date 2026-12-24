@@ -28,7 +28,6 @@ pub mod metrics;
 pub(crate) mod pool_windows;
 pub mod pools;
 pub mod profile_copy;
-pub mod regions;
 pub(crate) mod shared_total;
 pub(crate) mod sharing;
 pub(crate) mod tdx_phase_timing;

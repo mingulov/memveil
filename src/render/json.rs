@@ -830,9 +830,6 @@ mod tests {
             "tests/fixtures/lifecycle/lifecycle-nested",
             "tests/fixtures/lifecycle/copy-before-failure",
             "tests/fixtures/pools/pressure",
-            "tests/fixtures/regions/region-union",
-            "tests/fixtures/regions/gen-lineage",
-            "tests/fixtures/regions/conversion-uncertain",
             "tests/fixtures/reader/exposure-030",
             "tests/fixtures/reader/mapping-030",
         ] {

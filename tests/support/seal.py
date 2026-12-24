@@ -8,7 +8,7 @@ import subprocess
 
 ROOT = Path(__file__).resolve().parents[2]
 KINDS = ('bounce_attempt', 'map_result', 'unmap', 'copy', 'sync_request',
-         'transition_result', 'pool_sample', 'gap', 'marker', 'counter_snapshot')
+         'transition_result', 'pool_sample', 'gap', 'counter_snapshot')
 
 
 RELATIONS = ('mapping_release', 'copy_attribution', 'sync_attribution')

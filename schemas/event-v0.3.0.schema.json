@@ -37,10 +37,8 @@
         "unmap",
         "copy",
         "sync_request",
-        "transition_result",
         "pool_sample",
         "gap",
-        "marker",
         "counter_snapshot",
         "exposure_fact"
       ],
@@ -674,80 +672,6 @@
       "if": {
         "properties": {
           "kind": {
-            "const": "transition_result"
-          }
-        }
-      },
-      "then": {
-        "properties": {
-          "data": {
-            "type": "object",
-            "required": [
-              "region_id",
-              "requested_state",
-              "success",
-              "return_code",
-              "offset",
-              "length"
-            ],
-            "additionalProperties": false,
-            "properties": {
-              "region_id": {
-                "$ref": "#/$defs/opaque_id"
-              },
-              "requested_state": {
-                "enum": [
-                  "shared",
-                  "private"
-                ]
-              },
-              "success": {
-                "type": "boolean"
-              },
-              "return_code": {
-                "type": [
-                  "integer",
-                  "null"
-                ]
-              },
-              "offset": {
-                "$ref": "#/$defs/u64"
-              },
-              "length": {
-                "$ref": "#/$defs/u64"
-              },
-              "address_space": {
-                "enum": [
-                  "guest_physical",
-                  "kernel_virtual",
-                  "iova",
-                  "identity_only"
-                ],
-                "description": "Namespace of offset/length when the producer resolved it."
-              },
-              "resolution": {
-                "enum": [
-                  "resolved",
-                  "unresolved"
-                ],
-                "description": "Whether offset/length carry a validated identity. Full resolution rules arrive with region tracking."
-              },
-              "generation": {
-                "type": "integer",
-                "minimum": 1,
-                "maximum": 9223372036854775807,
-                "description": "Region lineage generation; absent means 1."
-              }
-            },
-            "description": "A covered conversion API result and requested target state, subject to platform/profile interpretation."
-          }
-        }
-      }
-    },
-    {
-      "if": {
-        "properties": {
-          "kind": {
             "const": "pool_sample"
           }
         }
@@ -882,34 +806,6 @@
               }
             },
             "description": "A known detail, aggregate, or correlation-quality failure."
-          }
-        }
-      }
-    },
-    {
-      "if": {
-        "properties": {
-          "kind": {
-            "const": "marker"
-          }
-        }
-      },
-      "then": {
-        "properties": {
-          "data": {
-            "type": "object",
-            "required": [
-              "text"
-            ],
-            "additionalProperties": false,
-            "properties": {
-              "text": {
-                "type": "string",
-                "minLength": 1,
-                "maxLength": 256,
-                "description": "Bounded sanitized workflow annotation; never arbitrary payload data."
-              }
-            }
           }
         }
       }

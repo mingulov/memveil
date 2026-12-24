@@ -95,7 +95,7 @@ def reseal(session, data):
             kind = json.loads(line)["kind"]
         except (ValueError, KeyError, TypeError, RecursionError):
             kind = None
-        kinds[kind if isinstance(kind, str) and kind in kinds else "marker"] += 1
+        kinds[kind if isinstance(kind, str) and kind in kinds else "gap"] += 1
     doc["capture"]["integrity"].update(
         events_bytes=str(len(data)), line_count=str(len(lines)),
         first_seq="0" if lines else None,

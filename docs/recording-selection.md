@@ -70,7 +70,7 @@ matched PCI filter keeps the literal selector.
 `memveil report DIR` and replay `memveil top DIR` read
 the recorded selector from the session. Device-scoped
 metric rows say `recorded devices (filter: NAME)` while
-conversion, region, and other global rows keep their
+other global rows keep their
 window-only scope, so the two views never read as one
 scope. Report scopes keep the same 256-character bound
 as the session scope phrase: a selector too long to

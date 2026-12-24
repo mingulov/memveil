@@ -4,7 +4,7 @@
 //! The integrity object snapshots the literal event-file bytes: total
 //! bytes, line count, the exact 0..N-1 sequence span, the lowercase
 //! hex sha256 over the bytes including newlines, and per-kind line
-//! counts for exactly the ten event kinds, zeros included. Parsing
+//! counts for exactly the nine event kinds, zeros included. Parsing
 //! checks structural self-consistency only; presence of the object
 //! does not establish that the event file was verified.
 
@@ -20,12 +20,12 @@ use super::validate::{ValidationError, checked_add};
 /// because the build script path-includes it.
 pub const EMPTY_SHA256: &str = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
 
-/// Integrity kind table: the ten legacy event kinds plus the
+/// Integrity kind table: the nine legacy event kinds plus the
 /// exposure-fact extension key, in census order with the
-/// extension last. Pure legacy streams keep the ten-key
-/// table; the eleventh key appears exactly when fact lines
+/// extension last. Pure legacy streams keep the nine-key
+/// table; the tenth key appears exactly when fact lines
 /// persist.
-pub const INTEGRITY_KINDS: [&str; 11] = [
+pub const INTEGRITY_KINDS: [&str; 10] = [
     "bounce_attempt",
     "map_result",
     "unmap",
@@ -34,7 +34,6 @@ pub const INTEGRITY_KINDS: [&str; 11] = [
     "transition_result",
     "pool_sample",
     "gap",
-    "marker",
     "counter_snapshot",
     "exposure_fact",
 ];
@@ -308,7 +307,7 @@ pub(crate) fn parse_integrity(scan: &mut Scanner) -> Result<Integrity, Validatio
                 scan.end_object("capture.integrity.kinds")?;
                 // Every legacy kind stays mandatory; only the
                 // exposure-fact extension key may be absent
-                // (a pure legacy stream keeps the ten-key
+                // (a pure legacy stream keeps the nine-key
                 // table) and defaults to zero. The sum
                 // check still binds any present fact lines.
                 for kind in INTEGRITY_KINDS {
@@ -354,7 +353,7 @@ mod tests {
     }
 
     #[test]
-    fn kind_table_covers_eleven_names_in_order() {
+    fn kind_table_covers_ten_names_in_order() {
         let names = [
             "bounce_attempt",
             "map_result",
@@ -364,7 +363,6 @@ mod tests {
             "transition_result",
             "pool_sample",
             "gap",
-            "marker",
             "counter_snapshot",
             "exposure_fact",
         ];
@@ -399,7 +397,7 @@ mod tests {
             first_seq: 0,
             last_seq: 2,
             events_sha256: DIGEST.to_string(),
-            kinds: [2, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0],
+            kinds: [2, 0, 0, 0, 0, 0, 0, 1, 0, 0],
             has_exposure_fact: false,
         };
         v.validate().unwrap();
@@ -413,7 +411,7 @@ mod tests {
             last_seq: 0,
             events_bytes: 10,
             events_sha256: DIGEST.to_string(),
-            kinds: [1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+            kinds: [1, 0, 0, 0, 0, 0, 0, 0, 0, 0],
             ..Integrity::default()
         };
         v.validate().unwrap();
@@ -443,7 +441,7 @@ mod tests {
         assert!(noseq.validate().is_err());
 
         let sum = Integrity {
-            kinds: [1, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0],
+            kinds: [1, 0, 0, 0, 0, 0, 0, 1, 0, 0],
             ..v.clone()
         };
         let err = sum.validate().unwrap_err();
@@ -456,7 +454,7 @@ mod tests {
             first_seq: 0,
             last_seq: u64::MAX - 1,
             events_sha256: DIGEST.to_string(),
-            kinds: [u64::MAX, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+            kinds: [u64::MAX, 1, 0, 0, 0, 0, 0, 0, 0, 0],
             has_exposure_fact: false,
         };
         let err = big.validate().unwrap_err();
@@ -488,7 +486,7 @@ mod tests {
             has_seq: true,
             last_seq: 0,
             events_bytes: 1,
-            kinds: [1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+            kinds: [1, 0, 0, 0, 0, 0, 0, 0, 0, 0],
             events_sha256: "0123".to_string(),
             ..Integrity::default()
         };
@@ -501,7 +499,7 @@ mod tests {
             has_seq: true,
             last_seq: 0,
             events_bytes: 1,
-            kinds: [1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+            kinds: [1, 0, 0, 0, 0, 0, 0, 0, 0, 0],
             events_sha256: DIGEST.to_uppercase(),
             ..Integrity::default()
         };
@@ -517,7 +515,7 @@ mod tests {
             EMPTY_SHA256,
             r#"","kinds":{"bounce_attempt":"0","map_result":"0","unmap":"0","#,
             r#""copy":"0","sync_request":"0","transition_result":"0","#,
-            r#""pool_sample":"0","gap":"0","marker":"0","counter_snapshot":"0"}}"#,
+            r#""pool_sample":"0","gap":"0","counter_snapshot":"0"}}"#,
         ]
         .concat();
         let v = parse(&doc).unwrap();
@@ -550,7 +548,7 @@ mod tests {
 
     #[test]
     fn parse_rejects_structural_faults() {
-        let kinds = r#""kinds":{"bounce_attempt":"1","map_result":"0","unmap":"0","copy":"0","sync_request":"0","transition_result":"0","pool_sample":"0","gap":"0","marker":"0","counter_snapshot":"0"}"#;
+        let kinds = r#""kinds":{"bounce_attempt":"1","map_result":"0","unmap":"0","copy":"0","sync_request":"0","transition_result":"0","pool_sample":"0","gap":"0","counter_snapshot":"0"}"#;
         let base = format!(
             r#"{{"algorithm":"sha256","events_bytes":"10","line_count":"1","first_seq":"0","last_seq":"0","events_sha256":"{DIGEST}",{kinds}}}"#
         );
@@ -560,9 +558,9 @@ mod tests {
             base.replace(r#""line_count":"1""#, r#""line_count":"01""#),
             base.replace(r#""line_count":"1""#, r#""line_count":"2""#),
             base.replace(r#""first_seq":"0""#, r#""first_seq":null"#),
-            base.replace(r#""marker":"0","#, ""),
-            base.replace(r#""marker":"0""#, r#""marker":"1""#),
-            base.replace(r#""marker":"0""#, r#""marker":"0","marker":"0""#),
+            base.replace(r#""gap":"0","#, ""),
+            base.replace(r#""gap":"0""#, r#""gap":"1""#),
+            base.replace(r#""gap":"0""#, r#""gap":"0","gap":"0""#),
             base.replace(r#""gap":"0""#, r#""bogus":"0""#),
             base.replace(r#"{"algorithm""#, r#"{"extra":1,"algorithm""#),
         ];

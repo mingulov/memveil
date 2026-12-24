@@ -39,7 +39,6 @@
     "transition_result": "0",
     "pool_sample": "0",
     "gap": "0",
-    "marker": "0",
     "counter_snapshot": "4",
     "exposure_fact": "8"
    }
@@ -47,7 +46,7 @@
   "commitment": {
    "version": "3",
    "algorithm": "sha256",
-   "sealed_sha256": "3023e9660d0a991dfe757bbcc0c008c68ff4be2004b50f34ae1cfe8c1c1d29e6"
+   "sealed_sha256": "cb6aaaad1aac70f88172e7fa614b5bea6fe3f264d9dc8d6a92506aa67026ffae"
   }
  },
  "device_catalog": {
@@ -67,8 +66,7 @@
   ]
  },
  "baseline": {
-  "complete": false,
-  "region_observations": []
+  "complete": false
  },
  "capabilities": {
   "bounce_attempts": {
@@ -111,11 +109,6 @@
   "conversion_results": {
    "status": "unavailable",
    "reason": "No conversion source in this capture.",
-   "hooks": []
-  },
-  "region_state": {
-   "status": "unavailable",
-   "reason": "No region source in this capture.",
    "hooks": []
   },
   "pool_stats": {

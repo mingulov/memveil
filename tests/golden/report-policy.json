@@ -23,7 +23,6 @@
     "copy_bytes": {"status": "unavailable", "grade": null, "reason": "No copy source in this fixture."},
     "sync_requests": {"status": "unavailable", "grade": null, "reason": "No sync source in this fixture."},
     "conversion_results": {"status": "unavailable", "grade": null, "reason": "No conversion source in this fixture."},
-    "region_state": {"status": "unavailable", "grade": null, "reason": "No region source in this fixture."},
     "pool_stats": {"status": "unavailable", "grade": null, "reason": "No pool source in this fixture."},
     "task_context": {"status": "unavailable", "grade": null, "reason": "No observer context in this fixture."}
   },
@@ -75,7 +74,6 @@
     {"name": "live_observed_allocation_bytes", "value": null, "unit": "bytes", "measurement": "unavailable", "coverage": "unavailable", "confidence": "high", "aggregation": null, "sample_count": null, "dimensions": {"device_id": null, "pool_id": null}, "scope": "window [1000000000,4000000000), all devices", "notes": "No lifecycle source in this fixture."},
     {"name": "observed_mapping_lifetime_ns", "value": null, "unit": "nanoseconds", "measurement": "unavailable", "coverage": "unavailable", "confidence": "high", "aggregation": null, "sample_count": null, "dimensions": {"device_id": null, "pool_id": null}, "scope": "window [1000000000,4000000000), all devices", "notes": "No lifecycle source in this fixture."},
     {"name": "conversion_request_bytes", "value": null, "unit": "bytes", "measurement": "unavailable", "coverage": "unavailable", "confidence": "high", "aggregation": null, "sample_count": null, "dimensions": {"device_id": null, "pool_id": null}, "scope": "window [1000000000,4000000000), all devices", "notes": "No conversion source in this fixture."},
-    {"name": "known_shared_region_bytes", "value": null, "unit": "bytes", "measurement": "unavailable", "coverage": "unavailable", "confidence": "high", "aggregation": null, "sample_count": null, "dimensions": {"device_id": null, "pool_id": null}, "scope": "window [1000000000,4000000000), all devices", "notes": "No region source in this fixture."},
     {"name": "pool_used_bytes", "value": null, "unit": "bytes", "measurement": "unavailable", "coverage": "unavailable", "confidence": "high", "aggregation": null, "sample_count": null, "dimensions": {"device_id": null, "pool_id": null}, "scope": "window [1000000000,4000000000), all devices", "notes": "No pool source in this fixture."},
     {"name": "pool_capacity_bytes", "value": null, "unit": "bytes", "measurement": "unavailable", "coverage": "unavailable", "confidence": "high", "aggregation": null, "sample_count": null, "dimensions": {"device_id": null, "pool_id": null}, "scope": "window [1000000000,4000000000), all devices", "notes": "No pool source in this fixture."},
     {"name": "pool_hiwater_bytes", "value": null, "unit": "bytes", "measurement": "unavailable", "coverage": "unavailable", "confidence": "high", "aggregation": null, "sample_count": null, "dimensions": {"device_id": null, "pool_id": null}, "scope": "window [1000000000,4000000000), all devices", "notes": "No pool source in this fixture."}
@@ -83,7 +81,7 @@
   "findings": [],
   "limitations": [
     "Synthetic fixture: every value is authored test data; no guest was booted and no hook attached.",
-    "This analyzer reduces bounce attempts and counter deltas only; lifecycle, copy, sync, conversion, region, pool, and task-context metrics are unavailable.",
+    "This analyzer reduces bounce attempts and counter deltas only; lifecycle, copy, sync, conversion, and pool metrics are unavailable.",
     "No counter snapshots: attempt totals rest on the detail channel alone.",
     "Session carries exposure records; JSON omits them (see session.json exposure and events.ndjson exposure_fact lines)."
   ],

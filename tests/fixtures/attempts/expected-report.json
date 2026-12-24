@@ -28,7 +28,6 @@
     "copy_bytes": {"status": "unavailable", "grade": null, "reason": "No copy source in this fixture."},
     "sync_requests": {"status": "unavailable", "grade": null, "reason": "No sync source in this fixture."},
     "conversion_results": {"status": "unavailable", "grade": null, "reason": "No conversion source in this fixture."},
-    "region_state": {"status": "unavailable", "grade": null, "reason": "No region source in this fixture."},
     "pool_stats": {"status": "unavailable", "grade": null, "reason": "No pool source in this fixture."},
     "task_context": {"status": "unavailable", "grade": null, "reason": "No observer context in this fixture."}
   },
@@ -219,19 +218,6 @@
       "dimensions": {"device_id": null, "pool_id": null},
       "scope": "window [1000000000,4000000000)",
       "notes": "No conversion source in this fixture."
-    },
-    {
-      "name": "known_shared_region_bytes",
-      "value": null,
-      "unit": "bytes",
-      "measurement": "unavailable",
-      "coverage": "unavailable",
-      "confidence": "medium",
-      "aggregation": null,
-      "sample_count": null,
-      "dimensions": {"device_id": null, "pool_id": null},
-      "scope": "window [1000000000,4000000000)",
-      "notes": "No region source in this fixture."
     },
     {
       "name": "pool_used_bytes",

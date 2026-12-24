@@ -1354,9 +1354,7 @@ impl LiveAnalyzer for TopLiveAnalyzer {
 /// baseline surface verbatim when their streams show no gaps, and the
 /// merge rebuilds every other scope and reason, so the provisional
 /// wording below is user-visible in every prefix and must stay honest.
-/// Region and conversion caps stay unadmitted, matching the collector,
-/// which attests no region source; revisit when conversion collection
-/// lands.
+/// The conversion cap stays unadmitted, matching the collector.
 fn live_template(requested: &str) -> Session {
     let mut s = Session {
         product_name: "memveil".to_string(),
@@ -3438,8 +3436,6 @@ mod tests {
         assert!(!s.finalized);
         assert!(!s.has_filter_device);
         assert!(!s.baseline_complete);
-        assert_eq!(s.baseline_region_count, 0);
-        assert!(s.baseline_regions.is_empty());
         assert_eq!(s.window_start_ns, 0);
         assert_eq!(s.window_end_ns, u64::MAX);
         for q in [

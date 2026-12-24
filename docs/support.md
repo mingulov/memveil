@@ -93,7 +93,6 @@ source that was not fully seen reads `partial`.
 | DMA paths (candidate) | `record --capability dma-paths`: one line for each virtio queue seen, and a record for each map and allocation. Where the kernel has `dma_map_phys` and `dma_unmap_phys`, direct driver calls count too. Needs virtio built into the kernel; where virtio is a module, `--profile linux-x86-64-dma-page-coherent` records the page mappings and coherent allocations of drivers without virtio queues and scatter/gather lists. Cannot be combined with the journal, `object-lifetimes` or `shared-buffers` | DMA functions without a hook (such as `dma_map_sgtable` and `dma_iova_link`) are named by `doctor` and in the capture, and the source is then `partial`. At most 65,536 records are kept; past that the map and unmap records are an even sample, and every number computed from them says `sample: 65536 of N records` and is a lower bound. Exact totals exist only where the recording has them: the kernel's count of map and allocation results, in the line `DMA calls:`. It is missing when the kernel skipped a probe on a busy guest. A scatter/gather size is the sum of the whole list, up to 2,560 entries, or unknown. Tested on ordinary guests only |
 | Shared buffers (candidate) | `record --capability shared-buffers` with the ordinary buffers profile: the life of each DMA-BUF of the system heap. Cannot be combined with the journal, `object-lifetimes` or `dma-paths` | A join that is ambiguous fails; what cannot be linked stays unknown. Tested on ordinary guests only |
 | Shared memory and who shared it | `memveil shared`, or `record --capability census,object-lifetimes`, on an SEV-SNP guest that is not on Hyper-V. See [what the host can read](shared.md) | The guest's own page tables and calls, not the host's view |
-| State of one memory region | Not collected | Reports show it only from captures that carry it |
 | Activity over time | `activity`, from a saved capture | `--pool-windows` shows copies between pool samples without saying which device or pool |
 | Summary while recording | `top --output DIR` records like `record` and prints summaries; `top DIR` replays a finished capture | A printed summary is provisional until the run ends |
 | Two observers, or two MemVeil runs | Not tested | |
@@ -501,15 +500,14 @@ diagnostic.
 
 ## Unsupported (explicitly out of scope)
 
-Kernels whose live checks refuse; the state of single memory regions and
-physical unions (shown as unavailable, never guessed); shared totals on TDX and
-Hyper-V; any attestation verdict; runs beside other observers; fleets with
+Kernels whose live checks refuse; the state of single memory regions;
+shared totals on TDX and Hyper-V; any attestation verdict; runs beside other observers; fleets with
 several profiles. What `doctor` says is an observation, not a decision about
 what the host can read. The capability table above is the support statement;
 finding sustained pressure on the bounce pool is not part of it.
 
 On a kernel that passes the checks, mapping lifecycle and copy bytes come from
-the recording. Pool pressure, conversion requests, region state and the findings
+the recording. Pool pressure and the findings
 are worked out from captures that carry the matching events. A row without its
 source stays null with a reason, never zero.
 

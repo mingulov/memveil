@@ -240,7 +240,6 @@
                 "transition_result",
                 "pool_sample",
                 "gap",
-                "marker",
                 "counter_snapshot"
               ],
               "additionalProperties": false,
@@ -267,9 +266,6 @@
                   "$ref": "#/$defs/u64"
                 },
                 "gap": {
-                  "$ref": "#/$defs/u64"
-                },
-                "marker": {
                   "$ref": "#/$defs/u64"
                 },
                 "counter_snapshot": {
@@ -342,67 +338,12 @@
     "baseline": {
       "type": "object",
       "required": [
-        "complete",
-        "region_observations"
+        "complete"
       ],
       "additionalProperties": false,
       "properties": {
         "complete": {
           "const": false
-        },
-        "region_observations": {
-          "type": "array",
-          "maxItems": 0,
-          "description": "Actual initial region observations with provenance. Empty when initial state is unknown; never an invented transition.",
-          "items": {
-            "type": "object",
-            "required": [
-              "region_id",
-              "state",
-              "offset",
-              "length",
-              "address_space",
-              "provenance"
-            ],
-            "additionalProperties": false,
-            "properties": {
-              "region_id": {
-                "$ref": "#/$defs/opaque_id"
-              },
-              "state": {
-                "enum": [
-                  "shared",
-                  "private",
-                  "unknown"
-                ]
-              },
-              "offset": {
-                "$ref": "#/$defs/u64"
-              },
-              "length": {
-                "$ref": "#/$defs/u64"
-              },
-              "address_space": {
-                "enum": [
-                  "guest_physical",
-                  "kernel_virtual",
-                  "iova",
-                  "identity_only"
-                ]
-              },
-              "provenance": {
-                "type": "string",
-                "minLength": 1,
-                "maxLength": 512
-              },
-              "generation": {
-                "type": "integer",
-                "minimum": 1,
-                "maximum": 9223372036854775807,
-                "description": "Region lineage generation; absent means 1."
-              }
-            }
-          }
         }
       }
     },
@@ -414,7 +355,6 @@
         "copy_bytes",
         "sync_requests",
         "conversion_results",
-        "region_state",
         "pool_stats",
         "task_context"
       ],
@@ -433,9 +373,6 @@
           "$ref": "#/$defs/capability"
         },
         "conversion_results": {
-          "$ref": "#/$defs/capability"
-        },
-        "region_state": {
           "$ref": "#/$defs/capability"
         },
         "pool_stats": {

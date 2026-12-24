@@ -119,10 +119,6 @@ IDs. Reports copy that catalog; each metric has `dimensions.device_id` and
 metric's explicitly described global/non-device scope. Unresolved devices
 retain their token and an explicit identity status.
 
-`baseline.region_observations` contains actual initial region observations
-with provenance. It must be empty when that initial state is unknown; do not
-construct a transition to encode a late-attach baseline.
-
 `complete_for_scope` is always relative to the named supported paths and
 capture filters. A metric with null value must use measurement
 `unavailable`; its coverage and notes explain whether the cause is absent
@@ -138,10 +134,9 @@ zero to encode an unknown value.
 | `unmap` | A covered release boundary; unmatched identity may remain null |
 | `copy` | An observed actual CPU bounce copy; direction is separate from the DMA request direction |
 | `sync_request` | A synchronization request, not a substitute for the copy that might follow |
-| `transition_result` | A covered conversion API result and requested target state, subject to platform/profile interpretation |
+| `transition_result` | Conversion journal only: the result of one call that shares pages or makes them private |
 | `pool_sample` | Contemporaneous values for one explicitly identified allocator scope |
 | `gap` | A known detail, aggregate, or correlation-quality failure; count can be unknown |
-| `marker` | A bounded, sanitized workflow annotation, never arbitrary payload data |
 | `counter_snapshot` | A cumulative independent counter reading, with stable identity, reset epoch, device and scope |
 
 Counter snapshots are authoritative only for their explicitly supported
@@ -167,21 +162,6 @@ absent means not proven private, never proven shared.
 `offset_past_allocation` proves the hook offset ran past the
 allocation end so the full size copied unchecked. Reports
 split these markers into their own rows only when observed.
-
-Region references expose opaque session tokens, relative byte offsets,
-lengths, an address-space namespace and resolution. `physical_span`
-computations require `guest_physical` and a normalization adapter that
-actually resolved the identity. The schema does not make a guessed identity
-true. `identity_only` and unresolved virtual/IOVA observations cannot
-establish a physical interval union. An interval must have positive length
-and a checked representable end offset; zero-sized requests may exist
-without becoming intervals.
-
-Region identity is the (token, namespace, generation) triple. Both
-`transition_result` events and `baseline.region_observations` carry an
-optional `generation` member (absent means 1); intervals split and merge
-only within one lineage, so a token reused under a new generation never
-merges with its earlier lineage.
 
 ## Cross-record checks
 

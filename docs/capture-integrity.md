@@ -31,7 +31,7 @@ All u64 measurements use canonical decimal strings in the range
 0..18446744073709551615; reject signs, leading zeros, fractions and overflow.
 For ordinary captures the exact kind keys are `bounce_attempt`, `map_result`,
 `unmap`, `copy`, `sync_request`, `transition_result`, `pool_sample`, `gap`,
-`marker`, and `counter_snapshot`. Unknown, missing and extra kind keys fail.
+and `counter_snapshot`. Unknown, missing and extra kind keys fail.
 An empty stream has zero bytes, lines and kind counts, null first/last
 sequence, and SHA-256
 `e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855`.
@@ -74,8 +74,8 @@ Session 0.3.4 requires metadata commitment v4. It preserves the v3
 commitment inputs and additionally binds the synthetic flag, capture mode
 and end reason, recorded environment mode and detection labels,
 the recorded attestation label (a declaration, not independent appraisal),
-product version, filter state, region and conversion capability descriptors,
-baseline completeness, baseline regions and their quality, aggregate and
+product version, filter state, the conversion capability descriptor,
+baseline completeness and quality, aggregate and
 correlation quality, and the typed workload boundary. Checkpoint recovery does not claim a committed workload boundary.
 When the executed-copy source is selected, optional `capture.copy_capability_binding: "1"` also binds the full recorded copy capability descriptor. Its absence leaves earlier v4 bytes unchanged and does not qualify the copy channel for strict comparison.
 
@@ -83,7 +83,7 @@ The boundary records the guest active monotonic clock, pre-publication
 readiness, at most one controller-declared completion interval, the native
 receipt time, the requested follow-up, and the active-loop horizon before
 terminal drain or publication. The horizon is only a temporal ceiling.
-Missing, rejected, or incomplete marker evidence does not establish a completion
+Missing, rejected, or incomplete completion evidence does not establish a completion
 boundary. Scope, baseline, continuity, terminal quality and state
 evidence still have to qualify independently. The unkeyed commitment does
 not authenticate the controller, prove success, attest the guest, or bound

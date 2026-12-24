@@ -13,8 +13,7 @@ from support.recording import require
 
 
 CAP_ORDER = ('bounce_attempts', 'mapping_lifecycle', 'copy_bytes',
-             'sync_requests', 'conversion_results', 'region_state',
-             'pool_stats', 'task_context')
+             'sync_requests', 'conversion_results', 'pool_stats', 'task_context')
 
 
 def canon_str(value):
@@ -325,12 +324,6 @@ def canonical_commitment_v4(session):
         return {key: cap[key] for key in ('status', 'reason', 'hooks', 'profile_id', 'grade')
                 if cap.get(key) is not None}
 
-    def baseline_region(region):
-        out = {key: region[key] for key in
-               ('region_id', 'state', 'offset', 'length', 'address_space', 'provenance')}
-        out['generation'] = region.get('generation', 1)
-        return out
-
     correlation = json.loads(canon_channel(quality['correlation']))
     relations = quality['correlation']['relations']
     correlation['relations'] = {name: json.loads(canon_channel(relations[name]))
@@ -343,11 +336,8 @@ def canonical_commitment_v4(session):
         version=session['product']['version'],
         filter=[device is not None or 'matched' in filters,
                 device is not None or filters.get('matched', False), device or ''],
-        region_state=capability('region_state'),
         conversion_results=capability('conversion_results'),
         baseline_complete=session['baseline']['complete'],
-        baseline_regions=[baseline_region(region)
-                          for region in session['baseline']['region_observations']],
         baseline_quality=json.loads(canon_channel(quality['baseline'])),
         aggregate_quality=json.loads(canon_channel(quality['aggregate'])),
         correlation_quality=correlation,

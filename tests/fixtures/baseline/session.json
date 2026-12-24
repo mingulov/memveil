@@ -41,14 +41,13 @@
         "transition_result": "0",
         "pool_sample": "0",
         "gap": "0",
-        "marker": "0",
         "counter_snapshot": "0"
       }
     },
     "commitment": {
       "version": "3",
       "algorithm": "sha256",
-      "sealed_sha256": "0fbef70fb5eb69b5deda8278ce2866fac9f4c326dd7c88a9ebf02685eb993fca"
+      "sealed_sha256": "f3c1a712cd9ac6f99e2a73f7e525da7c840710c932c1008f4ec2548cb5e9d2c4"
     }
   },
   "device_catalog": {
@@ -62,25 +61,7 @@
     ]
   },
   "baseline": {
-    "complete": true,
-    "region_observations": [
-      {
-        "region_id": "r1",
-        "state": "shared",
-        "offset": "0",
-        "length": "8192",
-        "address_space": "guest_physical",
-        "provenance": "test-provenance-a"
-      },
-      {
-        "region_id": "r2",
-        "state": "unknown",
-        "offset": "8192",
-        "length": "4096",
-        "address_space": "iova",
-        "provenance": "test-provenance-b"
-      }
-    ]
+    "complete": true
   },
   "capabilities": {
     "bounce_attempts": {
@@ -110,14 +91,6 @@
       "profile_id": null
     },
     "conversion_results": {
-      "status": "verified",
-      "reason": "Fictional successful state for analyzer tests; this session is synthetic.",
-      "hooks": [
-        "synthetic:transition"
-      ],
-      "profile_id": "synthetic-regions-1"
-    },
-    "region_state": {
       "status": "verified",
       "reason": "Fictional successful state for analyzer tests; this session is synthetic.",
       "hooks": [

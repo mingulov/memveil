@@ -40,7 +40,6 @@
         "transition_result",
         "pool_sample",
         "gap",
-        "marker",
         "counter_snapshot"
       ],
       "description": "An unknown kind invalidates metrics that depend on complete interpretation; readers must refuse it, never silently discard it."
@@ -1242,34 +1241,6 @@
               }
             },
             "description": "A known detail, aggregate, or correlation-quality failure."
-          }
-        }
-      }
-    },
-    {
-      "if": {
-        "properties": {
-          "kind": {
-            "const": "marker"
-          }
-        }
-      },
-      "then": {
-        "properties": {
-          "data": {
-            "type": "object",
-            "required": [
-              "text"
-            ],
-            "additionalProperties": false,
-            "properties": {
-              "text": {
-                "type": "string",
-                "minLength": 1,
-                "maxLength": 256,
-                "description": "Bounded sanitized workflow annotation; never arbitrary payload data."
-              }
-            }
           }
         }
       }

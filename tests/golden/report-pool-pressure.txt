@@ -19,7 +19,6 @@ capabilities:
   copy_bytes: unavailable - No copy source in this fixture.
   sync_requests: unavailable - No sync source in this fixture.
   conversion_results: unavailable - No conversion source in this fixture.
-  region_state: unavailable - No region source in this fixture.
   pool_stats: verified - Fictional successful state for analyzer tests; this session is synthetic.
   task_context: unavailable - No observer context in this fixture.
 quality:
@@ -38,7 +37,7 @@ quality:
   terminal: complete_for_scope loss=0
     scope: authored fixture finalization
     reason: Authored fixture: finalized.
-metrics (15):
+metrics (14):
   bounce_attempts = 1 count [observed, complete_for_scope, high, counter]
     scope: window [1000000000,2000000000), all devices, detail channel
     notes: 1 detail event; no counter snapshots to compare.
@@ -69,9 +68,6 @@ metrics (15):
   conversion_request_bytes = unavailable bytes [unavailable, unavailable, high]
     scope: window [1000000000,2000000000), all devices
     notes: No conversion source in this fixture.
-  known_shared_region_bytes = unavailable bytes [unavailable, unavailable, high]
-    scope: window [1000000000,2000000000), all devices
-    notes: No region source in this fixture.
   pool_used_bytes{pool=pool-0} = 900 bytes [observed, complete_for_scope, high, gauge]
     scope: window [1000000000,2000000000); pool pool-0
     notes: Latest available usage sample.
@@ -91,5 +87,5 @@ findings (1):
     refs: metric:pool_pressure_samples, pool:pool-0
 limitations (3):
   - Synthetic fixture: every value is authored test data; no guest was booted and no hook attached.
-  - This analyzer reduces bounce attempts, counter deltas, and observed lifecycle/pool scope; conversion, region, and task-context metrics are unavailable.
+  - This analyzer reduces bounce attempts, counter deltas, and observed lifecycle/pool scope; conversion metrics are unavailable.
   - No counter snapshots: attempt totals rest on the detail channel alone.

@@ -30,8 +30,6 @@ silently evicted, and no refusal corrupts unrelated state.
 | Writer tracked identities | 4,194,304 estimate, +2 headroom | `size_limit` latch while the costliest next record (a map plus its mapping) still fits; a finalized capture passes reader admission |
 | Reader JSON depth | 64 | parse error; capture rejected |
 | Diagnostics findings | ≤ 8 per report | fixed code set; stateless by construction |
-| Region table | 4,096 | `region table exhausted`; observation refused, counted |
-| Region interval segments | 65,536 | `interval budget exceeded`; affected region excluded, counted |
 
 ## Resolved-operation history
 

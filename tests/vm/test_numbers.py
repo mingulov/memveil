@@ -348,7 +348,6 @@ def run(tmp_path):
         _row("sync_requests", str(HITS + 3)),
         _row("completed_lifetime_count", str(HITS)),
         _row("conversion_request_bytes", None),
-        _row("known_shared_region_bytes", None),
     ] + [_row(name, None) for name in nc.WITHHELD] + [_row(name, None, "d1", withheld) for name in (
         "successful_allocations", "mapped_bytes_total",
         "copy_original_to_bounce_bytes", "copy_bounce_to_original_bytes")]

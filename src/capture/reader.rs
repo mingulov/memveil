@@ -1547,8 +1547,6 @@ mod tests {
         let limits = default_limits();
         expect_error(&fixture("f3-sum-overflow"), false, limits, READ_INVALID, 2);
         expect_error(&fixture("f3-span-sync"), false, limits, READ_PARSE, 2);
-        expect_error(&fixture("f3-span-transition"), false, limits, READ_PARSE, 2);
-        expect_error(&fixture("f3-baseline"), false, limits, READ_PARSE, 0);
         expect_error(&fixture("overflow"), false, limits, READ_INVALID, 2);
     }
 

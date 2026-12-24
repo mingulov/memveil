@@ -46,7 +46,7 @@ const MAX_EXPOSURE_FACTS: usize = 4096;
 const MAX_METRICS: usize = 4096;
 const MAX_COUNTER_GROUPS: usize = 4096;
 const MAX_LIMITATIONS: usize = 256;
-const FIXED_TAIL_METRICS: usize = 10;
+const FIXED_TAIL_METRICS: usize = 9;
 // Devices with per-device detail rows: 2 global rows + 2 rows per
 // device + the fixed tail + 2 reserved counter rows must fit the
 // frozen 4096-metric budget. Further devices keep exact global
@@ -1212,7 +1212,6 @@ impl AttemptAnalyzer {
         order: &[usize],
         partial: bool,
         has_pools: bool,
-        has_regions: bool,
     ) {
         let detail_cov = coverage_of(&out.q_detail.status);
         let agg_cov = coverage_of(&out.q_aggregate.status);
@@ -1561,20 +1560,12 @@ impl AttemptAnalyzer {
                 &format!("No lifecycle source in this {noun}."),
             ));
         }
-        if !has_regions {
-            out.metrics.push(unavailable_metric(
-                "conversion_request_bytes",
-                "bytes",
-                &uscope,
-                &format!("No conversion source in this {noun}."),
-            ));
-            out.metrics.push(unavailable_metric(
-                "known_shared_region_bytes",
-                "bytes",
-                &uscope,
-                &format!("No region source in this {noun}."),
-            ));
-        }
+        out.metrics.push(unavailable_metric(
+            "conversion_request_bytes",
+            "bytes",
+            &uscope,
+            &format!("No conversion source in this {noun}."),
+        ));
         if !has_pools {
             out.metrics.push(unavailable_metric(
                 "pool_used_bytes",
@@ -1603,7 +1594,7 @@ impl AttemptAnalyzer {
     /// cover the whole capture, so a narrowed horizon would label
     /// a scope the measurements do not match. Partial means
     /// a checkpoint prefix was read. The composed engine passes
-    /// has_pools/has_regions when it appends pool/region rows;
+    /// has_pools when it appends pool rows;
     /// lifecycle scope is detected from the consumed stream
     /// itself.
     pub fn finish(
@@ -1611,7 +1602,6 @@ impl AttemptAnalyzer {
         end_ns: u64,
         partial: bool,
         has_pools: bool,
-        has_regions: bool,
     ) -> Result<Report, AnalysisError> {
         if end_ns < self.session.window_start_ns || end_ns > self.session.window_end_ns {
             return Err(AnalysisError::new("horizon outside session window"));
@@ -1619,7 +1609,7 @@ impl AttemptAnalyzer {
         if end_ns != self.session.window_end_ns {
             return Err(AnalysisError::new("narrowed horizon unsupported"));
         }
-        Ok(self.render(end_ns, partial, has_pools, has_regions, true))
+        Ok(self.render(end_ns, partial, has_pools, true))
     }
 
     /// Reduce the stream so far through the finish reducers.
@@ -1635,29 +1625,21 @@ impl AttemptAnalyzer {
         end_ns: u64,
         partial: bool,
         has_pools: bool,
-        has_regions: bool,
     ) -> Result<Report, AnalysisError> {
         if end_ns < self.session.window_start_ns || end_ns > self.session.window_end_ns {
             return Err(AnalysisError::new("horizon outside session window"));
         }
-        Ok(self.render(end_ns, partial, has_pools, has_regions, false))
+        Ok(self.render(end_ns, partial, has_pools, false))
     }
 
-    fn render(
-        &mut self,
-        end_ns: u64,
-        partial: bool,
-        has_pools: bool,
-        has_regions: bool,
-        whole: bool,
-    ) -> Report {
+    fn render(&mut self, end_ns: u64, partial: bool, has_pools: bool, whole: bool) -> Report {
         // Build one report, restoring mutable build state after.
         let saved_fixed = self.fixed_notes.clone();
         let saved_data = self.data_notes.clone();
         let saved_text = self.disagree_text.clone();
         let saved_extra = self.disagree_extra;
         let saved_refs = self.disagree_refs.clone();
-        let out = self.build(end_ns, partial, has_pools, has_regions, whole);
+        let out = self.build(end_ns, partial, has_pools, whole);
         self.fixed_notes = saved_fixed;
         self.data_notes = saved_data;
         self.disagree_text = saved_text;
@@ -1666,14 +1648,7 @@ impl AttemptAnalyzer {
         out
     }
 
-    fn build(
-        &mut self,
-        end_ns: u64,
-        partial: bool,
-        has_pools: bool,
-        has_regions: bool,
-        whole: bool,
-    ) -> Report {
+    fn build(&mut self, end_ns: u64, partial: bool, has_pools: bool, whole: bool) -> Report {
         self.scope_elided = false;
         let mut out = Report {
             session_id: self.session.session_id.clone(),
@@ -1714,11 +1689,6 @@ impl AttemptAnalyzer {
             "conversion_results",
             &self.session.cap_conversion_results.clone(),
         );
-        echo_cap(
-            &mut out,
-            "region_state",
-            &self.session.cap_region_state.clone(),
-        );
         echo_cap(&mut out, "pool_stats", &self.session.cap_pool_stats.clone());
         echo_cap(
             &mut out,
@@ -1736,19 +1706,14 @@ impl AttemptAnalyzer {
                     .to_string(),
             );
         }
-        if has_regions {
+        if self.saw_lifecycle() || has_pools {
             self.note_fixed(
-                "This analyzer reduces bounce attempts, counter deltas, and observed lifecycle/pool/region scope; task-context metrics are unavailable."
-                    .to_string(),
-            );
-        } else if self.saw_lifecycle() || has_pools {
-            self.note_fixed(
-                "This analyzer reduces bounce attempts, counter deltas, and observed lifecycle/pool scope; conversion, region, and task-context metrics are unavailable."
+                "This analyzer reduces bounce attempts, counter deltas, and observed lifecycle/pool scope; conversion metrics are unavailable."
                     .to_string(),
             );
         } else {
             self.note_fixed(
-                "This analyzer reduces bounce attempts and counter deltas only; lifecycle, copy, sync, conversion, region, pool, and task-context metrics are unavailable."
+                "This analyzer reduces bounce attempts and counter deltas only; lifecycle, copy, sync, conversion, and pool metrics are unavailable."
                     .to_string(),
             );
         }
@@ -1789,15 +1754,7 @@ impl AttemptAnalyzer {
             self.note_fixed("Requested-byte total exceeds u64 range; values withheld.".to_string());
         }
         out.q_terminal = self.build_terminal(partial);
-        self.build_metrics(
-            &mut out,
-            &window,
-            noun,
-            &order,
-            partial,
-            has_pools,
-            has_regions,
-        );
+        self.build_metrics(&mut out, &window, noun, &order, partial, has_pools);
         if attempt_lower_bound(&self.session) {
             // Attempt-channel measurements rest on uncounted
             // skips there; absence claims keep high.
@@ -2166,7 +2123,7 @@ mod tests {
         }
         let end = r.session.window_end_ns;
         let partial = r.partial;
-        a.finish(end, partial, false, false).expect("finish")
+        a.finish(end, partial, false).expect("finish")
     }
 
     fn metric_by_name<'a>(report: &'a Report, name: &str, device: &str) -> &'a Metric {
@@ -2234,9 +2191,7 @@ mod tests {
         for _ in 0..10 {
             a.consume(&bounce_event("dev", "op", 8));
         }
-        let rep = a
-            .finish(1_000_000_000, false, false, false)
-            .expect("finish");
+        let rep = a.finish(1_000_000_000, false, false).expect("finish");
         assert_eq!(rep.verdict.name, "partial_unknown_loss");
         assert!(
             rep.q_detail
@@ -2258,9 +2213,7 @@ mod tests {
         for _ in 0..10 {
             a.consume(&bounce_event("dev", "op", 8));
         }
-        let rep = a
-            .finish(1_000_000_000, false, false, false)
-            .expect("finish");
+        let rep = a.finish(1_000_000_000, false, false).expect("finish");
         assert_eq!(rep.verdict.name, record.name);
         assert_eq!(rep.verdict.loss_ratio_bps, record.loss_ratio_bps);
     }
@@ -2273,9 +2226,7 @@ mod tests {
         for _ in 0..10 {
             a.consume(&bounce_event("dev", "op", 8));
         }
-        let rep = a
-            .finish(1_000_000_000, false, false, false)
-            .expect("finish");
+        let rep = a.finish(1_000_000_000, false, false).expect("finish");
         assert_eq!(rep.verdict.name, "partial_known_loss");
         assert!(rep.q_detail.has_loss_count);
     }
@@ -2303,9 +2254,7 @@ mod tests {
         }
         assert_eq!(a.total_count, 100);
         assert_eq!(a.detail_total, 1000);
-        let rep = a
-            .finish(1_000_000_000, false, false, false)
-            .expect("finish");
+        let rep = a.finish(1_000_000_000, false, false).expect("finish");
         assert_eq!(rep.detail_delivered, 1000);
         assert_eq!(rep.verdict.loss_ratio_bps, 9);
     }
@@ -2374,7 +2323,7 @@ mod tests {
         // Version pin: fails on a Cargo.toml bump until
         // every literal copy is moved with it.
         assert_eq!(crate::ENGINE_VERSION, "memveil-0.7.0-dev");
-        assert_eq!(rep.metrics.len(), 14);
+        assert_eq!(rep.metrics.len(), 13);
         let attempts = metric_by_name(&rep, "bounce_attempts", "");
         assert!(attempts.has_value);
         assert_eq!(attempts.value, 3);
@@ -2411,7 +2360,6 @@ mod tests {
             "live_observed_allocation_bytes",
             "observed_mapping_lifetime_ns",
             "conversion_request_bytes",
-            "known_shared_region_bytes",
             "pool_used_bytes",
             "pool_capacity_bytes",
         ] {
@@ -2437,7 +2385,7 @@ mod tests {
         );
         assert_eq!(
             rep.limitations[1],
-            "This analyzer reduces bounce attempts and counter deltas only; lifecycle, copy, sync, conversion, region, pool, and task-context metrics are unavailable."
+            "This analyzer reduces bounce attempts and counter deltas only; lifecycle, copy, sync, conversion, and pool metrics are unavailable."
         );
         assert_eq!(
             rep.limitations[2],
@@ -2521,7 +2469,7 @@ mod tests {
     #[test]
     fn counter_unusable() {
         let epoch = analyze("tests/fixtures/reader/counters-epoch", false);
-        assert_eq!(epoch.metrics.len(), 12);
+        assert_eq!(epoch.metrics.len(), 11);
         assert_eq!(
             epoch.limitations.last().unwrap(),
             "Counter swiotlb.bounce_attempts (all devices): epoch changed 3 -> 4; no delta computed."
@@ -2551,7 +2499,7 @@ mod tests {
     #[test]
     fn counter_unknown_id() {
         let rep = analyze("tests/fixtures/reader/counters-unknown", false);
-        assert_eq!(rep.metrics.len(), 12);
+        assert_eq!(rep.metrics.len(), 11);
         assert_eq!(rep.q_aggregate.status, "partial");
         assert_eq!(
             rep.limitations.last().unwrap(),
@@ -2570,7 +2518,7 @@ mod tests {
         let agg = aggregate_metric(&rep, "counter_bounce_attempts");
         assert_eq!(agg.value, 3);
         assert_eq!(agg.measurement, "derived");
-        assert_eq!(rep.metrics.len(), 13);
+        assert_eq!(rep.metrics.len(), 12);
         assert_eq!(
             rep.limitations.last().unwrap(),
             "Additional swiotlb.bounce_attempts group (all devices, profile synthetic-attempts-2) excluded from metrics; one row per name and dimensions."
@@ -2603,7 +2551,7 @@ mod tests {
         a.consume(&hooked_snapshot("hook-b", 300, 100));
         a.consume(&hooked_snapshot("hook-b", 400, 200));
         let rep = a
-            .finish(r.session.window_end_ns, false, false, false)
+            .finish(r.session.window_end_ns, false, false)
             .expect("finish");
         let rows: Vec<&Metric> = rep
             .metrics
@@ -2626,7 +2574,7 @@ mod tests {
         b.consume(&hooked_snapshot("hook-a", 100, 10));
         b.consume(&hooked_snapshot("hook-a", 200, 13));
         let rep2 = b
-            .finish(r.session.window_end_ns, false, false, false)
+            .finish(r.session.window_end_ns, false, false)
             .expect("finish");
         let agg2 = aggregate_metric(&rep2, "counter_bounce_attempts");
         assert_eq!(agg2.value, 100);
@@ -2679,7 +2627,7 @@ mod tests {
             a.consume(&r.next_event().expect("next"));
         }
         let end = r.session.window_end_ns;
-        let rep = a.finish(end, r.partial, false, false).expect("finish");
+        let rep = a.finish(end, r.partial, false).expect("finish");
         assert!(r.partial);
         assert_eq!(rep.q_terminal.status, "partial");
         assert!(!rep.q_terminal.has_loss_count);
@@ -2690,16 +2638,14 @@ mod tests {
         let r2 = read_capture(&fixture("tests/fixtures/attempts"), false, default_limits())
             .expect("read");
         let mut forced = AttemptAnalyzer::new(r2.session.clone());
-        let rep_forced = forced
-            .finish(4000000000, true, false, false)
-            .expect("finish");
+        let rep_forced = forced.finish(4000000000, true, false).expect("finish");
         assert_eq!(rep_forced.q_terminal.status, "partial");
     }
 
     #[test]
     fn empty_capture() {
         let rep = analyze("tests/fixtures/reader/empty-events", false);
-        assert_eq!(rep.metrics.len(), 12);
+        assert_eq!(rep.metrics.len(), 11);
         let attempts = metric_by_name(&rep, "bounce_attempts", "");
         assert!(attempts.has_value);
         assert_eq!(attempts.value, 0);
@@ -2731,7 +2677,7 @@ mod tests {
             a.consume(&ev);
         }
         let rep = a
-            .finish(r.session.window_end_ns, false, false, false)
+            .finish(r.session.window_end_ns, false, false)
             .expect("finish");
         let attempts = metric_by_name(&rep, "bounce_attempts", "");
         assert_eq!(attempts.value, 2);
@@ -2747,7 +2693,7 @@ mod tests {
     #[test]
     fn tail_metric_count_pinned() {
         let rep = analyze("tests/fixtures/attempts", false);
-        assert_eq!(rep.metrics.len(), 14);
+        assert_eq!(rep.metrics.len(), 13);
         let names = [
             "successful_allocations",
             "copy_original_to_bounce_bytes",
@@ -2755,7 +2701,6 @@ mod tests {
             "live_observed_allocation_bytes",
             "observed_mapping_lifetime_ns",
             "conversion_request_bytes",
-            "known_shared_region_bytes",
             "pool_used_bytes",
             "pool_capacity_bytes",
         ];
@@ -2780,16 +2725,16 @@ mod tests {
             a.consume(&bounce_event(&format!("dev-{i}"), &format!("op-{i}"), 8));
         }
         let rep = a
-            .finish(r.session.window_end_ns, false, false, false)
+            .finish(r.session.window_end_ns, false, false)
             .expect("finish");
-        assert_eq!(rep.metrics.len(), 2 + 2 * 2041 + 10);
+        assert_eq!(rep.metrics.len(), 2 + 2 * 2041 + 9);
         assert!(!has_limitation(&rep, "lack detail rows"));
         let mut b = AttemptAnalyzer::new(r.session.clone());
         for i in 0..2042 {
             b.consume(&bounce_event(&format!("dev-{i}"), &format!("op-{i}"), 8));
         }
         let rep2 = b
-            .finish(r.session.window_end_ns, false, false, false)
+            .finish(r.session.window_end_ns, false, false)
             .expect("finish");
         assert!(has_limitation(&rep2, "1 device lacks detail rows"));
         let all_m = metric_by_name(&rep2, "bounce_attempts", "");
@@ -2811,12 +2756,12 @@ mod tests {
             a.consume(&snapshot_event("swiotlb.bounce_attempts", &dev, "p", 3, 13));
         }
         let rep = a
-            .finish(r.session.window_end_ns, false, false, false)
+            .finish(r.session.window_end_ns, false, false)
             .expect("finish");
         assert_eq!(rep.metrics.len(), 4096);
         assert!(has_limitation(
             &rep,
-            "2 counter deltas withheld: metric budget exhausted."
+            "1 counter delta withheld: metric budget exhausted."
         ));
         assert!(!has_limitation(&rep, "lack detail rows"));
     }
@@ -2836,7 +2781,7 @@ mod tests {
             ));
         }
         let rep = a
-            .finish(r.session.window_end_ns, false, false, false)
+            .finish(r.session.window_end_ns, false, false)
             .expect("finish");
         assert_eq!(rep.limitations.len(), 256);
         assert!(has_limitation(
@@ -2897,7 +2842,7 @@ mod tests {
         a.consume(&gap_event("detail", 5, 10, 20));
         a.consume(&gap_event("detail", 7, 15, 25));
         let rep = a
-            .finish(r.session.window_end_ns, false, false, false)
+            .finish(r.session.window_end_ns, false, false)
             .expect("finish");
         assert_eq!(rep.q_detail.status, "partial");
         assert!(!rep.q_detail.has_loss_count);
@@ -2906,7 +2851,7 @@ mod tests {
         b.consume(&gap_event("detail", 5, 10, 20));
         b.consume(&gap_event("detail", 7, 20, 30));
         let rep2 = b
-            .finish(r.session.window_end_ns, false, false, false)
+            .finish(r.session.window_end_ns, false, false)
             .expect("finish");
         assert!(rep2.q_detail.has_loss_count);
         assert_eq!(rep2.q_detail.loss_count, 12);
@@ -2993,7 +2938,7 @@ mod tests {
         s2.source_measurement = "observed".to_string();
         a.consume(&s2);
         let rep = a
-            .finish(r.session.window_end_ns, false, false, false)
+            .finish(r.session.window_end_ns, false, false)
             .expect("finish");
         assert!(rep.counter_disagreement);
         assert!(rep.findings[0].explanation.contains("(device dev-1)"));
@@ -3011,7 +2956,7 @@ mod tests {
         s4.source_measurement = "observed".to_string();
         c.consume(&s4);
         let rep2 = c
-            .finish(r.session.window_end_ns, false, false, false)
+            .finish(r.session.window_end_ns, false, false)
             .expect("finish");
         assert!(!rep2.counter_disagreement);
         assert!(has_limitation(&rep2, "1 counter comparison inconclusive;"));
@@ -3073,7 +3018,7 @@ mod tests {
         s2.source_measurement = "observed".to_string();
         a.consume(&s2);
         let rep = a
-            .finish(r.session.window_end_ns, false, false, false)
+            .finish(r.session.window_end_ns, false, false)
             .expect("finish");
         assert!(!rep.counter_disagreement);
         assert!(has_limitation(&rep, "1 counter comparison inconclusive;"));
@@ -3114,10 +3059,10 @@ mod tests {
             .expect("read");
         for bad in [999, 4000000001, 2500000000, 1000000000] {
             let mut a = AttemptAnalyzer::new(r.session.clone());
-            assert!(a.finish(bad, false, false, false).is_err(), "{bad}");
+            assert!(a.finish(bad, false, false).is_err(), "{bad}");
         }
         let mut ok = AttemptAnalyzer::new(r.session.clone());
-        let rep = ok.finish(4000000000, false, false, false).expect("finish");
+        let rep = ok.finish(4000000000, false, false).expect("finish");
         assert_eq!(rep.window_end_ns, 4000000000);
     }
 
@@ -3190,7 +3135,7 @@ mod tests {
             a.consume(&r.next_event().expect("next"));
         }
         let end = r.session.window_end_ns;
-        let rep = a.finish(end, false, false, false).expect("finish");
+        let rep = a.finish(end, false, false).expect("finish");
         let attempts = metric_by_name(&rep, "bounce_attempts", "");
         assert!(attempts.has_value);
         assert_eq!(attempts.value, 3);
@@ -3225,9 +3170,7 @@ mod tests {
         .expect("read");
         let mut pre = AttemptAnalyzer::new(r.session.clone());
         pre.consume(&r.next_event().expect("first"));
-        let rep = pre
-            .snapshot(1500000000, false, false, false)
-            .expect("prefix");
+        let rep = pre.snapshot(1500000000, false, false).expect("prefix");
         assert!(rep.exposure_facts.is_empty());
         let rep = analyze("tests/fixtures/reader/mapping-030", false);
         assert_eq!(rep.exposure_facts.len(), 2);
@@ -3248,7 +3191,7 @@ mod tests {
                 ..Default::default()
             });
         }
-        let rep = a.finish(100, false, false, false).expect("finish");
+        let rep = a.finish(100, false, false).expect("finish");
         assert_eq!(rep.exposure_facts.len(), MAX_EXPOSURE_FACTS);
         assert_eq!(
             rep.native_buffer_transition_witnesses.len(),
@@ -3286,16 +3229,12 @@ mod tests {
         .expect("read");
         assert!(r.session.has_exposure);
         let mut pre = AttemptAnalyzer::new(r.session.clone());
-        let rep = pre
-            .snapshot(2500000000, false, false, false)
-            .expect("prefix");
+        let rep = pre.snapshot(2500000000, false, false).expect("prefix");
         assert_eq!(rep.window_end_ns, 2500000000);
         assert!(!rep.has_exposure);
         assert!(rep.exposure.sources.is_empty());
         let mut full = AttemptAnalyzer::new(r.session.clone());
-        let rep = full
-            .finish(4000000000, false, false, false)
-            .expect("finish");
+        let rep = full.finish(4000000000, false, false).expect("finish");
         assert!(rep.has_exposure);
         assert_eq!(rep.exposure.sources.len(), 1);
     }
@@ -3305,9 +3244,7 @@ mod tests {
         let r = read_capture(&fixture("tests/fixtures/attempts"), false, default_limits())
             .expect("read");
         let mut a = AttemptAnalyzer::new(r.session.clone());
-        let snap = a
-            .snapshot(2500000000, false, false, false)
-            .expect("snapshot");
+        let snap = a.snapshot(2500000000, false, false).expect("snapshot");
         assert_eq!(snap.window_end_ns, 2500000000);
     }
 
@@ -3392,7 +3329,7 @@ mod tests {
                 ..Default::default()
             });
         }
-        a.finish(1000000000, false, false, false).expect("finish")
+        a.finish(1000000000, false, false).expect("finish")
     }
 
     #[test]
@@ -3449,7 +3386,7 @@ mod tests {
         while r2.has_more().expect("has_more") {
             a.consume(&r2.next_event().expect("next"));
         }
-        a.finish(r.session.window_end_ns, r.partial, false, false)
+        a.finish(r.session.window_end_ns, r.partial, false)
             .expect("finish")
     }
 
@@ -3501,7 +3438,7 @@ mod tests {
         while r2.has_more().expect("has_more") {
             a.consume(&r2.next_event().expect("next"));
         }
-        a.finish(r.session.window_end_ns, r.partial, false, false)
+        a.finish(r.session.window_end_ns, r.partial, false)
             .expect("finish")
     }
 
@@ -3601,7 +3538,7 @@ mod tests {
         // partial with the label in both channels, and attempt
         // metrics drop below high confidence.
         let mut a = AttemptAnalyzer::new(lower_bound_session());
-        let rep = a.finish(1000000000, false, false, false).expect("finish");
+        let rep = a.finish(1000000000, false, false).expect("finish");
         assert_eq!(rep.q_detail.status, "partial");
         assert!(rep.q_detail.reason.contains("lower bound"));
         assert!(!rep.q_detail.reason.contains("No detail loss observed."));
@@ -3620,7 +3557,7 @@ mod tests {
         plain.q_detail.reason = "Detail loss 0".to_string();
         plain.q_aggregate.reason = "counter snapshots present".to_string();
         let mut b = AttemptAnalyzer::new(plain);
-        let rep2 = b.finish(1000000000, false, false, false).expect("finish");
+        let rep2 = b.finish(1000000000, false, false).expect("finish");
         assert_eq!(
             metric_by_name(&rep2, "bounce_attempts", "").confidence,
             "high"

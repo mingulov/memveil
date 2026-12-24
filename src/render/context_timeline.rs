@@ -356,7 +356,7 @@ mod tests {
             let parsed = parse_event(&line).expect("every envelope is parser accepted");
             analyzer.consume(&parsed);
         }
-        let report = analyzer.finish(200, false, false, false).expect("finish");
+        let report = analyzer.finish(200, false, false).expect("finish");
         assert_eq!(
             report.exposure_facts.len(),
             5,

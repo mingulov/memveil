@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Composed analysis engine: attempts plus lifecycle plus pools plus regions.
+//! Composed analysis engine: attempts plus lifecycle plus pools.
 //!
 //! The analyzer feeds one event stream to every tracker and merges
 //! their rows into one report. Attempts-only captures keep exactly
-//! their old rows and notes; lifecycle, pool, and region rows
+//! their old rows and notes; lifecycle and pool rows
 //! appear only with observed evidence, and the scope note switches
 //! to the extended wording exactly then. Snapshot and finish share
 //! every tracker reducer with no destructive finalization: consumed
@@ -17,7 +17,6 @@
 use super::attempts::{AttemptAnalyzer, window_label};
 use super::mappings::{MappingLevel, MappingTracker};
 use super::pools::PoolTracker;
-use super::regions::RegionTracker;
 use super::shared_total::private_pools;
 use crate::analysis::gaps::{Gaps, dma_results, dma_share, note_end};
 use crate::capture::correlation::{detail_may_be_lost, rollup_correlation};
@@ -193,13 +192,12 @@ fn fold_class_count(ch: &mut Channel, observed: usize, noun_phrase: &str) {
     ch.loss_count = observed as u64;
 }
 
-/// One-stream, four-tracker composed reducer.
+/// One-stream, three-tracker composed reducer.
 #[derive(Debug, Clone)]
 pub struct Analyzer {
     attempts: AttemptAnalyzer,
     mappings: MappingTracker,
     pools: PoolTracker,
-    regions: RegionTracker,
     /// DMA calls among the events.
     dma_operations: u64,
     session: Session,
@@ -217,15 +215,10 @@ impl Analyzer {
         let mut mappings: MappingTracker = MappingTracker::with_lifetime_threshold(threshold);
         mappings.set_level(MappingLevel::recorded(&session));
         mappings.set_private_pools(private_pools(&session));
-        let status = session.cap_region_state.status.as_str();
-        let admitted = status == "verified" || status == "partial";
-        let mut regions: RegionTracker = RegionTracker::new(admitted, session.baseline_complete);
-        regions.seed_baseline(&session.baseline_regions);
         Self {
             attempts: AttemptAnalyzer::new(session.clone()),
             mappings,
             pools: PoolTracker::new(),
-            regions,
             dma_operations: 0,
             session,
         }
@@ -238,7 +231,6 @@ impl Analyzer {
             .consume(ev)
             .map_err(|e| EngineError::new(e.message))?;
         self.pools.consume(ev);
-        self.regions.consume(ev);
         if ev.kind == "exposure_fact" && ev.fact.kind == "dma-operation" {
             self.dma_operations += 1;
         }
@@ -318,7 +310,6 @@ impl Analyzer {
 
     fn merge(&mut self, end_ns: u64, partial: bool, strict: bool) -> Result<Report, EngineError> {
         let has_pools = self.pools.sees_pools();
-        let has_regions = self.regions.sees_regions();
         let ended = strict || self.session.finalized;
         if strict {
             self.attempts.dma = dma_share(&self.session, self.dma_operations);
@@ -327,12 +318,12 @@ impl Analyzer {
         if strict {
             rep = self
                 .attempts
-                .finish(end_ns, partial, has_pools, has_regions)
+                .finish(end_ns, partial, has_pools)
                 .map_err(|e| EngineError::new(e.message))?;
         } else {
             rep = self
                 .attempts
-                .snapshot(end_ns, partial, has_pools, has_regions)
+                .snapshot(end_ns, partial, has_pools)
                 .map_err(|e| EngineError::new(e.message))?;
         }
         // The attempt reducer folds observed gaps, recovered
@@ -347,7 +338,6 @@ impl Analyzer {
         // cannot alter later facts.
         if self.session.q_detail.status != "complete_for_scope" {
             self.mappings.note_detail_loss();
-            self.regions.note_detail_loss();
             self.pools.note_detail_loss();
         }
         if self.mappings.sees_lifecycle() {
@@ -375,11 +365,6 @@ impl Analyzer {
                 self.mappings.note_sync_attribution_loss();
             }
         }
-        if rep.q_baseline.status != "complete_for_scope"
-            && rep.q_baseline.status != "not_applicable"
-        {
-            self.regions.note_baseline_loss();
-        }
         let window = window_label(self.session.window_start_ns, end_ns);
         if self.mappings.sees_lifecycle() {
             let mrows = self
@@ -397,10 +382,6 @@ impl Analyzer {
             rep.limitations.extend(self.pools.limitations());
             rep.pools_withheld_from_detail = self.pools.withheld_from_detail();
             rep.pool_samples_refused = self.pools.refused_samples();
-        }
-        if self.regions.sees_regions() {
-            rep.metrics.extend(self.regions.metrics(&window, partial));
-            rep.limitations.extend(self.regions.limitations());
         }
         let unpaired = self.mappings.unpaired_count();
         // The quality channels keep every unpaired record, also of
@@ -592,32 +573,6 @@ mod tests {
         ev
     }
 
-    fn region_session() -> Session {
-        let mut s = session();
-        s.cap_conversion_results.status = "verified".to_string();
-        s.cap_conversion_results.reason = "test".to_string();
-        s.cap_region_state.status = "verified".to_string();
-        s.cap_region_state.reason = "test".to_string();
-        s.baseline_complete = true;
-        s
-    }
-
-    fn transition(region: &str, state: &str, seq: u64) -> Event {
-        let mut ev = base("transition_result", seq, 800 + seq);
-        ev.transition.region_id = region.to_string();
-        ev.transition.requested_state = state.to_string();
-        ev.transition.success = true;
-        ev.transition.has_return_code = true;
-        ev.transition.return_code = 0;
-        ev.transition.offset = 0;
-        ev.transition.length = 8192;
-        ev.transition.has_address_space = true;
-        ev.transition.address_space = "guest_physical".to_string();
-        ev.transition.has_resolution = true;
-        ev.transition.resolution = "resolved".to_string();
-        ev
-    }
-
     fn gap(channel: &str, seq: u64) -> Event {
         let mut ev = base("gap", seq, 900);
         ev.gap.channel = channel.to_string();
@@ -627,10 +582,6 @@ mod tests {
         ev.gap.window_start_ns = 0;
         ev.gap.window_end_ns = 900;
         ev
-    }
-
-    fn count(rows: &[Metric], name: &str) -> usize {
-        rows.iter().filter(|m| m.name == name).count()
     }
 
     fn names(rows: &[Metric], want: &str) -> bool {
@@ -1315,35 +1266,11 @@ mod tests {
     }
 
     #[test]
-    fn region_rows_merged() {
-        let mut a = Analyzer::new(region_session());
-        a.consume(&attempt("op1", 1)).unwrap();
-        a.consume(&transition("r1", "shared", 2)).unwrap();
-        let rep = a.finish(2300000000, false).unwrap();
-        assert_eq!(find(&rep.metrics, "conversion_requests").value, 1);
-        assert_eq!(find(&rep.metrics, "known_shared_region_bytes").value, 8192);
-        assert_eq!(count(&rep.metrics, "conversion_request_bytes"), 1);
-        assert_eq!(count(&rep.metrics, "known_shared_region_bytes"), 1);
-        let snap = a.snapshot(2300000000, false).unwrap();
-        assert_eq!(find(&snap.metrics, "known_shared_region_bytes").value, 8192);
-    }
-
-    #[test]
-    fn region_rows_absent_without_source() {
-        let mut a = Analyzer::new(session());
-        a.consume(&attempt("op1", 1)).unwrap();
-        let rep = a.finish(2300000000, false).unwrap();
-        assert!(!find(&rep.metrics, "conversion_request_bytes").has_value);
-        assert!(!find(&rep.metrics, "known_shared_region_bytes").has_value);
-    }
-
-    #[test]
     fn partial_tail_downgrades_stateful_metrics() {
-        let mut a = Analyzer::new(region_session());
+        let mut a = Analyzer::new(session());
         a.consume(&attempt("op1", 1)).unwrap();
         a.consume(&map("op1", "m1", 1300000000, 2)).unwrap();
         a.consume(&pool("p1", 900, 1000, 3)).unwrap();
-        a.consume(&transition("r1", "shared", 4)).unwrap();
         let rep = a.finish(2300000000, true).unwrap();
         // A partial tail may hide a release, so the live mapping gauge
         // is withheld (null/unavailable), not a degraded number: unknown
@@ -1366,48 +1293,18 @@ mod tests {
             find_pool(&rep.metrics, "pool_used_bytes", "p1").coverage,
             "partial"
         );
-        assert_eq!(
-            find(&rep.metrics, "known_shared_region_bytes").coverage,
-            "unavailable"
-        );
     }
 
     #[test]
-    fn detail_gap_downgrades_pool_and_region() {
-        let mut a = Analyzer::new(region_session());
+    fn detail_gap_downgrades_pool() {
+        let mut a = Analyzer::new(session());
         a.consume(&attempt("op1", 1)).unwrap();
         a.consume(&pool("p1", 900, 1000, 2)).unwrap();
-        a.consume(&transition("r1", "shared", 3)).unwrap();
         a.consume(&gap("detail", 4)).unwrap();
         let rep = a.finish(2300000000, false).unwrap();
         assert_eq!(
             find_pool(&rep.metrics, "pool_used_bytes", "p1").coverage,
             "partial"
-        );
-        assert_eq!(
-            find(&rep.metrics, "conversion_requests").coverage,
-            "partial"
-        );
-        assert_eq!(
-            find(&rep.metrics, "known_shared_region_bytes").coverage,
-            "unavailable"
-        );
-    }
-
-    #[test]
-    fn baseline_gap_downgrades_region_unions_only() {
-        let mut a = Analyzer::new(region_session());
-        a.consume(&attempt("op1", 1)).unwrap();
-        a.consume(&transition("r1", "shared", 2)).unwrap();
-        a.consume(&gap("baseline", 3)).unwrap();
-        let rep = a.finish(2300000000, false).unwrap();
-        assert_eq!(
-            find(&rep.metrics, "known_shared_region_bytes").coverage,
-            "partial"
-        );
-        assert_eq!(
-            find(&rep.metrics, "conversion_requests").coverage,
-            "complete_for_scope"
         );
     }
 
@@ -1418,7 +1315,6 @@ mod tests {
         a.consume(&pool("p1", 900, 1000, 3)).unwrap();
         a.consume(&pool("p1", 900, 1000, 4)).unwrap();
         a.consume(&pool("p1", 900, 1000, 5)).unwrap();
-        a.consume(&transition("r1", "shared", 6)).unwrap();
     }
 
     fn assert_same_metrics(got: &Report, want: &Report) {
@@ -1437,7 +1333,7 @@ mod tests {
 
     #[test]
     fn partial_snapshot_preserves_later_facts() {
-        let mut probed = Analyzer::new(region_session());
+        let mut probed = Analyzer::new(session());
         feed_snapshot_control(&mut probed);
         let snap = probed.snapshot(2300000000, true).unwrap();
         // The partial view itself stays degraded: a dropped tail may
@@ -1448,11 +1344,9 @@ mod tests {
         let snap_streak = find_pool(&snap.metrics, "pool_pressure_samples", "p1");
         assert_eq!(snap_streak.value, 0);
         assert_eq!(snap_streak.coverage, "partial");
-        let snap_shared = find(&snap.metrics, "known_shared_region_bytes");
-        assert!(!snap_shared.has_value);
         // The later finish matches a fresh analyzer exactly.
         let fin = probed.finish(2300000000, false).unwrap();
-        let mut fresh = Analyzer::new(region_session());
+        let mut fresh = Analyzer::new(session());
         feed_snapshot_control(&mut fresh);
         let want = fresh.finish(2300000000, false).unwrap();
         assert_same_metrics(&fin, &want);
@@ -1461,10 +1355,6 @@ mod tests {
         assert_eq!(live.value, 4096);
         assert_eq!(live.coverage, "complete_for_scope");
         assert_eq!(find(&fin.metrics, "open_mappings").value, 1);
-        let shared = find(&fin.metrics, "known_shared_region_bytes");
-        assert!(shared.has_value);
-        assert_eq!(shared.value, 8192);
-        assert_eq!(shared.coverage, "complete_for_scope");
         let streak = find_pool(&fin.metrics, "pool_pressure_samples", "p1");
         assert_eq!(streak.value, 3);
         assert_eq!(streak.coverage, "complete_for_scope");
@@ -1473,24 +1363,22 @@ mod tests {
 
     #[test]
     fn repeated_partial_snapshots_preserve_facts() {
-        let mut probed = Analyzer::new(region_session());
+        let mut probed = Analyzer::new(session());
         probed.consume(&attempt("op1", 1)).unwrap();
         probed.consume(&map("op1", "m1", 1300000000, 2)).unwrap();
         probed.consume(&pool("p1", 900, 1000, 3)).unwrap();
         probed.consume(&pool("p1", 900, 1000, 4)).unwrap();
-        probed.consume(&transition("r1", "shared", 5)).unwrap();
         probed.snapshot(2300000000, true).unwrap();
         probed.snapshot(2300000000, false).unwrap();
         probed.snapshot(2300000000, true).unwrap();
         probed.consume(&pool("p1", 900, 1000, 6)).unwrap();
         probed.snapshot(2300000000, true).unwrap();
         let fin = probed.finish(2300000000, false).unwrap();
-        let mut fresh = Analyzer::new(region_session());
+        let mut fresh = Analyzer::new(session());
         fresh.consume(&attempt("op1", 1)).unwrap();
         fresh.consume(&map("op1", "m1", 1300000000, 2)).unwrap();
         fresh.consume(&pool("p1", 900, 1000, 3)).unwrap();
         fresh.consume(&pool("p1", 900, 1000, 4)).unwrap();
-        fresh.consume(&transition("r1", "shared", 5)).unwrap();
         fresh.consume(&pool("p1", 900, 1000, 6)).unwrap();
         let want = fresh.finish(2300000000, false).unwrap();
         assert_same_metrics(&fin, &want);
@@ -1502,19 +1390,18 @@ mod tests {
             find(&fin.metrics, "live_observed_allocation_bytes").value,
             4096
         );
-        assert_eq!(find(&fin.metrics, "known_shared_region_bytes").value, 8192);
     }
 
     #[test]
     fn consumed_detail_gap_stays_degraded() {
-        let mut probed = Analyzer::new(region_session());
+        let mut probed = Analyzer::new(session());
         feed_snapshot_control(&mut probed);
         probed.consume(&gap("detail", 7)).unwrap();
         probed.consume(&pool("p1", 900, 1000, 8)).unwrap();
         probed.snapshot(2300000000, true).unwrap();
         probed.snapshot(2300000000, false).unwrap();
         let fin = probed.finish(2300000000, false).unwrap();
-        let mut fresh = Analyzer::new(region_session());
+        let mut fresh = Analyzer::new(session());
         feed_snapshot_control(&mut fresh);
         fresh.consume(&gap("detail", 7)).unwrap();
         fresh.consume(&pool("p1", 900, 1000, 8)).unwrap();
@@ -1537,25 +1424,17 @@ mod tests {
             find_pool(&fin.metrics, "pool_pressure_samples", "p1").value,
             1
         );
-        assert_eq!(
-            find(&fin.metrics, "conversion_requests").coverage,
-            "partial"
-        );
-        assert_eq!(
-            find(&fin.metrics, "known_shared_region_bytes").coverage,
-            "unavailable"
-        );
     }
 
     #[test]
     fn gap_between_snapshots_stays_degraded() {
-        let mut probed = Analyzer::new(region_session());
+        let mut probed = Analyzer::new(session());
         feed_snapshot_control(&mut probed);
         probed.snapshot(2300000000, true).unwrap();
         probed.consume(&gap("detail", 7)).unwrap();
         probed.snapshot(2300000000, false).unwrap();
         let fin = probed.finish(2300000000, false).unwrap();
-        let mut fresh = Analyzer::new(region_session());
+        let mut fresh = Analyzer::new(session());
         feed_snapshot_control(&mut fresh);
         fresh.consume(&gap("detail", 7)).unwrap();
         let want = fresh.finish(2300000000, false).unwrap();
@@ -1564,10 +1443,6 @@ mod tests {
         assert_eq!(
             find_pool(&fin.metrics, "pool_pressure_samples", "p1").value,
             0
-        );
-        assert_eq!(
-            find(&fin.metrics, "known_shared_region_bytes").coverage,
-            "unavailable"
         );
     }
 
