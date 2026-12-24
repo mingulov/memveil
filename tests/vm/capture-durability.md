@@ -26,9 +26,11 @@ claim. The absent-row binding is explicitly weaker than a direct config match:
 an image digest proves image identity, not the exact build config.
 
 Build the test adapter with `python3 tests/cli/prepare_capture_failures.py`.
-The adapter is preloaded, so the candidate must be dynamically linked: a
-static executable, such as the packaged one, ignores it and the checkpoint
-case never reaches its boundary.
+The adapter is preloaded, so the checkpoint case needs a dynamically linked
+test build. A static executable, such as the packaged one, runs the other
+three cases: the result is then `PARTIAL` with exit 4, and `not_run` names the
+checkpoint case. `identity.linkage` records which kind of program ran. A `PASS`
+is always about a dynamically linked build, never about the packaged program.
 Then supply exact candidate inputs and an absent evidence directory:
 
 ```sh

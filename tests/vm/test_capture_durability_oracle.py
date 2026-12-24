@@ -4,9 +4,11 @@ import contextlib
 import copy
 import gzip
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
+import struct
 import subprocess
 import sys
 import tempfile
@@ -437,6 +439,14 @@ class FakeLaunchedChild:
         return 0
 
 
+def fake_program(interpreter=True):
+    """The smallest ELF file with or without a loader entry."""
+    kinds = (1, 3) if interpreter else (1, 2)
+    head = b'\x7fELF\x02\x01\x01' + bytes(9) + struct.pack(
+        '<HHIQQQIHHHHHH', 3, 62, 1, 0, 64, 0, 0, 64, 56, len(kinds), 0, 0, 0)
+    return head + b''.join(struct.pack('<II', kind, 4) + bytes(48) for kind in kinds)
+
+
 class HostBindingTests(unittest.TestCase):
     APPROVED = '7.0.14-070014-generic'
     BTF = 'b' * 64
@@ -468,7 +478,7 @@ class HostBindingTests(unittest.TestCase):
                                         'modules_manifest_sha256': mods_sha}}]}
         (root / 'tests' / 'vm' / 'kernels.lock.json').write_text(json.dumps(lock))
         pin = {}
-        for name, data in (('binary', b'candidate'), ('object', b'object'),
+        for name, data in (('binary', fake_program()), ('object', b'object'),
                            ('profile', b'profile'),
                            ('kernel-config', b'CONFIG_X=y\n')):
             path = root / 'inputs' / name
@@ -838,6 +848,68 @@ class HostBindingTests(unittest.TestCase):
             self.assertEqual(aggregate['status'], 'PASS')
             self.assertEqual(aggregate['identity']['config_status_by_scenario'], statuses)
             self.assertEqual(aggregate['identity']['modules_files'], stage.mods_files)
+            self.assertEqual(aggregate['identity']['linkage'], 'dynamic')
+            self.assertEqual(aggregate['not_run'], [])
+
+    def test_static_program_runs_only_the_cases_without_the_adapter(self):
+        import capture_durability
+        with tempfile.TemporaryDirectory() as tmp:
+            stage = self.make_stage(tmp)
+            program = stage.root / 'inputs' / 'binary'
+            program.write_bytes(fake_program(interpreter=False))
+            stage.pin['binary'] = hashlib.sha256(program.read_bytes()).hexdigest()
+            args = self.make_args(stage)
+            statuses = {name: 'absent' for name in capture_durability.SCENARIOS}
+            boots = self.fake_boots(stage, statuses)
+            with self.harness(stage, boots):
+                verdict = capture_durability.execute(args)
+            self.assertNotIn('checkpoint', [name for name, _ in boots.calls])
+            result = json.loads((stage.root / 'out' / 'ev' / 'result.json').read_text())
+            self.assertEqual(result['status'], 'PARTIAL')
+            self.assertEqual(result['identity']['linkage'], 'static')
+            self.assertEqual(result['scenarios'], ['readiness', 'bytes-full', 'inodes-full'])
+            self.assertEqual(result['not_run'], ['checkpoint'])
+            self.assertEqual(verdict, 'PARTIAL: 3 of 4 cases passed with a static program: '
+                             'readiness, bytes-full, inodes-full; not run, they need a dynamically '
+                             'linked test build: checkpoint (exit 4)')
+
+    def test_exit_code_tells_a_partial_run_from_a_pass(self):
+        import capture_durability
+        import test_collector_sigkill
+        for gate, armed, extra in (
+                (capture_durability, 'MEMVEIL_VM_CAPTURE_FAILURES', (
+                    'kernel-config', 'modules', 'expected-release',
+                    'expected-kernel-sha256', 'expected-modules-sha256',
+                    'expected-btf-sha256')),
+                (test_collector_sigkill, 'MEMVEIL_VM_SIGKILL', ('expect-release',))):
+            argv = ['gate']
+            for name in ('binary', 'object', 'profile', 'out', 'kernel', 'binary-sha256', *extra):
+                argv += ['--' + name, 'x']
+            for left, code in (([], 0), (['b'], 4)):
+                line = capture_durability.verdict_text('static', ['a'], left)
+                out = io.StringIO()
+                with self.subTest(gate=gate.__name__, code=code), \
+                        patch.object(sys, 'argv', argv), \
+                        patch.dict(os.environ, {armed: '1'}), \
+                        patch.object(gate, 'execute', return_value=line), \
+                        contextlib.redirect_stdout(out):
+                    self.assertEqual(gate.main(), code)
+                self.assertIn(line, out.getvalue())
+                self.assertEqual('(exit 4)' in line, code == 4)
+
+    def test_unreadable_program_is_refused_before_boot(self):
+        import capture_durability
+        for data in (b'', b'#!/bin/sh\n', fake_program()[:70], b'\x7fELF\x01' + bytes(99)):
+            with tempfile.TemporaryDirectory() as tmp, self.subTest(data=data[:8]):
+                stage = self.make_stage(tmp)
+                program = stage.root / 'inputs' / 'binary'
+                program.write_bytes(data)
+                stage.pin['binary'] = hashlib.sha256(data).hexdigest()
+                boots = self.fake_boots(stage, {})
+                with self.harness(stage, boots), \
+                        self.assertRaisesRegex(ValueError, '64-bit ELF'):
+                    capture_durability.execute(self.make_args(stage))
+                self.assertEqual(boots.calls, [])
 
     def test_generated_nonce_fits_20_byte_serial(self):
         import capture_durability

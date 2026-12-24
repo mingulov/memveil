@@ -1,7 +1,12 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """tools/validate-schemas repeats the words and keys of the schema
-files by hand. Every such list must be the list of its schema, and
-every word list of a schema must have its check."""
+files by hand. Every list in a check_enum or check_keys call and the
+event kinds must be those of the schemas, and every word list of a
+schema must have its check.
+
+Not compared: METRIC_UNITS and the names in METRIC_SOURCES (the
+schemas have no list of metrics), number limits, text patterns, and
+words that the tool compares outside of these calls."""
 import ast
 import importlib.machinery
 import importlib.util
@@ -130,9 +135,9 @@ REPORT_INTEGRITY = ("compare_report_obj", None, "integrity")
 WHOLE_ONLY = {"unverified_bytes"}
 UNCHECKED = {"/properties/integrity/properties/status",
              "/properties/integrity/properties/commitment"}
-# The program writes this word; the schema files name it too, or will.
-NEW_WORDS = {("check_data", "pool_sample", "data", "reason"):
-             {"untracked"}}
+# The program writes this word and the schema files lack it. Once they
+# have it, the test fails until the word is taken out of here.
+NEW_WORDS = {}
 
 
 def load_tool():
@@ -258,7 +263,8 @@ def test_word_lists_are_those_of_the_schemas():
         new = NEW_WORDS.get(key + (field,), set())
         got = set(value_of(args[1], names)) - {None}
         assert new <= got, key + (field,)
-        assert got - new == want - new, key + (field,)
+        assert not new & want, "now in the schemas: %s" % (new & want)
+        assert got - new == want, key + (field,)
 
     # The kinds of an event, by name in the tool.
     for file, doc in FILES.items():
@@ -266,6 +272,8 @@ def test_word_lists_are_those_of_the_schemas():
             path = "/properties/kind"
             assert set(tool.KINDS) == set(pointer(doc, path)["enum"])
             checked.add((file, path))
+    assert set().union(*tool.METRIC_SOURCES.values()) <= set(tool.KINDS)
+    assert set(tool.METRIC_SOURCES) <= set(tool.METRIC_UNITS)
 
     # And no word list of a schema is left without a check.
     def lists(node, path):

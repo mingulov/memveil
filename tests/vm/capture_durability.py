@@ -5,7 +5,9 @@
 Requires an exact candidate and an admitted profile for the selected kernel.
 Creates only bounded, exclusive scratch images; never mounts or formats host
 storage. Unarmed exit 77 is a skip. Any armed prerequisite or boundary failure
-is fatal, with evidence retained. SIGKILL of the collector is a different test.
+is fatal (exit 1), with evidence retained. A static program runs only the cases
+that need no preloaded test adapter: PARTIAL, exit 4. SIGKILL of the collector
+is a different test.
 """
 import argparse
 import fcntl
@@ -17,6 +19,7 @@ import shlex
 import shutil
 import signal
 import socket
+import struct
 import subprocess
 import sys
 import tempfile
@@ -25,6 +28,10 @@ import uuid
 
 ROOT = Path(__file__).resolve().parents[2]
 SCENARIOS = ('readiness', 'checkpoint', 'bytes-full', 'inodes-full')
+# These stop the collector through the preloaded test adapter.
+ADAPTER_SCENARIOS = ('checkpoint',)
+# As in the program itself: what ran is good, but not complete.
+PARTIAL_EXIT = 4
 
 # Config-absent admission: this exact release's kernel is built without
 # IKCONFIG_PROC, so its guests expose no /proc/config.gz. Absence is accepted
@@ -255,6 +262,43 @@ def boot(vng, config_path, kernel, scenario, nonce, disk, export, qmp, phase, lo
         stderr.close()
 
 
+def linkage(path):
+    """'dynamic' or 'static'; only a dynamic program loads the adapter."""
+    data = Path(path).read_bytes()
+    try:
+        if data[:6] != b'\x7fELF\x02\x01':
+            raise ValueError
+        offset, = struct.unpack_from('<Q', data, 32)
+        size, count = struct.unpack_from('<HH', data, 54)
+        kinds = [struct.unpack_from('<I', data, offset + num * size)[0]
+                 for num in range(count)]
+        if not kinds or offset + count * size > len(data):
+            raise ValueError
+    except (ValueError, struct.error):
+        raise ValueError('candidate is not a readable 64-bit ELF program')
+    # PT_INTERP names the loader; a static-pie program has none.
+    return 'dynamic' if 3 in kinds else 'static'
+
+
+def split_cases(linked, scenarios, adapter_scenarios):
+    """The cases that this program can run, and the others."""
+    left = [name for name in scenarios
+            if linked == 'static' and name in adapter_scenarios]
+    return [name for name in scenarios if name not in left], left
+
+
+def verdict_text(linked, ran, left):
+    """One line that names the program and the cases behind it."""
+    text = '%s: %d of %d cases passed with a %s: %s' % (
+        'PARTIAL' if left else 'PASS', len(ran), len(ran) + len(left),
+        'static program' if linked == 'static' else
+        'dynamically linked test build', ', '.join(ran))
+    if left:
+        text += ('; not run, they need a dynamically linked test build: '
+                 + ', '.join(left) + ' (exit %d)' % PARTIAL_EXIT)
+    return text
+
+
 def execute(args):
     from harness_env import check_harness_versions
     vng = shutil.which('vng')
@@ -265,6 +309,8 @@ def execute(args):
     config['shim'] = str((ROOT / 'build/shim/capture_faults.so').resolve(strict=True))
     if digest(config['binary']) != args.binary_sha256:
         raise ValueError('candidate executable hash mismatch')
+    linked = linkage(config['binary'])
+    ran, left = split_cases(linked, SCENARIOS, ADAPTER_SCENARIOS)
     locked_kernel_sha, locked_modules_sha = locked_row_pins(args.expected_release)
     if args.expected_kernel_sha256 != locked_kernel_sha:
         raise ValueError('supplied kernel pin differs from the locked row')
@@ -290,7 +336,7 @@ def execute(args):
     args.owned_out_ids = (owned.st_dev, owned.st_ino)
     config_path = args.out / 'config.json'
     config_path.write_text(json.dumps(config, indent=2) + '\n')
-    identity = dict(inputs=inputs, harness=harness, kernel_sha256=kernel_sha, expected_release=args.expected_release,
+    identity = dict(inputs=inputs, linkage=linked, harness=harness, kernel_sha256=kernel_sha, expected_release=args.expected_release,
                     modules_manifest_sha256=modules_sha, modules_files=modules_files,
                     expected_btf_sha256=args.expected_btf_sha256,
                     config_absent_approved=args.expected_release == APPROVED_CONFIG_ABSENT_RELEASE,
@@ -304,7 +350,7 @@ def execute(args):
     with lock_path.open('a+') as lease:
         fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
         verified_config = {}
-        for scenario in SCENARIOS:
+        for scenario in ran:
             case = args.out / scenario
             case.mkdir(mode=0o700)
             export = case / 'export'
@@ -379,7 +425,10 @@ def execute(args):
                 finally:
                     stop_owned(child)
     aggregate = dict(identity, config_status_by_scenario=verified_config)
-    (args.out / 'result.json').write_text(json.dumps(dict(status='PASS', scenarios=list(SCENARIOS), identity=aggregate), indent=2) + '\n')
+    (args.out / 'result.json').write_text(json.dumps(dict(
+        status='PARTIAL' if left else 'PASS', scenarios=ran, not_run=left,
+        identity=aggregate), indent=2) + '\n')
+    return verdict_text(linked, ran, left)
 
 
 def retain_owned_failure(path, identity, reason):
@@ -417,13 +466,13 @@ def main():
     args = parser.parse_args()
     args.owned_out_ids = None
     try:
-        execute(args)
+        verdict = execute(args)
     except Exception as exc:
         print('capture-durability: FAIL: ' + str(exc), file=sys.stderr)
         retain_owned_failure(args.out, args.owned_out_ids, str(exc))
         return 1
-    print('capture-durability: PASS: ext4 physical fullness and hard-power-cut/remount')
-    return 0
+    print('capture-durability: ' + verdict)
+    return PARTIAL_EXIT if verdict.startswith('PARTIAL') else 0
 
 
 if __name__ == '__main__':
