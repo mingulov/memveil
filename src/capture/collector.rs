@@ -807,44 +807,24 @@ fn pair(name: &str, value: &str) -> String {
     format!("{name}=({value})")
 }
 
+/// All that a detail loss consists of, by name. The total and the
+/// sentence both come from this list, so they cannot differ.
+pub type DetailLosses = [(&'static str, u64); 9];
+
+/// Sum of all losses; `None` when it does not fit.
+pub fn detail_loss_total(losses: &DetailLosses) -> Option<u64> {
+    losses
+        .iter()
+        .try_fold(0u64, |total, (_, part)| total.checked_add(*part))
+}
+
 /// Strict `detail loss <N> (<9 pairs>)` grammar.
-#[allow(clippy::too_many_arguments)]
-pub fn detail_reason_known(
-    submit_fail: u64,
-    malformed: u64,
-    dropped: u64,
-    recursion_missed: u64,
-    size_omitted: u64,
-    duration_omitted: u64,
-    signal_omitted: u64,
-    rejected: u64,
-    write_failed: u64,
-) -> String {
-    let total = submit_fail
-        + malformed
-        + dropped
-        + recursion_missed
-        + size_omitted
-        + duration_omitted
-        + signal_omitted
-        + rejected
-        + write_failed;
-    let mut pairs = pair("submit_fail", &format_u64(submit_fail));
-    pairs += &format!(" {}", pair("malformed", &format_u64(malformed)));
-    pairs += &format!(" {}", pair("dropped", &format_u64(dropped)));
-    pairs += &format!(
-        " {}",
-        pair("recursion_missed", &format_u64(recursion_missed))
-    );
-    pairs += &format!(" {}", pair("size_omitted", &format_u64(size_omitted)));
-    pairs += &format!(
-        " {}",
-        pair("duration_omitted", &format_u64(duration_omitted))
-    );
-    pairs += &format!(" {}", pair("signal_omitted", &format_u64(signal_omitted)));
-    pairs += &format!(" {}", pair("rejected", &format_u64(rejected)));
-    pairs += &format!(" {}", pair("write_failed", &format_u64(write_failed)));
-    format!("detail loss {} ({pairs})", format_u64(total))
+pub fn detail_reason_known(total: u64, losses: &DetailLosses) -> String {
+    let pairs: Vec<String> = losses
+        .iter()
+        .map(|(name, part)| pair(name, &format_u64(*part)))
+        .collect();
+    format!("detail loss {} ({})", format_u64(total), pairs.join(" "))
 }
 
 /// Strict `detail loss unknown (<cause>; known: ...)` grammar.
@@ -8234,25 +8214,27 @@ impl Collector {
         Some(total)
     }
 
-    /// Known-loss detail total with checked arithmetic: `None` when
-    /// any leg overflows (Mojo traps here; the caller voids the
-    /// closure to unknown rather than reporting a wrapped count).
-    fn checked_detail_loss(&self) -> Option<(u64, u64)> {
-        let submit_fail = self.submit_fail_total()?;
-        let mut total = submit_fail;
-        for part in [
-            self.stats_final.malformed - self.stats_start.malformed,
-            self.stats_final.dropped - self.stats_start.dropped,
-            self.recursion_missed,
-            self.size_omitted,
-            self.duration_omitted,
-            self.signal_omitted,
-            self.rejected,
-            self.write_failed,
-        ] {
-            total = total.checked_add(part)?;
-        }
-        Some((submit_fail, total))
+    /// The parts of the detail loss: `None` when the first of them
+    /// overflows (the caller voids the closure to unknown rather than
+    /// reporting a wrapped count).
+    fn detail_losses(&self) -> Option<DetailLosses> {
+        Some([
+            ("submit_fail", self.submit_fail_total()?),
+            (
+                "malformed",
+                self.stats_final.malformed - self.stats_start.malformed,
+            ),
+            (
+                "dropped",
+                self.stats_final.dropped - self.stats_start.dropped,
+            ),
+            ("recursion_missed", self.recursion_missed),
+            ("size_omitted", self.size_omitted),
+            ("duration_omitted", self.duration_omitted),
+            ("signal_omitted", self.signal_omitted),
+            ("rejected", self.rejected),
+            ("write_failed", self.write_failed),
+        ])
     }
 
     /// Per-kind program misses; unknown unless exactly provable.
@@ -8907,20 +8889,18 @@ impl Collector {
         // reason below.
         let mut overflowed = false;
         let known_loss = if self.loss_known() {
-            match self.checked_detail_loss() {
-                Some(pair) => Some(pair),
-                None => {
-                    overflowed = true;
-                    None
-                }
-            }
+            let known = self
+                .detail_losses()
+                .and_then(|losses| Some((detail_loss_total(&losses)?, losses)));
+            overflowed = known.is_none();
+            known
         } else {
             None
         };
         if overflowed {
             self.note_unknown("loss counters overflow".to_string());
         }
-        if let Some((submit_fail, total)) = known_loss {
+        if let Some((total, losses)) = known_loss {
             if total == 0 {
                 out.q_detail.status = "complete_for_scope".to_string();
             } else {
@@ -8928,17 +8908,7 @@ impl Collector {
             }
             out.q_detail.has_loss_count = true;
             out.q_detail.loss_count = total;
-            out.q_detail.reason = detail_reason_known(
-                submit_fail,
-                self.stats_final.malformed - self.stats_start.malformed,
-                self.stats_final.dropped - self.stats_start.dropped,
-                self.recursion_missed,
-                self.size_omitted,
-                self.duration_omitted,
-                self.signal_omitted,
-                self.rejected,
-                self.write_failed,
-            );
+            out.q_detail.reason = detail_reason_known(total, &losses);
         } else {
             out.q_detail.status = "partial".to_string();
             out.q_detail.has_loss_count = false;
@@ -12278,12 +12248,13 @@ mod tests {
         zeros,
     };
     use super::{
-        CNT_EMITTED, CNT_FLAGS, Collector, CollectorConfig, EXIT_ERROR, EXIT_OK, EXIT_PARTIAL,
-        EXIT_REFUSAL, FLAG_ARGCNT, FLAG_OBSERVED_WRAP, FLAG_SUBMIT_WRAP, MissOut, NativeBuffers,
-        NativeDma, NativeLifetimes, PollOut, RunResult, SnapOut, StatsOut, aggregate_reason,
-        all_zero, byte_coverage_valid, byte_identity, checked_add, count_identity, counters_valid,
-        detail_reason_known, detail_reason_unknown, detection_for, env_mode_for, identity_estimate,
-        op_limited, stable_cut, submit_valid,
+        CNT_EMITTED, CNT_FLAGS, Collector, CollectorConfig, DetailLosses, EXIT_ERROR, EXIT_OK,
+        EXIT_PARTIAL, EXIT_REFUSAL, FLAG_ARGCNT, FLAG_OBSERVED_WRAP, FLAG_SUBMIT_WRAP, MissOut,
+        NativeBuffers, NativeDma, NativeLifetimes, PollOut, RunResult, SnapOut, StatsOut,
+        aggregate_reason, all_zero, byte_coverage_valid, byte_identity, checked_add,
+        count_identity, counters_valid, detail_loss_total, detail_reason_known,
+        detail_reason_unknown, detection_for, env_mode_for, identity_estimate, op_limited,
+        stable_cut, submit_valid,
     };
     use crate::analysis::exposure_policy::{EvalInput, evaluate};
     use crate::capture::exposure_records::{
@@ -12507,11 +12478,26 @@ mod tests {
 
     #[test]
     fn detail_known_grammar() {
-        let got = detail_reason_known(1, 2, 0, 3, 0, 4, 0, 1, 0);
+        // Each part is a power of two: one that is left out, or counted
+        // twice, shows in the total.
+        let mut losses: DetailLosses = [
+            ("submit_fail", 1),
+            ("malformed", 2),
+            ("dropped", 4),
+            ("recursion_missed", 8),
+            ("size_omitted", 16),
+            ("duration_omitted", 32),
+            ("signal_omitted", 64),
+            ("rejected", 128),
+            ("write_failed", 256),
+        ];
+        assert_eq!(detail_loss_total(&losses), Some(511));
         assert_eq!(
-            got,
-            "detail loss 11 (submit_fail=(1) malformed=(2) dropped=(0) recursion_missed=(3) size_omitted=(0) duration_omitted=(4) signal_omitted=(0) rejected=(1) write_failed=(0))"
+            detail_reason_known(511, &losses),
+            "detail loss 511 (submit_fail=(1) malformed=(2) dropped=(4) recursion_missed=(8) size_omitted=(16) duration_omitted=(32) signal_omitted=(64) rejected=(128) write_failed=(256))"
         );
+        losses[8].1 = u64::MAX;
+        assert_eq!(detail_loss_total(&losses), None);
     }
 
     #[test]
@@ -16654,20 +16640,30 @@ mod tests {
     }
 
     #[test]
-    fn checked_detail_loss_overflows() {
-        // The detail loss total is checked leg by leg: a
-        // recursion count that overflows the submit sum voids
-        // the total instead of wrapping it.
+    fn detail_losses_have_every_counter() {
+        // Each counter of the collector gets a power of two of its own.
         let mut collector = Collector::new(CollectorConfig::default());
         collector.has_end_cut = true;
         collector.end_vals = cut5(1, 0, 0, 0, 1);
         collector.has_final_stats = true;
         collector.stats_start = stats_ok(0, 0, 0, 0, 0);
         collector.stats_final = stats_ok(0, 0, 0, 0, 0);
+        collector.stats_start.malformed = 100;
+        collector.stats_start.dropped = 100;
+        collector.stats_final.malformed = 102;
+        collector.stats_final.dropped = 104;
+        collector.recursion_missed = 8;
+        collector.size_omitted = 16;
+        collector.duration_omitted = 32;
+        collector.signal_omitted = 64;
+        collector.rejected = 128;
+        collector.write_failed = 256;
+        let losses = collector.detail_losses().expect("no overflow");
+        assert_eq!(losses.map(|(_, n)| n), [1, 2, 4, 8, 16, 32, 64, 128, 256]);
+        // A count that overflows the sum voids it instead of wrapping.
         collector.recursion_missed = u64::MAX;
-        assert_eq!(collector.checked_detail_loss(), None);
-        collector.recursion_missed = 41;
-        assert_eq!(collector.checked_detail_loss(), Some((1, 42)));
+        let losses = collector.detail_losses().expect("no overflow");
+        assert_eq!(detail_loss_total(&losses), None);
     }
 
     #[test]
@@ -17559,6 +17555,9 @@ mod tests {
         // drains as omitted: 1 malformed + 1 dropped + 1 omitted
         // + 1 rejected.
         assert!(p.session.contains("detail loss 4 (submit_fail=(0)"));
+        let session = parse_session(p.session.as_bytes()).expect("parse session");
+        assert!(session.q_detail.has_loss_count);
+        assert_eq!(session.q_detail.loss_count, 4);
         assert!(p.session.contains("malformed=(1)"));
         assert!(p.session.contains("dropped=(1)"));
         assert!(p.session.contains("duration_omitted=(1)"));
