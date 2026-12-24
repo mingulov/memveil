@@ -79,14 +79,7 @@ pub const TERMINAL: usize = 4;
 pub const CHANNELS: [&str; 5] = ["detail", "aggregate", "identity", "baseline", "terminal"];
 
 /// Frozen fact semantics.
-pub const SEMANTICS: [&str; 6] = [
-    "request",
-    "result",
-    "inventory",
-    "lifecycle",
-    "state",
-    "native_rejection",
-];
+pub const SEMANTICS: [&str; 5] = ["request", "result", "inventory", "lifecycle", "state"];
 /// Readout-only interval over the saved virtio queue hook records.
 pub(crate) const VIRTIO_HOOK_MIX_SCOPE: &str = "virtio-retained-hook-mix-v1";
 
@@ -127,27 +120,23 @@ pub const CLOCK_DOMAINS: [&str; 3] = [
 /// window comparison as incommensurable.
 pub const WINDOW_CLOCK_DOMAIN: &str = "guest_monotonic_active";
 /// Frozen address namespaces.
-pub const ADDRESS_NAMESPACES: [&str; 6] = [
+pub const ADDRESS_NAMESPACES: [&str; 4] = [
     "guest_virtual",
     "guest_physical",
     "session_token",
-    "interface_register",
-    "channel_relid",
     "not_applicable",
 ];
 /// Frozen object classes.
-pub const OBJECT_CLASSES: [&str; 4] = ["queue", "buffer", "channel", "mapping"];
+pub const OBJECT_CLASSES: [&str; 2] = ["queue", "mapping"];
 /// Frozen lifecycle statuses.
 pub const LIFECYCLE_STATUSES: [&str; 5] = ["created", "live", "released", "quarantined", "unknown"];
 /// Frozen subject classes.
-pub const SUBJECT_CLASSES: [&str; 9] = [
+pub const SUBJECT_CLASSES: [&str; 7] = [
     "guest-kernel-memory-management",
     "guest-direct-map",
     "guest-kernel-allocator",
     "guest-driver-virtio",
     "guest-driver-dma",
-    "guest-kernel-cc-platform",
-    "guest-kernel-vmbus",
     "guest-configuration",
     "capture-evidence",
 ];
@@ -166,11 +155,10 @@ pub const UNITS: [&str; 3] = ["bytes", "count", "unknown"];
 /// Planned exposure capability identifiers: [`PLANNED_CAPABILITIES`]
 /// plus the reserved journal-composition capability. The family
 /// test below pins the exact relation.
-pub const EXPOSURE_CAPABILITIES: [&str; 7] = [
+pub const EXPOSURE_CAPABILITIES: [&str; 6] = [
     CAP_CENSUS,
     CAP_OBJECT_LIFETIMES,
     CAP_DMA_PATHS,
-    CAP_HOST_INTERFACES,
     CAP_MAPPING_INVENTORY,
     CAP_EXPOSURE_CONTEXT,
     CAP_CONVERSION_JOURNAL,
@@ -189,8 +177,6 @@ pub const CAP_CENSUS: &str = "census";
 pub const CAP_OBJECT_LIFETIMES: &str = "object-lifetimes";
 /// Capability id: planned DMA paths.
 pub const CAP_DMA_PATHS: &str = "dma-paths";
-/// Capability id: planned host interfaces.
-pub const CAP_HOST_INTERFACES: &str = "host-interfaces";
 /// Capability id: planned mapping inventory.
 pub const CAP_MAPPING_INVENTORY: &str = "mapping-inventory";
 /// Capability id: planned exposure context.
@@ -203,11 +189,10 @@ pub const JOURNAL_CAPABILITIES: [&str; 1] = [CAP_CONVERSION_JOURNAL];
 /// Exposure channels.
 /// Closed exposure validation adds the reserved
 /// journal-composition feed (see [`EXPOSURE_CAPABILITIES`]).
-pub const PLANNED_CAPABILITIES: [&str; 6] = [
+pub const PLANNED_CAPABILITIES: [&str; 5] = [
     CAP_CENSUS,
     CAP_OBJECT_LIFETIMES,
     CAP_DMA_PATHS,
-    CAP_HOST_INTERFACES,
     CAP_MAPPING_INVENTORY,
     CAP_EXPOSURE_CONTEXT,
 ];
@@ -217,7 +202,7 @@ pub const DEFAULT_CAPABILITY: &str = CAP_ATTEMPT_TRACE;
 /// Every catalog capability: ordinary, conversion, and exposure.
 /// Selector matching spans all three families; closed exposure
 /// validation uses [`EXPOSURE_CAPABILITIES`] instead.
-pub const ALL_CAPABILITIES: [&str; 10] = [
+pub const ALL_CAPABILITIES: [&str; 9] = [
     CAP_ATTEMPT_TRACE,
     CAP_MAPPING_LIFECYCLE,
     CAP_COPY_ACTUAL,
@@ -225,20 +210,15 @@ pub const ALL_CAPABILITIES: [&str; 10] = [
     CAP_CENSUS,
     CAP_OBJECT_LIFETIMES,
     CAP_DMA_PATHS,
-    CAP_HOST_INTERFACES,
     CAP_MAPPING_INVENTORY,
     CAP_EXPOSURE_CONTEXT,
 ];
 /// Each catalog source with its owning capability.
-pub const SOURCE_CAPABILITIES: [(&str, &str); 11] = [
+pub const SOURCE_CAPABILITIES: [(&str, &str); 7] = [
     ("sharing-census", CAP_CENSUS),
     ("direct-map-census", CAP_CENSUS),
     ("object-lineage", CAP_OBJECT_LIFETIMES),
     ("dma-virtio-paths", CAP_DMA_PATHS),
-    ("ghcb-exceptions", CAP_HOST_INTERFACES),
-    ("tdx-conversions", CAP_HOST_INTERFACES),
-    ("tdx-ve-metadata", CAP_HOST_INTERFACES),
-    ("vmbus-channels", CAP_HOST_INTERFACES),
     ("mapping-inventory-scan", CAP_MAPPING_INVENTORY),
     ("egress-controls", CAP_EXPOSURE_CONTEXT),
     ("conversion-requests", CAP_CONVERSION_JOURNAL),
@@ -267,15 +247,11 @@ pub fn capability_sources(capability: &str) -> Vec<&'static str> {
 
 /// Planned exposure source identifiers, plus the reserved
 /// journal-composition source.
-pub const EXPOSURE_SOURCES: [&str; 11] = [
+pub const EXPOSURE_SOURCES: [&str; 7] = [
     "sharing-census",
     "direct-map-census",
     "object-lineage",
     "dma-virtio-paths",
-    "ghcb-exceptions",
-    "tdx-conversions",
-    "tdx-ve-metadata",
-    "vmbus-channels",
     "mapping-inventory-scan",
     "egress-controls",
     "conversion-requests",
@@ -287,17 +263,14 @@ pub const PLATFORM_CELLS: [&str; 4] = ["ordinary-linux", "sev-snp", "tdx-standal
 /// `sev` flag. Not a platform cell.
 pub const UNVERIFIED_CELL: &str = "unverified";
 /// Source reason codes.
-pub const SOURCE_REASONS: [&str; 10] = [
+pub const SOURCE_REASONS: [&str; 7] = [
     "none",
     "channel-not-recorded",
     "adapter-unimplemented",
     "no-safe-source",
-    "lease-pending",
     "access-denied",
     "hook-absent",
-    "cell-unselected",
     "quarantined",
-    "not-applicable-platform",
 ];
 /// Caller class of the block stack facts beside the sampled controls.
 pub const BLOCK_SCANNER: &str = "block-scanner";
@@ -925,7 +898,7 @@ impl ExposureObject {
         Self {
             object_token: "tok-1".to_string(),
             generation: 1,
-            object_class: "buffer".to_string(),
+            object_class: "mapping".to_string(),
             namespace: "session_token".to_string(),
             origin_source: "object-lineage".to_string(),
             lifecycle_status: "live".to_string(),
@@ -1452,15 +1425,6 @@ mod tests {
             capability_sources("census"),
             ["sharing-census", "direct-map-census"]
         );
-        assert_eq!(
-            capability_sources("host-interfaces"),
-            [
-                "ghcb-exceptions",
-                "tdx-conversions",
-                "tdx-ve-metadata",
-                "vmbus-channels"
-            ]
-        );
         assert!(capability_sources("unknown-capability").is_empty());
         let oversized = PolicyResult {
             evidence_ids: vec!["ev-1".to_string(); POLICY_RESULT_MAX_ITEMS + 1],
@@ -1473,7 +1437,7 @@ mod tests {
         };
         bounded.validate().unwrap();
         let mut mixed = CoverageSource::example();
-        mixed.capability = "host-interfaces".to_string();
+        mixed.capability = "dma-paths".to_string();
         assert!(mixed.validate().is_err());
     }
 

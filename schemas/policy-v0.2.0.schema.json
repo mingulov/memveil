@@ -66,10 +66,6 @@
               "direct-map-census",
               "object-lineage",
               "dma-virtio-paths",
-              "ghcb-exceptions",
-              "tdx-conversions",
-              "tdx-ve-metadata",
-              "vmbus-channels",
               "mapping-inventory-scan",
               "egress-controls",
               "conversion-requests"
@@ -100,10 +96,6 @@
           "direct-map-census",
           "object-lineage",
           "dma-virtio-paths",
-          "ghcb-exceptions",
-          "tdx-conversions",
-          "tdx-ve-metadata",
-          "vmbus-channels",
           "mapping-inventory-scan",
           "egress-controls",
           "conversion-requests"
@@ -257,7 +249,6 @@
                   "census",
                   "object-lifetimes",
                   "dma-paths",
-                  "host-interfaces",
                   "mapping-inventory",
                   "exposure-context"
                 ]
@@ -277,15 +268,12 @@
                   "result",
                   "inventory",
                   "lifecycle",
-                  "state",
-                  "native_rejection"
+                  "state"
                 ]
               },
               "object_class": {
                 "enum": [
                   "queue",
-                  "buffer",
-                  "channel",
                   "mapping"
                 ],
                 "description": "Obligation rules only; fact selectors refuse this field."

@@ -118,9 +118,6 @@ CHANNELS = (
     ("direct-map", "direct_map.bpf.o"),
     ("lifetimes", "lifetimes.bpf.o"),
     ("dma", "dma.bpf.o"),
-    ("host-ghcb", "host_ghcb.bpf.o"),
-    ("host-tdx", "host_tdx.bpf.o"),
-    ("host-vmbus", "host_vmbus.bpf.o"),
     ("loss-check", "loss_check.bpf.o"),
 )
 
@@ -136,7 +133,7 @@ BPF_MARKER_PREFIX = b"memveil-channel:"
 
 # Channels the `--embedded-manifest` probe must report, in
 # dump order.
-MANIFEST_CHANNELS = ("attempt", "lifecycle", "copy", "journal", "direct-map", "lifetimes", "dma", "host-ghcb", "host-tdx", "host-vmbus", "loss-check")
+MANIFEST_CHANNELS = ("attempt", "lifecycle", "copy", "journal", "direct-map", "lifetimes", "dma", "loss-check")
 
 # GCC texts for the target's startup objects, as (staged rel,
 # repo-root rel, sha256): pinned bytes, verified before staging.
@@ -2388,9 +2385,6 @@ def main(argv):
                     "bpf/direct_map.bpf.o": "GPL-2.0-only",
                     "bpf/lifetimes.bpf.o": "GPL-2.0-only",
                     "bpf/dma.bpf.o": "GPL-2.0-only",
-                    "bpf/host_ghcb.bpf.o": "GPL-2.0-only",
-                    "bpf/host_tdx.bpf.o": "GPL-2.0-only",
-                    "bpf/host_vmbus.bpf.o": "GPL-2.0-only",
                     "bpf/loss_check.bpf.o": "GPL-2.0-only",
                 },
             },

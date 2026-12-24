@@ -1081,9 +1081,6 @@ fn shipped_doctor(guest: &std::path::Path, caps: &str, profile: &str) -> DoctorO
         has_profile: !profile.is_empty(),
         journal_object: String::new(),
         journal_callers: false,
-        host_object: String::new(),
-        host_profile: String::new(),
-        has_host_profile: false,
         load_check: false,
     }
 }

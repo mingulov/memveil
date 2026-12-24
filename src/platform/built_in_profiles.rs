@@ -16,13 +16,6 @@ macro_rules! shipped {
 shipped! {
     "explicit/linux-x86-64-dma-page-coherent.json",
     "exposure/catalog.json",
-    "host-candidates/linux-7.0.14-x86-host-hyperv-snp-host.json",
-    "host-candidates/linux-7.0.14-x86-host-hyperv-snp-paravisor.json",
-    "host-candidates/linux-7.0.14-x86-host-hyperv-tdx-host.json",
-    "host-candidates/linux-7.0.14-x86-host-hyperv-tdx-paravisor.json",
-    "host-candidates/linux-7.0.14-x86-host-provisional.json",
-    "host-candidates/linux-7.0.14-x86-host-snp.json",
-    "host-candidates/linux-7.0.14-x86-host-tdx.json",
     "journal-candidates/linux-7.0.14-x86-journal-hyperv-snp-host.json",
     "journal-candidates/linux-7.0.14-x86-journal-hyperv-snp-paravisor.json",
     "journal-candidates/linux-7.0.14-x86-journal-hyperv-tdx-host.json",

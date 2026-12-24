@@ -3985,7 +3985,7 @@ mod tests {
             assert_eq!(err.message, "expected array", "mutation {to}");
         }
         let object = "{\"object_token\":\"tok-1\",\"generation\":\"1\",\
-            \"object_class\":\"buffer\",\"namespace\":\"session_token\",\
+            \"object_class\":\"mapping\",\"namespace\":\"session_token\",\
             \"origin_source\":\"object-lineage\",\"lifecycle_status\":\"live\",\
             \"state\":\"shared\",\"state_evidence\":[\"ev-1\"],\
             \"uncertainty\":{\"alias_unknown\":false,\
@@ -4022,7 +4022,7 @@ mod tests {
         let err = check(&bad_sample).unwrap_err();
         assert_eq!(err.what, "bounded");
         let object = "{\"object_token\":\"tok-1\",\"generation\":\"1\",\
-            \"object_class\":\"buffer\",\"namespace\":\"session_token\",\
+            \"object_class\":\"mapping\",\"namespace\":\"session_token\",\
             \"origin_source\":\"object-lineage\",\"lifecycle_status\":\"live\",\
             \"state\":\"shared\",\"state_evidence\":[\"ev-1\"],\
             \"expected_boundary\":{\"boundary_type\":\"revert_boundary\",\
@@ -5948,7 +5948,7 @@ mod tests {
         assert_ne!(reversed, entry);
         let miscapped = entry.replacen(
             "\"capability\":\"census\"",
-            "\"capability\":\"host-interfaces\"",
+            "\"capability\":\"dma-paths\"",
             1,
         );
         assert_ne!(miscapped, entry);

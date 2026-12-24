@@ -123,7 +123,6 @@ These are separate recordings; one does not stand in for another.
 | --- | --- | --- |
 | `conversion-journal` | Matched wrapper requests/results, native outcomes, requested size and completeness; supports offline replay and verified-prefix recovery | No actual converted size, shared physical identity or proof of a privacy state |
 | `object-lifetimes` | The life of each shared range (created, live, released, quarantined or unknown), with links to the records behind it; can be joined to one matching journal call | On SEV-SNP it needs no profile: the running kernel must have both functions once each, with the expected signatures. TDX and Hyper-V need a named profile with the exact technology and topology. A journal result alone never creates a range; ambiguous matches stay unlinked |
-| `host-interfaces` | GHCB calls on SEV-SNP, conversion calls and #VE records on TDX, or VMBus channel and GPADL events on Hyper-V, depending on the program file | Record it alone. On SEV-SNP it needs no profile: the running kernel must have `sev_es_ghcb_hv_call` once, with the expected signature and `es_result` values. The shipped TDX and Hyper-V profiles lack exact bindings and refuse; they have not been tested on live hardware. Hyper-V host and paravisor profiles are not interchangeable. It says nothing about what the host read or whether memory is encrypted |
 
 `doctor` checks them without loading anything. With the program on `PATH`:
 
@@ -131,13 +130,10 @@ These are separate recordings; one does not stand in for another.
 sudo memveil doctor --capability conversion-journal
 sudo memveil doctor --capability object-lifetimes
 memveil doctor --capability object-lifetimes --profile linux-7.0.14-x86-lifetimes-tdx
-sudo memveil doctor --capability host-interfaces
-memveil doctor --capability host-interfaces --host-profile linux-7.0.14-x86-host-tdx
 ```
 
 On an ordinary Linux guest these refuse (exit 3). Where they pass, it means
-only that a recording can be tried. A `host-interfaces` recording and a journal
-recording are two separate windows.
+only that a recording can be tried.
 
 To see journal reports without hardware, run these in a source checkout:
 

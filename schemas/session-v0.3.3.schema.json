@@ -1762,10 +1762,6 @@
             "direct-map-census",
             "object-lineage",
             "dma-virtio-paths",
-            "ghcb-exceptions",
-            "tdx-conversions",
-            "tdx-ve-metadata",
-            "vmbus-channels",
             "mapping-inventory-scan",
             "egress-controls",
             "conversion-requests"
@@ -1776,7 +1772,6 @@
             "census",
             "object-lifetimes",
             "dma-paths",
-            "host-interfaces",
             "mapping-inventory",
             "exposure-context",
             "conversion-journal"
@@ -1792,8 +1787,6 @@
             "guest-kernel-allocator",
             "guest-driver-virtio",
             "guest-driver-dma",
-            "guest-kernel-cc-platform",
-            "guest-kernel-vmbus",
             "guest-configuration",
             "capture-evidence"
           ]
@@ -1812,8 +1805,6 @@
             "guest_virtual",
             "guest_physical",
             "session_token",
-            "interface_register",
-            "channel_relid",
             "not_applicable"
           ]
         },
@@ -1840,12 +1831,9 @@
             "channel-not-recorded",
             "adapter-unimplemented",
             "no-safe-source",
-            "lease-pending",
             "access-denied",
             "hook-absent",
-            "cell-unselected",
-            "quarantined",
-            "not-applicable-platform"
+            "quarantined"
           ]
         },
         "window": {
@@ -1894,8 +1882,6 @@
         "object_class": {
           "enum": [
             "queue",
-            "buffer",
-            "channel",
             "mapping"
           ]
         },
@@ -1904,8 +1890,6 @@
             "guest_virtual",
             "guest_physical",
             "session_token",
-            "interface_register",
-            "channel_relid",
             "not_applicable"
           ]
         },
@@ -1915,10 +1899,6 @@
             "direct-map-census",
             "object-lineage",
             "dma-virtio-paths",
-            "ghcb-exceptions",
-            "tdx-conversions",
-            "tdx-ve-metadata",
-            "vmbus-channels",
             "mapping-inventory-scan",
             "egress-controls",
             "conversion-requests"
@@ -2016,10 +1996,6 @@
             "direct-map-census",
             "object-lineage",
             "dma-virtio-paths",
-            "ghcb-exceptions",
-            "tdx-conversions",
-            "tdx-ve-metadata",
-            "vmbus-channels",
             "mapping-inventory-scan",
             "egress-controls",
             "conversion-requests"

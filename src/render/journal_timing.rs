@@ -6,7 +6,6 @@ use crate::analysis::journal_timing::{Distribution, GROUP_LABELS as JOURNAL_LABE
 use crate::analysis::lifetime_timing::{
     BoundaryDistances, GROUP_LABELS as LIFETIME_LABELS, LifetimeTiming,
 };
-use crate::analysis::tdx_phase_timing::{TdxTiming, WITHHELD_RECORD_LABELS};
 use crate::model::exposure::ExposureObject;
 use crate::model::report::Report;
 use crate::render::json::escape_json as q;
@@ -222,89 +221,15 @@ fn phase(out: &mut String, dist: &Distribution) {
     );
 }
 
-/// Separate observed prepare/finish callbacks from the interval between
-/// them. An inactive or over-budget source has no measured zero pairs.
-fn tdx_view(out: &mut String, timing: &TdxTiming, open_prefix: bool) -> bool {
-    let summary = timing.summarize();
-    let rows = summary.as_ref();
-    let status = admitted_status(timing.status, open_prefix);
-    let _ = write!(
-        out,
-        concat!(
-            "{{\"coverage_status\":{},\"records\":\"{}\",\"invalid_records\":{},",
-            "\"complete_pairs\":{},\"missing_prepare\":{},\"missing_finish\":{},",
-            "\"ambiguous\":{},\"overlap_or_direction\":{},\"withheld_records\":"
-        ),
-        q(status),
-        timing.records,
-        ns(rows.map(|_| timing.invalid_records)),
-        ns(rows.map(|x| x.complete_pairs)),
-        ns(rows.map(|x| x.missing_prepare)),
-        ns(rows.map(|x| x.missing_finish)),
-        ns(rows.map(|x| x.ambiguous)),
-        ns(rows.map(|x| x.overlap_or_direction))
-    );
-    if rows.is_some() {
-        out.push('{');
-        for (i, (name, count)) in WITHHELD_RECORD_LABELS
-            .iter()
-            .zip(timing.withheld_records)
-            .enumerate()
-        {
-            if i != 0 {
-                out.push(',');
-            }
-            let _ = write!(out, "{}:\"{}\"", q(name), count);
-        }
-        out.push('}');
-    } else {
-        out.push_str("null");
-    }
-    out.push_str(",\"groups\":");
-    if let Some(rows) = rows {
-        out.push('[');
-        for (i, (direction, outcome, group)) in rows.groups().enumerate() {
-            if i != 0 {
-                out.push(',');
-            }
-            let _ = write!(
-                out,
-                "{{\"direction\":{},\"native_outcome\":{},\"samples\":\"{}\",\"prepare\":",
-                q(direction),
-                q(outcome),
-                group.envelope.samples
-            );
-            phase(out, &group.prepare);
-            for (name, dist) in [
-                ("between", &group.between),
-                ("finish", &group.finish),
-                ("envelope", &group.envelope),
-            ] {
-                let _ = write!(out, ",{}:", q(name));
-                phase(out, dist);
-            }
-            out.push('}');
-        }
-        out.push(']');
-    } else {
-        out.push_str("null");
-    }
-    out.push('}');
-    status != "available"
-        || timing.invalid_records != 0
-        || rows.is_none_or(|rows| rows.incomplete())
-}
-
 /// Sources are independent observations; this view never nets them, even
 /// when different sources may refer to the same kernel operation.
 pub(crate) fn render(
     rep: &Report,
     journal: Option<(&JournalReport, &str)>,
     lifetimes: Option<&LifetimeTiming>,
-    tdx: Option<&TdxTiming>,
     objects: &[ExposureObject],
 ) -> Option<(String, bool)> {
-    if journal.is_none() && lifetimes.is_none() && tdx.is_none() {
+    if journal.is_none() && lifetimes.is_none() {
         return None;
     }
     let open_prefix = rep.integrity_status == "checkpoint_prefix";
@@ -342,27 +267,17 @@ pub(crate) fn render(
     } else {
         out.push_str("null");
     }
-    out.push_str(",\"tdx_conversions\":");
-    let tdx_incomplete = if let Some(timing) = tdx {
-        tdx_view(&mut out, timing, open_prefix)
-    } else {
-        out.push_str("null");
-        false
-    };
     out.push_str("}\n");
     Some((
         out,
-        open_prefix || tdx_incomplete || lifetimes.is_some_and(LifetimeTiming::incomplete),
+        open_prefix || lifetimes.is_some_and(LifetimeTiming::incomplete),
     ))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::event::Event;
-    use crate::model::exposure::{
-        CAP_HOST_INTERFACES, CoverageSource, WINDOW_CLOCK_DOMAIN, example_quality,
-    };
+    use crate::model::exposure::{CoverageSource, example_quality};
 
     #[test]
     fn quiet_qualified_lifetime_scope_explicitly_reports_zero_pairs() {
@@ -384,7 +299,7 @@ mod tests {
             commitment_status: "verified".into(),
             ..Report::default()
         };
-        let (json, _) = render(&rep, None, Some(&timing), None, &[]).unwrap();
+        let (json, _) = render(&rep, None, Some(&timing), &[]).unwrap();
         assert!(json.contains(r#""paired_callback_gap":{"status":"retained-scope","samples":"0""#));
         assert!(
             json.contains(r#""gap_ns":{"min_ns":null,"max_ns":null,"p50_ns":null,"p95_ns":null}"#)
@@ -401,92 +316,10 @@ mod tests {
                 commitment_status: commitment.into(),
                 ..Report::default()
             };
-            let (json, _) = render(&rep, None, Some(&timing), None, &[]).unwrap();
+            let (json, _) = render(&rep, None, Some(&timing), &[]).unwrap();
             assert!(json.contains(&format!(
                 r#""paired_callback_gap":{{"status":"{withheld}","samples":null,"gap_ns":null,"unpaired_boundary_distances_ns":null}}"#
             )));
         }
-    }
-
-    #[test]
-    fn unavailable_source_does_not_report_invalid_records_as_measured_zero() {
-        let source = CoverageSource {
-            source_id: "tdx-conversions".to_string(),
-            capability: CAP_HOST_INTERFACES.to_string(),
-            phase: "observed".to_string(),
-            status: "unavailable".to_string(),
-            ..CoverageSource::example()
-        };
-        let timing = TdxTiming::new(&[source]).unwrap();
-        let (json, incomplete) =
-            render(&Report::default(), None, None, Some(&timing), &[]).unwrap();
-        assert!(incomplete);
-        assert!(json.contains(r#""coverage_status":"unavailable""#));
-        assert!(json.contains(r#""invalid_records":null"#));
-        assert!(json.contains(r#""withheld_records":null"#));
-        assert!(json.contains(r#""groups":null"#));
-    }
-
-    #[test]
-    fn open_prefix_keeps_positive_callback_evidence_without_terminal_claim() {
-        let source = CoverageSource {
-            source_id: "tdx-conversions".to_string(),
-            capability: CAP_HOST_INTERFACES.to_string(),
-            phase: "observed".to_string(),
-            status: "available".to_string(),
-            profile_id: "test-tdx".to_string(),
-            window_start_ns: 100,
-            window_end_ns: 2000,
-            quality: example_quality(),
-            ..CoverageSource::example()
-        };
-        let mut timing = TdxTiming::new(&[source]).unwrap();
-        let mut event = Event {
-            has_fact: true,
-            source_profile_id: "test-tdx".to_string(),
-            source_hook: "host:interfaces".to_string(),
-            source_backend: "fentry_fexit".to_string(),
-            source_measurement: "observed".to_string(),
-            source_correlation: "direct".to_string(),
-            ..Event::default()
-        };
-        event.fact.source_id = "tdx-conversions".to_string();
-        event.fact.epoch = 1;
-        event.fact.operation_id = "inert-pair".to_string();
-        event.fact.clock_domain = WINDOW_CLOCK_DOMAIN.to_string();
-        event.fact.direction = "share".to_string();
-        event.fact.native_result = Some(0);
-        event.fact.kind = "conversion-request".to_string();
-        event.fact.semantics = "request".to_string();
-        event.fact.observed_start = 100;
-        event.fact.observed_end = 200;
-        event.ts_ns = 200;
-        timing.observe(&event);
-        event.fact.kind = "conversion-result".to_string();
-        event.fact.semantics = "result".to_string();
-        event.fact.observed_start = 300;
-        event.fact.observed_end = 400;
-        event.ts_ns = 400;
-        timing.observe(&event);
-        event.fact.kind = "conversion-request".to_string();
-        event.fact.semantics = "request".to_string();
-        event.fact.operation_id = "inert-suffix".to_string();
-        event.fact.observed_start = 500;
-        event.fact.observed_end = 600;
-        event.ts_ns = 600;
-        timing.observe(&event);
-        let rep = Report {
-            integrity_status: "checkpoint_prefix".to_string(),
-            ..Report::default()
-        };
-        let (json, incomplete) = render(&rep, None, None, Some(&timing), &[]).unwrap();
-        assert!(incomplete);
-        assert!(json.contains(r#""pair_accounting":"open-prefix-not-terminal""#));
-        assert!(json.contains(r#""coverage_status":"partial""#));
-        assert!(json.contains(r#""complete_pairs":"1""#));
-        assert!(json.contains(r#""missing_finish":"1""#));
-        assert!(json.contains(r#""samples":"1""#));
-        assert!(!json.contains("inert-pair"));
-        assert!(!json.contains("inert-suffix"));
     }
 }

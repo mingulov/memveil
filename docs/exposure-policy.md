@@ -124,7 +124,6 @@ Each source belongs to one capability:
 | `census` | `sharing-census`, `direct-map-census` |
 | `object-lifetimes` | `object-lineage` |
 | `dma-paths` | `dma-virtio-paths` |
-| `host-interfaces` | `ghcb-exceptions`, `tdx-conversions`, `tdx-ve-metadata`, `vmbus-channels` |
 | `mapping-inventory` | `mapping-inventory-scan` |
 | `exposure-context` | `egress-controls` |
 | `conversion-journal` | `conversion-requests` |

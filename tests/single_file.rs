@@ -159,16 +159,17 @@ fn doctor_names_the_document_given_by_profile() {
     let program = tree.program("empty/memveil");
     let shipped = Path::new(env!("CARGO_MANIFEST_DIR")).join("profiles");
     let snp = "linux-7.0.14-x86-lifetimes-snp";
-    let host = "host-candidates/linux-7.0.14-x86-host-hyperv-snp-host";
+    let journal = "journal-candidates/linux-7.0.14-x86-journal-hyperv-snp-host";
     let snp_text = std::fs::read_to_string(shipped.join(format!("{snp}.json"))).expect("snp");
-    let host_text = std::fs::read_to_string(shipped.join(format!("{host}.json"))).expect("host");
+    let journal_text =
+        std::fs::read_to_string(shipped.join(format!("{journal}.json"))).expect("journal");
     let mine = snp_text.replace(&format!("\"{snp}\""), "\"my-host\"");
     assert_ne!(mine, snp_text);
     // A file named like a shipped id does not stand in for it.
     for (name, text) in [
         ("my-host.json", &mine),
         (snp, &mine),
-        ("ghcb.json", &host_text),
+        ("journal.json", &journal_text),
     ] {
         std::fs::write(program.with_file_name(name), text).expect("write");
     }
@@ -192,18 +193,18 @@ fn doctor_names_the_document_given_by_profile() {
         ),
         (snp, "object-lifetimes", snp, "built-in", digest(&snp_text)),
         (
-            "ghcb.json",
-            "host-interfaces",
-            &host[16..],
+            "journal.json",
+            "conversion-journal",
+            &journal[19..],
             "file",
-            digest(&host_text),
+            digest(&journal_text),
         ),
         (
-            &host[16..],
-            "host-interfaces",
-            &host[16..],
+            &journal[19..],
+            "conversion-journal",
+            &journal[19..],
             "built-in",
-            digest(&host_text),
+            digest(&journal_text),
         ),
     ] {
         let out = run(
@@ -313,17 +314,19 @@ fn a_shipped_id_of_another_kind_is_not_a_file() {
     let program = tree.program("empty/memveil");
     let shipped = Path::new(env!("CARGO_MANIFEST_DIR")).join("profiles");
     let journal = "linux-7.0.14-x86-journal-snp";
-    let host = "linux-7.0.14-x86-host-snp";
-    for (capability, value, planted) in [
+    let lifetimes = "linux-7.0.14-x86-lifetimes-snp";
+    for (capability, value, planted, refusal) in [
         (
             "conversion-journal",
-            host,
+            lifetimes,
             format!("journal-candidates/{journal}.json"),
+            "candidate profile unavailable for this host",
         ),
         (
-            "host-interfaces",
+            "object-lifetimes",
             journal,
-            format!("host-candidates/{host}.json"),
+            format!("{lifetimes}.json"),
+            "unknown --profile",
         ),
     ] {
         std::fs::copy(shipped.join(planted), program.with_file_name(value)).expect("plant");
@@ -333,12 +336,11 @@ fn a_shipped_id_of_another_kind_is_not_a_file() {
                 &["doctor", "--capability", capability, "--profile", value],
             ))
         };
-        let unavailable = "candidate profile unavailable for this host";
         let text = doctor(value);
-        assert!(text.contains(unavailable), "{text}");
+        assert!(text.contains(refusal), "{text}");
         // With a path the same file is read.
         let text = doctor(&format!("./{value}"));
-        assert!(!text.contains(unavailable), "{text}");
+        assert!(!text.contains(refusal), "{text}");
     }
 }
 
@@ -419,7 +421,6 @@ fn lone_program_accepts_every_packaged_profile() {
         ("", "attempt-trace"),
         ("explicit", ""),
         ("journal-candidates", "conversion-journal"),
-        ("host-candidates", "host-interfaces"),
     ] {
         for entry in std::fs::read_dir(shipped.join(sub)).expect("shipped") {
             let name = entry
@@ -451,7 +452,7 @@ fn lone_program_accepts_every_packaged_profile() {
             checked += 1;
         }
     }
-    assert_eq!(checked, 24, "one check per selectable profile");
+    assert_eq!(checked, 17, "one check per selectable profile");
 }
 
 #[test]

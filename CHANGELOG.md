@@ -18,6 +18,8 @@ Removed:
 
 - The source `shared-buffers` (DMA-BUF lifetimes): its probes, profiles, example
   and the question `dma-buf-handoff`.
+- The source `host-interfaces` (TDX, Hyper-V VMBus, GHCB): its probes, options,
+  profiles and example, and the object classes `buffer` and `channel`.
 - The example scripts in `examples/ordinary-storage-io/`.
 - The targets for replay rate and recording overhead in `docs/performance.md`:
   nothing measured them.

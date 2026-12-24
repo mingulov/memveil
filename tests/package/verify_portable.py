@@ -94,19 +94,6 @@ def verify_synthetic_replays(cli, root, schema_version):
             and all(n in cap["rules"][0]["reason"] for n in ("8192", "4096")),
             "shipped byte cap did not identify retained overage")
 
-    tdx = "tdx-interfaces"
-    bounce_scope(report(tdx, 4, 5, {
-        ("tdx-conversions", "request"): "2",
-        ("tdx-conversions", "result"): "1",
-        ("tdx-conversions", "native_rejection"): "1",
-        ("tdx-ve-metadata", "native_rejection"): "1",
-    }), None)
-    tdx_text = cli("report", "--format", "text", examples / tdx).stdout
-    require(all(any(cue in line and "tdx-conversions" in line for line in tdx_text.splitlines())
-                for cue in ("requested=share", "requested=restore"))
-            and any("tdx-ve-metadata" in line and "result=-1" in line for line in tdx_text.splitlines()),
-            "TDX replay lost the requested directions or separate VE")
-
     comparison = examples / "observations-compare"
     for case, rc, compatibility, reason, delta in (
         ("changed", 0, "compatible", "compatible", 4096),

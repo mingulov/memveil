@@ -911,7 +911,7 @@ fn sealed_control_fixture_commitment_verified() {
     );
 }
 
-const COMMITTED_BYTES: &str = r#"{"v":"3","finalized":true,"stop":{"outcome":"complete","admission_closed":true,"quiescence_observed":true},"terminal":{"status":"complete_for_scope","loss_count":"0","scope":"synthetic census snapshot","reason":"Synthetic control; this capture is synthetic.","evidence_refs":[]},"caps":[null,null,null,null,null,null],"sources":[{"source_id":"sharing-census","capability":"census","profile_id":"synthetic-census-1","subject_id":"guest-direct-map","platform_cell":"ordinary-linux","address_namespace":"guest_physical","phase":"pre_attach","status":"available","reason":"adapter-unimplemented","window_start_ns":"1000000000","window_end_ns":"4000000000","quality":[{"status":"complete_for_scope","loss":"0"},{"status":"complete_for_scope","loss":"0"},{"status":"complete_for_scope","loss":"0"},{"status":"complete_for_scope","loss":"0"},{"status":"complete_for_scope","loss":"0"}]}],"samples":[{"sample_id":"sample-1","source_id":"sharing-census","start_time":"1000000000","end_time":"1000500000","scope":"direct-map","counts":[["shared-pages","12"]],"units":"bytes","visited":"64","returned":"1","bounded":false,"atomicity":"interval","quality":[{"status":"complete_for_scope","loss":"0"},{"status":"complete_for_scope","loss":"0"},{"status":"complete_for_scope","loss":"0"},{"status":"complete_for_scope","loss":"0"},{"status":"complete_for_scope","loss":"0"}]}],"objects":[{"object_token":"tok-1","generation":"1","object_class":"buffer","namespace":"session_token","origin_source":"object-lineage","lifecycle_status":"live","state":"shared","state_evidence":["ev-1"],"expected_boundary":{"boundary_type":"revert_boundary","reference":"release"},"uncertainty":{"alias_unknown":false,"reuse_unknown":false,"loss_unknown":false,"events_missed":false}}],"journal":null,"window":["1000000000","4000000000"],"events":"c0a0b7486b35ea948b05d69013139d2a71ebbd65dec0cebdd0a77e898cf01eb7","detail":{"status":"complete_for_scope","loss_count":"0","scope":"synthetic census snapshot","reason":"Synthetic control; this capture is synthetic.","evidence_refs":[]},"baseline":null,"session_id":"exposure-sealed-1","schema_version":"0.3.2"}"#;
+const COMMITTED_BYTES: &str = r#"{"v":"3","finalized":true,"stop":{"outcome":"complete","admission_closed":true,"quiescence_observed":true},"terminal":{"status":"complete_for_scope","loss_count":"0","scope":"synthetic census snapshot","reason":"Synthetic control; this capture is synthetic.","evidence_refs":[]},"caps":[null,null,null,null,null,null],"sources":[{"source_id":"sharing-census","capability":"census","profile_id":"synthetic-census-1","subject_id":"guest-direct-map","platform_cell":"ordinary-linux","address_namespace":"guest_physical","phase":"pre_attach","status":"available","reason":"adapter-unimplemented","window_start_ns":"1000000000","window_end_ns":"4000000000","quality":[{"status":"complete_for_scope","loss":"0"},{"status":"complete_for_scope","loss":"0"},{"status":"complete_for_scope","loss":"0"},{"status":"complete_for_scope","loss":"0"},{"status":"complete_for_scope","loss":"0"}]}],"samples":[{"sample_id":"sample-1","source_id":"sharing-census","start_time":"1000000000","end_time":"1000500000","scope":"direct-map","counts":[["shared-pages","12"]],"units":"bytes","visited":"64","returned":"1","bounded":false,"atomicity":"interval","quality":[{"status":"complete_for_scope","loss":"0"},{"status":"complete_for_scope","loss":"0"},{"status":"complete_for_scope","loss":"0"},{"status":"complete_for_scope","loss":"0"},{"status":"complete_for_scope","loss":"0"}]}],"objects":[{"object_token":"tok-1","generation":"1","object_class":"mapping","namespace":"session_token","origin_source":"object-lineage","lifecycle_status":"live","state":"shared","state_evidence":["ev-1"],"expected_boundary":{"boundary_type":"revert_boundary","reference":"release"},"uncertainty":{"alias_unknown":false,"reuse_unknown":false,"loss_unknown":false,"events_missed":false}}],"journal":null,"window":["1000000000","4000000000"],"events":"c0a0b7486b35ea948b05d69013139d2a71ebbd65dec0cebdd0a77e898cf01eb7","detail":{"status":"complete_for_scope","loss_count":"0","scope":"synthetic census snapshot","reason":"Synthetic control; this capture is synthetic.","evidence_refs":[]},"baseline":null,"session_id":"exposure-sealed-1","schema_version":"0.3.2"}"#;
 
 /// Canonical commitment bytes are frozen: a capture sealed by an
 /// earlier build must recompute, so any change here needs a new
@@ -1019,7 +1019,7 @@ fn obligation_absence_requires_commitment_verified() {
     // inconclusive with a missing-elapsed detail.
     let sealed_object = Object::from_sealed(&ExposureObject::example(), CAPTURE);
     assert_eq!(sealed_object.elapsed, None, "sealed elapsed unmeasured");
-    let sealed_policy = obligation_policy("object-lineage", "buffer", "live", Some(5000), 0);
+    let sealed_policy = obligation_policy("object-lineage", "mapping", "live", Some(5000), 0);
     let sealed_input = input_bundle(true, true, &["object-lineage"], vec![], vec![sealed_object]);
     let sealed_out = evaluate(&sealed_policy, &sealed_input).expect("sealed duration evaluates");
     let sealed_result = only(&sealed_out.results);
@@ -2574,7 +2574,7 @@ fn capability_policy(selector: &str, required: &str) -> String {
         .replace(r#""required_sources": ["dma-virtio-paths"]"#, required)
         .replace(
             r#""source_profiles": {"#,
-            r#""source_profiles": {"vmbus-channels": "synthetic-offline", "#,
+            r#""source_profiles": {"direct-map-census": "synthetic-offline", "#,
         )
 }
 
@@ -2664,7 +2664,7 @@ fn object_tokens_validate_per_part() {
     // never selects the object evaluates cleanly.
     let mut long = object("tok-1", "released");
     long.object_token = "t".repeat(128);
-    long.object_class = "buffer".to_string();
+    long.object_class = "mapping".to_string();
     let input = input_bundle(true, true, &[SOURCE], vec![], vec![long]);
     let out = evaluate(&policy, &input).expect("long token guards clean");
     assert_eq!(only(&out.results).result, "conforms");
@@ -3042,16 +3042,16 @@ fn compound_gate_defects_follow_document_order_on_both_paths() {
 
 #[test]
 fn capability_needs_every_owning_source_but_keeps_violations() {
-    // host-interfaces spans four sources; one usable source cannot
+    // census spans two sources; one usable source cannot
     // prove absence over the capability.
     let text = capability_policy(
-        r#""selector": {"capability": "host-interfaces", "semantics": "request"}"#,
-        r#""required_sources": ["vmbus-channels"]"#,
+        r#""selector": {"capability": "census", "semantics": "request"}"#,
+        r#""required_sources": ["sharing-census"]"#,
     );
     let mut policy = parse_policy_text(&text).expect("parse");
     bind_all(&mut policy);
     let input = EvalInput {
-        scope: all_rows_scope(&[("vmbus-channels", true)]),
+        scope: all_rows_scope(&[("sharing-census", true)]),
         facts: vec![],
         objects: vec![],
     };
@@ -3067,10 +3067,10 @@ fn capability_needs_every_owning_source_but_keeps_violations() {
     // unresolved remainder. (The peer avoids the policy's
     // host-device exception so the fact stays unexpected.)
     let mut present = fact("ev-9", "device");
-    present.source_id = "vmbus-channels".to_string();
-    present.capability = Some("host-interfaces".to_string());
+    present.source_id = "sharing-census".to_string();
+    present.capability = Some("census".to_string());
     let input = EvalInput {
-        scope: all_rows_scope(&[("vmbus-channels", true)]),
+        scope: all_rows_scope(&[("sharing-census", true)]),
         facts: vec![present],
         objects: vec![],
     };
@@ -3090,15 +3090,15 @@ fn capability_needs_every_owning_source_but_keeps_violations() {
 
 #[test]
 fn explicit_source_narrows_capability_resolution() {
-    // capability=host-interfaces plus source_id=vmbus-channels
-    // selects the intersection: complete VMBus coverage settles
-    // the rule without observing the sibling sources.
+    // capability=census plus source_id=sharing-census
+    // selects the intersection: complete sharing-census coverage settles
+    // the rule without observing the sibling source.
     let text = capability_policy(
-        r#""selector": {"capability": "host-interfaces", "source_id": "vmbus-channels", "semantics": "request"}"#,
-        r#""required_sources": ["vmbus-channels"]"#,
+        r#""selector": {"capability": "census", "source_id": "sharing-census", "semantics": "request"}"#,
+        r#""required_sources": ["sharing-census"]"#,
     );
     let policy = parse_policy_text(&text).expect("parse");
-    let input = input_bundle(true, true, &["vmbus-channels"], vec![], vec![]);
+    let input = input_bundle(true, true, &["sharing-census"], vec![], vec![]);
     let out = evaluate(&policy, &input).expect("evaluate");
     assert_eq!(only(&out.results).result, "conforms");
 }
@@ -4112,10 +4112,6 @@ fn class_only_obligation_needs_a_global_scope() {
         "direct-map-census",
         "object-lineage",
         "dma-virtio-paths",
-        "ghcb-exceptions",
-        "tdx-conversions",
-        "tdx-ve-metadata",
-        "vmbus-channels",
         "mapping-inventory-scan",
         "egress-controls",
         "conversion-requests",
@@ -4150,10 +4146,6 @@ fn resolved_global_violation_keeps_one_lossy_source_visible() {
         "direct-map-census",
         "object-lineage",
         "dma-virtio-paths",
-        "ghcb-exceptions",
-        "tdx-conversions",
-        "tdx-ve-metadata",
-        "vmbus-channels",
         "mapping-inventory-scan",
         "egress-controls",
         "conversion-requests",

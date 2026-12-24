@@ -17,7 +17,7 @@
 //! packaging suite).
 
 use memveil::helpers::{
-    AGGREGATE_OVER_BUDGET, BudgetLoader, CollectorConfig, HostLoader, budget_gate, select_loaders,
+    AGGREGATE_OVER_BUDGET, BudgetLoader, CollectorConfig, budget_gate, select_loaders,
     startup_guarded,
 };
 use std::io::Write;
@@ -122,18 +122,6 @@ fn main() {
                 cfg.dma_cell = "harness".to_string();
             }
             BudgetLoader::DirectMap => cfg.census_cell = "harness".to_string(),
-            BudgetLoader::HostGhcb => {
-                cfg.host_loader = HostLoader::Ghcb;
-                cfg.host_cell = "harness".to_string();
-            }
-            BudgetLoader::HostTdx => {
-                cfg.host_loader = HostLoader::Tdx;
-                cfg.host_cell = "harness".to_string();
-            }
-            BudgetLoader::HostVmbus => {
-                cfg.host_loader = HostLoader::Vmbus;
-                cfg.host_cell = "harness".to_string();
-            }
         }
     }
     // The verdict line lists what was selected: an override for an

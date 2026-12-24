@@ -108,10 +108,10 @@ def replay_navigation_checks():
           and gap_replay[-1][1] == gap_report.stdout
           and "live_observed_allocation_bytes = unavailable" in gap_report.stdout)
 
-    tdx = os.path.join(REPO, "examples", "tdx-interfaces")
+    sealed = os.path.join(REPO, "examples", "ordinary-dma-synthetic")
     sealed_grid = ["top", "--no-wait", "--interval=1ms", "--full"]
-    sealed_all = bodies(run(sealed_grid + [tdx], timeout=120))
-    sealed_focus = bodies(run(sealed_grid + ["--refresh-range=2ms:5ms", tdx], timeout=120))
+    sealed_all = bodies(run(sealed_grid + [sealed], timeout=120))
+    sealed_focus = bodies(run(sealed_grid + ["--refresh-range=2ms:5ms", sealed], timeout=120))
     check("focus-sealed-prefixes", len(sealed_focus) == 4
           and [frame[1] for frame in sealed_focus[:-1]]
           == [frame[1] for frame in sealed_all[1:4]])

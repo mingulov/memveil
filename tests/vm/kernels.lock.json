@@ -7,17 +7,13 @@
       "id": "6.0",
       "release": "6.0.19-060019-generic",
       "probe_load": {
-        "loaded": 56,
+        "loaded": 36,
         "absent": [
           "copy mv_sync_cpu",
           "copy mv_sync_device",
           "dma mv_dm_map_phys_enter",
           "dma mv_dm_map_phys_exit",
           "dma mv_dm_unmap_phys",
-          "host-tdx mv_ht_tdx_finish_enter",
-          "host-tdx mv_ht_tdx_finish_exit",
-          "host-tdx mv_ht_tdx_prepare_enter",
-          "host-tdx mv_ht_tdx_prepare_exit",
           "lifecycle mv_release",
           "lifecycle mv_unmap"
         ],
@@ -39,7 +35,7 @@
       "id": "6.1",
       "release": "6.1.195-0601195-generic",
       "probe_load": {
-        "loaded": 60,
+        "loaded": 36,
         "absent": [
           "copy mv_sync_cpu",
           "copy mv_sync_device",
@@ -66,7 +62,7 @@
       "id": "6.6",
       "release": "6.6.160-0606160-generic",
       "probe_load": {
-        "loaded": 61,
+        "loaded": 37,
         "absent": [
           "copy mv_sync_cpu",
           "copy mv_sync_device",
@@ -92,7 +88,7 @@
       "id": "6.11",
       "release": "6.11.11-061111-generic",
       "probe_load": {
-        "loaded": 66,
+        "loaded": 42,
         "absent": [
           "dma mv_dm_map_phys_enter",
           "dma mv_dm_map_phys_exit",
@@ -113,7 +109,7 @@
       "id": "6.12",
       "release": "6.12.120-0612120-generic",
       "probe_load": {
-        "loaded": 66,
+        "loaded": 42,
         "absent": [
           "dma mv_dm_map_phys_enter",
           "dma mv_dm_map_phys_exit",
@@ -143,7 +139,7 @@
       "id": "6.18",
       "release": "6.18.70-061870-generic",
       "probe_load": {
-        "loaded": 69,
+        "loaded": 45,
         "absent": [],
         "differs": []
       },
@@ -159,7 +155,7 @@
       "id": "7.0",
       "release": "7.0.14-070014-generic",
       "probe_load": {
-        "loaded": 69,
+        "loaded": 45,
         "absent": [],
         "differs": []
       },
@@ -176,7 +172,7 @@
       "id": "7.2",
       "release": "7.2.10-070210-generic",
       "probe_load": {
-        "loaded": 69,
+        "loaded": 45,
         "absent": [],
         "differs": []
       },
@@ -192,7 +188,7 @@
       "id": "7.3",
       "release": "7.3.10-070310-generic",
       "probe_load": {
-        "loaded": 69,
+        "loaded": 45,
         "absent": [],
         "differs": []
       },
@@ -208,7 +204,7 @@
       "id": "7.4",
       "release": "7.4.0-070400-generic",
       "probe_load": {
-        "loaded": 69,
+        "loaded": 45,
         "absent": [],
         "differs": []
       },

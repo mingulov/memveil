@@ -319,25 +319,9 @@ fn lifetime_callback_marker(fact: &ExposureFact) -> Option<&'static str> {
 }
 
 /// These labels come from typed recorded payloads, not an independent
-/// certification or a resulting memory state. TDX transport-direction
-/// labels in older captures do not identify a requested conversion.
+/// certification or a resulting memory state.
 pub(super) fn exposure_operation_marker(fact: &ExposureFact) -> &'static str {
-    if let Some(marker) = lifetime_callback_marker(fact) {
-        return marker;
-    }
-    match (
-        fact.source_id.as_str(),
-        fact.kind.as_str(),
-        fact.direction.as_str(),
-    ) {
-        ("tdx-conversions", "conversion-request" | "conversion-result", "share") => {
-            " requested=share"
-        }
-        ("tdx-conversions", "conversion-request" | "conversion-result", "restore") => {
-            " requested=restore"
-        }
-        _ => "",
-    }
+    lifetime_callback_marker(fact).unwrap_or("")
 }
 
 /// An unknown size is named with its reason; no row shows a known one.
@@ -2031,61 +2015,6 @@ mod tests {
     }
 
     #[test]
-    fn typed_tdx_request_is_shown_without_inventing_legacy_direction() {
-        use crate::model::exposure::ExposureFact;
-        let tdx = "tdx-conversions";
-        let cases = [
-            ("typed-share", tdx, "share"),
-            ("typed-restore", tdx, "restore"),
-            ("legacy-transport", tdx, "guest-to-host"),
-            ("legacy-result", tdx, "host-to-guest"),
-            ("unrelated-source", "ghcb-exceptions", "share"),
-            ("unrelated-kind", tdx, "share"),
-        ];
-        let facts = cases.map(|(id, source, direction)| ExposureFact {
-            direction: direction.to_string(),
-            kind: match id {
-                "typed-restore" | "legacy-result" => "conversion-result",
-                "unrelated-kind" => "interface-use",
-                _ => "conversion-request",
-            }
-            .to_string(),
-            semantics: if id == "typed-restore" || id == "legacy-result" {
-                "result"
-            } else {
-                "request"
-            }
-            .to_string(),
-            length_bytes: Some(987_654_321),
-            ..ExposureFact::example(id, source, 1)
-        });
-        let rep = Report {
-            exposure_facts: facts.to_vec(),
-            ..Default::default()
-        };
-        for out in [
-            render_text(&rep, ""),
-            super::super::markdown::render_markdown(&rep, ""),
-        ] {
-            for (id, _, direction) in cases {
-                let line = out
-                    .lines()
-                    .find(|line| line.contains(id))
-                    .expect("rendered fact");
-                if id.starts_with("typed-") {
-                    assert!(line.contains(&format!("requested={direction}")), "{line}");
-                } else {
-                    assert!(!line.contains("requested="), "{line}");
-                }
-                assert!(
-                    !line.contains("987654321"),
-                    "not reporting a resulting range: {line}"
-                );
-            }
-        }
-    }
-
-    #[test]
     fn golden_text_attempts() {
         let rep = analyze_fixture("tests/fixtures/attempts");
         assert_eq!(
@@ -2211,7 +2140,7 @@ mod tests {
             ..Default::default()
         };
         let out = render_text(&rep, "");
-        assert!(out.contains("exposure objects (1):\n  tok-1 gen=1 buffer live shared\n"));
+        assert!(out.contains("exposure objects (1):\n  tok-1 gen=1 mapping live shared\n"));
     }
 
     #[test]

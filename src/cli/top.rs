@@ -222,7 +222,6 @@ pub fn top_usage() -> String {
         "       [--lc-object PATH] [--cp-object PATH]\n",
         "       [--journal-object PATH] [--journal-callers]\n",
         "       [--journal-profile ID|PATH]\n",
-        "       [--host-object PATH] [--host-profile ID|PATH]\n",
         "       [--interval DURATION] [--device NAME]\n",
         "       [--strict] [--full] [--long-lived-after DURATION]\n",
         "\n",
@@ -432,8 +431,6 @@ fn is_live_flag(tok: &str) -> bool {
             | "--cp-object"
             | "--journal-object"
             | "--journal-profile"
-            | "--host-object"
-            | "--host-profile"
             | "--duration"
             | "--max-events-bytes"
     )
@@ -462,8 +459,6 @@ const TOP_VALUE_FLAGS: &[&str] = &[
     "--cp-object",
     "--journal-object",
     "--journal-profile",
-    "--host-object",
-    "--host-profile",
     "--duration",
 ];
 
@@ -486,8 +481,6 @@ const TOP_VALUE_FLAGS_OS: &[&[u8]] = &[
     b"--cp-object",
     b"--journal-object",
     b"--journal-profile",
-    b"--host-object",
-    b"--host-profile",
     b"--duration",
 ];
 
@@ -679,7 +672,6 @@ pub fn parse_top_args(args: &[String]) -> Result<TopOptions, CliError> {
             opts.live.journal_callers,
             opts.has_device,
             !opts.live.journal_object.is_empty(),
-            opts.live.has_host_profile || !opts.live.host_object.is_empty(),
         )
         .map_err(|e| CliError {
             message: e.to_string(),
@@ -742,8 +734,6 @@ fn is_live_flag_os(tok: &[u8]) -> bool {
             | b"--cp-object"
             | b"--journal-object"
             | b"--journal-profile"
-            | b"--host-object"
-            | b"--host-profile"
             | b"--duration"
             | b"--max-events-bytes"
     )
@@ -2614,7 +2604,7 @@ mod tests {
             assert_eq!(
                 err.message,
                 "unknown capability: bogus; valid capabilities: attempt-trace, \
-                 mapping-lifecycle, copy-actual, conversion-journal, census, object-lifetimes, dma-paths, host-interfaces, mapping-inventory, exposure-context, all"
+                 mapping-lifecycle, copy-actual, conversion-journal, census, object-lifetimes, dma-paths, mapping-inventory, exposure-context, all"
             );
         }
     }

@@ -7,9 +7,6 @@ memveil: binary-from-other-architecture [usr/lib/memveil/conversion_journal.bpf.
 memveil: binary-from-other-architecture [usr/lib/memveil/direct_map.bpf.o]
 memveil: binary-from-other-architecture [usr/lib/memveil/lifetimes.bpf.o]
 memveil: binary-from-other-architecture [usr/lib/memveil/dma.bpf.o]
-memveil: binary-from-other-architecture [usr/lib/memveil/host_ghcb.bpf.o]
-memveil: binary-from-other-architecture [usr/lib/memveil/host_tdx.bpf.o]
-memveil: binary-from-other-architecture [usr/lib/memveil/host_vmbus.bpf.o]
 memveil: binary-from-other-architecture [usr/lib/memveil/loss_check.bpf.o]
 # Both formats ship identical pages from the same generators;
 # compressing only the .deb side would break that identity.

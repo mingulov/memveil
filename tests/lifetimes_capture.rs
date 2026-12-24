@@ -425,8 +425,7 @@ fn mixed_capture_keeps_independent_native_callback_widths() {
         .expect("run conversion timing report");
     assert_eq!(result.status.code(), Some(0), "{:?}", result.stderr);
     let body = String::from_utf8_lossy(&result.stdout);
-    let (journal, typed) = body.split_once(r#","object_lifetimes":"#).unwrap();
-    let (lifetimes, tdx) = typed.split_once(r#","tdx_conversions":"#).unwrap();
+    let (journal, lifetimes) = body.split_once(r#","object_lifetimes":"#).unwrap();
     assert!(journal.contains(r#""journal":{"profile_id":"matrix-journal""#));
     assert!(journal.contains(r#""matched_operations":"1""#));
     assert!(journal.contains(r#""min_ns":"1999990","max_ns":"1999990""#));
@@ -438,7 +437,6 @@ fn mixed_capture_keeps_independent_native_callback_widths() {
     assert!(journal_sizes.contains(r#""requested_pages_band":"2-16","samples":"1""#));
     let (callback_widths, _) = lifetimes.split_once(r#","paired_callback_gap":"#).unwrap();
     assert_eq!(callback_widths.matches(r#""samples":"1""#).count(), 1);
-    assert_eq!(tdx, "null}\n");
     let _ = std::fs::remove_dir_all(capture.parent().unwrap());
 }
 

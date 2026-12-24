@@ -154,13 +154,6 @@ fn shipped_dma_selects_cleanly() {
     expect_selected(&outcome, &["dma-paths"], false, None);
 }
 
-// case: mixed-ordinary-host
-#[test]
-fn mixed_ordinary_host_selects_with_hook() {
-    let outcome = resolve_cli_selection(&request(Some("attempt-trace,host-interfaces"), None));
-    expect_selected(&outcome, &["attempt-trace", "host-interfaces"], true, None);
-}
-
 // case: census-selected
 #[test]
 fn shipped_census_selects_cleanly() {
@@ -215,19 +208,13 @@ fn mixed_ordinary_context_selects_with_hook() {
     expect_selected(&outcome, &["attempt-trace", "exposure-context"], true, None);
 }
 
-// case: host-selected
+// case: every-planned-id
 #[test]
-fn shipped_host_selects_cleanly() {
-    // host-interfaces shipped its adapter: every planned
-    // id selects cleanly now, and the unwired loop it once
-    // pinned retires with no unwired id left.
-    let outcome = resolve_cli_selection(&request(Some("host-interfaces"), None));
-    expect_selected(&outcome, &["host-interfaces"], false, None);
+fn every_planned_id_selects_cleanly() {
     for id in [
         "census",
         "object-lifetimes",
         "dma-paths",
-        "host-interfaces",
         "mapping-inventory",
         "exposure-context",
     ] {

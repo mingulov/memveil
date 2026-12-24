@@ -191,11 +191,6 @@ fn live_top_forwards_confidential_profile_selectors() {
             "journal_profile_not_admitted",
         ),
         (
-            "host-interfaces",
-            "--host-profile",
-            "host_profile_not_admitted",
-        ),
-        (
             "conversion-journal,object-lifetimes",
             "--journal-profile",
             "journal_profile_not_admitted",
@@ -203,7 +198,6 @@ fn live_top_forwards_confidential_profile_selectors() {
     ] {
         for verb in ["record", "top"] {
             let option_eq = format!("{flag}={missing}");
-            let object_eq = format!("--host-object={missing}");
             let mut args = vec![
                 verb,
                 "--profiles-dir",
@@ -217,14 +211,8 @@ fn live_top_forwards_confidential_profile_selectors() {
             ];
             if verb == "top" {
                 args.push(&option_eq);
-                if cap == "host-interfaces" {
-                    args.push(&object_eq);
-                }
             } else {
                 args.extend([flag, missing]);
-                if cap == "host-interfaces" {
-                    args.extend(["--host-object", missing]);
-                }
             }
             let result = run(&bin(), &args);
             let stderr = String::from_utf8_lossy(&result.stderr);

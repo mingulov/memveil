@@ -216,26 +216,3 @@ fn verified_retained_rows_need_direct_wrapper_evidence_for_lifetime_widths() {
     );
     let _ = std::fs::remove_dir_all(dir);
 }
-
-#[test]
-fn tdx_report_separates_two_callbacks_from_the_between_callback_gap() {
-    let body = output(report("examples/tdx-interfaces", &["--strict"]), 0);
-    assert!(body.contains("\"verified_events\":\"5\""));
-    assert!(body.contains("\"commitment\":\"verified\""));
-    assert!(body.contains("\"journal\":null"));
-    assert!(body.contains("\"object_lifetimes\":null"));
-    assert!(body.contains("\"tdx_conversions\":"));
-    assert!(body.contains("\"complete_pairs\":\"2\""));
-    assert!(body.contains("\"pair_accounting\":\"retained-observations-only\""));
-    assert!(body.contains("\"withheld_records\":{\"unconfirmed_source\":\"0\""));
-    assert!(body.contains("\"direction\":\"share\",\"native_outcome\":\"both-native-zero\""));
-    assert!(
-        body.contains("\"direction\":\"restore\",\"native_outcome\":\"finish-native-rejection\"")
-    );
-    assert!(body.contains("\"prepare\":{\"min_ns\":\"10\",\"max_ns\":\"10\""));
-    assert!(body.contains("\"between\":{\"min_ns\":\"999990\",\"max_ns\":\"999990\""));
-    assert!(body.contains("\"finish\":{\"min_ns\":\"10\",\"max_ns\":\"10\""));
-    assert!(body.contains("\"envelope\":{\"min_ns\":\"1000010\",\"max_ns\":\"1000010\""));
-    assert!(!body.contains("tdx-ve-metadata"));
-    assert!(!body.contains("operation_id"));
-}

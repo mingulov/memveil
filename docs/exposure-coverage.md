@@ -20,7 +20,6 @@ Tested on AMD SEV-SNP on AWS. Intel TDX and Hyper-V confidential VMs are not sup
 | `census` | How much is shared, also what was shared before the recording |
 | `object-lifetimes` | Each range that the guest shares, and whether it was given back |
 | `dma-paths` | Which DMA mappings, virtio queues and driver paths the kernel used |
-| `host-interfaces` | Calls between the guest and its host, without their content |
 | `mapping-inventory` | Device memory that is mapped into the guest (MMIO and DAX) |
 | `exposure-context` | Settings for swap, dumps, hibernation and modules |
 
@@ -33,7 +32,7 @@ On an AMD SEV-SNP guest one recording can carry four of them:
     sudo memveil record --output DIR \
         --capability census,object-lifetimes,mapping-inventory,exposure-context
 
-`object-lifetimes`, `dma-paths` and `host-interfaces` hook
+`object-lifetimes` and `dma-paths` hook
 kernel functions. They record on the profiles and guests that the support table
 names; elsewhere they refuse (exit 3). A result from an ordinary Linux guest
 says nothing about a confidential guest.
@@ -111,7 +110,7 @@ environment dumps are never collected; see
 
 Every fact names its catalog source, the platform it was recorded on and the
 address namespace of its fields. Namespaces never mix: `guest_virtual`,
-`guest_physical`, `session_token`, `interface_register` and `channel_relid`
+`guest_physical` and `session_token`
 values stay separate, and no token is a physical address. MemVeil was tested on
 AMD SEV-SNP. TDX and Hyper-V confidential guests have not been tested, so what a
 capability records there is unproven.
@@ -333,7 +332,7 @@ differently:
 | --- | --- | --- | --- |
 | Ordinary | `attempt-trace`, `mapping-lifecycle`, `copy-actual` | Always required when selected, and `attempt-trace` is the mandatory base | Selects |
 | Journal (opt-in) | `conversion-journal` | Never required, and never implied by the default or `all` | `conversion-journal` records after checking the running kernel |
-| Exposure | `census`, `mapping-inventory`, `exposure-context`, `object-lifetimes`, `dma-paths`, `host-interfaces` | Hookless sweep, scan, or resample attaches nothing and needs no attempt base; `object-lifetimes` attaches conversion-wrapper hooks, `dma-paths` attaches dm-trace hooks, and `host-interfaces` attaches pairing or tracepoint hooks after the checks of its platform | The first three work with any profile that passes the checks, the others with profiles that declare them (candidate); exposure-only runs record no attempts |
+| Exposure | `census`, `mapping-inventory`, `exposure-context`, `object-lifetimes`, `dma-paths` | Hookless sweep, scan, or resample attaches nothing and needs no attempt base; `object-lifetimes` attaches conversion-wrapper hooks and `dma-paths` attaches dm-trace hooks | The first three work with any profile that passes the checks, the others with profiles that declare them (candidate); exposure-only runs record no attempts |
 
 Any selection containing an ordinary channel keeps the
 existing attempt dependency. A literal device filter selects
