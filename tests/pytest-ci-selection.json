@@ -127,7 +127,10 @@
     "tests/vm/test_pool_read_oracle.py",
     "tests/vm/test_profile_semantics.py",
     "tests/vm/test_scenario_rootfs.py",
-    "tests/vm/test_stress_consumer.py"
+    "tests/vm/test_stress_consumer.py",
+    "tests/cli/test_reports.py",
+    "tests/cli/test_large_recording.py",
+    "tests/cli/test_record_cli.py"
   ],
   "schema": "memveil-pytest-ci-selection/1",
   "unarmed_allow_env": {
