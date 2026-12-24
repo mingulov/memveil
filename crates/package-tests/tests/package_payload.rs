@@ -277,9 +277,9 @@ fn excerpt(bytes: &[u8], at: usize, len: usize) -> String {
 
 #[test]
 fn packaged_runtime_bytes_name_no_build_machine() {
-    // Every runtime-format payload member — the engine binary with
-    // its embedded BPF objects plus the three inspection objects,
-    // in each of the three packages — must carry no build-checkout
+    // Every runtime-format payload member - the program with its
+    // embedded BPF objects plus the seven objects beside it, in
+    // each of the three packages - must carry no build-checkout
     // or build-home path: debug info and panic locations are
     // remapped to fixed prefixes at build time. The /build-root
     // marker must be present instead, proving the remap applied
@@ -289,7 +289,7 @@ fn packaged_runtime_bytes_name_no_build_machine() {
     // remap keep the old bytes.
     let (deb, rpm, bundle) = packages();
     let members = h::payload::member_bytes(&deb, &rpm, &bundle).expect("member bytes");
-    assert_eq!(members.len(), 39);
+    assert_eq!(members.len(), 24);
     let needles = forbidden_path_needles();
     for (logical, bytes) in &members {
         for needle in &needles {
@@ -348,7 +348,7 @@ fn payload_hashes_match_collect() {
     let out = tmp.join("memveil.spdx.json");
     h::sbom::emit_spdx(&bundle, &deb, &rpm, &lock, &ebpf_lock, &out).expect("emit");
     let entries = h::payload::collect(&deb, &rpm, &bundle).expect("collect");
-    assert_eq!(entries.len(), 39);
+    assert_eq!(entries.len(), 24);
     for (logical, digest) in &entries {
         let probe =
             format!("[f['checksums'] for f in d['files'] if f['fileName'] == 'payload/{logical}']");

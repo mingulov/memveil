@@ -14,8 +14,8 @@
 //! with `env!`. (A `links`-metadata `DEP_` variable would only reach
 //! downstream build scripts, which this root package has none of.)
 //!
-//! Prerequisite: `bpf-linker` 0.10.4 on PATH. Install it with
-//! `cargo install bpf-linker --version 0.10.4 --locked`.
+//! Prerequisite: `bpf-linker` on PATH, exactly `BPF_LINKER_VERSION`. The
+//! refusal without it names the command that installs it.
 //!
 //! The script also publishes each artifact's SHA-256 as
 //! `DEP_MEMVEIL_EBPF_<CH>_DIGEST`, hashed from the same
@@ -46,6 +46,8 @@ use std::{
 /// stable compiler uses several threads by default, the main build needs the
 /// same.
 const BPF_TOOLCHAIN: &str = "nightly-2026-05-20";
+/// The linker of the eBPF programs. CI reads the version from this line.
+const BPF_LINKER_VERSION: &str = "0.10.4";
 
 /// (channel, `DEP_MEMVEIL_EBPF_<CH>_PATH` suffix): one BPF object per
 /// channel.
@@ -127,15 +129,14 @@ fn main() {
         .filter(|output| output.status.success())
         .map(|output| String::from_utf8_lossy(&output.stdout).into_owned())
         .unwrap_or_default();
-    // `bpf-linker --version` prints `bpf-linker 0.10.4`; match the exact
-    // token so 0.10.40 or a prefixed 10.10.4 cannot slip through.
+    // Match the whole token of `bpf-linker 0.10.4`: 0.10.40 is another one.
     let linker_ok = version
         .split_whitespace()
-        .any(|token| token.strip_prefix('v').unwrap_or(token) == "0.10.4");
+        .any(|token| token.strip_prefix('v').unwrap_or(token) == BPF_LINKER_VERSION);
     assert!(
         linker_ok,
-        "bpf-linker 0.10.4 is required on PATH (got {version:?}): \
-         run `cargo install bpf-linker --version 0.10.4 --locked`"
+        "bpf-linker {BPF_LINKER_VERSION} is required on PATH (got {version:?}): \
+         run `cargo install bpf-linker --version {BPF_LINKER_VERSION} --locked`"
     );
 
     let manifest_dir =

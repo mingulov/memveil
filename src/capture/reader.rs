@@ -1025,14 +1025,6 @@ pub fn read_capture_os(
     allow_partial: bool,
     limits: ReaderLimits,
 ) -> Result<CaptureReader, ReadError> {
-    read_capture_os_inner(dir, allow_partial, limits)
-}
-
-fn read_capture_os_inner(
-    dir: &OsStr,
-    allow_partial: bool,
-    limits: ReaderLimits,
-) -> Result<CaptureReader, ReadError> {
     let raw = dir.as_bytes();
     let final_path = to_cstr_bytes(&join_member(raw, b"session.json"))?;
     // SAFETY: NUL-terminated path on AT_FDCWD.

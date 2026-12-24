@@ -329,7 +329,7 @@ pub fn build_traversal_coverage(
     evidence_id: &str,
 ) -> CoverageSource {
     // Coverage rows carry no evidence handle: readers compose
-    // `session_id:sample_id` (compare assembly); the handle
+    // `session_id:sample_id`; the handle
     // rides the sample below.
     let _ = evidence_id;
     let complete = outcome.complete && outcome.gaps.is_empty();
@@ -668,7 +668,7 @@ fn refused_reconcile_row(
 /// nulls with their coverage reason through the shared kernel.
 /// Returns `None` when the pair is absent (older sessions and
 /// open checkpoints render exactly as before). Evidence composes
-/// as `session_id:sample_id` per the compare assembly.
+/// as `session_id:sample_id`.
 pub fn reconcile_report_samples(
     session_id: &str,
     exposure: &SessionExposure,

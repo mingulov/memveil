@@ -46,7 +46,7 @@ sys.path.insert(0, str(ROOT / "tests" / "vm"))
 import numbers_check
 import vm_kernels as vk
 
-# The newest pinned kernel is named only here.
+# The matrix of the CI job `numbers` has the same rows: a test compares them.
 NEWEST_ROW = "7.4"
 DEFAULT_ROWS = ("6.12", NEWEST_ROW)
 PROGRAM = ROOT / "target/x86_64-unknown-linux-musl/release/memveil"

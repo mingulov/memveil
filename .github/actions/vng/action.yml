@@ -1,0 +1,41 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# What the tools/vm-* checks need to boot kernels. Sets ACCEL for them.
+name: vng
+description: Install virtme-ng and open /dev/kvm
+inputs:
+  packages:
+    description: Further Ubuntu packages
+    default: ""
+runs:
+  using: composite
+  steps:
+    - name: Install virtme-ng
+      shell: bash
+      env:
+        PACKAGES: ${{ inputs.packages }}
+      run: |
+        set -euo pipefail
+        # shellcheck disable=SC2086
+        scripts/install-ci-packages.sh qemu-system-x86 virtme-ng \
+          python3-argcomplete python3-requests python3-venv $PACKAGES
+        # The packaged vng 1.40 cannot find modules under usr/lib,
+        # where 7.x mainline packages put them; run pinned 1.42.
+        python3 -m venv --system-site-packages /tmp/vng
+        echo "virtme-ng==1.42 --hash=sha256:99589f1f5d74249038fe3c52aad9d3c33cb82a2d9617997511d4489fc709a707" \
+          > /tmp/vng-req.txt
+        /tmp/vng/bin/pip install --no-deps --require-hashes -r /tmp/vng-req.txt
+        # vng starts virtme-run from PATH: the pinned one comes first.
+        echo /tmp/vng/bin >> "$GITHUB_PATH"
+        test "$(PATH=/tmp/vng/bin:$PATH command -v virtme-run)" = /tmp/vng/bin/virtme-run
+    - name: Open /dev/kvm
+      shell: bash
+      run: |
+        set -euo pipefail
+        echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' \
+          | sudo tee /etc/udev/rules.d/99-kvm.rules
+        sudo udevadm control --reload-rules
+        sudo udevadm trigger --name-match=kvm
+        sudo udevadm settle
+        ls -l /dev/kvm || echo "no /dev/kvm: guests run emulated"
+        if [ -w /dev/kvm ]; then ACCEL=; else ACCEL=--no-kvm; fi
+        echo "ACCEL=$ACCEL" >> "$GITHUB_ENV"

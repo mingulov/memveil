@@ -126,6 +126,8 @@ def check_jq_limits():
             ("copy-unrecorded", copy, EXAMPLE, "1048576", "1048576", 1),
             ("count-within", count, synthetic, "<= 9'", "<= 9'", 0),
             ("count-over", count, synthetic, "<= 9'", "<= 8'", 1),
+            ("count-cut", count, synthetic, "| jq -e",
+             "| jq '.observations.withheld_facts = \"1\"' | jq -e", 1),
             ("count-unrecorded", count, EXAMPLE3, "<= 9'", "<= 9'", 1)):
         command = line.replace("./bin/memveil", shlex.quote(BIN)).replace(
             "DIR", shlex.quote(capture)).replace(shown, limit)

@@ -47,12 +47,11 @@ The files stay on the run as a workflow artifact for 90 days. They are
 attested too, so `gh attestation verify` works on them. Use that program for
 the live tests.
 
-## Portable pull-request candidate
+## The packages of a pull request
 
-The read-only `portable candidate` workflow on a pull request uploads a
-`portable-<version>` artifact, then qualifies the downloaded executable and
-tarball. It does not create GitHub Releases or release attestations, and a
-release never promotes its files.
+The job `packages` of a pull request uploads the archive, the DEB and the RPM
+it tested as `memveil-packages`, for seven days. They are not attested, and a
+release never takes them: it builds its own.
 
 To build the same portable file layout locally from a clean checkout, use
 the pinned Rust and eBPF toolchains (see [build](docs/build.md)), binutils,

@@ -1,0 +1,54 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# The compilers, and bpf-linker for a job that builds the program. Their
+# versions stand only where the build reads them: in the two
+# rust-toolchain.toml files and in build.rs.
+name: rust
+description: Install the pinned compilers and bpf-linker
+inputs:
+  program:
+    description: "false: the job builds no program and no probes"
+    default: "true"
+  cache:
+    description: "false: compile bpf-linker now, as a release does"
+    default: "true"
+runs:
+  using: composite
+  steps:
+    - name: Install the compilers
+      id: pins
+      shell: bash
+      env:
+        PROGRAM: ${{ inputs.program }}
+      run: |
+        set -euo pipefail
+        # The runner image brings rustup.
+        rustup set profile minimal
+        rustup toolchain install
+        if [ "$PROGRAM" = true ]; then
+          rustup target add x86_64-unknown-linux-musl
+          (cd crates/ebpf && rustup toolchain install)
+        fi
+        # Cargo starts rustc in the directory of each crate. One that has a
+        # rust-toolchain.toml of its own must not choose another compiler.
+        echo "RUSTC=$(rustup which rustc)" >> "$GITHUB_ENV"
+        cargo fetch --locked
+        cargo fetch --locked --manifest-path crates/ebpf/Cargo.toml
+        linker=$(sed -n 's/^const BPF_LINKER_VERSION.*"\(.*\)";$/\1/p' build.rs)
+        test -n "$linker"
+        echo "linker=$linker" >> "$GITHUB_OUTPUT"
+        echo "rustc=$(rustc --version | cut -d' ' -f2)" >> "$GITHUB_OUTPUT"
+        echo "image=${ImageOS:-}" >> "$GITHUB_OUTPUT"
+    - name: Take bpf-linker from the cache
+      id: cache
+      if: inputs.program == 'true' && inputs.cache == 'true'
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ~/.cargo/bin/bpf-linker
+        key: bpf-linker-${{ steps.pins.outputs.linker }}-${{ steps.pins.outputs.rustc }}-${{ steps.pins.outputs.image }}
+    # Not the published binary: it makes other bytes, and calls itself 0.0.0.
+    - name: Compile bpf-linker
+      if: inputs.program == 'true' && steps.cache.outputs.cache-hit != 'true'
+      shell: bash
+      env:
+        LINKER: ${{ steps.pins.outputs.linker }}
+      run: cargo install bpf-linker --version "$LINKER" --locked

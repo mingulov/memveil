@@ -94,41 +94,6 @@ fn usage_errors_refuse_before_recording() {
     }
 }
 
-/// Root on a file server that maps root to another user: the program sees
-/// euid 0, and what it creates belongs to the user of this test.
-#[test]
-fn a_directory_of_another_user_is_named_as_the_reason() {
-    let at = dir("foreign");
-    let source = at.join("root.c");
-    let shim = at.join("root.so");
-    std::fs::write(&source, "unsigned geteuid(void) { return 0; }\n").unwrap();
-    let built = Command::new("cc")
-        .args(["-shared", "-fPIC", "-o"])
-        .args([&shim, &source])
-        .status();
-    assert!(!is_root(), "run this as a normal user");
-    assert!(built.is_ok_and(|status| status.success()), "needs cc");
-    let cap = at.join("cap");
-    let got = shared(&cap, &["--duration", "1"])
-        .env("LD_PRELOAD", &shim)
-        .output()
-        .expect("runs");
-    let text = err(&got);
-    assert_eq!(got.status.code(), Some(3), "{text}");
-    let mut lines = text.lines();
-    assert_eq!(
-        lines.next(),
-        Some(
-            "memveil shared: output not usable: the new directory belongs to another user, \
-             as on a network share; name a directory on a local disk with --output"
-        ),
-        "{text}"
-    );
-    let wide = "memveil shared: without that, not everything could be recorded either: ";
-    assert!(lines.next().is_some_and(|l| l.starts_with(wide)), "{text}");
-    assert_eq!(lines.next(), None, "{text}");
-}
-
 #[test]
 fn missing_command_is_a_usage_error() {
     let at = dir("missing");

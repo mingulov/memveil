@@ -36,7 +36,7 @@ if ((${#failed[@]})); then
   if [[ $1 == advisories && ${GITHUB_EVENT_NAME:-} == pull_request ]]; then
     for lock in "${failed[@]}"; do
       echo "::warning file=$lock::advisory check failed for $lock:" \
-        "only a warning here, an error on main"
+        "only a warning in a pull request"
     done
   fi
   echo "check-dependencies: failed: ${failed[*]}" >&2

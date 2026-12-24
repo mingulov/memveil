@@ -87,26 +87,10 @@ jobs:
             binutils cpio dpkg-dev file python3 rpm \
             zsh
           sudo rm -f /etc/dpkg/dpkg.cfg.d/excludes
-      - name: Install Rust toolchains
-        run: |
-          curl -fsSL --retry 5 --retry-all-errors --connect-timeout 30 --max-time 300 -o /tmp/rustup-init \
-            https://static.rust-lang.org/rustup/dist/x86_64-unknown-linux-gnu/rustup-init
-          curl -fsSL --retry 5 --retry-all-errors --connect-timeout 30 --max-time 300 -o /tmp/rustup-init.sha256 \
-            https://static.rust-lang.org/rustup/dist/x86_64-unknown-linux-gnu/rustup-init.sha256
-          (cd /tmp && sha256sum --check rustup-init.sha256)
-          chmod +x /tmp/rustup-init
-          /tmp/rustup-init -y --profile minimal --default-toolchain none
-          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
-          rustup toolchain install 1.100.0 --profile minimal \
-            --target x86_64-unknown-linux-musl
-          rustup toolchain install nightly-2026-05-20 --profile minimal \
-            --component rust-src
-      - name: Install bpf-linker 0.10.4
-        run: env -u RUSTUP_TOOLCHAIN cargo install bpf-linker --version 0.10.4 --locked
-      - name: Warm the cargo cache for offline builds
-        run: |
-          env -u RUSTUP_TOOLCHAIN cargo fetch --locked
-          env -u RUSTUP_TOOLCHAIN cargo fetch --locked --manifest-path crates/ebpf/Cargo.toml
+      # Nothing from a cache goes into a release.
+      - uses: ./.github/actions/rust
+        with:
+          cache: "false"
       - name: Build the static program, the deb and the rpm
         run: |
           set -eu
@@ -150,7 +134,7 @@ jobs:
         run: |
           set -eu
           export SOURCE_DATE_EPOCH=$(git log -1 --format=%ct HEAD)
-          env -u RUSTUP_TOOLCHAIN cargo build -p memveil-release-entry \
+          cargo build -p memveil-release-entry \
             --locked --offline
           asset="memveil-$VERSION-linux-x86_64-musl"
           DEB=$(echo dist/artifacts/*.deb)

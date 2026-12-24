@@ -41,7 +41,8 @@ do not depend on the guest type. The capture records its platform as
 `unverified` and the assessment says so. A denied device is never treated as
 proof of SNP or TDX. To identify the platform, or to use a source that needs
 it, run the same commands with `sudo`; the refusal of such a source says this.
-An `unverified` capture cannot be compared with another capture.
+`report --since` then says that the platform is unknown, and compares the
+rest.
 
 Look at the question, evidence, guest-clock bounds and next check, not just
 the exit code. For example, two valid counter readings with no increase
