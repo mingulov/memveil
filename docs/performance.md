@@ -5,8 +5,9 @@
 
 A report keeps only what it needs for the sums, not the recording.
 `tests/cli/test_large_recording.py` runs in CI: a recording of 600,000
-attempts (about 235 MB) must give exact sums with at most 256 MiB of memory, and
-a file above `--max-events-bytes` is refused before it is read. The limits are in
+attempts (about 235 MB) must give exact sums with at most 256 MiB of memory in at
+most 60 seconds, and so must one with 65,536 mappings open at the same time. A
+file above `--max-events-bytes` is refused before it is read. The limits are in
 [resource limits](resource-limits.md).
 
 The region reducer keeps sorted, disjoint intervals separately for each
