@@ -132,13 +132,25 @@ fn free_bytes(path: &Path) -> Option<u64> {
     if unsafe { libc::statvfs(name.as_ptr(), &mut found) } != 0 || found.f_blocks == 0 {
         return None;
     }
-    // The blocks kept for root are not for the root of a container.
+    let blocks = if may_use_reserve() {
+        found.f_bfree
+    } else {
+        found.f_bavail
+    };
+    Some(blocks.saturating_mul(found.f_frsize))
+}
+
+/// Are the blocks that a file system keeps back for this process too? The
+/// root of a container often has no right to them.
+fn may_use_reserve() -> bool {
+    const CAP_SYS_RESOURCE: u32 = 24;
     let first_space =
         std::fs::read(prechecks::P_UID_MAP).map_or(true, |map| prechecks::is_init_uidmap(&map));
-    // SAFETY: pure id query.
-    let root = unsafe { libc::geteuid() } == 0 && first_space;
-    let blocks = if root { found.f_bfree } else { found.f_bavail };
-    Some(blocks.saturating_mul(found.f_frsize))
+    let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
+    let rights = (status.lines())
+        .find_map(|line| line.strip_prefix("CapEff:"))
+        .and_then(|rights| u64::from_str_radix(rights.trim(), 16).ok());
+    first_space && rights.is_some_and(|rights| rights >> CAP_SYS_RESOURCE & 1 == 1)
 }
 
 #[cfg(test)]

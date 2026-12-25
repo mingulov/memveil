@@ -193,7 +193,8 @@ keeps a bare exit from counting recoveries, so the gate plus
 entry-first order make the count exact. A full probe window
 leaves the copy to `mv_bounce_exit` and counts deferred in
 `mv_copy_fb`; a call neither program can match counts as
-`submit_fail`.
+`submit_fail`. A claim that nobody released, because the second program was
+skipped, is free again after ten seconds.
 
 `mv_map_again` does the same for mappings with a table `mv_map_claims` and the
 counters `mv_map_fb`. Both of its programs run at the exit of the call, and the

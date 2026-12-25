@@ -9,6 +9,9 @@
 //! beside its stated invariant (a just-checked length, a
 //! by-construction state). Tests use `expect` freely.
 
+// The commands write through the functions of `cli`, which know a closed pipe.
+#![warn(clippy::print_stdout)]
+
 /// The support sentence as a literal, for `concat!` help texts.
 macro_rules! support_line {
     () => {

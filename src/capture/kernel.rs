@@ -913,6 +913,9 @@ fn encode_frame(frame: &Frame) -> Vec<u8> {
 }
 
 /// One object's session slot: elf, ring, sites, session.
+/// Kernel names and misses, both for every program in order.
+type NamesMisses = (Vec<String>, Vec<u64>);
+
 struct ChannelSlot {
     elf: Vec<u8>,
     ring: String,
@@ -924,7 +927,7 @@ struct ChannelSlot {
     /// Misses per program before the gate opened; None when never read.
     base_misses: Option<Vec<u64>>,
     /// Names and misses when the gate closed; None before that.
-    end_misses: Option<Result<(Vec<String>, Vec<u64>), String>>,
+    end_misses: Option<Result<NamesMisses, String>>,
     pins: Option<std::path::PathBuf>,
     attribution: bool,
     memory_encrypted: bool,
@@ -1159,13 +1162,13 @@ impl ChannelSlot {
     }
 
     /// Kernel names and misses since the gate opened, per program fd.
-    fn prog_names_misses(&mut self) -> Result<(Vec<String>, Vec<u64>), String> {
+    fn prog_names_misses(&mut self) -> Result<NamesMisses, String> {
         let (names, now) = self.raw_names_misses()?;
         Ok((names, misses_since(&now, self.base_misses.as_deref())?))
     }
 
     /// Kernel names and total misses for every program fd, in order.
-    fn raw_names_misses(&mut self) -> Result<(Vec<String>, Vec<u64>), String> {
+    fn raw_names_misses(&mut self) -> Result<NamesMisses, String> {
         if let Some(at_end) = &self.end_misses {
             return at_end.clone();
         }

@@ -73,7 +73,7 @@ def test_600000_records_need_no_more_memory_than_the_limit(tmp_path):
 
 
 # So many open mappings are followed at once (docs/resource-limits.md).
-FOLLOWED = 65536
+FOLLOWED = 262144
 
 
 @pytest.mark.parametrize("count", [FOLLOWED, FOLLOWED + 4])
