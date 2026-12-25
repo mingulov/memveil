@@ -51,7 +51,7 @@ them:
 | Part | When |
 | --- | --- |
 | `exposure` in the session, `exposure_fact` lines | A source of [exposure coverage](exposure-coverage.md) ran |
-| `exposure.sharing` | `object-lifetimes` ran: how many pages were shared, which were returned and when, which function and module shared them, and whether the page tables agree |
+| `exposure.sharing` | `object-lifetimes` ran: how many pages were shared, which were returned and when, which function and module shared them, who gave back memory that was shared before the recording (`returned_before`), and whether the page tables agree |
 | `exposure.guest_facts` | An exposure source ran: CPU family, hypervisor, RAM in whole GiB, four kernel settings, names of modules, kinds of devices, consoles and an armed crash dump. A value that was not read is null |
 | `workload_boundary` | `--observe-after-ms` was given: the readiness, the end of the workload as its controller told it, and the time after it |
 | `capture.requested_duration_ns` | Always, but not when the end of a workload ends the recording |

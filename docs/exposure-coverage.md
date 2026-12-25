@@ -35,6 +35,12 @@ On an AMD SEV-SNP guest one recording can carry four of them:
 kernel functions. They record on the guests that the support table names; elsewhere they refuse (exit 3). A result from an ordinary Linux guest
 says nothing about a confidential guest.
 
+`object-lifetimes` hooks the entry and the exit of `set_memory_decrypted`, which
+shares memory, and of `set_memory_encrypted`, which takes it back. One more program on
+each entry reads the call stack, to name the caller. A last one counts the requests that the
+bounce pool refused. When the kernel refuses one of these three, only its names or its
+count are missing, and `record`, `doctor` and the report say so.
+
 ## The three sources without hooks
 
 `census`, `mapping-inventory` and `exposure-context` hook nothing. `mapping-inventory` and `exposure-context` were tested

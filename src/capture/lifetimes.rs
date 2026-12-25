@@ -24,7 +24,7 @@ use crate::bpf::session::POLL_STEP;
 use crate::bpf::{KernelNo, kernel_btf, kernel_types};
 use crate::model::exposure::{ChannelQuality, CoverageSource};
 use crate::platform::btf::resolve_btf_member;
-use crate::platform::hooks::{self, LIFETIMES_CALLERS, LIFETIMES_REFUSED};
+use crate::platform::hooks::{self, LIFETIMES_CALLERS, LIFETIMES_REFUSED, LIFETIMES_RETURNERS};
 use crate::platform::live_types::{LiveVerdict, live_refuse, live_unknown};
 use crate::platform::outcome::OpOut;
 use crate::platform::reader::read_host_file;
@@ -64,7 +64,7 @@ pub const EXPECTED_LT_MAPS: [(&str, u32, u32, u32, u32); 12] = [
     ("mv_lt_offs", BPF_MAP_TYPE_ARRAY, 4, 8, 3),
     ("mv_lt_refused", BPF_MAP_TYPE_ARRAY, 4, 8, 1),
     ("mv_lt_stacks", BPF_MAP_TYPE_HASH, 8, 2184, 1024),
-    ("mv_lt_scratch", BPF_MAP_TYPE_PERCPU_ARRAY, 4, 2328, 1),
+    ("mv_lt_scratch", BPF_MAP_TYPE_PERCPU_ARRAY, 4, 2328, 2),
     (".rodata", BPF_MAP_TYPE_ARRAY, 4, 4, 1),
 ];
 
@@ -106,8 +106,8 @@ pub fn lifetimes_attach_specs() -> Vec<AttachSpec> {
     hooks::specs(hooks::LIFETIMES.hooks)
 }
 
-/// The optional programs: one names the caller of a share, one counts the
-/// requests for a buffer that the kernel refused.
+/// The optional programs: two name the callers of shares and of returns, one
+/// counts the requests for a buffer that the kernel refused.
 fn optional_specs() -> Vec<AttachSpec> {
     let parts = hooks::LIFETIMES.parts.iter();
     parts.flat_map(|part| hooks::specs(part.hooks)).collect()
@@ -238,8 +238,12 @@ pub trait LifetimesKernel {
     fn share_stack(&mut self, _key: u64) -> Option<Vec<String>> {
         None
     }
-    /// True when this kernel refused the program that reads the stacks.
+    /// True when this kernel refused the program that reads the stacks of shares.
     fn names_refused(&self) -> bool {
+        false
+    }
+    /// The same for the stacks of returns.
+    fn returns_refused(&self) -> bool {
         false
     }
     /// Requests for a buffer in the I/O bounce pool that the kernel refused
@@ -388,6 +392,8 @@ struct NativeSession {
     links: Vec<Link>,
     /// True once the name program could not be loaded or attached.
     names_refused: bool,
+    /// The same for the program that names returns.
+    returns_refused: bool,
     /// True once the program that counts refused requests is attached.
     counts_refused: bool,
     /// Read once, when the first stack is.
@@ -634,6 +640,7 @@ impl LifetimesKernel for NativeLifetimes {
             consumer,
             links: Vec::new(),
             names_refused: false,
+            returns_refused: false,
             counts_refused: false,
             stack_limit: StackLimit::default(),
         };
@@ -648,8 +655,9 @@ impl LifetimesKernel for NativeLifetimes {
     }
 
     fn attach(&mut self) -> OpOut {
-        let (name, refused_maps) = (
+        let (name, name_back, refused_maps) = (
             self.optional("mv_lt_dec_name"),
+            self.optional("mv_lt_enc_name"),
             self.optional("mv_lt_map_refused"),
         );
         let Some(session) = self.session.as_mut() else {
@@ -663,14 +671,23 @@ impl LifetimesKernel for NativeLifetimes {
             // The kernel runs the program attached last first: this one names
             // what the entry program after it retained. Refused, it costs the
             // names only.
-            if spec.program == "mv_lt_dec_enter" {
+            let naming = match spec.program.as_str() {
+                "mv_lt_dec_enter" => Some((&name, &LIFETIMES_CALLERS, &mut session.names_refused)),
+                "mv_lt_enc_enter" => Some((
+                    &name_back,
+                    &LIFETIMES_RETURNERS,
+                    &mut session.returns_refused,
+                )),
+                _ => None,
+            };
+            if let Some((name, part, refused)) = naming {
                 let link = name
                     .as_ref()
                     .map(|name| link::load_and_attach(&mut session.bpf, name, &mut types));
-                session.names_refused = !matches!(link, Some(Ok(_)));
+                *refused = !matches!(link, Some(Ok(_)));
                 match link {
                     Some(Ok(link)) => session.links.push(link),
-                    Some(Err(no)) => self.missing.push((&LIFETIMES_CALLERS, no.message)),
+                    Some(Err(no)) => self.missing.push((part, no.message)),
                     None => {}
                 }
             }
@@ -794,6 +811,10 @@ impl LifetimesKernel for NativeLifetimes {
         self.session.as_ref().is_some_and(|s| s.names_refused)
     }
 
+    fn returns_refused(&self) -> bool {
+        self.session.as_ref().is_some_and(|s| s.returns_refused)
+    }
+
     fn refused_maps(&self) -> Option<u64> {
         let session = self.session.as_ref().filter(|s| s.counts_refused)?;
         read_array_u64(&session.bpf, "mv_lt_refused", 0)
@@ -855,6 +876,8 @@ pub struct FixtureLifetimes {
     refused_maps: Option<u64>,
     /// Scripted reason why the kernel refuses the counter at the attach.
     refuses_counter: Option<String>,
+    /// The same for the program that names returns.
+    refuses_returns: Option<String>,
     missing: Vec<MissingPart>,
 }
 
@@ -873,6 +896,7 @@ impl FixtureLifetimes {
             stacks: Some(Vec::new()),
             refused_maps: None,
             refuses_counter: None,
+            refuses_returns: None,
             missing: Vec::new(),
         }
     }
@@ -892,6 +916,7 @@ impl FixtureLifetimes {
             stacks: Some(Vec::new()),
             refused_maps: None,
             refuses_counter: None,
+            refuses_returns: None,
             missing: Vec::new(),
         }
     }
@@ -917,6 +942,12 @@ impl FixtureLifetimes {
     /// Script a kernel that refuses the program that counts them.
     pub fn without_refused(mut self, why: &str) -> Self {
         self.refuses_counter = Some(why.to_string());
+        self
+    }
+
+    /// Script a kernel that refuses the program that names returns.
+    pub fn without_returners(mut self, why: &str) -> Self {
+        self.refuses_returns = Some(why.to_string());
         self
     }
 
@@ -952,6 +983,9 @@ impl LifetimesKernel for FixtureLifetimes {
     }
 
     fn attach(&mut self) -> OpOut {
+        if let Some(why) = &self.refuses_returns {
+            self.missing.push((&LIFETIMES_RETURNERS, why.clone()));
+        }
         if let Some(why) = &self.refuses_counter {
             self.missing.push((&LIFETIMES_REFUSED, why.clone()));
         }
@@ -1033,6 +1067,10 @@ impl LifetimesKernel for FixtureLifetimes {
 
     fn names_refused(&self) -> bool {
         self.stacks.is_none()
+    }
+
+    fn returns_refused(&self) -> bool {
+        self.stacks.is_none() || self.refuses_returns.is_some()
     }
 
     fn close(&mut self) -> OpOut {
@@ -1340,8 +1378,8 @@ mod tests {
             }
         }
         assert_eq!(EXPECTED_LT_MAPS.len(), 12);
-        assert_eq!(nonpercpu, 11321640);
-        assert_eq!(percpu_per_cpu, 2336);
+        assert_eq!(nonpercpu, 11321644);
+        assert_eq!(percpu_per_cpu, 4664);
         let guard = crate::capture::budget::BudgetLoader::Lifetimes;
         assert_eq!(guard.declared_nonpercpu(), nonpercpu);
         assert_eq!(guard.declared_percpu(), percpu_per_cpu);
@@ -1354,8 +1392,8 @@ mod tests {
         let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
         let probe = std::fs::read_to_string(root.join("crates/ebpf/src/bin/lifetimes.rs"))
             .expect("probe source reads");
-        // The name program can be missing: it must not count or pair.
-        let name = probe.find("fn mv_retained_share(").expect("name body");
+        // The naming programs can be missing: they must not count or pair.
+        let name = probe.find("fn mv_retained(").expect("name body");
         let end = probe[name..].find("/// Little-endian field").expect("end");
         for call in [
             "mv_count(",
@@ -1765,7 +1803,7 @@ mod tests {
     #[test]
     fn embedded_object_parses_with_frozen_inventory() {
         // Offline loadable-shape proof (no kernel needed):
-        // the embedded object parses, carries the six
+        // the embedded object parses, carries the seven
         // frozen programs and twelve frozen maps, and keeps
         // BTF for the verifier.
         let bytes = crate::platform::runtime::object::LIFETIMES;
@@ -1776,11 +1814,12 @@ mod tests {
             "mv_lt_enc_enter",
             "mv_lt_enc_exit",
             "mv_lt_dec_name",
+            "mv_lt_enc_name",
             "mv_lt_map_refused",
         ] {
             assert!(object.programs.contains_key(program), "program {program}");
         }
-        assert_eq!(object.programs.len(), 6);
+        assert_eq!(object.programs.len(), 7);
         for (name, _, _, _, _) in EXPECTED_LT_MAPS {
             assert!(object.maps.contains_key(name), "map {name}");
         }

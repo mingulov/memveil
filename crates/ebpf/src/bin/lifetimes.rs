@@ -23,7 +23,10 @@
 //! that refuses it, or a run that is skipped, costs a name and never
 //! a record: it counts nothing and touches no pairing state.
 //!
-//! A sixth one, `mv_lt_map_refused`, counts the requests for a buffer
+//! `mv_lt_enc_name` does the same for the call that takes memory
+//! back.
+//!
+//! The last one, `mv_lt_map_refused`, counts the requests for a buffer
 //! in the I/O bounce pool that the kernel refused, and nothing else:
 //! it keeps neither the device nor the size. It is optional as well.
 //!
@@ -274,7 +277,8 @@ struct LtStack {
 
 const _: () = assert!(core::mem::size_of::<LtStack>() == MV_LT_STACK_BYTES);
 
-/// Scratch of `mv_lt_dec_name`, which never runs twice at once on a CPU.
+/// Scratch of a naming program. None runs twice at once on a CPU, but one can
+/// interrupt the other: slot 0 is for shares, slot 1 for returns.
 #[repr(C)]
 struct LtScratch {
     /// Return addresses; they never leave this map.
@@ -329,7 +333,7 @@ static MV_LIFETIMES: RingBuf = RingBuf::with_byte_size(MV_LT_RING_BYTES, 0);
 static MV_LT_STACKS: HashMap<u64, LtStack> = HashMap::with_max_entries(1024, 0);
 
 #[map(name = "mv_lt_scratch")]
-static MV_LT_SCRATCH: PerCpuArray<LtScratch> = PerCpuArray::with_max_entries(1, 0);
+static MV_LT_SCRATCH: PerCpuArray<LtScratch> = PerCpuArray::with_max_entries(2, 0);
 
 /// Slot 0: host-resolved `task_struct.start_boottime` byte offset.
 /// Slot 1: address of `page_offset_base`, zero when unknown.
@@ -783,9 +787,9 @@ fn mv_enter(direction: u32, addr: u64, pages: i32) {
     }
 }
 
-/// Find the share that `mv_enter` just retained for this call.
+/// Find the operation that `mv_enter` just retained for this call.
 #[inline(always)]
-fn mv_retained_share(start_page: u64, pages: i32) -> Option<*mut LtOp> {
+fn mv_retained(direction: u32, start_page: u64, pages: i32) -> Option<*mut LtOp> {
     let control = MV_LT_CONTROL.get_ptr(0)?;
     let epoch = unsafe { (*control).epoch };
     if epoch == 0 || unsafe { (*control).observe } == 0 {
@@ -809,15 +813,15 @@ fn mv_retained_share(start_page: u64, pages: i32) -> Option<*mut LtOp> {
     key.depth = depth as u32;
     let op = MV_LT_OPS.get_ptr_mut(&key)?;
     let same = unsafe {
-        (*op).direction == MV_LT_DIR_SHARE && (*op).pages == pages && (*op).start_page == start_page
+        (*op).direction == direction && (*op).pages == pages && (*op).start_page == start_page
     };
     same.then_some(op)
 }
 
 /// Print the current stack and keep it; its key, or why there is none.
 #[inline(always)]
-fn mv_stack(ctx: &FEntryContext) -> u64 {
-    let scratch = match MV_LT_SCRATCH.get_ptr_mut(0) {
+fn mv_stack(ctx: &FEntryContext, slot: u32) -> u64 {
+    let scratch = match MV_LT_SCRATCH.get_ptr_mut(slot) {
         Some(scratch) => scratch,
         None => return MV_LT_STACK_FAILED,
     };
@@ -1209,8 +1213,23 @@ pub fn mv_lt_dec_name(ctx: FEntryContext) -> i32 {
     }
     let addr: u64 = ctx.arg(0);
     let pages: i32 = ctx.arg(1);
-    if let Some(op) = mv_retained_share(addr >> 12, pages) {
-        let stack = mv_stack(&ctx);
+    if let Some(op) = mv_retained(MV_LT_DIR_SHARE, addr >> 12, pages) {
+        let stack = mv_stack(&ctx, 0);
+        unsafe { slot_store(core::ptr::addr_of_mut!((*op).stack), stack) };
+    }
+    0
+}
+
+/// fentry on `set_memory_encrypted`: name the caller of the return.
+#[fentry(function = "set_memory_encrypted")]
+pub fn mv_lt_enc_name(ctx: FEntryContext) -> i32 {
+    if unsafe { func_arg_cnt(ctx.as_ptr()) } != MV_LT_ARGC {
+        return 0;
+    }
+    let addr: u64 = ctx.arg(0);
+    let pages: i32 = ctx.arg(1);
+    if let Some(op) = mv_retained(MV_LT_DIR_RESTORE, addr >> 12, pages) {
+        let stack = mv_stack(&ctx, 1);
         unsafe { slot_store(core::ptr::addr_of_mut!((*op).stack), stack) };
     }
     0

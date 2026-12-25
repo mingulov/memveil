@@ -1038,6 +1038,8 @@ def sharing(out):
             ("page_table_check", "pages_more_shared_than_the_calls_say", 0),
             ("given_back_late", "ranges", 1),
             ("given_back_late", "pages_at_most", calls[-1][2]),
+            # What was shared before came back while the command ran.
+            ("given_back_late", "old_pages_at_most", 0),
             ("command", "exit_status", 0)):
         got = value(fact, key)
         if got != str(want):

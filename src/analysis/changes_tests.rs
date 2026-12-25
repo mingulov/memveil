@@ -90,6 +90,7 @@ fn sharing(calls: &[(u64, u64, Sharer)]) -> Sharing {
         returned_pages: calls.iter().map(|c| c.1).sum(),
         returned_unseen_pages: 0,
         failed_unseen_pages: 0,
+        returned_before: Vec::new(),
         ranges,
         crosscheck: "agrees".into(),
         crosscheck_reason: COMPARED.into(),

@@ -87,6 +87,10 @@ not a confidential-guest signal.
 - For each of those shares, who made it: the name of a kernel
   function, the name of the first kernel module in the call
   stack, and whether that module was still loaded at the end.
+  For memory that was shared before the recording and came back
+  in it, the same names of the code that gave it back, with the
+  number of calls and pages and the times of the first and the
+  last call.
   Addresses and offsets are not stored. The names tell which
   drivers the guest uses, including modules of your own.
 
@@ -138,7 +142,7 @@ with fewer new pages than its call named overlaps an earlier
 one, and shares whose last return has the same time were
 returned by one call, so they lie within its page count.
 
-To name who shared memory, or who asked for a bounce buffer, a probe takes the addresses of up to
+To name who shared memory or gave it back, or who asked for a bounce buffer, a probe takes the addresses of up to
 17 callers inside the kernel, and the kernel turns 16 of them into
 text. Some kernels leave out the direct caller, so the probe also
 reads three words of its own kernel stack and the five bytes of the
@@ -151,7 +155,7 @@ The addresses and the text are in kernel maps of the recorder.
 While it records, root can read these maps; they are gone when
 the recording ends.
 Of the list of loaded modules only the names are kept, and whether a
-module that shared memory is among them. Its sizes and addresses are not.
+module that shared memory or gave it back is among them. Its sizes and addresses are not.
 
 ## Never persisted
 

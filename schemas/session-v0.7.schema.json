@@ -1559,6 +1559,7 @@
         "complete",
         "reason",
         "ranges",
+        "returned_before",
         "shared_pages",
         "returned_pages",
         "returned_unseen_pages",
@@ -1595,6 +1596,14 @@
           "items": {
             "$ref": "#/$defs/shared_range"
           }
+        },
+        "returned_before": {
+          "type": "array",
+          "maxItems": 4096,
+          "items": {
+            "$ref": "#/$defs/returned_before"
+          },
+          "description": "Who gave back pages without a share seen, one entry for each caller. Adds up to returned_unseen_pages and failed_unseen_pages."
         },
         "shared_pages": {
           "$ref": "#/$defs/u64"
@@ -1853,6 +1862,144 @@
         }
       ]
     },
+    "returned_before": {
+      "type": "object",
+      "required": [
+        "caller",
+        "calls",
+        "pages",
+        "failed_pages",
+        "first",
+        "last"
+      ],
+      "additionalProperties": false,
+      "description": "One caller that gave back pages without a share seen: shared before the recording, or never.",
+      "properties": {
+        "caller": {
+          "$ref": "#/$defs/sharer"
+        },
+        "calls": {
+          "$ref": "#/$defs/u64",
+          "description": "Calls that gave back such pages."
+        },
+        "pages": {
+          "$ref": "#/$defs/u64",
+          "description": "Pages that these calls gave back."
+        },
+        "failed_pages": {
+          "$ref": "#/$defs/u64",
+          "description": "Pages whose return failed, and that did not come back later."
+        },
+        "first": {
+          "anyOf": [
+            {
+              "type": "object",
+              "required": [
+                "entry_ns",
+                "exit_ns"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "entry_ns": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/positive"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "description": "Null when the entry was not seen."
+                },
+                "exit_ns": {
+                  "$ref": "#/$defs/u64"
+                }
+              }
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Entry and exit of the call that ended first; null without pages."
+        },
+        "last": {
+          "anyOf": [
+            {
+              "type": "object",
+              "required": [
+                "entry_ns",
+                "exit_ns"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "entry_ns": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/positive"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "description": "Null when the entry was not seen."
+                },
+                "exit_ns": {
+                  "$ref": "#/$defs/u64"
+                }
+              }
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Entry and exit of the call that ended last; null without pages."
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "pages": {
+                "const": "0"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "calls": {
+                "const": "0"
+              },
+              "failed_pages": {
+                "not": {
+                  "const": "0"
+                }
+              },
+              "first": {
+                "type": "null"
+              },
+              "last": {
+                "type": "null"
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "calls": {
+                "not": {
+                  "const": "0"
+                }
+              },
+              "first": {
+                "type": "object"
+              },
+              "last": {
+                "type": "object"
+              }
+            }
+          }
+        }
+      ]
+    },
     "sharer": {
       "type": "object",
       "required": [
@@ -1862,7 +2009,7 @@
         "reason"
       ],
       "additionalProperties": false,
-      "description": "Where the share was called from: plain names, never an offset or address.",
+      "description": "Where the share or the return was called from: plain names, never an offset or address.",
       "properties": {
         "function": {
           "anyOf": [

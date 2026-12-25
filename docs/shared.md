@@ -75,10 +75,10 @@ and commands can be longer. A script reads `--format json`, not this text.
 | `other` | The rest of the total, and below it [what these pages are](#what-the-other-pages-are). | Who owns it. |
 | `where it is` | Only when the total cannot be split into these parts: the reason. The total itself still holds. | |
 | `not given back` | Memory shared during the recording and still shared at its end. `at least` stands there when a return failed and nobody can say whether the kernel took those pages back: they are left out and named in `could not be undone`, and `given back` shows no time. | That this is a fault. A driver keeps shared memory while it works. Memory shared before the recording is only in the total. |
-| `given back` | Memory shared during the recording and returned, and the longest time any of it was shared. | That the contents were erased. |
+| `given back` | Memory shared during the recording and returned, and the longest time any of it was shared. `more that was shared before the recording` came back too; when the page tables cannot confirm that it was shared, `not seen being shared` stands there. | That the contents were erased. |
 | `could not be undone` | Pages whose return was tried and failed, and that did not come back later. `not seen being shared` are those shared before the recording, or never. `none seen` means that no such page was recorded. | |
 | `page tables` | Whether the recorded calls explain how the page tables changed. If not, memory was shared or returned in a way that was not recorded, and the lines above are withheld. `unknown` with `after the last reading` means that the total misses that change. | |
-| `GIVEN BACK LATE` | Memory shared before the command ended and returned after it. The delay lies between the two times; with several ranges it is the longest one. `at least` and a second line stand there when a call ran just as the command ended: see below. | That the command shared it. Any part of the guest can. |
+| `GIVEN BACK LATE` | Memory shared before the command ended and returned after it. The delay lies between the two times; with several ranges it is the longest one. `at least` and a second line stand there when a call ran just as the command ended: see below. Memory that was shared before the recording has its own words and time: [older memory](#late-or-just-at-the-end). | That the command shared it. Any part of the guest can. |
 | `COMMAND` | How the command ended. This is the only line that is not in the capture. | |
 | `CRASH DUMP` | A kernel for the time after a crash is loaded (`armed`). After a crash it writes the memory of this guest out, in plain text unless the target encrypts. Not armed has no line; JSON says `not-armed`. | Where the dump goes. |
 | `CONSOLE` | The kernel's messages go to a console that the host serves (`ttyS`, `hvc`, `ttyAMA`) or over the network (`netcon`). Only in a virtual machine, and only consoles in use. | What was written there. |
@@ -297,6 +297,16 @@ This is known, so `--strict` does not count it. Memory that was shared just as
 the command ended is different: nobody can say whether it was shared before. It
 gets a line of its own beside a late range, and alone it makes the answer
 unknown.
+
+Memory that was shared before the recording can come back late too:
+
+```text
+GIVEN BACK LATE       18.0 MiB or less, shared before the recording, the last of it 210-240 ms after the workload ended
+```
+
+The recording keeps the first and the last return of each caller, not every one.
+`or less` stands there when some of these pages can have come back before the end. The
+recording has the callers in `exposure.sharing.returned_before`.
 
 ### Who shared it
 

@@ -133,7 +133,7 @@ def main(argv):
     named = "vm-sweep: 3 calls named their pages" in proc.stdout
     pools = [line for line in proc.stdout.splitlines()
              if "vm-sweep: places=" in line and "pool: Ok(" in line]
-    sharers = "vm-sweep: 3 shares named the module" in proc.stdout
+    sharers = "vm-sweep: 3 shares and 1 return named the module" in proc.stdout
     ok = (proc.returncode == 0 and "test result: ok. 4 passed" in proc.stdout
           and named == sharers == bool(args.witness)
           and lines
