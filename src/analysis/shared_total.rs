@@ -6,6 +6,9 @@ use crate::capture::direct_map::{
     KERNEL_COUNT_CLASS, TRAVERSAL_CLOSE_HANDLE, TRAVERSAL_SHARED_CLASS, TRAVERSAL_SOURCE_ID,
     TRAVERSAL_UNIT, coverage_for,
 };
+use crate::capture::opened::{
+    BusMemory, CHANNEL_CLASS, HIDDEN_DATA_CLASS, HIDDEN_RING_CLASS, NETWORK_CLASS, RING_CLASS,
+};
 use crate::capture::page_kinds::{
     KIND_CLASSES, KINDS_DIFFER, KINDS_NO_MARKS, KINDS_NOT_RECORDED, KINDS_NOT_TWICE, NO_KINDS,
 };
@@ -29,6 +32,12 @@ pub(crate) const NOT_COUNTED: &str = "Read from the guest's own page tables, not
 /// The same when the total holds the image section.
 pub(crate) const NOT_COUNTED_ELSEWHERE: &str = "Read from the guest's own page tables, not the host's page state. The kernel image's decrypted section is counted. Not counted: memory shared only through any other mapping outside the direct map.";
 
+/// The same when the kernel keeps a list of the shared pages.
+pub(crate) const FROM_THE_LIST: &str = "Read from the guest kernel's own list of the pages that it opened to the host, not the host's page state. The list has the pages of every mapping.";
+
+/// No total: this kernel has no list of the shared pages.
+const NO_KERNEL_LIST: &str = "no-kernel-list";
+
 /// No split: the parts do not fit into the total.
 pub(crate) const PARTS_EXCEED_TOTAL: &str = "parts-exceed-total";
 
@@ -40,6 +49,10 @@ pub(crate) struct SharedTotal {
     /// The mark of the pages says shared, and the kernel counts as many:
     /// Intel TDX.
     pub mark_shared: bool,
+    /// From the kernel's own list, on Hyper-V: the kernel image is in it.
+    pub listed: bool,
+    /// What the VMBus devices use, when it was read.
+    pub bus: Option<BusMemory>,
     /// Shared pages of the kernel image's decrypted section, part of
     /// `shared_pages`; `None` when they are not counted.
     pub image_pages: Option<u64>,
@@ -55,6 +68,10 @@ pub(crate) struct Split {
     pub pool: u64,
     /// `None` when they were not read: they are in `other` then.
     pub dma_pools: Option<u64>,
+    /// Message rings and network buffers of the VMBus devices of Hyper-V;
+    /// `None` when they were not read.
+    pub rings: Option<u64>,
+    pub network: Option<u64>,
     /// No owner identified.
     pub other: u64,
     /// What `other` is, by the keys of [`OTHER_KINDS`]: only kinds with pages.
@@ -106,14 +123,19 @@ pub(crate) fn total_of(session: &Session) -> Result<SharedTotal, &'static str> {
         return Err("census-not-recorded");
     }
     let sweep = closing_sweep(session).ok_or("sweep-incomplete")?;
+    let listed = isolated_on_hyperv(session);
     // The other rule would turn the answer round.
-    if sweep.mark_shared != (session.env_mode == "tdx") {
+    if !listed && sweep.mark_shared != (session.env_mode == "tdx") {
         return Err("sweep-incomplete");
     }
-    let shared = shared_by_mark(&sweep)?;
+    let shared = if listed {
+        shared_by_list(&sweep)?
+    } else {
+        shared_by_mark(&sweep)?
+    };
     let private = sweep.mapped.checked_sub(shared).ok_or("sweep-incomplete")?;
-    // Its direct-map pages are private: it adds to the rest.
-    let image_pages = sweep.image;
+    // Its direct-map pages are private: it adds to the rest. A list has it.
+    let image_pages = sweep.image.filter(|_| !listed);
     let image = image_pages.unwrap_or(0);
     if image > private {
         return Err("sweep-incomplete");
@@ -122,6 +144,8 @@ pub(crate) fn total_of(session: &Session) -> Result<SharedTotal, &'static str> {
         mapped_pages: sweep.mapped,
         shared_pages: shared + image,
         mark_shared: sweep.mark_shared,
+        listed,
+        bus: sweep.bus,
         image_pages,
         split: split(&sweep, session, shared),
         sample: sweep.sample,
@@ -148,7 +172,22 @@ fn shared_by_mark(sweep: &Sweep) -> Result<u64, &'static str> {
         .ok_or("sweep-incomplete")
 }
 
-/// Shared pages as a TDX kernel counts them, and as its page tables show them.
+/// Shared pages of the kernel's own list. Where the pages have a mark too,
+/// both must say the same: nobody has tested that on a real guest.
+fn shared_by_list(sweep: &Sweep) -> Result<u64, &'static str> {
+    let count = sweep.kernel_count.ok_or(NO_KERNEL_LIST)?;
+    let by_mark = match sweep.marked {
+        marked if sweep.mark_shared => Some(marked),
+        0 => None,
+        marked => sweep.mapped.checked_sub(marked),
+    };
+    if by_mark.is_some_and(|marked| marked != count) {
+        return Err("kernel-count-differs");
+    }
+    Ok(count)
+}
+
+/// Shared pages as the kernel counts them, and as its page tables show them.
 pub(crate) fn both_counts(session: &Session) -> Option<(u64, u64)> {
     let sweep = closing_sweep(session).filter(|sweep| sweep.mark_shared)?;
     Some((sweep.kernel_count?, sweep.marked))
@@ -164,12 +203,14 @@ fn split(sweep: &Sweep, session: &Session, shared: u64) -> Result<Split, &'stati
     };
     let other = shared
         .checked_sub(pool)
-        .and_then(|rest| rest.checked_sub(sweep.dma_pools.unwrap_or(0)))
+        .and_then(|rest| rest.checked_sub(sweep.owned()?))
         .filter(|_| pool <= size)
         .ok_or(PARTS_EXCEED_TOTAL)?;
     Ok(Split {
         pool,
         dma_pools: sweep.dma_pools,
+        rings: sweep.bus.map(|bus| bus.ring_pages),
+        network: sweep.bus.and_then(|bus| bus.network_pages),
         other,
         kinds: match line_after(session, NO_KINDS) {
             Some(why) => Err(why_no_kinds(why)),
@@ -179,15 +220,16 @@ fn split(sweep: &Sweep, session: &Session, shared: u64) -> Result<Split, &'stati
     })
 }
 
-/// The kinds of pages without those of the DMA pools, which have no mark.
+/// The kinds of pages without those of the DMA pools and the VMBus devices,
+/// which have no mark.
 fn other_kinds(sweep: &Sweep, other: u64) -> Option<Vec<(&'static str, u64)>> {
     let mut kinds = sweep.kinds;
     if kinds[UNREAD] > 0 {
-        // Nobody knows on which side the DMA pools are.
+        // Nobody knows on which side these are.
         kinds[UNREAD] += std::mem::take(&mut kinds[UNMARKED]);
     }
     let rest = if kinds[UNREAD] > 0 { UNREAD } else { UNMARKED };
-    kinds[rest] = kinds[rest].checked_sub(sweep.dma_pools.unwrap_or(0))?;
+    kinds[rest] = kinds[rest].checked_sub(sweep.owned()?)?;
     let sum = kinds.iter().try_fold(0u64, |sum, n| sum.checked_add(*n))?;
     let named = OTHER_KINDS.into_iter().zip(kinds);
     (sum == other).then(|| named.filter(|(_, pages)| *pages > 0).collect())
@@ -224,9 +266,19 @@ pub(crate) fn pool_pages(session: &Session) -> Option<u64> {
     }
 }
 
-/// Whether the pages of this guest say what the host can read. Under a Hyper-V
-/// paravisor the marks have another meaning, and only the cell tells.
+/// Whether the hypervisor, always Hyper-V, states isolation and nothing
+/// contradicts it. The kernel then keeps a list of the pages it shares, and its
+/// marks need not have the usual meaning.
+pub(crate) fn isolated_on_hyperv(session: &Session) -> bool {
+    session.env_detection != "conflicting" && hypervisor_states_isolation(session)
+}
+
+/// Whether this guest can say which of its pages the host can read. Only the
+/// cell tells of a Hyper-V that states nothing.
 pub(crate) fn counts_shared(session: &Session) -> bool {
+    if isolated_on_hyperv(session) {
+        return true;
+    }
     let encrypted = matches!(
         GuestType::parse(&session.env_mode),
         Some(GuestType::Sev | GuestType::SevEs | GuestType::SevSnp | GuestType::Tdx)
@@ -389,10 +441,32 @@ struct Sweep {
     /// Shared and all pages of the bounce pool.
     pool: (Option<u64>, Option<u64>),
     dma_pools: Option<u64>,
+    bus: Option<BusMemory>,
     image: Option<u64>,
     /// Shared pages outside the bounce pool, by [`KIND_CLASSES`].
     kinds: [u64; KIND_CLASSES.len()],
     sample: (u64, u64),
+}
+
+impl Sweep {
+    /// Shared pages outside the bounce pool with an owner.
+    fn owned(&self) -> Option<u64> {
+        let bus = self.bus.unwrap_or_default();
+        self.dma_pools
+            .unwrap_or(0)
+            .checked_add(bus.ring_pages)?
+            .checked_add(bus.network_pages.unwrap_or(0))
+    }
+}
+
+fn bus(close: &BaselineSample) -> Option<BusMemory> {
+    Some(BusMemory {
+        ring_pages: count(close, RING_CLASS)?,
+        network_pages: count(close, NETWORK_CLASS),
+        channels: count(close, CHANNEL_CLASS)?,
+        hidden_rings: count(close, HIDDEN_RING_CLASS)?,
+        hidden_data: count(close, HIDDEN_DATA_CLASS),
+    })
 }
 
 /// An unknown loss is normal here: a sweep reads state, so there are no events
@@ -465,14 +539,14 @@ fn finished(session: &Session, row: &CoverageSource, close: &BaselineSample) -> 
         kernel_count: count(close, KERNEL_COUNT_CLASS),
         pool: (count(close, POOL_SHARED_CLASS), count(close, POOL_CLASS)),
         dma_pools: count(close, DMA_POOL_CLASS),
+        bus: bus(close),
         image: count(close, IMAGE_CLASS),
         kinds: KIND_CLASSES.map(|class| count(close, class).unwrap_or(0)),
         sample: (close.start_ns, close.end_ns),
     })
 }
 
-/// The hypervisor states isolation. Only Hyper-V does, and no recording
-/// gives a total there.
+/// The hypervisor states isolation. Only Hyper-V does.
 pub(crate) fn hypervisor_states_isolation(session: &Session) -> bool {
     let mut evidence = session.evidence.iter();
     evidence.any(|item| item.source == HYPERVISOR_ISOLATION)
@@ -487,11 +561,6 @@ pub(crate) fn next_step(why: &str, session: &Session) -> &'static str {
     }
     match why {
         "platform-not-supported"
-            if session.env_detection == "unverified" && hypervisor_states_isolation(session) =>
-        {
-            "The hypervisor states isolation, not attested. The total is not supported on Hyper-V."
-        }
-        "platform-not-supported"
             if session.env_detection == "unverified"
                 && encryption(session) != Some(Encryption::On)
                 && !swept(session) =>
@@ -499,7 +568,7 @@ pub(crate) fn next_step(why: &str, session: &Session) -> &'static str {
             "The guest type was not identified. If the recording ran without root, record again with sudo."
         }
         "platform-not-supported" => {
-            "The total is supported only on an AMD SEV or Intel TDX guest that is not on Hyper-V."
+            "The total is supported on an AMD SEV or Intel TDX guest, and on Hyper-V when it states isolation."
         }
         "encryption-not-known" if encryption(session) == Some(Encryption::CpuNotRecorded) => {
             "The recording does not name the CPU. Record again and let the recording finish."
@@ -508,7 +577,10 @@ pub(crate) fn next_step(why: &str, session: &Session) -> &'static str {
             "On this CPU only the page tables show whether memory is encrypted. Reading them needs sudo and a kernel that lists their symbols."
         }
         "census-not-recorded" => {
-            "On an AMD SEV or Intel TDX guest that is not on Hyper-V, record with sudo and --capability census."
+            "On an AMD SEV or Intel TDX guest and on an isolated guest of Hyper-V, record with sudo and --capability census."
+        }
+        NO_KERNEL_LIST => {
+            "On Hyper-V the total comes from the kernel's own list of these pages. This kernel has none, or hides it."
         }
         "no-kernel-count" => {
             "The total of an Intel TDX guest is shown only when the kernel counts the same. This kernel does not list such a count, or hides its symbols."

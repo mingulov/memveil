@@ -434,6 +434,8 @@ fn total(old: &Session, new: &Session) -> PartChange {
     part.verdict()
 }
 
+const VMBUS_NOT_READ: &str = "vmbus-devices-not-read";
+
 /// Where the difference is. The total holds without it, but pages can move
 /// between places that were not read, so those are gaps.
 fn places(part: &mut Part, old: &SharedTotal, new: &SharedTotal) {
@@ -447,14 +449,42 @@ fn places(part: &mut Part, old: &SharedTotal, new: &SharedTotal) {
     let unread = match (&old.split, &new.split) {
         (Ok(a), Ok(b)) => {
             compare("bounce-pool", "I/O bounce pool", a.pool, b.pool);
-            if let (Some(before), Some(after)) = (a.dma_pools, b.dma_pools) {
-                compare("dma-pools", "DMA pools", before, after);
-                compare("other", "other", a.other, b.other);
-                None
-            } else {
-                // They are inside `other` then.
-                Some("dma-pools-not-read")
+            let mut unread = None;
+            for (id, name, before, after, why) in [
+                (
+                    "dma-pools",
+                    "DMA pools",
+                    a.dma_pools,
+                    b.dma_pools,
+                    "dma-pools-not-read",
+                ),
+                (
+                    "vmbus-network",
+                    "network buffers",
+                    a.network,
+                    b.network,
+                    VMBUS_NOT_READ,
+                ),
+                (
+                    "vmbus-rings",
+                    "device messages",
+                    a.rings,
+                    b.rings,
+                    VMBUS_NOT_READ,
+                ),
+            ] {
+                match (before, after) {
+                    (Some(before), Some(after)) => compare(id, name, before, after),
+                    // Not on Hyper-V.
+                    (None, None) if why == VMBUS_NOT_READ && !new.listed => {}
+                    // They are inside `other` then.
+                    _ => unread = unread.or(Some(why)),
+                }
             }
+            if unread.is_none() {
+                compare("other", "other", a.other, b.other);
+            }
+            unread
         }
         (Err(why), _) | (_, Err(why)) => Some(*why),
     };
@@ -465,7 +495,7 @@ fn places(part: &mut Part, old: &SharedTotal, new: &SharedTotal) {
     if let Some(why) = unread {
         part.gap("where it is", why);
     }
-    if image.is_none() {
+    if image.is_none() && !(old.listed && new.listed) {
         part.gap("kernel image", "kernel-image-not-counted");
     }
 }

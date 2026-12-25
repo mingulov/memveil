@@ -732,8 +732,112 @@ fn a_type_that_nobody_tested_says_so() {
     assert_eq!(fact(&hyperv, "shared-at-end").status, Status::Unknown);
     let page = text(&hyperv);
     assert!(!page.contains("Not tested"));
-    let why = "not supported on Hyper-V, which includes Azure";
+    let why = "on Hyper-V, and nothing that can be relied on says how it isolates this guest";
     assert!(line(&page, "SHARED AT THE END").ends_with(why), "{page}");
+}
+
+/// A guest that only Hyper-V names, with these pages in its kernel's list.
+fn listed(kind: &str, classes: &[(&str, u64)]) -> Pair {
+    edited(snp(), |s| {
+        (s.env_mode, s.env_detection) = ("unknown".into(), "unverified".into());
+        for source in &mut s.exposure.sources {
+            source.platform_cell = "hyper-v".into();
+        }
+        for sample in &mut s.exposure.samples {
+            for (key, n) in &mut sample.counts {
+                if key == "direct-enc-marked-slots" {
+                    *n = 0;
+                    let more = classes.iter().map(|(key, n)| (key.to_string(), *n));
+                    sample.counts.extend(more);
+                    sample.counts.sort();
+                    break;
+                }
+            }
+        }
+        s.evidence.push(EvidenceItem {
+            item_type: "provenance".into(),
+            source: HYPERVISOR_ISOLATION.into(),
+            interpretation: format!("{kind} paravisor=absent (stated by the hypervisor)"),
+        });
+    })
+}
+
+const VBS: [(&str, u64); 10] = [
+    ("dma-pool-slots", 384),
+    ("kernel-shared-slots", 70_619),
+    ("pool-slots", 65_536),
+    ("shared-pool-slots", 65_536),
+    ("shared-unmarked-slots", 5083),
+    ("vmbus-channels", 5),
+    ("vmbus-hidden-buffers", 0),
+    ("vmbus-hidden-rings", 0),
+    ("vmbus-network-slots", 4351),
+    ("vmbus-ring-slots", 344),
+];
+
+#[test]
+fn an_isolated_guest_of_hyperv_has_its_own_places() {
+    let screen = show(&listed("vbs", &VBS));
+    let guest = fact(&screen, "guest");
+    assert_eq!(guest.status, Status::Known);
+    assert_eq!(guest.reason, "stated-by-the-hypervisor");
+    assert_eq!(value(guest, "type"), "vbs");
+    assert_eq!(guest.get("tested"), None);
+    let total = fact(&screen, "shared-at-end");
+    assert_eq!(value(total, "shared-pages"), "70619");
+    let rings = fact(&screen, "vmbus-rings");
+    assert_eq!(rings.reason, "pages-in-the-kernels-list-of-shared-pages");
+    for (key, n) in [
+        ("pages", "344"),
+        ("vmbus-channels", "5"),
+        ("vmbus-hidden-rings", "0"),
+        ("vmbus-hidden-buffers", "0"),
+    ] {
+        assert_eq!(value(rings, key), n);
+    }
+    // It is in the list, without a name.
+    assert!(screen.lines.iter().all(|f| f.id != "kernel-image"));
+    let page = text(&screen);
+    for want in [
+        "Hyper-V with VBS isolation, memory is not encrypted, stated by the hypervisor",
+        "  I/O bounce pool     256.0 MiB",
+        "  network buffers     17.0 MiB, all data of the Hyper-V network device",
+        "  device messages     1.3 MiB, 5 device channels, readable by the host",
+        "  other               16 KiB, owner not identified",
+    ] {
+        assert!(page.contains(want), "{want}\n{page}");
+    }
+    assert!(!page.contains("Not tested"), "{page}");
+
+    // Nobody had one of the others.
+    for (kind, name) in [
+        ("sev-snp", "AMD SEV-SNP on Hyper-V"),
+        ("tdx", "Intel TDX on Hyper-V"),
+        ("unknown", "Hyper-V with isolation"),
+    ] {
+        let page = text(&show(&listed(kind, &VBS)));
+        let line = format!("Not tested on a real {name} guest.");
+        assert!(page.contains(&line), "{page}");
+    }
+    let mut hidden = VBS;
+    hidden[7].1 = 5;
+    let page = text(&show(&listed("vbs", &hidden)));
+    let all = "5 device channels, none readable by the host";
+    assert!(page.contains(all), "{page}");
+    hidden[7].1 = 2;
+    let page = text(&show(&listed("vbs", &hidden)));
+    let some = "5 device channels, 2 of them not readable by the";
+    assert!(page.contains(some), "{page}");
+
+    // Without a look at the devices, and without the list.
+    let screen = show(&listed("vbs", &VBS[..5]));
+    for id in ["vmbus-rings", "vmbus-network"] {
+        assert_eq!(fact(&screen, id).status, Status::Unknown);
+    }
+    let page = text(&show(&listed("vbs", &[])));
+    let why = "unknown: this kernel keeps no list of the pages that it shares";
+    let line = line(&page, "SHARED AT THE END");
+    assert!(line.ends_with(why), "{line}");
 }
 
 #[test]

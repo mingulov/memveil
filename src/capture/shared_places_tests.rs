@@ -134,6 +134,11 @@ fn only_measured_places_become_classes() {
         }),
         dma_pool_slots: Some(384),
         image_slots: Some(5),
+        bus: Some(BusMemory {
+            ring_pages: 344,
+            hidden_data: Some(0),
+            ..BusMemory::default()
+        }),
         kinds: Ok([1, 0, 0, 0, 0, 0, 9, 0, 2]),
     };
     let named = |classes: Vec<(String, u64)>| {
@@ -149,6 +154,10 @@ fn only_measured_places_become_classes() {
             "pool-slots=65536",
             "dma-pool-slots=384",
             "image-shared-slots=5",
+            "vmbus-ring-slots=344",
+            "vmbus-channels=0",
+            "vmbus-hidden-rings=0",
+            "vmbus-hidden-buffers=0",
             "shared-free-slots=1",
             "shared-unmarked-slots=9",
             "shared-unread-slots=2"
@@ -156,6 +165,7 @@ fn only_measured_places_become_classes() {
     );
     let no_pool = SharedPlaces {
         pool: Err(MORE_THAN_ONE_POOL),
+        bus: None,
         kinds: Err(KINDS_NOT_RECORDED),
         ..all
     };

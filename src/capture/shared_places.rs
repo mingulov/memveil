@@ -6,6 +6,7 @@
 //! inside it; only addresses of kernel variables go in, only page counts
 //! come out. Each part that could not be measured is absent, never zero.
 
+use super::opened::BusMemory;
 use super::page_kinds::{KIND_CLASSES, KINDS_NOT_RECORDED, PageKinds};
 use crate::bpf::offsets::resolve_pool_offsets_from_btf;
 use crate::platform::btf::{KERNEL_BTF, MAX_KERNEL_BTF_BYTES, known_btf};
@@ -59,6 +60,8 @@ pub struct SharedPlaces {
     pub dma_pool_slots: Option<u64>,
     /// Shared pages of the kernel image's decrypted section, when they were read.
     pub image_slots: Option<u64>,
+    /// What the VMBus devices of Hyper-V use.
+    pub bus: Option<BusMemory>,
     /// Kinds of the shared pages outside the bounce pool.
     pub kinds: PageKinds,
 }
@@ -70,6 +73,7 @@ impl Default for SharedPlaces {
             pool: Err(POOL_RANGE_NOT_FOUND),
             dma_pool_slots: None,
             image_slots: None,
+            bus: None,
             kinds: Err(KINDS_NOT_RECORDED),
         }
     }
@@ -83,6 +87,8 @@ impl SharedPlaces {
         // A kind that is missing beside the others has no page.
         let kinds = kinds.filter(|(_, slots)| *slots > 0);
         let kinds = kinds.map(|(name, slots)| (name.to_string(), slots));
+        let bus = self.bus.iter().flat_map(BusMemory::classes);
+        let bus = bus.map(|(name, n)| (name.to_string(), n));
         [
             (POOL_SHARED_CLASS, pool.map(|pool| pool.shared)),
             (POOL_CLASS, pool.map(|pool| pool.slots)),
@@ -91,6 +97,7 @@ impl SharedPlaces {
         ]
         .into_iter()
         .filter_map(|(name, slots)| Some((name.to_string(), slots?)))
+        .chain(bus)
         .chain(kinds)
         .collect()
     }

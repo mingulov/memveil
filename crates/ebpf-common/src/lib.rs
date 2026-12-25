@@ -966,6 +966,9 @@ pub const MV_DM_LIST: u32 = 2;
 /// [`DmConfig::flags`]: do not sweep, but step to the next bounce pool of the
 /// kernel's list, see [`dm_pool_step`].
 pub const MV_DM_NEXT_POOL: u32 = 4;
+/// [`DmConfig::flags`]: do not sweep, but read the one word at `start` into
+/// `count`.
+pub const MV_DM_PEEK: u32 = 8;
 /// Pieces of shared memory that the probe can list.
 pub const MV_DM_RUNS_LEN: usize = 4096;
 /// Where the kernel maps its own image (`__START_KERNEL_map`).
@@ -1023,7 +1026,8 @@ pub struct DmConfig {
     pub pool_slots: u64,
     /// `MV_DM_POOL_*` over all looks (probe-written).
     pub pool_state: u32,
-    /// [`MV_DM_MARK_SHARED`], [`MV_DM_LIST`] and [`MV_DM_NEXT_POOL`], or 0.
+    /// [`MV_DM_MARK_SHARED`], [`MV_DM_LIST`], [`MV_DM_NEXT_POOL`] and
+    /// [`MV_DM_PEEK`], or 0.
     pub flags: u32,
     /// `phys_base` variable address: slots count from the start of the
     /// kernel image's mapping. 0: from the start of the direct map.
@@ -1446,6 +1450,23 @@ fn dm_pool_step<E: DmEnv>(env: &mut E) -> i64 {
     1
 }
 
+/// Read the word at `start` into `count`: 1, or -1 when it cannot be read.
+#[inline(always)]
+fn dm_peek<E: DmEnv>(env: &mut E) -> i64 {
+    let Some(at) = env.config().map(|cfg| cfg.start) else {
+        return -1;
+    };
+    let Some(word) = env.read(at) else {
+        return -1;
+    };
+    let Some(cfg) = env.config() else {
+        return -1;
+    };
+    cfg.status = 0;
+    cfg.count = word;
+    1
+}
+
 /// Look at the default pool, keep its size and state, and return its range.
 /// Once a look is not the one pool of the looks before, there is none.
 #[inline(always)]
@@ -1515,6 +1536,9 @@ pub fn dm_call_open<E: DmEnv>(env: &mut E) -> Result<DmCall, i64> {
     }
     if cfg.flags & MV_DM_NEXT_POOL != 0 {
         return Err(dm_pool_step(env));
+    }
+    if cfg.flags & MV_DM_PEEK != 0 {
+        return Err(dm_peek(env));
     }
     let (root, levels) = (cfg.root, cfg.levels);
     let (base_at, mask_at, image_at) = (cfg.base_addr, cfg.mask_addr, cfg.image_addr);

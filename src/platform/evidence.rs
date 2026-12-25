@@ -291,6 +291,12 @@ fn hyperv_isolation(reader: &EvidenceReader) -> Option<HypervIsolation> {
     })
 }
 
+/// Whether the hypervisor states that it isolates this guest.
+pub(crate) fn hypervisor_isolates(reader: &EvidenceReader) -> bool {
+    let stated = scan_cpu(reader).isolation;
+    stated.is_some_and(|stated| stated.isolated)
+}
+
 /// Hyper-V topology verdict: the hypervisor axis beside the
 /// isolation-technology axis [`GuestInfo`] carries.
 ///

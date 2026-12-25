@@ -2,7 +2,9 @@
 //! First-run questions over the already checked native report. These rows
 //! do not turn local consistency into producer authenticity.
 use super::copy_replay::{CopyReadout, CopyRefusal};
-use super::shared_total::{NOT_COUNTED, NOT_COUNTED_ELSEWHERE, next_step, shared_total};
+use super::shared_total::{
+    FROM_THE_LIST, NOT_COUNTED, NOT_COUNTED_ELSEWHERE, next_step, shared_total,
+};
 use super::sharing;
 use super::sharing::SharerGroup;
 use crate::capture::block_facts;
@@ -50,6 +52,8 @@ pub(crate) struct AssessmentRow {
     pub served: Vec<ServedMount>,
     /// Set only on the shared row: why it has no parts.
     pub no_split: Option<&'static str>,
+    /// The total is from the kernel's own list, which has every mapping.
+    pub listed: bool,
     /// Why nobody can say what the pages of `other` are.
     pub no_kinds: Option<&'static str>,
     /// Set only on `not-given-back`.
@@ -75,6 +79,7 @@ impl AssessmentRow {
             devices: None,
             served: Vec::new(),
             no_split: None,
+            listed: false,
             no_kinds: None,
             sharers: None,
         }
@@ -532,11 +537,20 @@ fn pool(rep: &Report, session: &Session) -> AssessmentRow {
 }
 
 pub(crate) const SHARED_WITH_HOST: &str = "shared-with-host";
+/// The basis of a total without a mark in the page tables.
+pub(crate) const IN_THE_LIST: &str = "pages-in-the-kernels-list-of-shared-pages";
+/// What the VMBus devices of Hyper-V use.
+pub(crate) const RING_BYTES: &str = "vmbus-ring-bytes";
+pub(crate) const NETWORK_BYTES: &str = "vmbus-network-bytes";
+pub(crate) const CHANNELS: &str = "vmbus-channels";
+pub(crate) const HIDDEN_RINGS: &str = "vmbus-hidden-rings";
+pub(crate) const HIDDEN_BUFFERS: &str = "vmbus-hidden-buffers";
 const PAGE_BYTES: u128 = 4096;
 
 fn shared_with_host(rep: &Report, session: &Session) -> AssessmentRow {
     let total = shared_total(rep, session);
     let next = match &total {
+        Ok(total) if total.listed => FROM_THE_LIST,
         Ok(total) if total.image_pages.is_some() => NOT_COUNTED_ELSEWHERE,
         Ok(_) => NOT_COUNTED,
         Err(why) => next_step(why, session),
@@ -562,6 +576,8 @@ fn shared_with_host(rep: &Report, session: &Session) -> AssessmentRow {
             "dma-pool-bytes",
             split.ok().and_then(|split| split.dma_pools),
         ),
+        (RING_BYTES, split.ok().and_then(|split| split.rings)),
+        (NETWORK_BYTES, split.ok().and_then(|split| split.network)),
         ("kernel-image-bytes", total.image_pages),
         ("other-bytes", split.map(|split| split.other).ok()),
     ]);
@@ -574,10 +590,20 @@ fn shared_with_host(rep: &Report, session: &Session) -> AssessmentRow {
         .into_iter()
         .filter_map(|(key, pages)| Some((key, u128::from(pages?) * PAGE_BYTES)))
         .collect();
+    if let Some(bus) = total.bus {
+        r.add(CHANNELS, bus.channels);
+        r.add(HIDDEN_RINGS, bus.hidden_rings);
+        if let Some(hidden) = bus.hidden_data {
+            r.add(HIDDEN_BUFFERS, hidden);
+        }
+    }
+    r.listed = total.listed;
     r.no_split = total.split.err();
     r.time_ns = Some(total.sample);
     r.observed(if total.mark_shared {
         "mapped-pages-with-shared-mark-as-the-kernel-counts"
+    } else if total.listed {
+        IN_THE_LIST
     } else if total.image_pages.is_some() {
         "mapped-pages-without-encryption-mark-and-kernel-image-section"
     } else {

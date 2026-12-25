@@ -2410,7 +2410,7 @@ mod tests {
         std::fs::remove_file(no_id.path().join(id)).expect("removed");
         for (root, caps, why) in [
             (no_id.as_str(), "io", "id absent"),
-            (whole.as_str(), "object-lifetimes", "needs an identified"),
+            (whole.as_str(), "object-lifetimes", "needs an AMD SEV or"),
             (&fx("ordinary-7.0"), "dma-paths", "bad BTF header"),
             (&gate_fixture("base"), "mapping-lifecycle", "layout: "),
         ] {

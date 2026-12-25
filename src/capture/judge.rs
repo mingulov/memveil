@@ -758,15 +758,16 @@ fn check_copies(
     Ok(())
 }
 
-/// Conversions mean something only in an identified AMD SEV or TDX guest. The
-/// hooked functions are the same on Hyper-V, so its topology does not matter.
+/// Conversions mean something only in an identified AMD SEV or TDX guest, or
+/// where Hyper-V states isolation: the hooked functions are the same there.
 fn check_guest(env: &EnvironmentEvidence) -> Option<Refusal> {
     let (guest, hyperv) = (&env.guest, &env.hyperv);
     let known = matches!(
         guest.tech,
         GuestType::Sev | GuestType::SevEs | GuestType::SevSnp | GuestType::Tdx
     );
-    if !known || !guest.conflict.is_empty() {
+    let isolated = hyperv.isolation_stated && hyperv.conflict.is_empty();
+    if !(known || isolated) || !guest.conflict.is_empty() {
         let found = guest.tech.word();
         let (why, fix) = unknown_guest_words(guest, hyperv);
         let why = if why.is_empty() {
@@ -778,10 +779,10 @@ fn check_guest(env: &EnvironmentEvidence) -> Option<Refusal> {
             let reason = format!("the signs of the {found} guest contradict each other{why}");
             Refusal::new(reason, GUEST_SIGNS_CONFLICT, fix)
         } else {
-            let needs = "needs an identified AMD SEV or Intel TDX guest";
+            let needs = "needs an AMD SEV or Intel TDX guest, or an isolated one on Hyper-V";
             let (why, fix) = match found {
                 "unknown" => (why, fix),
-                _ => (String::new(), "run inside an AMD SEV or Intel TDX guest"),
+                _ => (String::new(), "run inside such a guest"),
             };
             Refusal::new(
                 format!("{needs} (found: {found}{why})"),

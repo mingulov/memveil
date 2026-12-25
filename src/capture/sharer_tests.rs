@@ -122,6 +122,37 @@ fn a_pool_that_grew_is_named_and_not_the_worker_that_did_it() {
 }
 
 #[test]
+fn a_driver_of_hyperv_is_named_and_not_its_bus() {
+    // As in a real guest: the bus shares the ring of the driver.
+    let real = [
+        "__vmbus_establish_gpadl [hv_vmbus]",
+        "__vmbus_open [hv_vmbus]",
+        "vmbus_open [hv_vmbus]",
+        "util_probe [hv_utils]",
+        "vmbus_probe [hv_vmbus]",
+        "really_probe",
+    ];
+    assert_eq!(named(&real), is("util_probe", Some("hv_utils"), "named"));
+    // Both can be in the kernel itself.
+    let own: Vec<_> = real
+        .iter()
+        .map(|f| f.split(' ').next().expect("a name"))
+        .collect();
+    assert_eq!(named(&own), is("util_probe", None, "named"));
+    // Nobody behind the bus, or nobody that can be read.
+    let bus = is("__vmbus_establish_gpadl", Some("hv_vmbus"), "named");
+    assert_eq!(named(&real[..3]), bus);
+    assert_eq!(named(&[real[0], "0xffffffff81234567"]), bus);
+    // The pages that the bus shares for itself.
+    let itself = ["vmbus_connect [hv_vmbus]", "vmbus_bus_init [hv_vmbus]"];
+    let want = is("vmbus_connect", Some("hv_vmbus"), "named");
+    assert_eq!(named(&itself), want);
+    // Another module can have a function with the name.
+    let other = ["vmbus_open [other]", "util_probe [hv_utils]"];
+    assert_eq!(named(&other), is("vmbus_open", Some("other"), "named"));
+}
+
+#[test]
 fn shared_layers_are_skipped_by_name() {
     for layer in [
         "set_memory_decrypted",

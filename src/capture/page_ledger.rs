@@ -54,7 +54,7 @@ fn shared_pages(sweep: &TraversalOutcome) -> Result<u64, &'static str> {
     if !sweep.complete || !sweep.gaps.is_empty() {
         return Err(WHY);
     }
-    if !sweep.has_mark() {
+    if !sweep.knows_shared() {
         return Err("no-encrypted-pages-seen");
     }
     sweep.shared_pages().ok_or(WHY)
