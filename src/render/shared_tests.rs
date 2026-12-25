@@ -3029,6 +3029,7 @@ fn every_reason_of_a_comparison_has_words() {
         "kernel-image-not-counted",
         "more-than-one-pool",
         "pool-differs",
+        "pages-differ",
         "parts-exceed-total",
         "pool-range-not-found",
         "dma-pools-not-read",
@@ -3140,7 +3141,9 @@ fn the_list_of_the_kernel_is_compared_with_the_page_tables() {
     let total = fact(&show(&other), "shared-at-end").clone();
     assert_eq!(total.reason, "kernel-count-differs");
     // As many pages, and others.
-    let moved = page(&compared(70_619, &sizes(70_618, 1, 1)));
+    let pair = compared(70_619, &sizes(70_618, 1, 1));
+    assert_eq!(fact(&show(&pair), "places").reason, "pages-differ");
+    let moved = page(&pair);
     assert!(
         moved.contains(DIFFERS) && moved.contains("275.9 MiB of"),
         "{moved}"
