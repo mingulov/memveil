@@ -301,6 +301,10 @@ fn on_hyperv_the_total_is_the_kernels_own_list() {
     let lines = part_lines(&pair);
     let line = "devices of Hyper-V: not measured, part of other";
     assert!(lines.iter().any(|l| l == line), "{lines:?}");
+    // Another driver has the network device.
+    let lines = part_lines(&vbs_but("vmbus-network-slots", None));
+    let line = "network buffers of Hyper-V: not measured, part of other";
+    assert!(lines.iter().any(|l| l == line), "{lines:?}");
     // Parts that do not fit.
     let pair = vbs_but("vmbus-ring-slots", Some(5000));
     let total = shared_total(&pair.0, &pair.1).expect("a total");
@@ -332,6 +336,49 @@ fn on_hyperv_a_mark_must_say_the_same_as_the_list() {
     let total = shared_total(&rep, &session).expect("a total");
     assert_eq!(total.shared_pages, 70_619);
     assert_eq!(why(&private(1_009_251)), "kernel-count-differs");
+}
+
+/// The recorder's line about a list that it did not use.
+fn without_list((rep, mut session): Pair, why: &str) -> Pair {
+    session.evidence.push(crate::model::session::EvidenceItem {
+        item_type: "provenance".into(),
+        source: "census.direct-map".into(),
+        interpretation: format!("direct-map-close: no list of shared pages: {why}"),
+    });
+    (rep, session)
+}
+
+#[test]
+fn a_count_that_is_no_list_is_not_called_one() {
+    use crate::capture::opened::LIST_NOT_READ;
+    let gone = "no readable symbol";
+    // TDX without a paravisor counts for itself, and must agree with the mark.
+    let tdx = |kernel, why| {
+        let (rep, mut session) = on_hyperv_with("tdx", Some(65_962), &[]);
+        let mut pair = (rep, session.clone());
+        for exposure in [&mut pair.0.exposure, &mut session.exposure] {
+            for sample in &mut exposure.samples {
+                sample.counts.push(("kernel-shared-slots".into(), kernel));
+            }
+        }
+        (session.env_mode, session.env_detection) = ("tdx".into(), "kernel_reported".into());
+        without_list((pair.0, session), why)
+    };
+    for line in [gone, LIST_NOT_READ] {
+        let (rep, session) = tdx(65_962, line);
+        let total = shared_total(&rep, &session).expect("a total");
+        assert_eq!((total.shared_pages, total.listed), (65_962, false));
+        assert_eq!(why(&tdx(65_961, line)), "kernel-count-differs");
+        // Nobody else has such a count.
+        let pair = without_list(on_hyperv_with("vbs", None, &VBS), line);
+        assert_ne!(why(&pair), "kernel-count-differs");
+    }
+    let pair = without_list(vbs_but("kernel-shared-slots", None), LIST_NOT_READ);
+    assert_eq!(why(&pair), "kernel-list-not-read");
+    let next = next_step("kernel-list-not-read", &pair.1);
+    assert!(next.contains("Record again"), "{next}");
+    let pair = without_list(vbs_but("kernel-shared-slots", None), gone);
+    assert_eq!(why(&pair), "no-kernel-list");
 }
 
 #[test]

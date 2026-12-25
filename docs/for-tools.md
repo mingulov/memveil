@@ -21,7 +21,8 @@ their fields.
   do not know**: a release can add some. It does not remove or rename any.
 - Keys are written with `_`. Codes, such as a `reason`, are written with `-`.
 - Numbers of bytes, pages and nanoseconds are strings with decimal digits: they can be
-  larger than what a JSON reader keeps exactly. The name ends with the unit.
+  larger than what a JSON reader keeps exactly. The name says the unit, `bytes`, `pages`
+  or `ns`; without one it is a count, a status or a signal.
 - What is not known is never a zero. It has the status `unknown` and a `reason`, or is
   `null`.
 - The text on the screen is for people and can change in any release. Do not parse it.
@@ -38,7 +39,10 @@ Every fact is under its id, with a `status`, a `reason` and its `values`:
 {"status":"known","reason":"counted-in-the-page-tables","values":{"shared_bytes":"274415616","shared_pages":"66996"}}
 ```
 
-Look at the `status` first: only a `known` fact has numbers. Two reasons are special:
+Look at the `status` first: only a `known` fact is an answer. An `unknown` one can still
+have numbers, and they say how large the part is that nobody could judge: the bytes of a
+`called_from` without a name, the pages of `failed_returns`, the `count` of disks in
+`not_named`. Two reasons are special:
 
 - `no-memory-encryption`: an ordinary machine. The facts about sharing are `known`
   without a number, because its host can read everything.
@@ -85,4 +89,6 @@ the facts later, from a file without other output, ask the recording:
 memveil shared --from run --format json
 ```
 
-It gives the same facts, needs no root when the files are yours, and changes nothing.
+It gives the same facts, needs no root when the files are yours, and changes nothing. Three
+things only the first run knows: where the recording is, whether root would show more, and
+what a command did that did not end. In the recording that is `end-not-recorded`.

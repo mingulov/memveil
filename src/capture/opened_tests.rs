@@ -361,7 +361,7 @@ fn memory() -> Memory {
 
 fn records(reader: &EvidenceReader) -> Records {
     let found = Records::find(reader, "/proc/kallsyms", 1 << 20);
-    found.expect("isolated").ok().expect("records")
+    found.and_then(Result::ok).expect("records")
 }
 
 fn look(memory: &Memory) -> Option<Look> {
@@ -556,6 +556,8 @@ struct Live {
     /// Pages with the mark that each sweep sees.
     marked: u64,
     plans: Vec<SweepPlan>,
+    /// How often the list can still be read.
+    looks: usize,
 }
 
 impl TraversalBackend for Live {
@@ -579,6 +581,9 @@ impl TraversalBackend for Live {
         }
     }
     fn word(&mut self, at: u64) -> Option<u64> {
+        if at == LIST {
+            self.looks = self.looks.checked_sub(1)?;
+        }
         self.memory.word(at)
     }
     fn page_marks(&mut self, _: u64, out: &mut [u64]) -> bool {
@@ -595,6 +600,7 @@ impl Live {
             then: Vec::new(),
             marked: 0,
             plans: Vec::new(),
+            looks: usize::MAX,
         }
     }
 
@@ -616,6 +622,10 @@ fn classes(record: &TraversalRecord) -> Vec<(String, u64)> {
     let own = |(name, _): &(String, u64)| !name.starts_with("direct-");
     all.into_iter().filter(own).collect()
 }
+
+/// The recorder's line about a list that it did not use.
+const NOT_USED: &str = "direct-map-close: no list of shared pages: \
+    it is empty, could not be read or changed each time";
 
 const WHOLE: [(&str, u64); 9] = [
     ("shared-pool-slots", 128),
@@ -683,7 +693,30 @@ fn a_list_that_changes_during_the_sweep_is_read_again() {
     let record = Live::new(empty).close();
     assert!(record.outcome.complete);
     assert_eq!(classes(&record), []);
-    let line = "direct-map-close: no list of shared pages: \
-        it is empty, could not be read or changed each time";
-    assert_eq!(record.gap_evidence, [line]);
+    assert_eq!(record.gap_evidence, [NOT_USED]);
+}
+
+#[test]
+fn the_list_of_an_earlier_sweep_is_never_used() {
+    // Once before and once after the first sweep, which changes it.
+    let mut more = memory();
+    more.opened(&[(0x400, 128)]);
+    let mut live = Live::new(memory());
+    (live.then, live.looks) = (vec![more], 2);
+    let record = live.close();
+    assert_eq!(live.plans.len(), 2);
+    assert!(record.outcome.complete);
+    assert_eq!(record.outcome.kernel_count, None);
+    assert_eq!(classes(&record), []);
+    let retried = "direct-map-close: sweep retries: 1 (sharing-changed)";
+    assert_eq!(record.gap_evidence, [NOT_USED, retried]);
+}
+
+#[test]
+fn a_mark_that_cannot_be_read_leaves_no_total() {
+    let mut memory = memory();
+    memory.0.remove(&MARK);
+    let record = Live::new(memory).close();
+    assert_eq!(record.outcome.kernel_count, None);
+    assert_eq!(record.gap_evidence, [NOT_USED]);
 }

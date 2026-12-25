@@ -8,6 +8,9 @@ use std::io::{self, Read};
 use std::os::unix::fs::{FileTypeExt, OpenOptionsExt};
 
 const RECEIPT_LIMIT: usize = 192;
+/// How long a stopped recording waits for the end of its workload, which got the
+/// same signal. Its controller gives up before that.
+pub(super) const STOPPED_WAIT_NS: u64 = 15_000_000_000;
 
 pub(crate) struct WorkloadTracker {
     boundary: WorkloadBoundary,
@@ -115,6 +118,11 @@ impl WorkloadTracker {
                 ) => {}
             Err(_) => self.reject(),
         }
+    }
+
+    /// Whether the end of the workload can still come.
+    pub(crate) fn waits(&self) -> bool {
+        self.pipe.is_some()
     }
 
     pub(crate) fn deadline(&self, hard_deadline: u64) -> u64 {
@@ -237,6 +245,7 @@ mod tests {
         writer.write_all(b"complete cap-7-8 20 32\n").unwrap();
         tracker.tick("cap-7-8", 32, 39, &mut Clock(32));
         assert!(tracker.boundary().receipt.is_none()); // Not yet EOF.
+        assert!(tracker.waits());
         drop(writer);
         tracker.tick("cap-7-8", 33, 39, &mut Clock(34));
         assert_eq!(tracker.boundary().receipt.unwrap().received_ns, 34);

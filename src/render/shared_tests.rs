@@ -813,7 +813,7 @@ fn an_isolated_guest_of_hyperv_has_its_own_places() {
     for want in [
         "Hyper-V with VBS isolation, memory is not encrypted, stated by the hypervisor",
         "  I/O bounce pool     256.0 MiB",
-        "  network buffers     17.0 MiB, all data of the Hyper-V network device",
+        "  network buffers     17.0 MiB, receive and send buffers of the Hyper-V",
         "  device messages     1.3 MiB, 5 device channels, readable by the host",
         "  other               16 KiB, owner not identified",
     ] {
@@ -847,7 +847,7 @@ fn an_isolated_guest_of_hyperv_has_its_own_places() {
         assert_eq!(fact(&screen, id).status, Status::Unknown);
     }
     let page = text(&show(&listed("vbs", &[])));
-    let why = "unknown: this kernel keeps no list of the pages that it shares";
+    let why = "unknown: this kernel keeps no list of the pages that it shares, or does not let it be found";
     let line = line(&page, "SHARED AT THE END");
     assert!(line.ends_with(why), "{line}");
 }
@@ -889,8 +889,15 @@ fn network_bytes_and_host_devices_have_a_line() {
     let screen = guest(Some([0, 0, 1, 2]), &kinds, "kvm");
     let network = fact(&screen, "network");
     assert_eq!(network.reason, "not-every-network-device");
+    assert!(network.is_lower_bound());
     let page = text(&screen);
-    assert!(page.contains("2 more came,"), "{page}");
+    let least = "at least 0 KiB received and 0 KiB sent while recording, by 1 device, 2 more came,";
+    assert!(page.contains(least), "{page}");
+    // Nothing was compared: no number.
+    let screen = guest(Some([0, 0, 0, 1]), &kinds, "kvm");
+    let network = fact(&screen, "network");
+    assert_eq!(network.status, Status::Unknown);
+    assert_eq!(network.get("received-bytes"), None);
     let page = text(&guest(Some([0; 4]), &kinds, "kvm"));
     assert!(page.contains("no network device is visible here"), "{page}");
     // Not read is not zero.

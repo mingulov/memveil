@@ -29,16 +29,16 @@ pub const HIDDEN_RING_CLASS: &str = "vmbus-hidden-rings";
 pub const HIDDEN_DATA_CLASS: &str = "vmbus-hidden-buffers";
 
 /// Before the reason in the evidence, after the name of the reading.
-pub(super) const NO_LIST: &str = ": no list of shared pages: ";
+pub(crate) const NO_LIST: &str = ": no list of shared pages: ";
 /// No list: there is no page in it, or it could not be read twice the same.
-pub(super) const LIST_NOT_READ: &str = "it is empty, could not be read or changed each time";
+pub(crate) const LIST_NOT_READ: &str = "it is empty, could not be read or changed each time";
 
 const CHANNEL_STATE: &str = "vmbus_channel_state";
 const BUS_MODULE: &str = "hv_vmbus";
 const NET_MODULE: &str = "hv_netvsc";
 /// Pieces of the list that are read at most.
 const MAX_PIECES: usize = 1 << 16;
-/// Channels, and pools, that are read at most.
+/// Channels, sub-channels and pools that are read at most, of each.
 const MAX_CHANNELS: usize = 4096;
 const MAX_BUFFER: u64 = 1 << 30;
 /// Looks at lists that change.
@@ -252,9 +252,9 @@ impl Records {
         })
     }
 
-    /// Where the mark of shared pages is, when these pages have one.
-    pub(super) fn mark(&self, word: &mut Word) -> Option<u64> {
-        word(self.mark).filter(|mark| *mark != 0).map(|_| self.mark)
+    /// Where the mark of shared pages is; `Some(None)` when they have none.
+    pub(super) fn mark(&self, word: &mut Word) -> Option<Option<u64>> {
+        word(self.mark).map(|mark| (mark != 0).then_some(self.mark))
     }
 
     /// `None` when the list is empty, as without isolation, could not be read,
@@ -393,8 +393,10 @@ impl Bus {
             hidden_data: self.data_hidden.map(|_| 0),
             ..BusMemory::default()
         };
+        let mut left = MAX_CHANNELS;
         for first in entries(self.channels, self.entry, MAX_CHANNELS, word)? {
-            let more = entries(first + self.subs, self.subs, MAX_CHANNELS, word)?;
+            let more = entries(first + self.subs, self.subs, left, word)?;
+            left -= more.len();
             for channel in std::iter::once(first).chain(more) {
                 let pages = half(channel + self.ring_pages, word)?;
                 let open = flag(channel + self.ring_open, word)?;

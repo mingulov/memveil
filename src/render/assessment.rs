@@ -216,11 +216,12 @@ fn part_lines(row: &AssessmentRow) -> Vec<String> {
         },
     ];
     let network = size(NETWORK_BYTES);
-    lines.extend(network.map(|size| format!("network buffers of Hyper-V: {size}")));
+    let network = network.unwrap_or_else(|| "not measured, part of other".to_string());
     let count = |key| row.observations.iter().find(|(k, _)| *k == key);
     if let (Some(size), Some((_, channels)), Some((_, hidden))) =
         (size(RING_BYTES), count(CHANNELS), count(HIDDEN_RINGS))
     {
+        lines.push(format!("network buffers of Hyper-V: {network}"));
         lines.push(format!(
             "device messages of Hyper-V: {size}, {}",
             channels_text(*channels, *hidden)

@@ -406,7 +406,8 @@ Memory that comes back later than that is in `not given back`.
 root, records nothing and changes nothing, so it takes no `--output`, `--duration`,
 `--after` or command. The first line says when it was recorded and for how long. The facts
 are the same as when it was recorded, but for the advice about root and where the
-recording is.
+recording is. Of a command that never started, or still ran when the program gave up, the
+recording says only that its end was not recorded.
 
 `--fail-if-grown SIZE` exits 5 when the total is more than SIZE larger than in the
 recording of `--since`.
@@ -417,7 +418,8 @@ pool of the kernel that grew does not count: it stays for its next user. SIZE is
 of bytes, or a number with `K`, `M` or `G`: `64M`. `0` allows nothing.
 
 When a limit cannot be judged, the exit code is 4 and a line on stderr says why: the total
-is unknown, a caller has no name, or the command did not end with exit status 0. A limit
+is unknown, the two recordings cannot be compared, a caller has no name, or the command did
+not end with exit status 0. A limit
 that is certainly passed is 5, whatever else is unknown.
 
 `--format json` prints the same facts as one line of JSON, each under its id:
