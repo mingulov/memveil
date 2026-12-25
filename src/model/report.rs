@@ -12,11 +12,6 @@ use super::metric::{Finding, Metric};
 use super::session::{Channel, DeviceEntry, EvidenceItem, Session, SessionExposure, StopState};
 use crate::ENGINE_VERSION;
 
-/// Report schema version stamped on every JSON document.
-pub const REPORT_SCHEMA_VERSION: &str = "0.1.4";
-/// Exposure summaries with measured values and coverage.
-pub const OBSERVATION_REPORT_SCHEMA_VERSION: &str = "0.4.0";
-
 /// Echoed session environment.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ReportEnv {
@@ -403,17 +398,11 @@ fn demote_integrity(rep: &mut Report, note: &str) {
     }
 }
 
-/// Record metadata-commitment presence and verification without
-/// changing reduction arithmetic. Mismatches never reach here:
-/// the reader refuses them before reduction, so `present`
-/// without `verified` cannot happen.
-pub fn apply_commitment(rep: &mut Report, present: bool, verified: bool) {
-    if present && verified {
+/// Say that the metadata matches its commitment. The reader refuses a
+/// mismatch; an unsealed prefix has no status.
+pub fn apply_commitment(rep: &mut Report, verified: bool) {
+    if verified {
         rep.commitment_status = "verified".to_string();
-    } else if !present {
-        rep.commitment_status = "absent".to_string();
-    } else {
-        rep.commitment_status = String::new();
     }
 }
 

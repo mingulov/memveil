@@ -12,7 +12,7 @@ use crate::model::exposure::{CoverageSource, DETAIL, SOURCE_CAPABILITIES, TERMIN
 use crate::model::report::Report;
 use crate::model::session::Session;
 use crate::model::sharing::{NAMED, UNKNOWN};
-use crate::model::workload::{BOUNDARY_CLOCK, WorkloadBoundary};
+use crate::model::workload::WorkloadBoundary;
 use crate::render::{escape_json as q, escape_text};
 use std::fmt::Write as _;
 
@@ -271,7 +271,7 @@ fn workload_json(boundary: Option<&WorkloadBoundary>) -> String {
             "\"active_window_ns\":{},\"requested_follow_up_ns\":\"{}\",\"path_confirmation\":\"not-established\"}}"
         ),
         q(status),
-        q(BOUNDARY_CLOCK),
+        q("guest_monotonic_active"),
         bounds(completion),
         bounds(Some((b.readiness_ns, b.active_end_ns))),
         b.requested_follow_up_ns
@@ -338,7 +338,7 @@ pub(crate) fn render(
 ) -> String {
     let provenance = if rep.integrity_status != "verified" || !session.finalized {
         "unverified"
-    } else if rep.commitment_status == "verified" && session.commitment.version == "4" {
+    } else if rep.commitment_status == "verified" {
         "committed-declaration"
     } else {
         "unbound-declaration"

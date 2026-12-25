@@ -18,9 +18,7 @@ use super::exposure::{
     Uncertainty,
 };
 use super::fingerprint::{GuestFacts, parse_guest_facts};
-use super::integrity::{
-    Commitment, Integrity, WORKLOAD_COMMITMENT_VERSION, parse_commitment, parse_integrity,
-};
+use super::integrity::{Integrity, check_digest, integrity_kind_index, parse_integrity};
 use super::scan::parse_nullable_u64;
 use super::scan::{
     Scanner, array_is_empty, array_next, expect_colon, object_is_empty, object_next,
@@ -28,10 +26,10 @@ use super::scan::{
 };
 use super::sharing::{Sharing, parse_sharing};
 use super::validate::{
-    COMMITMENT_MISSING, KEY_MISSING, RECORDED_BY_060, RECORDED_EARLIER, REMOVED_SOURCE,
-    ValidationError, check_bounded_text, check_opaque_id,
+    COMMITMENT_MISSING, FORMAT_VERSION, KEY_MISSING, OTHER_FORMAT, ValidationError,
+    check_bounded_text, check_opaque_id,
 };
-use super::workload::{COPY_BINDING_VERSION, WorkloadBoundary, parse_workload_boundary};
+use super::workload::{WorkloadBoundary, parse_workload_boundary};
 
 /// Environment evidence list cap.
 pub const MAX_EVIDENCE_ITEMS: usize = 64;
@@ -41,12 +39,6 @@ pub const MAX_DEVICES: usize = 4096;
 pub const MAX_HOOKS: usize = 32;
 /// Channel evidence reference cap.
 pub const MAX_EVIDENCE_REFS: usize = 32;
-/// Ordinary session schema.
-pub const SESSION_SCHEMA_VERSION: &str = "0.1.7";
-/// Session schema with the exposure block.
-pub const SESSION_SCHEMA_VERSION_EXPOSURE: &str = "0.3.2";
-/// Finalized capture with a committed, opt-in workload boundary.
-pub const SESSION_SCHEMA_VERSION_WORKLOAD: &str = "0.3.4";
 /// Exposure coverage entries per session.
 pub const MAX_EXPOSURE_SOURCES: usize = 64;
 /// Live exposure objects per session.
@@ -57,23 +49,6 @@ pub const MAX_BASELINE_SAMPLES: usize = 1024;
 pub const MAX_SAMPLE_COUNTS: usize = 4096;
 /// State evidence handles per exposure object.
 pub const MAX_OBJECT_STATE_EVIDENCE: usize = 4096;
-
-/// Session versions that only an earlier MemVeil wrote.
-const EARLIER_SESSION_VERSIONS: [&str; 9] = [
-    "0.1.0", "0.1.1", "0.1.2", "0.1.3", "0.1.4", "0.1.5", "0.1.6", "0.3.0", "0.3.1",
-];
-
-/// The ordinary version of 0.5.0 and 0.6.0.
-const READ_BY_060: &str = "0.1.6";
-
-/// Every accepted session schema version: the
-/// single table behind version admission. Adding a version extends
-/// this table; no call site may list versions by hand.
-pub const ACCEPTED_SESSION_VERSIONS: [&str; 3] = [
-    SESSION_SCHEMA_VERSION,
-    SESSION_SCHEMA_VERSION_EXPOSURE,
-    SESSION_SCHEMA_VERSION_WORKLOAD,
-];
 
 /// Frozen product name echoed into every session document.
 pub(crate) const PRODUCT_NAME: &str = "memveil";
@@ -244,10 +219,8 @@ impl StopState {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 #[allow(clippy::struct_excessive_bools)]
 pub struct Session {
-    /// A v4-committed workload boundary, when recording explicitly opted in.
+    /// A workload boundary, when recording explicitly opted in.
     pub workload_boundary: Option<WorkloadBoundary>,
-    /// Whether v4 also binds the exact recorded executed-copy capability descriptor.
-    pub copy_capability_binding: bool,
     /// Session identity.
     pub session_id: String,
     /// True when a boot identity was reported.
@@ -298,11 +271,6 @@ pub struct Session {
     /// no literal (arbitrary text, including address-shaped
     /// input, never reaches the session).
     pub filter_matched: bool,
-    /// True when the filters object carried a matched key.
-    ///
-    /// Parse metadata for version gating (the key needs
-    /// schema 0.1.7); the encoder re-derives it from state.
-    pub filter_matched_key: bool,
     /// True when the capture finalized.
     pub finalized: bool,
     /// Checkpoint generation; zero unless `has_checkpoint_generation`.
@@ -311,10 +279,8 @@ pub struct Session {
     pub has_checkpoint_generation: bool,
     /// Committed-byte snapshot.
     pub integrity: Integrity,
-    /// True when a metadata commitment was reported.
-    pub has_commitment: bool,
-    /// Versioned metadata seal.
-    pub commitment: Commitment,
+    /// SHA-256 of the whole session without this field; empty before the seal.
+    pub commitment: String,
     /// True when an end reason was reported.
     pub has_end_reason: bool,
     /// End reason; empty unless `has_end_reason`.
@@ -367,9 +333,6 @@ pub struct Session {
     pub has_exposure: bool,
     /// Exposure coverage, objects, and samples.
     pub exposure: SessionExposure,
-    /// Ids under a key that is no longer written. Only the seal of such a
-    /// recording covers them. Goes when the example recordings are made again.
-    pub old_ids: Vec<(String, String)>,
 }
 
 impl Session {
@@ -394,15 +357,12 @@ struct Capture {
     has_filter_device: bool,
     filter_device: String,
     filter_matched: bool,
-    filter_matched_key: bool,
     finalized: bool,
     checkpoint_generation: u64,
     has_checkpoint_generation: bool,
     has_integrity: bool,
     integrity: Integrity,
-    has_commitment: bool,
-    commitment: Commitment,
-    copy_capability_binding: bool,
+    commitment: String,
     has_end_reason: bool,
     end_reason: String,
 }
@@ -546,10 +506,7 @@ fn parse_evidence_item(scan: &mut Scanner) -> Result<EvidenceItem, ValidationErr
                 out.interpretation = v;
                 has_interp = true;
             } else {
-                return Err(ValidationError::new(
-                    "evidence_item",
-                    "unknown evidence_item field",
-                ));
+                return Err(scan.unknown_field("evidence_item"));
             }
             if !object_next(scan, "evidence_item")? {
                 break;
@@ -610,7 +567,7 @@ fn parse_device(scan: &mut Scanner) -> Result<DeviceEntry, ValidationError> {
                 out.identity_status = v;
                 has_status = true;
             } else {
-                return Err(ValidationError::new("device", "unknown device field"));
+                return Err(scan.unknown_field("device"));
             }
             if !object_next(scan, "device")? {
                 break;
@@ -645,11 +602,7 @@ fn parse_hooks(scan: &mut Scanner) -> Result<Vec<String>, ValidationError> {
     Ok(out)
 }
 
-fn parse_capability(
-    scan: &mut Scanner,
-    what: &str,
-    old_ids: &mut Vec<(String, String)>,
-) -> Result<Capability, ValidationError> {
+fn parse_capability(scan: &mut Scanner, what: &str) -> Result<Capability, ValidationError> {
     scan.begin_object(what)?;
     let mut out = Capability::default();
     let mut has_status = false;
@@ -683,19 +636,8 @@ fn parse_capability(
                 }
                 out.hooks = parse_hooks(scan)?;
                 has_hooks = true;
-            } else if key == "profile_id" {
-                // Goes when the example recordings are made again.
-                if let Some(v) = parse_nullable_string(scan, what)? {
-                    old_ids.push((what.to_string(), v));
-                }
-            } else if key == "grade" {
-                // Goes when the example recordings are made again.
-                scan.skip_value(what)?;
             } else {
-                return Err(ValidationError::new(
-                    what.to_string(),
-                    "unknown capability field",
-                ));
+                return Err(scan.unknown_field(what));
             }
             if !object_next(scan, what)? {
                 break;
@@ -794,10 +736,7 @@ fn parse_channel(scan: &mut Scanner, what: &str) -> Result<Channel, ValidationEr
                 scan.end_array(&refs_what)?;
                 has_refs = true;
             } else {
-                return Err(ValidationError::new(
-                    what.to_string(),
-                    "unknown channel field",
-                ));
+                return Err(scan.unknown_field(what));
             }
             if !object_next(scan, what)? {
                 break;
@@ -836,10 +775,7 @@ fn parse_relations(scan: &mut Scanner, out: &mut Session) -> Result<(), Validati
                 out.q_corr_sync =
                     parse_channel(scan, "quality.correlation.relations.sync_attribution")?;
             } else {
-                return Err(ValidationError::new(
-                    "quality.correlation.relations",
-                    "unknown relation class",
-                ));
+                return Err(scan.unknown_field("quality.correlation.relations"));
             }
             if !object_next(scan, "quality.correlation.relations")? {
                 break;
@@ -955,10 +891,7 @@ fn parse_correlation_channel(scan: &mut Scanner, out: &mut Session) -> Result<()
                 parse_relations(scan, out)?;
                 has_relations = true;
             } else {
-                return Err(ValidationError::new(
-                    "quality.correlation",
-                    "unknown channel field",
-                ));
+                return Err(scan.unknown_field("quality.correlation"));
             }
             if !object_next(scan, "quality.correlation")? {
                 break;
@@ -1038,10 +971,7 @@ fn parse_environment(scan: &mut Scanner, out: &mut Session) -> Result<(), Valida
                 scan.end_array("environment.evidence")?;
                 has_evidence = true;
             } else {
-                return Err(ValidationError::new(
-                    "environment",
-                    "unknown environment field",
-                ));
+                return Err(scan.unknown_field("environment"));
             }
             if !object_next(scan, "environment")? {
                 break;
@@ -1089,7 +1019,7 @@ fn parse_window(scan: &mut Scanner) -> Result<Capture, ValidationError> {
                 out.has_baseline_start_ns = true;
                 has_baseline = true;
             } else {
-                return Err(ValidationError::new("window", "unknown window field"));
+                return Err(scan.unknown_field("window"));
             }
             if !object_next(scan, "window")? {
                 break;
@@ -1132,7 +1062,7 @@ fn parse_filters(scan: &mut Scanner) -> Result<(Option<String>, Option<bool>), V
                 matched = Some(scan.parse_bool("filters")?);
                 has_matched = true;
             } else {
-                return Err(ValidationError::new("filters", "unknown filters field"));
+                return Err(scan.unknown_field("filters"));
             }
             if !object_next(scan, "filters")? {
                 break;
@@ -1185,7 +1115,6 @@ fn parse_capture(scan: &mut Scanner) -> Result<Capture, ValidationError> {
                     return Err(ValidationError::new("capture.filters", "duplicate"));
                 }
                 let (device, matched) = parse_filters(scan)?;
-                out.filter_matched_key = matched.is_some();
                 match (device, matched) {
                     (Some(v), _) => {
                         out.filter_device = v;
@@ -1222,21 +1151,12 @@ fn parse_capture(scan: &mut Scanner) -> Result<Capture, ValidationError> {
                 out.integrity = parse_integrity(scan)?;
                 out.has_integrity = true;
             } else if key == "commitment" {
-                if out.has_commitment {
+                if !out.commitment.is_empty() {
                     return Err(ValidationError::new("capture.commitment", "duplicate"));
                 }
-                out.commitment = parse_commitment(scan)?;
-                out.has_commitment = true;
-            } else if key == "copy_capability_binding" {
-                if out.copy_capability_binding
-                    || scan.parse_string("capture.copy_capability_binding")? != COPY_BINDING_VERSION
-                {
-                    return Err(ValidationError::new(
-                        "capture.copy_capability_binding",
-                        "duplicate or unknown binding",
-                    ));
-                }
-                out.copy_capability_binding = true;
+                let digest = scan.parse_string("capture")?;
+                check_digest(&digest, "capture.commitment")?;
+                out.commitment = digest;
             } else if key == "end_reason" {
                 if has_reason {
                     return Err(ValidationError::new("capture.end_reason", "duplicate"));
@@ -1249,7 +1169,7 @@ fn parse_capture(scan: &mut Scanner) -> Result<Capture, ValidationError> {
                 }
                 has_reason = true;
             } else {
-                return Err(ValidationError::new("capture", "unknown capture field"));
+                return Err(scan.unknown_field("capture"));
             }
             if !object_next(scan, "capture")? {
                 break;
@@ -1300,7 +1220,7 @@ fn parse_exposure_quality_channel(
                 }
                 has_loss = true;
             } else {
-                return Err(ValidationError::new(what, "unknown quality field"));
+                return Err(scan.unknown_field(what));
             }
             if !object_next(scan, what)? {
                 break;
@@ -1332,7 +1252,7 @@ fn parse_exposure_quality(scan: &mut Scanner, what: &str) -> Result<Quality, Val
                 "identity" => &mut identity,
                 "baseline" => &mut baseline,
                 "terminal" => &mut terminal,
-                _ => return Err(ValidationError::new(what, "unknown quality field")),
+                _ => return Err(scan.unknown_field(what)),
             };
             if slot.is_some() {
                 return Err(ValidationError::new(what, "duplicate"));
@@ -1352,10 +1272,7 @@ fn parse_exposure_quality(scan: &mut Scanner, what: &str) -> Result<Quality, Val
     }
 }
 
-fn parse_coverage_source(
-    scan: &mut Scanner,
-    old_ids: &mut Vec<(String, String)>,
-) -> Result<CoverageSource, ValidationError> {
+fn parse_coverage_source(scan: &mut Scanner) -> Result<CoverageSource, ValidationError> {
     const WHAT: &str = "exposure.sources";
     scan.begin_object(WHAT)?;
     let mut out = CoverageSource {
@@ -1392,7 +1309,7 @@ fn parse_coverage_source(
             },
         ],
     };
-    let mut seen = [false; 11];
+    let mut seen = [false; 10];
     if !object_is_empty(scan, WHAT)? {
         loop {
             scan.skip_ws();
@@ -1401,16 +1318,15 @@ fn parse_coverage_source(
             let slot = match key.as_str() {
                 "source_id" => 0,
                 "capability" => 1,
-                "profile_id" => 2,
-                "subject_id" => 3,
-                "platform_cell" => 4,
-                "address_namespace" => 5,
-                "phase" => 6,
-                "status" => 7,
-                "reason" => 8,
-                "window" => 9,
-                "quality" => 10,
-                _ => return Err(ValidationError::new(WHAT, "unknown coverage field")),
+                "subject_id" => 2,
+                "platform_cell" => 3,
+                "address_namespace" => 4,
+                "phase" => 5,
+                "status" => 6,
+                "reason" => 7,
+                "window" => 8,
+                "quality" => 9,
+                _ => return Err(scan.unknown_field(WHAT)),
             };
             if seen[slot] {
                 return Err(ValidationError::new(WHAT, "duplicate"));
@@ -1425,36 +1341,31 @@ fn parse_coverage_source(
                     scan.skip_ws();
                     out.capability = scan.parse_string(WHAT)?;
                 }
-                // Goes when the example recordings are made again.
                 2 => {
-                    scan.skip_ws();
-                    old_ids.push((WHAT.to_string(), scan.parse_string(WHAT)?));
-                }
-                3 => {
                     scan.skip_ws();
                     out.subject_id = scan.parse_string(WHAT)?;
                 }
-                4 => {
+                3 => {
                     scan.skip_ws();
                     out.platform_cell = scan.parse_string(WHAT)?;
                 }
-                5 => {
+                4 => {
                     scan.skip_ws();
                     out.address_namespace = scan.parse_string(WHAT)?;
                 }
-                6 => {
+                5 => {
                     scan.skip_ws();
                     out.phase = scan.parse_string(WHAT)?;
                 }
-                7 => {
+                6 => {
                     scan.skip_ws();
                     out.status = scan.parse_string(WHAT)?;
                 }
-                8 => {
+                7 => {
                     scan.skip_ws();
                     out.reason = scan.parse_string(WHAT)?;
                 }
-                9 => {
+                8 => {
                     scan.begin_object(WHAT)?;
                     let mut has_start = false;
                     let mut has_end = false;
@@ -1476,7 +1387,7 @@ fn parse_coverage_source(
                                 out.window_end_ns = parse_u64_field(scan, WHAT)?;
                                 has_end = true;
                             } else {
-                                return Err(ValidationError::new(WHAT, "unknown window field"));
+                                return Err(scan.unknown_field(WHAT));
                             }
                             if !object_next(scan, WHAT)? {
                                 break;
@@ -1496,12 +1407,7 @@ fn parse_coverage_source(
         }
     }
     scan.end_object(WHAT)?;
-    // Slot 2 goes when the example recordings are made again.
-    if seen
-        .iter()
-        .enumerate()
-        .any(|(slot, seen)| slot != 2 && !seen)
-    {
+    if seen.contains(&false) {
         return Err(ValidationError::new(WHAT, "missing field"));
     }
     out.validate()
@@ -1535,7 +1441,7 @@ fn parse_expected_boundary(scan: &mut Scanner) -> Result<ExpectedBoundary, Valid
                 reference = parse_id_field(scan, WHAT)?;
                 has_reference = true;
             } else {
-                return Err(ValidationError::new(WHAT, "unknown boundary field"));
+                return Err(scan.unknown_field(WHAT));
             }
             if !object_next(scan, WHAT)? {
                 break;
@@ -1571,7 +1477,7 @@ fn parse_uncertainty(scan: &mut Scanner, what: &str) -> Result<Uncertainty, Vali
                 "reuse_unknown" => 1,
                 "loss_unknown" => 2,
                 "events_missed" => 3,
-                _ => return Err(ValidationError::new(what, "unknown uncertainty field")),
+                _ => return Err(scan.unknown_field(what)),
             };
             if seen[slot] {
                 return Err(ValidationError::new(what, "duplicate"));
@@ -1711,7 +1617,7 @@ fn parse_exposure_object(scan: &mut Scanner) -> Result<ExposureObject, Validatio
                     out.uncertainty = parse_uncertainty(scan, WHAT)?;
                     seen[8] = true;
                 }
-                _ => return Err(ValidationError::new(WHAT, "unknown object field")),
+                _ => return Err(scan.unknown_field(WHAT)),
             }
             if !object_next(scan, WHAT)? {
                 break;
@@ -1784,7 +1690,7 @@ fn parse_baseline_sample(scan: &mut Scanner) -> Result<BaselineSample, Validatio
                 "bounded" => 9,
                 "atomicity" => 10,
                 "quality" => 11,
-                _ => return Err(ValidationError::new(WHAT, "unknown sample field")),
+                _ => return Err(scan.unknown_field(WHAT)),
             };
             if seen[slot] {
                 return Err(ValidationError::new(WHAT, "duplicate"));
@@ -1850,10 +1756,7 @@ fn parse_baseline_sample(scan: &mut Scanner) -> Result<BaselineSample, Validatio
     Ok(out)
 }
 
-fn parse_exposure(
-    scan: &mut Scanner,
-    old_ids: &mut Vec<(String, String)>,
-) -> Result<SessionExposure, ValidationError> {
+fn parse_exposure(scan: &mut Scanner) -> Result<SessionExposure, ValidationError> {
     const WHAT: &str = "exposure";
     scan.begin_object(WHAT)?;
     let mut out = SessionExposure::default();
@@ -1873,7 +1776,7 @@ fn parse_exposure(
                 if !array_is_empty(scan, WHAT)? {
                     loop {
                         scan.skip_ws();
-                        out.sources.push(parse_coverage_source(scan, old_ids)?);
+                        out.sources.push(parse_coverage_source(scan)?);
                         if out.sources.len() > MAX_EXPOSURE_SOURCES {
                             return Err(ValidationError::new(WHAT, "too many items"));
                         }
@@ -1933,7 +1836,7 @@ fn parse_exposure(
                 }
                 out.guest_facts = Some(parse_guest_facts(scan)?);
             } else {
-                return Err(ValidationError::new(WHAT, "unknown exposure field"));
+                return Err(scan.unknown_field(WHAT));
             }
             if !object_next(scan, WHAT)? {
                 break;
@@ -1979,10 +1882,7 @@ fn parse_device_catalog(scan: &mut Scanner) -> Result<Vec<DeviceEntry>, Validati
                 scan.end_array("device_catalog.devices")?;
                 has_devices = true;
             } else {
-                return Err(ValidationError::new(
-                    "device_catalog",
-                    "unknown device_catalog field",
-                ));
+                return Err(scan.unknown_field("device_catalog"));
             }
             if !object_next(scan, "device_catalog")? {
                 break;
@@ -2023,7 +1923,7 @@ fn parse_baseline(scan: &mut Scanner) -> Result<Baseline, ValidationError> {
                 out.complete = scan.parse_bool("baseline")?;
                 has_complete = true;
             } else {
-                return Err(ValidationError::new("baseline", "unknown baseline field"));
+                return Err(scan.unknown_field("baseline"));
             }
             if !object_next(scan, "baseline")? {
                 break;
@@ -2077,7 +1977,7 @@ fn parse_product(scan: &mut Scanner, out: &mut Session) -> Result<(), Validation
                 }
                 has_build = true;
             } else {
-                return Err(ValidationError::new("product", "unknown product field"));
+                return Err(scan.unknown_field("product"));
             }
             if !object_next(scan, "product")? {
                 break;
@@ -2104,25 +2004,21 @@ fn parse_capabilities(scan: &mut Scanner, out: &mut Session) -> Result<(), Valid
             }
             seen.push(key.clone());
             if key == "bounce_attempts" {
-                out.cap_bounce_attempts =
-                    parse_capability(scan, "capabilities.bounce_attempts", &mut out.old_ids)?;
+                out.cap_bounce_attempts = parse_capability(scan, "capabilities.bounce_attempts")?;
             } else if key == "mapping_lifecycle" {
                 out.cap_mapping_lifecycle =
-                    parse_capability(scan, "capabilities.mapping_lifecycle", &mut out.old_ids)?;
+                    parse_capability(scan, "capabilities.mapping_lifecycle")?;
             } else if key == "copy_bytes" {
-                out.cap_copy_bytes =
-                    parse_capability(scan, "capabilities.copy_bytes", &mut out.old_ids)?;
+                out.cap_copy_bytes = parse_capability(scan, "capabilities.copy_bytes")?;
             } else if key == "sync_requests" {
-                out.cap_sync_requests =
-                    parse_capability(scan, "capabilities.sync_requests", &mut out.old_ids)?;
+                out.cap_sync_requests = parse_capability(scan, "capabilities.sync_requests")?;
             } else if key == "conversion_results" {
                 out.cap_conversion_results =
-                    parse_capability(scan, "capabilities.conversion_results", &mut out.old_ids)?;
+                    parse_capability(scan, "capabilities.conversion_results")?;
             } else if key == "pool_stats" {
-                out.cap_pool_stats =
-                    parse_capability(scan, "capabilities.pool_stats", &mut out.old_ids)?;
+                out.cap_pool_stats = parse_capability(scan, "capabilities.pool_stats")?;
             } else {
-                return Err(ValidationError::new("capabilities", "unknown capability"));
+                return Err(scan.unknown_field("capabilities"));
             }
             if !object_next(scan, "capabilities")? {
                 break;
@@ -2159,7 +2055,7 @@ fn parse_quality(scan: &mut Scanner, out: &mut Session) -> Result<(), Validation
             } else if key == "terminal" {
                 out.q_terminal = parse_channel(scan, "quality.terminal")?;
             } else {
-                return Err(ValidationError::new("quality", "unknown quality channel"));
+                return Err(scan.unknown_field("quality"));
             }
             if !object_next(scan, "quality")? {
                 break;
@@ -2211,7 +2107,7 @@ fn parse_verdict(scan: &mut Scanner, out: &mut Session) -> Result<(), Validation
                 out.verdict_delivered = parse_u64_field(scan, "verdict.delivered")?;
                 has_delivered = true;
             } else {
-                return Err(ValidationError::new("verdict", "unknown verdict field"));
+                return Err(scan.unknown_field("verdict"));
             }
             if !object_next(scan, "verdict")? {
                 break;
@@ -2334,7 +2230,7 @@ fn parse_stop(scan: &mut Scanner) -> Result<(StopState, bool), ValidationError> 
                 out.open_mappings = parse_u64_field(scan, "stop.open_mappings")?;
                 has_open = true;
             } else {
-                return Err(ValidationError::new("stop", "unknown stop field"));
+                return Err(scan.unknown_field("stop"));
             }
             if !object_next(scan, "stop")? {
                 break;
@@ -2370,95 +2266,30 @@ fn parse_stop(scan: &mut Scanner) -> Result<(StopState, bool), ValidationError> 
     Ok((out, has_checkpoint_failures))
 }
 
-/// Sources that are gone, and how a refusal names them.
-const REMOVED_SOURCES: [(&str, &str); 5] = [
-    ("heap-dmabuf-objects", "source shared-buffers"),
-    ("ghcb-exceptions", "source host-interfaces"),
-    ("tdx-conversions", "source host-interfaces"),
-    ("tdx-ve-metadata", "source host-interfaces"),
-    ("vmbus-channels", "source host-interfaces"),
-];
-
-/// The version and the removed source of a session, as far as it reads.
-#[derive(Default)]
-struct RemovedSource {
-    version: String,
-    source: Option<&'static str>,
-}
-
-impl RemovedSource {
-    /// Read the object at `at`: the session, its product, its exposure or a source.
-    fn read(&mut self, scan: &mut Scanner, at: &str) -> Result<(), ValidationError> {
-        scan.begin_object(at)?;
-        let mut more = !object_is_empty(scan, at)?;
-        while more {
-            scan.skip_ws();
-            let key = scan.parse_string(at)?;
-            expect_colon(scan, at)?;
-            match (at, key.as_str()) {
-                ("session", "journal") if scan.peek(at)? == b'{' => {
-                    self.source = Some("conversion journal");
-                    scan.skip_value(at)?;
-                }
-                ("session", "product" | "exposure") => self.read(scan, &key)?,
-                ("product", "version") => self.version = scan.parse_string(at)?,
-                ("exposure", "sources") => {
-                    scan.begin_array(at)?;
-                    let mut more = !array_is_empty(scan, at)?;
-                    while more {
-                        self.read(scan, "source")?;
-                        more = array_next(scan, at)?;
-                    }
-                    scan.end_array(at)?;
-                }
-                ("source", "source_id") => {
-                    let id = scan.parse_string(at)?;
-                    let gone = REMOVED_SOURCES.iter().find(|(old, _)| *old == id);
-                    self.source = self.source.or(gone.map(|(_, name)| *name));
-                }
-                _ => scan.skip_value(at)?,
-            }
-            more = object_next(scan, at)?;
+/// The program that a session names, as far as the file reads.
+fn maker(data: &[u8]) -> Option<String> {
+    let mut scan = Scanner::new(data);
+    scan.skip_ws();
+    scan.begin_object("session").ok()?;
+    while scan.peek("session").ok()? != b'}' {
+        scan.skip_ws();
+        let key = scan.parse_string("session").ok()?;
+        expect_colon(&mut scan, "session").ok()?;
+        if key == "product" {
+            let mut product = Session::default();
+            // The version may stand before a field that is not known.
+            let _ = parse_product(&mut scan, &mut product);
+            return Some(product.product_version);
         }
-        scan.end_object(at)
+        scan.skip_value("session").ok()?;
+        object_next(&mut scan, "session").ok()?;
     }
-
-    /// Why this session is refused, when a removed source is in it.
-    fn refusal(&self) -> Option<ValidationError> {
-        let source = self.source?;
-        let version = self.version.trim_start_matches("memveil-");
-        let plain = |b: u8| b.is_ascii_alphanumeric() || b".+-".contains(&b);
-        let known = (1..=64).contains(&version.len())
-            && version.starts_with(|c: char| c.is_ascii_digit())
-            && version.bytes().all(plain);
-        let (by, with) = if known {
-            (format!("MemVeil {version}"), format!("MemVeil {version}"))
-        } else {
-            (
-                "an earlier MemVeil".into(),
-                "the MemVeil that made it".into(),
-            )
-        };
-        Some(ValidationError::new(
-            REMOVED_SOURCE,
-            format!(
-                "recorded by {by} with the {source}, \
-                 which this version no longer has: read it with {with}"
-            ),
-        ))
-    }
+    None
 }
 
 /// Parse and validate one session.json document.
 pub fn parse_session(data: &[u8]) -> Result<Session, ValidationError> {
-    parse_known_session(data).map_err(|error| {
-        let mut removed = RemovedSource::default();
-        let mut scan = Scanner::new(data);
-        scan.skip_ws();
-        // A file that ends early still names what came before.
-        let _ = removed.read(&mut scan, "session");
-        removed.refusal().unwrap_or(error)
-    })
+    parse_known_session(data).map_err(|error| error.made_by(&maker(data).unwrap_or_default()))
 }
 
 fn parse_known_session(data: &[u8]) -> Result<Session, ValidationError> {
@@ -2466,7 +2297,6 @@ fn parse_known_session(data: &[u8]) -> Result<Session, ValidationError> {
     scan.skip_ws();
     scan.begin_object("session")?;
     let mut out = Session::default();
-    let mut out_version = String::new();
     let mut has_version = false;
     let mut has_session = false;
     let mut has_boot = false;
@@ -2492,17 +2322,9 @@ fn parse_known_session(data: &[u8]) -> Result<Session, ValidationError> {
                     return Err(ValidationError::new("schema_version", "duplicate"));
                 }
                 let v = scan.parse_string("session")?;
-                if !ACCEPTED_SESSION_VERSIONS.contains(&v.as_str()) {
-                    let why = if v == READ_BY_060 {
-                        RECORDED_BY_060
-                    } else if EARLIER_SESSION_VERSIONS.contains(&v.as_str()) {
-                        RECORDED_EARLIER
-                    } else {
-                        "unsupported version"
-                    };
-                    return Err(ValidationError::new("schema_version", why));
+                if v != FORMAT_VERSION {
+                    return Err(ValidationError::new("schema_version", OTHER_FORMAT));
                 }
-                out_version = v;
                 has_version = true;
             } else if key == "session_id" {
                 if has_session {
@@ -2549,15 +2371,12 @@ fn parse_known_session(data: &[u8]) -> Result<Session, ValidationError> {
                 out.has_filter_device = c.has_filter_device;
                 out.filter_device = c.filter_device;
                 out.filter_matched = c.filter_matched;
-                out.filter_matched_key = c.filter_matched_key;
                 out.finalized = c.finalized;
                 out.checkpoint_generation = c.checkpoint_generation;
                 out.has_checkpoint_generation = c.has_checkpoint_generation;
                 has_integrity = c.has_integrity;
                 out.integrity = c.integrity;
-                out.has_commitment = c.has_commitment;
                 out.commitment = c.commitment;
-                out.copy_capability_binding = c.copy_capability_binding;
                 out.has_end_reason = c.has_end_reason;
                 out.end_reason = c.end_reason;
                 has_capture = true;
@@ -2607,10 +2426,10 @@ fn parse_known_session(data: &[u8]) -> Result<Session, ValidationError> {
                 if out.has_exposure {
                     return Err(ValidationError::new("exposure", "duplicate"));
                 }
-                out.exposure = parse_exposure(&mut scan, &mut out.old_ids)?;
+                out.exposure = parse_exposure(&mut scan)?;
                 out.has_exposure = true;
             } else {
-                return Err(ValidationError::new("session", "unknown session field"));
+                return Err(scan.unknown_field("session"));
             }
             if !object_next(&mut scan, "session")? {
                 break;
@@ -2641,7 +2460,7 @@ fn parse_known_session(data: &[u8]) -> Result<Session, ValidationError> {
     if !has_integrity {
         return Err(ValidationError::new("capture.integrity", "missing"));
     }
-    if !out.has_commitment {
+    if out.commitment.is_empty() {
         return Err(ValidationError::new(
             "capture.commitment",
             COMMITMENT_MISSING,
@@ -2660,21 +2479,6 @@ fn parse_known_session(data: &[u8]) -> Result<Session, ValidationError> {
             KEY_MISSING,
         ));
     }
-    let marked = out_version == SESSION_SCHEMA_VERSION_WORKLOAD;
-    if marked != out.workload_boundary.is_some()
-        || marked != (out.commitment.version == WORKLOAD_COMMITMENT_VERSION)
-    {
-        return Err(ValidationError::new(
-            "workload_boundary",
-            "requires schema 0.3.4 and commitment v4",
-        ));
-    }
-    if out.copy_capability_binding && !marked {
-        return Err(ValidationError::new(
-            "capture.copy_capability_binding",
-            "requires workload commitment v4",
-        ));
-    }
     if let Some(boundary) = &out.workload_boundary {
         if !out.finalized {
             return Err(ValidationError::new(
@@ -2684,32 +2488,12 @@ fn parse_known_session(data: &[u8]) -> Result<Session, ValidationError> {
         }
         boundary.validate(out.window_start_ns, out.window_end_ns)?;
     }
-    if marked {
-        if out.integrity.has_exposure_fact && !out.has_exposure {
-            return Err(ValidationError::new(
-                "exposure",
-                "exposure records require a coverage catalog",
-            ));
-        }
-        if out.filter_matched_key && out.has_exposure {
-            return Err(ValidationError::new(
-                "filters",
-                "exposure admits no nameless filter",
-            ));
-        }
-    } else if (out_version == SESSION_SCHEMA_VERSION_EXPOSURE) != out.has_exposure {
-        return Err(ValidationError::new("exposure", "requires schema 0.3.2"));
-    }
-    if out.integrity.has_exposure_fact && !out.has_exposure {
+    if out.integrity.kinds[integrity_kind_index("exposure_fact").unwrap_or(0)] != 0
+        && !out.has_exposure
+    {
         return Err(ValidationError::new(
             "capture.integrity.kinds",
             "exposure facts require an exposure block",
-        ));
-    }
-    if out.filter_matched_key && out_version != SESSION_SCHEMA_VERSION && !marked {
-        return Err(ValidationError::new(
-            "filters.matched",
-            "needs schema 0.1.7",
         ));
     }
     if out.has_checkpoint_generation
@@ -2766,8 +2550,9 @@ mod tests {
         parse_session(text.as_bytes())
     }
 
+    /// The refusal of the parser itself, before it names a program.
     fn err_of(text: &str) -> (String, String) {
-        let err = parse(text).unwrap_err();
+        let err = parse_known_session(text.as_bytes()).unwrap_err();
         (err.what, err.message)
     }
 
@@ -2797,48 +2582,34 @@ mod tests {
     }
 
     #[test]
-    fn kinds_fact_key_needs_an_exposure_block() {
-        // Without an exposure block the exposure_fact kinds key
-        // refuses even at zero; with one an explicit zero parses.
-        let with_key = SEALED.replacen(
-            "\"counter_snapshot\": \"0\"",
-            "\"counter_snapshot\": \"0\", \"exposure_fact\": \"0\"",
+    fn facts_need_an_exposure_block() {
+        let with_fact = SEALED.replacen("\"exposure_fact\": \"0\"", "\"exposure_fact\": \"1\"", 1);
+        let line = "\"line_count\": \"";
+        let at = with_fact.find(line).expect("count") + line.len();
+        let end = at + with_fact[at..].find('"').expect("closes");
+        let more = with_fact[at..end].parse::<u64>().expect("number") + 1;
+        let with_fact = format!("{}{more}{}", &with_fact[..at], &with_fact[end..]);
+        let last = with_fact.replacen(
+            &format!("\"last_seq\": \"{}\"", more - 2),
+            &format!("\"last_seq\": \"{}\"", more - 1),
             1,
         );
         assert_eq!(
-            err_of(&with_key),
+            err_of(&last),
             (
                 "capture.integrity.kinds".to_string(),
                 "exposure facts require an exposure block".to_string()
             )
         );
-        let explicit = EXPOSURE_030.replacen(
-            "\"counter_snapshot\": \"0\"",
-            "\"counter_snapshot\": \"0\", \"exposure_fact\": \"0\"",
-            1,
-        );
-        assert_ne!(explicit, EXPOSURE_030);
-        parse(&explicit).expect("explicit zero parses");
     }
 
     #[test]
-    fn exposure_block_and_version_match() {
-        // The exposure version without the block, and the block on
-        // another version, both refuse: version and block match
-        // exactly.
+    fn an_exposure_block_is_optional() {
         let cut = EXPOSURE_030
             .rfind(",\n  \"exposure\": {")
             .expect("fixture carries the block last");
-        let no_block = format!("{}\n}}\n", &EXPOSURE_030[..cut]);
-        assert_eq!(
-            err_of(&no_block),
-            ("exposure".to_string(), "requires schema 0.3.2".to_string())
-        );
-        let old_version = EXPOSURE_030.replacen("\"0.3.2\"", "\"0.1.7\"", 1);
-        assert_eq!(
-            err_of(&old_version),
-            ("exposure".to_string(), "requires schema 0.3.2".to_string())
-        );
+        let without = format!("{}\n}}\n", &EXPOSURE_030[..cut]);
+        assert!(!parse(&without).expect("parses").has_exposure);
     }
 
     #[test]
@@ -2887,7 +2658,7 @@ mod tests {
         assert!(!s.has_filter_device);
         assert!(s.finalized);
         assert!(!s.has_checkpoint_generation);
-        assert!(s.has_commitment);
+        assert!(!s.commitment.is_empty());
         assert!(s.has_end_reason);
         assert_eq!(s.end_reason, "duration");
         assert_eq!(s.devices.len(), 1);
@@ -2949,10 +2720,7 @@ mod tests {
         // check could fire (this session also lacks a stop block).
         assert_eq!(
             err_of(COMPAT),
-            (
-                "schema_version".to_string(),
-                "unsupported version".to_string()
-            )
+            ("schema_version".to_string(), OTHER_FORMAT.to_string())
         );
     }
 
@@ -2960,14 +2728,14 @@ mod tests {
     fn fixture_sealed_complete_carries_integrity() {
         let s = parse(SEALED).unwrap();
         assert_eq!(s.session_id, "attempts-3-session");
-        assert_eq!(s.integrity.events_bytes, 1041);
+        assert_eq!(s.integrity.events_bytes, 1035);
         assert_eq!(s.integrity.line_count, 3);
         assert!(s.integrity.has_seq);
         assert_eq!(s.integrity.first_seq, 0);
         assert_eq!(s.integrity.last_seq, 2);
         assert_eq!(
             s.integrity.events_sha256,
-            "16dc7130a46898b7742d6489539bc32e431b0b951e4225534c28310e2abf620f"
+            "e4feeb3f98bb77937cf9c3f0be8fc80868e120b28a86ac152102d084da423c8b"
         );
         assert_eq!(s.integrity.kinds[0], 3);
         assert!(s.integrity.kinds[1..].iter().all(|k| *k == 0));
@@ -2989,7 +2757,7 @@ mod tests {
     #[test]
     fn fixture_sealed_partial_matches_complete_bytes() {
         let s = parse(SEALED_PARTIAL).unwrap();
-        assert_eq!(s.integrity.events_bytes, 1041);
+        assert_eq!(s.integrity.events_bytes, 1035);
         assert_eq!(s.integrity.line_count, 3);
         assert_eq!(s.stop.outcome, "partial");
         assert_eq!(s.stop.reason, "fixture predates stop evidence");
@@ -3053,41 +2821,64 @@ mod tests {
     }
 
     #[test]
-    fn session_versions_accept_three_and_refuse_the_rest() {
-        assert_eq!(ACCEPTED_SESSION_VERSIONS, ["0.1.7", "0.3.2", "0.3.4"]);
-        let earlier = EARLIER_SESSION_VERSIONS.map(|version| {
-            let read = version == "0.1.6";
-            (
-                version,
-                if read {
-                    RECORDED_BY_060
-                } else {
-                    RECORDED_EARLIER
-                },
-            )
-        });
-        let unknown =
-            ["0.1.8", "0.3.5", "1.0.0", "1.0.1"].map(|version| (version, "unsupported version"));
-        for (bad, why) in earlier.into_iter().chain(unknown) {
-            let mutated = EV012.replacen(
-                "\"schema_version\": \"0.1.7\"",
-                &format!("\"schema_version\": \"{bad}\""),
-                1,
-            );
-            assert_eq!(
-                err_of(&mutated),
-                ("schema_version".to_string(), why.to_string()),
-                "version {bad} must refuse"
-            );
+    fn another_format_names_the_program_that_reads_it() {
+        let ours = crate::ENGINE_VERSION;
+        let refused = |version: &str, maker: &str| {
+            let text = EV012
+                .replacen("\"0.7\"", &format!("\"{version}\""), 1)
+                .replacen(
+                    "\"version\": \"0.1.0\"",
+                    &format!("\"version\": \"{maker}\""),
+                    1,
+                );
+            parse(&text).unwrap_err().told()
+        };
+        let made = |maker: &str, tail: &str| {
+            format!("made by {maker}, this is {ours}: read it with that version{tail}")
+        };
+        for (version, maker, tail) in [
+            ("0.1.7", "memveil-0.6.1", ""),
+            ("0.3.4", "memveil-0.6.1-dev", ""),
+            ("0.7.1", "memveil-0.7.9", " or a newer one"),
+            ("0.8", "memveil-0.10.0", " or a newer one"),
+        ] {
+            assert_eq!(refused(version, maker), made(maker, tail));
         }
+        // A program that is not named, or this one.
+        for maker in ["other", "memveil-x", "memveil-0.6.1 /etc", ours] {
+            let want = format!("not a recording that {ours} can read");
+            assert_eq!(refused("0.6", maker), want);
+        }
+        // The version is found behind the field that stopped the parser.
+        let field = |maker: &str| {
+            let text = EV012
+                .replacen(
+                    "\"version\": \"0.1.0\"",
+                    &format!("\"version\": \"{maker}\""),
+                    1,
+                )
+                .replacen(
+                    "\"session_id\"",
+                    "\"colour\": {\"a\": 1}, \"session_id\"",
+                    1,
+                );
+            parse(&text).unwrap_err().told()
+        };
+        let maker = "memveil-0.7.9";
+        let want = format!("unknown field colour: {}", made(maker, " or a newer one"));
+        assert_eq!(field(maker), want);
+        assert_eq!(
+            field(ours),
+            "unknown field colour: the file was changed, or MemVeil did not write it"
+        );
     }
 
     #[test]
     fn every_session_needs_its_seal() {
         // Integrity and the commitment sit next to each other.
         let start = SEALED.find("    \"integrity\": {").expect("integrity");
-        let commitment = SEALED.find("    \"commitment\": {").expect("commitment");
-        let end = commitment + SEALED[commitment..].find('}').expect("closed") + 1;
+        let commitment = SEALED.find("    \"commitment\": ").expect("commitment");
+        let end = commitment + SEALED[commitment..].find('\n').expect("closed");
         let unsealed = format!(
             "{}{}",
             SEALED[..start].trim_end().trim_end_matches(','),
@@ -3277,7 +3068,7 @@ mod tests {
         );
         assert_eq!(
             err_of(&unknown),
-            ("capabilities".to_string(), "unknown capability".to_string())
+            ("capabilities".to_string(), "unknown field zzz".to_string())
         );
         let dup = EV012.replace(
             "    \"mapping_lifecycle\": {",
@@ -3313,7 +3104,7 @@ mod tests {
         );
         assert_eq!(
             err_of(&unknown),
-            ("quality".to_string(), "unknown quality channel".to_string())
+            ("quality".to_string(), "unknown field zzz".to_string())
         );
         let dropped = EV012.replace(
             ",\n    \"terminal\": {\n      \"status\": \"complete_for_scope\",\n      \"loss_count\": \"0\",\n      \"scope\": \"authored fixture finalization\",\n      \"reason\": \"Authored fixture: finalized.\"\n    }",
@@ -3335,7 +3126,7 @@ mod tests {
             err_of(&unknown),
             (
                 "quality.correlation.relations".to_string(),
-                "unknown relation class".to_string()
+                "unknown field zzz".to_string()
             )
         );
         let dropped = SPLIT_COPY.replace(
@@ -3402,7 +3193,7 @@ mod tests {
             )),
             (
                 "capture.integrity.kinds".to_string(),
-                "unknown or duplicate kind".to_string()
+                "duplicate kind".to_string()
             )
         );
         assert_eq!(
@@ -3412,7 +3203,7 @@ mod tests {
             )),
             (
                 "capture.integrity.kinds".to_string(),
-                "unknown or duplicate kind".to_string()
+                "unknown field zzz".to_string()
             )
         );
         assert_eq!(
@@ -3420,20 +3211,6 @@ mod tests {
             (
                 "capture.integrity".to_string(),
                 "missing field or mismatched sequence bounds".to_string()
-            )
-        );
-        assert_eq!(
-            err_of(&SEALED.replace("      \"algorithm\": \"sha256\",\n", "")),
-            (
-                "capture.integrity".to_string(),
-                "missing field or mismatched sequence bounds".to_string()
-            )
-        );
-        assert_eq!(
-            err_of(&SEALED.replace("\"algorithm\": \"sha256\"", "\"algorithm\": \"sha512\"")),
-            (
-                "capture.integrity.algorithm".to_string(),
-                "unsupported algorithm".to_string()
             )
         );
         assert_eq!(
@@ -3458,14 +3235,14 @@ mod tests {
             )
         );
         assert_eq!(
-            err_of(&SEALED.replace("\"events_bytes\": \"1041\"", "\"events_bytes\": \"2\"")),
+            err_of(&SEALED.replace("\"events_bytes\": \"1035\"", "\"events_bytes\": \"2\"")),
             (
                 "capture.integrity".to_string(),
                 "invalid sequence bounds or byte count".to_string()
             )
         );
         let upper = SEALED.replace(
-            "16dc7130a46898b7742d6489539bc32e431b0b951e4225534c28310e2abf620f",
+            "e4feeb3f98bb77937cf9c3f0be8fc80868e120b28a86ac152102d084da423c8b",
             "8AE8E11A69F9A51AE5371C6264953D13029D5857D56519B23464C3C46A8438EF",
         );
         assert_eq!(
@@ -3476,7 +3253,7 @@ mod tests {
             )
         );
         let short = SEALED.replace(
-            "16dc7130a46898b7742d6489539bc32e431b0b951e4225534c28310e2abf620f",
+            "e4feeb3f98bb77937cf9c3f0be8fc80868e120b28a86ac152102d084da423c8b",
             "8ae8e11a",
         );
         assert_eq!(
@@ -3580,20 +3357,6 @@ mod tests {
 
     #[test]
     fn filters_matched_tracks_selector_outcome() {
-        let matched = EV012.replace("\"device\": null", "\"device\": \"dev-9\"");
-        let s = parse(&matched).unwrap();
-        assert!(s.has_filter_device);
-        assert_eq!(s.filter_device, "dev-9");
-        assert!(s.filter_matched);
-        // Only an ordinary session can lack the name.
-        let exposure = EXPOSURE_030.replace("\"device\": null", "\"matched\": false");
-        assert_eq!(
-            err_of(&exposure),
-            (
-                "filters.matched".to_string(),
-                "needs schema 0.1.7".to_string()
-            )
-        );
         let unmatched = EV012.replace("\"device\": null", "\"matched\": false");
         let s = parse(&unmatched).unwrap();
         assert!(s.has_filter_device);
@@ -3604,7 +3367,6 @@ mod tests {
         assert!(s.has_filter_device);
         assert!(s.filter_device.is_empty());
         assert!(s.filter_matched);
-        assert!(s.filter_matched_key);
         let redundant = EV012.replace(
             "\"device\": null",
             "\"device\": \"dev-9\", \"matched\": true",
@@ -3612,7 +3374,6 @@ mod tests {
         let s = parse(&redundant).unwrap();
         assert!(s.has_filter_device);
         assert_eq!(s.filter_device, "dev-9");
-        assert!(s.filter_matched_key);
         assert_eq!(
             err_of(&EV012.replace(
                 "\"device\": null",
@@ -3697,7 +3458,12 @@ mod tests {
             ("adv-depth-64", 0, "event", "expected byte 123"),
             ("adv-depth-65", 0, "event", "expected byte 123"),
             ("adv-nul", 0, "data", "control in string"),
-            ("adv-unknown-field", 0, "event", "unknown event field"),
+            (
+                "adv-unknown-field",
+                0,
+                "event",
+                "unknown field future_field",
+            ),
             ("badkind", 0, "kind", "unknown event kind"),
             ("corrupt-tail", 2, "event", "want : in event"),
             ("f3-span-sync", 1, "sync_request", "span overflows"),
@@ -3705,7 +3471,12 @@ mod tests {
             ("open-checkpoint", 3, "source", "unexpected end of input"),
             ("size-ok", 0, "event", "expected byte 123"),
             ("size-over", 0, "event", "expected byte 123"),
-            ("unsanitized-error", 0, "event", "unknown event field"),
+            (
+                "unsanitized-error",
+                0,
+                "event",
+                "unknown field with a name that cannot be shown",
+            ),
             // Bare integer failures: one fixture
             // per message class through map_result.return_code.
             ("adv-int-bad", 0, "integer", "bad integer"),
@@ -3719,14 +3490,18 @@ mod tests {
             ("adv-int-overflow", 0, 35),
         ];
         let session_rejects: &[(&str, &str, &str)] = &[
-            ("compat-major", "schema_version", "unsupported version"),
+            ("compat-major", "schema_version", OTHER_FORMAT),
             ("baseline-after-window", "window", "baseline after start"),
             (
                 "f2-contradictory-provenance",
                 "synthetic",
                 "contradicts capture mode",
             ),
-            ("unsanitized-session", "session", "unknown session field"),
+            (
+                "unsanitized-session",
+                "session",
+                "unknown field with a name that cannot be shown",
+            ),
         ];
         let mut entries: Vec<PathBuf> = std::fs::read_dir(&root)
             .unwrap()
@@ -3736,10 +3511,14 @@ mod tests {
         assert!(!entries.is_empty());
         for dir in entries {
             let name = dir.file_name().unwrap().to_str().unwrap().to_string();
+            // A real recording of 0.2.0, kept to be refused.
+            if name == "exposure-030-live-a" {
+                continue;
+            }
             let session_path = dir.join("session.json");
             if session_path.exists() {
                 let bytes = std::fs::read(&session_path).unwrap();
-                let verdict = parse_session(&bytes);
+                let verdict = parse_known_session(&bytes);
                 match session_rejects.iter().find(|r| r.0 == name) {
                     Some(pin) => {
                         let err = verdict.unwrap_err();
@@ -3803,7 +3582,7 @@ mod tests {
                 "\"session_id\": \"ev012-session\",",
                 "\"session_id\": \"ev012-session\",\n  \"zzz\": 1,"
             )),
-            ("session".to_string(), "unknown session field".to_string())
+            ("session".to_string(), "unknown field zzz".to_string())
         );
         assert_eq!(
             err_of("{}"),

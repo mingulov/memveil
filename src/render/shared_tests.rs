@@ -3,7 +3,6 @@ use super::*;
 use crate::capture::block_facts;
 use crate::model::exposure::{BLOCK_SCANNER, BaselineSample, CoverageSource, ExposureFact};
 use crate::model::fingerprint::GuestFacts;
-use crate::model::integrity::Commitment;
 use crate::model::metric::Metric;
 use crate::model::session::{EvidenceItem, SessionExposure};
 use crate::model::sharing::{COMPARED, COMPLETE, CROSSCHECK_REASONS, INCOMPLETE_REASONS};
@@ -195,11 +194,6 @@ fn snp() -> Pair {
             source: "kernel.release".into(),
             interpretation: "7.0.0-1021-aws".into(),
         }],
-        has_commitment: true,
-        commitment: Commitment {
-            version: "4".into(),
-            ..Commitment::default()
-        },
         has_exposure: true,
         exposure: exposure.clone(),
         workload_boundary: Some(boundary()),

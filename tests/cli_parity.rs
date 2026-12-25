@@ -66,6 +66,11 @@ fn maximal_capture_dir(tag: &str) -> PathBuf {
     out.push_str(&entries.join(",\n"));
     out.push('\n');
     out.push_str(&session[close..]);
+    // The seal covers the catalog.
+    let mut session = memveil::model::session::parse_session(out.as_bytes()).expect("parses");
+    let sealed = memveil::model::encode::canonical_commitment(&session).expect("canonical");
+    session.commitment = memveil::platform::hash::sha256_hex(sealed.as_bytes());
+    let out = memveil::model::encode::encode_session(&session).expect("encodes");
     std::fs::write(tmp.join("session.json"), out).expect("write session");
     tmp
 }
@@ -260,7 +265,7 @@ fn report_checkpoint_recovery_exits() {
     assert!(demand.stdout.is_empty());
     assert_eq!(
         demand.stderr,
-        b"memveil report: cannot read capture: no final session; verified checkpoint prefix 1041 bytes; use --allow-partial to recover\n"
+        b"memveil report: cannot read capture: no final session; verified checkpoint prefix 1035 bytes; use --allow-partial to recover\n"
     );
     // With the flag the recovery renders and exits 4.
     let out = run_report(&bin(), &["--allow-partial"], &dir);
@@ -268,14 +273,14 @@ fn report_checkpoint_recovery_exits() {
     assert!(out.stderr.is_empty());
     assert!(out.stdout.ends_with(b"\n"));
     assert!(
-        String::from_utf8_lossy(&out.stdout).contains("checkpoint_prefix (verified bytes=1041")
+        String::from_utf8_lossy(&out.stdout).contains("checkpoint_prefix (verified bytes=1035")
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn report_checkpoint_recovery_json_counts_the_prefix_only() {
-    // The fixture holds 3 events in 1041 bytes and 200 bytes after them.
+    // The fixture holds 3 events in 1035 bytes and 198 bytes after them.
     let dir = checkpoint_capture_dir("json");
     for extra in [
         &["--allow-partial"][..],
@@ -287,8 +292,8 @@ fn report_checkpoint_recovery_json_counts_the_prefix_only() {
         assert_eq!(out.status.code(), Some(4));
         let text = String::from_utf8_lossy(&out.stdout);
         assert!(text.contains(concat!(
-            r#""integrity": {"status": "checkpoint_prefix", "verified_bytes": "1041", "#,
-            r#""verified_events": "3", "unverified_bytes": "200", "commitment": "verified"}"#,
+            r#""integrity": {"status": "checkpoint_prefix", "verified_bytes": "1035", "#,
+            r#""verified_events": "3", "unverified_bytes": "198", "commitment": "verified"}"#,
         )));
         assert!(text.contains(r#""name": "partial_unknown_loss""#));
         assert!(text.contains(r#"{"name": "bounce_attempts", "value": "3","#));

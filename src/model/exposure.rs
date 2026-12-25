@@ -13,9 +13,6 @@
 //! The module declares no parent items and takes no live input;
 //! parsing and transport stay with the owning reader and writer.
 
-/// Event contract version carrying exposure records.
-pub const EXPOSURE_EVENT_VERSION: &str = "0.3.0";
-
 /// Visited entries per scan: the largest admitted scan (the
 /// direct-map traversal visited cap); smaller scans use small
 /// fractions, and corrupt huge values still refuse.
@@ -850,7 +847,6 @@ mod tests {
 
     #[test]
     fn versions_and_bounds_match_contract() {
-        assert_eq!(EXPOSURE_EVENT_VERSION, "0.3.0");
         assert_eq!(MAX_VISITED, 4_294_967_296);
         assert_eq!(MAX_RETURNED, 4_294_967_296);
         assert_eq!(

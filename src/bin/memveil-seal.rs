@@ -2,7 +2,7 @@
 //! Test-only sealer: the metadata commitment digest of an edited session.
 //!
 //! Reads one session document on standard input and prints the digest that
-//! its `capture.commitment.sealed_sha256` must have. The document must
+//! its `capture.commitment` must have. The document must
 //! already carry a commitment block with the wanted version; the digest in
 //! it is ignored. The bytes come from the same function that the recorder
 //! and the reader use, so test scripts need no copy of it. This target is

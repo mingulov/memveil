@@ -268,7 +268,10 @@ impl CaptureReader {
                 return Err(ReadError {
                     code: READ_PARSE,
                     line_no: lineno,
-                    message: format!("line {lineno}: {}", e.told()),
+                    message: format!(
+                        "line {lineno}: {}",
+                        e.made_by(&self.session.product_version).told()
+                    ),
                 });
             }
         };
@@ -513,20 +516,11 @@ impl CaptureReader {
                 message: format!("line {lineno}: ts after"),
             });
         }
-        // Every line of an exposure session has the exposure version.
-        if self.session.has_exposure && !ev.exposure_version {
+        if ev.has_fact && !self.session.has_exposure {
             return Err(ReadError {
                 code: READ_INVALID,
                 line_no: lineno,
-                message: format!("line {lineno}: event/session schema mode mismatch"),
-            });
-        }
-        // Exposure-version lines need the exposure envelope.
-        if ev.exposure_version && !self.session.has_exposure {
-            return Err(ReadError {
-                code: READ_INVALID,
-                line_no: lineno,
-                message: format!("line {lineno}: exposure line without exposure session"),
+                message: format!("line {lineno}: exposure fact without an exposure block"),
             });
         }
         self.check_identities(ev, lineno)?;
@@ -761,30 +755,25 @@ impl CaptureReader {
                 message: "capture integrity: events_sha256 mismatch".to_string(),
             });
         }
-        if self.session.has_commitment {
-            // The writer and the verifier share the canonical
-            // bytes: any committed-metadata change with fixed
-            // event bytes fails here, for ordinary and mixed
-            // captures alike.
-            let canonical = match canonical_commitment(&self.session) {
-                Ok(canonical) => canonical,
-                Err(e) => {
-                    return Err(ReadError {
-                        code: READ_INVALID,
-                        line_no: 0,
-                        message: format!("capture commitment: {e}"),
-                    });
-                }
-            };
-            if sha256_hex(canonical.as_bytes()) != self.session.commitment.sealed_sha256 {
+        // The writer and the verifier share these bytes.
+        let canonical = match canonical_commitment(&self.session) {
+            Ok(canonical) => canonical,
+            Err(e) => {
                 return Err(ReadError {
                     code: READ_INVALID,
                     line_no: 0,
-                    message: "capture integrity: commitment mismatch".to_string(),
+                    message: format!("capture commitment: {e}"),
                 });
             }
-            self.commitment_verified = true;
+        };
+        if sha256_hex(canonical.as_bytes()) != self.session.commitment {
+            return Err(ReadError {
+                code: READ_INVALID,
+                line_no: 0,
+                message: "capture integrity: commitment mismatch".to_string(),
+            });
         }
+        self.commitment_verified = true;
         let copy_ok = self.class_expected(&self.session.q_corr_copy.status.clone());
         for i in 0..self.ref_copy_ids.len() {
             if !self.maps.contains(&self.ref_copy_ids[i]) {
@@ -1198,7 +1187,7 @@ mod tests {
         CaptureReader, READ_INVALID, READ_IO, READ_PARSE, READ_TOO_BIG, ReaderLimits,
         default_limits, read_capture, read_remedy,
     };
-    use crate::model::encode::{canonical_commitment, encode_session, session_schema_version};
+    use crate::model::encode::{canonical_commitment, encode_session};
     use crate::model::event::{Event, parse_event};
     use crate::model::session::parse_session;
     use crate::platform::hash::sha256_hex;
@@ -1429,7 +1418,7 @@ mod tests {
         let err = drain(&mut r).unwrap_err();
         assert_eq!(
             err.message,
-            "line 1: ScanError(offset=271, message=invalid utf-8 in string)"
+            "line 1: ScanError(offset=269, message=invalid utf-8 in string)"
         );
     }
 
@@ -1587,6 +1576,7 @@ mod tests {
         r.session.integrity.events_sha256 = sha256_hex(b"");
         r.session.q_corr_copy.status = "unavailable".to_string();
         r.session.q_corr_sync.status = "unavailable".to_string();
+        sealed_again(&mut r.session);
         r.note_copy_ref("lc-9", 8);
         r.note_sync_ref("lc-10", 9);
         r.finish_checks().expect("excused");
@@ -1693,6 +1683,7 @@ mod tests {
     fn reader_ref_dedup() {
         let mut r = CaptureReader::new();
         r.session.integrity.events_sha256 = sha256_hex(b"");
+        sealed_again(&mut r.session);
         r.note_copy_ref("m1", 5);
         r.note_copy_ref("m1", 7);
         r.note_sync_ref("m1", 9);
@@ -1843,7 +1834,7 @@ mod tests {
         let err = parse_event(line.as_bytes()).unwrap_err();
         let msg = err.to_string();
         assert!(!msg.contains("dummy_pin_0000"));
-        assert!(msg.contains("unknown event field"));
+        assert!(msg.contains("unknown field with a name that cannot be shown"));
         assert!(!msg.as_bytes().contains(&0x1B));
         let mut reader =
             read_capture(&fixture("unsanitized-error"), false, default_limits()).expect("open");
@@ -2069,11 +2060,11 @@ mod tests {
         let mut e = base.clone();
         e.integrity.line_count = lines.len() as u64 + 1;
         e.integrity.last_seq = lines.len() as u64;
-        e.integrity.kinds[8] = 1;
+        e.integrity.kinds[7] = 1;
         edits.push(("line_count", e));
         let mut e = base.clone();
         e.integrity.kinds[0] -= 1;
-        e.integrity.kinds[8] = 1;
+        e.integrity.kinds[7] = 1;
         edits.push(("kinds", e));
         let mut e = base.clone();
         e.integrity.events_sha256 = "0".repeat(64);
@@ -2110,27 +2101,25 @@ mod tests {
                        the file was changed, or MemVeil did not write it";
         let in_session = format!("session.json: {refusal}");
         let in_checkpoint = format!("checkpoint.json: {refusal}");
-        for (version, dir) in [
-            ("0.1.7", "tests/fixtures/reader/sealed-complete"),
-            ("0.3.2", "tests/fixtures/ordinary-dma-synthetic"),
-            ("0.3.4", "tests/fixtures/copy-recordings/baseline"),
+        for (sort, dir) in [
+            ("ordinary", "tests/fixtures/reader/sealed-complete"),
+            ("exposure", "tests/fixtures/ordinary-dma-synthetic"),
+            ("workload", "tests/fixtures/copy-recordings/baseline"),
         ] {
             let source = repo_root().join(dir);
             let read = |name: &str| std::fs::read(source.join(name)).expect("fixture read");
             let raw = read("events.ndjson");
             let sealed = String::from_utf8(read("session.json")).expect("utf8");
-            assert_eq!(
-                parse_session(sealed.as_bytes()).map(|s| session_schema_version(&s)),
-                Ok(version)
-            );
             let tmp = sealed_case(sealed.as_bytes(), &raw);
             let mut whole = read_capture(tmp.as_str(), false, default_limits()).expect("opens");
             drain(&mut whole).expect("control reads");
-            assert!(whole.commitment_verified, "{version}");
+            assert!(whole.commitment_verified, "{sort}");
 
-            // Take out the block and one comma beside it.
+            // Take out the digest and one comma beside it.
             let key = sealed.find("\"commitment\"").expect("commitment");
-            let end = key + sealed[key..].find('}').expect("closes") + 1;
+            let colon = key + sealed[key..].find(':').expect("colon");
+            let open = colon + sealed[colon..].find('"').expect("opens") + 1;
+            let end = open + sealed[open..].find('"').expect("closes") + 1;
             let (head, tail) = (sealed[..key].trim_end(), sealed[end..].trim_start());
             let bare = match (head.strip_suffix(','), tail.strip_prefix(',')) {
                 (Some(head), _) => format!("{head}{tail}"),
@@ -2143,7 +2132,7 @@ mod tests {
                 expect_message(tmp.as_str(), allow, limits, READ_PARSE, 0, &in_session);
             }
             // A checkpoint of the same kind is refused with the same words.
-            if version != "0.3.4" {
+            if sort != "workload" {
                 let tmp = TestDir::create("memveil-ckpt").expect("mkdtemp");
                 let open = bare.as_bytes();
                 std::fs::write(tmp.path().join("checkpoint.json"), open).expect("checkpoint");
@@ -2180,7 +2169,7 @@ mod tests {
     /// Encode an edited session under a commitment over the edit.
     fn sealed_again(session: &mut crate::model::session::Session) -> String {
         let bytes = canonical_commitment(session).expect("canonical");
-        session.commitment.sealed_sha256 = sha256_hex(bytes.as_bytes());
+        session.commitment = sha256_hex(bytes.as_bytes());
         encode_session(session).expect("encode")
     }
 
@@ -2353,8 +2342,8 @@ mod tests {
             }
             let mut encoded = sealed_again(&mut session);
             if mutation == "unknown-version" {
-                encoded = encoded.replacen("\"0.1.7\"", "\"0.1.8\"", 1);
-                assert!(encoded.contains("\"0.1.8\""));
+                encoded = encoded.replacen("\"0.7\"", "\"0.8\"", 1);
+                assert!(encoded.contains("\"0.8\""));
             }
             if mutation == "literal" {
                 raw = replace_first(&raw, b"4096", b"4097");
@@ -2778,7 +2767,7 @@ mod tests {
         for bare in [
             "session.json: ValidationError(what=x, message=y)",
             "line 1: ValidationError(what=x, message=y)",
-            "no final session; verified checkpoint prefix 1041 bytes; use --allow-partial to recover",
+            "no final session; verified checkpoint prefix 1035 bytes; use --allow-partial to recover",
             "events.ndjson: input is not a regular file",
             "events.ndjson: cannot open",
             "capture directory does not exist, friend",

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! A recording of a source that is gone is refused in one line that names the
-//! version that recorded it.
+//! A recording of another format is refused in one line that names the program
+//! that made it.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -52,59 +52,46 @@ fn edited(edits: &[(&str, &str)]) -> String {
 }
 
 const VERSION: &str = "\"version\": \"0.1.0\"";
+const OURS: &str = concat!("memveil-", env!("CARGO_PKG_VERSION"));
+
+fn made_by(maker: &str, tail: &str) -> String {
+    format!("made by {maker}, this is {OURS}: read it with that version{tail}")
+}
 
 #[test]
-fn a_conversion_journal_names_its_version() {
-    let head = "\"schema_version\": \"0.3.2\",";
-    let why = "recorded by MemVeil 0.6.1 with the conversion journal, \
-               which this version no longer has: read it with MemVeil 0.6.1";
+fn an_earlier_recording_names_its_program() {
     let made = (VERSION, "\"version\": \"memveil-0.6.1\"");
-    // Alone, and with other sources.
-    for schema in ["0.2.0", "0.3.3"] {
-        let new = format!("\"schema_version\": \"{schema}\", \"journal\": {{\"epoch\": \"1\"}},");
-        refused(
-            &format!("journal-{schema}"),
-            &edited(&[made, (head, &new)]),
-            why,
-        );
+    for format in ["0.1.7", "0.2.0", "0.3.2", "0.3.3", "0.3.4"] {
+        let old = format!("\"schema_version\": \"{format}\"");
+        let session = edited(&[made, ("\"schema_version\": \"0.7\"", &old)]);
+        refused(format, &session, &made_by("memveil-0.6.1", ""));
     }
+    // A real one of 0.2.0.
+    let real = root("tests/fixtures/reader/exposure-030-live-a/session.json");
+    let real = std::fs::read_to_string(real).expect("recording");
+    refused("real", &real, &made_by("memveil-0.2.0", ""));
 }
 
 #[test]
-fn a_shared_buffers_recording_names_its_version() {
+fn a_later_recording_names_its_program_and_the_field() {
     let edits = [
-        (VERSION, "\"version\": \"memveil-0.6.0\""),
-        ("\"sharing-census\"", "\"heap-dmabuf-objects\""),
+        (VERSION, "\"version\": \"memveil-0.7.99\""),
+        ("\"sample_id\":", "\"colour\":"),
     ];
-    let why = "recorded by MemVeil 0.6.0 with the source shared-buffers, \
-               which this version no longer has: read it with MemVeil 0.6.0";
-    refused("buffers", &edited(&edits), why);
+    let why = made_by("memveil-0.7.99", " or a newer one");
+    refused(
+        "field",
+        &edited(&edits),
+        &format!("unknown field colour: {why}"),
+    );
 }
 
 #[test]
-fn a_host_interfaces_recording_names_its_version() {
-    let why = "recorded by MemVeil 0.6.1 with the source host-interfaces, \
-               which this version no longer has: read it with MemVeil 0.6.1";
-    for source in [
-        "ghcb-exceptions",
-        "tdx-conversions",
-        "tdx-ve-metadata",
-        "vmbus-channels",
-    ] {
-        let new = format!("\"{source}\"");
-        let made = (VERSION, "\"version\": \"memveil-0.6.1\"");
-        let session = edited(&[made, ("\"sharing-census\"", &new)]);
-        refused(source, &session, why);
-    }
-}
-
-#[test]
-fn a_version_that_is_none_is_not_repeated() {
+fn a_program_that_is_none_is_not_repeated() {
     let edits = [
         (VERSION, "\"version\": \"/secret path\""),
-        ("\"sharing-census\"", "\"vmbus-channels\""),
+        ("\"schema_version\": \"0.7\"", "\"schema_version\": \"9\""),
     ];
-    let why = "recorded by an earlier MemVeil with the source host-interfaces, \
-               which this version no longer has: read it with the MemVeil that made it";
-    refused("no-version", &edited(&edits), why);
+    let why = format!("not a recording that {OURS} can read");
+    refused("no-version", &edited(&edits), &why);
 }

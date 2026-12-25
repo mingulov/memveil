@@ -2,7 +2,6 @@
 use super::*;
 use crate::model::{
     exposure::{BaselineSample, CoverageSource},
-    integrity::Commitment,
     metric::Metric,
     session::SessionExposure,
 };
@@ -92,11 +91,6 @@ fn site() -> (Report, Session) {
         finalized: true,
         window_start_ns: 1,
         window_end_ns: 100,
-        has_commitment: true,
-        commitment: Commitment {
-            version: "3".into(),
-            ..Commitment::default()
-        },
         has_exposure: true,
         exposure: exposure.clone(),
         ..Session::default()

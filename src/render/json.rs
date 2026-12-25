@@ -10,8 +10,9 @@
 //! empty.
 
 use super::filter::resolve_device_filter;
-use crate::model::report::{OBSERVATION_REPORT_SCHEMA_VERSION, REPORT_SCHEMA_VERSION, Report};
+use crate::model::report::Report;
 use crate::model::session::Channel;
+use crate::model::validate::FORMAT_VERSION;
 use crate::model::validate::format_u64;
 
 fn hex_nibble(v: u8) -> u8 {
@@ -145,17 +146,12 @@ fn text_or_null(text: &str) -> String {
     }
 }
 
-/// Render observations on the 0.4 line, ordinary reports on 0.1.
+/// Render the JSON report.
 pub fn render_json(rep: &Report, device_filter: &str) -> String {
     let filt = resolve_device_filter(&rep.devices, device_filter);
     let observations = rep.has_exposure || !rep.exposure_facts.is_empty();
-    let version = if observations {
-        OBSERVATION_REPORT_SCHEMA_VERSION
-    } else {
-        REPORT_SCHEMA_VERSION
-    };
     let mut out = String::from("{\n");
-    out.push_str(&format!("  \"schema_version\": \"{version}\",\n"));
+    out.push_str(&format!("  \"schema_version\": \"{FORMAT_VERSION}\",\n"));
     out.push_str(&format!(
         "  \"integrity\": {{\"status\": {}, \"verified_bytes\": \"{}\", \"verified_events\": \"{}\"",
         escape_json(&rep.integrity_status),
@@ -481,7 +477,7 @@ mod tests {
     #[test]
     fn json_report_version() {
         let rep = analyze_fixture("tests/fixtures/attempts");
-        assert!(render_json(&rep, "").contains("\"schema_version\": \"0.1.4\""));
+        assert!(render_json(&rep, "").contains("\"schema_version\": \"0.7\""));
     }
 
     #[test]
@@ -579,7 +575,7 @@ mod tests {
         let rep = analyze_fixture("tests/fixtures/reader/context-030-synthetic");
         let out = render_json(&rep, "");
         assert_wellformed(&out);
-        assert!(out.contains("\"schema_version\": \"0.4.0\""));
+        assert!(out.contains("\"schema_version\": \"0.7\""));
         assert!(out.contains("\"observations\":"));
         assert!(out.contains("\"dax-devices\": \"0\""));
         assert!(out.contains("\"mmio-entries\": \"2\""));
@@ -640,7 +636,7 @@ mod tests {
     fn json_summarizes_exposure_without_raw_records() {
         let rep = analyze_fixture("tests/fixtures/reader/exposure-030");
         let out = render_json(&rep, "");
-        assert!(out.contains("\"schema_version\": \"0.4.0\""));
+        assert!(out.contains("\"schema_version\": \"0.7\""));
         assert!(out.contains("\"observations\":"));
         assert!(!out.contains("\"object_token\""));
         assert!(

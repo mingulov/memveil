@@ -341,19 +341,3 @@ fn synthetic_pressure_sweep_is_exact_nonzero() {
     assert_eq!((replayed_attempts, pool_samples), (attempts, 1));
     assert!(replay.integrity_verified && replay.commitment_verified);
 }
-
-#[test]
-fn old_pre_attach_capture_replays_recorded_meanings() {
-    // Backward replay: the recorded 0.3.0 capture keeps its
-    // sweep row under the recorded wire meanings.
-    use memveil::model::session::parse_session;
-    let bytes = std::fs::read("tests/fixtures/reader/exposure-030-live-a/session.json")
-        .expect("fixture reads");
-    let session = parse_session(&bytes).expect("recorded session parses");
-    assert!(session.has_exposure);
-    assert_eq!(session.exposure.sources.len(), 1);
-    let source = &session.exposure.sources[0];
-    assert_eq!(source.source_id, "sharing-census");
-    assert_eq!(source.phase, "pre_attach");
-    assert_eq!(session.exposure.samples.len(), 2);
-}

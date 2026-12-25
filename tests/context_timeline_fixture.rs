@@ -69,7 +69,6 @@ fn ordinary_timeline_fixture_is_synthetic_and_reproducible() {
                 source_backend: "snapshot".into(),
                 source_measurement: "observed".into(),
                 source_correlation: "direct".into(),
-                exposure_version: true,
                 has_fact: true,
                 fact,
                 ..Event::default()
@@ -83,10 +82,8 @@ fn ordinary_timeline_fixture_is_synthetic_and_reproducible() {
         }
     }
     session.integrity = stream.snapshot();
-    session.commitment.version = "3".into();
     let canonical = canonical_commitment(&session).expect("canonical commitment");
-    session.commitment.sealed_sha256 = sha256_hex(canonical.as_bytes());
-    session.has_commitment = true;
+    session.commitment = sha256_hex(canonical.as_bytes());
     let encoded = encode_session(&session).expect("session encodes");
     if std::env::var_os("MEMVEIL_WRITE_SYNTHETIC_CONTEXT_TIMELINE").is_some() {
         std::fs::create_dir_all(&dir).expect("create synthetic fixture");

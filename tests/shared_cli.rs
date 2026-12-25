@@ -157,8 +157,8 @@ fn bad_since_or_output_refuses_before_recording() {
     }
     // An earlier capture that cannot be compared with, whatever the reason.
     let cap = at.join("cap");
-    let fixture =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/reader/exposure-030-live-a");
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/reader/census-pressure-synthetic");
     let damaged = at.join("damaged");
     std::fs::create_dir(&damaged).unwrap();
     std::fs::copy(fixture.join("session.json"), damaged.join("session.json")).unwrap();
@@ -181,7 +181,7 @@ fn bad_since_or_output_refuses_before_recording() {
     }
     // Without the seal over its metadata: lost.
     let bare = at.join("bare");
-    edited(&fixture, &bare, |s| s.has_commitment = false);
+    edited(&fixture, &bare, |s| s.commitment.clear());
     let got = run(&cap, &["--since", bare.to_str().unwrap()]);
     assert_eq!(got.status.code(), Some(2), "{}", err(&got));
     assert!(err(&got).contains(COMMITMENT_MISSING), "{}", err(&got));
@@ -194,20 +194,19 @@ fn bad_since_or_output_refuses_before_recording() {
 
 /// A copy of the real example as an earlier MemVeil recorded it.
 fn older(to: &Path) {
-    let from = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/real-capture");
+    let from =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/reader/exposure-030-live-a");
     std::fs::create_dir(to).unwrap();
-    for (name, new, old) in [
-        ("session.json", "\"0.1.7\"", "\"0.1.6\""),
-        ("events.ndjson", "\"0.1.2\"", "\"0.1.1\""),
-    ] {
-        let text = std::fs::read_to_string(from.join(name)).unwrap();
-        assert!(text.contains(new), "{name}");
-        std::fs::write(to.join(name), text.replace(new, old)).unwrap();
+    for name in ["session.json", "events.ndjson"] {
+        std::fs::copy(from.join(name), to.join(name)).unwrap();
     }
 }
 
-const OLDER: &str =
-    "session.json: recorded by an earlier MemVeil, record it again or read it with MemVeil 0.6.0\n";
+const OLDER: &str = concat!(
+    "session.json: made by memveil-0.2.0, this is memveil-",
+    env!("CARGO_PKG_VERSION"),
+    ": read it with that version\n"
+);
 
 #[test]
 fn since_refuses_an_older_format_before_recording() {
@@ -227,12 +226,15 @@ fn since_refuses_an_older_format_before_recording() {
 }
 
 #[test]
-fn every_reader_says_that_an_older_recording_must_be_made_again() {
+fn every_reader_says_which_program_reads_an_older_recording() {
     let at = dir("older-readers");
     let old = at.join("old");
     older(&old);
     let old = old.to_str().unwrap();
-    let new = concat!(env!("CARGO_MANIFEST_DIR"), "/examples/real-capture");
+    let new = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/reader/sealed-complete"
+    );
     for (args, why) in [
         (&["report", old][..], "report: cannot read capture"),
         (
@@ -263,9 +265,9 @@ fn edited(from: &Path, to: &Path, edit: impl FnOnce(&mut Session)) {
     let text = std::fs::read(from.join("session.json")).unwrap();
     let mut session = parse_session(&text).expect("parses");
     edit(&mut session);
-    if session.has_commitment {
+    if !session.commitment.is_empty() {
         let sealed = canonical_commitment(&session).expect("can be sealed");
-        session.commitment.sealed_sha256 = sha256_hex(sealed.as_bytes());
+        session.commitment = sha256_hex(sealed.as_bytes());
     }
     let text = encode_session(&session).expect("encodes");
     std::fs::write(to.join("session.json"), text).unwrap();

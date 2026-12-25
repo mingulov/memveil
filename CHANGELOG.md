@@ -3,6 +3,11 @@
 
 ## Unreleased
 
+Formats:
+
+- One session, event and report format, `0.7`. The commitment covers the whole
+  session. Another format is refused with the name of the program that made it.
+
 Recording:
 
 - The check for tracefs uses the rights that the program has, not those of the

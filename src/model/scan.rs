@@ -28,7 +28,7 @@
 use super::common::{
     MaybeI64, MaybeString, MaybeU64, parse_maybe_u64, parse_u64_field as token_u64_field,
 };
-use super::validate::{ValidationError, check_opaque_id};
+use super::validate::{UNKNOWN_FIELD, ValidationError, check_opaque_id};
 
 /// Default nesting-depth cap for one document cursor.
 pub(crate) const MAX_DEPTH_DEFAULT: usize = 64;
@@ -74,6 +74,22 @@ impl<'a> Scanner<'a> {
     /// True once the cursor has consumed all input.
     pub(crate) fn at_end(&self) -> bool {
         self.pos >= self.data.len()
+    }
+
+    /// Refuse the key before the cursor, which stands behind its colon.
+    pub(crate) fn unknown_field(&self, what: &str) -> ValidationError {
+        let head = self.data[..self.pos].trim_ascii_end();
+        let head = head.strip_suffix(b":").unwrap_or(head).trim_ascii_end();
+        let head = head.strip_suffix(b"\"").unwrap_or(head);
+        let from = head.iter().rposition(|b| *b == b'"').map_or(0, |at| at + 1);
+        let plain = |b: &u8| b.is_ascii_alphanumeric() || b"_-.".contains(b);
+        let name = &head[from..];
+        let shown = if (1..=64).contains(&name.len()) && name.iter().all(plain) {
+            String::from_utf8_lossy(name).into_owned()
+        } else {
+            "with a name that cannot be shown".into()
+        };
+        ValidationError::new(what, format!("{UNKNOWN_FIELD}{shown}"))
     }
 
     /// Skip JSON whitespace: space, tab, LF, CR.

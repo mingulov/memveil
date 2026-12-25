@@ -19,15 +19,13 @@ fn channel() -> Channel {
 }
 
 fn capture() -> Session {
-    let mut s = Session {
+    Session {
         synthetic: true,
         capture_mode: "synthetic".into(),
         session_id: "controlled-copy".into(),
         window_start_ns: 1,
         window_end_ns: 101,
-        has_commitment: true,
         finalized: true,
-        copy_capability_binding: true,
         cap_copy_bytes: Capability {
             status: "verified".into(),
             hooks: vec!["fentry:swiotlb_bounce".into()],
@@ -54,9 +52,7 @@ fn capture() -> Session {
             }),
         }),
         ..Session::default()
-    };
-    s.commitment.version = "4".into();
-    s
+    }
 }
 
 fn copy(at: u64, direction: &str, bytes: u64) -> Event {
@@ -85,9 +81,13 @@ fn replay(s: &Session, evidence: Verification, rows: &[Event]) -> CopyReadout {
 
 #[test]
 fn recorded_copy_rows_supply_directional_descriptions() {
-    let s = parse_session(include_bytes!("../../examples/lifecycle-copy/session.json")).unwrap();
+    let s = parse_session(include_bytes!(
+        "../../tests/fixtures/lifecycle/mapping-levels/session.json"
+    ))
+    .unwrap();
     let mut r = CopyReplay::new(&s);
-    for line in include_bytes!("../../examples/lifecycle-copy/events.ndjson").split(|b| *b == b'\n')
+    for line in include_bytes!("../../tests/fixtures/lifecycle/mapping-levels/events.ndjson")
+        .split(|b| *b == b'\n')
     {
         if !line.is_empty() {
             r.observe(&parse_event(line).unwrap());
@@ -97,10 +97,10 @@ fn recorded_copy_rows_supply_directional_descriptions() {
     assert_eq!(
         out.capture.retained,
         Some(DirectionalCopies {
-            original_to_bounce_records: 168,
-            bounce_to_original_records: 100,
-            original_to_bounce_bytes: 688_128,
-            bounce_to_original_bytes: 409_600,
+            original_to_bounce_records: 7,
+            bounce_to_original_records: 1,
+            original_to_bounce_bytes: 7168,
+            bounce_to_original_bytes: 1024,
         })
     );
     assert_eq!(out.capture.refusal, Some(CopyRefusal::WindowUnverified));
@@ -173,15 +173,6 @@ fn an_empty_capture_window_is_not_a_measured_zero() {
 }
 
 #[test]
-fn older_v4_copy_metadata_cannot_qualify_the_descriptive_rows() {
-    let mut s = capture();
-    s.copy_capability_binding = false;
-    let r = replay(&s, OK, &[copy(31, "original_to_bounce", 4096)]);
-    assert_eq!(r.capture.retained.unwrap().original_to_bounce_bytes, 4096);
-    assert_eq!(r.capture.refusal, Some(CopyRefusal::CapabilityUnbound));
-}
-
-#[test]
 fn first_run_retains_repeated_copy_work_without_attributing_pool_state_or_enabling_pass() {
     use crate::analysis::first_run::project_copy;
     use crate::model::report::Report;
@@ -221,10 +212,10 @@ fn first_run_retains_repeated_copy_work_without_attributing_pool_state_or_enabli
         Some(CopyRefusal::CoverageIncomplete)
     );
 
-    for (device, matched_key) in [(true, false), (true, true), (false, true)] {
+    for matched in [false, true] {
         let mut filtered = s.clone();
-        filtered.has_filter_device = device;
-        filtered.filter_matched_key = matched_key;
+        filtered.has_filter_device = true;
+        filtered.filter_matched = matched;
         let reverse = copy(16, "bounce_to_original", 1024);
         let counts = replay(&filtered, OK, &[first.clone(), reverse]);
         for row in project_copy(&rep, &filtered, Some(&counts)) {
@@ -237,15 +228,6 @@ fn first_run_retains_repeated_copy_work_without_attributing_pool_state_or_enabli
     assert_eq!(
         project_copy(&rep, &s, Some(&one))[0].observations[1].1,
         40 * 1024
-    );
-    // Missing binding keeps raw notes descriptive even if the bytes are
-    // locally verified. A complete recorder plus no events is not exercise.
-    let mut unbound = s.clone();
-    unbound.copy_capability_binding = false;
-    let retained = replay(&unbound, OK, &[first]);
-    assert_eq!(
-        project_copy(&rep, &unbound, Some(&retained))[0].outcome,
-        "observed"
     );
     let s = capture();
     let quiet = replay(&s, OK, &[]);
@@ -291,7 +273,6 @@ fn bound_native_copy_supports_only_retained_observations() {
     assert!(!replay(&s, OK, &[bad]).positive_capture_bound);
     for change in [
         |s: &mut Session| s.cap_copy_bytes.hooks.reverse(),
-        |s: &mut Session| s.copy_capability_binding = false,
         |s: &mut Session| s.has_filter_device = true,
         |s: &mut Session| s.cap_copy_bytes.status = "unavailable".into(),
         |s: &mut Session| s.synthetic = true,

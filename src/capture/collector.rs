@@ -3636,8 +3636,7 @@ impl Collector {
                     return Err(EncodeError::new("checkpoint", "commitment unencodable"));
                 }
             };
-            snapshot.has_commitment = true;
-            snapshot.commitment.sealed_sha256 = sha256_hex(canonical.as_bytes());
+            snapshot.commitment = sha256_hex(canonical.as_bytes());
             let text = encode_session(&snapshot)?;
             let result = writer.checkpoint(text.as_bytes());
             if result.ok {
@@ -4939,29 +4938,8 @@ impl Collector {
 }
 
 impl Collector {
-    /// True when this run's event lines carry the exposure stamp.
-    ///
-    /// The exposure seal requires the exposure stamp on every
-    /// line of an exposure session, and the reader refuses an
-    /// exposure stamp outside one, so the stamp must predict the
-    /// assembled session exactly: any exposure selection armed. Every armed selection assembles
-    /// its row in checkpoints and on both close paths (a failed or
-    /// unended one as an unavailable row, never a skip), so armed implies an
-    /// exposure session. The
-    /// degenerate end-before-attach shape assembles no row but
-    /// is unverifiable under either stamp (no timestamp can sit
-    /// inside a reversed window), so it changes no outcome.
-    fn exposure_lines(&self) -> bool {
-        !self.cfg.census_cell.is_empty()
-            || !self.cfg.mapping_cell.is_empty()
-            || !self.cfg.context_cell.is_empty()
-            || (!self.cfg.lifetimes_cell.is_empty() && self.cfg.has_lifetimes)
-            || (!self.cfg.dma_cell.is_empty() && self.cfg.has_dma)
-    }
-
     /// Stamp the explicit source block on one event.
     fn fill_source(&mut self, ev: &mut Event) {
-        ev.exposure_version = self.exposure_lines();
         ev.session_id = self.session_id.clone();
         ev.seq = self.next_seq;
         self.next_seq += 1;
@@ -4984,7 +4962,6 @@ impl Collector {
 
     /// Everything but the seq, which a held record takes when persisted.
     fn fill_source_hook_static(&self, ev: &mut Event) {
-        ev.exposure_version = self.exposure_lines();
         ev.session_id = self.session_id.clone();
         ev.source_measurement = "observed".to_string();
     }
@@ -5032,10 +5009,6 @@ impl Collector {
     ) -> Result<Vec<u8>, EncodeError> {
         let seq = self.next_seq;
         self.next_seq += 1;
-        // Facts always stamp the exposure version, even on
-        // combined runs where the predicate above is false:
-        // legacy sessions never emit facts, so no consistent
-        // run can strand an exposure fact outside exposure.
         let mut ev = self.fact_envelope(hook, backend);
         ev.seq = seq;
         ev.ts_ns = ts_ns;
@@ -5046,7 +5019,6 @@ impl Collector {
     fn fact_envelope(&self, hook: &str, backend: &str) -> Event {
         Event {
             session_id: self.session_id.clone(),
-            exposure_version: true,
             source_hook: hook.to_string(),
             source_backend: backend.to_string(),
             source_measurement: "observed".to_string(),
@@ -5080,7 +5052,6 @@ impl Collector {
         let mut ev = Event {
             session_id: self.session_id.clone(),
             seq,
-            exposure_version: self.exposure_lines(),
             source_hook: "swiotlb:debugfs".to_string(),
             source_backend: "debugfs".to_string(),
             source_measurement: "observed".to_string(),
@@ -6357,11 +6328,7 @@ impl Collector {
                 assembled.integrity = integrity;
                 if let Some(workload) = &self.workload {
                     assembled.workload_boundary = Some(workload.boundary());
-                    // Bind the descriptor only when this recorder selected
-                    // the executed-copy source. This does not upgrade the
-                    // status, attach, loss or terminal evidence.
-                    assembled.copy_capability_binding = self.cfg.has_copy;
-                    if assembled.copy_capability_binding {
+                    if self.cfg.has_copy {
                         // The wire represents both hook paths with the entry
                         // label. Seal the complete family for marked sessions.
                         assembled
@@ -6369,18 +6336,13 @@ impl Collector {
                             .hooks
                             .push(crate::capture::lifecycle::HOOK_BOUNCE_EXIT.to_string());
                     }
-                    assembled.commitment.version =
-                        crate::model::integrity::WORKLOAD_COMMITMENT_VERSION.to_string();
                 }
-                // The versioned commitment seals after
-                // integrity attaches (it chains the event
-                // digest).
+                // The commitment covers the integrity too.
                 let canonical = match canonical_commitment(&assembled) {
                     Ok(canonical) => canonical,
                     Err(_) => return self.drop_unfinalizable(writer),
                 };
-                assembled.has_commitment = true;
-                assembled.commitment.sealed_sha256 = sha256_hex(canonical.as_bytes());
+                assembled.commitment = sha256_hex(canonical.as_bytes());
                 assembled
             }
             Err(_) => return self.drop_unfinalizable(writer),
@@ -6860,11 +6822,6 @@ impl Collector {
         {
             out.filter_device = self.cfg.device_filter.clone();
         }
-        // Mirror the encoder's nameless-emission condition so
-        // assembled sessions carry the key bit the 0.1.5 gate
-        // expects.
-        out.filter_matched_key =
-            out.has_filter_device && !(out.filter_matched && !out.filter_device.is_empty());
         out.finalized = true;
         out.has_end_reason = true;
         out.end_reason = self.stop_reason.clone();
@@ -11101,10 +11058,7 @@ mod tests {
         assert_eq!(kernel.misses_reads, 0);
         assert!(kernel.calls.is_empty());
         let session = read_text(&format!("{}/cap/session.json", tmp.as_str()));
-        assert!(
-            session.contains("\"schema_version\":\"0.3.2\""),
-            "{session}"
-        );
+        assert!(session.contains("\"exposure\":{"), "{session}");
         let parsed = parse_session(session.as_bytes()).expect("parses");
         assert!(parsed.has_exposure);
         assert_eq!(parsed.exposure.sources.len(), 3);
@@ -11154,10 +11108,7 @@ mod tests {
         assert_eq!(result.exit_code, 0, "{}", result.diagnostic);
         assert!(kernel.calls.is_empty());
         let session = read_text(&format!("{}/cap/session.json", tmp.as_str()));
-        assert!(
-            session.contains("\"schema_version\":\"0.3.2\""),
-            "{session}"
-        );
+        assert!(session.contains("\"exposure\":{"), "{session}");
         let parsed = parse_session(session.as_bytes()).expect("parses");
         assert!(parsed.has_exposure);
         assert_eq!(parsed.exposure.sources.len(), 1);
@@ -12006,7 +11957,7 @@ mod tests {
         c.stop_reason = "duration".to_string();
         let mut session = c.assemble().expect("close");
         session.integrity = c.committed_stream.snapshot();
-        session.has_commitment = true;
+        session.commitment = crate::model::integrity::EMPTY_SHA256.to_string();
         let text = crate::model::encode::encode_session(&session).expect("encodes");
         let back = parse_session(text.as_bytes()).expect("parses");
         let sharing = back.exposure.sharing.expect("stored");
@@ -13270,30 +13221,29 @@ mod tests {
 
     #[test]
     fn a_checkpoint_of_every_kind_recovers() {
-        // A line before the checkpoint has the version of the session
-        // that the checkpoint names, and it is sealed, or the reader refuses the recording.
+        // A checkpoint is sealed too, or the reader refuses the recording.
         use crate::capture::reader::{default_limits, read_capture};
         use std::os::fd::AsRawFd;
         let cell = || "ordinary-linux".to_string();
         let mapping_context: &[&str] = &["mapping-inventory-scan", "egress-controls"];
-        let cases: [(&str, &str, &[&str]); 11] = [
-            ("census", "0.3.2", &["sharing-census"]),
-            ("mapping", "0.3.2", &["mapping-inventory-scan"]),
-            ("context", "0.3.2", &["egress-controls"]),
-            ("mapping context", "0.3.2", mapping_context),
-            ("attempt mapping context", "0.3.2", mapping_context),
-            ("lifetimes", "0.3.2", &["object-lineage"]),
-            ("dma", "0.3.2", &["dma-virtio-paths"]),
-            ("attempt", "0.1.7", &[]),
-            ("attempt filter", "0.1.7", &[]),
+        let cases: [(&str, &[&str]); 11] = [
+            ("census", &["sharing-census"]),
+            ("mapping", &["mapping-inventory-scan"]),
+            ("context", &["egress-controls"]),
+            ("mapping context", mapping_context),
+            ("attempt mapping context", mapping_context),
+            ("lifetimes", &["object-lineage"]),
+            ("dma", &["dma-virtio-paths"]),
+            ("attempt", &[]),
+            ("attempt filter", &[]),
             // The workload boundary is written only at the end.
-            ("attempt workload", "0.1.7", &[]),
-            ("lifetimes workload", "0.3.2", &["object-lineage"]),
+            ("attempt workload", &[]),
+            ("lifetimes workload", &["object-lineage"]),
         ];
         // The readiness checkpoint has no line yet, a later one has. The
         // third form also has a fact of the first source.
-        for ((selected, version, sources), lines) in cases.into_iter().flat_map(|case| {
-            let most = if case.2.is_empty() { 1 } else { 2 };
+        for ((selected, sources), lines) in cases.into_iter().flat_map(|case| {
+            let most = if case.1.is_empty() { 1 } else { 2 };
             (0..=most).map(move |lines| (case, lines as u64))
         }) {
             let what = format!("{selected}, {lines} lines");
@@ -13375,8 +13325,6 @@ mod tests {
             assert_eq!(reader.unverified_bytes, 18, "{what}");
             assert!(reader.commitment_verified, "{what}");
             let session = parse_session(&saved).expect("parses");
-            let label = crate::model::encode::session_schema_version(&session);
-            assert_eq!(label, version, "{what}");
             // Only a finished recording has compared the calls.
             assert_eq!(session.exposure.sharing, None, "{what}");
             let rows = &session.exposure.sources;
@@ -14093,7 +14041,7 @@ mod tests {
         });
         let mut session = collector.assemble().expect("assemble");
         session.integrity = collector.committed_stream.snapshot();
-        session.has_commitment = true;
+        session.commitment = crate::model::integrity::EMPTY_SHA256.to_string();
         let encoded = encode_session(&session).expect("encode");
         let replay = parse_session(encoded.as_bytes()).expect("gap-heavy session replays");
         assert!(replay.evidence.len() <= 64);
@@ -16830,10 +16778,7 @@ mod tests {
             0,
             &RunOpts::default(),
         );
-        assert!(
-            c.session
-                .contains("\"integrity\":{\"algorithm\":\"sha256\"")
-        );
+        assert!(c.session.contains("\"integrity\":{\"events_bytes\""));
         assert_eq!(c.exit_code, EXIT_ERROR);
         assert_eq!(c.end_reason, "error");
         assert_eq!(c.outcome, "error");
@@ -19568,52 +19513,28 @@ mod tests {
         assert_eq!(c.end_reason, "signal");
         assert_eq!(c.events, GOLDEN_EVENTS);
         assert!(c.session.contains(GOLDEN_INTEGRITY));
-        assert!(c.session.contains(r#""schema_version":"0.1.7""#));
-        // New captures seal a versioned metadata commitment
-        // beside the event integrity; legacy bytes predate it.
-        assert!(c.session.contains(r#""commitment":{"version":"3""#));
-        // This scripted run has no checkpoint failures; prove that new field
-        // before removing only its exact encoding for the legacy comparison.
-        let legacy = strip_commitment(&without_zero_checkpoint_failures(&c.session));
-        let legacy = legacy.replace(GOLDEN_INTEGRITY, "");
-        let legacy = legacy.replace(
-            r#""schema_version":"0.1.7","#,
-            r#""schema_version":"0.1.3","#,
-        );
+        let bare = strip_commitment(&c.session).replace(GOLDEN_INTEGRITY, "");
         let golden = GOLDEN_SESSION.replace("memveil-0.1.1", crate::ENGINE_VERSION);
-        assert_eq!(mask_output_fs(&legacy), mask_output_fs(&golden));
+        assert_eq!(mask_output_fs(&bare), mask_output_fs(&golden));
     }
 
     fn strip_commitment(session: &str) -> String {
-        // The commitment object is flat (no nested braces),
-        // so the first close brace past its key ends it.
-        let Some(start) = session.find(r#","commitment":{"#) else {
-            return session.to_string();
-        };
-        let rest = &session[start..];
-        let Some(end) = rest.find('}') else {
-            return session.to_string();
-        };
-        format!("{}{}", &session[..start], &session[start + end + 1..])
+        let key = r#","commitment":""#;
+        let start = session.find(key).expect("sealed");
+        // The digest and its closing quote.
+        let end = start + key.len() + 65;
+        format!("{}{}", &session[..start], &session[end..])
     }
 
-    fn without_zero_checkpoint_failures(session: &str) -> String {
-        let parsed = parse_session(session.as_bytes()).expect("parse");
-        assert_eq!(parsed.stop.checkpoint_failures, 0);
-        let field = r#""stop":{"checkpoint_failures":"0","#;
-        assert!(session.contains(field));
-        session.replace(field, r#""stop":{"#)
-    }
-
-    const GOLDEN_EVENTS: &str = r#"{"schema_version":"0.1.2","session_id":"cap-0-7","seq":"0","ts_ns":"1001","kind":"copy","source":{"hook":"fentry:swiotlb_bounce","backend":"tracing","measurement":"observed","correlation":"unpaired"},"data":{"operation_id":"lc-101","mapping_id":null,"direction":"original_to_bounce","bytes":"4096"}}
-{"schema_version":"0.1.2","session_id":"cap-0-7","seq":"1","ts_ns":"1002","kind":"copy","source":{"hook":"fentry:swiotlb_bounce","backend":"tracing","measurement":"observed","correlation":"unpaired"},"data":{"operation_id":"lc-102","mapping_id":null,"direction":"original_to_bounce","bytes":"1024"}}
-{"schema_version":"0.1.2","session_id":"cap-0-7","seq":"2","ts_ns":"2000000","kind":"counter_snapshot","source":{"hook":"swiotlb:swiotlb_bounced","backend":"tracepoint","measurement":"observed","correlation":"direct"},"data":{"counter_id":"swiotlb.bounce_attempts","epoch":"0","scope":{},"value":"0","unit":"count"}}
-{"schema_version":"0.1.2","session_id":"cap-0-7","seq":"3","ts_ns":"2000000","kind":"counter_snapshot","source":{"hook":"swiotlb:swiotlb_bounced","backend":"tracepoint","measurement":"observed","correlation":"direct"},"data":{"counter_id":"swiotlb.requested_bytes","epoch":"0","scope":{},"value":"0","unit":"bytes"}}
-{"schema_version":"0.1.2","session_id":"cap-0-7","seq":"4","ts_ns":"121000000","kind":"counter_snapshot","source":{"hook":"swiotlb:swiotlb_bounced","backend":"tracepoint","measurement":"observed","correlation":"direct"},"data":{"counter_id":"swiotlb.bounce_attempts","epoch":"0","scope":{},"value":"0","unit":"count"}}
-{"schema_version":"0.1.2","session_id":"cap-0-7","seq":"5","ts_ns":"121000000","kind":"counter_snapshot","source":{"hook":"swiotlb:swiotlb_bounced","backend":"tracepoint","measurement":"observed","correlation":"direct"},"data":{"counter_id":"swiotlb.requested_bytes","epoch":"0","scope":{},"value":"0","unit":"bytes"}}
+    const GOLDEN_EVENTS: &str = r#"{"schema_version":"0.7","session_id":"cap-0-7","seq":"0","ts_ns":"1001","kind":"copy","source":{"hook":"fentry:swiotlb_bounce","backend":"tracing","measurement":"observed","correlation":"unpaired"},"data":{"operation_id":"lc-101","mapping_id":null,"direction":"original_to_bounce","bytes":"4096"}}
+{"schema_version":"0.7","session_id":"cap-0-7","seq":"1","ts_ns":"1002","kind":"copy","source":{"hook":"fentry:swiotlb_bounce","backend":"tracing","measurement":"observed","correlation":"unpaired"},"data":{"operation_id":"lc-102","mapping_id":null,"direction":"original_to_bounce","bytes":"1024"}}
+{"schema_version":"0.7","session_id":"cap-0-7","seq":"2","ts_ns":"2000000","kind":"counter_snapshot","source":{"hook":"swiotlb:swiotlb_bounced","backend":"tracepoint","measurement":"observed","correlation":"direct"},"data":{"counter_id":"swiotlb.bounce_attempts","epoch":"0","scope":{},"value":"0","unit":"count"}}
+{"schema_version":"0.7","session_id":"cap-0-7","seq":"3","ts_ns":"2000000","kind":"counter_snapshot","source":{"hook":"swiotlb:swiotlb_bounced","backend":"tracepoint","measurement":"observed","correlation":"direct"},"data":{"counter_id":"swiotlb.requested_bytes","epoch":"0","scope":{},"value":"0","unit":"bytes"}}
+{"schema_version":"0.7","session_id":"cap-0-7","seq":"4","ts_ns":"121000000","kind":"counter_snapshot","source":{"hook":"swiotlb:swiotlb_bounced","backend":"tracepoint","measurement":"observed","correlation":"direct"},"data":{"counter_id":"swiotlb.bounce_attempts","epoch":"0","scope":{},"value":"0","unit":"count"}}
+{"schema_version":"0.7","session_id":"cap-0-7","seq":"5","ts_ns":"121000000","kind":"counter_snapshot","source":{"hook":"swiotlb:swiotlb_bounced","backend":"tracepoint","measurement":"observed","correlation":"direct"},"data":{"counter_id":"swiotlb.requested_bytes","epoch":"0","scope":{},"value":"0","unit":"bytes"}}
 "#;
-    const GOLDEN_INTEGRITY: &str = r#","integrity":{"algorithm":"sha256","events_bytes":"1872","line_count":"6","first_seq":"0","last_seq":"5","events_sha256":"c54a0bae4361c9406e3bd7596ab716c4c46bf3ebcc312841819c7585feec9c66","kinds":{"bounce_attempt":"0","map_result":"0","unmap":"0","copy":"2","sync_request":"0","transition_result":"0","pool_sample":"0","gap":"0","counter_snapshot":"4"}}"#;
-    const GOLDEN_SESSION: &str = r#"{"schema_version":"0.1.3","session_id":"cap-0-7","synthetic":false,"product":{"name":"memveil","version":"memveil-0.1.1"},"environment":{"mode":"unknown","detection":"unverified","evidence":[{"type":"provenance","source":"attach_ns","interpretation":"7000000"},{"type":"provenance","source":"detach_ns","interpretation":"16000000"},{"type":"provenance","source":"drain_closure","interpretation":"proven"},{"type":"provenance","source":"measurement_scope","interpretation":"ordinals below observed at the end cut"},{"type":"provenance","source":"output.fs","interpretation":"btrfs"},{"type":"provenance","source":"liveness.attempt_masking","interpretation":"0"},{"type":"provenance","source":"liveness.lc_base_masking","interpretation":"0"},{"type":"provenance","source":"liveness.cp_base_masking","interpretation":"0"}]},"capture":{"mode":"live","window":{"start_ns":"7000000","end_ns":"127000001","baseline_start_ns":"2000000"},"filters":{},"finalized":true,"end_reason":"signal"},"device_catalog":{"devices":[]},"baseline":{"complete":false},"capabilities":{"bounce_attempts":{"status":"partial","reason":"capture ok, 0 attempts persisted; device detail grouped by observed name scope","hooks":["swiotlb:swiotlb_bounced"]},"mapping_lifecycle":{"status":"partial","reason":"capture ok, 0 map_result/unmap events persisted; v2 wire reports opaque mapping generations when observed","hooks":["fexit:swiotlb_tbl_map_single","fentry:swiotlb_map","fexit:swiotlb_map","fentry:__swiotlb_tbl_unmap_single","fentry:swiotlb_release_slots"]},"copy_bytes":{"status":"partial","reason":"capture ok, 2 copy events persisted; mapping identity not reported","hooks":["fentry:swiotlb_bounce"]},"sync_requests":{"status":"partial","reason":"capture ok, 0 sync_request events persisted; mapping identity not reported","hooks":["fentry:__swiotlb_sync_single_for_device","fentry:__swiotlb_sync_single_for_cpu"]},"conversion_results":{"status":"unavailable","reason":"No conversion source in this capture.","hooks":[]},"pool_stats":{"status":"unavailable","reason":"No pool source in this capture.","hooks":[]}},"quality":{"detail":{"status":"partial","loss_count":"0","scope":"0 bounce_attempt + 0 map_result/unmap + 2 copy/sync_request events","reason":"detail loss 0 (submit_fail=(0) malformed=(0) dropped=(0) recursion_missed=(0) size_omitted=(0) duration_omitted=(0) signal_omitted=(0) rejected=(0) write_failed=(0)); channels attempt:(submit_fail=0 malformed=0 dropped=0) lifecycle:(submit_fail=0 malformed=0 dropped=0) copy:(submit_fail=0 malformed=0 dropped=0); lifecycle loss counts are a lower bound","evidence_refs":[]},"aggregate":{"status":"complete_for_scope","loss_count":"0","scope":"counter snapshots (attempt channel) attached [8000000,15000000)","reason":"counter snapshots present (valid cut, identity holds, coverage valid)","evidence_refs":[]},"correlation":{"status":"partial","loss_count":null,"scope":"correlated lifecycle events","reason":"copy_attribution partial (copy without mapping identity)","evidence_refs":["capture:seq=0","capture:seq=1"],"relations":{"mapping_release":{"status":"complete_for_scope","loss_count":"0","scope":"mapping and release pairing","reason":"all mapping and release relationships paired","evidence_refs":[]},"copy_attribution":{"status":"partial","loss_count":null,"scope":"copy attribution","reason":"copy without mapping identity","evidence_refs":["capture:seq=0","capture:seq=1"]},"sync_attribution":{"status":"complete_for_scope","loss_count":"0","scope":"sync attribution","reason":"all sync attribution relationships paired","evidence_refs":[]}}},"baseline":{"status":"not_applicable","loss_count":null,"scope":"attempt metrics","reason":"Attempt metrics need no baseline.","evidence_refs":[]},"terminal":{"status":"partial","loss_count":null,"scope":"capture finalization","reason":"stop partial: quiescence unproven","evidence_refs":[]}},"stop":{"outcome":"partial","reason":"quiescence unproven","budget_ms":"5000","elapsed_ms":"110","admission_closed":true,"quiescence_observed":false,"drained_records":"0","drain_completed":true,"busy_at_drain":false,"counters_valid":true,"open_mappings":"0"},"verdict":{"name":"partial_unknown_loss","loss_ratio_bps":"0","delivered":"2"}}"#;
+    const GOLDEN_INTEGRITY: &str = r#","integrity":{"events_bytes":"1860","line_count":"6","first_seq":"0","last_seq":"5","events_sha256":"bf347ed8b0ee8837fb044793dcfe027b02a72696e15ecccba3260ea0687924bb","kinds":{"bounce_attempt":"0","map_result":"0","unmap":"0","copy":"2","sync_request":"0","pool_sample":"0","gap":"0","counter_snapshot":"4","exposure_fact":"0"}}"#;
+    const GOLDEN_SESSION: &str = r#"{"schema_version":"0.7","session_id":"cap-0-7","synthetic":false,"product":{"name":"memveil","version":"memveil-0.1.1"},"environment":{"mode":"unknown","detection":"unverified","evidence":[{"type":"provenance","source":"attach_ns","interpretation":"7000000"},{"type":"provenance","source":"detach_ns","interpretation":"16000000"},{"type":"provenance","source":"drain_closure","interpretation":"proven"},{"type":"provenance","source":"measurement_scope","interpretation":"ordinals below observed at the end cut"},{"type":"provenance","source":"output.fs","interpretation":"btrfs"},{"type":"provenance","source":"liveness.attempt_masking","interpretation":"0"},{"type":"provenance","source":"liveness.lc_base_masking","interpretation":"0"},{"type":"provenance","source":"liveness.cp_base_masking","interpretation":"0"}]},"capture":{"mode":"live","window":{"start_ns":"7000000","end_ns":"127000001","baseline_start_ns":"2000000"},"filters":{},"finalized":true,"end_reason":"signal"},"device_catalog":{"devices":[]},"baseline":{"complete":false},"capabilities":{"bounce_attempts":{"status":"partial","reason":"capture ok, 0 attempts persisted; device detail grouped by observed name scope","hooks":["swiotlb:swiotlb_bounced"]},"mapping_lifecycle":{"status":"partial","reason":"capture ok, 0 map_result/unmap events persisted; v2 wire reports opaque mapping generations when observed","hooks":["fexit:swiotlb_tbl_map_single","fentry:swiotlb_map","fexit:swiotlb_map","fentry:__swiotlb_tbl_unmap_single","fentry:swiotlb_release_slots"]},"copy_bytes":{"status":"partial","reason":"capture ok, 2 copy events persisted; mapping identity not reported","hooks":["fentry:swiotlb_bounce"]},"sync_requests":{"status":"partial","reason":"capture ok, 0 sync_request events persisted; mapping identity not reported","hooks":["fentry:__swiotlb_sync_single_for_device","fentry:__swiotlb_sync_single_for_cpu"]},"conversion_results":{"status":"unavailable","reason":"No conversion source in this capture.","hooks":[]},"pool_stats":{"status":"unavailable","reason":"No pool source in this capture.","hooks":[]}},"quality":{"detail":{"status":"partial","loss_count":"0","scope":"0 bounce_attempt + 0 map_result/unmap + 2 copy/sync_request events","reason":"detail loss 0 (submit_fail=(0) malformed=(0) dropped=(0) recursion_missed=(0) size_omitted=(0) duration_omitted=(0) signal_omitted=(0) rejected=(0) write_failed=(0)); channels attempt:(submit_fail=0 malformed=0 dropped=0) lifecycle:(submit_fail=0 malformed=0 dropped=0) copy:(submit_fail=0 malformed=0 dropped=0); lifecycle loss counts are a lower bound","evidence_refs":[]},"aggregate":{"status":"complete_for_scope","loss_count":"0","scope":"counter snapshots (attempt channel) attached [8000000,15000000)","reason":"counter snapshots present (valid cut, identity holds, coverage valid)","evidence_refs":[]},"correlation":{"status":"partial","loss_count":null,"scope":"correlated lifecycle events","reason":"copy_attribution partial (copy without mapping identity)","evidence_refs":["capture:seq=0","capture:seq=1"],"relations":{"mapping_release":{"status":"complete_for_scope","loss_count":"0","scope":"mapping and release pairing","reason":"all mapping and release relationships paired","evidence_refs":[]},"copy_attribution":{"status":"partial","loss_count":null,"scope":"copy attribution","reason":"copy without mapping identity","evidence_refs":["capture:seq=0","capture:seq=1"]},"sync_attribution":{"status":"complete_for_scope","loss_count":"0","scope":"sync attribution","reason":"all sync attribution relationships paired","evidence_refs":[]}}},"baseline":{"status":"not_applicable","loss_count":null,"scope":"attempt metrics","reason":"Attempt metrics need no baseline.","evidence_refs":[]},"terminal":{"status":"partial","loss_count":null,"scope":"capture finalization","reason":"stop partial: quiescence unproven","evidence_refs":[]}},"stop":{"checkpoint_failures":"0","outcome":"partial","reason":"quiescence unproven","budget_ms":"5000","elapsed_ms":"110","admission_closed":true,"quiescence_observed":false,"drained_records":"0","drain_completed":true,"busy_at_drain":false,"counters_valid":true,"open_mappings":"0"},"verdict":{"name":"partial_unknown_loss","loss_ratio_bps":"0","delivered":"2"}}"#;
     /// Dma mirror: the accounting read on the sibling channel
     /// carries the same deadline — a late read fails the
     /// drain instead of publishing terminal completeness.
@@ -20678,7 +20599,7 @@ mod tests {
         assert!(session.has_exposure, "census run carries exposure");
         for line in events.lines() {
             assert!(
-                line.contains("\"schema_version\":\"0.3.0\""),
+                line.contains("\"schema_version\":\"0.7\""),
                 "exposure stamp on every line: {line}"
             );
         }
@@ -20688,58 +20609,8 @@ mod tests {
         // Legacy control: a run with no exposure selection keeps
         // legacy stamps and still verifies under the legacy contract.
         let plain = QRun::base("seal-lines-plain");
-        let (_tmp, session, events, _) = plain.run();
+        let (_tmp, session, _, _) = plain.run();
         assert!(!session.has_exposure, "plain run carries no exposure");
-        assert!(
-            !events
-                .lines()
-                .any(|line| line.contains("\"schema_version\":\"0.3.0\"")),
-            "no exposure stamp leaks into legacy runs"
-        );
         assert_reader_verifies(&_tmp, "legacy bundle still verifies");
-    }
-
-    /// Exposure stamp selection predicts the assembled session.
-    ///
-    /// Each exposure selection arms the stamp on its own; a
-    /// bare channel flag without its admission cell arms nothing. A
-    /// dropped selection under-stamps its runs, and the reader refuses.
-    #[test]
-    fn exposure_stamp_selection_matches_armed_runs() {
-        use super::CollectorConfig;
-        fn stamped_with(mutate: impl FnOnce(&mut CollectorConfig)) -> bool {
-            let mut cfg = base_config("/tmp/x", 1 << 20);
-            mutate(&mut cfg);
-            Collector::new(cfg).exposure_lines()
-        }
-        assert!(!stamped_with(|_| {}), "bare run stamps legacy");
-        for cell in ["census_cell", "mapping_cell", "context_cell"] {
-            let mut cfg = base_config("/tmp/x", 1 << 20);
-            match cell {
-                "census_cell" => cfg.census_cell = "ordinary-linux".to_string(),
-                "mapping_cell" => cfg.mapping_cell = "ordinary-linux".to_string(),
-                _ => cfg.context_cell = "ordinary-linux".to_string(),
-            }
-            let collector = Collector::new(cfg);
-            assert!(collector.exposure_lines(), "{cell} arms the stamp");
-        }
-        assert!(
-            !stamped_with(|cfg| cfg.has_lifetimes = true),
-            "lifetimes flag alone arms nothing"
-        );
-        assert!(
-            stamped_with(|cfg| {
-                cfg.has_lifetimes = true;
-                cfg.lifetimes_cell = "ordinary-linux".to_string();
-            }),
-            "lifetimes selection arms the stamp"
-        );
-        assert!(
-            stamped_with(|cfg| {
-                cfg.has_dma = true;
-                cfg.dma_cell = "ordinary-linux".to_string();
-            }),
-            "dma selection arms the stamp"
-        );
     }
 }

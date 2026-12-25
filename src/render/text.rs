@@ -1857,7 +1857,7 @@ mod tests {
         let rep = analyze_fixture("tests/fixtures/attempts");
         let doc = render_text(&rep, "");
         assert!(doc.starts_with(
-            "summary: attempts 3, requested bytes 9 KiB (9216 bytes) in 3.00 s\nsummary devices: dev-1 (testdev0): attempts 3, requested bytes 9 KiB (9216 bytes)\nsummary pool: used unavailable of unavailable capacity\nsummary scope: proves bounce attempts were counted; does not prove bytes were copied or DMA succeeded\nverdict: partial_unknown_loss (loss not known, 3 delivered)\nintegrity: verified (verified bytes=1041, events=3); literal capture bytes match SHA-256; no authenticity claim; commitment=verified\nmemveil report "
+            "summary: attempts 3, requested bytes 9 KiB (9216 bytes) in 3.00 s\nsummary devices: dev-1 (testdev0): attempts 3, requested bytes 9 KiB (9216 bytes)\nsummary pool: used unavailable of unavailable capacity\nsummary scope: proves bounce attempts were counted; does not prove bytes were copied or DMA succeeded\nverdict: partial_unknown_loss (loss not known, 3 delivered)\nintegrity: verified (verified bytes=1035, events=3); literal capture bytes match SHA-256; no authenticity claim; commitment=verified\nmemveil report "
         ));
     }
 
@@ -1866,7 +1866,7 @@ mod tests {
         let rep = analyze_fixture("tests/fixtures/attempts");
         assert_eq!(
             render_compact(&rep),
-            "verdict: partial_unknown_loss (loss not known, 3 delivered)\nintegrity: verified (verified bytes=1041, events=3); literal capture bytes match SHA-256; no authenticity claim; commitment=verified\nattempts: 3  requested bytes: 9216\ndetail: complete_for_scope, loss 0\nterminal: complete_for_scope\nfindings: none\n"
+            "verdict: partial_unknown_loss (loss not known, 3 delivered)\nintegrity: verified (verified bytes=1035, events=3); literal capture bytes match SHA-256; no authenticity claim; commitment=verified\nattempts: 3  requested bytes: 9216\ndetail: complete_for_scope, loss 0\nterminal: complete_for_scope\nfindings: none\n"
         );
     }
 
@@ -1875,7 +1875,7 @@ mod tests {
         // The attempt source never ran on an exposure-only
         // capture: no valued attempt rows, and the summary
         // claims no counting.
-        let rep = analyze_fixture("tests/fixtures/reader/exposure-030-live-a");
+        let rep = analyze_fixture("tests/fixtures/reader/census-directmap-synthetic");
         assert!(
             rep.metrics
                 .iter()
@@ -1893,7 +1893,7 @@ mod tests {
         let rep = analyze_fixture("tests/fixtures/reader/exposure-030");
         assert_eq!(
             render_compact(&rep),
-            "verdict: complete (loss 0.00%, 3 delivered)\nintegrity: verified (verified bytes=1041, events=3); literal capture bytes match SHA-256; no authenticity claim; commitment=verified\nattempts: 3  requested bytes: 9216\ndetail: complete_for_scope, loss 0\nterminal: complete_for_scope\nfindings: none\nexposure: sharing-census/census available, sample-1 1/7\n"
+            "verdict: complete (loss 0.00%, 3 delivered)\nintegrity: verified (verified bytes=1035, events=3); literal capture bytes match SHA-256; no authenticity claim; commitment=verified\nattempts: 3  requested bytes: 9216\ndetail: complete_for_scope, loss 0\nterminal: complete_for_scope\nfindings: none\nexposure: sharing-census/census available, sample-1 1/7\n"
         );
     }
 
@@ -1902,7 +1902,7 @@ mod tests {
         let rep = analyze_fixture("tests/fixtures/reader/mapping-030");
         assert_eq!(
             render_compact(&rep),
-            "verdict: complete (loss 0.00%, 1 delivered)\nintegrity: verified (verified bytes=2419, events=3); literal capture bytes match SHA-256; no authenticity claim; commitment=verified\nattempts: 1  requested bytes: 4096\ndetail: complete_for_scope, loss 0\nterminal: complete_for_scope\nfindings: none\nexposure: mapping-inventory-scan/mapping-inventory available, mapping-sweep-count 2/4, 2 facts\n"
+            "verdict: complete (loss 0.00%, 1 delivered)\nintegrity: verified (verified bytes=2413, events=3); literal capture bytes match SHA-256; no authenticity claim; commitment=verified\nattempts: 1  requested bytes: 4096\ndetail: complete_for_scope, loss 0\nterminal: complete_for_scope\nfindings: none\nexposure: mapping-inventory-scan/mapping-inventory available, mapping-sweep-count 2/4, 2 facts\n"
         );
     }
 
@@ -2021,7 +2021,7 @@ mod tests {
         let rep = analyze_fixture("tests/fixtures/reader/detail-gap");
         assert_eq!(
             render_compact(&rep),
-            "verdict: partial_unknown_loss (loss at least 50.00%, 2 delivered)\nintegrity: verified (verified bytes=1068, events=3); literal capture bytes match SHA-256; no authenticity claim; commitment=verified\nattempts: at least 2  requested bytes: at least 5120\ndetail: partial, loss 2\nterminal: complete_for_scope\nfindings: 1: CAPTURE_INCOMPLETE(warning)\n"
+            "verdict: partial_unknown_loss (loss at least 50.00%, 2 delivered)\nintegrity: verified (verified bytes=1062, events=3); literal capture bytes match SHA-256; no authenticity claim; commitment=verified\nattempts: at least 2  requested bytes: at least 5120\ndetail: partial, loss 2\nterminal: complete_for_scope\nfindings: 1: CAPTURE_INCOMPLETE(warning)\n"
         );
     }
 
@@ -2411,7 +2411,7 @@ mod tests {
         seal.events_sha256 = sha256_hex(events.as_bytes());
         seal.kinds = Default::default();
         seal.kinds[integrity_kind_index("pool_sample").expect("known kind")] = pool_count as u64;
-        session.commitment.sealed_sha256 = sha256_hex(
+        session.commitment = sha256_hex(
             canonical_commitment(&session)
                 .expect("commitment")
                 .as_bytes(),

@@ -411,7 +411,7 @@ fn native_virtio_hook_mix_discriminates_equal_retained_totals() {
         );
         seals.push((
             session.integrity.events_sha256.clone(),
-            session.commitment.sealed_sha256.clone(),
+            session.commitment.clone(),
         ));
         windows.push(
             events
