@@ -334,7 +334,7 @@ const YES_OR_NO: [&str; 8] = [
 ];
 
 /// Values that are null in JSON when they are not known.
-const CAN_BE_NULL: [&str; 4] = ["vmpl", "both", ONLY_LIST, ONLY_TABLES];
+const CAN_BE_NULL: [&str; 4] = ["vmpl", IN_BOTH, ONLY_LIST, ONLY_TABLES];
 
 /// Whether a line that was asked for is unknown.
 pub(crate) fn has_unknown(screen: &Screen) -> bool {
@@ -506,8 +506,9 @@ fn total(row: &Row, session: &Session) -> Fact {
 }
 
 const LIST_CHECK: &str = "list-and-page-tables";
-const ONLY_LIST: &str = "only-list";
-const ONLY_TABLES: &str = "only-tables";
+const IN_BOTH: &str = "both-pages";
+const ONLY_LIST: &str = "only-list-pages";
+const ONLY_TABLES: &str = "only-tables-pages";
 
 /// Pages in the list of the kernel and in its page tables, on Hyper-V. The
 /// numbers are there also when they differ and there is no total.
@@ -522,7 +523,7 @@ fn list_check(rep: &Report, session: &Session) -> Option<Fact> {
     };
     let found = found.ok();
     let fact = fact
-        .with_known("both", found.map(|pages| pages.both))
+        .with_known(IN_BOTH, found.map(|pages| pages.both))
         .with_known(ONLY_LIST, found.map(|pages| pages.only_list))
         .with_known(ONLY_TABLES, found.map(|pages| pages.only_tables));
     Some(fact)
@@ -569,12 +570,25 @@ fn at_start(rep: &Report, session: &Session) -> Option<(Fact, Option<String>)> {
 
 const DEVICE_CHANNELS: &str = "device-channels";
 
-/// The channels to the host by class of device, on Hyper-V.
+/// The channels to the host by class of device, on Hyper-V. Where nobody knows
+/// them the one entry says why: an empty list means that there are none.
 fn device_channels(rep: &Report, session: &Session) -> Vec<Fact> {
-    let Ok(total) = shared_total(rep, session) else {
+    if !isolated_on_hyperv(session) {
         return Vec::new();
+    }
+    let not = |why| vec![Fact::not_measured(DEVICE_CHANNELS, why)];
+    let total = match shared_total(rep, session) {
+        Ok(total) => total,
+        Err(why) => return not(why),
     };
-    let data = total.bus.and_then(|bus| bus.hidden_data);
+    let Some(bus) = total.bus else {
+        return not("devices-not-read");
+    };
+    let classes = device_classes(&total);
+    if classes.is_empty() && bus.channels > 0 {
+        return not("classes-not-recorded");
+    }
+    let data = bus.hidden_data;
     let fact = |(class, own): (&str, ClassChannels)| {
         let fact = Fact::known(DEVICE_CHANNELS, IN_THE_LIST)
             .with("class", class)
@@ -585,7 +599,7 @@ fn device_channels(rep: &Report, session: &Session) -> Vec<Fact> {
             None => fact,
         }
     };
-    device_classes(&total).into_iter().map(fact).collect()
+    classes.into_iter().map(fact).collect()
 }
 
 /// Whether the host can read another part of the channels of one class than of
@@ -1745,8 +1759,9 @@ fn place_lines(page: &mut Page<'_>) {
         let hidden = f.number(HIDDEN_BUFFERS);
         channels_text(count(CHANNELS), count(HIDDEN_RINGS), hidden)
     };
-    let classes: Vec<&Fact> = page.all(DEVICE_CHANNELS).collect();
-    let differ = classes_differ(&classes);
+    let classes = page.all(DEVICE_CHANNELS);
+    let classes: Vec<&Fact> = classes.filter(|f| f.status == Status::Known).collect();
+    let differ = page.all("vmbus-rings").next().is_some() && classes_differ(&classes);
     page.fact("vmbus-rings", "  device messages", |f| {
         let who = match differ {
             true => channel_count(f.number(CHANNELS).unwrap_or(0)),

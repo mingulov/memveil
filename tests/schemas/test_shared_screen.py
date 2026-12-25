@@ -115,7 +115,8 @@ def test_the_facts_of_a_guest_with_a_mark_and_hidden_channels(tmp_path):
     facts = doc["facts"]
     assert facts["guest"]["values"]["vmpl"] == "2"
     assert facts["list_and_page_tables"]["values"] == {
-        "both": str(listed - 1), "only_list": "1", "only_tables": "1"}
+        "both_pages": str(listed - 1), "only_list_pages": "1",
+        "only_tables_pages": "1"}
     assert [row["values"]["class"] for row in facts["device_channels"]] == [
         "network", "other"]
     for value in ("4", 2):
