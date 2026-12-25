@@ -34,7 +34,7 @@ use crate::analysis::exposure_context::{
 use crate::capture::mapping_scan::{CoverageCtx, SourceRead};
 use crate::capture::swap_activity;
 use crate::model::exposure::{
-    BaselineSample, ChannelQuality, CoverageSource, ExposureFact, Quality, WINDOW_CLOCK_DOMAIN,
+    BaselineSample, ChannelQuality, CoverageSource, ExposureFact, Quality,
 };
 use crate::model::session::MAX_SAMPLE_COUNTS;
 use crate::platform::reader::{E_ABSENT, E_DENIED, EvidenceReader, read_evidence};
@@ -840,7 +840,7 @@ fn render_snapshot(records: &[TickRecord], capture_id: &str) -> String {
     out.push_str("\",\"source_id\":\"");
     out.push_str(SOURCE_ID);
     out.push_str("\",\"clock_domain\":\"");
-    out.push_str(WINDOW_CLOCK_DOMAIN);
+    out.push_str(crate::analysis::exposure_context::WINDOW_CLOCK_DOMAIN);
     out.push_str("\",\"resample\":{\"interval_ticks\":");
     out.push_str(&INTERVAL_TICKS.to_string());
     out.push_str("},\"samples\":[");
@@ -1188,7 +1188,6 @@ pub fn build_coverage(scan: &ContextScan, ctx: &CoverageCtx) -> (CoverageSource,
         visited: scan.visited,
         returned: scan.returned,
         bounded: scan.bounded,
-        atomicity: "interval".to_string(),
         quality,
     };
     (coverage, sample)
@@ -1244,7 +1243,6 @@ pub fn build_unavailable_coverage(
         visited: 7,
         returned: 0,
         bounded: false,
-        atomicity: "interval".to_string(),
         quality,
     };
     (coverage, sample)

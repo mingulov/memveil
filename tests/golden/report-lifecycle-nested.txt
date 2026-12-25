@@ -14,13 +14,12 @@ recorded kernel.release: unavailable (no captured provenance)
 recorded hooks.check: unavailable (no captured provenance)
 recorded measurement_scope: unavailable (no captured provenance)
 devices (1):
-  dev-1 testdev0 driver=synthetic-test identity=resolved
+  dev-1 testdev0
 capabilities:
   bounce_attempts: verified - Fictional successful state for analyzer tests; this session is synthetic.
   mapping_lifecycle: verified - Fictional successful state for analyzer tests; this session is synthetic.
   copy_bytes: verified - Fictional successful state for analyzer tests; this session is synthetic.
   sync_requests: verified - Fictional successful state for analyzer tests; this session is synthetic.
-  conversion_results: unavailable - No conversion source in this fixture.
   pool_stats: unavailable - No pool source in this fixture.
 quality:
   detail: complete_for_scope loss=0
@@ -33,8 +32,8 @@ quality:
     scope: correlated lifecycle events
     reason: all lifecycle events paired
   baseline: not_applicable loss=unknown
-    scope: lifecycle metrics
-    reason: Lifecycle metrics need no baseline.
+    scope: attempt metrics
+    reason: Attempt metrics need no baseline.
   terminal: complete_for_scope loss=0
     scope: authored fixture finalization
     reason: Authored fixture: finalized.

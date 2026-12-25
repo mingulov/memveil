@@ -4,13 +4,11 @@
   "synthetic": true,
   "product": {
     "name": "memveil",
-    "version": "0.1.0",
-    "build": null
+    "version": "0.1.0"
   },
   "environment": {
     "mode": "unknown",
     "detection": "unverified",
-    "asserted_mode": null,
     "evidence": []
   },
   "capture": {
@@ -42,20 +40,15 @@
         "exposure_fact": "0"
       }
     },
-    "commitment": "7fa095f40cc7f55d03b6ccf04f469fd027052f689764af1131908bd4150484cd"
+    "commitment": "da3f06bbc4b97064366560b2c6b105093d137c69a462da5fb5b205b689ecacd2"
   },
   "device_catalog": {
     "devices": [
       {
         "device_id": "dev-1",
-        "name": "testdev0",
-        "driver": "synthetic-test",
-        "identity_status": "resolved"
+        "name": "testdev0"
       }
     ]
-  },
-  "baseline": {
-    "complete": false
   },
   "capabilities": {
     "bounce_attempts": {
@@ -82,11 +75,6 @@
     "sync_requests": {
       "status": "unavailable",
       "reason": "No sync source in this fixture.",
-      "hooks": []
-    },
-    "conversion_results": {
-      "status": "unavailable",
-      "reason": "No conversion source in this fixture.",
       "hooks": []
     },
     "pool_stats": {
@@ -137,12 +125,6 @@
           "evidence_refs": []
         }
       }
-    },
-    "baseline": {
-      "status": "not_applicable",
-      "loss_count": null,
-      "scope": "lifecycle validation",
-      "reason": "Cross-record rules need no baseline."
     },
     "terminal": {
       "status": "complete_for_scope",

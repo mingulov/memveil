@@ -4,13 +4,11 @@
   "synthetic": true,
   "product": {
     "name": "memveil",
-    "version": "0.1.0",
-    "build": null
+    "version": "0.1.0"
   },
   "environment": {
     "mode": "unknown",
     "detection": "unverified",
-    "asserted_mode": null,
     "evidence": []
   },
   "capture": {
@@ -42,21 +40,16 @@
         "exposure_fact": "0"
       }
     },
-    "commitment": "fc0ca1a73a26798a12705a71c31fda30ba461609a0038eff6a2eda6cb8d4d8c6",
+    "commitment": "c4821809cd51713b2a3083e9a3e24d8184f8e88e92801427187b2b9bb485cc1f",
     "checkpoint_generation": "1"
   },
   "device_catalog": {
     "devices": [
       {
         "device_id": "dev-1",
-        "name": "testdev0",
-        "driver": "synthetic-test",
-        "identity_status": "resolved"
+        "name": "testdev0"
       }
     ]
-  },
-  "baseline": {
-    "complete": false
   },
   "capabilities": {
     "bounce_attempts": {
@@ -79,11 +72,6 @@
     "sync_requests": {
       "status": "unavailable",
       "reason": "No sync source in this fixture.",
-      "hooks": []
-    },
-    "conversion_results": {
-      "status": "unavailable",
-      "reason": "No conversion source in this fixture.",
       "hooks": []
     },
     "pool_stats": {
@@ -130,12 +118,6 @@
           "reason": "checkpoint: measurement window remains open"
         }
       }
-    },
-    "baseline": {
-      "status": "not_applicable",
-      "loss_count": null,
-      "scope": "attempt metrics",
-      "reason": "Attempt metrics need no baseline."
     },
     "terminal": {
       "status": "partial",

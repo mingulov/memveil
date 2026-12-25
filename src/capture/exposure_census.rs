@@ -248,8 +248,8 @@ fn sweep_quality(
 /// `visited`/`returned` and the quality channels record
 /// the gap, and the coverage reason names the first
 /// residual in class order, or `none` when every class is
-/// known. The sweep performs one read per counter under
-/// `interval` atomicity and observes no tearing.
+/// known. The sweep performs one read per counter over an
+/// interval and observes no tearing.
 pub fn sweep_census(input: &SweepInput) -> SweepOutput {
     let pool = [
         ("pool-used-bytes", input.pool_used_bytes),
@@ -359,7 +359,6 @@ pub fn sweep_census(input: &SweepInput) -> SweepOutput {
         visited: SWEEP_BYTE_CLASSES.len() as u64,
         returned: bytes_returned,
         bounded: false,
-        atomicity: "interval".to_string(),
         quality: sweep_quality(
             bytes_complete && closed,
             input.loss_measured,
@@ -378,7 +377,6 @@ pub fn sweep_census(input: &SweepInput) -> SweepOutput {
         visited: SWEEP_COUNT_CLASSES.len() as u64,
         returned: count_returned,
         bounded: false,
-        atomicity: "interval".to_string(),
         quality: sweep_quality(
             count_complete && closed,
             input.loss_measured,

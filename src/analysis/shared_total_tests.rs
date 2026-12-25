@@ -53,7 +53,6 @@ fn sweep(id: &str, from: u64, to: u64) -> (CoverageSource, BaselineSample) {
         visited: 1_310_720,
         returned: 1_310_720,
         bounded: false,
-        atomicity: "interval".into(),
         quality: row.quality.clone(),
     };
     (row, sample)

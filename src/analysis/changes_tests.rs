@@ -54,7 +54,6 @@ fn close() -> BaselineSample {
         visited: 1000,
         returned: 1000,
         bounded: false,
-        atomicity: "interval".into(),
         quality: row("direct-map-census", 90, 98).quality,
     }
 }

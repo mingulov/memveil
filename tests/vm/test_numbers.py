@@ -179,7 +179,7 @@ def _tdx(failed=0, **total):
     known = _fact("shared-at-end", shared_pages=1544)
     return json.dumps({"facts": [
         _fact("guest", platform="Intel TDX", tested="no"),
-        _fact("bounce-pool-in-use", failed_requests=failed),
+        _fact("bounce-pool-refused", requests=failed),
         {**known, **total}]})
 
 
@@ -434,10 +434,10 @@ def run(tmp_path):
         "tdx-miscount.json": _tdx(status="unknown", values={},
                                   reason="kernel-count-differs"),
         "tdx-miscount.json.exit": "0\n",
-        "no-room.json": _tdx(failed=3),
-        "no-room.json.exit": "0\n",
+        "refused-maps.json": _tdx(failed=3),
+        "refused-maps.json.exit": "0\n",
         # An older load of the module, with one failure of its own.
-        "no-room.dmesg": REFUSED[:110] + REFUSED,
+        "refused-maps.dmesg": REFUSED[:110] + REFUSED,
         "nslabs.txt": "2048\n",
         "before.txt": SHARED_SCREEN,
         "before.txt.exit": "0\n",
@@ -485,11 +485,11 @@ def _edit(run, name, value, device=None):
     path.write_text(json.dumps(doc))
 
 
-REASON = ("detail loss %d (submit_fail=(0) dropped=(%d) recursion_missed=(%d) "
+REASON = ("detail loss %d (submit_fail=(0) malformed=(%d) recursion_missed=(%d) "
           "rejected=(0)); lifecycle loss counts are a lower bound")
 
 
-def _skip(run, missing=2, declared=None, dropped=0, counts="7 0\n9 2\n"):
+def _skip(run, missing=2, declared=None, malformed=0, counts="7 0\n9 2\n"):
     """The kernel skipped the program's probe for the last list entries."""
     events = _slots() + _calls()
     maps = [i for i, e in enumerate(events) if nc.event_name(e)
@@ -504,7 +504,7 @@ def _skip(run, missing=2, declared=None, dropped=0, counts="7 0\n9 2\n"):
     doc = json.loads(path.read_text())
     doc["quality"]["detail"] = {
         "loss_count": str(declared),
-        "reason": REASON % (declared, dropped, declared - dropped)}
+        "reason": REASON % (declared, malformed, declared - malformed)}
     path.write_text(json.dumps(doc))
     (run / "misses.txt").write_text(counts)
 
@@ -584,7 +584,7 @@ def test_a_skipped_probe_is_no_pass_and_worth_another_run(run):
 
 @pytest.mark.parametrize("change", [
     {"declared": 3},
-    {"dropped": 1},
+    {"malformed": 1},
     {"counts": "7 0\n9 1\n"},
     {"counts": "[Errno 2] No such file\n"},
     {"counts": ""},
@@ -1123,13 +1123,13 @@ def test_as_tdx_the_module_must_do_its_part(run, old, new):
     assert _one(run).channel.startswith("sharing module as TDX")
 
 
-def test_requests_without_room_are_counted(run):
-    for name, failed in (("no-room", 2), ("no-room", 0), ("tdx", 1)):
+def test_refused_requests_are_counted(run):
+    for name, failed in (("refused-maps", 2), ("refused-maps", 0), ("tdx", 1)):
         good = (run / (name + ".json")).read_text()
         (run / (name + ".json")).write_text(_tdx(failed=failed))
-        assert _one(run).channel == "shared, requests that found no room"
+        assert _one(run).channel == "shared, refused requests for a buffer"
         (run / (name + ".json")).write_text(good)
-    (run / "no-room.dmesg").write_text(REFUSED[:110])
+    (run / "refused-maps.dmesg").write_text(REFUSED[:110])
     assert _one(run).channel == "DMA module"
 
 

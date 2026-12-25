@@ -180,7 +180,7 @@ impl<const POOL_N: usize> PoolTracker<POOL_N> {
             } else if ev.pool.has_hiwater || ev.pool.reason == "untracked" {
                 st.untracked = true;
             }
-            st.failed = ev.pool.failed_requests.or(st.failed);
+            st.failed = ev.pool.refused_requests.or(st.failed);
             let mut usable_cap = false;
             let mut cap = 0u64;
             if ev.pool.has_capacity && !zero_cap {
@@ -366,7 +366,7 @@ impl<const POOL_N: usize> PoolTracker<POOL_N> {
             });
             if let Some(failed) = st.failed {
                 out.push(Metric {
-                    name: "pool_failed_requests".to_string(),
+                    name: "pool_refused_requests".to_string(),
                     has_value: true,
                     value: failed,
                     unit: "count".to_string(),

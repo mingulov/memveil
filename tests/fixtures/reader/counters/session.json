@@ -4,13 +4,11 @@
   "synthetic": true,
   "product": {
     "name": "memveil",
-    "version": "0.1.0",
-    "build": null
+    "version": "0.1.0"
   },
   "environment": {
     "mode": "unknown",
     "detection": "unverified",
-    "asserted_mode": null,
     "evidence": []
   },
   "capture": {
@@ -42,20 +40,15 @@
         "exposure_fact": "0"
       }
     },
-    "commitment": "b3ba350dd8da8613a63ca65572fc692efb0dee139bf9b423e4feb2748dc7e1e9"
+    "commitment": "7b6a0ac219f52adb63a2579c05792f6d830e0d93cd3be0712cf043f881a4aa88"
   },
   "device_catalog": {
     "devices": [
       {
         "device_id": "dev-1",
-        "name": "testdev0",
-        "driver": "synthetic-test",
-        "identity_status": "resolved"
+        "name": "testdev0"
       }
     ]
-  },
-  "baseline": {
-    "complete": false
   },
   "capabilities": {
     "bounce_attempts": {
@@ -78,11 +71,6 @@
     "sync_requests": {
       "status": "unavailable",
       "reason": "No sync source in this fixture.",
-      "hooks": []
-    },
-    "conversion_results": {
-      "status": "unavailable",
-      "reason": "No conversion source in this fixture.",
       "hooks": []
     },
     "pool_stats": {
@@ -129,12 +117,6 @@
           "reason": "Attempt counting needs no cross-event correlation."
         }
       }
-    },
-    "baseline": {
-      "status": "not_applicable",
-      "loss_count": null,
-      "scope": "attempt metrics",
-      "reason": "Attempt metrics need no baseline."
     },
     "terminal": {
       "status": "complete_for_scope",

@@ -132,7 +132,6 @@ fn add_two_census_intervals(session: &mut Session) {
             visited: value,
             returned: value,
             bounded: false,
-            atomicity: "interval".to_string(),
             quality: example_quality(),
         });
     }

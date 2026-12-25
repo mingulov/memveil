@@ -19,12 +19,6 @@ pub struct ReportEnv {
     pub mode: String,
     /// Environment detection enum.
     pub detection: String,
-    /// True when an asserted mode was reported.
-    pub has_asserted_mode: bool,
-    /// Asserted mode; empty unless `has_asserted_mode`.
-    pub asserted_mode: String,
-    /// True when the asserted-mode key was present, even as null.
-    pub asserted_mode_present: bool,
     /// Environment evidence records.
     pub evidence: Vec<EvidenceItem>,
 }
@@ -480,9 +474,6 @@ mod tests {
         let e = ReportEnv::default();
         assert_eq!(e.mode, "");
         assert_eq!(e.detection, "");
-        assert!(!e.has_asserted_mode);
-        assert_eq!(e.asserted_mode, "");
-        assert!(!e.asserted_mode_present);
         assert!(e.evidence.is_empty());
         let c = ReportCap::default();
         assert_eq!(c.name, "");

@@ -719,8 +719,9 @@
                 "$ref": "#/$defs/u64",
                 "description": "Verified slot size in bytes used for the slot-to-byte conversion. Must be positive when present."
               },
-              "failed_requests": {
-                "$ref": "#/$defs/u64"
+              "refused_requests": {
+                "$ref": "#/$defs/u64",
+                "description": "Requests for a buffer that the kernel refused since the start of the recording. Only in the last sample, and only when they were counted."
               },
               "hiwater_bytes": {
                 "anyOf": [

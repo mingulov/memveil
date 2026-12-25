@@ -3,10 +3,7 @@
 
 use crate::analysis::exposure_context::{KNOWN_BACKING, KNOWN_ENCRYPTION, SOURCE_ID};
 use crate::analysis::exposure_timeline::{Mode, Observation, Tick, summarize};
-use crate::model::{
-    exposure::{ExposureFact, WINDOW_CLOCK_DOMAIN},
-    report::Report,
-};
+use crate::model::{exposure::ExposureFact, report::Report};
 use std::{collections::BTreeMap, fmt::Write};
 
 const SINGLETONS: [&str; 3] = ["dump", "hibernation", "module"];
@@ -29,7 +26,6 @@ fn usable_point(fact: &ExposureFact, semantics: &str, start: u64, end: u64) -> b
     fact.semantics == semantics
         && fact.caller_class == "egress-scanner"
         && fact.native_result == Some(0)
-        && fact.clock_domain == WINDOW_CLOCK_DOMAIN
         && fact.observed_uncertainty == 0
         && fact.observed_start == fact.observed_end
         && (start..end).contains(&fact.observed_start)
@@ -262,7 +258,6 @@ mod tests {
             semantics: "state".into(),
             kind: format!("dump-{mode}"),
             native_result: Some(0),
-            clock_domain: WINDOW_CLOCK_DOMAIN.into(),
             observed_start: time,
             observed_end: time,
             quality: example_quality(),

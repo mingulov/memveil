@@ -428,7 +428,15 @@ fn calls_without_a_hook_make_a_lower_bound() {
         let rep = of_dma(&format!("dma-paths: {part} are not counted: why"));
         assert!(maps(&rep), "{part}");
         assert!(row(&rep, "successful_allocations").notes.contains(part));
+        // The reason can name a function that releases.
+        let why = "fentry:dma_unmap_phys: function dma_unmap_phys not listed";
+        let rep = of_dma(&format!("dma-paths: {part} are not counted: {why}"));
+        assert!(maps(&rep), "{part}");
     }
+    // This counter is no part of any of these numbers.
+    let other = "object-lifetimes: refused requests for a buffer in the I/O bounce pool \
+                 are not counted: this kernel refused to load or attach a probe of it: why";
+    assert!(!maps(&noted(BOUNCE, NOT_COUNTED, other)));
     let copy = |cap: &str, function: &str| {
         let text = format!("{cap}: the compiler made a copy of {function} ({function}.isra.0)");
         noted(BOUNCE, SECOND_COPY, &text)

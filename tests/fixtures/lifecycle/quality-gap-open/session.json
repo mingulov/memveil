@@ -4,13 +4,11 @@
   "synthetic": true,
   "product": {
     "name": "memveil",
-    "version": "0.1.0",
-    "build": null
+    "version": "0.1.0"
   },
   "environment": {
     "mode": "unknown",
     "detection": "unverified",
-    "asserted_mode": null,
     "evidence": []
   },
   "capture": {
@@ -42,20 +40,15 @@
         "exposure_fact": "0"
       }
     },
-    "commitment": "8c6421e50252d185c765510d8a7dc8d0d19b34b7d3c5ee66653b05cab7de3f79"
+    "commitment": "9b614a58f3b4f298e27d5c9bff839a8aab5fabc07cb00d18d5b022870995bed2"
   },
   "device_catalog": {
     "devices": [
       {
         "device_id": "dev-1",
-        "name": "testdev0",
-        "driver": "synthetic-test",
-        "identity_status": "resolved"
+        "name": "testdev0"
       }
     ]
-  },
-  "baseline": {
-    "complete": false
   },
   "capabilities": {
     "bounce_attempts": {
@@ -85,11 +78,6 @@
       "hooks": [
         "synthetic:sync"
       ]
-    },
-    "conversion_results": {
-      "status": "unavailable",
-      "reason": "No conversion source in this fixture.",
-      "hooks": []
     },
     "pool_stats": {
       "status": "unavailable",
@@ -135,12 +123,6 @@
           "reason": "Authored fixture: every relationship pairs."
         }
       }
-    },
-    "baseline": {
-      "status": "not_applicable",
-      "loss_count": null,
-      "scope": "lifecycle metrics",
-      "reason": "Lifecycle metrics need no baseline."
     },
     "terminal": {
       "status": "complete_for_scope",

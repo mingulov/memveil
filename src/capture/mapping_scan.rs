@@ -26,7 +26,7 @@ use crate::analysis::exposure_mappings::{
     MAX_ENTRIES, MappingFact, NATIVE_DENIED, NATIVE_PRESENT, NATIVE_UNSUPPORTED, read_inventory,
 };
 use crate::model::exposure::{
-    BaselineSample, ChannelQuality, CoverageSource, ExposureFact, Quality, WINDOW_CLOCK_DOMAIN,
+    BaselineSample, ChannelQuality, CoverageSource, ExposureFact, Quality,
 };
 use crate::platform::reader::{
     E_ABSENT, E_DENIED, E_TOO_BIG, EvidenceReader, IOMEM_STREAM_CAP, LineSink, list_preflight_dir,
@@ -282,7 +282,6 @@ pub fn project_fact(entry: &MappingFact, size: u64, start: u64, end: u64) -> Exp
         native_result: Some(native),
         caller_class: "inventory-scanner".to_string(),
         peer_class: entry.peer_class.clone(),
-        clock_domain: WINDOW_CLOCK_DOMAIN.to_string(),
         observed_start: start,
         observed_end: end,
         observed_uncertainty: 0,
@@ -422,7 +421,6 @@ pub fn build_coverage(scan: &MappingScan, ctx: &CoverageCtx) -> (CoverageSource,
         visited: scan.visited,
         returned: scan.returned,
         bounded: scan.bounded,
-        atomicity: "interval".to_string(),
         quality,
     };
     (coverage, sample)
@@ -532,7 +530,6 @@ pub fn build_unavailable_coverage(
         visited: 4,
         returned: 0,
         bounded: false,
-        atomicity: "interval".to_string(),
         quality,
     };
     (coverage, sample)

@@ -385,11 +385,11 @@ pub const LIFETIMES_CALLERS: Part = Part {
     adds_to: None,
 };
 
-/// Requests for a bounce buffer that failed. Kernels before 6.6 cannot trace
+/// Requests for a bounce buffer that the kernel refused. Kernels before 6.6 cannot trace
 /// the function while it has one argument more.
-pub const LIFETIMES_NO_ROOM: Part = Part {
-    name: "requests that found no room in the I/O bounce pool",
-    hooks: &[exit("mv_lt_no_room", &SWIOTLB_TBL_MAP_SINGLE_RESULT)],
+pub const LIFETIMES_REFUSED: Part = Part {
+    name: "refused requests for a buffer in the I/O bounce pool",
+    hooks: &[exit("mv_lt_map_refused", &SWIOTLB_TBL_MAP_SINGLE_RESULT)],
     counts: &["swiotlb_tbl_map_single"],
     in_module: false,
     adds_to: None,
@@ -405,7 +405,7 @@ pub static LIFETIMES: Source = Source {
         entry("mv_lt_dec_enter", &SET_MEMORY_DECRYPTED),
         entry("mv_lt_enc_enter", &SET_MEMORY_ENCRYPTED),
     ],
-    parts: &[LIFETIMES_CALLERS, LIFETIMES_NO_ROOM],
+    parts: &[LIFETIMES_CALLERS, LIFETIMES_REFUSED],
     layouts: &[],
 };
 

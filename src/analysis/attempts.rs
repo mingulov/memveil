@@ -1134,13 +1134,18 @@ impl AttemptAnalyzer {
     }
 
     fn build_baseline(&mut self) -> Channel {
-        let producer = self.session.q_baseline.clone();
+        let scope = "attempt metrics".to_string();
         if self.base_gaps == 0 {
-            return producer;
+            return Channel {
+                status: "not_applicable".to_string(),
+                scope,
+                reason: "Attempt metrics need no baseline.".to_string(),
+                ..Default::default()
+            };
         }
         let ch = Channel {
             status: "partial".to_string(),
-            scope: producer.scope.clone(),
+            scope,
             reason: format!(
                 "{} baseline coverage unverified.",
                 plural(
@@ -1619,9 +1624,6 @@ impl AttemptAnalyzer {
             env: ReportEnv {
                 mode: self.session.env_mode.clone(),
                 detection: self.session.env_detection.clone(),
-                has_asserted_mode: self.session.has_asserted_mode,
-                asserted_mode: self.session.asserted_mode.clone(),
-                asserted_mode_present: self.session.asserted_mode_present,
                 evidence: self.session.evidence.clone(),
             },
             devices: self.session.devices.clone(),
@@ -1642,11 +1644,6 @@ impl AttemptAnalyzer {
             &mut out,
             "sync_requests",
             &self.session.cap_sync_requests.clone(),
-        );
-        echo_cap(
-            &mut out,
-            "conversion_results",
-            &self.session.cap_conversion_results.clone(),
         );
         echo_cap(&mut out, "pool_stats", &self.session.cap_pool_stats.clone());
         let window = window_label(self.session.window_start_ns, end_ns);
@@ -3053,7 +3050,7 @@ mod tests {
         let mut session =
             crate::model::session::parse_session(text.as_bytes()).expect("fixture parses");
         assert_eq!(session.cap_bounce_attempts.status, "verified");
-        session.cap_bounce_attempts.status = "disabled".into();
+        session.cap_bounce_attempts.status = "unavailable".into();
         let sealed = crate::model::encode::canonical_commitment(&session).expect("canonical");
         session.commitment = crate::platform::hash::sha256_hex(sealed.as_bytes());
         let patched = crate::model::encode::encode_session(&session).expect("encodes");
@@ -3199,7 +3196,6 @@ mod tests {
             q_detail: channel("complete_for_scope", true),
             q_aggregate: channel("complete_for_scope", true),
             q_correlation: channel("not_applicable", false),
-            q_baseline: channel("not_applicable", false),
             q_terminal: channel("partial", false),
             cap_bounce_attempts: Capability {
                 status: "partial".to_string(),
@@ -3429,7 +3425,7 @@ mod tests {
                 has_loss_count: true,
                 loss_count: 0,
                 scope: "sc".to_string(),
-                reason: "Detail loss 0 (submit_fail=(0) malformed=(0) dropped=(0) recursion_missed=(0) size_omitted=(0) duration_omitted=(0) signal_omitted=(0) rejected=(0) write_failed=(0)); attempt loss counts are a lower bound on this kernel"
+                reason: "Detail loss 0 (submit_fail=(0) malformed=(0) recursion_missed=(0) size_omitted=(0) duration_omitted=(0) signal_omitted=(0) rejected=(0) write_failed=(0)); attempt loss counts are a lower bound on this kernel"
                     .to_string(),
                 ..Default::default()
             },
@@ -3443,7 +3439,6 @@ mod tests {
                 ..Default::default()
             },
             q_correlation: channel("not_applicable", false),
-            q_baseline: channel("not_applicable", false),
             q_terminal: channel("partial", false),
             cap_bounce_attempts: Capability {
                 status: "partial".to_string(),

@@ -18,8 +18,8 @@
 //! or `unknown`. Diverged never forces either side.
 
 use crate::model::exposure::{
-    ChannelQuality, ExpectedBoundary, ExposureFact, ExposureObject, Maybe, Quality, Uncertainty,
-    example_quality, is_opaque_id,
+    ChannelQuality, ExposureFact, ExposureObject, Quality, Uncertainty, example_quality,
+    is_opaque_id,
 };
 use std::collections::BTreeMap;
 
@@ -51,10 +51,6 @@ pub const LT_STATE_RESTORE_PENDING: &str = "restore-pending";
 pub const LT_STATE_RESTORE_FAILED: &str = "restore-failed";
 /// Deferred caller class: the probe captures no callers.
 pub const LT_CALLER_UNOBSERVED: &str = "unobserved";
-/// Boundary reference for lines awaiting restore.
-pub const LT_BOUNDARY_RESTORE: &str = "restore";
-/// Boundary type for lines awaiting restore.
-pub const LT_BOUNDARY_REVERT: &str = "revert_boundary";
 
 /// One normalized lifetime transition.
 #[derive(Clone, PartialEq, Eq)]
@@ -220,18 +216,9 @@ fn build_fact(
         source_id: "object-lineage".to_string(),
         epoch,
         operation_id: operation_id(obs.token, obs.generation),
-        parent_operation_id: Maybe {
-            present: false,
-            value: None,
-            reason: String::new(),
-        },
         kind: LT_FACT_KIND.to_string(),
         direction: direction.to_string(),
-        object_token: Maybe {
-            present: true,
-            value: Some(token.to_string()),
-            reason: String::new(),
-        },
+        object_token: Some(token.to_string()),
         generation: obs.generation,
         offset: 0,
         length_bytes: Some((obs.pages.max(0) as u64).saturating_mul(4096)),
@@ -240,7 +227,6 @@ fn build_fact(
         native_result_reason: String::new(),
         caller_class: LT_CALLER_UNOBSERVED.to_string(),
         peer_class: "none-observed".to_string(),
-        clock_domain: "guest_monotonic_active".to_string(),
         observed_start: obs.entry_ns,
         observed_end: obs.exit_ns,
         observed_uncertainty: obs.exit_ns.saturating_sub(obs.entry_ns),
@@ -317,27 +303,15 @@ pub fn resolve_lifetimes(input: &ResolverInput) -> ResolvedLifetimes {
                 evidence.push(window.evidence_id.clone());
             }
         }
-        let expected_boundary = if state == LT_STATE_STEADY {
-            None
-        } else {
-            Some(ExpectedBoundary {
-                boundary_type: LT_BOUNDARY_REVERT.to_string(),
-                reference: LT_BOUNDARY_RESTORE.to_string(),
-            })
-        };
         objects.push(ExposureObject {
             object_token: name,
             generation,
             object_class: "mapping".to_string(),
-            namespace: "session_token".to_string(),
             origin_source: "object-lineage".to_string(),
             lifecycle_status: status.to_string(),
             state: state.to_string(),
             state_evidence: evidence,
-            expected_boundary,
             uncertainty: Uncertainty {
-                alias_unknown: false,
-                reuse_unknown: false,
                 loss_unknown: input.transport_loss || quarantined,
                 events_missed: input.transport_loss,
             },

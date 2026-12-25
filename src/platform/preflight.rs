@@ -746,6 +746,17 @@ fn is_helper_uuid(raw: &[u8]) -> bool {
     raw.starts_with(b"CRYPT-SUBDEV-")
 }
 
+/// How the UUIDs begin of tools that never build a crypt target: LVM,
+/// multipath, dmraid, kpartx, VDO and Stratis. `dmsetup` takes any text.
+const BUILT_BY_OTHERS: [&[u8]; 6] = [
+    b"LVM-",
+    b"mpath-",
+    b"DMRAID-",
+    b"part",
+    b"VDO-",
+    b"stratis-",
+];
+
 /// One branch verdict under construction.
 fn branch_of(source: String, device: String, verdict: &str, reason: &str) -> PreflightSwapBranch {
     PreflightSwapBranch {
@@ -1002,13 +1013,12 @@ pub(super) fn walk_node(
                 }
                 let names_crypt = is_encrypting_uuid(&raw) || is_helper_uuid(&raw);
                 if layer == Layer::Unread && !names_crypt {
-                    // Without the table only the uuid is left, and dmsetup
-                    // can build a crypt target with none.
+                    // Without the table only the uuid is left.
                     if raw.starts_with(b"CRYPT-") {
                         walk.failure = Some("unknown_crypt_type".to_string());
                         return Paths::PLAIN;
                     }
-                    if raw.iter().all(u8::is_ascii_whitespace) {
+                    if !BUILT_BY_OTHERS.iter().any(|by| raw.starts_with(by)) {
                         walk.failure = Some("unknown_mapper_type".to_string());
                         return Paths::PLAIN;
                     }

@@ -490,7 +490,6 @@ mod tests {
             q_corr_mapping: channel("complete_for_scope", true),
             q_corr_copy: channel("complete_for_scope", true),
             q_corr_sync: channel("complete_for_scope", true),
-            q_baseline: channel("not_applicable", false),
             q_terminal: channel("complete_for_scope", false),
             cap_bounce_attempts: Capability {
                 status: "partial".to_string(),

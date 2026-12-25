@@ -81,7 +81,6 @@ fn reuse_mints_new_generation() {
     let old = line(&out, "lt-7", 1);
     assert_eq!(old.lifecycle_status, "released");
     assert_eq!(old.state, "steady");
-    assert!(old.expected_boundary.is_none());
     let new = line(&out, "lt-7", 2);
     assert_eq!(new.lifecycle_status, "created");
     assert_eq!(new.state, "restore-pending");
@@ -110,7 +109,6 @@ fn capture_end_keeps_open_lines() {
     assert_ne!(only.lifecycle_status, "released");
     assert_eq!(only.lifecycle_status, "created");
     assert_eq!(only.state, "restore-pending");
-    assert!(only.expected_boundary.is_some());
 }
 
 #[test]

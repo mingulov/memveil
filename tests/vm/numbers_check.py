@@ -987,7 +987,7 @@ def as_tdx(out):
     for name in want:
         if totals[name] != want[name]:
             fails.append(Failure("shared, " + name, want[name], totals[name]))
-    return (fails + no_room(out)
+    return (fails + refused_maps(out)
             + by_kcore(read(out, "tdx-kcore.txt"), mapped, shared, shared))
 
 
@@ -995,22 +995,22 @@ def as_tdx(out):
 REFUSED = re.compile(r"mv-oracle: op=\d+ outcome=failure rc=-EIO")
 
 
-def no_room(out):
-    """Failures of the number of requests that found no room in the pool."""
-    code = read(out, "no-room.json.exit").strip()
+def refused_maps(out):
+    """Failures of the number of requests for a buffer that the kernel refused."""
+    code = read(out, "refused-maps.json.exit").strip()
     if code != "0":
-        raise Missing("shared", "exit 0 of no-room.json", code)
-    log = read(out, "no-room.dmesg")
+        raise Missing("shared", "exit 0 of refused-maps.json", code)
+    log = read(out, "refused-maps.dmesg")
     want = len(REFUSED.findall(log[log.rfind("mv-oracle: op=0 attempt"):]))
     if want != 3:
         raise Missing("DMA module", "three mappings refused", want)
-    got = {name: next((fact["values"].get("failed-requests")
+    got = {name: next((fact["values"].get("requests")
                        for fact in read_json(out, name + ".json")["facts"]
-                       if fact["id"] == "bounce-pool-in-use"), None)
-           for name in ("tdx", "no-room")}
-    right = {"tdx": "0", "no-room": str(want)}
+                       if fact["id"] == "bounce-pool-refused"), None)
+           for name in ("tdx", "refused-maps")}
+    right = {"tdx": "0", "refused-maps": str(want)}
     return [] if got == right else [
-        Failure("shared, requests that found no room", right, got)]
+        Failure("shared, refused requests for a buffer", right, got)]
 
 
 def changed(changes, before, after, other):

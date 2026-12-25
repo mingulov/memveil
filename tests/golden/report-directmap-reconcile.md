@@ -19,8 +19,8 @@
 
 ## Devices
 
-| device_id | name | driver | identity |
-| --- | --- | --- | --- |
+| device_id | name |
+| --- | --- |
 
 ## Capabilities
 
@@ -30,7 +30,6 @@
 | mapping\_lifecycle | unavailable | Synthetic control did not select this source. |
 | copy\_bytes | unavailable | Synthetic control did not select this source. |
 | sync\_requests | unavailable | Synthetic control did not select this source. |
-| conversion\_results | unavailable | Synthetic control did not select this source. |
 | pool\_stats | unavailable | Synthetic control did not select this source. |
 
 ## Quality
@@ -40,7 +39,7 @@
 | detail | unavailable | unknown | attempt source did not run | Producer detail status unavailable (loss unknown); attempt source did not run. |
 | aggregate | unavailable | unknown | counter snapshots | No counter snapshots in this fixture. |
 | correlation | not_applicable | unknown | correlated lifecycle events | no cross-event correlation in scope |
-| baseline | not_applicable | unknown | attempt baseline | No attempt baseline asserted. |
+| baseline | not_applicable | unknown | attempt metrics | Attempt metrics need no baseline. |
 | terminal | partial | unknown | capture finalization | Synthetic control does not assert live settlement. |
 
 ## Exposure
@@ -53,10 +52,10 @@
 | object | generation | class | lifecycle | state |
 | --- | --- | --- | --- | --- |
 
-| sample | source | units | atomicity | counts | visited | returned | detail |
-| --- | --- | --- | --- | --- | --- | --- | --- |
-| direct-map-baseline | direct-map-census | count | interval | direct-1g-leaves=1, direct-2m-leaves=1, direct-4k-slots=19, direct-enc-marked-slots=5, direct-unmapped-slots=3 | 262678 | 262678 | complete_for_scope/unknown |
-| direct-map-close | direct-map-census | count | interval | direct-1g-leaves=1, direct-2m-leaves=1, direct-4k-slots=19, direct-enc-marked-slots=5, direct-unmapped-slots=3 | 262678 | 262678 | complete_for_scope/unknown |
+| sample | source | units | counts | visited | returned | detail |
+| --- | --- | --- | --- | --- | --- | --- |
+| direct-map-baseline | direct-map-census | count | direct-1g-leaves=1, direct-2m-leaves=1, direct-4k-slots=19, direct-enc-marked-slots=5, direct-unmapped-slots=3 | 262678 | 262678 | complete_for_scope/unknown |
+| direct-map-close | direct-map-census | count | direct-1g-leaves=1, direct-2m-leaves=1, direct-4k-slots=19, direct-enc-marked-slots=5, direct-unmapped-slots=3 | 262678 | 262678 | complete_for_scope/unknown |
 
 | reconcile class | compatibility | delta | reason |
 | --- | --- | --- | --- |

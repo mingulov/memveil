@@ -37,68 +37,29 @@ pub const CHANNELS: [&str; 5] = ["detail", "aggregate", "identity", "baseline", 
 
 /// Frozen fact semantics.
 pub const SEMANTICS: [&str; 5] = ["request", "result", "inventory", "lifecycle", "state"];
-/// Readout-only interval over the saved virtio queue hook records.
-pub(crate) const VIRTIO_HOOK_MIX_SCOPE: &str = "virtio-retained-hook-mix-v1";
-
 /// Frozen observation phases.
-pub const PHASES: [&str; 3] = ["boot", "pre_attach", "observed"];
+pub const PHASES: [&str; 2] = ["pre_attach", "observed"];
 /// Frozen source statuses.
-pub const SOURCE_STATUSES: [&str; 5] = [
-    "available",
-    "partial",
-    "unavailable",
-    "not_applicable",
-    "disabled",
-];
-/// Frozen sample atomicity labels.
-pub const ATOMICITIES: [&str; 2] = ["interval", "unknown"];
-/// Frozen clock domains.
-pub const CLOCK_DOMAINS: [&str; 3] = [
-    "guest_monotonic_active",
-    "guest_boottime_elapsed",
-    "external_trusted_interval",
-];
-/// Clock domain of the session capture window.
-///
-/// The session schema defines the capture window as half-open
-/// monotonic; every evaluated scope runs on this frame, and payload
-/// containment applies only to facts observed in it. Facts on other
-/// closed domains stay sealed (integrity plus shape) but skip the
-/// window comparison as incommensurable.
-pub const WINDOW_CLOCK_DOMAIN: &str = "guest_monotonic_active";
+pub const SOURCE_STATUSES: [&str; 3] = ["available", "partial", "unavailable"];
 /// Frozen address namespaces.
-pub const ADDRESS_NAMESPACES: [&str; 4] = [
-    "guest_virtual",
-    "guest_physical",
-    "session_token",
-    "not_applicable",
-];
+pub const ADDRESS_NAMESPACES: [&str; 3] = ["guest_physical", "session_token", "not_applicable"];
 /// Frozen object classes.
 pub const OBJECT_CLASSES: [&str; 2] = ["queue", "mapping"];
 /// Frozen lifecycle statuses.
 pub const LIFECYCLE_STATUSES: [&str; 5] = ["created", "live", "released", "quarantined", "unknown"];
 /// Frozen subject classes.
-pub const SUBJECT_CLASSES: [&str; 7] = [
+pub const SUBJECT_CLASSES: [&str; 6] = [
     "guest-kernel-memory-management",
     "guest-direct-map",
     "guest-kernel-allocator",
     "guest-driver-virtio",
     "guest-driver-dma",
     "guest-configuration",
-    "capture-evidence",
 ];
 /// Frozen peer classes.
-pub const PEER_CLASSES: [&str; 7] = [
-    "none-observed",
-    "host-device",
-    "device-or-subsystem",
-    "device",
-    "host-hypervisor",
-    "host-tdx-module",
-    "host-or-paravisor",
-];
+pub const PEER_CLASSES: [&str; 2] = ["none-observed", "device"];
 /// Frozen units.
-pub const UNITS: [&str; 3] = ["bytes", "count", "unknown"];
+pub const UNITS: [&str; 2] = ["bytes", "count"];
 /// Capability id: bounce-attempt observation; the default channel.
 pub const CAP_ATTEMPT_TRACE: &str = "attempt-trace";
 /// Capability id: internal bounce-allocation results and releases.
@@ -167,19 +128,15 @@ pub const PLATFORM_CELLS: [&str; 6] = [
 /// `sev` flag. Not a platform cell.
 pub const UNVERIFIED_CELL: &str = "unverified";
 /// Source reason codes.
-pub const SOURCE_REASONS: [&str; 7] = [
+pub const SOURCE_REASONS: [&str; 5] = [
     "none",
     "channel-not-recorded",
-    "adapter-unimplemented",
     "no-safe-source",
     "access-denied",
-    "hook-absent",
     "quarantined",
 ];
 /// Caller class of the block stack facts beside the sampled controls.
 pub const BLOCK_SCANNER: &str = "block-scanner";
-/// Expected-boundary types carried by exposure objects.
-pub const BOUNDARY_TYPES: [&str; 1] = ["revert_boundary"];
 /// Record quality statuses.
 pub const QUALITY_STATUSES: [&str; 3] = ["complete_for_scope", "partial", "unavailable"];
 
@@ -312,41 +269,6 @@ fn check_closed(field: &str, value: &str, table: &[&str]) -> Result<(), Exposure
     }
 }
 
-/// An optional field that may additionally be null with a typed reason.
-///
-/// Absent and null differ: `present == false` means the field does not
-/// apply to this record, while a present null carries a reason naming
-/// why the value is unknown. Unknown is never zero or an empty string.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Maybe<T> {
-    /// True when the key is present on the record.
-    pub present: bool,
-    /// The value; `None` is a present null.
-    pub value: Option<T>,
-    /// Typed reason, required exactly for a present null.
-    pub reason: String,
-}
-
-impl<T> Maybe<T> {
-    /// Check the present/null/reason shape; value checks stay with the caller.
-    ///
-    /// An absent field carries neither a value nor a reason: a reason
-    /// always accompanies a present null, never an absent key.
-    pub fn validate_shape(&self, field: &str) -> Result<(), ExposureError> {
-        if !self.present && self.value.is_some() {
-            return Err(ExposureError::new(field, "absent value"));
-        }
-        let null = self.present && self.value.is_none();
-        if null != !self.reason.is_empty() {
-            return Err(ExposureError::new(field, "reason shape"));
-        }
-        if !self.reason.is_empty() {
-            check_id(&format!("{field}_reason"), &self.reason)?;
-        }
-        Ok(())
-    }
-}
-
 /// One independent quality channel: a status plus an explicit loss count.
 ///
 /// `loss` is `None` when unobservable and `Some(0)` only when measured
@@ -469,7 +391,7 @@ impl CoverageSource {
             address_namespace: "guest_physical".to_string(),
             phase: "pre_attach".to_string(),
             status: "unavailable".to_string(),
-            reason: "adapter-unimplemented".to_string(),
+            reason: "no-safe-source".to_string(),
             window_start_ns: 1_000_000_000,
             window_end_ns: 2_000_000_000,
             quality: unavailable_quality(),
@@ -523,14 +445,12 @@ pub struct ExposureFact {
     pub epoch: u64,
     /// Operation handle; exists before any object token.
     pub operation_id: String,
-    /// Parent operation; absent for top-level operations.
-    pub parent_operation_id: Maybe<String>,
     /// Deferred kind label; admission freezes with the adapter.
     pub kind: String,
     /// Deferred direction label; CPU-copy direction stays separate.
     pub direction: String,
     /// Object token; never a physical address.
-    pub object_token: Maybe<String>,
+    pub object_token: Option<String>,
     /// Token generation; reuse starts a new lineage.
     pub generation: u64,
     /// Byte offset in the source namespace.
@@ -548,20 +468,17 @@ pub struct ExposureFact {
     pub caller_class: String,
     /// Frozen peer class.
     pub peer_class: String,
-    /// Clock domain of the observed interval.
-    pub clock_domain: String,
-    /// Observed interval start in the stated clock domain.
+    /// Observed interval start on the monotonic clock of the window.
     pub observed_start: u64,
-    /// Observed interval end in the stated clock domain.
+    /// Observed interval end on the same clock.
     ///
     /// Containment checks both recorded endpoints against the
     /// half-open capture window: `start <= from <= to < end`. A
     /// point observation has `from == to` strictly inside the
     /// window; a span may touch the window start but never reach
-    /// its end. Facts on other clock domains skip the window
-    /// comparison as incommensurable.
+    /// its end.
     pub observed_end: u64,
-    /// Interval uncertainty in the stated clock domain.
+    /// Interval uncertainty in nanoseconds.
     pub observed_uncertainty: u64,
     /// Record semantics class.
     pub semantics: String,
@@ -578,18 +495,9 @@ impl ExposureFact {
             source_id: source_id.to_string(),
             epoch,
             operation_id: "op-1".to_string(),
-            parent_operation_id: Maybe {
-                present: false,
-                value: None,
-                reason: String::new(),
-            },
             kind: "census-entry".to_string(),
             direction: "egress".to_string(),
-            object_token: Maybe {
-                present: true,
-                value: Some("tok-1".to_string()),
-                reason: String::new(),
-            },
+            object_token: Some("tok-1".to_string()),
             generation: 1,
             offset: 0,
             length_bytes: Some(4096),
@@ -598,7 +506,6 @@ impl ExposureFact {
             native_result_reason: String::new(),
             caller_class: "allocator".to_string(),
             peer_class: "none-observed".to_string(),
-            clock_domain: "guest_monotonic_active".to_string(),
             observed_start: 1_000_000_000,
             observed_end: 1_000_000_100,
             observed_uncertainty: 50,
@@ -612,15 +519,9 @@ impl ExposureFact {
         check_id("evidence_id", &self.evidence_id)?;
         check_closed("source_id", &self.source_id, &EXPOSURE_SOURCES)?;
         check_id("operation_id", &self.operation_id)?;
-        self.parent_operation_id
-            .validate_shape("parent_operation_id")?;
-        if let Some(parent) = self.parent_operation_id.value.as_ref() {
-            check_id("parent_operation_id", parent)?;
-        }
         check_id("kind", &self.kind)?;
         check_id("direction", &self.direction)?;
-        self.object_token.validate_shape("object_token")?;
-        if let Some(token) = self.object_token.value.as_ref() {
+        if let Some(token) = &self.object_token {
             check_id("object_token", token)?;
         }
         if self.length_bytes.is_none() == self.length_bytes_reason.is_empty() {
@@ -638,7 +539,6 @@ impl ExposureFact {
         }
         check_id("caller_class", &self.caller_class)?;
         check_closed("peer_class", &self.peer_class, &PEER_CLASSES)?;
-        check_closed("clock_domain", &self.clock_domain, &CLOCK_DOMAINS)?;
         if self.observed_start > self.observed_end {
             return Err(ExposureError::new("observed_interval", "start past end"));
         }
@@ -647,34 +547,9 @@ impl ExposureFact {
     }
 }
 
-/// Admitted revert boundary or declared duration for an object.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ExpectedBoundary {
-    /// One of [`BOUNDARY_TYPES`].
-    pub boundary_type: String,
-    /// Boundary reference label.
-    pub reference: String,
-}
-
-impl ExpectedBoundary {
-    /// Check the boundary type closed and the reference bounded.
-    pub fn validate(&self) -> Result<(), ExposureError> {
-        check_closed(
-            "expected_boundary.boundary_type",
-            &self.boundary_type,
-            &BOUNDARY_TYPES,
-        )?;
-        check_id("expected_boundary.reference", &self.reference)
-    }
-}
-
-/// Explicit identity gaps: alias, reuse, loss and missed events.
+/// Explicit identity gaps: loss and missed events.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Uncertainty {
-    /// True when aliasing cannot be ruled out.
-    pub alias_unknown: bool,
-    /// True when token reuse cannot be ruled out.
-    pub reuse_unknown: bool,
     /// True when loss cannot be ruled out.
     pub loss_unknown: bool,
     /// True when events were missed.
@@ -690,8 +565,6 @@ pub struct ExposureObject {
     pub generation: u64,
     /// Frozen object class.
     pub object_class: String,
-    /// Address namespace of the token.
-    pub namespace: String,
     /// Catalog source that first observed the object.
     pub origin_source: String,
     /// Frozen lifecycle status.
@@ -700,31 +573,22 @@ pub struct ExposureObject {
     pub state: String,
     /// Evidence handles supporting the state claim.
     pub state_evidence: Vec<String>,
-    /// Cleanup obligation; absent when none applies, never null.
-    pub expected_boundary: Option<ExpectedBoundary>,
     /// Explicit gaps.
     pub uncertainty: Uncertainty,
 }
 
 impl ExposureObject {
-    /// A valid shared object with a revert boundary.
+    /// A valid shared object.
     pub fn example() -> Self {
         Self {
             object_token: "tok-1".to_string(),
             generation: 1,
             object_class: "mapping".to_string(),
-            namespace: "session_token".to_string(),
             origin_source: "object-lineage".to_string(),
             lifecycle_status: "live".to_string(),
             state: "shared".to_string(),
             state_evidence: vec!["ev-1".to_string()],
-            expected_boundary: Some(ExpectedBoundary {
-                boundary_type: "revert_boundary".to_string(),
-                reference: "release".to_string(),
-            }),
             uncertainty: Uncertainty {
-                alias_unknown: false,
-                reuse_unknown: false,
                 loss_unknown: false,
                 events_missed: false,
             },
@@ -735,7 +599,6 @@ impl ExposureObject {
     pub fn validate(&self) -> Result<(), ExposureError> {
         check_id("object_token", &self.object_token)?;
         check_closed("object_class", &self.object_class, &OBJECT_CLASSES)?;
-        check_closed("namespace", &self.namespace, &ADDRESS_NAMESPACES)?;
         check_closed("origin_source", &self.origin_source, &EXPOSURE_SOURCES)?;
         check_closed(
             "lifecycle_status",
@@ -745,9 +608,6 @@ impl ExposureObject {
         check_id("state", &self.state)?;
         for handle in &self.state_evidence {
             check_id("state_evidence", handle)?;
-        }
-        if let Some(boundary) = self.expected_boundary.as_ref() {
-            boundary.validate()?;
         }
         Ok(())
     }
@@ -768,7 +628,7 @@ pub struct BaselineSample {
     pub scope: String,
     /// Observed counts keyed by deferred counter name.
     pub counts: Vec<(String, u64)>,
-    /// Frozen units; unknown units disable ratio rules.
+    /// Frozen units.
     pub units: String,
     /// Entries visited by the scan.
     pub visited: u64,
@@ -776,8 +636,6 @@ pub struct BaselineSample {
     pub returned: u64,
     /// True when the scan hit a bound and is explicitly partial.
     pub bounded: bool,
-    /// Sample atomicity label.
-    pub atomicity: String,
     /// Per-sample quality.
     pub quality: Quality,
 }
@@ -805,7 +663,6 @@ impl BaselineSample {
             visited: 64,
             returned: 1,
             bounded: false,
-            atomicity: "interval".to_string(),
             quality: example_quality(),
         }
     }
@@ -836,7 +693,6 @@ impl BaselineSample {
         if self.returned > self.visited {
             return Err(ExposureError::new("returned", "above visited"));
         }
-        check_closed("atomicity", &self.atomicity, &ATOMICITIES)?;
         validate_quality(&self.quality, "quality")
     }
 }
@@ -932,56 +788,10 @@ mod tests {
     }
 
     #[test]
-    fn maybe_reason_shape() {
-        let absent: Maybe<String> = Maybe {
-            present: false,
-            value: None,
-            reason: String::new(),
-        };
-        absent.validate_shape("field").unwrap();
-        let valued: Maybe<String> = Maybe {
-            present: true,
-            value: Some("v".to_string()),
-            reason: String::new(),
-        };
-        valued.validate_shape("field").unwrap();
-        let null: Maybe<String> = Maybe {
-            present: true,
-            value: None,
-            reason: "withheld".to_string(),
-        };
-        null.validate_shape("field").unwrap();
-        let missing: Maybe<String> = Maybe {
-            present: true,
-            value: None,
-            reason: String::new(),
-        };
-        assert!(missing.validate_shape("field").is_err());
-        let stray: Maybe<String> = Maybe {
-            present: true,
-            value: Some("v".to_string()),
-            reason: "withheld".to_string(),
-        };
-        assert!(stray.validate_shape("field").is_err());
-        let absent_reason: Maybe<String> = Maybe {
-            present: false,
-            value: None,
-            reason: "withheld".to_string(),
-        };
-        assert!(absent_reason.validate_shape("field").is_err());
-        let absent_valued: Maybe<String> = Maybe {
-            present: false,
-            value: Some("v".to_string()),
-            reason: String::new(),
-        };
-        assert!(absent_valued.validate_shape("field").is_err());
-    }
-
-    #[test]
     fn source_capability_pairs_follow_catalog() {
         let example = CoverageSource::example();
         assert_eq!(example.status, "unavailable");
-        assert_eq!(example.reason, "adapter-unimplemented");
+        assert_eq!(example.reason, "no-safe-source");
         example.validate().unwrap();
         for (source, capability) in SOURCE_CAPABILITIES {
             assert!(EXPOSURE_SOURCES.contains(&source));
@@ -1002,7 +812,7 @@ mod tests {
     fn unavailable_example_carries_unknown_loss() {
         let example = CoverageSource::example();
         assert_eq!(example.status, "unavailable");
-        assert_eq!(example.reason, "adapter-unimplemented");
+        assert_eq!(example.reason, "no-safe-source");
         for channel in &example.quality {
             assert_eq!(channel.status, "unavailable");
             assert_eq!(channel.loss, None);

@@ -13,13 +13,12 @@ recorded kernel.release: unavailable (no captured provenance)
 recorded hooks.check: unavailable (no captured provenance)
 recorded measurement_scope: unavailable (no captured provenance)
 devices (1):
-  dev-1 testdev0 driver=synthetic-test identity=resolved
+  dev-1 testdev0
 capabilities:
   bounce_attempts: verified - Fictional successful state for analyzer tests; this session is synthetic.
   mapping_lifecycle: unavailable - No map_result source in this fixture.
   copy_bytes: unavailable - No copy source in this fixture.
   sync_requests: unavailable - No sync source in this fixture.
-  conversion_results: unavailable - No conversion source in this fixture.
   pool_stats: unavailable - No pool source in this fixture.
 quality:
   detail: complete_for_scope loss=0
@@ -41,7 +40,7 @@ exposure coverage (1):
   sharing-census/census: available [none] cell=ordinary-linux window=[10,20) detail=complete_for_scope/0
 exposure objects (0):
 exposure samples (1):
-  sample-1 [sharing-census] bytes interval: pool-used-bytes=0 (visited 7, returned 1) detail=partial/unknown
+  sample-1 [sharing-census] bytes: pool-used-bytes=0 (visited 7, returned 1) detail=partial/unknown
 metrics (13):
   bounce_attempts = 3 count [observed, complete_for_scope, high, counter]
     scope: window [1000000000,4000000000), all devices, detail channel

@@ -62,7 +62,7 @@ and commands can be longer. A script reads `--format json`, not this text.
 |---|---|---|
 | `SHARED AT THE END` | Memory that the guest's own page tables show without the encryption mark, when the recording ended. | Who shared it, or whether the host read it. Memory shared only through another mapping can be missing: see [first run](first-run.md#how-much-memory-is-shared-with-the-host). |
 | `I/O bounce pool` | How much of the kernel's copy buffer for devices is shared, used or not, how much was in use at the last reading, and the highest use: `highest since start` where the kernel counts it, else `highest seen` in the readings of this recording, about one a second. Without a total only the part in use is shown. | Every short peak between two readings. |
-| `failed` | Requests for a buffer in the pool that the kernel refused during the recording, because no free space was large enough. No line means that there was none, or that this kernel does not let them be counted: JSON then has no `failed-requests`. | Which device asked, and requests before the recording. |
+| `refused` | Requests for a buffer in the pool that the kernel refused during the recording: [what it can mean](#the-size-of-the-bounce-pool). No line means none, or that this kernel does not let them be counted (Linux 6.0 to 6.5): `bounce-pool-refused` is `unknown` in JSON then. | Which device asked, why the kernel refused, and requests before the recording. |
 | `its size` | [Advice](#the-size-of-the-bounce-pool), only when the use of the pool speaks clearly. | |
 | `DMA pools` | Shared memory that the kernel keeps ready for device buffers. | |
 | `kernel image` | The part of the kernel's own image that it shares, such as clock data. | |
@@ -85,8 +85,6 @@ and commands can be longer. A script reads `--format json`, not this text.
 All of the pool is shared, used or not. When it is full, a request of a disk or a
 network card fails or waits.
 
-- `too small`: at least one request failed during the recording. The same advice as
-  below.
 - `more than 80% was in use`: make it larger. The advice is twice the size or a little
   more: the kernel takes powers of two.
 - `less than 25% was ever in use`: a smaller pool shares less memory. MemVeil says so
@@ -94,6 +92,11 @@ network card fails or waits.
   and the pool is larger than 128 MiB. The advice leaves four times that use, and at
   least 128 MiB: 64 MiB is the kernel's default, and a guest with memory encryption takes
   that option as none.
+
+`refused` counts requests for which the kernel found no buffer. A device then waits,
+tries again or reports an error. The pool can be full, or have no free piece that is
+long enough, and then a larger pool helps. It does not help a request above 256 KiB: no
+buffer is longer, whatever the size of the pool.
 
 The kernel counts the highest use since the start only where it was built with
 `CONFIG_DEBUG_FS`; some kernels also need `track_hiwater` in the boot option, such as

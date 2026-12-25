@@ -37,8 +37,8 @@ Not released yet.
 - `doctor` and `record` ask the same questions: what only the loader refused before is now
   refused before anything starts, such as a kernel whose rule for the length of a copy is
   not known.
-- `memveil shared` counts the requests that found no room in the bounce pool. The probe
-  keeps the number only, not the device or the size.
+- `memveil shared` counts the requests for a buffer in the bounce pool that the kernel
+  refused. The probe keeps the number only, not the device or the size.
 - When the kernel has made more bounce pools (Linux 6.6 and newer add one when the first
   is full), all of them are counted. Before, the total was not split then.
 - Where a compiler copy of a DMA function hides releases, the open mappings are withheld
@@ -95,6 +95,9 @@ Not released yet.
 | In ordinary reports: `conversion_requests`, `conversion_failures`, the finding `CONVERSION_FAILED` | Nothing: only a conversion journal had the data |
 | `attestation` in `session.json` and the JSON report, `attestation_declared` in the first-run JSON | Nothing: the value was always the same. Text and Markdown reports still say that MemVeil performs no attestation |
 | In `session.json`: `baseline.region_observations`, `capabilities.region_state`, `capabilities.task_context`, and in `stop` `writers_settled`, `in_flight_at_close`, `late_submits_drained`, `submit_after_drain`; the event `marker` | Nothing: each had one possible value |
+| In `session.json`: `product.build`, `environment.asserted_mode`, `baseline`, `capabilities.conversion_results`, `quality.baseline`, `driver` and `identity_status` of a device; `atomicity` of a sample; `namespace`, `expected_boundary`, `alias_unknown` and `reuse_unknown` of an object | Nothing: each had one possible value, or repeated another field |
+| In an `exposure_fact`: `clock_domain`, `parent_operation_id`, `object_token_reason` | Nothing: all times are of the clock of the window, the others were never written |
+| `dropped=` in the reason of `quality.detail` | Nothing: it was always 0. Records that found no room in the ring are `submit_fail=` |
 | Recordings of earlier releases (sessions 0.1.7, 0.3.2 and 0.3.4, events 0.1.2 and 0.3.0) | One format, `0.7`, for every kind of recording. The refusal (exit 2) names the program that made the recording: read it with that version |
 | Reports 0.1.4 and 0.4.0 | One report format, `0.7`; `observations` is there when the recording has exposure sources |
 | In `session.json`: `capture.commitment.version`, `capture.commitment.algorithm`, `capture.integrity.algorithm`, `capture.copy_capability_binding`, `transition_result` in the kinds, and `version`, `clock` and `supplier` of `workload_boundary` | Nothing: each had one possible value. `capture.commitment` is now the digest itself and covers the whole session |
@@ -118,7 +121,7 @@ Not released yet.
 | Report 0.3.0 and its schema | Report 0.1.4 or 0.4.0 |
 | The `policy` key in the JSON of `report --assessment` | Nothing |
 | `report --format conversion-timing` | [`memveil shared`](shared.md) says how much was returned and how long it was open. Nothing replaces the duration of each call |
-| `report --format virtio-hook-mix` | The counts by hook stay in `session.json`, in `exposure.baseline_samples` |
+| `report --format virtio-hook-mix`, and its counts in `exposure.baseline_samples` | Nothing: a report still says how many calls each queue had and in which interval |
 | `report --format source-quality` and `--source`, `--source-profile`, `--require-channels` | `observations.sources` in `report --format json` has the quality of each source |
 | `compare`, with the roles, workload names and epochs that it asked for | `memveil report --since OLD NEW` [says what changed](comparison-context.md), and `shared --since OLD` records and says it. For one number, two JSON reports and `jq` |
 | `profile save` and `profile compare`, stored references, and the declared context (`--context`, `--vary`, `--completed-bytes`, `--input-class`) | Keep the directory of the earlier recording and give it to `--since`. Write your settings down yourself |

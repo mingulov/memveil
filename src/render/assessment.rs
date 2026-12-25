@@ -166,7 +166,7 @@ pub(crate) fn total_text(shared: u128, mapped: u128) -> Option<String> {
 pub(crate) fn no_split_text(why: &str) -> &'static str {
     match why {
         "more-than-one-pool" => {
-            "the kernel uses more than one I/O bounce pool, and they changed while they were counted"
+            "the kernel uses more than one I/O bounce pool, and they could not all be counted"
         }
         "parts-exceed-total" => "the parts do not fit into the total",
         _ => "the I/O bounce pool could not be located",

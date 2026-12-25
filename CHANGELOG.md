@@ -7,6 +7,8 @@ Formats:
 
 - One session, event and report format, `0.7`. The commitment covers the whole
   session. Another format is refused with the name of the program that made it.
+- Fields and words that could hold only one value are out of recordings and
+  reports. Queue events without a queue are named in the evidence.
 
 Recording:
 

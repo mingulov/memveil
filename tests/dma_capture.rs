@@ -92,9 +92,7 @@ impl KernelSource for IdleKernel {
             ok: true,
             received: 0,
             delivered: 0,
-            staged: 0,
             malformed: 0,
-            dropped: 0,
             message: String::new(),
         }
     }
@@ -214,9 +212,7 @@ impl KernelSource for AttemptKernel {
             ok: true,
             received: delivered,
             delivered,
-            staged: 0,
             malformed: 0,
-            dropped: 0,
             message: String::new(),
         }
     }
@@ -1126,9 +1122,7 @@ impl KernelSource for ScriptedKernel {
             ok: true,
             received: delivered,
             delivered,
-            staged: 0,
             malformed: 0,
-            dropped: 0,
             message: String::new(),
         }
     }
@@ -1785,9 +1779,7 @@ impl KernelSource for LateAttemptKernel {
             ok: true,
             received: delivered,
             delivered,
-            staged: 0,
             malformed: 0,
-            dropped: 0,
             message: String::new(),
         }
     }
@@ -1914,14 +1906,13 @@ fn dma_transport_loss_blocks_direct() {
 
 /// A kernel with one channel-pure attempt loss leg
 /// nonzero (stable, so the drain still exits clean):
-/// malformed/dropped deltas, submit failures, or
+/// malformed deltas, submit failures, or
 /// skipped attempt programs. Stats legs read zero
 /// until detach (no loss predates the capture) and
 /// the loss value after, so the close delta is exact.
 struct LossyKernel {
     detached: bool,
     malformed: u64,
-    dropped: u64,
     submit_fail: u64,
     attempt_missed: u64,
 }
@@ -1961,21 +1952,14 @@ impl KernelSource for LossyKernel {
     }
     fn stats(&mut self) -> StatsOut {
         // Balanced books: every received record is
-        // delivered, staged, malformed, or dropped, so
-        // the collector's accounting identity holds and
+        // delivered or malformed, so the collector's accounting identity holds and
         // only the loss leg under test voids coverage.
-        let (malformed, dropped) = if self.detached {
-            (self.malformed, self.dropped)
-        } else {
-            (0, 0)
-        };
+        let malformed = if self.detached { self.malformed } else { 0 };
         StatsOut {
             ok: true,
-            received: malformed + dropped,
+            received: malformed,
             delivered: 0,
-            staged: 0,
             malformed,
-            dropped,
             message: String::new(),
         }
     }
@@ -1988,7 +1972,7 @@ impl KernelSource for LossyKernel {
         // equals the received delta. Start snapshots
         // read zero (no loss predates the capture).
         let (received, submit_fail) = if self.detached {
-            (self.malformed + self.dropped, self.submit_fail)
+            (self.malformed, self.submit_fail)
         } else {
             (0, 0)
         };
@@ -2027,7 +2011,7 @@ impl KernelSource for LossyKernel {
 #[test]
 fn dma_attempt_loss_legs_void_coverage() {
     // Each channel-pure attempt loss
-    // leg — a malformed record, a dropped record, a
+    // leg — a malformed record, a
     // failed ring submission, a skipped attempt
     // program — voids the settled stream even though
     // the drain exits clean: the outer result
@@ -2038,17 +2022,6 @@ fn dma_attempt_loss_legs_void_coverage() {
             LossyKernel {
                 detached: false,
                 malformed: 1,
-                dropped: 0,
-                submit_fail: 0,
-                attempt_missed: 0,
-            },
-        ),
-        (
-            "dropped",
-            LossyKernel {
-                detached: false,
-                malformed: 0,
-                dropped: 1,
                 submit_fail: 0,
                 attempt_missed: 0,
             },
@@ -2058,7 +2031,6 @@ fn dma_attempt_loss_legs_void_coverage() {
             LossyKernel {
                 detached: false,
                 malformed: 0,
-                dropped: 0,
                 submit_fail: 1,
                 attempt_missed: 0,
             },
@@ -2068,7 +2040,6 @@ fn dma_attempt_loss_legs_void_coverage() {
             LossyKernel {
                 detached: false,
                 malformed: 0,
-                dropped: 0,
                 submit_fail: 0,
                 attempt_missed: 1,
             },
@@ -2537,9 +2508,7 @@ impl KernelSource for FlakyStatsKernel {
                 ok: false,
                 received: 0,
                 delivered: 0,
-                staged: 0,
                 malformed: 0,
-                dropped: 0,
                 message: "scripted stats failure".to_string(),
             };
         }

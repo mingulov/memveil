@@ -67,14 +67,6 @@ fn make_dma(path: &Path) {
     );
 }
 
-fn make_dma_with_uses(path: &Path, uses: [u16; 4]) {
-    let rows = [120, 160, 190, 220]
-        .into_iter()
-        .zip(uses)
-        .collect::<Vec<_>>();
-    make_dma_fixture(path, &rows, &[]);
-}
-
 fn make_dma_fixture(path: &Path, uses: &[(u64, u16)], counter_overrides: &[(usize, u64)]) {
     let base = 1_000 * MS;
     let mut kernel = ScriptKernel::new();
@@ -86,11 +78,11 @@ fn make_dma_fixture(path: &Path, uses: &[(u64, u16)], counter_overrides: &[(usiz
     // DMA enables the separate channel-0 stats view. Both its baseline
     // and the total baseline precede the one scripted attempt.
     for _ in 0..2 {
-        kernel.add_stats(stats_ok(0, 0, 0, 0, 0));
+        kernel.add_stats(stats_ok(0, 0, 0));
     }
     // Drain, confirmation, channel-0 final, and quiescence re-read.
     for _ in 0..6 {
-        kernel.add_stats(stats_ok(1, 1, 0, 0, 0));
+        kernel.add_stats(stats_ok(1, 1, 0));
     }
     cuts(&mut kernel, 1, 4096, 1, 4096, 0, 0);
     kernel.add_snap(snap_ok(1, 4096, 1, 4096, 0, 0));
@@ -183,67 +175,46 @@ fn sealed(path: &Path) -> (Session, Vec<Event>) {
 }
 
 #[test]
-fn native_virtio_zero_retained_distinguishes_settled_and_unqualified_windows() {
-    use crate::capture::dma::{DM_CNT_RING_DROPS, DM_CNT_UNLINKED_USE};
-    use crate::capture::dma_ledger::{DM_FACT_QUEUE_USE_WINDOW, VirtioHookMix};
-    use crate::model::exposure::VIRTIO_HOOK_MIX_SCOPE;
+fn queue_events_without_a_place_are_named() {
+    use crate::capture::dma::DM_CNT_UNLINKED_USE;
+    use crate::capture::dma_ledger::DM_FACT_QUEUE_USE_WINDOW;
 
-    let scratch = TestDir::create("memveil-virtio-zero-retained").expect("scratch");
+    let scratch = TestDir::create("memveil-virtio-no-place").expect("scratch");
     let parent = Path::new(scratch.as_str());
-    for (name, uses, overrides, proved) in [
-        ("settled", &[][..], &[][..], true),
+    for (name, uses, overrides, named) in [
+        ("settled", &[][..], &[][..], None),
         (
-            "producer-unlinked",
+            "no-known-queue",
             &[][..],
             &[(DM_CNT_UNLINKED_USE, 1)][..],
-            false,
-        ),
-        (
-            "transport-loss",
-            &[][..],
-            &[(DM_CNT_RING_DROPS, 1)][..],
-            false,
+            Some("uses_of_no_known_queue=1"),
         ),
         (
             "outside-window",
             &[(10_000, MV_DMA_USE_ADD)][..],
             &[][..],
-            false,
+            Some("dropped_out_of_window=1"),
         ),
     ] {
         let output = parent.join(name);
         make_dma_fixture(&output, uses, overrides);
         let (session, events) = sealed(&output);
-        assert_eq!(session.exposure.sources.len(), 1);
-        assert!(
-            !events
-                .iter()
-                .any(|ev| ev.has_fact && ev.fact.kind == DM_FACT_QUEUE_USE_WINDOW)
-        );
-        let sample = session
-            .exposure
-            .samples
-            .iter()
-            .find(|s| s.scope == VIRTIO_HOOK_MIX_SCOPE);
-        if proved {
-            let sample = sample.expect("settled source must preserve explicit retained zero");
-            assert_eq!((sample.visited, sample.returned), (3, 0));
-            assert_eq!(
-                VirtioHookMix::from_sample(sample, &session.exposure.sources[0])
-                    .unwrap()
-                    .retained(),
-                Some(0)
-            );
-        } else {
-            assert!(sample.is_none(), "{name} must not report a proved zero");
-        }
+        let window = |ev: &Event| ev.has_fact && ev.fact.kind == DM_FACT_QUEUE_USE_WINDOW;
+        assert!(!events.iter().any(window));
+        assert!(session.exposure.samples.is_empty());
+        let texts = session.evidence.iter();
+        let texts: Vec<&str> = texts
+            .filter(|item| item.source == "dma-virtio-paths")
+            .map(|item| item.interpretation.as_str())
+            .filter(|text| text.contains("queue") || text.contains("window"))
+            .collect();
+        assert_eq!(texts, Vec::from_iter(named), "{name}");
     }
 }
 
 #[test]
 fn native_virtio_retained_extrema_do_not_encode_interior_hook_times() {
-    use crate::capture::dma_ledger::{DM_FACT_QUEUE_USE_WINDOW, VirtioHookMix};
-    use crate::model::exposure::VIRTIO_HOOK_MIX_SCOPE;
+    use crate::capture::dma_ledger::DM_FACT_QUEUE_USE_WINDOW;
 
     let scratch = TestDir::create("memveil-virtio-retained-extrema").expect("scratch");
     let parent = Path::new(scratch.as_str());
@@ -274,16 +245,6 @@ fn native_virtio_retained_extrema_do_not_encode_interior_hook_times() {
         make_dma_fixture(&output, &uses, &[]);
         let (session, events) = sealed(&output);
         let source = &session.exposure.sources[0];
-        let sample = session
-            .exposure
-            .samples
-            .iter()
-            .find(|row| row.scope == VIRTIO_HOOK_MIX_SCOPE)
-            .expect("committed retained split");
-        assert_eq!(
-            VirtioHookMix::from_sample(sample, source).unwrap().sites,
-            [2, 1, 1, 0]
-        );
         let window = events
             .iter()
             .find(|ev| ev.has_fact && ev.fact.kind == DM_FACT_QUEUE_USE_WINDOW)
@@ -307,8 +268,8 @@ fn native_virtio_retained_extrema_do_not_encode_interior_hook_times() {
 #[test]
 fn native_virtio_positive_partial_source_channels() {
     use crate::capture::dma::DM_CNT_RING_DROPS;
-    use crate::capture::dma_ledger::{DM_FACT_QUEUE_USE_WINDOW, VirtioHookMix};
-    use crate::model::exposure::{DETAIL, TERMINAL, VIRTIO_HOOK_MIX_SCOPE};
+    use crate::capture::dma_ledger::DM_FACT_QUEUE_USE_WINDOW;
+    use crate::model::exposure::{DETAIL, TERMINAL};
 
     let scratch = TestDir::create("memveil-virtio-partial-quality").expect("scratch");
     let parent = Path::new(scratch.as_str());
@@ -343,14 +304,6 @@ fn native_virtio_positive_partial_source_channels() {
             ),
             terminal
         );
-        let sample = session
-            .exposure
-            .samples
-            .iter()
-            .find(|row| row.scope == VIRTIO_HOOK_MIX_SCOPE)
-            .expect("qualified retained split");
-        let mix = VirtioHookMix::from_sample(sample, source).expect("round-tripped split");
-        assert_eq!(mix.sites, [1, 0, 1, 0]);
         let saved: Vec<_> = events
             .iter()
             .filter(|ev| ev.has_fact && ev.fact.kind == DM_FACT_QUEUE_USE_WINDOW)
@@ -358,77 +311,6 @@ fn native_virtio_positive_partial_source_channels() {
         assert_eq!(saved.len(), 1);
         assert_eq!(saved[0].fact.length_bytes, Some(2));
     }
-}
-
-#[test]
-fn native_virtio_hook_mix_discriminates_equal_retained_totals() {
-    use crate::capture::dma_ledger::VirtioHookMix;
-    use crate::model::exposure::VIRTIO_HOOK_MIX_SCOPE;
-    use memveil_ebpf_common::MV_DMA_USE_NOTIFY;
-
-    let scratch = TestDir::create("memveil-virtio-hook-mix").expect("scratch");
-    let parent = Path::new(scratch.as_str());
-    let mut windows = Vec::new();
-    let mut seals = Vec::new();
-    for (name, sites, expected) in [
-        (
-            "add-heavy",
-            [
-                MV_DMA_USE_ADD,
-                MV_DMA_USE_ADD,
-                MV_DMA_USE_COMPLETE,
-                MV_DMA_USE_KICK,
-            ],
-            [2, 1, 1, 0],
-        ),
-        (
-            "notify-heavy",
-            [
-                MV_DMA_USE_ADD,
-                MV_DMA_USE_KICK,
-                MV_DMA_USE_NOTIFY,
-                MV_DMA_USE_NOTIFY,
-            ],
-            [1, 0, 1, 2],
-        ),
-    ] {
-        let output = parent.join(name);
-        make_dma_with_uses(&output, sites);
-        let (session, events) = sealed(&output);
-        let mut rows = session
-            .exposure
-            .samples
-            .iter()
-            .filter(|row| row.scope == VIRTIO_HOOK_MIX_SCOPE);
-        let sample = rows.next().expect("final committed hook mix");
-        assert!(rows.next().is_none());
-        assert_eq!((sample.visited, sample.returned), (7, 4));
-        let mix = VirtioHookMix::from_sample(sample, &session.exposure.sources[0]).unwrap();
-        assert_eq!(mix.sites, expected);
-        assert_eq!(
-            (mix.uncatalogued, mix.outside_window, mix.producer_unlinked),
-            (0, 0, Some(0))
-        );
-        seals.push((
-            session.integrity.events_sha256.clone(),
-            session.commitment.clone(),
-        ));
-        windows.push(
-            events
-                .into_iter()
-                .find(|ev| ev.has_fact && ev.fact.kind == "queue-use-window")
-                .unwrap()
-                .fact,
-        );
-    }
-    assert_eq!(windows.len(), 2);
-    assert_eq!(windows[0], windows[1]);
-    assert_eq!(windows[0].length_bytes, Some(4));
-    assert_eq!(seals[0].0, seals[1].0, "stored event streams are unchanged");
-    assert_ne!(
-        seals[0].1, seals[1].1,
-        "typed mixes bind to canonical metadata"
-    );
 }
 
 #[test]
@@ -491,13 +373,7 @@ fn page_maps_and_allocations_record_without_queues_and_lists() {
         let source = &session.exposure.sources[0];
         assert_eq!(source.source_id, DMA_SOURCE_ID);
         assert!(session.exposure.objects.is_empty());
-        assert!(
-            !session
-                .exposure
-                .samples
-                .iter()
-                .any(|sample| sample.scope == crate::model::exposure::VIRTIO_HOOK_MIX_SCOPE)
-        );
+        assert!(session.exposure.samples.is_empty());
         assert_eq!(source.subject_id, "guest-driver-dma");
         assert_eq!(source.status, "partial");
         assert_eq!(

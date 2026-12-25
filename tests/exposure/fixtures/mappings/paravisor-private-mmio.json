@@ -7,7 +7,7 @@
     {
       "entry_id": "map-para-1",
       "mapping_class": "mmio",
-      "peer_class": "host-or-paravisor",
+      "peer_class": "device",
       "trust_boundary": "paravisor-private-window",
       "address_namespace": "guest_physical",
       "native_result": 0
@@ -24,7 +24,7 @@
       {
         "evidence_id": "cap-map-para-1:map-para-1",
         "mapping_class": "mmio",
-        "peer_class": "host-or-paravisor",
+        "peer_class": "device",
         "trust_boundary": "paravisor-private-window",
         "configuration": "present"
       }

@@ -19,9 +19,9 @@
 
 ## Devices
 
-| device_id | name | driver | identity |
-| --- | --- | --- | --- |
-| dev-1 | testdev0 | synthetic-test | resolved |
+| device_id | name |
+| --- | --- |
+| dev-1 | testdev0 |
 
 ## Capabilities
 
@@ -31,7 +31,6 @@
 | mapping\_lifecycle | unavailable | No map\_result source in this fixture. |
 | copy\_bytes | unavailable | No copy source in this fixture. |
 | sync\_requests | unavailable | No sync source in this fixture. |
-| conversion\_results | unavailable | No conversion source in this fixture. |
 | pool\_stats | unavailable | No pool source in this fixture. |
 
 ## Quality
@@ -53,9 +52,9 @@
 | object | generation | class | lifecycle | state |
 | --- | --- | --- | --- | --- |
 
-| sample | source | units | atomicity | counts | visited | returned | detail |
-| --- | --- | --- | --- | --- | --- | --- | --- |
-| sample-1 | sharing-census | bytes | interval | pool-used-bytes=0 | 7 | 1 | partial/unknown |
+| sample | source | units | counts | visited | returned | detail |
+| --- | --- | --- | --- | --- | --- | --- |
+| sample-1 | sharing-census | bytes | pool-used-bytes=0 | 7 | 1 | partial/unknown |
 
 ## Metrics
 

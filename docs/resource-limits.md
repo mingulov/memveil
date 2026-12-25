@@ -10,7 +10,7 @@ silently evicted, and no refusal corrupts unrelated state.
 | Store | Budget | Overflow behavior |
 |---|---|---|
 | Ring reservation (live) | 8 MiB attempt, 32 MiB lifecycle and copy | submit fails count in `submit_fail`; detail degrades, counters survive |
-| Native staging (live) | loader bound | malformed/dropped counts |
+| Native staging (live) | loader bound | malformed counts |
 | Probe recursion (live) | kernel | runs the kernel skips while a probe already runs on that CPU count in `recursion_missed` (other programs summed net of unmap plus misses(`mv_bounce`) + deferred - recovered for copies; exit-only misses never lose); detail degrades; unreadable or contradictory makes detail loss unknown |
 | Pending operations | 65,536 | `pending table exhausted`; event unpaired |
 | Resolved operations | 16,384 | oldest history cycles; `resolved-operation history exceeded`, quality partial |
@@ -77,7 +77,7 @@ detail-loss reason carries a per-channel suffix after the
 pooled pairs, so one pooled number never hides which ring
 lost what:
 
-`; channels attempt:(submit_fail=A malformed=B dropped=C) lifecycle:(...) copy:(...)`
+`; channels attempt:(submit_fail=A malformed=B) lifecycle:(...) copy:(...)`
 
 Only armed channels appear; a channel whose evidence is
 invalid reports `unavailable` per component. Attempt-only

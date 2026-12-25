@@ -35,7 +35,6 @@ fn site() -> (Report, Session) {
         end_time: to,
         scope: "guest-view".into(),
         units: "count".into(),
-        atomicity: "interval".into(),
         counts: fields
             .iter()
             .map(|(key, value)| ((*key).into(), *value))

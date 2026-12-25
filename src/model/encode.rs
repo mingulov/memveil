@@ -245,9 +245,7 @@ mod fact_sizing_tests {
                 f.generation = u64::MAX;
                 f.native_result = Some(i64::MIN);
                 f.observed_start = u64::MAX;
-                f.parent_operation_id.present = true;
-                f.parent_operation_id.value = Some("test".into());
-                f.object_token.reason = "bounded-test".into();
+                f.object_token = Some("test".into());
                 let proven = fact_definitely_fits(base, &f);
                 e.fact = f;
                 let real = encode_event_line(&e);
@@ -326,8 +324,6 @@ fn put_fact(buf: &mut impl FactOutput, fact: &ExposureFact) -> Result<(), Encode
     buf.text(&fact.caller_class)?;
     buf.literal(b",\"peer_class\":");
     buf.text(&fact.peer_class)?;
-    buf.literal(b",\"clock_domain\":");
-    buf.text(&fact.clock_domain)?;
     buf.literal(b",\"observed_interval\":{\"start\":");
     buf.qu64(fact.observed_start);
     buf.literal(b",\"end\":");
@@ -347,27 +343,9 @@ fn put_fact(buf: &mut impl FactOutput, fact: &ExposureFact) -> Result<(), Encode
     buf.literal(b",\"terminal\":");
     put_fact_channel(buf, &fact.quality, TERMINAL)?;
     buf.literal(b"}");
-    if fact.object_token.present {
+    if let Some(token) = &fact.object_token {
         buf.literal(b",\"object_token\":");
-        match fact.object_token.value.as_ref() {
-            Some(token) => buf.text(token)?,
-            None => buf.literal(b"null"),
-        }
-    }
-    if !fact.object_token.reason.is_empty() {
-        buf.literal(b",\"object_token_reason\":");
-        buf.text(&fact.object_token.reason)?;
-    }
-    if fact.parent_operation_id.present {
-        buf.literal(b",\"parent_operation_id\":");
-        match fact.parent_operation_id.value.as_ref() {
-            Some(parent) => buf.text(parent)?,
-            None => buf.literal(b"null"),
-        }
-    }
-    if !fact.parent_operation_id.reason.is_empty() {
-        buf.literal(b",\"parent_operation_id_reason\":");
-        buf.text(&fact.parent_operation_id.reason)?;
+        buf.text(token)?;
     }
     if !fact.native_result_reason.is_empty() {
         buf.literal(b",\"native_result_reason\":");
@@ -468,8 +446,8 @@ fn put_data(buf: &mut Vec<u8>, ev: &Event) -> Result<(), EncodeError> {
             buf.extend_from_slice(b",\"hiwater_bytes\":");
             put_qu64(buf, p.hiwater_bytes);
         }
-        if let Some(failed) = p.failed_requests {
-            buf.extend_from_slice(b",\"failed_requests\":");
+        if let Some(failed) = p.refused_requests {
+            buf.extend_from_slice(b",\"refused_requests\":");
             put_qu64(buf, failed);
         }
         if !p.reason.is_empty() {
@@ -635,14 +613,6 @@ fn put_device(buf: &mut Vec<u8>, dev: &DeviceEntry) -> Result<(), EncodeError> {
     buf.push(b',');
     put_key(buf, "name")?;
     put_str(buf, &dev.name)?;
-    if dev.driver_present {
-        buf.push(b',');
-        put_key(buf, "driver")?;
-        put_opt_str(buf, dev.has_driver, &dev.driver)?;
-    }
-    buf.push(b',');
-    put_key(buf, "identity_status")?;
-    put_str(buf, &dev.identity_status)?;
     buf.push(b'}');
     Ok(())
 }
@@ -865,9 +835,6 @@ fn put_exposure_object(buf: &mut Vec<u8>, object: &ExposureObject) -> Result<(),
     put_key(buf, "object_class")?;
     put_str(buf, &object.object_class)?;
     buf.push(b',');
-    put_key(buf, "namespace")?;
-    put_str(buf, &object.namespace)?;
-    buf.push(b',');
     put_key(buf, "origin_source")?;
     put_str(buf, &object.origin_source)?;
     buf.push(b',');
@@ -886,26 +853,9 @@ fn put_exposure_object(buf: &mut Vec<u8>, object: &ExposureObject) -> Result<(),
         put_str(buf, handle)?;
     }
     buf.push(b']');
-    if let Some(boundary) = object.expected_boundary.as_ref() {
-        buf.push(b',');
-        put_key(buf, "expected_boundary")?;
-        buf.push(b'{');
-        put_key(buf, "boundary_type")?;
-        put_str(buf, &boundary.boundary_type)?;
-        buf.push(b',');
-        put_key(buf, "reference")?;
-        put_str(buf, &boundary.reference)?;
-        buf.push(b'}');
-    }
     buf.push(b',');
     put_key(buf, "uncertainty")?;
     buf.push(b'{');
-    put_key(buf, "alias_unknown")?;
-    put_bool(buf, object.uncertainty.alias_unknown);
-    buf.push(b',');
-    put_key(buf, "reuse_unknown")?;
-    put_bool(buf, object.uncertainty.reuse_unknown);
-    buf.push(b',');
     put_key(buf, "loss_unknown")?;
     put_bool(buf, object.uncertainty.loss_unknown);
     buf.push(b',');
@@ -961,9 +911,6 @@ fn put_baseline_sample(buf: &mut Vec<u8>, sample: &BaselineSample) -> Result<(),
     buf.push(b',');
     put_key(buf, "bounded")?;
     put_bool(buf, sample.bounded);
-    buf.push(b',');
-    put_key(buf, "atomicity")?;
-    put_str(buf, &sample.atomicity)?;
     buf.push(b',');
     put_key(buf, "quality")?;
     put_exposure_quality(buf, &sample.quality)?;
@@ -1185,11 +1132,6 @@ fn encode(s: &Session, with_commitment: bool) -> Result<String, EncodeError> {
     buf.push(b',');
     put_key(&mut buf, "version")?;
     put_str(&mut buf, &s.product_version)?;
-    if s.has_build {
-        buf.push(b',');
-        put_key(&mut buf, "build")?;
-        put_str(&mut buf, &s.build)?;
-    }
     buf.extend_from_slice(b"}");
     buf.push(b',');
     put_key(&mut buf, "environment")?;
@@ -1199,11 +1141,6 @@ fn encode(s: &Session, with_commitment: bool) -> Result<String, EncodeError> {
     buf.push(b',');
     put_key(&mut buf, "detection")?;
     put_str(&mut buf, &s.env_detection)?;
-    if s.asserted_mode_present {
-        buf.push(b',');
-        put_key(&mut buf, "asserted_mode")?;
-        put_opt_str(&mut buf, s.has_asserted_mode, &s.asserted_mode)?;
-    }
     buf.push(b',');
     put_key(&mut buf, "evidence")?;
     buf.push(b'[');
@@ -1289,12 +1226,6 @@ fn encode(s: &Session, with_commitment: bool) -> Result<String, EncodeError> {
     }
     buf.extend_from_slice(b"]}");
     buf.push(b',');
-    put_key(&mut buf, "baseline")?;
-    buf.push(b'{');
-    put_key(&mut buf, "complete")?;
-    put_bool(&mut buf, s.baseline_complete);
-    buf.push(b'}');
-    buf.push(b',');
     put_key(&mut buf, "capabilities")?;
     buf.push(b'{');
     put_key(&mut buf, "bounce_attempts")?;
@@ -1308,9 +1239,6 @@ fn encode(s: &Session, with_commitment: bool) -> Result<String, EncodeError> {
     buf.push(b',');
     put_key(&mut buf, "sync_requests")?;
     put_capability(&mut buf, &s.cap_sync_requests)?;
-    buf.push(b',');
-    put_key(&mut buf, "conversion_results")?;
-    put_capability(&mut buf, &s.cap_conversion_results)?;
     buf.push(b',');
     put_key(&mut buf, "pool_stats")?;
     put_capability(&mut buf, &s.cap_pool_stats)?;
@@ -1326,9 +1254,6 @@ fn encode(s: &Session, with_commitment: bool) -> Result<String, EncodeError> {
     buf.push(b',');
     put_key(&mut buf, "correlation")?;
     put_correlation(&mut buf, s)?;
-    buf.push(b',');
-    put_key(&mut buf, "baseline")?;
-    put_channel(&mut buf, &s.q_baseline)?;
     buf.push(b',');
     put_key(&mut buf, "terminal")?;
     put_channel(&mut buf, &s.q_terminal)?;
@@ -1703,7 +1628,6 @@ mod tests {
             &mut s.cap_mapping_lifecycle,
             &mut s.cap_copy_bytes,
             &mut s.cap_sync_requests,
-            &mut s.cap_conversion_results,
             &mut s.cap_pool_stats,
         ] {
             cap.status = "unavailable".to_string();
@@ -1727,9 +1651,6 @@ mod tests {
         ] {
             *relation = s.q_correlation.clone();
         }
-        s.q_baseline.status = "not_applicable".to_string();
-        s.q_baseline.scope = "sc".to_string();
-        s.q_baseline.reason = "rs".to_string();
         s.q_terminal.status = "partial".to_string();
         s.q_terminal.scope = "sc".to_string();
         s.q_terminal.reason = "rs".to_string();
@@ -1802,7 +1723,7 @@ mod tests {
                 "\"requested_follow_up_ns\":\"10000000\"",
                 "\"requested_follow_up_ns\":\"10000001\"",
             ),
-            ("\"complete\":false", "\"complete\":true"),
+            ("\"finalized\":true", "\"finalized\":false"),
         ] {
             let replaced = if tamper.0 == "synthetic" {
                 text.replace("\"mode\":\"synthetic\"", "\"mode\":\"live\"")
@@ -1815,7 +1736,7 @@ mod tests {
             assert!(actual.map_or(true, |v| digest(&v) != sealed), "{tamper:?}");
         }
         let mut quality_tamper = s.clone();
-        quality_tamper.q_baseline.reason = "not equivalent".to_string();
+        quality_tamper.q_terminal.reason = "not equivalent".to_string();
         assert_ne!(digest(&quality_tamper), sealed);
         let mut filter_tamper = s.clone();
         filter_tamper.has_filter_device = true;
@@ -2063,11 +1984,6 @@ mod tests {
         let mut s = base_session();
         s.has_boot_id = true;
         s.boot_id = "b1".to_string();
-        s.has_build = true;
-        s.build = "build-1".to_string();
-        s.asserted_mode_present = true;
-        s.has_asserted_mode = true;
-        s.asserted_mode = "sev_snp".to_string();
         s.has_baseline_start_ns = true;
         s.baseline_start_ns = 5;
         s.has_filter_device = true;
@@ -2096,7 +2012,6 @@ mod tests {
             "\"environment\"",
             "\"capture\"",
             "\"device_catalog\"",
-            "\"baseline\"",
             "\"capabilities\"",
             "\"quality\"",
             "\"stop\"",
@@ -2483,8 +2398,8 @@ mod tests {
             if p.has_hiwater {
                 parts.push(ref_member("hiwater_bytes", ref_ju64(p.hiwater_bytes)));
             }
-            if let Some(failed) = p.failed_requests {
-                parts.push(ref_member("failed_requests", ref_ju64(failed)));
+            if let Some(failed) = p.refused_requests {
+                parts.push(ref_member("refused_requests", ref_ju64(failed)));
             }
             if !p.reason.is_empty() {
                 parts.push(ref_member("reason", ref_quote(&p.reason)));
@@ -2734,7 +2649,7 @@ mod tests {
         ev.pool.has_unit_bytes = bit(mask, 3);
         ev.pool.unit_bytes = p.u();
         ev.pool.has_hiwater = bit(mask, 4);
-        ev.pool.failed_requests = bit(mask, 5).then_some(mask as u64);
+        ev.pool.refused_requests = bit(mask, 5).then_some(mask as u64);
         ev.pool.hiwater_bytes = p.u();
         ev.pool.reason = if bit(mask, 5) { p.s() } else { String::new() };
         ev.gap.channel = p.s();

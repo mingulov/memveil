@@ -1078,9 +1078,7 @@ impl Session {
         Stats {
             received: self.received,
             delivered: self.delivered,
-            staged: 0,
             malformed: self.malformed,
-            dropped: 0,
         }
     }
 

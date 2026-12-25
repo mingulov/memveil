@@ -1448,9 +1448,7 @@ impl ChannelSlot {
                 ok: false,
                 received: 0,
                 delivered: 0,
-                staged: 0,
                 malformed: 0,
-                dropped: 0,
                 message: "session not open".to_string(),
             };
         }
@@ -1459,9 +1457,7 @@ impl ChannelSlot {
             ok: true,
             received: st.received,
             delivered: st.delivered,
-            staged: st.staged,
             malformed: st.malformed,
-            dropped: st.dropped,
             message: String::new(),
         }
     }
@@ -1910,9 +1906,7 @@ impl KernelSource for AyaKernel {
                 ok: false,
                 received: 0,
                 delivered: 0,
-                staged: 0,
                 malformed: 0,
-                dropped: 0,
                 message: "session not open".to_string(),
             };
         }
@@ -1920,9 +1914,7 @@ impl KernelSource for AyaKernel {
             ok: false,
             received: 0,
             delivered: 0,
-            staged: 0,
             malformed: 0,
-            dropped: 0,
             message,
         };
         // Checked sums fail the read closed on overflow instead of trapping:
@@ -1930,9 +1922,7 @@ impl KernelSource for AyaKernel {
         // closed, never silently.
         let mut received = 0u64;
         let mut delivered = 0u64;
-        let mut staged = 0u64;
         let mut malformed = 0u64;
-        let mut dropped = 0u64;
         for ch in [0, 1, 2] {
             if !self.present(ch) {
                 continue;
@@ -1949,15 +1939,7 @@ impl KernelSource for AyaKernel {
                 Some(v) => v,
                 None => return bad("stats sum overflow".to_string()),
             };
-            staged = match staged.checked_add(st.staged) {
-                Some(v) => v,
-                None => return bad("stats sum overflow".to_string()),
-            };
             malformed = match malformed.checked_add(st.malformed) {
-                Some(v) => v,
-                None => return bad("stats sum overflow".to_string()),
-            };
-            dropped = match dropped.checked_add(st.dropped) {
                 Some(v) => v,
                 None => return bad("stats sum overflow".to_string()),
             };
@@ -1966,9 +1948,7 @@ impl KernelSource for AyaKernel {
             ok: true,
             received,
             delivered,
-            staged,
             malformed,
-            dropped,
             message: String::new(),
         }
     }
@@ -1979,9 +1959,7 @@ impl KernelSource for AyaKernel {
                 ok: false,
                 received: 0,
                 delivered: 0,
-                staged: 0,
                 malformed: 0,
-                dropped: 0,
                 message: "bad channel".to_string(),
             };
         }

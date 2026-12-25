@@ -214,17 +214,20 @@ impl Unhooked {
     fn of(evidence: &[EvidenceItem]) -> Self {
         let mut out = Self::default();
         let noted = |source| rows_of(evidence, source);
-        // The queues do not count towards the numbers of the calls.
+        // A part of the DMA calls misses its maps and their releases; the
+        // queues do not count towards the numbers of the calls.
         let queues = [DMA_QUEUES, DMA_NEW_QUEUES].map(|p| not_counted(CAP_DMA_PATHS, p.name, ""));
-        let parts =
-            noted(NOT_COUNTED).filter(|text| !queues.iter().any(|start| text.starts_with(start)));
-        for text in noted(SECOND_COPY).chain(parts) {
+        let mut parts = noted(NOT_COUNTED)
+            .filter(|text| !queues.iter().any(|start| text.starts_with(start)))
+            .filter_map(|text| text.split_once(": "))
+            .filter(|(cap, _)| *cap == CAP_DMA_PATHS);
+        out.dma_maps = parts.next().map(|(_, why)| why.to_string());
+        for text in noted(SECOND_COPY) {
             let Some((cap, why)) = text.split_once(": ") else {
                 continue;
             };
             let kind = match cap {
                 CAP_DMA_PATHS if why.contains("virtqueue") => continue,
-                // A whole part misses its maps and their releases.
                 CAP_DMA_PATHS if why.contains("dma_unmap") || why.contains("dma_free") => {
                     &mut out.dma_releases
                 }
