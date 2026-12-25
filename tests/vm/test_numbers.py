@@ -507,6 +507,9 @@ QUEUE_CALLS = [
     ["virtqueue_add_outbuf", 3, 5, 1], ["virtqueue_get_buf", 3, 5, 1],
     ["virtqueue_kick", 3, 5, 1], ["virtqueue_kick_prepare", 3, 5, 1],
     ["virtqueue_add_sgs", 0, 1, 40],
+    # A folder of the host over 9p, which works all the time.
+    ["virtqueue_add_sgs", 1, 0, 38], ["virtqueue_kick", 1, 0, 38],
+    ["virtqueue_get_buf", 1, 0, 38],
 ]
 
 
@@ -522,11 +525,13 @@ def _lines(events):
 RIGHT = _lines(_slots() + _calls())
 
 
-def _busy(skipped, again, saved, failed="0"):
+def _busy(skipped, again, saved, failed="0", outer=0):
     """Two files of a recording under load that lost some mappings."""
     lost = skipped + again - saved
     noted = {"mapping-lifecycle.mv_map_result_misses": skipped,
              "mapping-lifecycle.deferred": again, "mapping-lifecycle.recovered": saved,
+             "mapping-lifecycle.mv_map_enter_misses": 0,
+             "mapping-lifecycle.mv_map_outer_misses": outer,
              "copy-actual.mv_bounce_misses": 7, "copy-actual.deferred": 2,
              "copy-actual.recovered": 6}
     kinds = {"map_result": str(HITS - lost),
@@ -688,7 +693,8 @@ def run(tmp_path):
         "busy.hist": _attempts(),
         **_busy(skipped=5, again=1, saved=6),
         "queues.log.exit": "0\n",
-        "queues.json": json.dumps({"devices": {"net": 9, "block": 8},
+        "queues.json": json.dumps({"devices": {"net": [9], "block": [8],
+                                               "console": [6, 3]},
                                    "calls": QUEUE_CALLS,
                                    "dma": [2, 2, 1]}),
         "queues-events.ndjson": _lines([
@@ -807,6 +813,14 @@ def test_a_channel_that_was_not_recorded_has_no_number(run):
     ((100, 0, 1), None, [])])
 def test_a_busy_recording_accounts_for_each_mapping(run, counts, failed, wrong):
     for name, text in _busy(*counts, failed).items():
+        (run / name).write_text(text)
+    assert [f.channel for f in nc.check(run)] == wrong
+
+
+@pytest.mark.parametrize("failed,wrong", [
+    (None, []), ("0", ["busy, failed_allocations"])])
+def test_a_map_call_that_no_program_saw_can_have_failed(run, failed, wrong):
+    for name, text in _busy(3, 0, 3, failed, outer=4).items():
         (run / name).write_text(text)
     assert [f.channel for f in nc.check(run)] == wrong
 
