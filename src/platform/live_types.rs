@@ -6,8 +6,9 @@
 
 use crate::platform::artifact_files::join_root;
 use crate::platform::btf::{
-    BtfFuncSig, BtfResolved, MAX_KERNEL_BTF_BYTES, check_btf_health, classify_btf_message,
-    join_split_btf, resolve_btf_enumerator, resolve_btf_member, resolve_btf_type,
+    BtfFuncSig, BtfResolved, KERNEL_BTF, MAX_KERNEL_BTF_BYTES, check_btf_health,
+    classify_btf_message, join_split_btf, known_btf, resolve_btf_enumerator, resolve_btf_member,
+    resolve_btf_type,
 };
 use crate::platform::hooks::{Item, Layout};
 use crate::platform::reader::{
@@ -359,11 +360,11 @@ pub(crate) fn read_live_btf(reader: &EvidenceReader, btf: &mut Vec<u8>) -> LiveV
         return live_unknown_code("BTF denied (privilege)".to_string(), "btf-denied");
     }
     match read_host_file(
-        &join_root(&reader.root, "/sys/kernel/btf/vmlinux"),
+        &join_root(&reader.root, KERNEL_BTF),
         "btf",
         MAX_KERNEL_BTF_BYTES,
     ) {
-        Ok(bytes) => *btf = bytes,
+        Ok(bytes) => *btf = known_btf(bytes),
         Err(e) => {
             if e.code == E_TOO_BIG {
                 return live_unknown_code(

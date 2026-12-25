@@ -699,12 +699,13 @@ REASONS = {
     "lockdown": ("lockdown-confidentiality",) * 3}
 # Without a load `doctor` sees the missing right itself.
 PASSIVE_CODES = {"load-eperm": "no-bpf-privilege"}
-READY = ("ready", "ready-other-user", "ready-rights-only")
+READY = ("ready", "ready-other-user", "ready-rights-only",
+         "ready-newer-types")
 SOURCES = ("attempt-trace", "mapping-lifecycle", "copy-actual")
 
 
 # Here `doctor` runs only with --load-check: without it, it says nothing new.
-LOAD_ONLY = ("ready-other-user", "ready-rights-only", "no-ftrace")
+LOAD_ONLY = (*READY[1:], "no-ftrace")
 
 
 def ways(name):

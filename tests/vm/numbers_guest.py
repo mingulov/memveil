@@ -140,7 +140,7 @@ def show_files_again():
 def replace_file(path, text):
     """Show the text in the place of a file of the kernel."""
     copy = Path("/tmp", Path(path).name + ".shown")
-    copy.write_text(text)
+    copy.write_bytes(text if isinstance(text, bytes) else text.encode())
     subprocess.run(["mount", "--bind", str(copy), path], check=True)
     SHOWN.append(path)
 
@@ -620,6 +620,22 @@ RIGHTS = ("setpriv", "--reuid", "65534", "--clear-groups", "--inh-caps",
           "+bpf,+perfmon,+dac_read_search,+syslog")
 
 
+def newer_types():
+    """The kernel's type data as a later kernel can write it.
+
+    One record more of each kind that came with Linux 7.4, at the end.
+    """
+    data = Path("/sys/kernel/btf/vmlinux").read_bytes()
+    header, start, size, text, text_size = struct.unpack_from("<5I", data, 4)
+    types = data[header + start:header + start + size]
+    for kind, words in ((20, 1 + 2), (21, 2), (22, 2 * 3)):
+        types += struct.pack("<%dI" % (3 + words), 0, kind << 24 | 2,
+                             *[0] * (1 + words))
+    text = data[header + text:header + text + text_size]
+    return data[:4] + struct.pack("<5I", 24, 0, len(types), len(types),
+                                  len(text)) + types + text
+
+
 def refusals(program, out, end):
     """Take away what a recording needs, one after the other."""
     # Another user cannot read other directories.
@@ -647,6 +663,9 @@ def refusals(program, out, end):
     ask("ready")
     ask("ready-other-user", *AS_ROOT)
     ask("ready-rights-only", *RIGHTS)
+    replace_file("/sys/kernel/btf/vmlinux", newer_types())
+    ask("ready-newer-types")
+    subprocess.run(["umount", "/sys/kernel/btf/vmlinux"], check=True)
     refuse("not-root", *NOT_ROOT)
     refuse("no-privilege", "setpriv", "--bounding-set", "-all",
            "--inh-caps", "-all")

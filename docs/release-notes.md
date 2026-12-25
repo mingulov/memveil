@@ -134,7 +134,12 @@ The names of metrics, such as `bounce_attempts`, did not change.
   10, because the answer does not change with time, and no longer tells to run it in an
   SEV-SNP guest. `--duration` still sets another time.
 - When the kernel makes a pool larger, `called from` says `the I/O bounce pool grew` or
-  `a DMA pool grew`. Before, it named the kernel's worker, `process_one_work`.
+  `a DMA pool grew`. Before, it named the kernel's worker, `process_one_work`. For memory
+  of the DMA heap that is shared with the host (Linux 7.1 and later) it says `a program
+  asked for it through /dev/dma_heap`.
+- Type data of the kernel with kinds of records that are newer than MemVeil no longer
+  stops `shared` and most of `record`: such records are passed over. Where their length
+  is not known the reason is `btf-newer`, and the fix is to update MemVeil.
 - No line of `memveil shared` is wider than 78 columns but for paths and commands.
 - `memveil.spdx.json` has an address for each crate (`pkg:cargo/NAME@VERSION`) that
   scanners understand, and names the compiler and the linker of the kernel programs.

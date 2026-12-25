@@ -8,11 +8,10 @@
 
 use super::page_kinds::{KIND_CLASSES, KINDS_NOT_RECORDED, PageKinds};
 use crate::bpf::offsets::resolve_pool_offsets_from_btf;
+use crate::platform::btf::{KERNEL_BTF, MAX_KERNEL_BTF_BYTES, known_btf};
 use crate::platform::reader::{EvidenceReader, read_evidence};
 
 /// Kernel BTF and its read cap; the live file is about 7 MiB.
-const P_BTF: &str = "/sys/kernel/btf/vmlinux";
-const BTF_CAP: usize = 64 << 20;
 /// Bytes of each DMA pool, in debugfs.
 const P_DMA_POOLS: [&str; 3] = [
     "/sys/kernel/debug/dma_pools/pool_size_dma",
@@ -217,7 +216,7 @@ impl PlaceSymbols {
 
 /// Addresses inside the pool's description at `at`.
 fn pool_addresses(reader: &EvidenceReader, at: u64) -> Option<PoolAddresses> {
-    let btf = read_evidence(reader, P_BTF, BTF_CAP).ok()?;
+    let btf = known_btf(read_evidence(reader, KERNEL_BTF, MAX_KERNEL_BTF_BYTES).ok()?);
     let offsets = resolve_pool_offsets_from_btf(&btf).ok()?;
     let field = |offset: u32| at.checked_add(u64::from(offset));
     let (list, node) = match offsets.list {
