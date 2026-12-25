@@ -43,6 +43,8 @@ const LIST_NOT_USED: &str = "kernel-list-not-read";
 
 /// No split: the parts do not fit into the total.
 pub(crate) const PARTS_EXCEED_TOTAL: &str = "parts-exceed-total";
+/// The list and the page tables have as many pages, but not the same ones.
+pub(crate) const PAGES_DIFFER: &str = "pages-differ";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct SharedTotal {
@@ -304,6 +306,13 @@ fn split(
 ) -> Result<Split, &'static str> {
     if let Some(why) = recorded_refusal(session, handle) {
         return Err(why);
+    }
+    // The total is that of both, but nobody knows whose parts are right.
+    if sweep
+        .against
+        .is_some_and(|a| (a.only_list, a.only_tables) != (0, 0))
+    {
+        return Err(PAGES_DIFFER);
     }
     let (Some(pool), Some(size)) = sweep.pool else {
         return Err(POOL_RANGE_NOT_FOUND);

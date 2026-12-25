@@ -67,8 +67,8 @@ show it, and on every other guest.
 On Hyper-V `list_and_page_tables` compares the kernel's list of shared pages with the marks in
 the page tables, page by page: `both`, `only_list` and `only_tables`, in pages. All three are
 null, and the status is `not_measured`, when the guest does not have both (VBS isolation has no
-mark) or they could not be compared. When the two totals differ there is no total, and these
-numbers say how far they are apart.
+mark) or they could not be compared. When the two totals differ there is no total; when only the
+pages differ, the total holds and `places` is unknown.
 
 The list `device_channels` has the open channels to the host by `class` of device, such as
 `network`, `scsi` or `other`, only on Hyper-V: `vmbus_channels`, and of how many the host cannot
@@ -346,6 +346,7 @@ The fact `places` has the reason. The total and the kernel image still hold.
 | `more-than-one-pool` | The kernel uses more than one bounce pool: it adds some when the first is full. MemVeil counts up to 64, each by itself, but here one could not be read, one was added meanwhile, or the time was up. |
 | `pool-range-not-found` | There is no default bounce pool, or the kernel's description of it could not be read or does not add up. The session evidence has a `bounce pool not found` line that says which. |
 | `pool-differs` | The kernel's list and its page tables count the same total, but another part of it in the bounce pool. Only where both exist. |
+| `pages-differ` | The same, and other pages differ: `list_and_page_tables` has how many. |
 | `parts-exceed-total` | The parts together are larger than the memory the sweep found shared. |
 
 Only the line `DMA pools` is `unknown` when debugfs is not mounted or kernel lockdown hides it;

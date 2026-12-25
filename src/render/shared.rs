@@ -1283,9 +1283,11 @@ pub(crate) fn words(reason: &str, session: &Session) -> String {
         "ambiguous-source" => "the calls were recorded more than once",
         "not-recorded-throughout" => "the calls were not recorded all the time",
         "name-not-plain" => name_words(reason),
-        "more-than-one-pool" | "pool-differs" | "parts-exceed-total" | "pool-range-not-found" => {
-            no_split_text(reason)
-        }
+        "more-than-one-pool"
+        | "pool-differs"
+        | "pages-differ"
+        | "parts-exceed-total"
+        | "pool-range-not-found" => no_split_text(reason),
         // Two recordings.
         "cpu-family-not-recorded" => "the CPU family is missing from one or both recordings",
         "hypervisor-not-recorded" => "the hypervisor is missing from one or both recordings",

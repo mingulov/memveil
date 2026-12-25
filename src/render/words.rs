@@ -47,6 +47,7 @@ pub(crate) fn no_split_text(why: &str) -> &'static str {
         "pool-differs" => {
             "the kernel's list and its page tables disagree about the I/O bounce pool"
         }
+        "pages-differ" => "the kernel's list and its page tables have other pages",
         "parts-exceed-total" => "the parts do not fit into the total",
         _ => "the I/O bounce pool could not be located",
     }
