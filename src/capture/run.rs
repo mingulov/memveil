@@ -1463,11 +1463,12 @@ mod tests {
 
     #[test]
     fn a_start_that_the_kernel_refused_has_its_code_its_fix_and_the_log() {
-        let refused = |loaded| KernelNo {
+        use crate::bpf::refusal::Step;
+        let refused = |step| KernelNo {
             message: "no".to_string(),
             errno: Some(13),
             log: vec!["R1 invalid".to_string()],
-            loaded,
+            step,
         };
         let result = |outcome: &str, diagnostic: &str| RunResult {
             outcome: outcome.to_string(),
@@ -1475,13 +1476,13 @@ mod tests {
             ..RunResult::default()
         };
         let told = "copy-actual: no";
-        for (outcome, loaded, code) in [
-            ("refused", false, "verifier-rejected"),
-            ("refused", true, "attach-failed"),
-            ("refusal-rollback-failed", true, "attach-failed"),
+        for (outcome, step, code) in [
+            ("refused", Step::Load, "verifier-rejected"),
+            ("refused", Step::Attach, "attach-failed"),
+            ("refusal-rollback-failed", Step::Attach, "attach-failed"),
         ] {
             let mut out = result(outcome, told);
-            name_refusal(&mut out, [&refused(loaded)].into_iter());
+            name_refusal(&mut out, [&refused(step)].into_iter());
             assert_eq!(out.code, code);
             assert!(
                 out.fix.contains("memveil doctor --format json"),
@@ -1493,7 +1494,7 @@ mod tests {
         // Another end, or another reason, keeps its own words.
         for (outcome, told) in [("finalized", told), ("refused", "the disk is full")] {
             let mut out = result(outcome, told);
-            name_refusal(&mut out, [&refused(false)].into_iter());
+            name_refusal(&mut out, [&refused(Step::Load)].into_iter());
             assert_eq!((out.code, out.fix.as_str()), ("", ""));
         }
     }

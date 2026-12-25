@@ -234,7 +234,7 @@ pub(crate) fn nothing_from(empty: &[Empty]) -> impl Iterator<Item = String> {
         let why = match why {
             Nothing::Seen => "ran and saw nothing",
             Nothing::OfTheDevice => "stored nothing of this device",
-            Nothing::Stored => "stored nothing, and some records were lost or left out",
+            Nothing::Stored => "ran and stored nothing",
             Nothing::Denied if root => "could read nothing: access denied",
             Nothing::Denied => "could read nothing: it needs root",
         };

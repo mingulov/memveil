@@ -997,13 +997,13 @@ def test_a_wrong_number_of_queue_uses_fails(run, name, queue, more, kind):
 @pytest.mark.parametrize("name, right, wrong", [
     ("queues-events.ndjson", "-bounced", "-unknown"),
     ("queues-report.txt", "2 of 2", "1 of 2"),
-    ("queues-events.ndjson", "miss", "known"),
+    ("queues-events.ndjson", '"generation": null', '"generation": "8"'),
     ("queues.json", "[2, 2, 1]", "[2, 3, 1]"),
 ])
 def test_a_call_that_is_not_said_to_bounce_fails(run, name, right, wrong):
     text = (run / name).read_text()
     (run / name).write_text(text.replace(right, wrong, 1))
-    pairs = "pairs of them" if name == "queues.json" or right == "miss" else ""
+    pairs = "pairs of them" if name == "queues.json" or "null" in right else ""
     assert (pairs or "calls that bounced") in _one(run).channel
 
 

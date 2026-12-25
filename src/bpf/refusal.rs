@@ -22,13 +22,25 @@ pub struct KernelNo {
     pub errno: Option<i32>,
     /// The end of the verifier log, without addresses.
     pub log: Vec<String>,
-    /// True when the program had loaded and only its hook was refused.
-    pub loaded: bool,
+    /// What was tried.
+    pub step: Step,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Step {
+    #[default]
+    Load,
+    Attach,
+    /// Use the tables of a program that runs.
+    Use,
 }
 
 impl From<String> for KernelNo {
     fn from(message: String) -> Self {
-        Self::plain(message)
+        Self {
+            step: Step::Use,
+            ..Self::plain(message)
+        }
     }
 }
 
@@ -42,7 +54,7 @@ impl KernelNo {
     /// A loaded program did not get its hook.
     pub(crate) fn attach(spec: &AttachSpec, error: &(dyn Error + 'static)) -> Self {
         Self {
-            loaded: true,
+            step: Step::Attach,
             ..Self::new("attach to", &site(spec), error)
         }
     }
@@ -65,14 +77,15 @@ impl KernelNo {
             message,
             errno,
             log: verifier_log(error).map_or_else(Vec::new, |log| log_end(&log)),
-            loaded: false,
+            step: Step::Load,
         }
     }
 
-    /// The code of docs/troubleshooting.md.
+    /// The code of docs/troubleshooting.md, or `""`.
     pub fn code(&self) -> &'static str {
         match self.errno {
-            _ if self.loaded => "attach-failed",
+            _ if self.step == Step::Attach => "attach-failed",
+            _ if self.step == Step::Use => "",
             Some(libc::EPERM) => "load-eperm",
             Some(libc::ENOMEM) => "load-enomem",
             Some(libc::EACCES | libc::EINVAL) if !self.log.is_empty() => "verifier-rejected",
@@ -313,6 +326,8 @@ mod tests {
             "cannot load the object: no BTF parsed for object"
         );
         assert_eq!((no.code(), no.errno_name().as_str()), ("load-failed", ""));
+        // The kernel did not refuse a probe that ran.
+        assert_eq!(KernelNo::from("gate: no".to_string()).code(), "");
     }
 
     #[test]
