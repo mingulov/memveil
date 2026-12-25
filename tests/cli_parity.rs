@@ -216,7 +216,7 @@ fn report_bad_duration_exits_two() {
     assert_eq!(out.status.code(), Some(2));
     assert_eq!(
         out.stderr,
-        b"memveil report: --long-lived-after DurationError(message=bad duration: bogus)\n"
+        b"memveil report: --long-lived-after: bad duration: bogus\n"
     );
 }
 
@@ -368,16 +368,10 @@ fn the_removed_bridge_option_is_a_usage_error() {
 #[test]
 fn record_budget_refusal_is_exact() {
     let tmp = std::env::temp_dir().join(format!("memveil-cli-test-{}", std::process::id()));
-    for (value, want) in [
-        (
-            "131071",
-            &b"memveil record: budget 131071 below 131072\n"[..],
-        ),
-        (
-            "4294967297",
-            &b"memveil record: budget 4294967297 above 4294967296\n"[..],
-        ),
-    ] {
+    for value in ["131071", "4294967297"] {
+        let want = format!(
+            "memveil record: --max-events-bytes takes a number from 131072 to 4294967296, not {value}\n"
+        );
         let outdir = tmp.join(format!("budget-{value}"));
         let out = run(
             &bin(),
@@ -389,9 +383,9 @@ fn record_budget_refusal_is_exact() {
                 value,
             ],
         );
-        assert_eq!(out.status.code(), Some(3), "budget {value}");
+        assert_eq!(out.status.code(), Some(2), "budget {value}");
         assert!(out.stdout.is_empty(), "budget {value}");
-        assert_eq!(out.stderr, want, "budget {value}");
+        assert_eq!(out.stderr, want.as_bytes(), "budget {value}");
         assert!(!outdir.exists(), "budget {value} leaves no residue");
     }
     let _ = std::fs::remove_dir_all(&tmp);
@@ -962,10 +956,7 @@ fn top_live_mode_refusals() {
     // duration grammar everywhere, so the error matches report/top.
     let out = run(&bin(), &["top", "--output", live_str, "--duration", "nope"]);
     assert_eq!(out.status.code(), Some(2));
-    assert!(
-        String::from_utf8_lossy(&out.stderr)
-            .contains("--duration DurationError(message=bad duration: nope)")
-    );
+    assert!(String::from_utf8_lossy(&out.stderr).contains("--duration: bad duration: nope"));
     // Replay refuses live-only flags.
     let out = run(&bin(), &["top", &nested, "--capability", "census"]);
     assert_eq!(out.status.code(), Some(2));
@@ -975,8 +966,11 @@ fn top_live_mode_refusals() {
         &bin(),
         &["top", "--output", live_str, "--max-events-bytes", "5"],
     );
-    assert_eq!(out.status.code(), Some(3));
-    assert_eq!(out.stderr, b"memveil top: budget 5 below 131072\n");
+    assert_eq!(out.status.code(), Some(2));
+    assert_eq!(
+        out.stderr,
+        b"memveil top: --max-events-bytes takes a number from 131072 to 4294967296, not 5\n"
+    );
     assert!(out.stdout.is_empty());
     assert!(!live_out.exists());
     let _ = std::fs::remove_dir_all(&tmp);

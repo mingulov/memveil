@@ -2,20 +2,21 @@
 # Format compatibility
 
 A recording has one format version for its files: `session.json`, `checkpoint.json`
-and each line of `events.ndjson`. The JSON of `report` and of `doctor` has the same
-version. It is `0.7`. The version of the kernel records is internal.
+and each line of `events.ndjson`. The JSON of `report`, `activity` and `doctor` has the
+same version. It is `0.7`. The version of the kernel records is internal.
 
-The JSON of `report` and `doctor` begins with `format` (`memveil-report` or
-`memveil-doctor`), `format_version` and `program_version`; a report then has
-`recorded_at` and `session_id`. In both, integers are strings and keys are
-snake_case.
+The JSON of `report`, `activity` and `doctor` begins with `format`
+(`memveil-report`, `memveil-activity` or `memveil-doctor`), `format_version` and
+`program_version`; `report` and `activity` then have `recorded_at` and
+`session_id`. In all, integers are strings and keys are snake_case. `activity` has
+no schema; [its keys](observations-quick-tour.md#the-json-of-activity) are listed.
 
 **0.7.x never changes a format. Every 0.7.x reads the recordings of every other
 0.7.x.**
 
 | Release | Formats that it writes |
 | --- | --- |
-| 0.7.x | session, event, report and doctor 0.7 |
+| 0.7.x | session, event, report, activity and doctor 0.7 |
 | 0.6.1 | session 0.1.7, 0.2.0, 0.3.2, 0.3.3, 0.3.4; event 0.1.2, 0.2.0, 0.3.0; report 0.1.4, 0.2.0, 0.3.0, 0.4.0 |
 | 0.6.0 | session 0.1.6, 0.1.7, 0.2.0, 0.3.2, 0.3.3, 0.3.4; event 0.1.1, 0.1.2, 0.2.0, 0.3.0; report 0.1.4, 0.2.0, 0.3.0, 0.4.0 |
 | 0.5.0 | session 0.1.6, 0.1.7, 0.2.0, 0.3.2, 0.3.3, 0.3.4; event 0.1.1, 0.1.2, 0.3.0; report 0.1.4, 0.2.0, 0.3.0, 0.4.0 |

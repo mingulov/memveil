@@ -7,8 +7,9 @@
 //! report misuse). Calls before create report misuse too.
 
 use crate::capture::writer::{EventWriter, WriteError, residual_text};
+use crate::cli::report::write_stderr_trusted;
 use crate::model::session::{EvidenceItem, gap_lines};
-use std::io::Write;
+use crate::render::text::escape_text;
 
 /// One writer-create outcome (`kind` valid when not ok).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -100,18 +101,40 @@ pub fn construction_note(residuals: u8) -> String {
     format!("construction residuals: {tail}")
 }
 
+/// The gaps for the terminal, one line each.
+fn gap_text(verb: &str, gaps: &[EvidenceItem]) -> String {
+    let lines = gap_lines(gaps).into_iter();
+    lines
+        .map(|line| format!("memveil {verb}: {}\n", escape_text(&line)))
+        .collect()
+}
+
+impl Default for LiveWriter {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 /// WriterSource backed by one EventWriter.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct LiveWriter {
+    /// The command that runs, for its messages.
+    pub(super) verb: &'static str,
     writer: Option<EventWriter>,
     construction_residuals: u8,
     final_ids: Vec<u64>,
 }
 
 impl LiveWriter {
-    /// An empty slot; call [`WriterSource::create`] next.
+    /// An empty slot of `record`; call [`WriterSource::create`] next.
     pub fn new() -> Self {
+        Self::of("record")
+    }
+
+    /// The same of another command.
+    pub fn of(verb: &'static str) -> Self {
         Self {
+            verb,
             writer: None,
             construction_residuals: 0,
             final_ids: Vec::new(),
@@ -121,10 +144,8 @@ impl LiveWriter {
 
 impl WriterSource for LiveWriter {
     fn gaps(&mut self, gaps: &[EvidenceItem]) {
-        for line in gap_lines(gaps) {
-            // The recording says it too.
-            let _ = writeln!(std::io::stderr(), "memveil record: {line}");
-        }
+        // The recording says it too.
+        let _ = write_stderr_trusted(&gap_text(self.verb, gaps));
     }
 
     fn create(&mut self, path: &str, budget: u64) -> CreateOut {
@@ -372,9 +393,23 @@ impl WriterSource for LiveWriter {
 
 #[cfg(test)]
 mod tests {
-    use super::{LiveWriter, WriterSource, construction_note};
+    use super::{LiveWriter, WriterSource, construction_note, gap_text};
     use crate::capture::writer::MIN_EVENTS_BUDGET;
     use crate::platform::test_support::TestDir;
+
+    #[test]
+    fn a_gap_line_names_the_command_and_has_no_control_character() {
+        use crate::model::session::{EvidenceItem, LEFT_OUT};
+
+        let gap = EvidenceItem {
+            item_type: "provenance".into(),
+            source: LEFT_OUT.into(),
+            interpretation: "copy-actual: a\n\u{1b}[2J\u{202e}b".into(),
+        };
+        let want = "memveil top: not recorded: copy-actual: a\\n\u{fffd}[2J\u{fffd}b\n";
+        assert_eq!(gap_text("top", &[gap]), want);
+        assert_eq!(LiveWriter::new().verb, "record");
+    }
 
     fn line(text: &str) -> Vec<u8> {
         [text.as_bytes(), b"\n"].concat()

@@ -10,7 +10,7 @@ use crate::cli::options::{self, Misuse, Verb, Words, flag, misuse, text};
 use crate::cli::report::{CliError, EXIT_INTERNAL, EXIT_INVALID, write_stderr};
 use crate::model::common::recorded_line;
 use crate::platform::stdout::write_stdout;
-use crate::render::json::escape_json;
+use crate::render::json::{escape_json, json_head};
 use crate::render::text::escape_text;
 use std::ffi::OsString;
 use std::fmt::Write as _;
@@ -129,29 +129,22 @@ impl<'a> View<'a> {
         }
     }
     fn json_values(&self, b: &Bin) -> String {
-        let bytes = |value: u128, ran: bool| {
+        let number = |value: u128, ran: bool| {
             if ran {
                 format!("\"{value}\"")
             } else {
                 "null".into()
             }
         };
-        let count = |value: u64, ran: bool| {
-            if ran {
-                value.to_string()
-            } else {
-                "null".into()
-            }
-        };
         format!(
-            "\"attempts\":{},\"requested_bytes\":{},\"outbound_bytes\":{},\"inbound_bytes\":{},\"copy_events\":{},\"map_successes\":{},\"map_failures\":{},\"gap_markers\":{}",
-            count(b.attempts, self.has.attempts),
-            bytes(b.requested, self.has.attempts),
-            bytes(b.outbound, self.has.outbound),
-            bytes(b.inbound, self.has.inbound),
-            count(b.copies, self.has.copies),
-            count(b.maps_ok, self.has.maps),
-            count(b.maps_failed, self.has.failures),
+            "\"attempts\":{},\"requested_bytes\":{},\"outbound_bytes\":{},\"inbound_bytes\":{},\"copy_events\":{},\"map_successes\":{},\"map_failures\":{},\"gap_markers\":\"{}\"",
+            number(b.attempts.into(), self.has.attempts),
+            number(b.requested, self.has.attempts),
+            number(b.outbound, self.has.outbound),
+            number(b.inbound, self.has.inbound),
+            number(b.copies.into(), self.has.copies),
+            number(b.maps_ok.into(), self.has.maps),
+            number(b.maps_failed.into(), self.has.failures),
             b.gap_markers
         )
     }
@@ -166,21 +159,26 @@ impl<'a> View<'a> {
     ) -> String {
         let a = self.activity;
         let s = &self.capture.session;
-        let opt = |id: Option<usize>| id.map_or("null".into(), |x| (x + 1).to_string());
+        let opt = |id: Option<usize>| id.map_or("null".into(), |x| format!("\"{}\"", x + 1));
         let loss = if self.loss.exact {
-            self.loss.known.to_string()
+            format!("\"{}\"", self.loss.known)
         } else {
             "null".into()
         };
         let active = if self.attempt {
-            a.bins.iter().filter(|b| b.attempts > 0).count().to_string()
+            let active = a.bins.iter().filter(|b| b.attempts > 0).count();
+            format!("\"{active}\"")
         } else {
             "null".into()
         };
         let overlaps = a.detail_gap_overlap();
-        let mut out = format!(
-            "{{\"format\":\"activity-v1\",\"basis\":\"retained-events\",\"recorded_at\":\"{}\",\"recorded_by\":{},\"synthetic\":{},\"integrity\":\"{}\",\"commitment_verified\":{},\"finalized\":{},\"detail\":\"{}\",\"detail_loss\":{},\"terminal\":\"{}\",\"end_reason\":\"{}\",\"at_least\":[{}],\"peak_attempt_bin\":{},\"peak_copy_bin\":{},\"active_attempt_bins\":{},\"unlocated_detail_gaps\":{},\"map_level\":{},\"shortest_90pct_retained_span\":{{\"attempts\":{},\"executed_copy_bytes\":{}}},\"totals\":{{{}}},\"bins\":[",
-            s.recorded_at,
+        let mut out = String::from("{");
+        for (key, value) in json_head("memveil-activity", &s.recorded_at, &s.session_id) {
+            write!(out, "\"{key}\":{value},").unwrap();
+        }
+        write!(
+            out,
+            "\"basis\":\"retained-events\",\"recorded_by\":{},\"synthetic\":{},\"integrity\":\"{}\",\"commitment_verified\":{},\"finalized\":{},\"detail\":\"{}\",\"detail_loss\":{},\"terminal\":\"{}\",\"end_reason\":\"{}\",\"at_least\":[{}],\"peak_attempt_bin\":{},\"peak_copy_bin\":{},\"active_attempt_bins\":{},\"unlocated_detail_gaps\":\"{}\",\"map_level\":{},\"shortest_90pct_retained_span\":{{\"attempts\":{},\"executed_copy_bytes\":{}}},\"totals\":{{{}}},\"bins\":[",
             escape_json(&s.recorded_by()),
             s.synthetic,
             self.integrity(),
@@ -207,14 +205,15 @@ impl<'a> View<'a> {
             self.concentration_json(Family::Attempts),
             self.concentration_json(Family::ExecutedCopy),
             self.json_values(&a.total)
-        );
+        )
+        .unwrap();
         for (i, b) in a.bins.iter().enumerate() {
             if i > 0 {
                 out.push(',');
             }
             write!(
                 out,
-                "{{\"bin\":{},\"from_ns\":\"{}\",\"until_ns\":\"{}\",\"overlapping_detail_gaps\":{},{}}}",
+                "{{\"bin\":\"{}\",\"from_ns\":\"{}\",\"until_ns\":\"{}\",\"overlapping_detail_gaps\":\"{}\",{}}}",
                 i + 1,
                 a.edge(i),
                 a.edge(i + 1),
@@ -374,13 +373,7 @@ fn parse(args: &[OsString]) -> Result<Options, Misuse> {
         Misuse::from(CliError { message })
     };
     let found = options::parse(&VERB, args)?;
-    let bins = match found.text("--bins")? {
-        Some(bins) => bins.parse().map_err(|_| refuse("invalid bin count"))?,
-        None => 16,
-    };
-    if !(1..=MAX_BINS).contains(&bins) {
-        return Err(refuse(&format!("--bins must be in 1..{MAX_BINS}")));
-    }
+    let bins = found.number("--bins", 1..=MAX_BINS as u64)?.unwrap_or(16) as usize;
     let json = match found.text("--format")? {
         None | Some("text") => false,
         Some("json") => true,

@@ -250,4 +250,4 @@ These usage errors exit 2. The first three also list the valid ids:
 | `duplicate capability: NAME` | A name given twice |
 | `--capability needs a value` | No list, or an empty one |
 | `--device must be 1..256 characters` | An overlong device filter |
-| `device selects alongside ordinary channels only` | A device filter without an ordinary channel |
+| `--device selects alongside ordinary channels only` | A device filter without an ordinary channel |

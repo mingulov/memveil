@@ -5,9 +5,11 @@ use super::report::{
     CliError, EXIT_INTERNAL, EXIT_INVALID, EXIT_OK, sanitize_diagnostic, write_stderr,
     write_stderr_trusted,
 };
+use crate::model::validate::parse_u64;
 use crate::platform::stdout::write_stdout;
 use std::ffi::{OsStr, OsString};
 use std::fmt::Write as _;
+use std::ops::RangeInclusive;
 use std::os::unix::ffi::OsStrExt;
 
 /// What follows an option; the word is its name in the help.
@@ -147,6 +149,23 @@ impl<'a> Found<'a> {
         Ok(self.texts(name)?.first().copied())
     }
 
+    /// A whole number of this range, without a sign or a leading zero.
+    pub(crate) fn number(
+        &self,
+        name: &'static str,
+        range: RangeInclusive<u64>,
+    ) -> Result<Option<u64>, Misuse> {
+        let Some(text) = self.text(name)? else {
+            return Ok(None);
+        };
+        let value = parse_u64(text).ok().filter(|value| range.contains(value));
+        value.map(Some).ok_or_else(|| {
+            let (from, to) = (range.start(), range.end());
+            let message = format!("{name} takes a number from {from} to {to}, not {text}");
+            CliError { message }.into()
+        })
+    }
+
     /// The first option that is none of these.
     pub(crate) fn other_than(&self, names: &[&str]) -> Option<&'static str> {
         let mut found = self.options.iter().map(|(name, _)| *name);
@@ -193,8 +212,7 @@ pub(crate) fn parse<'a>(verb: &Verb, args: &'a [OsString]) -> Result<Found<'a>, 
             free(word)?;
             continue;
         }
-        let eq = raw.iter().position(|b| *b == b'=');
-        let (name, joined) = match eq.filter(|_| raw.starts_with(b"--")) {
+        let (name, joined) = match raw.iter().position(|b| *b == b'=') {
             Some(at) => (&raw[..at], Some(OsStr::from_bytes(&raw[at + 1..]))),
             None => (raw, None),
         };

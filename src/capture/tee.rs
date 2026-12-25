@@ -171,7 +171,7 @@ impl<S: RefreshSink, A: LiveAnalyzer> TeeWriter<S, A> {
     /// A tee over `template` emitting at `interval_ns` event-time cadence.
     pub fn new(template: Session, interval_ns: u64, sink: S) -> Self {
         Self {
-            inner: LiveWriter::new(),
+            inner: LiveWriter::of("top"),
             sink,
             template,
             interval_ns,
@@ -784,6 +784,12 @@ mod tests {
         obs: PathBuf,
     ) -> TeeWriter<ScriptFileSink, StubAnalyzer> {
         TeeWriter::new(tmpl, interval, ScriptFileSink::new(obs))
+    }
+
+    #[test]
+    fn its_messages_name_top() {
+        let tmp = scratch();
+        assert_eq!(tee_new(tmp.path().join("obs")).inner.verb, "top");
     }
 
     fn scratch() -> TestDir {

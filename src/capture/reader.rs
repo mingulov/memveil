@@ -1486,17 +1486,11 @@ mod tests {
         let dir = fixture("interior-corrupt");
         let mut r = read_capture(&dir, false, default_limits()).expect("open");
         let err = drain(&mut r).unwrap_err();
-        assert_eq!(
-            err.message,
-            "line 2: ScanError(offset=1, message=expected byte 34)"
-        );
+        assert_eq!(err.message, "line 2: expected byte 34 at byte 1");
         let dir = fixture("adv-bad-utf8");
         let mut r = read_capture(&dir, false, default_limits()).expect("open");
         let err = drain(&mut r).unwrap_err();
-        assert_eq!(
-            err.message,
-            "line 1: ScanError(offset=242, message=invalid utf-8 in string)"
-        );
+        assert_eq!(err.message, "line 1: invalid utf-8 in string at byte 242");
     }
 
     #[test]
@@ -2827,8 +2821,8 @@ mod tests {
             assert_eq!(read_remedy(cause), Some(fix), "{cause}");
         }
         for bare in [
-            "session.json: ValidationError(what=x, message=y)",
-            "line 1: ValidationError(what=x, message=y)",
+            "session.json: x: y",
+            "line 1: x: y",
             "no final session; verified checkpoint prefix 1035 bytes; use --allow-partial to recover",
             "events.ndjson: input is not a regular file",
             "events.ndjson: cannot open",

@@ -29,10 +29,10 @@ fn recorded_burst_and_directional_copy_are_visible() {
     let json = String::from_utf8(out.stdout).unwrap();
     assert!(json.contains(r#""integrity":"verified""#), "{json}");
     assert!(json.contains(r#""terminal":"partial""#));
-    assert!(json.contains(r#""attempts":168,"requested_bytes":"688128","outbound_bytes":"688128","inbound_bytes":"409600""#));
-    assert!(json.contains(r#""peak_attempt_bin":8,"peak_copy_bin":8"#));
-    assert!(json.contains(r#""attempts":34,"requested_bytes":"139264","outbound_bytes":"139264","inbound_bytes":"139264""#));
-    assert!(json.contains(r#""attempts":66,"requested_bytes":"270336","outbound_bytes":"270336","inbound_bytes":"270336""#));
+    assert!(json.contains(r#""attempts":"168","requested_bytes":"688128","outbound_bytes":"688128","inbound_bytes":"409600""#));
+    assert!(json.contains(r#""peak_attempt_bin":"8","peak_copy_bin":"8""#));
+    assert!(json.contains(r#""attempts":"34","requested_bytes":"139264","outbound_bytes":"139264","inbound_bytes":"139264""#));
+    assert!(json.contains(r#""attempts":"66","requested_bytes":"270336","outbound_bytes":"270336","inbound_bytes":"270336""#));
     // Independent exact sliding-window enumeration over 168 retained
     // attempts and 268 copy records gives 15,410,788,664 and
     // 15,415,265,676 ns.
@@ -43,7 +43,7 @@ fn recorded_burst_and_directional_copy_are_visible() {
             r#""executed_copy_bytes":{"lower_ns":"15406383794","upper_ns":"15419644114""#
         )
     );
-    assert!(json.contains(r#""active_attempt_bins":4"#));
+    assert!(json.contains(r#""active_attempt_bins":"4""#));
 }
 
 #[test]
@@ -52,9 +52,9 @@ fn unselected_copy_never_becomes_a_measured_zero() {
     assert_eq!(a.status.code(), Some(0));
     let json = String::from_utf8(a.stdout).unwrap();
     assert!(json.contains(
-        r#""attempts":30,"requested_bytes":"122880","outbound_bytes":null,"inbound_bytes":null"#
+        r#""attempts":"30","requested_bytes":"122880","outbound_bytes":null,"inbound_bytes":null"#
     ));
-    assert!(json.contains(r#""peak_attempt_bin":11,"peak_copy_bin":null"#));
+    assert!(json.contains(r#""peak_attempt_bin":"11","peak_copy_bin":null"#));
     let b = run(
         "tests/fixtures/reader/census-denied-040-synthetic",
         &["--format", "json"],
@@ -88,11 +88,11 @@ fn pool_windows_retain_cross_channel_late_copies_without_pool_attribution() {
     ));
     // The read burst spans two sample windows; 2 of its copies reach the
     // file after the right sample.
-    assert!(json.contains(r#""endpoints":"equal-used-and-capacity","reported_hiwater":"not-comparable","copy_status":"positive-retained","copy_records":10,"outbound_bytes":"20480","inbound_bytes":"20480","arrived_after_right_sample":2"#));
-    assert!(json.contains(r#""endpoints":"equal-used-and-capacity","reported_hiwater":"not-comparable","copy_status":"positive-retained","copy_records":190,"outbound_bytes":"389120","inbound_bytes":"389120","arrived_after_right_sample":0"#));
+    assert!(json.contains(r#""endpoints":"equal-used-and-capacity","reported_hiwater":"not-comparable","copy_status":"positive-retained","copy_records":"10","outbound_bytes":"20480","inbound_bytes":"20480","arrived_after_right_sample":"2""#));
+    assert!(json.contains(r#""endpoints":"equal-used-and-capacity","reported_hiwater":"not-comparable","copy_status":"positive-retained","copy_records":"190","outbound_bytes":"389120","inbound_bytes":"389120","arrived_after_right_sample":"0""#));
     // One sample falls into the first write burst and sees one mapping.
-    assert!(json.contains(r#""endpoints":"changed-used-or-capacity","reported_hiwater":"not-comparable","copy_status":"positive-retained","copy_records":3,"outbound_bytes":"12288","inbound_bytes":"0","arrived_after_right_sample":3"#));
-    assert!(json.contains(r#""endpoints":"changed-used-or-capacity","reported_hiwater":"not-comparable","copy_status":"positive-retained","copy_records":1,"outbound_bytes":"4096","inbound_bytes":"0","arrived_after_right_sample":0"#));
+    assert!(json.contains(r#""endpoints":"changed-used-or-capacity","reported_hiwater":"not-comparable","copy_status":"positive-retained","copy_records":"3","outbound_bytes":"12288","inbound_bytes":"0","arrived_after_right_sample":"3""#));
+    assert!(json.contains(r#""endpoints":"changed-used-or-capacity","reported_hiwater":"not-comparable","copy_status":"positive-retained","copy_records":"1","outbound_bytes":"4096","inbound_bytes":"0","arrived_after_right_sample":"0""#));
     assert!(json.contains(r#""right_sample_ns":null,"endpoints":"right-sample-not-observed""#));
     assert!(json.contains(r#""copy_status":"no-retained-copy-witness""#));
     assert!(
@@ -132,7 +132,9 @@ fn ordinary_context_only_distinguishes_sampling_from_io_activity() {
     );
     let json = String::from_utf8(out.stdout).unwrap();
     assert!(
-        json.contains(r#""sampling_ticks":3,"positive_fact_records":11,"unplaced_fact_records":3"#),
+        json.contains(
+            r#""sampling_ticks":"3","positive_fact_records":"11","unplaced_fact_records":"3""#
+        ),
         "{json}"
     );
     assert!(json.contains(r#""attempts":null,"requested_bytes":null"#));
@@ -158,7 +160,7 @@ fn ordinary_sampling_timing_uses_observation_not_record_envelope_stamps() {
         assert_eq!(output.status.code(), Some(0));
         let json = String::from_utf8(output.stdout).unwrap();
         assert!(json.contains(concat!(
-            r#""retained_point_timing":{"distinct_timestamps":3,"first_offset_ns":"100","last_offset_ns":"1300","after_last_to_capture_end_ns":"800","#,
+            r#""retained_point_timing":{"distinct_timestamps":"3","first_offset_ns":"100","last_offset_ns":"1300","after_last_to_capture_end_ns":"800","#,
             r#""longest_between_points":{"from_offset_ns":"350","to_offset_ns":"1300","elapsed_ns":"950"}}"#,
         )), "{json}");
     }
@@ -196,8 +198,28 @@ fn the_page_says_when_and_by_what_it_was_recorded() {
     let line = "\nrecorded  2026-12-25 04:10:00 UTC by memveil 0.1.0\n";
     assert!(text.contains(line), "{text}");
     let json = String::from_utf8(run(page, &["--format", "json"]).stdout).unwrap();
-    let want = r#","recorded_at":"2026-12-25T04:10:00Z","recorded_by":"memveil 0.1.0","#;
+    let want = r#""basis":"retained-events","recorded_by":"memveil 0.1.0","#;
     assert!(json.contains(want), "{json}");
+}
+
+#[test]
+fn the_json_has_the_head_of_a_report_and_no_bare_number() {
+    let head = format!(
+        concat!(
+            r#"{{"format":"memveil-activity","format_version":"0.7","program_version":"memveil-{}","#,
+            r#""recorded_at":"2026-12-25T04:10:00Z","session_id":""#
+        ),
+        env!("CARGO_PKG_VERSION")
+    );
+    for page in ["ev012", "context-timeline-synthetic", "detail-gap"] {
+        let page = format!("tests/fixtures/reader/{page}");
+        let args = ["--format", "json", "--pool-windows", "--bins", "2"];
+        let json = String::from_utf8(run(&page, &args).stdout).unwrap();
+        assert!(json.starts_with(&head), "{json}");
+        // No string here has an escaped quote.
+        let bare: String = json.split('"').step_by(2).collect();
+        assert!(!bare.contains(|c: char| c.is_ascii_digit()), "{bare}");
+    }
 }
 
 #[test]
@@ -208,7 +230,7 @@ fn gap_records_count_as_in_the_report() {
     };
     let json = page("detail-gap", &["--format", "json"]);
     for want in [
-        r#""detail":"partial","detail_loss":2,"#,
+        r#""detail":"partial","detail_loss":"2","#,
         r#""at_least":["attempts"]"#,
     ] {
         assert!(json.contains(want), "{json}");

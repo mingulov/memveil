@@ -3337,12 +3337,7 @@ mod tests {
         use crate::model::event::parse_event;
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/reader");
         let rejects: &[(&str, usize, &str, &str)] = &[
-            (
-                "adv-bad-seq-int",
-                0,
-                "event.seq",
-                "ValidationError(what=u64, message=leading zero)",
-            ),
+            ("adv-bad-seq-int", 0, "event.seq", "u64: leading zero"),
             ("adv-bad-utf8", 0, "data", "invalid utf-8 in string"),
             ("adv-depth-64", 0, "event", "expected byte 123"),
             ("adv-depth-65", 0, "event", "expected byte 123"),

@@ -47,17 +47,10 @@ pub(super) fn write_json(
     };
     write!(
         out,
-        ",\"pool_windows\":{{\"status\":\"available\",\"scope\":\"{SCOPE}\",\"unassigned_before_first_sample\":{},\"unassigned_sample_timestamp_ties\":{},\"unlocated_detail_gaps\":{},\"windows\":[",
+        ",\"pool_windows\":{{\"status\":\"available\",\"scope\":\"{SCOPE}\",\"unassigned_before_first_sample\":\"{}\",\"unassigned_sample_timestamp_ties\":\"{}\",\"unlocated_detail_gaps\":\"{}\",\"windows\":[",
         report.before_first, report.at_boundaries, report.unlocated_gaps
     ).unwrap();
-    let count = |n: u64| {
-        if measured {
-            n.to_string()
-        } else {
-            "null".into()
-        }
-    };
-    let bytes = |n: u128| {
+    let number = |n: u128| {
         if measured {
             format!("\"{n}\"")
         } else {
@@ -74,8 +67,8 @@ pub(super) fn write_json(
             out,
             "{}{{\"left_sample_ns\":\"{from}\",\"right_sample_ns\":{right},\"endpoints\":\"{}\",\"reported_hiwater\":\"{}\",\"copy_status\":\"{}\",\"copy_records\":{},\"outbound_bytes\":{},\"inbound_bytes\":{},\"arrived_after_right_sample\":{},\"intersects_reported_detail_gap\":{},\"left_reading\":{},\"right_reading\":{}}}",
             if i == 0 { "" } else { "," }, row.endpoints_status(), row.hiwater_status(),
-            copy_status(&row, measured), count(row.copy.records), bytes(row.copy.outbound),
-            bytes(row.copy.inbound), if row.right.is_some() { count(row.late_records) } else { "null".into() },
+            copy_status(&row, measured), number(row.copy.records.into()), number(row.copy.outbound),
+            number(row.copy.inbound), if row.right.is_some() { number(row.late_records.into()) } else { "null".into() },
             row.detail_gap, reading(Some(row.left)), reading(row.right)
         ).unwrap();
     }
@@ -162,5 +155,45 @@ pub(super) fn write_text(
             out, "Unassigned retained copy records: {} at sample timestamps, {} before the first sample; {} unlocated detail gaps.",
             report.at_boundaries, report.before_first, report.unlocated_gaps,
         ).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::analysis::pool_windows::PoolWindows;
+    use crate::model::event::{CopyPayload, Event, PoolSample};
+
+    #[test]
+    fn every_number_of_the_json_is_a_string() {
+        let mut windows = PoolWindows::default();
+        for (ts_ns, kind) in [(10, "pool_sample"), (15, "copy"), (20, "pool_sample")] {
+            windows.observe(&Event {
+                kind: kind.into(),
+                source_hook: "swiotlb:debugfs".into(),
+                ts_ns,
+                pool: PoolSample {
+                    pool_id: "swiotlb-default".into(),
+                    has_used: true,
+                    used_bytes: 4096,
+                    has_capacity: true,
+                    capacity_bytes: 65536,
+                    ..PoolSample::default()
+                },
+                copy: CopyPayload {
+                    direction: "original_to_bounce".into(),
+                    bytes: 6,
+                    ..CopyPayload::default()
+                },
+                ..Event::default()
+            });
+        }
+        let mut json = String::new();
+        super::write_json(&mut json, &windows.finish(30), 0, true);
+        assert!(
+            json.contains(r#""copy_records":"1","outbound_bytes":"6""#),
+            "{json}"
+        );
+        let bare: String = json.split('"').step_by(2).collect();
+        assert!(!bare.contains(|c: char| c.is_ascii_digit()), "{bare}");
     }
 }

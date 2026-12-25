@@ -21,9 +21,7 @@ pub struct DurationError {
 
 impl std::fmt::Display for DurationError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        // Callers embed this spelling verbatim in
-        // diagnostics (`--long-lived-after DurationError(...)`).
-        write!(f, "DurationError(message={})", self.message)
+        f.write_str(&self.message)
     }
 }
 
@@ -200,14 +198,5 @@ mod tests {
             18_446_744_073
         );
         assert!(parse_duration_s("18446744074s").is_err());
-    }
-
-    #[test]
-    fn display_names_the_type_and_the_message() {
-        let err = parse_duration_ns("bogus").expect_err("bogus rejects");
-        assert_eq!(
-            err.to_string(),
-            "DurationError(message=bad duration: bogus)"
-        );
     }
 }

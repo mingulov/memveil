@@ -177,7 +177,7 @@ impl PointTiming {
 
     fn json(&self, out: &mut String) {
         write!(out, concat!(
-            "{{\"distinct_timestamps\":{},\"first_offset_ns\":\"{}\",\"last_offset_ns\":\"{}\",",
+            "{{\"distinct_timestamps\":\"{}\",\"first_offset_ns\":\"{}\",\"last_offset_ns\":\"{}\",",
             "\"after_last_to_capture_end_ns\":\"{}\",\"longest_between_points\":"),
             self.distinct, self.first, self.last, self.after_last).unwrap();
         if let Some((from, to)) = self.longest {
@@ -232,14 +232,14 @@ impl Summary {
             .unwrap();
             return;
         }
-        write!(out,",\"context_sampling\":{{\"basis\":\"retained-native-control-reads\",\"source_status\":\"{}\",\"sampling_ticks\":{},\"positive_fact_records\":{},\"unplaced_fact_records\":{},\"bins\":[",self.source_status,self.ticks,self.records,self.unplaced).unwrap();
+        write!(out,",\"context_sampling\":{{\"basis\":\"retained-native-control-reads\",\"source_status\":\"{}\",\"sampling_ticks\":\"{}\",\"positive_fact_records\":\"{}\",\"unplaced_fact_records\":\"{}\",\"bins\":[",self.source_status,self.ticks,self.records,self.unplaced).unwrap();
         for (i, (ticks, records)) in self.bins.iter().enumerate() {
             if i > 0 {
                 out.push(',');
             }
             write!(
                 out,
-                "{{\"bin\":{},\"ticks\":{ticks},\"fact_records\":{records}}}",
+                "{{\"bin\":\"{}\",\"ticks\":\"{ticks}\",\"fact_records\":\"{records}\"}}",
                 i + 1
             )
             .unwrap();

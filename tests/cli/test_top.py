@@ -432,7 +432,7 @@ def test_top():
     check("live-bad-duration", p.returncode == 2,
           "exit %d" % p.returncode)
     check("live-bad-duration-msg",
-          "--duration DurationError(message=bad duration: nope)" in p.stderr,
+          "--duration: bad duration: nope" in p.stderr,
           repr(p.stderr[:160]))
 
     p = run(["top", NESTED, "--capability", "census"])

@@ -25,6 +25,7 @@ use crate::capture::run::{
     RecordOptions, check_device_selection, parse_requested_caps, repair_warning_for,
     run_collector_with,
 };
+use crate::capture::writer::{MAX_EVENTS_BUDGET, MIN_EVENTS_BUDGET};
 use crate::cli::durations::parse_duration_s;
 use crate::cli::options::{self, Found, Misuse, Verb, Words, flag, misuse, text};
 use crate::cli::report::{
@@ -127,50 +128,17 @@ pub(crate) const VERB: Verb = Verb {
     words: Words::None,
 };
 
-/// Strict decimal: no leading zeros, 1..2^64-1.
-fn parse_decimal_u64(text: &str) -> Result<u64, CliError> {
-    let raw = text.as_bytes();
-    if raw.is_empty() || raw.len() > 20 {
-        return Err(CliError {
-            message: format!("bad decimal: {text}"),
-        });
-    }
-    if raw[0] < 0x31 || raw[0] > 0x39 {
-        return Err(CliError {
-            message: format!("bad decimal: {text}"),
-        });
-    }
-    let mut v: u64 = 0;
-    for &b in raw {
-        if !b.is_ascii_digit() {
-            return Err(CliError {
-                message: format!("bad decimal: {text}"),
-            });
-        }
-        let d = u64::from(b - 0x30);
-        if v > (u64::MAX - d) / 10 {
-            return Err(CliError {
-                message: format!("bad decimal: {text}"),
-            });
-        }
-        v = v * 10 + d;
-    }
-    Ok(v)
-}
-
 /// What `record` and a live `top` share.
 pub(crate) fn recording(found: &Found) -> Result<RecordOptions, Misuse> {
     let mut opts = RecordOptions::default();
     if let Some(value) = found.text("--duration")? {
         opts.duration_s = parse_duration_s(value).map_err(|e| CliError {
-            message: format!("--duration {e}"),
+            message: format!("--duration: {e}"),
         })?;
     }
-    if let Some(value) = found.text("--max-events-bytes")? {
-        opts.max_events_bytes = parse_decimal_u64(value)?;
-        if opts.max_events_bytes > i64::MAX as u64 {
-            return Err(refuse("--max-events-bytes too large"));
-        }
+    let sizes = MIN_EVENTS_BUDGET..=MAX_EVENTS_BUDGET;
+    if let Some(value) = found.number("--max-events-bytes", sizes)? {
+        opts.max_events_bytes = value;
     }
     let Some(output) = found.text("--output")? else {
         return Err(misuse("missing --output"));
@@ -198,13 +166,8 @@ fn refuse(message: &str) -> Misuse {
 pub(crate) fn parse_record_args(args: &[OsString]) -> Result<RecordOptions, Misuse> {
     let found = options::parse(&VERB, args)?;
     let mut opts = recording(&found)?;
-    if let Some(value) = found.text("--observe-after-ms")? {
-        let ms = parse_decimal_u64(value)?;
-        if ms > crate::model::workload::MAX_FOLLOW_UP_NS / 1_000_000 {
-            return Err(refuse(
-                "--observe-after-ms requires one number from 1 to 300000",
-            ));
-        }
+    let most = crate::model::workload::MAX_FOLLOW_UP_NS / 1_000_000;
+    if let Some(ms) = found.number("--observe-after-ms", 1..=most)? {
         if ms > opts.duration_s.saturating_mul(1000) {
             return Err(refuse("--observe-after-ms exceeds --duration"));
         }
@@ -218,7 +181,7 @@ pub(crate) fn parse_record_args(args: &[OsString]) -> Result<RecordOptions, Misu
         opts.has_device = true;
     }
     let ask = parse_requested_caps(&opts.capabilities);
-    check_device_selection(&ask.caps, opts.has_device).map_err(|e| refuse(&e.to_string()))?;
+    check_device_selection(&ask.caps, opts.has_device)?;
     Ok(opts)
 }
 
@@ -386,17 +349,11 @@ mod tests {
         for bad in ["0", "00", "abc", "12x", "18446744073709551616"] {
             let err =
                 parse_record_args(&base(&["--duration", bad])).expect_err("bad duration rejects");
-            assert_eq!(
-                err.message,
-                format!("--duration DurationError(message=bad duration: {bad})")
-            );
+            assert_eq!(err.message, format!("--duration: bad duration: {bad}"));
         }
         let err = parse_record_args(&base(&["--duration", "18446744074s"]))
             .expect_err("overflow rejects");
-        assert_eq!(
-            err.message,
-            "--duration DurationError(message=duration overflows nanoseconds)"
-        );
+        assert_eq!(err.message, "--duration: duration overflows nanoseconds");
         let err = parse_record_args(&args(&["--output", "o", "--duration"]))
             .expect_err("missing value rejects");
         assert_eq!(err.message, "--duration needs a value");
@@ -517,14 +474,17 @@ mod tests {
         let opts =
             parse_record_args(&base(&["--max-events-bytes", "131072"])).expect("floor parses");
         assert_eq!(opts.max_events_bytes, 131072);
-        let opts = parse_record_args(&base(&["--max-events-bytes", "9223372036854775807"]))
-            .expect("i64max parses");
-        assert_eq!(opts.max_events_bytes, 9223372036854775807);
-        let err = parse_record_args(&base(&["--max-events-bytes", "9223372036854775808"]))
-            .expect_err("past i64max rejects");
-        assert_eq!(err.message, "--max-events-bytes too large");
-        let err = parse_record_args(&base(&["--max-events-bytes", "0"])).expect_err("zero rejects");
-        assert_eq!(err.message, "bad decimal: 0");
+        let opts =
+            parse_record_args(&base(&["--max-events-bytes", "4294967296"])).expect("cap parses");
+        assert_eq!(opts.max_events_bytes, 4294967296);
+        for bad in ["0", "1", "131071", "4294967297", "0131072", "+131072", "x"] {
+            let err = parse_record_args(&base(&["--max-events-bytes", bad])).expect_err("refused");
+            let want = "--max-events-bytes takes a number from 131072 to 4294967296, not ";
+            assert_eq!(err.message, format!("{want}{bad}"));
+        }
+        let err = parse_record_args(&base(&["--observe-after-ms", "01"])).expect_err("refused");
+        let want = "--observe-after-ms takes a number from 1 to 300000, not 01";
+        assert_eq!(err.message, want);
     }
 
     #[test]

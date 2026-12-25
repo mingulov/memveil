@@ -50,6 +50,25 @@ you how many distinct bytes left the guest. The capture is verified but
 has partial coverage; the README in the
 recording's directory lists the workload.
 
+### The JSON of `activity`
+
+It begins with the [head](format-compatibility.md) of a report. Integers are strings;
+a value that was not measured is `null`.
+
+| Key | Meaning |
+| --- | --- |
+| `basis` | `retained-events`: only events that are in the recording count |
+| `recorded_by`, `synthetic` | The program that made the recording, and whether it is made up |
+| `integrity`, `commitment_verified`, `finalized` | `verified`, or `verified-prefix` for a recovered part |
+| `detail`, `detail_loss`, `terminal`, `end_reason` | Quality of the events, events known to be lost, quality of the end, why it ended |
+| `at_least` | Which of `attempts`, `copies` and `maps` are a lower bound |
+| `peak_attempt_bin`, `peak_copy_bin`, `active_attempt_bins` | The first interval with the most, from 1, and how many intervals have attempts |
+| `unlocated_detail_gaps` | Gaps without a place in time |
+| `shortest_90pct_retained_span` | The shortest time that holds 90% of the attempts and of the copied bytes, as a range |
+| `totals`, `bins` | The counts of all, and of each interval from `from_ns` to `until_ns` |
+| `pool_windows` | With `--pool-windows`: the copies between two pool samples |
+| `context_sampling` | When `exposure-context` ran: its samples in each interval |
+
 ## Choose a recording
 
 | Try this | What you should see | What it means |

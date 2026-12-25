@@ -45,6 +45,7 @@ fn every_verb_refuses_the_same_mistakes_in_the_same_words() {
         check(&[b"--bogus"], "unknown option: --bogus".into());
         check(&[b"--bogus=/home/me"], "unknown option: --bogus".into());
         check(&[b"-x"], "unknown option: -x".into());
+        check(&[b"-o=/home/x/s"], "unknown option: -o".into());
         check(&[b"-"], "unknown option: -".into());
         check(&[b"--\xff"], "unknown option: --\u{fffd}".into());
         check(&[b"--\x1b"], "unknown option: --\u{fffd}".into());
@@ -111,6 +112,55 @@ fn every_verb_says_which_words_do_not_belong() {
     ];
     for (verb, words, message) in cases {
         misused(verb, words, message);
+    }
+}
+
+#[test]
+fn a_refused_value_is_told_with_its_option_and_without_a_type_name() {
+    let sizes = "takes a number from 131072 to 4294967296, not";
+    let cases: &[(&str, Words, String)] = &[
+        (
+            "record",
+            &[b"--output", b"o", b"--max-events-bytes=1"],
+            format!("--max-events-bytes {sizes} 1"),
+        ),
+        (
+            "top",
+            &[b"--output", b"o", b"--max-events-bytes=01"],
+            format!("--max-events-bytes {sizes} 01"),
+        ),
+        (
+            "record",
+            &[b"--output", b"o", b"--duration", b"0"],
+            "--duration: bad duration: 0".into(),
+        ),
+        (
+            "record",
+            &[b"--output=o", b"--device=x", b"--capability=census"],
+            "--device selects alongside ordinary channels only".into(),
+        ),
+        (
+            "top",
+            &[b"d", b"--interval", b"x"],
+            "--interval: bad duration: x".into(),
+        ),
+        (
+            "activity",
+            &[b"d", b"--bins=+5"],
+            "--bins takes a number from 1 to 128, not +5".into(),
+        ),
+        (
+            "activity",
+            &[b"d", b"--bins=129"],
+            "--bins takes a number from 1 to 128, not 129".into(),
+        ),
+    ];
+    for (verb, words, message) in cases {
+        let out = run(verb, words);
+        let err = String::from_utf8(out.stderr).expect("UTF-8");
+        assert_eq!(err, format!("memveil {verb}: {message}\n"), "{words:?}");
+        assert_eq!(out.status.code(), Some(2), "{words:?}");
+        assert!(out.stdout.is_empty(), "{words:?}");
     }
 }
 

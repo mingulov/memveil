@@ -449,37 +449,6 @@ pub fn invalid_capability_message(err: &str) -> String {
     format!("{err}; valid capabilities: {}", capability_ids())
 }
 
-/// Strict decimal limit: 1..cap, no leading zeros.
-pub(crate) fn parse_limit(text: &str, what: &str, cap: u64) -> Result<usize, CliError> {
-    let raw = text.as_bytes();
-    if raw.is_empty() || raw.len() > 10 {
-        return Err(CliError {
-            message: format!("{what} needs a decimal value"),
-        });
-    }
-    if raw[0] < 0x31 || raw[0] > 0x39 {
-        return Err(CliError {
-            message: format!("{what} needs a decimal value"),
-        });
-    }
-    // Ten digits fit u64 with room; the cap check below decides.
-    let mut v: u64 = 0;
-    for &b in raw {
-        if !b.is_ascii_digit() {
-            return Err(CliError {
-                message: format!("{what} needs a decimal value"),
-            });
-        }
-        v = v * 10 + u64::from(b - 0x30);
-    }
-    if v > cap {
-        return Err(CliError {
-            message: format!("{what} above cap"),
-        });
-    }
-    Ok(v as usize)
-}
-
 fn report_format_supported(format: &str) -> bool {
     matches!(format, "text" | "json" | "markdown")
 }
@@ -504,8 +473,8 @@ pub(crate) fn set_limit(
     cap: u64,
     limit: &mut usize,
 ) -> Result<(), Misuse> {
-    if let Some(text) = found.text(name)? {
-        *limit = parse_limit(text, name, cap)?;
+    if let Some(value) = found.number(name, 1..=cap)? {
+        *limit = value as usize;
     }
     Ok(())
 }
@@ -534,7 +503,7 @@ pub(crate) fn parse_report_args(args: &[OsString]) -> Result<ReportOptions, Misu
     if let Some(age) = found.text("--long-lived-after")? {
         opts.has_long_lived_after = true;
         opts.long_lived_after_ns = parse_duration_ns_with_millis(age).map_err(|e| CliError {
-            message: format!("--long-lived-after {e}"),
+            message: format!("--long-lived-after: {e}"),
         })?;
     }
     set_limit(&found, "--max-line-bytes", 65536, &mut opts.max_line_bytes)?;
@@ -587,11 +556,6 @@ pub fn exit_for_report(rep: &Report, strict: bool) -> i64 {
         return EXIT_OK;
     }
     EXIT_INCOMPLETE
-}
-
-/// Render a finish-path failure as `AnalysisError(message=...)`.
-pub(crate) fn analysis_error_text(message: &str) -> String {
-    format!("AnalysisError(message={message})")
 }
 
 fn report_failed(prefix: &str, detail: &str) -> i64 {
@@ -679,7 +643,7 @@ fn run_report_parsed(opts: &ReportOptions) -> i64 {
     let mut rep = match analyzer.finish(reader.session.window_end_ns, reader.partial) {
         Ok(rep) => rep,
         Err(e) => {
-            return report_failed("memveil report: ", &analysis_error_text(&e.message));
+            return report_failed("memveil report: ", &e.message);
         }
     };
     apply_integrity(
@@ -886,10 +850,7 @@ mod tests {
     fn report_long_lived_bad_duration() {
         let err = parse_report_args(&args(&["--long-lived-after", "bogus", "d"]))
             .expect_err("bogus duration rejects");
-        assert_eq!(
-            err.message,
-            "--long-lived-after DurationError(message=bad duration: bogus)"
-        );
+        assert_eq!(err.message, "--long-lived-after: bad duration: bogus");
         let err =
             parse_report_args(&args(&["--long-lived-after"])).expect_err("missing value rejects");
         assert_eq!(err.message, "--long-lived-after needs a value");
@@ -903,19 +864,28 @@ mod tests {
         assert_eq!(opts.max_line_bytes, 65536);
         let err = parse_report_args(&args(&["--max-line-bytes", "65537", "d"]))
             .expect_err("over line cap rejects");
-        assert_eq!(err.message, "--max-line-bytes above cap");
+        assert_eq!(
+            err.message,
+            "--max-line-bytes takes a number from 1 to 65536, not 65537"
+        );
         let opts = parse_report_args(&args(&["--max-session-bytes", "16777216", "d"]))
             .expect("session cap parses");
         assert_eq!(opts.max_session_bytes, 16777216);
         let err = parse_report_args(&args(&["--max-session-bytes", "16777217", "d"]))
             .expect_err("over session cap rejects");
-        assert_eq!(err.message, "--max-session-bytes above cap");
+        assert_eq!(
+            err.message,
+            "--max-session-bytes takes a number from 1 to 16777216, not 16777217"
+        );
         let opts = parse_report_args(&args(&["--max-events-bytes", "4294967296", "d"]))
             .expect("events cap parses");
         assert_eq!(opts.max_events_bytes, 4294967296);
         let err = parse_report_args(&args(&["--max-events-bytes", "4294967297", "d"]))
             .expect_err("over events cap rejects");
-        assert_eq!(err.message, "--max-events-bytes above cap");
+        assert_eq!(
+            err.message,
+            "--max-events-bytes takes a number from 1 to 4294967296, not 4294967297"
+        );
     }
 
     #[test]
@@ -923,7 +893,8 @@ mod tests {
         for bad in ["0", "00", "064", "abc", "12x", "99999999999"] {
             let err = parse_report_args(&args(&["--max-line-bytes", bad, "d"]))
                 .expect_err("bad decimal rejects");
-            assert_eq!(err.message, "--max-line-bytes needs a decimal value");
+            let want = format!("--max-line-bytes takes a number from 1 to 65536, not {bad}");
+            assert_eq!(err.message, want);
         }
         let err =
             parse_report_args(&args(&["--max-line-bytes"])).expect_err("missing value rejects");
@@ -1050,7 +1021,7 @@ mod tests {
         );
         assert_eq!(full[1], "memveil record: code: tracefs-denied\n");
         assert_eq!(full[2], "memveil record: fix: run as root\n");
-        let plain = refusal_stderr_lines("record", "budget 1 below 131072", "", "");
+        let plain = refusal_stderr_lines("record", "cannot open evidence", "", "");
         assert_eq!(plain.len(), 1);
     }
 
