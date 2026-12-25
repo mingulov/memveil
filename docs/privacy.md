@@ -127,7 +127,7 @@ not a confidential-guest signal.
     `data` or `swap`), the filesystem type, the kernel's name of the
     device, and what dm-crypt does below it, such as
     `block-root-plain-btrfs-sda3`. Mount paths, labels and the names of
-    encrypted or logical volumes are not stored. To learn the cipher, root
+    encrypted or logical volumes are not stored, nor the name of a swap file. To learn the cipher, root
     asks device-mapper in the form that leaves the key out; only whether it
     encrypts is stored, and the reply is cleared from memory;
   - how many disk tables the kernel measured while recording, where its list of measurements
@@ -208,8 +208,8 @@ The `preflight ...` notes in the JSON of `doctor`, and the
 lines about them below `Details` on its page, keep the
 same bounds. Every fact is a typed word (`enforced`,
 `available`, `loaded`, `present`) or a sanitized label:
-swap sources render as `dev:` or `file:` plus an allowlisted
-name, or bare `mapper`, and hostile bytes collapse to
+swap sources render as `dev:` plus an allowlisted name, or
+bare `file` or `mapper`, and hostile bytes collapse to
 `renamed` or `invalid`. Resume target values, mapper names,
 and dm uuids never reach a fact; only their observed
 presence shapes the verdict. A resolved-negative backing

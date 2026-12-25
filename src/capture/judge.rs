@@ -23,8 +23,8 @@ use crate::model::exposure::{
 };
 use crate::model::guest::GuestType;
 use crate::model::session::{
-    EvidenceItem, FROM_A_FILE, HOOK_NAMES, LEFT_OUT, NOT_COUNTED, SECOND_COPY, clip_gap,
-    not_counted,
+    EvidenceItem, FROM_A_FILE, HOOK_NAMES, LEFT_OUT, NONE_USED, NOT_COUNTED, NOT_USED, SECOND_COPY,
+    clip_gap, not_counted,
 };
 use crate::platform::btf::{BtfFunctions, classify_btf_message, read_btf_func_proto};
 use crate::platform::clock::{TimensOut, timens_problem};
@@ -299,9 +299,11 @@ impl Admitted {
             .filter(|hook| renamed().all(|renamed| renamed.hook != *hook))
             .collect();
         let text = match (&used[..], &unused[..]) {
-            ([], _) => "none is used here".to_string(),
+            ([], _) => NONE_USED.to_string(),
             (used, []) => used.join(", "),
-            (used, unused) => format!("{}; not used: {}", used.join(", "), unused.join(", ")),
+            (used, unused) => {
+                format!("{}{NOT_USED}{}", used.join(", "), unused.join(", "))
+            }
         };
         Some(gap_item(HOOK_NAMES, format!("{FROM_A_FILE}{text}")))
     }

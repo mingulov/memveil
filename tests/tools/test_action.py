@@ -16,13 +16,18 @@ NAME = 'memveil-0.7.0-linux-x86_64-musl'
 PROGRAM = '#!/bin/bash\nprintf "%s\\0" "$@" >"$LOG.program"\nexit "$ENDS"\n'
 CURL = '''#!/bin/bash
 echo "${@: -1}" >>"$LOG.curl"
+[ "$FETCHED" = 0 ] || exit "$FETCHED"
 cp "$FILES/$(basename "${@: -1}")" "${@: -2:1}"
 '''
 GH = '#!/bin/bash\nprintf "%s\\n" "$@" >"$LOG.gh"\nexit "$ATTESTED"\n'
 SUDO = '#!/bin/bash\nexec "$@"\n'
 
 
-def act(tmp_path, *, sha=None, attested=0, ends=0, **inputs):
+def path_of(tmp_path):
+    return '%s:/usr/bin:/bin' % (tmp_path / 'bin')
+
+
+def act(tmp_path, *, sha=None, attested=0, ends=0, curl=0, **inputs):
     files, tools = tmp_path / 'files', tmp_path / 'bin'
     files.mkdir()
     tools.mkdir()
@@ -38,8 +43,9 @@ def act(tmp_path, *, sha=None, attested=0, ends=0, **inputs):
               'OUTPUT': 'memveil-recording', **inputs}
     done = subprocess.run([SCRIPT], cwd=tmp_path, capture_output=True,
                           text=True, env={
-        'PATH': '%s:/usr/bin:/bin' % tools, 'LOG': str(tmp_path / 'log'),
+        'PATH': path_of(tmp_path), 'LOG': str(tmp_path / 'log'),
         'FILES': str(files), 'ATTESTED': str(attested), 'ENDS': str(ends),
+        'FETCHED': str(curl),
         'RUNNER_TEMP': str(tmp_path),
         'GITHUB_OUTPUT': str(tmp_path / 'outputs'), **inputs})
     log = tmp_path / 'log.program'
@@ -56,7 +62,8 @@ def test_the_words_reach_the_program_whole(tmp_path):
     out = 'a "b" $(x)'
     assert words == ['shared', '--output', out, '--junit', out + '.xml',
                      '--strict', '--fail-if-grown', '8M', '--fail-if-plain',
-                     '/*', '--', 'bash', '-c', command]
+                     '/*', '--', 'env', 'PATH=' + path_of(tmp_path),
+                     'bash', '-eo', 'pipefail', '-c', command]
     assert (tmp_path / 'outputs').read_text() == (
         'recording=%s\njunit=%s.xml\nexit-code=5\n' % (out, out))
     urls = (tmp_path / 'log.curl').read_text().splitlines()
@@ -71,19 +78,23 @@ def test_the_words_reach_the_program_whole(tmp_path):
 
 def test_no_limits_are_no_words(tmp_path):
     done, words = act(tmp_path)
-    assert (done.returncode, words[5:]) == (0, ['--', 'bash', '-c', 'true'])
+    assert (done.returncode, words[5:7]) == (0, ['--', 'env'])
+    assert words[8:] == ['bash', '-eo', 'pipefail', '-c', 'true']
 
 
-@pytest.mark.parametrize('wrong', [{'sha': '1' * 64}, {'attested': 1}])
+# 4 and 5 are answers of the program: no other tool gives them here.
+@pytest.mark.parametrize('wrong', [
+    {'sha': '1' * 64}, {'attested': 1}, {'attested': 4}, {'curl': 5}])
 def test_a_download_that_fails_a_check_is_not_started(tmp_path, wrong):
     done, words = act(tmp_path, **wrong)
-    assert done.returncode != 0 and words is None
+    assert (done.returncode, words) == (1, None), done.stderr
+    assert 'memveil action: ' in done.stderr
 
 
 @pytest.mark.parametrize('wrong', [
     {'VERSION': ''}, {'VERSION': '0.7.0/../x'}, {'VERSION': 'latest'},
     {'VERSION': '0.6.1'}, {'VERSION': '0.7.0\nx'}, {'COMMAND': ''},
-    {'OUTPUT': ''}, {'OUTPUT': '-x'}, {'OUTPUT': 'a\nb=c'},
+    {'OUTPUT': ''}, {'OUTPUT': '/'}, {'OUTPUT': '-x'}, {'OUTPUT': 'a\nb=c'},
     {'LIMITS': '--strict -- rm'}, {'LIMITS': '--from x'},
     {'LIMITS': '--output=x'},
 ])

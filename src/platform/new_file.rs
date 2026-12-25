@@ -3,10 +3,15 @@
 //! is whole. What exists is never replaced, and a failure leaves nothing.
 
 use crate::say::Refusal;
+use std::ffi::CString;
 use std::fs::{File, OpenOptions};
 use std::io::{self, ErrorKind, Write};
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
+
+/// renameat2: fail when the new name is taken.
+const NOREPLACE: u32 = 1;
 
 pub(crate) struct NewFile {
     file: File,
@@ -79,16 +84,35 @@ impl NewFile {
         match std::fs::hard_link(&self.temporary, &self.path) {
             Err(e) if e.kind() != ErrorKind::AlreadyExists => {
                 // FAT and some shares have no second names.
-                match std::fs::symlink_metadata(&self.path) {
-                    Err(e) if e.kind() == ErrorKind::NotFound => {
-                        std::fs::rename(&self.temporary, &self.path)
-                    }
-                    Err(e) => Err(e),
-                    Ok(_) => Err(ErrorKind::AlreadyExists.into()),
-                }
+                rename_new(&self.temporary, &self.path)
             }
             done => done,
         }
+    }
+}
+
+/// Rename, unless something has the new name. A file system that does not know
+/// this form, as NFS, gets a look and a plain rename.
+fn rename_new(from: &Path, to: &Path) -> io::Result<()> {
+    let old = CString::new(from.as_os_str().as_bytes())?;
+    let new = CString::new(to.as_os_str().as_bytes())?;
+    let here = libc::AT_FDCWD;
+    // SAFETY: two terminated names; the call returns 0 or -1.
+    let done = unsafe {
+        let (old, new) = (old.as_ptr(), new.as_ptr());
+        libc::syscall(libc::SYS_renameat2, here, old, here, new, NOREPLACE)
+    };
+    if done == 0 {
+        return Ok(());
+    }
+    let refused = io::Error::last_os_error();
+    if refused.raw_os_error() != Some(libc::EINVAL) {
+        return Err(refused);
+    }
+    match std::fs::symlink_metadata(to) {
+        Err(e) if e.kind() == ErrorKind::NotFound => std::fs::rename(from, to),
+        Err(e) => Err(e),
+        Ok(_) => Err(ErrorKind::AlreadyExists.into()),
     }
 }
 
@@ -110,11 +134,24 @@ impl Drop for NewFile {
 
 #[cfg(test)]
 mod tests {
-    use super::NewFile;
+    use super::{NewFile, rename_new};
     use crate::platform::test_support::TestDir;
     use std::io::Write;
     use std::os::unix::fs::PermissionsExt;
     use std::path::Path;
+
+    #[test]
+    fn a_rename_replaces_nothing() {
+        let tmp = TestDir::create("memveil-new-file").expect("dir");
+        let at = |name: &str| tmp.path().join(name);
+        std::fs::write(at("a"), "new").unwrap();
+        std::fs::write(at("b"), "old").unwrap();
+        let taken = rename_new(&at("a"), &at("b")).unwrap_err();
+        assert_eq!(taken.kind(), std::io::ErrorKind::AlreadyExists);
+        assert_eq!(std::fs::read(at("b")).unwrap(), b"old");
+        rename_new(&at("a"), &at("c")).unwrap();
+        assert_eq!(names(tmp.path()), ["b", "c"]);
+    }
 
     fn names(dir: &Path) -> Vec<String> {
         let list = std::fs::read_dir(dir).expect("list");

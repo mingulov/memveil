@@ -23,7 +23,7 @@ use crate::cli::options::{
 };
 use crate::cli::record::{SAVED_IN, saved_in};
 use crate::cli::report::{
-    CliError, EXIT_ERROR, EXIT_INVALID, EXIT_OK, EXIT_REFUSAL, stdout_failed,
+    CliError, EXIT_ERROR, EXIT_INCOMPLETE, EXIT_INVALID, EXIT_OK, EXIT_REFUSAL, stdout_failed,
 };
 use crate::cli::since::{self, Loaded};
 use crate::model::common::utc_text;
@@ -196,7 +196,7 @@ pub(crate) const VERB: Verb = Verb {
         ),
         (
             4,
-            "a limit could not be judged, or the recording of --since cannot be compared; with \
+            "a limit or --since cannot be judged, or the recording for --junit is cut off; with \
              --strict also when a line is unknown or the command failed",
         ),
         (5, "more than a limit allows"),
@@ -833,7 +833,7 @@ fn show_again(options: &Options, dir: &OsStr) -> i64 {
     if write_stdout(&body).is_err() {
         return stdout_failed("shared");
     }
-    end(&screen, written)
+    end(&screen, written, None)
 }
 
 fn recorded(session: &Session, finished: bool) -> Recorded {
@@ -1076,7 +1076,7 @@ pub(super) fn closed_to(caller: Option<String>, dir: &OsStr, program: &str) -> O
         format!("{who}, who called sudo, cannot open it"),
         "",
         format!(
-            "give that user access to it, or in a root shell use: env -u SUDO_UID -u SUDO_GID {program}{more}"
+            "give that user access to it, or use: sudo env -u SUDO_UID -u SUDO_GID {program}{more}"
         ),
     ))
 }
@@ -1094,14 +1094,19 @@ fn checks(
 }
 
 /// Say what the limits say, and end with the exit code. A file that is
-/// missing at the end is an error, whatever the limits say.
-fn end(screen: &Screen, written: Result<(), Refusal>) -> i64 {
+/// missing at the end is an error, whatever the limits say. `problem` is an
+/// error in the file of `--junit`, and so it is one here.
+fn end(screen: &Screen, written: Result<(), Refusal>, problem: Option<&str>) -> i64 {
     for line in report(&screen.checks) {
         say(&line);
     }
-    match written {
-        Ok(()) => exit_code(&screen.checks),
-        Err(why) => refused(why, EXIT_ERROR),
+    if let Some(why) = problem {
+        say(&format!("{JUNIT}: not judged: {why}"));
+    }
+    match (written, exit_code(&screen.checks)) {
+        (Err(why), _) => refused(why, EXIT_ERROR),
+        (Ok(()), EXIT_OK) if problem.is_some() => EXIT_INCOMPLETE,
+        (Ok(()), code) => code,
     }
 }
 
@@ -1149,12 +1154,14 @@ fn show(options: &Options, ran: Ran, earlier: Option<&Loaded>) -> Result<i64, St
     } else {
         text(&screen)
     };
-    let written = write_junit(options, &recorded(session, finished), &screen.checks);
+    let recorded = recorded(session, finished);
+    let written = write_junit(options, &recorded, &screen.checks);
     if write_stdout(&format!("{gap}{body}")).is_err() {
         say(&saved_in(&options.output));
         return Ok(stdout_failed("shared"));
     }
-    Ok(end(&screen, written))
+    let problem = recorded.problem.filter(|_| options.junit.is_some());
+    Ok(end(&screen, written, problem.as_deref()))
 }
 
 #[cfg(test)]
@@ -1162,10 +1169,11 @@ mod tests {
     use super::*;
     use crate::analysis::changes::tests::guest;
     use crate::capture::run::stated_isolation_item;
-    use crate::cli::report::EXIT_INCOMPLETE;
+    use crate::cli::report::EXIT_OVER;
     use crate::model::exposure::CoverageSource;
     use crate::model::fingerprint::GuestFacts;
     use crate::model::session::{EvidenceItem, GUEST_SOURCE_UNREAD, HYPERVISOR_ISOLATION};
+    use crate::render::shared::Verdict;
 
     #[test]
     fn one_second_is_no_plural() {
@@ -1242,6 +1250,32 @@ mod tests {
         assert!(junit_of_nothing(&options, &why).is_err());
         let with_from = ["--from", "d", "--junit", &file];
         assert!(parse(&words(&with_from)).is_ok());
+    }
+
+    #[test]
+    fn an_error_in_the_file_of_junit_is_one_of_the_exit_code() {
+        let screen = |verdicts: &[Verdict]| {
+            let check = |verdict: &Verdict| Check {
+                option: "--strict",
+                typed: String::new(),
+                name: None,
+                allowed: None,
+                found: None,
+                possible: None,
+                verdict: *verdict,
+                why: None,
+                text: "x".into(),
+            };
+            let mut out = Screen::default();
+            out.checks = verdicts.iter().map(check).collect();
+            out
+        };
+        let cut = Some("the recording did not finish cleanly");
+        assert_eq!(end(&screen(&[]), Ok(()), None), EXIT_OK);
+        assert_eq!(end(&screen(&[]), Ok(()), cut), EXIT_INCOMPLETE);
+        assert_eq!(end(&screen(&[Verdict::Ok]), Ok(()), cut), EXIT_INCOMPLETE);
+        assert_eq!(end(&screen(&[Verdict::Over]), Ok(()), cut), EXIT_OVER);
+        assert_eq!(end(&screen(&[]), Err("full".into()), cut), EXIT_ERROR);
     }
 
     #[test]

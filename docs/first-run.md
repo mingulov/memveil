@@ -5,7 +5,7 @@ You need a 64-bit x86 Linux guest that you control, and root in it for the full 
 MemVeil installs nothing: it is one static file that needs no glibc, no other package and no
 network.
 
-Tested on AMD SEV-SNP on AWS, and on Hyper-V with VBS isolation. AMD SEV, SEV-ES and Intel TDX are counted too, and Azure confidential VMs from Linux 6.18 on, but nobody has tested them on a real guest.
+Tested on AMD SEV-SNP on AWS, and on Hyper-V with VBS isolation. AMD SEV, SEV-ES and Intel TDX are counted too, and Azure confidential VMs whose kernel lists the memory it shares, but nobody has tested them on a real guest.
 
 ## Get it
 

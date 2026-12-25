@@ -418,8 +418,8 @@ Exit codes of all commands:
   5  more than a limit allows
 
 Tested on AMD SEV-SNP on AWS, and on Hyper-V with VBS isolation. AMD SEV,
-SEV-ES and Intel TDX are counted too, and Azure confidential VMs from Linux
-6.18 on, but nobody has tested them on a real guest.
+SEV-ES and Intel TDX are counted too, and Azure confidential VMs whose kernel
+lists the memory it shares, but nobody has tested them on a real guest.
 MemVeil performs no attestation and cannot observe host reads.
 https://github.com/mingulov/memveil/blob/main/docs/support.md
 "#;
@@ -477,8 +477,8 @@ Exit codes:
   2  wrong options, no such command, folder or file, or --from or --since
      names a recording that cannot be read; nothing was recorded
   3  cannot record here, the output exists, or it was stopped before it began
-  4  a limit could not be judged, or the recording of --since cannot be
-     compared; with --strict also when a line is unknown or the command failed
+  4  a limit or --since cannot be judged, or the recording for --junit is cut
+     off; with --strict also when a line is unknown or the command failed
   5  more than a limit allows
 
 MemVeil performs no attestation and cannot observe host reads.
@@ -555,8 +555,8 @@ Exit codes:
   4  with --strict: a source that you asked for is not complete
 
 Tested on AMD SEV-SNP on AWS, and on Hyper-V with VBS isolation. AMD SEV,
-SEV-ES and Intel TDX are counted too, and Azure confidential VMs from Linux
-6.18 on, but nobody has tested them on a real guest.
+SEV-ES and Intel TDX are counted too, and Azure confidential VMs whose kernel
+lists the memory it shares, but nobody has tested them on a real guest.
 MemVeil performs no attestation and cannot observe host reads.
 https://github.com/mingulov/memveil/blob/main/docs/recording.md
 "#;
@@ -598,8 +598,8 @@ Exit codes:
      --strict also when it is not complete, or something could not be compared
 
 Tested on AMD SEV-SNP on AWS, and on Hyper-V with VBS isolation. AMD SEV,
-SEV-ES and Intel TDX are counted too, and Azure confidential VMs from Linux
-6.18 on, but nobody has tested them on a real guest.
+SEV-ES and Intel TDX are counted too, and Azure confidential VMs whose kernel
+lists the memory it shares, but nobody has tested them on a real guest.
 MemVeil performs no attestation and cannot observe host reads.
 https://github.com/mingulov/memveil/blob/main/docs/recording.md
 "#;
@@ -684,6 +684,9 @@ Pack on the machine that recorded, with sudo: root sees more for doctor. A
 recording that was cut off or changed is packed too, and the list says so. To
 read one, unpack it: tar -xzf FILE, then memveil report
 memveil-pack/recording.
+
+A recording under sudo that was cut off still belongs to root. For that one:
+sudo env -u SUDO_UID -u SUDO_GID memveil pack DIR -o FILE
 
 Exit codes:
   0  the file is there, also when the recording is not whole

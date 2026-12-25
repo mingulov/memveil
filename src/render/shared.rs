@@ -24,7 +24,9 @@ use crate::model::common::recorded_line;
 use crate::model::exposure::CAP_OBJECT_LIFETIMES;
 use crate::model::fingerprint::{HYPERVISORS, NOT_ARMED, NOT_SET};
 use crate::model::report::Report;
-use crate::model::session::{FROM_A_FILE, HOOK_NAMES, HYPERVISOR_ISOLATION, Session, not_counted};
+use crate::model::session::{
+    FROM_A_FILE, HOOK_NAMES, HYPERVISOR_ISOLATION, Session, not_counted, used_names,
+};
 use crate::model::sharing::{NAMED, ReturnedBefore, SharedRange, Sharing, UNKNOWN, says_why};
 use crate::platform::hooks::LIFETIMES_REFUSED;
 use crate::render::changes::{NOTE, SHARERS_ID, folded};
@@ -1550,7 +1552,12 @@ fn page_text(screen: &Screen, width: usize) -> String {
     page.gap();
     page.fact("hook-names", "NAMES OF HOOKS", |f| {
         let names = f.get("names").unwrap_or_default();
-        format!("from a file: {names}. Nobody checked that these functions do the same.")
+        let warning = if used_names(names).is_empty() {
+            ""
+        } else {
+            ". Nobody checked that these functions do the same."
+        };
+        format!("from a file: {names}{warning}")
     });
     // Not armed needs no line.
     if page.all("crash-dump").any(|f| f.reason != NOT_ARMED) {
