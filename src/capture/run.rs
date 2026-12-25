@@ -56,6 +56,7 @@ use crate::platform::runtime::object;
 use crate::platform::signal::LiveSignalSource;
 use crate::platform::trace_offsets::{MAX_FORMAT_BYTES, OffsetProbe};
 use crate::say::{Refusal, note};
+use std::ffi::OsString;
 use std::time::Duration;
 
 /// Default capture duration in seconds.
@@ -84,6 +85,8 @@ pub struct RecordOptions {
     pub has_device: bool,
     /// Strict exit mode.
     pub strict: bool,
+    /// Say whether the disks below these are encrypted.
+    pub folders: Vec<OsString>,
 }
 
 impl Default for RecordOptions {
@@ -97,6 +100,7 @@ impl Default for RecordOptions {
             device: String::new(),
             has_device: false,
             strict: false,
+            folders: Vec::new(),
         }
     }
 }
@@ -520,6 +524,7 @@ fn collector_config(
         // The resample follows the same root for the
         // same reason.
         context_root: root.to_string(),
+        folders: opts.folders.clone(),
         // The traversal follows the same root for the
         // same reason.
         direct_map_root: root.to_string(),

@@ -2,7 +2,7 @@
 //! The limits of `memveil shared`: what holds, what is passed, and what nobody
 //! can tell. They judge the recording, not the lines of the screen.
 
-use super::options::{Found, Misuse, misuse};
+use super::options::{Found, Misuse, misuse, not_text};
 use super::report::{CliError, EXIT_INCOMPLETE, EXIT_OK, EXIT_OVER};
 use super::sizes::parse_size;
 use crate::analysis::bounds::{self, BUILT_IN, Bounds, FUNCTION, Others};
@@ -10,6 +10,7 @@ use crate::analysis::changes::{differ, since_start};
 use crate::analysis::complete::{Shortfall, lines};
 use crate::analysis::shared_total::{Stray, shared_total, stray, total_of};
 use crate::analysis::sharing;
+use crate::model::folder::{self, FolderDisk, MAX_FOLDERS};
 use crate::model::report::Report;
 use crate::model::session::Session;
 use crate::model::sharing::{Sharing, UNKNOWN, plain_function, plain_module};
@@ -22,6 +23,7 @@ const GROWN: &str = "--fail-if-grown";
 const KEPT: &str = "--fail-if-kept";
 const STRAY: &str = "--fail-if-stray";
 const OVER: &str = "--fail-if-over";
+pub(super) const PLAIN: &str = "--fail-if-plain";
 const STRICT: &str = "--strict";
 const COMMAND: &str = "command";
 
@@ -35,9 +37,12 @@ pub(super) struct Limit {
     typed: String,
     bytes: u64,
     /// The driver that it is about, as the kernel writes it, or `fn=` and a
-    /// function.
+    /// function. For a folder its number, and none for all of the recording.
     name: Option<String>,
 }
+
+/// Before the number of a folder: its path is never shown.
+const FOLDER: &str = "folder-";
 
 /// The limits with their options, in the order of the command line.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -46,7 +51,21 @@ pub(super) struct Limits(Vec<(&'static str, Limit)>);
 impl Limits {
     pub(super) fn read(found: &Found<'_>) -> Result<Self, Misuse> {
         let mut out: Vec<(&'static str, Limit)> = Vec::new();
-        for (option, typed) in found.each(&[GROWN, KEPT, STRAY, OVER])? {
+        let mut folders = 0;
+        for (option, typed) in found.each(&[GROWN, KEPT, STRAY, OVER, PLAIN]) {
+            if option == PLAIN {
+                folders += 1;
+                // Beside --from there is no folder: the recording has the answers.
+                let name = (!typed.is_empty()).then(|| format!("{FOLDER}{folders}"));
+                if name.is_none() && folders > 1 {
+                    return Err(misuse(format!(
+                        "{PLAIN} can be given only once with --from"
+                    )));
+                }
+                out.push((option, Limit::folder(name)));
+                continue;
+            }
+            let typed = typed.to_str().ok_or_else(|| not_text(option))?;
             let limit = Limit::read(option, typed)?;
             // Two sizes for one question: one of them says nothing.
             let same = |(other, had): &&(&str, Limit)| *other == option && had.name == limit.name;
@@ -58,11 +77,23 @@ impl Limits {
             }
             out.push((option, limit));
         }
+        if folders > MAX_FOLDERS {
+            let message = format!("{PLAIN} can be given {MAX_FOLDERS} times at most");
+            return Err(CliError { message }.into());
+        }
         Ok(Self(out))
     }
 }
 
 impl Limit {
+    fn folder(name: Option<String>) -> Self {
+        Self {
+            typed: String::new(),
+            bytes: 0,
+            name,
+        }
+    }
+
     fn read(option: &str, typed: &str) -> Result<Self, Misuse> {
         let (size, name) = match typed.split_once(':') {
             Some((size, name)) => (size, Some(name)),
@@ -391,6 +422,28 @@ impl Recording<'_> {
         limit.weigh(&bounds, What::Stray(&text.join(", ")), &[])
     }
 
+    /// The disks below the folders of the recording, or below one of them.
+    fn plain(&self, limit: &Limit) -> Vec<Check> {
+        let found = folder::stored(&self.session.exposure.samples);
+        let named = found.iter().zip(1..);
+        let named = named.map(|(ends, number)| (format!("{FOLDER}{number}"), ends));
+        let mut out: Vec<Check> = named
+            .filter(|(name, _)| limit.name.as_ref().is_none_or(|one| one == name))
+            .map(|(name, ends)| {
+                let (verdict, text) = below(ends);
+                folder_check(Some(name), verdict, text)
+            })
+            .collect();
+        if out.is_empty() {
+            let why = match limit.name {
+                Some(_) => "the recording has no answer for this folder".to_string(),
+                None => format!("{PLAIN} was not given when this was recorded"),
+            };
+            out.push(folder_check(limit.name.clone(), Verdict::NotJudged, why));
+        }
+        out
+    }
+
     fn total(&self, limit: &Limit) -> Answer {
         match shared_total(self.rep, self.session) {
             Ok(total) => {
@@ -438,6 +491,82 @@ impl Recording<'_> {
     }
 }
 
+fn folder_check(name: Option<String>, verdict: Verdict, text: String) -> Check {
+    Check {
+        option: PLAIN,
+        typed: String::new(),
+        name,
+        allowed: None,
+        found: None,
+        possible: None,
+        verdict,
+        why: (verdict != Verdict::Ok).then(|| text.clone()),
+        text,
+    }
+}
+
+/// The answer for one folder: plain at one end is certain, whatever the other is.
+fn below(ends: &[FolderDisk; 2]) -> (Verdict, String) {
+    const ENDS: [&str; 2] = ["at the start", "at the end"];
+    let when = |at: &[&str]| at.join(" and ");
+    let of = |wanted: fn(&FolderDisk) -> bool| -> Vec<&str> {
+        let both = ends.iter().zip(ENDS);
+        both.filter(|(one, _)| wanted(one))
+            .map(|(_, at)| at)
+            .collect()
+    };
+    let plain = of(|one| *one == FolderDisk::Plain);
+    if !plain.is_empty() {
+        let text = format!(
+            "the disk below it is not encrypted by dm-crypt {}",
+            when(&plain)
+        );
+        return (Verdict::Over, text);
+    }
+    let unknown = of(|one| matches!(one, FolderDisk::Unknown(_)));
+    let why = ends.iter().find_map(|one| match one {
+        FolderDisk::Unknown(why) => Some(folder_words(why)),
+        _ => None,
+    });
+    match why {
+        None => (Verdict::Ok, "the disk below it is encrypted".to_string()),
+        Some(why) => {
+            let text = format!(
+                "nobody can tell whether the disk below it is encrypted {}: {why}",
+                when(&unknown)
+            );
+            (Verdict::NotJudged, text)
+        }
+    }
+}
+
+/// Why nobody can tell what is below a folder.
+fn folder_words(why: &str) -> String {
+    let words = match why {
+        "served-by-the-host" => "the host serves it, as a shared folder",
+        "served-by-the-network" => "it is on the network",
+        "served-by-a-program" => "a program serves it (FUSE)",
+        "in-memory" => "it is in memory, which can go to swap",
+        "on-other-folders" => {
+            "it lies on other folders (overlay): name the folder that holds its upper layer"
+        }
+        "on-no-disk" => "its file system is on no disk",
+        "loop-file" | "unsupported-loop-backing" => {
+            "its disk is a file: name the folder that holds this file"
+        }
+        "cipher-unread" => "the cipher could not be read, which needs root",
+        "second-device" => "its file system has a log or data on a second device",
+        "folder-gone" => "it was not there any more",
+        "folder-denied" | "folder-unread" => "it could not be opened",
+        "mounts-unread" => "the list of mounts could not be read",
+        "mount-not-listed" => "its mount is not in the list of mounts",
+        "backing-unresolved" => "the disks of its file system are not known",
+        "not-recorded" => "the recording did not get that far",
+        other => return format!("the layers below it could not be followed ({other})"),
+    };
+    words.to_string()
+}
+
 /// A limit on nothing is most often a wrong name, so it is not green.
 fn did_nothing(calls: &Sharing, name: &str, pool_grew: bool) -> String {
     if let Some(function) = name.strip_prefix(FUNCTION) {
@@ -472,6 +601,10 @@ pub(super) fn judge(
     };
     let mut out = Vec::new();
     for (option, limit) in &limits.0 {
+        if *option == PLAIN {
+            out.extend(recording.plain(limit));
+            continue;
+        }
         let answer = match (*option, &limit.name) {
             (GROWN, None) => recording.of_total(limit, earlier),
             (GROWN, Some(_)) => recording.of_calls(limit, What::Grown),
@@ -539,6 +672,11 @@ pub(super) fn report(checks: &[Check]) -> Vec<String> {
             let (option, typed, text) = (check.option, &check.typed, &check.text);
             match option {
                 STRICT => {}
+                PLAIN => {
+                    let folder = check.name.as_deref().unwrap_or_default();
+                    let folder = folder.replace(FOLDER, " folder ");
+                    all.push(format!("{option}{folder}: {}: {text}", verdict.words()));
+                }
                 COMMAND => all.push(format!("not judged: {text}")),
                 _ if typed.is_empty() => all.push(format!("{option}: {text}")),
                 _ => all.push(format!("{option} {typed}: {}: {text}", verdict.words())),

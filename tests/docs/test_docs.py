@@ -168,7 +168,8 @@ CODE_PATTERNS = (
 # test value.
 UNUSED_CODES = {"load-check", "available", "no-hook"}
 # `doctor` attaches nothing, starts no recorder and writes no recording.
-NOT_IN_DOCTOR = {"attach-failed", "recorder-killed", "no-space", "output-denied",
+NOT_IN_DOCTOR = {"attach-failed", "folder-denied", "folder-missing",
+                 "recorder-killed", "no-space", "output-denied",
                  "output-exists", "output-not-private", "output-parent-missing",
                  "workload-receipt-unavailable"}
 # The catalog of measurement sources has reason words of its own.

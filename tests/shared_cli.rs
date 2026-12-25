@@ -141,6 +141,34 @@ fn a_command_that_cannot_start_ends_the_recording_at_once() {
     );
 }
 
+/// The output could not be made either: nothing records when the check is gone.
+#[test]
+fn a_folder_that_is_not_there_refuses_before_recording() {
+    let at = dir("folder");
+    std::fs::write(at.join("secret-file"), "").unwrap();
+    let output = at.join("none/cap");
+    for (name, what) in [
+        ("secret-gone", "does not exist"),
+        ("secret-file", "is not a directory"),
+    ] {
+        for (verb, option, more) in [
+            ("shared", "--fail-if-plain", &[][..]),
+            ("record", "--folder", &["--capability", "exposure-context"]),
+        ] {
+            let mut command = memveil();
+            command.arg(verb).arg("--output").arg(&output).args(more);
+            let got = command.arg(option).arg(at.join(name)).output().unwrap();
+            assert_eq!(got.status.code(), Some(2), "{verb}: {}", err(&got));
+            let text = err(&got);
+            let want = format!("{option}: folder 1 of the command line {what}\n");
+            assert!(text.contains(&want), "{text}");
+            assert!(text.contains("code: folder-missing\n"), "{text}");
+            assert!(!text.contains("secret"), "{text}");
+        }
+    }
+    std::fs::remove_dir_all(&at).unwrap();
+}
+
 #[test]
 fn bad_since_or_output_refuses_before_recording() {
     let at = dir("output");

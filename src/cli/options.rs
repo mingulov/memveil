@@ -30,12 +30,20 @@ pub(crate) struct Opt {
     pub help: &'static str,
     /// It can be given several times.
     pub many: bool,
+    /// Beside this option it takes no value.
+    pub bare_with: Option<&'static str>,
 }
 
 impl Opt {
     /// The same option, but any number of them.
     pub(crate) const fn many(mut self) -> Self {
         self.many = true;
+        self
+    }
+
+    /// The same option, but without its value beside `other`.
+    pub(crate) const fn bare_with(mut self, other: &'static str) -> Self {
+        self.bare_with = Some(other);
         self
     }
 }
@@ -46,6 +54,7 @@ const fn option(name: &'static str, takes: Takes, help: &'static str) -> Opt {
         takes,
         help,
         many: false,
+        bare_with: None,
     }
 }
 
@@ -239,13 +248,9 @@ impl<'a> Found<'a> {
     }
 
     /// Each of these options with its value, in the order of the command line.
-    pub(crate) fn each(&self, names: &[&str]) -> Result<Vec<(&'static str, &'a str)>, Misuse> {
+    pub(crate) fn each(&self, names: &[&str]) -> Vec<(&'static str, &'a OsStr)> {
         let wanted = self.options.iter().filter(|(name, _)| names.contains(name));
-        let text = |(name, value): &(&'static str, &'a OsStr)| {
-            let value = value.to_str().ok_or_else(|| not_text(name))?;
-            Ok((*name, value))
-        };
-        wanted.map(text).collect()
+        wanted.copied().collect()
     }
 
     /// The value of an option as UTF-8 text, or refused.
@@ -280,7 +285,7 @@ impl<'a> Found<'a> {
     }
 }
 
-fn not_text(name: &str) -> Misuse {
+pub(crate) fn not_text(name: &str) -> Misuse {
     misuse(format!("the value of {name} is not UTF-8 text"))
 }
 
@@ -312,7 +317,14 @@ pub(crate) fn parse<'a>(verb: &Verb, args: &'a [OsString]) -> Result<Found<'a>, 
             Ok(())
         }
     };
-    let mut words = own.iter();
+    let given = |name: &str| {
+        let is = |arg: &OsString| {
+            let rest = arg.as_bytes().strip_prefix(name.as_bytes());
+            rest.is_some_and(|rest| matches!(rest.first(), None | Some(b'=')))
+        };
+        own.iter().any(is)
+    };
+    let mut words = own.iter().peekable();
     while let Some(word) = words.next() {
         let raw = word.as_bytes();
         if raw.first() != Some(&b'-') {
@@ -334,6 +346,14 @@ pub(crate) fn parse<'a>(verb: &Verb, args: &'a [OsString]) -> Result<Found<'a>, 
             (Takes::Nothing, None) => OsStr::new(""),
             (Takes::Nothing, Some(_)) => {
                 return Err(misuse(format!("{name} takes no value")));
+            }
+            (_, joined) if opt.bare_with.is_some_and(given) => {
+                let other = opt.bare_with.unwrap_or_default();
+                let word = |next: &&OsString| next.as_bytes().first() != Some(&b'-');
+                if joined.is_some() || words.peek().is_some_and(word) {
+                    return Err(misuse(format!("{name} takes no value beside {other}")));
+                }
+                OsStr::new("")
             }
             (_, joined) => {
                 let value = joined.or_else(|| words.next().map(OsString::as_os_str));

@@ -225,9 +225,9 @@ JSON. When a command cannot start and its reason cannot be written to stderr, th
 | Every command | 5 | more than a limit allows |
 | `memveil shared` | 0 | the screen was printed, also when the command failed; this never means that all is fine |
 | `memveil shared` | 1 | an error while recording or printing |
-| `memveil shared` | 2 | wrong options, no such command, or --from or --since names a recording that cannot be read; nothing was recorded |
+| `memveil shared` | 2 | wrong options, no such command or folder, or --from or --since names a recording that cannot be read; nothing was recorded |
 | `memveil shared` | 3 | cannot record here, the output exists, or it was stopped before it began |
-| `memveil shared` | 4 | a limit could not be judged, or the recording of --since cannot be compared, for example of another guest; with --strict also when a line is unknown or the command failed |
+| `memveil shared` | 4 | a limit could not be judged, or the recording of --since cannot be compared; with --strict also when a line is unknown or the command failed |
 | `memveil shared` | 5 | more than a limit allows |
 | `memveil record` | 0 | the recording is finished, also when it was stopped, has no events or lost some |
 | `memveil record` | 1 | an error while recording; a line says when what came before it is saved |

@@ -125,6 +125,8 @@ Not released yet.
   another module, and each has its own verdict. `SIZE:fn=NAME` names a kernel function in
   place of a module, for drivers that are built into the kernel. A line on stderr and the list
   `checks` in the JSON say what each limit found.
+- **`--fail-if-plain FOLDER`** ends with 5 when the disk below a folder is not encrypted by
+  dm-crypt, and with 4 when nobody can tell. The recording keeps the answer and never the path.
 - **Two limits need no earlier recording and no change.** `--fail-if-stray SIZE` ends with 5
   when more shared memory is free or in use by programs, files, kernel objects or page
   tables: what a driver gave away without making it private first. `--fail-if-over SIZE`

@@ -34,11 +34,13 @@ const FROZEN_SOURCES: [&str; 9] = [
     "exposure-context",
 ];
 /// Options that take a directory.
-const FROZEN_DIRECTORIES: [(&str, &str); 5] = [
+const FROZEN_DIRECTORIES: [(&str, &str); 7] = [
     ("shared", "--output"),
     ("shared", "--from"),
     ("shared", "--since"),
+    ("shared", "--fail-if-plain"),
     ("record", "--output"),
+    ("record", "--folder"),
     ("report", "--since"),
 ];
 const FROZEN_FLAGS: [(&str, &[&str]); 5] = [
@@ -50,6 +52,7 @@ const FROZEN_FLAGS: [(&str, &[&str]); 5] = [
             "--fail-if-grown",
             "--fail-if-kept",
             "--fail-if-over",
+            "--fail-if-plain",
             "--fail-if-stray",
             "--format",
             "--from",
@@ -66,6 +69,7 @@ const FROZEN_FLAGS: [(&str, &[&str]); 5] = [
             "--capability",
             "--device",
             "--duration",
+            "--folder",
             "--help",
             "--max-events-bytes",
             "--observe-after-ms",
@@ -817,7 +821,10 @@ fn gen_completions_zsh_format_action() {
         .filter_map(|line| line.trim_start().strip_prefix("'*--"))
         .filter_map(|line| line.split('=').next())
         .collect();
-    assert_eq!(again, ["fail-if-grown", "fail-if-kept"]);
+    assert_eq!(
+        again,
+        ["folder", "fail-if-grown", "fail-if-kept", "fail-if-plain"]
+    );
     let directories = zsh.matches("]:directory:_files -/'").count();
     assert_eq!(directories, FROZEN_DIRECTORIES.len());
     let _ = std::fs::remove_dir_all(&dir);

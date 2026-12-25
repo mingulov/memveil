@@ -74,6 +74,11 @@ def test_each_limit_has_an_entry_of_the_schema():
         ("--fail-if-stray", None, "0", "ok"),
         ("--fail-if-over", None, "289255424", "over"),
     ]
+    done = shared(name, "--format", "json", "--fail-if-plain")
+    assert done.returncode == 4, done.stderr
+    doc = recording.parse(done.stdout.encode())
+    SCHEMA.validate(doc)
+    assert [(c["name"], c["verdict"]) for c in doc["checks"]] == [(None, "not-judged")]
     doc["checks"][0]["verdict"] = "fine"
     assert not SCHEMA.is_valid(doc)
 

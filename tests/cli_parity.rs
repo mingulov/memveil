@@ -425,8 +425,8 @@ https://github.com/mingulov/memveil/blob/main/docs/support.md
     const SHARED_HELP: &str = r#"usage: memveil shared [--output DIR] [--duration DURATION] [--after DURATION]
        [--since DIR] [--fail-if-grown SIZE[:MODULE]]...
        [--fail-if-kept SIZE[:MODULE]]... [--fail-if-stray SIZE]
-       [--fail-if-over SIZE] [--format text|json] [--strict]
-       [-- COMMAND [ARG...]]
+       [--fail-if-over SIZE] [--fail-if-plain FOLDER]...
+       [--format text|json] [--strict] [-- COMMAND [ARG...]]
        memveil shared --from DIR [--since DIR] ...
 
 Show on one screen what memory of this guest the host can read, what was given
@@ -445,40 +445,39 @@ guest, or one that Hyper-V isolates.
   --fail-if-kept SIZE[:MODULE]   exit 5 when more new memory is still shared
   --fail-if-stray SIZE           exit 5 when more stray memory is shared
   --fail-if-over SIZE            exit 5 when more than that is shared
+  --fail-if-plain FOLDER         exit 5 when its disk is not encrypted
   --format text|json             json: the same facts as one JSON line
   --strict                       exit 4 when something asked for is unknown
 
 The default of --output is ./memveil-shared-YYYYMMDD-HHMMSS, in UTC. A
 DURATION is in seconds, or with s, m or h: 90, 2m. The default of --duration
 is 10, or 1 without memory encryption, where nothing changes. --after shows
-what comes back late: 1 to 300 seconds, default 10. The JSON has exact
-numbers.
+what comes back late: 1 to 300 seconds, default 10.
 
 SIZE is in bytes, or with K, M or G: 64M. --fail-if-grown compares with the
 recording of --since, else with the start of this one. --fail-if-kept counts
-what was shared while recording and is still shared. With MODULE both are
-about that kernel module in this recording, and can be given again for another
-one; vmlinux is all code that is built into the kernel. In place of MODULE,
-fn=NAME is the kernel function that the line called from shows: the first one
-of the call stack that is no common code. Such names change with the kernel.
-Stray memory is free, or in use by programs, files, kernel objects or page
-tables: as a rule nobody shares it on purpose. A line on stderr says what each
-limit found.
+what was shared while recording and still is. Stderr says what each limit
+found. With MODULE both are about that kernel module in this recording;
+vmlinux is all code that is built into the kernel, and fn=NAME one kernel
+function: the first of the call stack that is no common code, as in the line
+called from. Such names change with the kernel. Stray memory is free, or in
+use by programs, files, kernel objects or page tables, rarely on purpose.
 
-Under sudo the command runs as the user who called sudo, not as root. Its
-name, arguments and environment are never stored or shown, only how it ended.
-Ctrl-C ends the recording and still prints the screen.
+FOLDER is looked at at the start and at the end. The recording keeps the
+answers, never the path. With --from, --fail-if-plain has no FOLDER.
+
+Under sudo the command runs as the user who called sudo. Its words and
+environment are never stored or shown. Ctrl-C stops and prints the screen.
 
 Exit codes:
   0  the screen was printed, also when the command failed; this never means
      that all is fine
   1  an error while recording or printing
-  2  wrong options, no such command, or --from or --since names a recording
-     that cannot be read; nothing was recorded
+  2  wrong options, no such command or folder, or --from or --since names a
+     recording that cannot be read; nothing was recorded
   3  cannot record here, the output exists, or it was stopped before it began
   4  a limit could not be judged, or the recording of --since cannot be
-     compared, for example of another guest; with --strict also when a line is
-     unknown or the command failed
+     compared; with --strict also when a line is unknown or the command failed
   5  more than a limit allows
 
 MemVeil performs no attestation and cannot observe host reads.
@@ -486,7 +485,7 @@ https://github.com/mingulov/memveil/blob/main/docs/shared.md
 "#;
     const RECORD_HELP: &str = r#"usage: memveil record --output DIR [--duration DURATION] [--capability LIST]
        [--device NAME] [--strict] [--max-events-bytes N]
-       [--observe-after-ms N]
+       [--observe-after-ms N] [--folder DIR]...
 
 Record what this guest does with its bounce buffers and with the memory that
 it shares. Needs root. memveil report shows the recording.
@@ -502,6 +501,7 @@ it shares. Needs root. memveil report shows the recording.
   --strict              exit 4 unless each source asked for is complete
   --max-events-bytes N  size limit of the events, default 1 GiB
   --observe-after-ms N  go on for N ms after a workload that stdin tells of
+  --folder DIR          say whether the disk below DIR is encrypted
 
   source             records                           needs
   attempt-trace      each request for a bounce buffer  swiotlb tracepoint
@@ -537,6 +537,10 @@ session=SESSION start_ns=N. After it, write one line to a pipe on stdin:
 complete SESSION EARLIEST_NS LATEST_NS, then close the pipe. The times are of
 CLOCK_MONOTONIC of this guest: the workload ended between them. --duration
 still ends the recording.
+
+--folder needs the source exposure-context. The recording has the answer at
+the start and at the end: encrypted by dm-crypt, plain, or unknown and why. It
+has the number of the folder on the command line, never its path.
 
 Exit codes:
   0  the recording is finished, also when it was stopped, has no events or

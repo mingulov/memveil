@@ -60,6 +60,9 @@ ALLOWED_FLAGS = {
     # Limits for the exit status: a size, and the name of a module to compare.
     "--fail-if-grown", "--fail-if-kept",
     "--fail-if-over", "--fail-if-stray",
+    # A folder whose disk is looked at. The path finds the mount and is never
+    # stored; the capture has a number and encrypted, plain or unknown.
+    "--fail-if-plain", "--folder",
 }
 
 # SUDO_UID/SUDO_GID reviewed 2026-10-11: read once by

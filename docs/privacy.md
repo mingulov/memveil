@@ -129,6 +129,8 @@ not a confidential-guest signal.
   - each mount that the host or the network serves: its use and filesystem
     type, such as `served-data-network-nfs4`, never a path or a server name.
     Other FUSE filesystems are only counted;
+  - for each folder of `--fail-if-plain` or `--folder` its number on the command line and
+    `encrypted`, `plain` or `unknown` with the reason, never its path;
   - the state of swap, crash dumps, hibernation, and whether module loading is restricted.
 
 ## In memory only
