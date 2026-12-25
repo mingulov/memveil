@@ -924,7 +924,7 @@ pub(crate) fn words(reason: &str, session: &Session) -> String {
             "this kernel keeps no list of the pages that it shares, or does not let it be found"
         }
         "kernel-list-not-read" => {
-            "the kernel's list of the pages that it shares could not be read, or changed each time"
+            "the kernel's list of the pages that it shares was empty, could not be read or changed each time"
         }
         "no-kernel-count" => "the kernel has no count of shared pages to compare with",
         "platform-not-supported" | "guest-type-not-identified" => guest_words(session),

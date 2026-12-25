@@ -423,6 +423,7 @@ impl Run<'_> {
             Ok(()) => self.started = true,
             Err(why) => {
                 self.not_started = Some(why);
+                self.recorder.receipt = None;
                 self.recorder.signal(libc::SIGTERM);
             }
         }

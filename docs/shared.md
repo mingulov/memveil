@@ -70,7 +70,7 @@ and commands can be longer. A script reads `--format json`, not this text.
 | `its size` | [Advice](#the-size-of-the-bounce-pool), only when the use of the pool speaks clearly. | |
 | `DMA pools` | Shared memory that the kernel keeps ready for device buffers. | |
 | `kernel image` | The part of the kernel's own image that it shares, such as clock data. | |
-| `network buffers` | Only [on Hyper-V](#on-hyper-v): the two buffers of its network device. All data of that device passes them. | What was in them, and which connection was encrypted. |
+| `network buffers` | Only [on Hyper-V](#on-hyper-v): the receive buffer and the send buffer of its network device. Large packets go through the I/O bounce pool instead. | What was in them, and which connection was encrypted. |
 | `device messages` | Only [on Hyper-V](#on-hyper-v): the rings through which the guest and the host exchange requests, with the number of device channels in use, and how many of them the host cannot read. | |
 | `other` | The rest of the total, and below it [what these pages are](#what-the-other-pages-are). | Who owns it. |
 | `where it is` | Only when the total cannot be split into these parts: the reason. The total itself still holds. | |
@@ -153,7 +153,8 @@ not attested, kernel 7.3.4-200.fc44.x86_64
 SHARED AT THE END     275.9 MiB of 3.95 GiB mapped RAM (6.8%)
   I/O bounce pool     256.0 MiB: in use 0 KiB, highest seen 0 KiB
   DMA pools           1.5 MiB, kernel reserve for device buffers
-  network buffers     17.0 MiB, all data of the Hyper-V network device
+  network buffers     17.0 MiB, receive and send buffers of the Hyper-V
+                      network device
   device messages     1.3 MiB, 5 device channels, readable by the host
   other               16 KiB, owner not identified
 ```
@@ -165,7 +166,7 @@ SHARED AT THE END     275.9 MiB of 3.95 GiB mapped RAM (6.8%)
 - That the guest is isolated is what the hypervisor states. The guest cannot prove it from
   inside: only attestation can.
 - With VBS isolation the hypervisor keeps the host out, not encryption.
-- `this kernel keeps no list of the pages that it shares`: there is no total. What was
+- When there is no list, or it could not be read, there is no total. What was
   shared during the recording, the pool, the disks and the network are still shown.
 
 ### Without memory encryption
@@ -368,8 +369,12 @@ command there is no end of a workload that something could be late for.
 
 The common reasons:
 
-- `this kernel keeps no list of the pages that it shares`: a guest on Hyper-V with a kernel
-  before 6.18, or one that hides the list. The rest of the screen holds.
+- `the kernel's list of the pages that it shares was empty, could not be read or changed
+  each time`: as a rule a guest on Hyper-V that shared or gave back memory during each
+  reading. Record again.
+- `this kernel keeps no list of the pages that it shares, or does not let it be found`: a
+  guest on Hyper-V with a kernel before 6.18, or one that hides the list. The rest of the
+  screen holds.
 - `on Hyper-V, and nothing that can be relied on says how it isolates this guest`: the
   hypervisor states no isolation, or the signs contradict each other.
 - `not supported here yet`: the type of this confidential guest is not one of the
@@ -498,8 +503,9 @@ see them in the process list while it runs.
 **Stop.** Ctrl-C reaches the command and ends the recording. The screen still
 appears, for what was recorded. A command that goes on after five seconds gets
 SIGTERM. If it goes on after five more, it is left alone and its process number
-is printed. A second Ctrl-C ends the last reading of the page tables early, and
-then there is no total; if it does nothing, press it again. If `memveil shared`
+is printed. The recording goes on until the command ended. A second Ctrl-C ends it
+at once, and then the recording does not say how the command ended. One more ends the last
+reading of the page tables early, and then there is no total. If `memveil shared`
 itself is killed with SIGKILL, the recording stops, but the command runs on.
 
 ## Without root

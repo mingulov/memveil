@@ -120,6 +120,27 @@ fn missing_command_is_a_usage_error() {
     }
 }
 
+/// Only the start itself shows that nothing can run this file.
+#[test]
+fn a_command_that_cannot_start_ends_the_recording_at_once() {
+    use std::os::unix::fs::PermissionsExt;
+    let at = dir("no-interpreter");
+    let script = at.join("script");
+    std::fs::write(&script, "#!/memveil/no/such/interpreter\n").unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let start = Instant::now();
+    let got = run(&at.join("cap"), &["--", script.to_str().unwrap()]);
+    assert_eq!(got.status.code(), Some(1), "{}", err(&got));
+    let kept = "the recording without the command was kept";
+    assert!(err(&got).contains(kept), "{}", err(&got));
+    // Nobody waits for the end of what never ran.
+    assert!(
+        start.elapsed() < Duration::from_secs(12),
+        "{:?}",
+        start.elapsed()
+    );
+}
+
 #[test]
 fn bad_since_or_output_refuses_before_recording() {
     let at = dir("output");

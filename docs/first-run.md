@@ -140,6 +140,7 @@ these reasons and no number:
 | `no-memory-encryption` | The kernel reports no memory encryption. The next check says what the host can read: all memory of an ordinary VM. |
 | `platform-not-supported` | The recording did not identify an AMD SEV or Intel TDX guest, and Hyper-V states no isolation. |
 | `no-kernel-list` | A guest on Hyper-V whose kernel keeps no list of the memory it shares (mainline has one since Linux 6.18), or hides it. |
+| `kernel-list-not-read` | A guest on Hyper-V whose kernel has that list, but it could not be read, was empty, or changed during each reading. Record again. |
 | `no-kernel-count` | Intel TDX: the kernel has no count of shared pages to compare with (it exists since Linux 6.10), or its symbols are hidden. |
 | `kernel-count-differs` | Intel TDX, and Hyper-V with SEV-SNP or TDX: the kernel counts another number of shared pages than the page tables show. |
 | `encryption-not-known` | The kernel reports no memory encryption, but on this CPU a guest with plain SEV or SEV-ES can look the same, and the page tables were not read. Record with `sudo` and `census`, on a kernel that lists its page-table symbols. A killed recording does not name the CPU; record again. |
