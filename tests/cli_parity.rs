@@ -626,7 +626,7 @@ Diagnostics go to stderr.
   --interval DURATION          time between refreshes, default 1s
   --device NAME                show only the rows of this device
   --refresh-range START:END    replay: only the refreshes in this range
-  --no-wait                    replay: do not wait between refreshes
+  --no-wait                    replay: no waits, and no refresh without a new record
   --compare-at DURATION        replay: compare file order and time here
   --strict                     exit 4 unless the final verdict is complete
   --full                       print the full report at each refresh
@@ -653,7 +653,8 @@ record before the displayed timestamp. Later rows can have earlier
 timestamps; they never revise an already printed refresh.
 
 --refresh-range displays interim refreshes in the half-open
-capture-relative range; start may be zero. Every event still
+capture-relative range; start may be zero. An interval below 100ms
+needs it. Every event still
 contributes to prefix state and the full final report.
 
 --compare-at compares file-prefix and timestamp totals strictly

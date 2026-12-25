@@ -168,6 +168,12 @@ impl TopOptions {
                     .to_string(),
             });
         }
+        // An hour in steps of 5 ms is 720,000 blocks.
+        if self.interval_ns < 100_000_000 && self.refresh_range.is_none() {
+            return Err(CliError {
+                message: "--interval below 100ms needs --refresh-range START:END".to_string(),
+            });
+        }
         Ok(())
     }
 
@@ -239,7 +245,7 @@ pub(crate) const VERB: Verb = Verb {
             "START:END",
             "replay: only the refreshes in this range",
         ),
-        flag("--no-wait", "replay: do not wait between refreshes"),
+        flag("--no-wait", "replay: no waits, and no refresh without a new record"),
         Opt {
             many: true,
             ..text(
@@ -290,7 +296,8 @@ pub(crate) const VERB: Verb = Verb {
         "timestamps; they never revise an already printed refresh.\n",
         "\n",
         "--refresh-range displays interim refreshes in the half-open\n",
-        "capture-relative range; start may be zero. Every event still\n",
+        "capture-relative range; start may be zero. An interval below 100ms\n",
+        "needs it. Every event still\n",
         "contributes to prefix state and the full final report.\n",
         "\n",
         "--compare-at compares file-prefix and timestamp totals strictly\n",
@@ -341,6 +348,8 @@ pub struct BoundaryCursor {
     interval: u64,
     done: bool,
     visible: Option<(u64, u64)>,
+    /// Print no second boundary before the same record.
+    skip_repeats: bool,
 }
 
 impl BoundaryCursor {
@@ -352,6 +361,7 @@ impl BoundaryCursor {
             interval: interval_ns,
             done: true,
             visible: None,
+            skip_repeats: false,
         };
         if interval_ns == 0 || end_ns <= start_ns {
             return cur;
@@ -371,6 +381,7 @@ impl BoundaryCursor {
     /// Keep the capture cadence; select which replay refreshes print.
     fn for_replay(start_ns: u64, end_ns: u64, opts: &TopOptions) -> Self {
         let mut cur = Self::new(start_ns, end_ns, opts.interval_ns);
+        cur.skip_repeats = opts.no_wait;
         cur.visible = opts.refresh_range.map(|range| {
             (
                 start_ns.saturating_add(range.start_ns),
@@ -389,6 +400,14 @@ impl BoundaryCursor {
             return None;
         }
         let horizon = self.next;
+        if self.skip_repeats {
+            // The later boundaries before this record show nothing new.
+            let from = self.visible.map_or(0, |(from, _)| from);
+            if horizon >= from && self.visible.is_none_or(|(_, until)| horizon < until) {
+                self.skip_through(ts);
+                return Some((horizon, true));
+            }
+        }
         if let Some((from, until)) = self.visible {
             let hidden_through = if horizon < from {
                 Some(ts.min(from - 1))
@@ -398,13 +417,18 @@ impl BoundaryCursor {
                 None
             };
             if let Some(through) = hidden_through {
-                let last = through.min(self.end - 1);
-                self.next += ((last - horizon) / self.interval) * self.interval;
-                self.pop();
+                self.skip_through(through);
                 return Some((horizon, false));
             }
         }
         Some((self.pop(), true))
+    }
+
+    /// Take the next boundary and all later ones up to `ts`.
+    fn skip_through(&mut self, ts: u64) {
+        let last = ts.min(self.end - 1);
+        self.next += ((last - self.next) / self.interval) * self.interval;
+        self.pop();
     }
 
     /// True when the next horizon is due at ts.
@@ -1440,7 +1464,6 @@ mod tests {
         let opts = parse_top_args(&args(&[
             "--interval=1ms",
             "--refresh-range=2h:7200002ms",
-            "--no-wait",
             "capture",
         ]))
         .expect("replay controls parse");
@@ -1461,7 +1484,54 @@ mod tests {
             Some((first + 2_000_000, false))
         );
         assert_eq!(cursor.take_replay(u64::MAX), None);
-        assert_eq!(opts.replay_wait_ms(), 0);
+        assert_eq!(opts.replay_wait_ms(), 1);
+    }
+
+    #[test]
+    fn a_replay_without_waits_prints_no_boundary_twice() {
+        let hour = 3_600_000_000_000;
+        let second = 1_000_000_000;
+        let taken = |words: &[&str], records: &[u64]| {
+            let opts = parse_top_args(&args(words)).expect("parse");
+            assert_eq!(opts.replay_wait_ms(), 0);
+            let mut cursor = BoundaryCursor::for_replay(0, hour, &opts);
+            let of = |&ts: &u64| {
+                std::iter::from_fn(|| cursor.take_replay(ts))
+                    .map(|(horizon, visible)| (horizon / second, visible))
+                    .collect::<Vec<_>>()
+            };
+            records.iter().map(of).collect::<Vec<_>>()
+        };
+        // Records after 2.5 s, 3 s and in the last second of the hour.
+        let records = [5 * second / 2, 3 * second, hour - 1];
+        assert_eq!(
+            taken(&["--no-wait", "capture"], &records),
+            [[(1, true)], [(3, true)], [(4, true)]]
+        );
+        let range = ["--no-wait", "--refresh-range=2s:5s", "capture"];
+        assert_eq!(
+            taken(&range, &records),
+            [
+                vec![(1, false), (2, true)],
+                vec![(3, true)],
+                vec![(4, true)]
+            ]
+        );
+    }
+
+    #[test]
+    fn a_short_interval_needs_a_range() {
+        for (words, allowed) in [
+            (&["--interval=99ms", "capture"][..], false),
+            (&["--interval=99ms", "--no-wait", "capture"], false),
+            (&["--interval=100ms", "--no-wait", "capture"], true),
+            (
+                &["--interval=1ms", "--refresh-range=1s:2s", "capture"],
+                true,
+            ),
+        ] {
+            assert_eq!(parse_top_args(&args(words)).is_ok(), allowed, "{words:?}");
+        }
     }
 
     #[test]
