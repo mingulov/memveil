@@ -435,6 +435,26 @@ fn calls_without_a_hook_make_a_lower_bound() {
     };
     let copies = |rep: &Report| row(rep, "copy_original_to_bounce_bytes").at_least;
     let open = |rep: &Report| row(rep, "open_mappings").has_value;
+    for (function, low, known) in [
+        ("dma_map_page_attrs", true, true),
+        ("dma_alloc_attrs", true, true),
+        ("dma_unmap_page_attrs", false, false),
+        ("dma_free_attrs", false, false),
+        ("virtqueue_kick", false, true),
+    ] {
+        // Without the release that has no map in this recording.
+        let rep = report_of(
+            DMA_ONLY,
+            |s| {
+                let text = format!("dma-paths: the compiler made a copy of {function} (x)");
+                note(s, SECOND_COPY, &text);
+            },
+            |event| usize::from(event.kind != "unmap"),
+        );
+        assert_eq!((maps(&rep), open(&rep)), (low, known), "{function}");
+        let page = crate::render::text::render_text(&rep, "");
+        assert_eq!(page.contains("DMA paths: at least"), low, "{page}");
+    }
     let rep = copy("copy-actual", "swiotlb_bounce");
     assert_eq!((maps(&rep), copies(&rep), open(&rep)), (false, true, true));
     let rep = copy("mapping-lifecycle", "swiotlb_tbl_map_single");

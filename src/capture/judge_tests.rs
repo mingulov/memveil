@@ -43,8 +43,15 @@ impl Types {
                 ("scatterlist", "page_link", "unsigned long", 0),
                 ("scatterlist", "length", "unsigned int", 96),
                 ("task_struct", "start_boottime", "unsigned long", 3200),
+                ("io_tlb_pool", "slots", "struct io_tlb_slot *", 0),
+                ("io_tlb_slot", "orig_addr", "unsigned long", 0),
+                ("io_tlb_slot", "alloc_size", "unsigned long", 64),
+                ("io_tlb_slot", "pad_slots", "unsigned int", 64),
+                ("device", "dma_parms", "struct device_dma_parameters *", 0),
+                ("device", "dma_io_tlb_mem", "struct io_tlb_mem *", 64),
             ],
-            enumerators: Vec::new(),
+            // By value.
+            enumerators: vec!["DMA_BIDIRECTIONAL", "DMA_TO_DEVICE", "DMA_FROM_DEVICE"],
             size_t_bits: 64,
         };
         for source in SOURCES {
@@ -725,6 +732,32 @@ fn the_offsets_must_be_there_and_usable() {
     assert!(no.reason.ends_with("start_boottime unusable"), "{no:?}");
 }
 
+/// The loaders check these too, and a refusal there would come after
+/// `doctor` said yes.
+#[test]
+fn what_the_loaders_read_is_judged_first() {
+    let mut types = Types::full();
+    types.fields.retain(|f| f.1 != "pad_slots");
+    let kernel = Kernel::new(&types);
+    let no = cannot(kernel.judge(&COPY));
+    assert!(no.reason.contains("copy-length rule"), "{no:?}");
+    assert_eq!(no.code, "layout-kind");
+    ready(kernel.judge(&LIFECYCLE));
+    let mut types = Types::full();
+    let slots = types.fields.iter_mut().find(|f| f.1 == "slots").unwrap();
+    slots.2 = "struct io_tlb_mem *";
+    let no = cannot(Kernel::new(&types).judge(&COPY));
+    assert!(no.reason.contains("points at io_tlb_mem"), "{no:?}");
+    let mut types = Types::full();
+    types.enumerators.swap(1, 2);
+    let kernel = Kernel::new(&types);
+    let no = cannot(kernel.judge(&LIFECYCLE));
+    assert!(no.reason.contains("DMA_TO_DEVICE is 2"), "{no:?}");
+    assert_eq!(no.code, "layout-kind");
+    // The copy probe reads the values, it does not assume them.
+    ready(kernel.judge(&COPY));
+}
+
 /// The names of the parts that record, and of those that do not.
 fn parts(got: &Ready) -> (Vec<&str>, Vec<&str>) {
     let there = got.parts.iter().map(|(part, _)| part.name).collect();
@@ -983,7 +1016,10 @@ fn conversions_need_an_identified_guest() {
     let absent = ["absent", "unknown", ""];
     for tech in ["sev-classic", "sev-es", "snp", "tdx"] {
         ready(judged(tech, "", absent));
-        ready(judged(tech, "", ["unknown", "unknown", ""]));
+        // Without a name for the platform the recording would leave them out.
+        let no = unknown(judged(tech, "", ["unknown", "unknown", ""]));
+        assert_eq!(no.code, "guest-unknown");
+        assert!(no.reason.contains("Hyper-V"), "{no:?}");
         let no = cannot(judged(tech, "two signs", absent));
         assert_eq!(no.code, LIFETIMES_RUNTIME_TECHNOLOGY_NOT_BOUND);
         for present in ["absent", "present"] {
@@ -1014,15 +1050,21 @@ fn conversions_need_an_identified_guest() {
 fn hyperv_guest(paravisor: &str) {
     let kernel = Kernel::new(&Types::full());
     for tech in ["snp", "tdx"] {
-        ready(kernel.judge_as(&LIFETIMES, |env| {
-            env.guest.tech = tech.to_string();
-            env.guest.conflict = String::new();
-            env.hyperv.present = "present".to_string();
-            env.hyperv.paravisor = paravisor.to_string();
-            env.hyperv.conflict = String::new();
-            // What a real guest gives: nobody asserts it.
-            env.hyperv.asserted = false;
-        }));
+        let judged = |isolation: &str| {
+            kernel.judge_as(&LIFETIMES, |env| {
+                env.guest.tech = tech.to_string();
+                env.guest.conflict = String::new();
+                env.hyperv.present = "present".to_string();
+                env.hyperv.isolation = isolation.to_string();
+                env.hyperv.paravisor = paravisor.to_string();
+                env.hyperv.conflict = String::new();
+                // What a real guest gives: nobody asserts it.
+                env.hyperv.asserted = false;
+            })
+        };
+        ready(judged(tech));
+        let no = unknown(judged("unknown"));
+        assert!(no.reason.contains("how it isolates"), "{no:?}");
     }
 }
 

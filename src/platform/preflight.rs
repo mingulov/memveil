@@ -936,11 +936,11 @@ pub(super) fn resolve_mapper(reader: &EvidenceReader, want: &[u8]) -> MapperHit 
 /// that vanishes between the presence read and the backing
 /// walk resolves to unresolved, never to a verdict. Revisits
 /// report a cycle; depth and node caps report truncated. A
-/// crypt layer needs a known libcryptsetup uuid form,
-/// matched in memory (uuid bytes never reach a fact), and a
-/// live table whose every target encrypts. An
-/// unrecognized `CRYPT-` uuid form is unknown evidence and
-/// fails the branch unknown. A loop
+/// crypt layer needs a live table whose every target encrypts,
+/// whatever its uuid is. Where the table cannot be read the
+/// uuid form says whether dm-crypt is likely (uuid bytes never
+/// reach a fact); no uuid and an unrecognized `CRYPT-` form
+/// fail the branch unknown. A loop
 /// node is a file indirection the allowlist never resolves:
 /// unsupported, never a resolved negative.
 ///
@@ -993,23 +993,26 @@ pub(super) fn walk_node(
     match preflight_state(reader, &uuid_path) {
         EVIDENCE_OK => match read_preflight(reader, &uuid_path, DM_ID_CAP) {
             Ok(raw) => {
-                if is_encrypting_uuid(&raw) || is_helper_uuid(&raw) {
+                if !is_plain_crypt_uuid(&raw) {
                     layer = table_layer(reader, tables, node);
-                    if layer == Layer::Encrypts {
-                        walk.path.pop();
-                        return Paths::ENCRYPTED;
+                }
+                if layer == Layer::Encrypts {
+                    walk.path.pop();
+                    return Paths::ENCRYPTED;
+                }
+                let names_crypt = is_encrypting_uuid(&raw) || is_helper_uuid(&raw);
+                if layer == Layer::Unread && !names_crypt {
+                    // Without the table only the uuid is left, and dmsetup
+                    // can build a crypt target with none.
+                    if raw.starts_with(b"CRYPT-") {
+                        walk.failure = Some("unknown_crypt_type".to_string());
+                        return Paths::PLAIN;
                     }
-                } else if !is_plain_crypt_uuid(&raw) && raw.starts_with(b"CRYPT-") {
-                    // An unrecognized libcryptsetup type is
-                    // unknown evidence, never a resolved
-                    // negative.
-                    walk.failure = Some("unknown_crypt_type".to_string());
-                    return Paths::PLAIN;
-                } else if raw.iter().all(u8::is_ascii_whitespace) {
-                    // dmsetup can build a crypt target without a uuid, and
-                    // only root can read the target type.
-                    walk.failure = Some("unknown_mapper_type".to_string());
-                    return Paths::PLAIN;
+                    if raw.iter().all(u8::is_ascii_whitespace) {
+                        walk.failure = Some("unknown_mapper_type".to_string());
+                        return Paths::PLAIN;
+                    }
+                    layer = Layer::PassesThrough;
                 }
             }
             Err(e) => {
@@ -2014,10 +2017,12 @@ mod tests {
         .expect("uuid");
         std::fs::create_dir_all(tmp.path().join("sys/block/dm-0/slaves")).expect("slaves");
         std::fs::create_dir_all(tmp.path().join("sys/block/sdb")).expect("leaf");
+        let mut linear = real();
+        linear.insert("252:2".to_string(), Layer::PassesThrough);
         let r = reader_for(&tmp);
         let branch = resolve_branch(
             &r,
-            &real(),
+            &linear,
             &SwapEntry {
                 source: b"/dev/dm-2".to_vec(),
                 deleted: false,
@@ -2109,8 +2114,8 @@ mod tests {
             (branch.verdict.as_str(), branch.device.as_str()),
             ("encrypted", "dev:dm-0")
         );
-        // An unrecognized CRYPT- type is unknown evidence,
-        // never a resolved negative.
+        // An unrecognized CRYPT- type without its table is unknown
+        // evidence, never a resolved negative.
         std::fs::write(
             tmp.path().join("sys/block/dm-0/dm/uuid"),
             b"CRYPT-FUTURE-x\n",
@@ -2118,7 +2123,7 @@ mod tests {
         .expect("uuid");
         let branch = resolve_branch(
             &r,
-            &real(),
+            &BTreeMap::<String, Layer>::new(),
             &SwapEntry {
                 source: b"/dev/dm-0".to_vec(),
                 deleted: false,

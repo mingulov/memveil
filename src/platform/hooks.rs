@@ -402,7 +402,8 @@ pub const DMA_QUEUES: Part = Part {
 };
 
 /// Queues made while recording. Kernels before 6.6 cannot trace a function
-/// with so many arguments; there such a queue counts as one that was there.
+/// with so many arguments; there such a queue counts as one that was there
+/// before, also one that takes the place of a deleted queue.
 pub const DMA_NEW_QUEUES: Part = Part {
     name: "new virtio queues",
     hooks: &[

@@ -32,7 +32,9 @@ use crate::model::exposure::{
     CAP_MAPPING_INVENTORY, CAP_MAPPING_LIFECYCLE, CAP_OBJECT_LIFETIMES, ORDINARY_CAPABILITIES,
     is_ordinary_capability, split_capability_items,
 };
-use crate::model::session::{EvidenceItem, GUEST_SOURCE_UNREAD, HYPERVISOR_ISOLATION, NOT_COUNTED};
+use crate::model::session::{
+    EvidenceItem, GUEST_SOURCE_UNREAD, HYPERVISOR_ISOLATION, NOT_COUNTED, clip_gap,
+};
 use crate::model::validate::check_opaque_id;
 use crate::platform::artifact_files::{join_root, restore_capture_ownership};
 use crate::platform::btf::MAX_KERNEL_BTF_BYTES;
@@ -42,6 +44,7 @@ use crate::platform::evidence::{
     stated_isolation,
 };
 use crate::platform::hash::sha256_hex;
+use crate::platform::hooks::{ATTEMPT, COPY, LIFECYCLE, Source};
 use crate::platform::kernelgate::remedy_for;
 use crate::platform::live_config::{
     LiveValue, MAX_IMAGE_BYTES, read_live_bid, read_live_bytes, read_live_config,
@@ -189,68 +192,11 @@ pub fn parse_requested_caps(want: &str) -> CapsOut {
     out
 }
 
-/// One frozen tracing program: name plus section kind.
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct ProgWant {
-    name: String,
-    section: String,
-}
-
-fn lc_progs() -> Vec<ProgWant> {
-    vec![
-        ProgWant {
-            name: "mv_map_result".to_string(),
-            section: "fexit/".to_string(),
-        },
-        ProgWant {
-            name: "mv_map_enter".to_string(),
-            section: "fentry/".to_string(),
-        },
-        ProgWant {
-            name: "mv_map_outer".to_string(),
-            section: "fexit/".to_string(),
-        },
-        ProgWant {
-            name: "mv_unmap".to_string(),
-            section: "fentry/".to_string(),
-        },
-    ]
-}
-
-fn cp_progs() -> Vec<ProgWant> {
-    vec![
-        ProgWant {
-            name: "mv_bounce".to_string(),
-            section: "fentry/".to_string(),
-        },
-        ProgWant {
-            name: "mv_bounce_exit".to_string(),
-            section: "fexit/".to_string(),
-        },
-        ProgWant {
-            name: "mv_sync_device".to_string(),
-            section: "fentry/".to_string(),
-        },
-        ProgWant {
-            name: "mv_sync_cpu".to_string(),
-            section: "fentry/".to_string(),
-        },
-    ]
-}
-
-/// Frozen attempt program names for load diagnostics.
-pub fn attempt_program_names() -> Vec<String> {
-    vec!["mv_swiotlb_attempt".to_string()]
-}
-
-/// Frozen lifecycle program names for load diagnostics.
-pub fn lifecycle_program_names() -> Vec<String> {
-    lc_progs().iter().map(|w| w.name.clone()).collect()
-}
-
-/// Frozen copy program names for load diagnostics.
-pub fn copy_program_names() -> Vec<String> {
-    cp_progs().iter().map(|w| w.name.clone()).collect()
+/// The programs of a source, for load diagnostics.
+pub fn program_names(source: &Source) -> Vec<String> {
+    let parts = source.parts.iter().flat_map(|part| part.hooks);
+    let hooks = source.hooks.iter().chain(parts);
+    hooks.map(|hook| hook.program.to_string()).collect()
 }
 
 /// True when a parsed refusal names an EINVAL/EACCES load errno.
@@ -497,35 +443,37 @@ fn run_evidence(
         evidence.push(value_item("clock.time_namespace".into(), "absent".into()));
     }
     evidence.push(value_item(
-        "object.sha256".to_string(),
-        sha256_hex(object::ATTEMPT),
-    ));
-    evidence.push(value_item(
-        "ring.bytes".to_string(),
-        ring_bytes(Channel::Attempt).to_string(),
-    ));
-    evidence.push(value_item(
         "capabilities.selected".to_string(),
         admission.request.caps.join(","),
     ));
     if let Some(check) = loss {
         evidence.extend(attempt_loss_evidence(release, check));
     }
-    for (capability, name, elf, channel) in [
-        (
-            CAP_MAPPING_LIFECYCLE,
-            "lc",
-            object::LIFECYCLE,
-            Channel::Lifecycle,
-        ),
-        (CAP_COPY_ACTUAL, "cp", object::COPY, Channel::Copy),
-    ] {
-        if admission.has(capability) {
-            evidence.push(value_item(format!("{name}.object.sha256"), sha256_hex(elf)));
-            evidence.push(value_item(
-                format!("{name}.ring.bytes"),
-                ring_bytes(channel).to_string(),
-            ));
+    for (source, ready) in &admission.request.sources {
+        let (name, elf, channel) = match source.capability {
+            CAP_ATTEMPT_TRACE => ("", object::ATTEMPT, Some(Channel::Attempt)),
+            CAP_MAPPING_LIFECYCLE => ("lc.", object::LIFECYCLE, Some(Channel::Lifecycle)),
+            CAP_COPY_ACTUAL => ("cp.", object::COPY, Some(Channel::Copy)),
+            CAP_OBJECT_LIFETIMES => ("object-lifetimes.", object::LIFETIMES, None),
+            _ => ("dma-paths.", object::DMA, None),
+        };
+        evidence.push(value_item(format!("{name}object.sha256"), sha256_hex(elf)));
+        if let Some(channel) = channel {
+            let bytes = ring_bytes(channel).to_string();
+            evidence.push(value_item(format!("{name}ring.bytes"), bytes));
+        }
+        // The capabilities name the hooks of the other three. A part that the
+        // kernel refuses later has its own line.
+        if channel.is_none() {
+            let parts = ready.parts.iter().flat_map(|(_, sites)| sites);
+            let mut functions: Vec<&str> = Vec::new();
+            for site in ready.hooks.iter().chain(parts) {
+                if !functions.contains(&&site.target_a[..]) {
+                    functions.push(&site.target_a);
+                }
+            }
+            let names = clip_gap(functions.join(","));
+            evidence.push(value_item(format!("{name}functions"), names));
         }
     }
     let layouts: Vec<String> = admission
@@ -814,11 +762,11 @@ pub fn run_collector_with<W: WriterSource>(
     if is_load_errno_failure(refusal.as_ref()) {
         let fail_ch = load_fail_channel(refusal.as_ref());
         let diag: LoadDiag = if fail_ch == 1 {
-            diagnose_load(object::LIFECYCLE, &lifecycle_program_names())
+            diagnose_load(object::LIFECYCLE, &program_names(&LIFECYCLE))
         } else if fail_ch == 2 {
-            diagnose_load(object::COPY, &copy_program_names())
+            diagnose_load(object::COPY, &program_names(&COPY))
         } else {
-            diagnose_load(object::ATTEMPT, &attempt_program_names())
+            diagnose_load(object::ATTEMPT, &program_names(&ATTEMPT))
         };
         for line in &diag.lines {
             out.diagnostic += &format!("\n{line}");
@@ -948,9 +896,9 @@ pub(crate) fn largest_mix_evidence() -> Vec<EvidenceItem> {
     let admission = Admission {
         request: Admitted {
             sources: vec![
-                ready(&crate::platform::hooks::ATTEMPT, layouts),
-                ready(&crate::platform::hooks::LIFECYCLE, Vec::new()),
-                ready(&crate::platform::hooks::COPY, Vec::new()),
+                ready(&ATTEMPT, layouts),
+                ready(&LIFECYCLE, Vec::new()),
+                ready(&COPY, Vec::new()),
             ],
             caps: ORDINARY_CAPABILITIES.map(str::to_string).to_vec(),
             left_out: Vec::new(),
@@ -1468,6 +1416,8 @@ mod tests {
                 item.map(|item| item.interpretation.clone())
             };
             assert_eq!(text("cp.object.sha256").is_some(), copies);
+            // Only what loads is named.
+            assert_eq!(text("object.sha256").is_some(), attempts);
             let measured = format.map(|raw| sha256_hex(&raw));
             assert_eq!(measured.is_some(), attempts);
             if attempts {

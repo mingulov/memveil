@@ -3437,11 +3437,22 @@ impl Collector {
                 return "lifetimes attach failed".to_string();
             }
         }
+        let told = dma.missing().len();
         if self.cfg.has_dma && !self.cfg.dma_cell.is_empty() && !dma.attach().ok {
             return "dma attach failed".to_string();
         }
         self.dma_data.unrecorded = dma.unrecorded();
         self.dma_data.missing = dma.missing();
+        // Only the attach shows what this kernel refuses.
+        let refused: Vec<EvidenceItem> = self.dma_data.missing[told..]
+            .iter()
+            .map(|(part, why)| {
+                super::judge::not_counted_item(super::dma::DMA_CAPABILITY, part, why)
+            })
+            .collect();
+        if !refused.is_empty() {
+            writer.gaps(&refused);
+        }
         // Admission opens before the opening sweep and closes after the
         // closing one: a call neither sees would look like a difference.
         let lifetimes_on = self.cfg.has_lifetimes && !self.cfg.lifetimes_cell.is_empty();

@@ -387,7 +387,8 @@ def compare(out, skipped=0):
                     "%s of device %s" % (name, m["dimensions"]["device_id"]),
                     "no value, " + NOT_LINKED,
                     m["value"] or "no value: " + m["notes"]))
-    shared = read(out, "shared.txt")
+    # The screen folds long lines.
+    shared = " ".join(read(out, "shared.txt").split())
     for line in SHARED_LINES:
         if line not in shared:
             fails.append(Failure("shared", repr(line), "not on the screen"))

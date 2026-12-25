@@ -12,7 +12,7 @@ use crate::analysis::shared_total::{
 use crate::analysis::sharing::{
     self, DOUBTFUL, DOUBTFUL_UNSEEN, FAILED, FAILED_CALL, FAILED_UNSEEN, SharerGroup,
 };
-use crate::model::fingerprint::{HYPERVISORS, NOT_ARMED};
+use crate::model::fingerprint::{HYPERVISORS, NOT_ARMED, NOT_SET};
 use crate::model::report::Report;
 use crate::model::session::{HYPERVISOR_ISOLATION, Session};
 use crate::model::sharing::{NAMED, SharedRange, Sharing, UNKNOWN, pool_growth};
@@ -363,8 +363,11 @@ fn places(row: &AssessmentRow) -> Vec<Fact> {
 
 /// What the kernel takes as one slot of the bounce pool.
 const SLOT_BYTES: u128 = 2048;
-/// A pool up to this size is never called too big.
-const SMALL_POOL: u128 = 64 << 20;
+/// The kernel takes an option of its own default size as none, and a guest with
+/// memory encryption then makes its pool 6% of the memory again.
+const DEFAULT_POOL: u128 = 64 << 20;
+/// The smallest pool that an option can ask for, and never too big.
+const SMALL_POOL: u128 = 2 * DEFAULT_POOL;
 const DAY_NS: u64 = 86_400_000_000_000;
 
 /// Advice about the size of the bounce pool, only when its use speaks clearly.
@@ -375,7 +378,9 @@ fn pool_size(row: &AssessmentRow, session: &Session) -> Option<Fact> {
     // The clock of a recording starts with the machine.
     let days = session.window_end_ns / DAY_NS;
     let (reason, better) = if most * 5 > size * 4 {
-        ("nearly-full", size * 2)
+        // The kernel takes powers of two.
+        let double = (size * 2).checked_next_power_of_two()?;
+        ("nearly-full", double.max(SMALL_POOL))
     } else if ever.is_some_and(|ever| ever * 4 < size) && size > SMALL_POOL && days > 0 {
         let enough = (most * 4).max(SMALL_POOL).checked_next_power_of_two()?;
         (
@@ -387,19 +392,25 @@ fn pool_size(row: &AssessmentRow, session: &Session) -> Option<Fact> {
     };
     let facts = session.exposure.guest_facts.as_ref();
     let options = facts.map_or(&[][..], |facts| &facts.options);
-    let forced = options
-        .iter()
-        .any(|(name, value)| name == "swiotlb" && value.split(',').any(|word| word == "force"));
-    let option = format!(
-        "swiotlb={}{}",
-        better / SLOT_BYTES,
-        if forced { ",force" } else { "" }
-    );
+    let mut set = options.iter().filter(|(name, _)| name == "swiotlb");
     let fact = Fact::known("bounce-pool-size", reason)
-        .with("option", option)
         .with("new-pool-bytes", better)
         .with("days-since-start", days);
-    Some(fact)
+    Some(match set.next().map_or(UNKNOWN, |(_, value)| value) {
+        // Without the option of now, a new one could drop a word of it.
+        UNKNOWN => fact,
+        now => fact.with("option", pool_option(better / SLOT_BYTES, now)),
+    })
+}
+
+/// The boot option for a pool of so many slots, with all else as it is now.
+fn pool_option(slots: u128, now: &str) -> String {
+    let is_size = |word: &str| word.bytes().all(|b| b.is_ascii_digit());
+    let mut words = now.split(',').filter(|word| *word != NOT_SET).peekable();
+    words.next_if(|word| is_size(word));
+    words.fold(format!("swiotlb={slots}"), |option, word| {
+        option + "," + word
+    })
 }
 
 /// Whether a crash writes this guest's memory out.
@@ -1137,17 +1148,19 @@ fn place_lines(page: &mut Page<'_>) {
         });
     }
     page.fact("bounce-pool-size", "    its size", |f| {
-        let option = f.get("option").unwrap_or_default();
         let better = size(f.number("new-pool-bytes"));
+        let advice = match f.get("option") {
+            Some(option) => format!("{option} at boot makes it {better}"),
+            None => format!("make it {better} with the boot option swiotlb="),
+        };
         let days = plural(f.number("days-since-start").unwrap_or(0), "day");
         match &f.reason[..] {
             "nearly-full" => format!(
                 "more than 80% was in use. When it is full, requests of disks and \
-                 network cards fail or wait. Advice: {option} at boot makes it {better}"
+                 network cards fail or wait. Advice: {advice}"
             ),
             _ => format!(
-                "less than 25% was ever in use in {days}. Advice: {option} at boot \
-                 makes it {better}, and less is shared"
+                "less than 25% was ever in use in {days}. Advice: {advice}, and less is shared"
             ),
         }
     });

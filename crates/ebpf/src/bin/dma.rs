@@ -8,7 +8,8 @@
 //! `virtqueue_kick`, and `virtqueue_notify`: each `(vdev_index, queue_index)`
 //! pair owns one opaque token, the first observed create mints generation 1,
 //! and every create-after-retire (or create-after-suspect) mints the next
-//! generation on the same token. The operation family observes outer DMA
+//! generation on the same token. So does a use after a retire: Linux before 6.6
+//! cannot trace the create. The operation family observes outer DMA
 //! completions over `dma_map_page_attrs`, `dma_map_sg_attrs`, and
 //! `dma_alloc_attrs` (fentry/fexit pairs) plus the single-timestamp
 //! `dma_unmap_page_attrs`, `dma_unmap_sg_attrs`, and `dma_free_attrs`.
@@ -1773,12 +1774,16 @@ fn mv_use(site: u16, vq: u64) {
         return;
     }
     let token = unsafe { (*row).token };
-    let generation = unsafe { slot_load(core::ptr::addr_of!((*row).generation)) };
+    let mut generation = unsafe { slot_load(core::ptr::addr_of!((*row).generation)) };
     let state = ((word >> 16) & 0xFFFF) as u16;
-    if state == MV_DM_STATE_RETIRED {
-        // A use never unretires: the observation joins the
-        // retired line, keeping post-del traffic visible.
-        unsafe { mv_queue_unlock(row, state) };
+    if state == MV_DM_STATE_RETIRED && generation != u64::MAX {
+        // The deleted queue is gone, so this is a new one whose creation no
+        // probe saw: it counts as one that was there before.
+        generation += 1;
+        unsafe {
+            slot_store(core::ptr::addr_of_mut!((*row).generation), generation);
+            mv_queue_unlock_fresh(row, MV_DM_STATE_PRE_EXISTING);
+        }
     } else {
         unsafe { mv_queue_unlock(row, MV_DM_STATE_ACTIVE) };
     }

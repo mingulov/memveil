@@ -10,13 +10,14 @@
 
 use super::context::{hypervisor_isolation, measured_duration, recorded_value};
 use super::filter::resolve_device_filter;
+use crate::analysis::gaps::dma_maps_unseen;
 use crate::capture::lifetime_resolver::{LT_FACT_KIND, LT_FACT_RESTORE, LT_FACT_SHARE};
 use crate::model::exposure::{DETAIL, ExposureFact, Quality, WINDOW_CLOCK_DOMAIN};
 use crate::model::metric::Metric;
 use crate::model::report::{Report, Verdict};
 use crate::model::session::{Channel, NOT_COUNTED, gap_lines, not_counted};
 use crate::model::validate::format_u64;
-use crate::platform::hooks::{DMA_DIRECT, DMA_LISTS, DMA_QUEUES, Part};
+use crate::platform::hooks::{DMA_QUEUES, Part};
 
 pub fn escape_text(s: &str) -> String {
     let mut out: Vec<u8> = Vec::with_capacity(s.len());
@@ -715,7 +716,7 @@ fn ordinary_observation_lines(rep: &Report) -> Vec<String> {
         rows.any(|row| row.source == NOT_COUNTED && row.interpretation.starts_with(&start))
     };
     let full = !missing(&DMA_QUEUES);
-    let low = if missing(&DMA_LISTS) || missing(&DMA_DIRECT) {
+    let low = if dma_maps_unseen(&rep.env.evidence) {
         "at least "
     } else {
         ""

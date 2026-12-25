@@ -32,7 +32,7 @@ use crate::platform::runtime::object;
 use aya::maps::{Array, MapData, RingBuf};
 use aya::programs::fentry::FEntryLinkId;
 use aya::programs::fexit::FExitLinkId;
-use aya::programs::{FEntry, FExit};
+use aya::programs::{FEntry, FExit, ProgramError};
 use aya::{Btf, Ebpf, EbpfLoader};
 use memveil_ebpf_common::{
     Dma, MV_DMA_FLAG_DIRECT, MV_DMA_FLAG_NUM_SATURATED, MV_DMA_FLAG_SIZE, MV_DMA_OP_ALLOC,
@@ -384,24 +384,48 @@ enum DmaLink {
     Module(OwnedFd),
 }
 
-/// Load and attach one program; `None` on any failure.
-fn attach_spec(bpf: &mut Ebpf, spec: &AttachSpec, live_btf: &Btf) -> Option<DmaLink> {
-    let raw = bpf.program_mut(&spec.program)?;
+/// The kernel's own error in a few words, never a verifier log.
+fn short_error(error: &(dyn std::error::Error + 'static)) -> String {
+    let mut at = Some(error);
+    while let Some(here) = at {
+        if let Some(io) = here.downcast_ref::<std::io::Error>() {
+            return match io.raw_os_error() {
+                // `ENOTSUPP` has no text outside the kernel.
+                Some(524) => "it cannot trace this function (error 524)".to_string(),
+                _ => io.to_string(),
+            };
+        }
+        at = here.source();
+    }
+    let text = error.to_string();
+    text.lines()
+        .next()
+        .unwrap_or_default()
+        .chars()
+        .take(120)
+        .collect()
+}
+
+/// Load and attach one program, or why not.
+fn attach_spec(bpf: &mut Ebpf, spec: &AttachSpec, live_btf: &Btf) -> Result<DmaLink, String> {
+    let words = |error: ProgramError| short_error(&error);
+    let absent = || format!("no program {}", spec.program);
+    let raw = bpf.program_mut(&spec.program).ok_or_else(absent)?;
     let program = spec.program.clone();
     match spec.kind {
         AttachKind::FEntry => {
-            let typed: &mut FEntry = raw.try_into().ok()?;
-            typed.load(&spec.target_a, live_btf).ok()?;
-            let id = typed.attach().ok()?;
-            Some(DmaLink::Enter { program, id })
+            let typed: &mut FEntry = raw.try_into().map_err(words)?;
+            typed.load(&spec.target_a, live_btf).map_err(words)?;
+            let id = typed.attach().map_err(words)?;
+            Ok(DmaLink::Enter { program, id })
         }
         AttachKind::FExit => {
-            let typed: &mut FExit = raw.try_into().ok()?;
-            typed.load(&spec.target_a, live_btf).ok()?;
-            let id = typed.attach().ok()?;
-            Some(DmaLink::Exit { program, id })
+            let typed: &mut FExit = raw.try_into().map_err(words)?;
+            typed.load(&spec.target_a, live_btf).map_err(words)?;
+            let id = typed.attach().map_err(words)?;
+            Ok(DmaLink::Exit { program, id })
         }
-        AttachKind::Tracepoint => None,
+        AttachKind::Tracepoint => Err(absent()),
     }
 }
 
@@ -411,12 +435,14 @@ fn attach_in_module(
     elf: &[u8],
     bpf: &Ebpf,
     spec: &AttachSpec,
-) -> Option<DmaLink> {
-    if programs.is_none() {
-        *programs = Some(ModulePrograms::new(elf, bpf).ok()?);
-    }
-    let program = programs.as_mut()?.load(spec).ok()?;
-    Some(DmaLink::Module(module::attach(&program).ok()?))
+) -> Result<DmaLink, String> {
+    let words = |error: ProgramError| short_error(&error);
+    let loaded = match programs {
+        Some(loaded) => loaded,
+        None => programs.insert(ModulePrograms::new(elf, bpf).map_err(|e| short_error(&e))?),
+    };
+    let program = loaded.load(spec).map_err(words)?;
+    module::attach(&program).map(DmaLink::Module).map_err(words)
 }
 
 /// One owned native dma session.
@@ -719,8 +745,8 @@ impl DmaKernel for NativeDma {
         };
         for spec in &self.sites {
             match attach_spec(&mut session.bpf, spec, &live_btf) {
-                Some(link) => session.links.push(link),
-                None => {
+                Ok(link) => session.links.push(link),
+                Err(_) => {
                     Self::detach_links(session);
                     return refused("dma attach failed");
                 }
@@ -735,18 +761,18 @@ impl DmaKernel for NativeDma {
                 continue;
             }
             let before = session.links.len();
-            let attached = sites.iter().all(|spec| {
+            let attached = sites.iter().try_for_each(|spec| {
                 let link = if spec.module.is_some() {
                     attach_in_module(&mut in_module, &self.elf, &session.bpf, spec)
                 } else {
                     attach_spec(&mut session.bpf, spec, &live_btf)
                 };
-                link.map(|link| session.links.push(link)).is_some()
+                link.map(|link| session.links.push(link))
             });
-            if attached {
+            let Err(why) = attached else {
                 direct |= !part.counts.is_empty();
                 continue;
-            }
+            };
             let partial = session.links.split_off(before);
             let kept = std::mem::replace(&mut session.links, partial);
             let detached = Self::detach_links(session);
@@ -755,7 +781,7 @@ impl DmaKernel for NativeDma {
                 Self::detach_links(session);
                 return refused("dma attach failed");
             }
-            let why = "this kernel refused to load or attach a probe of it".to_string();
+            let why = format!("this kernel refused to load or attach a probe of it: {why}");
             self.missing.push((*part, why));
         }
         let btf = read_host_file(VMLINUX_BTF, "btf", MAX_KERNEL_BTF_BYTES).unwrap_or_default();
