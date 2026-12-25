@@ -21,3 +21,10 @@ alone costs less than all of `attempt-trace,mapping-lifecycle,copy-actual`.
 When records come faster than they can be stored, the kernel side drops them and
 counts them. The report then says how many were lost; `--strict` exits 4. CI
 checks this count against the kernel's own (`tools/vm-numbers`).
+
+In a virtual machine with two busy processors, `sudo chrt -f 1 memveil record ...`
+stored 30 to 60 percent more of such a flood: it gives the recorder real-time
+priority, so it also takes that time from the workload. `nice` changed nothing.
+
+When nothing happens the recorder looks at its buffers 40 times a second and uses
+less than one percent of a processor.

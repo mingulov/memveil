@@ -245,7 +245,10 @@ pub(crate) const VERB: Verb = Verb {
             "START:END",
             "replay: only the refreshes in this range",
         ),
-        flag("--no-wait", "replay: no waits, and no refresh without a new record"),
+        flag(
+            "--no-wait",
+            "replay: no waits, and no refresh without a new record",
+        ),
         Opt {
             many: true,
             ..text(

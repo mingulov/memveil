@@ -167,6 +167,14 @@ The names of metrics, such as `bounce_attempts`, did not change.
 - With `attempt-trace` and `dma-paths` in one recording, the report says how many calls
   of each DMA function bounced. Before, the two were matched by time and size, and most
   calls of a busy guest stayed unknown.
+- The recorder keeps up better: records are written in blocks of up to 64 KiB, each at
+  most 100 ms old, and checkpoints come every 10 seconds only. In a test with more
+  records than can be stored it stored between 1.6 and 13 times as many as 0.6.1. On a
+  quiet guest it wakes up 40 times a second and not 380 times.
+- While `record` or `top` records as root, the kernel ends other processes first when
+  memory runs out (`oom_score_adj` -500).
+- `top --no-wait` prints only refreshes that a new record precedes, and an `--interval`
+  below 100 ms needs `--refresh-range`.
 - `dma-paths` finds the map of each unmap, so its report has open mappings and how long
   the others lived. Before, every mapping counted as still open. A mapping made before
   the recording stays unknown, and so does one of memory that is mapped twice.

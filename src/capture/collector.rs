@@ -91,6 +91,7 @@ use crate::platform::outcome::OpOut;
 use crate::platform::reader::{fs_type_name, is_valid_utf8, open_evidence_reader, read_evidence};
 use crate::platform::signal::{LiveSignalSource, SignalOut};
 use crate::platform::trace_offsets::{encode_offsets_table, validate_table_extents};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 
 /// The coverage reason of a scan that had not ended at a checkpoint.
 const UNENDED_REASON: &str = "channel-not-recorded";
@@ -585,6 +586,30 @@ fn write_refused<W: WriterSource>(
     }
 }
 
+/// What the lines of the event file hold, counted as they are made.
+#[derive(Debug, Clone, Default)]
+struct Stored {
+    /// Lines of the kernel's records.
+    records: u64,
+    attempts: u64,
+    maps: u64,
+    maps_ok: u64,
+    bounced_bytes: u64,
+    bounced_overflowed: bool,
+    unmaps: u64,
+    copies: u64,
+    syncs: u64,
+    bytes: u64,
+    last_ts: u64,
+    next_seq: u64,
+    stream: CommittedStream,
+}
+
+/// The collected lines are written when they have this many bytes.
+const BLOCK_BYTES: usize = 64 * 1024;
+/// And when the first of them has waited this long.
+const BLOCK_NS: u64 = 100_000_000;
+
 /// Upper bound on the reader's tracked identities.
 ///
 /// The reader counts distinct operation, mapping, excused,
@@ -843,20 +868,16 @@ pub struct Collector {
     recorded_at: String,
     result_state: String,
     unknown_cause: String,
-    persisted: u64,
-    persisted_attempt: u64,
-    persisted_map: u64,
-    persisted_map_ok: u64,
-    persisted_bounced_bytes: u64,
-    bounced_overflowed: bool,
-    persisted_unmap: u64,
+    /// The lines so far, those of the collected block too.
+    stored: Stored,
+    /// The same without the block: what the file has.
+    written: Stored,
+    /// When the first line of the block was seen.
+    block_since: Option<u64>,
     /// The map and unmap lines of DMA calls among them.
     persisted_dma: u64,
     persisted_dma_map_ok: u64,
     persisted_dma_unmap: u64,
-    persisted_copy: u64,
-    persisted_sync: u64,
-    persisted_sum: u64,
     size_omitted: u64,
     duration_omitted: u64,
     signal_omitted: u64,
@@ -870,15 +891,11 @@ pub struct Collector {
     filtered: u64,
     filter_matched: bool,
     write_failed: u64,
-    max_persisted_ts: u64,
     start_ns: u64,
     max_snap_ts: u64,
-    next_seq: u64,
     checkpoint_generation: u64,
     checkpoint_failures: u64,
     checkpoint_next_ns: u64,
-    checkpoint_next_seq: u64,
-    committed_stream: CommittedStream,
     table: DeviceTable,
     session_id: String,
     t_close: u64,
@@ -941,7 +958,7 @@ pub struct Collector {
     /// Copy-ring records whose mapping's map record is not drained yet;
     /// released when it is, else persisted unpaired at the hold bound or
     /// when the poll loop ends.
-    held: std::collections::VecDeque<HeldCopy>,
+    held: HeldCopies,
     /// The kernel source's copy attribution report, for provenance.
     copy_attribution: String,
     closing_error: bool,
@@ -1169,19 +1186,12 @@ impl Collector {
             recorded_at: String::new(),
             result_state: "ok".to_string(),
             unknown_cause: String::new(),
-            persisted: 0,
-            persisted_attempt: 0,
-            persisted_map: 0,
-            persisted_map_ok: 0,
-            persisted_bounced_bytes: 0,
-            bounced_overflowed: false,
-            persisted_unmap: 0,
+            stored: Stored::default(),
+            written: Stored::default(),
+            block_since: None,
             persisted_dma: 0,
             persisted_dma_map_ok: 0,
             persisted_dma_unmap: 0,
-            persisted_copy: 0,
-            persisted_sync: 0,
-            persisted_sum: 0,
             size_omitted: 0,
             duration_omitted: 0,
             signal_omitted: 0,
@@ -1195,15 +1205,11 @@ impl Collector {
             filtered: 0,
             filter_matched: false,
             write_failed: 0,
-            max_persisted_ts: 0,
             start_ns: 0,
             max_snap_ts: 0,
-            next_seq: 0,
             checkpoint_generation: 0,
             checkpoint_failures: 0,
             checkpoint_next_ns: 0,
-            checkpoint_next_seq: 0,
-            committed_stream: CommittedStream::new(),
             table: DeviceTable::new(),
             session_id: String::new(),
             t_close: 0,
@@ -1253,7 +1259,7 @@ impl Collector {
             stats_start_cp: stats_out_blank(false),
             stats_final_cp: stats_out_blank(false),
             registry: CorrelationRegistry::new(),
-            held: std::collections::VecDeque::new(),
+            held: HeldCopies::default(),
             copy_attribution: String::new(),
             closing_error: false,
             snapshots_present: false,
@@ -1548,11 +1554,12 @@ impl Collector {
     /// kinds, mirroring the replay denominator so the record
     /// verdict and the report verdict agree.
     fn persisted_detail_total(&self) -> u64 {
-        self.persisted_attempt
-            .saturating_add(self.persisted_map)
-            .saturating_add(self.persisted_unmap)
-            .saturating_add(self.persisted_copy)
-            .saturating_add(self.persisted_sync)
+        self.stored
+            .attempts
+            .saturating_add(self.stored.maps)
+            .saturating_add(self.stored.unmaps)
+            .saturating_add(self.stored.copies)
+            .saturating_add(self.stored.syncs)
     }
 
     fn final_exit_code(&self, session: &Session) -> i64 {
@@ -1732,9 +1739,13 @@ impl Collector {
             }
             return self.refuse(kernel, writer, refusal);
         }
-        let stop = self.poll_loop_with(kernel, lifetimes, dma, clock, signal, writer);
+        let mut stop = self.poll_loop_with(kernel, lifetimes, dma, clock, signal, writer);
         if stop != "unfinalizable" {
             self.flush_held(writer);
+            let wrote = self.write_block(writer);
+            if !wrote.is_empty() {
+                stop = wrote;
+            }
         }
         let has_lifetimes = self.cfg.has_lifetimes && !self.cfg.lifetimes_cell.is_empty();
         // The closing sweep belongs inside the lifetimes window, and no other
@@ -2038,9 +2049,9 @@ impl Collector {
             return;
         }
         let mark = begun.mark;
-        let seq_mark = self.next_seq;
-        let stream_mark = self.committed_stream.clone();
-        let max_mark = self.max_persisted_ts;
+        let seq_mark = self.stored.next_seq;
+        let stream_mark = self.stored.stream.clone();
+        let max_mark = self.stored.last_ts;
         let mut failed = false;
         let mut event = self.fact_envelope("object-lifetimes:transitions", "fentry_fexit");
         // The envelope is constant apart from seq and timestamp. Maximal
@@ -2054,8 +2065,8 @@ impl Collector {
         // no disk write until every row is known encodable. All fact text
         // is typed UTF-8; the only data-dependent error is the length cap.
         for fact in facts.iter_mut() {
-            let seq = self.next_seq;
-            self.next_seq += 1;
+            let seq = self.stored.next_seq;
+            self.stored.next_seq += 1;
             if !crate::model::encode::fact_definitely_fits(base, fact)
                 && Self::lifetime_line(&mut event, fact, seq).is_err()
             {
@@ -2084,8 +2095,8 @@ impl Collector {
                     break;
                 }
                 self.account_line(line, "exposure_fact");
-                if group_end > self.max_persisted_ts {
-                    self.max_persisted_ts = group_end;
+                if group_end > self.stored.last_ts {
+                    self.stored.last_ts = group_end;
                 }
             }
         }
@@ -2095,9 +2106,9 @@ impl Collector {
                 self.result_state = "unfinalizable".to_string();
                 return;
             }
-            self.next_seq = seq_mark;
-            self.committed_stream = stream_mark;
-            self.max_persisted_ts = max_mark;
+            self.stored.next_seq = seq_mark;
+            self.stored.stream = stream_mark;
+            self.stored.last_ts = max_mark;
             self.closing_error = true;
             self.result_state = "error".to_string();
             self.lifetimes_data.lose();
@@ -2606,9 +2617,9 @@ impl Collector {
             return;
         }
         let mark = begun.mark;
-        let seq_mark = self.next_seq;
-        let stream_mark = self.committed_stream.clone();
-        let max_mark = self.max_persisted_ts;
+        let seq_mark = self.stored.next_seq;
+        let stream_mark = self.stored.stream.clone();
+        let max_mark = self.stored.last_ts;
         let mut lines: Vec<Vec<u8>> = Vec::new();
         let mut failed = false;
         // Fact lines order by observation exit inside the
@@ -2638,8 +2649,8 @@ impl Collector {
                     break;
                 }
                 self.account_line(line, "exposure_fact");
-                if group_end > self.max_persisted_ts {
-                    self.max_persisted_ts = group_end;
+                if group_end > self.stored.last_ts {
+                    self.stored.last_ts = group_end;
                 }
             }
         }
@@ -2649,9 +2660,9 @@ impl Collector {
                 self.result_state = "unfinalizable".to_string();
                 return;
             }
-            self.next_seq = seq_mark;
-            self.committed_stream = stream_mark;
-            self.max_persisted_ts = max_mark;
+            self.stored.next_seq = seq_mark;
+            self.stored.stream = stream_mark;
+            self.stored.last_ts = max_mark;
             self.closing_error = true;
             self.result_state = "error".to_string();
             self.dma_data.transport_loss = true;
@@ -2722,9 +2733,9 @@ impl Collector {
             return;
         }
         let mark = begun.mark;
-        let seq_mark = self.next_seq;
-        let stream_mark = self.committed_stream.clone();
-        let max_mark = self.max_persisted_ts;
+        let seq_mark = self.stored.next_seq;
+        let stream_mark = self.stored.stream.clone();
+        let max_mark = self.stored.last_ts;
         let mut lines: Vec<(Vec<u8>, String, u64, bool)> = Vec::new();
         let mut failed = false;
         for operation in &ops.operations {
@@ -2859,16 +2870,16 @@ impl Collector {
                 // estimate counts them with the ordinary
                 // channel's.
                 if kind == "map_result" {
-                    self.persisted_map += 1;
+                    self.stored.maps += 1;
                     self.persisted_dma += 1;
                     self.persisted_dma_map_ok += u64::from(*opens);
                 } else if kind == "unmap" {
-                    self.persisted_unmap += 1;
+                    self.stored.unmaps += 1;
                     self.persisted_dma += 1;
                     self.persisted_dma_unmap += 1;
                 }
-                if *ts > self.max_persisted_ts {
-                    self.max_persisted_ts = *ts;
+                if *ts > self.stored.last_ts {
+                    self.stored.last_ts = *ts;
                 }
             }
         }
@@ -2878,9 +2889,9 @@ impl Collector {
                 self.result_state = "unfinalizable".to_string();
                 return;
             }
-            self.next_seq = seq_mark;
-            self.committed_stream = stream_mark;
-            self.max_persisted_ts = max_mark;
+            self.stored.next_seq = seq_mark;
+            self.stored.stream = stream_mark;
+            self.stored.last_ts = max_mark;
             self.closing_error = true;
             self.result_state = "error".to_string();
             self.dma_data.transport_loss = true;
@@ -3345,7 +3356,7 @@ impl Collector {
         }
         self.start_ns = clock.now();
         self.recorded_at = utc_text(clock.utc_seconds());
-        self.max_persisted_ts = self.start_ns;
+        self.stored.last_ts = self.start_ns;
         self.session_id = format!("cap-{}-{}", format_u64(self.start_ns), self.cfg.pid);
         // One startup path: the aggregate-budget guard
         // decides first, then every loader entry dispatches
@@ -3488,21 +3499,24 @@ impl Collector {
             let line = match self.pool_sample_event(&base.0, base.1) {
                 Ok(line) => line,
                 Err(_) => {
-                    self.next_seq -= 1;
+                    self.stored.next_seq -= 1;
                     return "output pool baseline unencodable".to_string();
                 }
             };
-            let wrote = writer.append(&line);
+            let mut wrote = writer.append(&line);
+            if wrote.ok {
+                wrote = writer.flush();
+            }
             if !wrote.ok {
-                self.next_seq -= 1;
+                self.stored.next_seq -= 1;
                 return format!("output pool baseline {}: {}", wrote.kind, wrote.message);
             }
             self.account_line(&line, "pool_sample");
             if base.0.has_used_bytes || base.0.has_capacity_bytes {
                 self.pool_ok = true;
             }
-            if base.1 > self.max_persisted_ts {
-                self.max_persisted_ts = base.1;
+            if base.1 > self.stored.last_ts {
+                self.stored.last_ts = base.1;
             }
             self.note_pool_reason(&base.0);
         }
@@ -3528,7 +3542,6 @@ impl Collector {
     /// Snapshot committed metadata without claiming terminal settlement.
     fn checkpoint<W: WriterSource>(&mut self, writer: &mut W, now: u64) -> String {
         self.checkpoint_next_ns = sat_add_u64(now, 10000000000).0;
-        self.checkpoint_next_seq = sat_add_u64(self.next_seq, 1000).0;
         if self.checkpoint_generation == u64::MAX {
             self.checkpoint_failures = sat_add_u64(self.checkpoint_failures, 1).0;
             return "checkpoint generation exhausted".to_string();
@@ -3536,7 +3549,7 @@ impl Collector {
         self.checkpoint_generation += 1;
         let mut note = String::new();
         let snap: Result<Session, EncodeError> = (|| {
-            let horizon = now.max(self.max_persisted_ts);
+            let horizon = now.max(self.stored.last_ts);
             if horizon == u64::MAX {
                 return Err(EncodeError::new("checkpoint", "window end overflow"));
             }
@@ -3560,9 +3573,9 @@ impl Collector {
             snapshot.has_checkpoint_generation = true;
             snapshot.checkpoint_generation = self.checkpoint_generation;
             snapshot.window_end_ns = horizon + 1;
-            snapshot.integrity = self.committed_stream.snapshot();
+            snapshot.integrity = self.stored.stream.snapshot();
             if snapshot.integrity.events_bytes != writer.committed_len()
-                || snapshot.integrity.line_count != self.next_seq
+                || snapshot.integrity.line_count != self.stored.next_seq
             {
                 return Err(EncodeError::new("checkpoint", "committed prefix mismatch"));
             }
@@ -3736,7 +3749,19 @@ impl Collector {
                 self.latch("duration".to_string());
                 return "closed".to_string();
             }
-            if now >= self.checkpoint_next_ns || self.next_seq >= self.checkpoint_next_seq {
+            let checkpoint_due = now >= self.checkpoint_next_ns;
+            let mut block_left = BLOCK_NS;
+            if writer.unwritten() > 0 {
+                let since = *self.block_since.get_or_insert(now);
+                block_left = BLOCK_NS.saturating_sub(now.saturating_sub(since));
+            }
+            if checkpoint_due || block_left == 0 || writer.unwritten() >= BLOCK_BYTES {
+                let wrote = self.write_block(writer);
+                if !wrote.is_empty() {
+                    return wrote;
+                }
+            }
+            if checkpoint_due {
                 let _ = self.checkpoint(writer, now);
             }
             if self.cfg.has_lifetimes && !self.cfg.lifetimes_cell.is_empty() {
@@ -3763,6 +3788,9 @@ impl Collector {
             let mut wait = POLL_QUANTUM_MS;
             if remaining_ms < wait as u64 {
                 wait = remaining_ms as i64;
+            }
+            if writer.unwritten() > 0 {
+                wait = wait.min(block_left.div_ceil(1_000_000) as i64);
             }
             if !self.cfg.has_attempt {
                 // No rings were attached: sleep the quantum
@@ -3810,25 +3838,51 @@ impl Collector {
         "error-path".to_string()
     }
 
-    /// Pre-normalize latch gate; "" admits, else closed.
+    /// Write the collected lines; "" goes on, else how the recording ends.
+    fn write_block<W: WriterSource>(&mut self, writer: &mut W) -> String {
+        let wrote = writer.flush();
+        self.block_since = None;
+        if wrote.ok {
+            self.written = self.stored.clone();
+            return String::new();
+        }
+        self.write_failed += self.stored.records - self.written.records;
+        self.stored = self.written.clone();
+        self.lost_write(&wrote.kind)
+    }
+
+    /// How the recording ends after a failed write.
+    fn lost_write(&mut self, kind: &str) -> String {
+        if kind == "fatal" || kind == "misuse" {
+            self.result_state = "unfinalizable".to_string();
+            return "unfinalizable".to_string();
+        }
+        self.fail("error".to_string());
+        "error-path".to_string()
+    }
+
+    /// Pre-normalize latch gate; "" admits, else closed. Signals are looked at
+    /// once a block.
     fn gate<C: ClockSource, G: SignalSource>(
         &mut self,
         clock: &mut C,
         signal: &mut G,
         deadline: u64,
     ) -> String {
-        let sig = signal.check();
-        if sig.state == "pending" {
-            self.latch("signal".to_string());
-            self.omit_for_latch();
-            return "closed".to_string();
-        }
-        if sig.state == "error" {
-            self.latch("signal".to_string());
-            self.result_state = "error".to_string();
-            self.signal_error = sig.message;
-            self.omit_for_latch();
-            return "closed".to_string();
+        if self.block_since.is_none() {
+            let sig = signal.check();
+            if sig.state == "pending" {
+                self.latch("signal".to_string());
+                self.omit_for_latch();
+                return "closed".to_string();
+            }
+            if sig.state == "error" {
+                self.latch("signal".to_string());
+                self.result_state = "error".to_string();
+                self.signal_error = sig.message;
+                self.omit_for_latch();
+                return "closed".to_string();
+            }
         }
         let now = clock.now();
         if now >= deadline {
@@ -3841,12 +3895,12 @@ impl Collector {
         // its mapping) still fits, so the finalized capture is
         // one the reader accepts. Counter events add no ids.
         let room = identity_estimate(
-            self.persisted_attempt,
-            self.persisted_map,
-            self.persisted_map_ok,
-            self.persisted_unmap,
-            self.persisted_copy,
-            self.persisted_sync,
+            self.stored.attempts,
+            self.stored.maps,
+            self.stored.maps_ok,
+            self.stored.unmaps,
+            self.stored.copies,
+            self.stored.syncs,
         );
         if op_limited(room + 2) {
             self.latch("size_limit".to_string());
@@ -3857,7 +3911,7 @@ impl Collector {
     }
 
     fn account_line(&mut self, line: &[u8], kind: &str) {
-        if self.committed_stream.commit(line, kind).is_err() {
+        if self.stored.stream.commit(line, kind).is_err() {
             // Internal accounting failure cannot authorize a final session.
             self.result_state = "unfinalizable".to_string();
         }
@@ -3865,7 +3919,7 @@ impl Collector {
 
     /// Map and unmap lines of the bounce buffer hooks, without those of DMA calls.
     fn persisted_bounce_maps(&self) -> u64 {
-        (self.persisted_map + self.persisted_unmap).saturating_sub(self.persisted_dma)
+        (self.stored.maps + self.stored.unmaps).saturating_sub(self.persisted_dma)
     }
 
     /// Successful maps without an unmap: bounce allocations when their
@@ -3876,8 +3930,8 @@ impl Collector {
             return None;
         }
         if self.cfg.has_lifecycle {
-            let unmaps = self.persisted_unmap - self.persisted_dma_unmap;
-            return Some(self.persisted_map_ok.saturating_sub(unmaps));
+            let unmaps = self.stored.unmaps - self.persisted_dma_unmap;
+            return Some(self.stored.maps_ok.saturating_sub(unmaps));
         }
         let dma = &self.dma_data;
         let whole = !dma.transport_loss && dma.not_retained == 0 && dma.invalid_records == 0;
@@ -3899,38 +3953,33 @@ impl Collector {
         let wrote = writer.append(&line);
         if wrote.ok {
             self.account_line(&line, kind);
-            self.persisted += 1;
-            self.persisted_sum += byte_count;
-            if ts_ns > self.max_persisted_ts {
-                self.max_persisted_ts = ts_ns;
+            self.stored.records += 1;
+            self.stored.bytes += byte_count;
+            if ts_ns > self.stored.last_ts {
+                self.stored.last_ts = ts_ns;
             }
             if kind == "bounce_attempt" {
-                self.persisted_attempt += 1;
+                self.stored.attempts += 1;
             } else if kind == "map_result" {
-                self.persisted_map += 1;
+                self.stored.maps += 1;
             } else if kind == "unmap" {
-                self.persisted_unmap += 1;
+                self.stored.unmaps += 1;
             } else if kind == "copy" {
-                self.persisted_copy += 1;
+                self.stored.copies += 1;
             } else if kind == "sync_request" {
-                self.persisted_sync += 1;
+                self.stored.syncs += 1;
             }
             return String::new();
         }
         if wrote.kind == "refused" {
-            self.next_seq -= 1;
+            self.stored.next_seq -= 1;
             self.latch("size_limit".to_string());
             self.omit_for_latch();
             return "closed".to_string();
         }
-        self.next_seq -= 1;
+        self.stored.next_seq -= 1;
         self.write_failed += 1;
-        if wrote.kind == "fatal" || wrote.kind == "misuse" {
-            self.result_state = "unfinalizable".to_string();
-            return "unfinalizable".to_string();
-        }
-        self.fail("error".to_string());
-        "error-path".to_string()
+        self.lost_write(&wrote.kind)
     }
 
     fn admit_attempt<C: ClockSource, G: SignalSource, W: WriterSource>(
@@ -3987,7 +4036,7 @@ impl Collector {
             }
         };
         self.live.note_attempt(attempt.ktime);
-        if normalized.requested_bytes > u64::MAX - self.persisted_sum {
+        if normalized.requested_bytes > u64::MAX - self.stored.bytes {
             self.latch("size_limit".to_string());
             self.omit_for_latch();
             return "closed".to_string();
@@ -3995,7 +4044,7 @@ impl Collector {
         let line = match self.encode_attempt(&normalized) {
             Ok(line) => line,
             Err(_) => {
-                self.next_seq -= 1;
+                self.stored.next_seq -= 1;
                 self.result_state = "unfinalizable".to_string();
                 return "unfinalizable".to_string();
             }
@@ -4038,7 +4087,7 @@ impl Collector {
         );
         let ev = Event {
             session_id: self.session_id.clone(),
-            seq: self.next_seq,
+            seq: self.stored.next_seq,
             ts_ns: normalized.ts_ns.max(1),
             kind: "bounce_attempt".to_string(),
             source_hook: "fentry:dma_map_page_attrs".to_string(),
@@ -4086,7 +4135,7 @@ impl Collector {
             self.live
                 .note_unmap(decoded.ktime, decoded.dir, decoded.skip_sync);
         }
-        if decoded.size > u64::MAX - self.persisted_sum {
+        if decoded.size > u64::MAX - self.stored.bytes {
             self.latch("size_limit".to_string());
             self.omit_for_latch();
             return "closed".to_string();
@@ -4095,7 +4144,7 @@ impl Collector {
         ev = match self.registry.normalize(ev, "capture") {
             Ok(ev) => ev,
             Err(_) => {
-                self.next_seq -= 1;
+                self.stored.next_seq -= 1;
                 self.rejected += 1;
                 self.fail("error".to_string());
                 return "error-path".to_string();
@@ -4104,7 +4153,7 @@ impl Collector {
         let line = match encode_event_line(&ev) {
             Ok(line) => line,
             Err(_) => {
-                self.next_seq -= 1;
+                self.stored.next_seq -= 1;
                 self.result_state = "unfinalizable".to_string();
                 return "unfinalizable".to_string();
             }
@@ -4115,14 +4164,14 @@ impl Collector {
             (ok_map && ev.map_result.has_mapping_id).then(|| ev.map_result.mapping_id.clone());
         let res = self.persist_line(writer, line, decoded.size, decoded.ktime, &kind);
         if res.is_empty() && ok_map {
-            self.persisted_map_ok += 1;
+            self.stored.maps_ok += 1;
             // Successful slot allocations are bounced bytes;
             // the sum latches on overflow so the sweep
             // quarantines instead of wrapping.
-            if !self.bounced_overflowed {
-                match self.persisted_bounced_bytes.checked_add(decoded.size) {
-                    Some(total) => self.persisted_bounced_bytes = total,
-                    None => self.bounced_overflowed = true,
+            if !self.stored.bounced_overflowed {
+                match self.stored.bounced_bytes.checked_add(decoded.size) {
+                    Some(total) => self.stored.bounced_bytes = total,
+                    None => self.stored.bounced_overflowed = true,
                 }
             }
         }
@@ -4211,14 +4260,14 @@ impl Collector {
             return self.persist_copy(writer, held);
         }
         if self.held.len() >= HELD_MAX
-            && let Some(oldest) = self.held.pop_front()
+            && let Some(oldest) = self.held.pop_oldest()
         {
             let res = self.persist_copy(writer, oldest);
             if !res.is_empty() {
                 return res;
             }
         }
-        self.held.push_back(held);
+        self.held.push(held);
         String::new()
     }
 
@@ -4240,17 +4289,17 @@ impl Collector {
             byte_count,
             ktime,
         } = held;
-        if byte_count > u64::MAX - self.persisted_sum {
+        if byte_count > u64::MAX - self.stored.bytes {
             self.latch("size_limit".to_string());
             self.omit_for_latch();
             return "closed".to_string();
         }
-        ev.seq = self.next_seq;
-        self.next_seq += 1;
+        ev.seq = self.stored.next_seq;
+        self.stored.next_seq += 1;
         ev = match self.registry.normalize(ev, "capture") {
             Ok(ev) => ev,
             Err(_) => {
-                self.next_seq -= 1;
+                self.stored.next_seq -= 1;
                 self.rejected += 1;
                 self.fail("error".to_string());
                 return "error-path".to_string();
@@ -4259,7 +4308,7 @@ impl Collector {
         let line = match encode_event_line(&ev) {
             Ok(line) => line,
             Err(_) => {
-                self.next_seq -= 1;
+                self.stored.next_seq -= 1;
                 self.result_state = "unfinalizable".to_string();
                 return "unfinalizable".to_string();
             }
@@ -4270,21 +4319,12 @@ impl Collector {
 
     /// Persist the held records naming `mapping`, in arrival order.
     fn release_held<W: WriterSource>(&mut self, writer: &mut W, mapping: &str) -> String {
-        if self.held.is_empty() {
-            return String::new();
-        }
-        let names = |h: &HeldCopy| match h.ev.kind.as_str() {
-            "copy" => h.ev.copy.mapping_id == mapping,
-            _ => h.ev.sync.mapping_id == mapping,
-        };
-        let (ready, rest): (Vec<HeldCopy>, Vec<HeldCopy>) = self.held.drain(..).partition(names);
-        self.held = rest.into();
-        let mut ready = ready.into_iter();
+        let mut ready = self.held.take(mapping).into_iter();
         while let Some(h) = ready.next() {
             let res = self.persist_copy(writer, h);
             if !res.is_empty() {
                 // Keep the rest for the final flush, which counts them.
-                self.held.extend(ready);
+                ready.for_each(|h| self.held.push(h));
                 return res;
             }
         }
@@ -4294,12 +4334,12 @@ impl Collector {
     /// Persist every held record: their mappings never arrived, so each
     /// lands unpaired with its class cause.
     fn flush_held<W: WriterSource>(&mut self, writer: &mut W) {
-        while let Some(h) = self.held.pop_front() {
+        while let Some(h) = self.held.pop_oldest() {
             let res = self.persist_copy(writer, h);
             if res == "unfinalizable" || res == "error-path" {
                 // Records still held are lost: count them as rejected.
                 self.rejected += self.held.len() as u64;
-                self.held.clear();
+                self.held = HeldCopies::default();
                 return;
             }
         }
@@ -4371,8 +4411,59 @@ struct HeldCopy {
     ktime: u64,
 }
 
+impl HeldCopy {
+    fn mapping(&self) -> &str {
+        match self.ev.kind.as_str() {
+            "copy" => &self.ev.copy.mapping_id,
+            _ => &self.ev.sync.mapping_id,
+        }
+    }
+}
+
 /// Held copy-ring records at most: past it the oldest lands unpaired.
 const HELD_MAX: usize = 4096;
+
+/// The held records. A map record finds its own without a look at the others:
+/// in a flood there are thousands of them, and as many map records.
+#[derive(Default)]
+struct HeldCopies {
+    /// By arrival.
+    records: BTreeMap<u64, HeldCopy>,
+    /// The arrivals of each mapping, oldest first.
+    arrivals: HashMap<String, VecDeque<u64>>,
+    next: u64,
+}
+
+impl HeldCopies {
+    fn len(&self) -> usize {
+        self.records.len()
+    }
+
+    fn push(&mut self, held: HeldCopy) {
+        let arrivals = self.arrivals.entry(held.mapping().to_string());
+        arrivals.or_default().push_back(self.next);
+        self.records.insert(self.next, held);
+        self.next += 1;
+    }
+
+    fn pop_oldest(&mut self) -> Option<HeldCopy> {
+        let (_, held) = self.records.pop_first()?;
+        if let Some(arrivals) = self.arrivals.get_mut(held.mapping()) {
+            arrivals.pop_front();
+            if arrivals.is_empty() {
+                self.arrivals.remove(held.mapping());
+            }
+        }
+        Some(held)
+    }
+
+    /// The records of one mapping in the order in which they came.
+    fn take(&mut self, mapping: &str) -> Vec<HeldCopy> {
+        let arrivals = self.arrivals.remove(mapping).unwrap_or_default();
+        let held = arrivals.iter().filter_map(|at| self.records.remove(at));
+        held.collect()
+    }
+}
 
 impl Collector {
     fn mark_detach_begin<C: ClockSource>(&mut self, clock: &mut C) {
@@ -4428,7 +4519,7 @@ impl Collector {
                 }
                 let mut guard = 0;
                 let mut last_ts = self.end_pair_ts;
-                while last_ts <= self.max_persisted_ts && guard < ADVANCE_MAX {
+                while last_ts <= self.stored.last_ts && guard < ADVANCE_MAX {
                     last_ts = clock.now();
                     guard += 1;
                 }
@@ -4939,8 +5030,8 @@ impl Collector {
     /// Stamp the explicit source block on one event.
     fn fill_source(&mut self, ev: &mut Event) {
         ev.session_id = self.session_id.clone();
-        ev.seq = self.next_seq;
-        self.next_seq += 1;
+        ev.seq = self.stored.next_seq;
+        self.stored.next_seq += 1;
         ev.source_hook = "swiotlb:swiotlb_bounced".to_string();
         ev.source_backend = "tracepoint".to_string();
         ev.source_correlation = "direct".to_string();
@@ -4953,8 +5044,8 @@ impl Collector {
     /// this stamp, so evidence refs carry real seqs.
     fn fill_source_hook(&mut self, ev: &mut Event) {
         self.fill_source_hook_static(ev);
-        ev.seq = self.next_seq;
-        self.next_seq += 1;
+        ev.seq = self.stored.next_seq;
+        self.stored.next_seq += 1;
     }
 
     /// Everything but the seq, which a held record takes when persisted.
@@ -5002,8 +5093,8 @@ impl Collector {
         hook: &str,
         backend: &str,
     ) -> Result<Vec<u8>, EncodeError> {
-        let seq = self.next_seq;
-        self.next_seq += 1;
+        let seq = self.stored.next_seq;
+        self.stored.next_seq += 1;
         let mut ev = self.fact_envelope(hook, backend);
         ev.seq = seq;
         ev.ts_ns = ts_ns;
@@ -5041,8 +5132,8 @@ impl Collector {
         sample: &NormalizedPoolSample,
         ts_ns: u64,
     ) -> Result<Vec<u8>, EncodeError> {
-        let seq = self.next_seq;
-        self.next_seq += 1;
+        let seq = self.stored.next_seq;
+        self.stored.next_seq += 1;
         let mut ev = Event {
             session_id: self.session_id.clone(),
             seq,
@@ -5109,15 +5200,15 @@ impl Collector {
         let detail = &out.q_detail;
         if self.cfg.has_lifecycle {
             let kinds = [
-                ("map", self.persisted_map > 0),
-                ("unmap", self.persisted_unmap > 0),
+                ("map", self.stored.maps > 0),
+                ("unmap", self.stored.unmaps > 0),
             ];
             empty_relation_under_loss(&mut health.mapping_release, &kinds, detail);
         }
         if self.cfg.has_copy {
-            let kinds = [("copy", self.persisted_copy > 0)];
+            let kinds = [("copy", self.stored.copies > 0)];
             empty_relation_under_loss(&mut health.copy_attribution, &kinds, detail);
-            let kinds = [("sync", self.persisted_sync > 0)];
+            let kinds = [("sync", self.stored.syncs > 0)];
             empty_relation_under_loss(&mut health.sync_attribution, &kinds, detail);
         }
         out.q_correlation = self.registry.aggregate_of(&health);
@@ -5230,7 +5321,7 @@ impl Collector {
         let line = match self.pool_sample_event(&fired.0, fired.1) {
             Ok(line) => line,
             Err(_) => {
-                self.next_seq -= 1;
+                self.stored.next_seq -= 1;
                 self.fail("error".to_string());
                 return "error-path".to_string();
             }
@@ -5280,7 +5371,7 @@ impl Collector {
         let line = match self.pool_sample_event(&fired.0, fired.1) {
             Ok(line) => line,
             Err(_) => {
-                self.next_seq -= 1;
+                self.stored.next_seq -= 1;
                 self.fail("error".to_string());
                 return "error-path".to_string();
             }
@@ -5314,23 +5405,18 @@ impl Collector {
         let wrote = writer.append(&line);
         if wrote.ok {
             self.account_line(&line, "pool_sample");
-            if ts_ns > self.max_persisted_ts {
-                self.max_persisted_ts = ts_ns;
+            if ts_ns > self.stored.last_ts {
+                self.stored.last_ts = ts_ns;
             }
             return String::new();
         }
         if wrote.kind == "refused" {
-            self.next_seq -= 1;
+            self.stored.next_seq -= 1;
             self.latch("size_limit".to_string());
             return "closed".to_string();
         }
-        self.next_seq -= 1;
-        if wrote.kind == "fatal" || wrote.kind == "misuse" {
-            self.result_state = "unfinalizable".to_string();
-            return "unfinalizable".to_string();
-        }
-        self.fail("error".to_string());
-        "error-path".to_string()
+        self.stored.next_seq -= 1;
+        self.lost_write(&wrote.kind)
     }
 
     /// Append one pool sample as a closing record.
@@ -5349,7 +5435,7 @@ impl Collector {
         let line = match self.pool_sample_event(sample, ts_ns) {
             Ok(line) => line,
             Err(_) => {
-                self.next_seq -= 1;
+                self.stored.next_seq -= 1;
                 self.closing_error = true;
                 self.result_state = "error".to_string();
                 return;
@@ -5361,13 +5447,13 @@ impl Collector {
             if sample.has_used_bytes || sample.has_capacity_bytes {
                 self.pool_ok = true;
             }
-            if ts_ns > self.max_persisted_ts {
-                self.max_persisted_ts = ts_ns;
+            if ts_ns > self.stored.last_ts {
+                self.stored.last_ts = ts_ns;
             }
             self.note_pool_reason(sample);
             return;
         }
-        self.next_seq -= 1;
+        self.stored.next_seq -= 1;
         self.closing_error = true;
         self.result_state = "error".to_string();
         if wrote.kind == "fatal" || wrote.kind == "misuse" {
@@ -5776,9 +5862,9 @@ impl Collector {
             return "unfinalizable".to_string();
         }
         let mark = begun.mark;
-        let seq_mark = self.next_seq;
-        let stream_mark = self.committed_stream.clone();
-        let max_mark = self.max_persisted_ts;
+        let seq_mark = self.stored.next_seq;
+        let stream_mark = self.stored.stream.clone();
+        let max_mark = self.stored.last_ts;
         let ts = self
             .context
             .as_ref()
@@ -5814,8 +5900,8 @@ impl Collector {
                     break;
                 }
                 self.account_line(line, "exposure_fact");
-                if ts > self.max_persisted_ts {
-                    self.max_persisted_ts = ts;
+                if ts > self.stored.last_ts {
+                    self.stored.last_ts = ts;
                 }
             }
         }
@@ -5825,9 +5911,9 @@ impl Collector {
                 self.result_state = "unfinalizable".to_string();
                 return "unfinalizable".to_string();
             }
-            self.next_seq = seq_mark;
-            self.committed_stream = stream_mark;
-            self.max_persisted_ts = max_mark;
+            self.stored.next_seq = seq_mark;
+            self.stored.stream = stream_mark;
+            self.stored.last_ts = max_mark;
             self.closing_error = true;
             self.result_state = "error".to_string();
             // Unwritten facts quarantine the row: the
@@ -5873,9 +5959,9 @@ impl Collector {
             return "unfinalizable".to_string();
         }
         let mark = begun.mark;
-        let seq_mark = self.next_seq;
-        let stream_mark = self.committed_stream.clone();
-        let max_mark = self.max_persisted_ts;
+        let seq_mark = self.stored.next_seq;
+        let stream_mark = self.stored.stream.clone();
+        let max_mark = self.stored.last_ts;
         let ts = self
             .mapping
             .as_ref()
@@ -5912,8 +5998,8 @@ impl Collector {
                     break;
                 }
                 self.account_line(line, "exposure_fact");
-                if ts > self.max_persisted_ts {
-                    self.max_persisted_ts = ts;
+                if ts > self.stored.last_ts {
+                    self.stored.last_ts = ts;
                 }
             }
         }
@@ -5923,9 +6009,9 @@ impl Collector {
                 self.result_state = "unfinalizable".to_string();
                 return "unfinalizable".to_string();
             }
-            self.next_seq = seq_mark;
-            self.committed_stream = stream_mark;
-            self.max_persisted_ts = max_mark;
+            self.stored.next_seq = seq_mark;
+            self.stored.stream = stream_mark;
+            self.stored.last_ts = max_mark;
             self.closing_error = true;
             self.result_state = "error".to_string();
             // Unwritten facts quarantine the row: the
@@ -5956,8 +6042,8 @@ impl Collector {
                 return "unfinalizable".to_string();
             }
             let mark = begun.mark;
-            let seq_mark = self.next_seq;
-            let stream_mark = self.committed_stream.clone();
+            let seq_mark = self.stored.next_seq;
+            let stream_mark = self.stored.stream.clone();
             let mut failed = false;
             let lines: Result<Vec<Vec<u8>>, EncodeError> = (|| {
                 Ok(vec![
@@ -6012,8 +6098,8 @@ impl Collector {
                     self.result_state = "unfinalizable".to_string();
                     return "unfinalizable".to_string();
                 }
-                self.next_seq = seq_mark;
-                self.committed_stream = stream_mark;
+                self.stored.next_seq = seq_mark;
+                self.stored.stream = stream_mark;
                 self.snapshots_present = false;
                 self.closing_error = true;
                 self.result_state = "error".to_string();
@@ -6062,7 +6148,7 @@ impl Collector {
                         self.account_line(&gap, "gap");
                     }
                     if !wrote.ok {
-                        self.next_seq -= 1;
+                        self.stored.next_seq -= 1;
                         self.closing_error = true;
                         self.result_state = "error".to_string();
                         if wrote.kind == "fatal" || wrote.kind == "misuse" {
@@ -6072,7 +6158,7 @@ impl Collector {
                     }
                 }
                 Err(_) => {
-                    self.next_seq -= 1;
+                    self.stored.next_seq -= 1;
                     self.closing_error = true;
                     self.result_state = "error".to_string();
                 }
@@ -6098,7 +6184,7 @@ impl Collector {
             // Selection drops are bridge-delivered payloads
             // with a known disposition, so they belong in
             // the delivery identity (never in loss totals).
-            let app_total = self.persisted
+            let app_total = self.stored.records
                 + self.size_omitted
                 + self.duration_omitted
                 + self.signal_omitted
@@ -6240,7 +6326,7 @@ impl Collector {
         let probe = [
             self.t_close,
             self.max_snap_ts,
-            self.max_persisted_ts,
+            self.stored.last_ts,
             self.start_ns,
         ];
         let mut top = 0u64;
@@ -6262,8 +6348,9 @@ impl Collector {
         if !self.contained() {
             return self.drop_unfinalizable(writer);
         }
-        let integrity = self.committed_stream.snapshot();
-        if integrity.events_bytes != writer.committed_len() || integrity.line_count != self.next_seq
+        let integrity = self.stored.stream.snapshot();
+        if integrity.events_bytes != writer.committed_len()
+            || integrity.line_count != self.stored.next_seq
         {
             return self.drop_unfinalizable(writer);
         }
@@ -6816,7 +6903,7 @@ impl Collector {
                 reason: format!(
                     "capture {}, {} attempts persisted; device detail grouped by observed name scope",
                     self.result_state,
-                    format_u64(self.persisted_attempt),
+                    format_u64(self.stored.attempts),
                 ),
                 ..Default::default()
             };
@@ -6853,7 +6940,7 @@ impl Collector {
                 reason: format!(
                     "capture {}, {} copy events persisted; {}",
                     self.result_state,
-                    format_u64(self.persisted_copy),
+                    format_u64(self.stored.copies),
                     self.copy_identity_note(),
                 ),
                 ..Default::default()
@@ -6865,7 +6952,7 @@ impl Collector {
                 reason: format!(
                     "capture {}, {} sync_request events persisted; {}",
                     self.result_state,
-                    format_u64(self.persisted_sync),
+                    format_u64(self.stored.syncs),
                     self.copy_identity_note(),
                 ),
                 ..Default::default()
@@ -6946,7 +7033,7 @@ impl Collector {
             Self::unavailable_cap(&mut out.cap_pool_stats, "No pool source in this capture.");
         }
         let pairs = self.loss_pairs();
-        let mut scope = format!("{} bounce_attempt", format_u64(self.persisted_attempt));
+        let mut scope = format!("{} bounce_attempt", format_u64(self.stored.attempts));
         if self.cfg.has_lifecycle {
             scope += &format!(
                 " + {} map_result/unmap",
@@ -6956,7 +7043,7 @@ impl Collector {
         if self.cfg.has_copy {
             scope += &format!(
                 " + {} copy/sync_request",
-                format_u64(self.persisted_copy + self.persisted_sync),
+                format_u64(self.stored.copies + self.stored.syncs),
             );
         }
         scope += " events";
@@ -7433,8 +7520,8 @@ impl Collector {
             // (never requested bytes: failed attempts bounce
             // nothing). Overflow latches to unobserved with
             // the overflow flag so the sweep quarantines.
-            let bounced_bytes = if lifecycle_ran && !self.bounced_overflowed {
-                Some(self.persisted_bounced_bytes)
+            let bounced_bytes = if lifecycle_ran && !self.stored.bounced_overflowed {
+                Some(self.stored.bounced_bytes)
             } else {
                 None
             };
@@ -7461,12 +7548,12 @@ impl Collector {
                 pool_capacity_bytes: pool.has_capacity_bytes.then_some(pool.capacity_bytes),
                 pool_hiwater_bytes: pool.has_hiwater_bytes.then_some(pool.hiwater_bytes),
                 pool_residual: pool.reason.clone(),
-                attempts: attempt_ran.then_some(self.persisted_attempt),
+                attempts: attempt_ran.then_some(self.stored.attempts),
                 bounced_bytes,
-                bounced_overflowed: lifecycle_ran && self.bounced_overflowed,
-                maps: lifecycle_ran.then_some(self.persisted_map),
-                unmaps: lifecycle_ran.then_some(self.persisted_unmap),
-                copies: self.cfg.has_copy.then_some(self.persisted_copy),
+                bounced_overflowed: lifecycle_ran && self.stored.bounced_overflowed,
+                maps: lifecycle_ran.then_some(self.stored.maps),
+                unmaps: lifecycle_ran.then_some(self.stored.unmaps),
+                copies: self.cfg.has_copy.then_some(self.stored.copies),
                 loss_measured,
                 session_detail_complete,
                 terminal_status: out.q_terminal.status.clone(),
@@ -7961,8 +8048,8 @@ impl Collector {
 pub(crate) mod script {
     use super::{ClockSource, GeomOut, KernelSource, MissOut, PollOut, SignalSource, SnapOut};
     use super::{StatsOut, WriterSource};
-    use crate::capture::live::{AppendOut, CreateOut, FinalOut, GroupOut};
-    use crate::capture::writer::EventWriter;
+    use crate::capture::live::{AppendOut, CreateOut, FinalOut, GroupOut, append_out};
+    use crate::capture::writer::{EventWriter, WriteError};
     use crate::platform::outcome::OpOut;
     use crate::platform::signal::SignalOut;
 
@@ -8642,6 +8729,11 @@ pub(crate) mod script {
         pub(crate) last_checkpoint: Vec<u8>,
         /// append call count.
         pub(crate) appends: i64,
+        /// Collect the lines, as a recording does. Else each is written at once,
+        /// so that a script can say what happens at which record.
+        pub(crate) blocks: bool,
+        /// Writes of a block.
+        pub(crate) flushes: i64,
         /// create call count.
         pub(crate) creates: i64,
         /// discard call count.
@@ -8661,6 +8753,8 @@ pub(crate) mod script {
                 first_checkpoint: Vec::new(),
                 last_checkpoint: Vec::new(),
                 appends: 0,
+                blocks: false,
+                flushes: 0,
                 creates: 0,
                 discards: 0,
             }
@@ -8703,6 +8797,18 @@ pub(crate) mod script {
             }
         }
 
+        fn unwritten(&self) -> usize {
+            self.slot.as_ref().map_or(0, EventWriter::unwritten)
+        }
+
+        fn flush(&mut self) -> AppendOut {
+            let Some(slot) = self.slot.as_mut().filter(|slot| slot.unwritten() > 0) else {
+                return append_out(Ok(()));
+            };
+            self.flushes += 1;
+            append_out(slot.flush())
+        }
+
         fn append(&mut self, line: &[u8]) -> AppendOut {
             self.appends += 1;
             for fault in &self.append_faults {
@@ -8715,23 +8821,9 @@ pub(crate) mod script {
                 }
             }
             match self.slot.as_mut() {
-                Some(w) => match w.append(line) {
-                    Ok(()) => AppendOut {
-                        ok: true,
-                        kind: String::new(),
-                        message: String::new(),
-                    },
-                    Err(e) => AppendOut {
-                        ok: false,
-                        kind: e.kind,
-                        message: e.message,
-                    },
-                },
-                None => AppendOut {
-                    ok: false,
-                    kind: "misuse".to_string(),
-                    message: "append before create".to_string(),
-                },
+                Some(w) if self.blocks => append_out(w.append(line)),
+                Some(w) => append_out(w.append(line).and_then(|()| w.flush())),
+                None => append_out(Err(WriteError::new("misuse", "append before create"))),
             }
         }
 
@@ -9240,6 +9332,12 @@ pub(crate) mod script {
         pub(crate) signal_checks: i64,
         /// Loop (nonzero-timeout) poll count.
         pub(crate) loop_polls: i64,
+        /// The time of each poll in milliseconds.
+        pub(crate) poll_timeouts: Vec<i64>,
+        /// Writes of a block.
+        pub(crate) flushes: i64,
+        /// Checkpoints.
+        pub(crate) checkpoints: i64,
         /// Kernel call log.
         pub(crate) calls: Vec<String>,
     }
@@ -9273,6 +9371,9 @@ pub(crate) mod script {
         /// Strict exit mode.
         pub(crate) strict: bool,
         pub(crate) read_files: bool,
+        /// Write in blocks as a recording does; the signal comes after this
+        /// many looks. Else each line is written at once.
+        pub(crate) blocks: Option<usize>,
     }
 
     impl Default for RunOpts {
@@ -9302,6 +9403,7 @@ pub(crate) mod script {
                 ch2mal: 0,
                 strict: false,
                 read_files: true,
+                blocks: None,
             }
         }
     }
@@ -9508,13 +9610,17 @@ pub(crate) mod script {
         }
         // One head check plus one gate per frame; the next head check latches.
         let mut signal = ScriptSignal::new();
-        for _ in 0..payloads.len() + 1 {
+        for _ in 0..opts.blocks.unwrap_or(payloads.len() + 1) {
             signal.add("none");
         }
         signal.add("pending");
         let mut clock = ScriptClock::new();
         clock.add(0);
         let mut writer = ScriptWriter::new();
+        if opts.blocks.is_some() {
+            writer.blocks = true;
+            clock.step = 1000;
+        }
         let mut collector = super::Collector::new(cfg);
         let result = collector.run(&mut kernel, &mut clock, &mut signal, &mut writer);
         let out_dir = format!("{tmp}/cap");
@@ -9541,6 +9647,9 @@ pub(crate) mod script {
             session,
             signal_checks: signal.checks,
             loop_polls,
+            poll_timeouts: kernel.poll_timeouts.clone(),
+            flushes: writer.flushes,
+            checkpoints: writer.checkpoint_calls,
             calls: kernel.calls.clone(),
         }
     }
@@ -9768,6 +9877,9 @@ pub(crate) mod script {
             session,
             signal_checks: signal.checks,
             loop_polls,
+            poll_timeouts: kernel.poll_timeouts.clone(),
+            flushes: writer.flushes,
+            checkpoints: writer.checkpoint_calls,
             calls: kernel.calls.clone(),
         }
     }
@@ -9846,8 +9958,9 @@ impl Collector {
 
 #[cfg(test)]
 mod tests {
+    use super::BLOCK_BYTES;
     use super::script::{
-        AppendFault, RunOpts, ScriptClock, ScriptKernel, ScriptSignal, ScriptWriter,
+        AppendFault, CaseOut, RunOpts, ScriptClock, ScriptKernel, ScriptSignal, ScriptWriter,
         attempt_payload, bad_utf8_batch, base_config, batch_poll, check_integrity,
         count_occurrences, cp_raw, cp_raw_ident, cut, cut5, cuts, err_flow, err_poll, lc_raw,
         mask_output_fs, read_text, record_batch, run_case, short_frame_batch, snap_err, snap_ok,
@@ -9863,6 +9976,7 @@ mod tests {
         identity_estimate, op_limited, stable_cut, submit_valid,
     };
     use crate::capture::live::WriterSource;
+    use crate::capture::writer::faults::{FaultPlan, arm};
     use crate::model::common::utc_text;
     use crate::model::exposure::{
         CAP_ATTEMPT_TRACE, CAP_CENSUS, CAP_COPY_ACTUAL, DETAIL, TERMINAL,
@@ -11472,13 +11586,13 @@ mod tests {
             at: 2,
             kind: "io".to_string(),
         });
-        collector.max_persisted_ts = 50;
+        collector.stored.last_ts = 50;
         let status = collector.mapping_records(&mut writer);
         assert!(status.is_empty(), "{status}");
         assert_eq!(collector.result_state, "error");
         assert!(collector.closing_error);
-        assert_eq!(collector.next_seq, 0);
-        assert_eq!(collector.max_persisted_ts, 50);
+        assert_eq!(collector.stored.next_seq, 0);
+        assert_eq!(collector.stored.last_ts, 50);
         let stored = collector.mapping.as_ref().expect("stored");
         assert!(!stored.emitted);
         assert_eq!(stored.residual, "quarantined");
@@ -11593,7 +11707,7 @@ mod tests {
                 expected.extend(crate::model::encode::encode_event_line(&event).unwrap());
             }
             assert_eq!(expected.len() > 64 * 1024, n == 128);
-            assert_eq!(c.next_seq, 0);
+            assert_eq!(c.stored.next_seq, 0);
             if oversize {
                 c.lifetimes_resolved
                     .as_mut()
@@ -11613,14 +11727,14 @@ mod tests {
             if oversize || fault == Some("append_failed") {
                 assert!(c.lifetimes_emit_failed);
                 assert!(c.lifetimes_resolved.is_none());
-                assert_eq!(c.next_seq, 0);
-                assert_eq!(c.max_persisted_ts, 0);
-                assert_eq!(c.committed_stream.snapshot().events_bytes, 0);
+                assert_eq!(c.stored.next_seq, 0);
+                assert_eq!(c.stored.last_ts, 0);
+                assert_eq!(c.stored.stream.snapshot().events_bytes, 0);
                 assert_eq!(writer.committed_len(), 0);
                 assert_eq!(writer.appends, if oversize { 0 } else { 2 });
             } else if fault == Some("fatal") {
                 assert_eq!(c.result_state, "unfinalizable");
-                assert_eq!(c.next_seq, n);
+                assert_eq!(c.stored.next_seq, n);
                 assert!(c.lifetimes_resolved.is_some());
             } else {
                 assert_eq!(c.lifetimes_resolved.as_ref().unwrap().facts, facts);
@@ -11629,11 +11743,11 @@ mod tests {
                     expected
                 );
                 assert_eq!(
-                    c.committed_stream.snapshot().events_sha256,
+                    c.stored.stream.snapshot().events_sha256,
                     crate::platform::hash::sha256_hex(&expected)
                 );
-                assert_eq!(c.next_seq, n);
-                assert_eq!(c.committed_stream.snapshot().line_count, n);
+                assert_eq!(c.stored.next_seq, n);
+                assert_eq!(c.stored.stream.snapshot().line_count, n);
                 assert_eq!(writer.committed_len(), expected.len() as u64);
             }
         }
@@ -11817,7 +11931,7 @@ mod tests {
         c.recorded_at = utc_text(1_798_171_800);
         c.stop_reason = "duration".to_string();
         let mut session = c.assemble().expect("close");
-        session.integrity = c.committed_stream.snapshot();
+        session.integrity = c.stored.stream.snapshot();
         session.commitment = crate::model::integrity::EMPTY_SHA256.to_string();
         let text = crate::model::encode::encode_session(&session).expect("encodes");
         let back = parse_session(text.as_bytes()).expect("parses");
@@ -11931,7 +12045,6 @@ mod tests {
         let mut c = Collector::new(cfg.clone());
         c.attach_ns = 1;
         c.checkpoint_next_ns = u64::MAX;
-        c.checkpoint_next_seq = u64::MAX;
         let mut clock = ScriptClock::new();
         clock.add(1000);
         clock.step = 1000;
@@ -12493,13 +12606,13 @@ mod tests {
             at: 2,
             kind: "io".to_string(),
         });
-        collector.max_persisted_ts = 50;
+        collector.stored.last_ts = 50;
         let status = collector.context_records(&mut writer);
         assert!(status.is_empty(), "{status}");
         assert_eq!(collector.result_state, "error");
         assert!(collector.closing_error);
-        assert_eq!(collector.next_seq, 0);
-        assert_eq!(collector.max_persisted_ts, 50);
+        assert_eq!(collector.stored.next_seq, 0);
+        assert_eq!(collector.stored.last_ts, 50);
         let stored = collector.context.as_ref().expect("stored");
         assert!(!stored.emitted);
         assert_eq!(stored.residual, "quarantined");
@@ -12546,7 +12659,7 @@ mod tests {
         let mut collector = Collector::new(cfg);
         collector.attach_ns = 100;
         collector.end_ns = 200;
-        collector.persisted_attempt = 5;
+        collector.stored.attempts = 5;
         collector.pool_final = crate::capture::pools::NormalizedPoolSample {
             pool_id: "default".to_string(),
             has_used_bytes: true,
@@ -12607,10 +12720,10 @@ mod tests {
         let mut collector = Collector::new(cfg);
         collector.attach_ns = 100;
         collector.end_ns = 200;
-        collector.persisted_attempt = 5;
-        collector.persisted_map = 3;
-        collector.persisted_map_ok = 2;
-        collector.persisted_bounced_bytes = 7000;
+        collector.stored.attempts = 5;
+        collector.stored.maps = 3;
+        collector.stored.maps_ok = 2;
+        collector.stored.bounced_bytes = 7000;
         let session = collector.assemble().expect("assemble");
         let bytes = &session.exposure.samples[0];
         assert!(
@@ -12627,10 +12740,10 @@ mod tests {
         let mut collector = Collector::new(cfg);
         collector.attach_ns = 100;
         collector.end_ns = 200;
-        collector.persisted_attempt = 5;
-        collector.persisted_map = 3;
-        collector.persisted_map_ok = 2;
-        collector.bounced_overflowed = true;
+        collector.stored.attempts = 5;
+        collector.stored.maps = 3;
+        collector.stored.maps_ok = 2;
+        collector.stored.bounced_overflowed = true;
         let session = collector.assemble().expect("assemble");
         let bytes = &session.exposure.samples[0];
         assert!(!bytes.counts.iter().any(|(name, _)| name == "bounced-bytes"));
@@ -12931,52 +13044,74 @@ mod tests {
         assert!(!reason.contains("peak not measured"), "{reason}");
     }
 
-    #[test]
-    fn checkpoint_after_one_thousand_committed_events() {
-        let tmp = TestDir::create("memveil-pool-timer").expect("mkdtemp");
-        let cfg = CollectorConfig {
-            output: format!("{}/checkpoint-count", tmp.as_str()),
-            pid: 4242,
-            ..Default::default()
+    /// A recording of `count` attempts that writes in blocks, then a signal
+    /// after `quiet` looks for one.
+    fn run_blocks(count: u64, quiet: usize) -> CaseOut {
+        let tmp = TestDir::create("memveil-blocks").expect("mkdtemp");
+        let record = |seq| attempt_payload(seq, 1_000_000 + seq, 64, "dev");
+        let bytes = count * 64;
+        let opts = RunOpts {
+            channels: 1,
+            blocks: Some(quiet),
+            timeouts: 200,
+            ..RunOpts::default()
         };
-        let mut kernel = ScriptKernel::new();
-        let base = 1000000000u64;
-        for i in 0..1000 {
-            kernel.add_poll(record_batch((i + 1) as u64, base + 4, 64), 1);
+        run_case(
+            tmp.as_str(),
+            (1..=count).map(record).collect(),
+            cut(count, bytes, 0, 0),
+            zero_cut(),
+            0,
+            zero_cut(),
+            0,
+            &opts,
+        )
+    }
+
+    #[test]
+    fn a_flood_is_written_in_blocks() {
+        let c = run_blocks(3000, 17);
+        assert_eq!(c.end_reason, "signal");
+        assert_eq!(c.events.matches("bounce_attempt").count(), 3000);
+        // One write for each 64 KiB, not one for each record.
+        let blocks = c.events.len().div_ceil(BLOCK_BYTES) as i64;
+        assert!((2..=blocks).contains(&c.flushes), "{}", c.flushes);
+        // Once a block, and once for each wait that brought nothing.
+        assert_eq!(c.signal_checks, 18);
+        // By time only, so none after the first.
+        assert_eq!(c.checkpoints, 1);
+    }
+
+    #[test]
+    fn a_line_waits_a_tenth_of_a_second_at_most() {
+        let c = run_blocks(1, 3);
+        // The record, the rest of its tenth of a second, and a whole wait.
+        assert_eq!(c.poll_timeouts[..3], [100, 100, 100]);
+        assert_eq!(c.flushes, 1);
+        assert_eq!(c.events.matches("bounce_attempt").count(), 1);
+    }
+
+    #[test]
+    fn a_block_that_cannot_be_written_is_lost_whole_and_counted() {
+        // The first write is the checkpoint, the next ones are blocks: the last
+        // lines go after a tenth of a second.
+        for (fail_from, count) in [(2, 100), (3, 300)] {
+            let _armed = arm(FaultPlan {
+                pwrite_fail_from: Some(fail_from),
+                pwrite_fail_errno: libc::ENOSPC,
+                pwrite_fail_tags: vec!["events.ndjson"],
+                ..FaultPlan::default()
+            });
+            let c = run_blocks(count, 17);
+            assert_eq!(c.end_reason, "error");
+            let stored = c.events.matches("bounce_attempt").count();
+            assert_eq!(stored > 0, fail_from == 3);
+            let lost = c.session.split("write_failed=(").nth(1).expect("the loss");
+            let lost = lost.split(')').next().expect("a number");
+            let lost: usize = lost.parse().expect("a number");
+            assert!(lost > 0);
+            assert_eq!(stored + lost, count as usize);
         }
-        kernel.add_poll(err_poll(), 1);
-        zeros(&mut kernel, 5, 4);
-        let mut clock = ScriptClock::new();
-        for offset in [0, 1, 2, 3, 4, 4] {
-            clock.add(base + offset);
-        }
-        clock.step = 1;
-        let mut signal = ScriptSignal::new();
-        let mut writer = ScriptWriter::new();
-        let mut collector = Collector::new(cfg);
-        assert_eq!(
-            collector.startup(&mut kernel, &mut clock, &mut signal, &mut writer),
-            ""
-        );
-        assert_eq!(
-            collector.poll_loop(&mut kernel, &mut clock, &mut signal, &mut writer),
-            "error-path"
-        );
-        assert_eq!(writer.checkpoint_calls, 2);
-        let first = parse_session(&writer.first_checkpoint).expect("first");
-        let last = parse_session(&writer.last_checkpoint).expect("last");
-        assert_eq!(first.integrity.line_count, 0);
-        assert_eq!(last.integrity.line_count, 1000);
-        assert_eq!(last.checkpoint_generation, 2);
-        assert!(last.window_end_ns - first.window_end_ns < 10000000000);
-        assert_eq!(
-            read_text(&format!("{}/checkpoint-count/events.ndjson", tmp.as_str()))
-                .matches('\n')
-                .count(),
-            1000
-        );
-        assert_eq!(last.integrity.events_bytes, writer.committed_len());
-        assert_eq!(writer.abandon(), "");
     }
 
     #[test]
@@ -13048,7 +13183,7 @@ mod tests {
         collector.attach_ns = 100;
         collector.session_id = "cap-100-4242".to_string();
         collector.recorded_at = utc_text(1_798_171_800);
-        collector.persisted_attempt = 5;
+        collector.stored.attempts = 5;
         let mut writer = ScriptWriter::new();
         let made = writer.create(&collector.cfg.output.clone(), 1 << 20);
         assert!(made.ok);
@@ -13193,7 +13328,7 @@ mod tests {
                 let line = line.expect("fact line");
                 assert!(writer.append(&line).ok, "{what}");
                 collector.account_line(&line, "exposure_fact");
-                collector.max_persisted_ts = 600;
+                collector.stored.last_ts = 600;
             }
             assert_eq!(collector.checkpoint(&mut writer, 1000), "", "{what}");
 
@@ -13948,7 +14083,7 @@ mod tests {
             close: Some(close),
         });
         let mut session = collector.assemble().expect("assemble");
-        session.integrity = collector.committed_stream.snapshot();
+        session.integrity = collector.stored.stream.snapshot();
         session.commitment = crate::model::integrity::EMPTY_SHA256.to_string();
         let encoded = encode_session(&session).expect("encode");
         let replay = parse_session(encoded.as_bytes()).expect("gap-heavy session replays");
@@ -13971,7 +14106,7 @@ mod tests {
         collector.has_final_stats = true;
         collector.stats_start = stats_ok(0, 0, 0);
         collector.stats_final = stats_ok(u64::MAX, u64::MAX, 1);
-        collector.persisted = u64::MAX;
+        collector.stored.records = u64::MAX;
         assert_eq!(collector.evaluate(), "unfinalizable");
     }
 
@@ -16188,6 +16323,37 @@ mod tests {
     }
 
     #[test]
+    fn held_copies_leave_by_mapping_or_by_age() {
+        use super::{HeldCopies, HeldCopy};
+        let mut held = HeldCopies::default();
+        for (at, mapping) in ["a", "b", "a", "c", "b"].into_iter().enumerate() {
+            let mut ev = crate::model::event::Event::default();
+            // A sync has its mapping in another place.
+            if mapping == "b" {
+                ev.kind = "sync_request".to_string();
+                ev.sync.mapping_id = mapping.to_string();
+            } else {
+                ev.kind = "copy".to_string();
+                ev.copy.mapping_id = mapping.to_string();
+            }
+            let (ktime, byte_count) = (at as u64, 0);
+            held.push(HeldCopy {
+                ev,
+                byte_count,
+                ktime,
+            });
+        }
+        let times = |of: Vec<HeldCopy>| of.iter().map(|held| held.ktime).collect::<Vec<_>>();
+        assert_eq!(held.pop_oldest().map(|held| held.ktime), Some(0));
+        assert_eq!(times(held.take("b")), [1, 4]);
+        assert_eq!(times(held.take("b")), []);
+        assert_eq!(times(held.take("a")), [2]);
+        assert_eq!((held.len(), held.arrivals.len()), (1, 1));
+        assert_eq!(held.pop_oldest().map(|held| held.ktime), Some(3));
+        assert!(held.pop_oldest().is_none() && held.arrivals.is_empty());
+    }
+
+    #[test]
     fn held_copies_past_the_bound_land_unpaired() {
         let tmp = TestDir::create("memveil-lc").expect("mkdtemp");
         let opts = RunOpts {
@@ -16310,7 +16476,7 @@ mod tests {
         );
         assert_eq!(verdict, "error-path");
         assert_eq!(collector.rejected, 1);
-        assert_eq!(collector.persisted_copy, 0);
+        assert_eq!(collector.stored.copies, 0);
     }
 
     #[test]
@@ -16488,7 +16654,7 @@ mod tests {
             ..Default::default()
         };
         let mut collector = Collector::new(cfg.clone());
-        collector.persisted_attempt = 4194302;
+        collector.stored.attempts = 4194302;
         let mut clock = ScriptClock::new();
         clock.add(0);
         let mut signal = ScriptSignal::new();
@@ -16499,8 +16665,8 @@ mod tests {
         );
         assert_eq!(collector.stop_reason, "size_limit");
         let mut collector2 = Collector::new(cfg);
-        collector2.persisted_map = 2097150;
-        collector2.persisted_map_ok = 2097150;
+        collector2.stored.maps = 2097150;
+        collector2.stored.maps_ok = 2097150;
         let mut clock2 = ScriptClock::new();
         clock2.add(0);
         let mut signal2 = ScriptSignal::new();
@@ -16857,8 +17023,8 @@ mod tests {
             // DMA calls: 5 maps, 2 unmaps. Bounce pool: 4 maps, 3 unmaps.
             c.persisted_dma_map_ok = 5;
             c.persisted_dma_unmap = 2;
-            c.persisted_map_ok = 4;
-            c.persisted_unmap = 5;
+            c.stored.maps_ok = 4;
+            c.stored.unmaps = 5;
         }
         let detail = |has_loss_count, loss_count| crate::model::session::Channel {
             has_loss_count,
@@ -18944,8 +19110,8 @@ mod tests {
         collector.end_ns = 900;
         collector.session_id = "cap-100-4242".to_string();
         collector.recorded_at = utc_text(1_798_171_800);
-        collector.persisted_map = 3;
-        collector.persisted_unmap = 2;
+        collector.stored.maps = 3;
+        collector.stored.unmaps = 2;
         collector.dma_data.ops.push(OpCompletion {
             epoch: 1,
             token: 7,
@@ -18964,7 +19130,7 @@ mod tests {
         let mut writer = ScriptWriter::new();
         assert!(writer.create(&path, 1 << 20).ok);
         collector.resolve_emit_dma(&mut writer);
-        assert_eq!(collector.persisted_map, 4, "the DMA record is written");
+        assert_eq!(collector.stored.maps, 4, "the DMA record is written");
         assert_eq!(collector.persisted_dma_map_ok, 1);
         let session = collector.assemble().expect("assemble");
         let said = &session.cap_mapping_lifecycle.reason;
@@ -20357,7 +20523,7 @@ mod tests {
         collector.end_ns = 200;
         collector.session_id = "cap-100-4242".to_string();
         collector.recorded_at = utc_text(1_798_171_800);
-        collector.persisted_attempt = 5;
+        collector.stored.attempts = 5;
         collector.has_stop_evidence = true;
         collector.stop_evidence.outcome = "complete".to_string();
         // Precondition: the installed stop assembles a settled
