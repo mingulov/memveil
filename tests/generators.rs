@@ -51,8 +51,6 @@ const FROZEN_FLAGS: [(&str, &[&str]); 6] = [
             "--max-events-bytes",
             "--observe-after-ms",
             "--output",
-            "--profile",
-            "--profiles-dir",
             "--strict",
             "-h",
         ],
@@ -101,8 +99,6 @@ const FROZEN_FLAGS: [(&str, &[&str]); 6] = [
             "--max-session-bytes",
             "--no-wait",
             "--output",
-            "--profile",
-            "--profiles-dir",
             "--refresh-range",
             "--strict",
             "-h",
@@ -110,15 +106,7 @@ const FROZEN_FLAGS: [(&str, &[&str]); 6] = [
     ),
     (
         "doctor",
-        &[
-            "--capability",
-            "--help",
-            "--json",
-            "--load-check",
-            "--profile",
-            "--profiles-dir",
-            "-h",
-        ],
+        &["--capability", "--help", "--json", "--load-check", "-h"],
     ),
 ];
 const FROZEN_FORMAT_VALUES: [(&str, &[&str]); 3] = [

@@ -74,7 +74,7 @@ may have bugs. These limits apply to every result:
 
 ## Capabilities by mode
 
-Each source has its own conditions. "Experimental" and "candidate" sources were
+Each source has its own conditions. "Experimental" sources were
 tested less than the shared total. A source that cannot be used says why, and a
 source that was not fully seen reads `partial`.
 
@@ -86,8 +86,8 @@ source that was not fully seen reads `partial`.
 | Shared and copy counts (`census`) | `record --capability census`: the byte counts of the bounce pool, and a walk of the direct map at the start and the end (needs BPF, a readable kallsyms and 4- or 5-level paging; each part degrades by itself). When the same recording also has `attempt-trace`, `mapping-lifecycle` or `copy-actual`, it adds their counts. Alone it hooks nothing and records no attempts | Point samples: they never prove that something was absent during the recording. Unknown classes are left out, never zero. |
 | Mappable memory (`mapping-inventory`) | `record --capability mapping-inventory`: one record for each MMIO or DAX entry of `/proc/iomem` whose label matches a kernel keyword, and PCI and DAX counts. No hook and no BTF | Labels that match no keyword are out of scope and not counted. A scan never proves that something was absent |
 | Ways out of the guest (`exposure-context`) | `record --capability exposure-context`: swap, dump, hibernation and module settings at the start, once a second and at the end, without hooks and without BTF. One reading at the start also lists mounted filesystems and swap areas with their dm-crypt state, without mount paths | A read that is denied stays unknown. Network channels, NICs and devices have no source and show as gaps. Missed ticks show as gaps |
-| Object lifetimes (experimental) | `record --capability object-lifetimes`: the life of each shared range. On SEV-SNP the running kernel is checked. TDX and Hyper-V need a named profile; ordinary guests refuse | A join that is ambiguous stays unlinked. Not tested on TDX or Hyper-V |
-| DMA paths (candidate) | `record --capability dma-paths`: one line for each virtio queue seen, and a record for each map and allocation. Where the kernel has `dma_map_phys` and `dma_unmap_phys`, direct driver calls count too. Needs virtio built into the kernel; where virtio is a module, `--profile linux-x86-64-dma-page-coherent` records the page mappings and coherent allocations of drivers without virtio queues and scatter/gather lists. Cannot be combined with `object-lifetimes` | DMA functions without a hook (such as `dma_map_sgtable` and `dma_iova_link`) are named by `doctor` and in the capture, and the source is then `partial`. At most 65,536 records are kept; past that the map and unmap records are an even sample, and every number computed from them says `sample: 65536 of N records` and is a lower bound. Exact totals exist only where the recording has them: the kernel's count of map and allocation results, in the line `DMA calls:`. It is missing when the kernel skipped a probe on a busy guest. A scatter/gather size is the sum of the whole list, up to 2,560 entries, or unknown. Tested on ordinary guests only |
+| Object lifetimes (experimental) | `record --capability object-lifetimes`: the life of each shared range. Needs a guest identified as SEV-SNP or TDX, also on Hyper-V; others refuse | A join that is ambiguous stays unlinked. This was not tested on TDX or on Hyper-V |
+| DMA paths (experimental) | `record --capability dma-paths`: one line for each virtio queue seen, and a record for each map and allocation. Where the kernel has `dma_map_phys` and `dma_unmap_phys`, direct driver calls count too. Needs virtio built into the kernel; where virtio is a module, it refuses. Cannot be combined with `object-lifetimes` | DMA functions without a hook (such as `dma_map_sgtable` and `dma_iova_link`) are named by `doctor` and in the capture, and the source is then `partial`. At most 65,536 records are kept; past that the map and unmap records are an even sample, and every number computed from them says `sample: 65536 of N records` and is a lower bound. Exact totals exist only where the recording has them: the kernel's count of map and allocation results, in the line `DMA calls:`. It is missing when the kernel skipped a probe on a busy guest. A scatter/gather size is the sum of the whole list, up to 2,560 entries, or unknown. Tested on ordinary guests only |
 | Shared memory and who shared it | `memveil shared`, or `record --capability census,object-lifetimes`, on an SEV-SNP guest that is not on Hyper-V. See [what the host can read](shared.md) | The guest's own page tables and calls, not the host's view |
 | Activity over time | `activity`, from a saved capture | `--pool-windows` shows copies between pool samples without saying which device or pool |
 | Summary while recording | `top --output DIR` records like `record` and prints summaries; `top DIR` replays a finished capture | A printed summary is provisional until the run ends |
@@ -177,15 +177,14 @@ What such a guest can record:
 
 - Attempts, lifecycle and copies, as on any Hyper-V guest.
 - Exposure sources, among them egress context and mapping inventory, under the
-  platform label `hyper-v`; their conditions and grades are the ones of an
+  platform label `hyper-v`; their conditions are the ones of an
   ordinary guest. Swap page counts are recorded on ordinary guests only. The
   census reads the page-table encryption mark, which a guest behind a paravisor
   may not use, so a count of zero marked pages there does not mean shared
   memory. With an unknown isolation type these sources refuse.
-- Not object lifetimes: they need a
-  guest type the kernel shows. The stated paravisor does not satisfy a profile
-  that requires one. The conversion functions they watch may also do nothing
-  behind a paravisor.
+- Object lifetimes only where the guest is identified as SEV-SNP or TDX. They are
+  then accepted on Hyper-V, but this was not tested on Hyper-V. The conversion
+  functions they watch may do nothing behind a paravisor.
 - MemVeil gives no total of the memory the host can read there; the assessment
   says `platform-not-supported`.
 
@@ -197,7 +196,7 @@ guest.
 
 Metric confidence is independent of measurement, coverage and loss. `high`
 means directly observed without platform interpretation; `medium` means
-interpreted through a profile; `proxy` means an ordinary-guest
+interpreted through a layout or signature that was checked on the running kernel; `proxy` means an ordinary-guest
 stand-in for an exposure question. These are evidence classes, never
 calibrated probabilities. High confidence cannot repair incomplete evidence
 or prove whole-guest confidentiality.
@@ -213,10 +212,10 @@ channels.
 
 The attempt count reads the `swiotlb_bounced` tracepoint. Its field
 `common_type` must be an `unsigned short` at offset 0. The fields `dev_name`,
-`size` and `force` may sit at another offset than the profile says: MemVeil
+`size` and `force` may sit at any offset: MemVeil
 reads it from the running kernel. A field that is missing, has another type or
 size, overlaps another one or ends past the first 128 bytes refuses, with the
-reason. See [how live checks decide](profiles.md#how-live-checks-decide).
+reason.
 
 ## Requirements
 
@@ -224,7 +223,7 @@ A source with hooks needs all of the list below on the machine that records.
 `census`, `mapping-inventory` and `exposure-context` attach no hook; they need
 their input files and a usable clock. The page-table walk of `census` also needs
 BPF (run it as root) and a readable kallsyms. Reading a recording needs neither
-tracefs nor a profile. `memveil doctor --load-check` also loads the programs;
+tracefs nor BTF. `memveil doctor --load-check` also loads the programs;
 plain `doctor` does not.
 
 - Kernel BTF, for every source with hooks but `attempt-trace`: built with
@@ -325,29 +324,33 @@ preflight notes.
   a lower bound` (see [lifecycle hooks](lifecycle-hooks.md)).
 - An event file that ends in blank space or in an unfinished line is refused.
 
-## Profiles and downloads
+## What the running kernel decides
 
-- A profile lists the hooks a recording uses. The kernel release never decides:
-  before every recording MemVeil checks the running kernel (BTF signatures,
-  tracepoint format, whether each function can be traced) and refuses when a
-  time namespace offsets the clock or cannot be judged. A kernel without time
-  namespaces records. The shipped profiles record no hashes, so a recording has
-  the grade `candidate`: the hooks passed the checks, which does not show that
-  the kernel kept their meaning. See [profiles](profiles.md).
-- When no listed profile passes, attempts are still recorded, with the grade
-  `partial`. A profile named with `--profile` that fails its binding refuses.
-  Other sources must pass their own checks.
+- The kernel release never decides. The hooks, signatures and structure fields of
+  each source are fixed in the program, and before every recording MemVeil looks
+  for them in the running kernel: the tracepoint has the expected fields, each
+  function exists, can be traced and has the signature in the kernel's BTF, and
+  BTF describes the structures that the programs read. A changed type or
+  size, a missing field or another signature refuses, and the message names it.
+- Nothing is stored between runs, so a kernel upgrade needs no extra step.
+- `sudo memveil doctor` shows the result for each source, the reason for a refusal
+  and a fix when there is one. Without root most checks are `unknown`.
+- A recording names the hooks that it used, and says `checked on this running
+  kernel`. That does not show that the kernel kept their meaning.
+- A time namespace that offsets the clock, or that cannot be judged, refuses. A
+  kernel without time namespaces records.
+- Every requested source must pass. None is left out silently, also not when only
+  one of them does not fit.
+
+## Downloads
+
 - Every download carries the same static program, built for the x86-64
   baseline: any 64-bit x86 CPU, no host libc and no dynamic loader. Each release
   is installed and run on Debian 13, Ubuntu 22.04 and 26.04, Fedora 45, and
   AlmaLinux 9 and 10 before it is published. Those checks replay a capture; they
   load no BPF and test no kernel and no confidential guest.
-- Profiles come from `--profiles-dir`, else from the package the program is in
-  (`<root>/bin/memveil` reads `<root>/profiles`), else from inside the program,
-  never from the current directory (see
-  [profiles](profiles.md#where-profiles-come-from)). The BPF programs are inside
-  the binary, so plain `sudo` works without any setup. No option loads another
-  program file.
+- The BPF programs are inside the binary, so plain `sudo` works without any setup.
+  No option loads another program file.
 
 ## Kernel generations
 
@@ -411,7 +414,7 @@ were counted, not traced, and 7.3 was not traced.
 | doctor | none (passive)                             | exit 3 with per-hook reasons          |
 | report | read access to the capture directory       | exit 2 on invalid input               |
 | top    | replay: read access to the capture directory; live: root like `record` | replay: exit 2 on invalid input; live: exit 3 on refusal |
-| record | root: BPF load plus tracefs                | exit 3 naming profile/privilege       |
+| record | root: BPF load plus tracefs                | exit 3 naming the hook/privilege     |
 
 Captures are created mode 0600 (session, events) inside a mode
 0700 directory. A capture recorded under `sudo` is handed
@@ -494,8 +497,7 @@ diagnostic.
 ## Unsupported (explicitly out of scope)
 
 Kernels whose live checks refuse; the state of single memory regions;
-shared totals on TDX and Hyper-V; any attestation verdict; runs beside other observers; fleets with
-several profiles. What `doctor` says is an observation, not a decision about
+shared totals on TDX and Hyper-V; any attestation verdict; runs beside other observers. What `doctor` says is an observation, not a decision about
 what the host can read. The capability table above is the support statement;
 finding sustained pressure on the bounce pool is not part of it.
 
@@ -504,6 +506,6 @@ the recording. Pool pressure and the findings
 are worked out from captures that carry the matching events. A row without its
 source stays null with a reason, never zero.
 
-Text reports show the recorded kernel release, the profile decision, the scope
+Text reports show the recorded kernel release, the check of the hooks, the scope
 and the exact length of the window. A value that is missing or conflicts says
 so. These are what the capture says, not a check of the machine that reads it.

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Extract profile layouts from object CO-RE relocations.
+"""Print the kernel layouts that a probe object reads.
 
 Reads each --object CAP=PATH ELF's .BTF and .BTF.ext (core_relo
 subsection, version 1), resolves every record's access string
@@ -11,11 +11,11 @@ become target type items, and enum-value records become target
 enumerator items. Bitfield shift records refuse; TYPE_ID records
 are ignored with a note.
 
-Actions: --print writes the array to stdout; --write PROFILE
-replaces its layouts; --check PROFILE fails when its layouts differ. --unrelocated adds a
-stderr list of named local structs no record targets.
+The array goes to stdout; the layouts of src/platform/hooks.rs are written
+from it. --unrelocated adds a stderr list of named local structs no record
+targets.
 
-Exit 0 ok, 1 mismatch or unsupported record, 2 usage or
+Exit 0 ok, 1 unsupported record, 2 usage or
 unreadable input.
 """
 import argparse
@@ -568,22 +568,6 @@ def _extract_cap(path, cap):
     return (items, worker.notes, sorted(unrelocated))
 
 
-def _canon(item):
-    return json.dumps(item, sort_keys=True)
-
-
-def _load_profile(path):
-    try:
-        doc = json.loads(Path(path).read_text(encoding="utf-8"))
-    except (OSError, ValueError) as exc:
-        raise InputError(
-            "unreadable profile %s: %s" % (path, exc))
-    if not isinstance(doc, dict):
-        raise InputError(
-            "unreadable profile %s: not an object" % path)
-    return doc
-
-
 def _parse_objects(specs):
     objects = []
     for spec in specs:
@@ -603,11 +587,6 @@ def main(argv):
     parser.add_argument("--object", dest="objects", action="append",
                         default=[],
                         help="CAP=PATH object to extract")
-    action = parser.add_mutually_exclusive_group(required=True)
-    action.add_argument("--print", dest="do_print",
-                        action="store_true")
-    action.add_argument("--write", metavar="PROFILE", default=None)
-    action.add_argument("--check", metavar="PROFILE", default=None)
     parser.add_argument("--unrelocated", action="store_true")
     args = parser.parse_args(argv[1:])
     if not args.objects:
@@ -651,59 +630,7 @@ def main(argv):
         sys.stderr.write("emit-core-layouts: %s\n" % exc)
         return 2
     items = [merged[key] for key in sorted(merged)]
-    if args.do_print:
-        sys.stdout.write(json.dumps(items, indent=2) + "\n")
-    elif args.write is not None:
-        try:
-            doc = _load_profile(args.write)
-        except InputError as exc:
-            sys.stderr.write("emit-core-layouts: %s\n" % exc)
-            return 2
-        if doc.get("schema_version") != "0.1.3":
-            sys.stderr.write(
-                "not a 0.1.3 profile: %s\n" % args.write)
-            return 2
-        doc["layouts"] = items
-        try:
-            Path(args.write).write_text(
-                json.dumps(doc, indent=2) + "\n", encoding="utf-8")
-        except OSError as exc:
-            sys.stderr.write(
-                "unreadable profile %s: %s\n" % (args.write, exc))
-            return 2
-    else:
-        try:
-            doc = _load_profile(args.check)
-        except InputError as exc:
-            sys.stderr.write("emit-core-layouts: %s\n" % exc)
-            return 2
-        if doc.get("schema_version") != "0.1.3":
-            sys.stderr.write(
-                "not a 0.1.3 profile: %s\n" % args.check)
-            return 1
-        layouts = doc.get("layouts", [])
-        if not isinstance(layouts, list):
-            sys.stderr.write(
-                "unreadable profile %s: layouts is not an array\n"
-                % args.check)
-            return 2
-        for item in layouts:
-            if not isinstance(item, dict):
-                sys.stderr.write(
-                    "unreadable profile %s: layout is not an object\n"
-                    % args.check)
-                return 2
-        have = set(_canon(item) for item in items)
-        want = set(_canon(item) for item in layouts)
-        failed = False
-        for canon in sorted(have - want):
-            sys.stderr.write("missing: %s\n" % canon)
-            failed = True
-        for canon in sorted(want - have):
-            sys.stderr.write("extra: %s\n" % canon)
-            failed = True
-        if failed:
-            return 1
+    sys.stdout.write(json.dumps(items, indent=2) + "\n")
     for note in notes:
         sys.stderr.write("%s\n" % note)
     if args.unrelocated:

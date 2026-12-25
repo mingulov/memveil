@@ -16,7 +16,7 @@ ROOT = os.path.dirname(os.path.dirname(
 # Cargo.toml [package] version is the truth, and every
 # pattern must match at least once, so a reworded copy
 # fails loudly instead of escaping the gate. Format
-# versions (session/event/report/profile/doctor),
+# versions (session/event/report/doctor),
 # history (CHANGELOG, older %changelog entries, recorded
 # captures), and the internal 0.0.0 crate versions are
 # separate namespaces and are not copies.

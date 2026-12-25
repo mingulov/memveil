@@ -106,7 +106,7 @@ fn main() {
         std::process::exit(2);
     }
     // Below admission by construction: the config is built
-    // from flags alone, with no profiles, no guest checks,
+    // from flags alone, with no kernel checks, no guest checks,
     // and no record paths involved.
     let mut cfg = CollectorConfig::default();
     for loader in &loaders {

@@ -525,7 +525,7 @@
         "hooks"
       ],
       "additionalProperties": false,
-      "description": "'verified' means the profile/probe combination passed the product test, not attestation.",
+      "description": "'verified' means the probes of this source passed the product test, not attestation.",
       "properties": {
         "status": {
           "enum": [
@@ -548,22 +548,6 @@
             "minLength": 1,
             "maxLength": 256
           }
-        },
-        "profile_id": {
-          "type": [
-            "string",
-            "null"
-          ],
-          "minLength": 1,
-          "maxLength": 128
-        },
-        "grade": {
-          "enum": [
-            "validated",
-            "candidate",
-            "partial",
-            null
-          ]
         }
       }
     },

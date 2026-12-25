@@ -63,7 +63,7 @@ def test_bad_selections_are_refused(tmp_path, verb, args, code, reasons):
 
 def test_lifecycle_alone_brings_the_attempts(tmp_path):
     done = memveil("record", "--output", tmp_path / "out", "--capability",
-                   "mapping-lifecycle", "--profiles-dir", tmp_path / "none")
+                   "mapping-lifecycle")
     assert done.returncode == 3
     assert "attempt-trace is required" not in done.stderr
 

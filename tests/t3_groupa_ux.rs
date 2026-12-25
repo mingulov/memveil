@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! CLI surface oracles: usage integrity, missing profiles, parser core.
+//! CLI surface oracles: usage integrity, parser core.
 //!
 //! Process-level pins for the T3 group-A batch, through the built
 //! binary only: no VMs, no privileged commands, no admission past
-//! parse (the record legs fail at parse or at the profiles gate, so
+//! parse (the record legs fail at parse, so
 //! they never collect, even as root).
 
 use std::ffi::OsString;
@@ -106,18 +106,6 @@ fn t31_top_raw_live_usage_equals_top_help() {
     assert_eq!(raw.stderr, help.stdout);
 }
 
-// --- T3.2: missing profiles error ---
-
-#[test]
-fn t32_packaged_layout_unchanged() {
-    let out = run(&bin(), &["doctor", "--profiles-dir", "profiles"]);
-    assert!(out.status.code() == Some(0) || out.status.code() == Some(3));
-    assert!(out.stderr.is_empty());
-    let stdout = String::from_utf8_lossy(&out.stdout);
-    assert!(stdout.starts_with("memveil doctor (passive, live evidence)\n"));
-    assert!(!stdout.contains("no profiles found"));
-}
-
 // --- T3.5: parser core ---
 
 const VALID_IDS: &str = "attempt-trace, mapping-lifecycle, copy-actual, census, object-lifetimes, dma-paths, mapping-inventory, exposure-context, all";
@@ -172,16 +160,7 @@ fn t35_record_flag_eq_and_duration_parse() {
 #[test]
 fn t35_capability_invalid_lists_valid_ids() {
     // Both verbs exit 2 and teach the vocabulary.
-    let out = run(
-        &bin(),
-        &[
-            "doctor",
-            "--capability",
-            "bogus",
-            "--profiles-dir",
-            "profiles",
-        ],
-    );
+    let out = run(&bin(), &["doctor", "--capability", "bogus"]);
     assert_eq!(out.status.code(), Some(2));
     assert!(out.stdout.is_empty());
     assert_eq!(
@@ -192,15 +171,7 @@ fn t35_capability_invalid_lists_valid_ids() {
     let cap = dir.join("cap").to_str().expect("utf-8").to_string();
     let out = run(
         &bin(),
-        &[
-            "record",
-            "--profiles-dir",
-            "profiles",
-            "--output",
-            &cap,
-            "--capability",
-            "bogus",
-        ],
+        &["record", "--output", &cap, "--capability", "bogus"],
     );
     assert_eq!(out.status.code(), Some(2));
     assert!(out.stdout.is_empty());
@@ -238,7 +209,7 @@ fn t37_doctor_text_next_and_grouped_remedy() {
     // Live admission decides the exit; the shape rides along: an
     // unavailable doctor ends with exactly one next: line, remedy
     // blocks never repeat, and a ready doctor carries no next:.
-    let out = run(&bin(), &["doctor", "--profiles-dir", "profiles"]);
+    let out = run(&bin(), &["doctor"]);
     assert!(out.status.code() == Some(0) || out.status.code() == Some(3));
     assert!(out.stderr.is_empty());
     let stdout = String::from_utf8_lossy(&out.stdout);
@@ -299,7 +270,7 @@ fn spawn_retries_transient_txtbsy() {
 fn t37_doctor_json_carries_no_text_additions() {
     // The text-only additions (next:, translations, guest note)
     // never leak into the JSON report.
-    let out = run(&bin(), &["doctor", "--json", "--profiles-dir", "profiles"]);
+    let out = run(&bin(), &["doctor", "--json"]);
     assert!(out.status.code() == Some(0) || out.status.code() == Some(3));
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(!stdout.contains("next: "), "{stdout}");

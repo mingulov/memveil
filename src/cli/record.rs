@@ -2,11 +2,11 @@
 //! memveil record: admitted attempt capture, optional channels.
 //!
 //! `run_record` implements `record --duration SEC --max-events-bytes
-//! N --output DIR [--profile ID] [--capability IDS]
-//! [--device NAME] [--strict]` against
+//! N --output DIR [--capability IDS] [--device NAME]
+//! [--strict]` against
 //! the live host. `run_record_with` is the same flow against an
-//! explicit evidence root and profiles directory (plus an
-//! optional literal `--device NAME` attempt selector), so
+//! explicit evidence root (plus an optional
+//! literal `--device NAME` attempt selector), so
 //! tests drive fixtures through the identical code path. Admission and
 //! collection run through the shared collection service; this
 //! module owns only record argument parsing, usage, dispatch, and
@@ -38,9 +38,7 @@ pub fn record_usage() -> String {
     concat!(
         "usage: memveil record --output DIR\n",
         "       [--duration SEC] [--max-events-bytes N] [--observe-after-ms N]\n",
-        "       [--profile ID|PATH]\n",
-        "       [--profiles-dir DIR] [--capability IDS]\n",
-        "       [--device NAME] [--strict]\n",
+        "       [--capability IDS] [--device NAME] [--strict]\n",
         "\n",
         "Capture swiotlb bounce attempts into DIR (needs root): the\n",
         "common case is sudo memveil record --output DIR --duration 10.\n",
@@ -55,26 +53,16 @@ pub fn record_usage() -> String {
         "then close the pipe. Use guest CLOCK_MONOTONIC nanoseconds.\n",
         "The normal duration and size limits still apply. The marker is\n",
         "controller-declared, and follow-up does not prove source coverage.\n",
-        "Without --profile, the first validated profile passing\n",
-        "full identity binding wins, else the first covering\n",
-        "reference profile verifies its interfaces live; an\n",
-        "explicit --profile that fails binding (or the live\n",
-        "check) refuses. Diagnostics go to stderr.\n",
-        "--profile takes a shipped id, else a file. Name a file with a\n",
-        "path: ./my-host.json.\n",
+        "The running kernel decides: each hook is checked in its own\n",
+        "type data before anything attaches. Diagnostics go to stderr.\n",
         "\n",
         "--capability selects extra channels as a comma-separated\n",
         "list without spaces (default: attempt-trace).\n",
         "Only mapping-lifecycle and copy-actual imply attempt-trace.\n",
         "Snapshot channels do not add attempt tracing.\n",
-        "The winning profile must declare each requested\n",
-        "capability supported (or candidate) and either bind\n",
-        "or pass the live check, else the run refuses naming\n",
-        "the capability. census, mapping-inventory and\n",
-        "exposure-context attach no hook and need no declaration.\n",
-        "Extra channels never run partial:\n",
-        "without full narrow binding or a passing live check\n",
-        "the run refuses.\n",
+        "A source whose hooks do not fit this kernel refuses the run\n",
+        "and is named; memveil doctor shows all of them. census,\n",
+        "mapping-inventory and exposure-context attach no hook.\n",
         "\n",
         "--device NAME keeps only the bounce attempts whose\n",
         "observed device name is exactly NAME (a literal\n",
@@ -149,8 +137,6 @@ const RECORD_VALUE_FLAGS: &[&str] = &[
     "--max-events-bytes",
     "--observe-after-ms",
     "--output",
-    "--profile",
-    "--profiles-dir",
     "--capability",
     "--device",
 ];
@@ -221,34 +207,6 @@ pub fn parse_record_args(args: &[String]) -> Result<RecordOptions, CliError> {
                 });
             }
             opts.output = args[i + 1].clone();
-            i += 2;
-        } else if tok == "--profile" {
-            if i + 1 >= args.len() {
-                return Err(CliError {
-                    message: "--profile needs a value".to_string(),
-                });
-            }
-            if args[i + 1].is_empty() {
-                return Err(CliError {
-                    message: "--profile needs a value".to_string(),
-                });
-            }
-            opts.profile = args[i + 1].clone();
-            opts.has_profile = true;
-            i += 2;
-        } else if tok == "--profiles-dir" {
-            if i + 1 >= args.len() {
-                return Err(CliError {
-                    message: "--profiles-dir needs a value".to_string(),
-                });
-            }
-            if args[i + 1].is_empty() {
-                return Err(CliError {
-                    message: "--profiles-dir needs a value".to_string(),
-                });
-            }
-            opts.profiles_dir = args[i + 1].clone();
-            opts.has_profiles_dir = true;
             i += 2;
         } else if tok == "--capability" {
             // A repeated flag refuses instead of silently
@@ -434,28 +392,11 @@ mod tests {
         let opts = parse_record_args(&base(&[])).expect("base parses");
         assert_eq!(opts.output, "out");
         assert_eq!(opts.capabilities, "");
-        assert_eq!(opts.profiles_dir, "");
-        assert!(!opts.has_profiles_dir);
         assert_eq!(opts.duration_s, 60);
         assert_eq!(opts.max_events_bytes, 1073741824);
-        assert!(!opts.has_profile);
         assert_eq!(opts.device, "");
         assert!(!opts.has_device);
         assert!(!opts.strict);
-    }
-
-    #[test]
-    fn record_args_profiles_dir() {
-        let opts =
-            parse_record_args(&base(&["--profiles-dir", "qd"])).expect("profiles dir parses");
-        assert_eq!(opts.profiles_dir, "qd");
-        assert!(opts.has_profiles_dir);
-        let err = parse_record_args(&base(&["--profiles-dir", ""]))
-            .expect_err("empty profiles dir rejects");
-        assert_eq!(err.message, "--profiles-dir needs a value");
-        let err = parse_record_args(&args(&["--output", "o", "--profiles-dir"]))
-            .expect_err("missing value rejects");
-        assert_eq!(err.message, "--profiles-dir needs a value");
     }
 
     #[test]
@@ -474,23 +415,13 @@ mod tests {
     }
 
     #[test]
-    fn record_args_profile() {
-        let opts = parse_record_args(&base(&[
-            "--profile",
-            "prof",
-            "--duration",
-            "3600",
-            "--strict",
-        ]))
-        .expect("profile parses");
-        assert_eq!(opts.profile, "prof");
-        assert!(opts.has_profile);
+    fn record_args_duration_and_strict() {
+        let opts =
+            parse_record_args(&base(&["--duration", "3600", "--strict"])).expect("options parse");
         assert_eq!(opts.duration_s, 3600);
         assert!(opts.strict);
-        for flag in ["--profile", "--output"] {
-            let err = parse_record_args(&base(&[flag, ""])).expect_err("empty rejects");
-            assert_eq!(err.message, format!("{flag} needs a value"));
-        }
+        let err = parse_record_args(&base(&["--output", ""])).expect_err("empty rejects");
+        assert_eq!(err.message, "--output needs a value");
     }
 
     #[test]
@@ -563,8 +494,6 @@ mod tests {
             "--output=/tmp/cap-eq",
             "--duration=10s",
             "--max-events-bytes=131072",
-            "--profile=prof",
-            "--profiles-dir=qd",
             "--capability=attempt-trace,mapping-lifecycle",
             "--device=eth0",
             "--strict",
@@ -573,10 +502,6 @@ mod tests {
         assert_eq!(opts.output, "/tmp/cap-eq");
         assert_eq!(opts.duration_s, 10);
         assert_eq!(opts.max_events_bytes, 131072);
-        assert_eq!(opts.profile, "prof");
-        assert!(opts.has_profile);
-        assert_eq!(opts.profiles_dir, "qd");
-        assert!(opts.has_profiles_dir);
         assert_eq!(opts.capabilities, "attempt-trace,mapping-lifecycle");
         assert_eq!(opts.device, "eth0");
         assert!(opts.has_device);

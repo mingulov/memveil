@@ -234,7 +234,6 @@ mod fact_sizing_tests {
             ts_ns: u64::MAX,
             seq: u64::MAX,
             session_id: "s".repeat(90),
-            source_profile_id: "p".repeat(64),
             ..Default::default()
         };
         let base = encode_event_line(&make()).unwrap().len();
@@ -499,10 +498,7 @@ fn put_data(buf: &mut Vec<u8>, ev: &Event) -> Result<(), EncodeError> {
         if n.has_scope_device {
             buf.extend_from_slice(b"\"device_id\":");
             put_str(buf, &n.scope_device_id)?;
-            buf.push(b',');
         }
-        buf.extend_from_slice(b"\"profile_id\":");
-        put_str(buf, &n.scope_profile_id)?;
         buf.extend_from_slice(b"},\"value\":");
         put_qu64(buf, n.value);
         buf.extend_from_slice(b",\"unit\":");
@@ -538,8 +534,6 @@ fn put_event(buf: &mut Vec<u8>, ev: &Event) -> Result<(), EncodeError> {
     put_str(buf, &ev.source_hook)?;
     buf.extend_from_slice(b",\"backend\":");
     put_str(buf, &ev.source_backend)?;
-    buf.extend_from_slice(b",\"profile_id\":");
-    put_str(buf, &ev.source_profile_id)?;
     buf.extend_from_slice(b",\"measurement\":");
     put_str(buf, &ev.source_measurement)?;
     buf.extend_from_slice(b",\"correlation\":");
@@ -582,16 +576,6 @@ fn put_capability(buf: &mut Vec<u8>, cap: &Capability) -> Result<(), EncodeError
         put_str(buf, hook)?;
     }
     buf.extend_from_slice(b"]");
-    if cap.has_profile_id {
-        buf.push(b',');
-        put_key(buf, "profile_id")?;
-        put_str(buf, &cap.profile_id)?;
-    }
-    if cap.has_grade {
-        buf.push(b',');
-        put_key(buf, "grade")?;
-        put_str(buf, &cap.grade)?;
-    }
     buf.push(b'}');
     Ok(())
 }
@@ -755,7 +739,11 @@ fn put_canonical_quality(buf: &mut Vec<u8>, quality: &Quality) -> Result<(), Enc
     Ok(())
 }
 
-fn put_canonical_source(buf: &mut Vec<u8>, source: &CoverageSource) -> Result<(), EncodeError> {
+fn put_canonical_source(
+    buf: &mut Vec<u8>,
+    source: &CoverageSource,
+    old_id: Option<&String>,
+) -> Result<(), EncodeError> {
     buf.push(b'{');
     put_key(buf, "source_id")?;
     put_str(buf, &source.source_id)?;
@@ -763,9 +751,12 @@ fn put_canonical_source(buf: &mut Vec<u8>, source: &CoverageSource) -> Result<()
     put_key(buf, "capability")?;
     put_str(buf, &source.capability)?;
     buf.push(b',');
-    put_key(buf, "profile_id")?;
-    put_str(buf, &source.profile_id)?;
-    buf.push(b',');
+    // Goes when the example recordings are made again.
+    if let Some(id) = old_id {
+        put_key(buf, "profile_id")?;
+        put_str(buf, id)?;
+        buf.push(b',');
+    }
     put_key(buf, "subject_id")?;
     put_str(buf, &source.subject_id)?;
     buf.push(b',');
@@ -851,10 +842,6 @@ fn put_canonical_sample(buf: &mut Vec<u8>, sample: &BaselineSample) -> Result<()
     put_canonical_quality(buf, &sample.quality)?;
     buf.push(b'}');
     Ok(())
-}
-
-fn put_canonical_cap_profile(buf: &mut Vec<u8>, cap: &Capability) -> Result<(), EncodeError> {
-    put_opt_str(buf, cap.has_profile_id, &cap.profile_id)
 }
 
 /// One exposure object in commitment form.
@@ -945,8 +932,7 @@ pub fn canonical_commitment(session: &Session) -> Result<String, EncodeError> {
 /// Canonical commitment bytes for one session (version 3).
 ///
 /// Fixed key order, no whitespace, u64 as quoted canonical
-/// decimals: finalization, terminal settlement, the eight
-/// capability profile bindings, the coverage rows and baseline
+/// decimals: finalization, terminal settlement, the coverage rows and baseline
 /// samples (explicit empty arrays without an exposure block),
 /// window bounds and the event digest, then the session detail
 /// channel body, the baseline cut (explicit null when absent),
@@ -1066,6 +1052,34 @@ fn put_workload_boundary(
     Ok(())
 }
 
+/// The ids that the seal of an older recording covers, null where one has none.
+/// Goes when the example recordings are made again.
+fn put_old_cap_ids(buf: &mut Vec<u8>, ids: &[(String, String)]) -> Result<(), EncodeError> {
+    buf.extend_from_slice(b",\"caps\":[");
+    for (i, name) in [
+        "bounce_attempts",
+        "mapping_lifecycle",
+        "copy_bytes",
+        "sync_requests",
+        "conversion_results",
+        "pool_stats",
+    ]
+    .iter()
+    .enumerate()
+    {
+        if i > 0 {
+            buf.push(b',');
+        }
+        let id = ids
+            .iter()
+            .find(|(at, _)| at.strip_prefix("capabilities.") == Some(name))
+            .map(|(_, id)| id.as_str());
+        put_opt_str(buf, id.is_some(), id.unwrap_or_default())?;
+    }
+    buf.push(b']');
+    Ok(())
+}
+
 /// The commitment field sequence, shared by both
 /// canonical versions: everything after the version tag
 /// through the `"events"` value.
@@ -1080,27 +1094,21 @@ fn put_commitment_fields(buf: &mut Vec<u8>, session: &Session) -> Result<(), Enc
     put_bool(buf, session.stop.quiescence_observed);
     buf.extend_from_slice(b"},\"terminal\":");
     put_canonical_terminal(buf, &session.q_terminal)?;
-    buf.extend_from_slice(b",\"caps\":[");
-    let caps = [
-        &session.cap_bounce_attempts,
-        &session.cap_mapping_lifecycle,
-        &session.cap_copy_bytes,
-        &session.cap_sync_requests,
-        &session.cap_conversion_results,
-        &session.cap_pool_stats,
-    ];
-    for (i, cap) in caps.iter().enumerate() {
-        if i > 0 {
-            buf.push(b',');
-        }
-        put_canonical_cap_profile(buf, cap)?;
+    // Goes when the example recordings are made again.
+    if !session.old_ids.is_empty() {
+        put_old_cap_ids(buf, &session.old_ids)?;
     }
-    buf.extend_from_slice(b"],\"sources\":[");
+    let mut old_sources = session
+        .old_ids
+        .iter()
+        .filter(|(at, _)| at == "exposure.sources")
+        .map(|(_, id)| id);
+    buf.extend_from_slice(b",\"sources\":[");
     for (i, source) in session.exposure.sources.iter().enumerate() {
         if i > 0 {
             buf.push(b',');
         }
-        put_canonical_source(buf, source)?;
+        put_canonical_source(buf, source, old_sources.next())?;
     }
     buf.extend_from_slice(b"],\"samples\":[");
     for (i, sample) in session.exposure.samples.iter().enumerate() {
@@ -1228,9 +1236,6 @@ fn put_coverage_source(buf: &mut Vec<u8>, source: &CoverageSource) -> Result<(),
     buf.push(b',');
     put_key(buf, "capability")?;
     put_str(buf, &source.capability)?;
-    buf.push(b',');
-    put_key(buf, "profile_id")?;
-    put_str(buf, &source.profile_id)?;
     buf.push(b',');
     put_key(buf, "subject_id")?;
     put_str(buf, &source.subject_id)?;
@@ -1882,7 +1887,6 @@ mod tests {
             ts_ns: 123,
             source_hook: "h".to_string(),
             source_backend: "tracepoint".to_string(),
-            source_profile_id: "p".to_string(),
             source_measurement: "observed".to_string(),
             source_correlation: "direct".to_string(),
             ..Event::default()
@@ -1949,7 +1953,7 @@ mod tests {
                 "{\"schema_version\":\"0.1.2\",\"session_id\":\"s1\",",
                 "\"seq\":\"7\",\"ts_ns\":\"123\",\"kind\":\"bounce_attempt\",",
                 "\"source\":{\"hook\":\"h\",\"backend\":\"tracepoint\",",
-                "\"profile_id\":\"p\",\"measurement\":\"observed\",",
+                "\"measurement\":\"observed\",",
                 "\"correlation\":\"direct\"},\"data\":{\"device_id\":",
                 "\"d000001\",\"requested_bytes\":\"1500\",\"forced\":true,",
                 "\"operation_id\":\"op7\"}}",
@@ -1976,7 +1980,7 @@ mod tests {
                 "{\"schema_version\":\"0.1.2\",\"session_id\":\"s1\",",
                 "\"seq\":\"7\",\"ts_ns\":\"123\",\"kind\":\"gap\",",
                 "\"source\":{\"hook\":\"h\",\"backend\":\"tracepoint\",",
-                "\"profile_id\":\"p\",\"measurement\":\"observed\",",
+                "\"measurement\":\"observed\",",
                 "\"correlation\":\"direct\"},\"data\":{\"channel\":\"detail\",",
                 "\"lost_count\":null,\"reason\":\"why\",",
                 "\"window_start_ns\":\"1\",\"window_end_ns\":\"2\"}}",
@@ -1995,7 +1999,6 @@ mod tests {
             kind: "map_result".to_string(),
             source_hook: "fexit:swiotlb_tbl_map_single".to_string(),
             source_backend: "tracing".to_string(),
-            source_profile_id: "linux-x86_64-7.0.0-34-generic".to_string(),
             source_measurement: "observed".to_string(),
             source_correlation: "direct".to_string(),
             ..Event::default()
@@ -2017,7 +2020,7 @@ mod tests {
                 "\"cap-31673397184-520\",\"seq\":\"2\",\"ts_ns\":",
                 "\"31868671010\",\"kind\":\"map_result\",\"source\":",
                 "{\"hook\":\"fexit:swiotlb_tbl_map_single\",\"backend\":",
-                "\"tracing\",\"profile_id\":\"linux-x86_64-7.0.0-34-generic\",",
+                "\"tracing\",",
                 "\"measurement\":\"observed\",\"correlation\":\"direct\"},",
                 "\"data\":{\"operation_id\":\"lc-0\",\"success\":true,",
                 "\"mapping_id\":\"gen-1\",\"return_code\":null,",
@@ -2035,15 +2038,14 @@ mod tests {
         ev.kind = "counter_snapshot".to_string();
         ev.snapshot.counter_id = "swiotlb.bounce_attempts".to_string();
         ev.snapshot.epoch = 0;
-        ev.snapshot.scope_profile_id = "p".to_string();
         ev.snapshot.value = 9;
         ev.snapshot.unit = "count".to_string();
         let global = encode_event(&ev).unwrap();
-        assert!(global.contains("\"scope\":{\"profile_id\":\"p\"}"));
+        assert!(global.contains("\"scope\":{}"));
         ev.snapshot.has_scope_device = true;
         ev.snapshot.scope_device_id = "d000001".to_string();
         let scoped = encode_event(&ev).unwrap();
-        assert!(scoped.contains("\"scope\":{\"device_id\":\"d000001\",\"profile_id\":\"p\"}"));
+        assert!(scoped.contains("\"scope\":{\"device_id\":\"d000001\"}"));
         let back = parse_event(scoped.as_bytes()).unwrap();
         assert!(back.snapshot.has_scope_device);
         assert_eq!(back.snapshot.value, 9);
@@ -2520,32 +2522,6 @@ mod tests {
     }
 
     #[test]
-    fn session_capability_grade_roundtrip() {
-        let mut s = base_session();
-        s.cap_bounce_attempts.has_grade = true;
-        s.cap_bounce_attempts.grade = "candidate".to_string();
-        let text = encode_session(&s).unwrap();
-        assert!(text.contains("\"grade\":\"candidate\""));
-        let back = parse_session(text.as_bytes()).unwrap();
-        assert!(back.cap_bounce_attempts.has_grade);
-        assert_eq!(back.cap_bounce_attempts.grade, "candidate");
-        assert!(!back.cap_mapping_lifecycle.has_grade);
-        assert_eq!(encode_session(&back).unwrap(), text);
-    }
-
-    #[test]
-    fn session_capability_grade_bad_enum() {
-        // The encoder does not duplicate enum checks; the bad grade
-        // must fail the reparse instead.
-        let mut s = base_session();
-        s.cap_bounce_attempts.has_grade = true;
-        s.cap_bounce_attempts.grade = "attested".to_string();
-        let text = encode_session(&s).unwrap();
-        let err = parse_session(text.as_bytes()).unwrap_err();
-        assert!(err.to_string().contains("grade"));
-    }
-
-    #[test]
     fn session_key_order_is_fixed() {
         let mut s = base_session();
         s.has_boot_id = true;
@@ -2860,7 +2836,6 @@ mod tests {
         ref_jobj(vec![
             ref_member("hook", ref_quote(&ev.source_hook)),
             ref_member("backend", ref_quote(&ev.source_backend)),
-            ref_member("profile_id", ref_quote(&ev.source_profile_id)),
             ref_member("measurement", ref_quote(&ev.source_measurement)),
             ref_member("correlation", ref_quote(&ev.source_correlation)),
         ])
@@ -2994,7 +2969,6 @@ mod tests {
             if n.has_scope_device {
                 scope.push(ref_member("device_id", ref_quote(&n.scope_device_id)));
             }
-            scope.push(ref_member("profile_id", ref_quote(&n.scope_profile_id)));
             vec![
                 ref_member("counter_id", ref_quote(&n.counter_id)),
                 ref_member("epoch", ref_ju64(n.epoch)),
@@ -3175,7 +3149,6 @@ mod tests {
             kind: kind.to_string(),
             source_hook: p.s(),
             source_backend: p.s(),
-            source_profile_id: p.s(),
             source_measurement: p.s(),
             source_correlation: p.s(),
             ..Event::default()
@@ -3237,7 +3210,6 @@ mod tests {
         ev.snapshot.epoch = p.u();
         ev.snapshot.has_scope_device = bit(mask, 0);
         ev.snapshot.scope_device_id = p.s();
-        ev.snapshot.scope_profile_id = p.s();
         ev.snapshot.value = p.u();
         ev.snapshot.unit = p.s();
         ev
@@ -3416,7 +3388,8 @@ mod tests {
     }
 
     fn roundtrip_session(data: &[u8]) -> Result<(), String> {
-        let first = parse_session(data).map_err(|e| e.to_string())?;
+        let mut first = parse_session(data).map_err(|e| e.to_string())?;
+        first.old_ids.clear();
         let text = encode_session(&first).map_err(|e| e.to_string())?;
         let second = parse_session(text.as_bytes()).map_err(|e| e.to_string())?;
         if first != second {

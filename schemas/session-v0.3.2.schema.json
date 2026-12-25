@@ -568,7 +568,7 @@
         "hooks"
       ],
       "additionalProperties": false,
-      "description": "'verified' means the profile/probe combination passed the product test, not attestation.",
+      "description": "'verified' means the probes of this source passed the product test, not attestation.",
       "properties": {
         "status": {
           "enum": [
@@ -591,22 +591,6 @@
             "minLength": 1,
             "maxLength": 256
           }
-        },
-        "profile_id": {
-          "type": [
-            "string",
-            "null"
-          ],
-          "minLength": 1,
-          "maxLength": 128
-        },
-        "grade": {
-          "enum": [
-            "validated",
-            "candidate",
-            "partial",
-            null
-          ]
         }
       }
     },
@@ -917,7 +901,6 @@
       "required": [
         "source_id",
         "capability",
-        "profile_id",
         "subject_id",
         "platform_cell",
         "address_namespace",
@@ -948,9 +931,6 @@
             "mapping-inventory",
             "exposure-context"
           ]
-        },
-        "profile_id": {
-          "$ref": "#/$defs/opaque_id"
         },
         "subject_id": {
           "enum": [

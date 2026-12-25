@@ -299,15 +299,14 @@ mod tests {
     }
 
     #[test]
-    fn swap_timeline_requires_observed_direct_profile_matched_snapshot_envelopes() {
+    fn swap_timeline_requires_observed_direct_snapshot_envelopes() {
         use crate::analysis::attempts::AttemptAnalyzer;
         use crate::model::{
             encode::encode_event_line,
             event::{Event, parse_event},
             session::Session,
         };
-        let mut rep = input();
-        rep.exposure.sources[0].profile_id = "synthetic-swap-timeline".into();
+        let rep = input();
         let mut analyzer = AttemptAnalyzer::new(Session {
             window_start_ns: rep.window_start_ns,
             window_end_ns: rep.window_end_ns,
@@ -316,23 +315,12 @@ mod tests {
             ..Default::default()
         });
         let labels = [
-            ("observed", "direct", "synthetic-swap-timeline", "snapshot"),
-            ("derived", "direct", "synthetic-swap-timeline", "snapshot"),
-            (
-                "observed",
-                "unpaired",
-                "synthetic-swap-timeline",
-                "snapshot",
-            ),
-            ("observed", "direct", "other-profile", "snapshot"),
-            (
-                "observed",
-                "direct",
-                "synthetic-swap-timeline",
-                "other-backend",
-            ),
+            ("observed", "direct", "snapshot"),
+            ("derived", "direct", "snapshot"),
+            ("observed", "unpaired", "snapshot"),
+            ("observed", "direct", "other-backend"),
         ];
-        for (i, (measurement, correlation, profile, backend)) in labels.into_iter().enumerate() {
+        for (i, (measurement, correlation, backend)) in labels.into_iter().enumerate() {
             let tick = i as u64;
             let time = 110 + tick * 10;
             let mut fact = swap_sample(tick, time, "swap-inventory-empty");
@@ -344,7 +332,6 @@ mod tests {
                 kind: "exposure_fact".into(),
                 source_hook: "context:snapshot".into(),
                 source_backend: backend.into(),
-                source_profile_id: profile.into(),
                 source_measurement: measurement.into(),
                 source_correlation: correlation.into(),
                 exposure_version: true,
@@ -359,12 +346,12 @@ mod tests {
         let report = analyzer.finish(200, false, false).expect("finish");
         assert_eq!(
             report.exposure_facts.len(),
-            5,
+            4,
             "ordinary report keeps all facts"
         );
         let out = render(&report);
         assert!(
-            out.contains("empty reads=1 (first +10 ns, last +10 ns); listed-entry reads=unobserved; unusable ticks=4; unplaced facts=0"),
+            out.contains("empty reads=1 (first +10 ns, last +10 ns); listed-entry reads=unobserved; unusable ticks=3; unplaced facts=0"),
             "{out}"
         );
     }

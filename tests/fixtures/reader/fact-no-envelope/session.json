@@ -25,11 +25,11 @@
     "end_reason": "duration",
     "integrity": {
       "algorithm": "sha256",
-      "events_bytes": "2505",
+      "events_bytes": "2419",
       "line_count": "3",
       "first_seq": "0",
       "last_seq": "2",
-      "events_sha256": "6812c3f494c5239839b9ff4b3ac68e8343da1c942bda60914725c8d7edf6b96c",
+      "events_sha256": "d0d3dff9ff11cea215d7303405c38b13cdcff0136e8034551341a80f9325b37b",
       "kinds": {
         "bounce_attempt": "1",
         "map_result": "0",
@@ -45,7 +45,7 @@
     "commitment": {
       "version": "3",
       "algorithm": "sha256",
-      "sealed_sha256": "69df3cc5652843618817c882caf433be1c8478d585be2fcdaed7b276ba3ceafa"
+      "sealed_sha256": "bfd2a7705a246d25c61d04bd052851e44f810cb5e88cd224e88d366b25771530"
     }
   },
   "device_catalog": {
@@ -67,8 +67,7 @@
       "reason": "Fictional successful state for analyzer tests; this session is synthetic.",
       "hooks": [
         "swiotlb:swiotlb_bounced"
-      ],
-      "profile_id": "synthetic-attempts-1"
+      ]
     },
     "mapping_lifecycle": {
       "status": "unavailable",

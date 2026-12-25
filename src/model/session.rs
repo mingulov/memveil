@@ -131,14 +131,6 @@ pub struct Capability {
     pub reason: String,
     /// Claimed hook identities.
     pub hooks: Vec<String>,
-    /// True when a profile was reported.
-    pub has_profile_id: bool,
-    /// Profile identity; empty unless `has_profile_id`.
-    pub profile_id: String,
-    /// True when a grade was reported.
-    pub has_grade: bool,
-    /// Grade enum; empty unless `has_grade`.
-    pub grade: String,
 }
 
 /// One session quality channel claim.
@@ -348,6 +340,9 @@ pub struct Session {
     pub has_exposure: bool,
     /// Exposure coverage, objects, and samples.
     pub exposure: SessionExposure,
+    /// Ids under a key that is no longer written. Only the seal of such a
+    /// recording covers them. Goes when the example recordings are made again.
+    pub old_ids: Vec<(String, String)>,
 }
 
 impl Session {
@@ -458,13 +453,6 @@ fn check_capability_status(value: &str) -> Result<(), ValidationError> {
         return Ok(());
     }
     Err(ValidationError::new("capability.status", "bad enum"))
-}
-
-fn check_capability_grade(value: &str) -> Result<(), ValidationError> {
-    if value == "validated" || value == "candidate" || value == "partial" {
-        return Ok(());
-    }
-    Err(ValidationError::new("capability.grade", "bad enum"))
 }
 
 fn check_channel_status(value: &str) -> Result<(), ValidationError> {
@@ -630,14 +618,16 @@ fn parse_hooks(scan: &mut Scanner) -> Result<Vec<String>, ValidationError> {
     Ok(out)
 }
 
-fn parse_capability(scan: &mut Scanner, what: &str) -> Result<Capability, ValidationError> {
+fn parse_capability(
+    scan: &mut Scanner,
+    what: &str,
+    old_ids: &mut Vec<(String, String)>,
+) -> Result<Capability, ValidationError> {
     scan.begin_object(what)?;
     let mut out = Capability::default();
     let mut has_status = false;
     let mut has_reason = false;
     let mut has_hooks = false;
-    let mut has_profile = false;
-    let mut has_grade = false;
     if !object_is_empty(scan, what)? {
         loop {
             scan.skip_ws();
@@ -667,31 +657,13 @@ fn parse_capability(scan: &mut Scanner, what: &str) -> Result<Capability, Valida
                 out.hooks = parse_hooks(scan)?;
                 has_hooks = true;
             } else if key == "profile_id" {
-                if has_profile {
-                    return Err(ValidationError::new(
-                        format!("{what}.profile_id"),
-                        "duplicate",
-                    ));
+                // Goes when the example recordings are made again.
+                if let Some(v) = parse_nullable_string(scan, what)? {
+                    old_ids.push((what.to_string(), v));
                 }
-                let m = parse_nullable_string(scan, what)?;
-                if let Some(v) = m {
-                    let field = format!("{what}.profile_id");
-                    check_bounded_text(&v, 1, 128, &field)?;
-                    out.profile_id = v;
-                    out.has_profile_id = true;
-                }
-                has_profile = true;
             } else if key == "grade" {
-                if has_grade {
-                    return Err(ValidationError::new(format!("{what}.grade"), "duplicate"));
-                }
-                let g = parse_nullable_string(scan, what)?;
-                if let Some(v) = g {
-                    check_capability_grade(&v)?;
-                    out.grade = v;
-                    out.has_grade = true;
-                }
-                has_grade = true;
+                // Goes when the example recordings are made again.
+                scan.skip_value(what)?;
             } else {
                 return Err(ValidationError::new(
                     what.to_string(),
@@ -1353,13 +1325,15 @@ fn parse_exposure_quality(scan: &mut Scanner, what: &str) -> Result<Quality, Val
     }
 }
 
-fn parse_coverage_source(scan: &mut Scanner) -> Result<CoverageSource, ValidationError> {
+fn parse_coverage_source(
+    scan: &mut Scanner,
+    old_ids: &mut Vec<(String, String)>,
+) -> Result<CoverageSource, ValidationError> {
     const WHAT: &str = "exposure.sources";
     scan.begin_object(WHAT)?;
     let mut out = CoverageSource {
         source_id: String::new(),
         capability: String::new(),
-        profile_id: String::new(),
         subject_id: String::new(),
         platform_cell: String::new(),
         address_namespace: String::new(),
@@ -1424,7 +1398,11 @@ fn parse_coverage_source(scan: &mut Scanner) -> Result<CoverageSource, Validatio
                     scan.skip_ws();
                     out.capability = scan.parse_string(WHAT)?;
                 }
-                2 => out.profile_id = parse_id_field(scan, WHAT)?,
+                // Goes when the example recordings are made again.
+                2 => {
+                    scan.skip_ws();
+                    old_ids.push((WHAT.to_string(), scan.parse_string(WHAT)?));
+                }
                 3 => {
                     scan.skip_ws();
                     out.subject_id = scan.parse_string(WHAT)?;
@@ -1491,7 +1469,12 @@ fn parse_coverage_source(scan: &mut Scanner) -> Result<CoverageSource, Validatio
         }
     }
     scan.end_object(WHAT)?;
-    if seen.iter().any(|seen| !seen) {
+    // Slot 2 goes when the example recordings are made again.
+    if seen
+        .iter()
+        .enumerate()
+        .any(|(slot, seen)| slot != 2 && !seen)
+    {
         return Err(ValidationError::new(WHAT, "missing field"));
     }
     out.validate()
@@ -1840,7 +1823,10 @@ fn parse_baseline_sample(scan: &mut Scanner) -> Result<BaselineSample, Validatio
     Ok(out)
 }
 
-fn parse_exposure(scan: &mut Scanner) -> Result<SessionExposure, ValidationError> {
+fn parse_exposure(
+    scan: &mut Scanner,
+    old_ids: &mut Vec<(String, String)>,
+) -> Result<SessionExposure, ValidationError> {
     const WHAT: &str = "exposure";
     scan.begin_object(WHAT)?;
     let mut out = SessionExposure::default();
@@ -1860,7 +1846,7 @@ fn parse_exposure(scan: &mut Scanner) -> Result<SessionExposure, ValidationError
                 if !array_is_empty(scan, WHAT)? {
                     loop {
                         scan.skip_ws();
-                        out.sources.push(parse_coverage_source(scan)?);
+                        out.sources.push(parse_coverage_source(scan, old_ids)?);
                         if out.sources.len() > MAX_EXPOSURE_SOURCES {
                             return Err(ValidationError::new(WHAT, "too many items"));
                         }
@@ -2091,19 +2077,23 @@ fn parse_capabilities(scan: &mut Scanner, out: &mut Session) -> Result<(), Valid
             }
             seen.push(key.clone());
             if key == "bounce_attempts" {
-                out.cap_bounce_attempts = parse_capability(scan, "capabilities.bounce_attempts")?;
+                out.cap_bounce_attempts =
+                    parse_capability(scan, "capabilities.bounce_attempts", &mut out.old_ids)?;
             } else if key == "mapping_lifecycle" {
                 out.cap_mapping_lifecycle =
-                    parse_capability(scan, "capabilities.mapping_lifecycle")?;
+                    parse_capability(scan, "capabilities.mapping_lifecycle", &mut out.old_ids)?;
             } else if key == "copy_bytes" {
-                out.cap_copy_bytes = parse_capability(scan, "capabilities.copy_bytes")?;
+                out.cap_copy_bytes =
+                    parse_capability(scan, "capabilities.copy_bytes", &mut out.old_ids)?;
             } else if key == "sync_requests" {
-                out.cap_sync_requests = parse_capability(scan, "capabilities.sync_requests")?;
+                out.cap_sync_requests =
+                    parse_capability(scan, "capabilities.sync_requests", &mut out.old_ids)?;
             } else if key == "conversion_results" {
                 out.cap_conversion_results =
-                    parse_capability(scan, "capabilities.conversion_results")?;
+                    parse_capability(scan, "capabilities.conversion_results", &mut out.old_ids)?;
             } else if key == "pool_stats" {
-                out.cap_pool_stats = parse_capability(scan, "capabilities.pool_stats")?;
+                out.cap_pool_stats =
+                    parse_capability(scan, "capabilities.pool_stats", &mut out.old_ids)?;
             } else {
                 return Err(ValidationError::new("capabilities", "unknown capability"));
             }
@@ -2590,7 +2580,7 @@ fn parse_known_session(data: &[u8]) -> Result<Session, ValidationError> {
                 if out.has_exposure {
                     return Err(ValidationError::new("exposure", "duplicate"));
                 }
-                out.exposure = parse_exposure(&mut scan)?;
+                out.exposure = parse_exposure(&mut scan, &mut out.old_ids)?;
                 out.has_exposure = true;
             } else {
                 return Err(ValidationError::new("session", "unknown session field"));
@@ -2887,9 +2877,6 @@ mod tests {
             "Fictional successful state for analyzer tests; this session is synthetic."
         );
         assert_eq!(s.cap_bounce_attempts.hooks, ["swiotlb:swiotlb_bounced"]);
-        assert!(s.cap_bounce_attempts.has_profile_id);
-        assert_eq!(s.cap_bounce_attempts.profile_id, "synthetic-attempts-1");
-        assert!(!s.cap_bounce_attempts.has_grade);
         assert_eq!(s.q_detail.status, "complete_for_scope");
         assert!(s.q_detail.has_loss_count);
         assert_eq!(s.q_detail.loss_count, 0);
@@ -2946,14 +2933,14 @@ mod tests {
     fn fixture_sealed_complete_carries_integrity() {
         let s = parse(SEALED).unwrap();
         assert_eq!(s.session_id, "attempts-3-session");
-        assert_eq!(s.integrity.events_bytes, 1155);
+        assert_eq!(s.integrity.events_bytes, 1041);
         assert_eq!(s.integrity.line_count, 3);
         assert!(s.integrity.has_seq);
         assert_eq!(s.integrity.first_seq, 0);
         assert_eq!(s.integrity.last_seq, 2);
         assert_eq!(
             s.integrity.events_sha256,
-            "6d13c62d34141eeb99c0185b9d283ecab0334c6755111fa1cbec614f0492ef78"
+            "16dc7130a46898b7742d6489539bc32e431b0b951e4225534c28310e2abf620f"
         );
         assert_eq!(s.integrity.kinds[0], 3);
         assert!(s.integrity.kinds[1..].iter().all(|k| *k == 0));
@@ -2975,7 +2962,7 @@ mod tests {
     #[test]
     fn fixture_sealed_partial_matches_complete_bytes() {
         let s = parse(SEALED_PARTIAL).unwrap();
-        assert_eq!(s.integrity.events_bytes, 1155);
+        assert_eq!(s.integrity.events_bytes, 1041);
         assert_eq!(s.integrity.line_count, 3);
         assert_eq!(s.stop.outcome, "partial");
         assert_eq!(s.stop.reason, "fixture predates stop evidence");
@@ -3274,7 +3261,7 @@ mod tests {
             ("capabilities".to_string(), "duplicate member".to_string())
         );
         let dropped = EV012.replace(
-            ",\n    \"pool_stats\": {\n      \"status\": \"unavailable\",\n      \"reason\": \"No pool source in this fixture.\",\n      \"hooks\": [],\n      \"profile_id\": null\n    }",
+            ",\n    \"pool_stats\": {\n      \"status\": \"unavailable\",\n      \"reason\": \"No pool source in this fixture.\",\n      \"hooks\": []\n    }",
             "",
         );
         assert_eq!(
@@ -3289,25 +3276,6 @@ mod tests {
             err_of(&bad_status),
             ("capability.status".to_string(), "bad enum".to_string())
         );
-        let graded = EV012.replace(
-            "\"profile_id\": \"synthetic-attempts-1\"\n    },\n    \"mapping_lifecycle\"",
-            "\"profile_id\": \"synthetic-attempts-1\",\n      \"grade\": \"validated\"\n    },\n    \"mapping_lifecycle\"",
-        );
-        let s = parse(&graded).unwrap();
-        assert!(s.cap_bounce_attempts.has_grade);
-        assert_eq!(s.cap_bounce_attempts.grade, "validated");
-        // `local-auto` was the grade of a qualification receipt.
-        for grade in ["bogus", "local-auto"] {
-            let bad = graded.replace(
-                "\"grade\": \"validated\"",
-                &format!("\"grade\": \"{grade}\""),
-            );
-            assert_eq!(
-                err_of(&bad),
-                ("capability.grade".to_string(), "bad enum".to_string()),
-                "{grade}"
-            );
-        }
     }
 
     #[test]
@@ -3463,14 +3431,14 @@ mod tests {
             )
         );
         assert_eq!(
-            err_of(&SEALED.replace("\"events_bytes\": \"1155\"", "\"events_bytes\": \"2\"")),
+            err_of(&SEALED.replace("\"events_bytes\": \"1041\"", "\"events_bytes\": \"2\"")),
             (
                 "capture.integrity".to_string(),
                 "invalid sequence bounds or byte count".to_string()
             )
         );
         let upper = SEALED.replace(
-            "6d13c62d34141eeb99c0185b9d283ecab0334c6755111fa1cbec614f0492ef78",
+            "16dc7130a46898b7742d6489539bc32e431b0b951e4225534c28310e2abf620f",
             "8AE8E11A69F9A51AE5371C6264953D13029D5857D56519B23464C3C46A8438EF",
         );
         assert_eq!(
@@ -3481,7 +3449,7 @@ mod tests {
             )
         );
         let short = SEALED.replace(
-            "6d13c62d34141eeb99c0185b9d283ecab0334c6755111fa1cbec614f0492ef78",
+            "16dc7130a46898b7742d6489539bc32e431b0b951e4225534c28310e2abf620f",
             "8ae8e11a",
         );
         assert_eq!(

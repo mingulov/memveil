@@ -26,9 +26,9 @@ use memveil::model::session::{Session, parse_session};
 use memveil::model::validate::COMMITMENT_MISSING;
 use memveil::platform::clock::MonoClock;
 use memveil::platform::hash::sha256_hex;
-use memveil::platform::narrow::MV_OFFSETS_TABLE_LEN;
 use memveil::platform::outcome::OpOut;
 use memveil::platform::signal::SignalOut;
+use memveil::platform::trace_offsets::MV_OFFSETS_TABLE_LEN;
 use memveil_ebpf_common::{
     Lifetime, MV_CP_FLAG_KNOWN, MV_CP_FLAG_TO_DEVICE, MV_CP_KIND_COPY, MV_CP_LEN, MV_CP_MAGIC,
     MV_CP_VERSION, MV_LC_FLAG_OK, MV_LC_KIND_MAP, MV_LC_LEN, MV_LC_MAGIC, MV_LC_VERSION,
@@ -316,12 +316,8 @@ fn lifetimes_only_config(output: &str) -> CollectorConfig {
         output: output.to_string(),
         max_events_bytes: 1 << 27,
         has_attempt: false,
-        // The ordinary capture profile is independent of the selected
-        // object-lifetimes source document.
-        profile_id: "matrix-capture".to_string(),
         has_lifetimes: true,
         lifetimes_cell: "sev-snp".to_string(),
-        lifetimes_profile: "matrix-lifetimes".to_string(),
         duration_s: 1,
         ..Default::default()
     }
@@ -1679,26 +1675,9 @@ fn run_mixed_attempt_capture_with<K: KernelSource>(tag: &str, kernel: &mut K) ->
 }
 
 #[test]
-fn packaged_bindings_persist_nonidle_legacy_events_through_mixed_replay() {
-    // The packaged SNP document binds
-    // the legacy selections, and a mixed capture with a
-    // NON-idle legacy channel persists the legacy event
-    // through replay with a verified commitment. The
-    // attempt leg emits one real batch here (the idle
-    // variant stays pinned above).
-    let bytes = std::fs::read(repo_root().join("profiles/linux-7.0.14-x86-lifetimes-snp.json"))
-        .expect("packaged doc reads");
-    let doc =
-        memveil::platform::profiles::parse_profile_bytes(&bytes).expect("packaged doc parses");
-    let caps: Vec<String> = doc.caps.iter().map(|cap| cap.id.clone()).collect();
-    assert!(
-        caps.iter().any(|cap| cap == "mapping-lifecycle"),
-        "packaged lifecycle binding: {caps:?}"
-    );
-    assert!(
-        caps.iter().any(|cap| cap == "copy-actual"),
-        "packaged copy binding: {caps:?}"
-    );
+fn mixed_capture_persists_nonidle_legacy_events_through_mixed_replay() {
+    // A non-idle legacy channel beside lifetimes: its event comes back
+    // from the recording, with a verified commitment.
     let mut kernel = EmittingKernel { served: false };
     let out = run_mixed_attempt_capture_with("nonidle-legacy", &mut kernel);
     let session_text = std::fs::read_to_string(out.join("session.json")).expect("session reads");
@@ -1714,19 +1693,19 @@ fn packaged_bindings_persist_nonidle_legacy_events_through_mixed_replay() {
         .iter()
         .find(|event| event.kind == "bounce_attempt")
         .expect("legacy event persists");
-    assert_eq!(attempt.source_profile_id, "matrix-capture");
+    assert_eq!(attempt.source_hook, "swiotlb:swiotlb_bounced");
     let source = session
         .exposure
         .sources
         .iter()
         .find(|source| source.source_id == "object-lineage")
         .expect("life coverage persists");
-    assert_eq!(source.profile_id, "matrix-lifetimes");
+    assert_eq!(source.capability, "object-lifetimes");
     let lifetime = rows
         .iter()
         .find(|event| event.has_fact && event.fact.source_id == "object-lineage")
         .expect("life event persists");
-    assert_eq!(lifetime.source_profile_id, source.profile_id);
+    assert_eq!(lifetime.source_hook, "lifetimes:transitions");
     assert!(
         session_text.contains("\"name\":\"0000:00:0c.0\""),
         "legacy device cataloged"

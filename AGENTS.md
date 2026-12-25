@@ -7,7 +7,7 @@ MemVeil is a guest-side Linux CLI for showing what memory a confidential guest s
 
 As of 0.6.0, `memveil shared` gives the shared total of an AMD SEV-SNP guest that is not on Hyper-V, who shared memory while recording, what was not given back, and what changed since an earlier recording. This repository also implements attempt collection, optional lifecycle/copy channels, periodic default-pool samples, offline analysis/reporting, live and replay `top`, passive `doctor`, and standalone build/test/package wrappers. Open: shared totals on Intel TDX and Hyper-V, diagnosis of sustained pressure, the cost of live recording, and complete terminal settlement of lifecycle and copy recordings. Read the capability-by-mode table in [support](docs/support.md#capabilities-by-mode); a test of an earlier build says nothing about a new one.
 
-This repository must be usable independently. Keep the source, tests, schemas, semantic profiles, build inputs, and usage/contributor documentation needed by a standalone clone here. All documentation, comments, generated text, and release material must be self-contained. References to other public projects, their published APIs, and documented dependencies are allowed when relevant. Describe contributor requirements and contracts directly in this repository.
+This repository must be usable independently. Keep the source, tests, schemas, build inputs, and usage/contributor documentation needed by a standalone clone here. All documentation, comments, generated text, and release material must be self-contained. References to other public projects, their published APIs, and documented dependencies are allowed when relevant. Describe contributor requirements and contracts directly in this repository.
 
 ## Before changing code
 
@@ -18,18 +18,18 @@ This repository must be usable independently. Keep the source, tests, schemas, s
 
 ## Architecture and ownership
 
-The selected architecture is **Rust userspace → statically linked Aya loader → Rust-compiled eBPF**. Rust owns collection orchestration, normalization, correlation/accounting, CLI, trace parsing, reducers, and renderers. There is no libbpf dependency and no bridge library: the loader links statically into the engine binary. MemVeil owns its BPF programs, event meanings, schemas, kernel profiles, and measurement claims. Confine `unsafe` to FFI boundaries with a safety note on each block. Python may support development validation (packagers, generators, harness); production collection and replay remain Rust.
+The selected architecture is **Rust userspace → statically linked Aya loader → Rust-compiled eBPF**. Rust owns collection orchestration, normalization, correlation/accounting, CLI, trace parsing, reducers, and renderers. There is no libbpf dependency and no bridge library: the loader links statically into the engine binary. MemVeil owns its BPF programs, event meanings, schemas, the table of kernel hooks, and measurement claims. Confine `unsafe` to FFI boundaries with a safety note on each block. Python may support development validation (packagers, generators, harness); production collection and replay remain Rust.
 
 Implemented module boundaries:
 
 | Path | Responsibility |
 |---|---|
 | `src/cli/` | Argument handling and command dispatch |
-| `src/platform/` | Platform evidence and profile selection |
+| `src/platform/` | Platform evidence, the table of kernel hooks, and the checks of the running kernel |
 | `src/capture/` | Collector, normalization, framing, and capture writer |
 | `src/model/`, `src/analysis/`, `src/render/` | Versioned types, pure state/metric logic, and presentation |
 | `crates/ebpf/` | The eBPF programs: attempts, lifecycle, copies, DMA, sharing calls, page tables and others |
-| `profiles/`, `schemas/` | Source-backed kernel semantics and external format contracts |
+| `schemas/` | External format contracts |
 | `tests/`, `tools/`, `scripts/`, `docs/` | Tests/fixtures, harness/gates, packagers/generators, and public documentation |
 
 Analysis and replay must not import collection or live environment readers. No GPU dependency, live-path SIMD requirement, plugin framework, daemon, or dashboard in the initial scope. Shared architecture with other observers is later work with demonstrated consumer requirements.
@@ -38,10 +38,10 @@ Analysis and replay must not import collection or live environment readers. No G
 
 - Supported collection: the live checks decide, never the release; qualification ceiling 7.4, BTF required. Never add a kernel-version gate: probe the running kernel, since distribution kernels backport interfaces. Help, version, passive diagnostics, and offline reporting do not require collection privileges.
 - A release string does not prove support. Record exact source/config/BTF/event layout, hook signatures, parameter/return semantics, successful attachment, and validation evidence. Keep availability, attachment, and semantic qualification distinct.
-- Prefer semantic tracepoints for attempts and validated fentry/fexit or other justified kernel hooks for lifecycle data. `uprobe_multi` is a userspace-function attachment mechanism, not a DMA probe substitute.
+- Prefer semantic tracepoints for attempts and fentry/fexit that the running kernel's BTF confirms, or other justified kernel hooks for lifecycle data. `uprobe_multi` is a userspace-function attachment mechanism, not a DMA probe substitute.
 - Use bounded maps, explicit exhaustion/loss accounting, bounded records and loops, and allowlisted metadata reads. Do not silently evict correctness state with an LRU map.
 - Load only packaged, version-matched product BPF objects. Passive `doctor` must not attach; an active owned-fixture check must be explicitly selected.
-- Unknown profiles or missing hooks must produce explicit limits. Never promote an unvalidated adapter to supported based solely on successful load or verifier acceptance.
+- Missing hooks or unknown layouts must produce explicit limits. Never promote an untested adapter to supported based solely on successful load or verifier acceptance.
 
 ## Measurement invariants
 
@@ -61,7 +61,7 @@ Serialize unsigned 64-bit counts, lengths, timestamps, offsets, and sequences as
 
 Current rings are 8 MiB for attempts and 32 MiB each for lifecycle and copy; preserve those sizes. The reference budgets include 4,096 device records and 65,536 active mappings with visible exhaustion. Capture defaults are 60 seconds and 1 GiB of event data, with overwrite refused. Bound each serialized line to 64 KiB including newline, session/report documents to 16 MiB, and JSON nesting to 64. Report BPF memory separately from the 256 MiB userspace RSS target on the reference workload.
 
-Implement `doctor`, `record`, offline `report`, and replay `top` with text/Markdown/JSON presentation as appropriate. Reports lead with mode, profile, window, quality, and measured scope; unavailable metrics display a reason. Device filters are exact literal names. Keep global conversion evidence separate from device-scoped DMA metrics.
+Implement `doctor`, `record`, offline `report`, and replay `top` with text/Markdown/JSON presentation as appropriate. Reports lead with mode, window, quality, and measured scope; unavailable metrics display a reason. Device filters are exact literal names. Keep global conversion evidence separate from device-scoped DMA metrics.
 
 Exit codes: 0 valid finalized capture or successfully rendered valid report, with partial evidence carried in the verdict; 1 runtime/internal failure; 2 invalid usage/input/schema; 3 requested collection unavailable; 4 partial evidence under `--strict`. Recovery of an unfinalized checkpoint returns 4 even without `--strict`; corruption returns 2 in both modes. The supported cases are distinguished in [capture integrity](docs/capture-integrity.md). Optional unrequested capabilities do not force exit 4. Findings are evidence-linked observations, not security verdicts.
 
@@ -77,12 +77,12 @@ Choose verification that proves the changed behavior:
 
 - Contracts/reducers/readers: independent expected results, exact large integers, malformed input, schema/version rejection, loss/unknown propagation, mapping reuse, ordering, and bounded state. Synthetic fixtures must stay visibly synthetic.
 - Native integration: Rust/C layout and ownership agreement (wire-contract oracles), short-buffer record retention, partial-failure cleanup, and FD checks.
-- Kernel adapters: a controlled VM workload and independent oracle, exact profile identity, verifier/attach diagnostics, failures, saturation, and stop behavior. A mock or quiet workload is not evidence of real capture.
+- Kernel adapters: a controlled VM workload and independent oracle, exact kernel identity, verifier/attach diagnostics, failures, saturation, and stop behavior. A mock or quiet workload is not evidence of real capture.
 - Packaging: execute the extracted artifact in a clean runtime without a compiler; run offline reporting without collection privileges. Verify included licenses, BPF files, and dependency resolution.
 - Advertised confidential-memory behavior: real SNP/TDX evidence for each claimed capability. A test on ordinary Linux says nothing about a confidential guest.
 
 Use the designated isolated environment for privileged tests and respect existing resource locks. Test alongside other observers only with per-tool oracles, combined overhead measurements, and cleanup/isolation checks; matching outputs are not an oracle when tools observe different events.
 
-Record exact source/tree state, toolchain, binary/BPF identities, environment/profile, command/workload, expected and actual outcomes, losses, cleanup, and evidence location. Distinguish failed, skipped, blocked, and unrun checks from passing checks. Rerun affected gates after relevant changes. For documentation-only edits, check links, accuracy, scope, and whitespace instead of adding implementation-mirroring tests.
+Record exact source/tree state, toolchain, binary/BPF identities, environment, command/workload, expected and actual outcomes, losses, cleanup, and evidence location. Distinguish failed, skipped, blocked, and unrun checks from passing checks. Rerun affected gates after relevant changes. For documentation-only edits, check links, accuracy, scope, and whitespace instead of adding implementation-mirroring tests.
 
 Update public contracts and usage with behavior changes. Report what changed, what was tested, and remaining limitations. Preserve unrelated work and source/license attribution; publication, infrastructure provisioning, and changes to another repository require authorization for those actions, not merely their mention in a plan. Human contributors start at [CONTRIBUTING](CONTRIBUTING.md); releases follow [RELEASING](RELEASING.md).

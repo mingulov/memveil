@@ -24,11 +24,10 @@ use std::path::Path;
 const DMA: &str = "ordinary-dma-synthetic";
 const MS: u64 = 1_000_000;
 
-fn configuration(path: &Path, profile: &str) -> CollectorConfig {
+fn configuration(path: &Path) -> CollectorConfig {
     CollectorConfig {
         output: path.to_str().expect("fixture path").into(),
         duration_s: 1,
-        profile_id: profile.into(),
         evidence: vec![EvidenceItem {
             item_type: "provenance".into(),
             source: "synthetic.fixture".into(),
@@ -151,8 +150,7 @@ fn make_dma_fixture(path: &Path, uses: &[(u64, u16)], counter_overrides: &[(usiz
             ring_bytes: 8 * 1024 * 1024,
             has_dma: true,
             dma_cell: "ordinary-linux".into(),
-            dma_profile: DMA.into(),
-            ..configuration(path, DMA)
+            ..configuration(path)
         },
         base,
         &mut kernel,
@@ -435,7 +433,7 @@ fn native_virtio_hook_mix_discriminates_equal_retained_totals() {
 
 #[test]
 fn page_coherent_dma_captures_page_and_alloc_without_unselected_records() {
-    use crate::capture::dma::{DMA_PAGE_PROFILE, DMA_SOURCE_ID};
+    use crate::capture::dma::{DMA_SOURCE_ID, DmaScope};
     use crate::model::exposure::{AGGREGATE, BASELINE, DETAIL};
 
     let scratch = TestDir::create("memveil-page-coherent").expect("scratch");
@@ -482,8 +480,8 @@ fn page_coherent_dma_captures_page_and_alloc_without_unselected_records() {
                 has_attempt: false,
                 has_dma: true,
                 dma_cell: "ordinary-linux".into(),
-                dma_profile: DMA_PAGE_PROFILE.into(),
-                ..configuration(&output, DMA_PAGE_PROFILE)
+                dma_scope: DmaScope::PageCoherent,
+                ..configuration(&output)
             },
             2_000 * MS,
             &mut ScriptKernel::new(),
@@ -493,7 +491,6 @@ fn page_coherent_dma_captures_page_and_alloc_without_unselected_records() {
         let source = &session.exposure.sources[0];
         assert_eq!(source.source_id, DMA_SOURCE_ID);
         assert!(session.exposure.objects.is_empty());
-        assert_eq!(source.profile_id, DMA_PAGE_PROFILE);
         assert!(
             !session
                 .exposure

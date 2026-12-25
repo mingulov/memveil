@@ -434,8 +434,6 @@ pub struct CoverageSource {
     pub source_id: String,
     /// Owning capability identifier.
     pub capability: String,
-    /// Semantic profile that admitted the source.
-    pub profile_id: String,
     /// Frozen subject class.
     pub subject_id: String,
     /// Exact admitted platform cell.
@@ -462,7 +460,6 @@ impl CoverageSource {
         Self {
             source_id: "sharing-census".to_string(),
             capability: "census".to_string(),
-            profile_id: "synthetic-census-1".to_string(),
             subject_id: "guest-direct-map".to_string(),
             platform_cell: "ordinary-linux".to_string(),
             address_namespace: "guest_physical".to_string(),
@@ -487,7 +484,6 @@ impl CoverageSource {
         if source_capability(&self.source_id) != Some(self.capability.as_str()) {
             return Err(ExposureError::new("capability", "source mismatch"));
         }
-        check_id("profile_id", &self.profile_id)?;
         check_closed("subject_id", &self.subject_id, &SUBJECT_CLASSES)?;
         if !self.is_unverified() {
             check_closed("platform_cell", &self.platform_cell, &PLATFORM_CELLS)?;
@@ -919,83 +915,6 @@ mod tests {
                 item: " census".to_string(),
             })
         );
-    }
-
-    #[test]
-    fn capability_families_match_frozen_catalog() {
-        // The frozen catalog is the documented source for
-        // capability ids; the model lists must match it by
-        // kind, in order, with the frozen statuses.
-        use crate::model::scan::{
-            Scanner, array_is_empty, array_next, expect_colon, object_is_empty, object_next,
-        };
-        const WHAT: &str = "catalog";
-        /// The next key of an object, with the cursor left on its value.
-        fn key(scan: &mut Scanner) -> String {
-            scan.skip_ws();
-            let name = scan.parse_string(WHAT).expect("key");
-            expect_colon(scan, WHAT).expect("colon");
-            name
-        }
-        let catalog = include_str!("../../profiles/exposure/catalog.json");
-        let mut scan = Scanner::new(catalog.as_bytes());
-        let (mut version, mut ordinary, mut exposure) = (String::new(), Vec::new(), Vec::new());
-        scan.begin_object(WHAT)
-            .expect("catalog top level is an object");
-        loop {
-            match key(&mut scan).as_str() {
-                "exposure_catalog_version" => {
-                    version = scan.parse_string(WHAT).expect("version string");
-                }
-                "capabilities" => {
-                    scan.begin_array(WHAT).expect("capabilities array");
-                    assert!(!array_is_empty(&mut scan, WHAT).expect("array"));
-                    loop {
-                        scan.skip_ws();
-                        scan.begin_object(WHAT).expect("entry is an object");
-                        assert!(!object_is_empty(&mut scan, WHAT).expect("entry"));
-                        let (mut id, mut kind, mut status) = (None, None, None);
-                        loop {
-                            let slot = match key(&mut scan).as_str() {
-                                "id" => Some(&mut id),
-                                "kind" => Some(&mut kind),
-                                "status" => Some(&mut status),
-                                _ => None,
-                            };
-                            match slot {
-                                Some(slot) => *slot = Some(scan.parse_string(WHAT).expect("text")),
-                                None => scan.skip_value(WHAT).expect("value"),
-                            }
-                            if !object_next(&mut scan, WHAT).expect("entry") {
-                                break;
-                            }
-                        }
-                        scan.end_object(WHAT).expect("entry end");
-                        let id: String = id.expect("entry lacks 'id'");
-                        assert_eq!(status.expect("status"), "implemented", "id {id}");
-                        match kind.expect("kind").as_str() {
-                            "ordinary" => ordinary.push(id),
-                            "exposure" => exposure.push(id),
-                            other => panic!("unknown catalog kind '{other}'"),
-                        }
-                        if !array_next(&mut scan, WHAT).expect("array") {
-                            break;
-                        }
-                    }
-                    scan.end_array(WHAT).expect("array end");
-                }
-                _ => scan.skip_value(WHAT).expect("value"),
-            }
-            if !object_next(&mut scan, WHAT).expect("catalog") {
-                break;
-            }
-        }
-        assert_eq!(version, "0.1.2");
-        assert_eq!(ordinary, ORDINARY_CAPABILITIES.to_vec());
-        exposure.sort_unstable();
-        let mut want = PLANNED_CAPABILITIES.to_vec();
-        want.sort_unstable();
-        assert_eq!(exposure, want);
     }
 
     #[test]

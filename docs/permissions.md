@@ -18,16 +18,8 @@ from individual sources. See [requirements](support.md#requirements).
 | `top --output` (live) | root: same admission as `record` | retains a capture while printing prefix summaries |
 | `record` | root for BPF tracing. Selected snapshots can run without root | creates the capture directory and reads the selected sources |
 
-`record` loads only the BPF programs inside the binary. `--profile` names one profile. Profiles come from the program's own
-directory or from inside the program
-(`<root>/bin/memveil` reads `<root>/profiles`), never from the
-working directory. Without `--profile`, the first validated
-profile whose hashes all match wins, then the first profile that passes the
-live checks, else only attempts are recorded, with the grade `partial`. A named
-`--profile` whose hashes do not match refuses. When its note with the hashes
-cannot be read, nothing could be compared, so the recording goes on as partial
-(`explicit <id> (unbound, no bindings)` for a `validated` profile,
-`(reference, no bindings)` otherwise).
+`record` loads only the BPF programs inside the binary. No option and no file
+names another program, hook or kernel structure.
 
 ## Capture ownership and file modes
 
@@ -63,21 +55,16 @@ code.
 `record` checks in this order and names the first failure:
 
 1. Usage (exit 2), and a `--max-events-bytes` outside its range (exit 3).
-2. Loading the profiles: `cannot load profiles: ...`.
-3. A named `--profile`: `unknown --profile: <id>`, or
-   `profile does not cover this kernel`.
-4. Without `--profile`: `no profile covers this kernel`.
-5. The profile does not list a requested source:
-   `capability ... unsupported ...` or
-   `no profile satisfies requested capabilities`.
-6. The running kernel: tracefs, lockdown, BPF tracing and BTF, with a `code:`
+2. The kernel gate: tracefs, lockdown, BPF tracing and BTF, with a `code:`
    line. Without root a run usually stops here, with `tracefs-denied`.
-7. The hooks: `format unreadable: ...`, `layout: ...` (a tracepoint field is
-   missing or has another type or size; a field that only moved is read at its
-   new place), `bad hook site` or `live check failed: ...`.
-8. A profile with recorded hashes: `binding failed: ...`.
-9. Loading and attaching the programs: the message gives the kernel's error,
-    with a `code:` line where the error is a known one.
+3. The hooks of each requested source: `format unreadable: ...`, `layout: ...`
+   (a tracepoint field is missing or has another type or size; a field that only
+   moved is read at its new place), a function that is missing, cannot be traced
+   or takes other arguments.
+4. For `object-lifetimes`, the guest: it must be identified as SEV-SNP or TDX.
+5. The clock: a time namespace that shifts it, or that cannot be judged.
+6. Loading and attaching the programs: the message gives the kernel's error,
+   with a `code:` line where the error is a known one.
 
 `doctor` reports the same availability passively (exit 3 with
 per-hook reasons) without attaching anything. See

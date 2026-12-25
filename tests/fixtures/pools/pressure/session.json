@@ -26,11 +26,11 @@
     "end_reason": "duration",
     "integrity": {
       "algorithm": "sha256",
-      "events_bytes": "1492",
+      "events_bytes": "1352",
       "line_count": "4",
       "first_seq": "0",
       "last_seq": "3",
-      "events_sha256": "65d7b66ea1a9a81c35ab20f204e47a563f4e4e7aec2b7911643ee157810bf3ad",
+      "events_sha256": "e853fe34df2b55306faf743f9a11eacc41aa906cb11c64ed44234368ac9b862b",
       "kinds": {
         "bounce_attempt": "1",
         "map_result": "0",
@@ -46,7 +46,7 @@
     "commitment": {
       "version": "3",
       "algorithm": "sha256",
-      "sealed_sha256": "e61c00feffd419faa46c846cba73e7e86493cbe1afbbc793b9f6f0472ed0db0a"
+      "sealed_sha256": "63d525a04fdbc84a38ce673e41ed3206ac0921e80f8d36af2a1258f33dcb0791"
     }
   },
   "device_catalog": {
@@ -68,40 +68,34 @@
       "reason": "Fictional successful state for analyzer tests; this session is synthetic.",
       "hooks": [
         "swiotlb:swiotlb_bounced"
-      ],
-      "profile_id": "synthetic-lifecycle-1"
+      ]
     },
     "mapping_lifecycle": {
       "status": "unavailable",
       "reason": "No map_result source in this fixture.",
-      "hooks": [],
-      "profile_id": null
+      "hooks": []
     },
     "copy_bytes": {
       "status": "unavailable",
       "reason": "No copy source in this fixture.",
-      "hooks": [],
-      "profile_id": null
+      "hooks": []
     },
     "sync_requests": {
       "status": "unavailable",
       "reason": "No sync source in this fixture.",
-      "hooks": [],
-      "profile_id": null
+      "hooks": []
     },
     "conversion_results": {
       "status": "unavailable",
       "reason": "No conversion source in this fixture.",
-      "hooks": [],
-      "profile_id": null
+      "hooks": []
     },
     "pool_stats": {
       "status": "verified",
       "reason": "Fictional successful state for analyzer tests; this session is synthetic.",
       "hooks": [
         "synthetic:pool"
-      ],
-      "profile_id": "synthetic-pools-1"
+      ]
     }
   },
   "quality": {

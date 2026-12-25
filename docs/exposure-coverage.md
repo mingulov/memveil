@@ -24,8 +24,7 @@ Tested on AMD SEV-SNP on AWS. Intel TDX and Hyper-V confidential VMs are not sup
 | `exposure-context` | Settings for swap, dumps, hibernation and modules |
 
 The [support table](support.md#capabilities-by-mode) says where each one
-records. [The exposure catalog](../profiles/exposure/catalog.json) lists their
-names, records and reasons in machine-readable form; MemVeil does not read it.
+records, and the tables below which records each one makes.
 
 On an AMD SEV-SNP guest one recording can carry four of them:
 
@@ -33,8 +32,7 @@ On an AMD SEV-SNP guest one recording can carry four of them:
         --capability census,object-lifetimes,mapping-inventory,exposure-context
 
 `object-lifetimes` and `dma-paths` hook
-kernel functions. They record on the profiles and guests that the support table
-names; elsewhere they refuse (exit 3). A result from an ordinary Linux guest
+kernel functions. They record on the guests that the support table names; elsewhere they refuse (exit 3). A result from an ordinary Linux guest
 says nothing about a confidential guest.
 
 ## The three sources without hooks
@@ -82,15 +80,11 @@ retained. A class shown as `unobserved` or a tick with no retained evidence
 is not an empty reading. These point summaries neither describe the state
 between samples nor measure swap-page activity or device behavior.
 
-### Profiles and these three
+### Recording only these three
 
-A profile need not list them: they join any recording whose profile allows the
-other sources in it. Their coverage rows name that profile and the platform of
-the guest. A profile that marks one of them `unsupported`, or declares hooks for
-it, still refuses. When only these three are asked for and the profile has exact
-bindings, nothing is hooked and nothing in the profile is compared with the
-kernel. The capture's `profile.decision` then says `nothing attaches, bindings
-not checked`, never `validated`.
+They join any recording. When only these three are asked for, nothing is hooked
+and no hook of the kernel is checked. `hooks.check` in the capture then says
+`nothing attaches, no hook checked`.
 
 ## Claim strength and limits
 
@@ -226,7 +220,7 @@ repeated name is refused. The two groups behave differently:
 | Group | Ids | Attempt hook | Outcome |
 | --- | --- | --- | --- |
 | Ordinary | `attempt-trace`, `mapping-lifecycle`, `copy-actual` | `attempt-trace` is the mandatory base and is added when the list does not name it | Selects |
-| Exposure | `census`, `mapping-inventory`, `exposure-context`, `object-lifetimes`, `dma-paths` | Hookless sweep, scan, or resample attaches nothing and needs no attempt base; `object-lifetimes` attaches conversion-wrapper hooks and `dma-paths` attaches dm-trace hooks | The first three work with any profile that passes the checks, the others with profiles that declare them (candidate); exposure-only runs record no attempts |
+| Exposure | `census`, `mapping-inventory`, `exposure-context`, `object-lifetimes`, `dma-paths` | Hookless sweep, scan, or resample attaches nothing and needs no attempt base; `object-lifetimes` attaches conversion-wrapper hooks and `dma-paths` attaches dm-trace hooks | The first three work on any kernel, the others where the running kernel has their hooks; exposure-only runs record no attempts |
 
 A literal device filter selects alongside ordinary channels:
 a request with exposure channels alone refuses it.

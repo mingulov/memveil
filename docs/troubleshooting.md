@@ -23,10 +23,7 @@ code:
 
 | stderr | Meaning | Fix |
 |---|---|---|
-| `unknown --profile: ...` | typo or unshipped id | drop `--profile` for auto-select, or check `profiles/manifest.txt` |
 | `format unreadable: ...` | the description of a tracepoint cannot be read | check that tracefs is mounted and run as root |
-| `binding failed: ...` | the hashes of the named profile do not match | drop `--profile`, or use a profile for this kernel |
-| `cannot load profiles: ...` | shipped profiles unreadable | without read permission, run with sudo; else keep `profiles/` beside `bin/` (`<root>/bin/memveil` reads `<root>/profiles`); profiles resolve from the executable, never the working directory |
 
 A refused run exits 3 and creates nothing: there is no partial
 capture to clean up.
@@ -95,9 +92,9 @@ What was asked for:
 
 | Code | Meaning | What to do |
 |---|---|---|
-| `profile` | `doctor`: no profile fits the request | read the reason beside it |
-| `lifetimes_profile_not_admitted` | object lifetimes are not recorded here | read the reason; try without `--profile` |
-| `dma_profile_not_admitted` | DMA paths are not recorded here | read the reason; where only virtio or scatter/gather is the problem, add `--profile linux-x86-64-dma-page-coherent` |
+| `guest-unknown` | the type of this guest could not be told | read the reason beside it |
+| `lifetimes-not-available` | object lifetimes are not recorded here: this kernel lacks a hook or a field | read the reason |
+| `dma-paths-not-available` | DMA paths are not recorded here: this kernel lacks a hook or a field, mostly because virtio is a module | read the reason |
 | `workload-receipt-unavailable` | `--observe-after-ms` cannot be used here | pass the end signal on a stdin pipe |
 | `no-space` | the file system of the output is full | make room, or name a directory on another file system |
 | `recorder-killed` | `shared`: the recording process was killed, mostly for lack of memory | raise `memory.max` of the cgroup, or free memory |
@@ -110,7 +107,7 @@ Object lifetimes print these names as the reason, usually with a `fix:` line:
 | Code | Meaning | What to do |
 |---|---|---|
 | `lifetimes_runtime_technology_not_bound` | the guest is not of the type object lifetimes need | drop the source |
-| `lifetimes_peer_topology_not_bound` | the guest is arranged another way than the profile allows | drop the source |
+| `lifetimes_peer_topology_not_bound` | the signs of Hyper-V contradict each other | drop the source |
 
 ## Reports look wrong
 
@@ -168,4 +165,4 @@ Object lifetimes print these names as the reason, usually with a `fix:` line:
   is never silently dropped.
 - `doctor` exits 3: collection is unavailable or unknown on
   this host. Read its reasons; they name the exact
-  missing piece (BTF, tracefs, profile coverage).
+  missing piece (BTF, tracefs, a hook).

@@ -111,7 +111,7 @@ pub fn probe_tracefs(reader: &EvidenceReader) -> TracefsProbe {
     out
 }
 
-/// Map a /sys/kernel/tracing profile path onto the live root.
+/// Map a /sys/kernel/tracing path onto the live root.
 ///
 /// Paths outside the sys tracefs prefix, and every path
 /// without a probed root, pass through unchanged.

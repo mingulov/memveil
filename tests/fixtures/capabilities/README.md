@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 # Capability fixtures
 
-Synthetic evidence trees for the profiles and doctor test lanes.
+Synthetic evidence trees for the tests of the checks and of `doctor`.
 Each evidence directory mirrors an evidence root: host path `P`
 becomes `<fixture>` + `P`, plus a `meta.txt` header with
 `arch`/`release`/`euid` and optional `denied`/`asserted_guest_tech`.
@@ -9,7 +9,7 @@ An optional `cpuid.txt` holds the CPUID leaves the fixture CPU answers, one
 `leaf=eax,ebx,ecx,edx` per line in 8-digit lowercase hex; a fixture never reads
 the real CPU, so without the file every leaf is absent.
 The trees below are built by `gen-fixtures.sh`. Rerunning it
-reproduces the evidence and manifest files byte for byte.
+reproduces the evidence files byte for byte.
 
 No fixture content is a recorded kernel signature. The
 tracepoint `format` files are illustrative 144-byte stand-ins,
@@ -51,22 +51,9 @@ flag tokens.
 | `hyperv-isolated-vbs/` | VMBus guest without nodes or flags; CPUID states VBS isolation and a paravisor |
 | `hyperv-isolated-snp/` | the same with SNP isolation |
 | `hyperv-isolated-tdx/` | the same with TDX isolation |
-| `ready-validated/` | format bytes match `profiles-test` |
 | `kernel-6.8/` | release 6.8.0, hooks present |
 | `arch-mismatch/` | arch aarch64, release 7.0.0 |
 | `malformed-release/` | release `not-a-kernel-release` |
-
-## Profiles fixtures
-
-| Directory | Shape |
-|---|---|
-| `profiles-test/` | manifest plus `test-validated.json`: validated, x86_64, min 7.0, recorded format, supported attempt-trace. Test device only, never admitted by `profiles/`. |
-| `profiles-narrow-test/` | reference copy plus tool-minted `test-narrow-validated.json`: validated narrow gate shape (frozen tracing set, recorded format, CO-RE layouts) for the ready-validated fixture identity. Test device only, never admitted by `profiles/`. |
-| `profiles-empty/` | empty manifest: no admitted profiles |
-| `profiles-bad-manifest-blank/` | manifest with a blank line |
-| `profiles-bad-manifest-dup/` | manifest with a duplicate entry |
-| `profiles-bad-manifest-escape/` | manifest with a `..` path escape |
-| `profiles-bad-doc/` | manifest naming a truncated JSON document |
 
 ## Meta fixtures
 

@@ -19,7 +19,7 @@ use aya_obj::{Object, ProgramSection};
 use memveil::bpf::attach::AttachKind;
 use memveil::platform::btf::read_btf_func_sig;
 use memveil::platform::hooks::{ATTEMPT, COPY, DMA, LIFECYCLE, LIFETIMES};
-use memveil::platform::profiles::frozen_sig_matches;
+use memveil::platform::live_types::frozen_sig_matches;
 use memveil::platform::runtime::object;
 
 /// Every embedded object kind.

@@ -1,14 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! memveil doctor: passive environment and capability report.
 //!
-//! `run_doctor` implements the `doctor` verb against the live host and
-//! `profiles/`. `run_doctor_with` is the same flow against an explicit
-//! evidence root and profiles directory, so tests drive fixtures through
-//! the identical code path.
+//! `run_doctor` implements the `doctor` verb against the live host.
+//! `run_doctor_opts` is the same flow against an explicit evidence root,
+//! so tests drive fixtures through the identical code path.
 //!
 //! Exit codes: 0 when attempt-trace is available (ready), 3 when the
 //! requested collection is unavailable or unknown, 2 on usage or internal
-//! errors (bad fixture header, unreadable profiles). The rendered report
+//! errors (bad fixture header). The rendered report
 //! goes to stdout and nothing else does; every diagnostic goes to stderr.
 //! Only a broken standard error escapes as a failure.
 //!
@@ -59,17 +58,16 @@ use std::path::Path;
 /// Unavailable collection: the requested set is not ready.
 pub const EXIT_UNAVAILABLE: i64 = EXIT_REFUSAL;
 /// Value-taking doctor flags: the `--flag=value` set.
-const DOCTOR_VALUE_FLAGS: &[&str] = &["--profiles-dir", "--capability", "--profile"];
+const DOCTOR_VALUE_FLAGS: &[&str] = &["--capability"];
 /// Byte-wise [`DOCTOR_VALUE_FLAGS`] for the raw parser.
-const DOCTOR_VALUE_FLAGS_OS: &[&[u8]] = &[b"--profiles-dir", b"--capability", b"--profile"];
+const DOCTOR_VALUE_FLAGS_OS: &[&[u8]] = &[b"--capability"];
 const CMDLINE_CAP: usize = 65536;
 const NSLABS_CAP: usize = 64;
 
 /// Usage text for the doctor verb.
 pub fn doctor_usage() -> String {
     concat!(
-        "usage: memveil doctor [--json] [--profiles-dir DIR]\n",
-        "       [--capability LIST] [--profile ID|PATH]\n",
+        "usage: memveil doctor [--json] [--capability LIST]\n",
         "       [--load-check]\n",
         "\n",
         "Ask whether this machine can be measured: the common case is\n",
@@ -79,28 +77,18 @@ pub fn doctor_usage() -> String {
         "Diagnostics go to stderr. Exit 0 when the requested\n",
         "capabilities are available, 3 when requested collection\n",
         "is unavailable or unknown, 2 on usage or internal errors.\n",
-        "Profiles come from the package this program is in, else from\n",
-        "inside the program, never from the caller's working directory.\n",
         "Passive by default: no BPF load;\n",
         "--load-check checks attempt, lifecycle and copy objects without attaching.\n",
         "DMA and object-lifetimes objects stay load-unchecked.\n",
         "A ready census does not prove its optional direct-map traversal.\n",
-        "--profile names, like record, the explicit profile of the\n",
-        "rows and the whole-set verdict.\n",
         "\n",
         "  --json            print the doctor-v0.1.1 JSON report.\n",
-        "  --profiles-dir DIR\n",
-        "                    profiles directory (default: the\n",
-        "                    installed one, else built-in).\n",
         "  --capability LIST\n",
         "                    comma-separated capability ids, or all\n",
         "                    (default all).\n",
         "  --load-check      try the attempt, lifecycle and copy\n",
         "                    loads without attaching. Other requested\n",
         "                    probe objects remain load-unchecked.\n",
-        "\n",
-        "  --profile ID|PATH shipped profile id, else a file (name\n",
-        "                    a file with a path: ./my-host.json).\n",
         "\n",
         "Example:\n",
         "  memveil doctor\n",
@@ -125,8 +113,8 @@ fn doctor_failed(detail: &str) -> i64 {
 pub struct DoctorCap {
     /// Capability id.
     pub id: String,
-    /// `available`, `available-load-unchecked`, `unavailable`, `unknown`,
-    /// or `unsupported`.
+    /// `available`, `available-load-unchecked`, `unavailable`
+    /// or `unknown`.
     pub status: String,
     /// Human reason.
     pub reason: String,
@@ -156,17 +144,10 @@ impl Default for DoctorCap {
 pub struct DoctorOptions {
     /// Evidence root ("" for the live host).
     pub root: String,
-    /// Profiles directory holding `manifest.txt`.
-    pub profiles_dir: String,
     /// Render JSON instead of text.
     pub as_json: bool,
     /// Requested capability list.
     pub capabilities: String,
-    /// Explicit profile id or path for the rows and the whole-set
-    /// verdict, like record.
-    pub profile: String,
-    /// True when --profile was passed.
-    pub has_profile: bool,
     /// Load every requested object without attaching.
     pub load_check: bool,
 }
@@ -175,11 +156,8 @@ impl Default for DoctorOptions {
     fn default() -> Self {
         Self {
             root: String::new(),
-            profiles_dir: String::new(),
             as_json: false,
             capabilities: "all".to_string(),
-            profile: String::new(),
-            has_profile: false,
             load_check: false,
         }
     }
@@ -480,11 +458,11 @@ fn doctor_verdict_name(
 /// Judge every requested capability through record admission.
 ///
 /// Passive: no BPF load, no attach. Each of the three
-/// record capabilities runs `decide_record` over its own set for its
+/// record capabilities runs `judge_request` over its own set for its
 /// display row, and the verdict judges the requested set through one
 /// more call. A failed passive pre-check demotes an
 /// admitted capability to unavailable with that
-/// check's code. Bad roots, profiles, or capability lists yield an
+/// check's code. Bad roots or capability lists yield an
 /// unavailable report naming the failure; the exit-code mapping lives in
 /// `run_doctor_opts`. On the live host, `--load-check` tries the three
 /// supported load checks without attaching. Successfully loaded objects
@@ -634,7 +612,7 @@ pub fn assess_doctor(opts: &DoctorOptions) -> DoctorReport2 {
         if is_planned_capability(cap) && cell.is_none() && cap != CAP_OBJECT_LIFETIMES {
             entry.status = "unavailable".to_string();
             entry.reason = unknown_cell_reason(cap, &env.guest, &env.hyperv);
-            entry.reason_code = "profile".to_string();
+            entry.reason_code = "guest-unknown".to_string();
             entry.remedy = unknown_cell_remedy(&env.guest, &env.hyperv);
             out.caps.push(entry);
             continue;
@@ -658,11 +636,7 @@ pub fn assess_doctor(opts: &DoctorOptions) -> DoctorReport2 {
                 let status = if no.unknown { "unknown" } else { "unavailable" };
                 entry.status = status.to_string();
                 entry.reason = clip_n(&no.reason, 512);
-                entry.reason_code = if no.code.is_empty() {
-                    "profile".to_string()
-                } else {
-                    no.code
-                };
+                entry.reason_code = no.code;
                 entry.remedy = clip_n(&no.fix, 512);
                 out.caps.push(entry);
                 continue;
@@ -1004,11 +978,6 @@ pub fn render_doctor_json2(rep: &DoctorReport2) -> String {
         out += "    \"asserted\": false,\n";
     }
     out += &format!("    \"conflict\": {}\n", escape_json(&rep.guest.conflict));
-    out += "  },\n";
-    // Nothing but the running kernel decides; the shape stays for now.
-    out += "  \"profile\": {\n    \"matched\": false,\n    \"profile_id\": null,\n";
-    out += "    \"status\": null,\n    \"source\": null,\n    \"profile_sha256\": null,\n";
-    out += "    \"reason\": \"checked on this running kernel\"\n";
     out += "  },\n";
     out += "  \"capabilities\": [";
     for (i, cap) in rep.caps.iter().enumerate() {
@@ -1437,12 +1406,9 @@ pub fn render_doctor_text2(rep: &DoctorReport2) -> String {
 ///
 /// Argv validates before the world is probed: a malformed
 /// capability list fails with exit 2 even when the evidence root
-/// or the profiles tree is also bad, exactly like the text entry.
+/// is also bad, exactly like the text entry.
 /// A load check against a fixture root and a bad root fail with
-/// exit 2 next. A missing profiles tree (no manifest at the
-/// searched path) reports the missing-manifest shape with exit 3,
-/// matching record; a present but malformed tree keeps the
-/// loader diagnostic with exit 2. Otherwise the report goes to
+/// exit 2 next. Otherwise the report goes to
 /// stdout with exit 0 when the requested set is ready and 3 when
 /// it is unavailable.
 pub fn run_doctor_opts(opts: &DoctorOptions) -> i64 {
@@ -1473,9 +1439,7 @@ pub fn run_doctor_opts(opts: &DoctorOptions) -> i64 {
 /// Run the doctor verb; return the process exit code.
 ///
 /// `args` excludes the program name and the doctor word. Only the
-/// usage flags are accepted; anything else is a usage error. Without
-/// the flag, profiles resolve from the kernel-resolved binary path,
-/// never from argv[0] or the working directory.
+/// usage flags are accepted; anything else is a usage error.
 pub fn run_doctor(args: &[String]) -> i64 {
     if args.iter().any(|a| a == "--help" || a == "-h") {
         match write_stdout(&doctor_usage()) {
@@ -1489,11 +1453,8 @@ pub fn run_doctor(args: &[String]) -> i64 {
     let expanded = expand_flag_eq(args, DOCTOR_VALUE_FLAGS);
     let args = &expanded;
     let mut as_json = false;
-    let mut profiles_dir = String::new();
     let mut capabilities = "all".to_string();
     let mut seen_capability = false;
-    let mut profile = String::new();
-    let mut has_profile = false;
     let mut load_check = false;
     let mut i = 0;
     while i < args.len() {
@@ -1504,12 +1465,6 @@ pub fn run_doctor(args: &[String]) -> i64 {
         } else if tok == "--load-check" {
             load_check = true;
             i += 1;
-        } else if tok == "--profiles-dir" {
-            if i + 1 >= args.len() || args[i + 1].is_empty() {
-                return doctor_failed("--profiles-dir needs a value");
-            }
-            profiles_dir = args[i + 1].clone();
-            i += 2;
         } else if tok == "--capability" {
             // A repeated flag refuses instead of silently
             // keeping the last list (see record).
@@ -1522,42 +1477,23 @@ pub fn run_doctor(args: &[String]) -> i64 {
             capabilities = args[i + 1].clone();
             seen_capability = true;
             i += 2;
-        } else if tok == "--profile" {
-            if i + 1 >= args.len() || args[i + 1].is_empty() {
-                return doctor_failed("--profile needs a value");
-            }
-            profile = args[i + 1].clone();
-            has_profile = true;
-            i += 2;
         } else {
             return doctor_failed(&format!("unknown option: {tok}"));
         }
     }
     // Argv validates before the world is probed: a malformed list
-    // fails here (exit 2) even when profiles are also missing.
+    // fails here (exit 2).
     let ask = parse_requested_caps(&capabilities);
     if !ask.ok {
         return doctor_failed(&invalid_capability_message(&ask.err));
     }
     run_doctor_opts(&DoctorOptions {
         root: String::new(),
-        profiles_dir,
         as_json,
         capabilities,
-        profile,
-        has_profile,
         load_check,
     })
 }
-
-/// Stand-in for a non-UTF-8 path option.
-///
-/// A path with a NUL can never open, so routing one through
-/// the normal String flow renders the exact unreadable
-/// diagnostics without lossy-decoding a misleading path. A
-/// non-UTF-8 path that does exist is refused the same closed
-/// way: the String-based readers cannot consume it.
-const UNREADABLE_PATH: &str = "\0";
 
 /// Raw doctor parse failure: a printable usage error, or silence.
 ///
@@ -1573,22 +1509,16 @@ enum OsDoctorFail {
 
 /// Byte-wise doctor parse over raw argv words.
 ///
-/// Flags compare as bytes; path values that cannot decode route
-/// as [`UNREADABLE_PATH`], and a capabilities value that cannot
+/// Flags compare as bytes; a capabilities value that cannot
 /// decode routes as `,`, whose empty segments refuse with the
-/// ID-list diagnostic. The list validates before the
-/// profiles location resolves, exactly like the UTF-8 path. An
-/// undecodable word in flag position silences the run: the
+/// ID-list diagnostic. An undecodable word in flag position silences the run: the
 /// unknown-option refusal would echo it.
 fn parse_doctor_args_os(args: &[OsString]) -> Result<DoctorOptions, OsDoctorFail> {
     let expanded = expand_flag_eq_os(args, DOCTOR_VALUE_FLAGS_OS);
     let args = &expanded;
     let mut as_json = false;
-    let mut profiles_dir = String::new();
     let mut capabilities = "all".to_string();
     let mut seen_capability = false;
-    let mut profile = String::new();
-    let mut has_profile = false;
     let mut load_check = false;
     let mut i = 0;
     while i < args.len() {
@@ -1599,14 +1529,6 @@ fn parse_doctor_args_os(args: &[OsString]) -> Result<DoctorOptions, OsDoctorFail
         } else if tok == b"--load-check" {
             load_check = true;
             i += 1;
-        } else if tok == b"--profiles-dir" {
-            if i + 1 >= args.len() || args[i + 1].is_empty() {
-                return Err(OsDoctorFail::Message(
-                    "--profiles-dir needs a value".to_string(),
-                ));
-            }
-            profiles_dir = args[i + 1].to_str().unwrap_or(UNREADABLE_PATH).to_string();
-            i += 2;
         } else if tok == b"--capability" {
             // A repeated flag refuses instead of silently
             // keeping the last list (see record).
@@ -1623,13 +1545,6 @@ fn parse_doctor_args_os(args: &[OsString]) -> Result<DoctorOptions, OsDoctorFail
             capabilities = args[i + 1].to_str().unwrap_or(",").to_string();
             seen_capability = true;
             i += 2;
-        } else if tok == b"--profile" {
-            if i + 1 >= args.len() || args[i + 1].is_empty() {
-                return Err(OsDoctorFail::Message("--profile needs a value".to_string()));
-            }
-            profile = args[i + 1].to_str().unwrap_or(UNREADABLE_PATH).to_string();
-            has_profile = true;
-            i += 2;
         } else {
             match args[i].to_str() {
                 Some(text) => {
@@ -1640,19 +1555,15 @@ fn parse_doctor_args_os(args: &[OsString]) -> Result<DoctorOptions, OsDoctorFail
         }
     }
     // Argv validates before the world is probed: a malformed list
-    // fails here (exit 2) even when the executable path is also
-    // bad, mirroring the UTF-8 path above.
+    // fails here (exit 2), mirroring the UTF-8 path above.
     let ask = parse_requested_caps(&capabilities);
     if !ask.ok {
         return Err(OsDoctorFail::Message(invalid_capability_message(&ask.err)));
     }
     Ok(DoctorOptions {
         root: String::new(),
-        profiles_dir,
         as_json,
         capabilities,
-        profile,
-        has_profile,
         load_check,
     })
 }
@@ -1699,53 +1610,37 @@ mod tests {
     use crate::capture::judge::tests::kernel_like;
 
     use crate::platform::kernelgate::remedy_for;
-    use crate::platform::profiles::load_profiles;
 
-    use crate::platform::test_support::{TestDir, capabilities_fixture, gate_fixture, repo_root};
+    use crate::platform::test_support::{TestDir, capabilities_fixture, gate_fixture};
 
     fn args(words: &[&str]) -> Vec<String> {
         words.iter().map(|w| w.to_string()).collect()
-    }
-
-    fn repo(path: &str) -> String {
-        repo_root().join(path).to_str().expect("utf-8").to_string()
     }
 
     fn fx(name: &str) -> String {
         capabilities_fixture(name)
     }
 
-    fn profiles_dir() -> String {
-        repo("profiles")
-    }
-
-    fn doctor2_opts(root: String, profiles_dir: String, capabilities: &str) -> DoctorOptions {
+    fn doctor2_opts(root: String, capabilities: &str) -> DoctorOptions {
         DoctorOptions {
             root,
-            profiles_dir,
             as_json: false,
             capabilities: capabilities.to_string(),
-            profile: String::new(),
-            has_profile: false,
             load_check: false,
         }
     }
 
-    fn drep2_for(fxname: &str, profdir: &str) -> super::DoctorReport2 {
-        assess_doctor(&doctor2_opts(fx(fxname), profdir.to_string(), "all"))
+    fn drep2_for(fxname: &str) -> super::DoctorReport2 {
+        assess_doctor(&doctor2_opts(fx(fxname), "all"))
     }
 
     fn live38_opts() -> DoctorOptions {
-        doctor2_opts(
-            gate_fixture("base"),
-            repo("tests/fixtures/scan/profiles-live"),
-            "all",
-        )
+        doctor2_opts(gate_fixture("base"), "all")
     }
 
     #[test]
     fn doctor2_build_ordinary() {
-        let drep = drep2_for("ordinary-7.0", &profiles_dir());
+        let drep = drep2_for("ordinary-7.0");
         assert_eq!(drep.origin, "fixture");
         assert_eq!(drep.verdict, "unavailable");
         assert_eq!(
@@ -1759,7 +1654,7 @@ mod tests {
 
     #[test]
     fn doctor2_denied_merge() {
-        let drep = drep2_for("denied-tracepoint", &profiles_dir());
+        let drep = drep2_for("denied-tracepoint");
         assert_eq!(drep.verdict, "unavailable");
         assert!(drep.denied.is_empty());
         let want = "/sys/kernel/tracing/events/swiotlb/swiotlb_bounced/format";
@@ -1771,13 +1666,13 @@ mod tests {
 
     #[test]
     fn doctor2_env_denied() {
-        let drep = drep2_for("denied-guest-node", &profiles_dir());
+        let drep = drep2_for("denied-guest-node");
         assert_eq!(drep.denied, vec!["/dev/sev-guest".to_string()]);
     }
 
     #[test]
     fn doctor2_json_ordinary_exact() {
-        let drep = drep2_for("ordinary-7.0", &profiles_dir());
+        let drep = drep2_for("ordinary-7.0");
         let js = render_doctor_json2(&drep);
         let want = concat!(
             "{\n",
@@ -1801,24 +1696,16 @@ mod tests {
             "    \"asserted\": false,\n",
             "    \"conflict\": \"\"\n",
             "  },\n",
-            "  \"profile\": {\n",
-            "    \"matched\": false,\n",
-            "    \"profile_id\": null,\n",
-            "    \"status\": null,\n",
-            "    \"source\": null,\n",
-            "    \"profile_sha256\": null,\n",
-            "    \"reason\": \"checked on this running kernel\"\n",
-            "  },\n",
             "  \"capabilities\": [{\"id\": \"attempt-trace\",",
             " \"status\": \"unavailable\",",
             " \"reason\": \"layout: missing field common_type\",",
-            " \"remedy\": \"\", \"reason_code\": \"profile\", \"evidence\": []},",
+            " \"remedy\": \"\", \"reason_code\": \"\", \"evidence\": []},",
             " {\"id\": \"mapping-lifecycle\", \"status\": \"unavailable\",",
             " \"reason\": \"layout: missing field common_type\",",
-            " \"remedy\": \"\", \"reason_code\": \"profile\", \"evidence\": []},",
+            " \"remedy\": \"\", \"reason_code\": \"\", \"evidence\": []},",
             " {\"id\": \"copy-actual\", \"status\": \"unavailable\",",
             " \"reason\": \"layout: missing field common_type\",",
-            " \"remedy\": \"\", \"reason_code\": \"profile\", \"evidence\": []}],\n",
+            " \"remedy\": \"\", \"reason_code\": \"\", \"evidence\": []}],\n",
             "  \"privilege\": {\n",
             "    \"euid\": 1001,\n",
             "    \"denied_paths\": []\n",
@@ -1844,7 +1731,7 @@ mod tests {
     fn doctor2_text_fix_lines() {
         // Identical remedies group into one block naming every
         // capability; the long why prints once.
-        let drep = drep2_for("meta-release-hostile", &profiles_dir());
+        let drep = drep2_for("meta-release-hostile");
         let text = render_doctor_text2(&drep);
         assert!(text.contains("tracefs not found"), "{text}");
         let remedy = remedy_for("tracefs-not-mounted");
@@ -1891,7 +1778,7 @@ mod tests {
                 },
                 DoctorCap {
                     id: "dma-paths".to_string(),
-                    status: "unsupported".to_string(),
+                    status: "unknown".to_string(),
                     reason: "no channel".to_string(),
                     ..DoctorCap::default()
                 },
@@ -2024,7 +1911,7 @@ mod tests {
     #[test]
     fn doctor2_text_next_considers_admission() {
         // A hard admission failure replaces the record command
-        // with the offline replay even when a profile covers: recording is impossible until
+        // with the offline replay even on a kernel that has every hook: recording is impossible until
         // the environment is fixed.
         let mut rep = DoctorReport2 {
             verdict: "unavailable".to_string(),
@@ -2049,7 +1936,7 @@ mod tests {
         assert!(text.ends_with("next: sudo memveil shared\n"), "{text}");
     }
 
-    /// The worked example beside the checkout's own profiles.
+    /// The worked example of the checkout.
     fn checkout_example() -> String {
         let path = std::fs::canonicalize("examples/real-capture").expect("example");
         path.to_str().expect("utf-8").to_string()
@@ -2057,15 +1944,11 @@ mod tests {
 
     #[test]
     fn doctor2_tracefs_hidden_next_is_replay() {
-        // End to end over the shipped fixture: a profile covers, but the attempt-trace row is
+        // End to end over the shipped fixture: the kernel is supported, but the attempt-trace row is
         // unknown with root-collected evidence, so the next step
         // is the offline replay, not sudo record: elevation
         // cannot reveal what root could not observe.
-        let opts = doctor2_opts(
-            gate_fixture("tracefs-hidden"),
-            profiles_dir(),
-            "attempt-trace",
-        );
+        let opts = doctor2_opts(gate_fixture("tracefs-hidden"), "attempt-trace");
         let mut rep = assess_doctor(&opts);
         rep.example = checkout_example();
         assert_eq!(rep.verdict, "unavailable");
@@ -2111,13 +1994,9 @@ mod tests {
 
     #[test]
     fn doctor2_tracefs_unmounted_next_is_replay() {
-        // End to end over the shipped fixture: a profile covers, but tracefs refuses admission,
+        // End to end over the shipped fixture: the kernel is supported, but tracefs refuses admission,
         // so the next step is the offline replay, not record.
-        let opts = doctor2_opts(
-            gate_fixture("tracefs-unmounted"),
-            profiles_dir(),
-            "attempt-trace",
-        );
+        let opts = doctor2_opts(gate_fixture("tracefs-unmounted"), "attempt-trace");
         let mut rep = assess_doctor(&opts);
         rep.example = checkout_example();
         assert_eq!(rep.verdict, "unavailable");
@@ -2133,7 +2012,7 @@ mod tests {
     fn doctor2_text_guest_note() {
         // A non-ordinary, non-unknown guest verdict carries the
         // not-attested line verbatim, right after the guest line.
-        let drep = drep2_for("user-asserted-snp", &profiles_dir());
+        let drep = drep2_for("user-asserted-snp");
         let text = render_doctor_text2(&drep);
         assert!(
             text.contains(
@@ -2142,7 +2021,7 @@ mod tests {
             ),
             "{text}"
         );
-        let drep = drep2_for("ordinary-7.0", &profiles_dir());
+        let drep = drep2_for("ordinary-7.0");
         let text = render_doctor_text2(&drep);
         assert!(
             !text.contains("not attested, not a platform qualification"),
@@ -2156,7 +2035,7 @@ mod tests {
         // none-row signal with its gloss on the ordinary
         // root, the asserted prefix on the asserted root,
         // and unavailable flags where cpuinfo is missing.
-        let drep = drep2_for("hyperv-ordinary-7.0", &profiles_dir());
+        let drep = drep2_for("hyperv-ordinary-7.0");
         let text = render_doctor_text2(&drep);
         assert!(
             text.contains(
@@ -2164,7 +2043,7 @@ mod tests {
             ),
             "{text}"
         );
-        let drep = drep2_for("hyperv-snp-7.0", &profiles_dir());
+        let drep = drep2_for("hyperv-snp-7.0");
         let text = render_doctor_text2(&drep);
         assert!(
             text.contains(
@@ -2174,7 +2053,7 @@ mod tests {
             "{text}"
         );
         assert!(!text.contains("hyperv-asserted:"), "{text}");
-        let drep = drep2_for("user-asserted-snp", &profiles_dir());
+        let drep = drep2_for("user-asserted-snp");
         let text = render_doctor_text2(&drep);
         assert!(
             text.contains("signal: hypervisor-flag:unavailable (hypervisor CPU flag unavailable)"),
@@ -2191,7 +2070,7 @@ mod tests {
             ("hyperv-isolated-tdx", "tdx", false),
             ("hyperv-isolated-vbs", "vbs", true),
         ] {
-            let text = render_doctor_text2(&drep2_for(root, &profiles_dir()));
+            let text = render_doctor_text2(&drep2_for(root));
             let note = format!(
                 "guest: unknown\n\
                  note: hypervisor-stated isolation {isolation} paravisor=present; not attested, \
@@ -2201,10 +2080,10 @@ mod tests {
             assert_eq!(text.contains("VBS is not memory encryption"), vbs, "{text}");
             assert!(!text.contains("ordinary"), "{text}");
         }
-        let text = render_doctor_text2(&drep2_for("hyperv-ordinary-7.0", &profiles_dir()));
+        let text = render_doctor_text2(&drep2_for("hyperv-ordinary-7.0"));
         assert!(!text.contains("hypervisor-stated"), "{text}");
         // An unread guest source is not a source that shows nothing.
-        let mut unread = drep2_for("hyperv-isolated-snp", &profiles_dir());
+        let mut unread = drep2_for("hyperv-isolated-snp");
         unread.guest.signals[0] = "sev-node:denied".to_string();
         let text = render_doctor_text2(&unread);
         assert!(
@@ -2317,7 +2196,7 @@ mod tests {
 
     #[test]
     fn doctor2_json_escapes_hostile() {
-        let drep = drep2_for("meta-release-hostile", &profiles_dir());
+        let drep = drep2_for("meta-release-hostile");
         let js = render_doctor_json2(&drep);
         assert!(js.contains("\\u001b"));
         assert!(!js.contains('\u{1b}'));
@@ -2326,7 +2205,6 @@ mod tests {
     #[test]
     fn doctor2_live_origin() {
         let opts = DoctorOptions {
-            profiles_dir: profiles_dir(),
             ..DoctorOptions::default()
         };
         let drep = assess_doctor(&opts);
@@ -2335,7 +2213,7 @@ mod tests {
 
     #[test]
     fn doctor2_text_key_lines() {
-        let drep = drep2_for("ordinary-7.0", &profiles_dir());
+        let drep = drep2_for("ordinary-7.0");
         let tx = render_doctor_text2(&drep);
         assert!(tx.contains("memveil doctor (passive, fixture evidence)"));
         assert!(tx.contains("guest: ordinary"));
@@ -2346,64 +2224,57 @@ mod tests {
 
     #[test]
     fn doctor2_text_conflict_line() {
-        let drep = drep2_for("conflicting-evidence", &profiles_dir());
+        let drep = drep2_for("conflicting-evidence");
         let tx = render_doctor_text2(&drep);
         assert!(tx.contains("conflict: sev-guest and tdx-guest nodes both present"));
     }
 
     #[test]
     fn doctor2_text_asserted_mark() {
-        let drep = drep2_for("user-asserted-snp", &profiles_dir());
+        let drep = drep2_for("user-asserted-snp");
         let tx = render_doctor_text2(&drep);
         assert!(tx.contains("guest: snp (user-asserted)"));
     }
 
     #[test]
     fn doctor2_text_denied_lists() {
-        let drep = drep2_for("denied-guest-node", &profiles_dir());
+        let drep = drep2_for("denied-guest-node");
         let tx = render_doctor_text2(&drep);
         assert!(tx.contains("denied: /dev/sev-guest"));
     }
 
     #[test]
     fn doctor2_text_sanitizes_hostile() {
-        let drep = drep2_for("meta-release-hostile", &profiles_dir());
+        let drep = drep2_for("meta-release-hostile");
         let tx = render_doctor_text2(&drep);
         assert!(!tx.contains('\u{1b}'));
         assert!(tx.contains("7.0/evil"));
     }
 
-    fn run_doctor_with(root: &str, profiles_dir: &str, as_json: bool) -> i64 {
+    fn run_doctor_with(root: &str, as_json: bool) -> i64 {
         run_doctor_opts(&DoctorOptions {
             root: root.to_string(),
-            profiles_dir: profiles_dir.to_string(),
             as_json,
             ..DoctorOptions::default()
         })
     }
 
     #[test]
-    fn exit_ready() {
-        let code = run_doctor_with(&fx("ready-validated"), &fx("profiles-test"), true);
-        assert_eq!(code, EXIT_UNAVAILABLE);
-    }
-
-    #[test]
     fn exit_unavailable() {
-        let code = run_doctor_with(&fx("ordinary-7.0"), &profiles_dir(), false);
+        let code = run_doctor_with(&fx("ordinary-7.0"), false);
         assert_eq!(code, EXIT_UNAVAILABLE);
     }
 
     #[test]
     fn exit_bad_root() {
-        let code = run_doctor_with("no-such-dir", &profiles_dir(), false);
+        let code = run_doctor_with("no-such-dir", false);
         assert_eq!(code, 2);
     }
 
     #[test]
     fn exit_unknown_capability_is_a_usage_error() {
         // Unknown ids are a usage error (exit 2).
-        let bad = doctor2_opts(fx("ordinary-7.0"), profiles_dir(), "attempt-trace,nope");
+        let bad = doctor2_opts(fx("ordinary-7.0"), "attempt-trace,nope");
         assert_eq!(run_doctor_opts(&bad), 2);
     }
 
@@ -2480,29 +2351,6 @@ mod tests {
     }
 
     #[test]
-    fn exit_profiles_dir_missing_value() {
-        assert_eq!(run_doctor(&args(&["--profiles-dir"])), 2);
-    }
-
-    #[test]
-    fn exit_profiles_dir_flag_like_value() {
-        // A value-position word never splits, even when it
-        // spells another known flag inline: the whole word is
-        // the directory, so a manifest-less word is
-        // unavailable (3), not a usage error (2).
-        assert_eq!(
-            run_doctor(&args(&["--profiles-dir", "--capability=r100-canary"])),
-            EXIT_UNAVAILABLE
-        );
-    }
-
-    #[test]
-    fn exit_profiles_dir_valid_dir() {
-        let code = run_doctor(&args(&["--profiles-dir", &fx("profiles-test")]));
-        assert_ne!(code, 2);
-    }
-
-    #[test]
     fn example_is_found_in_the_archive_and_in_a_package() {
         let tmp = TestDir::create("memveil-example").expect("mkdtemp");
         let root = std::fs::canonicalize(tmp.path()).expect("root");
@@ -2538,7 +2386,7 @@ mod tests {
     #[test]
     fn doctor2_attempts_alone_are_ready() {
         let kernel = kernel_like("base");
-        let opts = doctor2_opts(kernel.as_str().to_string(), String::new(), "attempt-trace");
+        let opts = doctor2_opts(kernel.as_str().to_string(), "attempt-trace");
         let drep = assess_doctor(&opts);
         assert_eq!(drep.verdict, "ready-load-unchecked");
         assert_eq!(drep.caps.len(), 1);
@@ -2550,7 +2398,7 @@ mod tests {
     #[test]
     fn doctor2_all_on_live38() {
         let kernel = kernel_like("base");
-        let opts = doctor2_opts(kernel.as_str().to_string(), String::new(), "all");
+        let opts = doctor2_opts(kernel.as_str().to_string(), "all");
         let drep = assess_doctor(&opts);
         assert_eq!(drep.caps.len(), 3);
         for cap in &drep.caps {
@@ -2568,7 +2416,7 @@ mod tests {
     }
 
     fn live_cap(root: &str, cap_id: &str) -> super::DoctorCap {
-        let opts = doctor2_opts(root.to_string(), String::new(), "all");
+        let opts = doctor2_opts(root.to_string(), "all");
         let drep = assess_doctor(&opts);
         drep.caps
             .into_iter()
@@ -2632,7 +2480,6 @@ mod tests {
         .unwrap();
         let mut opts = doctor2_opts(
             root.to_string(),
-            profiles_dir(),
             "census,mapping-inventory,exposure-context",
         );
         let report = assess_doctor(&opts);
@@ -2682,7 +2529,7 @@ mod tests {
             (&fx("ordinary-7.0"), "dma-paths", "bad BTF header"),
             (&gate_fixture("base"), "mapping-lifecycle", "layout: "),
         ] {
-            let drep = assess_doctor(&doctor2_opts(root.to_string(), String::new(), caps));
+            let drep = assess_doctor(&doctor2_opts(root.to_string(), caps));
             let opts = RecordOptions {
                 output: "unused".to_string(),
                 capabilities: caps.to_string(),
@@ -2714,7 +2561,7 @@ mod tests {
     fn doctor2_precheck_fail() {
         let like = |name: &str| {
             let kernel = kernel_like(name);
-            let opts = doctor2_opts(kernel.as_str().to_string(), String::new(), "all");
+            let opts = doctor2_opts(kernel.as_str().to_string(), "all");
             assess_doctor(&opts)
         };
         let drep = like("caps-none");
@@ -2743,15 +2590,14 @@ mod tests {
 
     #[test]
     fn doctor2_notes() {
-        let profiles_dir = repo("tests/fixtures/scan/profiles-live");
         let want = "no swiotlb pool active: attempts will be 0";
         for name in ["swiotlb-noforce", "swiotlb-inactive", "swiotlb-noslabs"] {
-            let opts = doctor2_opts(gate_fixture(name), profiles_dir.clone(), "all");
+            let opts = doctor2_opts(gate_fixture(name), "all");
             let drep = assess_doctor(&opts);
             assert!(drep.notes.iter().any(|n| n == want), "fixture {name}");
         }
         for name in ["base", "swiotlb-debugonly", "swiotlb-active"] {
-            let opts = doctor2_opts(gate_fixture(name), profiles_dir.clone(), "all");
+            let opts = doctor2_opts(gate_fixture(name), "all");
             let drep = assess_doctor(&opts);
             assert!(!drep.notes.iter().any(|n| n == want), "fixture {name}");
         }
@@ -2761,7 +2607,7 @@ mod tests {
     fn doctor2_census_cell_rows() {
         // A contradicted guest verdict refuses the census
         // row with the cell gap instead of claiming a cell.
-        let conflicted = doctor2_opts(fx("conflicting-evidence"), profiles_dir(), "census");
+        let conflicted = doctor2_opts(fx("conflicting-evidence"), "census");
         let rep = assess_doctor(&conflicted);
         assert_eq!(rep.caps.len(), 1);
         assert_eq!(rep.caps[0].id, "census");
@@ -2773,10 +2619,10 @@ mod tests {
             "{}",
             rep.caps[0].reason
         );
-        assert_eq!(rep.caps[0].reason_code, "profile");
+        assert_eq!(rep.caps[0].reason_code, "guest-unknown");
         assert_eq!(rep.verdict, "unavailable");
         // An ordinary verdict lets census reach admission.
-        let ordinary = doctor2_opts(fx("ordinary-7.0"), profiles_dir(), "census");
+        let ordinary = doctor2_opts(fx("ordinary-7.0"), "census");
         let rep = assess_doctor(&ordinary);
         assert_eq!(rep.caps.len(), 1);
         assert_eq!(rep.caps[0].id, "census");
@@ -2790,7 +2636,7 @@ mod tests {
         // with no tracefs and no BTF the row stays
         // usable instead of inheriting the attempt
         // channel's interfaces.
-        let bare = doctor2_opts(fx("ordinary-7.0-notracing"), profiles_dir(), "census");
+        let bare = doctor2_opts(fx("ordinary-7.0-notracing"), "census");
         let rep = assess_doctor(&bare);
         assert_eq!(rep.caps.len(), 1);
         assert_eq!(rep.caps[0].id, "census");
@@ -2827,7 +2673,7 @@ mod tests {
             ffffffff9d345000 d sme_me_mask\n",
         )
         .expect("kallsyms");
-        let full = doctor2_opts(root.to_string(), profiles_dir(), "census");
+        let full = doctor2_opts(root.to_string(), "census");
         let rep = assess_doctor(&full);
         assert_eq!(rep.caps.len(), 1);
         assert!(
@@ -2845,11 +2691,7 @@ mod tests {
         // A contradicted guest verdict refuses the
         // mapping row with the cell gap instead of
         // claiming a cell.
-        let conflicted = doctor2_opts(
-            fx("conflicting-evidence"),
-            profiles_dir(),
-            "mapping-inventory",
-        );
+        let conflicted = doctor2_opts(fx("conflicting-evidence"), "mapping-inventory");
         let rep = assess_doctor(&conflicted);
         assert_eq!(rep.caps.len(), 1);
         assert_eq!(rep.caps[0].id, "mapping-inventory");
@@ -2861,10 +2703,10 @@ mod tests {
             "{}",
             rep.caps[0].reason
         );
-        assert_eq!(rep.caps[0].reason_code, "profile");
+        assert_eq!(rep.caps[0].reason_code, "guest-unknown");
         assert_eq!(rep.verdict, "unavailable");
         // An ordinary verdict lets mapping reach admission.
-        let ordinary = doctor2_opts(fx("ordinary-7.0"), profiles_dir(), "mapping-inventory");
+        let ordinary = doctor2_opts(fx("ordinary-7.0"), "mapping-inventory");
         let rep = assess_doctor(&ordinary);
         assert_eq!(rep.caps.len(), 1);
         assert_eq!(rep.caps[0].id, "mapping-inventory");
@@ -2881,7 +2723,7 @@ mod tests {
                 "exposure-context",
                 "dma-paths",
             ] {
-                let rep = assess_doctor(&doctor2_opts(fx(root), profiles_dir(), cap));
+                let rep = assess_doctor(&doctor2_opts(fx(root), cap));
                 assert_eq!(rep.caps.len(), 1, "{root}/{cap}");
                 assert_eq!(rep.caps[0].status, "unavailable", "{root}/{cap}");
                 assert!(
@@ -2896,11 +2738,7 @@ mod tests {
     #[test]
     fn doctor2_sev_flag_rows_match_record() {
         let judged = |cap| {
-            let mut rep = assess_doctor(&doctor2_opts(
-                gate_fixture("cc-sev-nonode"),
-                profiles_dir(),
-                cap,
-            ));
+            let mut rep = assess_doctor(&doctor2_opts(gate_fixture("cc-sev-nonode"), cap));
             assert_eq!((&*rep.guest.tech, &*rep.guest.conflict), ("unknown", ""));
             rep.caps.swap_remove(0)
         };
@@ -2919,7 +2757,7 @@ mod tests {
         // Hookless rows stay usable without the guest type and
         // say so; a source that needs it names the remedy.
         for cap in ["mapping-inventory", "exposure-context"] {
-            let rep = assess_doctor(&doctor2_opts(fx("denied-guest-node"), profiles_dir(), cap));
+            let rep = assess_doctor(&doctor2_opts(fx("denied-guest-node"), cap));
             assert_eq!(rep.guest.tech, "unknown");
             assert_eq!(rep.caps.len(), 1);
             assert_eq!(
@@ -2936,11 +2774,7 @@ mod tests {
                 rep.caps[0].evidence
             );
         }
-        let rep = assess_doctor(&doctor2_opts(
-            fx("denied-guest-node"),
-            profiles_dir(),
-            "census",
-        ));
+        let rep = assess_doctor(&doctor2_opts(fx("denied-guest-node"), "census"));
         assert_eq!(rep.caps[0].status, "unavailable");
         assert!(
             rep.caps[0].remedy.contains("sudo"),
@@ -2955,11 +2789,7 @@ mod tests {
         // host with no tracefs and no BTF the row stays
         // usable instead of inheriting the attempt
         // channel's interfaces.
-        let bare = doctor2_opts(
-            fx("ordinary-7.0-notracing"),
-            profiles_dir(),
-            "mapping-inventory",
-        );
+        let bare = doctor2_opts(fx("ordinary-7.0-notracing"), "mapping-inventory");
         let rep = assess_doctor(&bare);
         assert_eq!(rep.caps.len(), 1);
         assert_eq!(rep.caps[0].id, "mapping-inventory");
@@ -2971,11 +2801,7 @@ mod tests {
         // A contradicted guest verdict refuses the
         // context row with the cell gap instead of
         // claiming a cell.
-        let conflicted = doctor2_opts(
-            fx("conflicting-evidence"),
-            profiles_dir(),
-            "exposure-context",
-        );
+        let conflicted = doctor2_opts(fx("conflicting-evidence"), "exposure-context");
         let rep = assess_doctor(&conflicted);
         assert_eq!(rep.caps.len(), 1);
         assert_eq!(rep.caps[0].id, "exposure-context");
@@ -2987,10 +2813,10 @@ mod tests {
             "{}",
             rep.caps[0].reason
         );
-        assert_eq!(rep.caps[0].reason_code, "profile");
+        assert_eq!(rep.caps[0].reason_code, "guest-unknown");
         assert_eq!(rep.verdict, "unavailable");
         // An ordinary verdict lets context reach admission.
-        let ordinary = doctor2_opts(fx("ordinary-7.0"), profiles_dir(), "exposure-context");
+        let ordinary = doctor2_opts(fx("ordinary-7.0"), "exposure-context");
         let rep = assess_doctor(&ordinary);
         assert_eq!(rep.caps.len(), 1);
         assert_eq!(rep.caps[0].id, "exposure-context");
@@ -3004,11 +2830,7 @@ mod tests {
         // host with no tracefs and no BTF the row stays
         // usable instead of inheriting the attempt
         // channel's interfaces.
-        let bare = doctor2_opts(
-            fx("ordinary-7.0-notracing"),
-            profiles_dir(),
-            "exposure-context",
-        );
+        let bare = doctor2_opts(fx("ordinary-7.0-notracing"), "exposure-context");
         let rep = assess_doctor(&bare);
         assert_eq!(rep.caps.len(), 1);
         assert_eq!(rep.caps[0].id, "exposure-context");
@@ -3033,12 +2855,7 @@ mod tests {
             ])),
             2
         );
-        let pdir = profiles_dir();
-        let live = run_doctor(&[
-            "--load-check".to_string(),
-            "--profiles-dir".to_string(),
-            pdir,
-        ]);
+        let live = run_doctor(&["--load-check".to_string()]);
         assert_ne!(live, 2);
     }
 
@@ -3049,7 +2866,7 @@ mod tests {
         // --load-check on the live host they satisfy
         // the verdict at load-unchecked instead of
         // failing it. No tracefs, no BPF.
-        let mut opts = doctor2_opts(String::new(), profiles_dir(), "census,mapping-inventory");
+        let mut opts = doctor2_opts(String::new(), "census,mapping-inventory");
         opts.load_check = true;
         let rep = assess_doctor(&opts);
         assert_eq!(rep.mode, "load-check");
@@ -3073,7 +2890,6 @@ mod tests {
     fn doctor_load_check_needs_live() {
         let opts = DoctorOptions {
             root: gate_fixture("base"),
-            profiles_dir: repo("tests/fixtures/scan/profiles-live"),
             load_check: true,
             ..DoctorOptions::default()
         };
@@ -3086,7 +2902,7 @@ mod tests {
         // Load-check on the live host loads the built-in
         // object. Needs root: unprivileged
         // the tracefs gate refuses before the load phase runs.
-        let mut opts = doctor2_opts(String::new(), profiles_dir(), "attempt-trace");
+        let mut opts = doctor2_opts(String::new(), "attempt-trace");
         opts.load_check = true;
         let rep = assess_doctor(&opts);
         assert_eq!(rep.mode, "load-check");
@@ -3208,11 +3024,7 @@ mod tests {
         // frozen 0/1/2 encodings the threaded verify passes and a
         // loaded lifecycle row reads available. Needs root: only
         // privilege reaches the load phase.
-        let mut opts = doctor2_opts(
-            String::new(),
-            profiles_dir(),
-            "attempt-trace,mapping-lifecycle",
-        );
+        let mut opts = doctor2_opts(String::new(), "attempt-trace,mapping-lifecycle");
         opts.load_check = true;
         let rep = assess_doctor(&opts);
         assert_eq!(rep.mode, "load-check");
@@ -3238,7 +3050,7 @@ mod tests {
         // a loaded copy row reads available — the same verdict
         // record's install reaches. Needs root: only privilege
         // reaches the load phase.
-        let mut opts = doctor2_opts(String::new(), profiles_dir(), "attempt-trace,copy-actual");
+        let mut opts = doctor2_opts(String::new(), "attempt-trace,copy-actual");
         opts.load_check = true;
         let rep = assess_doctor(&opts);
         assert_eq!(rep.mode, "load-check");
@@ -3274,24 +3086,11 @@ mod tests {
     #[test]
     fn doctor_os_flag_eq_forms() {
         // Inline values match the spaced spelling, including the
-        // non-UTF-8 routing: paths route as the stand-in and
-        // capabilities validate before the profiles location
-        // resolves, so a malformed raw list refuses with the
-        // ID-list diagnostic even when no profiles dir is given.
-        let opts = super::parse_doctor_args_os(&os(&[
-            b"--profiles-dir=qd".as_slice(),
-            b"--capability=attempt-trace".as_slice(),
-        ]))
-        .expect("eq forms parse");
-        assert_eq!(opts.profiles_dir, "qd");
+        // non-UTF-8 routing: a malformed raw list refuses with the
+        // ID-list diagnostic.
+        let opts = super::parse_doctor_args_os(&os(&[b"--capability=attempt-trace".as_slice()]))
+            .expect("eq forms parse");
         assert_eq!(opts.capabilities, "attempt-trace");
-        let opts = super::parse_doctor_args_os(&os(&[b"--profile=PROF".as_slice()]))
-            .expect("profile eq form parses");
-        assert_eq!(opts.profile, "PROF");
-        assert!(opts.has_profile);
-        let opts = super::parse_doctor_args_os(&os(&[b"--profile=\xff".as_slice()]))
-            .expect("raw path parses");
-        assert_eq!(opts.profile, super::UNREADABLE_PATH);
         for raw in [
             b"--capability=\xff".as_slice(),
             b"--capability=bogus".as_slice(),
@@ -3317,46 +3116,19 @@ mod tests {
     #[test]
     fn doctor_flag_eq_and_capability_list() {
         // The text path accepts --flag=value and validates the
-        // capability list at parse (exit 2), before probing profiles.
-        let code = run_doctor(&args(&[
-            &format!("--profiles-dir={}", fx("profiles-test")),
-            "--capability=attempt-trace",
-        ]));
+        // capability list at parse (exit 2).
+        let code = run_doctor(&args(&["--capability=attempt-trace"]));
         assert_ne!(code, 2);
         let code = run_doctor(&args(&["--capability=bogus"]));
-        assert_eq!(code, 2);
-        // Argv validates before the world: a bad list wins over a
-        // missing profiles tree.
-        let code = run_doctor(&args(&[
-            "--profiles-dir=no-such-profiles",
-            "--capability=bogus",
-        ]));
         assert_eq!(code, 2);
     }
 
     #[test]
     fn doctor_opts_capability_first() {
         // The library entry validates argv before the world too: a
-        // bad list wins over a missing profiles tree and a bad
-        // root (exit 2, never the exit-3 manifest shape).
-        let bad = doctor2_opts(
-            "no-such-root".to_string(),
-            "no-such-profiles".to_string(),
-            "bogus",
-        );
+        // bad list wins over a bad root (exit 2).
+        let bad = doctor2_opts("no-such-root".to_string(), "bogus");
         assert_eq!(run_doctor_opts(&bad), 2);
-    }
-
-    #[test]
-    fn doctor_os_bad_list_wins_over_missing_profiles() {
-        // The raw entry routes a non-UTF-8 list to the
-        // empty-segment refusal, which precedes the profiles gate.
-        let code = super::run_doctor_os(&os(&[
-            b"--profiles-dir".as_slice(),
-            b"r100-no-such-profiles".as_slice(),
-            b"--capability=\xff".as_slice(),
-        ]));
-        assert_eq!(code, 2);
     }
 
     #[test]
@@ -3392,28 +3164,9 @@ mod tests {
 
     #[test]
     fn doctor_os_routes_non_utf8_values() {
-        // Paths route as the never-openable stand-in; a non-UTF-8
-        // capability value refuses with the ID-list diagnostic
-        // before the profiles location resolves. UTF-8 values
-        // pass verbatim.
-        let opts = super::parse_doctor_args_os(&os(&[
-            b"--profile".as_slice(),
-            b"a\xffb".as_slice(),
-            b"--profiles-dir".as_slice(),
-            profiles_dir().as_bytes(),
-        ]))
-        .expect("profile routes");
-        assert_eq!(opts.profile, "\0");
-        let opts =
-            super::parse_doctor_args_os(&os(&[b"--profiles-dir".as_slice(), b"\xff".as_slice()]))
-                .expect("profiles dir routes");
-        assert_eq!(opts.profiles_dir, "\0");
-        match super::parse_doctor_args_os(&os(&[
-            b"--capability".as_slice(),
-            b"\xff".as_slice(),
-            b"--profiles-dir".as_slice(),
-            profiles_dir().as_bytes(),
-        ])) {
+        // A non-UTF-8 capability value refuses with the ID-list
+        // diagnostic. UTF-8 values pass verbatim.
+        match super::parse_doctor_args_os(&os(&[b"--capability".as_slice(), b"\xff".as_slice()])) {
             Err(super::OsDoctorFail::Message(detail)) => {
                 assert!(
                     detail.contains("valid capabilities:"),
@@ -3425,43 +3178,21 @@ mod tests {
         let opts = super::parse_doctor_args_os(&os(&[
             b"--capability".as_slice(),
             b"attempt-trace".as_slice(),
-            b"--profile".as_slice(),
-            b"PROF".as_slice(),
-            b"--profiles-dir".as_slice(),
-            profiles_dir().as_bytes(),
         ]))
         .expect("utf-8 values pass");
         assert_eq!(opts.capabilities, "attempt-trace");
-        assert_eq!(opts.profile, "PROF");
         // Needs-a-value rules are unchanged.
-        for flag in [b"--profile".as_slice(), b"--capability".as_slice()] {
-            let flag_text = String::from_utf8_lossy(flag).into_owned();
-            match super::parse_doctor_args_os(&os(&[flag])) {
-                Err(super::OsDoctorFail::Message(detail)) => {
-                    assert_eq!(detail, format!("{flag_text} needs a value"));
-                }
-                other => panic!("{flag_text} must need a value, got {other:?}"),
+        match super::parse_doctor_args_os(&os(&[b"--capability".as_slice()])) {
+            Err(super::OsDoctorFail::Message(detail)) => {
+                assert_eq!(detail, "--capability needs a value");
             }
+            other => panic!("--capability must need a value, got {other:?}"),
         }
     }
 
     #[test]
-    fn doctor_os_unreadable_routing_matches_missing() {
-        // The stand-ins render exactly like a missing path: the
-        // routing leaks no NUL or comma into any diagnostic.
-        let missing = "/nonexistent-memveil-doctor-os-xyz";
-        // Profiles and capability stand-ins refuse identically.
-        let a = load_profiles("\0").expect_err("nul profiles must refuse");
-        let b = load_profiles(missing).expect_err("missing profiles must refuse");
-        assert_eq!(a.to_string(), b.to_string());
-        let caps = crate::capture::run::parse_requested_caps(",");
-        assert!(!caps.ok);
-        assert_eq!(caps.err, "bad capability list");
-    }
-
-    #[test]
     fn doctor2_preflight_swap_none() {
-        let drep = drep2_for("preflight-swap-none", &profiles_dir());
+        let drep = drep2_for("preflight-swap-none");
         assert_eq!(drep.preflight.swap.swap_presence, "none");
         assert_eq!(drep.preflight.swap.backing_protection, "");
         assert_eq!(drep.preflight.swap.backing_reason, "not_applicable");
@@ -3479,7 +3210,7 @@ mod tests {
 
     #[test]
     fn doctor2_preflight_absent_renders_legacy() {
-        let drep = drep2_for("preflight-absent", &profiles_dir());
+        let drep = drep2_for("preflight-absent");
         assert!(drep.preflight.is_empty());
         assert!(preflight_notes_of(&drep).is_empty());
         let js = render_doctor_json2(&drep);
@@ -3499,37 +3230,36 @@ mod tests {
             "kernel-6.11",
             "kernel-6.8",
             "kernel-7.3",
-            "ready-validated",
             "denied-tracepoint",
             "denied-guest-node",
             "conflicting-evidence",
             "meta-release-hostile",
         ] {
-            let drep = drep2_for(fxname, &profiles_dir());
+            let drep = drep2_for(fxname);
             assert!(drep.preflight.is_empty(), "{fxname}");
         }
         // The SNP classifier verdicts are untouched by the wiring.
-        let snp = drep2_for("snp-7.0", &profiles_dir());
+        let snp = drep2_for("snp-7.0");
         assert_eq!(snp.guest.tech, "snp");
-        let asserted = drep2_for("user-asserted-snp", &profiles_dir());
+        let asserted = drep2_for("user-asserted-snp");
         assert_eq!(asserted.guest.tech, "snp");
         assert!(asserted.guest.asserted);
     }
 
     #[test]
     fn doctor2_preflight_lockdown_modes() {
-        let none = drep2_for("preflight-lockdown-none", &profiles_dir());
+        let none = drep2_for("preflight-lockdown-none");
         assert_eq!(none.preflight.lockdown.mode, "none");
         assert_eq!(none.preflight.lockdown.src, "securityfs");
-        let integrity = drep2_for("preflight-lockdown-integrity", &profiles_dir());
+        let integrity = drep2_for("preflight-lockdown-integrity");
         assert_eq!(integrity.preflight.lockdown.mode, "integrity");
         assert_eq!(integrity.preflight.lockdown.src, "securityfs");
-        let cmdline = drep2_for("preflight-lockdown-cmdline", &profiles_dir());
+        let cmdline = drep2_for("preflight-lockdown-cmdline");
         assert_eq!(cmdline.preflight.lockdown.mode, "integrity");
         assert_eq!(cmdline.preflight.lockdown.src, "cmdline");
         // Confidentiality is a typed inability, never a bypass:
         // the mode surfaces while allowlisted reads still serve.
-        let conf = drep2_for("preflight-lockdown-confidentiality", &profiles_dir());
+        let conf = drep2_for("preflight-lockdown-confidentiality");
         assert_eq!(conf.preflight.lockdown.mode, "confidentiality");
         assert_eq!(conf.preflight.lockdown.src, "securityfs");
         assert_eq!(conf.preflight.swap.swap_presence, "present");
@@ -3541,38 +3271,38 @@ mod tests {
 
     #[test]
     fn doctor2_preflight_signature_votes() {
-        let on = drep2_for("preflight-sigenforce-on", &profiles_dir());
+        let on = drep2_for("preflight-sigenforce-on");
         assert_eq!(on.preflight.module_signature.state, "enforced");
         assert_eq!(on.preflight.module_signature.reason, "sysfs");
-        let off = drep2_for("preflight-sigenforce-off", &profiles_dir());
+        let off = drep2_for("preflight-sigenforce-off");
         assert_eq!(off.preflight.module_signature.state, "not_enforced");
         assert_eq!(off.preflight.module_signature.reason, "sysfs+config");
         // A static on-vote without the runtime parameter
         // never asserts enforcement.
-        let force = drep2_for("preflight-sigenforce-force", &profiles_dir());
+        let force = drep2_for("preflight-sigenforce-force");
         assert_eq!(force.preflight.module_signature.state, "unknown");
         assert_eq!(
             force.preflight.module_signature.reason,
             "runtime_unobserved"
         );
-        let cmd = drep2_for("preflight-sigenforce-cmdline", &profiles_dir());
+        let cmd = drep2_for("preflight-sigenforce-cmdline");
         assert_eq!(cmd.preflight.module_signature.state, "unknown");
         assert_eq!(cmd.preflight.module_signature.reason, "runtime_unobserved");
-        let clash = drep2_for("preflight-sigenforce-conflict", &profiles_dir());
+        let clash = drep2_for("preflight-sigenforce-conflict");
         assert_eq!(clash.preflight.module_signature.state, "unknown");
         assert_eq!(clash.preflight.module_signature.reason, "conflicting");
     }
 
     #[test]
     fn doctor2_preflight_sysctls() {
-        let drep = drep2_for("preflight-sysctl", &profiles_dir());
+        let drep = drep2_for("preflight-sysctl");
         assert_eq!(drep.preflight.modules_disabled.state, "disabled");
         assert_eq!(drep.preflight.modules_disabled.level, "1");
         assert_eq!(drep.preflight.modules_disabled.src, "proc");
         assert_eq!(drep.preflight.kexec.state, "allowed");
         assert_eq!(drep.preflight.kexec.level, "0");
         assert_eq!(drep.preflight.kexec.src, "proc");
-        let bad = drep2_for("preflight-sysctl-malformed", &profiles_dir());
+        let bad = drep2_for("preflight-sysctl-malformed");
         assert_eq!(bad.preflight.modules_disabled.state, "unknown");
         assert_eq!(bad.preflight.kexec.state, "unknown");
         assert!(bad.preflight.is_empty());
@@ -3580,7 +3310,7 @@ mod tests {
 
     #[test]
     fn doctor2_preflight_hibernation() {
-        let on = drep2_for("preflight-hibernate-on", &profiles_dir());
+        let on = drep2_for("preflight-hibernate-on");
         assert_eq!(on.preflight.hibernation.runtime, "available");
         assert_eq!(on.preflight.hibernation.method, "platform");
         assert_eq!(on.preflight.hibernation.resume, "yes");
@@ -3591,7 +3321,7 @@ mod tests {
         let text = render_doctor_text2(&on);
         assert!(!text.contains("46d5a3c2b-1e04-4f3a-8d7c-6b5a4e3f2a19"));
         assert!(text.contains("note: preflight hibernation: runtime available"));
-        let off = drep2_for("preflight-hibernate-off", &profiles_dir());
+        let off = drep2_for("preflight-hibernate-off");
         assert_eq!(off.preflight.hibernation.runtime, "unavailable");
         assert_eq!(off.preflight.hibernation.method, "unknown");
         assert_eq!(off.preflight.hibernation.resume, "no");
@@ -3600,20 +3330,20 @@ mod tests {
 
     #[test]
     fn doctor2_preflight_kdump() {
-        let loaded = drep2_for("preflight-kdump-loaded", &profiles_dir());
+        let loaded = drep2_for("preflight-kdump-loaded");
         assert_eq!(loaded.preflight.kdump.image, "loaded");
         assert_eq!(loaded.preflight.kdump.reservation, "268435456");
         let text = render_doctor_text2(&loaded);
         assert!(text.contains("note: preflight kdump: image loaded reservation 268435456B"));
         // The ceiling kernel parses the same stable kdump interface.
-        let ceiling = drep2_for("preflight-kdump-73", &profiles_dir());
+        let ceiling = drep2_for("preflight-kdump-73");
         assert_eq!(ceiling.preflight.kdump.image, "not_loaded");
         assert_eq!(ceiling.preflight.kdump.reservation, "0");
     }
 
     #[test]
     fn doctor2_preflight_swap_positive() {
-        let drep = drep2_for("preflight-swap-encrypted", &profiles_dir());
+        let drep = drep2_for("preflight-swap-encrypted");
         assert_eq!(drep.guest.tech, "ordinary");
         assert_eq!(drep.preflight.swap.swap_presence, "present");
         assert_eq!(
@@ -3640,7 +3370,7 @@ mod tests {
 
     #[test]
     fn doctor2_preflight_swap_null_cipher() {
-        let drep = drep2_for("preflight-swap-null-cipher", &profiles_dir());
+        let drep = drep2_for("preflight-swap-null-cipher");
         let swap = &drep.preflight.swap;
         assert_eq!(swap.backing_protection, "no_guest_encryption_observed");
         let text = render_doctor_text2(&drep);
@@ -3652,7 +3382,7 @@ mod tests {
 
     #[test]
     fn doctor2_preflight_swap_cipher_unread() {
-        let drep = drep2_for("preflight-swap-cipher-unread", &profiles_dir());
+        let drep = drep2_for("preflight-swap-cipher-unread");
         let swap = &drep.preflight.swap;
         assert_eq!(swap.backing_protection, "unknown");
         assert_eq!(swap.backing_reason, "cipher_not_read");
@@ -3661,7 +3391,7 @@ mod tests {
 
     #[test]
     fn doctor2_preflight_swap_resolved_negative() {
-        let drep = drep2_for("preflight-swap-plain", &profiles_dir());
+        let drep = drep2_for("preflight-swap-plain");
         assert_eq!(drep.preflight.swap.swap_presence, "present");
         assert_eq!(
             drep.preflight.swap.backing_protection,
@@ -3676,7 +3406,7 @@ mod tests {
 
     #[test]
     fn doctor2_preflight_swap_mixed_retains_branches() {
-        let drep = drep2_for("preflight-swap-mixed", &profiles_dir());
+        let drep = drep2_for("preflight-swap-mixed");
         assert_eq!(drep.preflight.swap.swap_presence, "present");
         assert_eq!(
             drep.preflight.swap.backing_protection,
@@ -3819,7 +3549,7 @@ mod tests {
                 "ordinary",
             ),
         ] {
-            let drep = drep2_for(fxname, &profiles_dir());
+            let drep = drep2_for(fxname);
             assert_eq!(drep.guest.tech, tech, "{fxname} tech");
             assert_eq!(
                 drep.preflight.swap.swap_presence, presence,
@@ -3849,7 +3579,7 @@ mod tests {
 
     #[test]
     fn doctor2_preflight_swap_alias_same_device() {
-        let drep = drep2_for("preflight-swap-alias", &profiles_dir());
+        let drep = drep2_for("preflight-swap-alias");
         assert_eq!(drep.preflight.swap.branches.len(), 2);
         let first = &drep.preflight.swap.branches[0];
         let second = &drep.preflight.swap.branches[1];
@@ -3863,7 +3593,7 @@ mod tests {
 
     #[test]
     fn doctor2_preflight_swap_zram_shapes() {
-        let ram = drep2_for("preflight-swap-zram", &profiles_dir());
+        let ram = drep2_for("preflight-swap-zram");
         assert_eq!(ram.preflight.swap.branches.len(), 1);
         assert_eq!(ram.preflight.swap.branches[0].verdict, "memory_only");
         assert_eq!(ram.preflight.swap.branches[0].device, "dev:zram0");
@@ -3871,12 +3601,12 @@ mod tests {
         assert!(js.contains(
             "preflight swap: present, zswap unknown backing null (memory_only_no_writeback)"
         ));
-        let wb = drep2_for("preflight-swap-zram-writeback", &profiles_dir());
+        let wb = drep2_for("preflight-swap-zram-writeback");
         assert_eq!(wb.preflight.swap.branches[0].verdict, "unknown");
         assert_eq!(wb.preflight.swap.branches[0].reason, "unproved_writeback");
         assert!(wb.preflight.swap.branches[0].device.is_empty());
         // zswap is a cache: the persistent backing still decides.
-        let zs = drep2_for("preflight-swap-zswap", &profiles_dir());
+        let zs = drep2_for("preflight-swap-zswap");
         assert_eq!(zs.preflight.swap.zswap, "enabled");
         assert_eq!(
             zs.preflight.swap.backing_protection,
@@ -3889,7 +3619,7 @@ mod tests {
         // The probe said OK (the link target reads); the
         // contained read refused the link. The read wins:
         // denied, never a verdict.
-        let drep = drep2_for("preflight-swap-race-symlink", &profiles_dir());
+        let drep = drep2_for("preflight-swap-race-symlink");
         assert_eq!(drep.preflight.swap.branches.len(), 1);
         assert_eq!(drep.preflight.swap.branches[0].verdict, "unknown");
         assert_eq!(drep.preflight.swap.branches[0].reason, "denied");
@@ -3897,7 +3627,7 @@ mod tests {
 
     #[test]
     fn doctor2_preflight_hostile_stays_unresolved() {
-        let drep = drep2_for("preflight-hostile", &profiles_dir());
+        let drep = drep2_for("preflight-hostile");
         assert_eq!(drep.preflight.swap.branches.len(), 3);
         let first = &drep.preflight.swap.branches[0];
         // A crypt layer was seen, but the slave never
@@ -3925,7 +3655,7 @@ mod tests {
 
     #[test]
     fn doctor2_preflight_denied_stays_unknown() {
-        let drep = drep2_for("preflight-denied", &profiles_dir());
+        let drep = drep2_for("preflight-denied");
         assert_eq!(drep.preflight.module_signature.state, "unknown");
         assert_eq!(drep.preflight.module_signature.reason, "denied");
         assert_eq!(drep.preflight.modules_disabled.state, "unknown");
@@ -3941,7 +3671,7 @@ mod tests {
 
     #[test]
     fn doctor2_preflight_notes_exact() {
-        let drep = drep2_for("preflight-swap-none", &profiles_dir());
+        let drep = drep2_for("preflight-swap-none");
         assert_eq!(
             preflight_notes_of(&drep),
             vec![
@@ -3961,7 +3691,7 @@ mod tests {
                 "note: preflight swap: none, zswap unknown backing null (not_applicable)\n"
             )
         );
-        let drep = drep2_for("preflight-swap-encrypted", &profiles_dir());
+        let drep = drep2_for("preflight-swap-encrypted");
         let notes = preflight_notes_of(&drep);
         assert_eq!(notes.len(), 8);
         assert_eq!(

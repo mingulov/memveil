@@ -193,8 +193,6 @@ pub struct CounterSnapshot {
     pub has_scope_device: bool,
     /// Scope device token; empty unless `has_scope_device`.
     pub scope_device_id: String,
-    /// Scope profile identity.
-    pub scope_profile_id: String,
     /// Counter value.
     pub value: u64,
     /// Value unit.
@@ -219,8 +217,6 @@ pub struct Event {
     pub source_hook: String,
     /// Producer backend identity.
     pub source_backend: String,
-    /// Semantic profile identity.
-    pub source_profile_id: String,
     /// Measurement enum.
     pub source_measurement: String,
     /// Correlation enum.
@@ -921,7 +917,6 @@ pub(crate) fn parse_snapshot_scope(
 ) -> Result<(), ValidationError> {
     scan.begin_object("counter_snapshot.scope")?;
     let mut has_device = false;
-    let mut has_profile = false;
     if !object_is_empty(scan, "counter_snapshot.scope")? {
         loop {
             scan.skip_ws();
@@ -938,13 +933,8 @@ pub(crate) fn parse_snapshot_scope(
                 }
                 has_device = true;
             } else if key == "profile_id" {
-                if has_profile {
-                    return Err(ValidationError::new("profile_id", "duplicate"));
-                }
-                let v = scan.parse_string("counter_snapshot.scope")?;
-                check_bounded_text(&v, 1, 128, "snapshot.scope.profile_id")?;
-                out.snapshot.scope_profile_id = v;
-                has_profile = true;
+                // Goes when the example recordings are made again.
+                scan.skip_value("counter_snapshot.scope")?;
             } else {
                 return Err(ValidationError::new(
                     "counter_snapshot.scope",
@@ -957,12 +947,6 @@ pub(crate) fn parse_snapshot_scope(
         }
     }
     scan.end_object("counter_snapshot.scope")?;
-    if !has_profile {
-        return Err(ValidationError::new(
-            "counter_snapshot.scope",
-            "missing field",
-        ));
-    }
     Ok(())
 }
 
@@ -1035,7 +1019,6 @@ pub(crate) fn parse_source(scan: &mut Scanner, out: &mut Event) -> Result<(), Va
     scan.begin_object("source")?;
     let mut has_hook = false;
     let mut has_backend = false;
-    let mut has_profile = false;
     let mut has_measurement = false;
     let mut has_correlation = false;
     if !object_is_empty(scan, "source")? {
@@ -1060,13 +1043,8 @@ pub(crate) fn parse_source(scan: &mut Scanner, out: &mut Event) -> Result<(), Va
                 out.source_backend = v;
                 has_backend = true;
             } else if key == "profile_id" {
-                if has_profile {
-                    return Err(ValidationError::new("source.profile_id", "duplicate"));
-                }
-                let v = scan.parse_string("source")?;
-                check_bounded_text(&v, 1, 128, "source.profile_id")?;
-                out.source_profile_id = v;
-                has_profile = true;
+                // Goes when the example recordings are made again.
+                scan.skip_value("source")?;
             } else if key == "measurement" {
                 if has_measurement {
                     return Err(ValidationError::new("source.measurement", "duplicate"));
@@ -1092,7 +1070,7 @@ pub(crate) fn parse_source(scan: &mut Scanner, out: &mut Event) -> Result<(), Va
         }
     }
     scan.end_object("source")?;
-    if !has_hook || !has_backend || !has_profile || !has_measurement || !has_correlation {
+    if !has_hook || !has_backend || !has_measurement || !has_correlation {
         return Err(ValidationError::new("source", "missing field"));
     }
     Ok(())
@@ -1585,7 +1563,7 @@ mod tests {
         format!(
             "{{\"schema_version\": \"0.1.2\", \"session_id\": \"s1\", \"seq\": \"7\", \
              \"ts_ns\": \"50\", \"kind\": \"{kind}\", \"source\": {{\"hook\": \"h\", \
-             \"backend\": \"b\", \"profile_id\": \"p\", \"measurement\": \"observed\", \
+             \"backend\": \"b\", \"measurement\": \"observed\", \
              \"correlation\": \"direct\"}}, \"data\": {data}}}"
         )
     }
@@ -1601,7 +1579,6 @@ mod tests {
         assert_eq!(first.kind, "bounce_attempt");
         assert_eq!(first.source_hook, "swiotlb:swiotlb_bounced");
         assert_eq!(first.source_backend, "synthetic");
-        assert_eq!(first.source_profile_id, "synthetic-attempts-1");
         assert_eq!(first.source_measurement, "observed");
         assert_eq!(first.source_correlation, "direct");
         assert_eq!(first.bounce.device_id, "dev-1");
@@ -1761,7 +1738,7 @@ mod tests {
         let line = |version: &str, bytes: &str| {
             format!(
                 "{{\"schema_version\":\"{version}\",\"session_id\":\"s\",\"seq\":\"1\",\"ts_ns\":\"5\",\
-                 \"kind\":\"map_result\",\"source\":{{\"hook\":\"h\",\"backend\":\"b\",\"profile_id\":\"p\",\
+                 \"kind\":\"map_result\",\"source\":{{\"hook\":\"h\",\"backend\":\"b\",\
                  \"measurement\":\"observed\",\"correlation\":\"direct\"}},\"data\":{{\"operation_id\":\"o\",\
                  \"success\":true,\"mapping_id\":\"m\",\"return_code\":0,{bytes},\
                  \"wire_generation\":\"3\",\"wire_identity\":\"known\"}}}}"
@@ -1833,7 +1810,7 @@ mod tests {
         let line = concat!(
             "{\"schema_version\": \"0.1.2\", \"session_id\": \"s\", \"seq\": \"0\", ",
             "\"ts_ns\": \"1\", \"kind\": \"unmap\", \"source\": {\"hook\": \"h\", ",
-            "\"backend\": \"b\", \"profile_id\": \"p\", \"measurement\": \"observed\", ",
+            "\"backend\": \"b\", \"measurement\": \"observed\", ",
             "\"correlation\": \"direct\"}, \"observer_context\": ",
             "{\"comm\": \"x\", \"relation\": \"execution_context_only\"}, ",
             "\"data\": {\"mapping_id\": \"m\", \"wire_generation\": null, \"wire_identity\": null}}"
@@ -1944,7 +1921,7 @@ mod tests {
     fn key_order_is_free() {
         // Data before kind exercises the deferred span.
         let line = "{\"data\": {\"mapping_id\": \"m\", \"wire_generation\": null, \"wire_identity\": null}, \"source\": {\"hook\": \"h\", \"backend\": \"b\", \
-             \"profile_id\": \"p\", \"measurement\": \"observed\", \"correlation\": \"direct\"}, \
+             \"measurement\": \"observed\", \"correlation\": \"direct\"}, \
              \"kind\": \"unmap\", \"ts_ns\": \"50\", \"seq\": \"7\", \
              \"session_id\": \"s1\", \"schema_version\": \"0.1.2\"}";
         let event = parse(line).unwrap();
@@ -2001,7 +1978,7 @@ mod tests {
         );
         let snap = doc(
             "counter_snapshot",
-            r#"{"counter_id": "c", "epoch": "1", "scope": {"profile_id": "p", "zzz": 1}, "value": "2", "unit": "u"}"#,
+            r#"{"counter_id": "c", "epoch": "1", "scope": {"zzz": 1}, "value": "2", "unit": "u"}"#,
         );
         assert_eq!(
             err_of(&snap),
@@ -2344,26 +2321,16 @@ mod tests {
     fn snapshot_scope_device_is_optional() {
         let snap = doc(
             "counter_snapshot",
-            r#"{"counter_id": "c", "epoch": "1", "scope": {"device_id": "dev-9", "profile_id": "p"}, "value": "2", "unit": "u"}"#,
+            r#"{"counter_id": "c", "epoch": "1", "scope": {"device_id": "dev-9"}, "value": "2", "unit": "u"}"#,
         );
         let event = parse(&snap).unwrap();
         assert!(event.snapshot.has_scope_device);
         assert_eq!(event.snapshot.scope_device_id, "dev-9");
         let snap = doc(
             "counter_snapshot",
-            r#"{"counter_id": "c", "epoch": "1", "scope": {"profile_id": "p"}, "value": "2", "unit": "u"}"#,
+            r#"{"counter_id": "c", "epoch": "1", "scope": {}, "value": "2", "unit": "u"}"#,
         );
         assert!(!parse(&snap).unwrap().snapshot.has_scope_device);
-        assert_eq!(
-            err_of(&doc(
-                "counter_snapshot",
-                r#"{"counter_id": "c", "epoch": "1", "scope": {"device_id": "dev-9"}, "value": "2", "unit": "u"}"#,
-            )),
-            (
-                "counter_snapshot.scope".to_string(),
-                "missing field".to_string()
-            )
-        );
     }
 
     #[test]
@@ -2408,14 +2375,6 @@ mod tests {
         assert_eq!(
             err_of(&base.replace("\"backend\": \"b\"", &format!("\"backend\": \"{long}\""))),
             ("source.backend".to_string(), "too long".to_string())
-        );
-        let long = "x".repeat(129);
-        assert_eq!(
-            err_of(&base.replace(
-                "\"profile_id\": \"p\"",
-                &format!("\"profile_id\": \"{long}\"")
-            )),
-            ("source.profile_id".to_string(), "too long".to_string())
         );
     }
 

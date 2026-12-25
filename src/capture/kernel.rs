@@ -49,9 +49,9 @@ use crate::bpf::{
     AttachKind, AttachSpec, Channel, Frame, Session, SessionError, copy_specs, lifecycle_specs,
     resolve_copy_offsets, verify_lifecycle_dirs,
 };
-use crate::platform::narrow::{MV_OFF_TABLE_MAGIC, MV_OFFSETS_TABLE_LEN};
 use crate::platform::outcome::OpOut;
 use crate::platform::reader::{bytes_to_text, read_host_file};
+use crate::platform::trace_offsets::{MV_OFF_TABLE_MAGIC, MV_OFFSETS_TABLE_LEN};
 use aya::EbpfLoader;
 use memveil_ebpf_common::{
     MV_CP_FLAG_CLAMPED, MV_CP_FLAG_EARLY_ZERO, MV_CP_FLAG_KNOWN, MV_CP_FLAG_OFFSET_PAST_ALLOC,
@@ -3006,7 +3006,6 @@ mod tests {
         let dir = format!("{}/cap", tmp.as_str());
         let cfg = CollectorConfig {
             output: dir.clone(),
-            profile_id: "probe".to_string(),
             pid: 4242,
             ..Default::default()
         };

@@ -25,11 +25,23 @@ Not released yet.
   `doctor` ask in one place, so `doctor` gives the reason that `record` would give.
 - `object-lifetimes` also records in an SEV-SNP or TDX guest on Hyper-V. Before, it
   was refused there. This was not tested on Hyper-V.
+- A recording says which hooks it used and that they were `checked on this running
+  kernel` (`hooks.check` in the evidence).
+- Without BTF the reason is `no BTF visible: the kernel was built without it, or
+  this /sys is not the one of the host`. In a container it is often the second.
 - Attempts are refused when the tracepoint has no readable id. Before, `record`
   made a recording that it called partial.
 
 | Gone | Use instead |
 | --- | --- |
+| `--profile` of `record`, `top` and `doctor` | Nothing: the running kernel decides. `memveil doctor` says for each source what fits. A kernel whose hooks differ needs a changed program |
+| `--profiles-dir` of `record`, `top` and `doctor` | Nothing: the hooks are fixed in the program |
+| The profile documents (the directory `profiles`, `linux-x86_64-7.0-reference` and the others, the exposure catalog), the schema `profile-v0.1.3` and the page about them | [What the running kernel decides](support.md#what-the-running-kernel-decides) and the [lifecycle hooks](lifecycle-hooks.md#signatures) |
+| The profile `linux-x86-64-dma-page-coherent` | Nothing yet: `dma-paths` refuses where virtio is a module |
+| `profile` in the JSON of `doctor`, its lines `profile`, `profile-source` and `profile-sha256`, the status `unsupported` and the code `profile` | `capabilities` has the status, the reason and the code of each source |
+| The codes `lifetimes_profile_not_admitted` and `dma_profile_not_admitted` | `lifetimes-not-available` and `dma-paths-not-available` |
+| `profile_id` and `grade` (`validated`, `candidate`, `partial`) in recordings and reports, and `profile.decision` in the evidence | `hooks` of each capability, and `hooks.check` in the evidence |
+| `profile` in the JSON of `report --assessment` | Nothing |
 | In reports: `region_state`, `task_context`, `known_shared_region_bytes`, `known_private_region_bytes`, `unknown_region_bytes` | Nothing: no recorder wrote the data for them. [`memveil shared`](shared.md) shows what is shared |
 | In ordinary reports: `conversion_requests`, `conversion_failures`, the finding `CONVERSION_FAILED` | Nothing: only a conversion journal had the data |
 | `attestation` in `session.json` and the JSON report, `attestation_declared` in the first-run JSON | Nothing: the value was always the same. Text and Markdown reports still say that MemVeil performs no attestation |
@@ -39,7 +51,7 @@ Not released yet.
 | `--capability host-interfaces` (GHCB calls, TDX conversions and #VE records, Hyper-V VMBus channels), its options `--host-object` and `--host-profile`, its profiles `linux-7.0.14-x86-host-*`, its four sources and the example `tdx-interfaces` | Nothing: no other source records these calls. `memveil shared` and `doctor` still say on which platform they run. To read an old recording of this source, keep the program that made it |
 | `--capability conversion-journal` (each call that shares memory or makes it private), its source `conversion-requests`, its page and its profiles `linux-7.0.14-x86-journal-*` | `--capability object-lifetimes` records the same calls, and [`memveil shared`](shared.md) gives the sum. To read an old recording of this source, keep the program that made it |
 | `--journal-callers` | `memveil shared` names the function and the module that shared the memory |
-| `--journal-profile` | `--profile` for `object-lifetimes` |
+| `--journal-profile` | Nothing: the running kernel decides |
 | `--journal-object` | Nothing: the probes are inside the program |
 | `--object`, `--lc-object` and `--cp-object` of `record`, `doctor` and `top`, and the reason code `object-missing` | Nothing: `memveil` loads only the probes that it was built with. Build the program to try a changed probe |
 | `--exercise-sev-guest` | Nothing: it checked only the probes of the conversion journal |

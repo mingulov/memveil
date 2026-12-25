@@ -7,7 +7,7 @@
 //! output.
 
 use memveil::capture::lifetimes::{
-    LIFETIMES_PROFILE_NOT_ADMITTED, LIFETIMES_RUNTIME_TECHNOLOGY_NOT_BOUND,
+    LIFETIMES_NOT_AVAILABLE, LIFETIMES_RUNTIME_TECHNOLOGY_NOT_BOUND,
 };
 use memveil::capture::live::LiveWriter;
 use memveil::capture::run::{RecordOptions, SHARED_CAPS, run_collector_with};
@@ -561,7 +561,7 @@ fn passing_runtime_failing_binding_refuses_before_startup() {
     let mut writer = LiveWriter::new();
     let result = run_collector_with(guest.to_str().expect("utf-8"), opts, &mut writer);
     assert_eq!(result.exit_code, 3, "{}", result.diagnostic);
-    assert_eq!(result.code, LIFETIMES_PROFILE_NOT_ADMITTED);
+    assert_eq!(result.code, LIFETIMES_NOT_AVAILABLE);
     assert!(!out.exists(), "zero output");
     let _ = std::fs::remove_dir_all(guest.parent().expect("scratch parent"));
 }
@@ -633,7 +633,7 @@ fn missing_task_member_refuses_binding_before_loader() {
     let mut writer = LiveWriter::new();
     let result = run_collector_with(guest.to_str().expect("utf-8"), opts, &mut writer);
     assert_eq!(result.exit_code, 3, "{}", result.diagnostic);
-    assert_eq!(result.code, LIFETIMES_PROFILE_NOT_ADMITTED);
+    assert_eq!(result.code, LIFETIMES_NOT_AVAILABLE);
     assert!(
         result.diagnostic.contains("lifetimes offsets unavailable"),
         "layout leg refuses: {}",
@@ -671,7 +671,7 @@ fn unusable_task_member_refuses_binding_before_loader() {
         let result = run_collector_with(guest.to_str().expect("utf-8"), opts, &mut writer);
         assert_eq!(result.exit_code, 3, "{tag}: {}", result.diagnostic);
         assert_eq!(
-            result.code, LIFETIMES_PROFILE_NOT_ADMITTED,
+            result.code, LIFETIMES_NOT_AVAILABLE,
             "{tag}: {}",
             result.diagnostic
         );
@@ -810,16 +810,17 @@ fn selection(root: &str, caps: &str) -> String {
 fn default_selection_follows_the_running_kernel() {
     const MATCH: &str = "checked on this running kernel";
     const IDLE: &str = "nothing attaches, no hook checked";
-    const CENSUS: &str = "refused profile: platform cell unknown for census: guest tech unknown";
+    const CENSUS: &str =
+        "refused guest-unknown: platform cell unknown for census: guest tech unknown";
     const INVENTORY: &str =
-        "refused profile: platform cell unknown for mapping-inventory: guest tech unknown";
+        "refused guest-unknown: platform cell unknown for mapping-inventory: guest tech unknown";
     const CONTEXT: &str =
-        "refused profile: platform cell unknown for exposure-context: guest tech unknown";
+        "refused guest-unknown: platform cell unknown for exposure-context: guest tech unknown";
     const LAYOUT: &str = "refused layout-missing: layout: dma_data_direction.DMA_BIDIRECTIONAL absent from kernel BTF";
-    const WRAPPER: &str = "refused lifetimes_profile_not_admitted: fexit:set_memory_decrypted: function set_memory_decrypted not found";
+    const WRAPPER: &str = "refused lifetimes-not-available: fexit:set_memory_decrypted: function set_memory_decrypted not found";
     const FORMAT: &str = "refused : layout: missing field common_type";
-    const VIRTIO: &str = "refused dma_profile_not_admitted: fexit:vring_create_virtqueue: virtio is a module or not present on this kernel (no vring_create_virtqueue in the kernel's own BTF), so virtio DMA paths are not measured";
-    const NO_BTF: &str = "refused lifetimes_profile_not_admitted: bad BTF header";
+    const VIRTIO: &str = "refused dma-paths-not-available: fexit:vring_create_virtqueue: virtio is a module or not present on this kernel (no vring_create_virtqueue in the kernel's own BTF), so virtio DMA paths are not measured";
+    const NO_BTF: &str = "refused lifetimes-not-available: bad BTF header";
     let guest = packaged_binding_root("selection");
     let fixture = |name: &str| {
         let path = repo_root().join("tests/fixtures").join(name);
@@ -845,7 +846,7 @@ fn default_selection_follows_the_running_kernel() {
                 CONTEXT,
                 WRAPPER,
                 CENSUS,
-                "refused profile: platform cell unknown for dma-paths: guest tech unknown",
+                "refused guest-unknown: platform cell unknown for dma-paths: guest tech unknown",
             ],
         ),
         (
@@ -860,7 +861,7 @@ fn default_selection_follows_the_running_kernel() {
                 IDLE,
                 NO_BTF,
                 NO_BTF,
-                "refused dma_profile_not_admitted: bad BTF header",
+                "refused dma-paths-not-available: bad BTF header",
             ],
         ),
     ];

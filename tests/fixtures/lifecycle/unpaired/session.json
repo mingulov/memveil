@@ -26,11 +26,11 @@
     "end_reason": "duration",
     "integrity": {
       "algorithm": "sha256",
-      "events_bytes": "851",
+      "events_bytes": "773",
       "line_count": "2",
       "first_seq": "0",
       "last_seq": "1",
-      "events_sha256": "2904f5b8658aa67231dff1759c547bf1677d46049a8a4c7e7a2e8315510e7b6d",
+      "events_sha256": "ca33f151c82f6106bbd7f380112d211fb5a9a3fb5ae0b7a8279907c4aca6cbe1",
       "kinds": {
         "bounce_attempt": "1",
         "map_result": "1",
@@ -46,7 +46,7 @@
     "commitment": {
       "version": "3",
       "algorithm": "sha256",
-      "sealed_sha256": "4dd6213ceb9c8b29ff74165cb0f452fc9f4d50731e4417566033d2922f7ddd67"
+      "sealed_sha256": "6e7acc5b1aaa1374dc19574c94d4e463aac361cd00d6ffd101aee239f4be30c9"
     }
   },
   "device_catalog": {
@@ -68,44 +68,38 @@
       "reason": "Fictional successful state for analyzer tests; this session is synthetic.",
       "hooks": [
         "swiotlb:swiotlb_bounced"
-      ],
-      "profile_id": "synthetic-lifecycle-1"
+      ]
     },
     "mapping_lifecycle": {
       "status": "verified",
       "reason": "Fictional successful state for analyzer tests; this session is synthetic.",
       "hooks": [
         "synthetic:map_result"
-      ],
-      "profile_id": "synthetic-lifecycle-1"
+      ]
     },
     "copy_bytes": {
       "status": "verified",
       "reason": "Fictional successful state for analyzer tests; this session is synthetic.",
       "hooks": [
         "synthetic:copy"
-      ],
-      "profile_id": "synthetic-lifecycle-1"
+      ]
     },
     "sync_requests": {
       "status": "verified",
       "reason": "Fictional successful state for analyzer tests; this session is synthetic.",
       "hooks": [
         "synthetic:sync"
-      ],
-      "profile_id": "synthetic-lifecycle-1"
+      ]
     },
     "conversion_results": {
       "status": "unavailable",
       "reason": "No conversion source in this fixture.",
-      "hooks": [],
-      "profile_id": null
+      "hooks": []
     },
     "pool_stats": {
       "status": "unavailable",
       "reason": "No pool source in this fixture.",
-      "hooks": [],
-      "profile_id": null
+      "hooks": []
     }
   },
   "quality": {

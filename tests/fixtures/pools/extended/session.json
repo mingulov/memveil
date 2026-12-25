@@ -46,7 +46,7 @@
     "commitment": {
       "version": "3",
       "algorithm": "sha256",
-      "sealed_sha256": "d414049432819309752f4ee38bab2be440b928cb15bf1ef00028d5e0e253509c"
+      "sealed_sha256": "53954bbff0e996205a6bf622d5c8dc45588c1c21d43a7c6ef8856ca1ad58321a"
     }
   },
   "device_catalog": {
@@ -66,40 +66,34 @@
     "bounce_attempts": {
       "status": "unavailable",
       "reason": "No attempt source in this fixture.",
-      "hooks": [],
-      "profile_id": null
+      "hooks": []
     },
     "mapping_lifecycle": {
       "status": "unavailable",
       "reason": "No lifecycle source in this fixture.",
-      "hooks": [],
-      "profile_id": null
+      "hooks": []
     },
     "copy_bytes": {
       "status": "unavailable",
       "reason": "No copy source in this fixture.",
-      "hooks": [],
-      "profile_id": null
+      "hooks": []
     },
     "sync_requests": {
       "status": "unavailable",
       "reason": "No sync source in this fixture.",
-      "hooks": [],
-      "profile_id": null
+      "hooks": []
     },
     "conversion_results": {
       "status": "unavailable",
       "reason": "No conversion source in this fixture.",
-      "hooks": [],
-      "profile_id": null
+      "hooks": []
     },
     "pool_stats": {
       "status": "partial",
       "reason": "Authored pool samples.",
       "hooks": [
         "swiotlb:debugfs"
-      ],
-      "profile_id": "synthetic-pool-1"
+      ]
     }
   },
   "quality": {

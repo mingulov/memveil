@@ -1,2 +1,0 @@
-linux-x86_64-7.0-reference.json
-test-narrow-validated.json

@@ -146,8 +146,7 @@ pub const WORKLOAD_COMMITMENT_VERSION: &str = "4";
 /// Versioned metadata commitment; presence does not establish
 /// verification. Version 3 seals every persisted metadata set
 /// that can authorize evidence (finalization, terminal
-/// settlement, the session detail channel, per-source profile
-/// bindings, coverage rows, window bounds with the baseline
+/// settlement, the session detail channel, coverage rows, window bounds with the baseline
 /// cut, session identity, and the schema version, chained to
 /// the v1 event digest) under one digest over fixed-order
 /// canonical bytes.

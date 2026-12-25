@@ -140,7 +140,7 @@ fn late_attach_baseline_covers_interval_with_gaps() {
         end_slot: 1_310_720,
         reason: "over-budget".to_string(),
     });
-    let coverage = build_traversal_coverage(&partial, "prof-1", "ordinary-linux", "ev-1");
+    let coverage = build_traversal_coverage(&partial, "ordinary-linux", "ev-1");
     assert_eq!(coverage.source_id, "direct-map-census");
     assert_eq!(coverage.phase, "observed");
     assert_eq!(coverage.status, "partial");
@@ -161,7 +161,6 @@ fn denied_traversal_omits_unknowns_never_zeroes() {
     // classes: unknown is never zero.
     let coverage = build_traversal_coverage(
         &TraversalOutcome::refused("access-denied", 1_000, 2_000),
-        "prof-1",
         "ordinary-linux",
         "ev-1",
     );
@@ -213,7 +212,7 @@ fn traversal_persists_no_addresses() {
     let resolved = outcome_at(counts(18_906, 2_011, 0, 262_182, 0), 1_000, 2_000);
     let rendered = format!(
         "{resolved:?} {:?} {:?}",
-        build_traversal_coverage(&resolved, "prof-1", "ordinary-linux", "ev-1"),
+        build_traversal_coverage(&resolved, "ordinary-linux", "ev-1"),
         build_traversal_sample(&resolved, "ev-1"),
     );
     for token in [
@@ -408,7 +407,6 @@ fn report_pair_exposure() -> memveil::model::session::SessionExposure {
     let mut baseline_cov = CoverageSource::example();
     baseline_cov.source_id = "direct-map-census".to_string();
     baseline_cov.capability = "census".to_string();
-    baseline_cov.profile_id = "prof-1".to_string();
     baseline_cov.subject_id = "guest-direct-map".to_string();
     baseline_cov.platform_cell = "ordinary-linux".to_string();
     baseline_cov.address_namespace = "guest_physical".to_string();
@@ -500,24 +498,6 @@ fn report_reconcile_refuses_unit_mismatch() {
     for delta in &deltas {
         assert_eq!(delta.compatibility, "incompatible", "{}", delta.class_id);
         assert_eq!(delta.reason, "unit-mismatch", "{}", delta.class_id);
-        assert_eq!(delta.delta, None, "{}", delta.class_id);
-    }
-}
-
-#[test]
-fn report_reconcile_refuses_profile_mismatch() {
-    // Profiles that differ are never netted: every class refuses
-    // profile-mismatch through the report entry point. Fails while
-    // no report-level reconcile exists.
-    use memveil::capture::direct_map::reconcile_report_samples;
-    let mut exposure = report_pair_exposure();
-    exposure.sources[1].profile_id = "prof-2".to_string();
-    let deltas =
-        reconcile_report_samples("session-1", &exposure).expect("mismatch still rows every class");
-    assert_eq!(deltas.len(), 5);
-    for delta in &deltas {
-        assert_eq!(delta.compatibility, "incompatible", "{}", delta.class_id);
-        assert_eq!(delta.reason, "profile-mismatch", "{}", delta.class_id);
         assert_eq!(delta.delta, None, "{}", delta.class_id);
     }
 }
@@ -725,7 +705,6 @@ fn traversal_window_stamps_both_capture_clock_endpoints() {
     let (record, _) = capture_traversal(
         &reader,
         &mut backend,
-        "prof-1",
         "ordinary-linux",
         "direct-map-baseline",
         &mut clock,
@@ -746,11 +725,10 @@ fn join_keys_present_on_rows() {
     // window, class, and evidence identity: every row carries
     // the full join surface.
     let at = outcome_at(counts(18_906, 2_011, 0, 262_182, 0), 1_000, 2_000);
-    let coverage = build_traversal_coverage(&at, "prof-1", "ordinary-linux", "ev-9");
+    let coverage = build_traversal_coverage(&at, "ordinary-linux", "ev-9");
     assert_eq!(coverage.source_id, "direct-map-census");
     assert_eq!(coverage.subject_id, "guest-direct-map");
     assert_eq!(coverage.address_namespace, "guest_physical");
-    assert_eq!(coverage.profile_id, "prof-1");
     assert_eq!(coverage.platform_cell, "ordinary-linux");
     assert_eq!(coverage.window_start_ns, 1_000);
     assert_eq!(coverage.window_end_ns, 2_000);
@@ -826,7 +804,6 @@ impl Guest {
         memveil::capture::direct_map::capture_traversal(
             &self.reader(),
             backend,
-            "prof-1",
             cell,
             "direct-map-close",
             &mut Ticks(0),
@@ -1450,7 +1427,7 @@ fn sweep_out_of_time_reports_the_rest() {
         (3 * 4096, end)
     );
     assert!(build_traversal_sample(&got, "ev-1").bounded);
-    let coverage = build_traversal_coverage(&got, "prof-1", "sev-snp", "ev-1");
+    let coverage = build_traversal_coverage(&got, "sev-snp", "ev-1");
     assert_eq!(coverage.status, "partial");
 }
 
@@ -1762,7 +1739,7 @@ fn nothing_recorded_tells_where_a_sweep_failed() {
             });
             assert!(!record.outcome.complete);
             assert!(record.outcome.visited_slots > 0, "block {block}");
-            let row = build_traversal_coverage(&record.outcome, "p", "sev-snp", "ev-1");
+            let row = build_traversal_coverage(&record.outcome, "sev-snp", "ev-1");
             assert_eq!(row.status, "partial");
             let sample = build_traversal_sample(&record.outcome, "ev-1");
             sample.validate().expect("valid");

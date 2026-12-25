@@ -99,7 +99,6 @@ fn live_sweep_is_complete_and_matches_the_witness() {
             &mut backend,
             "live",
             "live",
-            "live",
             &mut clock,
             &mut SweepControl {
                 budget: TRAVERSAL_BUDGET,

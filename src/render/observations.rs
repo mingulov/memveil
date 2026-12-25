@@ -94,8 +94,8 @@ fn named_counter(source: &str, units: &str, key: &str) -> bool {
 
 pub(super) fn render(rep: &Report) -> String {
     let sources = rows(rep.exposure.sources.iter().map(|s| format!(
-        "{{\"source_id\": {}, \"capability\": {}, \"profile_id\": {}, \"subject_id\": {}, \"platform_cell\": {}, \"phase\": {}, \"address_namespace\": {}, \"status\": {}, \"reason\": {}, \"start_ns\": \"{}\", \"end_ns\": \"{}\", \"quality\": {}}}",
-        q(&s.source_id), q(&s.capability), q(&s.profile_id), q(&s.subject_id), q(&s.platform_cell), q(&s.phase), q(&s.address_namespace), q(&s.status), q(&s.reason), s.window_start_ns, s.window_end_ns, quality(&s.quality)
+        "{{\"source_id\": {}, \"capability\": {}, \"subject_id\": {}, \"platform_cell\": {}, \"phase\": {}, \"address_namespace\": {}, \"status\": {}, \"reason\": {}, \"start_ns\": \"{}\", \"end_ns\": \"{}\", \"quality\": {}}}",
+        q(&s.source_id), q(&s.capability), q(&s.subject_id), q(&s.platform_cell), q(&s.phase), q(&s.address_namespace), q(&s.status), q(&s.reason), s.window_start_ns, s.window_end_ns, quality(&s.quality)
     )));
     let samples = rows(rep.exposure.samples.iter().map(|s| {
         let selected: BTreeMap<_, _> = s.counts.iter().filter(|(k,v)| named_counter(&s.source_id,&s.units,k) && !s.is_untracked_peak(k,*v)).map(|(k,v)|(k.as_str(),*v)).collect();

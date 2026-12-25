@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::platform::evidence::detect_environment;
-use crate::platform::hooks::{ATTEMPT, COPY, DMA, LIFECYCLE, LIFETIMES, SOURCES};
+use crate::platform::hooks::{ATTEMPT, COPY, DMA, Item, LIFECYCLE, LIFETIMES, SOURCES};
 use crate::platform::reader::open_evidence_reader;
 use crate::platform::test_support::{TestDir, capabilities_fixture, gate_fixture};
 
@@ -25,7 +25,7 @@ struct Types {
 
 /// Splits a signature of the table into its types, without names.
 fn function(name: &str, signature: &str) -> (String, String, Vec<String>) {
-    let types = crate::platform::profiles::frozen_sig_types(signature, name);
+    let types = crate::platform::live_types::frozen_sig_types(signature, name);
     assert!(types.has, "{signature}");
     (name.to_string(), types.ret, types.params)
 }
@@ -564,7 +564,7 @@ fn the_small_fixtures_get_the_verdicts_they_had() {
     assert!(
         cannot(fixture(&caps("missing-btf"), &maps))
             .reason
-            .starts_with("BTF absent")
+            .starts_with("no BTF visible: ")
     );
     assert_eq!(
         unknown(fixture(&caps("kernel-6.8"), &maps)).code,
@@ -600,7 +600,7 @@ fn signatures_differ_by_count_and_by_return_type() {
             no.reason.contains("takes other arguments"),
             "{other}: {no:?}"
         );
-        assert_eq!(no.code, LIFETIMES_PROFILE_NOT_ADMITTED);
+        assert_eq!(no.code, LIFETIMES_NOT_AVAILABLE);
     }
 }
 
@@ -629,7 +629,7 @@ fn attempts_need_neither_type_data_nor_function_tracing() {
     ready(kernel.judge(&ATTEMPT));
     for source in [&LIFECYCLE, &COPY, &LIFETIMES, &DMA] {
         let no = cannot(kernel.judge(source));
-        assert!(no.reason.starts_with("BTF absent"), "{no:?}");
+        assert!(no.reason.starts_with("no BTF visible: "), "{no:?}");
     }
 }
 
@@ -759,7 +759,7 @@ fn conversions_need_an_identified_guest() {
     let bare = Kernel::new(&Types::full().without("set_memory_decrypted"));
     let ordinary = |env: &mut EnvironmentEvidence| env.guest.tech = "ordinary".to_string();
     let no = cannot(bare.judge_as(&LIFETIMES, ordinary));
-    assert_eq!(no.code, LIFETIMES_PROFILE_NOT_ADMITTED);
+    assert_eq!(no.code, LIFETIMES_NOT_AVAILABLE);
     for source in [&ATTEMPT, &LIFECYCLE, &COPY, &DMA] {
         ready(kernel.judge_as(source, ordinary));
     }

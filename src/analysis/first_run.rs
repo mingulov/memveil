@@ -44,7 +44,6 @@ pub(crate) struct AssessmentRow {
     pub next_check: &'static str,
     pub observations: Vec<(&'static str, u128)>,
     pub time_ns: Option<(u64, u64)>,
-    pub profile: Option<String>,
     /// Set only on the block row.
     pub devices: Option<Vec<BlockDevice>>,
     /// Set only on the block row.
@@ -71,7 +70,6 @@ impl AssessmentRow {
             next_check,
             observations: Vec::new(),
             time_ns: None,
-            profile: None,
             devices: None,
             served: Vec::new(),
             no_split: None,
@@ -190,9 +188,7 @@ pub(crate) fn cipher_was_read(sample: &BaselineSample) -> bool {
 
 type Sample<'a> = Result<(&'a CoverageSource, &'a BaselineSample), &'static str>;
 
-fn with_sample(row: &mut AssessmentRow, sample: (&CoverageSource, &BaselineSample)) {
-    let (source, sample) = sample;
-    row.profile = Some(source.profile_id.clone());
+fn with_sample(row: &mut AssessmentRow, sample: &BaselineSample) {
     row.time_ns = Some((sample.start_time, sample.end_time));
 }
 
@@ -207,7 +203,7 @@ fn swap_inventory(input: Sample<'_>) -> AssessmentRow {
         Ok(pair) => pair,
         Err(why) => return r.unknown(why),
     };
-    with_sample(&mut r, pair);
+    with_sample(&mut r, pair.1);
     let empty = count(pair.1, "swap-empty-ticks").filter(|n| *n > 0);
     let listed = count(pair.1, "swap-facts").filter(|n| *n > 0);
     if let Some(n) = empty {
@@ -232,7 +228,7 @@ fn swap_delta(input: Sample<'_>) -> AssessmentRow {
         Ok(pair) => pair,
         Err(why) => return r.unknown(why),
     };
-    with_sample(&mut r, pair);
+    with_sample(&mut r, pair.1);
     let b = pair.1;
     if b.quality[AGGREGATE].loss != Some(0) || pair.0.quality[AGGREGATE].loss != Some(0) {
         return r.unknown("counter-pair-aggregate-loss-unknown-or-nonzero");
@@ -286,7 +282,7 @@ fn control(
         Ok(pair) => pair,
         Err(why) => return r.unknown(why),
     };
-    with_sample(&mut r, pair);
+    with_sample(&mut r, pair.1);
     if let Some(n) = count(pair.1, missing).filter(|n| *n > 0) {
         r.add("missing-ticks", n);
         r.reason = "scheduled-reads-unusable";
@@ -353,7 +349,7 @@ fn block_io(rep: &Report, input: Sample<'_>) -> AssessmentRow {
         Ok(pair) => pair,
         Err(why) => return r.unknown(why),
     };
-    with_sample(&mut r, pair);
+    with_sample(&mut r, pair.1);
     let get = |key| count(pair.1, key).unwrap_or(0);
     let (plain, crypt, unknown) = (get("block-plain"), get("block-crypt"), get("block-unknown"));
     let (null, unread) = (get("block-null-cipher"), get("block-cipher-unread"));
@@ -457,7 +453,7 @@ fn mapping(input: Sample<'_>, mmio: bool) -> AssessmentRow {
         Ok(pair) => pair,
         Err(why) => return r.unknown(why),
     };
-    with_sample(&mut r, pair);
+    with_sample(&mut r, pair.1);
     let [
         Some(labels),
         Some(measured),
@@ -531,9 +527,6 @@ fn pool(rep: &Report, session: &Session) -> AssessmentRow {
         r.observed("gauge-not-continuous-state-or-copy-activity");
         // The native metric has no exact timestamp. Never substitute
         // either the capture end or the last unrelated sampler tick.
-        if session.cap_pool_stats.has_profile_id {
-            r.profile = Some(session.cap_pool_stats.profile_id.clone());
-        }
     }
     r
 }
@@ -578,7 +571,6 @@ fn shared_with_host(rep: &Report, session: &Session) -> AssessmentRow {
         .collect();
     r.no_split = total.split.err();
     r.time_ns = Some(total.sample);
-    r.profile = Some(total.profile_id);
     r.observed(if total.image_pages.is_some() {
         "mapped-pages-without-encryption-mark-and-kernel-image-section"
     } else {
@@ -643,7 +635,6 @@ pub(crate) fn project_copy(
         let Some(copy) = readout.filter(|_| matched(rep, session)) else {
             return r.unknown("copy-source-unavailable");
         };
-        r.profile = copy.source.as_ref().map(|s| s.profile.clone());
         r.time_ns = copy.capture.bounds_ns;
         let Some(retained) = copy.capture.retained else {
             return r.unknown(copy.capture.refusal.map_or("copy-source-unavailable", CopyRefusal::code));

@@ -81,7 +81,7 @@ mod tests {
             recorded_value(&[], "kernel.release"),
             "unavailable (no captured provenance)"
         );
-        let other = vec![provenance("profile.decision", "x")];
+        let other = vec![provenance("hooks.check", "x")];
         assert_eq!(
             recorded_value(&other, "kernel.release"),
             "unavailable (no captured provenance)"

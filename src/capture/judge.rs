@@ -7,11 +7,11 @@
 use crate::bpf::Channel;
 use crate::bpf::attach::{AttachKind, AttachSpec};
 use crate::capture::dma::{
-    DMA_OFFSETS, DMA_PROFILE_NOT_ADMITTED, NativeDma, resolve_dma_offsets, unrecorded_paths,
+    DMA_NOT_AVAILABLE, DMA_OFFSETS, NativeDma, resolve_dma_offsets, unrecorded_paths,
 };
 use crate::capture::kernel::AyaKernel;
 use crate::capture::lifetimes::{
-    LIFETIMES_PEER_TOPOLOGY_NOT_BOUND, LIFETIMES_PROFILE_NOT_ADMITTED,
+    LIFETIMES_NOT_AVAILABLE, LIFETIMES_PEER_TOPOLOGY_NOT_BOUND,
     LIFETIMES_RUNTIME_TECHNOLOGY_NOT_BOUND, NativeLifetimes, checked_birth_offset,
 };
 use crate::model::exposure::{
@@ -20,19 +20,19 @@ use crate::model::exposure::{
 use crate::platform::btf::{classify_btf_message, read_btf_func_proto, read_btf_func_sig};
 use crate::platform::clock::{TimensOut, timens_problem};
 use crate::platform::evidence::{EnvironmentEvidence, unknown_guest_fix};
-use crate::platform::hooks::{Hook, Item, Layout, SOURCES, Source, Target};
+use crate::platform::hooks::{Hook, SOURCES, Source, Target};
 use crate::platform::kernelgate::{
     MAX_FILTER_FUNCS_BYTES, filter_line_counts, kernel_gate, read_ftrace_enabled, read_ftrace_text,
     remedy_for,
 };
 use crate::platform::live_hooks::check_symbol;
-use crate::platform::narrow::{MAX_NARROW_FORMAT_BYTES, OffsetProbe, probe_trace_offsets};
-use crate::platform::profiles::{
-    CANNOT_RUN, LiveVerdict, MAX_KALLSYMS_BYTES, ProfileLayout, frozen_sig_matches,
-    live_kallsyms_split, live_refuse, live_refuse_code, live_unknown, live_unknown_code,
-    read_live_btf, sig_width_refusal, verify_core_layouts,
+use crate::platform::live_types::{
+    CANNOT_RUN, LiveVerdict, MAX_KALLSYMS_BYTES, frozen_sig_matches, live_kallsyms_split,
+    live_refuse, live_refuse_code, live_unknown, live_unknown_code, read_live_btf,
+    sig_width_refusal, verify_core_layouts,
 };
 use crate::platform::reader::{E_ABSENT, E_DENIED, EvidenceReader, bytes_to_text, read_evidence};
+use crate::platform::trace_offsets::{MAX_FORMAT_BYTES, OffsetProbe, probe_trace_offsets};
 use crate::platform::tracefs::{probe_tracefs, tracefs_translate};
 
 /// What the judge reads. The caller reads the guest and the clock once for
@@ -181,8 +181,8 @@ fn judge_source(source: &Source, evidence: &Evidence) -> Result<Ready, Refusal> 
     let ready = check_kernel(source, evidence.reader).map_err(|no| {
         // These two sources have one code for everything the kernel lacks.
         let code = match source.capability {
-            CAP_OBJECT_LIFETIMES => LIFETIMES_PROFILE_NOT_ADMITTED,
-            CAP_DMA_PATHS => DMA_PROFILE_NOT_ADMITTED,
+            CAP_OBJECT_LIFETIMES => LIFETIMES_NOT_AVAILABLE,
+            CAP_DMA_PATHS => DMA_NOT_AVAILABLE,
             _ => &no.code,
         };
         Refusal::new(no.unknown, no.reason, code, remedy_for(code))
@@ -224,12 +224,7 @@ fn check_kernel(source: &Source, reader: &EvidenceReader) -> Result<Ready, LiveV
             ready.hooks.push(hook.at(target));
         }
     }
-    let layouts: Vec<ProfileLayout> = source
-        .layouts
-        .iter()
-        .map(|row| layout_row(source.capability, row))
-        .collect();
-    let read = verify_core_layouts(&btf, &layouts, source.capability, &mut ready.layouts);
+    let read = verify_core_layouts(&btf, source.layouts, &mut ready.layouts);
     if !read.ok {
         return Err(read);
     }
@@ -271,23 +266,6 @@ fn label(hook: &Hook, target: &Target) -> String {
         AttachKind::FEntry => format!("fentry:{}", target.name),
         AttachKind::FExit => format!("fexit:{}", target.name),
         AttachKind::Tracepoint => target.name.to_string(),
-    }
-}
-
-fn layout_row(capability: &str, row: &Layout) -> ProfileLayout {
-    let (target, field) = match row.item {
-        Item::Field(name) => ("field", name),
-        Item::Enumerator(name) => ("enumerator", name),
-        Item::Type => ("type", ""),
-    };
-    ProfileLayout {
-        capability: capability.to_string(),
-        target: target.to_string(),
-        struct_name: row.owner.to_string(),
-        field_name: field.to_string(),
-        type_kind: row.kind.to_string(),
-        bit_size: row.bits,
-        optional: row.optional,
     }
 }
 
@@ -368,13 +346,13 @@ fn check_tracepoint(reader: &EvidenceReader, site: &str) -> Result<OffsetProbe, 
         }
     };
     let path = file("format");
-    let raw = read_evidence(reader, &path, MAX_NARROW_FORMAT_BYTES)
+    let raw = read_evidence(reader, &path, MAX_FORMAT_BYTES)
         .map_err(|e| failed(format!("format unreadable: {path}: {e}"), e.code))?;
     let probe = probe_trace_offsets(&raw);
     if !probe.ok {
         return Err(live_refuse(format!("layout: {}", probe.message)));
     }
-    read_evidence(reader, &file("id"), MAX_NARROW_FORMAT_BYTES).map_err(|e| {
+    read_evidence(reader, &file("id"), MAX_FORMAT_BYTES).map_err(|e| {
         let what = match e.code {
             E_ABSENT => "absent",
             E_DENIED => "denied (privilege)",

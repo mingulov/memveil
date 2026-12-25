@@ -51,8 +51,7 @@ census only. Sessions 0.1.7 and 0.3.2
 also carry `capture.commitment`, the version-3
 metadata seal: SHA-256 over fixed-order canonical bytes
 covering finalization, terminal settlement
-(`stop.outcome`, admission closure, quiescence), every
-capability profile binding, the full coverage rows and
+(`stop.outcome`, admission closure, quiescence), the full coverage rows and
 baseline samples used for absence, the window bounds,
 the detail channel, the baseline cut, the session id, the
 schema version, and the event digest itself (chaining

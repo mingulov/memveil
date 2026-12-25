@@ -15,8 +15,8 @@
 //!   Repeat or unknown releases stay unpaired; retired tombstones
 //!   are a bounded ring, so references older than retained
 //!   evidence stay uncertain instead of borrowing certainty.
-//! - Hook names map to address namespaces through the admitted
-//!   profile table only. Events from unadmitted hooks stay
+//! - Hook names map to address namespaces through the fixed
+//!   table of hooks only. Events from unadmitted hooks stay
 //!   unpaired.
 //!
 //! Pending holds unresolved operations only: each result moves
@@ -1236,7 +1236,6 @@ mod tests {
             kind: kind.to_string(),
             source_hook: hook.to_string(),
             source_backend: "test".to_string(),
-            source_profile_id: "p1".to_string(),
             source_measurement: "observed".to_string(),
             source_correlation: "direct".to_string(),
             ..Default::default()

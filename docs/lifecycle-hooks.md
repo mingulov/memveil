@@ -4,8 +4,8 @@
 These are the kernel functions that MemVeil hooks to record bounce buffer
 mappings (`mapping-lifecycle`) and copies (`copy-actual`), and what each record
 means. Before a recording the running kernel is checked: each function must
-exist, can be traced and have the signature below in the kernel's BTF. A profile
-that records hashes also needs them to match. Anything else refuses.
+exist, can be traced and have the signature below in the kernel's BTF.
+Anything else refuses.
 
 ## Attach points
 
@@ -25,7 +25,7 @@ kernel functions.
 | `mv_bounce_exit` | fexit | `swiotlb_bounce` |
 
 `mv_bounce_exit` catches copies that `mv_bounce` missed; it is not a separate
-hook in a profile (see [Recursion fallback](#recursion-fallback)).
+source (see [Recursion fallback](#recursion-fallback)).
 
 The attempt tracepoint `swiotlb:swiotlb_bounced` is the only source of attempts.
 
@@ -42,21 +42,14 @@ sudo memveil record --output DIR \
 
 `--capability` takes a comma-separated list without spaces (the default is
 `attempt-trace`, which `mapping-lifecycle` and `copy-actual` include).
-The profile must declare each requested capability
-`supported` or `candidate` with all its hooks; `census`, `mapping-inventory` and
-`exposure-context` attach no hook and need no declaration. Every hook of a
-capability must be named with its function, attach point and signature:
-`mapping-lifecycle` needs the map exit, the entry and exit of `swiotlb_map`, the
-unmap entry and the release entry; `copy-actual` needs the two sync entries and
-the bounce entry.
+The hooks that each source needs are fixed: `mapping-lifecycle` needs the map
+exit, the entry and exit of `swiotlb_map`, the unmap entry and the release entry;
+`copy-actual` needs the two sync entries and the bounce entry. `census`,
+`mapping-inventory` and `exposure-context` attach no hook.
 
 A source that cannot be used refuses the whole recording with exit 3 and names
-the capability, for example
-`capability mapping-lifecycle unsupported by <profile-id>` (the named profile,
-or one that marks it `unsupported`),
-`capability dma-paths unsupported: no usable profile for this guest declares it`,
-`binding failed: mismatch btf` or `live check failed: ...`. A requested
-source is never recorded without its checks.
+the hook and the reason. `memveil doctor` shows the reason for each source. A
+requested source is never recorded without its checks.
 
 ## Signatures
 

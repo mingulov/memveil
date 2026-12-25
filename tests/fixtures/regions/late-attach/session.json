@@ -26,11 +26,11 @@
     "end_reason": "duration",
     "integrity": {
       "algorithm": "sha256",
-      "events_bytes": "385",
+      "events_bytes": "348",
       "line_count": "1",
       "first_seq": "0",
       "last_seq": "0",
-      "events_sha256": "2f21a4226cbd007c4d97f7516a30ee542acb4579b2448e3f738d884a04be35e3",
+      "events_sha256": "152fa14aa84aaa5edda76f2b797b6ba16f396623dd8954e8c7115222bd06db9c",
       "kinds": {
         "bounce_attempt": "1",
         "map_result": "0",
@@ -46,7 +46,7 @@
     "commitment": {
       "version": "3",
       "algorithm": "sha256",
-      "sealed_sha256": "48b2d4c6fddcf7f4675a2c6a140844a2653b4b5de4c86394894914c46b9c124d"
+      "sealed_sha256": "4ba302383e8ea40ed308ca9236bd2c5cf380f62fa915fe155061fe73b0d359ce"
     }
   },
   "device_catalog": {
@@ -68,40 +68,34 @@
       "reason": "Fictional successful state for analyzer tests; this session is synthetic.",
       "hooks": [
         "swiotlb:swiotlb_bounced"
-      ],
-      "profile_id": "synthetic-regions-1"
+      ]
     },
     "mapping_lifecycle": {
       "status": "unavailable",
       "reason": "No lifecycle source in this fixture.",
-      "hooks": [],
-      "profile_id": null
+      "hooks": []
     },
     "copy_bytes": {
       "status": "unavailable",
       "reason": "No copy source in this fixture.",
-      "hooks": [],
-      "profile_id": null
+      "hooks": []
     },
     "sync_requests": {
       "status": "unavailable",
       "reason": "No sync source in this fixture.",
-      "hooks": [],
-      "profile_id": null
+      "hooks": []
     },
     "conversion_results": {
       "status": "verified",
       "reason": "Fictional successful state for analyzer tests; this session is synthetic.",
       "hooks": [
         "synthetic:transition"
-      ],
-      "profile_id": "synthetic-regions-1"
+      ]
     },
     "pool_stats": {
       "status": "unavailable",
       "reason": "No pool source in this fixture.",
-      "hooks": [],
-      "profile_id": null
+      "hooks": []
     }
   },
   "quality": {

@@ -384,14 +384,7 @@ pub static DMA: Source = Source {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::platform::profiles::{Profile, frozen_sig_types, parse_profile_bytes};
-
-    fn shipped(name: &str) -> Profile {
-        let path = crate::platform::test_support::repo_root()
-            .join("profiles")
-            .join(name);
-        parse_profile_bytes(&std::fs::read(path).expect("read")).expect("parse")
-    }
+    use crate::platform::live_types::frozen_sig_types;
 
     /// Each function has a signature, and each one names that function.
     #[test]
@@ -404,97 +397,6 @@ mod tests {
                         assert!(frozen_sig_types(text, target.name).has, "{text}");
                     }
                 }
-            }
-        }
-    }
-
-    /// Every document must say what the table says about each source.
-    #[test]
-    fn the_table_equals_the_documents() {
-        for (doc, sources) in [
-            (
-                "linux-x86_64-6plus-reference.json",
-                &[&LIFECYCLE, &COPY][..],
-            ),
-            (
-                "linux-7.0.14-x86-lifetimes-snp.json",
-                &[&LIFECYCLE, &COPY, &LIFETIMES][..],
-            ),
-            (
-                "linux-7.0.14-x86-dma-ordinary.json",
-                &[&LIFECYCLE, &COPY, &DMA][..],
-            ),
-        ] {
-            let doc = shipped(doc);
-            for source in sources {
-                let mut told: Vec<_> = doc
-                    .caps
-                    .iter()
-                    .find(|cap| cap.id == source.capability)
-                    .expect("declared")
-                    .hooks
-                    .iter()
-                    .map(|name| {
-                        let hook = doc
-                            .hooks
-                            .iter()
-                            .find(|hook| hook.name == *name)
-                            .expect("hook");
-                        let mut signatures = vec![hook.signature.as_str()];
-                        signatures.extend(hook.signature_alt.iter().map(String::as_str));
-                        (hook.attach.clone(), hook.function.clone(), signatures)
-                    })
-                    .collect();
-                let mut have: Vec<_> = source
-                    .hooks
-                    .iter()
-                    // The documents left this one out.
-                    .filter(|hook| hook.program != "mv_bounce_exit")
-                    .map(|hook| {
-                        let attach = match hook.kind {
-                            AttachKind::FExit => "fexit",
-                            _ => "fentry",
-                        };
-                        (
-                            attach.to_string(),
-                            hook.first().name.to_string(),
-                            hook.first().signatures.to_vec(),
-                        )
-                    })
-                    .collect();
-                told.sort();
-                have.sort();
-                assert_eq!(have, told, "{} {}", doc.profile_id, source.capability);
-                let mut told: Vec<_> = doc
-                    .layouts
-                    .iter()
-                    .filter(|item| item.capability == source.capability)
-                    .map(|item| {
-                        (
-                            item.struct_name.as_str(),
-                            item.target.as_str(),
-                            item.field_name.as_str(),
-                            item.type_kind.as_str(),
-                            item.bit_size,
-                            item.optional,
-                        )
-                    })
-                    .collect();
-                let mut have: Vec<_> = source
-                    .layouts
-                    .iter()
-                    .map(|row| {
-                        let (target, field) = match row.item {
-                            Item::Field(name) => ("field", name),
-                            Item::Enumerator(name) => ("enumerator", name),
-                            Item::Type => ("type", ""),
-                        };
-                        (row.owner, target, field, row.kind, row.bits, row.optional)
-                    })
-                    .collect();
-                told.sort();
-                have.sort();
-                assert_eq!(have, told, "{} {}", doc.profile_id, source.capability);
             }
         }
     }

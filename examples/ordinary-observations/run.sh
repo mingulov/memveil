@@ -26,12 +26,6 @@ if ! mkdir -- "$out"; then
 fi
 out=$(cd -- "$out" && pwd -P)
 common=(--capability mapping-inventory,exposure-context)
-if [[ -n ${MEMVEIL_PROFILES_DIR:-} ]]; then
-    common+=(--profiles-dir "$MEMVEIL_PROFILES_DIR")
-fi
-if [[ -n ${MEMVEIL_PROFILE:-} ]]; then
-    common+=(--profile "$MEMVEIL_PROFILE")
-fi
 pid=
 cleanup() {
     if [[ -n $pid ]] && kill -0 "$pid" 2>/dev/null; then

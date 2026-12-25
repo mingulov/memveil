@@ -9,7 +9,7 @@
 //! when the kernel hides the fact.
 
 use super::btf::{MAX_KERNEL_BTF_BYTES, check_btf_health};
-use super::narrow::read_live_config_text;
+use super::live_config::read_live_config_text;
 use super::reader::{
     E_TOO_BIG, EVIDENCE_ABSENT, EVIDENCE_DENIED, EVIDENCE_OK, EvidenceReader, bytes_to_text,
     exists_f_ok, file_state, read_evidence,
@@ -304,7 +304,7 @@ pub fn read_lockdown(reader: &EvidenceReader, release: &str) -> LockdownState {
 /// One fixed remedy text per reason code, else "".
 ///
 /// Families share a text; anything outside the table
-/// (profile refusals, unknown codes) carries no line.
+/// (unknown codes) carries no line.
 pub fn remedy_for(code: &str) -> String {
     if code == "lockdown-confidentiality" {
         return "boot without lockdown=confidentiality or use a kernel without CONFIG_LOCK_DOWN_KERNEL_FORCE_CONFIDENTIALITY; integrity mode is fine"
@@ -379,11 +379,11 @@ pub fn remedy_for(code: &str) -> String {
     if code == "verifier-rejected" {
         return "the kernel verifier rejected the object; see the verifier lines above".to_string();
     }
-    if code == "lifetimes_profile_not_admitted" {
+    if code == "lifetimes-not-available" {
         return "object lifetimes are not recorded here; the reason says why. On the kernel side they need set_memory_decrypted and set_memory_encrypted in its types and symbol table"
             .to_string();
     }
-    if code == "dma_profile_not_admitted" {
+    if code == "dma-paths-not-available" {
         return "DMA paths are not measured here; the reason says why".to_string();
     }
     String::new()
@@ -622,7 +622,7 @@ pub fn kernel_gate(reader: &EvidenceReader, release: &str, caps: &[String]) -> G
         && exists_f_ok(reader, "/sys/kernel/notes")
     {
         code = "btf-absent-config".to_string();
-        reason = "BTF absent (kernel built without BTF)".to_string();
+        reason = "no BTF visible: the kernel was built without it, or this /sys is not the one of the host".to_string();
         refused = true;
     } else if want_btf && btf_st == EVIDENCE_ABSENT && out.btf.config_btf == "y" {
         code = "btf-not-visible".to_string();
@@ -632,7 +632,7 @@ pub fn kernel_gate(reader: &EvidenceReader, release: &str, caps: &[String]) -> G
         refused = true;
     } else if want_btf && btf_st == EVIDENCE_ABSENT {
         code = "btf-absent-unknown".to_string();
-        reason = "BTF absent (not exposed: kernel built without BTF, or /sys/kernel/btf hidden)"
+        reason = "no BTF visible: the kernel was built without it, or this /sys is not the one of the host"
             .to_string();
         refused = true;
     } else if want_btf && btf_too_big {
@@ -850,13 +850,16 @@ mod tests {
         assert!(!c.ok);
         assert!(!c.unknown);
         assert_eq!(c.code, "btf-absent-config");
-        assert_eq!(c.reason, "BTF absent (kernel built without BTF)");
+        assert_eq!(
+            c.reason,
+            "no BTF visible: the kernel was built without it, or this /sys is not the one of the host"
+        );
         let u = gate_of("btf-absent-unknown", &lc);
         assert!(!u.ok);
         assert_eq!(u.code, "btf-absent-unknown");
         assert_eq!(
             u.reason,
-            "BTF absent (not exposed: kernel built without BTF, or /sys/kernel/btf hidden)"
+            "no BTF visible: the kernel was built without it, or this /sys is not the one of the host"
         );
         let n = gate_of("btf-not-visible", &lc);
         assert!(!n.ok);
@@ -901,10 +904,10 @@ mod tests {
     }
 
     #[test]
-    fn profile_codes_do_not_blame_the_kernel() {
+    fn source_codes_do_not_blame_the_kernel() {
         // They stand for everything that the source needs.
-        for leg in ["lifetimes", "dma"] {
-            let got = remedy_for(&format!("{leg}_profile_not_admitted"));
+        for leg in ["lifetimes", "dma-paths"] {
+            let got = remedy_for(&format!("{leg}-not-available"));
             assert!(got.contains("the reason says why"), "{got}");
             assert!(got.len() <= 512, "{got}");
         }
@@ -985,7 +988,6 @@ mod tests {
         for (code, want) in cases {
             assert_eq!(remedy_for(code), want, "code {code}");
         }
-        assert_eq!(remedy_for("profile"), "");
         assert_eq!(remedy_for("no-such-code"), "");
         let mut shared = 0;
         for (code, _) in cases {

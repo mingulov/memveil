@@ -100,7 +100,7 @@ def test_a_snapshot_that_does_not_fit_is_refused(tmp_path):
     script = runpy.run_path(str(SCRIPTS / 'snapshot-control.py'))
     confirm, seen = script['confirm'], []
     script['run'].__globals__['confirm'] = lambda *args: seen.extend(args)
-    script['run'](Path(PROGRAM), None, tmp_path, 3)
+    script['run'](Path(PROGRAM), tmp_path, 3)
     confirm(*seen)
 
     def refused(change):

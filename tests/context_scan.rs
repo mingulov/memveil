@@ -1046,7 +1046,6 @@ fn project_facts_refuses_an_ambiguous_repeat_of_a_tick() {
 
 fn coverage_ctx() -> CoverageCtx {
     CoverageCtx {
-        profile_id: "prof-1".to_string(),
         cell: "ordinary-linux".to_string(),
         start_ns: 100,
         end_ns: 200,
@@ -1069,7 +1068,6 @@ fn build_coverage_pins_row_and_sample() {
     sample.validate().expect("sample validates");
     assert_eq!(coverage.source_id, "egress-controls");
     assert_eq!(coverage.capability, "exposure-context");
-    assert_eq!(coverage.profile_id, "prof-1");
     assert_eq!(coverage.subject_id, "guest-configuration");
     assert_eq!(coverage.platform_cell, "ordinary-linux");
     assert_eq!(coverage.address_namespace, "not_applicable");

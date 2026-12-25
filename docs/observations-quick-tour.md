@@ -88,7 +88,7 @@ For a before-and-after test, write down the expected change first.
 For example, after a driver update, does the same disk read still use
 the same I/O path? Keep the workload, duration and device fixed. Record
 an idle control as well as a workload run for each version. Save the
-kernel version, profile and coverage with each report. `report --since OLD
+kernel version and coverage with each report. `report --since OLD
 NEW` [says what changed](comparison-context.md). If coverage changes, investigate that
 change before drawing conclusions about the workload.
 
@@ -98,8 +98,8 @@ attachment, run the helper below. It writes a temporary 32 MiB file.
 Choose a test filesystem with adequate free space.
 
 ```sh
-./bin/memveil doctor --profiles-dir ./profiles --capability mapping-inventory,exposure-context
-MEMVEIL="$PWD/bin/memveil" MEMVEIL_PROFILES_DIR="$PWD/profiles" \
+./bin/memveil doctor --capability mapping-inventory,exposure-context
+MEMVEIL="$PWD/bin/memveil" \
   bash examples/ordinary-observations/run.sh "$PWD/observation-windows"
 ```
 

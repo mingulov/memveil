@@ -26,11 +26,11 @@
     "end_reason": "checkpoint",
     "integrity": {
       "algorithm": "sha256",
-      "events_bytes": "1155",
+      "events_bytes": "1041",
       "line_count": "3",
       "first_seq": "0",
       "last_seq": "2",
-      "events_sha256": "6d13c62d34141eeb99c0185b9d283ecab0334c6755111fa1cbec614f0492ef78",
+      "events_sha256": "16dc7130a46898b7742d6489539bc32e431b0b951e4225534c28310e2abf620f",
       "kinds": {
         "bounce_attempt": "3",
         "map_result": "0",
@@ -46,7 +46,7 @@
     "commitment": {
       "version": "3",
       "algorithm": "sha256",
-      "sealed_sha256": "013b6c5a9ef66f514c87bf4de4f5c6fa0cfb10cb6c3ce61e558f98b65dc8d42a"
+      "sealed_sha256": "f9d46e61a468b069bc83c02de2e1c3c98169f24861ba77a2d3924b2a8ef3ffdc"
     },
     "checkpoint_generation": "1"
   },
@@ -69,38 +69,32 @@
       "reason": "Fictional successful state for analyzer tests; this session is synthetic.",
       "hooks": [
         "swiotlb:swiotlb_bounced"
-      ],
-      "profile_id": "synthetic-attempts-1"
+      ]
     },
     "mapping_lifecycle": {
       "status": "unavailable",
       "reason": "No map_result source in this fixture.",
-      "hooks": [],
-      "profile_id": null
+      "hooks": []
     },
     "copy_bytes": {
       "status": "unavailable",
       "reason": "No copy source in this fixture.",
-      "hooks": [],
-      "profile_id": null
+      "hooks": []
     },
     "sync_requests": {
       "status": "unavailable",
       "reason": "No sync source in this fixture.",
-      "hooks": [],
-      "profile_id": null
+      "hooks": []
     },
     "conversion_results": {
       "status": "unavailable",
       "reason": "No conversion source in this fixture.",
-      "hooks": [],
-      "profile_id": null
+      "hooks": []
     },
     "pool_stats": {
       "status": "unavailable",
       "reason": "No pool source in this fixture.",
-      "hooks": [],
-      "profile_id": null
+      "hooks": []
     }
   },
   "quality": {

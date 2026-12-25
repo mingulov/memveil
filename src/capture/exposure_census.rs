@@ -162,8 +162,6 @@ pub struct SweepInput {
     pub terminal_status: String,
     /// Session terminal loss when counted.
     pub terminal_loss: Option<u64>,
-    /// Semantic profile that admitted the source.
-    pub profile_id: String,
     /// Exact admitted platform cell.
     pub platform_cell: String,
     /// Observed window start in nanoseconds.
@@ -333,7 +331,6 @@ pub fn sweep_census(input: &SweepInput) -> SweepOutput {
     let coverage = CoverageSource {
         source_id: SWEEP_SOURCE_ID.to_string(),
         capability: SWEEP_CAPABILITY.to_string(),
-        profile_id: input.profile_id.clone(),
         subject_id: SWEEP_SUBJECT_ID.to_string(),
         platform_cell: input.platform_cell.clone(),
         address_namespace: SWEEP_NAMESPACE.to_string(),

@@ -12,7 +12,7 @@
 //! All direct reads go through the reader's preflight allowlist
 //! ([`read_preflight`], [`preflight_state`],
 //! [`list_preflight_dir`]); kernel config arrives through the
-//! shared narrow helper and lockdown through the kernel gate.
+//! shared config reader and lockdown through the kernel gate.
 //! The walk is read-then-classify throughout: a probe that says
 //! OK never excuses a failed read, a vanishing node resolves to
 //! unresolved (never to a verdict), and every traversal carries
@@ -31,7 +31,7 @@ use super::evidence::{
     PreflightSwapBranch, PreflightSysctl,
 };
 use super::kernelgate::LockdownState;
-use super::narrow::{ConfigText, read_live_config_text};
+use super::live_config::{ConfigText, read_live_config_text};
 use super::reader::{
     E_ABSENT, E_DENIED, E_TOO_BIG, EVIDENCE_DENIED, EVIDENCE_OK, EvidenceReader, bytes_to_text,
     is_valid_utf8, list_preflight_dir, preflight_device_segment, preflight_state, read_preflight,

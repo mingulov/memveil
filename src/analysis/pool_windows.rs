@@ -107,7 +107,6 @@ pub(crate) struct PoolWindows {
     windows: Vec<Window>,
     pending: BTreeMap<u64, CopyCounts>,
     detail_gaps: Vec<(u64, u64)>,
-    profile: String,
     before_first: u64,
     at_boundaries: u64,
     unlocated_gaps: u64,
@@ -121,7 +120,6 @@ impl Default for PoolWindows {
             windows: Vec::new(),
             pending: BTreeMap::new(),
             detail_gaps: Vec::new(),
-            profile: String::new(),
             before_first: 0,
             at_boundaries: 0,
             unlocated_gaps: 0,
@@ -155,8 +153,6 @@ impl PoolWindows {
         if p.pool_id != POOL_SWIOTLB_POOL_ID
             || ev.source_hook != "swiotlb:debugfs"
             || ev.source_measurement != "observed"
-            || ev.source_profile_id.is_empty()
-            || (!self.profile.is_empty() && self.profile != ev.source_profile_id)
         {
             return Err("unsupported-pool-sample-series");
         }
@@ -169,9 +165,6 @@ impl PoolWindows {
             .is_some_and(|w| w.sample.timestamp >= ev.ts_ns)
         {
             return Err("sample-timestamps-not-increasing");
-        }
-        if self.profile.is_empty() {
-            self.profile.clone_from(&ev.source_profile_id);
         }
         let supported_bytes = p.allocator == POOL_SWIOTLB_ALLOCATOR && p.unit == "bytes";
         let gauges = (supported_bytes
@@ -307,7 +300,6 @@ mod tests {
             kind: "pool_sample".into(),
             source_hook: "swiotlb:debugfs".into(),
             source_measurement: "observed".into(),
-            source_profile_id: "ordinary".into(),
             ts_ns: t,
             pool: PoolSample {
                 pool_id: "swiotlb-default".into(),

@@ -10,7 +10,6 @@ use crate::model::{
 fn site() -> (Report, Session) {
     let source = |name: &str, from, to| CoverageSource {
         source_id: name.into(),
-        profile_id: "fixture-1".into(),
         subject_id: if name == "egress-controls" {
             "guest-configuration"
         } else {

@@ -357,9 +357,7 @@ impl VirtioHookMix {
     // A literal empty retained cohort needs its own positive source
     // evidence. An absent sample or an empty queue catalog is not this.
     fn proves_zero(&self, source: &CoverageSource) -> bool {
-        use super::dma::{
-            DMA_CAPABILITY, DMA_NAMESPACE, DMA_PAGE_PROFILE, DMA_PHASE, DMA_SUBJECT_ID,
-        };
+        use super::dma::{DMA_CAPABILITY, DMA_NAMESPACE, DMA_PHASE, DMA_SUBJECT_ID};
         self.uncatalogued == 0
             && self.outside_window == 0
             && self.producer_unlinked == Some(0)
@@ -368,8 +366,6 @@ impl VirtioHookMix {
             && source.subject_id == DMA_SUBJECT_ID
             && source.address_namespace == DMA_NAMESPACE
             && source.phase == DMA_PHASE
-            && !source.profile_id.is_empty()
-            && source.profile_id != DMA_PAGE_PROFILE
             && source.status == "available"
             && source.reason == "none"
             && source.window_start_ns > 0

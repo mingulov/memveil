@@ -1429,7 +1429,7 @@ mod tests {
         let err = drain(&mut r).unwrap_err();
         assert_eq!(
             err.message,
-            "line 1: ScanError(offset=309, message=invalid utf-8 in string)"
+            "line 1: ScanError(offset=271, message=invalid utf-8 in string)"
         );
     }
 
@@ -2778,7 +2778,7 @@ mod tests {
         for bare in [
             "session.json: ValidationError(what=x, message=y)",
             "line 1: ValidationError(what=x, message=y)",
-            "no final session; verified checkpoint prefix 1155 bytes; use --allow-partial to recover",
+            "no final session; verified checkpoint prefix 1041 bytes; use --allow-partial to recover",
             "events.ndjson: input is not a regular file",
             "events.ndjson: cannot open",
             "capture directory does not exist, friend",

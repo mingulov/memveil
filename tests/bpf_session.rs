@@ -12,7 +12,7 @@ use memveil::bpf::attach::{
 use memveil::bpf::maps::{MapSpec, check_maps_loaded};
 use memveil::bpf::offsets::{resolve_copy_offsets, validate_copy_offsets};
 use memveil::bpf::{Channel, Frame, Session};
-use memveil::platform::narrow::{encode_offsets_table, probe_trace_offsets};
+use memveil::platform::trace_offsets::{encode_offsets_table, probe_trace_offsets};
 use memveil_ebpf_common::{MV_FLAG_BYTE_COVERAGE, MV_OFF_TABLE_MAGIC};
 
 /// ELF `e_machine` for BPF objects (`EM_BPF`).

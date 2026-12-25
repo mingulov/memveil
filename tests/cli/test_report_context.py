@@ -14,7 +14,7 @@ sys.path.insert(0, str(ROOT / "tests" / "support"))
 from support.program import PROGRAM
 from seal import commit, integrity
 BIN = Path(PROGRAM)
-SOURCES = ("kernel.release", "profile.decision", "measurement_scope")
+SOURCES = ("kernel.release", "hooks.check", "measurement_scope")
 
 
 class ReportContext(unittest.TestCase):
@@ -56,9 +56,9 @@ class ReportContext(unittest.TestCase):
                 self.assertIn("synthetic", out)
                 self.assertIn("duration: 3.000000000 s (3000000000 ns)", out)
 
-    def test_agreeing_duplicates_preserve_unbound_and_json(self):
+    def test_agreeing_duplicates_print_once_and_keep_json(self):
         values = [("kernel.release", "7.0.0-captured"),
-                  ("profile.decision", "unbound: no admitted profile"),
+                  ("hooks.check", "the hooks fit this running kernel"),
                   ("measurement_scope", "attempts in recorded window")]
         self.write(values + values)
         doc = json.loads(self.report("json"))
@@ -68,7 +68,7 @@ class ReportContext(unittest.TestCase):
             with self.subTest(fmt=fmt):
                 out = self.report(fmt)
                 self.assertIn("recorded kernel.release: 7.0.0-captured", out)
-                self.assertIn("recorded profile.decision: unbound: no admitted profile", out)
+                self.assertIn("recorded hooks.check: the hooks fit this running kernel", out)
                 self.assertNotIn("validated", out)
                 self.assertNotIn("conflicting captured values", out)
                 self.assertEqual(out.count("7.0.0-captured"), 1)

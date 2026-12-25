@@ -45,7 +45,7 @@
     },
     "source": {
       "type": "object",
-      "required": ["hook", "backend", "profile_id", "measurement", "correlation"],
+      "required": ["hook", "backend", "measurement", "correlation"],
       "additionalProperties": false,
       "properties": {
         "hook": {
@@ -59,12 +59,6 @@
           "minLength": 1,
           "maxLength": 64,
           "description": "Observation backend, e.g. 'tracepoint', 'tracing', 'synthetic'."
-        },
-        "profile_id": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 128,
-          "description": "Semantic profile that gives this hook its meaning."
         },
         "measurement": {
           "enum": ["observed", "derived", "estimated"]
@@ -403,13 +397,11 @@
               },
               "scope": {
                 "type": "object",
-                "required": ["profile_id"],
                 "additionalProperties": false,
                 "properties": {
                   "device_id": {
                     "anyOf": [{"$ref": "#/$defs/opaque_id"}, {"type": "null"}]
-                  },
-                  "profile_id": {"type": "string", "minLength": 1, "maxLength": 128}
+                  }
                 }
               },
               "value": {"$ref": "#/$defs/u64"},

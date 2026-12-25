@@ -104,7 +104,7 @@ fn quality_loss_cell(quality: &Quality) -> String {
 /// no facts were reduced.
 ///
 /// Frozen-vocabulary cells render verbatim like the
-/// quality table; id-shaped cells (profiles, samples,
+/// quality table; id-shaped cells (samples,
 /// counters, tokens, states) pass through `escape_text`
 /// like session ids, so controls can never split a row.
 fn exposure_markdown(rep: &Report) -> String {
@@ -116,8 +116,8 @@ fn exposure_markdown(rep: &Report) -> String {
         out.push_str(&exposure_facts_markdown(rep));
         return out;
     }
-    out.push_str("| source | capability | status | reason | profile | cell | window | detail |\n");
-    out.push_str("| --- | --- | --- | --- | --- | --- | --- | --- |\n");
+    out.push_str("| source | capability | status | reason | cell | window | detail |\n");
+    out.push_str("| --- | --- | --- | --- | --- | --- | --- |\n");
     for source in &rep.exposure.sources {
         out.push_str("| ");
         out.push_str(&source.source_id);
@@ -127,8 +127,6 @@ fn exposure_markdown(rep: &Report) -> String {
         out.push_str(&source.status);
         out.push_str(" | ");
         out.push_str(&source.reason);
-        out.push_str(" | ");
-        out.push_str(&escape_text(&source.profile_id));
         out.push_str(" | ");
         out.push_str(&source.platform_cell);
         out.push_str(" | [");
@@ -297,7 +295,7 @@ pub fn render_markdown(rep: &Report, device_filter: &str) -> String {
     out.push_str(&rep.env.evidence.len().to_string());
     out.push_str("\n- ");
     out.push_str(NO_ATTESTATION);
-    for source in ["kernel.release", "profile.decision", "measurement_scope"] {
+    for source in ["kernel.release", "hooks.check", "measurement_scope"] {
         out.push_str("\n- recorded ");
         out.push_str(&escape_markdown(source));
         out.push_str(": ");
@@ -324,19 +322,13 @@ pub fn render_markdown(rep: &Report, device_filter: &str) -> String {
         out.push_str(" |\n");
     }
     out.push_str("\n## Capabilities\n\n");
-    out.push_str("| capability | status | grade | reason |\n");
-    out.push_str("| --- | --- | --- | --- |\n");
+    out.push_str("| capability | status | reason |\n");
+    out.push_str("| --- | --- | --- |\n");
     for c in &rep.caps {
         out.push_str("| ");
         out.push_str(&escape_markdown(&c.name));
         out.push_str(" | ");
         out.push_str(&escape_markdown(&c.status));
-        out.push_str(" | ");
-        if c.has_grade {
-            out.push_str(&escape_markdown(&c.grade));
-        } else {
-            out.push_str("none");
-        }
         out.push_str(" | ");
         out.push_str(&escape_markdown(&c.reason));
         out.push_str(" |\n");
@@ -551,19 +543,16 @@ mod tests {
         rep.caps.push(ReportCap {
             name: "bounce_attempts".to_string(),
             status: "partial".to_string(),
-            has_grade: true,
-            grade: "candidate".to_string(),
             reason: "capture ok".to_string(),
         });
         rep.caps.push(ReportCap {
             name: "mapping_lifecycle".to_string(),
             status: "unavailable".to_string(),
             reason: "no source".to_string(),
-            ..ReportCap::default()
         });
         let md = render_markdown(&rep, "");
         assert!(md.contains(
-            "| bounce\\_attempts | partial | candidate | capture ok |\n| mapping\\_lifecycle | unavailable | none | no source |\n"
+            "| bounce\\_attempts | partial | capture ok |\n| mapping\\_lifecycle | unavailable | no source |\n"
         ));
     }
 

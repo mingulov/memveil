@@ -263,12 +263,11 @@ fn optional_sources_json(out: &mut String, session: &Session) {
             write!(
                 out,
                 concat!(
-                    ",\"platform_cell\":{},\"phase\":{},\"profile\":{},\"reason\":{},\"declared_window_ns\":{},",
+                    ",\"platform_cell\":{},\"phase\":{},\"reason\":{},\"declared_window_ns\":{},",
                     "\"detail\":{},\"terminal\":{}"
                 ),
                 q(&s.platform_cell),
                 q(&s.phase),
-                q(&s.profile_id),
                 q(&s.reason),
                 bounds(Some((s.window_start_ns, s.window_end_ns))),
                 q(&s.quality[DETAIL].status),
@@ -319,10 +318,21 @@ pub(crate) fn render(
             if i != 0 {
                 out.push(',');
             }
-            write!(out, concat!("{{\"question\":{},\"outcome\":{},\"reason\":{},\"scope\":{},",
-                "\"evidence\":{},\"profile\":{},\"time_ns\":{},\"next_check\":{},\"observations\":{{"),
-                q(row.question), q(row.outcome), q(row.reason), q(row.scope), q(row.evidence),
-                row.profile.as_deref().map_or_else(|| "null".into(), q), bounds(row.time_ns), q(row.next_check)).unwrap();
+            write!(
+                out,
+                concat!(
+                    "{{\"question\":{},\"outcome\":{},\"reason\":{},\"scope\":{},",
+                    "\"evidence\":{},\"time_ns\":{},\"next_check\":{},\"observations\":{{"
+                ),
+                q(row.question),
+                q(row.outcome),
+                q(row.reason),
+                q(row.scope),
+                q(row.evidence),
+                bounds(row.time_ns),
+                q(row.next_check)
+            )
+            .unwrap();
             for (i, (key, value)) in row.observations.iter().enumerate() {
                 if i != 0 {
                     out.push(',');
@@ -381,9 +391,6 @@ pub(crate) fn render(
                 for (key, value) in &row.observations {
                     write!(out, " {}={}", e(key), value).unwrap();
                 }
-            }
-            if let Some(profile) = row.profile.as_deref() {
-                write!(out, " (profile: {})", e(profile)).unwrap();
             }
             if let Some((a, b)) = row.time_ns {
                 write!(out, " ({a}..{b} ns, guest monotonic bounds; see scope)").unwrap();

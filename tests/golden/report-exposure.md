@@ -6,14 +6,14 @@
 - summary scope: proves bounce attempts were counted; does not prove bytes were copied or DMA succeeded
 - synthetic: yes
 - engine: memveil-0.7.0-dev
-- integrity: verified (verified bytes=1155, events=3); literal capture bytes match SHA-256; no authenticity claim; commitment=verified
+- integrity: verified (verified bytes=1041, events=3); literal capture bytes match SHA-256; no authenticity claim; commitment=verified
 - verdict: complete (loss 0.00%, 3 delivered)
 - window: [1000000000,4000000000)
 - duration: 3.000000000 s (3000000000 ns)
 - environment: mode=unknown detection=unverified evidence=0
 - MemVeil performs no attestation.
 - recorded kernel.release: unavailable (no captured provenance)
-- recorded profile.decision: unavailable (no captured provenance)
+- recorded hooks.check: unavailable (no captured provenance)
 - recorded measurement\_scope: unavailable (no captured provenance)
 - devices: 1
 
@@ -25,14 +25,14 @@
 
 ## Capabilities
 
-| capability | status | grade | reason |
-| --- | --- | --- | --- |
-| bounce\_attempts | verified | none | Fictional successful state for analyzer tests; this session is synthetic. |
-| mapping\_lifecycle | unavailable | none | No map\_result source in this fixture. |
-| copy\_bytes | unavailable | none | No copy source in this fixture. |
-| sync\_requests | unavailable | none | No sync source in this fixture. |
-| conversion\_results | unavailable | none | No conversion source in this fixture. |
-| pool\_stats | unavailable | none | No pool source in this fixture. |
+| capability | status | reason |
+| --- | --- | --- |
+| bounce\_attempts | verified | Fictional successful state for analyzer tests; this session is synthetic. |
+| mapping\_lifecycle | unavailable | No map\_result source in this fixture. |
+| copy\_bytes | unavailable | No copy source in this fixture. |
+| sync\_requests | unavailable | No sync source in this fixture. |
+| conversion\_results | unavailable | No conversion source in this fixture. |
+| pool\_stats | unavailable | No pool source in this fixture. |
 
 ## Quality
 
@@ -46,9 +46,9 @@
 
 ## Exposure
 
-| source | capability | status | reason | profile | cell | window | detail |
-| --- | --- | --- | --- | --- | --- | --- | --- |
-| sharing-census | census | available | none | prof-1 | ordinary-linux | [10,20) | complete_for_scope/0 |
+| source | capability | status | reason | cell | window | detail |
+| --- | --- | --- | --- | --- | --- | --- |
+| sharing-census | census | available | none | ordinary-linux | [10,20) | complete_for_scope/0 |
 
 | object | generation | class | lifecycle | state |
 | --- | --- | --- | --- | --- |

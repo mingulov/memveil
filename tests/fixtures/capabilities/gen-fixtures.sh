@@ -1,10 +1,8 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Generate the evidence and manifest files under
-# tests/fixtures/capabilities/. Deterministic; rerunning reproduces
-# those files byte for byte. Binding-selection trees replay
-# tests/fixtures/narrow/ok. Profile JSON documents, this script,
-# and the README are hand-maintained and preserved across runs.
+# Generate the evidence files under tests/fixtures/capabilities/.
+# Deterministic; rerunning reproduces those files byte for byte. This
+# script and the README are hand-maintained and preserved across runs.
 # Tabs in cpuinfo/format files are real 0x09 bytes via printf.
 set -euo pipefail
 ROOT="${1:?usage: $0 <capabilities-dir>}"
@@ -290,8 +288,6 @@ isolated_hyperv hyperv-isolated-vbs 1
 isolated_hyperv hyperv-isolated-snp 2
 isolated_hyperv hyperv-isolated-tdx 3
 
-base_fixture ready-validated
-
 # 17-19. identity fixtures
 base_fixture kernel-6.8
 write_meta "$ROOT/kernel-6.8/meta.txt" "x86_64" "6.8.0-41-generic" "1001"
@@ -302,48 +298,6 @@ write_meta "$ROOT/arch-mismatch/meta.txt" "aarch64" "7.0.0-test" "1001"
 base_fixture malformed-release
 write_meta "$ROOT/malformed-release/meta.txt" "x86_64" "not-a-kernel-release" \
   "1001"
-
-# Shared validated profiles dir for signature/ready tests.
-mkdir -p "$ROOT/profiles-test"
-printf 'test-validated.json\n' > "$ROOT/profiles-test/manifest.txt"
-
-# ready-validated gains boot and notes files so the
-# hand-maintained test-validated.json note binds.
-NARROW_OK="$ROOT/../narrow/ok"
-mkdir -p "$ROOT/ready-validated/boot" "$ROOT/ready-validated/sys/kernel"
-cp "$NARROW_OK/boot/config-7.0.0-test" \
-  "$ROOT/ready-validated/boot/config-7.0.0-34-generic"
-cp "$NARROW_OK/boot/vmlinuz-7.0.0-test" \
-  "$ROOT/ready-validated/boot/vmlinuz-7.0.0-34-generic"
-cp "$NARROW_OK/sys/kernel/notes" "$ROOT/ready-validated/sys/kernel/notes"
-
-# Narrow gate-shape selection fixture. The manifest and the
-# reference copy regenerate here; test-narrow-validated.json
-# is tool-minted (gate emitter over the ready-validated
-# fixture tree) and checked in, with only its status line
-# promoted to validated.
-mkdir -p "$ROOT/profiles-narrow-test"
-cp "$ROOT/../../../profiles/linux-x86_64-7.0-reference.json" \
-  "$ROOT/profiles-narrow-test/linux-x86_64-7.0-reference.json"
-printf 'linux-x86_64-7.0-reference.json\ntest-narrow-validated.json\n' \
-  > "$ROOT/profiles-narrow-test/manifest.txt"
-
-# Empty manifest dir.
-mkdir -p "$ROOT/profiles-empty"
-: > "$ROOT/profiles-empty/manifest.txt"
-
-# Bad manifests.
-mkdir -p "$ROOT/profiles-bad-manifest-blank"
-printf 'test-validated.json\n\n' > "$ROOT/profiles-bad-manifest-blank/manifest.txt"
-mkdir -p "$ROOT/profiles-bad-manifest-dup"
-printf 'a.json\na.json\n' > "$ROOT/profiles-bad-manifest-dup/manifest.txt"
-mkdir -p "$ROOT/profiles-bad-manifest-escape"
-printf '../profiles-test/test-validated.json\n' > "$ROOT/profiles-bad-manifest-escape/manifest.txt"
-
-# Bad profile document.
-mkdir -p "$ROOT/profiles-bad-doc"
-printf 'bad.json\n' > "$ROOT/profiles-bad-doc/manifest.txt"
-printf '{"schema_version": "0.1.1", "profile_id": ' > "$ROOT/profiles-bad-doc/bad.json"
 
 # Bad meta headers (meta.txt only; the reader fails before anything else).
 mkdir -p "$ROOT/meta-bad-dup"

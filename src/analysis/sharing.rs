@@ -259,7 +259,6 @@ pub(crate) fn rows(rep: &Report, session: &Session) -> [AssessmentRow; 4] {
             Err(why) => row.unknown(why),
             Ok(()) => {
                 if let Ok(source) = source(rep, SOURCE) {
-                    row.profile = Some(source.profile_id.clone());
                     row.time_ns = Some((source.window_start_ns, source.window_end_ns));
                 }
                 row

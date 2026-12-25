@@ -153,9 +153,7 @@ fn exposure_text(rep: &Report) -> String {
         out.push_str(&escape_text(&source.status));
         out.push_str(" [");
         out.push_str(&escape_text(&source.reason));
-        out.push_str("] profile=");
-        out.push_str(&escape_text(&source.profile_id));
-        out.push_str(" cell=");
+        out.push_str("] cell=");
         out.push_str(&escape_text(&source.platform_cell));
         out.push_str(" window=[");
         out.push_str(&format_u64(source.window_start_ns));
@@ -709,10 +707,9 @@ fn ordinary_observation_lines(rep: &Report) -> Vec<String> {
         .exposure_facts
         .iter()
         .filter(|fact| fact.source_id == DMA);
-    let full =
-        !rep.exposure.sources.iter().any(|row| {
-            row.source_id == DMA && row.profile_id == crate::capture::dma::DMA_PAGE_PROFILE
-        });
+    let full = !rep.exposure.sources.iter().any(|row| {
+        row.source_id == DMA && row.subject_id == crate::capture::dma::DMA_PAGE_SUBJECT_ID
+    });
     let queues = if full {
         rep.exposure
             .objects
@@ -1140,7 +1137,7 @@ pub fn render_text(rep: &Report, device_filter: &str) -> String {
     out.push('\n');
     out.push_str(NO_ATTESTATION);
     out.push('\n');
-    for source in ["kernel.release", "profile.decision", "measurement_scope"] {
+    for source in ["kernel.release", "hooks.check", "measurement_scope"] {
         out.push_str("recorded ");
         out.push_str(source);
         out.push_str(": ");
@@ -1171,11 +1168,6 @@ pub fn render_text(rep: &Report, device_filter: &str) -> String {
         out.push_str(&escape_text(&c.name));
         out.push_str(": ");
         out.push_str(&escape_text(&c.status));
-        if c.has_grade {
-            out.push_str(" [");
-            out.push_str(&escape_text(&c.grade));
-            out.push(']');
-        }
         out.push_str(" - ");
         out.push_str(&escape_text(&c.reason));
         out.push('\n');
@@ -1426,7 +1418,7 @@ mod tests {
             exposure: SessionExposure {
                 sources: vec![CoverageSource {
                     source_id: source.into(),
-                    profile_id: crate::capture::dma::DMA_PAGE_PROFILE.into(),
+                    subject_id: crate::capture::dma::DMA_PAGE_SUBJECT_ID.into(),
                     ..CoverageSource::example()
                 }],
                 ..Default::default()
@@ -1804,15 +1796,12 @@ mod tests {
         rep.caps.push(ReportCap {
             name: "bounce_attempts".to_string(),
             status: "partial".to_string(),
-            has_grade: true,
-            grade: "candidate".to_string(),
             reason: "capture ok".to_string(),
         });
         rep.caps.push(ReportCap {
             name: "mapping_lifecycle".to_string(),
             status: "unavailable".to_string(),
             reason: "no source".to_string(),
-            ..ReportCap::default()
         });
         rep
     }
@@ -1821,7 +1810,7 @@ mod tests {
     fn capabilities_matrix_text() {
         let text = render_text(&capabilities_probe(), "");
         assert!(text.contains(
-            "capabilities:\n  bounce_attempts: partial [candidate] - capture ok\n  mapping_lifecycle: unavailable - no source\n"
+            "capabilities:\n  bounce_attempts: partial - capture ok\n  mapping_lifecycle: unavailable - no source\n"
         ));
     }
 
@@ -1851,7 +1840,7 @@ mod tests {
         let rep = analyze_fixture("tests/fixtures/attempts");
         let doc = render_text(&rep, "");
         assert!(doc.starts_with(
-            "summary: attempts 3, requested bytes 9 KiB (9216 bytes) in 3.00 s\nsummary devices: dev-1 (testdev0): attempts 3, requested bytes 9 KiB (9216 bytes)\nsummary pool: used unavailable of unavailable capacity\nsummary scope: proves bounce attempts were counted; does not prove bytes were copied or DMA succeeded\nverdict: partial_unknown_loss (loss not known, 3 delivered)\nintegrity: verified (verified bytes=1155, events=3); literal capture bytes match SHA-256; no authenticity claim; commitment=verified\nmemveil report "
+            "summary: attempts 3, requested bytes 9 KiB (9216 bytes) in 3.00 s\nsummary devices: dev-1 (testdev0): attempts 3, requested bytes 9 KiB (9216 bytes)\nsummary pool: used unavailable of unavailable capacity\nsummary scope: proves bounce attempts were counted; does not prove bytes were copied or DMA succeeded\nverdict: partial_unknown_loss (loss not known, 3 delivered)\nintegrity: verified (verified bytes=1041, events=3); literal capture bytes match SHA-256; no authenticity claim; commitment=verified\nmemveil report "
         ));
     }
 
@@ -1860,7 +1849,7 @@ mod tests {
         let rep = analyze_fixture("tests/fixtures/attempts");
         assert_eq!(
             render_compact(&rep),
-            "verdict: partial_unknown_loss (loss not known, 3 delivered)\nintegrity: verified (verified bytes=1155, events=3); literal capture bytes match SHA-256; no authenticity claim; commitment=verified\nattempts: 3  requested bytes: 9216\ndetail: complete_for_scope, loss 0\nterminal: complete_for_scope\nfindings: none\n"
+            "verdict: partial_unknown_loss (loss not known, 3 delivered)\nintegrity: verified (verified bytes=1041, events=3); literal capture bytes match SHA-256; no authenticity claim; commitment=verified\nattempts: 3  requested bytes: 9216\ndetail: complete_for_scope, loss 0\nterminal: complete_for_scope\nfindings: none\n"
         );
     }
 
@@ -1887,7 +1876,7 @@ mod tests {
         let rep = analyze_fixture("tests/fixtures/reader/exposure-030");
         assert_eq!(
             render_compact(&rep),
-            "verdict: complete (loss 0.00%, 3 delivered)\nintegrity: verified (verified bytes=1155, events=3); literal capture bytes match SHA-256; no authenticity claim; commitment=verified\nattempts: 3  requested bytes: 9216\ndetail: complete_for_scope, loss 0\nterminal: complete_for_scope\nfindings: none\nexposure: sharing-census/census available, sample-1 1/7\n"
+            "verdict: complete (loss 0.00%, 3 delivered)\nintegrity: verified (verified bytes=1041, events=3); literal capture bytes match SHA-256; no authenticity claim; commitment=verified\nattempts: 3  requested bytes: 9216\ndetail: complete_for_scope, loss 0\nterminal: complete_for_scope\nfindings: none\nexposure: sharing-census/census available, sample-1 1/7\n"
         );
     }
 
@@ -1896,7 +1885,7 @@ mod tests {
         let rep = analyze_fixture("tests/fixtures/reader/mapping-030");
         assert_eq!(
             render_compact(&rep),
-            "verdict: complete (loss 0.00%, 1 delivered)\nintegrity: verified (verified bytes=2505, events=3); literal capture bytes match SHA-256; no authenticity claim; commitment=verified\nattempts: 1  requested bytes: 4096\ndetail: complete_for_scope, loss 0\nterminal: complete_for_scope\nfindings: none\nexposure: mapping-inventory-scan/mapping-inventory available, mapping-sweep-count 2/4, 2 facts\n"
+            "verdict: complete (loss 0.00%, 1 delivered)\nintegrity: verified (verified bytes=2419, events=3); literal capture bytes match SHA-256; no authenticity claim; commitment=verified\nattempts: 1  requested bytes: 4096\ndetail: complete_for_scope, loss 0\nterminal: complete_for_scope\nfindings: none\nexposure: mapping-inventory-scan/mapping-inventory available, mapping-sweep-count 2/4, 2 facts\n"
         );
     }
 
@@ -1924,7 +1913,6 @@ mod tests {
         };
         let coverage = crate::capture::direct_map::build_traversal_coverage(
             &outcome,
-            "prof-1",
             "ordinary-linux",
             "direct-map-baseline",
         );
@@ -2016,7 +2004,7 @@ mod tests {
         let rep = analyze_fixture("tests/fixtures/reader/detail-gap");
         assert_eq!(
             render_compact(&rep),
-            "verdict: partial_unknown_loss (loss at least 50.00%, 2 delivered)\nintegrity: verified (verified bytes=1182, events=3); literal capture bytes match SHA-256; no authenticity claim; commitment=verified\nattempts: at least 2  requested bytes: at least 5120\ndetail: partial, loss 2\nterminal: complete_for_scope\nfindings: 1: CAPTURE_INCOMPLETE(warning)\n"
+            "verdict: partial_unknown_loss (loss at least 50.00%, 2 delivered)\nintegrity: verified (verified bytes=1068, events=3); literal capture bytes match SHA-256; no authenticity claim; commitment=verified\nattempts: at least 2  requested bytes: at least 5120\ndetail: partial, loss 2\nterminal: complete_for_scope\nfindings: 1: CAPTURE_INCOMPLETE(warning)\n"
         );
     }
 

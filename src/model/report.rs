@@ -34,17 +34,13 @@ pub struct ReportEnv {
     pub evidence: Vec<EvidenceItem>,
 }
 
-/// One echoed session capability claim: name plus grade.
+/// One echoed session capability claim: name plus status.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ReportCap {
     /// Capability name.
     pub name: String,
     /// Capability status enum.
     pub status: String,
-    /// True when a grade was reported.
-    pub has_grade: bool,
-    /// Grade enum; empty unless `has_grade`.
-    pub grade: String,
     /// Status reason text.
     pub reason: String,
 }
@@ -135,7 +131,7 @@ pub struct Report {
     pub exposure_facts: Vec<ExposureFact>,
     /// Internal envelope witness aligned with `exposure_facts`. True only
     /// for producer-declared observed/direct swap facts from the matching
-    /// egress snapshot hook and profile. Not a serialized field.
+    /// egress snapshot hook. Not a serialized field.
     pub observed_swap_snapshot_witnesses: Vec<bool>,
     /// Fact records withheld past the report budget.
     pub exposure_facts_withheld: usize,
@@ -502,8 +498,6 @@ mod tests {
         let c = ReportCap::default();
         assert_eq!(c.name, "");
         assert_eq!(c.status, "");
-        assert!(!c.has_grade);
-        assert_eq!(c.grade, "");
         assert_eq!(c.reason, "");
     }
 

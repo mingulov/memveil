@@ -428,7 +428,6 @@ fn empty_swap_inventory_requires_successful_unambiguous_metadata() {
         exposure_version: true,
         source_hook: "context:snapshot".into(),
         source_backend: "snapshot".into(),
-        source_profile_id: "prof-1".into(),
         source_measurement: "observed".into(),
         source_correlation: "direct".into(),
         ts_ns: 10,

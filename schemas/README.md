@@ -9,7 +9,7 @@ and counts of retained facts and object generations. A present `"0"` is
 measured zero; an absent counter is not zero. Unknown loss stays null.
 Ranges are monotonic within each session, not a cross-run wall clock.
 Device filtering does not narrow capture-wide measurements. The original
-records remain in the capture. Source and profile labels are visible;
+records remain in the capture. Source labels are visible;
 raw object tokens and offsets are not exported by this summary.
 Ordinary reports without exposure use 0.1.4.
 
@@ -24,7 +24,6 @@ reader. Families version independently of the product and BPF wire version.
 | Session | 0.1.7 (0.3.2 exposure; 0.3.4 workload boundary) | None |
 | Event | 0.1.2 (0.3.0 exposure) | None |
 | Report | 0.1.4 (ordinary), 0.4.0 (observation summaries) | None (output only) |
-| Profile | 0.1.3 | None |
 | Doctor | 0.1.1 | None (output only) |
 
 Never reuse a schema number. Every session carries the integrity record and
@@ -81,7 +80,7 @@ report its upper edge. Exact mean/count/min/max remain separate metrics.
 
 ## Source, environment and quality
 
-`source` identifies the exact hook, backend and semantic profile plus
+`source` identifies the exact hook, backend plus
 measurement and correlation strength. `correlation = direct` is direct
 within the recorded semantic model, not proof of host access, application
 origin, or attestation. A normalized `map_result.return_code = null` is
@@ -94,8 +93,8 @@ invalid, even when mixed with observed copies. Other event kinds keep
 their measurement options.
 
 A capability's `verified` status describes tested **product support**, not
-platform security assurance. For live probe-based observations it requires a
-tested profile and successful runtime attachment; synthetic fixtures can
+platform security assurance. For live probe-based observations it requires
+hooks that fit the running kernel and a successful runtime attachment; synthetic fixtures can
 describe a fictional successful state only when explicitly marked synthetic.
 Unavailable and disabled capabilities remain visible rather than disappearing
 from the manifest.
