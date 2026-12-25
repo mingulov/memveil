@@ -31,6 +31,7 @@ AMD SEV-SNP, kernel 7.0.0-1021-aws
 State at the end of the recording, as the guest kernel sees it.
 
 SHARED AT THE END     261.7 MiB of 3.85 GiB mapped RAM (6.6%)
+  since the start     no change
   I/O bounce pool     256.0 MiB: in use 8.0 MiB, highest seen 19.1 MiB
   DMA pools           1.5 MiB, kernel reserve for device buffers
   kernel image        4.0 MiB
@@ -38,7 +39,10 @@ SHARED AT THE END     261.7 MiB of 3.85 GiB mapped RAM (6.6%)
     kernel            168 KiB, in use by it or given back a moment ago
 
 SHARED DURING THE RECORDING
-  not given back      8 KiB in 1 range, open for at least 16.9 s
+  by driver           sev_guest: 8 KiB shared, 0 KiB given back, +8 KiB
+                      caller not known: 20 KiB shared, 20 KiB given back, no
+                      change
+  still shared        8 KiB in 1 range, open for at least 16.9 s
     called from       snp_msg_alloc, module sev_guest, 8 KiB in 1 range
   given back          20 KiB, held for at most 4.00 s
   could not be undone none seen
@@ -65,6 +69,7 @@ and commands can be longer. A script reads `--format json`, not this text.
 | Line | Says | Does not say |
 |---|---|---|
 | `SHARED AT THE END` | Memory that the guest's own page tables show without the encryption mark, when the recording ended. | Who shared it, or whether the host read it. Memory shared only through another mapping can be missing: see [first run](first-run.md#how-much-memory-is-shared-with-the-host). |
+| `since the start` | What changed in the total between the start and the end of this recording, and in which of the places below. `no change in total` means that memory moved from one place to another. | Which code did it: see `by driver`. |
 | `I/O bounce pool` | How much of the kernel's copy buffer for devices is shared, used or not, how much was in use at the last reading, and the highest use: `highest since start` where the kernel counts it, else `highest seen` in the readings of this recording, about one a second. Without a total only the part in use is shown. | Every short peak between two readings. |
 | `refused` | Requests for a buffer in the pool that the kernel refused during the recording: [what it can mean](#the-size-of-the-bounce-pool). No line means none, or that this kernel does not let them be counted (Linux 6.0 to 6.5): `bounce_pool_refused` is `unknown` in JSON then. | Which device asked, why the kernel refused, and requests before the recording. |
 | `its size` | [Advice](#the-size-of-the-bounce-pool), only when the use of the pool speaks clearly. | |
@@ -74,7 +79,8 @@ and commands can be longer. A script reads `--format json`, not this text.
 | `device messages` | Only [on Hyper-V](#on-hyper-v): the rings through which the guest and the host exchange requests, with the number of device channels in use, and of how many of them the host cannot read the messages or the data. | |
 | `other` | The rest of the total, and below it [what these pages are](#what-the-other-pages-are). | Who owns it. |
 | `where it is` | Only when the total cannot be split into these parts: the reason. The total itself still holds. | |
-| `not given back` | Memory shared during the recording and still shared at its end. `at least` stands there when a return failed and nobody can say whether the kernel took those pages back: they are left out and named in `could not be undone`, and `given back` shows no time. | That this is a fault. A driver keeps shared memory while it works. Memory shared before the recording is only in the total. |
+| `by driver` | What each kernel module shared and gave back during the recording, [and the difference](#what-this-recording-changed). No line when nothing was shared or given back. | That a driver with more shared memory has a fault. |
+| `still shared` | New memory: shared during the recording and still shared at its end. A driver that gave back as much old memory shares no more than before, so look at `by driver` first. `at least` stands there when a return failed and nobody can say whether the kernel took those pages back: they are left out and named in `could not be undone`, and `given back` shows no time. | That this is a fault. A driver keeps shared memory while it works. Memory shared before the recording is only in the total. |
 | `given back` | Memory shared during the recording and returned, and the longest time any of it was shared. `more that was shared before the recording` came back too; when the page tables cannot confirm that it was shared, `not seen being shared` stands there. | That the contents were erased. |
 | `could not be undone` | Pages whose return was tried and failed, and that did not come back later. `not seen being shared` are those shared before the recording, or never. `none seen` means that no such page was recorded. | |
 | `page tables` | Whether the recorded calls explain how the page tables changed. If not, memory was shared or returned in a way that was not recorded, and the lines above are withheld. `unknown` with `after the last reading` means that the total misses that change. | |
@@ -88,6 +94,37 @@ and commands can be longer. A script reads `--format json`, not this text.
 | `SWAP` | How much the kernel wrote to swap and read back during the recording, and that the host can read it when a swap area has no real dm-crypt below. The line is there when a swap area is in use or pages moved, or when nobody can tell. JSON always has the fact `swap`: `area` is `in-use` or `none`. | What was written, and what was in swap before the recording. |
 | `NETWORK` | Bytes that the network devices received and sent during the recording, as they count them: all of it passed the host. Bridges, tunnels and the ends of containers are not counted, their data is in these numbers when it leaves the guest. `at least` stands there when a device came or went, or when a driver set its counters back, as `ethtool -G` does on Hyper-V. | Whether a program encrypted it, for example with TLS. |
 | `DEVICE MEMORY` | Address ranges of devices that the guest lists. | Whether anybody reads them. `no range with a known label is listed` does not mean that there is no device memory. |
+
+### What this recording changed
+
+Two lines answer whether more is shared after the command than before it, without an
+earlier recording to compare with. `since the start` is about all shared memory, from the
+page tables, and `by driver` about each kernel module, from the recorded calls. One driver
+can hide another in the total. An example from a test with two
+drivers, without the other lines:
+
+```text
+SHARED AT THE END     104 KiB of 2.00 GiB mapped RAM (<0.1%)
+  since the start     no change
+SHARED DURING THE RECORDING
+  by driver           driver_a: 48 KiB shared, 16 KiB given back, +32 KiB
+                      driver_b: 0 KiB shared, 32 KiB given back, -32 KiB
+```
+
+- Memory belongs to the driver that shared it, whoever gives it back. Nobody saw who
+  shared the memory from before the recording: there the driver that gives it back stands
+  for it.
+- `built into the kernel` is code without a module, and `caller not known` a call whose
+  [name is in doubt](first-run.md#what-was-given-back). `the I/O bounce pool grew` has a
+  line of its own: the pool stays for its next user.
+- `not exact: a return failed` stands there when the kernel may have taken back some of
+  the pages.
+- When `page tables` agree with the recorded calls, the changes of all drivers add up to
+  `since the start`. When they could not be compared, nobody checked that the memory given
+  back from before the recording was shared at all.
+- `without the kernel image` stands there when the size of the image was read only at the
+  start or only at the end.
+- The drivers with the largest change come first. The text has six, `--format json` all.
 
 ### The size of the bounce pool
 
@@ -418,7 +455,7 @@ refused before anything starts. The directory above it must exist.
 `--duration SECONDS` is the length of a recording without a command.
 
 `--after SECONDS` is how long to go on after the command ended, from 1 to 300.
-Memory that comes back later than that is in `not given back`.
+Memory that comes back later than that is in `still shared`.
 
 `--from DIR` shows a recording that is there, also from another machine. `memveil report
 DIR` prints the same screen for a recording that `memveil shared` made. It needs no

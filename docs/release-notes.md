@@ -77,6 +77,13 @@ Not released yet.
   `given_back_late` has `old_pages_at_most`, `old_pages_at_least` and
   `old_longest_delay_at_least_ns` and `..._at_most_ns` in place of
   `pages_returned_without_a_share_seen`, which `given_back` still has.
+- **`memveil shared` says what the recording itself changed**, without an earlier one: the
+  new line `since the start` for the total and its places, and `by driver` for each kernel
+  module, with what it shared and gave back. So a driver that shares more is seen also when
+  another one shares less. `not given back` is now called `still shared`: it is new memory,
+  and no fault. In the JSON `shared_at_start`, `by_driver` and `gave_back` are new, and
+  `not_given_back` keeps its name. With `--strict` the status is also 4 when the total at the
+  start is not known. [What this recording changed](shared.md#what-this-recording-changed).
 - **Two recordings of a guest on Hyper-V can be compared.** `--since` takes the type of the
   guest from what the hypervisor states, so `platform` is no longer `unknown` there and
   `--strict` can pass. Guests with and without a paravisor are refused as different, a total

@@ -175,7 +175,7 @@ sudo "$MV" report "$work/shared"
 [late, or just at the end](shared.md#late-or-just-at-the-end) how the end of a workload is
 judged.
 
-"Not given back" is a fact, not a fault: a driver keeps shared memory while it
+"Still shared" is a fact, not a fault: a driver keeps shared memory while it
 works. Memory shared before the recording that did not come back appears only in the
 total.
 
@@ -242,7 +242,7 @@ sudo ./bin/memveil shared -- ./my-workload
 ```
 
 This records while the command runs and for a while after. The screen then says
-what was shared during the recording and not given back, and what came back
+what was shared during the recording and is still shared, and what came back
 after the command ended. These lines need root and an AMD SEV or Intel TDX guest, or
 one that Hyper-V isolates. A machine without memory encryption gets one line instead. See
 [what can the host read](shared.md).

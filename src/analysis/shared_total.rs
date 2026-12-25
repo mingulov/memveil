@@ -3,8 +3,8 @@
 use super::first_run::{count, sealed};
 use super::mappings::PrivatePools;
 use crate::capture::direct_map::{
-    KERNEL_COUNT_CLASS, TRAVERSAL_CLOSE_HANDLE, TRAVERSAL_SHARED_CLASS, TRAVERSAL_SOURCE_ID,
-    TRAVERSAL_UNIT, coverage_for,
+    KERNEL_COUNT_CLASS, TRAVERSAL_BASELINE_HANDLE, TRAVERSAL_CLOSE_HANDLE, TRAVERSAL_SHARED_CLASS,
+    TRAVERSAL_SOURCE_ID, TRAVERSAL_UNIT, coverage_for,
 };
 use crate::capture::opened::{
     BusMemory, CHANNEL_CLASS, HIDDEN_DATA_CLASS, HIDDEN_RING_CLASS, LIST_NOT_READ, NETWORK_CLASS,
@@ -110,6 +110,28 @@ pub(crate) fn shared_total(rep: &Report, session: &Session) -> Result<SharedTota
 
 /// The same for a session whose seal the caller has checked.
 pub(crate) fn total_of(session: &Session) -> Result<SharedTotal, &'static str> {
+    swept_at_all(session)?;
+    let sweep = closing_sweep(session).ok_or("sweep-incomplete")?;
+    total_by(session, &sweep, TRAVERSAL_CLOSE_HANDLE)
+}
+
+/// The total when the recording started, by the rule of the one at its end.
+pub(crate) fn total_at_start(session: &Session) -> Result<SharedTotal, &'static str> {
+    swept_at_all(session)?;
+    let exposure = &session.exposure;
+    let mut sweeps = exposure
+        .samples
+        .iter()
+        .filter(|s| s.source_id == TRAVERSAL_SOURCE_ID);
+    let open = sweeps.find(|s| s.sample_id == TRAVERSAL_BASELINE_HANDLE);
+    let open = open.ok_or("sweep-missing")?;
+    let sweep = coverage_for(exposure, open).and_then(|row| finished(session, row, open));
+    let sweep = sweep.ok_or("sweep-incomplete")?;
+    total_by(session, &sweep, TRAVERSAL_BASELINE_HANDLE)
+}
+
+/// Whether this guest has a total, and somebody read the page tables for it.
+fn swept_at_all(session: &Session) -> Result<(), &'static str> {
     if !counts_shared(session) {
         return Err(not_supported(session));
     }
@@ -125,8 +147,12 @@ pub(crate) fn total_of(session: &Session) -> Result<SharedTotal, &'static str> {
     if !recorded {
         return Err("census-not-recorded");
     }
-    let sweep = closing_sweep(session).ok_or("sweep-incomplete")?;
-    let no_list = line_after(session, NO_LIST).filter(|_| isolated_on_hyperv(session));
+    Ok(())
+}
+
+/// The total of one sweep; `handle` begins the recorder's lines about it.
+fn total_by(session: &Session, sweep: &Sweep, handle: &str) -> Result<SharedTotal, &'static str> {
+    let no_list = line_after(session, handle, NO_LIST).filter(|_| isolated_on_hyperv(session));
     // Intel TDX without a paravisor keeps a count of its own in place of a list.
     if let Some(why) = no_list
         && (session.env_mode != "tdx" || !sweep.mark_shared)
@@ -139,9 +165,9 @@ pub(crate) fn total_of(session: &Session) -> Result<SharedTotal, &'static str> {
         return Err("sweep-incomplete");
     }
     let shared = if listed {
-        shared_by_list(&sweep)?
+        shared_by_list(sweep)?
     } else {
-        shared_by_mark(&sweep)?
+        shared_by_mark(sweep)?
     };
     let private = sweep.mapped.checked_sub(shared).ok_or("sweep-incomplete")?;
     // Its direct-map pages are private: it adds to the rest. A list has it.
@@ -157,7 +183,7 @@ pub(crate) fn total_of(session: &Session) -> Result<SharedTotal, &'static str> {
         listed,
         bus: sweep.bus,
         image_pages,
-        split: split(&sweep, session, shared),
+        split: split(sweep, session, handle, shared),
         sample: sweep.sample,
     })
 }
@@ -205,15 +231,22 @@ fn why_no_list(why: &str) -> &'static str {
     }
 }
 
-/// Shared pages as the kernel counts them, and as its page tables show them.
+/// Shared pages as the kernel counts them, and as its page tables show them,
+/// where the two differ at the end.
 pub(crate) fn both_counts(session: &Session) -> Option<(u64, u64)> {
     let sweep = closing_sweep(session).filter(|sweep| sweep.mark_shared)?;
-    Some((sweep.kernel_count?, sweep.marked))
+    let counts = (sweep.kernel_count?, sweep.marked);
+    (counts.0 != counts.1).then_some(counts)
 }
 
 /// Split the shared pages; every doubt withholds it.
-fn split(sweep: &Sweep, session: &Session, shared: u64) -> Result<Split, &'static str> {
-    if let Some(why) = recorded_refusal(session) {
+fn split(
+    sweep: &Sweep,
+    session: &Session,
+    handle: &str,
+    shared: u64,
+) -> Result<Split, &'static str> {
+    if let Some(why) = recorded_refusal(session, handle) {
         return Err(why);
     }
     let (Some(pool), Some(size)) = sweep.pool else {
@@ -230,7 +263,7 @@ fn split(sweep: &Sweep, session: &Session, shared: u64) -> Result<Split, &'stati
         rings: sweep.bus.map(|bus| bus.ring_pages),
         network: sweep.bus.and_then(|bus| bus.network_pages),
         other,
-        kinds: match line_after(session, NO_KINDS) {
+        kinds: match line_after(session, handle, NO_KINDS) {
             Some(why) => Err(why_no_kinds(why)),
             None if other > 0 && sweep.kinds == [0; KIND_CLASSES.len()] => Err(KINDS_NOT_RECORDED),
             None => other_kinds(sweep, other).ok_or(KINDS_DIFFER),
@@ -253,19 +286,19 @@ fn other_kinds(sweep: &Sweep, other: u64) -> Option<Vec<(&'static str, u64)>> {
     (sum == other).then(|| named.filter(|(_, pages)| *pages > 0).collect())
 }
 
-/// What a line of the recorder about the closing sweep says after these words.
-fn line_after<'a>(session: &'a Session, words: &str) -> Option<&'a str> {
+/// What a line of the recorder about this sweep says after these words.
+fn line_after<'a>(session: &'a Session, handle: &str, words: &str) -> Option<&'a str> {
     let lines = session.evidence.iter();
     let mut lines = lines.filter(|item| item.source == TRAVERSAL_SOURCE_ID);
     lines.find_map(|item| {
-        let line = item.interpretation.strip_prefix(TRAVERSAL_CLOSE_HANDLE)?;
+        let line = item.interpretation.strip_prefix(handle)?;
         line.strip_prefix(words)
     })
 }
 
 /// Why the recorder left the pool out.
-fn recorded_refusal(session: &Session) -> Option<&'static str> {
-    let why = line_after(session, ": no split: ");
+fn recorded_refusal(session: &Session, handle: &str) -> Option<&'static str> {
+    let why = line_after(session, handle, ": no split: ");
     let known = [MORE_THAN_ONE_POOL, POOL_DIFFERS];
     known.into_iter().find(|known| why == Some(known))
 }
@@ -279,7 +312,7 @@ fn why_no_kinds(why: &str) -> &'static str {
 
 /// Size of the one bounce pool that a finished closing sweep found.
 pub(crate) fn pool_pages(session: &Session) -> Option<u64> {
-    match recorded_refusal(session) {
+    match recorded_refusal(session, TRAVERSAL_CLOSE_HANDLE) {
         Some(_) => None,
         None => closing_sweep(session)?.pool.1,
     }

@@ -54,6 +54,8 @@
         "not_named",
         "other_kind",
         "called_from",
+        "by_driver",
+        "gave_back",
         "change"
       ],
       "properties": {
@@ -61,6 +63,9 @@
           "$ref": "#/$defs/fact"
         },
         "shared_at_end": {
+          "$ref": "#/$defs/fact"
+        },
+        "shared_at_start": {
           "$ref": "#/$defs/fact"
         },
         "places": {
@@ -180,6 +185,20 @@
             "$ref": "#/$defs/fact"
           }
         },
+        "by_driver": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/fact"
+          },
+          "description": "What each driver shared and gave back while recording. Without `module` and `built_in` the caller is not known, or a pool of the kernel grew."
+        },
+        "gave_back": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/fact"
+          },
+          "description": "Who gave back memory that was shared before the recording."
+        },
         "change": {
           "type": "array",
           "items": {
@@ -258,6 +277,39 @@
               "pattern": "^(0|[1-9][0-9]*)$"
             },
             "exit_status": {
+              "type": "string",
+              "pattern": "^(0|[1-9][0-9]*)$"
+            },
+            "built_in": {
+              "const": true
+            },
+            "exact": {
+              "type": "boolean",
+              "description": "False when a return failed: the kernel may have taken back some of the pages."
+            },
+            "change_pages": {
+              "type": "string",
+              "pattern": "^(0|-?[1-9][0-9]*)$",
+              "description": "Negative when less is shared."
+            },
+            "change_bytes": {
+              "type": "string",
+              "pattern": "^(0|-?[1-9][0-9]*)$",
+              "description": "Negative when less is shared."
+            },
+            "given_back_pages": {
+              "type": "string",
+              "pattern": "^(0|[1-9][0-9]*)$"
+            },
+            "given_back_bytes": {
+              "type": "string",
+              "pattern": "^(0|[1-9][0-9]*)$"
+            },
+            "given_back_old_pages": {
+              "type": "string",
+              "pattern": "^(0|[1-9][0-9]*)$"
+            },
+            "given_back_old_bytes": {
               "type": "string",
               "pattern": "^(0|[1-9][0-9]*)$"
             }

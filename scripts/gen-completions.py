@@ -71,7 +71,7 @@ _ZSH_DESC = {
     "--device": "device rows to show",
     "--duration": "capture seconds",
     "--fail-if-grown": "exit 5 when the total grew by more",
-    "--fail-if-kept": "exit 5 when more was not given back",
+    "--fail-if-kept": "exit 5 when more new memory is still shared",
     "--format": "output format",
     "--from": "recording to show again",
     "--full": "full report per refresh",

@@ -6,8 +6,8 @@ use crate::model::{
     report::Report,
     session::Session,
     sharing::{
-        COMPARED, CROSSCHECK_REASONS, INCOMPLETE_REASONS, ReturnedBefore, SharedRange, Sharer,
-        Sharing,
+        COMPARED, CROSSCHECK_REASONS, INCOMPLETE_REASONS, NAMED, ReturnedBefore, SharedRange,
+        Sharer, Sharing, grows_a_pool,
     },
     workload::{WorkloadBoundary, WorkloadReceipt},
 };
@@ -166,6 +166,78 @@ pub(crate) fn by_sharer(s: &Sharing) -> Result<Vec<SharerGroup>, &'static str> {
     let mut out: Vec<_> = groups.into_values().collect();
     // Stable: equal sizes stay in the order of their names.
     out.sort_by_key(|group| std::cmp::Reverse(group.pages));
+    Ok(out)
+}
+
+/// Whose shared memory it is.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Driver {
+    Module(String),
+    /// Named code without a module.
+    BuiltIn,
+    /// The function that made a pool of the kernel larger.
+    Pool(String),
+    Unknown,
+}
+
+impl Driver {
+    pub(crate) fn of(caller: &Sharer) -> Self {
+        match &caller.module {
+            _ if grows_a_pool(&caller.function) => Self::Pool(caller.function.clone()),
+            Some(module) => Self::Module(module.clone()),
+            None if caller.reason == NAMED => Self::BuiltIn,
+            None => Self::Unknown,
+        }
+    }
+}
+
+/// What the recording changed in the shared memory of one driver, in pages.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Balance {
+    pub shared: u64,
+    /// Of `shared`, given back by anybody.
+    pub returned: u64,
+    /// Given back by this driver, and shared before the recording.
+    pub old: u64,
+    /// Of `shared` and of older memory: the return failed, and they never came back.
+    pub failed: u64,
+    pub failed_old: u64,
+}
+
+impl Balance {
+    pub(crate) fn given_back(&self) -> u128 {
+        u128::from(self.returned) + u128::from(self.old)
+    }
+
+    pub(crate) fn change(&self) -> i128 {
+        i128::from(self.shared) - i128::from(self.returned) - i128::from(self.old)
+    }
+
+    /// A failed return can have taken back some pages.
+    pub(crate) fn exact(&self) -> bool {
+        self.failed == 0 && self.failed_old == 0
+    }
+}
+
+/// Every driver that shared memory or gave some back, the largest change
+/// first. Memory is of the driver that shared it, whoever gives it back. Nobody
+/// saw who shared older memory: there the driver that gave it back stands for it.
+pub(crate) fn by_driver(s: &Sharing) -> Result<Vec<(Driver, Balance)>, &'static str> {
+    let mut drivers: BTreeMap<Driver, Balance> = BTreeMap::new();
+    for range in settled(s)? {
+        let of = drivers.entry(Driver::of(&range.sharer)).or_default();
+        of.shared += range.pages;
+        of.returned += range.returned_pages;
+        of.failed += range.failed_pages;
+    }
+    for group in &s.returned_before {
+        let of = drivers.entry(Driver::of(&group.caller)).or_default();
+        of.old += group.pages;
+        of.failed_old += group.failed_pages;
+    }
+    let mut out: Vec<_> = drivers.into_iter().collect();
+    // Stable: equal ones stay in the order of their names.
+    out.sort_by_key(|(_, of)| std::cmp::Reverse((of.change().unsigned_abs(), of.shared)));
     Ok(out)
 }
 

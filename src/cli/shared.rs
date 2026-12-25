@@ -125,7 +125,7 @@ pub(crate) const VERB: Verb = Verb {
         value(
             "--fail-if-kept",
             "SIZE[:MODULE]",
-            "exit 5 when more was shared and not given back",
+            "exit 5 when more new memory is still shared",
         ),
         value(
             "--format",

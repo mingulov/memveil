@@ -394,6 +394,7 @@ AMD SEV-SNP, kernel 7.0.0-1021-aws
 State at the end of the recording, as the guest kernel sees it.
 
 SHARED AT THE END     261.7 MiB of 3.85 GiB mapped RAM (6.6%)
+  since the start     no change
   I/O bounce pool     256.0 MiB: in use 8.0 MiB, highest seen 19.1 MiB
   DMA pools           1.5 MiB, kernel reserve for device buffers
   kernel image        4.0 MiB
@@ -401,7 +402,10 @@ SHARED AT THE END     261.7 MiB of 3.85 GiB mapped RAM (6.6%)
     kernel            168 KiB, in use by it or given back a moment ago
 
 SHARED DURING THE RECORDING
-  not given back      8 KiB in 1 range, open for at least 16.9 s
+  by driver           sev_guest: 8 KiB shared, 0 KiB given back, +8 KiB
+                      caller not known: 20 KiB shared, 20 KiB given back, no
+                      change
+  still shared        8 KiB in 1 range, open for at least 16.9 s
     called from       snp_msg_alloc, module sev_guest, 8 KiB in 1 range
   given back          20 KiB, held for at most 4.00 s
   could not be undone none seen
@@ -639,6 +643,218 @@ fn console_and_crash_dump_are_shown_when_there_is_one() {
     let screen = show(&snp());
     assert_eq!(fact(&screen, "crash-dump").reason, "not-armed");
     assert_eq!(fact(&screen, "console").reason, "none");
+}
+
+fn named(function: &str, module: Option<&str>) -> Sharer {
+    Sharer {
+        function: function.into(),
+        module: module.map(str::to_string),
+        module_loaded_at_end: module.map(|_| true),
+        reason: NAMED.into(),
+    }
+}
+
+/// A recording of these shares, as pages and pages given back, and of these
+/// returns of older memory. The closing sweep finds exactly their sum.
+fn balanced(shares: &[(Sharer, u64, u64)], old: &[(Sharer, u64)]) -> Pair {
+    let of = |shares: u64, back: u64| i128::from(shares) - i128::from(back);
+    let change = shares.iter().map(|s| of(s.1, s.2)).sum::<i128>()
+        + old.iter().map(|o| of(0, o.1)).sum::<i128>();
+    edited(snp(), |s| {
+        let sharing = s.exposure.sharing.as_mut().unwrap();
+        let ranges = shares.iter().zip(1..).map(|((sharer, pages, back), id)| {
+            let last = (*back > 0).then_some((22 * S, 23 * S));
+            SharedRange {
+                returned_pages: *back,
+                sharer: sharer.clone(),
+                ..range(id, *pages, 20 * S, last)
+            }
+        });
+        sharing.ranges = ranges.collect();
+        sharing.shared_pages = shares.iter().map(|s| s.1).sum();
+        sharing.returned_pages = shares.iter().map(|s| s.2).sum();
+        sharing.returned_unseen_pages = old.iter().map(|o| o.1).sum();
+        let groups = old.iter().map(|(caller, pages)| ReturnedBefore {
+            caller: caller.clone(),
+            ..before(*pages, (20 * S, 21 * S), (22 * S, 23 * S))
+        });
+        sharing.returned_before = groups.collect();
+        sharing.validate().expect("coherent");
+        let close = &mut s.exposure.samples[1].counts;
+        for (key, n) in close {
+            match key.as_str() {
+                "direct-enc-marked-slots" => *n = (i128::from(*n) - change) as u64,
+                "shared-unmarked-slots" => *n = (i128::from(*n) + change) as u64,
+                _ => {}
+            }
+        }
+    })
+}
+
+/// The lines `by driver`, and the one about the total since the start.
+fn balance(pair: &Pair) -> (Vec<String>, String) {
+    let screen = show(pair);
+    let numbers = |id: &str| -> Vec<i128> {
+        let facts = screen.lines.iter().filter(|f| f.id == id);
+        facts
+            .map(|f| value(f, "change-pages").parse().unwrap())
+            .collect()
+    };
+    // What the drivers changed is what the page tables say.
+    assert_eq!(value(fact(&screen, "page-table-check"), CHECKED), "0");
+    let drivers: i128 = numbers("by-driver").iter().sum();
+    assert_eq!(numbers("shared-at-start"), [drivers]);
+    let page = text(&screen);
+    let during = page.split_once("SHARED DURING THE RECORDING\n").unwrap().1;
+    let during = during.split_once("  still shared").unwrap().0;
+    let lines = during.lines().enumerate().map(|(at, line)| {
+        let (label, line) = line.split_at(22);
+        assert_eq!(label.trim(), if at == 0 { "by driver" } else { "" });
+        line.to_string()
+    });
+    let since = line(&page, "since the start")[22..].to_string();
+    (lines.collect(), since)
+}
+
+const CHECKED: &str = "pages-more-shared-than-the-calls-say";
+
+#[test]
+fn each_driver_has_a_balance_and_they_add_up_to_the_total() {
+    let a = || named("a_alloc", Some("driver_a"));
+    let b = || named("b_free", Some("driver_b"));
+    // There and back: new memory in place of the old.
+    let healthy = balanced(&[(a(), 4, 4), (a(), 8, 0)], &[(a(), 8)]);
+    assert_eq!(
+        balance(&healthy),
+        (
+            vec!["driver_a: 48 KiB shared, 48 KiB given back, no change".to_string()],
+            "no change".to_string()
+        )
+    );
+    // The old memory was forgotten.
+    let (drivers, since) = balance(&balanced(&[(a(), 4, 4), (a(), 8, 0)], &[]));
+    assert_eq!(
+        drivers,
+        ["driver_a: 48 KiB shared, 16 KiB given back, +32 KiB"]
+    );
+    assert_eq!(since, "+32 KiB (261.7 MiB -> 261.7 MiB): other +32 KiB");
+    // The same, and another driver gives back as much: the total hides it.
+    let masked = balanced(&[(a(), 4, 4), (a(), 8, 0)], &[(b(), 8)]);
+    let (drivers, since) = balance(&masked);
+    assert_eq!(
+        drivers,
+        [
+            "driver_a: 48 KiB shared, 16 KiB given back, +32 KiB",
+            "driver_b: 0 KiB shared, 32 KiB given back, -32 KiB",
+        ]
+    );
+    assert_eq!(since, "no change");
+    let json = json(&show(&masked));
+    for want in [
+        r#""by_driver":[{"status":"known","reason":"named","values":{"module":"driver_a","shared_pages":"12","shared_bytes":"49152","given_back_pages":"4","given_back_bytes":"16384","given_back_old_pages":"0","given_back_old_bytes":"0","change_pages":"8","change_bytes":"32768","exact":true}},"#,
+        r#""given_back_old_pages":"8","given_back_old_bytes":"32768","change_pages":"-8","change_bytes":"-32768","exact":true}}]"#,
+        r#""gave_back":[{"status":"known","reason":"named","values":{"function":"b_free","module":"driver_b","calls":"2","pages":"8","bytes":"32768"}}]"#,
+    ] {
+        assert!(json.contains(want), "{want}: {json}");
+    }
+    // Nothing happened: no line.
+    let nothing = balanced(&[], &[]);
+    assert_eq!(balance(&nothing), (Vec::new(), "no change".to_string()));
+    let page = text(&show(&nothing));
+    assert!(line(&page, "still shared").ends_with("none: no new sharing was seen"));
+}
+
+#[test]
+fn drivers_without_a_module_and_pools_have_their_own_words() {
+    let pair = balanced(
+        &[
+            (named("swiotlb_dyn_alloc", None), 1024, 0),
+            (named("dma_direct_alloc", None), 2, 0),
+            (Sharer::unnamed("stack-not-read"), 2, 1),
+            (Sharer::unnamed("stack-not-kept"), 1, 0),
+        ],
+        &[],
+    );
+    assert_eq!(
+        balance(&pair).0,
+        [
+            "the I/O bounce pool grew: +4.0 MiB",
+            "caller not known: 12 KiB shared, 4 KiB given back, +8 KiB",
+            "built into the kernel: 8 KiB shared, 0 KiB given back, +8 KiB",
+        ]
+    );
+    let json = json(&show(&pair));
+    for want in [
+        r#"{"status":"known","reason":"pool-grew","values":{"function":"swiotlb_dyn_alloc","shared_pages""#,
+        r#"{"status":"known","reason":"caller-not-known","values":{"shared_pages""#,
+        r#"{"status":"known","reason":"named","values":{"built_in":true,"shared_pages""#,
+    ] {
+        assert!(json.contains(want), "{want}: {json}");
+    }
+}
+
+#[test]
+fn many_drivers_are_cut_in_the_text_only() {
+    let shares: Vec<_> = (1..=8)
+        .map(|n| (named("f", Some(&format!("m{n}"))), n, 0))
+        .collect();
+    let pair = balanced(&shares, &[]);
+    let (lines, _) = balance(&pair);
+    assert_eq!(lines.len(), 7);
+    assert!(lines[0].starts_with("m8: ") && lines[5].starts_with("m3: "));
+    assert_eq!(lines[6], "and 2 more (--format json lists all)");
+    let screen = show(&pair);
+    let all = screen.lines.iter().filter(|f| f.id == "by-driver");
+    assert_eq!(all.count(), 8);
+}
+
+#[test]
+fn a_failed_return_makes_a_balance_not_exact() {
+    let a = || named("a_alloc", Some("driver_a"));
+    let mut pair = balanced(&[(a(), 4, 0)], &[]);
+    let of = |pair: &Pair| {
+        let screen = show(pair);
+        let exact = value(fact(&screen, "by-driver"), "exact").to_string();
+        (line(&text(&screen), "by driver")[22..].to_string(), exact)
+    };
+    let edit = |s: &mut Session| s.exposure.sharing.as_mut().unwrap().ranges[0].failed_pages = 2;
+    pair = edited(pair, edit);
+    assert_eq!(
+        of(&pair),
+        (
+            "driver_a: 16 KiB shared, 0 KiB given back, +16 KiB, not exact: a return failed".into(),
+            "false".into()
+        )
+    );
+    // The same for older memory.
+    let pair = edited(balanced(&[], &[]), |s| {
+        let sharing = s.exposure.sharing.as_mut().unwrap();
+        sharing.failed_unseen_pages = 2;
+        sharing.returned_before = vec![ReturnedBefore {
+            caller: a(),
+            ..failed_before(2)
+        }];
+    });
+    let (line, exact) = of(&pair);
+    assert!(
+        line.ends_with("no change, not exact: a return failed"),
+        "{line}"
+    );
+    assert_eq!(exact, "false");
+}
+
+#[test]
+fn no_balance_where_the_calls_cannot_be_relied_on() {
+    let screen = show(&with_sharing(|s| {
+        s.complete = false;
+        s.reason = "records-lost".into();
+    }));
+    let [driver, kept] = ["by-driver", "not-given-back"].map(|id| fact(&screen, id));
+    assert_eq!(driver.status, Status::Unknown);
+    assert_eq!(driver.reason, kept.reason);
+    let page = text(&screen);
+    assert!(!page.contains("by driver"), "{page}");
+    assert!(json(&screen).contains(r#""gave_back":[]"#));
 }
 
 #[test]
@@ -1455,7 +1671,7 @@ fn unknown_line_names_its_reason() {
         }
         let why = value(fact(&screen, "not-given-back"), "why").to_string();
         assert_ne!(why, reason.replace('-', " "), "no words for {reason}");
-        assert!(line(&text(&screen), "not given back").contains(&format!("unknown: {why}")));
+        assert!(line(&text(&screen), "still shared").contains(&format!("unknown: {why}")));
     }
     for reason in CROSSCHECK_REASONS {
         let screen = show(&with_sharing(|s| {
@@ -1534,7 +1750,7 @@ fn a_failed_return_is_shown_or_withheld() {
         ("1", "true")
     );
     assert!(
-        line(&text, "not given back").contains("at least 4 KiB in 1 range or more, "),
+        line(&text, "still shared").contains("at least 4 KiB in 1 range or more, "),
         "{text}"
     );
     let caller = fact(&screen, "called-from");
@@ -1638,7 +1854,7 @@ fn nothing_shared_is_said_as_that() {
             before(3, (13 * S, 14 * S), (20 * S, 21 * S)),
         ));
         let text = text(&screen);
-        assert!(line(&text, "not given back").ends_with("none: no new sharing was seen"));
+        assert!(line(&text, "still shared").ends_with("none: no new sharing was seen"));
         assert!(line(&text, "given back").ends_with(want), "{text}");
         assert!(
             line(&text, "GIVEN BACK LATE").ends_with("none in the 10.0 s after the workload ended"),
@@ -2614,7 +2830,9 @@ fn json_and_text_carry_the_same_facts() {
         // No number for a line that is withheld.
         let unknown = |id| fact(&screen, id).status == Status::Unknown;
         let counted = |id| !unknown(id) && !one_answer;
-        assert_eq!(json.contains("\"shared_bytes\""), counted("shared-at-end"));
+        let total = json.split_once("\"shared_at_end\":").unwrap().1;
+        let total = total.split_once('}').unwrap().0;
+        assert_eq!(total.contains("\"shared_bytes\""), counted("shared-at-end"));
         assert_eq!(text.contains("mapped RAM"), counted("shared-at-end"));
         assert_eq!(text.contains("open for"), counted("not-given-back"));
     }
@@ -2639,10 +2857,7 @@ fn sizes_of_limits_round_away_from_the_claim() {
             s.crosscheck_pages = None;
         });
         let late = line(&text(&show(&late)), "GIVEN BACK LATE").to_string();
-        (
-            late,
-            line(&text(&show(&kept)), "not given back").to_string(),
-        )
+        (late, line(&text(&show(&kept)), "still shared").to_string())
     };
     let (late, kept) = sizes(320);
     assert!(late.contains("at most 1.3 MiB"), "{late}");

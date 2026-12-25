@@ -462,7 +462,7 @@ or Intel TDX guest, or one that Hyper-V isolates.
   --from DIR                    show this recording again, record nothing
   --since DIR                   also say what changed since this recording
   --fail-if-grown SIZE          exit 5 when the total grew by more than that
-  --fail-if-kept SIZE[:MODULE]  exit 5 when more was shared and not given back
+  --fail-if-kept SIZE[:MODULE]  exit 5 when more new memory is still shared
   --format text|json            json: the same facts as one JSON line
   --strict                      exit 4 when something asked for is unknown
 

@@ -26,7 +26,7 @@ SHARED AT THE END     258.2 MiB of 3.85 GiB mapped RAM (6.6%)
   other               192 KiB, owner not identified
 
 SHARED DURING THE RECORDING
-  not given back      8 KiB in 2 ranges, each open for at least 7.20 s
+  still shared        8 KiB in 2 ranges, each open for at least 7.20 s
     called from       witness_share, module memveil_shared_witness, 8 KiB in 2 ranges
   given back          20 KiB, held for at most 2.82 s
   could not be undone none seen
@@ -49,7 +49,7 @@ that module. On your guest it names your drivers, or the line is missing.
 
 Most of the total is usually the I/O bounce pool: the kernel shares it at boot
 and copies disk and network data through it. That is normal. Look at what is
-`not given back` or `GIVEN BACK LATE`, and at disks that dm-crypt, the disk
+`still shared` or `GIVEN BACK LATE`, and at disks that dm-crypt, the disk
 encryption of the Linux kernel, does not encrypt. These are facts to check, not
 faults: a driver keeps shared memory while it works.
 [What the host can read](docs/shared.md) explains every line.

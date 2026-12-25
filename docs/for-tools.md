@@ -50,7 +50,7 @@ have numbers, and they say how large the part is that nobody could judge: the by
   but a virtual machine can hide it, so these facts are `unknown`.
 
 These are lists, also when they are empty, because there can be several: `disk`,
-`not_disk`, `not_named`, `other_kind`, `called_from`, `change`.
+`not_disk`, `not_named`, `other_kind`, `called_from`, `by_driver`, `gave_back`, `change`.
 
 ```sh
 jq -r '.facts.disk[] | [.values.device, .reason] | @tsv' shared.json
@@ -58,6 +58,26 @@ jq -r '.facts.disk[] | [.values.device, .reason] | @tsv' shared.json
 
 A number with `"lower_bound":true` beside it is what is certain; the true one can be
 higher.
+
+Three facts say what this recording changed:
+
+- `shared_at_start` is the total when the recording started: `shared_pages` and
+  `shared_bytes`, and the places that are known, such as `bounce_pool_bytes` and
+  `other_bytes`. `change_pages` and `change_bytes` are the end minus the start, with a minus
+  sign when less is shared. With the reason `compared-without-the-kernel-image` the change
+  leaves the image out, because only one of the totals has it.
+- `by_driver` has an entry for each kernel module that shared or gave back memory: `shared_`,
+  `given_back_` and `change_`, each as `pages` and `bytes`. `given_back_old_` is the part of
+  `given_back_` that was shared before the recording. `exact` is false when a return failed.
+  Code that is built into the kernel has `"built_in":true` in place of `module`. The reason
+  `caller-not-known` stands for calls without a name, and `pool-grew` for a pool of the
+  kernel, with the `function`. When the calls cannot be relied on, there is one `unknown` entry.
+- `gave_back` names each `function` that gave back memory from before the recording, with its
+  `module`, `calls`, `pages` and `bytes`. `failed_pages` are those whose return failed.
+
+```sh
+jq -r '.facts.by_driver[] | [.values.module // (if .values.built_in then "built in" else .reason end), .values.change_bytes] | @tsv' shared.json
+```
 
 ## Whether `memveil shared` works here
 
