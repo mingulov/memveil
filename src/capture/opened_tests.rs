@@ -565,7 +565,12 @@ struct Live {
     looks: usize,
     /// The kernel's count of shared pages.
     counted: Option<u64>,
+    /// Pieces that the page tables show as shared.
+    tables: Vec<(u64, u64)>,
 }
+
+/// Pieces that one walk lists here.
+const LISTED: usize = 2;
 
 impl TraversalBackend for Live {
     fn sweep(&mut self, plan: &SweepPlan, _: &mut dyn FnMut() -> bool) -> TraversalOutcome {
@@ -599,6 +604,17 @@ impl TraversalBackend for Live {
         out.fill(0);
         true
     }
+    fn shared_runs(&mut self) -> Option<SharedRuns> {
+        let plan = self.plans.last().filter(|plan| plan.list)?;
+        let all = self.tables.iter().map(|(from, pages)| DmRun {
+            from: *from.max(&plan.start_slot),
+            to: from + pages,
+        });
+        let mut runs: Vec<_> = all.filter(|run| run.from < run.to).collect();
+        let more = runs.len() > LISTED;
+        runs.truncate(LISTED);
+        Some(SharedRuns { runs, more })
+    }
 }
 
 impl Live {
@@ -610,6 +626,7 @@ impl Live {
             plans: Vec::new(),
             looks: usize::MAX,
             counted: None,
+            tables: Vec::new(),
         }
     }
 
@@ -791,4 +808,63 @@ fn a_pool_that_the_marks_and_the_list_give_other_pages_is_no_split() {
             assert_eq!(record.gap_evidence, ["x: no split: pool-differs"]);
         }
     }
+}
+
+/// The list of [`memory`] in order: 300 pages in four pieces.
+const LISTED_PAGES: [(u64, u64); 4] = [(0x400, 128), (0x800, 130), (0x900, 40), (0x5000, 2)];
+
+#[test]
+fn the_list_and_the_marks_are_compared_page_by_page() {
+    let against = |tables: &[(u64, u64)], marked: Option<u64>| {
+        let mut memory = memory();
+        memory.put(MARK, 8, 1 << 46);
+        let mut live = Live::new(memory);
+        live.tables = tables.to_vec();
+        live.marked = marked.unwrap_or(tables.iter().map(|(_, pages)| pages).sum());
+        let record = live.close();
+        // Those of the marks without the first sweep over all.
+        let walks = live.plans.iter().skip(1).filter(|plan| plan.list).count();
+        let found = record.outcome.places.against;
+        let sizes = found.map(|a| (a.both, a.only_list, a.only_tables));
+        (sizes, walks, classes(&record))
+    };
+    let (same, walks, counts) = against(&LISTED_PAGES, None);
+    assert_eq!((same, walks), (Some((300, 0, 0)), 2));
+    for row in [
+        ("listed-and-marked-slots", 300),
+        ("only-listed-slots", 0),
+        ("only-marked-slots", 0),
+    ] {
+        assert!(counts.contains(&(row.0.to_string(), row.1)), "{row:?}");
+    }
+    // As many pages, and others.
+    let moved = [(0x400, 128), (0x800, 130), (0x900, 40), (0x6000, 2)];
+    assert_eq!(against(&moved, None).0, Some((298, 2, 2)));
+    // One piece of the marks over several of the list, and the reverse.
+    let wide = [(0x3ff, 0x600)];
+    assert_eq!(against(&wide, None).0, Some((298, 2, 0x600 - 298)));
+    let narrow: Vec<_> = (0..9).map(|i| (0x400 + i * 8, 4)).collect();
+    assert_eq!(
+        against(&narrow, None),
+        (Some((36, 264, 0)), 5, against(&narrow, None).2)
+    );
+    // Another number than the sweep over all found.
+    assert_eq!(against(&LISTED_PAGES, Some(299)).0, None);
+}
+
+#[test]
+fn without_a_mark_there_is_nothing_to_compare() {
+    let mut live = Live::new(memory());
+    live.tables = LISTED_PAGES.to_vec();
+    let record = live.close();
+    assert_eq!(record.outcome.places.against, None);
+    assert_eq!(live.plans.len(), 1);
+    // The list is gone when it is read once more.
+    let mut changed = memory();
+    changed.put(MARK, 8, 1 << 46);
+    let mut live = Live::new(changed);
+    (live.tables, live.marked, live.looks) = (LISTED_PAGES.to_vec(), 300, 2);
+    let record = live.close();
+    assert_eq!(record.outcome.kernel_count, Some(300));
+    assert_eq!(record.outcome.places.against, None);
 }

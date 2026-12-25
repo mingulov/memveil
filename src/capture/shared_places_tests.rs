@@ -139,6 +139,7 @@ fn only_measured_places_become_classes() {
             hidden_data: Some(0),
             ..BusMemory::default()
         }),
+        against: None,
         kinds: Ok([1, 0, 0, 0, 0, 0, 9, 0, 2]),
     };
     let named = |classes: Vec<(String, u64)>| {
