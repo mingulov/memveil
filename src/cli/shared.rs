@@ -597,7 +597,7 @@ fn read_back(output: &str, session_id: &str) -> Result<(Report, Loaded), Refusal
 }
 
 fn analyzed(mut reader: CaptureReader) -> Result<(Report, Loaded), Refusal> {
-    let mut analyzer = Analyzer::with_lifetime_threshold(reader.session.clone(), None);
+    let mut analyzer = Analyzer::new(reader.session.clone());
     let mut pool = PoolSize::default();
     while reader.has_more()? {
         let event = reader.next_event()?;

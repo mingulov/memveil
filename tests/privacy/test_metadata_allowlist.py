@@ -48,10 +48,9 @@ ALLOWED_FLAGS = {
     "--allow-partial", "--capability",
     "--device", "--duration", "--format", "--full", "--help",
     "--interval", "--load-check",
-    "--long-lived-after", "--max-events-bytes", "--max-line-bytes",
-    "--max-session-bytes", "--output", "--strict",
+    "--max-events-bytes", "--output", "--strict",
     # Existing public selectors of the replay presentation.
-    "--bins", "--compare-at", "--no-wait", "--pool-windows", "--refresh-range",
+    "--bins", "--no-wait", "--pool-windows", "--refresh-range",
     # observe-after is bounded guest time via a checked local pipe.
     # --assessment renders scoped observations from the existing checked report.
     "--assessment", "--observe-after-ms",

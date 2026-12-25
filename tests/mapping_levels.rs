@@ -160,21 +160,6 @@ fn dma_calls_alone_keep_their_rows_and_say_what_they_are() {
         requested.contains("see successful_allocations"),
         "{requested}"
     );
-    let text = run(&["report", "--long-lived-after", "1ms", DMA_ONLY]);
-    let rows: Vec<_> = text.split("\n  ").collect();
-    let long: Vec<_> = rows
-        .iter()
-        .enumerate()
-        .filter(|(_, line)| line.starts_with("mapping_lifetime_") && line.contains(" = "))
-        .map(|(i, _)| rows[i + 1..i + 3].join(" "))
-        .collect();
-    assert!(long.len() >= 5, "{text}");
-    for notes in long {
-        assert!(
-            notes.contains("notes: DMA API mappings, not bounce allocations. "),
-            "{notes}"
-        );
-    }
 }
 
 #[test]

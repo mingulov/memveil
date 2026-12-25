@@ -2587,7 +2587,7 @@ mod tests {
             let mut rep = analyzer
                 .finish(reader.session.window_end_ns, reader.partial)
                 .expect("finish");
-            diagnose_report(&mut rep, false, 0);
+            diagnose_report(&mut rep);
             rep
         }
     }

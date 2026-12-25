@@ -15,10 +15,9 @@ use crate::analysis::copy_replay::{CopyReadout, CopyReplay, Verification};
 use crate::analysis::diagnostics::diagnose_report;
 use crate::analysis::engine::Analyzer;
 use crate::capture::reader::{
-    CaptureReader, DEFAULT_MAX_EVENTS_BYTES, DEFAULT_MAX_LINE_BYTES, DEFAULT_MAX_SESSION_BYTES,
-    ReadError, ReaderLimits, read_capture_os,
+    CaptureReader, DEFAULT_MAX_EVENTS_BYTES, ReadError, ReaderLimits, default_limits,
+    read_capture_os,
 };
-use crate::cli::durations::parse_duration_ns_with_millis;
 use crate::cli::options::{self, Found, Misuse, Verb, Words, flag, misuse, path, text};
 use crate::model::exposure::{CAP_GROUP_IO, ORDINARY_CAPABILITIES, PLANNED_CAPABILITIES};
 use crate::model::report::{Report, apply_checkpoint, apply_integrity};
@@ -79,18 +78,10 @@ pub struct ReportOptions {
     pub strict: bool,
     /// Explain evidence and remaining questions for a single capture.
     pub assessment: bool,
-    /// True when --long-lived-after was passed.
-    pub has_long_lived_after: bool,
-    /// Informational long-lived finding threshold in nanoseconds.
-    pub long_lived_after_ns: u64,
     /// Capture directory to read.
     pub dir: OsString,
     /// An earlier capture directory to compare with.
     pub since: Option<OsString>,
-    /// Per-record byte cap.
-    pub max_line_bytes: usize,
-    /// Session-file byte cap.
-    pub max_session_bytes: usize,
     /// Total work byte cap.
     pub max_events_bytes: usize,
 }
@@ -102,12 +93,8 @@ impl Default for ReportOptions {
             allow_partial: false,
             strict: false,
             assessment: false,
-            has_long_lived_after: false,
-            long_lived_after_ns: 0,
             dir: OsString::new(),
             since: None,
-            max_line_bytes: DEFAULT_MAX_LINE_BYTES,
-            max_session_bytes: DEFAULT_MAX_SESSION_BYTES,
             max_events_bytes: DEFAULT_MAX_EVENTS_BYTES,
         }
     }
@@ -116,9 +103,8 @@ impl Default for ReportOptions {
 impl ReportOptions {
     fn limits(&self) -> ReaderLimits {
         ReaderLimits {
-            max_session_bytes: self.max_session_bytes,
-            max_line_bytes: self.max_line_bytes,
             max_events_bytes: self.max_events_bytes,
+            ..default_limits()
         }
     }
 }
@@ -128,9 +114,7 @@ pub(crate) const VERB: Verb = Verb {
     name: "report",
     before: concat!(
         "usage: memveil report [--format text|json|markdown] [--allow-partial]\n",
-        "       [--strict] [--assessment] [--long-lived-after DURATION]\n",
-        "       [--max-line-bytes N] [--max-session-bytes N]\n",
-        "       [--max-events-bytes N] DIR\n",
+        "       [--strict] [--assessment] [--max-events-bytes N] DIR\n",
         "       memveil report --since OLD NEW [--strict]\n",
         "\n",
         "Explain one capture: the common case is memveil report DIR\n",
@@ -148,17 +132,6 @@ pub(crate) const VERB: Verb = Verb {
         ),
         path("--since", "OLD", "say what changed from OLD to NEW"),
         text(
-            "--long-lived-after",
-            "DURATION",
-            "name the mappings open for longer",
-        ),
-        text("--max-line-bytes", "N", "limit of a line, at most 65536"),
-        text(
-            "--max-session-bytes",
-            "N",
-            "limit of session.json, at most 16777216",
-        ),
-        text(
             "--max-events-bytes",
             "N",
             "limit of all work, at most 4294967296",
@@ -172,10 +145,6 @@ pub(crate) const VERB: Verb = Verb {
         "configuration, shared total, sharers. Only --strict can be added: exit 4\n",
         "when a part, or something in it, could not be compared. Recordings of\n",
         "different guests are refused with exit 2.\n",
-        "\n",
-        "--long-lived-after enables the informational long-lived finding past\n",
-        "this open age, plus count bounds for observed mapping births.\n",
-        "Units: ms, s, m, h (bare digits: s).\n",
         "\n",
         "Example:\n",
         "  memveil report /tmp/cap1\n",
@@ -215,13 +184,9 @@ pub fn invalid_capability_message(err: &str) -> String {
 }
 
 fn validate_report_view(opts: &ReportOptions) -> Result<(), CliError> {
-    if opts.assessment
-        && (!matches!(opts.format.as_str(), "text" | "json") || opts.has_long_lived_after)
-    {
+    if opts.assessment && !matches!(opts.format.as_str(), "text" | "json") {
         return Err(CliError {
-            message:
-                "--assessment requires text or json and cannot be combined with --long-lived-after"
-                    .into(),
+            message: "--assessment requires text or json".into(),
         });
     }
     Ok(())
@@ -257,19 +222,6 @@ pub(crate) fn parse_report_args(args: &[OsString]) -> Result<ReportOptions, Misu
     if let Some(format) = found.text("--format")? {
         opts.format = format.to_string();
     }
-    if let Some(age) = found.text("--long-lived-after")? {
-        opts.has_long_lived_after = true;
-        opts.long_lived_after_ns = parse_duration_ns_with_millis(age).map_err(|e| CliError {
-            message: format!("--long-lived-after: {e}"),
-        })?;
-    }
-    set_limit(&found, "--max-line-bytes", 65536, &mut opts.max_line_bytes)?;
-    set_limit(
-        &found,
-        "--max-session-bytes",
-        16777216,
-        &mut opts.max_session_bytes,
-    )?;
     set_limit(
         &found,
         "--max-events-bytes",
@@ -352,11 +304,7 @@ fn run_report_parsed(opts: &ReportOptions) -> i64 {
         Ok(reader) => reader,
         Err(e) => return read_failed("report", e),
     };
-    let mut analyzer = Analyzer::with_lifetime_threshold(
-        reader.session.clone(),
-        opts.has_long_lived_after
-            .then_some(opts.long_lived_after_ns),
-    );
+    let mut analyzer = Analyzer::new(reader.session.clone());
     let mut copy_replay = opts.assessment.then(|| CopyReplay::new(&reader.session));
     loop {
         let more = match reader.has_more() {
@@ -396,11 +344,7 @@ fn run_report_parsed(opts: &ReportOptions) -> i64 {
             reader.unverified_bytes,
         );
     }
-    diagnose_report(
-        &mut rep,
-        opts.has_long_lived_after,
-        opts.long_lived_after_ns,
-    );
+    diagnose_report(&mut rep);
     let text = if opts.assessment {
         let copy = copy_replay.map(|replay| {
             replay.finish(
@@ -456,10 +400,7 @@ mod tests {
         assert_eq!(opts.format, "text");
         assert!(!opts.allow_partial);
         assert!(!opts.strict);
-        assert!(!opts.has_long_lived_after);
         assert_eq!(opts.dir, "capdir");
-        assert_eq!(opts.max_line_bytes, 65536);
-        assert_eq!(opts.max_session_bytes, 16777216);
         assert_eq!(opts.max_events_bytes, 4294967296);
         let fresh = ReportOptions::default();
         assert_eq!(fresh.format, "text");
@@ -473,12 +414,6 @@ mod tests {
             "json",
             "--allow-partial",
             "--strict",
-            "--long-lived-after",
-            "90",
-            "--max-line-bytes",
-            "1024",
-            "--max-session-bytes",
-            "2048",
             "--max-events-bytes",
             "4096",
             "capdir",
@@ -487,20 +422,8 @@ mod tests {
         assert_eq!(opts.format, "json");
         assert!(opts.allow_partial);
         assert!(opts.strict);
-        assert!(opts.has_long_lived_after);
-        assert_eq!(opts.long_lived_after_ns, 90_000_000_000);
         assert_eq!(opts.dir, "capdir");
-        assert_eq!(opts.max_line_bytes, 1024);
-        assert_eq!(opts.max_session_bytes, 2048);
         assert_eq!(opts.max_events_bytes, 4096);
-    }
-
-    #[test]
-    fn report_long_lived_units() {
-        let opts =
-            parse_report_args(&args(&["--long-lived-after", "2m", "d"])).expect("minutes parse");
-        assert!(opts.has_long_lived_after);
-        assert_eq!(opts.long_lived_after_ns, 120_000_000_000);
     }
 
     #[test]
@@ -511,9 +434,6 @@ mod tests {
             "--format=json",
             "--allow-partial",
             "--strict",
-            "--long-lived-after=90s",
-            "--max-line-bytes=1024",
-            "--max-session-bytes=2048",
             "--max-events-bytes=4096",
             "capdir",
         ]))
@@ -521,9 +441,6 @@ mod tests {
         assert_eq!(opts.format, "json");
         assert!(opts.allow_partial);
         assert!(opts.strict);
-        assert_eq!(opts.long_lived_after_ns, 90_000_000_000);
-        assert_eq!(opts.max_line_bytes, 1024);
-        assert_eq!(opts.max_session_bytes, 2048);
         assert_eq!(opts.max_events_bytes, 4096);
         assert_eq!(opts.dir, "capdir");
         // Errors match the spaced spelling exactly.
@@ -585,39 +502,8 @@ mod tests {
     }
 
     #[test]
-    fn report_long_lived_bad_duration() {
-        let err = parse_report_args(&args(&["--long-lived-after", "bogus", "d"]))
-            .expect_err("bogus duration rejects");
-        assert_eq!(
-            err.message,
-            "--long-lived-after: bogus is no duration; write 500ms, 10, 10s, 2m or 1h"
-        );
-        let err =
-            parse_report_args(&args(&["--long-lived-after"])).expect_err("missing value rejects");
-        assert_eq!(err.message, "--long-lived-after needs a value");
-    }
-
-    #[test]
     fn report_limit_edges() {
         // At-cap values pass; one past the cap fails.
-        let opts =
-            parse_report_args(&args(&["--max-line-bytes", "65536", "d"])).expect("line cap parses");
-        assert_eq!(opts.max_line_bytes, 65536);
-        let err = parse_report_args(&args(&["--max-line-bytes", "65537", "d"]))
-            .expect_err("over line cap rejects");
-        assert_eq!(
-            err.message,
-            "--max-line-bytes takes a number from 1 to 65536, not 65537"
-        );
-        let opts = parse_report_args(&args(&["--max-session-bytes", "16777216", "d"]))
-            .expect("session cap parses");
-        assert_eq!(opts.max_session_bytes, 16777216);
-        let err = parse_report_args(&args(&["--max-session-bytes", "16777217", "d"]))
-            .expect_err("over session cap rejects");
-        assert_eq!(
-            err.message,
-            "--max-session-bytes takes a number from 1 to 16777216, not 16777217"
-        );
         let opts = parse_report_args(&args(&["--max-events-bytes", "4294967296", "d"]))
             .expect("events cap parses");
         assert_eq!(opts.max_events_bytes, 4294967296);
@@ -632,14 +518,14 @@ mod tests {
     #[test]
     fn report_limit_bad_decimals() {
         for bad in ["0", "00", "064", "abc", "12x", "99999999999"] {
-            let err = parse_report_args(&args(&["--max-line-bytes", bad, "d"]))
+            let err = parse_report_args(&args(&["--max-events-bytes", bad, "d"]))
                 .expect_err("bad decimal rejects");
-            let want = format!("--max-line-bytes takes a number from 1 to 65536, not {bad}");
+            let want = format!("--max-events-bytes takes a number from 1 to 4294967296, not {bad}");
             assert_eq!(err.message, want);
         }
         let err =
-            parse_report_args(&args(&["--max-line-bytes"])).expect_err("missing value rejects");
-        assert_eq!(err.message, "--max-line-bytes needs a value");
+            parse_report_args(&args(&["--max-events-bytes"])).expect_err("missing value rejects");
+        assert_eq!(err.message, "--max-events-bytes needs a value");
     }
 
     #[test]
@@ -697,7 +583,7 @@ mod tests {
     fn report_usage_shape() {
         let text = VERB.help();
         assert!(text.starts_with("usage: memveil report [--format text|json|markdown]"));
-        assert!(text.contains("--long-lived-after DURATION"));
+        assert!(text.contains("--since OLD"));
         assert!(text.contains("at most 4294967296"));
         assert!(text.contains("Exit 0 for a rendered report"));
         assert!(!text.contains("exits 5"));
@@ -714,10 +600,7 @@ mod tests {
         assert!(parsed.assessment);
         assert_eq!(parsed.format, "json");
         assert!(parsed.strict);
-        for extra in [
-            vec!["--format", "markdown"],
-            vec!["--long-lived-after", "1s"],
-        ] {
+        for extra in [vec!["--format", "markdown"]] {
             let mut request = vec!["--assessment", "capture"];
             request.extend(extra);
             assert!(parse_report_args(&args(&request)).is_err());

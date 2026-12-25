@@ -214,13 +214,12 @@ fn report_bad_format_exits_two() {
 }
 
 #[test]
-fn report_bad_duration_exits_two() {
-    let dir = fixture("sealed-complete");
-    let out = run_report(&bin(), &["--long-lived-after", "bogus"], &dir);
+fn top_bad_duration_exits_two() {
+    let out = run(&bin(), &["top", "--interval", "bogus", "d"]);
     assert_eq!(out.status.code(), Some(2));
     assert_eq!(
         out.stderr,
-        b"memveil report: --long-lived-after: bogus is no duration; write 500ms, 10, 10s, 2m or 1h\n"
+        b"memveil top: --interval: bogus is no duration; write 500ms, 10, 10s, 2m or 1h\n"
     );
 }
 
@@ -304,20 +303,6 @@ fn report_checkpoint_recovery_json_counts_the_prefix_only() {
         assert!(text.contains(r#"{"name": "requested_bounce_bytes", "value": "9216","#));
     }
     let _ = std::fs::remove_dir_all(&dir);
-}
-
-#[test]
-fn report_long_lived_flag_sensitive() {
-    let dir = lifecycle("open-at-end");
-    let plain = run_report(&bin(), &[], &dir);
-    assert_eq!(plain.status.code(), Some(0));
-    assert!(!String::from_utf8_lossy(&plain.stdout).contains("LONG_LIVED_ALLOCATION"));
-    let found = run_report(&bin(), &["--long-lived-after", "1s"], &dir);
-    assert_eq!(found.status.code(), Some(0));
-    assert!(found.stderr.is_empty());
-    let text = String::from_utf8_lossy(&found.stdout);
-    assert!(text.contains("LONG_LIVED_ALLOCATION"));
-    assert!(text.contains("not a leak"));
 }
 
 #[test]
@@ -571,9 +556,7 @@ kernel fingerprints. See
 https://github.com/mingulov/memveil/blob/main/docs/support.md
 "#;
     const REPORT_HELP: &str = r#"usage: memveil report [--format text|json|markdown] [--allow-partial]
-       [--strict] [--assessment] [--long-lived-after DURATION]
-       [--max-line-bytes N] [--max-session-bytes N]
-       [--max-events-bytes N] DIR
+       [--strict] [--assessment] [--max-events-bytes N] DIR
        memveil report --since OLD NEW [--strict]
 
 Explain one capture: the common case is memveil report DIR
@@ -586,9 +569,6 @@ stderr. Counts always cover the whole capture window.
   --strict                     exit 4 unless the report verdict is complete
   --assessment                 observations, gaps and next checks in short
   --since OLD                  say what changed from OLD to NEW
-  --long-lived-after DURATION  name the mappings open for longer
-  --max-line-bytes N           limit of a line, at most 65536
-  --max-session-bytes N        limit of session.json, at most 16777216
   --max-events-bytes N         limit of all work, at most 4294967296
 
 --assessment summarizes guest-visible observations, as text or json,
@@ -598,10 +578,6 @@ with unchanged exits.
 configuration, shared total, sharers. Only --strict can be added: exit 4
 when a part, or something in it, could not be compared. Recordings of
 different guests are refused with exit 2.
-
---long-lived-after enables the informational long-lived finding past
-this open age, plus count bounds for observed mapping births.
-Units: ms, s, m, h (bare digits: s).
 
 Example:
   memveil report /tmp/cap1
@@ -622,15 +598,12 @@ https://github.com/mingulov/memveil/blob/main/docs/support.md
 "#;
     const TOP_VERB_HELP: &str = r#"usage: memveil top [--interval DURATION] [--device NAME]
        [--refresh-range START:END] [--no-wait]
-       [--strict] [--full] [--long-lived-after DURATION]
-       [--allow-partial] [--max-line-bytes N]
-       [--max-session-bytes N] [--max-events-bytes N] DIR
-   or: memveil top DIR --compare-at DURATION [--allow-partial]
+       [--strict] [--full] [--allow-partial]
+       [--max-events-bytes N] DIR
    or: memveil top --output DIR
        [--duration SEC] [--max-events-bytes N]
        [--capability IDS] [--interval DURATION]
        [--device NAME] [--strict] [--full]
-       [--long-lived-after DURATION]
 
 Replay the capture in DIR: the common case is memveil top DIR,
 printing one short headline block per interval of capture time
@@ -641,21 +614,17 @@ With --output, observe the live system instead, retaining
 the capture in DIR while printing the same summaries.
 Diagnostics go to stderr.
 
-  --interval DURATION          time between refreshes, default 1s
-  --device NAME                show only the rows of this device
-  --refresh-range START:END    replay: only the refreshes in this range
-  --no-wait                    replay: do not wait; skip unchanged refreshes
-  --compare-at DURATION        replay: compare file order and time here
-  --strict                     exit 4 unless the final verdict is complete
-  --full                       print the full report at each refresh
-  --long-lived-after DURATION  name the mappings open for longer
-  --allow-partial              recover a verified checkpoint prefix
-  --max-line-bytes N           limit of a line, at most 65536
-  --max-session-bytes N        limit of session.json, at most 16777216
-  --max-events-bytes N         limit of all work; live: of the events
-  --output DIR                 live: new directory for the recording
-  --duration SEC               live: how long to record, default 60
-  --capability IDS             live: the sources, separated by commas
+  --interval DURATION        time between refreshes, default 1s
+  --device NAME              show only the rows of this device
+  --refresh-range START:END  replay: only the refreshes in this range
+  --no-wait                  replay: do not wait; skip unchanged refreshes
+  --strict                   exit 4 unless the final verdict is complete
+  --full                     print the full report at each refresh
+  --allow-partial            recover a verified checkpoint prefix
+  --max-events-bytes N       limit of all work; live: of the events
+  --output DIR               live: new directory for the recording
+  --duration SEC             live: how long to record, default 60
+  --capability IDS           live: the sources, separated by commas
 
 DURATION is a decimal count with optional unit s, m, or h
 (bare digits mean seconds); zero and overflow are refused.
@@ -675,17 +644,11 @@ capture-relative range; start may be zero. An interval below 100ms
 needs it. Every event still
 contributes to prefix state and the full final report.
 
---compare-at compares file-prefix and timestamp totals strictly
-before each capture-relative cut. The cut may be zero. Repeat for up
-to 16 distinct cuts (ascending order). No animation or device filtering.
-
 --device takes the exact device id or catalog name; analysis still
 covers the whole capture. Blocks name the active filter; a filter
 matching no device warns once. Refresh headlines stay global; the
 final block honors the filter.
 
---long-lived-after enables the informational long-lived finding past
-this open age. Replay also shows mapping lifetime count bounds.
 --strict in live mode also runs the collection strictly.
 
 Example:
@@ -908,25 +871,6 @@ fn top_strict_keeps_full_stdout() {
     assert_eq!(plain.status.code(), Some(0));
     assert_eq!(strict.status.code(), Some(4));
     assert_eq!(strict.stdout, plain.stdout);
-}
-
-#[test]
-fn top_long_lived_policy() {
-    let open = lifecycle("open-at-end");
-    let plain = run_top(&bin(), &[], &open);
-    assert_eq!(plain.status.code(), Some(0));
-    assert!(!String::from_utf8_lossy(&plain.stdout).contains("LONG_LIVED_ALLOCATION"));
-    let found = run_top(&bin(), &["--long-lived-after", "1s"], &open);
-    assert_eq!(found.status.code(), Some(0));
-    let text = String::from_utf8_lossy(&found.stdout);
-    assert!(text.contains("LONG_LIVED_ALLOCATION"));
-    assert!(text.contains("not a leak"));
-    let nested = lifecycle("lifecycle-nested");
-    let unknown = run_top(&bin(), &["--long-lived-after", "1s"], &nested);
-    assert_eq!(unknown.status.code(), Some(0));
-    let text = String::from_utf8_lossy(&unknown.stdout);
-    assert!(text.contains("LONG_LIVED_NOT_EVALUATED"));
-    assert!(text.contains("No open mappings at the horizon"));
 }
 
 #[test]

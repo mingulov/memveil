@@ -35,14 +35,13 @@
 //! finish share this one implementation.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::num::NonZeroU64;
 
 use super::metrics::{QuantileBuckets, floor_mean};
 use crate::model::event::Event;
 use crate::model::identity::{ACTIVE_MAX, DEVICE_MAX_ID, PENDING_MAX, RESOLVED_MAX, RETIRED_MAX};
 use crate::model::metric::Metric;
 use crate::model::session::Session;
-use crate::model::validate::{checked_add, format_u64, parse_u64};
+use crate::model::validate::{checked_add, format_u64};
 
 const MAX_MAPPING_DEVICES: usize = 512;
 
@@ -125,58 +124,6 @@ struct LiveMapping {
     map_ts: u64,
     // `None` for a mapping of unknown size.
     mapped_bytes: Option<u64>,
-    // Opt-in extent-time uses stricter endpoint evidence than the
-    // older mapping metrics. Do not infer this from an opaque ID alone.
-    extent_generation: Option<NonZeroU64>,
-}
-
-#[derive(Debug, Clone)]
-struct ExtentTail {
-    qualified: u64,
-    qualified_at_threshold: u64,
-    total: Option<u128>,
-    tail: Option<u128>,
-}
-
-impl Default for ExtentTail {
-    fn default() -> Self {
-        Self {
-            qualified: 0,
-            qualified_at_threshold: 0,
-            total: Some(0),
-            tail: Some(0),
-        }
-    }
-}
-
-impl ExtentTail {
-    fn record(&mut self, extent: u64, elapsed_ns: u64, at_threshold: bool) {
-        let span = u128::from(extent).checked_mul(u128::from(elapsed_ns));
-        self.total = self.total.zip(span).and_then(|(a, b)| a.checked_add(b));
-        // Qualified pairs are subsets of the checked completion count.
-        self.qualified += 1;
-        if at_threshold {
-            self.tail = self.tail.zip(span).and_then(|(a, b)| a.checked_add(b));
-            self.qualified_at_threshold += 1;
-        }
-    }
-}
-
-/// A canonical native mapping token and explicit, direct generation
-/// must both agree. A parser-admitted opaque or inferred ID alone is
-/// not enough for this stricter, completed-pair quantity.
-fn direct_generation(
-    ev: &Event,
-    mapping: &str,
-    generation: u64,
-    known: bool,
-) -> Option<NonZeroU64> {
-    if !known || ev.source_correlation != "direct" {
-        return None;
-    }
-    let generation = NonZeroU64::new(generation)?;
-    let encoded = parse_u64(mapping.strip_prefix("gen-")?).ok()?;
-    (encoded == generation.get()).then_some(generation)
 }
 
 #[derive(Debug, Clone, Default)]
@@ -264,9 +211,6 @@ pub struct MappingTracker<
     byte_us: u64,
     byte_us_overflow: bool,
     completed: u64,
-    lifetime_threshold: Option<NonZeroU64>,
-    completed_at_threshold: u64,
-    extent_tail: ExtentTail,
     lifetime_total: u64,
     lifetime_overflow: bool,
     min_life: u64,
@@ -354,9 +298,6 @@ impl<
             byte_us: 0,
             byte_us_overflow: false,
             completed: 0,
-            lifetime_threshold: None,
-            completed_at_threshold: 0,
-            extent_tail: ExtentTail::default(),
             lifetime_total: 0,
             lifetime_overflow: false,
             min_life: 0,
@@ -382,14 +323,6 @@ impl<
             evicted_resolved: 0,
             evicted_retired: 0,
             notes: Vec::new(),
-        }
-    }
-
-    /// Track one configured threshold from the beginning of replay.
-    pub(super) fn with_lifetime_threshold(threshold: Option<NonZeroU64>) -> Self {
-        Self {
-            lifetime_threshold: threshold,
-            ..Self::new()
         }
     }
 
@@ -860,17 +793,6 @@ impl<
             self.invalidate_live("Active mapping table exhausted");
             return Ok(());
         }
-        let birth = &ev.map_result;
-        let extent_generation = if self.lifetime_threshold.is_some() {
-            direct_generation(
-                ev,
-                &mapping,
-                birth.generation,
-                birth.has_mapped_bytes && birth.has_generation,
-            )
-        } else {
-            None
-        };
         self.live.insert(
             mapping,
             LiveMapping {
@@ -878,7 +800,6 @@ impl<
                 has_device: has_dev,
                 map_ts: ev.ts_ns,
                 mapped_bytes: known,
-                extent_generation,
             },
         );
         match checked_add(self.live_bytes, mapped) {
@@ -1052,20 +973,6 @@ impl<
         }
         self.completed =
             checked_add(self.completed, 1).map_err(|e| MappingError::new(e.message))?;
-        if let Some(minimum) = self.lifetime_threshold {
-            let at_threshold = dur >= minimum.get();
-            if at_threshold {
-                self.completed_at_threshold += 1;
-            }
-            if let Some(generation) = rec.extent_generation {
-                let release = &ev.unmap;
-                let end_generation =
-                    direct_generation(ev, &mapping, release.generation, release.has_generation);
-                if end_generation == Some(generation) {
-                    self.extent_tail.record(mapped, dur, at_threshold);
-                }
-            }
-        }
         if !self.has_life || dur < self.min_life {
             self.min_life = dur;
         }
@@ -1393,164 +1300,6 @@ impl<
         )
     }
 
-    /// Bound only the recorded cohort with paired, identified births.
-    /// A time-consistent paired close decides its category. Every other
-    /// birth is unresolved, including table refusals and open mappings;
-    /// neither the nominal horizon nor absence of a close proves age.
-    pub(super) fn append_lifetime_threshold_rows(
-        &self,
-        rows: &mut Vec<Metric>,
-        scope: &str,
-        overlay_detail_loss: bool,
-    ) -> Result<(), MappingError> {
-        let Some(threshold) = self.lifetime_threshold else {
-            return Ok(());
-        };
-        let first = rows.len();
-        let unresolved = self
-            .allocations
-            .checked_sub(self.completed)
-            .ok_or_else(|| MappingError::new("completed lifetimes exceed observed births"))?;
-        let upper = checked_add(self.completed_at_threshold, unresolved)
-            .map_err(|e| MappingError::new(e.message))?;
-        let cohort = format!("{scope}; paired identified births observed in-window");
-        rows.push(self.row(
-            "mapping_lifetime_threshold_ns", "nanoseconds", true, threshold.get(),
-            "derived", "complete_for_scope", "gauge", false, 0, false, "", &cohort,
-            "Configured inclusive threshold for elapsed time between paired map result and release records, not physical residency.",
-        ));
-        let coverage = self.coverage(overlay_detail_loss);
-        let bounds_coverage = if unresolved == 0 {
-            &coverage
-        } else {
-            "partial"
-        };
-        for (name, value, aggregation, row_coverage, note) in [
-            (
-                "mapping_lifetime_observed_births",
-                self.allocations,
-                "counter",
-                coverage.as_str(),
-                "Successful paired mapping results with identity. Unpaired, anonymous, or pre-window births are not inferred.",
-            ),
-            (
-                "mapping_lifetime_at_least_lower_count",
-                self.completed_at_threshold,
-                "counter",
-                bounds_coverage,
-                "Lower bound among these births: time-consistent paired closes at or beyond the threshold.",
-            ),
-            (
-                "mapping_lifetime_at_least_upper_count",
-                upper,
-                "gauge",
-                bounds_coverage,
-                "Upper bound among these births: the lower bound plus every unresolved birth.",
-            ),
-            (
-                "mapping_lifetime_unresolved_count",
-                unresolved,
-                "gauge",
-                coverage.as_str(),
-                "Open, uncertain, or untracked closes have no proved duration. The capture horizon is not evidence that they survived to it.",
-            ),
-        ] {
-            if self.allocations == 0 {
-                rows.push(self.missing(
-                    name,
-                    "count",
-                    &cohort,
-                    "No accepted observed mapping births.",
-                ));
-                continue;
-            }
-            rows.push(self.row(
-                name,
-                "count",
-                true,
-                value,
-                "derived",
-                row_coverage,
-                aggregation,
-                true,
-                self.allocations,
-                false,
-                "",
-                &cohort,
-                note,
-            ));
-        }
-        self.append_extent_tail(rows, threshold, &cohort, &coverage, unresolved)?;
-        self.name_level(&mut rows[first..]);
-        Ok(())
-    }
-
-    /// The stock schema stores scalar metric values as u64. Keep the
-    /// integer qualified-pair count there and place exact wide decimal
-    /// byte-nanosecond sums in its opt-in notes, without changing schema.
-    fn append_extent_tail(
-        &self,
-        rows: &mut Vec<Metric>,
-        threshold: NonZeroU64,
-        cohort: &str,
-        coverage: &str,
-        unresolved: u64,
-    ) -> Result<(), MappingError> {
-        let tail = &self.extent_tail;
-        let unqualified = self
-            .completed
-            .checked_sub(tail.qualified)
-            .ok_or_else(|| MappingError::new("qualified extent pairs exceed completed mappings"))?;
-        let name = "mapping_extent_time_qualified_pairs";
-        let scope = format!("{cohort}; completed direct native pairs with a reported extent");
-        let population = format!(
-            "{} qualified pair(s), {unqualified} unqualified completed pair(s), {unresolved} unresolved observed birth(s).",
-            tail.qualified
-        );
-        let limits = "Sum of retained logical mappings; overlaps count per mapping, not unique bytes or physical residency. Open or unqualified spans are not extrapolated.";
-        if tail.qualified == 0 {
-            let notes = format!(
-                "Completed extent-time unavailable: no qualified completed pairs. {population} {limits}"
-            );
-            rows.push(self.missing(name, "count", &scope, &notes));
-            return Ok(());
-        }
-        let total = tail.total.map_or_else(
-            || "total unavailable (u128 overflow)".into(),
-            |x| format!("{x} byte-ns total"),
-        );
-        let contribution = tail.tail.map_or_else(
-            || "subtotal unavailable (u128 overflow)".into(),
-            |x| format!("{x} byte-ns"),
-        );
-        let notes = format!(
-            "Completed extent-time: {total}; {contribution} from {} pair(s) at or above {} ns. {population} {limits}",
-            tail.qualified_at_threshold,
-            threshold.get(),
-        );
-        let ext_coverage = if unresolved == 0 && unqualified == 0 {
-            coverage
-        } else {
-            "partial"
-        };
-        rows.push(self.row(
-            name,
-            "count",
-            true,
-            tail.qualified,
-            "derived",
-            ext_coverage,
-            "counter",
-            true,
-            self.allocations,
-            false,
-            "",
-            &scope,
-            &notes,
-        ));
-        Ok(())
-    }
-
     /// Why a byte total is withheld, when a mapping in it has no known size.
     fn unknown_size_note(unknown: usize) -> Option<String> {
         (unknown > 0).then(|| {
@@ -1850,7 +1599,7 @@ impl<
                 false,
                 0,
                 &scope,
-                "Horizon minus oldest open map time; an input to the long-lived policy, never a leak verdict.",
+                "Horizon minus oldest open map time, never a leak verdict.",
                 overlay_detail_loss,
             ));
         } else {
@@ -2598,105 +2347,6 @@ mod tests {
         let maps = global(&rows, "successful_allocations");
         assert!(!maps.has_value);
         assert_eq!(maps.notes, "No bounce allocation results in this capture.");
-    }
-
-    fn gen_map(generation: u64, extent: u64, ts: u64, seq: u64) -> Event {
-        let mut event = map(
-            &format!("op-{seq}"),
-            true,
-            &format!("gen-{generation}"),
-            extent,
-            ts,
-            seq,
-        );
-        event.map_result.has_generation = true;
-        event.map_result.generation = generation;
-        event
-    }
-
-    fn gen_unmap(generation: u64, ts: u64, seq: u64) -> Event {
-        let mut event = unmap(&format!("gen-{generation}"), ts, seq);
-        event.unmap.has_generation = true;
-        event.unmap.generation = generation;
-        event
-    }
-
-    #[test]
-    fn extent_time_sums_distinct_overlapping_pairs_but_not_censored_or_unqualified() {
-        let mut mismatched = gen_unmap(4, 110, 9);
-        mismatched.unmap.generation = 5;
-        let mut missing_extent = gen_map(7, 0, 40, 6);
-        missing_extent.map_result.has_mapped_bytes = false;
-        let mut alias_map = gen_map(1, 8192, 170, 15);
-        alias_map.map_result.mapping_id = "gen-01".into();
-        let mut alias_close = gen_unmap(1, 260, 16);
-        alias_close.unmap.mapping_id = "gen-01".into();
-        let events = [
-            gen_map(1, 100, 10, 1),
-            gen_map(2, 200, 20, 2),
-            gen_map(3, 4096, 30, 3), // always open
-            gen_map(4, 8192, 37, 4),
-            missing_extent,
-            gen_unmap(2, 60, 7),
-            gen_unmap(1, 100, 8),
-            mismatched,
-            gen_unmap(7, 125, 11),
-            gen_map(6, 8192, 150, 12),
-            gen_unmap(6, 140, 13), // time-reversed, unresolved
-            gen_unmap(8, 160, 14), // orphan, not a birth
-            alias_map,
-            alias_close, // don't count the same generation through an alias
-        ];
-        let mut t: MappingTracker = MappingTracker::with_lifetime_threshold(NonZeroU64::new(90));
-        for event in events {
-            t.consume(&event).unwrap();
-        }
-        let mut rows = vec![];
-        t.append_lifetime_threshold_rows(&mut rows, "test window", true)
-            .unwrap();
-        let result = global(&rows, "mapping_extent_time_qualified_pairs");
-        assert_eq!(result.value, 2);
-        assert!(result.notes.contains("17000 byte-ns total"));
-        assert!(
-            result
-                .notes
-                .contains("9000 byte-ns from 1 pair(s) at or above 90 ns")
-        );
-        assert!(result.notes.contains(
-            "2 qualified pair(s), 3 unqualified completed pair(s), 2 unresolved observed birth(s)"
-        ));
-        assert_eq!(result.coverage, "partial");
-    }
-
-    #[test]
-    fn extent_time_qualified_instant_pair_is_exact_zero() {
-        let mut t: MappingTracker = MappingTracker::with_lifetime_threshold(NonZeroU64::new(1));
-        t.consume(&gen_map(1, 4096, 25, 1)).unwrap();
-        t.consume(&gen_unmap(1, 25, 2)).unwrap();
-        let mut rows = vec![];
-        t.append_lifetime_threshold_rows(&mut rows, "test window", false)
-            .unwrap();
-        let result = global(&rows, "mapping_extent_time_qualified_pairs");
-        assert!(result.has_value);
-        assert_eq!(result.value, 1);
-        assert!(result.notes.contains("0 byte-ns total"));
-        assert!(result.notes.contains("0 byte-ns from 0 pair(s)"));
-    }
-
-    #[test]
-    fn extent_time_withholds_overflow_independently_and_keeps_wide_values() {
-        let mut s = ExtentTail::default();
-        for _ in 0..2 {
-            s.record(u64::MAX, u64::MAX - 1, false);
-        }
-        s.record(u64::MAX, u64::MAX, true);
-        let wide = u128::from(u64::MAX) * u128::from(u64::MAX);
-        assert_eq!(s.total, None);
-        assert_eq!(s.tail, Some(wide));
-        assert_eq!((s.qualified, s.qualified_at_threshold), (3, 1));
-        s.record(u64::MAX, u64::MAX, true);
-        assert_eq!(s.tail, None);
-        assert_eq!((s.qualified, s.qualified_at_threshold), (4, 2));
     }
 
     #[test]

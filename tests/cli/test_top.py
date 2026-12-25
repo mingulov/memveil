@@ -3,8 +3,7 @@
 """Top CLI harness: replay summaries over fixture captures.
 
 Drives the built memveil binary: usage errors, refresh blocks,
-device display filtering, the long-lived policy, replay-prefix
-equivalence with report, hostile-name escaping, SIGINT
+device display filtering, replay-prefix equivalence with report, hostile-name escaping, SIGINT
 handling, and live-mode failure behavior.
 """
 
@@ -24,8 +23,6 @@ NESTED = os.path.join(REPO, "tests", "fixtures", "lifecycle",
                       "lifecycle-nested")
 LONG = os.path.join(REPO, "tests", "fixtures", "lifecycle",
                     "long-window")
-OPEN = os.path.join(REPO, "tests", "fixtures", "lifecycle",
-                    "open-at-end")
 ESCAPE = os.path.join(REPO, "tests", "fixtures", "reader", "escape")
 
 
@@ -125,60 +122,8 @@ def replay_navigation_checks():
         check("focus-refuses-bad-range", refused.returncode == 2 and not refused.stdout)
 
 
-def lifetime_bounds_checks():
-    def cohort(path, threshold):
-        proc = run(["report", "--format", "json", "--long-lived-after", threshold, path], timeout=120)
-        check("lifetime-bound-report", proc.returncode == 0, proc.stderr)
-        metrics = {row["name"]: row for row in json.loads(proc.stdout)["metrics"]
-                   if not row.get("device_id") and row["name"].startswith("mapping_lifetime_")}
-        suffixes = ("threshold_ns", "observed_births", "at_least_lower_count",
-                    "at_least_upper_count", "unresolved_count")
-        keys = ["mapping_lifetime_" + suffix for suffix in suffixes]
-        check("lifetime-bound-present", all(key in metrics for key in keys), str(sorted(metrics)))
-        check("lifetime-bound-upper-is-a-gauge", metrics[keys[3]]["aggregation"] == "gauge")
-        return tuple(int(metrics[key]["value"]) for key in keys)
-
-    recorded = os.path.join(REPO, "examples", "lifecycle-copy")
-    check("lifetime-bound-recorded-no-second-tail", cohort(recorded, "1s") == (1_000_000_000, 168, 0, 0, 0))
-    # 123 of the recorded mappings lived between 1.0 and 14.9 ms.
-    check("lifetime-bound-recorded-millisecond-tail", cohort(recorded, "1ms") == (1_000_000, 168, 123, 123, 0))
-    check("lifetime-bound-includes-exact-threshold", cohort(NESTED, "1s") == (1_000_000_000, 1, 1, 1, 0))
-    check("lifetime-bound-below-threshold", cohort(NESTED, "1001ms") == (1_001_000_000, 1, 0, 0, 0))
-    check("lifetime-bound-no-assumed-open-age", cohort(OPEN, "100ms") == (100_000_000, 1, 0, 1, 1))
-    open_report = run(["report", "--format", "json", "--long-lived-after=100ms", OPEN], timeout=120)
-    hints = [f for f in json.loads(open_report.stdout)["findings"]
-             if f["code"] == "LONG_LIVED_ALLOCATION"]
-    check("lifetime-hint-does-not-claim-continued-occupancy", len(hints) == 1
-          and "before the report horizon" in hints[0]["explanation"]
-          and "not a leak or proof" in hints[0]["limitations"])
-    pre_window = os.path.join(REPO, "tests", "fixtures", "lifecycle", "pre-window-releases")
-    check("lifetime-bound-no-assumed-pre-window-births", cohort(pre_window, "100ms") == (100_000_000, 1, 0, 1, 1))
-    detail_gap = os.path.join(REPO, "tests", "fixtures", "lifecycle", "quality-gap-open")
-    check("lifetime-bound-gap-does-not-prove-a-duration", cohort(detail_gap, "100ms") == (100_000_000, 1, 0, 1, 1))
-
-    attempts_only = os.path.join(REPO, "examples", "real-capture")
-    empty = run(["report", "--format", "json", "--long-lived-after=1ms", attempts_only], timeout=120)
-    empty_metrics = {row["name"]: row for row in json.loads(empty.stdout)["metrics"]}
-    check("lifetime-bound-no-birth-data-is-unavailable", empty.returncode == 0
-          and empty_metrics["mapping_lifetime_observed_births"]["value"] is None
-          and empty_metrics["mapping_lifetime_at_least_upper_count"]["value"] is None)
-    at_risk = run(["top", "--no-wait", "--interval=500ms", "--refresh-range=1s:1250ms",
-                   "--long-lived-after=1001ms", "--full", NESTED], timeout=120)
-    interim, final = at_risk.stdout.split("--- refresh ")[1:]
-    check("lifetime-bound-upper-can-shrink-with-observed-close", at_risk.returncode == 0
-          and "mapping_lifetime_at_least_upper_count = 1" in interim
-          and "mapping_lifetime_at_least_upper_count = 0" in final)
-
-    a = run(["report", "--long-lived-after=1ms", recorded], timeout=120)
-    t = run(["top", "--no-wait", "--interval=25ms", "--refresh-range=26600ms:26725ms",
-             "--long-lived-after=1ms", recorded], timeout=120)
-    check("lifetime-bound-replay-keeps-exact-final-report", a.returncode == t.returncode == 0
-          and t.stdout.split("--- refresh ")[-1].split("\n", 1)[1] == a.stdout)
-
-
 def test_top():
     replay_navigation_checks()
-    lifetime_bounds_checks()
 
     p = run(["top", "--help"])
     check("help-exit", p.returncode == 0, "exit %d" % p.returncode)
@@ -190,8 +135,6 @@ def test_top():
     check("bad-interval", p.returncode == 2, "exit %d" % p.returncode)
     p = run(["top", "--nope", NESTED])
     check("unknown-flag", p.returncode == 2, "exit %d" % p.returncode)
-    p = run(["top", "--long-lived-after", "0s", NESTED])
-    check("zero-long-lived", p.returncode == 2, "exit %d" % p.returncode)
     p = run(["top", "--compact", NESTED])
     check("compact-is-unknown", p.returncode == 2 and p.stdout == "",
           "exit %d" % p.returncode)
@@ -352,34 +295,14 @@ def test_top():
           in p.stdout)
 
     # Global findings survive a filter that matches nothing.
-    p = run(["top", "--interval", "1s", "--device", "nope",
-             "--long-lived-after", "1s", OPEN])
+    unpaired = os.path.join(REPO, "tests", "fixtures", "lifecycle", "pre-window-releases")
+    p = run(["top", "--interval", "1s", "--device", "nope", unpaired])
     check("device-findings-exit", p.returncode == 0,
           "exit %d" % p.returncode)
-    check("device-findings-kept", "LONG_LIVED_ALLOCATION" in p.stdout)
+    check("device-findings-kept", "UNPAIRED_LIFECYCLE" in p.stdout)
     check("device-findings-warn",
           p.stderr.count("matches no known device") == 1,
           repr(p.stderr))
-
-    p = run(["top", "--interval", "1s", OPEN])
-    check("open-exit", p.returncode == 0)
-    check("open-no-long-lived", "LONG_LIVED_ALLOCATION" not in p.stdout)
-    p = run(["top", "--interval", "1s", "--long-lived-after", "1s",
-             OPEN])
-    check("long-lived-exit", p.returncode == 0, "exit %d" % p.returncode)
-    check("long-lived-found", "LONG_LIVED_ALLOCATION" in p.stdout)
-    check("long-lived-note", "not a leak" in p.stdout)
-
-    # No opens at the horizon: the configured check must explain
-    # itself instead of vanishing.
-    p = run(["top", "--interval", "1s", "--long-lived-after", "1s",
-             NESTED])
-    check("long-lived-unknown-exit", p.returncode == 0,
-          "exit %d" % p.returncode)
-    check("long-lived-unknown-found",
-          "LONG_LIVED_NOT_EVALUATED" in p.stdout, p.stdout[-500:])
-    check("long-lived-unknown-cause",
-          "No open mappings at the horizon" in p.stdout)
 
     p = run(["top", "--interval", "1s", ESCAPE])
     check("escape-exit", p.returncode == 0, "exit %d: %s"

@@ -57,8 +57,8 @@ Not released yet.
   unknown option, a missing value, a value for an option that takes none, and an option
   given twice are refused with status 2, one message and a pointer to the help. Before,
   the last of two won, and `report` or `doctor` with a word that is not UTF-8 could end
-  with status 1 and no message. Only `top --compare-at` can be repeated. The path of a
-  recording can have any bytes; a new `--output` must be UTF-8.
+  with status 1 and no message. The path of a recording can have any bytes; a new
+  `--output` must be UTF-8.
 - **A wrong number is told in one way**, with status 2: `--max-events-bytes takes a number
   from 131072 to 4294967296, not 1`. Before, `record` and `top --output` ended with status
   3 for this option and did not name it. No number can have a sign, also not `--bins`.
@@ -357,6 +357,9 @@ The names of metrics, such as `bounce_attempts`, did not change.
 | `report --format source-quality` and `--source`, `--source-profile`, `--require-channels` | `observations.sources` in `report --format json` has the quality of each source |
 | `compare`, with the roles, workload names and epochs that it asked for | `memveil report --since OLD NEW` [says what changed](comparison-context.md), and `shared --since OLD` records and says it. For one number, two JSON reports and `jq` |
 | `profile save` and `profile compare`, stored references, and the declared context (`--context`, `--vary`, `--completed-bytes`, `--input-class`) | Keep the directory of the earlier recording and give it to `--since`. Write your settings down yourself |
+| `--long-lived-after` of `report` and `top`, the findings `LONG_LIVED_ALLOCATION` and `LONG_LIVED_NOT_EVALUATED`, and the rows `mapping_lifetime_threshold_ns`, `mapping_lifetime_observed_births`, `mapping_lifetime_at_least_lower_count`, `mapping_lifetime_at_least_upper_count`, `mapping_lifetime_unresolved_count` and `mapping_extent_time_qualified_pairs` | The rows `oldest_open_mapping_age_ns` and `open_mappings` of every report with mappings. On a confidential guest `memveil shared` says what was not given back and who shared it |
+| `--max-line-bytes` and `--max-session-bytes` of `report` and `top` | Nothing: a lower limit could only make a good recording unreadable. The limits themselves stay: 65536 bytes for a line, 16777216 for `session.json` |
+| `top --compare-at` | `top --no-wait --refresh-range START:END` shows the totals up to a time in the recording |
 | The page about behavior profiles | [Compare two recordings](comparison-context.md) |
 | The kernel programs as files: `bpf/` in the archive, `/usr/lib/memveil/` in the packages | Nothing: `memveil` always used the copy inside it |
 | `MANIFEST.json` and the licence directories `licenses/` | `BUILD.json`, and one file with every licence text: `THIRD-PARTY-LICENSES.txt` |

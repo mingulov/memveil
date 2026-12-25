@@ -332,9 +332,7 @@
               "CAPTURE_INCOMPLETE",
               "PROBE_UNAVAILABLE",
               "UNPAIRED_LIFECYCLE",
-              "POOL_PRESSURE",
-              "LONG_LIVED_ALLOCATION",
-              "LONG_LIVED_NOT_EVALUATED"
+              "POOL_PRESSURE"
             ]
           },
           "severity": {

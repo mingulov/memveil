@@ -53,7 +53,7 @@ pub(crate) fn analyze_fixture(rel: &str) -> crate::model::report::Report {
             reader.unverified_bytes,
         );
     }
-    diagnose_report(&mut rep, false, 0);
+    diagnose_report(&mut rep);
     rep
 }
 
