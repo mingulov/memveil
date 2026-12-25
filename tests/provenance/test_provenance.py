@@ -57,7 +57,6 @@ HEX64 = re.compile(r"^[0-9a-f]{64}$")
 
 STATIC_INPUTS = [
     "LICENSE",
-    "LICENSES/GPL-2.0.txt",
     "LICENSES/GPL-2.0-only.txt", "LICENSES/GPL-2.0-or-later.txt",
     "docs/first-run.md", "docs/support.md", "docs/privacy.md",
     "examples/real-capture/events.ndjson",

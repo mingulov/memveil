@@ -177,6 +177,7 @@ was tested on ordinary guests only.
 
 - With `attempt-trace` beside it the report says how many calls bounced: `Recorded DMA calls
   that bounced: dma_map_page_attrs 431 of 431`.
+- On Linux 6.1 it can take about 10 seconds until the line `ready`.
 - A queue that was seen is not one that was used. The hooks count each buffer that a driver
   adds or takes back and each kick, not I/O requests or bytes. The queue numbers hold in one
   recording only.
