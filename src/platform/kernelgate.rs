@@ -319,13 +319,13 @@ pub fn remedy_for(code: &str) -> &'static str {
         }
         "btf-not-visible" => "run with the host /sys: this view hides /sys/kernel/btf/vmlinux",
         "btf-hook-absent" | "hook-ambiguous" => {
-            "this kernel does not expose the hook function for tracing; this capability cannot run here"
+            "this kernel does not offer the hook function for tracing, so this source cannot run here"
         }
         "ftrace-disabled" => "enable function tracing: sysctl kernel.ftrace_enabled=1",
         "ftrace-unknown" => "check that /proc/sys/kernel/ftrace_enabled is readable and holds 1",
         "layout-missing" | "layout-kind" | "layout-size" | "layout-bitfield"
         | "layout-ambiguous" => {
-            "this kernel's struct layout differs from what the objects were built for; this capability cannot run here"
+            "a structure or tracepoint of this kernel has another form than the probe reads, so this source cannot run here"
         }
         "signature-mismatch" | "signature-width" => {
             "this kernel's function takes other arguments or returns another type, so this source cannot run here"
@@ -898,8 +898,8 @@ mod tests {
     fn remedy_per_code() {
         let priv_remedy = "run as root: loading BPF needs CAP_BPF with CAP_PERFMON, or CAP_SYS_ADMIN, and by default only root reads /sys/kernel/tracing";
         let btfbuild = "use a kernel built with CONFIG_DEBUG_INFO_BTF=y";
-        let nohook = "this kernel does not expose the hook function for tracing; this capability cannot run here";
-        let layout = "this kernel's struct layout differs from what the objects were built for; this capability cannot run here";
+        let nohook = "this kernel does not offer the hook function for tracing, so this source cannot run here";
+        let layout = "a structure or tracepoint of this kernel has another form than the probe reads, so this source cannot run here";
         let sig = "this kernel's function takes other arguments or returns another type, so this source cannot run here";
         let mem = "raise the cgroup memory limit (memory.max) or RLIMIT_MEMLOCK";
         let refused = "this kernel refuses the probe: report these lines together with the output of: memveil doctor --format json";
@@ -1041,10 +1041,7 @@ mod tests {
         assert!(!g.ok);
         assert!(g.unknown);
         assert_eq!(g.code, "btf-unreadable");
-        assert_eq!(
-            g.reason,
-            "BTF unreadable: EvidenceError(code=4, message=/sys/kernel/btf/vmlinux: denied)"
-        );
+        assert_eq!(g.reason, "BTF unreadable: /sys/kernel/btf/vmlinux: denied");
         assert_eq!(g.btf.state, "unreadable");
     }
 
