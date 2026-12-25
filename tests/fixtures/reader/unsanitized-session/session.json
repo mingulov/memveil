@@ -145,7 +145,6 @@
     "drained_records": "0",
     "drain_completed": true,
     "busy_at_drain": false,
-    "counters_valid": false,
-    "open_mappings": null
+    "counters_valid": false
   }
 }

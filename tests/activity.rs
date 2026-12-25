@@ -206,7 +206,7 @@ fn the_page_says_when_and_by_what_it_was_recorded() {
 fn the_json_has_the_head_of_a_report_and_no_bare_number() {
     let head = format!(
         concat!(
-            r#"{{"format":"memveil-activity","format_version":"0.7","program_version":"memveil-{}","#,
+            r#"{{"format":"memveil-activity","format_version":"0.7","program_version":"{}","#,
             r#""recorded_at":"2026-12-25T04:10:00Z","session_id":""#
         ),
         env!("CARGO_PKG_VERSION")

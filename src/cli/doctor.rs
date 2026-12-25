@@ -943,7 +943,7 @@ pub fn render_doctor_json2(rep: &DoctorReport2) -> String {
     out += &format!("  \"format_version\": {},\n", escape_json(FORMAT_VERSION));
     out += &format!(
         "  \"program_version\": {},\n",
-        escape_json(crate::ENGINE_VERSION)
+        escape_json(crate::PRODUCT_VERSION)
     );
     out += &format!("  \"mode\": {},\n", escape_json(&rep.mode));
     out += &format!(
@@ -1576,7 +1576,7 @@ mod tests {
             "  \"format\": \"memveil-doctor\",\n",
             "  \"format_version\": \"0.7\",\n",
             concat!(
-                "  \"program_version\": \"memveil-",
+                "  \"program_version\": \"",
                 env!("CARGO_PKG_VERSION"),
                 "\",\n"
             ),

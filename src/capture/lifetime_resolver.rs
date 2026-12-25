@@ -225,8 +225,8 @@ fn build_fact(
         direction: direction.to_string(),
         object_token: Some(token.to_string()),
         generation: obs.generation,
-        length_bytes: Some((obs.pages.max(0) as u64).saturating_mul(4096)),
-        length_bytes_reason: String::new(),
+        bytes: Some((obs.pages.max(0) as u64).saturating_mul(4096)),
+        bytes_reason: String::new(),
         numbers: FactNumbers::None,
         native_result: Some(i64::from(obs.native_result)),
         caller_class: LT_CALLER_UNOBSERVED.to_string(),
@@ -328,7 +328,7 @@ pub fn resolve_lifetimes(input: &ResolverInput) -> ResolvedLifetimes {
             object_token: name,
             generation,
             object_class: "mapping".to_string(),
-            origin_source: "object-lifetimes".to_string(),
+            source_id: "object-lifetimes".to_string(),
             lifecycle_status: status.to_string(),
             state: state.to_string(),
             state_evidence: evidence,
@@ -538,7 +538,7 @@ mod tests {
             150,
             0,
         )]));
-        assert_eq!(out.facts[0].length_bytes, Some(16384));
+        assert_eq!(out.facts[0].bytes, Some(16384));
         assert_eq!(out.facts[0].semantics, "lifecycle");
         assert_eq!(out.facts[0].caller_class, "unobserved");
     }

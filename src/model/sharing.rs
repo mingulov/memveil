@@ -148,6 +148,24 @@ fn plain(name: &str, max: usize, extra: &[u8]) -> bool {
 /// Functions that say by themselves why memory was shared. What lies above them
 /// in the stack is no name: a worker that runs for nobody in particular, or a
 /// system call.
+/// The name for a file: null when it is not known.
+pub(crate) fn known(function: &str) -> Option<&str> {
+    (function != UNKNOWN).then_some(function)
+}
+
+/// Read a function; null is [`UNKNOWN`].
+pub(crate) fn parse_function(
+    scan: &mut Scanner,
+    field: &'static str,
+) -> Result<String, ValidationError> {
+    match parse_optional(scan, field, |scan| scan.parse_string(field))? {
+        Some(name) if name == UNKNOWN => {
+            Err(ValidationError::new(field, "unknown function is null"))
+        }
+        name => Ok(name.unwrap_or_else(|| UNKNOWN.to_string())),
+    }
+}
+
 pub(crate) fn says_why(function: &str) -> Option<&'static str> {
     match function {
         "swiotlb_dyn_alloc" => Some("the I/O bounce pool grew"),
@@ -351,14 +369,7 @@ fn parse_sharer(scan: &mut Scanner) -> Result<Sharer, ValidationError> {
     let keys = ["function", "module", "module_loaded_at_end", "reason"];
     parse_object(scan, FIELD, &keys, |scan, index| {
         match index {
-            0 => {
-                if let Some(name) = parse_optional(scan, FIELD, |scan| scan.parse_string(FIELD))? {
-                    if name == UNKNOWN {
-                        return Err(bad("unknown function is null"));
-                    }
-                    out.function = name;
-                }
-            }
+            0 => out.function = parse_function(scan, FIELD)?,
             1 => out.module = parse_optional(scan, FIELD, |scan| scan.parse_string(FIELD))?,
             2 => {
                 out.module_loaded_at_end =

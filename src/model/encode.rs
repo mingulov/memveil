@@ -27,7 +27,7 @@ use super::integrity::{Integrity, check_digest, integrity_kind};
 use super::session::{
     Capability, Channel, DeviceEntry, EvidenceItem, PRODUCT_NAME, Session, StopState,
 };
-use super::sharing::{SharedRange, Sharer, Sharing, UNKNOWN};
+use super::sharing::{SharedRange, Sharer, Sharing, known};
 use super::validate::FORMAT_VERSION;
 use super::workload::WorkloadBoundary;
 use std::fmt;
@@ -218,16 +218,14 @@ fn put_fact(buf: &mut impl FactOutput, fact: &ExposureFact) -> Result<(), Encode
     buf.text(&fact.kind)?;
     buf.literal(b",\"direction\":");
     buf.text(&fact.direction)?;
-    buf.literal(b",\"generation\":");
-    buf.qu64(fact.generation);
-    buf.literal(b",\"length_bytes\":");
-    match fact.length_bytes {
+    buf.literal(b",\"bytes\":");
+    match fact.bytes {
         Some(length) => buf.qu64(length),
         None => buf.literal(b"null"),
     }
-    if !fact.length_bytes_reason.is_empty() {
-        buf.literal(b",\"length_bytes_reason\":");
-        buf.text(&fact.length_bytes_reason)?;
+    if !fact.bytes_reason.is_empty() {
+        buf.literal(b",\"bytes_reason\":");
+        buf.text(&fact.bytes_reason)?;
     }
     match &fact.numbers {
         FactNumbers::None => {}
@@ -287,6 +285,8 @@ fn put_fact(buf: &mut impl FactOutput, fact: &ExposureFact) -> Result<(), Encode
     if let Some(token) = &fact.object_token {
         buf.literal(b",\"object_token\":");
         buf.text(token)?;
+        buf.literal(b",\"generation\":");
+        buf.qu64(fact.generation);
     }
     Ok(())
 }
@@ -317,16 +317,12 @@ fn put_data(buf: &mut Vec<u8>, ev: &Event) -> Result<(), EncodeError> {
         }
         buf.extend_from_slice(b",\"generation\":");
         put_opt_u64(buf, m.has_generation, m.generation);
-        buf.extend_from_slice(b",\"identity\":");
-        put_opt_str(buf, m.has_identity, &m.identity)?;
     } else if ev.kind == "unmap" {
         let u = &ev.unmap;
         buf.extend_from_slice(b"{\"mapping_id\":");
         put_opt_str(buf, u.has_mapping_id, &u.mapping_id)?;
         buf.extend_from_slice(b",\"generation\":");
         put_opt_u64(buf, u.has_generation, u.generation);
-        buf.extend_from_slice(b",\"identity\":");
-        put_opt_str(buf, u.has_identity, &u.identity)?;
     } else if ev.kind == "copy" {
         let c = &ev.copy;
         buf.extend_from_slice(b"{\"operation_id\":");
@@ -349,8 +345,8 @@ fn put_data(buf: &mut Vec<u8>, ev: &Event) -> Result<(), EncodeError> {
         put_str(buf, &r.operation_id)?;
         buf.extend_from_slice(b",\"mapping_id\":");
         put_opt_str(buf, r.has_mapping_id, &r.mapping_id)?;
-        buf.extend_from_slice(b",\"length\":");
-        put_qu64(buf, r.length);
+        buf.extend_from_slice(b",\"bytes\":");
+        put_qu64(buf, r.bytes);
     } else if ev.kind == "pool_sample" {
         let p = &ev.pool;
         buf.extend_from_slice(b"{\"pool_id\":");
@@ -647,13 +643,6 @@ fn put_stop(buf: &mut Vec<u8>, st: &StopState) -> Result<(), EncodeError> {
     sep(buf);
     put_key(buf, "counters_valid")?;
     put_bool(buf, st.counters_valid);
-    sep(buf);
-    put_key(buf, "open_mappings")?;
-    put_opt_u64(
-        buf,
-        st.open_mappings.is_some(),
-        st.open_mappings.unwrap_or(0),
-    );
     buf.push(b'}');
     Ok(())
 }
@@ -735,8 +724,8 @@ fn put_exposure_object(buf: &mut Vec<u8>, object: &ExposureObject) -> Result<(),
     put_key(buf, "object_class")?;
     put_str(buf, &object.object_class)?;
     buf.push(b',');
-    put_key(buf, "origin_source")?;
-    put_str(buf, &object.origin_source)?;
+    put_key(buf, "source_id")?;
+    put_str(buf, &object.source_id)?;
     buf.push(b',');
     put_key(buf, "lifecycle_status")?;
     put_str(buf, &object.lifecycle_status)?;
@@ -782,9 +771,6 @@ fn put_baseline_sample(buf: &mut Vec<u8>, sample: &BaselineSample) -> Result<(),
     buf.push(b',');
     put_key(buf, "end_ns")?;
     put_qu64(buf, sample.end_ns);
-    buf.push(b',');
-    put_key(buf, "scope")?;
-    put_str(buf, &sample.scope)?;
     buf.push(b',');
     put_key(buf, "counts")?;
     buf.push(b'{');
@@ -861,7 +847,8 @@ fn put_shared_range(buf: &mut Vec<u8>, range: &SharedRange) -> Result<(), Encode
 fn put_sharer(buf: &mut Vec<u8>, sharer: &Sharer) -> Result<(), EncodeError> {
     buf.push(b'{');
     put_key(buf, "function")?;
-    put_opt_str(buf, sharer.function != UNKNOWN, &sharer.function)?;
+    let function = known(&sharer.function);
+    put_opt_str(buf, function.is_some(), function.unwrap_or(""))?;
     buf.push(b',');
     put_key(buf, "module")?;
     let module = sharer.module.as_deref();
@@ -1414,8 +1401,6 @@ mod tests {
         ev.map_result.mapped_bytes = 4096;
         ev.map_result.has_generation = true;
         ev.map_result.generation = 1;
-        ev.map_result.has_identity = true;
-        ev.map_result.identity = "known".to_string();
         assert_eq!(
             encode_event(&ev).unwrap(),
             concat!(
@@ -1427,8 +1412,7 @@ mod tests {
                 "\"correlation\":\"direct\"},",
                 "\"data\":{\"operation_id\":\"lc-0\",\"success\":true,",
                 "\"mapping_id\":\"gen-1\",",
-                "\"mapped_bytes\":\"4096\",\"generation\":\"1\",",
-                "\"identity\":\"known\"}}",
+                "\"mapped_bytes\":\"4096\",\"generation\":\"1\"}}",
             ),
         );
         let line = encode_event_line(&ev).unwrap();
@@ -1534,6 +1518,11 @@ mod tests {
             window_end_ns: 20,
             ..Session::default()
         };
+        s.sources.push(crate::model::session::RecordedSource {
+            name: "attempt-trace".to_string(),
+            requested: true,
+            ran: true,
+        });
         s.cap_attempt_trace.status = "partial".to_string();
         s.cap_attempt_trace.reason = "r".to_string();
         for cap in [
@@ -1944,7 +1933,6 @@ mod tests {
             "\"drain_completed\"",
             "\"busy_at_drain\"",
             "\"counters_valid\"",
-            "\"open_mappings\"",
         ];
         let mut sat = 0;
         for key in stop_order {
@@ -2227,14 +2215,12 @@ mod tests {
                     ref_opt_u64(m.has_mapped_bytes, m.mapped_bytes),
                 ),
                 ref_member("generation", ref_opt_u64(m.has_generation, m.generation)),
-                ref_member("identity", ref_opt_str(m.has_identity, &m.identity)),
             ]
         } else if kind == "unmap" {
             let u = &ev.unmap;
             vec![
                 ref_member("mapping_id", ref_opt_str(u.has_mapping_id, &u.mapping_id)),
                 ref_member("generation", ref_opt_u64(u.has_generation, u.generation)),
-                ref_member("identity", ref_opt_str(u.has_identity, &u.identity)),
             ]
         } else if kind == "copy" {
             let c = &ev.copy;
@@ -2259,7 +2245,7 @@ mod tests {
             vec![
                 ref_member("operation_id", ref_quote(&r.operation_id)),
                 ref_member("mapping_id", ref_opt_str(r.has_mapping_id, &r.mapping_id)),
-                ref_member("length", ref_ju64(r.length)),
+                ref_member("bytes", ref_ju64(r.bytes)),
             ]
         } else if kind == "pool_sample" {
             let p = &ev.pool;
@@ -2476,14 +2462,10 @@ mod tests {
         ev.map_result.mapped_bytes = p.u();
         ev.map_result.has_generation = bit(mask, 4);
         ev.map_result.generation = p.u();
-        ev.map_result.has_identity = bit(mask, 5);
-        ev.map_result.identity = p.s();
         ev.unmap.has_mapping_id = bit(mask, 0);
         ev.unmap.mapping_id = p.s();
         ev.unmap.has_generation = bit(mask, 1);
         ev.unmap.generation = p.u();
-        ev.unmap.has_identity = bit(mask, 2);
-        ev.unmap.identity = p.s();
         ev.copy.operation_id = p.s();
         ev.copy.has_mapping_id = bit(mask, 0);
         ev.copy.mapping_id = p.s();
@@ -2494,7 +2476,7 @@ mod tests {
         ev.sync.operation_id = p.s();
         ev.sync.has_mapping_id = bit(mask, 0);
         ev.sync.mapping_id = p.s();
-        ev.sync.length = p.u();
+        ev.sync.bytes = p.u();
         ev.pool.pool_id = p.s();
         ev.pool.has_used = bit(mask, 0);
         ev.pool.used_bytes = p.u();
@@ -2608,7 +2590,7 @@ mod tests {
                 ev.map_result.generation = *v;
                 ev.unmap.generation = *v;
                 ev.copy.bytes = *v;
-                ev.sync.length = *v;
+                ev.sync.bytes = *v;
                 ev.pool.used_bytes = *v;
                 ev.pool.capacity_bytes = *v;
                 ev.pool.unit_bytes = *v;

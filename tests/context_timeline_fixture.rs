@@ -49,10 +49,10 @@ fn ordinary_timeline_fixture_is_synthetic_and_reproducible() {
             fact.operation_id = format!("exposure-context-sample-{tick}");
             fact.kind = kind.into();
             fact.direction = "none".into();
-            fact.object_token = Default::default();
+            fact.object_token = None;
             fact.generation = 0;
-            fact.length_bytes = None;
-            fact.length_bytes_reason = "no-length".into();
+            fact.bytes = None;
+            fact.bytes_reason = "no-length".into();
             fact.caller_class = "exposure-context-scanner".into();
             fact.observed_start = Some(at);
             fact.observed_end = at;
@@ -99,5 +99,5 @@ fn ordinary_timeline_fixture_is_synthetic_and_reproducible() {
         count += 1;
     }
     assert_eq!(count, 14);
-    assert!(reader.integrity_verified && reader.commitment_verified);
+    assert!(reader.integrity_verified);
 }

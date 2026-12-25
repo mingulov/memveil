@@ -123,7 +123,7 @@ impl<'a> View<'a> {
     fn integrity(&self) -> &'static str {
         // The capture was drained, so its digest was checked.
         if self.capture.checkpoint_prefix {
-            "verified-prefix"
+            "checkpoint_prefix"
         } else {
             "verified"
         }
@@ -178,12 +178,10 @@ impl<'a> View<'a> {
         }
         write!(
             out,
-            "\"basis\":\"retained-events\",\"recorded_by\":{},\"synthetic\":{},\"integrity\":\"{}\",\"commitment_verified\":{},\"finalized\":{},\"detail\":\"{}\",\"detail_loss\":{},\"terminal\":\"{}\",\"end_reason\":\"{}\",\"at_least\":[{}],\"peak_attempt_bin\":{},\"peak_copy_bin\":{},\"active_attempt_bins\":{},\"unlocated_detail_gaps\":\"{}\",\"map_level\":{},\"shortest_90pct_retained_span\":{{\"attempts\":{},\"executed_copy_bytes\":{}}},\"totals\":{{{}}},\"bins\":[",
+            "\"basis\":\"retained-events\",\"recorded_by\":{},\"synthetic\":{},\"integrity\":\"{}\",\"detail\":\"{}\",\"detail_loss\":{},\"terminal\":\"{}\",\"end_reason\":\"{}\",\"at_least\":[{}],\"peak_attempt_bin\":{},\"peak_copy_bin\":{},\"active_attempt_bins\":{},\"unlocated_detail_gaps\":\"{}\",\"map_level\":{},\"shortest_90pct_retained_span\":{{\"attempts\":{},\"executed_copy_bytes\":{}}},\"totals\":{{{}}},\"bins\":[",
             escape_json(&s.recorded_by()),
             s.synthetic,
             self.integrity(),
-            self.capture.commitment_verified,
-            s.finalized(),
             self.detail(),
             loss,
             s.q_terminal.status,

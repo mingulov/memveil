@@ -17,7 +17,7 @@ use memveil::capture::exposure_context_scan::{
 };
 use memveil::capture::mapping_scan::{CoverageCtx, SourceRead};
 use memveil::model::encode::encode_session;
-use memveil::model::session::{Session, SessionExposure, parse_session};
+use memveil::model::session::{RecordedSource, Session, SessionExposure, parse_session};
 use memveil::platform::reader::open_evidence_reader;
 
 fn context_fixture(name: &str) -> String {
@@ -850,8 +850,8 @@ fn scan_clean_ticks_build_exact_facts() {
     assert_eq!(facts[0].direction, "none");
     assert_eq!(facts[0].semantics, "state");
     assert_eq!(facts[0].native_result, Some(0));
-    assert_eq!(facts[0].length_bytes, None);
-    assert_eq!(facts[0].length_bytes_reason, "no-length");
+    assert_eq!(facts[0].bytes, None);
+    assert_eq!(facts[0].bytes_reason, "no-length");
     assert_eq!(
         (facts[0].observed_start, facts[0].observed_end),
         (Some(5000), 5000)
@@ -1063,7 +1063,6 @@ fn build_coverage_pins_row_and_sample() {
     assert_eq!(coverage.quality[4].status, "partial");
     assert_eq!(sample.sample_id, "context-resample-count");
     assert_eq!(sample.source_id, "exposure-context");
-    assert_eq!(sample.scope, "guest-view");
     assert_eq!(sample.units, "count");
     let counts: Vec<(&str, u64)> = sample
         .counts
@@ -1183,6 +1182,11 @@ fn base_session() -> Session {
         end_reason: "duration".to_string(),
         env_mode: "unknown".to_string(),
         env_detection: "unverified".to_string(),
+        sources: vec![RecordedSource {
+            name: "attempt-trace".to_string(),
+            requested: true,
+            ran: true,
+        }],
         window_start_ns: 10,
         window_end_ns: 20,
         ..Session::default()

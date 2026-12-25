@@ -46,8 +46,6 @@ use memveil_ebpf_common::DmRun;
 
 /// Catalog source this producer observes (a reserved wire id).
 pub const TRAVERSAL_SOURCE_ID: &str = "census.direct-map";
-/// Deferred scan scope of traversal samples.
-pub const TRAVERSAL_SCOPE: &str = "guest-view";
 /// Traversal count unit (the admitted census count unit).
 pub const TRAVERSAL_UNIT: &str = "count";
 /// Traversal classes in canonical order.
@@ -506,7 +504,6 @@ pub fn build_traversal_sample(outcome: &TraversalOutcome, sample_id: &str) -> Ba
         source_id: TRAVERSAL_SOURCE_ID.to_string(),
         start_ns: outcome.start_ns,
         end_ns: outcome.end_ns,
-        scope: TRAVERSAL_SCOPE.to_string(),
         counts,
         units: TRAVERSAL_UNIT.to_string(),
         visited: outcome.range_slots,
@@ -608,7 +605,6 @@ pub fn reconcile_traversals(
                 uncertainty: None,
                 uncertainty_reason: Some("interval-sweep".to_string()),
                 unit: TRAVERSAL_UNIT.to_string(),
-                scope: TRAVERSAL_SCOPE.to_string(),
                 quality,
             }
         })
@@ -698,12 +694,6 @@ fn pair_refusal(
     if baseline.units != close.units {
         return Some("unit-mismatch");
     }
-    if is_blank(&baseline.scope) || is_blank(&close.scope) {
-        return Some("scope-unknown");
-    }
-    if baseline.scope != close.scope {
-        return Some("scope-mismatch");
-    }
     if let (Some(left), Some(right)) = (baseline_coverage, close_coverage) {
         if is_blank(&left.platform_cell) || is_blank(&right.platform_cell) {
             return Some("device-binding-unknown");
@@ -726,7 +716,6 @@ fn refused_reconcile_row(
     left_evidence: &str,
     right_evidence: &str,
     unit: &str,
-    scope: &str,
 ) -> CensusDelta {
     CensusDelta {
         class_id: class_id.to_string(),
@@ -739,7 +728,6 @@ fn refused_reconcile_row(
         uncertainty: None,
         uncertainty_reason: None,
         unit: unit.to_string(),
-        scope: scope.to_string(),
         quality: Quality::refused(),
     }
 }
@@ -778,14 +766,7 @@ pub fn reconcile_report_samples(
             TRAVERSAL_CLASSES
                 .into_iter()
                 .map(|class| {
-                    refused_reconcile_row(
-                        class,
-                        reason,
-                        &left_evidence,
-                        &right_evidence,
-                        unit,
-                        &baseline.scope,
-                    )
+                    refused_reconcile_row(class, reason, &left_evidence, &right_evidence, unit)
                 })
                 .collect(),
         );

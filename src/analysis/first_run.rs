@@ -104,10 +104,7 @@ fn matched(rep: &Report, session: &Session) -> bool {
 }
 
 pub(crate) fn sealed(rep: &Report, session: &Session) -> bool {
-    matched(rep, session)
-        && rep.integrity_status == "verified"
-        && rep.commitment_status == "verified"
-        && session.finalized()
+    matched(rep, session) && rep.integrity_status == "verified" && session.finalized()
 }
 
 pub(super) fn source<'a>(rep: &'a Report, id: &str) -> Result<&'a CoverageSource, &'static str> {
@@ -148,12 +145,11 @@ fn sample<'a>(
         return Err("ambiguous-sample");
     }
     if sample.units != "count"
-        || sample.scope != "guest-view"
         || sample.start_ns < source.window_start_ns.max(rep.window_start_ns)
         || sample.end_ns >= source.window_end_ns.min(rep.window_end_ns)
         || sample.start_ns > sample.end_ns
     {
-        return Err("sample-scope-unverified");
+        return Err("sample-unverified");
     }
     if sample.quality[AGGREGATE].status == "unavailable" {
         return Err("sample-counter-unavailable");

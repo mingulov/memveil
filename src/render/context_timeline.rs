@@ -256,8 +256,8 @@ mod tests {
         ExposureFact {
             source_id: "exposure-context".into(),
             operation_id: format!("exposure-context-sample-{tick}"),
-            length_bytes: None,
-            length_bytes_reason: LENGTH_NONE.to_string(),
+            bytes: None,
+            bytes_reason: LENGTH_NONE.to_string(),
             caller_class: "exposure-context-scanner".into(),
             semantics: "state".into(),
             kind: format!("dump-{mode}"),

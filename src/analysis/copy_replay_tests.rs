@@ -5,8 +5,7 @@ use crate::model::session::{Capability, Channel, StopState, parse_session};
 use crate::model::workload::{WorkloadBoundary, WorkloadReceipt};
 
 const OK: Verification = Verification {
-    events: true,
-    metadata: true,
+    intact: true,
     recovered: false,
 };
 
@@ -183,7 +182,6 @@ fn first_run_retains_repeated_copy_work_without_attributing_pool_state_or_enabli
         session_id: s.session_id.clone(),
         synthetic: true,
         integrity_status: "verified".into(),
-        commitment_status: "verified".into(),
         window_start_ns: 1,
         window_end_ns: 101,
         ..Report::default()

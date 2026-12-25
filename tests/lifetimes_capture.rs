@@ -22,9 +22,11 @@ use memveil::capture::live::LiveWriter;
 use memveil::model::encode::{canonical_commitment, encode_session};
 use memveil::model::event::parse_event;
 use memveil::model::exposure::TERMINAL;
+use memveil::model::guest::GuestType;
 use memveil::model::session::{Session, parse_session};
 use memveil::model::validate::COMMITMENT_MISSING;
 use memveil::platform::clock::MonoClock;
+use memveil::platform::evidence::GuestInfo;
 use memveil::platform::hash::sha256_hex;
 use memveil::platform::outcome::OpOut;
 use memveil::platform::signal::SignalOut;
@@ -314,6 +316,12 @@ fn lifetimes_only_config(output: &str) -> CollectorConfig {
         has_attempt: false,
         has_lifetimes: true,
         lifetimes_cell: "sev-snp".to_string(),
+        guest: GuestInfo {
+            tech: GuestType::SevSnp,
+            signals: Vec::new(),
+            asserted: false,
+            conflict: String::new(),
+        },
         duration_s: 1,
         ..Default::default()
     }
@@ -546,7 +554,7 @@ fn cross_cpu_rewound_sequence_releases_through_replay() {
         String::from_utf8_lossy(&report.stderr)
     );
     assert!(
-        String::from_utf8_lossy(&report.stdout).contains("; commitment=verified"),
+        String::from_utf8_lossy(&report.stdout).contains("integrity: verified ("),
         "replay verifies"
     );
     let _ = std::fs::remove_dir_all(out.parent().unwrap());
@@ -675,7 +683,7 @@ fn cross_cpu_equal_sequences_stay_distinct_through_replay() {
         String::from_utf8_lossy(&report.stderr)
     );
     assert!(
-        String::from_utf8_lossy(&report.stdout).contains("; commitment=verified"),
+        String::from_utf8_lossy(&report.stdout).contains("integrity: verified ("),
         "replay verifies"
     );
     let _ = std::fs::remove_dir_all(out.parent().unwrap());
@@ -746,7 +754,7 @@ fn unmatched_exit_preserves_quarantine_through_replay() {
         String::from_utf8_lossy(&report.stderr)
     );
     assert!(
-        String::from_utf8_lossy(&report.stdout).contains("; commitment=verified"),
+        String::from_utf8_lossy(&report.stdout).contains("integrity: verified ("),
         "replay verifies"
     );
     let markdown = std::process::Command::new(bin())
@@ -923,7 +931,7 @@ fn delayed_exit_quarantines_bound_generation_through_replay() {
         String::from_utf8_lossy(&report.stderr)
     );
     assert!(
-        String::from_utf8_lossy(&report.stdout).contains("; commitment=verified"),
+        String::from_utf8_lossy(&report.stdout).contains("integrity: verified ("),
         "replay verifies"
     );
     let _ = std::fs::remove_dir_all(out.parent().unwrap());
@@ -1025,7 +1033,7 @@ fn generation_overlap_fallback_persists_uncertainty_through_replay() {
         String::from_utf8_lossy(&report.stderr)
     );
     assert!(
-        String::from_utf8_lossy(&report.stdout).contains("; commitment=verified"),
+        String::from_utf8_lossy(&report.stdout).contains("integrity: verified ("),
         "replay verifies"
     );
     let _ = std::fs::remove_dir_all(out.parent().unwrap());
@@ -1232,7 +1240,7 @@ fn early_zero_then_nonzero_final_degrades_persisted_coverage() {
         String::from_utf8_lossy(&report.stderr)
     );
     assert!(
-        String::from_utf8_lossy(&report.stdout).contains("; commitment=verified"),
+        String::from_utf8_lossy(&report.stdout).contains("integrity: verified ("),
         "replay verifies"
     );
     let _ = std::fs::remove_dir_all(out.parent().unwrap());
@@ -1258,7 +1266,7 @@ fn submitted_drain_mismatch_degrades_persisted_coverage() {
         String::from_utf8_lossy(&report.stderr)
     );
     assert!(
-        String::from_utf8_lossy(&report.stdout).contains("; commitment=verified"),
+        String::from_utf8_lossy(&report.stdout).contains("integrity: verified ("),
         "replay verifies"
     );
     let _ = std::fs::remove_dir_all(out.parent().unwrap());
@@ -1354,7 +1362,7 @@ fn run_final_disagree(
         String::from_utf8_lossy(&report.stderr)
     );
     assert!(
-        String::from_utf8_lossy(&report.stdout).contains("; commitment=verified"),
+        String::from_utf8_lossy(&report.stdout).contains("integrity: verified ("),
         "replay verifies"
     );
     (log, out)
@@ -1425,7 +1433,7 @@ fn close_drain_deadline_degrades_persisted_coverage() {
         String::from_utf8_lossy(&report.stderr)
     );
     assert!(
-        String::from_utf8_lossy(&report.stdout).contains("; commitment=verified"),
+        String::from_utf8_lossy(&report.stdout).contains("integrity: verified ("),
         "replay verifies"
     );
     let _ = std::fs::remove_dir_all(out.parent().unwrap());
@@ -1668,7 +1676,7 @@ fn attempts_with_lifetimes_verify_their_commitment() {
         String::from_utf8_lossy(&report.stderr)
     );
     assert!(
-        String::from_utf8_lossy(&report.stdout).contains("; commitment=verified"),
+        String::from_utf8_lossy(&report.stdout).contains("integrity: verified ("),
         "replay verifies"
     );
     let _ = std::fs::remove_dir_all(out.parent().unwrap());
@@ -1760,7 +1768,7 @@ fn mixed_capture_persists_nonidle_legacy_events_through_mixed_replay() {
         String::from_utf8_lossy(&report.stderr)
     );
     assert!(
-        String::from_utf8_lossy(&report.stdout).contains("; commitment=verified"),
+        String::from_utf8_lossy(&report.stdout).contains("integrity: verified ("),
         "replay verifies"
     );
     let _ = std::fs::remove_dir_all(out.parent().unwrap());
@@ -2083,7 +2091,7 @@ fn packaged_lifecycle_copy_events_persist_through_mixed_replay() {
         String::from_utf8_lossy(&report.stderr)
     );
     assert!(
-        String::from_utf8_lossy(&report.stdout).contains("; commitment=verified"),
+        String::from_utf8_lossy(&report.stdout).contains("integrity: verified ("),
         "replay verifies"
     );
     let _ = std::fs::remove_dir_all(out.parent().unwrap());
@@ -2209,7 +2217,7 @@ fn lifetime_bounds_exclude_blind_edges() {
         String::from_utf8_lossy(&report.stderr)
     );
     assert!(
-        String::from_utf8_lossy(&report.stdout).contains("; commitment=verified"),
+        String::from_utf8_lossy(&report.stdout).contains("integrity: verified ("),
         "replay verifies"
     );
     let _ = std::fs::remove_dir_all(out.parent().unwrap());
@@ -2440,7 +2448,7 @@ fn delayed_control_opens_at_confirmed_boundary() {
         String::from_utf8_lossy(&report.stderr)
     );
     assert!(
-        String::from_utf8_lossy(&report.stdout).contains("; commitment=verified"),
+        String::from_utf8_lossy(&report.stdout).contains("integrity: verified ("),
         "replay verifies"
     );
     let _ = std::fs::remove_dir_all(dir);
@@ -2482,7 +2490,7 @@ fn ordinary_commitment_tamper_rejected_events_fixed() {
     let clean = report_text(&dir);
     assert_eq!(clean.status.code(), Some(0));
     assert!(
-        String::from_utf8_lossy(&clean.stdout).contains("; commitment=verified"),
+        String::from_utf8_lossy(&clean.stdout).contains("integrity: verified ("),
         "sealed ordinary verifies"
     );
     tamper(

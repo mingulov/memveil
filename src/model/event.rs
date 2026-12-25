@@ -57,10 +57,6 @@ pub struct MapResult {
     pub has_generation: bool,
     /// The generation, from 1; zero unless `has_generation`.
     pub generation: u64,
-    /// True when a identity was reported.
-    pub has_identity: bool,
-    /// The identity; empty unless `has_identity`.
-    pub identity: String,
 }
 
 /// One mapping release.
@@ -74,10 +70,6 @@ pub struct Unmap {
     pub has_generation: bool,
     /// The generation, from 1; zero unless `has_generation`.
     pub generation: u64,
-    /// True when a identity was reported.
-    pub has_identity: bool,
-    /// The identity; empty unless `has_identity`.
-    pub identity: String,
 }
 
 /// One executed bounce copy.
@@ -111,8 +103,8 @@ pub struct SyncRequest {
     pub has_mapping_id: bool,
     /// The mapping token; empty unless `has_mapping_id`.
     pub mapping_id: String,
-    /// The sync length in bytes.
-    pub length: u64,
+    /// Bytes to synchronize.
+    pub bytes: u64,
     /// True for a record from the copy wire: it pairs by mapping
     /// generation alone. Capture-internal; never serialized.
     pub wire: bool,
@@ -236,34 +228,19 @@ fn check_kind(value: &str) -> Result<(), ValidationError> {
     Err(ValidationError::new("kind", "unknown event kind"))
 }
 
-fn check_identity_map(value: &str) -> Result<(), ValidationError> {
-    if value == "known" || value == "unassigned" {
-        return Ok(());
-    }
-    Err(ValidationError::new("map_result.identity", "bad enum"))
-}
-
-/// The mapping ID of a known mapping names its generation.
+/// A generation is the number in the mapping ID.
 fn check_generation_token(
     what: &str,
-    known: bool,
+    generation: Option<u64>,
     mapping: &str,
-    generation: u64,
 ) -> Result<(), ValidationError> {
-    if known && !mapping.is_empty() && mapping != format!("gen-{generation}") {
+    if generation.is_some_and(|n| mapping != format!("gen-{n}")) {
         return Err(ValidationError::new(
             what,
-            "mapping_id names another generation",
+            "generation is not the one in mapping_id",
         ));
     }
     Ok(())
-}
-
-fn check_identity_unmap(value: &str) -> Result<(), ValidationError> {
-    if value == "known" || value == "miss" {
-        return Ok(());
-    }
-    Err(ValidationError::new("unmap.identity", "bad enum"))
 }
 
 /// `dma-paths:operations` or `fexit:dma_map_page_attrs`: a kind, and a name without an address.
@@ -335,7 +312,6 @@ fn parse_map_result(scan: &mut Scanner, out: &mut Event) -> Result<(), Validatio
     let mut has_mapping = false;
     let mut has_bytes = false;
     let mut has_wgen = false;
-    let mut has_wid = false;
     if !object_is_empty(scan, "map_result")? {
         loop {
             scan.skip_ws();
@@ -393,17 +369,6 @@ fn parse_map_result(scan: &mut Scanner, out: &mut Event) -> Result<(), Validatio
                     out.map_result.has_generation = true;
                 }
                 has_wgen = true;
-            } else if key == "identity" {
-                if has_wid {
-                    return Err(ValidationError::new("identity", "duplicate"));
-                }
-                let m = parse_nullable_id(scan, "map_result.identity")?;
-                if m.has {
-                    check_identity_map(&m.value)?;
-                    out.map_result.identity = m.value;
-                    out.map_result.has_identity = true;
-                }
-                has_wid = true;
             } else {
                 return Err(scan.unknown_field("map_result"));
             }
@@ -413,35 +378,16 @@ fn parse_map_result(scan: &mut Scanner, out: &mut Event) -> Result<(), Validatio
         }
     }
     scan.end_object("map_result")?;
-    if !has_op || !has_success || !has_mapping || !has_bytes || !has_wgen || !has_wid {
+    if !has_op || !has_success || !has_mapping || !has_bytes || !has_wgen {
         return Err(ValidationError::new("map_result", "missing field"));
     }
-    let known = out.map_result.identity == "known";
-    if out.map_result.has_generation != known {
-        return Err(ValidationError::new(
-            "map_result",
-            "generation/identity mismatch",
-        ));
-    }
+    let map = &out.map_result;
     check_generation_token(
         "map_result",
-        known,
-        &out.map_result.mapping_id,
-        out.map_result.generation,
+        map.has_generation.then_some(map.generation),
+        &map.mapping_id,
     )?;
     if out.map_result.success {
-        if !out.map_result.has_mapping_id && out.map_result.identity != "unassigned" {
-            return Err(ValidationError::new(
-                "map_result",
-                "success lacks mapping_id",
-            ));
-        }
-        if out.map_result.has_mapping_id && out.map_result.identity == "unassigned" {
-            return Err(ValidationError::new(
-                "map_result",
-                "unassigned identity carries mapping_id",
-            ));
-        }
         if !out.map_result.has_mapped_bytes && out.map_result.mapped_bytes_reason.is_empty() {
             return Err(ValidationError::new(
                 "map_result",
@@ -467,12 +413,6 @@ fn parse_map_result(scan: &mut Scanner, out: &mut Event) -> Result<(), Validatio
                 "failure carries mapped_bytes",
             ));
         }
-        if out.map_result.has_identity {
-            return Err(ValidationError::new(
-                "map_result",
-                "failure carries identity",
-            ));
-        }
     }
     Ok(())
 }
@@ -481,7 +421,6 @@ fn parse_unmap(scan: &mut Scanner, out: &mut Event) -> Result<(), ValidationErro
     scan.begin_object("unmap")?;
     let mut has_mapping = false;
     let mut has_wgen = false;
-    let mut has_wid = false;
     if !object_is_empty(scan, "unmap")? {
         loop {
             scan.skip_ws();
@@ -510,17 +449,6 @@ fn parse_unmap(scan: &mut Scanner, out: &mut Event) -> Result<(), ValidationErro
                     out.unmap.has_generation = true;
                 }
                 has_wgen = true;
-            } else if key == "identity" {
-                if has_wid {
-                    return Err(ValidationError::new("identity", "duplicate"));
-                }
-                let m = parse_nullable_id(scan, "unmap.identity")?;
-                if m.has {
-                    check_identity_unmap(&m.value)?;
-                    out.unmap.identity = m.value;
-                    out.unmap.has_identity = true;
-                }
-                has_wid = true;
             } else {
                 return Err(scan.unknown_field("unmap"));
             }
@@ -530,24 +458,14 @@ fn parse_unmap(scan: &mut Scanner, out: &mut Event) -> Result<(), ValidationErro
         }
     }
     scan.end_object("unmap")?;
-    if !has_mapping || !has_wgen || !has_wid {
+    if !has_mapping || !has_wgen {
         return Err(ValidationError::new("unmap", "missing field"));
     }
-    let known = out.unmap.identity == "known";
-    if out.unmap.has_generation != known {
-        return Err(ValidationError::new(
-            "unmap",
-            "generation/identity mismatch",
-        ));
-    }
-    check_generation_token("unmap", known, &out.unmap.mapping_id, out.unmap.generation)?;
-    if !out.unmap.has_mapping_id && out.unmap.identity != "miss" {
-        return Err(ValidationError::new("unmap", "unmap lacks mapping_id"));
-    }
-    if out.unmap.has_mapping_id && out.unmap.identity == "miss" {
-        return Err(ValidationError::new("unmap", "miss carries mapping_id"));
-    }
-    Ok(())
+    check_generation_token(
+        "unmap",
+        out.unmap.has_generation.then_some(out.unmap.generation),
+        &out.unmap.mapping_id,
+    )
 }
 
 fn parse_copy(scan: &mut Scanner, out: &mut Event) -> Result<(), ValidationError> {
@@ -637,7 +555,7 @@ fn parse_sync(scan: &mut Scanner, out: &mut Event) -> Result<(), ValidationError
     scan.begin_object("sync_request")?;
     let mut has_op = false;
     let mut has_mapping = false;
-    let mut has_length = false;
+    let mut has_bytes = false;
     if !object_is_empty(scan, "sync_request")? {
         loop {
             scan.skip_ws();
@@ -659,12 +577,12 @@ fn parse_sync(scan: &mut Scanner, out: &mut Event) -> Result<(), ValidationError
                     out.sync.has_mapping_id = true;
                 }
                 has_mapping = true;
-            } else if key == "length" {
-                if has_length {
-                    return Err(ValidationError::new("length", "duplicate"));
+            } else if key == "bytes" {
+                if has_bytes {
+                    return Err(ValidationError::new("bytes", "duplicate"));
                 }
-                out.sync.length = parse_u64_field(scan, "sync.length")?;
-                has_length = true;
+                out.sync.bytes = parse_u64_field(scan, "sync.bytes")?;
+                has_bytes = true;
             } else {
                 return Err(scan.unknown_field("sync_request"));
             }
@@ -674,7 +592,7 @@ fn parse_sync(scan: &mut Scanner, out: &mut Event) -> Result<(), ValidationError
         }
     }
     scan.end_object("sync_request")?;
-    if !has_op || !has_mapping || !has_length {
+    if !has_op || !has_mapping || !has_bytes {
         return Err(ValidationError::new("sync_request", "missing field"));
     }
     Ok(())
@@ -1070,7 +988,7 @@ pub(crate) fn parse_fact_quality(
 fn parse_exposure_fact(scan: &mut Scanner, out: &mut Event) -> Result<(), ValidationError> {
     scan.begin_object("exposure_fact")?;
     let mut fact = ExposureFact::default();
-    // The first 14 are required.
+    // The first 13 are required.
     let mut has = [false; 21];
     let (mut entries, mut uses) = (0, 0);
     let (mut device_index, mut queue_index, mut queue_size) = (0, 0, None);
@@ -1086,16 +1004,16 @@ fn parse_exposure_fact(scan: &mut Scanner, out: &mut Event) -> Result<(), Valida
                 "operation_id" => 3,
                 "kind" => 4,
                 "direction" => 5,
-                "generation" => 6,
-                "length_bytes" => 7,
-                "native_result" => 8,
-                "caller_class" => 9,
-                "peer_class" => 10,
-                "observed_interval" => 11,
-                "semantics" => 12,
-                "quality" => 13,
-                "object_token" => 14,
-                "length_bytes_reason" => 15,
+                "bytes" => 6,
+                "native_result" => 7,
+                "caller_class" => 8,
+                "peer_class" => 9,
+                "observed_interval" => 10,
+                "semantics" => 11,
+                "quality" => 12,
+                "object_token" => 13,
+                "generation" => 14,
+                "bytes_reason" => 15,
                 "entries" => 16,
                 "device_index" => 17,
                 "queue_index" => 18,
@@ -1114,29 +1032,34 @@ fn parse_exposure_fact(scan: &mut Scanner, out: &mut Event) -> Result<(), Valida
                 3 => fact.operation_id = parse_id_field(scan, "fact.operation_id")?,
                 4 => fact.kind = parse_id_field(scan, "fact.kind")?,
                 5 => fact.direction = parse_id_field(scan, "fact.direction")?,
-                6 => fact.generation = parse_u64_field(scan, "fact.generation")?,
-                7 => {
-                    let m = parse_nullable_u64(scan, "fact.length_bytes")?;
-                    fact.length_bytes = m.has.then_some(m.value);
+                6 => {
+                    let m = parse_nullable_u64(scan, "fact.bytes")?;
+                    fact.bytes = m.has.then_some(m.value);
                 }
-                8 => {
+                7 => {
                     let m = parse_nullable_int(scan, "fact.native_result")?;
                     if m.has {
                         fact.native_result = Some(m.value);
                     }
                 }
-                9 => fact.caller_class = parse_id_field(scan, "fact.caller_class")?,
-                10 => fact.peer_class = scan.parse_string("fact.peer_class")?,
-                11 => {
+                8 => fact.caller_class = parse_id_field(scan, "fact.caller_class")?,
+                9 => fact.peer_class = scan.parse_string("fact.peer_class")?,
+                10 => {
                     let (from, to) = parse_fact_interval(scan)?;
                     fact.observed_start = from;
                     fact.observed_end = to;
                 }
-                12 => fact.semantics = scan.parse_string("fact.semantics")?,
-                13 => fact.quality = parse_fact_quality(scan)?,
-                14 => fact.object_token = Some(parse_id_field(scan, "fact.object_token")?),
+                11 => fact.semantics = scan.parse_string("fact.semantics")?,
+                12 => fact.quality = parse_fact_quality(scan)?,
+                13 => fact.object_token = Some(parse_id_field(scan, "fact.object_token")?),
+                14 => {
+                    fact.generation = parse_u64_field(scan, "fact.generation")?;
+                    if fact.generation == 0 {
+                        return Err(ValidationError::new("generation", "zero"));
+                    }
+                }
                 15 => {
-                    fact.length_bytes_reason = parse_id_field(scan, "fact.length_bytes_reason")?;
+                    fact.bytes_reason = parse_id_field(scan, "fact.bytes_reason")?;
                 }
                 16 => entries = parse_u64_field(scan, "fact.entries")?,
                 17 => device_index = parse_u64_field(scan, "fact.device_index")?,
@@ -1153,7 +1076,7 @@ fn parse_exposure_fact(scan: &mut Scanner, out: &mut Event) -> Result<(), Valida
         }
     }
     scan.end_object("exposure_fact")?;
-    if has[..14].iter().any(|seen| !seen) {
+    if has[..13].iter().any(|seen| !seen) {
         return Err(ValidationError::new("exposure_fact", "missing field"));
     }
     fact.numbers = match [has[16], has[17], has[18], has[19], has[20]] {
@@ -1339,7 +1262,7 @@ mod tests {
     }
 
     /// Small valid data, for tests of the envelope.
-    const UNMAP: &str = r#"{"mapping_id": "m", "generation": null, "identity": null}"#;
+    const UNMAP: &str = r#"{"mapping_id": "m", "generation": null}"#;
 
     fn doc(kind: &str, data: &str) -> String {
         format!(
@@ -1375,7 +1298,6 @@ mod tests {
         assert!(second.map_result.has_mapped_bytes);
         assert_eq!(second.map_result.mapped_bytes, 4096);
         assert!(!second.map_result.has_generation);
-        assert!(!second.map_result.has_identity);
         let third = parse(lines[2]).unwrap();
         assert_eq!(third.seq, 2);
         assert_eq!(third.kind, "copy");
@@ -1504,16 +1426,16 @@ mod tests {
             assert_eq!(err_of(&bad).1, "wrong for this kind", "{bad}");
         }
         let (sized, none) = (
-            "\"length_bytes\":\"3\"",
-            "\"length_bytes\":null,\"length_bytes_reason\":\"no-length\"",
+            "\"bytes\":\"3\"",
+            "\"bytes\":null,\"bytes_reason\":\"no-length\"",
         );
         let value = mapped
-            .split("\"length_bytes\":")
+            .split("\"bytes\":")
             .nth(1)
             .and_then(|rest| rest.split(',').next());
-        let length = format!("\"length_bytes\":{}", value.expect("a length"));
+        let length = format!("\"bytes\":{}", value.expect("a length"));
         let context = mapped.replace("\"dma-paths\"", "\"exposure-context\"");
-        assert!(context.contains("\"length_bytes\":\""));
+        assert!(context.contains("\"bytes\":\""));
         for bad in [
             used.replace(none, sized),
             used.replace("no-length", "withheld"),
@@ -1527,31 +1449,31 @@ mod tests {
     #[test]
     fn an_unknown_length_needs_a_reason() {
         let line = lines_of(MAPPING_030)[1].replace(
-            "\"length_bytes\": null, \"length_bytes_reason\": \"withheld\"",
-            "\"length_bytes\":\"4096\"",
+            "\"bytes\": null, \"bytes_reason\": \"withheld\"",
+            "\"bytes\":\"4096\"",
         );
-        let at = line.find("\"length_bytes\"").expect("length field");
+        let at = line.find("\"bytes\"").expect("length field");
         let end = at + line[at..].find(',').expect("next field");
         let with = |text: &str| format!("{}{text}{}", &line[..at], &line[end..]);
-        let known = parse(&line).expect("known length").fact.length_bytes;
+        let known = parse(&line).expect("known length").fact.bytes;
         assert!(known.is_some());
         let unknown = parse(&with(
-            "\"length_bytes\":null,\"length_bytes_reason\":\"scatter-list-too-long\"",
+            "\"bytes\":null,\"bytes_reason\":\"scatter-list-too-long\"",
         ))
         .expect("unknown length parses");
-        assert_eq!(unknown.fact.length_bytes, None);
-        assert_eq!(unknown.fact.length_bytes_reason, "scatter-list-too-long");
+        assert_eq!(unknown.fact.bytes, None);
+        assert_eq!(unknown.fact.bytes_reason, "scatter-list-too-long");
         for bad in [
-            "\"length_bytes\":null",
-            "\"length_bytes\":\"4096\",\"length_bytes_reason\":\"scatter-list-too-long\"",
+            "\"bytes\":null",
+            "\"bytes\":\"4096\",\"bytes_reason\":\"scatter-list-too-long\"",
         ] {
             assert_eq!(
                 err_of(&with(bad)),
-                ("length_bytes".to_string(), "reason shape".to_string())
+                ("bytes".to_string(), "reason shape".to_string())
             );
         }
-        let other = with("\"length_bytes\":null,\"length_bytes_reason\":\"no-such-word\"");
-        assert_eq!(err_of(&other).0, "length_bytes_reason");
+        let other = with("\"bytes\":null,\"bytes_reason\":\"no-such-word\"");
+        assert_eq!(err_of(&other).0, "bytes_reason");
     }
 
     #[test]
@@ -1562,7 +1484,7 @@ mod tests {
                  \"kind\":\"map_result\",\"source\":{{\"hook\":\"h\",\"backend\":\"b\",\
                  \"correlation\":\"direct\"}},\"data\":{{\"operation_id\":\"o\",\
                  \"success\":true,\"mapping_id\":\"gen-3\",{bytes},\
-                 \"generation\":\"3\",\"identity\":\"known\"}}}}"
+                 \"generation\":\"3\"}}}}"
             )
         };
         let unknown = "\"mapped_bytes\":null,\"mapped_bytes_reason\":\"scatter-list-too-long\"";
@@ -1613,7 +1535,7 @@ mod tests {
             "\"backend\": \"b\", ",
             "\"correlation\": \"direct\"}, \"observer_context\": ",
             "{\"comm\": \"x\", \"relation\": \"execution_context_only\"}, ",
-            "\"data\": {\"mapping_id\": \"m\", \"generation\": null, \"identity\": null}}"
+            "\"data\": {\"mapping_id\": \"m\", \"generation\": null}}"
         );
         let err = parse_event(line.as_bytes()).unwrap_err();
         assert_eq!(
@@ -1676,7 +1598,7 @@ mod tests {
     #[test]
     fn key_order_is_free() {
         // Data before kind exercises the deferred span.
-        let line = "{\"data\": {\"mapping_id\": \"m\", \"generation\": null, \"identity\": null}, \"source\": {\"hook\": \"h\", \"backend\": \"b\", \
+        let line = "{\"data\": {\"mapping_id\": \"m\", \"generation\": null}, \"source\": {\"hook\": \"h\", \"backend\": \"b\", \
              \"correlation\": \"direct\"}, \
              \"kind\": \"unmap\", \"ts_ns\": \"50\", \"seq\": \"7\", \
              \"session_id\": \"s1\", \"schema_version\": \"0.7\"}";
@@ -1796,159 +1718,100 @@ mod tests {
     }
 
     #[test]
-    fn map_wire_rules_match() {
-        let map = |data: &str| doc("map_result", data);
-        // Success with unassigned identity needs no mapping token.
+    fn a_map_result_keeps_its_rules() {
+        let map = |fields: &str| {
+            doc(
+                "map_result",
+                &format!(r#"{{"operation_id": "op", {fields}}}"#),
+            )
+        };
+        // A success whose generation the probe did not see.
         let event = parse(&map(
-            r#"{"operation_id": "op", "success": true, "mapping_id": null, "mapped_bytes": "5", "generation": null, "identity": "unassigned"}"#,
+            r#""success": true, "mapping_id": null, "mapped_bytes": "5", "generation": null"#,
         ))
         .unwrap();
-        assert!(!event.map_result.has_mapping_id);
-        assert!(!event.map_result.has_generation);
-        assert_eq!(
-            err_of(&map(
-                r#"{"operation_id": "op", "success": true, "mapping_id": null, "mapped_bytes": "5", "generation": null, "identity": null}"#,
-            )),
+        assert!(!event.map_result.has_mapping_id && !event.map_result.has_generation);
+        for (fields, what, why) in [
             (
-                "map_result".to_string(),
-                "success lacks mapping_id".to_string()
-            )
-        );
-        assert_eq!(
-            err_of(&map(
-                r#"{"operation_id": "op", "success": true, "mapping_id": "m", "mapped_bytes": null, "generation": null, "identity": null}"#,
-            )),
+                r#""success": true, "mapping_id": "m", "mapped_bytes": null, "generation": null"#,
+                "map_result",
+                "success lacks mapped_bytes",
+            ),
             (
-                "map_result".to_string(),
-                "success lacks mapped_bytes".to_string()
-            )
-        );
-        assert_eq!(
-            err_of(&map(
-                r#"{"operation_id": "op", "success": false, "mapping_id": "m", "mapped_bytes": null, "generation": null, "identity": null}"#,
-            )),
+                r#""success": false, "mapping_id": "m", "mapped_bytes": null, "generation": null"#,
+                "map_result",
+                "failure carries mapping_id",
+            ),
             (
-                "map_result".to_string(),
-                "failure carries mapping_id".to_string()
-            )
-        );
-        assert_eq!(
-            err_of(&map(
-                r#"{"operation_id": "op", "success": false, "mapping_id": null, "mapped_bytes": "5", "generation": null, "identity": null}"#,
-            )),
+                r#""success": false, "mapping_id": null, "mapped_bytes": "5", "generation": null"#,
+                "map_result",
+                "failure carries mapped_bytes",
+            ),
             (
-                "map_result".to_string(),
-                "failure carries mapped_bytes".to_string()
-            )
-        );
-        assert_eq!(
-            err_of(&map(
-                r#"{"operation_id": "op", "success": false, "mapping_id": null, "mapped_bytes": null, "generation": null, "identity": "unassigned"}"#,
-            )),
+                r#""success": false, "mapping_id": null, "mapped_bytes": null, "generation": "5""#,
+                "map_result",
+                "generation is not the one in mapping_id",
+            ),
             (
-                "map_result".to_string(),
-                "failure carries identity".to_string()
-            )
-        );
-        assert_eq!(
-            err_of(&map(
-                r#"{"operation_id": "op", "success": false, "mapping_id": null, "mapped_bytes": null, "generation": "5", "identity": null}"#,
-            )),
+                r#""success": true, "mapping_id": "gen-8", "mapped_bytes": "5", "generation": "7""#,
+                "map_result",
+                "generation is not the one in mapping_id",
+            ),
+            // A mapping without a generation says null, never zero.
             (
-                "map_result".to_string(),
-                "generation/identity mismatch".to_string()
-            )
-        );
-        // A mapping without a generation says null, never zero.
-        assert_eq!(
-            err_of(&map(
-                r#"{"operation_id": "op", "success": false, "mapping_id": null, "mapped_bytes": null, "generation": "0", "identity": null}"#,
-            )),
-            ("generation".to_string(), "zero".to_string())
-        );
-        assert_eq!(
-            err_of(&map(
-                r#"{"operation_id": "op", "success": true, "mapping_id": "gen-8", "mapped_bytes": "5", "generation": "7", "identity": "known"}"#,
-            )),
+                r#""success": false, "mapping_id": null, "mapped_bytes": null, "generation": "0""#,
+                "generation",
+                "zero",
+            ),
             (
-                "map_result".to_string(),
-                "mapping_id names another generation".to_string()
-            )
-        );
-        assert_eq!(
-            err_of(&map(
-                r#"{"operation_id": "op", "success": false, "mapping_id": null, "mapped_bytes": null, "generation": null, "identity": "miss"}"#,
-            )),
-            ("map_result.identity".to_string(), "bad enum".to_string())
-        );
+                r#""success": true, "mapping_id": null, "mapped_bytes": "5", "generation": null, "identity": "unassigned""#,
+                "map_result",
+                "unknown field identity",
+            ),
+        ] {
+            assert_eq!(err_of(&map(fields)), (what.to_string(), why.to_string()));
+        }
     }
 
     #[test]
-    fn unmap_wire_rules_match() {
+    fn an_unmap_keeps_its_rules() {
         let unmap = |data: &str| doc("unmap", data);
-        assert!(
-            parse(&unmap(
-                r#"{"mapping_id": "m", "generation": null, "identity": null}"#
-            ))
-            .is_ok()
-        );
-        assert_eq!(
-            err_of(&unmap(
-                r#"{"mapping_id": null, "generation": "0", "identity": "miss"}"#
-            )),
-            ("generation".to_string(), "zero".to_string())
-        );
-        assert_eq!(
-            err_of(&unmap(
-                r#"{"mapping_id": "m", "generation": null, "identity": "miss"}"#
-            )),
-            ("unmap".to_string(), "miss carries mapping_id".to_string())
-        );
-        let event = parse(&unmap(
-            r#"{"mapping_id": null, "generation": null, "identity": "miss"}"#,
-        ))
-        .unwrap();
-        assert!(!event.unmap.has_mapping_id);
-        assert_eq!(
-            err_of(&unmap(
-                r#"{"mapping_id": null, "generation": null, "identity": null}"#
-            )),
-            ("unmap".to_string(), "unmap lacks mapping_id".to_string())
-        );
-        assert_eq!(
-            err_of(&unmap(
-                r#"{"mapping_id": null, "generation": "2", "identity": null}"#
-            )),
+        assert!(parse(&unmap(UNMAP)).is_ok());
+        // The release of a mapping that no probe saw.
+        let missed = parse(&unmap(r#"{"mapping_id": null, "generation": null}"#)).unwrap();
+        assert!(!missed.unmap.has_mapping_id);
+        for (data, what, why) in [
             (
-                "unmap".to_string(),
-                "generation/identity mismatch".to_string()
-            )
-        );
-        assert_eq!(
-            err_of(&unmap(
-                r#"{"mapping_id": null, "generation": "2", "identity": "known"}"#
-            )),
-            ("unmap".to_string(), "unmap lacks mapping_id".to_string())
-        );
-        assert_eq!(
-            err_of(&unmap(
-                r#"{"mapping_id": null, "generation": null, "identity": "bogus"}"#
-            )),
-            ("unmap.identity".to_string(), "bad enum".to_string())
-        );
+                r#"{"mapping_id": null, "generation": "0"}"#,
+                "generation",
+                "zero",
+            ),
+            (
+                r#"{"mapping_id": null, "generation": "2"}"#,
+                "unmap",
+                "generation is not the one in mapping_id",
+            ),
+            (
+                r#"{"mapping_id": "m", "generation": "2"}"#,
+                "unmap",
+                "generation is not the one in mapping_id",
+            ),
+        ] {
+            assert_eq!(err_of(&unmap(data)), (what.to_string(), why.to_string()));
+        }
     }
 
     #[test]
     fn sync_request_has_no_offset() {
         let sync = |data: &str| doc("sync_request", data);
         let event = parse(&sync(
-            r#"{"operation_id": "op", "mapping_id": "m", "length": "8"}"#,
+            r#"{"operation_id": "op", "mapping_id": "m", "bytes": "8"}"#,
         ))
         .unwrap();
-        assert_eq!(event.sync.length, 8);
+        assert_eq!(event.sync.bytes, 8);
         for key in ["offset", "offset_known"] {
             let more = format!(
-                r#"{{"operation_id": "op", "mapping_id": "m", "{key}": null, "length": "8"}}"#
+                r#"{{"operation_id": "op", "mapping_id": "m", "{key}": null, "bytes": "8"}}"#
             );
             assert!(parse(&sync(&more)).is_err(), "{key}");
         }

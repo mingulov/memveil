@@ -80,9 +80,6 @@ pub struct Report {
     pub integrity_context: String,
     /// Integrity status enum.
     pub integrity_status: String,
-    /// Metadata commitment status: `verified`, `absent`, or ""
-    /// when no commitment check ran.
-    pub commitment_status: String,
     /// Suffix bytes past the verified prefix.
     pub unverified_bytes: u64,
     /// Verified prefix bytes.
@@ -178,7 +175,6 @@ impl Default for Report {
         Self {
             integrity_context: "capture".to_string(),
             integrity_status: "unverified".to_string(),
-            commitment_status: String::new(),
             unverified_bytes: 0,
             verified_bytes: 0,
             verified_events: 0,
@@ -440,14 +436,6 @@ fn demote_integrity(rep: &mut Report, note: &str) {
         if m.coverage == "complete_for_scope" {
             m.coverage = "partial".to_string();
         }
-    }
-}
-
-/// Say that the metadata matches its commitment. The reader refuses a
-/// mismatch; an unsealed prefix has no status.
-pub fn apply_commitment(rep: &mut Report, verified: bool) {
-    if verified {
-        rep.commitment_status = "verified".to_string();
     }
 }
 

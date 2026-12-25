@@ -54,7 +54,7 @@ use crate::cli::report::{
 };
 use crate::model::event::Event;
 use crate::model::exposure::CAP_MAPPING_LIFECYCLE;
-use crate::model::report::{Report, apply_checkpoint, apply_commitment, apply_integrity};
+use crate::model::report::{Report, apply_checkpoint, apply_integrity};
 use crate::model::session::Session;
 use crate::model::validate::format_u64;
 use crate::platform::clock::MonoClock;
@@ -1283,7 +1283,6 @@ fn drain<A: TopReducer>(
             reader.unverified_bytes,
         );
     }
-    apply_commitment(&mut rep, reader.commitment_verified);
     let line = watch.warn_for(&rep);
     if !line.is_empty() {
         let _ = write_stderr(&line);
@@ -1388,7 +1387,6 @@ fn finish_after_signal<A: TopReducer>(
             reader.unverified_bytes,
         );
     }
-    apply_commitment(&mut rep, reader.commitment_verified);
     let line = watch.warn_for(&rep);
     if !line.is_empty() {
         let _ = write_stderr(&line);

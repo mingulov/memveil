@@ -21,7 +21,7 @@ use crate::capture::reader::{
 use crate::cli::durations::parse_duration_ns_with_millis;
 use crate::cli::options::{self, Found, Misuse, Verb, Words, flag, misuse, path, text};
 use crate::model::exposure::{CAP_GROUP_IO, ORDINARY_CAPABILITIES, PLANNED_CAPABILITIES};
-use crate::model::report::{Report, apply_checkpoint, apply_commitment, apply_integrity};
+use crate::model::report::{Report, apply_checkpoint, apply_integrity};
 use crate::platform::stdout::write_stdout;
 use crate::render::render::render;
 use crate::render::text::{escape_text, is_harmful};
@@ -667,7 +667,6 @@ fn run_report_parsed(opts: &ReportOptions) -> i64 {
             reader.unverified_bytes,
         );
     }
-    apply_commitment(&mut rep, reader.commitment_verified);
     diagnose_report(
         &mut rep,
         opts.has_long_lived_after,
@@ -678,8 +677,7 @@ fn run_report_parsed(opts: &ReportOptions) -> i64 {
             replay.finish(
                 &reader.session,
                 Verification {
-                    events: reader.integrity_verified,
-                    metadata: reader.commitment_verified,
+                    intact: reader.integrity_verified,
                     recovered: reader.checkpoint_prefix || reader.partial,
                 },
             )

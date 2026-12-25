@@ -160,8 +160,6 @@ pub struct CaptureReader {
     pub unverified_bytes: u64,
     /// True once an integrity-bearing stream binds at checked EOF.
     pub integrity_verified: bool,
-    /// True once a present metadata commitment verifies.
-    pub commitment_verified: bool,
     recovery: RecoveryFiles,
     integrity: Integrity,
     hash: Sha256,
@@ -206,7 +204,6 @@ impl CaptureReader {
             checkpoint_prefix: false,
             unverified_bytes: 0,
             integrity_verified: false,
-            commitment_verified: false,
             recovery: RecoveryFiles::new(),
             integrity: Integrity::default(),
             hash: Sha256::new(),
@@ -818,7 +815,6 @@ impl CaptureReader {
                 message: "capture integrity: commitment mismatch".to_string(),
             });
         }
-        self.commitment_verified = true;
         let copy_ok = self.class_expected(&self.session.q_corr_copy.status.clone());
         for i in 0..self.ref_copy_ids.len() {
             if !self.maps.contains(&self.ref_copy_ids[i]) {
@@ -905,7 +901,6 @@ impl std::fmt::Debug for CaptureReader {
             .field("checkpoint_prefix", &self.checkpoint_prefix)
             .field("unverified_bytes", &self.unverified_bytes)
             .field("integrity_verified", &self.integrity_verified)
-            .field("commitment_verified", &self.commitment_verified)
             .finish_non_exhaustive()
     }
 }
@@ -2210,7 +2205,7 @@ mod tests {
             let tmp = sealed_case(sealed.as_bytes(), &raw);
             let mut whole = read_capture(tmp.as_str(), false, default_limits()).expect("opens");
             drain(&mut whole).expect("control reads");
-            assert!(whole.commitment_verified, "{sort}");
+            assert!(whole.integrity_verified, "{sort}");
 
             // Take out the digest and one comma beside it.
             let key = sealed.find("\"commitment\"").expect("commitment");

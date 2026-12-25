@@ -13,6 +13,7 @@ use super::filter::resolve_device_filter;
 use super::text::is_harmful;
 use crate::model::report::Report;
 use crate::model::session::Channel;
+use crate::model::sharing::known;
 use crate::model::validate::FORMAT_VERSION;
 use crate::model::validate::format_u64;
 
@@ -152,7 +153,7 @@ pub(crate) fn json_head(
     [
         ("format", escape_json(format)),
         ("format_version", escape_json(FORMAT_VERSION)),
-        ("program_version", escape_json(crate::ENGINE_VERSION)),
+        ("program_version", escape_json(crate::PRODUCT_VERSION)),
         ("recorded_at", text_or_null(recorded_at)),
         ("session_id", escape_json(session_id)),
     ]
@@ -172,7 +173,7 @@ fn callers_json(rep: &Report, device: &str) -> String {
         rows.push(format!(
             "\n      {{\"device_id\": {}, \"function\": {}, \"module\": {}, \"reason\": {}, \"attempts\": \"{}\", \"bytes\": \"{}\"}}",
             text(&row.device_id),
-            escape_json(&row.function),
+            text_or_null(known(&row.function).unwrap_or("")),
             text(&row.module),
             escape_json(&row.reason),
             row.attempts,
@@ -205,12 +206,6 @@ pub fn render_json(rep: &Report, device_filter: &str) -> String {
         out.push_str(&format!(
             ", \"unverified_bytes\": \"{}\"",
             format_u64(rep.unverified_bytes)
-        ));
-    }
-    if !rep.commitment_status.is_empty() {
-        out.push_str(&format!(
-            ", \"commitment\": {}",
-            escape_json(&rep.commitment_status)
         ));
     }
     out.push_str("},\n");

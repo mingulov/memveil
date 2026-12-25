@@ -64,7 +64,6 @@ fn mixed() -> (Session, Vec<Event>) {
     mapping.source_id = "mapping-inventory".to_string();
     mapping.start_ns = start;
     mapping.end_ns = end;
-    mapping.scope = "guest-view".to_string();
     mapping.units = "count".to_string();
     mapping.counts = vec![
         ("mmio-entries".to_string(), 2),
@@ -113,8 +112,8 @@ fn mixed() -> (Session, Vec<Event>) {
         fact.semantics = semantics.to_string();
         fact.object_token = Default::default();
         fact.generation = 0;
-        fact.length_bytes = None;
-        fact.length_bytes_reason = if source == "mapping-inventory" {
+        fact.bytes = None;
+        fact.bytes_reason = if source == "mapping-inventory" {
             "withheld"
         } else {
             "no-length"
@@ -185,7 +184,7 @@ fn inert_ordinary_fixtures_are_reproducible_and_verified() {
             count += 1;
         }
         assert_eq!(count, events.len());
-        assert!(reader.integrity_verified && reader.commitment_verified);
+        assert!(reader.integrity_verified);
     }
 }
 

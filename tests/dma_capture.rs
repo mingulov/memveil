@@ -709,8 +709,8 @@ fn dma_only_capture_pairs_unlinked_wire() {
     assert!(events.contains("\"kind\":\"map_result\""), "map persists");
     assert!(events.contains("\"kind\":\"unmap\""), "unmap persists");
     assert!(
-        events.contains("\"identity\":\"known\""),
-        "unlinked map mints wire-style"
+        events.contains("\"generation\":\""),
+        "a map without an attempt has a generation"
     );
     assert!(
         events.contains("map-to-device-unknown"),
@@ -722,8 +722,8 @@ fn dma_only_capture_pairs_unlinked_wire() {
     );
     let unmap = event_line(&events, "unmap");
     assert!(
-        unmap.contains("\"generation\":null,\"identity\":\"miss\""),
-        "release without identity carries miss: {unmap}"
+        unmap.contains("\"mapping_id\":null,\"generation\":null"),
+        "a release without a map names none: {unmap}"
     );
     assert!(
         events.contains("\"kind\":\"exposure_fact\""),
@@ -756,9 +756,9 @@ fn unknown_list_size_is_shown_with_its_reason_and_never_summed() {
     assert_eq!(map.map_result.mapped_bytes_reason, "scatter-list-too-long");
     let fact = parsed
         .iter()
-        .find(|ev| ev.kind == "exposure_fact" && ev.fact.length_bytes.is_none())
+        .find(|ev| ev.kind == "exposure_fact" && ev.fact.bytes.is_none())
         .expect("the unsized fact is kept");
-    assert_eq!(fact.fact.length_bytes_reason, "scatter-list-too-long");
+    assert_eq!(fact.fact.bytes_reason, "scatter-list-too-long");
     for format in ["text", "markdown"] {
         let report = run_report(&out, &["--format", format]);
         assert!(
@@ -841,8 +841,8 @@ fn dma_dangling_unmap_resolves_unknown() {
     let events = std::fs::read_to_string(out.join("events.ndjson")).expect("events read");
     assert!(events.contains("\"kind\":\"unmap\""), "release persists");
     assert!(
-        events.contains("\"identity\":\"miss\""),
-        "dangling release carries miss: {events}"
+        events.contains("\"mapping_id\":null"),
+        "dangling release names no mapping: {events}"
     );
     let unmap = event_line(&events, "unmap");
     assert!(

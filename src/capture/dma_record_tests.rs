@@ -172,7 +172,7 @@ fn sealed(path: &Path) -> (Session, Vec<Event>) {
     while capture.has_more().expect("capture has more") {
         events.push(capture.next_event().expect("parse fixture event"));
     }
-    assert!(capture.integrity_verified && capture.commitment_verified);
+    assert!(capture.integrity_verified);
     (std::mem::take(&mut capture.session), events)
 }
 
@@ -509,6 +509,7 @@ fn any_two_sources_record_together() {
             let mut kernel = ScriptKernel::new();
             kernel.add_poll(timeout_poll(), 5_000);
             zeros(&mut kernel, 50, 50);
+            cfg.guest.tech = crate::model::guest::GuestType::SevSnp;
             pick(&mut cfg);
             also(&mut cfg);
             record(

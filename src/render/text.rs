@@ -93,12 +93,12 @@ fn quality_loss_text(quality: &Quality) -> String {
     out
 }
 
-/// Bind only the literal, commitment-verified mapping sweep sample.
+/// Use only the one mapping sweep sample of an intact recording.
 /// Source coverage may include the closing record's timestamp by widening
 /// its exclusive end. The observed read span must not inherit that change.
 fn mapping_read_offsets(rep: &Report) -> Option<(u64, u64)> {
     const SOURCE: &str = "mapping-inventory";
-    if rep.integrity_status != "verified" || rep.commitment_status != "verified" {
+    if rep.integrity_status != "verified" {
         return None;
     }
     let mut samples =
@@ -108,7 +108,6 @@ fn mapping_read_offsets(rep: &Report) -> Option<(u64, u64)> {
     let sample = samples.next()?;
     if samples.next().is_some()
         || sample.units != "count"
-        || sample.scope != "guest-view"
         || !sample.counts.iter().any(|(name, _)| {
             matches!(
                 name.as_str(),
@@ -291,9 +290,9 @@ fn uses(fact: &ExposureFact) -> Option<u64> {
 /// An unknown size is named with its reason; no row shows a known one, or
 /// says that a thing without a length has none.
 pub(super) fn push_unknown_size(out: &mut String, fact: &ExposureFact) {
-    if fact.length_bytes.is_none() && fact.length_bytes_reason != LENGTH_NONE {
+    if fact.bytes.is_none() && fact.bytes_reason != LENGTH_NONE {
         out.push_str(" size=unknown (");
-        out.push_str(&escape_text(&fact.length_bytes_reason));
+        out.push_str(&escape_text(&fact.bytes_reason));
         out.push(')');
     }
 }
@@ -596,9 +595,12 @@ fn virtio_queue_scope_lines(rep: &Report, source: &str, total: u64) -> Vec<Strin
     let count = |n: u64, noun| format!("{n} {noun}{}", if n == 1 { "" } else { "s" });
     let mut scopes: Vec<Scope<'_>> = Vec::with_capacity(ROW_LIMIT);
     let mut queue_count = 0;
-    for object in rep.exposure.objects.iter().filter(|row| {
-        row.origin_source == source && row.object_class == "queue" && row.generation != 0
-    }) {
+    for object in rep
+        .exposure
+        .objects
+        .iter()
+        .filter(|row| row.source_id == source && row.object_class == "queue")
+    {
         let token = object.object_token.as_str();
         if let Some(duplicate) = scopes
             .iter_mut()
@@ -723,7 +725,7 @@ fn ordinary_observation_lines(rep: &Report) -> Vec<String> {
         rep.exposure
             .objects
             .iter()
-            .filter(|row| row.origin_source == DMA && row.object_class == "queue")
+            .filter(|row| row.source_id == DMA && row.object_class == "queue")
             .count() as u64
     } else {
         0
@@ -737,7 +739,7 @@ fn ordinary_observation_lines(rep: &Report) -> Vec<String> {
         let mut calls = Some(0u64);
         let mut unsized_operations = 0;
         for fact in dma {
-            if fact.kind == "dma-operation" && fact.length_bytes.is_none() {
+            if fact.kind == "dma-operation" && fact.bytes.is_none() {
                 unsized_operations += 1;
             }
             match (fact.kind.as_str(), fact.direction.as_str()) {
@@ -1362,10 +1364,6 @@ pub fn integrity_line(rep: &Report) -> String {
     } else {
         out.push_str("; arithmetic is unverified; completeness withheld");
     }
-    if !rep.commitment_status.is_empty() {
-        out.push_str("; commitment=");
-        out.push_str(&rep.commitment_status);
-    }
     out
 }
 
@@ -1472,8 +1470,8 @@ mod tests {
         let mut fact = ExposureFact::example("e-1", "dma-paths", 1);
         fact.kind = "dma-operation".to_string();
         fact.direction = "map-to-device-unknown".to_string();
-        fact.length_bytes = None;
-        fact.length_bytes_reason = "scatter-list-too-long".to_string();
+        fact.bytes = None;
+        fact.bytes_reason = "scatter-list-too-long".to_string();
         let rep = Report {
             has_exposure: true,
             exposure_facts: vec![fact],
@@ -1498,7 +1496,7 @@ mod tests {
             ExposureFact {
                 kind: kind.to_string(),
                 direction: direction.to_string(),
-                length_bytes: Some(4096),
+                bytes: Some(4096),
                 ..ExposureFact::example("e-1", source, 1)
             }
         }
@@ -1546,12 +1544,12 @@ mod tests {
                 objects: vec![
                     ExposureObject {
                         object_class: "queue".to_string(),
-                        origin_source: dma.to_string(),
+                        source_id: dma.to_string(),
                         ..ExposureObject::example()
                     },
                     ExposureObject {
                         object_class: "queue".to_string(),
-                        origin_source: dma.to_string(),
+                        source_id: dma.to_string(),
                         ..ExposureObject::example()
                     },
                 ],
@@ -1679,7 +1677,7 @@ mod tests {
             object_token: token.to_string(),
             generation,
             object_class: "queue".to_string(),
-            origin_source: "dma-paths".to_string(),
+            source_id: "dma-paths".to_string(),
             ..ExposureObject::example()
         }
     }
@@ -1697,7 +1695,7 @@ mod tests {
         fact.object_token = Some(token.to_string());
         fact.generation = generation;
         fact.numbers = FactNumbers::Uses(calls);
-        fact.length_bytes = Some(69729341);
+        fact.bytes = Some(69729341);
         fact
     }
 
@@ -1832,7 +1830,6 @@ mod tests {
             synthetic: true,
             has_exposure: true,
             integrity_status: "verified".into(),
-            commitment_status: "verified".into(),
             window_start_ns: 100,
             window_end_ns: 1_000,
             ..Default::default()
@@ -1851,7 +1848,6 @@ mod tests {
             source_id: "mapping-inventory".into(),
             start_ns: 950,
             end_ns: 985,
-            scope: "guest-view".into(),
             counts: vec![("dax-devices".into(), 0)],
             units: "count".into(),
             ..BaselineSample::example()
@@ -1868,9 +1864,8 @@ mod tests {
     }
 
     #[test]
-    fn mapping_read_span_omits_unbound_legacy_and_unavailable_samples() {
+    fn mapping_read_span_omits_unbound_and_unavailable_samples() {
         for case in [
-            "legacy",
             "prefix",
             "source-missing",
             "source-ambiguous",
@@ -1883,7 +1878,6 @@ mod tests {
         ] {
             let mut rep = mapping_span_case();
             match case {
-                "legacy" => rep.commitment_status = "absent".into(),
                 "prefix" => rep.integrity_status = "checkpoint_prefix".into(),
                 "source-missing" => rep.exposure.sources.clear(),
                 "source-ambiguous" => rep.exposure.sources.push(rep.exposure.sources[0].clone()),
@@ -2026,7 +2020,7 @@ mod tests {
         let rep = analyze_fixture("tests/fixtures/attempts");
         let doc = render_text(&rep, "");
         assert!(doc.starts_with(
-            "summary: attempts 3, requested bytes 9 KiB (9216 bytes) in 3.00 s\nsummary devices: dev-1 (testdev0): attempts 3, requested bytes 9 KiB (9216 bytes)\nsummary pool: used unavailable of unavailable capacity\nsummary scope: proves bounce attempts were counted; does not prove bytes were copied or DMA succeeded\nverdict: partial_unknown_loss (loss not known, 3 delivered)\nintegrity: verified (verified bytes=954, events=3); literal capture bytes match SHA-256; no authenticity claim; commitment=verified\nmemveil report "
+            "summary: attempts 3, requested bytes 9 KiB (9216 bytes) in 3.00 s\nsummary devices: dev-1 (testdev0): attempts 3, requested bytes 9 KiB (9216 bytes)\nsummary pool: used unavailable of unavailable capacity\nsummary scope: proves bounce attempts were counted; does not prove bytes were copied or DMA succeeded\nverdict: partial_unknown_loss (loss not known, 3 delivered)\nintegrity: verified (verified bytes=954, events=3); literal capture bytes match SHA-256; no authenticity claim\nmemveil report "
         ));
     }
 
@@ -2035,7 +2029,7 @@ mod tests {
         let rep = analyze_fixture("tests/fixtures/attempts");
         assert_eq!(
             render_compact(&rep),
-            "verdict: partial_unknown_loss (loss not known, 3 delivered)\nintegrity: verified (verified bytes=954, events=3); literal capture bytes match SHA-256; no authenticity claim; commitment=verified\nattempts: 3  requested bytes: 9216\ndetail: complete_for_scope, loss 0\nterminal: complete_for_scope\nfindings: none\n"
+            "verdict: partial_unknown_loss (loss not known, 3 delivered)\nintegrity: verified (verified bytes=954, events=3); literal capture bytes match SHA-256; no authenticity claim\nattempts: 3  requested bytes: 9216\ndetail: complete_for_scope, loss 0\nterminal: complete_for_scope\nfindings: none\n"
         );
     }
 
@@ -2062,7 +2056,7 @@ mod tests {
         let rep = analyze_fixture("tests/fixtures/reader/exposure-030");
         assert_eq!(
             render_compact(&rep),
-            "verdict: complete (loss 0.00%, 3 delivered)\nintegrity: verified (verified bytes=954, events=3); literal capture bytes match SHA-256; no authenticity claim; commitment=verified\nattempts: 3  requested bytes: 9216\ndetail: complete_for_scope, loss 0\nterminal: complete_for_scope\nfindings: none\nexposure: census.sharing/census available, sample-1 1/7\n"
+            "verdict: complete (loss 0.00%, 3 delivered)\nintegrity: verified (verified bytes=954, events=3); literal capture bytes match SHA-256; no authenticity claim\nattempts: 3  requested bytes: 9216\ndetail: complete_for_scope, loss 0\nterminal: complete_for_scope\nfindings: none\nexposure: census.sharing/census available, sample-1 1/7\n"
         );
     }
 
@@ -2071,7 +2065,7 @@ mod tests {
         let rep = analyze_fixture("tests/fixtures/reader/mapping-030");
         assert_eq!(
             render_compact(&rep),
-            "verdict: complete (loss 0.00%, 1 delivered)\nintegrity: verified (verified bytes=2272, events=3); literal capture bytes match SHA-256; no authenticity claim; commitment=verified\nattempts: 1  requested bytes: 4096\ndetail: complete_for_scope, loss 0\nterminal: complete_for_scope\nfindings: none\nexposure: mapping-inventory/mapping-inventory available, mapping-sweep-count 2/4, 2 facts\n"
+            "verdict: complete (loss 0.00%, 1 delivered)\nintegrity: verified (verified bytes=2206, events=3); literal capture bytes match SHA-256; no authenticity claim\nattempts: 1  requested bytes: 4096\ndetail: complete_for_scope, loss 0\nterminal: complete_for_scope\nfindings: none\nexposure: mapping-inventory/mapping-inventory available, mapping-sweep-count 2/4, 2 facts\n"
         );
     }
 
@@ -2170,8 +2164,8 @@ mod tests {
             kind: "mmio-entry".to_string(),
             semantics: "inventory".to_string(),
             peer_class: "device".to_string(),
-            length_bytes: None,
-            length_bytes_reason: "withheld".to_string(),
+            bytes: None,
+            bytes_reason: "withheld".to_string(),
             ..Default::default()
         };
         let rep = crate::model::report::Report {
@@ -2191,7 +2185,7 @@ mod tests {
         let rep = analyze_fixture("tests/fixtures/reader/detail-gap");
         assert_eq!(
             render_compact(&rep),
-            "verdict: partial_unknown_loss (loss at least 50.00%, 2 delivered)\nintegrity: verified (verified bytes=960, events=3); literal capture bytes match SHA-256; no authenticity claim; commitment=verified\nattempts: at least 2  requested bytes: at least 5120\ndetail: partial, loss 2\nterminal: complete_for_scope\nfindings: 1: CAPTURE_INCOMPLETE(warning)\n"
+            "verdict: partial_unknown_loss (loss at least 50.00%, 2 delivered)\nintegrity: verified (verified bytes=960, events=3); literal capture bytes match SHA-256; no authenticity claim\nattempts: at least 2  requested bytes: at least 5120\ndetail: partial, loss 2\nterminal: complete_for_scope\nfindings: 1: CAPTURE_INCOMPLETE(warning)\n"
         );
     }
 

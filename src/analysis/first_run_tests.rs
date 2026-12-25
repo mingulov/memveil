@@ -20,7 +20,6 @@ fn site() -> (Report, Session) {
         sample_id: id.into(),
         start_ns: from,
         end_ns: to,
-        scope: "guest-view".into(),
         units: "count".into(),
         counts: fields
             .iter()
@@ -87,7 +86,6 @@ fn site() -> (Report, Session) {
         window_start_ns: 1,
         window_end_ns: 100,
         integrity_status: "verified".into(),
-        commitment_status: "verified".into(),
         exposure,
         has_exposure: true,
         ..Report::default()

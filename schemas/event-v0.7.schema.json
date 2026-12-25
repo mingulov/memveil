@@ -135,8 +135,7 @@
               "success",
               "mapping_id",
               "mapped_bytes",
-              "generation",
-              "identity"
+              "generation"
             ],
             "additionalProperties": false,
             "properties": {
@@ -155,7 +154,7 @@
                     "type": "null"
                   }
                 ],
-                "description": "Generation-specific mapping ID on success; null on failure and on explicit unassigned identity."
+                "description": "The mapping. Null for a failed call, and for a success whose mapping no probe can name."
               },
               "mapped_bytes": {
                 "anyOf": [
@@ -181,79 +180,10 @@
                     "type": "null"
                   }
                 ],
-                "description": "Generation of the mapping, the number in its mapping ID; null unless identity is known."
-              },
-              "identity": {
-                "anyOf": [
-                  {
-                    "enum": [
-                      "known",
-                      "unassigned"
-                    ]
-                  },
-                  {
-                    "type": "null"
-                  }
-                ],
-                "description": "Whether the generation of the mapping was seen; null for a failed map and for one that is paired by its operation."
+                "description": "The number in the mapping ID. Null without one, and for a mapping that its attempt names already."
               }
             },
             "allOf": [
-              {
-                "if": {
-                  "properties": {
-                    "success": {
-                      "const": true
-                    }
-                  },
-                  "required": [
-                    "success"
-                  ],
-                  "not": {
-                    "properties": {
-                      "identity": {
-                        "const": "unassigned"
-                      }
-                    }
-                  }
-                },
-                "then": {
-                  "required": [
-                    "mapping_id",
-                    "mapped_bytes"
-                  ],
-                  "properties": {
-                    "mapping_id": {
-                      "$ref": "#/$defs/opaque_id"
-                    }
-                  }
-                },
-                "description": "Success carries a generation-specific mapping ID and its length or a reason, unless identity is explicitly unassigned."
-              },
-              {
-                "if": {
-                  "properties": {
-                    "success": {
-                      "const": true
-                    },
-                    "identity": {
-                      "const": "unassigned"
-                    }
-                  },
-                  "required": [
-                    "success",
-                    "identity"
-                  ]
-                },
-                "then": {
-                  "properties": {
-                    "mapping_id": {
-                      "type": "null"
-                    }
-                  }
-                },
-                "description": "Unassigned success carries no mapping ID but keeps its observed length or a reason."
-              },
               {
                 "if": {
                   "properties": {
@@ -271,9 +201,6 @@
                       "type": "null"
                     },
                     "mapped_bytes": {
-                      "type": "null"
-                    },
-                    "identity": {
                       "type": "null"
                     }
                   }
@@ -320,29 +247,20 @@
               {
                 "if": {
                   "properties": {
-                    "identity": {
-                      "const": "known"
+                    "generation": {
+                      "type": "string"
                     }
                   }
                 },
                 "then": {
                   "properties": {
-                    "generation": {
-                      "$ref": "#/$defs/positive"
-                    },
                     "mapping_id": {
-                      "$ref": "#/$defs/opaque_id"
+                      "type": "string",
+                      "pattern": "^gen-[1-9][0-9]*$"
                     }
                   }
                 },
-                "else": {
-                  "properties": {
-                    "generation": {
-                      "type": "null"
-                    }
-                  }
-                },
-                "description": "A known mapping has a generation, nothing else has one."
+                "description": "A generation is the number in the mapping ID."
               }
             ],
             "description": "An internal bounce-allocation result."
@@ -364,8 +282,7 @@
             "type": "object",
             "required": [
               "mapping_id",
-              "generation",
-              "identity"
+              "generation"
             ],
             "additionalProperties": false,
             "properties": {
@@ -378,7 +295,7 @@
                     "type": "null"
                   }
                 ],
-                "description": "Released mapping; null on explicit missed identity."
+                "description": "The released mapping. Null when no probe saw it made."
               },
               "generation": {
                 "anyOf": [
@@ -389,84 +306,27 @@
                     "type": "null"
                   }
                 ],
-                "description": "Generation of the mapping, the number in its mapping ID; null unless identity is known."
-              },
-              "identity": {
-                "anyOf": [
-                  {
-                    "enum": [
-                      "known",
-                      "miss"
-                    ]
-                  },
-                  {
-                    "type": "null"
-                  }
-                ],
-                "description": "Whether the mapping was found; null for a release that carries no generation."
+                "description": "The number in the mapping ID. Null without one."
               }
             },
             "allOf": [
               {
                 "if": {
                   "properties": {
-                    "mapping_id": {
-                      "type": "null"
-                    }
-                  }
-                },
-                "then": {
-                  "properties": {
-                    "identity": {
-                      "const": "miss"
-                    }
-                  }
-                },
-                "description": "A null mapping on unmap requires explicit missed identity."
-              },
-              {
-                "if": {
-                  "properties": {
-                    "identity": {
-                      "const": "known"
-                    }
-                  }
-                },
-                "then": {
-                  "properties": {
                     "generation": {
-                      "$ref": "#/$defs/positive"
-                    },
-                    "mapping_id": {
-                      "$ref": "#/$defs/opaque_id"
-                    }
-                  }
-                },
-                "else": {
-                  "properties": {
-                    "generation": {
-                      "type": "null"
-                    }
-                  }
-                },
-                "description": "A known mapping has a generation, nothing else has one."
-              },
-              {
-                "if": {
-                  "properties": {
-                    "identity": {
-                      "const": "miss"
+                      "type": "string"
                     }
                   }
                 },
                 "then": {
                   "properties": {
                     "mapping_id": {
-                      "type": "null"
+                      "type": "string",
+                      "pattern": "^gen-[1-9][0-9]*$"
                     }
                   }
                 },
-                "description": "A missed release names no mapping."
+                "description": "A generation is the number in the mapping ID."
               }
             ],
             "description": "A covered release boundary. Not erasure or reprivatization."
@@ -547,7 +407,7 @@
             "required": [
               "operation_id",
               "mapping_id",
-              "length"
+              "bytes"
             ],
             "additionalProperties": false,
             "properties": {
@@ -564,7 +424,7 @@
                   }
                 ]
               },
-              "length": {
+              "bytes": {
                 "$ref": "#/$defs/u64"
               }
             },
@@ -751,8 +611,7 @@
               "operation_id",
               "kind",
               "direction",
-              "generation",
-              "length_bytes",
+              "bytes",
               "native_result",
               "caller_class",
               "peer_class",
@@ -795,9 +654,10 @@
                 "description": "Name of the object within the recording; absent when it is not known."
               },
               "generation": {
-                "$ref": "#/$defs/u64"
+                "$ref": "#/$defs/positive",
+                "description": "Counts the reuse of the object_token; there only with one."
               },
-              "length_bytes": {
+              "bytes": {
                 "anyOf": [
                   {
                     "$ref": "#/$defs/u64"
@@ -808,7 +668,7 @@
                 ],
                 "description": "Null with a reason when it is unknown."
               },
-              "length_bytes_reason": {
+              "bytes_reason": {
                 "enum": [
                   "scatter-list-too-long",
                   "scatter-list-ended-early",
@@ -909,19 +769,19 @@
               {
                 "if": {
                   "required": [
-                    "length_bytes_reason"
+                    "bytes_reason"
                   ]
                 },
                 "then": {
                   "properties": {
-                    "length_bytes": {
+                    "bytes": {
                       "type": "null"
                     }
                   }
                 },
                 "else": {
                   "properties": {
-                    "length_bytes": {
+                    "bytes": {
                       "$ref": "#/$defs/u64"
                     }
                   }
@@ -1044,24 +904,24 @@
                 },
                 "then": {
                   "required": [
-                    "length_bytes_reason"
+                    "bytes_reason"
                   ],
                   "properties": {
-                    "length_bytes_reason": {
+                    "bytes_reason": {
                       "const": "no-length"
                     }
                   }
                 },
                 "else": {
                   "properties": {
-                    "length_bytes_reason": {
+                    "bytes_reason": {
                       "not": {
                         "const": "no-length"
                       }
                     }
                   }
                 },
-                "description": "A queue and a fact of exposure-context have no length; every other fact has one."
+                "description": "The reason no-length fits a queue and a fact of exposure-context, and nothing else."
               },
               {
                 "if": {
@@ -1086,7 +946,15 @@
                   }
                 }
               }
-            ]
+            ],
+            "dependentRequired": {
+              "object_token": [
+                "generation"
+              ],
+              "generation": [
+                "object_token"
+              ]
+            }
           },
           "source": {
             "properties": {

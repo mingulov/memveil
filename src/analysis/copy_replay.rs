@@ -12,10 +12,8 @@ use crate::model::{
 /// Evidence that the retained stream and its own session reached checked EOF.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Verification {
-    /// Event digest verified at EOF.
-    pub events: bool,
-    /// Metadata commitment verified at EOF.
-    pub metadata: bool,
+    /// The events and the metadata match their digests.
+    pub intact: bool,
     /// Checkpoint or otherwise recovered input.
     pub recovered: bool,
 }
@@ -228,8 +226,7 @@ impl CopyReplay {
         let bound = self.same_header(session)
             && session.finalized()
             && session.workload_boundary.is_some()
-            && verified.events
-            && verified.metadata
+            && verified.intact
             && !verified.recovered;
         let qualifying = if bound {
             qualifying_source(session)

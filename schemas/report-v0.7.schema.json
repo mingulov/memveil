@@ -380,8 +380,7 @@
       "required": [
         "status",
         "verified_bytes",
-        "verified_events",
-        "commitment"
+        "verified_events"
       ],
       "properties": {
         "status": {
@@ -398,9 +397,6 @@
         },
         "unverified_bytes": {
           "$ref": "#/$defs/u64"
-        },
-        "commitment": {
-          "const": "verified"
         }
       },
       "allOf": [
@@ -1032,10 +1028,21 @@
                 "description": "Null for calls that found no room in the table of the kernel."
               },
               "function": {
-                "type": "string",
-                "minLength": 1,
-                "maxLength": 128,
-                "pattern": "^(?![0-9A-Fa-f]{8,}$)[A-Za-z_][A-Za-z0-9_.]*$"
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 128,
+                    "pattern": "^(?![0-9A-Fa-f]{8,}$)[A-Za-z_][A-Za-z0-9_.]*$",
+                    "not": {
+                      "const": "unknown"
+                    }
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Null when it is not known; the reason says why."
               },
               "module": {
                 "anyOf": [
@@ -1082,9 +1089,7 @@
             "then": {
               "properties": {
                 "function": {
-                  "not": {
-                    "const": "unknown"
-                  }
+                  "type": "string"
                 }
               }
             }

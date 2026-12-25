@@ -54,7 +54,7 @@ WRITTEN = {
     'stop': dict.fromkeys((
         'checkpoint_failures', 'outcome', 'reason', 'budget_ms', 'elapsed_ms',
         'admission_closed', 'quiescence_observed', 'drained_records',
-        'drain_completed', 'busy_at_drain', 'counters_valid', 'open_mappings'), ANY),
+        'drain_completed', 'busy_at_drain', 'counters_valid'), ANY),
     'verdict': {'name': ANY, 'loss_ratio_bps': ANY, 'delivered': ANY},
     'exposure': {
         'sources': [{
@@ -63,7 +63,7 @@ WRITTEN = {
             'status': ANY, 'reason': ANY, 'window': SPAN, 'quality': LOSSES}],
         'objects': [{
             'object_token': ANY, 'generation': ANY, 'object_class': ANY,
-            'origin_source': ANY, 'lifecycle_status': ANY, 'state': ANY,
+            'source_id': ANY, 'lifecycle_status': ANY, 'state': ANY,
             'state_evidence': ANY,
             'uncertainty': {'loss_unknown': ANY, 'events_missed': ANY}}],
         'baseline_samples': [{
@@ -142,13 +142,12 @@ def workload_order(session):
                 'workload receipt')
 
 
-def commitment_status(session):
+def commitment_matches(session):
     """The commitment is the SHA-256 of everything else in the session."""
     sealed = session['capture'].get('commitment')
     require(sealed is not None, 'commitment presence')
     require(hashlib.sha256(as_written(session)).hexdigest() == sealed,
             'commitment digest')
-    return 'verified'
 
 
 def source_quality(session, raw, doc, *, checkpoint=False):
@@ -203,8 +202,7 @@ def accepted_report(path, out, code, *, strict=False, allow_partial=False):
         workload_order(session)
         recording.compare(doc, session, counts)
         source_quality(session, (path / 'events.ndjson').read_bytes(), doc)
-        require(doc['integrity']['commitment'] == commitment_status(session),
-                'report commitment differs from session commitment')
+        commitment_matches(session)
     else:
         require(allow_partial and code == 4, 'checkpoint recovery needs partial flag and exit 4')
         session = recording.parse((path / 'checkpoint.json').read_bytes())
@@ -217,13 +215,14 @@ def accepted_report(path, out, code, *, strict=False, allow_partial=False):
         raw = (path / 'events.ndjson').read_bytes()
         require(extent <= len(raw), 'prefix exceeds event file')
         require(doc['integrity'] == dict(status='checkpoint_prefix', verified_bytes=str(extent),
-                verified_events=sealed['line_count'], unverified_bytes=str(len(raw) - extent),
-                commitment=commitment_status(session)), 'checkpoint report integrity')
+                verified_events=sealed['line_count'], unverified_bytes=str(len(raw) - extent)),
+                'checkpoint report integrity')
+        commitment_matches(session)
         counts = recording.recount(session, raw[:extent])
         source_quality(session, raw[:extent], doc, checkpoint=True)
         projected = copy.deepcopy(doc)
         projected['integrity'] = dict(status='verified', verified_bytes=str(extent),
-                                      verified_events=sealed['line_count'], commitment='verified')
+                                      verified_events=sealed['line_count'])
         recording.compare(projected, session, counts)
     expected = 4 if checkpoint or strict and doc['verdict']['name'] != 'complete' else 0
     require(code == expected, 'accepted report exit disagrees with finalization/verdict')

@@ -14,7 +14,7 @@ import unittest
 ROOT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(ROOT / 'tests/fuzz'), str(ROOT / 'tests')]
 import run
-from report_oracle import as_written, commitment_status, workload_order
+from report_oracle import as_written, commitment_matches, workload_order
 from support import recording
 from support.program import PROGRAM as BIN
 from support.seal import commit
@@ -73,7 +73,7 @@ class OracleTests(unittest.TestCase):
             session = copy.deepcopy(plain)
             session['exposure'].update(copy.deepcopy(blocks))
             self.assertTrue(commit(session), 'the program seals it')
-            self.assertEqual(commitment_status(session), 'verified')
+            commitment_matches(session)
             with tempfile.TemporaryDirectory() as tmp:
                 shutil.copy(source / 'events.ndjson', tmp)
                 (Path(tmp) / 'session.json').write_text(json.dumps(session))
@@ -88,12 +88,12 @@ class OracleTests(unittest.TestCase):
                 tamper = copy.deepcopy(session)
                 tamper['exposure'][name][field] = value
                 with self.assertRaisesRegex(ValueError, 'commitment digest'):
-                    commitment_status(tamper)
+                    commitment_matches(tamper)
             for name in blocks:
                 tamper = copy.deepcopy(session)
                 del tamper['exposure'][name]
                 with self.assertRaisesRegex(ValueError, 'commitment digest'):
-                    commitment_status(tamper)
+                    commitment_matches(tamper)
 
     def test_the_commitment_is_the_digest_of_the_literal_file(self):
         """A file as a recorder writes it needs no table of the oracle."""
@@ -110,7 +110,7 @@ class OracleTests(unittest.TestCase):
     def test_the_commitment_covers_every_part_of_a_session(self):
         session = authored_workload_boundary()
         self.assertIn(b'"readiness_ns":"9007199254740993"', as_written(session))
-        self.assertEqual(commitment_status(session), 'verified')
+        commitment_matches(session)
         for mutate in (
             lambda s: s['workload_boundary']['receipt'].update(received_ns='9007199264741994'),
             lambda s: s['quality']['terminal'].update(reason='other terminal reason'),
@@ -118,7 +118,6 @@ class OracleTests(unittest.TestCase):
             lambda s: s['capabilities']['copy-actual'].update(hooks=['other-hook']),
             lambda s: s['capture']['filters'].update(matched=True),
             lambda s: s['capture'].update(end_reason='signal'),
-            lambda s: s['stop'].update(open_mappings='7'),
             lambda s: s['sources'][0].update(ran=not s['sources'][0].get('ran', False)),
             lambda s: s.update(recorded_at='2026-01-01T00:00:00Z'),
             lambda s: s.update(synthetic=False),
@@ -126,7 +125,7 @@ class OracleTests(unittest.TestCase):
             tamper = copy.deepcopy(session)
             mutate(tamper)
             with self.assertRaisesRegex(ValueError, 'commitment digest'):
-                commitment_status(tamper)
+                commitment_matches(tamper)
 
     def test_a_workload_out_of_order_is_rejected(self):
         session = authored_workload_boundary()
@@ -157,7 +156,7 @@ class OracleTests(unittest.TestCase):
             self.assertEqual(proc.returncode, 0, proc.stderr)
             native = json.loads(proc.stdout)
             self.assertIs(native['synthetic'], True)
-            self.assertEqual(native['integrity']['commitment'], commitment_status(session))
+            commitment_matches(session)
             self.assertEqual(native['integrity']['verified_events'], '0')
             session['workload_boundary']['receipt']['received_ns'] = '9007199264741994'
             meta.write_text(json.dumps(session, indent=2))

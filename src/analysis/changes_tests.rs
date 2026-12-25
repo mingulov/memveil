@@ -32,7 +32,6 @@ fn close() -> BaselineSample {
         source_id: "census.direct-map".into(),
         start_ns: 90,
         end_ns: 98,
-        scope: "guest-view".into(),
         counts: [
             ("direct-1g-leaves", 0),
             ("direct-2m-leaves", 0),

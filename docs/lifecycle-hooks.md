@@ -70,7 +70,7 @@ layer, such as `dma_map_page_attrs`; the
   recording stays small however long it runs, and nothing can be lost because the
   recorder is slow. It has no times: it says how much, not when.
 - The table has room for 1,024 pairs of device and call stack. What comes later is
-  counted in one row, with the function `unknown` and no device.
+  counted in one row, without a function and a device.
 - `missed_calls` is the number of bounces that the kernel hid from the program:
   it skips a program that is already running on the same processor. Where the
   kernel does not say how many, it is `null`.
@@ -290,8 +290,8 @@ detail unreadable: ...` without a copy channel).
 - Identity: each successful map is assigned a fresh opaque
   generation, so same numeric address reuse yields distinct
   generations. An unmap pairs to its map only on a nonzero
-  generation; missed or unassigned identities never pair and
-  are counted explicitly. A recording has null in place of 0.
+  generation; a missed or unassigned one never pairs and is
+  counted explicitly. A recording has null in place of 0.
 - Copy and sync identity: the lifecycle and copy objects share
   four maps (`mv_gen_table`, `mv_gen_next`, `mv_premap`,
   `mv_unmapping`). The loader pins one instance of each in a

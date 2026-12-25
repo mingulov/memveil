@@ -116,7 +116,7 @@ def _made_up(sessions, events):
         {"device_id": "d-callers", "function": "virtblk_add_req",
          "module": "virtio_blk", "reason": "named", "attempts": "7",
          "bytes": "43960"},
-        {"device_id": None, "function": "unknown", "module": None,
+        {"device_id": None, "function": None, "module": None,
          "reason": "stack-not-kept", "attempts": "2", "bytes": "90"}]}
     unread = copy.deepcopy(session)
     unread["bounce_callers"]["missed_calls"] = None

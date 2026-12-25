@@ -90,10 +90,10 @@ def _calls(sizes=SIZES, calls=("map", "unmap"), ways=WAYS):
     """What the program records of the dma_map and dma_unmap calls."""
     out = []
     for size, way in zip(sizes, ways):
-        why = {} if size else {"length_bytes_reason": "scatter-list-too-long"}
+        why = {} if size else {"bytes_reason": "scatter-list-too-long"}
         out += [_event("exposure_fact", "dma-paths:operations", kind="dma-operation",
                        direction="%s-%s-unknown" % (call, way),
-                       length_bytes=size, **why) for call in calls]
+                       bytes=size, **why) for call in calls]
     for size in SIZES:
         why = {} if size else {"mapped_bytes_reason": "scatter-list-too-long"}
         out += [_event("map_result", "fexit:dma_map_page_attrs",
@@ -260,7 +260,7 @@ def _edge_events():
                    mapped_bytes=None if result else size),
             _event("exposure_fact", "dma-paths:operations", kind="dma-operation",
                    direction="map-to-device-bounced", native_result=result,
-                   length_bytes=size),
+                   bytes=size),
             _event("unmap", ends[0])]
     return out + [_event("unmap", ends[1])]
 
@@ -334,9 +334,8 @@ mv-oracle: script complete ops=2
 """
 
 
-def _kept_session(opened, loss):
-    return json.dumps({"stop": {"open_mappings": opened},
-                       "quality": {"detail": {"loss_count": loss}},
+def _kept_session(loss):
+    return json.dumps({"quality": {"detail": {"loss_count": loss}},
                        "capture": WINDOW})
 
 
@@ -556,7 +555,7 @@ def run(tmp_path):
         "kept.in-time": "True\n",
         "kept.dmesg": KEPT,
         "kept-events.ndjson": _lines(_kept_events()),
-        "kept-session.json": _kept_session("1", "0"),
+        "kept-session.json": _kept_session("0"),
         "kept.json": json.dumps({"metrics": [
             _row("copy_original_to_bounce_bytes", "9216"),
             # The last one from microsecond 9 to 100, the others 2 each.
@@ -1129,19 +1128,6 @@ def test_a_short_copy_shown_with_the_size_asked_for_fails(run, right, asked):
 def test_each_record_around_the_kept_mapping_is_needed(run, gone):
     fails = _kept(run, lambda events: events.pop(gone))
     assert fails and all(f[0].startswith("kept, ") for f in fails)
-
-
-def test_a_wrong_number_of_open_mappings_fails(run):
-    path = run / "kept-session.json"
-    path.write_text(_kept_session("0", "0"))
-    assert _one(run) == ("kept, open mappings of the session", "1", "0")
-    path.write_text(_kept_session(None, "0"))
-    assert _one(run) == ("kept, open mappings of the session", "1", None)
-    # Records can be missing: null is right, and a number is not.
-    path.write_text(_kept_session("1", None))
-    assert _one(run) == ("kept, open mappings of the session", None, "1")
-    path.write_text(_kept_session(None, None))
-    assert nc.check(run) == []
 
 
 def test_a_module_that_made_no_short_copy_is_no_check(run):

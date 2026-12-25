@@ -30,20 +30,27 @@ Formats:
   `channel` of a gap, `uncertainty` of an interval, and `capability`, `phase`,
   `subject_id` and `address_namespace` of a coverage row: they follow from its
   `source_id`. The last two leave the report too. `product.version` is the number alone.
-- `wire_generation` and `wire_identity` of a mapping are `generation` and `identity`.
+- `wire_generation` of a mapping is `generation`, and `wire_identity` is gone.
   A mapping without a generation has null, never 0, and the reader refuses a mapping
   ID that names another generation.
 - The reader refuses what the recorder never writes: a null device filter, `matched`
   beside a device, a quality channel without `evidence_refs`, a pool peak that is null,
-  0 or below the use, `stop.open_mappings` with lost or no records of mappings, and
-  `no-length` for a fact that has a length.
+  0 or below the use, and `no-length` for a fact that has a length.
 - In `exposure.sharing` the entry of a call and a function that are not known are null
   (they were `0` and `unknown`), and each range has a `sharer` (it could be null).
   `observations.scope` of a report is gone: it had one value.
 - Facts have no `offset`. The numbers of a DMA call or a queue have their own keys:
   `entries`, `device_index`, `queue_index`, `queue_size` and `uses`.
-- A fact without a known length has `length_bytes: null` and one of five reasons.
-  `stop.open_mappings` is null when it is not known.
+- The length of a fact and of a sync request is `bytes`, like that of a copy. A fact
+  without a known length has `bytes: null` and one of five reasons in `bytes_reason`.
+  Its `generation` is there only with an `object_token`.
+- Each thing is said once: no `stop.open_mappings` (the report counts them), no `scope`
+  of a baseline sample, no `commitment` in the integrity of a report. The JSON of
+  `activity` has no `commitment_verified` and no `finalized`, an assessment no
+  `commitment` and no `provenance`. A function that is not known is null everywhere.
+- The reader refuses a session that does not agree with itself: a capability of a source
+  that did not run, a `platform_cell` that is not the guest type, and an object whose
+  class its source cannot have.
 - All times end in `_ns`. A lifetime call without a seen entry has `start_ns: null`.
 - A mapping scan that could not run says `visited: 0`; it was 4.
 - A session has its time of day, its sources, the duration that was set and always

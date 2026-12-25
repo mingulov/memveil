@@ -555,7 +555,7 @@ mod tests {
         ev.sync.operation_id = op.to_string();
         ev.sync.has_mapping_id = true;
         ev.sync.mapping_id = mapping.to_string();
-        ev.sync.length = 1024;
+        ev.sync.bytes = 1024;
         ev
     }
 

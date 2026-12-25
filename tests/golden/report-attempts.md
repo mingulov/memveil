@@ -7,7 +7,7 @@
 - synthetic: yes
 - recorded  2026-12-25 04:10:00 UTC by memveil 0.1.0
 - engine: memveil-0.7.0-dev
-- integrity: verified (verified bytes=954, events=3); literal capture bytes match SHA-256; no authenticity claim; commitment=verified
+- integrity: verified (verified bytes=954, events=3); literal capture bytes match SHA-256; no authenticity claim
 - verdict: partial_unknown_loss (loss not known, 3 delivered)
 - window: [1000000000,4000000000)
 - duration: 3.000000000 s (3000000000 ns)

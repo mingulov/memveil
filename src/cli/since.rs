@@ -33,9 +33,6 @@ pub(crate) fn load(dir: &OsStr) -> Result<Loaded, String> {
     if !whole || !reader.integrity_verified {
         return Err("the recording is not finished".into());
     }
-    if !reader.commitment_verified {
-        return Err("the recording has no verified metadata seal".into());
-    }
     Ok((std::mem::take(&mut reader.session), pool.bytes()))
 }
 

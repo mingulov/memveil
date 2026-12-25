@@ -5,9 +5,9 @@
 //! missing module fails the build, by design).
 
 use memveil::capture::direct_map::{
-    ClassCounts, SweepPlan, TRAVERSAL_CLASSES, TRAVERSAL_MAX_SLOTS, TRAVERSAL_SCOPE,
-    TRAVERSAL_SOURCE_ID, TRAVERSAL_UNIT, TraversalBackend, TraversalGap, TraversalOutcome,
-    build_traversal_coverage, build_traversal_sample, plan_traversal, reconcile_traversals,
+    ClassCounts, SweepPlan, TRAVERSAL_CLASSES, TRAVERSAL_MAX_SLOTS, TRAVERSAL_SOURCE_ID,
+    TRAVERSAL_UNIT, TraversalBackend, TraversalGap, TraversalOutcome, build_traversal_coverage,
+    build_traversal_sample, plan_traversal, reconcile_traversals,
 };
 
 fn counts(v4k: u64, v2m: u64, v1g: u64, unmapped: u64, enc: u64) -> ClassCounts {
@@ -40,7 +40,6 @@ fn wire_ids_match_catalog_reservation() {
     // direct-map traversal producer; the implementer does not
     // re-choose them. Distinct from the pool sweep source.
     assert_eq!(TRAVERSAL_SOURCE_ID, "census.direct-map");
-    assert_eq!(TRAVERSAL_SCOPE, "guest-view");
     assert_eq!(TRAVERSAL_UNIT, "count");
     assert_eq!(
         TRAVERSAL_CLASSES,
@@ -414,7 +413,6 @@ fn report_pair_exposure() -> memveil::model::session::SessionExposure {
     baseline_sample.source_id = "census.direct-map".to_string();
     baseline_sample.start_ns = 1_000;
     baseline_sample.end_ns = 2_000;
-    baseline_sample.scope = "guest-view".to_string();
     baseline_sample.counts = vec![
         ("direct-4k-slots".to_string(), 100),
         ("direct-2m-leaves".to_string(), 10),
@@ -435,24 +433,6 @@ fn report_pair_exposure() -> memveil::model::session::SessionExposure {
         samples: vec![baseline_sample, close_sample],
         sharing: None,
         guest_facts: None,
-    }
-}
-
-#[test]
-fn report_reconcile_refuses_scope_mismatch() {
-    // Scopes that differ are never netted: every class refuses
-    // scope-mismatch through the report entry point. Fails while
-    // no report-level reconcile exists.
-    use memveil::capture::direct_map::reconcile_report_samples;
-    let mut exposure = report_pair_exposure();
-    exposure.samples[1].scope = "other-scope".to_string();
-    let deltas =
-        reconcile_report_samples("session-1", &exposure).expect("mismatch still rows every class");
-    assert_eq!(deltas.len(), 5);
-    for delta in &deltas {
-        assert_eq!(delta.compatibility, "incompatible", "{}", delta.class_id);
-        assert_eq!(delta.reason, "scope-mismatch", "{}", delta.class_id);
-        assert_eq!(delta.delta, None, "{}", delta.class_id);
     }
 }
 

@@ -57,7 +57,6 @@ pub struct CensusDelta {
     pub uncertainty: Option<u64>,
     pub uncertainty_reason: Option<String>,
     pub unit: String,
-    pub scope: String,
     pub quality: Quality,
 }
 
@@ -75,8 +74,6 @@ pub(crate) fn is_blank(value: &str) -> bool {
 
 /// Catalog source this sweep observes.
 pub const SWEEP_SOURCE_ID: &str = "census.sharing";
-/// Deferred scan scope of sweep samples.
-pub const SWEEP_SCOPE: &str = "guest-view";
 
 /// Byte-unit census classes in sweep order.
 pub const SWEEP_BYTE_CLASSES: [&str; 4] = [
@@ -341,7 +338,6 @@ pub fn sweep_census(input: &SweepInput) -> SweepOutput {
         source_id: SWEEP_SOURCE_ID.to_string(),
         start_ns: input.window_start_ns,
         end_ns: input.window_end_ns,
-        scope: SWEEP_SCOPE.to_string(),
         counts: byte_counts,
         units: "bytes".to_string(),
         visited: SWEEP_BYTE_CLASSES.len() as u64,
@@ -359,7 +355,6 @@ pub fn sweep_census(input: &SweepInput) -> SweepOutput {
         source_id: SWEEP_SOURCE_ID.to_string(),
         start_ns: input.window_start_ns,
         end_ns: input.window_end_ns,
-        scope: SWEEP_SCOPE.to_string(),
         counts: count_counts,
         units: "count".to_string(),
         visited: SWEEP_COUNT_CLASSES.len() as u64,
