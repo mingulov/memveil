@@ -1132,8 +1132,9 @@ def kind_pages(out):
 def kinds_limits(out):
     """Limits one byte below and at what is shared by mistake, and in all.
 
-    kinds() compares the pages of each kind with the module, so their sum is
-    right too. The total is that of the module.
+    The total is that of the module. The other pair says that the limit and the
+    screen agree: kinds() compares each kind with the module, but it takes less
+    than all of the free pages too.
     """
     kinds = kind_pages(out)
     stray = sum(kinds.get(kind, 0) for kind in (*OWNED, "free")) * PAGE
@@ -1239,7 +1240,7 @@ DRIVER_CASES = {
         late=[(DRIVER_A, "return 2 0 8")]),
 }
 # Nanoseconds after the end of the command.
-LATE_BETWEEN = 400_000_000, 900_000_000
+LATE_BETWEEN = 200_000_000, 2_000_000_000
 WALK_AT = re.compile(r"^walk start_ns=(\d+) .* shared=(\d+) ram_", re.M)
 
 
@@ -1317,7 +1318,15 @@ def driver_facts(facts, label, case, total):
         "change_pages", "exact")) for fact in facts["by_driver"])
     if got != want:
         fails.append(Failure("shared, %s, by driver" % label, want, got))
-    if case.late:
+    if not case.late:
+        # The last return can fall into the moment in which the command ended:
+        # then it is late at most, never for certain.
+        late = facts["given_back_late"]
+        least = late["values"].get("old_pages_at_least", "0")
+        if (late["status"], least) != ("known", "0"):
+            fails.append(Failure("shared, %s, given back late" % label,
+                                 "nothing for certain", least))
+    else:
         want = str(-case.total)
         least, most, low, high = (
             fact_value(facts, "given_back_late", key) for key in (

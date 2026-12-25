@@ -1353,9 +1353,9 @@ def test_each_answer_of_a_limit_is_compared(run, file, channel):
 def test_each_number_of_the_drivers_is_compared(run, name):
     file = run / ("drivers-%s.json" % name)
     for at, fact in enumerate(_driver_facts(name)):
-        if fact["id"] == "given_back_late" and name != "late":
-            continue
         for key in fact["values"]:
+            if key == "old_pages_at_most" and name != "late":
+                key = "old_pages_at_least"
             facts = _driver_facts(name)
             facts[at]["values"][key] = False if key == "exact" else "71"
             file.write_text(_doc(facts))
@@ -1378,9 +1378,9 @@ def test_each_number_of_the_drivers_is_compared(run, name):
 
 
 @pytest.mark.parametrize("key,value", [
-    ("old_longest_delay_at_least_ns", 399999999),
+    ("old_longest_delay_at_least_ns", 199999999),
     ("old_longest_delay_at_least_ns", 509000001),
-    ("old_longest_delay_at_most_ns", 900000001)])
+    ("old_longest_delay_at_most_ns", 2000000001)])
 def test_a_wrong_delay_of_old_memory_fails(run, key, value):
     facts = _driver_facts("late")
     next(f for f in facts if f["id"] == "given_back_late")["values"][

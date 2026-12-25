@@ -73,7 +73,7 @@ DRIVERS = numbers_check.DRIVERS
 # counted; a busy machine is slow. A program that hangs is ended at the
 # second limit, so that it fails; at the third nobody could judge it.
 WINDOW = {True: 15, False: 60}
-# The guest half takes 3 minutes with KVM and about 21 without.
+# The guest half takes 3 minutes with KVM; without it perhaps 21.
 PROGRAM_LIMIT = {True: 300, False: 1500}
 BOOT_TIMEOUT = {True: 360, False: 1600}
 VERSION_TEXT = re.compile(r'^CONFIG_CC_VERSION_TEXT="\S*?(gcc-\d+) ', re.M)
