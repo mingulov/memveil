@@ -692,10 +692,11 @@ fn check_tracepoint(reader: &EvidenceReader, site: &str) -> Result<OffsetProbe, 
     };
     let path = file("format");
     let raw = read_evidence(reader, &path, MAX_FORMAT_BYTES)
-        .map_err(|e| failed(format!("format unreadable: {path}: {e}"), e.code))?;
+        .map_err(|e| failed(format!("format unreadable: {e}"), e.code))?;
     let probe = probe_trace_offsets(&raw);
     if !probe.ok {
-        return Err(live_refuse(format!("layout: {}", probe.message)));
+        let why = format!("layout: {}", probe.message);
+        return Err(live_refuse_code(why, "layout-missing"));
     }
     read_evidence(reader, &file("id"), MAX_FORMAT_BYTES).map_err(|e| {
         let what = match e.code {

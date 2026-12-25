@@ -80,11 +80,7 @@ impl EvidenceError {
 
 impl std::fmt::Display for EvidenceError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            f,
-            "EvidenceError(code={}, message={})",
-            self.code, self.message
-        )
+        f.write_str(&self.message)
     }
 }
 
@@ -1881,7 +1877,7 @@ mod tests {
             code: E_ABSENT,
             message: "/x: absent".to_string(),
         };
-        assert_eq!(err.to_string(), "EvidenceError(code=3, message=/x: absent)");
+        assert_eq!(err.to_string(), "/x: absent");
     }
 
     #[test]

@@ -673,9 +673,11 @@ fn the_tracepoint_needs_its_id_and_the_format_the_probe_reads() {
     kernel.put(&format!("{SITE}/format"), "name: swiotlb_bounced\n");
     let no = cannot(kernel.judge(&ATTEMPT));
     assert!(no.reason.starts_with("layout: "), "{no:?}");
+    assert_eq!(no.code, "layout-missing");
     kernel.remove(&format!("{SITE}/format"));
     let no = cannot(kernel.judge(&ATTEMPT));
-    assert!(no.reason.starts_with("format unreadable: "), "{no:?}");
+    let want = format!("format unreadable: /{SITE}/format: absent");
+    assert_eq!(no.reason, want);
     // The other sources never look at it.
     ready(kernel.judge(&COPY));
 }
