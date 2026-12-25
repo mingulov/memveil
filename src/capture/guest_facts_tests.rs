@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use super::*;
+use crate::platform::evidence::detect_environment;
 use crate::platform::{reader::open_evidence_reader, test_support::TestDir};
 
 const CPUINFO: &str = "processor\t: 0\nvendor_id\t: AuthenticAMD\ncpu family\t: 25\nmodel\t\t: 1\nflags\t\t: fpu hypervisor sev_snp\n";
@@ -44,7 +45,10 @@ impl Guest {
     }
 
     fn read(&self) -> GuestFacts {
-        let facts = read(&open_evidence_reader(self.0.as_str()).unwrap());
+        let facts = {
+            let reader = open_evidence_reader(self.0.as_str()).unwrap();
+            read(&reader, &detect_environment(&reader).guest)
+        };
         facts.validate().expect("only allowed values");
         facts
     }
@@ -257,4 +261,28 @@ fn a_module_name_that_is_not_plain_is_not_kept() {
     assert_eq!(guest.read().modules, ["unknown"]);
     guest.put("proc/modules", "short line\n");
     assert!(guest.read().modules.is_empty());
+}
+
+#[test]
+fn the_vmpl_is_named_only_on_a_guest_that_is_surely_snp() {
+    const LEVEL: &str = "sys/devices/system/cpu/sev/vmpl";
+    let guest = Guest::new();
+    guest.put("dev/sev-guest", "");
+    // The CPU flags name the type, and no file the level.
+    assert_eq!(guest.read().vmpl, None);
+    for (text, level) in [
+        ("0\n", Some(0)),
+        ("2\n", Some(2)),
+        ("4\n", None),
+        ("", None),
+    ] {
+        guest.put(LEVEL, text);
+        assert_eq!(guest.read().vmpl, level, "{text:?}");
+    }
+    guest.put(LEVEL, "0\n");
+    guest.put("dev/tdx_guest", "");
+    assert_eq!(guest.read().vmpl, None, "two guest types");
+    let plain = Guest::new();
+    plain.put(LEVEL, "0\n");
+    assert_eq!(plain.read().vmpl, None, "no guest device");
 }

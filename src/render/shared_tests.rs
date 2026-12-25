@@ -3078,3 +3078,24 @@ fn no_text_of_a_recording_is_harmful_on_the_screen() {
     assert!(!text.contains(|c| c != '\n' && is_harmful(c)), "{text:?}");
     assert!(!json.trim_end().contains(is_harmful), "{json:?}");
 }
+
+#[test]
+fn the_first_line_names_the_vmpl_when_it_is_known() {
+    let with = |level| {
+        edited(snp(), |s| {
+            s.exposure.guest_facts.as_mut().unwrap().vmpl = level;
+        })
+    };
+    let known = show(&with(Some(2)));
+    let first = text(&known);
+    assert!(first.contains("\nAMD SEV-SNP, VMPL 2, kernel 7.0.0-1021-aws\n"));
+    assert!(json(&known).contains(r#""vmpl":"2""#));
+    let mut unread = with(None);
+    unread.1.exposure.guest_facts = None;
+    unread.0.exposure.guest_facts = None;
+    for pair in [with(None), unread, ordinary()] {
+        let screen = show(&pair);
+        assert!(!text(&screen).contains("VMPL"));
+        assert!(json(&screen).contains(r#""vmpl":null"#));
+    }
+}

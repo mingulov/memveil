@@ -577,7 +577,7 @@ fn guest_seen(reader: &EvidenceReader, env: &EnvironmentEvidence) -> Session {
         evidence: stated_isolation_item(&env.guest).into_iter().collect(),
         ..Session::default()
     };
-    seen.exposure.guest_facts = Some(crate::capture::guest_facts::read(reader));
+    seen.exposure.guest_facts = Some(crate::capture::guest_facts::read(reader, &env.guest));
     let cell = platform_cell_for_capability(CAP_MAPPING_INVENTORY, &env.guest, &env.hyperv);
     seen.exposure.sources.push(CoverageSource {
         platform_cell: cell.unwrap_or_default().to_string(),

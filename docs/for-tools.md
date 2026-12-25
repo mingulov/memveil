@@ -60,6 +60,10 @@ jq -r '.facts.disk[] | [.values.device, .reason] | @tsv' shared.json
 A number with `"lower_bound":true` beside it is what is certain; the true one can be
 higher.
 
+`guest` has the `type` of the guest as a code, when it is known, and beside it `vmpl`, the
+privilege level of an AMD SEV-SNP guest, `"0"` to `"3"`. It is null when the kernel does not
+show it, and on every other guest.
+
 Three facts say what this recording changed:
 
 - `shared_at_start` is the total when the recording started: `shared_pages` and

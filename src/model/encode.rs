@@ -995,6 +995,11 @@ fn put_guest_facts(buf: &mut Vec<u8>, facts: &GuestFacts) -> Result<(), EncodeEr
     buf.push(b',');
     put_key(buf, "crash_dump")?;
     put_opt_str(buf, !facts.crash_dump.is_empty(), &facts.crash_dump)?;
+    if let Some(level) = facts.vmpl {
+        buf.push(b',');
+        put_key(buf, "vmpl")?;
+        put_opt_u64(buf, true, level.into());
+    }
     buf.push(b'}');
     Ok(())
 }
@@ -1765,13 +1770,14 @@ mod tests {
         }
         s.exposure.guest_facts = Some(GuestFacts::example());
         let sealed = canonical_commitment(&s).unwrap();
-        let edits: [fn(&mut GuestFacts); 6] = [
+        let edits: [fn(&mut GuestFacts); 7] = [
             |f| f.cpu_family = "GenuineIntel-6".into(),
             |f| f.hypervisor = "hyper-v".into(),
             |f| f.ram_class_gib = 8,
             |f| f.options[0].1 = "force".into(),
             |f| f.modules.truncate(1),
             |f| f.device_types.clear(),
+            |f| f.vmpl = Some(0),
         ];
         for edit in edits {
             let mut other = s.clone();

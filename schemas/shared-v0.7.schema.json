@@ -292,6 +292,11 @@
               "const": true,
               "description": "The number is what is certain; the true one can be higher."
             },
+            "vmpl": {
+              "type": ["string", "null"],
+              "pattern": "^[0-3]$",
+              "description": "Privilege level of an AMD SEV-SNP guest, beside `type`. Null when it is not known, and on every other guest."
+            },
             "tested": {
               "type": "boolean"
             },
@@ -386,6 +391,7 @@
           },
           "additionalProperties": {
             "type": [
+              "null",
               "string",
               "boolean"
             ]

@@ -615,6 +615,39 @@
         ]
       },
       "description": "Exposure facts need their coverage."
+    },
+    {
+      "if": {
+        "properties": {
+          "exposure": {
+            "properties": {
+              "guest_facts": {
+                "required": [
+                  "vmpl"
+                ]
+              }
+            },
+            "required": [
+              "guest_facts"
+            ]
+          }
+        },
+        "required": [
+          "exposure"
+        ]
+      },
+      "then": {
+        "properties": {
+          "environment": {
+            "properties": {
+              "mode": {
+                "const": "sev-snp"
+              }
+            }
+          }
+        }
+      },
+      "description": "Only an AMD SEV-SNP guest has a VMPL."
     }
   ],
   "$defs": {
@@ -1550,6 +1583,15 @@
             null
           ],
           "description": "Whether a kernel is loaded that writes the memory out after a crash."
+        },
+        "vmpl": {
+          "enum": [
+            "0",
+            "1",
+            "2",
+            "3"
+          ],
+          "description": "Privilege level of an AMD SEV-SNP guest, as its kernel shows it. Absent when it is not known, and on every other guest."
         }
       }
     },

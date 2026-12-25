@@ -7,6 +7,7 @@ use crate::model::fingerprint::{
     plain_console, plain_family, plain_option,
 };
 use crate::model::sharing::{UNKNOWN, plain_module};
+use crate::platform::evidence::{GuestInfo, vmpl};
 use crate::platform::reader::{
     E_ABSENT, EvidenceReader, cpuid, list_preflight_dir, preflight_device_segment, read_evidence,
     read_first_cpu,
@@ -93,7 +94,7 @@ fn read_text(reader: &EvidenceReader, path: &str, cap: usize) -> Option<String> 
 }
 
 /// Everything that could be read; the rest stays empty.
-pub(crate) fn read(reader: &EvidenceReader) -> GuestFacts {
+pub(crate) fn read(reader: &EvidenceReader, guest: &GuestInfo) -> GuestFacts {
     let cpuinfo = read_first_cpu(reader)
         .ok()
         .and_then(|bytes| String::from_utf8(bytes).ok())
@@ -109,6 +110,7 @@ pub(crate) fn read(reader: &EvidenceReader) -> GuestFacts {
         device_types: device_types(reader).unwrap_or_default(),
         consoles: consoles(reader),
         crash_dump: crash_dump(reader).unwrap_or_default().into(),
+        vmpl: vmpl(reader, guest),
     }
 }
 

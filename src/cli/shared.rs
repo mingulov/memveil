@@ -1216,7 +1216,7 @@ mod tests {
     fn root_line(reader: &EvidenceReader) -> Option<String> {
         let env = detect_environment(reader);
         let mut session = known(&env_mode_for(&env.guest), &detection_for(&env.guest));
-        session.exposure.guest_facts = Some(crate::capture::guest_facts::read(reader));
+        session.exposure.guest_facts = Some(crate::capture::guest_facts::read(reader, &env.guest));
         session.evidence = stated_isolation_item(&env.guest).into_iter().collect();
         for cap in ["mapping-inventory", "exposure-context"] {
             let cell = platform_cell_for_capability(cap, &env.guest, &env.hyperv);

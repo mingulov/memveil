@@ -88,7 +88,8 @@ WRITTEN = {
             'cpu_family': ANY, 'hypervisor': ANY, 'ram_class_gib': ANY,
             'options': dict.fromkeys(('swiotlb', 'mem_encrypt', 'iommu',
                                       'kexec_load_disabled'), ANY),
-            'modules': ANY, 'device_types': ANY, 'consoles': ANY, 'crash_dump': ANY}},
+            'modules': ANY, 'device_types': ANY, 'consoles': ANY, 'crash_dump': ANY,
+            'vmpl': ANY}},
 }
 
 

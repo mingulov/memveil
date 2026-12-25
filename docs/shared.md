@@ -66,6 +66,9 @@ DEVICE MEMORY         8 ranges listed, outside RAM and not in the total
 No line is wider than 78 columns, so that a serial console can show it; only paths
 and commands can be longer. A script reads `--format json`, not this text.
 
+The second line names the type of the guest and its kernel, and on an AMD SEV-SNP guest its
+VMPL (privilege level), when the kernel shows it: `AMD SEV-SNP, VMPL 0, kernel ...`.
+
 | Line | Says | Does not say |
 |---|---|---|
 | `SHARED AT THE END` | Memory that the guest's own page tables show without the encryption mark, when the recording ended. | Who shared it, or whether the host read it. [Some shared memory can be missing](#what-it-cannot-show). |

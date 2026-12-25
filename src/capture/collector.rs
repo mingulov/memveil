@@ -5475,7 +5475,7 @@ impl Collector {
     fn read_guest_facts(&mut self) {
         let root = self.cfg.guest_facts_root.as_deref();
         let reader = root.and_then(|root| open_evidence_reader(root).ok());
-        self.guest_facts = reader.map(|reader| super::guest_facts::read(&reader));
+        self.guest_facts = reader.map(|reader| super::guest_facts::read(&reader, &self.cfg.guest));
     }
 
     fn run_mapping_scan<C: ClockSource>(&mut self, clock: &mut C) {
