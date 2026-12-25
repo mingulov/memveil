@@ -99,7 +99,7 @@ fn check_trial(trial: &Path) -> Result<(), Refusal> {
     }
     if made.mode() & 0o077 != 0 {
         return refuse(
-            "the file system of the output cannot keep a recording private, as FAT and exFAT",
+            "the file system of the output cannot keep a recording private (FAT and exFAT cannot)",
             "output-not-private",
             ELSEWHERE,
         );

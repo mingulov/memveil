@@ -3587,10 +3587,10 @@ impl Collector {
 impl Collector {
     /// Snapshot committed metadata without claiming terminal settlement.
     fn checkpoint<W: WriterSource>(&mut self, writer: &mut W, now: u64) -> String {
-        // After 1, 2, 4 and 8 s, then every 10 s: a short recording that is
-        // killed has something to recover too.
+        // Each time after twice as long, from 0.2 to 10 s: a short recording
+        // that is killed has something to recover too.
         let age = now.saturating_sub(self.ready_ns);
-        self.checkpoint_next_ns = now.saturating_add(age.clamp(1_000_000_000, 10_000_000_000));
+        self.checkpoint_next_ns = now.saturating_add(age.clamp(200_000_000, 10_000_000_000));
         if self.checkpoint_generation == u64::MAX {
             self.checkpoint_failures = sat_add_u64(self.checkpoint_failures, 1).0;
             return "checkpoint generation exhausted".to_string();
@@ -5274,7 +5274,7 @@ impl Collector {
                 &mut health.copy_attribution,
                 &mut health.sync_attribution,
             ] {
-                class.status = "unknown".to_string();
+                class.status = "partial".to_string();
                 class.has_loss_count = false;
                 class.loss_count = 0;
                 class.reason = "collected records could not be written".to_string();
@@ -13132,7 +13132,7 @@ mod tests {
         let record = |seq| attempt_payload(seq, 1_000_000 + seq, 64, "dev");
         let bytes = count * 64;
         let opts = RunOpts {
-            channels: 1,
+            channels: if pool { 3 } else { 1 },
             blocks: Some(quiet),
             pool,
             timeouts: 200,
@@ -13195,6 +13195,8 @@ mod tests {
                  what was recorded before is saved"
             );
             assert!(c.session.contains("No space left on device"));
+            let read = parse_session(c.session.as_bytes()).expect("the reader takes it");
+            assert_ne!(read.q_correlation.status, "complete_for_scope");
             let stored = c.events.matches("bounce_attempt").count();
             assert_eq!(stored > 0, fail_from == 3 && !pool);
             let lost = c.session.split("write_failed=(").nth(1).expect("the loss");

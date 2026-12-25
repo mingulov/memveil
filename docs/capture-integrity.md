@@ -151,10 +151,12 @@ before the integrity quality overlay, preserving independent channel facts.
 ## Checkpoint publication and locking
 
 Before readiness, durably publish a zero-or-more-event checkpoint. Publish
-another after 1, 2, 4 and 8 seconds and then every 10 seconds of a progressing poll loop. Records reach the file in
+another after 0.2 seconds, then each time after twice as long, and from 10 seconds
+on every 10 seconds of a progressing poll loop. Records reach the file in
 blocks: at 64 KiB, or 100 ms after the first one. So the file of a killed recorder
 lacks at most its last 100 ms, and what a recovery reads ends at the last checkpoint.
-A block that cannot be written is lost as a whole, and its records are counted. A checkpoint is a
+A block that cannot be written is lost as a whole, and its records are counted.
+A checkpoint is a
 session-shaped snapshot with
 `end_reason="in_progress"`, prefix integrity, a monotonic checkpoint
 generation and partial quality. It does not claim a closed measurement
@@ -170,8 +172,8 @@ directory that is still being written.
 Commit order is append events, sync the prefix, write and sync a private
 temporary checkpoint, atomically rename it, and sync its containing
 directory. A file system that cannot exchange two names, such as NFS, gets a
-plain rename: the old checkpoint is then gone when the new one has its name. Also sync the capture directory's parent before announcing
-readiness. A failed checkpoint preserves the last durable checkpoint and
+plain rename: the old checkpoint is then gone when the new one has its name.
+Also sync the capture directory's parent before announcing readiness. A failed checkpoint preserves the last durable checkpoint and
 increments `stop.checkpoint_failures` when a later checkpoint/final session
 can persist that counter. It never upgrades quality.
 
