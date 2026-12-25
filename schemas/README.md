@@ -47,9 +47,9 @@ Conventions of the numbers in a report:
 - A quantile is the value with the rank `ceil(p*n)` among the ordered completed
   samples.
 - A quantile from a histogram has `measurement = estimated` and its notes state
-  the resolution. The lifetime histogram has 65 buckets of whole nanoseconds:
-  bucket 0 holds 0, bucket `b` from 1 to 64 holds `[2^(b-1), 2^b-1]`. The report
-  gives the upper edge of the bucket. Count, mean, minimum and maximum are exact.
+  the resolution. The lifetime histogram has 8 steps for each power of two, and one
+  for each value below 16. The report gives the upper edge of the step: never too
+  low and less than 13 % too high. Count, mean, minimum and maximum are exact.
 
 ## Source, environment and quality
 

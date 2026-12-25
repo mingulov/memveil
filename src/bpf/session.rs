@@ -9,7 +9,9 @@
 
 use super::attach::{AttachKind, AttachSpec, attempt_specs, copy_specs, lifecycle_specs};
 use super::kernel_types;
-use super::maps::{BPF_MAP_TYPE_RINGBUF, MapGeometry, MapSpec, check_maps_loaded};
+use super::maps::{
+    BPF_MAP_TYPE_RINGBUF, MAPPING_ROOM, MAPPING_TABLE, MapGeometry, MapSpec, check_maps_loaded,
+};
 use super::offsets::{encode_copy_offsets, validate_copy_offsets};
 use super::poll::{Frame, Stats, decode_frame, open_consumer};
 use crate::capture::loadcheck::{
@@ -44,11 +46,11 @@ const MAP_COPY_OFFS: &str = "mv_copy_offs";
 const MAP_GATE: &str = "mv_gate";
 /// Copy fallback map name.
 const MAP_COPY_FB: &str = "mv_copy_fb";
+/// The same of the mapping probes, and the mappings without an id.
+const MAP_MAP_FB: &str = "mv_map_fb";
 
 /// Counter map keys.
 const COUNT_KEYS: u32 = 6;
-/// Fallback counter keys below the armed slot.
-const FB_KEYS: u32 = 3;
 /// Fallback armed slot: exactly 1 arms the exit.
 const FB_ARMED_KEY: u32 = 3;
 
@@ -617,6 +619,7 @@ pub struct Session {
     delivered: u64,
     malformed: u64,
     closed: bool,
+    mapping_room: u32,
     pin_dir: Option<std::path::PathBuf>,
 }
 
@@ -659,6 +662,7 @@ impl Session {
             malformed: 0,
             closed: false,
             pin_dir: None,
+            mapping_room: *MAPPING_ROOM.start(),
         })
     }
 
@@ -667,6 +671,12 @@ impl Session {
     /// map private to this object.
     pub fn set_shared_pins(&mut self, dir: Option<std::path::PathBuf>) {
         self.pin_dir = dir;
+    }
+
+    /// How many open mappings the probes can remember; the same number for
+    /// both objects that share the table.
+    pub fn set_mapping_room(&mut self, mappings: u32) {
+        self.mapping_room = mappings;
     }
 
     /// True once [`Session::load`] succeeded.
@@ -709,6 +719,7 @@ impl Session {
         }
         let mut loader = EbpfLoader::new();
         loader.btf(pre.btf.as_ref());
+        loader.map_max_entries(MAPPING_TABLE, self.mapping_room);
         if let Some(dir) = &self.pin_dir {
             for name in SHARED_IDENTITY_MAPS {
                 loader.map_pin_path(name, dir.join(name));
@@ -1130,10 +1141,14 @@ impl Session {
         self.map_write(MAP_GATE, 0, &u64::from(open).to_le_bytes())
     }
 
-    /// Write the copy fallback armed slot; exactly 1 arms the exit.
+    /// Exactly 1 arms the program that records what the first one missed.
     pub fn set_copy_armed(&mut self, armed: bool) -> Result<(), SessionError> {
-        let value = if armed { 1u64 } else { 0u64 };
-        self.map_write(MAP_COPY_FB, FB_ARMED_KEY, &value.to_le_bytes())
+        self.map_write(MAP_COPY_FB, FB_ARMED_KEY, &u64::from(armed).to_le_bytes())
+    }
+
+    /// The same for the mapping probes.
+    pub fn set_map_armed(&mut self, armed: bool) -> Result<(), SessionError> {
+        self.map_write(MAP_MAP_FB, FB_ARMED_KEY, &u64::from(armed).to_le_bytes())
     }
 
     /// Read the six `mv_counts` counters in key order.
@@ -1152,14 +1167,26 @@ impl Session {
 
     /// Read the three copy fallback slots (deferred, recovered, flags).
     pub fn read_copy_fb(&self) -> Result<[u64; 3], SessionError> {
-        let mut out = [0u64; 3];
-        for (slot, key) in (0..FB_KEYS).enumerate() {
-            let bytes = self.map_read(MAP_COPY_FB, key, 8)?;
-            if bytes.len() != 8 {
-                return Err(SessionError::Map("short fallback read".to_owned()));
-            }
-            // The length check above makes this conversion infallible.
-            out[slot] = u64::from_le_bytes(bytes.try_into().expect("8 bytes"));
+        self.read_slots(MAP_COPY_FB, [0, 1, 2])
+    }
+
+    /// The same of the mapping probes, then the mappings without an id
+    /// because the table was full.
+    pub fn read_map_fb(&self) -> Result<[u64; 4], SessionError> {
+        self.read_slots(MAP_MAP_FB, [0, 1, 2, 4])
+    }
+
+    fn read_slots<const N: usize>(
+        &self,
+        map: &str,
+        keys: [u32; N],
+    ) -> Result<[u64; N], SessionError> {
+        let mut out = [0u64; N];
+        for (slot, key) in out.iter_mut().zip(keys) {
+            let bytes = self.map_read(map, key, 8)?;
+            let bytes = <[u8; 8]>::try_from(bytes)
+                .map_err(|_| SessionError::Map("short fallback read".to_owned()))?;
+            *slot = u64::from_le_bytes(bytes);
         }
         Ok(out)
     }
@@ -1677,6 +1704,7 @@ mod tests {
         assert_eq!(spec.kind, AttachKind::Tracepoint);
         for (name, kind, target) in [
             ("mv_map_result", AttachKind::FExit, "swiotlb_tbl_map_single"),
+            ("mv_map_again", AttachKind::FExit, "swiotlb_tbl_map_single"),
             ("mv_map_enter", AttachKind::FEntry, "swiotlb_map"),
             ("mv_map_outer", AttachKind::FExit, "swiotlb_map"),
             ("mv_unmap", AttachKind::FEntry, "__swiotlb_tbl_unmap_single"),

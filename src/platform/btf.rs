@@ -851,18 +851,6 @@ fn func_sig_same(a: &BtfFuncSig, b: &BtfFuncSig) -> bool {
     true
 }
 
-/// Find FUNC name in a raw BTF blob; spell types sans names.
-///
-/// The blob is a header-at-zero BTF image such as
-/// /sys/kernel/btf/vmlinux. Parameters spell at typedef
-/// level without names, each carrying its resolved INT
-/// bit width when it is a bare typedef, else zero.
-/// Duplicate FUNC entries are accepted only when every
-/// prototype spells (and widths) identically.
-pub fn read_btf_func_sig(data: &[u8], name: &str) -> BtfFuncSig {
-    BtfFunctions::new(data.to_vec()).signature(name)
-}
-
 /// Type data with a list of its functions: a kernel has 170,000 types, and
 /// one source asks for dozens of functions.
 pub struct BtfFunctions {
@@ -897,6 +885,8 @@ impl BtfFunctions {
     }
 
     /// The types of one function; no answer where two of its name differ.
+    /// Parameters are spelled at typedef level without names, each with the bit
+    /// width of its integer when it is a bare typedef, else 0.
     pub fn signature(&self, name: &str) -> BtfFuncSig {
         let mut out = BtfFuncSig::new();
         if !self.walk.ok {
@@ -1574,8 +1564,9 @@ pub fn resolve_member(
 #[cfg(test)]
 mod tests {
     use super::{
-        check_btf_health, classify_btf_message, join_split_btf, known_btf, read_btf_func_proto,
-        read_btf_func_sig, resolve_btf_enumerator, resolve_btf_member, resolve_btf_type, u32le,
+        BtfFuncSig, BtfFunctions, check_btf_health, classify_btf_message, join_split_btf,
+        known_btf, read_btf_func_proto, resolve_btf_enumerator, resolve_btf_member,
+        resolve_btf_type, u32le,
     };
     use crate::platform::test_support::repo_root;
 
@@ -1586,6 +1577,10 @@ mod tests {
 
     fn btf(name: &str) -> Vec<u8> {
         fixture(&format!("tests/fixtures/btf/{name}"))
+    }
+
+    fn read_btf_func_sig(data: &[u8], name: &str) -> BtfFuncSig {
+        BtfFunctions::new(data.to_vec()).signature(name)
     }
 
     #[test]

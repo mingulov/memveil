@@ -61,47 +61,18 @@ const MV_RING_BYTES: u32 = 33_554_432;
 #[cfg(feature = "test-ring")]
 const MV_RING_BYTES: u32 = 4096;
 
-/// Claim-table slot count (one entry per slot).
-const MV_CLAIM_SLOTS: u32 = 4096;
-/// Linear probes per frame when claiming or releasing a slot.
-const MV_CLAIM_PROBES: u32 = 8;
-
-/// `mv_copy_fb` index: entry-side deferrals (claim table full at fentry).
-const MV_CP_FB_DEFERRED: u32 = 0;
-/// `mv_copy_fb` index: exit-side recoveries (calls recorded by fexit).
-const MV_CP_FB_RECOVERED: u32 = 1;
-/// `mv_copy_fb` index: sticky fallback flag word.
-const MV_CP_FB_FLAGS: u32 = 2;
-/// `mv_copy_fb` index: fexit recovery gate (armed only at exactly 1).
-const MV_CP_FB_ARMED: u32 = 3;
-/// `mv_copy_fb` entry count.
-const MV_CP_FB_LEN: u32 = 4;
-/// Sticky bit: the deferred counter wrapped.
-const MV_CP_FB_FLAG_DEFERRED_WRAP: u64 = 1 << 0;
-/// Sticky bit: the recovered counter wrapped.
-const MV_CP_FB_FLAG_RECOVERED_WRAP: u64 = 1 << 1;
-/// Sticky bit: a call was lost to a missing trampoline frame.
-const MV_CP_FB_FLAG_FRAME_LOST: u64 = 1 << 2;
-
 // `CopyOffsets` and the `MV_COPY_OFFS_*` constants live in
 // `memveil-ebpf-common`, shared with the host installer so the
 // table layout cannot drift between the two sides.
-
-/// One claim-table entry: the owning trampoline frame plus the call id.
-#[repr(C)]
-struct MvClaim {
-    frame: u64,
-    id: u64,
-}
 
 #[map(name = "mv_counts")]
 static MV_COUNTS: Array<u64> = Array::with_max_entries(MV_CNT_LEN as u32, 0);
 
 #[map(name = "mv_claims")]
-static MV_CLAIMS: Array<MvClaim> = Array::with_max_entries(MV_CLAIM_SLOTS, 0);
+static MV_CLAIMS: Array<MvClaim> = Array::with_max_entries(CLAIM_SLOTS, 0);
 
 #[map(name = "mv_copy_fb")]
-static MV_COPY_FB: Array<u64> = Array::with_max_entries(MV_CP_FB_LEN, 0);
+static MV_COPY_FB: Array<u64> = Array::with_max_entries(FB_LEN, 0);
 
 #[map(name = "mv_copies")]
 static MV_COPIES: RingBuf = RingBuf::with_byte_size(MV_RING_BYTES, 0);
@@ -127,6 +98,7 @@ static MV_UNMAPPING: LruHashMap<GenKey, u64> = LruHashMap::with_max_entries(MV_U
 const MV_CAS_RETRIES: u32 = 8;
 
 use crate::common::{GenKey, PremapVal, MV_GEN_TABLE_ENTRIES, MV_PREMAP_ENTRIES, MV_UNMAPPING_ENTRIES};
+use crate::fallback::{self, call_id, trampoline_frame, MvClaim, CLAIM_SLOTS, FB_FLAG_FRAME_LOST, FB_LEN};
 use crate::gate::gate_open;
 
 /// True when the loader shared the mapping maps and switched attribution on.
@@ -214,44 +186,6 @@ fn submit_fail() {
     if unsafe { crate::common::count_fetch_add(slot, 1) } == u64::MAX {
         raise(MV_FLAG_SUBMIT_WRAP);
     }
-}
-
-/// Sticky fallback flag bit.
-#[inline(always)]
-fn fb_raise(bit: u64) {
-    if let Some(slot) = MV_COPY_FB.get_ptr_mut(MV_CP_FB_FLAGS) {
-        unsafe { crate::common::count_or(slot, bit) };
-    }
-}
-
-/// Deferred count; the wrapped value is never trusted.
-#[inline(always)]
-fn fb_deferred() {
-    let Some(slot) = MV_COPY_FB.get_ptr_mut(MV_CP_FB_DEFERRED) else {
-        return;
-    };
-    if unsafe { crate::common::count_fetch_add(slot, 1) } == u64::MAX {
-        fb_raise(MV_CP_FB_FLAG_DEFERRED_WRAP);
-    }
-}
-
-/// Recovered count; the wrapped value is never trusted.
-#[inline(always)]
-fn fb_recovered() {
-    let Some(slot) = MV_COPY_FB.get_ptr_mut(MV_CP_FB_RECOVERED) else {
-        return;
-    };
-    if unsafe { crate::common::count_fetch_add(slot, 1) } == u64::MAX {
-        fb_raise(MV_CP_FB_FLAG_RECOVERED_WRAP);
-    }
-}
-
-/// Armed only while userspace holds the gate at exactly 1.
-#[inline(always)]
-fn armed() -> bool {
-    MV_COPY_FB
-        .get(MV_CP_FB_ARMED)
-        .is_some_and(|slot| *slot == 1)
 }
 
 /// Read one u64 from a kernel address; `Err` on any fault.
@@ -610,94 +544,6 @@ fn lost() {
     submit_fail();
 }
 
-/// Trampoline frame address as a scalar (the verifier forbids hashing ctx):
-/// the context pointer spills to the stack and is read back as raw bytes.
-#[inline(always)]
-fn trampoline_frame(ctx: *mut c_void) -> u64 {
-    let ptr = ctx;
-    unsafe { bpf_probe_read_kernel(&raw const ptr as *const u64).unwrap_or(0) }
-}
-
-/// Call id: arguments distinguish successive calls in one frame. A plain XOR
-/// collides systematically (addresses and sizes share structure); the
-/// splitmix64 finalizer avalanches all three inputs so only birthday
-/// collisions remain.
-#[inline(always)]
-fn call_id(tlb_addr: u64, size: u64, kdir: i32) -> u64 {
-    let dir = kdir as u64;
-    let mut x = tlb_addr
-        .wrapping_add(size.wrapping_mul(0x9E37_79B9_7F4A_7C15))
-        .wrapping_add(dir.wrapping_mul(0xBF58_476D_1CE4_E5B9))
-        .wrapping_add(0x9E37_79B9_7F4A_7C15);
-    x = (x ^ (x >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-    x = (x ^ (x >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-    x ^ (x >> 31)
-}
-
-#[inline(always)]
-fn claim_index(frame: u64, i: u32) -> u32 {
-    (((frame >> 4) as u32) ^ ((frame >> 16) as u32)).wrapping_add(i)
-}
-
-/// Claims frame's slot for id; false when every probed slot is busy.
-#[inline(always)]
-fn claim(frame: u64, id: u64) -> bool {
-    // A slot holding this frame is stale: live frames are unique.
-    for i in 0..MV_CLAIM_PROBES {
-        let k = claim_index(frame, i) & (MV_CLAIM_SLOTS - 1);
-        let Some(slot) = MV_CLAIMS.get_ptr_mut(k) else {
-            return false;
-        };
-        if unsafe { (*slot).frame } == frame {
-            unsafe {
-                (*slot).id = id;
-            }
-            return true;
-        }
-    }
-    for i in 0..MV_CLAIM_PROBES {
-        let k = claim_index(frame, i) & (MV_CLAIM_SLOTS - 1);
-        let Some(slot) = MV_CLAIMS.get_ptr_mut(k) else {
-            return false;
-        };
-        if unsafe { (*slot).frame } == 0
-            && unsafe { crate::common::count_cas(&raw mut (*slot).frame, 0, frame) } == 0
-        {
-            unsafe {
-                (*slot).id = id;
-            }
-            return true;
-        }
-    }
-    false
-}
-
-/// Releases frame's slot; true when it held id (mv_bounce recorded this call).
-///
-/// The id read stays strictly before the frame clear (ordered volatile
-/// accesses, not plain ones): the clear-then-read emission order the compiler chose
-/// for plain accesses lets a concurrent claim on another CPU win the freed
-/// slot mid-release, so the release would read the replacement id, count a
-/// false recovery, and emit a duplicate copy.
-#[inline(always)]
-fn release(frame: u64, id: u64) -> bool {
-    for i in 0..MV_CLAIM_PROBES {
-        let k = claim_index(frame, i) & (MV_CLAIM_SLOTS - 1);
-        // Unreadable table: never record twice.
-        let Some(slot) = MV_CLAIMS.get_ptr_mut(k) else {
-            return true;
-        };
-        if unsafe { crate::common::slot_load(&raw const (*slot).frame) } == frame {
-            let mine = unsafe { crate::common::slot_load(&raw const (*slot).id) } == id;
-            unsafe {
-                crate::common::slot_store(&raw mut (*slot).frame, 0);
-            }
-            return mine;
-        }
-    }
-    false
-}
-
 #[fentry(function = "__swiotlb_sync_single_for_device")]
 pub fn mv_sync_device(ctx: FEntryContext) -> u32 {
     if !gate_open() {
@@ -767,7 +613,7 @@ pub fn mv_bounce(ctx: FEntryContext) -> u32 {
     // No frame: count the loss; a live exit may still record it unmatched.
     if frame == 0 {
         if open {
-            fb_raise(MV_CP_FB_FLAG_FRAME_LOST);
+            fallback::raise(&MV_COPY_FB, FB_FLAG_FRAME_LOST);
             lost();
         }
         return 0;
@@ -777,14 +623,14 @@ pub fn mv_bounce(ctx: FEntryContext) -> u32 {
     let size: u64 = ctx.arg(2);
     let kdir: i32 = ctx.arg(3);
     let pool: u64 = ctx.arg(4);
-    let claimed = claim(frame, call_id(tlb_addr, size, kdir));
+    let claimed = fallback::claim(&MV_CLAIMS, frame, call_id(tlb_addr, size, kdir));
     // Claimed all the same: the exit must not record a call from before the gate.
     if !open {
         return 0;
     }
     // Table full: count the deferral for mv_bounce_exit.
     if !claimed {
-        fb_deferred();
+        fallback::deferred(&MV_COPY_FB);
         return 0;
     }
     emit_bounce(dev, tlb_addr, size, kdir, pool)
@@ -795,7 +641,7 @@ pub fn mv_bounce(ctx: FEntryContext) -> u32 {
 pub fn mv_bounce_exit(ctx: FExitContext) -> u32 {
     // Disarmed exit stays out: its recoveries would match no entry miss.
     // Armed only after the gate is open.
-    if !armed() {
+    if !fallback::armed(&MV_COPY_FB) {
         return 0;
     }
     if unsafe { crate::common::func_arg_cnt(ctx.as_ptr()) } != MV_ARGS_BOUNCE {
@@ -812,9 +658,9 @@ pub fn mv_bounce_exit(ctx: FExitContext) -> u32 {
     let size: u64 = ctx.arg(2);
     let kdir: i32 = ctx.arg(3);
     let pool: u64 = ctx.arg(4);
-    if release(frame, call_id(tlb_addr, size, kdir)) {
+    if fallback::release(&MV_CLAIMS, frame, call_id(tlb_addr, size, kdir)) {
         return 0;
     }
-    fb_recovered();
+    fallback::recovered(&MV_COPY_FB);
     emit_bounce(dev, tlb_addr, size, kdir, pool)
 }

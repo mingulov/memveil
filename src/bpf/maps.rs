@@ -90,6 +90,8 @@ pub fn expected_maps(channel: Channel) -> Vec<MapSpec> {
                 MapSpec::named("mv_gen_next", BPF_MAP_TYPE_ARRAY, 4, 8, 1),
                 MapSpec::named("mv_lc_pending", BPF_MAP_TYPE_HASH, 32, 32, 1024),
                 MapSpec::named("mv_lc_retired", BPF_MAP_TYPE_LRU_HASH, 16, 8, 1024),
+                MapSpec::named("mv_map_claims", BPF_MAP_TYPE_ARRAY, 4, 16, 4096),
+                MapSpec::named("mv_map_fb", BPF_MAP_TYPE_ARRAY, 4, 8, 5),
             ];
             maps.extend(shared_identity_maps().into_iter().skip(2));
             maps.push(gate());
@@ -122,6 +124,17 @@ pub fn shared_identity_maps() -> Vec<MapSpec> {
     ]
 }
 
+/// The table of open mappings, shared by both objects.
+pub const MAPPING_TABLE: &str = "mv_gen_table";
+/// Its smallest and its largest size.
+pub const MAPPING_ROOM: std::ops::RangeInclusive<u32> = 32768..=1 << 20;
+
+/// Room for as many open mappings as the bounce pool has slots.
+pub fn mapping_room(pool_slots: Option<u64>) -> u32 {
+    let slots = u32::try_from(pool_slots.unwrap_or(0)).unwrap_or(u32::MAX);
+    slots.clamp(*MAPPING_ROOM.start(), *MAPPING_ROOM.end())
+}
+
 /// Size of one channel's ring.
 pub fn ring_bytes(channel: Channel) -> u32 {
     expected_maps(channel)
@@ -144,7 +157,8 @@ pub fn map_bytes(maps: &[MapSpec]) -> i64 {
 
 /// Load-time check against one expected set: every
 /// expected map present, no unexpected maps, non-ring geometry exact,
-/// ring type exact, ring capacity upper-bounded by the frozen size.
+/// ring type exact, ring capacity upper-bounded by the frozen size, the table
+/// of open mappings in its range.
 /// Returns the bare reason on refusal; callers prefix the channel.
 fn check_loaded_against(expected: &[MapSpec], actual: &[MapSpec]) -> Result<(), String> {
     for want in expected {
@@ -154,6 +168,10 @@ fn check_loaded_against(expected: &[MapSpec], actual: &[MapSpec]) -> Result<(), 
         let ring = want.map_type == BPF_MAP_TYPE_RINGBUF;
         let same = if ring {
             got.map_type == want.map_type && got.max_entries <= want.max_entries
+        } else if want.name == MAPPING_TABLE {
+            got.map_type == want.map_type
+                && MAPPING_ROOM.contains(&got.max_entries)
+                && (got.key_size, got.value_size) == (want.key_size, want.value_size)
         } else {
             got.map_type == want.map_type
                 && got.max_entries == want.max_entries

@@ -245,27 +245,22 @@ fn frozen_specs_pinned() {
     assert_eq!(attempt[0].target_a, "swiotlb");
     assert_eq!(attempt[0].target_b, "swiotlb_bounced");
     let lifecycle = lifecycle_specs();
-    let names: Vec<&str> = lifecycle.iter().map(|spec| spec.program.as_str()).collect();
+    let rows: Vec<(&str, AttachKind, &str)> = lifecycle
+        .iter()
+        .map(|spec| (spec.program.as_str(), spec.kind, spec.target_a.as_str()))
+        .collect();
     assert_eq!(
-        names,
+        rows,
         [
-            "mv_map_result",
-            "mv_map_enter",
-            "mv_map_outer",
-            "mv_unmap",
-            "mv_release"
+            // The kernel runs the one attached last first.
+            ("mv_map_again", AttachKind::FExit, "swiotlb_tbl_map_single"),
+            ("mv_map_result", AttachKind::FExit, "swiotlb_tbl_map_single"),
+            ("mv_map_enter", AttachKind::FEntry, "swiotlb_map"),
+            ("mv_map_outer", AttachKind::FExit, "swiotlb_map"),
+            ("mv_unmap", AttachKind::FEntry, "__swiotlb_tbl_unmap_single"),
+            ("mv_release", AttachKind::FEntry, "swiotlb_release_slots"),
         ]
     );
-    assert!(matches!(lifecycle[0].kind, AttachKind::FExit));
-    assert_eq!(lifecycle[0].target_a, "swiotlb_tbl_map_single");
-    assert!(matches!(lifecycle[1].kind, AttachKind::FEntry));
-    assert_eq!(lifecycle[1].target_a, "swiotlb_map");
-    assert!(matches!(lifecycle[2].kind, AttachKind::FExit));
-    assert_eq!(lifecycle[2].target_a, "swiotlb_map");
-    assert!(matches!(lifecycle[3].kind, AttachKind::FEntry));
-    assert_eq!(lifecycle[3].target_a, "__swiotlb_tbl_unmap_single");
-    assert!(matches!(lifecycle[4].kind, AttachKind::FEntry));
-    assert_eq!(lifecycle[4].target_a, "swiotlb_release_slots");
     let copy = copy_specs();
     let names: Vec<&str> = copy.iter().map(|spec| spec.program.as_str()).collect();
     assert_eq!(

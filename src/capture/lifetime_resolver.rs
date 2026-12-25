@@ -50,6 +50,8 @@ pub const LT_STATE_STEADY: &str = "steady";
 pub const LT_STATE_RESTORE_PENDING: &str = "restore-pending";
 /// Deferred object state: quarantined with a native failure.
 pub const LT_STATE_RESTORE_FAILED: &str = "restore-failed";
+/// State when no call failed, but not every call was seen.
+pub const LT_STATE_UNKNOWN: &str = "unknown";
 /// Deferred caller class: the probe captures no callers.
 pub const LT_CALLER_UNOBSERVED: &str = "unobserved";
 
@@ -289,8 +291,10 @@ pub fn resolve_lifetimes(input: &ResolverInput) -> ResolvedLifetimes {
                 _ => "unknown",
             }
         };
-        let state = if quarantined {
+        let state = if failed {
             LT_STATE_RESTORE_FAILED
+        } else if quarantined {
+            LT_STATE_UNKNOWN
         } else if status == "released" {
             LT_STATE_STEADY
         } else {

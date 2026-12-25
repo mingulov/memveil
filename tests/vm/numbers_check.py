@@ -25,10 +25,10 @@ SG_DEV = "memveil-sg-oracle"
 SIZED_ENTRIES = 2048
 TOO_LONG = "scatter-list-too-long"
 NOT_LINKED = "not linked to a device"
-# The unmaps of lists have no recorded map: these rows must stay empty.
-WITHHELD = ("live_observed_allocation_bytes", "open_mappings",
-            "peak_live_observed_allocation_bytes",
-            "oldest_open_mapping_age_ns", "allocation_byte_microseconds")
+# What is open, and for how long: a number only when no record is missing.
+OPEN_ROWS = ("live_observed_allocation_bytes", "open_mappings",
+             "peak_live_observed_allocation_bytes",
+             "oldest_open_mapping_age_ns", "allocation_byte_microseconds")
 # The program's own list of what its declared loss is made of.
 ONLY_SKIPS = re.compile(r"detail loss (\d+) \((?:\w+=\(0\) )*"
                         r"recursion_missed=\(\1\)(?: \w+=\(0\))*\)")
@@ -177,6 +177,45 @@ def event_totals(events):
         size[name] += int(event["data"].get(
             SIZE_FIELD.get(event["kind"])) or 0)
     return {name: (hits[name], size[name]) for name in hits}
+
+
+def open_rows(events, session):
+    """OPEN_ROWS as the records of the bounce slots and their times give them.
+
+    The number and size of these records are checked against the kernel's.
+    """
+    slots, now, most, spent = {}, 0, 0, 0
+    for event in events:
+        name, data = event_name(event), event["data"]
+        if name not in (BOUNCE_MAPS, "unmap events, bounce slots"):
+            continue
+        at = int(event["ts_ns"])
+        if name == BOUNCE_MAPS:
+            slots[data["mapping_id"]] = int(data["mapped_bytes"]), at
+            now += int(data["mapped_bytes"])
+            most = max(most, now)
+        else:
+            size, since = slots.pop(data["mapping_id"], (0, at))
+            now -= size
+            spent += size * ((at - since) // 1000)
+    end = int(session["capture"]["window"]["end_ns"])
+    ages = [end - since for _, since in slots.values()]
+    spent += sum(size * ((end - since) // 1000)
+                 for size, since in slots.values())
+    return dict(zip(OPEN_ROWS, (now, len(slots), most,
+                                max(ages, default=None), spent)))
+
+
+def row_failures(rows, wants, where=""):
+    """Failures of rows; None is a row that says why it has no value."""
+    out = []
+    for name, want in wants.items():
+        value, text = cell(rows, name)
+        if value != want or (want is None
+                             and not text.startswith("no value")):
+            out.append(Failure(where + name,
+                               "no value" if want is None else want, text))
+    return out
 
 
 def counter_change(events, name):
@@ -365,10 +404,9 @@ def compare(out, skipped=0):
         if value != want:
             fails.append(Failure(name, want, text))
     # Not known, or not recorded here: never a number.
-    for name in ("conversion_request_bytes", *WITHHELD):
-        value, text = cell(rows, name)
-        if value is not None or not text.startswith("no value"):
-            fails.append(Failure(name, "no value", text))
+    known = (dict.fromkeys(OPEN_ROWS) if skipped
+             else open_rows(events, session))
+    fails += row_failures(rows, {"conversion_request_bytes": None, **known})
     fails += per_device(rows, attempts)
     for m in rows:
         if "private_pool" in m["name"]:
@@ -491,7 +529,7 @@ def edges(out):
     rows = read_json(out, "edges.json")["metrics"]
     # The old mapping has an end only: no lifetime, and nothing is open.
     for name, want in (("completed_lifetime_count", slots[0]),
-                       *((name, None) for name in WITHHELD)):
+                       *((name, None) for name in OPEN_ROWS)):
         value, text = cell(rows, name)
         if value != want:
             fails.append(Failure("edges, " + name, want or "no value", text))
@@ -557,10 +595,10 @@ def kept(out):
     fails = [Failure("kept, bytes of " + name, sorted(want[name]),
                      sorted(got[name]))
              for name in want if sorted(want[name]) != sorted(got[name])]
-    kept = read_json(out, "kept-session.json")
-    said = kept["stop"]["open_mappings"]
+    session = read_json(out, "kept-session.json")
+    said = session["stop"]["open_mappings"]
     # Null, never a wrong number, when records can be missing.
-    known = kept["quality"]["detail"]["loss_count"] == "0"
+    known = session["quality"]["detail"]["loss_count"] == "0"
     if said != ("1" if known else None):
         fails.append(Failure("kept, open mappings of the session",
                              "1" if known else None, said))
@@ -569,13 +607,7 @@ def kept(out):
     if value != sum(want["copies to the device"]):
         fails.append(Failure("kept, copy_original_to_bounce_bytes",
                              sum(want["copies to the device"]), text))
-    # A probe can miss an unmap without a count, so the report gives no
-    # number of what is open.
-    for name in WITHHELD:
-        value, text = cell(rows, name)
-        if value is not None or not text.startswith("no value"):
-            fails.append(Failure("kept, " + name, "no value", text))
-    return fails
+    return fails + row_failures(rows, open_rows(events, session), "kept, ")
 
 
 # Bytes of one slot of the bounce buffer.
@@ -694,6 +726,39 @@ def queues(out):
 
 # How each recording of measure_cycles must end.
 CYCLE_ENDS = {"stop": "0", "kill": "-9", "early": "0", "full": "1"}
+
+
+def busy(out):
+    """Failures of a recording while six programs read a disk.
+
+    What the kernel skipped for both programs of a mapping is lost; the
+    recording must know how many, and have the rest.
+    """
+    for step in ("busy.log", "busy.json"):
+        code = read(out, step + ".exit").strip()
+        if code != "0":
+            raise Missing("busy", "exit 0 of " + step, code)
+    if read(out, "busy.readers").strip() != "0":
+        raise Missing("busy", "six readers without an error", "an error")
+    each = histogram(out, "busy").values()
+    hits, size = sum(n for n, _ in each), sum(n for _, n in each)
+    noted = {e["source"]: e["interpretation"] for e in read_json(
+        out, "busy-session.json")["environment"]["evidence"]}
+    skipped, again, saved = (int(noted["lifecycle." + name]) for name in (
+        "mv_map_result_misses", "deferred", "recovered"))
+    lost = skipped + again - saved
+    rows = read_json(out, "busy.json")["metrics"]
+    fails = row_failures(rows, {
+        "bounce_attempts": hits, "requested_bounce_bytes": size,
+        "counter_bounce_attempts": hits,
+        "successful_allocations": hits - lost,
+        "failed_allocations": None if lost else 0}, "busy, ")
+    if not 0 <= lost <= hits // 100:
+        fails.append(Failure("busy, lost mappings", "at most 1 in 100",
+                             "%d of %d" % (lost, hits)))
+    if not lost:
+        fails += row_failures(rows, {"mapped_bytes_total": size}, "busy, ")
+    return fails
 
 
 def cycles(out):
@@ -1139,7 +1204,7 @@ def held(calls, ranges, value):
 
 
 # All but the first recording, which alone may be worth another run.
-PARTS = (overload, edges, kept, watched, queues, ends, cycles, sharing,
+PARTS = (overload, edges, kept, watched, queues, busy, ends, cycles, sharing,
          kinds, as_tdx, refused)
 
 

@@ -20,7 +20,7 @@ use aya::{Btf, EbpfLoader};
 use aya_obj::{Object, ProgramSection};
 use memveil::bpf::attach::{AttachKind, AttachSpec};
 use memveil::bpf::module::{self, ModulePrograms};
-use memveil::platform::btf::read_btf_func_sig;
+use memveil::platform::btf::BtfFunctions;
 use memveil::platform::hooks::{ATTEMPT, COPY, DMA, LIFECYCLE, LIFETIMES};
 use memveil::platform::live_types::frozen_sig_matches;
 use memveil::platform::runtime::object;
@@ -193,7 +193,7 @@ fn declared_differently(btf: &[u8], function: &str) -> bool {
     else {
         return false;
     };
-    let live = read_btf_func_sig(btf, function);
+    let live = BtfFunctions::new(btf.to_vec()).signature(function);
     live.ok
         && !hook
             .first()

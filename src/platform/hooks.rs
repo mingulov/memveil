@@ -389,6 +389,8 @@ pub static ATTEMPT: Source = Source {
 pub static LIFECYCLE: Source = Source {
     capability: CAP_MAPPING_LIFECYCLE,
     hooks: &[
+        // The kernel runs the one that was attached last first.
+        exit("mv_map_again", &SWIOTLB_TBL_MAP_SINGLE),
         exit("mv_map_result", &SWIOTLB_TBL_MAP_SINGLE),
         entry("mv_map_enter", &SWIOTLB_MAP),
         exit("mv_map_outer", &SWIOTLB_MAP),

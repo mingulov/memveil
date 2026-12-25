@@ -11,10 +11,11 @@ silently evicted, and no refusal corrupts unrelated state.
 |---|---|---|
 | Ring reservation (live) | 8 MiB attempt, 32 MiB lifecycle and copy | submit fails count in `submit_fail`; detail degrades, counters survive |
 | Native staging (live) | loader bound | malformed counts |
-| Probe recursion (live) | kernel | runs the kernel skips while a probe already runs on that CPU count in `recursion_missed` (other programs summed net of unmap plus misses(`mv_bounce`) + deferred - recovered for copies; exit-only misses never lose); detail degrades; unreadable or contradictory makes detail loss unknown |
+| Probe recursion (live) | kernel | runs the kernel skips while a probe already runs on that CPU count in `recursion_missed` (mappings and copies each have a second program: misses + deferred - recovered; the sync programs have none); detail degrades; unreadable or contradictory makes detail loss unknown |
 | Pending operations | 65,536 | `pending table exhausted`; event unpaired |
 | Resolved operations | 16,384 | oldest history cycles; `resolved-operation history exceeded`, quality partial |
-| Active mappings | 65,536 | `active table exhausted`; event unpaired |
+| Mappings that `report`, `activity` and `top` follow at one time | 262,144 | `active table exhausted`; a further one counts in the totals, and the rows about open mappings have no value |
+| Open bounce mappings that the probes remember | as many as the pool has slots, 32,768 to 1,048,576; about 80 bytes each | a further one is counted, its end is not known; `lifecycle.without_id` |
 | Live mappings that the probes of `dma-paths` remember | 32,768 made while recording | the release of a further one is unpaired |
 | Nested copies per operation | 8 | `nesting budget exceeded`; event unpaired |
 | Calls that one shared object names in `session.json` | the newest 4,096 | none: every call is in `events.ndjson` |

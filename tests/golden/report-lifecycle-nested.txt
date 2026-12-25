@@ -65,7 +65,7 @@ metrics (30):
     notes: No pool source in this fixture.
   successful_allocations = 1 count [observed, complete_for_scope, high, counter]
     scope: window [1000000000,2500000000); observed mappings
-    notes: Map successes with mapping identity.
+    notes: Successful maps.
   failed_allocations = 0 count [observed, complete_for_scope, high, counter]
     scope: window [1000000000,2500000000); observed mappings
     notes: Map failures; no mapping created.
@@ -108,15 +108,15 @@ metrics (30):
   lifetime_max_ns = 1000000000 nanoseconds [observed, complete_for_scope, high, gauge]
     scope: window [1000000000,2500000000); observed mappings
     notes: Exact maximum completed lifetime.
-  lifetime_p50_ns = 1073741823 nanoseconds [estimated, complete_for_scope, high, p50]
+  lifetime_p50_ns = 1000000000 nanoseconds [estimated, complete_for_scope, high, p50]
     scope: window [1000000000,2500000000); observed mappings
-    notes: Estimated 65-bucket upper edge; exact min/max stay separate.
-  lifetime_p95_ns = 1073741823 nanoseconds [estimated, complete_for_scope, high, p95]
+    notes: Estimated: never too low and less than 13 % too high. Minimum and maximum are exact.
+  lifetime_p95_ns = 1000000000 nanoseconds [estimated, complete_for_scope, high, p95]
     scope: window [1000000000,2500000000); observed mappings
-    notes: Estimated 65-bucket upper edge; exact min/max stay separate.
-  lifetime_p99_ns = 1073741823 nanoseconds [estimated, complete_for_scope, high, p99]
+    notes: Estimated: never too low and less than 13 % too high. Minimum and maximum are exact.
+  lifetime_p99_ns = 1000000000 nanoseconds [estimated, complete_for_scope, high, p99]
     scope: window [1000000000,2500000000); observed mappings
-    notes: Estimated 65-bucket upper edge; exact min/max stay separate.
+    notes: Estimated: never too low and less than 13 % too high. Minimum and maximum are exact.
   successful_allocations{device=dev-1} = 1 count [observed, complete_for_scope, high, counter]
     scope: window [1000000000,2500000000); device dev-1
     notes: Map successes on this device.

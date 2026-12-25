@@ -102,6 +102,12 @@ def _calls(sizes=SIZES, calls=("map", "unmap"), ways=WAYS):
     return out
 
 
+def _timed(events):
+    """One event each microsecond."""
+    return [{"ts_ns": str(1000 * i), **event}
+            for i, event in enumerate(events)]
+
+
 def _slots():
     """What the program records of the bounce slots."""
     sync = "fentry:__swiotlb_sync_single_for_"
@@ -115,15 +121,16 @@ def _slots():
             _event("bounce_attempt", "swiotlb:swiotlb_bounced",
                    device_id="d1" if i < 2 else "d2", requested_bytes=size),
             _event("map_result", "fexit:swiotlb_tbl_map_single",
-                   mapped_bytes=size),
+                   mapped_bytes=size, mapping_id="gen-%d" % i),
             _event("copy", direction="original_to_bounce", bytes=size),
             _event("sync_request", sync + "cpu", length=size),
-            _event("unmap", "fentry:__swiotlb_tbl_unmap_single")]
+            _event("unmap", "fentry:__swiotlb_tbl_unmap_single",
+                   mapping_id="gen-%d" % i)]
     out += [_event("sync_request", sync + "device", length=n)
             for n in ("512", "1024", "1024")]
     out += [_event("copy", direction="original_to_bounce", bytes="512"),
             _event("copy", direction="bounce_to_original", bytes="1024")]
-    return out
+    return _timed(out)
 
 
 LEDGER = """\
@@ -329,7 +336,8 @@ mv-oracle: script complete ops=2
 
 def _kept_session(opened, loss):
     return json.dumps({"stop": {"open_mappings": opened},
-                       "quality": {"detail": {"loss_count": loss}}})
+                       "quality": {"detail": {"loss_count": loss}},
+                       "capture": WINDOW})
 
 
 def _kept_events():
@@ -341,11 +349,13 @@ def _kept_events():
                        mapping_id="gen-%d" % i),
                 _event("copy", direction="original_to_bounce", bytes=size)]
         if size != "4096":
-            out += [_event("unmap", mapping_id="gen-%d" % i)]
+            out += [_event("unmap", "fentry:__swiotlb_tbl_unmap_single",
+                           mapping_id="gen-%d" % i)]
     out += [_event("sync_request", sync, length=size)
             for size in ("4096", "2048", "512", "4096")]
-    return out + [_event("copy", direction="original_to_bounce", bytes=size)
-                  for size in ("1024", "0", "512")]
+    return _timed(out + [
+        _event("copy", direction="original_to_bounce", bytes=size)
+        for size in ("1024", "0", "512")])
 
 
 def _cycles():
@@ -391,6 +401,32 @@ def _lines(events):
 RIGHT = _lines(_slots() + _calls())
 
 
+def _busy(skipped, again, saved, failed="0"):
+    """Two files of a recording under load that lost some mappings."""
+    lost = skipped + again - saved
+    noted = {"mv_map_result_misses": skipped, "deferred": again,
+             "recovered": saved}
+    return {
+        "busy-session.json": json.dumps({"environment": {"evidence": [
+            {"type": "provenance", "source": "lifecycle." + name,
+             "interpretation": str(n)} for name, n in noted.items()]}}),
+        "busy.json": json.dumps({"metrics": [
+            _row("bounce_attempts", str(HITS)),
+            _row("requested_bounce_bytes", str(SIZE)),
+            _row("counter_bounce_attempts", str(HITS)),
+            _row("successful_allocations", str(HITS - lost)),
+            _row("failed_allocations", failed),
+            _row("mapped_bytes_total", str(SIZE))]})}
+
+
+WINDOW = {"window": {"end_ns": "100000"}}
+
+
+def _open_rows(*values):
+    return [_row(name, None if value is None else str(value))
+            for name, value in zip(nc.OPEN_ROWS, values)]
+
+
 @pytest.fixture
 def run(tmp_path):
     """The files of one guest run in which every number is right."""
@@ -412,7 +448,9 @@ def run(tmp_path):
         _row("sync_requests", str(HITS + 3)),
         _row("completed_lifetime_count", str(HITS)),
         _row("conversion_request_bytes", None),
-    ] + [_row(name, None) for name in nc.WITHHELD] + [_row(name, None, "d1", withheld) for name in (
+        # Each slot was open for 3 microseconds, one after the other.
+        *_open_rows(0, 0, max(SLOTS), None, SIZE * 3),
+    ] + [_row(name, None, "d1", withheld) for name in (
         "successful_allocations", "mapped_bytes_total",
         "copy_original_to_bounce_bytes", "copy_bounce_to_original_bytes")]
     known = {"status": "partial", "loss_count": "0"}
@@ -429,7 +467,7 @@ def run(tmp_path):
         "kprobe_profile.txt": "  bounce      2055       0\n",
         "report.json": json.dumps({"metrics": rows}),
         "shared.txt": "\n".join(nc.SHARED_LINES),
-        "capture/session.json": json.dumps({"quality": {
+        "capture/session.json": json.dumps({"capture": WINDOW, "quality": {
             "detail": known, "aggregate": known, "terminal": unstated,
             "correlation": dict(unstated, relations={
                 "mapping_release": unstated, "copy_attribution": known})}}),
@@ -473,7 +511,7 @@ def run(tmp_path):
         "edges.ndjson": _lines(_edge_events()),
         "edges.json": json.dumps({"metrics": [
             _row("completed_lifetime_count", "2"),
-            *(_row(name, None) for name in nc.WITHHELD)]}),
+            *_open_rows(None, None, None, None, None)]}),
         "top.txt": "--- refresh 1 ---\nshort\n--- refresh 2 ---\n" + SCREEN,
         "top.txt.exit": "0\n",
         "top.count": "7\n",
@@ -488,7 +526,13 @@ def run(tmp_path):
         "kept-session.json": _kept_session("1", "0"),
         "kept.json": json.dumps({"metrics": [
             _row("copy_original_to_bounce_bytes", "9216"),
-            *(_row(name, None) for name in nc.WITHHELD)]}),
+            # The last one from microsecond 9 to 100, the others 2 each.
+            *_open_rows(4096, 1, 4096, 91000, 4096 * 91 + 3584 * 2)]}),
+        "busy.log.exit": "0\n",
+        "busy.json.exit": "0\n",
+        "busy.readers": "0\n",
+        "busy.hist": _attempts(),
+        **_busy(skipped=5, again=1, saved=6),
         "queues.log.exit": "0\n",
         "queues.json": json.dumps({"devices": {"net": 9, "block": 8},
                                    "calls": QUEUE_CALLS,
@@ -534,8 +578,13 @@ def _skip(run, missing=2, declared=None, malformed=0, counts="7 0\n9 2\n"):
     (run / "capture/events.ndjson").write_text(
         _lines(e for i, e in enumerate(events) if i not in maps))
     _edit(run, "successful_allocations", str(HITS - missing))
+    for name in nc.OPEN_ROWS:
+        _edit(run, name, None)
     _edit(run, "mapped_bytes_total", str(SIZE - 512 * missing))
     _edit(run, "completed_lifetime_count", str(HITS - missing))
+    report = json.loads((run / "report.json").read_text())
+    report["metrics"] += _open_rows(*[None] * 5)
+    (run / "report.json").write_text(json.dumps(report))
     declared = missing if declared is None else declared
     path = run / "capture/session.json"
     doc = json.loads(path.read_text())
@@ -597,10 +646,41 @@ def test_a_channel_that_was_not_recorded_has_no_number(run):
     assert _one(run) == ("conversion_request_bytes", "no value", "0")
 
 
-@pytest.mark.parametrize("name", nc.WITHHELD)
-def test_a_row_that_cannot_be_known_has_no_number(run, name):
-    _edit(run, name, "0")
-    assert _one(run) == (name, "no value", "0")
+@pytest.mark.parametrize("counts,failed,wrong", [
+    ((9, 0, 0), None, []), ((9, 0, 0), "0", ["busy, failed_allocations"]),
+    ((3, 0, 3), None, ["busy, failed_allocations"]),
+    ((21, 0, 0), None, ["busy, lost mappings"]),
+    ((0, 0, 2), None, ["busy, lost mappings"])])
+def test_a_busy_recording_accounts_for_each_mapping(run, counts, failed, wrong):
+    for name, text in _busy(*counts, failed).items():
+        (run / name).write_text(text)
+    assert [f.channel for f in nc.check(run)] == wrong
+
+
+@pytest.mark.parametrize("name", [
+    "bounce_attempts", "successful_allocations", "mapped_bytes_total"])
+def test_a_wrong_number_of_a_busy_recording_fails(run, name):
+    doc = json.loads((run / "busy.json").read_text())
+    next(m for m in doc["metrics"] if m["name"] == name)["value"] = "71"
+    (run / "busy.json").write_text(json.dumps(doc))
+    assert _one(run).channel == "busy, " + name
+
+
+def test_a_wrong_number_of_what_is_open_fails(run):
+    rights = 0, 0, max(SLOTS), "no value", SIZE * 3
+    for name, right in zip(nc.OPEN_ROWS, rights):
+        doc = (run / "report.json").read_text()
+        _edit(run, name, "71")
+        assert _one(run) == (name, right, "71")
+        (run / "report.json").write_text(doc)
+
+
+@pytest.mark.parametrize("name", nc.OPEN_ROWS)
+def test_a_wrong_number_of_the_mapping_that_was_kept_fails(run, name):
+    doc = json.loads((run / "kept.json").read_text())
+    next(m for m in doc["metrics"] if m["name"] == name)["value"] = "71"
+    (run / "kept.json").write_text(json.dumps(doc))
+    assert _one(run).channel == "kept, " + name
 
 
 def test_a_call_past_the_bounce_buffers_fails(run):
@@ -967,7 +1047,7 @@ def test_a_failed_mapping_shown_as_success_fails(run):
     assert _one(run).channel == "edges, success of each call, dma-paths"
 
 
-@pytest.mark.parametrize("name", ["completed_lifetime_count", *nc.WITHHELD])
+@pytest.mark.parametrize("name", ["completed_lifetime_count", *nc.OPEN_ROWS])
 def test_a_number_for_an_older_mapping_fails(run, name):
     doc = json.loads((run / "edges.json").read_text())
     for row in doc["metrics"]:

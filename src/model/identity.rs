@@ -15,8 +15,8 @@ use super::validate::ValidationError;
 
 /// Pending-operation registry ceiling.
 pub const PENDING_MAX: usize = 65536;
-/// Active-operation registry ceiling.
-pub const ACTIVE_MAX: usize = 65536;
+/// Ceiling of the mappings that are open at one time.
+pub const ACTIVE_MAX: usize = 262144;
 /// Operation nesting ceiling.
 pub const NESTED_MAX: usize = 8;
 /// Resolved-mapping registry ceiling.

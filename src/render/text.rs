@@ -834,6 +834,20 @@ fn ordinary_observation_lines(rep: &Report) -> Vec<String> {
     lines
 }
 
+/// How much of the traffic is stored, when a hundredth or more is not.
+fn part_line(rep: &Report) -> Option<String> {
+    let stored = global_metric_value(rep, "bounce_attempts")?;
+    let all = global_metric_value(rep, "counter_bounce_attempts")?;
+    let missing = u128::from(all.checked_sub(stored)?);
+    if missing == 0 || missing * 100 < u128::from(all) {
+        return None;
+    }
+    Some(match u128::from(stored) * 100 / u128::from(all) {
+        0 => "fewer than 1 of 100 bounces are in this recording".to_string(),
+        part => format!("{part} of 100 bounces are in this recording"),
+    })
+}
+
 /// Why the recording is shorter than it was to be, if it is.
 fn stopped_line(rep: &Report) -> Option<String> {
     (!rep.stopped_early.is_empty()).then(|| rep.stopped_early.clone())
@@ -883,6 +897,7 @@ pub fn summary_lines<E: Fn(&str) -> String>(
             "summary: attempts {attempts}, requested bytes {bytes} (window unavailable: {invalid})"
         ),
     });
+    lines.extend(part_line(rep));
     if rep.devices.is_empty() {
         lines.push("summary devices: none recorded".to_string());
     } else {
@@ -1011,6 +1026,10 @@ pub fn render_compact(rep: &Report) -> String {
     out.push('\n');
     out.push_str(&integrity_line(rep));
     out.push('\n');
+    if let Some(line) = part_line(rep) {
+        out.push_str(&line);
+        out.push('\n');
+    }
     out.push_str("attempts: ");
     out.push_str(&global_metric_text(rep, "bounce_attempts"));
     out.push_str("  requested bytes: ");
