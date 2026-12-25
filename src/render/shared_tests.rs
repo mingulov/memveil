@@ -625,14 +625,23 @@ fn console_and_crash_dump_are_shown_when_there_is_one() {
 }
 
 #[test]
-fn a_pool_that_grew_is_said_with_its_function() {
-    let page = text(&show(&with_sharing(|s| {
-        let who = &mut s.ranges[0].sharer;
-        who.function = "swiotlb_dyn_alloc".into();
-        (who.module, who.module_loaded_at_end) = (None, None);
-    })));
-    let said = "    called from       swiotlb_dyn_alloc: the I/O bounce pool grew, ";
-    assert!(page.contains(said), "{page}");
+fn a_function_that_says_why_is_explained() {
+    for (function, why) in [
+        ("swiotlb_dyn_alloc", "the I/O bounce pool grew"),
+        (
+            "system_heap_allocate",
+            "a program asked for it through /dev/dma_heap",
+        ),
+    ] {
+        let page = text(&show(&with_sharing(|s| {
+            let who = &mut s.ranges[0].sharer;
+            who.function = function.into();
+            (who.module, who.module_loaded_at_end) = (None, None);
+        })));
+        let page = page.split_whitespace().collect::<Vec<_>>().join(" ");
+        let said = format!("called from {function}: {why},");
+        assert!(page.contains(&said), "{page}");
+    }
 }
 
 #[test]

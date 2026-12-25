@@ -16,7 +16,7 @@ use crate::model::exposure::CAP_OBJECT_LIFETIMES;
 use crate::model::fingerprint::{HYPERVISORS, NOT_ARMED, NOT_SET};
 use crate::model::report::Report;
 use crate::model::session::{HYPERVISOR_ISOLATION, Session, not_counted};
-use crate::model::sharing::{NAMED, SharedRange, Sharing, UNKNOWN, pool_growth};
+use crate::model::sharing::{NAMED, SharedRange, Sharing, UNKNOWN, says_why};
 use crate::platform::hooks::LIFETIMES_REFUSED;
 use crate::render::assessment::{
     kind_code, kind_text, no_kinds_text, no_split_text, size_rounded, size_text, total_text,
@@ -1271,8 +1271,8 @@ fn caller_lines(page: &mut Page<'_>) {
     for fact in shown {
         let function = fact.get("function").unwrap_or(UNKNOWN);
         let mut text = function.to_string();
-        if let Some(grew) = pool_growth(function) {
-            write!(text, ": {grew}").unwrap();
+        if let Some(why) = says_why(function) {
+            write!(text, ": {why}").unwrap();
         }
         if let Some(module) = fact.get("module") {
             write!(text, ", module {module}").unwrap();

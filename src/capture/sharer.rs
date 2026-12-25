@@ -4,7 +4,7 @@
 
 use super::lifetime_resolver::{LT_DIR_SHARE, LifetimeObservation};
 use super::lifetimes::LifetimesKernel;
-use crate::model::sharing::{NAMED, Sharer, UNKNOWN, plain_function, plain_module, pool_growth};
+use crate::model::sharing::{NAMED, Sharer, UNKNOWN, plain_function, plain_module, says_why};
 use memveil_ebpf_common::{MV_LT_STACK_FAILED, MV_LT_STACK_KEY, MV_LT_STACK_NONE};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -32,7 +32,7 @@ pub(crate) fn from_caller(frames: Vec<String>, caller: &str) -> Vec<String> {
 }
 
 /// Layers every share passes through, and the probe's own frames.
-const SHARED_LAYERS: [&str; 13] = [
+const SHARED_LAYERS: [&str; 17] = [
     "set_memory_",
     "__set_memory_",
     "dma_alloc_",
@@ -46,6 +46,11 @@ const SHARED_LAYERS: [&str; 13] = [
     "bpf_trampoline_",
     "alloc_shared_pages",
     "free_shared_pages",
+    // Proposed for kernels after 7.5.
+    "alloc_cc_shared",
+    "free_cc_shared",
+    "vmalloc_decrypted",
+    "vzalloc_decrypted",
 ];
 
 /// Names that start-up and exit code of every module has besides its own.
@@ -105,7 +110,7 @@ pub(crate) fn name_sharer(frames: &[String]) -> Sharer {
                 return out;
             }
         };
-        if module.is_none() && out.function == UNKNOWN && pool_growth(function).is_some() {
+        if module.is_none() && out.function == UNKNOWN && says_why(function).is_some() {
             out.function = function.to_string();
             out.reason = NAMED.to_string();
             return out;
