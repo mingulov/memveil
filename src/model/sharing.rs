@@ -145,12 +145,14 @@ fn plain(name: &str, max: usize, extra: &[u8]) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || extra.contains(&b))
 }
 
-/// Work of the kernel that makes a pool larger, and what it means. It runs for
-/// nobody in particular: what lies above it in the stack is no name.
-pub(crate) fn pool_growth(function: &str) -> Option<&'static str> {
+/// Functions that say by themselves why memory was shared. What lies above them
+/// in the stack is no name: a worker that runs for nobody in particular, or a
+/// system call.
+pub(crate) fn says_why(function: &str) -> Option<&'static str> {
     match function {
         "swiotlb_dyn_alloc" => Some("the I/O bounce pool grew"),
         "atomic_pool_expand" | "atomic_pool_work_fn" => Some("a DMA pool grew"),
+        "system_heap_allocate" => Some("a program asked for it through /dev/dma_heap"),
         _ => None,
     }
 }
