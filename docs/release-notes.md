@@ -80,6 +80,9 @@ Not released yet.
   compares the kernel's list with the page tables page by page: `list_and_page_tables` with
   `both`, `only_list` and `only_tables`, and a line `kernel's list` when they differ. Tested
   with made-up data only.
+- On Hyper-V `memveil shared` tells the device channels apart by class of device when the host
+  can read those of one class and not of another; the JSON always has the list `device_channels`.
+  Tested with made-up data only.
 - **`memveil shared` has a total on Hyper-V.** In a guest that Hyper-V isolates (VBS, SEV-SNP
   or TDX) it reads the list that the kernel keeps of all memory it opened to the host
   (mainline Linux since 6.18), and says what it is for: the bounce pool, the network

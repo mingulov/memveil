@@ -7,6 +7,7 @@
 //! Only the fields of these records are read. The numbers of the pages stay in
 //! memory for the time of one sweep; counts come out.
 
+use super::guest_facts::VMBUS_TYPES;
 use super::page_kinds::SharedRuns;
 use super::shared_places::{NO_POOL_LAYOUT, NO_POOL_SYMBOL, PoolAddresses, PoolPages};
 use crate::bpf::btf::Btf;
@@ -95,6 +96,37 @@ struct Buffer {
     pieces: Option<u64>,
 }
 
+/// Classes of devices told apart; the last one is every other.
+pub const DEVICE_CLASSES: usize = VMBUS_TYPES.len() + 1;
+
+/// The word of a class, as in the list of device types.
+pub fn class_word(class: usize) -> &'static str {
+    VMBUS_TYPES.get(class).map_or("other", |(_, word)| word)
+}
+
+/// The class of a device by the bytes of its type.
+fn class_of(kind: [u64; 4]) -> usize {
+    let bytes = kind.iter().flat_map(|part| (*part as u32).to_le_bytes());
+    let id: String = bytes.map(|byte| format!("{byte:02x}")).collect();
+    let known = VMBUS_TYPES.iter().position(|(known, _)| *known == id);
+    known.unwrap_or(DEVICE_CLASSES - 1)
+}
+
+/// The open channels of one class, with the meaning they have in
+/// [`BusMemory`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ClassChannels {
+    pub channels: u64,
+    pub hidden_rings: u64,
+    /// 0 when this kernel has no such.
+    pub hidden_data: u64,
+}
+
+/// The sample class of a count for one class of devices.
+pub fn class_name(count: &str, class: usize) -> String {
+    format!("{count}-{}", class_word(class))
+}
+
 /// What the VMBus devices use.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct BusMemory {
@@ -109,10 +141,12 @@ pub struct BusMemory {
     pub hidden_rings: u64,
     /// Those whose data can stay hidden; `None` when this kernel has no such.
     pub hidden_data: Option<u64>,
+    /// The channels by class of device.
+    pub by_class: [ClassChannels; DEVICE_CLASSES],
 }
 
 impl BusMemory {
-    pub(super) fn classes(&self) -> impl Iterator<Item = (&'static str, u64)> {
+    pub(super) fn classes(&self) -> impl Iterator<Item = (String, u64)> {
         let known = [
             (RING_CLASS, Some(self.ring_pages)),
             (NETWORK_CLASS, self.network_pages),
@@ -120,7 +154,21 @@ impl BusMemory {
             (HIDDEN_RING_CLASS, Some(self.hidden_rings)),
             (HIDDEN_DATA_CLASS, self.hidden_data),
         ];
-        known.into_iter().filter_map(|(name, n)| Some((name, n?)))
+        let known = known.into_iter();
+        let known = known.filter_map(|(name, n)| Some((name.to_string(), n?)));
+        let hidden_data = self.hidden_data;
+        let used = self.by_class.into_iter().enumerate();
+        let used = used.filter(|(_, own)| own.channels > 0);
+        let each = used.flat_map(move |(class, own)| {
+            let counts = [
+                (CHANNEL_CLASS, Some(own.channels)),
+                (HIDDEN_RING_CLASS, Some(own.hidden_rings)),
+                (HIDDEN_DATA_CLASS, hidden_data.map(|_| own.hidden_data)),
+            ];
+            let counts = counts.into_iter();
+            counts.filter_map(move |(name, n)| Some((class_name(name, class), n?)))
+        });
+        known.chain(each)
     }
 }
 
@@ -432,6 +480,11 @@ impl Bus {
         for first in entries(self.channels, self.entry, MAX_CHANNELS, word)? {
             let more = entries(first + self.subs, self.subs, left, word)?;
             left -= more.len();
+            let mut kind = [0; 4];
+            for (at, part) in (first + self.kind..).step_by(4).zip(&mut kind) {
+                *part = half(at, word)?;
+            }
+            let class = &mut out.by_class[class_of(kind)];
             for channel in std::iter::once(first).chain(more) {
                 let pages = half(channel + self.ring_pages, word)?;
                 let open = flag(channel + self.ring_open, word)?;
@@ -444,13 +497,13 @@ impl Bus {
                 }
                 out.channels += 1;
                 out.hidden_rings += u64::from(!open);
+                class.channels += 1;
+                class.hidden_rings += u64::from(!open);
                 if let (Some(at), Some(hidden)) = (self.data_hidden, &mut out.hidden_data) {
-                    *hidden += u64::from(flag(channel + at, word)?);
+                    let own = u64::from(flag(channel + at, word)?);
+                    *hidden += own;
+                    class.hidden_data += own;
                 }
-            }
-            let mut kind = [0; 4];
-            for (at, part) in (first + self.kind..).step_by(4).zip(&mut kind) {
-                *part = half(at, word)?;
             }
             if kind == NETWORK {
                 let device = word(first + self.device)?;

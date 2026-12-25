@@ -62,12 +62,16 @@ pub(crate) fn no_kinds_text(why: &str) -> &'static str {
     }
 }
 
-/// Of how many device channels the host can read the messages, and the data.
-pub(crate) fn channels_text(channels: u128, rings: u128, data: Option<u128>) -> String {
-    let all = match channels {
+pub(crate) fn channel_count(channels: u128) -> String {
+    match channels {
         1 => "1 device channel".to_string(),
         n => format!("{n} device channels"),
-    };
+    }
+}
+
+/// Of how many device channels the host can read the messages, and the data.
+pub(crate) fn channels_text(channels: u128, rings: u128, data: Option<u128>) -> String {
+    let all = channel_count(channels);
     match (rings, data) {
         (0, Some(0)) => format!("{all}, readable by the host"),
         (0, None) => {

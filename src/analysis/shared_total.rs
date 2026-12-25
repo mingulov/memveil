@@ -7,8 +7,8 @@ use crate::capture::direct_map::{
     TRAVERSAL_SOURCE_ID, TRAVERSAL_UNIT, coverage_for,
 };
 use crate::capture::opened::{
-    BusMemory, CHANNEL_CLASS, HIDDEN_DATA_CLASS, HIDDEN_RING_CLASS, LIST_NOT_READ, NETWORK_CLASS,
-    NO_LIST, RING_CLASS,
+    BusMemory, CHANNEL_CLASS, ClassChannels, DEVICE_CLASSES, HIDDEN_DATA_CLASS, HIDDEN_RING_CLASS,
+    LIST_NOT_READ, NETWORK_CLASS, NO_LIST, RING_CLASS, class_name, class_word,
 };
 use crate::capture::page_kinds::{
     KIND_CLASSES, KINDS_DIFFER, KINDS_NO_MARKS, KINDS_NOT_RECORDED, KINDS_NOT_TWICE, NO_KINDS,
@@ -573,6 +573,77 @@ impl Sweep {
     }
 }
 
+/// The open channels by class of device at the end, only classes that have one.
+/// None in a recording that does not tell them apart.
+pub(crate) fn device_classes(total: &SharedTotal) -> Vec<(&'static str, ClassChannels)> {
+    let all = total
+        .bus
+        .map_or([ClassChannels::default(); DEVICE_CLASSES], |bus| {
+            bus.by_class
+        });
+    let named = all.into_iter().enumerate();
+    let named = named.map(|(class, own)| (class_word(class), own));
+    named.filter(|(_, own)| own.channels > 0).collect()
+}
+
+/// The channels by class of device; `Err` when they do not fit the sums. A
+/// recording without any does not tell them apart.
+fn by_class(
+    close: &BaselineSample,
+    bus: Option<&BusMemory>,
+) -> Result<[ClassChannels; DEVICE_CLASSES], ()> {
+    let mut out = [ClassChannels::default(); DEVICE_CLASSES];
+    let of_a_class = |name: &str| {
+        let counts = [CHANNEL_CLASS, HIDDEN_RING_CLASS, HIDDEN_DATA_CLASS];
+        let word = |count| name.strip_prefix(count)?.strip_prefix('-');
+        counts.into_iter().any(|count| word(count).is_some())
+    };
+    let mut left = close
+        .counts
+        .iter()
+        .filter(|(name, _)| of_a_class(name))
+        .count();
+    if left == 0 {
+        return Ok(out);
+    }
+    let bus = bus.ok_or(())?;
+    let mut sum = ClassChannels::default();
+    for (class, own) in out.iter_mut().enumerate() {
+        let number = |name| count(close, &class_name(name, class));
+        let Some(channels) = number(CHANNEL_CLASS) else {
+            continue;
+        };
+        let rings = number(HIDDEN_RING_CLASS).ok_or(())?;
+        let data = number(HIDDEN_DATA_CLASS);
+        if data.is_some() != bus.hidden_data.is_some() {
+            return Err(());
+        }
+        left -= 2 + usize::from(data.is_some());
+        *own = ClassChannels {
+            channels,
+            hidden_rings: rings,
+            hidden_data: data.unwrap_or(0),
+        };
+        if channels == 0 || rings > channels || own.hidden_data > channels {
+            return Err(());
+        }
+        let add = |sum: &mut u64, n| sum.checked_add(n).map(|all| *sum = all).ok_or(());
+        add(&mut sum.channels, channels)?;
+        add(&mut sum.hidden_rings, rings)?;
+        add(&mut sum.hidden_data, own.hidden_data)?;
+    }
+    let whole = ClassChannels {
+        channels: bus.channels,
+        hidden_rings: bus.hidden_rings,
+        hidden_data: bus.hidden_data.unwrap_or(0),
+    };
+    // What is left is of a class that nobody knows, or without its channels.
+    if left != 0 || sum != whole {
+        return Err(());
+    }
+    Ok(out)
+}
+
 fn bus(close: &BaselineSample) -> Option<BusMemory> {
     Some(BusMemory {
         ring_pages: count(close, RING_CLASS)?,
@@ -580,6 +651,7 @@ fn bus(close: &BaselineSample) -> Option<BusMemory> {
         channels: count(close, CHANNEL_CLASS)?,
         hidden_rings: count(close, HIDDEN_RING_CLASS)?,
         hidden_data: count(close, HIDDEN_DATA_CLASS),
+        by_class: Default::default(),
     })
 }
 
@@ -676,9 +748,15 @@ fn finished(session: &Session, row: &CoverageSource, close: &BaselineSample) -> 
         None => shared,
     };
     let against = against(close, kernel_count, by_mark).ok()?;
-    // Nobody else has such a list.
-    if against.is_some() && !hypervisor_states_isolation(session) {
+    let mut bus = bus(close);
+    let by_class = by_class(close, bus.as_ref()).ok()?;
+    let classes = by_class.iter().any(|own| own.channels > 0);
+    // Nobody else has such a list, or such devices in it.
+    if (against.is_some() || classes) && !hypervisor_states_isolation(session) {
         return None;
+    }
+    if let Some(bus) = &mut bus {
+        bus.by_class = by_class;
     }
     Some(Sweep {
         mapped,
@@ -688,7 +766,7 @@ fn finished(session: &Session, row: &CoverageSource, close: &BaselineSample) -> 
         against,
         pool: (count(close, POOL_SHARED_CLASS), count(close, POOL_CLASS)),
         dma_pools: count(close, DMA_POOL_CLASS),
-        bus: bus(close),
+        bus,
         image: count(close, IMAGE_CLASS),
         kinds: KIND_CLASSES.map(|class| count(close, class).unwrap_or(0)),
         sample: (close.start_ns, close.end_ns),

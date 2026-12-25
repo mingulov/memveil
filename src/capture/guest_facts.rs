@@ -53,7 +53,7 @@ const PCI_CLASSES: [(&str, &str); 14] = [
 ];
 
 /// Device classes of Hyper-V, as the kernel's modules name them.
-const VMBUS_TYPES: [(&str, &str); 15] = [
+pub(super) const VMBUS_TYPES: [(&str, &str); 15] = [
     ("635161f83edfc546913ff2d2f965ed0e", "network"),
     ("d96361baa104294db60572e2ffb1dc7f", "scsi"),
     ("32264132cb86a2449b5c50d1417354f5", "ide"),

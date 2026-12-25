@@ -213,7 +213,10 @@ open channels that the host can read,
 `vmbus-network-slots` the buffers of the network devices,
 `vmbus-channels` the open channels, and
 `vmbus-hidden-rings` and `vmbus-hidden-buffers` those whose
-rings or data the host cannot read. With SEV-SNP or TDX
+rings or data the host cannot read. The same three with the
+class of the device at the end, such as `vmbus-channels-network`
+or `vmbus-hidden-rings-other`, are there for each class with an
+open channel, and add up to them. With SEV-SNP or TDX
 there the mark is counted as well, by the rule that the
 kernel states. The closing point then compares the two page
 by page, with a further walk: `listed-and-marked-slots`,
