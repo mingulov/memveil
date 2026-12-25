@@ -539,7 +539,7 @@ fn a_failed_return_without_a_share_seen_is_in_the_row() {
     assert_eq!(got[0].1, "nothing-shared-while-recording");
     let key = "pages-with-a-failed-return-and-no-share-seen";
     assert_eq!(got[0].2.last(), Some(&(key, 6)));
-    assert_eq!(got[1].0, "measured-zero");
+    assert_eq!((got[1].0, got[2].0), ("measured-zero", "measured-zero"));
     // Nothing to compare with: some may have come back.
     (s.crosscheck, s.crosscheck_reason) = ("unknown".into(), "sweep-missing".into());
     s.crosscheck_pages = None;
@@ -547,6 +547,7 @@ fn a_failed_return_without_a_share_seen_is_in_the_row() {
     let key = "pages-with-a-failed-return-and-no-share-seen-state-not-known";
     assert_eq!(got[0].2.last(), Some(&(key, 6)));
     assert_eq!(got[1].0, "observed");
+    assert_eq!(got[2], ("unknown", "failed-call", vec![]));
 }
 
 #[test]

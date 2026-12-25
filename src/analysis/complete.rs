@@ -303,6 +303,9 @@ fn context(session: &Session, row: &CoverageSource, add: &mut dyn FnMut(String))
             if some(read, block_facts::READ_AT_START) {
                 say("the disks could not be read again at the end");
             }
+            if some(read, block_facts::START_UNREAD) {
+                say("the disks could not be read in full at the start");
+            }
         }
     }
     match sample(network::SAMPLE_ID) {

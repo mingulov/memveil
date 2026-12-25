@@ -5,9 +5,9 @@ use crate::analysis::changes::since_start;
 use crate::analysis::first_run::{
     BY_HOST, BY_NETWORK, BY_PROGRAM, BlockDevice, CHANGED, CHANNELS, CIPHER_NOT_READ,
     CRYPT_AT_START, DEVICES_NOT_COMPARED, DEVICES_STARTED_AGAIN, HIDDEN_BUFFERS, HIDDEN_RINGS,
-    IN_THE_LIST, NEEDS_ROOT, NETWORK_BYTES, NETWORK_DEVICES, NULL_CIPHER, OPEN_AT_START,
-    PLAIN_AT_START, READ_AT_START, READ_PAGES, RECEIVED_BYTES, RING_BYTES, Row, SENT_BYTES,
-    SHARED_WITH_HOST, SWAP_LISTED, ServedMount, WRITTEN_PAGES, project,
+    IN_THE_LIST, NEEDS_ROOT, NETWORK_BYTES, NETWORK_DEVICES, NULL_AT_START, NULL_CIPHER,
+    OPEN_AT_START, PLAIN_AT_START, READ_AT_START, READ_PAGES, RECEIVED_BYTES, RING_BYTES, Row,
+    SENT_BYTES, SHARED_WITH_HOST, START_UNREAD, SWAP_LISTED, ServedMount, WRITTEN_PAGES, project,
 };
 use crate::analysis::shared_total::{
     Encryption, Machine, OTHER_KINDS, both_counts, counts_shared, encryption,
@@ -256,14 +256,15 @@ const REPEATED: [&str; 8] = [
     "change",
 ];
 /// Values that are yes or no.
-const YES_OR_NO: [&str; 7] = [
+const YES_OR_NO: [&str; 8] = [
     "lower-bound",
     "module-loaded-at-end",
+    CHANGED,
+    READ_AT_START,
+    START_UNREAD,
     "tested",
     "exact",
     "built-in",
-    CHANGED,
-    READ_AT_START,
 ];
 
 /// Whether a line that was asked for is unknown.
@@ -990,9 +991,12 @@ fn disks(row: &Row, session: &Session) -> Vec<Fact> {
         if count(READ_AT_START) > 0 {
             fact = fact.with(READ_AT_START, true);
         }
+        if count(START_UNREAD) > 0 {
+            fact = fact.with(START_UNREAD, true);
+        }
         if count(CHANGED) > 0 {
             fact = fact.with(CHANGED, true);
-            for key in [PLAIN_AT_START, CRYPT_AT_START, OPEN_AT_START] {
+            for key in [PLAIN_AT_START, NULL_AT_START, CRYPT_AT_START, OPEN_AT_START] {
                 fact = fact.with(key, count(key));
             }
         }
@@ -1922,11 +1926,15 @@ fn disk_lines(page: &mut Page<'_>) {
         let why = "at the start of the recording; at the end they could not be read";
         page.line("  read", why);
     }
+    if says(START_UNREAD) {
+        let why = "not known: at the start they could not be read in full";
+        page.line("  changed", why);
+    }
     if says(CHANGED) {
         let at = |key| sums.and_then(|f| f.number(key)).unwrap_or(0);
         let mut was = format!(
-            "while recording; at the start {} not encrypted, {} with dm-crypt",
-            at(PLAIN_AT_START),
+            "while recording; at the start {} not encrypted by dm-crypt, {} encrypted by it",
+            at(PLAIN_AT_START) + at(NULL_AT_START),
             at(CRYPT_AT_START)
         );
         if at(OPEN_AT_START) > 0 {

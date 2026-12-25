@@ -2567,7 +2567,7 @@ fn a_command_that_changes_the_disks_is_seen() {
         storage(&text(&screen)),
         "\
 DISKS                 1 not encrypted by dm-crypt: the host can read their blocks unless encrypted higher up
-  changed             while recording; at the start 2 not encrypted, 2 with dm-crypt, 1 not judged
+  changed             while recording; at the start 2 not encrypted by dm-crypt, 2 encrypted by it, 1 not judged
   no dm-crypt         data on sda1 (ext4)
 "
     );
@@ -2582,9 +2582,29 @@ DISKS                 1 not encrypted by dm-crypt: the host can read their block
         storage(&text(&show(&pair))),
         "\
 DISKS                 unknown: no mounted disk is visible from here
-  changed             while recording; at the start 1 not encrypted, 0 with dm-crypt
+  changed             while recording; at the start 1 not encrypted by dm-crypt, 0 encrypted by it
 "
     );
+    // Not read is not zero.
+    let pair = with_storage(
+        &["block-data-plain-ext4-sda1"],
+        &[
+            ("block-plain", 1),
+            ("block-changed", 0),
+            ("block-start-unread", 1),
+        ],
+    );
+    let pair = edited(pair, |s| {
+        s.exposure
+            .samples
+            .push(start(&[("block-tables-unread", 1)]));
+    });
+    let screen = show(&pair);
+    let line = "  changed             not known: at the start they could not be read in full\n";
+    assert!(storage(&text(&screen)).contains(line));
+    let json = self::json(&screen);
+    assert!(json.contains("\"start_not_read_in_full\":true"), "{json}");
+    assert!(!json.contains("at_start"), "{json}");
     // Nothing happened, or nobody could look again.
     let same = with_storage(&[], &[("block-changed", 0)]);
     assert!(!storage(&text(&show(&same))).contains("changed"));

@@ -287,6 +287,10 @@ pub(crate) fn late(s: &Sharing, boundary: &WorkloadBoundary) -> Result<Late, &'s
     if out.ranges == 0 && out.unclear > 0 {
         return Err("shared-while-the-workload-ended");
     }
+    // It may have given back some of them, and nobody knows when.
+    if s.failed_unseen_pages > 0 && s.crosscheck != "agrees" {
+        return Err(FAILED_CALL);
+    }
     for group in &s.returned_before {
         out.old.add(group, &end).ok_or("page-count-invalid")?;
     }

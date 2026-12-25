@@ -311,7 +311,9 @@ NOT DISKS             1 served by the host: data (virtiofs)
 - `changed`: the disks at the end are not those of the start. `DISKS` and `NOT
   DISKS` show the end of the recording, and this line how many there were at the
   start. The disks are read only at these two times: one that the command mounted
-  and unmounted again is not seen.
+  and unmounted again is not seen. A change in `NOT DISKS` alone does not give
+  this line. It says `not known` when the start could not be read in full, and
+  `--strict` counts that.
 - `read`: at the end the disks could not be read, so these are the disks of the
   start. `--strict` counts this.
 

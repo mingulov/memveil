@@ -211,7 +211,8 @@ pub struct ReturnedBefore {
     pub pages: u64,
     /// Pages whose return failed and that never came back.
     pub failed_pages: u64,
-    /// Entry and exit of the first and of the last return.
+    /// Entry and exit of the return that began first, and of the one that ended
+    /// last.
     pub first: Option<(u64, u64)>,
     pub last: Option<(u64, u64)>,
 }
@@ -224,8 +225,12 @@ impl ReturnedBefore {
         {
             return Err(bad("incoherent returns"));
         }
+        // Each of the calls gave back a page at least.
+        if self.calls > self.pages || (self.calls == 1 && self.first != self.last) {
+            return Err(bad("incoherent returns"));
+        }
         if let (Some(first), Some(last)) = (self.first, self.last)
-            && (first.0 > first.1 || last.0 > last.1 || first.1 > last.1)
+            && (first.0 > first.1 || last.0 > last.1 || first.0 > last.0 || first.1 > last.1)
         {
             return Err(bad("returns out of order"));
         }
@@ -618,7 +623,7 @@ impl Sharing {
             failed_unseen_pages: 2,
             returned_before: vec![ReturnedBefore {
                 caller: Sharer::unnamed("stack-not-read"),
-                calls: 1,
+                calls: 2,
                 pages: 5,
                 failed_pages: 2,
                 first: Some((1300, 1400)),
@@ -639,7 +644,7 @@ mod tests {
     fn incoherent_sections_refuse() {
         Sharing::example().validate().expect("coherent");
         type Edit = fn(&mut Sharing);
-        let edits: [(&str, Edit); 40] = [
+        let edits: [(&str, Edit); 43] = [
             ("complete with a reason", |s| {
                 s.reason = "records-lost".into()
             }),
@@ -688,6 +693,17 @@ mod tests {
                 s.returned_before[0].last = None
             }),
             ("old pages of no call", |s| s.returned_before[0].calls = 0),
+            ("more calls than pages", |s| {
+                s.returned_before[0].calls = s.returned_before[0].pages + 1
+            }),
+            ("one call at two times", |s| {
+                s.returned_before[0].calls = 1;
+                s.returned_before[0].first = Some((1, 2));
+            }),
+            ("a first call that began after the last", |s| {
+                let last = s.returned_before[0].last.expect("last");
+                s.returned_before[0].first = Some((last.0 + 1, last.1));
+            }),
             ("times and calls without old pages", |s| {
                 s.returned_unseen_pages = 0;
                 s.returned_before[0].pages = 0;

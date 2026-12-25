@@ -256,8 +256,10 @@ impl Book {
                 let group = &mut self.before[who];
                 group.calls += 1;
                 group.pages += unnamed;
-                group.first.get_or_insert((call.entry, call.exit));
-                group.last = Some((call.entry, call.exit));
+                let at = (call.entry, call.exit);
+                // Calls of several CPUs come here in the order of their ends.
+                group.first = Some(group.first.map_or(at, |first| first.min(at)));
+                group.last = Some(at);
             }
             self.unseen_elsewhere |= unnamed > 0 && call.place != Place::Direct;
             return -i128::from(closed + unnamed);

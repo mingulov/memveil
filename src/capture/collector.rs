@@ -12302,7 +12302,9 @@ mod tests {
 
     #[test]
     fn the_disks_are_those_of_the_end() {
-        use crate::capture::block_facts::{BASELINE_ID, CHANGED, READ_AT_START, SAMPLE_ID};
+        use crate::capture::block_facts::{
+            BASELINE_ID, CHANGED, READ_AT_START, SAMPLE_ID, START_UNREAD,
+        };
         use crate::capture::collector::script::ScriptClock;
         const PROC: &str = "20 1 0:5 / /proc rw shared:1 - proc proc rw\n";
         const DISK: &str = "30 1 8:1 / /data rw shared:2 - ext4 /dev/sda1 rw\n";
@@ -12313,7 +12315,7 @@ mod tests {
                 std::fs::create_dir_all(path.parent().expect("parent")).expect("directory");
                 match text {
                     Some(text) => std::fs::write(path, text).expect("file"),
-                    None => std::fs::remove_file(path).expect("removed"),
+                    None => drop(std::fs::remove_file(path)),
                 }
             };
             put("meta.txt", Some("arch=x86_64\nrelease=7.0.0\neuid=0\n"));
@@ -12354,7 +12356,7 @@ mod tests {
             (
                 kinds,
                 [unknown(BASELINE_ID), unknown(SAMPLE_ID)],
-                [count(SAMPLE_ID, CHANGED), count(SAMPLE_ID, READ_AT_START)],
+                [CHANGED, READ_AT_START, START_UNREAD].map(|key| count(SAMPLE_ID, key)),
             )
         };
         let mounted = format!("{PROC}{DISK}");
@@ -12365,25 +12367,38 @@ mod tests {
             (
                 one("close", 4_000_000_000),
                 [Some(0), Some(1)],
-                [Some(1), None]
+                [Some(1), None, Some(0)]
             )
         );
         assert_eq!(
             recorded(Some(&mounted), Some(PROC)),
-            (vec![], [Some(1), Some(0)], [Some(1), None])
+            (vec![], [Some(1), Some(0)], [Some(1), None, Some(0)])
         );
         assert_eq!(
             recorded(Some(&mounted), Some(&mounted)),
             (
                 one("close", 4_000_000_000),
                 [Some(1), Some(1)],
-                [Some(0), None]
+                [Some(0), None, Some(0)]
             )
         );
         // The end hides its mounts.
         assert_eq!(
             recorded(Some(&mounted), None),
-            (one("open", 1_000_000_000), [None, Some(1)], [None, Some(1)])
+            (
+                one("open", 1_000_000_000),
+                [None, Some(1)],
+                [None, Some(1), None]
+            )
+        );
+        // The start did: nobody knows what the command changed.
+        assert_eq!(
+            recorded(None, Some(&mounted)),
+            (
+                one("close", 4_000_000_000),
+                [Some(0), Some(1)],
+                [Some(0), None, Some(1)]
+            )
         );
     }
 
