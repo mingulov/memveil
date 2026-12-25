@@ -23,9 +23,10 @@ use crate::capture::direct_map::{self, SYMBOLS_MISSING, TraversalInputs, Travers
 use crate::capture::judge::{Evidence, judge_request, with_base};
 use crate::capture::loadcheck::{LoadResult, LoadTarget, load_check, load_code_for};
 use crate::capture::run::{decision_text, parse_requested_caps, program_names};
+use crate::cli::options::{self, Misuse, Verb, Words, flag, misuse, text};
 use crate::cli::report::{
-    EXIT_INTERNAL, EXIT_INVALID, EXIT_OK, EXIT_REFUSAL, expand_flag_eq, expand_flag_eq_os,
-    invalid_capability_message, sanitize_diagnostic, write_stderr,
+    CliError, EXIT_INTERNAL, EXIT_INVALID, EXIT_OK, EXIT_REFUSAL, invalid_capability_message,
+    sanitize_diagnostic, write_stderr,
 };
 use crate::model::exposure::{
     CAP_ATTEMPT_TRACE, CAP_CENSUS, CAP_COPY_ACTUAL, CAP_DMA_PATHS, CAP_EXPOSURE_CONTEXT,
@@ -53,24 +54,20 @@ use crate::platform::runtime::object;
 use crate::platform::stdout::write_stdout;
 use crate::render::json::escape_json;
 use std::ffi::{OsStr, OsString};
-use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
 /// Unavailable collection: the requested set is not ready.
 pub const EXIT_UNAVAILABLE: i64 = EXIT_REFUSAL;
 /// Value-taking doctor flags: the `--flag=value` set.
-const DOCTOR_VALUE_FLAGS: &[&str] = &["--capability", "--format"];
-/// Byte-wise [`DOCTOR_VALUE_FLAGS`] for the raw parser.
-const DOCTOR_VALUE_FLAGS_OS: &[&[u8]] = &[b"--capability", b"--format"];
-/// What `--json` is refused with.
 const JSON_FLAG_GONE: &str = "--json is now --format json";
 const CMDLINE_CAP: usize = 65536;
 const NSLABS_CAP: usize = 64;
 
-/// Usage text for the doctor verb.
-pub fn doctor_usage() -> String {
-    concat!(
+/// The options of the doctor verb.
+pub(crate) const VERB: Verb = Verb {
+    name: "doctor",
+    before: concat!(
         "usage: memveil doctor [--format text|json] [--capability LIST]\n",
         "       [--load-check]\n",
         "\n",
@@ -81,25 +78,28 @@ pub fn doctor_usage() -> String {
         "Diagnostics go to stderr. Exit 0 when the requested\n",
         "capabilities are available, 3 when requested collection\n",
         "is unavailable or unknown, 2 on usage or internal errors.\n",
-        "Passive by default: no BPF load;\n",
-        "--load-check checks attempt, lifecycle and copy objects without attaching.\n",
-        "DMA and object-lifetimes objects stay load-unchecked.\n",
+        "Passive by default: no BPF load.\n",
         "A ready census does not prove its optional direct-map traversal.\n",
-        "\n",
-        "  --format NAME     text (default) or json.\n",
-        "  --capability LIST\n",
-        "                    comma-separated capability ids, or io\n",
-        "                    (default io).\n",
-        "  --load-check      try the attempt, lifecycle and copy\n",
-        "                    loads without attaching. Other requested\n",
-        "                    probe objects remain load-unchecked.\n",
+    ),
+    options: &[
+        text("--format", "text|json", "text is the default"),
+        text(
+            "--capability",
+            "LIST",
+            "ids separated by commas, default io",
+        ),
+        flag("--load-check", "load the objects without attaching them"),
+    ],
+    after: concat!(
+        "--load-check tries the attempt, lifecycle and copy objects.\n",
+        "DMA and object-lifetimes objects stay load-unchecked.\n",
         "\n",
         "Example:\n",
         "  memveil doctor\n",
         "  memveil doctor --load-check\n",
-    )
-    .to_string()
-}
+    ),
+    words: Words::None,
+};
 
 /// Report one doctor failure on stderr; return EXIT_INVALID.
 fn doctor_failed(detail: &str) -> i64 {
@@ -1475,195 +1475,48 @@ pub fn run_doctor_opts(opts: &DoctorOptions) -> i64 {
     if ready { EXIT_OK } else { EXIT_UNAVAILABLE }
 }
 
-/// Run the doctor verb; return the process exit code.
-///
-/// `args` excludes the program name and the doctor word. Only the
-/// usage flags are accepted; anything else is a usage error.
-pub fn run_doctor(args: &[String]) -> i64 {
-    if args.iter().any(|a| a == "--help" || a == "-h") {
-        match write_stdout(&doctor_usage()) {
-            Ok(()) => return EXIT_OK,
-            Err(_) => {
-                let _ = write_stderr("memveil doctor: cannot write stdout\n");
-                return EXIT_INTERNAL;
-            }
-        }
-    }
-    let expanded = expand_flag_eq(args, DOCTOR_VALUE_FLAGS);
-    let args = &expanded;
-    let mut as_json = false;
-    let mut capabilities = CAP_GROUP_IO.to_string();
-    let mut seen_capability = false;
-    let mut load_check = false;
-    let mut i = 0;
-    while i < args.len() {
-        let tok = args[i].as_str();
-        if tok == "--format" {
-            match args.get(i + 1).map(String::as_str) {
-                Some("text") => as_json = false,
-                Some("json") => as_json = true,
-                Some("") | None => return doctor_failed("--format needs a value"),
-                Some(other) => return doctor_failed(&format!("unknown format: {other}")),
-            }
-            i += 2;
-        } else if tok == "--json" {
-            return doctor_failed(JSON_FLAG_GONE);
-        } else if tok == "--load-check" {
-            load_check = true;
-            i += 1;
-        } else if tok == "--capability" {
-            // A repeated flag refuses instead of silently
-            // keeping the last list (see record).
-            if seen_capability {
-                return doctor_failed("duplicate --capability flag");
-            }
-            if i + 1 >= args.len() || args[i + 1].is_empty() {
-                return doctor_failed("--capability needs a value");
-            }
-            capabilities = args[i + 1].clone();
-            seen_capability = true;
-            i += 2;
-        } else {
-            return doctor_failed(&format!("unknown option: {tok}"));
-        }
-    }
-    // Argv validates before the world is probed: a malformed list
-    // fails here (exit 2).
-    let ask = parse_requested_caps(&capabilities);
+/// Parse doctor arguments without the leading verb.
+fn parse_doctor_args(args: &[OsString]) -> Result<DoctorOptions, Misuse> {
+    let refuse = |message: String| Misuse::from(CliError { message });
+    let found = options::parse(&VERB, args).map_err(|e| match e.message.as_str() {
+        "unknown option: --json" => misuse(JSON_FLAG_GONE),
+        _ => e,
+    })?;
+    let as_json = match found.text("--format")? {
+        None | Some("text") => false,
+        Some("json") => true,
+        Some(other) => return Err(refuse(format!("unknown format: {other}"))),
+    };
+    let capabilities = found.text("--capability")?.unwrap_or(CAP_GROUP_IO);
+    // Argv validates before the world is probed.
+    let ask = parse_requested_caps(capabilities);
     if !ask.ok {
-        return doctor_failed(&invalid_capability_message(&ask.err));
-    }
-    run_doctor_opts(&DoctorOptions {
-        root: String::new(),
-        as_json,
-        capabilities,
-        load_check,
-    })
-}
-
-/// Raw doctor parse failure: a printable usage error, or silence.
-///
-/// `Silent`: the message would echo undecodable bytes, so the run
-/// exits 1 with no output.
-#[derive(Debug)]
-enum OsDoctorFail {
-    /// Emit through `doctor_failed` (exit 2).
-    Message(String),
-    /// Exit 1 with no output.
-    Silent,
-}
-
-/// Byte-wise doctor parse over raw argv words.
-///
-/// Flags compare as bytes; a capabilities value that cannot
-/// decode routes as `,`, whose empty segments refuse with the
-/// ID-list diagnostic. An undecodable word in flag position silences the run: the
-/// unknown-option refusal would echo it.
-fn parse_doctor_args_os(args: &[OsString]) -> Result<DoctorOptions, OsDoctorFail> {
-    let expanded = expand_flag_eq_os(args, DOCTOR_VALUE_FLAGS_OS);
-    let args = &expanded;
-    let mut as_json = false;
-    let mut capabilities = CAP_GROUP_IO.to_string();
-    let mut seen_capability = false;
-    let mut load_check = false;
-    let mut i = 0;
-    while i < args.len() {
-        let tok = args[i].as_bytes();
-        if tok == b"--format" {
-            match args.get(i + 1).map(|value| value.to_str()) {
-                Some(Some("text")) => as_json = false,
-                Some(Some("json")) => as_json = true,
-                Some(Some("")) | None => {
-                    return Err(OsDoctorFail::Message("--format needs a value".to_string()));
-                }
-                Some(Some(other)) => {
-                    return Err(OsDoctorFail::Message(format!("unknown format: {other}")));
-                }
-                Some(None) => return Err(OsDoctorFail::Silent),
-            }
-            i += 2;
-        } else if tok == b"--json" {
-            return Err(OsDoctorFail::Message(JSON_FLAG_GONE.to_string()));
-        } else if tok == b"--load-check" {
-            load_check = true;
-            i += 1;
-        } else if tok == b"--capability" {
-            // A repeated flag refuses instead of silently
-            // keeping the last list (see record).
-            if seen_capability {
-                return Err(OsDoctorFail::Message(
-                    "duplicate --capability flag".to_string(),
-                ));
-            }
-            if i + 1 >= args.len() || args[i + 1].is_empty() {
-                return Err(OsDoctorFail::Message(
-                    "--capability needs a value".to_string(),
-                ));
-            }
-            capabilities = args[i + 1].to_str().unwrap_or(",").to_string();
-            seen_capability = true;
-            i += 2;
-        } else {
-            match args[i].to_str() {
-                Some(text) => {
-                    return Err(OsDoctorFail::Message(format!("unknown option: {text}")));
-                }
-                None => return Err(OsDoctorFail::Silent),
-            }
-        }
-    }
-    // Argv validates before the world is probed: a malformed list
-    // fails here (exit 2), mirroring the UTF-8 path above.
-    let ask = parse_requested_caps(&capabilities);
-    if !ask.ok {
-        return Err(OsDoctorFail::Message(invalid_capability_message(&ask.err)));
+        return Err(refuse(invalid_capability_message(&ask.err)));
     }
     Ok(DoctorOptions {
         root: String::new(),
         as_json,
-        capabilities,
-        load_check,
+        capabilities: capabilities.to_string(),
+        load_check: found.has("--load-check"),
     })
 }
 
-/// Run the doctor verb over raw argv words; return the exit code.
+/// Run the doctor verb; return the process exit code.
 ///
-/// Byte-identical to [`run_doctor`] on UTF-8 input (which it
-/// delegates to); non-UTF-8 words compare as bytes
-/// instead of failing as usage.
-pub fn run_doctor_os(args: &[OsString]) -> i64 {
-    if args
-        .iter()
-        .any(|a| a.as_bytes() == b"--help" || a.as_bytes() == b"-h")
-    {
-        match write_stdout(&doctor_usage()) {
-            Ok(()) => return EXIT_OK,
-            Err(_) => {
-                let _ = write_stderr("memveil doctor: cannot write stdout\n");
-                return EXIT_INTERNAL;
-            }
-        }
-    }
-    let words: Option<Vec<String>> = args
-        .iter()
-        .map(|a| a.to_str().map(str::to_string))
-        .collect();
-    if let Some(words) = words {
-        return run_doctor(&words);
-    }
-    match parse_doctor_args_os(args) {
+/// `args` excludes the program name and the doctor word.
+pub(crate) fn run_doctor(args: &[OsString]) -> i64 {
+    match options::read(&VERB, args, parse_doctor_args) {
         Ok(opts) => run_doctor_opts(&opts),
-        Err(OsDoctorFail::Message(detail)) => doctor_failed(&detail),
-        Err(OsDoctorFail::Silent) => EXIT_INTERNAL,
+        Err(code) => code,
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
-        DoctorCap, DoctorOptions, DoctorReport2, EXIT_UNAVAILABLE, apply_copy_preflight,
-        apply_lifecycle_dma_verify, assess_doctor, copy_preflight_for, doctor_usage,
-        precheck_demotes, render_doctor_json2, render_doctor_text2, run_doctor, run_doctor_opts,
+        DoctorCap, DoctorOptions, DoctorReport2, EXIT_UNAVAILABLE, VERB, apply_copy_preflight,
+        apply_lifecycle_dma_verify, assess_doctor, copy_preflight_for, precheck_demotes,
+        render_doctor_json2, render_doctor_text2, run_doctor, run_doctor_opts,
     };
     use crate::capture::judge::tests::kernel_like;
 
@@ -1671,8 +1524,8 @@ mod tests {
 
     use crate::platform::test_support::{TestDir, capabilities_fixture, gate_fixture};
 
-    fn args(words: &[&str]) -> Vec<String> {
-        words.iter().map(|w| w.to_string()).collect()
+    fn args(words: &[&str]) -> Vec<std::ffi::OsString> {
+        words.iter().map(std::ffi::OsString::from).collect()
     }
 
     fn fx(name: &str) -> String {
@@ -2095,16 +1948,10 @@ mod tests {
 
     #[test]
     fn the_old_json_flag_names_the_new_one() {
-        let as_text = [std::ffi::OsString::from("--json")];
-        match super::parse_doctor_args_os(&as_text) {
-            Err(super::OsDoctorFail::Message(detail)) => {
-                assert_eq!(detail, "--json is now --format json");
-            }
-            other => panic!("{other:?}"),
-        }
-        assert_eq!(super::run_doctor(&["--json".to_string()]), 2);
-        let json = [std::ffi::OsString::from("--format=json")];
-        assert!(super::parse_doctor_args_os(&json).expect("parses").as_json);
+        let gone = super::parse_doctor_args(&args(&["--json"])).expect_err("refused");
+        assert_eq!(gone.message, "--json is now --format json");
+        let json = super::parse_doctor_args(&args(&["--format=json"]));
+        assert!(json.expect("parses").as_json);
     }
 
     #[test]
@@ -2354,7 +2201,7 @@ mod tests {
     #[test]
     fn doctor_help_marks_what_stays_load_unchecked() {
         // --load-check never loads these objects: help must say so.
-        let help = doctor_usage();
+        let help = VERB.help();
         assert!(!help.contains("load every requested object"));
         assert!(
             help.contains("DMA and object-lifetimes objects stay load-unchecked."),
@@ -2452,8 +2299,8 @@ mod tests {
 
     #[test]
     fn usage_shape() {
-        assert!(doctor_usage().contains("doctor [--format text|json]"));
-        assert!(doctor_usage().contains("--load-check"));
+        assert!(VERB.help().contains("doctor [--format text|json]"));
+        assert!(VERB.help().contains("--load-check"));
     }
 
     #[test]
@@ -3041,7 +2888,7 @@ mod tests {
             ])),
             2
         );
-        let live = run_doctor(&["--load-check".to_string()]);
+        let live = run_doctor(&args(&["--load-check"]));
         assert_ne!(live, 2);
     }
 
@@ -3261,44 +3108,6 @@ mod tests {
         assert!(js.contains("\"format\": \"memveil-doctor\""));
     }
 
-    fn os(words: &[&[u8]]) -> Vec<std::ffi::OsString> {
-        use std::os::unix::ffi::OsStringExt;
-        words
-            .iter()
-            .map(|w| std::ffi::OsString::from_vec(w.to_vec()))
-            .collect()
-    }
-
-    #[test]
-    fn doctor_os_flag_eq_forms() {
-        // Inline values match the spaced spelling, including the
-        // non-UTF-8 routing: a malformed raw list refuses with the
-        // ID-list diagnostic.
-        let opts = super::parse_doctor_args_os(&os(&[b"--capability=attempt-trace".as_slice()]))
-            .expect("eq forms parse");
-        assert_eq!(opts.capabilities, "attempt-trace");
-        for raw in [
-            b"--capability=\xff".as_slice(),
-            b"--capability=bogus".as_slice(),
-        ] {
-            match super::parse_doctor_args_os(&os(&[raw])) {
-                Err(super::OsDoctorFail::Message(detail)) => {
-                    assert!(
-                        detail.contains("valid capabilities:"),
-                        "raw list must refuse with IDs, got {detail:?}"
-                    );
-                }
-                other => panic!("raw list must refuse loudly, got {other:?}"),
-            }
-        }
-        match super::parse_doctor_args_os(&os(&[b"--bogus=x".as_slice()])) {
-            Err(super::OsDoctorFail::Message(detail)) => {
-                assert_eq!(detail, "unknown option: --bogus=x");
-            }
-            other => panic!("bool eq must fail loudly, got {other:?}"),
-        }
-    }
-
     #[test]
     fn doctor_flag_eq_and_capability_list() {
         // The text path accepts --flag=value and validates the
@@ -3315,65 +3124,6 @@ mod tests {
         // bad list wins over a bad root (exit 2).
         let bad = doctor2_opts("no-such-root".to_string(), "bogus");
         assert_eq!(run_doctor_opts(&bad), 2);
-    }
-
-    #[test]
-    fn doctor_os_unknown_option_silences_non_utf8() {
-        // The refusal would echo the token, so the run stays silent;
-        // the ASCII twin keeps its exact message.
-        assert!(matches!(
-            super::parse_doctor_args_os(&os(&[b"\xff".as_slice()])),
-            Err(super::OsDoctorFail::Silent)
-        ));
-        assert!(matches!(
-            super::parse_doctor_args_os(&os(&[b"--\xff".as_slice()])),
-            Err(super::OsDoctorFail::Silent)
-        ));
-        match super::parse_doctor_args_os(&os(&[b"--bogus".as_slice()])) {
-            Err(super::OsDoctorFail::Message(detail)) => {
-                assert_eq!(detail, "unknown option: --bogus");
-            }
-            other => panic!("--bogus must fail loudly, got {other:?}"),
-        }
-        match super::parse_doctor_args_os(&os(&[
-            b"--capability".as_slice(),
-            b"census".as_slice(),
-            b"--capability".as_slice(),
-            b"attempt-trace".as_slice(),
-        ])) {
-            Err(super::OsDoctorFail::Message(detail)) => {
-                assert_eq!(detail, "duplicate --capability flag");
-            }
-            other => panic!("repeated flag must fail loudly, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn doctor_os_routes_non_utf8_values() {
-        // A non-UTF-8 capability value refuses with the ID-list
-        // diagnostic. UTF-8 values pass verbatim.
-        match super::parse_doctor_args_os(&os(&[b"--capability".as_slice(), b"\xff".as_slice()])) {
-            Err(super::OsDoctorFail::Message(detail)) => {
-                assert!(
-                    detail.contains("valid capabilities:"),
-                    "raw capability must refuse with IDs, got {detail:?}"
-                );
-            }
-            other => panic!("raw capability must refuse loudly, got {other:?}"),
-        }
-        let opts = super::parse_doctor_args_os(&os(&[
-            b"--capability".as_slice(),
-            b"attempt-trace".as_slice(),
-        ]))
-        .expect("utf-8 values pass");
-        assert_eq!(opts.capabilities, "attempt-trace");
-        // Needs-a-value rules are unchanged.
-        match super::parse_doctor_args_os(&os(&[b"--capability".as_slice()])) {
-            Err(super::OsDoctorFail::Message(detail)) => {
-                assert_eq!(detail, "--capability needs a value");
-            }
-            other => panic!("--capability must need a value, got {other:?}"),
-        }
     }
 
     #[test]

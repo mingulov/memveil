@@ -3,19 +3,19 @@
 
 use crate::ENGINE_VERSION;
 use crate::capture::collector::EXIT_REFUSAL;
-use crate::cli::doctor::{doctor_usage, run_doctor_os};
-use crate::cli::record::{record_usage, run_record};
+use crate::cli::activity::run_activity;
+use crate::cli::doctor::run_doctor;
+use crate::cli::options::VERBS;
+use crate::cli::record::run_record;
 use crate::cli::report::{
-    EXIT_INTERNAL, EXIT_INVALID, EXIT_OK, report_usage, run_report_os, write_stderr,
-    write_stderr_trusted,
+    EXIT_INTERNAL, EXIT_INVALID, EXIT_OK, run_report, write_stderr, write_stderr_trusted,
 };
-use crate::cli::shared::{run_shared_os, shared_usage};
-use crate::cli::top::{run_top, run_top_os, top_usage as top_verb_usage};
+use crate::cli::shared::run_shared;
+use crate::cli::top::run_top;
 use crate::platform::runtime::embedded_manifest;
 use crate::platform::signal::{block_stop_signals, ignore_sigpipe};
 use crate::platform::stdout::write_stdout;
 use std::ffi::OsString;
-use std::os::unix::ffi::OsStrExt;
 use std::process::ExitCode;
 
 /// Usage text for the memveil program.
@@ -61,10 +61,7 @@ enum Dispatch {
     /// Print usage to stdout; exit 0.
     Help,
     /// Print one verb's usage to stdout; exit 0.
-    VerbHelp {
-        /// One of the verbs with usage text.
-        verb: String,
-    },
+    VerbHelp { verb: &'static str },
     /// Print the engine version to stdout; exit 0.
     Version,
     /// Print the embedded BPF manifest to stdout; exit 0.
@@ -74,31 +71,17 @@ enum Dispatch {
     /// build-baked SHA-256 of the object built into the
     /// program.
     EmbeddedManifest,
-    /// Run one verb with decoded UTF-8 arguments.
-    Run { verb: String, rest: Vec<String> },
-    /// Run one byte-wise verb with raw argv words.
-    RunOs { verb: String, rest: Vec<OsString> },
+    /// Run one verb with the words after it.
+    Run { verb: &'static str },
 }
 
 /// Classify raw argv words without panicking on non-UTF-8 bytes.
 ///
 /// Linux passes arbitrary bytes, and `std::env::args()` panics on
-/// undecodable words. The dispatcher compares bytes: an undecodable verb matches nothing and falls through to
-/// usage (exit 2), while `version` ignores trailing words before any
-/// further decoding, undecodable ones included. `help` routes a
-/// second word naming a verb to that verb's usage and otherwise
-/// prints the top-level text, ignoring the rest. `report`
-/// and `doctor` take raw words and handle undecodable bytes
-/// (open the raw path, silence an unrenderable echo);
-/// `top` replays raw words the same way but keeps live
-/// collection on text. Every other subcommand takes text, so a
-/// consumed word that cannot decode is a normal usage error
-/// (exit 2), never a panic.
-/// One exception: when
-/// any word is `--help` or `-h`, help wins over undecodable
-/// siblings and the verb runs (it prints help and returns before
-/// consuming any word), so undecodable words decode lossily for
-/// the verb.
+/// undecodable words. An undecodable verb is an unknown command.
+/// `version` ignores trailing words. `help` routes a second word naming
+/// a verb to that verb's usage and otherwise prints the top-level text,
+/// ignoring the rest. Each verb reads its own words.
 fn dispatch(raw: &[OsString]) -> Dispatch {
     let verb_os = match raw.first() {
         None => return Dispatch::InvalidUsage,
@@ -107,23 +90,17 @@ fn dispatch(raw: &[OsString]) -> Dispatch {
     let unknown = || Dispatch::UnknownCommand {
         name: verb_os.to_string_lossy().into_owned(),
     };
-    let verb = match verb_os.to_str() {
-        None => return unknown(),
-        Some(word) => word,
+    let Some(verb) = verb_os.to_str() else {
+        return unknown();
     };
+    let known = |word: &str| VERBS.iter().map(|v| v.name).find(|name| *name == word);
     if verb == "help" || verb == "--help" || verb == "-h" {
         // `help <verb>` routes to the verb's own usage; anything else
         // (bare help, unknown words, undecodable bytes) keeps the
         // top-level text.
-        if let Some(second) = raw.get(1).and_then(|w| w.to_str()) {
-            match second {
-                "shared" | "record" | "report" | "activity" | "top" | "doctor" => {
-                    return Dispatch::VerbHelp {
-                        verb: second.to_string(),
-                    };
-                }
-                _ => {}
-            }
+        let second = raw.get(1).and_then(|word| word.to_str());
+        if let Some(verb) = second.and_then(known) {
+            return Dispatch::VerbHelp { verb };
         }
         return Dispatch::Help;
     }
@@ -138,42 +115,7 @@ fn dispatch(raw: &[OsString]) -> Dispatch {
     if verb == "--embedded-manifest" {
         return Dispatch::EmbeddedManifest;
     }
-    if verb == "report" || verb == "doctor" || verb == "activity" || verb == "shared" {
-        return Dispatch::RunOs {
-            verb: verb.to_string(),
-            rest: raw[1..].to_vec(),
-        };
-    }
-    match verb {
-        "record" | "top" => {}
-        _ => return unknown(),
-    }
-    // --help wins over an undecodable sibling. Detect it before
-    // UTF-8 decoding and forward lossily: the verb prints help and returns before
-    // consuming any word, so the lossy words are never used.
-    let help_wins = raw[1..]
-        .iter()
-        .any(|word| word.as_bytes() == b"--help" || word.as_bytes() == b"-h");
-    let mut rest = Vec::with_capacity(raw.len().saturating_sub(1));
-    for arg in &raw[1..] {
-        match arg.to_str() {
-            Some(text) => rest.push(text.to_string()),
-            None if help_wins => rest.push(arg.to_string_lossy().into_owned()),
-            None if verb == "top" => {
-                // Replay opens the raw directory; a live
-                // run keeps text words and stays a usage error.
-                return Dispatch::RunOs {
-                    verb: verb.to_string(),
-                    rest: raw[1..].to_vec(),
-                };
-            }
-            None => return Dispatch::InvalidUsage,
-        }
-    }
-    Dispatch::Run {
-        verb: verb.to_string(),
-        rest,
-    }
+    known(verb).map_or_else(unknown, |verb| Dispatch::Run { verb })
 }
 
 /// The whole program: one verb per run.
@@ -202,14 +144,8 @@ pub fn main() -> ExitCode {
             Err(_) => stdout_failed(),
         },
         Dispatch::VerbHelp { verb } => {
-            let text = match verb.as_str() {
-                "shared" => shared_usage(),
-                "record" => record_usage(),
-                "report" => report_usage(),
-                "activity" => crate::cli::activity::usage(),
-                "top" => top_verb_usage(),
-                _ => doctor_usage(),
-            };
+            let table = VERBS.iter().find(|table| table.name == verb);
+            let text = table.map(|table| table.help()).unwrap_or_default();
             match write_stdout(&text) {
                 Ok(()) => ExitCode::from(EXIT_OK as u8),
                 Err(_) => stdout_failed(),
@@ -232,38 +168,24 @@ pub fn main() -> ExitCode {
                 Err(_) => stdout_failed(),
             }
         }
-        Dispatch::RunOs { verb, rest } => {
-            let code = if verb == "doctor" {
-                run_doctor_os(&rest)
-            } else if verb == "top" {
-                run_top_os(&rest)
-            } else if verb == "shared" {
-                run_shared_os(&rest)
-            } else if verb == "activity" {
-                crate::cli::activity::run_os(&rest)
-            } else {
-                run_report_os(&rest)
-            };
-            ExitCode::from(code as u8)
-        }
-        Dispatch::Run { verb, rest } => run_text_verb(&verb, &rest),
+        Dispatch::Run { verb } => ExitCode::from(run_verb(verb, &raw[1..]) as u8),
     }
 }
 
-/// Run one decoded-text verb with the stop signals blocked.
-fn run_text_verb(verb: &str, rest: &[String]) -> ExitCode {
-    if !block_stop_signals() {
+fn run_verb(verb: &str, args: &[OsString]) -> i64 {
+    // The two that can record take the stop signals from a queue.
+    if matches!(verb, "record" | "top") && !block_stop_signals() {
         let _ = write_stderr(&format!("memveil {verb}: cannot block signals\n"));
-        return ExitCode::from(EXIT_REFUSAL as u8);
+        return EXIT_REFUSAL;
     }
-    // Dispatch guarantees record or top here; the other verbs and
-    // undecodable top run through the raw arm above.
-    let code = if verb == "record" {
-        run_record(rest)
-    } else {
-        run_top(rest)
-    };
-    ExitCode::from(code as u8)
+    match verb {
+        "record" => run_record(args),
+        "report" => run_report(args),
+        "activity" => run_activity(args),
+        "top" => run_top(args),
+        "shared" => run_shared(args),
+        _ => run_doctor(args),
+    }
 }
 
 #[cfg(test)]
@@ -386,94 +308,15 @@ mod tests {
     }
 
     #[test]
-    fn undecodable_consumed_word_is_invalid_usage() {
-        // Text subcommands take UTF-8: a consumed non-UTF-8 word is
-        // a normal usage error (exit 2), never an args() panic.
-        // Report and doctor take raw words (see below), and top
-        // replays raw words (see below).
-        assert!(is_invalid(&os(&[b"record", b"\xff"])));
-        assert!(is_invalid(&os(&[b"record", b"--output", b"\xfe\xfd"])));
-    }
-
-    #[test]
-    fn help_wins_over_undecodable_siblings() {
-        // An undecodable sibling never blocks help: both text
-        // verbs forward and print help (exit 0) instead of
-        // failing usage (exit 2). The flag keeps its bytes and
-        // position does not matter.
-        for verb in [b"record".as_slice(), b"top"] {
-            for flag in [b"--help".as_slice(), b"-h"] {
-                let shapes: &[&[&[u8]]] = &[
-                    &[verb, flag, b"\xff"],
-                    &[verb, b"\xff", flag],
-                    &[verb, b"\xff", flag, b"\xfe\xfd"],
-                ];
-                for shape in shapes {
-                    match dispatch(&os(shape)) {
-                        Dispatch::Run { verb: v, rest } => {
-                            assert_eq!(v, String::from_utf8_lossy(verb));
-                            let want = String::from_utf8_lossy(flag).into_owned();
-                            assert!(rest.contains(&want), "{verb:?} {shape:?}: {rest:?}");
-                        }
-                        _ => panic!("{verb:?} {shape:?} must dispatch to Run"),
-                    }
-                }
+    fn every_verb_is_run_and_has_help() {
+        for table in VERBS {
+            let verb = table.name.as_bytes();
+            for rest in [&[][..], &[b"\xff".as_slice(), b"--flag"]] {
+                let raw = os(&[&[verb], rest].concat());
+                assert!(matches!(dispatch(&raw), Dispatch::Run { verb } if verb == table.name));
             }
-        }
-    }
-
-    #[test]
-    fn report_and_doctor_forward_raw_words() {
-        // Byte-wise verbs handle undecodable bytes themselves,
-        // so dispatch forwards raw words, undecodable ones included.
-        for verb in [b"report".as_slice(), b"doctor"] {
-            match dispatch(&os(&[verb, b"\xff", b"--flag"])) {
-                Dispatch::RunOs { verb: v, rest } => {
-                    assert_eq!(v, String::from_utf8_lossy(verb));
-                    assert_eq!(rest, os(&[b"\xff", b"--flag"]));
-                }
-                _ => panic!("{verb:?} must dispatch to RunOs"),
-            }
-        }
-        match dispatch(&os(&[b"doctor"])) {
-            Dispatch::RunOs { verb: v, rest } => {
-                assert_eq!(v, "doctor");
-                assert!(rest.is_empty());
-            }
-            _ => panic!("bare doctor must dispatch to RunOs"),
-        }
-    }
-
-    #[test]
-    fn top_forwards_raw_words_for_replay() {
-        // An undecodable top word replays through raw bytes;
-        // all-UTF-8 words keep the text path (see below),
-        // and --help still wins over undecodable siblings.
-        for shape in [
-            vec![b"top".as_slice(), b"\xff"],
-            vec![b"top", b"--device", b"\xff", b"cap"],
-            vec![b"top", b"cap", b"\xfe\xfd"],
-        ] {
-            match dispatch(&os(&shape)) {
-                Dispatch::RunOs { verb, rest } => {
-                    assert_eq!(verb, "top");
-                    assert_eq!(rest, os(&shape[1..]));
-                }
-                _ => panic!("{shape:?} must dispatch to RunOs"),
-            }
-        }
-    }
-
-    #[test]
-    fn known_verbs_decode_and_forward_rest() {
-        for verb in [b"record".as_slice(), b"top"] {
-            match dispatch(&os(&[verb, b"cap", b"--flag"])) {
-                Dispatch::Run { verb: v, rest } => {
-                    assert_eq!(v, String::from_utf8_lossy(verb));
-                    assert_eq!(rest, vec!["cap".to_string(), "--flag".to_string()]);
-                }
-                _ => panic!("{verb:?} must dispatch to Run"),
-            }
+            let help = dispatch(&os(&[b"help", verb]));
+            assert!(matches!(help, Dispatch::VerbHelp { verb } if verb == table.name));
         }
     }
 }

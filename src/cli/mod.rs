@@ -1,13 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Command-line verbs: argument parsing, dispatch helpers, and reporting.
 //!
-//! Each verb keeps its own parsing and usage next to its runner.
+//! Each verb has its table of options and its help next to its runner;
+//! `options` has the one parser that reads the tables.
 //! `report` additionally hosts the shared CLI infrastructure every
 //! verb builds on: exit codes, scrubbed stderr writers, diagnostic
 //! escaping, and refusal lines.
 
 pub mod doctor;
 pub mod durations;
+pub(crate) mod options;
 pub mod record;
 pub mod report;
 pub mod shared;

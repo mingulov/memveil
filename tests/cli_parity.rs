@@ -195,7 +195,10 @@ fn report_missing_dir_exits_two() {
     let out = run(&bin(), &["report"]);
     assert_eq!(out.status.code(), Some(2));
     assert!(out.stdout.is_empty());
-    assert_eq!(out.stderr, b"memveil report: missing capture directory\n");
+    assert_eq!(
+        out.stderr,
+        b"memveil report: missing capture directory\ntry 'memveil report --help'\n"
+    );
 }
 
 #[test]
@@ -331,7 +334,10 @@ fn report_maximal_capture_renders_fully() {
 fn record_unknown_option_exits_two() {
     let out = run(&bin(), &["record", "--output", "o", "--bogus"]);
     assert_eq!(out.status.code(), Some(2));
-    assert_eq!(out.stderr, b"memveil record: unknown option: --bogus\n");
+    assert_eq!(
+        out.stderr,
+        b"memveil record: unknown option: --bogus\ntry 'memveil record --help'\n"
+    );
 }
 
 #[test]
@@ -351,7 +357,8 @@ fn the_removed_bridge_option_is_a_usage_error() {
             let err = String::from_utf8_lossy(&out.stderr);
             assert_eq!(out.status.code(), Some(2), "{args:?}: {err}");
             assert!(out.stdout.is_empty(), "{args:?}");
-            let want = format!("memveil {verb}: unknown option: {}\n", form[0]);
+            let want =
+                format!("memveil {verb}: unknown option: --bridge\ntry 'memveil {verb} --help'\n");
             assert_eq!(err, want, "{args:?}");
             assert!(!Path::new(dir).exists(), "{args:?}");
         }
@@ -461,16 +468,17 @@ or Intel TDX guest that is not on Hyper-V.
   sudo memveil shared                    record for 10 seconds
   sudo memveil shared -- ./my-workload   record while a command runs
 
---output DIR       new directory for the recording
-                   (default: ./memveil-shared-YYYYMMDD-HHMMSS, in UTC)
---duration SECONDS how long to record without a command (default: 10, or
-                   1 without memory encryption, where nothing changes)
---after SECONDS    how long to record after the command ended, to see
-                   what comes back late (1 to 300, default: 10)
---since DIR        also say what changed since the recording in DIR, which
-                   must be of this guest
---format json      the same facts as one JSON line, with exact numbers
---strict           exit 4 when a line that was asked for is unknown
+  --output DIR        new directory for the recording
+  --duration SECONDS  how long to record without a command
+  --after SECONDS     how long to record after the command ended
+  --since DIR         also say what changed since the recording in DIR
+  --format text|json  json: the same facts as one JSON line
+  --strict            exit 4 when a line that was asked for is unknown
+
+The default of --output is ./memveil-shared-YYYYMMDD-HHMMSS, in UTC. The
+default of --duration is 10, or 1 without memory encryption, where nothing
+changes. --after shows what comes back late: 1 to 300, default 10. The
+recording of --since must be of this guest. The JSON has exact numbers.
 
 Under sudo the command runs as the user who called sudo, not as root.
 Its name, arguments and environment are never stored or shown, only how
@@ -487,21 +495,32 @@ MemVeil performs no attestation and cannot observe host reads.
        [--duration SEC] [--max-events-bytes N] [--observe-after-ms N]
        [--capability IDS] [--device NAME] [--strict]
 
-Capture swiotlb bounce attempts into DIR (needs root): the
+Record selected activity of this guest into DIR (needs root): the
 common case is sudo memveil record --output DIR --duration 10.
-SEC defaults to 60; N defaults to 1073741824 (1 GiB, the replay
-default) and must lie in 131072..4294967296; a larger
-capture replays with the same --max-events-bytes.
+The running kernel decides: each hook is checked in its own
+type data before anything attaches. Diagnostics go to stderr.
+
+  --output DIR          new directory for the recording (required)
+  --duration SEC        how long to record, default 60
+  --max-events-bytes N  size limit of the events, default 1 GiB
+  --observe-after-ms N  take one completion receipt on stdin
+  --capability IDS      the sources, separated by commas
+  --device NAME         only the bounce attempts of this device
+  --strict              exit 4 unless the record verdict is complete
+
 SEC counts from the ready line, printed once every selected
 source listens. The recorded window can start before that
 line, so it can be longer than SEC by the time the start takes.
+
+--max-events-bytes defaults to 1073741824, the replay default,
+and must lie in 131072..4294967296; a larger capture replays
+with the same --max-events-bytes.
+
 --observe-after-ms N opts into one completion receipt via stdin pipe.
 After readiness, send: complete SESSION EARLIEST_NS LATEST_NS
 then close the pipe. Use guest CLOCK_MONOTONIC nanoseconds.
 The normal duration and size limits still apply. The marker is
 controller-declared, and follow-up does not prove source coverage.
-The running kernel decides: each hook is checked in its own
-type data before anything attaches. Diagnostics go to stderr.
 
 --capability selects extra channels as a comma-separated
 list without spaces (default: attempt-trace).
@@ -520,8 +539,6 @@ Lifecycle/copy records and global counters, pool
 samples, and conversions are always retained, and
 the selector is recorded in the session capture
 filters with its dropped-attempt count.
-
---strict exits 4 unless the record verdict is complete.
 
 Example:
   sudo memveil record --output /tmp/cap1 --duration 10
@@ -552,28 +569,27 @@ Explain one capture: the common case is memveil report DIR
 to metrics, and print one report on stdout. Diagnostics go to
 stderr. Counts always cover the whole capture window.
 
-  --format NAME     text (default), json, or markdown.
-  --allow-partial   recover a verified checkpoint prefix.
-  --strict          exit 4 unless the report verdict is
-                    complete.
-  --assessment      summarize guest-visible observations, gaps and next checks
-                    (text/json; unchanged exits).
-  --since OLD NEW   say what changed between two recordings of one guest:
-                    platform, kernel, configuration, shared total, sharers.
-                    Only --strict can be added: exit 4 when a part, or
-                    something in it, could not be compared. Recordings of
-                    different guests are refused with exit 2.
-  --long-lived-after DURATION
-                    enable the informational long-lived
-                    finding past this open age, plus count
-                    bounds for observed mapping births.
-                    Units: ms, s, m, h (bare digits: s).
-  --max-line-bytes N
-                    per-record cap, at most 65536.
-  --max-session-bytes N
-                    session file cap, at most 16777216.
-  --max-events-bytes N
-                    total work cap, at most 4294967296.
+  --format text|json|markdown  text is the default
+  --allow-partial              recover a verified checkpoint prefix
+  --strict                     exit 4 unless the report verdict is complete
+  --assessment                 observations, gaps and next checks in short
+  --since OLD                  say what changed from OLD to NEW
+  --long-lived-after DURATION  name the mappings open for longer
+  --max-line-bytes N           limit of a line, at most 65536
+  --max-session-bytes N        limit of session.json, at most 16777216
+  --max-events-bytes N         limit of all work, at most 4294967296
+
+--assessment summarizes guest-visible observations, as text or json,
+with unchanged exits.
+
+--since compares two recordings of one guest: platform, kernel,
+configuration, shared total, sharers. Only --strict can be added: exit 4
+when a part, or something in it, could not be compared. Recordings of
+different guests are refused with exit 2.
+
+--long-lived-after enables the informational long-lived finding past
+this open age, plus count bounds for observed mapping births.
+Units: ms, s, m, h (bare digits: s).
 
 Example:
   memveil report /tmp/cap1
@@ -604,8 +620,6 @@ https://github.com/mingulov/memveil/blob/main/docs/support.md
        [--device NAME] [--strict] [--full]
        [--long-lived-after DURATION]
 
-Only mapping-lifecycle and copy-actual imply attempt-trace.
-
 Replay the capture in DIR: the common case is memveil top DIR,
 printing one short headline block per interval of capture time
 plus a final full-window report. Each refresh prints the six-line
@@ -613,55 +627,58 @@ verdict-plus-headlines block; only the final block
 prints the full report.
 With --output, observe the live system instead, retaining
 the capture in DIR while printing the same summaries.
+Diagnostics go to stderr.
+
+  --interval DURATION          time between refreshes, default 1s
+  --device NAME                show only the rows of this device
+  --refresh-range START:END    replay: only the refreshes in this range
+  --no-wait                    replay: do not wait between refreshes
+  --compare-at DURATION        replay: compare file order and time here
+  --strict                     exit 4 unless the final verdict is complete
+  --full                       print the full report at each refresh
+  --long-lived-after DURATION  name the mappings open for longer
+  --allow-partial              recover a verified checkpoint prefix
+  --max-line-bytes N           limit of a line, at most 65536
+  --max-session-bytes N        limit of session.json, at most 16777216
+  --max-events-bytes N         limit of all work; live: of the events
+  --output DIR                 live: new directory for the recording
+  --duration SEC               live: how long to record, default 60
+  --capability IDS             live: the sources, separated by commas
+
+DURATION is a decimal count with optional unit s, m, or h
+(bare digits mean seconds); zero and overflow are refused.
+A replay also accepts milliseconds (ms).
+
+Only mapping-lifecycle and copy-actual imply attempt-trace.
 --duration counts from the ready line, printed once every
 selected source listens. The recorded window can start before
 that line, so it can be longer by the time the start takes.
+
 Replay refreshes show the file prefix seen so far, not every
 record before the displayed timestamp. Later rows can have earlier
 timestamps; they never revise an already printed refresh.
-Diagnostics go to stderr.
 
-  --interval DURATION
-                    refresh cadence and wall wait, default 1s;
-                    replay also accepts millisecond units (ms).
-  --refresh-range START:END
-                    replay only: display interim refreshes in
-                    the half-open capture-relative range;
-                    offsets accept s, m, h, ms, and start may
-                    be zero. Every event still contributes to
-                    prefix state and the full final report.
-  --no-wait         replay only: skip the wall wait between refreshes.
-  --compare-at DURATION
-                    offline only: compare file-prefix and timestamp
-                    totals strictly before each capture-relative cut.
-                    The cut may be zero; accepts s, m, h, or ms.
-                    Repeat for up to 16 distinct cuts (ascending order).
-                    No animation or device filtering.
-  --device NAME     show only this device's per-device rows
-                    (exact device id or catalog name);
-                    analysis still covers the whole capture.
-                    Blocks name the active filter; a filter
-                    matching no device warns once.
-                    Refresh headlines stay global; the
-                    final block honors the filter.
-  --long-lived-after DURATION
-                    enable the informational long-lived
-                    finding past this open age. Replay also
-                    shows mapping lifetime count bounds and
-                    accepts milliseconds (ms).
-  --strict          exit 4 unless the final verdict is
-                    complete (live mode also runs the
-                    collection strictly).
-  --full            print the full report per refresh
-                    instead of the short headlines block.
+--refresh-range displays interim refreshes in the half-open
+capture-relative range; start may be zero. Every event still
+contributes to prefix state and the full final report.
+
+--compare-at compares file-prefix and timestamp totals strictly
+before each capture-relative cut. The cut may be zero. Repeat for up
+to 16 distinct cuts (ascending order). No animation or device filtering.
+
+--device takes the exact device id or catalog name; analysis still
+covers the whole capture. Blocks name the active filter; a filter
+matching no device warns once. Refresh headlines stay global; the
+final block honors the filter.
+
+--long-lived-after enables the informational long-lived finding past
+this open age. Replay also shows mapping lifetime count bounds.
+--strict in live mode also runs the collection strictly.
 
 Example:
   memveil top --interval 1s /tmp/cap1
   memveil top --no-wait --interval 100ms --refresh-range 2s:3s /tmp/cap1
   sudo memveil top --output /tmp/cap2 --duration 10
-
-DURATION is a decimal count with optional unit s, m, or h
-(bare digits mean seconds); zero and overflow are refused.
 
 Exit 0 for printed summaries (completeness rides in the
 verdict field), 4 under --strict unless the verdict is
@@ -686,18 +703,15 @@ environment and capability report on stdout.
 Diagnostics go to stderr. Exit 0 when the requested
 capabilities are available, 3 when requested collection
 is unavailable or unknown, 2 on usage or internal errors.
-Passive by default: no BPF load;
---load-check checks attempt, lifecycle and copy objects without attaching.
-DMA and object-lifetimes objects stay load-unchecked.
+Passive by default: no BPF load.
 A ready census does not prove its optional direct-map traversal.
 
-  --format NAME     text (default) or json.
-  --capability LIST
-                    comma-separated capability ids, or io
-                    (default io).
-  --load-check      try the attempt, lifecycle and copy
-                    loads without attaching. Other requested
-                    probe objects remain load-unchecked.
+  --format text|json  text is the default
+  --capability LIST   ids separated by commas, default io
+  --load-check        load the objects without attaching them
+
+--load-check tries the attempt, lifecycle and copy objects.
+DMA and object-lifetimes objects stay load-unchecked.
 
 Example:
   memveil doctor

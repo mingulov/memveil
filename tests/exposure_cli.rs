@@ -300,7 +300,7 @@ fn report_since_refuses_what_it_cannot_compare() {
     let since = word("--since");
     for (words, want) in [
         (vec![since, old], "missing capture directory"),
-        (vec![since], "--since needs a capture directory"),
+        (vec![since], "--since needs a value"),
         (vec![since, old, old, old], "too many arguments"),
         (vec![since, old, since, old, old], "only once"),
         (

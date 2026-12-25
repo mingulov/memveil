@@ -6,12 +6,13 @@ use crate::analysis::gaps::{Gaps, Lost, stopped_early};
 use crate::analysis::mappings::MappingLevel;
 use crate::analysis::pool_windows::{PoolWindows, WindowReport};
 use crate::capture::reader::{CaptureReader, default_limits, read_capture_os};
-use crate::cli::report::{EXIT_INTERNAL, EXIT_INVALID, write_stderr};
+use crate::cli::options::{self, Misuse, Verb, Words, flag, misuse, text};
+use crate::cli::report::{CliError, EXIT_INTERNAL, EXIT_INVALID, write_stderr};
 use crate::model::common::recorded_line;
 use crate::platform::stdout::write_stdout;
 use crate::render::json::escape_json;
 use crate::render::text::escape_text;
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsString;
 use std::fmt::Write as _;
 
 mod context_sampling;
@@ -19,9 +20,35 @@ mod pool_view;
 
 type PoolView = Result<WindowReport, &'static str>;
 
-pub fn usage() -> String {
-    "usage: memveil activity CAPTURE [--bins 1..128] [--format text|json] [--allow-partial] [--pool-windows]\n\nLocate concentration of retained bounce requests, executed directional copies and mapping results over the recorded window. Ordinary exposure-context captures also show retained control readings and their spacing. Default: 16 equal time bins, no live collection or privileges. Empty bins are not proof of idle hardware; unavailable sources stay unmeasured. --pool-windows adds retained copy records bracketed by actual SWIOTLB samples, without attributing them to the sampled pool.\n".into()
-}
+/// The options of the activity verb.
+pub(crate) const VERB: Verb = Verb {
+    name: "activity",
+    before: concat!(
+        "usage: memveil activity [--bins N] [--format text|json] [--allow-partial]\n",
+        "       [--pool-windows] DIR\n",
+        "\n",
+        "Show when a capture has the most retained bounce requests, executed\n",
+        "copies in each direction and mapping results. The recorded window is\n",
+        "cut into equal time bins. Needs no privileges and records nothing.\n",
+    ),
+    options: &[
+        text("--bins", "N", "number of time bins, 1 to 128, default 16"),
+        text("--format", "text|json", "text is the default"),
+        flag("--allow-partial", "recover a verified checkpoint prefix"),
+        flag("--pool-windows", "add the copies between pool samples"),
+    ],
+    after: concat!(
+        "Empty bins are not proof of idle hardware; unavailable sources stay\n",
+        "unmeasured. Captures with exposure-context also show the retained control\n",
+        "readings and their spacing. --pool-windows adds retained copy records\n",
+        "bracketed by actual SWIOTLB samples, without attributing them to the\n",
+        "sampled pool.\n",
+        "\n",
+        "Exit 0 when something was measured, 4 when nothing was or for checkpoint\n",
+        "recovery, 2 for invalid input or usage.\n",
+    ),
+    words: Words::Dir,
+};
 
 struct View<'a> {
     activity: &'a Activity,
@@ -332,47 +359,55 @@ impl<'a> View<'a> {
     }
 }
 
-fn run(args: &[OsString]) -> Result<(i64, String), String> {
-    let mut path: Option<&OsStr> = None;
-    let mut bins = 16usize;
-    let mut json = false;
-    let mut partial = false;
-    let mut pool_windows = None;
-    let mut it = args.iter();
-    while let Some(arg) = it.next() {
-        match arg.to_str() {
-            Some("--bins") => {
-                let v = it
-                    .next()
-                    .and_then(|v| v.to_str())
-                    .ok_or("--bins requires a number")?;
-                bins = v.parse().map_err(|_| "invalid bin count")?;
-                if !(1..=MAX_BINS).contains(&bins) {
-                    return Err("--bins must be in 1..128".into());
-                }
-            }
-            Some("--format") => {
-                json = match it.next().and_then(|v| v.to_str()) {
-                    Some("text") => false,
-                    Some("json") => true,
-                    _ => return Err("--format must be text or json".into()),
-                }
-            }
-            Some("--allow-partial") => partial = true,
-            Some("--pool-windows") => pool_windows = Some(PoolWindows::default()),
-            Some(s) if s.starts_with('-') => return Err("unknown activity option".into()),
-            _ if path.is_none() => path = Some(arg),
-            _ => return Err("expected one capture directory".into()),
-        }
+#[derive(Debug, PartialEq, Eq)]
+struct Options {
+    dir: OsString,
+    bins: usize,
+    json: bool,
+    partial: bool,
+    pool_windows: bool,
+}
+
+fn parse(args: &[OsString]) -> Result<Options, Misuse> {
+    let refuse = |message: &str| {
+        let message = message.to_string();
+        Misuse::from(CliError { message })
+    };
+    let found = options::parse(&VERB, args)?;
+    let bins = match found.text("--bins")? {
+        Some(bins) => bins.parse().map_err(|_| refuse("invalid bin count"))?,
+        None => 16,
+    };
+    if !(1..=MAX_BINS).contains(&bins) {
+        return Err(refuse(&format!("--bins must be in 1..{MAX_BINS}")));
     }
-    let mut c = read_capture_os(
-        path.ok_or("expected a capture directory")?,
-        partial,
-        default_limits(),
+    let json = match found.text("--format")? {
+        None | Some("text") => false,
+        Some("json") => true,
+        Some(other) => return Err(refuse(&format!("unknown format: {other}"))),
+    };
+    if found.dir.is_empty() {
+        return Err(misuse("missing capture directory"));
+    }
+    Ok(Options {
+        dir: found.dir.to_owned(),
+        bins,
+        json,
+        partial: found.has("--allow-partial"),
+        pool_windows: found.has("--pool-windows"),
+    })
+}
+
+fn run(options: &Options) -> Result<(i64, String), String> {
+    let mut pool_windows = options.pool_windows.then(PoolWindows::default);
+    let mut c =
+        read_capture_os(&options.dir, options.partial, default_limits()).map_err(|e| e.message)?;
+    let mut a = Activity::new(
+        c.session.window_start_ns,
+        c.session.window_end_ns,
+        options.bins,
     )
-    .map_err(|e| e.message)?;
-    let mut a = Activity::new(c.session.window_start_ns, c.session.window_end_ns, bins)
-        .ok_or("activity needs a nonempty recorded window")?;
+    .ok_or("activity needs a nonempty recorded window")?;
     a.level = MappingLevel::recorded(&c.session);
     let mut sampling = context_sampling::Sampling::new(&c.session.exposure.sources);
     while c.has_more().map_err(|e| e.message)? {
@@ -398,7 +433,7 @@ fn run(args: &[OsString]) -> Result<(i64, String), String> {
     let pool = pool_windows.map(|windows| windows.finish(c.session.window_end_ns));
     Ok((
         code,
-        if json {
+        if options.json {
             v.json(pool.as_ref(), sampling.as_ref())
         } else {
             v.text(pool.as_ref(), sampling.as_ref())
@@ -406,13 +441,12 @@ fn run(args: &[OsString]) -> Result<(i64, String), String> {
     ))
 }
 
-pub fn run_os(args: &[OsString]) -> i64 {
-    let result = if args.iter().any(|a| a == "--help" || a == "-h") {
-        Ok((0, usage()))
-    } else {
-        run(args)
+pub(crate) fn run_activity(args: &[OsString]) -> i64 {
+    let options = match options::read(&VERB, args, parse) {
+        Ok(options) => options,
+        Err(code) => return code,
     };
-    match result {
+    match run(&options) {
         Ok((code, text)) => {
             if write_stdout(&text).is_ok() {
                 code
@@ -421,7 +455,7 @@ pub fn run_os(args: &[OsString]) -> i64 {
             }
         }
         Err(e) => {
-            if write_stderr(&format!("memveil activity: {e}\n")).is_ok() {
+            if write_stderr(&format!("memveil activity: {}\n", escape_text(&e))).is_ok() {
                 EXIT_INVALID
             } else {
                 EXIT_INTERNAL

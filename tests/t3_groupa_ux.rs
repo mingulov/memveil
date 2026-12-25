@@ -88,9 +88,7 @@ fn t31_bogus_verb_is_named_before_the_help() {
 }
 
 #[test]
-fn t31_top_raw_live_usage_equals_top_help() {
-    // An undecodable live word prints top usage to stderr; it must
-    // equal `top --help` stdout byte for byte.
+fn t31_top_names_a_live_word_that_is_not_utf8() {
     let raw = run_os(
         &bin(),
         &[
@@ -101,9 +99,9 @@ fn t31_top_raw_live_usage_equals_top_help() {
     );
     assert_eq!(raw.status.code(), Some(2));
     assert!(raw.stdout.is_empty());
-    let help = run(&bin(), &["top", "--help"]);
-    assert_eq!(help.status.code(), Some(0));
-    assert_eq!(raw.stderr, help.stdout);
+    let err = String::from_utf8_lossy(&raw.stderr);
+    let want = "memveil top: the value of --output is not UTF-8 text\ntry 'memveil top --help'\n";
+    assert_eq!(err, want);
 }
 
 // --- T3.5: parser core ---
@@ -145,7 +143,10 @@ fn t35_record_flag_eq_and_duration_parse() {
     );
     assert_eq!(out.status.code(), Some(2));
     assert!(out.stdout.is_empty());
-    assert_eq!(out.stderr, b"memveil record: unknown option: --bogus\n");
+    assert_eq!(
+        out.stderr,
+        b"memveil record: unknown option: --bogus\ntry 'memveil record --help'\n"
+    );
     assert!(!dir.join("cap-eq").exists());
     // Spaced `10s` parses too (same grammar, shared with top live).
     let out = run(
@@ -153,7 +154,10 @@ fn t35_record_flag_eq_and_duration_parse() {
         &["record", "--output", &cap, "--duration", "10s", "--bogus"],
     );
     assert_eq!(out.status.code(), Some(2));
-    assert_eq!(out.stderr, b"memveil record: unknown option: --bogus\n");
+    assert_eq!(
+        out.stderr,
+        b"memveil record: unknown option: --bogus\ntry 'memveil record --help'\n"
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 

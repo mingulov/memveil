@@ -2,8 +2,7 @@
 //! `memveil report --since OLD NEW`: what changed between two recordings.
 
 use super::report::{
-    EXIT_INCOMPLETE, EXIT_INTERNAL, EXIT_INVALID, EXIT_OK, sanitize_diagnostic,
-    split_flag_eq_bytes, write_stderr,
+    EXIT_INCOMPLETE, EXIT_INTERNAL, EXIT_INVALID, EXIT_OK, sanitize_diagnostic, write_stderr,
 };
 use crate::analysis::changes::{PoolSize, changes};
 use crate::capture::reader::{default_limits, read_capture_os};
@@ -12,19 +11,7 @@ use crate::platform::stdout::write_stdout;
 use crate::render::changes::{block, folded, has_unknown, refusal};
 use crate::render::escape_text;
 use crate::render::shared::WIDTH;
-use std::ffi::{OsStr, OsString};
-use std::os::unix::ffi::OsStrExt;
-
-const FLAG: &str = "--since";
-
-/// Whether these report arguments ask for a comparison.
-pub(crate) fn wanted(args: &[OsString]) -> bool {
-    let is = |arg: &OsString| {
-        let raw = arg.as_bytes();
-        split_flag_eq_bytes(raw).map_or(raw, |(flag, _)| flag) == FLAG.as_bytes()
-    };
-    args.iter().any(is)
-}
+use std::ffi::OsStr;
 
 /// A recording and the size of its bounce pool by [`PoolSize`].
 pub(crate) type Loaded = (Session, Option<u64>);
@@ -46,42 +33,6 @@ pub(crate) fn load(dir: &OsStr) -> Result<Loaded, String> {
     Ok((std::mem::take(&mut reader.session), pool.bytes()))
 }
 
-struct Options {
-    old: OsString,
-    new: OsString,
-    strict: bool,
-}
-
-fn parse(args: &[OsString]) -> Result<Options, String> {
-    let (mut old, mut new, mut strict) = (None, None, false);
-    let mut args = args.iter();
-    while let Some(arg) = args.next() {
-        let raw = arg.as_bytes();
-        let pair = split_flag_eq_bytes(raw).filter(|(flag, _)| *flag == FLAG.as_bytes());
-        if raw == FLAG.as_bytes() || pair.is_some() {
-            let value = match pair {
-                Some((_, value)) => Some(OsStr::from_bytes(value).to_owned()),
-                None => args.next().cloned(),
-            };
-            let value = value.filter(|v| !v.is_empty());
-            let value = value.ok_or("--since needs a capture directory")?;
-            if old.replace(value).is_some() {
-                return Err("--since can be given only once".into());
-            }
-        } else if raw == b"--strict" {
-            strict = true;
-        } else if raw.first() == Some(&b'-') {
-            return Err("--since can be combined only with --strict".into());
-        } else if new.replace(arg.clone()).is_some() {
-            return Err("too many arguments".into());
-        }
-    }
-    let old = old.ok_or("--since needs a capture directory")?;
-    let new = new.filter(|dir| !dir.is_empty());
-    let new = new.ok_or("missing capture directory")?;
-    Ok(Options { old, new, strict })
-}
-
 fn refused(message: &str) -> i64 {
     let line = format!("memveil report: {}\n", sanitize_diagnostic(message));
     match write_stderr(&line) {
@@ -101,16 +52,12 @@ fn header(label: &str, session: &Session) -> String {
     )
 }
 
-pub(crate) fn run(args: &[OsString]) -> i64 {
-    let options = match parse(args) {
-        Ok(options) => options,
-        Err(message) => return refused(&message),
-    };
-    let (old, old_pool) = match load(&options.old) {
+pub(crate) fn run(old: &OsStr, new: &OsStr, strict: bool) -> i64 {
+    let (old, old_pool) = match load(old) {
         Ok(loaded) => loaded,
         Err(why) => return refused(&format!("cannot read the earlier capture: {why}")),
     };
-    let (new, new_pool) = match load(&options.new) {
+    let (new, new_pool) = match load(new) {
         Ok(loaded) => loaded,
         Err(why) => return refused(&format!("cannot read the later capture: {why}")),
     };
@@ -131,7 +78,7 @@ pub(crate) fn run(args: &[OsString]) -> i64 {
         let _ = write_stderr("memveil report: cannot write stdout\n");
         return EXIT_INTERNAL;
     }
-    if options.strict && has_unknown(&found) {
+    if strict && has_unknown(&found) {
         return EXIT_INCOMPLETE;
     }
     EXIT_OK

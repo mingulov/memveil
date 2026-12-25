@@ -48,8 +48,6 @@ ALLOWED_FLAGS = {
     "--allow-partial", "--capability",
     "--device", "--duration", "--format", "--full", "--help",
     "--interval", "--load-check",
-    # Refused by doctor, with the option that replaces it.
-    "--json",
     "--long-lived-after", "--max-events-bytes", "--max-line-bytes",
     "--max-session-bytes", "--output", "--strict",
     # Existing public selectors of the replay presentation.

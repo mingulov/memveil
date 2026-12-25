@@ -15,8 +15,8 @@ Usage: scripts/gen-completions.py --out DIR
   --out DIR   directory receiving `memveil` (bash) and
               `_memveil` (zsh)
 
-Deterministic: same bytes on every run. `--flag=value` needs
-no handling: the parser only accepts space-separated values.
+Deterministic: same bytes on every run. The options and the
+words after --format are pinned against the help of the program.
 
 Bash variable names take no hyphen, so the per-verb variables
 use underscores in the stem.
