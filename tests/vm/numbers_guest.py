@@ -346,6 +346,8 @@ def measure_drivers(program, modules, out, end):
             for driver, command in part] for part in (case.steps, case.late))
         script = " && sleep 0.2 && ".join(["true", *steps])
         if late:
+            # Memory that was shared just as the command ended is not sorted.
+            script += " && sleep 0.2" if steps else ""
             script += " && { (sleep %s; %s) > /dev/null 2>&1 & }" % (
                 case.pause, " && ".join(late))
         capture = "/tmp/numbers/drivers-" + name
