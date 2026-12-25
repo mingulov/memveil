@@ -1,11 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Explain the time structure of retained egress-control samples.
 
-use crate::analysis::exposure_context::{KNOWN_BACKING, KNOWN_ENCRYPTION, SOURCE_ID};
 use crate::analysis::exposure_timeline::{Mode, Observation, Tick, summarize};
+use crate::capture::exposure_context_scan::SOURCE_ID;
 use crate::model::{exposure::ExposureFact, report::Report};
 use std::{collections::BTreeMap, fmt::Write};
 
+/// Swap backings of the first slot of a kind.
+const KNOWN_BACKING: [&str; 4] = ["partition", "file", "zram", "zswap"];
+/// Encryption words of the second slot.
+const KNOWN_ENCRYPTION: [&str; 4] = ["encrypted", "mixed", "unresolved", "unknown"];
 const SINGLETONS: [&str; 3] = ["dump", "hibernation", "module"];
 
 fn label(mode: Mode) -> &'static str {

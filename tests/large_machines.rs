@@ -115,7 +115,7 @@ fn an_iomem_of_a_large_machine_is_read_whole() {
     assert_eq!(inputs.ram_min_slot, 0x10_0000 / 4096);
     assert_eq!(inputs.ram_max_slot, last / 4096 + 1);
 
-    let found = scan(&read_inputs(&tree.reader()), "cap-1").expect("scan");
+    let found = scan(&read_inputs(&tree.reader()));
     assert!(found.iomem_read);
     assert_eq!(found.visited, RAM_RANGES + DEVICE_LINES);
     // The inventory keeps 4096 entries and counts the rest as left out.
@@ -138,7 +138,7 @@ fn a_file_past_its_bound_is_refused_and_not_cut() {
     tree.write("proc/iomem", &line.repeat((16 << 20) / line.len() + 1));
     let refused = resolve_inputs(&tree.reader()).expect_err("iomem over the bound");
     assert_eq!(refused.detail, "direct-map-census: iomem unreadable");
-    let found = scan(&read_inputs(&tree.reader()), "cap-1").expect("scan");
+    let found = scan(&read_inputs(&tree.reader()));
     assert!(!found.iomem_read);
     assert_eq!(found.residual, "quarantined");
     assert_eq!((found.visited, found.returned), (0, 0));

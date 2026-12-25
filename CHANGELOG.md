@@ -5,6 +5,12 @@
 
 Formats:
 
+- One schema file for each format; a test changes every field and asks the schema
+  and the parser. The report schema gets `sum`, `recorded_at`, `recorded_by` and 13
+  counters that reports already had. The reader refuses an exposure fact whose
+  `source.hook` is no scan or hook, and an unassigned mapping that has an id.
+- The oracle of the fuzz test computes the commitment from its own list of the fields.
+  The two scripts in `examples/ordinary-observations` read the new format.
 - One session, event and report format, `0.7`. The commitment covers the whole
   session. Another format is refused with the name of the program that made it.
 - Fields and words that could hold only one value are out of recordings and
@@ -21,6 +27,8 @@ Recording:
 
 - The check for tracefs uses the rights that the program has, not those of the
   real user: capabilities without root are enough.
+- The two scans of the guest (mappings, and swap, dump, hibernation and modules)
+  build their facts directly, without a text and its reader between them.
 - `record` and `top` start once. Before, they started themselves a second time to
   block the stop signals.
 - `stop.open_mappings` counts one level: bounce allocations when their channel ran,

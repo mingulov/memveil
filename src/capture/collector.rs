@@ -5549,23 +5549,14 @@ impl Collector {
         if end < start {
             end = start;
         }
-        let (scan, facts, residual) = match scan(&inputs, &self.session_id) {
-            Ok(shot) => {
-                let residual = shot.residual.to_string();
-                match project_facts(&shot, start, end) {
-                    Ok(facts) => (Some(shot), facts, residual),
-                    Err(_) => (None, Vec::new(), "quarantined".to_string()),
-                }
-            }
-            Err(_) => (None, Vec::new(), "quarantined".to_string()),
-        };
+        let shot = scan(&inputs);
         self.mapping = Some(MappingStored {
-            scan,
+            facts: project_facts(&shot, start, end),
+            residual: shot.residual.to_string(),
+            scan: shot,
             start_ns: start,
             end_ns: end,
-            facts,
             emitted: false,
-            residual,
         });
     }
 
@@ -5675,7 +5666,7 @@ impl Collector {
         // Skipped ticks add zero samples and still append
         // a record, so the sample cap never trips on a
         // failing control: retained ticks bound at one
-        // slot below the reader bound, preserving the
+        // slot below the sample bound, preserving the
         // close slot the same way.
         if self.context_records.len() + 1 >= context_scan::MAX_CONTEXT_SAMPLES {
             self.context_outer_bounded = true;
@@ -5756,24 +5747,13 @@ impl Collector {
                 self.context_outer_bounded = true;
             }
         }
-        let (scan, facts, residual) = if self.context_records.is_empty() {
-            (None, Vec::new(), "quarantined".to_string())
+        // No tick, a repeated tick or too many gaps: no scan.
+        let scan = if self.context_records.is_empty() {
+            None
         } else {
-            match context_scan::scan_ticks(
-                &self.context_records,
-                &self.session_id,
-                self.context_outer_bounded,
-            ) {
-                Ok(shot) => {
-                    let residual = shot.residual.to_string();
-                    match context_scan::project_facts(&shot) {
-                        Ok(facts) => (Some(shot), facts, residual),
-                        Err(_) => (None, Vec::new(), "quarantined".to_string()),
-                    }
-                }
-                Err(_) => (None, Vec::new(), "quarantined".to_string()),
-            }
+            context_scan::scan_ticks(&self.context_records, self.context_outer_bounded).ok()
         };
+        let residual = scan.as_ref().map_or("quarantined", |shot| shot.residual);
         let start_ns = self
             .context_records
             .first()
@@ -5791,21 +5771,18 @@ impl Collector {
             scan,
             start_ns,
             end_ns,
-            facts,
             emitted: false,
-            residual,
+            residual: residual.to_string(),
         });
     }
 
     /// Control samples, then the block stack read at open.
     fn context_facts(&self) -> Vec<ExposureFact> {
-        let Some(stored) = self.context.as_ref() else {
+        let Some(scan) = self.context.as_ref().and_then(|c| c.scan.as_ref()) else {
             return Vec::new();
         };
-        let mut facts = stored.facts.clone();
-        if stored.scan.is_some() {
-            facts.extend(self.context_block.iter().flat_map(BlockReading::facts));
-        }
+        let mut facts = scan.facts.clone();
+        facts.extend(self.context_block.iter().flat_map(BlockReading::facts));
         facts
     }
 
@@ -7581,9 +7558,10 @@ impl Collector {
                 terminal_status: out.q_terminal.status.clone(),
                 terminal_loss,
             };
-            let (coverage, sample) = match (stored.emitted, stored.scan.as_ref()) {
-                (true, Some(shot)) => build_coverage(shot, &ctx),
-                _ => build_unavailable_coverage(&stored.residual, &ctx),
+            let (coverage, sample) = if stored.emitted {
+                build_coverage(&stored.scan, &ctx)
+            } else {
+                build_unavailable_coverage(&stored.residual, &ctx)
             };
             let mut coverage = coverage;
             if stored.emitted {
@@ -11434,7 +11412,7 @@ mod tests {
         collector.attach_ns = 100;
         collector.end_ns = 200;
         collector.mapping = Some(MappingStored {
-            scan: Some(scan(&inputs, "cap-1").expect("scans")),
+            scan: scan(&inputs),
             start_ns: 110,
             end_ns: 150,
             facts: Vec::new(),
@@ -11444,37 +11422,6 @@ mod tests {
         let exposure = collector.assemble().expect("assemble").exposure;
         assert_eq!(exposure.sources[0].status, "available");
         assert!(exposure.samples[0].end_time < exposure.sources[0].window_end_ns);
-    }
-
-    #[test]
-    fn assemble_mapping_failed_scan_stays_visible() {
-        // A stored scan failure assembles an unavailable
-        // row (never a silent skip): the residual names
-        // the failure and the sample omits all classes.
-        use crate::capture::mapping_scan::MappingStored;
-        let mut cfg = base_config("/tmp/x", 1 << 20);
-        cfg.mapping_cell = "ordinary-linux".to_string();
-        let mut collector = Collector::new(cfg);
-        collector.attach_ns = 100;
-        collector.end_ns = 200;
-        collector.mapping = Some(MappingStored {
-            scan: None,
-            start_ns: 100,
-            end_ns: 200,
-            facts: Vec::new(),
-            emitted: true,
-            residual: "quarantined".to_string(),
-        });
-        let session = collector.assemble().expect("assemble");
-        assert!(session.has_exposure);
-        assert_eq!(session.exposure.sources.len(), 1);
-        let coverage = &session.exposure.sources[0];
-        assert_eq!(coverage.source_id, "mapping-inventory-scan");
-        assert_eq!(coverage.status, "unavailable");
-        assert_eq!(coverage.reason, "quarantined");
-        assert_eq!(coverage.quality[DETAIL].loss, None);
-        assert_eq!(coverage.quality[TERMINAL].status, session.q_terminal.status);
-        assert!(session.exposure.samples[0].counts.is_empty());
     }
 
     #[test]
@@ -11488,15 +11435,15 @@ mod tests {
         use crate::platform::reader::open_evidence_reader;
         let reader = open_evidence_reader(&mapping_fixture("full")).expect("open");
         let inputs = read_inputs(&reader);
-        let shot = scan(&inputs, "cap-1").expect("scans");
-        let facts = project_facts(&shot, 100, 200).expect("projects");
+        let shot = scan(&inputs);
+        let facts = project_facts(&shot, 100, 200);
         let mut cfg = base_config("/tmp/x", 1 << 20);
         cfg.mapping_cell = "ordinary-linux".to_string();
         let mut collector = Collector::new(cfg);
         collector.attach_ns = 100;
         collector.end_ns = 200;
         collector.mapping = Some(MappingStored {
-            scan: Some(shot),
+            scan: shot,
             start_ns: 100,
             end_ns: 200,
             facts,
@@ -11526,14 +11473,14 @@ mod tests {
         let tmp = TestDir::create("memveil-mapping-fail").expect("mkdtemp");
         let reader = open_evidence_reader(&mapping_fixture("full")).expect("open");
         let inputs = read_inputs(&reader);
-        let shot = scan(&inputs, "cap-1").expect("scans");
-        let facts = project_facts(&shot, 100, 200).expect("projects");
+        let shot = scan(&inputs);
+        let facts = project_facts(&shot, 100, 200);
         assert!(!facts.is_empty());
         let mut cfg = base_config("/tmp/x", 1 << 20);
         cfg.mapping_cell = "ordinary-linux".to_string();
         let mut collector = Collector::new(cfg);
         collector.mapping = Some(MappingStored {
-            scan: Some(shot),
+            scan: shot,
             start_ns: 100,
             end_ns: 200,
             facts,
@@ -11570,40 +11517,6 @@ mod tests {
     }
 
     #[test]
-    fn mapping_scan_refusal_quarantines_row() {
-        // A refused snapshot (hostile capture id through
-        // the direct scan path) stores no scan: emission
-        // is vacuous and assembly downgrades to an
-        // unavailable/quarantined row instead of
-        // claiming or skipping.
-        let mut cfg = base_config("/tmp/x", 1 << 20);
-        cfg.mapping_cell = "ordinary-linux".to_string();
-        cfg.mapping_root = mapping_fixture("full");
-        let mut collector = Collector::new(cfg);
-        collector.session_id = "CAPS OR SPACES".to_string();
-        let mut clock = ScriptClock::new();
-        clock.add(100);
-        clock.add(200);
-        collector.run_mapping_scan(&mut clock);
-        let stored = collector.mapping.as_ref().expect("stored");
-        assert!(stored.scan.is_none());
-        assert!(stored.facts.is_empty());
-        assert!(!stored.emitted);
-        assert_eq!(stored.residual, "quarantined");
-        let mut writer = ScriptWriter::new();
-        let status = collector.mapping_records(&mut writer);
-        assert!(status.is_empty(), "{status}");
-        assert!(collector.mapping.as_ref().expect("stored").emitted);
-        collector.attach_ns = 100;
-        collector.end_ns = 200;
-        let session = collector.assemble().expect("assemble");
-        assert_eq!(session.exposure.sources.len(), 1);
-        let coverage = &session.exposure.sources[0];
-        assert_eq!(coverage.status, "unavailable");
-        assert_eq!(coverage.reason, "quarantined");
-    }
-
-    #[test]
     fn closing_mixed_groups_never_nest() {
         // Attempt+mapping closes persist snapshots and
         // facts as sequential groups: the snapshots
@@ -11617,8 +11530,8 @@ mod tests {
         let tmp = TestDir::create("memveil-mixed-groups").expect("mkdtemp");
         let reader = open_evidence_reader(&mapping_fixture("full")).expect("open");
         let inputs = read_inputs(&reader);
-        let shot = scan(&inputs, "cap-1").expect("scans");
-        let facts = project_facts(&shot, 100, 200).expect("projects");
+        let shot = scan(&inputs);
+        let facts = project_facts(&shot, 100, 200);
         assert_eq!(facts.len(), 3);
         let mut cfg = base_config("/tmp/x", 1 << 20);
         cfg.mapping_cell = "ordinary-linux".to_string();
@@ -11631,7 +11544,7 @@ mod tests {
         collector.start_pair_ts = 90;
         collector.end_pair_ts = 95;
         collector.mapping = Some(MappingStored {
-            scan: Some(shot),
+            scan: shot,
             start_ns: 96,
             end_ns: 99,
             facts,
@@ -12189,7 +12102,6 @@ mod tests {
             scan: None,
             start_ns: 100,
             end_ns: 200,
-            facts: Vec::new(),
             emitted: true,
             residual: "quarantined".to_string(),
         });
@@ -12213,7 +12125,7 @@ mod tests {
         // coverage claims persisted evidence only, and
         // unwritten facts stay visible as quarantined.
         use crate::capture::exposure_context_scan::{
-            ContextStored, classify_tick, project_facts, read_inputs, scan_ticks,
+            ContextStored, classify_tick, read_inputs, scan_ticks,
         };
         use crate::platform::reader::open_evidence_reader;
         let reader = open_evidence_reader(&context_fixture("full")).expect("open");
@@ -12229,8 +12141,7 @@ mod tests {
             dropped: outcome.dropped,
             bounded: outcome.bounded,
         };
-        let shot = scan_ticks(&[record], "cap-1", false).expect("scans");
-        let facts = project_facts(&shot).expect("projects");
+        let shot = scan_ticks(&[record], false).expect("scans");
         let mut cfg = base_config("/tmp/x", 1 << 20);
         cfg.context_cell = "ordinary-linux".to_string();
         let mut collector = Collector::new(cfg);
@@ -12240,7 +12151,6 @@ mod tests {
             scan: Some(shot),
             start_ns: 100,
             end_ns: 200,
-            facts,
             emitted: false,
             residual: "quarantined".to_string(),
         });
@@ -12296,7 +12206,7 @@ mod tests {
         collector.maybe_sample_context(1_500_000_000);
         assert_eq!(collector.context_records.len(), 1);
         // On the cadence: tick 2 (tick 1 never fired, so
-        // the reader will span it as an explicit gap).
+        // it is a gap of each control).
         collector.maybe_sample_context(3_000_000_000);
         assert_eq!(collector.context_records.len(), 2);
         assert_eq!(collector.context_records[1].tick, 2);
@@ -12310,14 +12220,15 @@ mod tests {
         assert_eq!(stored.end_ns, 4_000_000_000);
         let shot = stored.scan.as_ref().expect("scan");
         assert_eq!(shot.residual, "no-safe-source");
-        assert_eq!(shot.context.gaps.len(), 1);
-        assert_eq!(
-            (shot.context.gaps[0].from_tick, shot.context.gaps[0].to_tick),
-            (0, 2)
+        assert_eq!(shot.gaps.len(), 4);
+        assert!(
+            shot.gaps
+                .iter()
+                .all(|gap| (gap.from_tick, gap.to_tick) == (0, 2))
         );
-        assert_eq!(stored.facts.len(), 15);
-        assert_eq!(stored.facts[0].observed_start, 1_000_000_000);
-        assert_eq!(stored.facts[10].observed_start, 4_000_000_000);
+        assert_eq!(shot.facts.len(), 15);
+        assert_eq!(shot.facts[0].observed_start, 1_000_000_000);
+        assert_eq!(shot.facts[10].observed_start, 4_000_000_000);
     }
 
     #[test]
@@ -12392,10 +12303,11 @@ mod tests {
         let stored = collector.context.as_ref().expect("stored");
         let shot = stored.scan.as_ref().expect("scan");
         assert_eq!(shot.residual, "no-safe-source");
-        assert_eq!(shot.tick_ts, vec![(0, 1_000_000_000), (1, 1_500_000_000)]);
-        assert_eq!(stored.facts.len(), 10);
-        assert_eq!(stored.facts[5].operation_id, "egress-sample-1");
-        assert_eq!(stored.facts[5].observed_start, 1_500_000_000);
+        assert_eq!(shot.facts[0].operation_id, "egress-sample-0");
+        assert_eq!(shot.facts[0].observed_start, 1_000_000_000);
+        assert_eq!(shot.facts.len(), 10);
+        assert_eq!(shot.facts[5].operation_id, "egress-sample-1");
+        assert_eq!(shot.facts[5].observed_start, 1_500_000_000);
     }
 
     #[test]
@@ -12529,8 +12441,7 @@ mod tests {
 
     #[test]
     fn context_close_refusal_quarantines_row() {
-        // A refused snapshot (hostile session id through
-        // the direct close path) stores no scan:
+        // A refused scan (a tick recorded twice) stores no scan:
         // emission is vacuous and assembly downgrades to
         // an unavailable/quarantined row instead of
         // claiming or skipping.
@@ -12539,16 +12450,18 @@ mod tests {
         cfg.context_cell = "ordinary-linux".to_string();
         cfg.context_root = context_fixture("full");
         let mut collector = Collector::new(cfg);
-        collector.session_id = "CAPS OR SPACES".to_string();
         let mut clock = ScriptClock::new();
         clock.add(100);
+        clock.add(100);
         clock.add(200);
+        collector.sample_context_open(&mut clock);
+        collector.sample_context_open(&mut clock);
         collector.run_context_close(&mut clock);
         let stored = collector.context.as_ref().expect("stored");
         assert!(stored.scan.is_none());
-        assert!(stored.facts.is_empty());
         assert!(!stored.emitted);
         assert_eq!(stored.residual, "quarantined");
+        assert!(collector.context_facts().is_empty());
         collector.attach_ns = 100;
         collector.end_ns = 200;
         let session = collector.assemble().expect("assemble");
@@ -12566,7 +12479,7 @@ mod tests {
         // row to unavailable/quarantined instead of
         // claiming unwritten facts.
         use crate::capture::exposure_context_scan::{
-            ContextStored, classify_tick, project_facts, read_inputs, scan_ticks,
+            ContextStored, classify_tick, read_inputs, scan_ticks,
         };
         use crate::platform::reader::open_evidence_reader;
         let tmp = TestDir::create("memveil-context-fail").expect("mkdtemp");
@@ -12583,9 +12496,8 @@ mod tests {
             dropped: outcome.dropped,
             bounded: outcome.bounded,
         };
-        let shot = scan_ticks(&[record], "cap-1", false).expect("scans");
-        let facts = project_facts(&shot).expect("projects");
-        assert!(!facts.is_empty());
+        let shot = scan_ticks(&[record], false).expect("scans");
+        assert!(!shot.facts.is_empty());
         let mut cfg = base_config("/tmp/x", 1 << 20);
         cfg.context_cell = "ordinary-linux".to_string();
         let mut collector = Collector::new(cfg);
@@ -12593,7 +12505,6 @@ mod tests {
             scan: Some(shot),
             start_ns: 100,
             end_ns: 200,
-            facts,
             emitted: false,
             residual: "no-safe-source".to_string(),
         });

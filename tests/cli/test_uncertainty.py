@@ -213,8 +213,7 @@ class Uncertainty(unittest.TestCase):
         session['session_id'] = cap.name
         session['capture']['window'] = {'start_ns': '1000000000', 'end_ns': '2000000000'}
         session['device_catalog']['devices'] = [
-            {'device_id': 'd%d' % i, 'name': 'test%d' % i,
-             'driver': 'synthetic-test', 'identity_status': 'resolved'}
+            {'device_id': 'd%d' % i, 'name': 'test%d' % i}
             for i in range(devices)]
         for name in ('mapping_lifecycle', 'pool_stats'):
             session['capabilities'][name].update(
@@ -227,7 +226,7 @@ class Uncertainty(unittest.TestCase):
         def event(kind, data, correlation='direct'):
             n = len(events) + 1
             events.append({
-                'schema_version': '0.1.2', 'session_id': cap.name,
+                'schema_version': '0.7', 'session_id': cap.name,
                 'seq': str(n), 'ts_ns': str(1100000000 + n * 1000),
                 'kind': kind, 'source': {
                     'hook': 'synthetic:review', 'backend': 'synthetic',

@@ -17,6 +17,7 @@ use super::scan::{
     Scanner, expect_colon, object_is_empty, object_next, parse_id_field, parse_nullable_id,
     parse_nullable_int, parse_nullable_u64, parse_u64_field,
 };
+use super::sharing::plain_function;
 use super::validate::{
     FORMAT_VERSION, OTHER_FORMAT, ValidationError, check_bounded_text, checked_add,
 };
@@ -263,6 +264,17 @@ fn check_wire_identity_unmap(value: &str) -> Result<(), ValidationError> {
     Err(ValidationError::new("unmap.wire_identity", "bad enum"))
 }
 
+/// `dma:paths` or `fexit:dma_map_page_attrs`: a kind, and a name without an address.
+fn plain_place(hook: &str) -> bool {
+    hook.split_once(':').is_some_and(|(kind, name)| {
+        kind.starts_with(|c: char| c.is_ascii_lowercase())
+            && kind
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-')
+            && plain_function(name)
+    })
+}
+
 fn parse_bounce(scan: &mut Scanner, out: &mut Event) -> Result<(), ValidationError> {
     scan.begin_object("bounce_attempt")?;
     let mut has_device = false;
@@ -416,6 +428,12 @@ fn parse_map_result(scan: &mut Scanner, out: &mut Event) -> Result<(), Validatio
             return Err(ValidationError::new(
                 "map_result",
                 "success lacks mapping_id",
+            ));
+        }
+        if out.map_result.has_mapping_id && out.map_result.wire_identity == "unassigned" {
+            return Err(ValidationError::new(
+                "map_result",
+                "unassigned identity carries mapping_id",
             ));
         }
         if !out.map_result.has_mapped_bytes && out.map_result.mapped_bytes_reason.is_empty() {
@@ -1298,6 +1316,9 @@ pub fn parse_event(data: &[u8]) -> Result<Event, ValidationError> {
     let span = scan.span_bytes("data", start, end)?;
     let kind = out.kind.clone();
     parse_data_span(&kind, span, &mut out)?;
+    if out.has_fact && !plain_place(&out.source_hook) {
+        return Err(ValidationError::new("source.hook", "not a scan or a hook"));
+    }
     Ok(out)
 }
 

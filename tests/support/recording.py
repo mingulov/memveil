@@ -74,17 +74,7 @@ def valid(family, doc):
         name, fault.json_path, fault.message[:300]))
 
 
-def without_old_keys(doc):
-    """No recording has these keys now. Goes when the examples are recorded again."""
-    if isinstance(doc, list):
-        return [without_old_keys(one) for one in doc]
-    if not isinstance(doc, dict):
-        return doc
-    return {key: without_old_keys(value) for key, value in doc.items()
-            if key not in ("profile_id", "grade")}
-
-
-def recount(session, raw, old=False):
+def recount(session, raw):
     """Check the events against their schema and seal, and count them."""
     lines = raw.splitlines(keepends=True) if b"\r" not in raw else [raw]
     require(not raw or raw.endswith(b"\n"), "the last line has no end")
@@ -92,7 +82,7 @@ def recount(session, raw, old=False):
     for number, line in enumerate(lines):
         require(len(line) <= MAX_LINE + 1, "a line is too long")
         event = parse(line)
-        valid("event", without_old_keys(event) if old else event)
+        valid("event", event)
         require(event["session_id"] == session["session_id"],
                 "an event of another recording")
         require(event["seq"] == str(number), "the sequence has a hole")
@@ -111,15 +101,13 @@ def recount(session, raw, old=False):
     return out
 
 
-def read_capture(path, old=False):
+def read_capture(path):
     """(session, counts) of a finished recording that is right."""
     data = Path(path, "session.json").read_bytes()
     require(len(data) <= MAX_FILE, "session.json is too large")
     session = parse(data)
-    valid("session", without_old_keys(session) if old else session)
-    require("commitment" in session["capture"]
-            or session["schema_version"] == "0.2.0", "no commitment")
-    return session, recount(session, Path(path, "events.ndjson").read_bytes(), old)
+    valid("session", session)
+    return session, recount(session, Path(path, "events.ndjson").read_bytes())
 
 
 def compare(report, session, counts):
@@ -127,13 +115,14 @@ def compare(report, session, counts):
     valid("report", report)
     for key in ("session_id", "synthetic", "environment", "device_catalog"):
         require(report[key] == session[key], key + " differs")
-    require(report.get("end_reason") == session["capture"].get("end_reason"),
+    # A checkpoint goes on; read after its recorder it was cut off.
+    ended = session["capture"]["end_reason"]
+    require(report["end_reason"] == ("cut_off" if ended == "in_progress" else ended),
             "end_reason differs")
     seal = session["capture"]["integrity"]
     require(report["integrity"] == {
         "status": "verified", "verified_bytes": seal["events_bytes"],
-        "verified_events": seal["line_count"], "commitment":
-        "verified" if "commitment" in session["capture"] else "absent"},
+        "verified_events": seal["line_count"], "commitment": "verified"},
         "the integrity is not that of the recording")
     require(report["quality"]["terminal"]["status"] != "complete_for_scope"
             or session["quality"]["terminal"]["status"]

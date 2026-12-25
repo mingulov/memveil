@@ -137,7 +137,7 @@ The report says what is missing:
   says `at least`. The counters of skipped probes still go into the ratio. Other
   numbers that stand only in the words of `quality.detail.reason` do not.
 - The first line says when the recording ended early, for example at its size
-  limit. JSON has `end_reason` for every recording that states one.
+  limit. JSON always has `end_reason`.
 - `at least` before a number means that some calls or records are missing. The
   notes of the row say how many. In JSON the notes begin with `At least;`, and
   the confidence is `medium`. A 0 that proves nothing is `unavailable`.

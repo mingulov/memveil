@@ -18,7 +18,7 @@ capture are not anonymized. Check both before sharing them.
 - Requested byte count (`requested_bytes`).
 - Force flag (`forced`: normal vs forced bounce path).
 - Synthetic device id (`d000001`, ...) plus the observed PCI
-  name scope (`0000:00:0c.0`) with unresolved driver identity.
+  name scope (`0000:00:0c.0`). No driver name is stored.
   The catalog admits a name verbatim only when it matches the
   canonical `DDDD:BB:DD.F` scope; any other observed name keeps
   its distinct id but persists as `unresolved`. Distinct devices
@@ -34,6 +34,8 @@ not a confidential-guest signal.
 ## Persisted per capture
 
 - Session id, window bounds, end reason, finalized flag.
+- The time of day at the start (`recorded_at`, UTC, whole seconds), the version of
+  MemVeil, the sources that were asked for and that ran, and the duration that was set.
 - Boot identity (`boot_id`) when the capture is tied to one
   boot: the live `/proc/sys/kernel/random/boot_id` value,
   validated as an opaque id and persisted in `session.json`.
@@ -205,7 +207,7 @@ resolved topology, never that any bytes are plaintext.
 
 - `privacy-canary` fixture: control bytes, terminal
   sequences, and markdown-active punctuation in device names
-  and drivers replay neutralized in every format; an event
+  replay neutralized in every format; an event
   with an `observer_context` block is refused; opaque
   identities refuse hostile punctuation at parse.
 - A device-name test: address-shaped, path-shaped,

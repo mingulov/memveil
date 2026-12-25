@@ -8,6 +8,11 @@ Not released yet.
 - A user who is not root but has the needed capabilities (`CAP_BPF`,
   `CAP_PERFMON`, `CAP_DAC_READ_SEARCH`, `CAP_SYSLOG`) is no longer refused with
   `tracefs-denied`.
+- **Recordings and JSON reports have one format, `0.7`.** 0.7.x never changes it: every
+  0.7.x reads the recordings of every other 0.7.x. Recordings of 0.6.1 and earlier are
+  not read; [format compatibility](format-compatibility.md) has the formats of each
+  release. The three [schemas](../schemas/README.md) have an address in `$id` and need
+  no other file.
 - `session.json` says when it was recorded (`recorded_at`, UTC), which sources were
   asked for and which ran (`sources`), the duration that was set
   (`capture.requested_duration_ns`, absent when a workload ended the recording) and
@@ -115,6 +120,7 @@ Not released yet.
 | In `session.json`: `baseline.region_observations`, `capabilities.region_state`, `capabilities.task_context`, and in `stop` `writers_settled`, `in_flight_at_close`, `late_submits_drained`, `submit_after_drain`; the event `marker` | Nothing: each had one possible value |
 | In `session.json`: `product.build`, `environment.asserted_mode`, `baseline`, `capabilities.conversion_results`, `quality.baseline`, `driver` and `identity_status` of a device; `atomicity` of a sample; `namespace`, `expected_boundary`, `alias_unknown` and `reuse_unknown` of an object | Nothing: each had one possible value, or repeated another field |
 | In an `exposure_fact`: `clock_domain`, `parent_operation_id`, `object_token_reason` | Nothing: all times are of the clock of the window, the others were never written |
+| In events: `source.measurement`, `return_code` of a map result, `unit` and `allocator` of a pool sample, `scope` and `epoch` of a counter reading, `native_result_reason`; in `session.json`: `capture.mode` and the word `verified` of a capability | Nothing: each had one possible value, or repeated another field. `synthetic` says whether the data is made up, and a capability that ran is `partial` |
 | `dropped=` in the reason of `quality.detail` | Nothing: it was always 0. Records that found no room in the ring are `submit_fail=` |
 | Recordings of earlier releases (sessions 0.1.7, 0.3.2 and 0.3.4, events 0.1.2 and 0.3.0) | One format, `0.7`, for every kind of recording. The refusal (exit 2) names the program that made the recording: read it with that version |
 | Reports 0.1.4 and 0.4.0 | One report format, `0.7`; `observations` is there when the recording has exposure sources |
@@ -130,13 +136,13 @@ Not released yet.
 | `--object`, `--lc-object` and `--cp-object` of `record`, `doctor` and `top`, and the reason code `object-missing` | Nothing: `memveil` loads only the probes that it was built with. Build the program to try a changed probe |
 | `--exercise-sev-guest` | Nothing: it checked only the probes of the conversion journal |
 | The key `journal` in the JSON of `report --assessment` | Nothing: it described the conversion journal |
-| Session 0.2.0 and 0.3.3, event 0.2.0, report 0.2.0 | Session 0.3.2 and event 0.3.0 for `object-lifetimes`, with report 0.4.0 |
+| Session 0.2.0 and 0.3.3, event 0.2.0, report 0.2.0 | Format `0.7`, like every recording |
 | The code `mixed-envelope-unsupported` | Nothing: only the conversion journal and `host-interfaces` could not record with other sources |
 | The scripts in `examples/ordinary-storage-io/` | `memveil shared -- COMMAND`, or `record` and a [read with `dd iflag=direct`](ordinary-io.md#virtio-and-swiotlb) |
 | The targets for replay rate and recording overhead in [performance](performance.md) | Nothing: no job measured them. A report of 600,000 attempts in at most 60 seconds and 256 MiB is still tested |
 | `report --policy`, policy files of versions 0.2.0 and 0.3.0, their schemas and page, `examples/policies/`, and `policy_results` in the JSON report | `memveil report --format json` with `jq -e`: [a limit on the JSON report](observations-quick-tour.md#set-a-limit-on-the-json-report) |
 | Exit status 5 (a proved policy violation) | The exit status of `jq -e`. `memveil` exits with 0, 1, 2, 3 or 4 |
-| Report 0.3.0 and its schema | Report 0.1.4 or 0.4.0 |
+| Report 0.3.0 and its schema | Report `0.7` |
 | The `policy` key in the JSON of `report --assessment` | Nothing |
 | `report --format conversion-timing` | [`memveil shared`](shared.md) says how much was returned and how long it was open. Nothing replaces the duration of each call |
 | `report --format virtio-hook-mix`, and its counts in `exposure.baseline_samples` | Nothing: a report still says how many calls each queue had and in which interval |

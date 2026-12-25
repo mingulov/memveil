@@ -60,6 +60,7 @@ pub mod helpers {
         CollectorConfig, budget_gate, select_loaders, startup_guarded,
     };
     pub use crate::model::encode::canonical_commitment;
+    pub use crate::model::event::parse_event;
     pub use crate::model::session::parse_session;
     pub use crate::platform::hash::sha256_hex;
 }

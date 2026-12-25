@@ -1,10 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Live mapping-inventory snapshots: allowlisted files to reader text.
+//! Live mapping inventory: allowlisted files to bounded entries.
 //!
-//! The producer is pure over read outcomes: it classifies
-//! `/proc/iomem` lines, counts PCI/DAX sysfs entries, and
-//! builds the fixture-shaped snapshot the reviewed reader
-//! validates. Raw addresses never leave this module:
+//! The scan is pure over read outcomes: it classifies
+//! `/proc/iomem` lines and counts PCI/DAX sysfs entries. Raw addresses never leave this module:
 //! ranges reduce to sizes (or withheld extents), labels
 //! reduce to closed classes, and device names reduce to
 //! counts. File access itself lives with the caller, which
@@ -22,9 +20,6 @@
 //! access-denied; I/O failures hold out as quarantined;
 //! listings past the entry cap mark bounded.
 
-use crate::analysis::exposure_mappings::{
-    MAX_ENTRIES, MappingFact, NATIVE_DENIED, NATIVE_PRESENT, NATIVE_UNSUPPORTED, read_inventory,
-};
 use crate::model::exposure::{
     BaselineSample, ChannelQuality, CoverageSource, ExposureFact, Quality,
 };
@@ -32,6 +27,24 @@ use crate::platform::reader::{
     E_ABSENT, E_DENIED, E_TOO_BIG, EvidenceReader, IOMEM_STREAM_CAP, LineSink, list_preflight_dir,
     stream_evidence_lines,
 };
+
+/// Entries kept of one inventory; the rest is only counted.
+const MAX_ENTRIES: usize = 4096;
+/// Native result of an entry with a known extent.
+const NATIVE_PRESENT: i64 = 0;
+/// Native result of an entry whose extent the kernel withheld.
+const NATIVE_DENIED: i64 = -13;
+
+/// One device entry of `/proc/iomem`: no address and no label of the file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MappingEntry {
+    /// `mmio` or `dax`.
+    pub class: &'static str,
+    /// Region size; 0 where the extent was withheld.
+    pub size: u64,
+    /// True when the kernel showed zeros for both bounds.
+    pub withheld: bool,
+}
 
 /// One source read outcome: content when present,
 /// otherwise the failure mode.
@@ -62,7 +75,7 @@ pub struct MappingInputs {
     pub dax_devices: SourceRead<Vec<String>>,
 }
 
-/// One mapping scan: parsed inventory plus accounting.
+/// One mapping scan: entries plus accounting.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MappingScan {
     /// Candidate records scanned across all sources.
@@ -87,17 +100,8 @@ pub struct MappingScan {
     /// absent bus (complete negative, zero measured).
     /// Denied/failed DAX stays unknown.
     pub dax_known: bool,
-    /// Parsed inventory.
-    pub inventory: crate::analysis::exposure_mappings::Inventory,
-    /// Region sizes keyed by entry ordinal (`sizes[i]`
-    /// belongs to `iomem-{i+1:04}`): the snapshot text
-    /// carries no sizes, so the producer keeps them for
-    /// fact projection (0 where the extent was
-    /// withheld). Positional alignment with
-    /// `inventory.facts` does NOT hold: the reader
-    /// drops refused entries, so projection keys by
-    /// entry id.
-    pub sizes: Vec<u64>,
+    /// Kept entries, in file order.
+    pub entries: Vec<MappingEntry>,
 }
 
 /// Classify one lowercased iomem label: mmio, dax, or skipped.
@@ -170,8 +174,8 @@ pub struct IomemList {
     listed: bool,
     masked: bool,
     not_text: bool,
-    /// Class, size and whether the extent was withheld, in file order.
-    entries: Vec<(&'static str, u64, bool)>,
+    /// Kept entries, in file order.
+    entries: Vec<MappingEntry>,
 }
 
 impl IomemList {
@@ -204,7 +208,11 @@ impl IomemList {
             self.refused = self.refused.saturating_add(1);
             return;
         }
-        self.entries.push((class, size, withheld));
+        self.entries.push(MappingEntry {
+            class,
+            size,
+            withheld,
+        });
     }
 }
 
@@ -218,70 +226,34 @@ impl LineSink for IomemList {
     }
 }
 
-fn escape_json(text: &str) -> String {
-    let mut out = String::with_capacity(text.len() + 2);
-    for ch in text.chars() {
-        match ch {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            other => out.push(other),
-        }
-    }
-    out
-}
-
-/// Project one inventory fact to a persistable exposure fact.
+/// The persistable fact of entry `ordinal`, counted from 1.
 ///
-/// The kind slot carries the mapping class (`mmio-entry`
-/// / `dax-entry`); the entry trust boundary has no
-/// ExposureFact slot and drops here (the reader still
-/// enforces non-empty boundaries and never merges across
-/// them; persisted facts identify by evidence id).
-/// Records are unpositioned by convention (offset 0;
-/// length carries the region size where the snapshot
-/// established one, else 0 with the denied native
-/// result): no consumer reads offset/length for
-/// inventory semantics.
-pub fn project_fact(entry: &MappingFact, size: u64, start: u64, end: u64) -> ExposureFact {
-    // The reader closes the configuration set; anything
-    // beyond present/denied maps to unsupported (never
-    // established), the fail-closed direction.
-    let native = match entry.configuration.as_str() {
-        "present" => NATIVE_PRESENT,
-        "denied" => NATIVE_DENIED,
-        _ => NATIVE_UNSUPPORTED,
-    };
-    // Reader evidence reads `{capture}:{entry}`; the
-    // persisted handle keeps the entry part (capture
-    // binding comes from the envelope, and cross-capture
-    // handle collisions are legitimate). Neither half
-    // can contain a colon (token grammar both sides).
-    let evidence_id = entry
-        .evidence_id
-        .split_once(':')
-        .map(|(_, tail)| tail)
-        .unwrap_or(entry.evidence_id.as_str());
+/// Records are unpositioned by convention (offset 0); length
+/// carries the region size, 0 with the denied native result
+/// where the extent was withheld.
+fn project_fact(entry: &MappingEntry, ordinal: usize, start: u64, end: u64) -> ExposureFact {
     let channel = ChannelQuality {
         status: "complete_for_scope".to_string(),
         loss: Some(0),
     };
     ExposureFact {
-        evidence_id: evidence_id.to_string(),
+        evidence_id: format!("iomem-{ordinal:04}"),
         source_id: "mapping-inventory-scan".to_string(),
         epoch: 0,
         operation_id: "inventory-scan".to_string(),
-        kind: format!("{}-entry", entry.mapping_class),
+        kind: format!("{}-entry", entry.class),
         direction: "none".to_string(),
         generation: 0,
         offset: 0,
-        length_bytes: Some(size),
+        length_bytes: Some(entry.size),
         length_bytes_reason: String::new(),
-        native_result: Some(native),
+        native_result: Some(if entry.withheld {
+            NATIVE_DENIED
+        } else {
+            NATIVE_PRESENT
+        }),
         caller_class: "inventory-scanner".to_string(),
-        peer_class: entry.peer_class.clone(),
+        peer_class: "device".to_string(),
         observed_start: start,
         observed_end: end,
         observed_uncertainty: 0,
@@ -428,17 +400,13 @@ pub fn build_coverage(scan: &MappingScan, ctx: &CoverageCtx) -> (CoverageSource,
 
 fn extent_counts(scan: &MappingScan) -> [[u64; 3]; 2] {
     let mut by_class = [[0; 3]; 2];
-    for entry in &scan.inventory.facts {
-        let class = match entry.mapping_class.as_str() {
-            "dax" => 0,
-            "mmio" => 1,
-            _ => continue,
-        };
-        let bucket = match (entry.configuration.as_str(), entry_size(scan, entry)) {
-            ("present", Ok(size)) if size > 0 => 0,
+    for entry in &scan.entries {
+        let class = usize::from(entry.class == "mmio");
+        let bucket = match (entry.withheld, entry.size) {
+            (false, 1..) => 0,
             // Exactly the observed zero-bounds sentinel, not a generic
             // refusal and not an unavailable iomem source.
-            ("denied", Ok(0)) => 1,
+            (true, 0) => 1,
             _ => 2,
         };
         by_class[class][bucket] += 1;
@@ -446,46 +414,16 @@ fn extent_counts(scan: &MappingScan) -> [[u64; 3]; 2] {
     by_class
 }
 
-fn entry_size(scan: &MappingScan, entry: &MappingFact) -> Result<u64, String> {
-    let tail = entry
-        .evidence_id
-        .split_once(':')
-        .map_or("", |(_, tail)| tail);
-    let digits = tail
-        .strip_prefix("iomem-")
-        .ok_or_else(|| format!("unkeyable evidence id: {tail}"))?;
-    let ordinal: usize = digits
-        .parse()
-        .map_err(|_| format!("unkeyable evidence id: {tail}"))?;
-    ordinal
-        .checked_sub(1)
-        .and_then(|index| scan.sizes.get(index).copied())
-        .ok_or_else(|| format!("ordinal {ordinal} out of range"))
-}
-
-/// Project inventory facts to exposure facts, keying
-/// sizes by entry ordinal.
-///
-/// The reader drops refused entries, so positions do
-/// not align: each fact's entry id (`iomem-NNNN`) keys
-/// its size. Any break (unparseable id, ordinal out of
-/// range) fails the whole projection closed rather
-/// than attaching a wrong extent to a fact.
-pub fn project_facts(
-    scan: &MappingScan,
-    start: u64,
-    end: u64,
-) -> Result<Vec<ExposureFact>, String> {
-    let mut facts = Vec::with_capacity(scan.inventory.facts.len());
-    for entry in &scan.inventory.facts {
-        let size = entry_size(scan, entry)?;
-        facts.push(project_fact(entry, size, start, end));
-    }
-    Ok(facts)
+/// One fact for each entry, in file order.
+pub fn project_facts(scan: &MappingScan, start: u64, end: u64) -> Vec<ExposureFact> {
+    let entries = scan.entries.iter().zip(1..);
+    entries
+        .map(|(entry, ordinal)| project_fact(entry, ordinal, start, end))
+        .collect()
 }
 
 /// Build the coverage row plus count sample when the
-/// scan itself failed (no parsed inventory).
+/// facts of the scan are not in the recording.
 ///
 /// Mirrors the census unavailable row: unknown classes
 /// are omitted from counts (never zeroed), detail and
@@ -538,14 +476,12 @@ pub fn build_unavailable_coverage(
 /// Stored close-time scan: the scan plus its read span,
 /// projected facts, and emission state.
 ///
-/// A `None` scan means the scan itself failed (reader or
-/// snapshot refused); emission state gates assembly so
-/// failed or unwritten scans never claim persisted
-/// evidence.
+/// Emission state gates assembly so unwritten scans never
+/// claim persisted evidence.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MappingStored {
-    /// Scan result; `None` when the scan failed.
-    pub scan: Option<MappingScan>,
+    /// Scan result.
+    pub scan: MappingScan,
     /// Read span start.
     pub start_ns: u64,
     /// Read span end.
@@ -554,31 +490,18 @@ pub struct MappingStored {
     pub facts: Vec<ExposureFact>,
     /// True once the facts persisted (vacuously when empty).
     pub emitted: bool,
-    /// Failure residual when `scan` is `None`
-    /// (quarantined: the self-built snapshot or the
-    /// size projection broke); mirrors the scan
-    /// residual otherwise.
+    /// The residual of the scan; `quarantined` when its facts
+    /// could not be written.
     pub residual: String,
 }
 
-/// Run one mapping scan over read outcomes plus the
-/// capture id for the snapshot envelope.
-///
-/// The built snapshot always parses: every emitted
-/// value is fixed-vocabulary or an ordinal, and only
-/// the capture id varies (escaped; session ids are
-/// token-shaped). A read error fails the scan closed
-/// instead of panicking the record path.
-pub fn scan(inputs: &MappingInputs, capture_id: &str) -> Result<MappingScan, String> {
+/// Run one mapping scan over read outcomes.
+pub fn scan(inputs: &MappingInputs) -> MappingScan {
     let mut visited: u64 = 0;
     let mut refused: u64 = 0;
     let mut bounded = false;
     let mut residual = "none";
-    let mut entries: Vec<String> = Vec::new();
-    let mut sizes: Vec<u64> = Vec::new();
-    let mut mmio = 0u64;
-    let mut dax_entries = 0u64;
-    let mut ordinal = 0u64;
+    let mut entries: Vec<MappingEntry> = Vec::new();
 
     let mut iomem_clean = false;
     let (mut listed, mut masked) = (false, false);
@@ -586,25 +509,7 @@ pub fn scan(inputs: &MappingInputs, capture_id: &str) -> Result<MappingScan, Str
         iomem_clean = true;
         (visited, refused, bounded) = (list.visited, list.refused, list.bounded);
         (listed, masked) = (list.listed, list.masked);
-        for &(class, size, withheld) in &list.entries {
-            ordinal += 1;
-            sizes.push(size);
-            let native = if withheld {
-                NATIVE_DENIED
-            } else {
-                NATIVE_PRESENT
-            };
-            if class == "mmio" {
-                mmio += 1;
-            } else {
-                dax_entries += 1;
-            }
-            entries.push(format!(
-                "{{\"entry_id\":\"iomem-{ordinal:04}\",\"mapping_class\":\"{class}\",\
-                 \"peer_class\":\"device\",\"trust_boundary\":\"guest-physical\",\
-                 \"address_namespace\":\"guest_physical\",\"native_result\":{native}}}",
-            ));
-        }
+        entries.clone_from(&list.entries);
     }
     if iomem_clean && entries.is_empty() && !listed {
         // Masked or empty: finding nothing in it says nothing.
@@ -664,16 +569,11 @@ pub fn scan(inputs: &MappingInputs, capture_id: &str) -> Result<MappingScan, Str
     }
     let mut dax_count = 0u64;
     let mut dax_known = false;
-    let (dax_presence, dax_support) = match &inputs.dax_devices {
+    match &inputs.dax_devices {
         SourceRead::Present(names) => {
             dax_count = names.len() as u64;
             dax_known = true;
             visited = visited.saturating_add(names.len() as u64);
-            if names.is_empty() {
-                ("absent", "unknown")
-            } else {
-                ("present", "supported")
-            }
         }
         // Under a visible bus hierarchy, an absent DAX
         // bus means zero registered DAX bus devices. It
@@ -682,24 +582,17 @@ pub fn scan(inputs: &MappingInputs, capture_id: &str) -> Result<MappingScan, Str
         // instead be an unmounted sysfs; then neither the
         // presence nor device count is established.
         SourceRead::Absent => {
-            if pci_clean {
-                dax_known = true;
-                ("absent", "unknown")
-            } else {
-                ("unknown", "unknown")
-            }
+            dax_known = pci_clean;
         }
         SourceRead::Denied => {
             if residual == "none" {
                 residual = "access-denied";
             }
-            ("unknown", "unknown")
         }
         SourceRead::Failed => {
             if residual == "none" {
                 residual = "quarantined";
             }
-            ("unknown", "unknown")
         }
         SourceRead::Capped => {
             bounded = true;
@@ -707,29 +600,9 @@ pub fn scan(inputs: &MappingInputs, capture_id: &str) -> Result<MappingScan, Str
             if residual == "none" {
                 residual = "quarantined";
             }
-            ("unknown", "unknown")
         }
-    };
-    let snapshot_text = format!(
-        "{{\"format\":\"mapping-inventory-fixture/0.1.0\",\
-         \"provenance\":\"live-scan\",\
-         \"capture_id\":\"{capture}\",\"source_id\":\"mapping-inventory-scan\",\
-         \"entries\":[{entries}],\
-         \"dax\":{{\"presence\":\"{dax_presence}\",\"support\":\"{dax_support}\",\
-         \"access_proved\":false,\"access_claim\":null}}}}",
-        capture = escape_json(capture_id),
-        entries = entries.join(","),
-    );
-    let inventory =
-        read_inventory(&snapshot_text).map_err(|err| format!("snapshot refused: {err:?}"))?;
-    let returned = inventory.facts.len() as u64;
-    // Reader refusals join producer refusals as loss: both
-    // sets are disjoint (refused lines never reach the
-    // reader), so the sum never double-counts. The
-    // residual follows the total, never the producer
-    // prefix alone: an available row always carries
-    // measured zero loss.
-    refused = refused.saturating_add(inventory.refused_entries as u64);
+    }
+    // An available row always carries measured zero loss.
     if refused > 0 && residual == "none" {
         residual = "quarantined";
     }
@@ -746,18 +619,18 @@ pub fn scan(inputs: &MappingInputs, capture_id: &str) -> Result<MappingScan, Str
     } else {
         "unavailable"
     };
-    Ok(MappingScan {
+    let mmio = entries.iter().filter(|entry| entry.class == "mmio").count() as u64;
+    MappingScan {
         visited,
-        returned,
+        returned: entries.len() as u64,
         refused,
         bounded,
         status,
         residual,
-        counts: (mmio, dax_entries, pci_count, dax_count),
+        counts: (mmio, entries.len() as u64 - mmio, pci_count, dax_count),
         iomem_read: iomem_clean,
         pci_read: pci_clean,
         dax_known,
-        inventory,
-        sizes,
-    })
+        entries,
+    }
 }

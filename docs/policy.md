@@ -10,21 +10,21 @@ are named without the `v` prefix until they are tagged.
 
 ## Schema and format windows
 
-Each schema family has its own versions; the
-set in [format compatibility](format-compatibility.md)
-is the only supported input. Until 1.0, a release may drop a
-format version that a newer one replaces: the release notes
-name it and the last release that reads it, and the reader
-refuses it with exit 2. A version is never reinterpreted, and
-no schema number may be reused.
+Session, event and report have one format version,
+`0.7`. 0.7.x never changes it: every 0.7.x reads the
+recordings of every other 0.7.x. The reader has no code
+for older formats. It refuses them with exit 2 and names
+the program that made the recording. The table in
+[format compatibility](format-compatibility.md) has the
+formats of each release. A version is never reinterpreted,
+and no schema number may be reused.
 
-The current release reads sessions 0.1.7, 0.3.2
-and 0.3.4, and events 0.1.2 and 0.3.0. See the [integrity/recovery contract](capture-integrity.md)
-for the normal/strict exit table.
+The exit codes of `report` with and without `--strict` are in
+[capture integrity](capture-integrity.md#reader-and-report-behavior).
 
-A test reads one capture for each accepted session version and one with
-both copy markers, and checks that dropped and unknown versions are
-refused.
+Tests refuse recordings of the earlier formats and of a
+later one, and compare the schemas with the reader field
+by field.
 
 ## Kernel cadence and the 7.5 watch
 

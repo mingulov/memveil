@@ -37,8 +37,7 @@ says nothing about a confidential guest.
 
 ## The three sources without hooks
 
-`census`, `mapping-inventory` and `exposure-context` hook nothing. Each writes a
-session of version 0.3.2. `mapping-inventory` and `exposure-context` were tested
+`census`, `mapping-inventory` and `exposure-context` hook nothing. `mapping-inventory` and `exposure-context` were tested
 less than the shared total of `memveil shared`.
 
 **`census`** reads the files of the bounce pool. When the same recording also
@@ -103,9 +102,8 @@ environment dumps are never collected; see
 ## Sources and platforms
 
 Every fact names its catalog source, the platform it was recorded on and the
-address namespace of its fields. Namespaces never mix: `guest_virtual`,
-`guest_physical` and `session_token`
-values stay separate, and no token is a physical address. MemVeil was tested on
+address namespace of its fields. Namespaces never mix: `guest_physical` and
+`session_token` values stay separate, and no token is a physical address. MemVeil was tested on
 AMD SEV-SNP. TDX and Hyper-V confidential guests have not been tested, so what a
 capability records there is unproven.
 
@@ -214,18 +212,16 @@ would tell which page was read last. Pages of a large leaf that an end of the
 span cuts count as `direct-4k-slots`, so the classes
 always add up to the visited pages.
 
-The seal is unkeyed consistency over the event stream,
-not authenticity: session objects, terminal status and
-loss counts, coverage rows, the session detail channel,
-and the finalization bit come from the session block the
-digest does not cover, so readers consistency-check them
-without authenticating them against a rewriter.
+The seal covers the event lines and the whole session: objects, terminal status,
+loss counts and coverage rows too. It has no key, so it shows that the files belong
+together, not who wrote them.
 
-Exposure captures emit session 0.3.2 (0.3.4 with a
-workload boundary) and 0.3.0 exposure fact lines. Their
-JSON report is 0.4.0 and never embeds the records
-themselves. See
-[format compatibility](format-compatibility.md).
+A coverage row that is there twice, an evidence ID that is there twice, two epochs of
+one source and a fact outside the coverage of its source are
+[refused](capture-integrity.md#repeated-records-and-facts-without-coverage).
+
+The JSON report has the windows, samples and counts in `observations`, never the
+records themselves. See [format compatibility](format-compatibility.md).
 
 ## CLI capability selection
 

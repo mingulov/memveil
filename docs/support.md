@@ -212,7 +212,7 @@ or prove whole-guest confidentiality.
 
 A device name persists verbatim only for the canonical 12-byte PCI scope
 `DDDD:BB:DD.F` (ASCII hexadecimal groups). Other names retain separate opaque
-session IDs with label `unresolved`; driver identity can remain unresolved.
+session IDs with label `unresolved`. No driver name is stored.
 A scope label identifies observed device context, not causal application
 origin. Exact literal device filtering applies to device-scoped ordinary
 channels.

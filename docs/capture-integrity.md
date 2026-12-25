@@ -11,8 +11,7 @@ This finds damage and simple edits. It is not a signature: whoever can change
 the events can also write a new checksum. This page says what is checked, which
 exit code you get and how to read a recording that never finished.
 
-Format versions are independent of the program version; see
-[format compatibility](format-compatibility.md).
+Which program reads which recording is in [format compatibility](format-compatibility.md).
 
 ## Committed-byte record
 
@@ -44,17 +43,48 @@ any memory contents. It detects accidental edits and truncation;
 an actor able to rewrite both stream and digest defeats it.
 It supplies no authenticity, attestation or host-access verdict.
 
-The event digest covers the literal event lines and their kind
-census only. `capture.commitment` is the SHA-256 of the whole session in the
-form that the recorder writes (its key order, no spaces), without the
-`commitment` key itself. It covers the event digest too. Any change of the
-metadata with fixed
-fails verification. A file without one was changed, or
-MemVeil did not write it, and is refused.
-The seal is unkeyed consistency
-evidence, not authenticity: none of this authenticates a
-capture against an actor who rewrites stream, session,
-and both digests together.
+The event digest covers the literal event lines only.
+`capture.commitment` is the SHA-256 of the whole session in the form that the
+recorder writes (its key order, no spaces), without the `commitment` key itself. It
+covers the event digest too, so any change of the metadata fails. A file without a
+commitment was changed, or MemVeil did not write it, and is refused.
+
+The seal has no key. It shows that the files belong together, not who wrote them:
+whoever rewrites the events, the session and both digests is not found.
+
+## What a session says about the recording
+
+| Field | Meaning |
+| --- | --- |
+| `product.version` | The program that recorded, for example `memveil-0.7.0` |
+| `recorded_at` | Time of day at the start: UTC, whole seconds |
+| `sources` | Every source that was asked for or that ran, each once, with `requested` and `ran`. `requested` is false for a source that the program added. How well it ran is in its coverage and quality |
+| `capture.requested_duration_ns` | The duration that was set, or the default. Absent when the end of a workload ends the recording |
+| `capture.end_reason` | Why the recording ended |
+
+| `end_reason` | Meaning |
+| --- | --- |
+| `duration` | The time was over, or the workload had ended and the time after it was over |
+| `size_limit` | The limit of the event bytes was reached |
+| `signal` | A signal stopped it, such as Ctrl-C |
+| `error` | A fault stopped it |
+| `in_progress` | Only in a checkpoint: the recording goes on |
+
+A report of a recovered checkpoint says `cut_off`. No file has this word.
+`report` and `activity` show when and by which version a recording was made.
+
+## Repeated records and facts without coverage
+
+The reader refuses a recording with exit 2, also with `--allow-partial`, when it has:
+
+- **a coverage row twice**: two rows of `exposure.sources` with the same source,
+  subject, phase and window. Another status does not make it another row;
+- **an evidence ID twice, or two epochs of one source** in the exposure facts;
+- **a fact without a coverage row**: no row of its source has a window with the time of
+  the fact. The start of the window belongs to it, the end does not.
+
+Such a recording could count one thing twice, or show a fact of a time that nobody
+watched.
 
 ### Workload-bound captures (opt-in)
 
@@ -74,7 +104,7 @@ elapsed host time. A mutable wrapper receipt does not become capture evidence.
 ## Reader and report behavior
 
 Replay inputs are regular files: this applies to session metadata and event
-streams in every supported format version. Open nonblocking, validate the type
+streams. Open nonblocking, validate the type
 on the same descriptor used for reading, and reject FIFOs, devices and directories
 with exit 2. Finalized regular symlinks and hardlinks remain
 readable; checkpoint recovery keeps its stricter ownership and no-symlink rules.
@@ -99,11 +129,11 @@ zero, and finalized is not settled.
 | --- | --- | --- | --- |
 | Valid finalized, complete evidence | 0 | 0 | Integrity alone does not prove completeness |
 | Valid finalized, partial evidence | 0 | 4 | Preserve each quality channel and partial verdict |
-| Final session without an integrity record, or without the commitment that its version needs | 2 | 2 | Nothing to verify, or the file was changed or not written by MemVeil |
+| Final session without an integrity record, or without a commitment | 2 | 2 | Nothing to verify, or the file was changed or not written by MemVeil |
 | Altered finalized, with or without the partial flag | 2 | 2 | No checkpoint fallback |
 | No final session, valid checkpoint, no partial flag | 2 | 2 | Explain recovery command and verified prefix size |
 | No final session, valid checkpoint, `--allow-partial` | 4 | 4 | Only the verified checkpoint prefix contributes metrics |
-| Missing both, invalid checkpoint, or unsupported version | 2 | 2 | Never guess a reconstruction |
+| Missing both, invalid checkpoint, or another format version | 2 | 2 | Never guess a reconstruction |
 
 `record`, `report` and `top` return 0 for valid
 finalized output even when evidence is partial; `--strict` returns 4 unless

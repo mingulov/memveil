@@ -21,11 +21,11 @@
 
 use std::collections::BTreeMap;
 
-use super::exposure_context::SOURCE_ID as EGRESS_CONTEXT_SOURCE;
 use super::mappings::MappingLevel;
 use crate::ENGINE_VERSION;
 use crate::analysis::gaps::{DmaShare, StreamGaps, known_loss, says_no_loss};
 use crate::capture::correlation::{empty_relation_under_loss, rollup_correlation};
+use crate::capture::exposure_context_scan::SOURCE_ID as EGRESS_CONTEXT_SOURCE;
 use crate::model::event::Event;
 use crate::model::exposure::ExposureFact;
 use crate::model::metric::{Finding, Metric};

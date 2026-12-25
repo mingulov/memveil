@@ -10,11 +10,10 @@
 //! round-trip through the reviewed reader; facts project
 //! with per-tick monotonic stamps.
 
-use memveil::analysis::exposure_context::{ContextFact, MAX_SAMPLES};
 use memveil::capture::exposure_context_scan::{
-    ContextInputs, INTERVAL_TICKS, MAX_CONTEXT_SAMPLES, MAX_SWAP_ENTRIES, MAX_TICK_SAMPLES,
-    SwapRow, TickRecord, build_coverage, build_unavailable_coverage, classify_tick, project_facts,
-    read_inputs, scan_ticks,
+    ContextInputs, ContextScan, INTERVAL_TICKS, MAX_CONTEXT_SAMPLES, MAX_SWAP_ENTRIES,
+    MAX_TICK_SAMPLES, SwapRow, TickRecord, build_coverage, build_unavailable_coverage,
+    classify_tick, read_inputs, scan_ticks,
 };
 use memveil::capture::mapping_scan::{CoverageCtx, SourceRead};
 use memveil::model::encode::encode_session;
@@ -290,8 +289,8 @@ fn classify_zero_swap_rows_persists_positive_empty_inventory_only_on_success() {
         ),
         tick_record(&clean_inputs(), 7, 7_000_001_000),
     ];
-    let scan = scan_ticks(&records, "cap-1", false).expect("scans");
-    let facts = project_facts(&scan).expect("projects");
+    let scan = scan_ticks(&records, false).expect("scans");
+    let facts = &scan.facts;
     let empty: Vec<_> = facts
         .iter()
         .filter(|f| f.kind == "swap-inventory-empty")
@@ -308,7 +307,7 @@ fn classify_zero_swap_rows_persists_positive_empty_inventory_only_on_success() {
     let (_, sample) = build_coverage(&scan, &coverage_ctx());
     assert!(sample.counts.contains(&("swap-empty-ticks".into(), 1)));
     assert!(sample.counts.contains(&("missing-swap-ticks".into(), 1)));
-    let absent_only = scan_ticks(&records[1..], "cap-2", false).expect("scans");
+    let absent_only = scan_ticks(&records[1..], false).expect("scans");
     let (_, sample) = build_coverage(&absent_only, &coverage_ctx());
     assert!(
         sample
@@ -343,7 +342,7 @@ fn page_activity_persists_only_comparable_kernel_view_intervals() {
             record
         })
         .collect::<Vec<_>>();
-    let scan = scan_ticks(&records, "cap-1", false).expect("bounded scan");
+    let scan = scan_ticks(&records, false).expect("bounded scan");
     let mut ctx = coverage_ctx();
     ctx.end_ns = 5_000_000_101;
     let (coverage, sample) = build_coverage(&scan, &ctx);
@@ -415,7 +414,7 @@ fn absent_paths_are_not_proof_of_unsupported_controls() {
 #[test]
 fn missing_source_provenance_survives_coverage_counts() {
     let records = vec![tick_record(&absent_inputs(), 0, 1000)];
-    let scan = scan_ticks(&records, "cap-1", false).expect("scans");
+    let scan = scan_ticks(&records, false).expect("scans");
     assert_eq!(scan.residual, "no-safe-source");
     assert_eq!(scan.refused, 0, "missing path is not a lost record");
     assert_eq!(scan.returned, 0);
@@ -464,7 +463,7 @@ fn missing_failed_and_denied_controls_stay_distinct() {
             .iter()
             .any(|sample| sample.control == "hibernation" && sample.native == -13)
     );
-    let scan = scan_ticks(&[tick_record(&inputs, 0, 1000)], "cap-1", false).expect("scans");
+    let scan = scan_ticks(&[tick_record(&inputs, 0, 1000)], false).expect("scans");
     assert_eq!(scan.residual, "quarantined");
     assert_eq!(scan.refused, 1);
     let (_, sample) = build_coverage(&scan, &coverage_ctx());
@@ -488,7 +487,7 @@ fn absent_middle_tick_records_gaps_without_claiming_lost_records() {
         tick_record(&absent_inputs(), 1, 1_000_001_000),
         tick_record(&clean_inputs(), 2, 2_000_001_000),
     ];
-    let scan = scan_ticks(&records, "cap-1", false).expect("scans");
+    let scan = scan_ticks(&records, false).expect("scans");
     assert_eq!(scan.residual, "no-safe-source");
     assert_eq!(scan.refused, 0);
     assert_eq!(scan.gap_intervals, 4);
@@ -811,6 +810,12 @@ fn classify_producer_never_sets_encryption() {
         })
         .expect("suggestive name survives as a name only");
     assert_eq!(named.control, "swap");
+    let scan = scan_ticks(&[tick_record(&inputs, 0, 100)], false).expect("scans");
+    let kinds: Vec<&str> = scan.facts.iter().map(|fact| fact.kind.as_str()).collect();
+    assert!(
+        kinds[0].contains("-unknown-") && kinds[0].ends_with("-cryptswap0"),
+        "{kinds:?}"
+    );
 }
 
 #[test]
@@ -823,7 +828,7 @@ fn scan_clean_ticks_build_exact_facts() {
         tick_record(&clean, 0, 5000),
         tick_record(&clean, 1, 1_000_005_000),
     ];
-    let scan = scan_ticks(&records, "cap-1", false).expect("clean ticks scan");
+    let scan = scan_ticks(&records, false).expect("clean ticks scan");
     assert_eq!(scan.status, "partial");
     assert_eq!(scan.residual, "no-safe-source");
     assert_eq!(scan.visited, 8);
@@ -831,20 +836,21 @@ fn scan_clean_ticks_build_exact_facts() {
     assert_eq!(scan.refused, 0);
     assert!(!scan.bounded);
     assert_eq!(scan.counts, (2, 2, 2, 2));
-    assert_eq!(scan.context.refused_samples, 0);
-    assert!(scan.context.gaps.is_empty());
-    assert_eq!(
-        scan.tick_ts,
-        vec![(0, 5000), (1, 1_000_005_000)],
-        "tick order follows record order"
-    );
-    let facts = project_facts(&scan).expect("projects");
+    assert!(scan.gaps.is_empty());
+    let facts = &scan.facts;
     assert_eq!(facts.len(), 8);
-    for fact in &facts {
+    for fact in facts {
         fact.validate().expect("fact validates");
     }
     assert_eq!(facts[0].evidence_id, "swap-0-0");
     assert_eq!(facts[0].kind, "swap-file-unknown-resolved-swapfile");
+    assert_eq!(facts[0].source_id, "egress-controls");
+    assert_eq!(facts[0].caller_class, "egress-scanner");
+    assert_eq!(facts[0].peer_class, "none-observed");
+    assert_eq!(facts[0].direction, "none");
+    assert_eq!(facts[0].semantics, "state");
+    assert_eq!(facts[0].native_result, Some(0));
+    assert_eq!(facts[0].length_bytes, Some(0));
     assert_eq!(
         (facts[0].observed_start, facts[0].observed_end),
         (5000, 5000)
@@ -856,6 +862,26 @@ fn scan_clean_ticks_build_exact_facts() {
         (1_000_005_000, 1_000_005_000)
     );
     assert_eq!(facts[4].operation_id, "egress-sample-1");
+}
+
+fn assert_one_gap_per_control(scan: &ContextScan) {
+    let gaps: Vec<_> = scan
+        .gaps
+        .iter()
+        .map(|gap| (gap.control, gap.from_tick, gap.to_tick))
+        .collect();
+    assert_eq!(
+        gaps,
+        ["swap", "dump", "hibernation", "module"].map(|control| (control, 0, 2))
+    );
+}
+
+#[test]
+fn scan_refuses_a_repeated_tick() {
+    let clean = clean_inputs();
+    let records = [tick_record(&clean, 5, 550), tick_record(&clean, 5, 565)];
+    let err = scan_ticks(&records, false).expect_err("ids would repeat");
+    assert_eq!(err, "tick 5 is recorded twice");
 }
 
 #[test]
@@ -875,31 +901,33 @@ fn scan_between_samples_change_proves_gap_handling() {
         tick_record(&active, 0, 1000),
         tick_record(&idle, 2, 2_000_001_000),
     ];
-    let scan = scan_ticks(&records, "cap-1", false).expect("scans");
+    let scan = scan_ticks(&records, false).expect("scans");
     assert_eq!(scan.visited, 8);
     assert_eq!(scan.returned, 8);
     assert_eq!(scan.refused, 0);
     assert_eq!(scan.counts, (1, 2, 2, 2));
     assert_eq!(scan.swap_empty_ticks, 1);
-    let swaps: Vec<&ContextFact> = scan
-        .context
+    let swaps: Vec<(&str, &str, &str)> = scan
         .facts
         .iter()
-        .filter(|fact| fact.control == "swap")
+        .filter(|fact| fact.kind.starts_with("swap-"))
+        .map(|fact| (&*fact.operation_id, &*fact.kind, &*fact.semantics))
         .collect();
-    assert_eq!(swaps.len(), 2);
-    assert_eq!(swaps[0].tick, 0);
-    assert!(!swaps[0].swap_inventory_empty);
-    assert_eq!(swaps[1].tick, 2);
-    assert!(swaps[1].swap_inventory_empty);
+    let listed = "swap-file-unknown-resolved-swapfile";
+    assert_eq!(
+        swaps,
+        [
+            ("egress-sample-0", listed, "state"),
+            ("egress-sample-2", "swap-inventory-empty", "inventory"),
+        ]
+    );
     assert!(
-        scan.context.facts.iter().all(|fact| fact.tick != 1),
+        scan.facts
+            .iter()
+            .all(|fact| fact.operation_id != "egress-sample-1"),
         "no fact is fabricated for the missed tick"
     );
-    assert_eq!(scan.context.gaps.len(), 1);
-    assert_eq!(scan.context.gaps[0].from_tick, 0);
-    assert_eq!(scan.context.gaps[0].to_tick, 2);
-    assert_eq!(scan.context.gaps[0].ticks, 2);
+    assert_one_gap_per_control(&scan);
 }
 
 #[test]
@@ -909,11 +937,11 @@ fn scan_denied_tick_stays_unknown_without_loss() {
     // row keeps its design-gap residual instead of
     // claiming a failure it never suffered.
     let records = vec![tick_record(&denied_inputs(), 0, 9000)];
-    let scan = scan_ticks(&records, "cap-1", false).expect("scans");
+    let scan = scan_ticks(&records, false).expect("scans");
     assert_eq!(scan.status, "partial");
     assert_eq!(scan.residual, "no-safe-source");
     assert_eq!(scan.counts, (1, 1, 1, 1));
-    let facts = project_facts(&scan).expect("projects");
+    let facts = &scan.facts;
     assert_eq!(facts.len(), 4);
     let kinds: Vec<&str> = facts.iter().map(|fact| fact.kind.as_str()).collect();
     assert_eq!(
@@ -925,7 +953,7 @@ fn scan_denied_tick_stays_unknown_without_loss() {
             "module-unknown",
         ]
     );
-    for fact in &facts {
+    for fact in facts {
         fact.validate().expect("denied fact validates");
         assert_eq!(fact.native_result, Some(-13));
         assert_eq!((fact.observed_start, fact.observed_end), (9000, 9000));
@@ -943,37 +971,24 @@ fn scan_skipped_tick_leaves_explicit_gap() {
     let skipped = tick_record(&failed_inputs(), 1, 1_000_001_000);
     assert_eq!(skipped.skipped, 4);
     assert!(skipped.samples.is_empty());
-    let scan = scan_ticks(&[first, second], "cap-1", false).expect("scans");
-    assert_eq!(scan.context.gaps.len(), 1);
-    assert_eq!(
-        (scan.context.gaps[0].from_tick, scan.context.gaps[0].to_tick),
-        (0, 2)
-    );
-    let scan = scan_ticks(&[tick_record(&clean, 0, 1000), skipped], "cap-1", false)
+    let scan = scan_ticks(&[first, second], false).expect("scans");
+    assert_one_gap_per_control(&scan);
+    let scan = scan_ticks(&[tick_record(&clean, 0, 1000), skipped], false)
         .expect("scans with a skipped tail");
     assert_eq!(scan.refused, 4);
     assert_eq!(scan.residual, "quarantined");
 }
 
 #[test]
-fn scan_hostile_capture_id_refuses() {
-    let clean = clean_inputs();
-    let records = vec![tick_record(&clean, 0, 1000)];
-    assert!(scan_ticks(&records, "CAPS OR SPACES", false).is_err());
-}
-
-#[test]
-fn scan_sample_cap_pins_reader_bound() {
-    // The collection cap equals the reader's whole-read
-    // bound, so a capped collection can never build a
-    // snapshot the reader refuses; a tick holds three
-    // singleton samples plus the swap row cap.
-    assert_eq!(MAX_CONTEXT_SAMPLES, MAX_SAMPLES);
+fn scan_sample_caps() {
+    // A tick holds three singleton samples plus the swap
+    // row cap.
+    assert_eq!(MAX_CONTEXT_SAMPLES, 4096);
     assert_eq!(MAX_TICK_SAMPLES, 3 + MAX_SWAP_ENTRIES);
     assert_eq!(MAX_SWAP_ENTRIES, 64);
     let clean = clean_inputs();
     let records = vec![tick_record(&clean, 0, 1000)];
-    let scan = scan_ticks(&records, "cap-1", true).expect("scans");
+    let scan = scan_ticks(&records, true).expect("scans");
     assert!(scan.bounded);
     assert_eq!(scan.residual, "no-safe-source");
 }
@@ -996,52 +1011,11 @@ fn scan_swap_extras_hold_out_bounded() {
     assert!(out.bounded);
     assert_eq!(out.samples.len(), MAX_TICK_SAMPLES);
     let records = vec![tick_record(&inputs, 0, 1000)];
-    let scan = scan_ticks(&records, "cap-1", false).expect("scans");
+    let scan = scan_ticks(&records, false).expect("scans");
     assert!(scan.bounded);
     assert_eq!(scan.refused, 6);
     assert_eq!(scan.residual, "quarantined");
     assert_eq!(scan.counts.0, 64);
-}
-
-#[test]
-fn project_facts_rejects_unknown_tick() {
-    // A fact whose tick has no recorded stamp fails the
-    // whole projection closed rather than shipping with
-    // a guessed interval.
-    let clean = clean_inputs();
-    let records = vec![tick_record(&clean, 5, 555)];
-    let mut scan = scan_ticks(&records, "cap-1", false).expect("scans");
-    let facts = project_facts(&scan).expect("known ticks project");
-    assert_eq!(facts.len(), 4);
-    for fact in &facts {
-        assert_eq!((fact.observed_start, fact.observed_end), (555, 555));
-        assert_eq!(fact.operation_id, "egress-sample-5");
-    }
-    let stray = ContextFact {
-        evidence_id: "cap-1:swap-9-0".to_string(),
-        tick: 9,
-        control: "swap".to_string(),
-        status: "observed".to_string(),
-        backing: Some("file".to_string()),
-        encryption: Some("unknown".to_string()),
-        path_state: Some("resolved".to_string()),
-        mode: None,
-        channel: None,
-        name: None,
-        writeback: None,
-        swap_inventory_empty: false,
-    };
-    scan.context.facts.push(stray);
-    assert!(project_facts(&scan).is_err());
-}
-
-#[test]
-fn project_facts_refuses_an_ambiguous_repeat_of_a_tick() {
-    let records = [tick_record(&clean_inputs(), 5, 550)];
-    let mut scan = scan_ticks(&records, "cap-1", false).expect("bounded scan");
-    scan.tick_ts.push((5, 565));
-    let err = project_facts(&scan).expect_err("must not select one of two stamps");
-    assert!(err.contains("ambiguous tick stamp"), "{err}");
 }
 
 fn coverage_ctx() -> CoverageCtx {
@@ -1062,7 +1036,7 @@ fn build_coverage_pins_row_and_sample() {
     // with the design-gap residual, never available.
     let clean = clean_inputs();
     let records = vec![tick_record(&clean, 0, 100)];
-    let scan = scan_ticks(&records, "cap-1", false).expect("scans");
+    let scan = scan_ticks(&records, false).expect("scans");
     let (coverage, sample) = build_coverage(&scan, &coverage_ctx());
     coverage.validate().expect("coverage validates");
     sample.validate().expect("sample validates");
@@ -1118,7 +1092,7 @@ fn build_coverage_quarantined_on_refused() {
         tick_record(&failed_inputs(), 0, 100),
         tick_record(&clean, 1, 1_000_000_100),
     ];
-    let scan = scan_ticks(&records, "cap-1", false).expect("scans");
+    let scan = scan_ticks(&records, false).expect("scans");
     assert_eq!(scan.refused, 4);
     let (coverage, sample) = build_coverage(&scan, &coverage_ctx());
     coverage.validate().expect("coverage validates");
@@ -1176,7 +1150,7 @@ fn read_inputs_full_fixture() {
     assert_eq!(out.skipped, 0);
     assert_eq!(out.samples.len(), 5);
     let records = vec![tick_record(&inputs, 0, 1000)];
-    let scan = scan_ticks(&records, "cap-1", false).expect("scans");
+    let scan = scan_ticks(&records, false).expect("scans");
     assert_eq!(scan.status, "partial");
     assert_eq!(scan.residual, "no-safe-source");
     assert_eq!(scan.counts, (2, 1, 1, 1));
@@ -1272,8 +1246,8 @@ fn coverage_sample_persists_gap_accounting() {
         tick_record(&active, 0, 1000),
         tick_record(&idle, 2, 2_000_001_000),
     ];
-    let scan = scan_ticks(&records, "cap-1", false).expect("scans");
-    assert_eq!(scan.context.gaps.len(), 1);
+    let scan = scan_ticks(&records, false).expect("scans");
+    assert_one_gap_per_control(&scan);
     let (coverage, sample) = build_coverage(&scan, &coverage_ctx());
     sample.validate().expect("sample validates");
     let counts: Vec<(&str, u64)> = sample
@@ -1448,7 +1422,7 @@ fn scan_idle_swap_between_active_ticks_leaves_no_gap() {
         tick_record(&idle, 1, 1_000_001_000),
         tick_record(&active, 2, 2_000_001_000),
     ];
-    let scan = scan_ticks(&records, "cap-1", false).expect("scans");
+    let scan = scan_ticks(&records, false).expect("scans");
     assert_eq!(scan.refused, 0);
     let (_, sample) = build_coverage(&scan, &coverage_ctx());
     sample.validate().expect("sample validates");
@@ -1491,7 +1465,7 @@ fn scan_skipped_swap_tick_persists_boundaries_for_that_control() {
         tick_record(&swap_failed, 1, 1_000_001_000),
         tick_record(&clean, 2, 2_000_001_000),
     ];
-    let scan = scan_ticks(&records, "cap-1", false).expect("scans");
+    let scan = scan_ticks(&records, false).expect("scans");
     assert_eq!(scan.refused, 1);
     let (coverage, sample) = build_coverage(&scan, &coverage_ctx());
     sample.validate().expect("sample validates");
@@ -1571,13 +1545,13 @@ fn unknown_mode_singletons_are_not_usable() {
         sig_enforce: SourceRead::Absent,
     };
     let records = vec![tick_record(&inputs, 0, 100)];
-    let scan = scan_ticks(&records, "cap-1", false).expect("scans");
+    let scan = scan_ticks(&records, false).expect("scans");
     assert_eq!(scan.returned, 4);
     assert_eq!(scan.refused, 0);
     assert_eq!(
         scan.usable, 0,
         "unknown-mode facts observe nothing usable: {:?}",
-        scan.context.facts
+        scan.facts
     );
 }
 
@@ -1599,7 +1573,7 @@ fn all_unknown_resample_mints_nothing_usable() {
         sig_enforce: SourceRead::Absent,
     };
     let records = vec![tick_record(&inputs, 0, 100)];
-    let scan = scan_ticks(&records, "cap-1", false).expect("scans");
+    let scan = scan_ticks(&records, false).expect("scans");
     assert_eq!(scan.returned, 4);
     let (coverage, sample) = build_coverage(&scan, &coverage_ctx());
     let mut session = base_session();
@@ -1642,7 +1616,7 @@ fn gap_boundaries_round_trip_at_the_replay_limit() {
         let inputs = if tick % 2 == 0 { &clean } else { &failed };
         records.push(tick_record(inputs, tick, 100 + tick * 1_000_000_000));
     }
-    let scan = scan_ticks(&records, "cap-1", false).expect("scans at the limit");
+    let scan = scan_ticks(&records, false).expect("scans at the limit");
     assert_eq!(scan.gaps.len(), 2044);
     let (coverage, sample) = build_coverage(&scan, &coverage_ctx());
     assert_eq!(sample.counts.len(), 4095);
@@ -1692,7 +1666,7 @@ fn gap_boundaries_beyond_the_replay_limit_refuse_closed() {
         let inputs = if tick % 2 == 0 { &clean } else { &failed };
         records.push(tick_record(inputs, tick, 100 + tick * 1_000_000_000));
     }
-    let err = scan_ticks(&records, "cap-1", false).expect_err("over-limit scan must refuse");
+    let err = scan_ticks(&records, false).expect_err("over-limit scan must refuse");
     assert!(
         err.contains("replay bound"),
         "the refusal names the replay bound: {err}"

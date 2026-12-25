@@ -238,16 +238,15 @@ def audit_lifetimes_stack(code):
 
 def fact_shape(node):
     # Every exposure source shares this closed event envelope.
-    fields = set("""evidence_id source_id epoch operation_id parent_operation_id
-        parent_operation_id_reason kind direction object_token object_token_reason
-        generation offset length_bytes length_bytes_reason native_result native_result_reason caller_class
-        peer_class clock_domain observed_interval semantics quality""".split())
+    fields = set("""evidence_id source_id epoch operation_id
+        kind direction object_token generation offset length_bytes
+        length_bytes_reason native_result caller_class peer_class observed_interval semantics quality""".split())
     return (node.get("additionalProperties") is False
             and set(node.get("properties", {})) == fields)
 
 
 def audit_fact_event():
-    with open(os.path.join(REPO, "schemas", "event-v0.3.0.schema.json")) as handle:
+    with open(os.path.join(REPO, "schemas", "event-v0.7.schema.json")) as handle:
         event = json.load(handle)
     nodes = [arm["then"]["properties"]["data"] for arm in event["allOf"]
              if arm.get("if", {}).get("properties", {}).get("kind", {}).get("const")
@@ -270,7 +269,7 @@ def main():
     self_check_schema_walker()
     audit_recorded_examples()
     schemas = sorted(glob.glob(os.path.join(REPO, "schemas", "*.json")))
-    check("schemas-present", len(schemas) >= 5, "%d files" % len(schemas))
+    check("schemas-present", len(schemas) == 4, "%d files" % len(schemas))
     for path in schemas:
         bad = forbidden_props(path)
         check("schema-%s" % os.path.basename(path), not bad,
