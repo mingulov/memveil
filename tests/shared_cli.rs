@@ -585,7 +585,7 @@ fn a_recording_shows_the_same_facts_again() {
     assert_eq!(again.status.code(), Some(0), "{}", err(&again));
     let last = |got: &Output| told_twice(out(got).lines().last().expect("a line"));
     assert_eq!(last(&again), last(&live));
-    let want = "\"command\":{\"status\":\"known\",\"reason\":\"ended\",\"values\":{\"exit_status\":\"7\"}}";
+    let want = "\"command\":{\"status\":\"known\",\"reason\":\"ended\",\"values\":{\"exit_status\":\"7\",\"recorded_after_ns\":\"";
     assert!(out(&again).contains(want), "{}", out(&again));
     let page = out(&from(&[]));
     assert!(page.starts_with("recorded  20"), "{page}");
@@ -704,7 +704,7 @@ fn json_is_the_last_line_of_the_output() {
         last.starts_with("{\"format\":\"memveil-shared\",\"format_version\":\"0.7\","),
         "{text}"
     );
-    let want = "\"command\":{\"status\":\"known\",\"reason\":\"ended\",\"values\":{\"exit_status\":\"0\"}}";
+    let want = "\"command\":{\"status\":\"known\",\"reason\":\"ended\",\"values\":{\"exit_status\":\"0\",\"recorded_after_ns\":\"";
     assert!(last.contains(want), "{text}");
 }
 
