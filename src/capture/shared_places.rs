@@ -66,6 +66,37 @@ pub struct SharedPlaces {
     pub bus: Option<BusMemory>,
     /// Kinds of the shared pages outside the bounce pool.
     pub kinds: PageKinds,
+    /// The kernel's own list page by page against the marks in the page tables,
+    /// where a guest has both.
+    pub against: Option<Against>,
+}
+
+/// Shared pages by who says so.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Against {
+    /// The kernel's list and the page tables.
+    pub both: u64,
+    pub only_list: u64,
+    pub only_tables: u64,
+}
+
+/// Sample classes: shared pages in the kernel's list and marked in the page
+/// tables, and those that only one of them has.
+pub const AGAINST_CLASSES: [&str; 3] = [
+    "listed-and-marked-slots",
+    "only-listed-slots",
+    "only-marked-slots",
+];
+
+impl Against {
+    fn classes(&self) -> [(&'static str, Option<u64>); 3] {
+        let [both, list, tables] = AGAINST_CLASSES;
+        [
+            (both, Some(self.both)),
+            (list, Some(self.only_list)),
+            (tables, Some(self.only_tables)),
+        ]
+    }
 }
 
 impl Default for SharedPlaces {
@@ -77,6 +108,7 @@ impl Default for SharedPlaces {
             image_slots: None,
             bus: None,
             kinds: Err(KINDS_NOT_RECORDED),
+            against: None,
         }
     }
 }
@@ -98,6 +130,7 @@ impl SharedPlaces {
             (IMAGE_CLASS, self.image_slots),
         ]
         .into_iter()
+        .chain(self.against.iter().flat_map(Against::classes))
         .filter_map(|(name, slots)| Some((name.to_string(), slots?)))
         .chain(bus)
         .chain(kinds)

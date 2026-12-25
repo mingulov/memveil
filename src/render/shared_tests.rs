@@ -3099,3 +3099,102 @@ fn the_first_line_names_the_vmpl_when_it_is_known() {
         assert!(json(&screen).contains(r#""vmpl":null"#));
     }
 }
+
+/// [`VBS`], where the page tables mark this many pages, and the comparison.
+fn compared(marked: u64, found: &[(&str, u64)]) -> Pair {
+    let mut classes = VBS.to_vec();
+    classes.extend(found);
+    edited(listed("sev-snp", &classes), |s| {
+        for sample in &mut s.exposure.samples {
+            for (key, n) in &mut sample.counts {
+                if key == "direct-enc-marked-slots" {
+                    (*key, *n) = ("direct-shared-marked-slots".into(), marked);
+                }
+            }
+            sample.counts.sort();
+        }
+    })
+}
+
+fn sizes(both: u64, list: u64, tables: u64) -> [(&'static str, u64); 3] {
+    [
+        ("listed-and-marked-slots", both),
+        ("only-listed-slots", list),
+        ("only-marked-slots", tables),
+    ]
+}
+
+#[test]
+fn the_list_of_the_kernel_is_compared_with_the_page_tables() {
+    const DIFFERS: &str = "  kernel's list       differs from the page tables: ";
+    let page = |pair: &Pair| text(&show(pair));
+    let same = compared(70_619, &sizes(70_619, 0, 0));
+    assert!(!page(&same).contains("kernel's list "));
+    let object = r#""list_and_page_tables":{"status":"known","reason":"compared-page-by-page","values":{"both":"70619","only_list":"0","only_tables":"0"}}"#;
+    assert!(json(&show(&same)).contains(object));
+    // Another number: no total, and the line says where they differ.
+    let other = compared(70_618, &sizes(70_617, 2, 1));
+    let shown = page(&other);
+    let said = format!("{DIFFERS}8 KiB only in the list, 4 KiB marked as shared only in the");
+    assert!(shown.contains(&said), "{shown}");
+    let total = fact(&show(&other), "shared-at-end").clone();
+    assert_eq!(total.reason, "kernel-count-differs");
+    // As many pages, and others.
+    let moved = page(&compared(70_619, &sizes(70_618, 1, 1)));
+    assert!(
+        moved.contains(DIFFERS) && moved.contains("275.9 MiB of"),
+        "{moved}"
+    );
+
+    let nothing = r#""values":{"both":null,"only_list":null,"only_tables":null}"#;
+    for (pair, reason) in [
+        (listed("vbs", &VBS), "no-mark-in-the-page-tables"),
+        (listed("vbs", &[]), "no-kernel-list"),
+        (compared(70_619, &[]), "not-compared"),
+    ] {
+        let screen = show(&pair);
+        let check = fact(&screen, "list-and-page-tables");
+        assert_eq!(
+            (check.status, &*check.reason),
+            (Status::NotMeasured, reason)
+        );
+        assert!(json(&screen).contains(nothing));
+        assert!(!text(&screen).contains("kernel's list "));
+    }
+    let ids = |pair: &Pair| show(pair).lines.iter().map(|f| f.id).collect::<Vec<_>>();
+    assert!(!ids(&snp()).contains(&"list-and-page-tables"));
+}
+
+#[test]
+fn a_comparison_that_does_not_fit_gives_no_total() {
+    let mut missing = sizes(70_619, 0, 0).to_vec();
+    missing.pop();
+    for (marked, found) in [
+        (70_619, sizes(70_618, 0, 1).to_vec()),
+        (70_619, sizes(70_618, 1, 0).to_vec()),
+        (70_619, sizes(u64::MAX, 1, 1).to_vec()),
+        (70_619, missing),
+    ] {
+        let screen = show(&compared(marked, &found));
+        assert_eq!(fact(&screen, "shared-at-end").reason, "sweep-incomplete");
+    }
+    // Without a mark, and on a guest that has no such list.
+    let mut classes = VBS.to_vec();
+    classes.extend(sizes(70_619, 0, 0));
+    let screen = show(&listed("vbs", &classes));
+    assert_eq!(fact(&screen, "shared-at-end").reason, "sweep-incomplete");
+    let mut tdx = guest_of("tdx", "tdx", Some(65_962));
+    assert_eq!(fact(&show(&tdx), "shared-at-end").status, Status::Known);
+    tdx = edited(tdx, |s| {
+        for sample in &mut s.exposure.samples {
+            if sample.source_id == "census.direct-map" {
+                let more = sizes(65_962, 0, 0).map(|(key, n)| (key.to_string(), n));
+                sample.counts.extend(more);
+            }
+        }
+    });
+    assert_eq!(
+        fact(&show(&tdx), "shared-at-end").reason,
+        "sweep-incomplete"
+    );
+}

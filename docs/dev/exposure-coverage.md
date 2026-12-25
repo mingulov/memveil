@@ -215,7 +215,10 @@ open channels that the host can read,
 `vmbus-hidden-rings` and `vmbus-hidden-buffers` those whose
 rings or data the host cannot read. With SEV-SNP or TDX
 there the mark is counted as well, by the rule that the
-kernel states.
+kernel states. The closing point then compares the two page
+by page, with a further walk: `listed-and-marked-slots`,
+`only-listed-slots` and `only-marked-slots`. They are missing
+when the pages changed meanwhile or no time was left.
 
 On bare metal they
 are not recorded with the mark either: a host with

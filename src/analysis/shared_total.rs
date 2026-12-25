@@ -14,8 +14,8 @@ use crate::capture::page_kinds::{
     KIND_CLASSES, KINDS_DIFFER, KINDS_NO_MARKS, KINDS_NOT_RECORDED, KINDS_NOT_TWICE, NO_KINDS,
 };
 use crate::capture::shared_places::{
-    DMA_POOL_CLASS, IMAGE_CLASS, MORE_THAN_ONE_POOL, POOL_CLASS, POOL_DIFFERS,
-    POOL_RANGE_NOT_FOUND, POOL_SHARED_CLASS,
+    AGAINST_CLASSES, Against, DMA_POOL_CLASS, IMAGE_CLASS, MORE_THAN_ONE_POOL, POOL_CLASS,
+    POOL_DIFFERS, POOL_RANGE_NOT_FOUND, POOL_SHARED_CLASS,
 };
 use crate::model::guest::GuestType;
 use crate::model::{
@@ -275,6 +275,24 @@ pub(crate) fn both_counts(session: &Session) -> Option<(u64, u64)> {
     let sweep = closing_sweep(session).filter(|sweep| sweep.mark_shared)?;
     let counts = (sweep.kernel_count?, sweep.marked);
     (counts.0 != counts.1).then_some(counts)
+}
+
+/// The kernel's list page by page against the page tables, or why a guest of
+/// Hyper-V has no such numbers. They are there when the two differ, too.
+pub(crate) fn list_and_tables(rep: &Report, session: &Session) -> Result<Against, &'static str> {
+    if !sealed(rep, session) {
+        return Err("capture-or-metadata-unverified");
+    }
+    let sweep = closing_sweep(session).ok_or("sweep-incomplete")?;
+    if sweep.kernel_count.is_none()
+        || line_after(session, TRAVERSAL_CLOSE_HANDLE, NO_LIST).is_some()
+    {
+        return Err(NO_KERNEL_LIST);
+    }
+    if !sweep.mark_shared && sweep.marked == 0 {
+        return Err("no-mark-in-the-page-tables");
+    }
+    sweep.against.ok_or("not-compared")
 }
 
 /// Split the shared pages; every doubt withholds it.
@@ -540,6 +558,7 @@ struct Sweep {
     image: Option<u64>,
     /// Shared pages outside the bounce pool, by [`KIND_CLASSES`].
     kinds: [u64; KIND_CLASSES.len()],
+    against: Option<Against>,
     sample: (u64, u64),
 }
 
@@ -562,6 +581,28 @@ fn bus(close: &BaselineSample) -> Option<BusMemory> {
         hidden_rings: count(close, HIDDEN_RING_CLASS)?,
         hidden_data: count(close, HIDDEN_DATA_CLASS),
     })
+}
+
+/// The numbers of the comparison; `Err` when they do not fit the others.
+fn against(
+    close: &BaselineSample,
+    kernel_count: Option<u64>,
+    by_mark: Option<u64>,
+) -> Result<Option<Against>, ()> {
+    match AGAINST_CLASSES.map(|class| count(close, class)) {
+        [None, None, None] => Ok(None),
+        [Some(both), Some(only_list), Some(only_tables)]
+            if kernel_count.is_some_and(|all| both.checked_add(only_list) == Some(all))
+                && by_mark.is_some_and(|all| both.checked_add(only_tables) == Some(all)) =>
+        {
+            Ok(Some(Against {
+                both,
+                only_list,
+                only_tables,
+            }))
+        }
+        _ => Err(()),
+    }
 }
 
 /// An unknown loss is normal here: a sweep reads state, so there are no events
@@ -627,11 +668,24 @@ fn finished(session: &Session, row: &CoverageSource, close: &BaselineSample) -> 
     if private.is_some() == shared.is_some() {
         return None;
     }
+    let kernel_count = count(close, KERNEL_COUNT_CLASS);
+    let by_mark = match private {
+        // No mark at all.
+        Some(0) => None,
+        Some(private) => mapped.checked_sub(private),
+        None => shared,
+    };
+    let against = against(close, kernel_count, by_mark).ok()?;
+    // Nobody else has such a list.
+    if against.is_some() && !hypervisor_states_isolation(session) {
+        return None;
+    }
     Some(Sweep {
         mapped,
         marked: private.or(shared)?,
         mark_shared: shared.is_some(),
-        kernel_count: count(close, KERNEL_COUNT_CLASS),
+        kernel_count,
+        against,
         pool: (count(close, POOL_SHARED_CLASS), count(close, POOL_CLASS)),
         dma_pools: count(close, DMA_POOL_CLASS),
         bus: bus(close),

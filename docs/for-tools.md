@@ -64,6 +64,12 @@ higher.
 privilege level of an AMD SEV-SNP guest, `"0"` to `"3"`. It is null when the kernel does not
 show it, and on every other guest.
 
+On Hyper-V `list_and_page_tables` compares the kernel's list of shared pages with the marks in
+the page tables, page by page: `both`, `only_list` and `only_tables`, in pages. All three are
+null, and the status is `not_measured`, when the guest does not have both (VBS isolation has no
+mark) or they could not be compared. When the two totals differ there is no total, and these
+numbers say how far they are apart.
+
 Three facts say what this recording changed:
 
 - `shared_at_start` is the total when the recording started: `shared_pages` and

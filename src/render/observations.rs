@@ -56,6 +56,9 @@ fn named_counter(source: &str, units: &str, key: &str) -> bool {
                 | "dma-pool-slots"
                 | "image-shared-slots"
                 | "kernel-shared-slots"
+                | "listed-and-marked-slots"
+                | "only-listed-slots"
+                | "only-marked-slots"
                 | "vmbus-ring-slots"
                 | "vmbus-network-slots"
                 | "vmbus-channels"
@@ -209,6 +212,9 @@ mod tests {
             "image-shared-slots",
             "direct-shared-marked-slots",
             "kernel-shared-slots",
+            "listed-and-marked-slots",
+            "only-listed-slots",
+            "only-marked-slots",
             "vmbus-ring-slots",
             "vmbus-network-slots",
             "vmbus-channels",

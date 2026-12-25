@@ -69,6 +69,10 @@
         "shared_at_start": {
           "$ref": "#/$defs/fact"
         },
+        "list_and_page_tables": {
+          "$ref": "#/$defs/fact",
+          "description": "Only on Hyper-V: pages in the kernel's list of shared pages and in its page tables, as `both`, `only_list` and `only_tables`. All three are null when the guest does not have both, or they were not compared."
+        },
         "places": {
           "$ref": "#/$defs/fact"
         },
@@ -296,6 +300,19 @@
               "type": ["string", "null"],
               "pattern": "^[0-3]$",
               "description": "Privilege level of an AMD SEV-SNP guest, beside `type`. Null when it is not known, and on every other guest."
+            },
+            "both": {
+              "type": ["string", "null"],
+              "pattern": "^(0|[1-9][0-9]*)$",
+              "description": "Pages, as `only_list` and `only_tables`."
+            },
+            "only_list": {
+              "type": ["string", "null"],
+              "pattern": "^(0|[1-9][0-9]*)$"
+            },
+            "only_tables": {
+              "type": ["string", "null"],
+              "pattern": "^(0|[1-9][0-9]*)$"
             },
             "tested": {
               "type": "boolean"

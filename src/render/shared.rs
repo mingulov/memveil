@@ -11,7 +11,8 @@ use crate::analysis::first_run::{
 };
 use crate::analysis::shared_total::{
     Encryption, Machine, OTHER_KINDS, both_counts, counts_shared, encryption,
-    hypervisor_states_isolation, isolated_on_hyperv, machine, on_hyperv, one_answer, shared_total,
+    hypervisor_states_isolation, isolated_on_hyperv, list_and_tables, machine, on_hyperv,
+    one_answer, shared_total,
 };
 use crate::analysis::sharing::{
     self, Balance, DOUBTFUL, DOUBTFUL_UNSEEN, Driver, FAILED, FAILED_CALL, FAILED_UNSEEN,
@@ -228,6 +229,7 @@ pub(crate) fn screen(rep: &Report, session: &Session) -> Screen {
     let (start, since_start) = start.map_or((None, None), |(fact, text)| (Some(fact), text));
     if let Some(row) = row(SHARED_WITH_HOST) {
         lines.push(total(row, session));
+        lines.extend(list_check(rep, session));
         lines.extend(start);
         lines.extend(places(row));
     }
@@ -329,7 +331,7 @@ const YES_OR_NO: [&str; 8] = [
 ];
 
 /// Values that are null in JSON when they are not known.
-const CAN_BE_NULL: [&str; 1] = ["vmpl"];
+const CAN_BE_NULL: [&str; 4] = ["vmpl", "both", ONLY_LIST, ONLY_TABLES];
 
 /// Whether a line that was asked for is unknown.
 pub(crate) fn has_unknown(screen: &Screen) -> bool {
@@ -498,6 +500,29 @@ fn total(row: &Row, session: &Session) -> Fact {
         }
     }
     fact.with("note", row.next_check)
+}
+
+const LIST_CHECK: &str = "list-and-page-tables";
+const ONLY_LIST: &str = "only-list";
+const ONLY_TABLES: &str = "only-tables";
+
+/// Pages in the list of the kernel and in its page tables, on Hyper-V. The
+/// numbers are there also when they differ and there is no total.
+fn list_check(rep: &Report, session: &Session) -> Option<Fact> {
+    if !isolated_on_hyperv(session) {
+        return None;
+    }
+    let found = list_and_tables(rep, session);
+    let fact = match found {
+        Ok(_) => Fact::known(LIST_CHECK, "compared-page-by-page"),
+        Err(why) => Fact::not_measured(LIST_CHECK, why),
+    };
+    let found = found.ok();
+    let fact = fact
+        .with_known("both", found.map(|pages| pages.both))
+        .with_known(ONLY_LIST, found.map(|pages| pages.only_list))
+        .with_known(ONLY_TABLES, found.map(|pages| pages.only_tables));
+    Some(fact)
 }
 
 /// The total when the recording started, and in words what changed since. None
@@ -1503,6 +1528,17 @@ fn sharing_lines(page: &mut Page<'_>) {
         let total = shared.zip(mapped).and_then(|(s, m)| total_text(s, m));
         total.unwrap_or_else(|| "size not known".to_string())
     });
+    for fact in page.all(LIST_CHECK) {
+        let [list, tables] = [ONLY_LIST, ONLY_TABLES].map(|key| fact.number(key).unwrap_or(0));
+        if list > 0 || tables > 0 {
+            let [list, tables] = [list, tables].map(|n| size_text(n * u128::from(PAGE_BYTES)));
+            let text = format!(
+                "differs from the page tables: {list} only in the list, {tables} marked as \
+                 shared only in the page tables"
+            );
+            page.line("  kernel's list", &text);
+        }
+    }
     place_lines(page);
     page.gap();
     page.out.push_str("SHARED DURING THE RECORDING\n");

@@ -72,6 +72,7 @@ VMPL (privilege level), when the kernel shows it: `AMD SEV-SNP, VMPL 0, kernel .
 | Line | Says | Does not say |
 |---|---|---|
 | `SHARED AT THE END` | Memory that the guest's own page tables show without the encryption mark, when the recording ended. | Who shared it, or whether the host read it. [Some shared memory can be missing](#what-it-cannot-show). |
+| `kernel's list` | Only [on Hyper-V](#on-hyper-v), and only when the kernel's list of shared pages and the marks in its page tables differ: how much only one of them has. | Which of the two is right. |
 | `since the start` | What changed in the total between the start and the end of this recording, and in which of the places below. `no change in total` means that memory moved from one place to another. | Which code did it: see `by driver`. |
 | `I/O bounce pool` | How much of the kernel's copy buffer for devices is shared, used or not, how much was in use at the last reading, and the highest use: `highest since start` where the kernel counts it, else `highest seen` in the readings of this recording, about one a second. Without a total only the part in use is shown. | Every short peak between two readings. |
 | `refused` | Requests for a buffer in the pool that the kernel refused during the recording: [what it can mean](#the-size-of-the-bounce-pool). No line means none, or that this kernel does not let them be counted (Linux 6.0 to 6.5): `bounce_pool_refused` is `unknown` in JSON then. | Which device asked, why the kernel refused, and requests before the recording. |
@@ -211,7 +212,9 @@ SHARED AT THE END     275.9 MiB of 3.95 GiB mapped RAM (6.8%)
 - The list is read before and after the page tables. When it changed meanwhile, all of it is
   read again.
 - With SEV-SNP and TDX, as on Azure, the page tables have a mark for shared pages too. The
-  total then appears only when both say the same. This was not tested on Azure.
+  total then appears only when both say the same. This was not tested on Azure. The closing
+  reading also compares the two page by page. A line `kernel's list` says how much only one
+  of them has, and there is none when they agree.
 - That the guest is isolated is what the hypervisor states. The guest cannot prove it from
   inside. Only attestation can, and MemVeil does not do that.
 - With VBS isolation the hypervisor keeps the host out, not encryption.

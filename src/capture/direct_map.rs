@@ -26,13 +26,13 @@
 use super::collector::ClockSource;
 use super::exposure_census::{CensusDelta, Quality, is_blank};
 use super::kcore::{CoreWalk, KcoreProbe};
-use super::opened::{LIST_NOT_READ, Look, NO_LIST, Records};
+use super::opened::{LIST_NOT_READ, Look, NO_LIST, Records, pages_of};
 use super::page_kinds::{
     KINDS_DIFFER, KINDS_NOT_RECORDED, KINDS_NOT_TWICE, LiveMarks, NO_KINDS, PageKinds, PageSource,
     SharedRuns, page_kinds,
 };
 use super::shared_places::{
-    MORE_THAN_ONE_POOL, NO_POOL_RANGE, POOL_DIFFERS, POOL_RANGE_NOT_FOUND, PlaceSymbols,
+    Against, MORE_THAN_ONE_POOL, NO_POOL_RANGE, POOL_DIFFERS, POOL_RANGE_NOT_FOUND, PlaceSymbols,
     PoolAddresses, PoolPages, SharedPlaces, dma_pool_slots, fixed_places,
 };
 use crate::bpf::KernelNo;
@@ -155,23 +155,32 @@ impl TraversalOutcome {
 
     /// Mapped pages that the host can read, by the mark and the kernel's count.
     pub fn shared_pages(&self) -> Option<u64> {
-        let by_mark = if self.mark_shared {
-            self.counts.marked
-        } else if self.counts.marked == 0 && self.kernel_count.is_some() {
+        if !self.has_mark() && self.kernel_count.is_some() {
             // No mark: only the kernel's own list says it.
             return self.kernel_count;
-        } else {
-            self.mapped_pages()?.checked_sub(self.counts.marked)?
-        };
+        }
+        let by_mark = self.shared_by_mark()?;
         // Two answers are none.
         let agrees = self.kernel_count.is_none_or(|count| count == by_mark);
         agrees.then_some(by_mark)
     }
 
+    /// The page tables of this guest say which pages are shared.
+    fn has_mark(&self) -> bool {
+        self.mark_shared || self.counts.marked > 0
+    }
+
+    fn shared_by_mark(&self) -> Option<u64> {
+        if self.mark_shared {
+            return Some(self.counts.marked);
+        }
+        self.mapped_pages()?.checked_sub(self.counts.marked)
+    }
+
     /// Something says which pages are shared: the mark, where there is one (no
     /// mark at all on AMD is no encryption), or the kernel's own count.
     pub(crate) fn knows_shared(&self) -> bool {
-        self.mark_shared || self.counts.marked > 0 || self.kernel_count.is_some()
+        self.has_mark() || self.kernel_count.is_some()
     }
 
     /// A refused traversal over an attempt window: no counts and
@@ -1512,6 +1521,45 @@ fn opened_kinds<B: TraversalBackend + ?Sized>(
     page_kinds(total, &opened.outside_pools(), &mut Live { backend, again })
 }
 
+/// The kernel's list page by page against the `shared` pages that the page
+/// tables show. The walk lists a limited number of pieces, so it goes on where
+/// the last one ended until it saw all. `None` when it now finds another number.
+fn against<B: TraversalBackend + ?Sized>(
+    plan: &SweepPlan,
+    listed: &Look,
+    shared: u64,
+    backend: &mut B,
+    stopped: &mut dyn FnMut() -> bool,
+) -> Option<Against> {
+    let started = std::time::Instant::now();
+    let (mut from, mut both, mut found) = (plan.start_slot, 0, 0);
+    loop {
+        let mut rest = plan_traversal(from, plan.end_slot).ok()?;
+        rest.levels = plan.levels;
+        rest.budget = plan.budget.saturating_sub(started.elapsed());
+        rest.at = WalkAddresses {
+            count: 0,
+            ..plan.at
+        };
+        rest.list = true;
+        let complete = backend.sweep(&rest, stopped).complete;
+        // The sweep over all memory has said how it read.
+        backend.drain_evidence();
+        let SharedRuns { runs, more } = backend.shared_runs().filter(|_| complete)?;
+        both += listed.pages_in(&runs);
+        found += pages_of(&runs);
+        if !more {
+            break;
+        }
+        from = runs.last()?.to;
+    }
+    Some(Against {
+        both,
+        only_list: listed.pages().checked_sub(both)?,
+        only_tables: found.checked_sub(both).filter(|_| found == shared)?,
+    })
+}
+
 /// Capture one traversal point: resolve inputs, plan, sweep,
 /// and assemble the record. A sweep that faulted, does not add
 /// up, or outlived the RAM span it was planned for is repeated
@@ -1655,8 +1703,7 @@ pub fn capture_traversal(
         }
         if let Some(opened) = &opened {
             outcome.kernel_count = Some(opened.pages());
-            let marked = outcome.mark_shared || outcome.counts.marked > 0;
-            let by_mark = outcome.places.pool.ok().filter(|_| marked);
+            let by_mark = outcome.places.pool.ok().filter(|_| outcome.has_mark());
             let pool = opened.pool().ok_or(POOL_RANGE_NOT_FOUND);
             // Equal totals can hide that the two put pages in other places.
             let agree = by_mark.is_none_or(|by_mark| {
@@ -1664,6 +1711,17 @@ pub fn capture_traversal(
             });
             outcome.places.pool = if agree { pool } else { Err(POOL_DIFFERS) };
             outcome.places.bus = opened.bus;
+            if control.kinds && outcome.has_mark() {
+                let shared = outcome.shared_by_mark();
+                let against = shared
+                    .and_then(|shared| against(&plan, opened, shared, backend, control.stopped));
+                // A list that changed meanwhile is another one.
+                let same = |_: &Against| {
+                    look(&inputs.ram, backend, control.stopped).as_ref() == Some(opened)
+                };
+                outcome.places.against = against.filter(same);
+                plan.budget = control.budget.saturating_sub(started.elapsed());
+            }
         }
         if outcome.complete
             && !bare_metal

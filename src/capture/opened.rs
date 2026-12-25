@@ -147,12 +147,30 @@ impl Look {
         })
     }
 
+    /// How many of these pieces' pages are in the list; both are in order.
+    pub(super) fn pages_in(&self, runs: &[DmRun]) -> u64 {
+        let mut listed = self.list.runs.iter().peekable();
+        let mut pages = 0;
+        for run in runs {
+            while listed.next_if(|own| own.to <= run.from).is_some() {}
+            // The last one can reach into the next piece.
+            while let Some(own) = listed.peek().filter(|own| own.from < run.to) {
+                pages += own.to.min(run.to) - own.from.max(run.from);
+                if own.to > run.to {
+                    break;
+                }
+                listed.next();
+            }
+        }
+        pages
+    }
+
     pub(super) fn outside_pools(self) -> SharedRuns {
         self.list.without(&self.pools.unwrap_or_default())
     }
 }
 
-fn pages_of(runs: &[DmRun]) -> u64 {
+pub(super) fn pages_of(runs: &[DmRun]) -> u64 {
     runs.iter().map(|run| run.to - run.from).sum()
 }
 

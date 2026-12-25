@@ -603,6 +603,15 @@
                   "kernel_shared_slots": {
                     "$ref": "#/$defs/u64"
                   },
+                  "listed_and_marked_slots": {
+                    "$ref": "#/$defs/u64"
+                  },
+                  "only_listed_slots": {
+                    "$ref": "#/$defs/u64"
+                  },
+                  "only_marked_slots": {
+                    "$ref": "#/$defs/u64"
+                  },
                   "maps_observed": {
                     "$ref": "#/$defs/u64"
                   },
