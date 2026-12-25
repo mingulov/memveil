@@ -118,6 +118,19 @@ Not released yet.
   terminal: the text outputs show U+FFFD in their place, the JSON outputs an
   escape such as `\u202e`. Before, U+0080 to U+009F and the marks for text direction
   went through.
+- **Every `--help` has one form**: usage, what the command is for, examples, options, what
+  needs more words, the exit codes and one link. No line is longer than 78 characters.
+  `record --help` has a table of all sources with what each records and needs.
+- **The exit codes of all commands are in [one table](support.md#exit-codes)**, also in each
+  man page. The man pages have EXAMPLES, EXIT STATUS, FILES and SEE ALSO.
+- **Tab completes more**: the names of the sources after `--capability`, also after a comma,
+  the values of `--format`, also after `=`, and directories where a directory is wanted.
+- **[What is stable from 0.7.0 on](policy.md#what-is-stable-from-070-on)** is written down:
+  `shared`, `record`, `report` and `doctor` with their options, the exit codes, the schemas
+  and the names of the sources. `activity` and `dma-paths` are experimental;
+  `object-lifetimes` no longer is.
+- A wrong time for `--duration` or `--after` of `shared` is answered like that of `record`:
+  `--after: 1x is no duration; write 10, 10s, 2m or 1h`.
 - **All verbs read their options in one way.** `--name value` and `--name=value` work for
   each, `--` ends the options, and `-h` or `--help` anywhere before it prints the help. An
   unknown option, a missing value, a value for an option that takes none, and an option

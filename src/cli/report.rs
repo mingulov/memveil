@@ -112,57 +112,62 @@ impl ReportOptions {
 /// The options of the report verb.
 pub(crate) const VERB: Verb = Verb {
     name: "report",
-    before: concat!(
-        "usage: memveil report [--format text|json|markdown] [--allow-partial]\n",
-        "       [--strict] [--metrics] [--max-events-bytes N] DIR\n",
+    usage: concat!(
+        "usage: memveil report [--format text|json|markdown] [--metrics] [--strict]\n",
+        "       [--allow-partial] [--max-events-bytes N] DIR\n",
         "       memveil report --since OLD NEW [--strict]\n",
-        "\n",
-        "Explain one capture: the common case is memveil report DIR\n",
-        "(no root needed). For a recording of memveil shared it prints\n",
-        "that screen. For any other it reads the capture in DIR, reduces\n",
-        "its events to metrics, and prints one report on stdout.\n",
-        "Diagnostics go to stderr. Counts always cover the whole capture\n",
-        "window.\n",
     ),
+    about: "Show a recording, or say what changed between two. Needs no root when the files \
+        are yours.",
+    examples: &[
+        ("memveil report ./rec", "what was recorded"),
+        ("memveil report --format json ./rec", "for a program"),
+        ("memveil report --since ./old ./new", "what changed"),
+    ],
     options: &[
         text("--format", "text|json|markdown", "text is the default"),
-        flag("--allow-partial", "recover a verified checkpoint prefix"),
-        flag("--strict", "exit 4 unless the report verdict is complete"),
         flag("--metrics", "the metrics, also of a recording of shared"),
+        flag("--strict", "exit 4 unless the recording is complete"),
         path("--since", "OLD", "say what changed from OLD to NEW"),
+        flag(
+            "--allow-partial",
+            "read what is left of a cut off recording",
+        ),
         text(
             "--max-events-bytes",
             "N",
             "limit of all work, at most 4294967296",
         ),
     ],
-    after: concat!(
-        "--metrics prints the metrics whatever the recording is. The formats\n",
-        "json and markdown always do.\n",
-        "\n",
-        "--since compares two recordings of one guest: platform, kernel,\n",
-        "configuration, shared total, sharers, and the traffic of both. Only\n",
-        "--strict can be added: exit 4 when a part, or something in it, could not\n",
-        "be compared. Recordings of different guests are refused with exit 2.\n",
-        "\n",
-        "Example:\n",
-        "  memveil report /tmp/cap1\n",
-        "  memveil report --format json /tmp/cap1\n",
-        "\n",
-        "Exit 0 for a rendered report (completeness rides in the\n",
-        "verdict field), 4 under --strict unless the verdict is\n",
-        "complete, and 4 for checkpoint recovery. Invalid input or\n",
-        "usage exits 2; corrupt final captures are never recovered.\n",
-        "\n",
-        support_line!(),
-        "\n",
-        "MemVeil performs no attestation and cannot observe host reads.\n",
-        "SWIOTLB attempts and executed copies are separate measurements.\n",
-        "Unmapping does not imply erasure. Exit 0 can include partial\n",
-        "evidence. Read `verdict:` or use `--strict`. Metadata includes boot and\n",
-        "kernel fingerprints. See\n",
-        "https://github.com/mingulov/memveil/blob/main/docs/support.md\n",
-    ),
+    sources: false,
+    more: &[
+        "For a recording of memveil shared it prints that screen, for any other the metrics. \
+         --metrics, json and markdown always give the metrics. The line verdict says whether \
+         the recording is complete, and why not.",
+        "--since compares two recordings of one guest: platform, kernel, configuration, \
+         shared total, sharers, and the traffic of both. Only --strict can be added.",
+        "--allow-partial reads up to the last checkpoint. A finished recording that was \
+         changed or cut is always refused.",
+    ],
+    exits: &[
+        (
+            0,
+            "the report was printed, also when the verdict is partial",
+        ),
+        (1, "an error: standard output cannot be written"),
+        (
+            2,
+            "wrong options, or a recording that cannot be read; with --since also when the two \
+             cannot be compared, for example of different guests; nothing was printed",
+        ),
+        (
+            4,
+            "the recording was cut off and --allow-partial read what is left; with --strict \
+             also when it is not complete, or something could not be compared",
+        ),
+    ],
+    support: true,
+    page: "first-run.md",
     words: Words::Dir,
 };
 
@@ -564,12 +569,10 @@ mod tests {
         assert!(text.starts_with("usage: memveil report [--format text|json|markdown]"));
         assert!(text.contains("--since OLD"));
         assert!(text.contains("at most 4294967296"));
-        assert!(text.contains("Exit 0 for a rendered report"));
-        assert!(!text.contains("exits 5"));
-        assert!(text.contains("Example:"));
-        assert!(text.ends_with(
-            "fingerprints. See\nhttps://github.com/mingulov/memveil/blob/main/docs/support.md\n"
-        ));
+        assert_eq!(
+            VERB.exits.iter().map(|(code, _)| *code).collect::<Vec<_>>(),
+            [0, 1, 2, 4]
+        );
     }
 
     #[test]

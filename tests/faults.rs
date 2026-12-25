@@ -19,7 +19,7 @@
 //!   unknown-with-reason path (`argument count mismatch`) instead of
 //!   reading registers under a stale layout.
 //!
-//! `report_top_stream_refusal` is the native equivalent of the
+//! `report_activity_stream_refusal` is the native equivalent of the
 //! stream-creation refusal: a capture whose events path cannot be streamed
 //! (fifo, directory) refuses with exit 2, empty stdout, and the exact
 //! `cannot read capture` wording on both verbs.
@@ -689,7 +689,7 @@ fn repo_root() -> PathBuf {
 }
 
 #[test]
-fn report_top_stream_refusal() {
+fn report_activity_stream_refusal() {
     // Native equivalent of the stream-creation refusal: a capture whose
     // events path cannot be streamed (fifo, directory) refuses on both
     // verbs with exit 2, empty stdout, and the exact wording.

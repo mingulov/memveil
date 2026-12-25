@@ -444,8 +444,8 @@ def package(out, program):
         (made / "build").write_text(json.dumps(build, indent=2) + "\n")
         run(sys.executable, ROOT / "scripts/gen-man.py", "--binary", program,
             "--out", made / "man")
-        run(sys.executable, ROOT / "scripts/gen-completions.py", "--out",
-            made / "completions")
+        run(sys.executable, ROOT / "scripts/gen-completions.py", "--binary",
+            program, "--out", made / "completions")
         stage(archive, system, program, made)
         settle(archive, epoch)
         shutil.copytree(system, tmp / "deb")

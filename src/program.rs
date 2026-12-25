@@ -5,7 +5,7 @@ use crate::ENGINE_VERSION;
 use crate::capture::collector::EXIT_REFUSAL;
 use crate::cli::activity::run_activity;
 use crate::cli::doctor::run_doctor;
-use crate::cli::options::VERBS;
+use crate::cli::options::{EXITS, VERBS, columns, ending, exits};
 use crate::cli::record::run_record;
 use crate::cli::report::{EXIT_INTERNAL, EXIT_INVALID, EXIT_OK, run_report};
 use crate::cli::shared::run_shared;
@@ -18,29 +18,48 @@ use std::process::ExitCode;
 
 /// Usage text for the memveil program.
 fn top_usage() -> String {
-    concat!(
+    let mut out = String::from(concat!(
         "usage: memveil <shared|record|report|activity|doctor|help|version> [args]\n",
         "\n",
-        "Investigate memory sharing and I/O in x86-64 Linux guests. Verbs:\n",
-        "  shared        show what memory the host can read, on one screen\n",
-        "  doctor        say whether shared works here and what record can take\n",
-        "  record        capture selected guest activity (root for eBPF tracing)\n",
-        "  report        inspect a capture offline\n",
-        "  activity      find bounce and copy bursts, including between pool samples\n",
-        "Start: sudo memveil shared, or with a command: sudo memveil shared -- COMMAND\n",
-        "More: memveil doctor \u{2192} sudo memveil record --output /tmp/cap1 --duration 10 \u{2192} memveil report /tmp/cap1\n",
-        "Run 'memveil <verb> --help' for verb options.\n",
+        "Show what memory of this Linux guest the host can read, and what moves\n",
+        "through it.\n",
         "\n",
-        support_line!(),
-        "\n",
-        "MemVeil performs no attestation and cannot observe host reads.\n",
-        "SWIOTLB attempts and executed copies are separate measurements.\n",
-        "Unmapping does not imply erasure. Exit 0 can include partial\n",
-        "evidence. Read `verdict:` or use `--strict`. Metadata includes boot and\n",
-        "kernel fingerprints. See\n",
-        "https://github.com/mingulov/memveil/blob/main/docs/support.md\n",
-    )
-    .to_string()
+    ));
+    out += &columns(&[
+        ("memveil doctor", "does it work here?"),
+        ("sudo memveil shared", "what the host can read"),
+        (
+            "sudo memveil shared -- COMMAND",
+            "the same while a command runs",
+        ),
+        ("sudo memveil record --output DIR", "record the bounces"),
+        ("memveil report DIR", "show a recording again"),
+    ]);
+    out += "Commands:\n";
+    out += &columns(&[
+        (
+            "shared",
+            "show what memory the host can read, on one screen",
+        ),
+        (
+            "record",
+            "record bounces, copies, shares and more; needs root",
+        ),
+        ("report", "show a recording, or what changed between two"),
+        (
+            "activity",
+            "find the busiest times of a recording (experimental)",
+        ),
+        ("doctor", "say what works on this machine and what helps"),
+        (
+            "help",
+            "this text, or that of a command: memveil help record",
+        ),
+        ("version", "the version; also -V and --version"),
+    ]);
+    out += "Every command has -h and --help.\n\nExit codes of all commands:\n";
+    out += &exits(EXITS);
+    out + &ending(true, "support.md")
 }
 
 /// Report a top-level stdout failure; exit 1.
@@ -270,6 +289,18 @@ mod tests {
         assert!(!top_usage().contains("embedded-manifest"));
         assert!(is_unknown(&os(&[b"--embedded-manifes"])));
         assert!(is_unknown(&os(&[b"--embedded-manifestx"])));
+    }
+
+    #[test]
+    fn the_main_help_fits_a_console_and_names_every_verb() {
+        let help = top_usage();
+        assert!(help.is_ascii() && help.lines().count() <= 60);
+        for line in help.lines() {
+            assert!(line.len() <= 78 && line == line.trim_end(), "{line}");
+        }
+        for verb in VERBS {
+            assert!(help.contains(&format!("\n  {} ", verb.name)));
+        }
     }
 
     #[test]

@@ -98,10 +98,12 @@ fn support_text_is_one_sentence() {
         String::from_utf8(out.stdout).expect("utf-8 help")
     };
     let usage = help(&["--help"]);
-    let line = usage
-        .lines()
-        .find(|line| line.starts_with("Tested on "))
-        .expect("the support line");
+    // The help folds the sentence, the pages do not.
+    let flat = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let line = flat(&usage);
+    let line = &line[line.find("Tested on ").expect("the support line")..];
+    let end = " on a real guest.";
+    let line = &line[..line.find(end).expect("its end") + end.len()];
     let doc = |name: &str| {
         std::fs::read_to_string(format!("{}/{name}", env!("CARGO_MANIFEST_DIR")))
             .unwrap_or_else(|e| panic!("read {name}: {e}"))
@@ -119,7 +121,7 @@ fn support_text_is_one_sentence() {
         ("report --help", help(&["report", "--help"])),
     ];
     for (name, text) in surfaces {
-        assert!(text.contains(line), "{name} lacks the support line");
+        assert!(flat(&text).contains(line), "{name} lacks the support line");
         for stale in [
             "None of the capabilities ship yet",
             "No confidential cell is admitted yet",

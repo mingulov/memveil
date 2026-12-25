@@ -78,9 +78,10 @@ may have bugs. These limits apply to every result:
 
 ## Capabilities by mode
 
-Each source has its own conditions. "Experimental" sources were
-tested less than the shared total. A source that cannot be used says why, and a
-source that was not fully seen reads `partial`.
+Each source has its own conditions. An experimental source can
+change in any release; the others are [stable](policy.md#what-is-stable-from-070-on).
+A source that cannot be used says why, and a source that was not fully seen
+reads `partial`. `memveil help record` has the names in one table.
 
 | What | How it is collected | Limits |
 | --- | --- | --- |
@@ -91,7 +92,7 @@ source that was not fully seen reads `partial`.
 | Shared and copy counts (`census`) | `record --capability census`: the byte counts of the bounce pool, and a walk of the direct map at the start and the end (needs BPF and a readable kallsyms, or `/proc/kcore`, and 4- or 5-level paging; each part degrades by itself). When the same recording also has `attempt-trace`, `mapping-lifecycle` or `copy-actual`, it adds their counts. Alone it hooks nothing and records no attempts | Point samples: they never prove that something was absent during the recording. Unknown classes are left out, never zero. |
 | Mappable memory (`mapping-inventory`) | `record --capability mapping-inventory`: one record for each MMIO or DAX entry of `/proc/iomem` whose label matches a kernel keyword, and PCI and DAX counts. No hook and no BTF | Labels that match no keyword are out of scope and not counted. A scan never proves that something was absent |
 | Ways out of the guest (`exposure-context`) | `record --capability exposure-context`: swap, dump, hibernation and module settings at the start, once a second and at the end, without hooks and without BTF. One reading at the start also lists mounted filesystems and swap areas with their dm-crypt state, without mount paths | A read that is denied stays unknown. Beside them the bytes that network devices received and sent. Which connection they belong to has no source. Missed ticks show as gaps |
-| Object lifetimes (experimental) | `record --capability object-lifetimes`: the life of each shared range. Needs a guest identified as AMD SEV, SEV-ES, SEV-SNP or Intel TDX, or one that Hyper-V states to be isolated. Others refuse | A join that is ambiguous stays unlinked. This was not tested on SEV, SEV-ES, TDX or Azure |
+| Object lifetimes: who shared what, behind the main screen of `memveil shared` | `record --capability object-lifetimes`: the life of each shared range. Needs a guest identified as AMD SEV, SEV-ES, SEV-SNP or Intel TDX, or one that Hyper-V states to be isolated. Others refuse | A join that is ambiguous stays unlinked. This was not tested on SEV, SEV-ES, TDX or Azure |
 | DMA paths (experimental) | `record --capability dma-paths`: one line for each virtio queue seen, and a record for each map and allocation. Where the kernel has `dma_map_phys` and `dma_unmap_phys`, direct driver calls count too. Virtio may be built in or a module that is loaded at the start; else it records without the queues and says so | DMA and virtio functions that the running kernel exports and that have no hook (such as `dma_map_sgtable` and `dma_iova_link`) are named by `doctor` and in the capture, and the source is then `partial`. At most 65,536 records are kept; past that the map and unmap records are an even sample, and every number computed from them says `sample: 65536 of N records` and is a lower bound. Exact totals exist only where the recording has them: the kernel's count of map and allocation results, in the line `DMA calls:`. It is missing when the kernel skipped a probe on a busy guest. A scatter/gather size is the sum of the whole list, up to 2,560 entries, or unknown. Tested on ordinary guests only |
 | Shared memory and who shared it | `memveil shared`, or `record --capability census,object-lifetimes`, on an AMD SEV, SEV-ES, SEV-SNP or Intel TDX guest, or one that Hyper-V isolates. See [what the host can read](shared.md) | The guest's own page tables and calls, not the host's view |
 | Activity over time | `activity`, from a saved capture | `--pool-windows` shows copies between pool samples without saying which device or pool |
@@ -495,31 +496,55 @@ A finalized capture does not by itself provide complete terminal evidence.
 
 ## Exit codes
 
-- `shared`: 0 the screen was printed, also when lines are unknown or the command
-  failed; 4 under `--strict` when a line is unknown; 2 wrong options, a command
-  that cannot be executed, or an unusable recording in `--since`, before anything
-  is recorded; 2 with a screen when the recording in `--since` cannot be
-  compared; 3 recording is not possible or the output exists; 1 error.
-- `record`: 0 valid finalized capture (including partial or zero-event and
-  signal stops); 4 under `--strict` unless each source that you asked for is
-  complete, with the reasons on stderr; 3 cannot start; 2 usage error, also
-  `--strict` with `copy-actual` alone, which can never pass; 1 runtime/output error or unfinalizable capture.
-- `report`: 0 successfully rendered valid report, including partial evidence;
-  4 under `--strict` as for `record`; 2 invalid input or usage;
-  1 internal/render/output failure. Recovery of an unfinalized capture
-  exits 4 in both modes. With `--since`: 0 the block was
-  printed; 4 under `--strict` when a part is unknown or not compared (a source of
-  traffic that neither recording has does not count); 2 when a
-  recording is unusable or the two cannot be compared.
-- `doctor`: 0 `memveil shared` works here, also in part; 3 it cannot. With
-  `--capability`: 0 `record` runs with this list; 3 it refuses, or nobody can tell.
-  2 usage or internal error; 1 stdout write failure.
+One table for all commands. The help of a command has its rows, and each man page has the
+whole table. A code always comes with its reason, on stderr, in the JSON or both; only
+when stderr itself is closed is there none.
 
-Exit codes never stand alone: every non-zero outcome carries a
-structured reason (stderr diagnostic, JSON field, or both).
-Diagnostics are best-effort when standard error itself is
-broken: a `record` refusal then keeps exit 3 without its
-diagnostic.
+| Command | Exit | Meaning |
+|---|---|---|
+| Every command | 0 | done; this never means that all is fine or that nothing is missing |
+| Every command | 1 | an error, also when standard output cannot be written |
+| Every command | 2 | wrong options, or a recording that cannot be read |
+| Every command | 3 | cannot record here |
+| Every command | 4 | incomplete, or not judged |
+| Every command | 5 | more than a limit allows |
+| `memveil shared` | 0 | the screen was printed, also when the command failed; this never means that all is fine |
+| `memveil shared` | 1 | an error while recording or printing |
+| `memveil shared` | 2 | wrong options, no such command, or --from or --since names a recording that cannot be read; nothing was recorded |
+| `memveil shared` | 3 | cannot record here, or the output exists |
+| `memveil shared` | 4 | a limit could not be judged, or the recording of --since cannot be compared, for example of another guest; with --strict also when a line is unknown or the command failed |
+| `memveil shared` | 5 | more than a limit allows |
+| `memveil record` | 0 | the recording is finished, also when it was stopped, has no events or lost some |
+| `memveil record` | 1 | an error: the recording could not be finished |
+| `memveil record` | 2 | wrong options |
+| `memveil record` | 3 | cannot record here, or the output exists |
+| `memveil record` | 4 | with --strict: a source that you asked for is not complete |
+| `memveil report` | 0 | the report was printed, also when the verdict is partial |
+| `memveil report` | 1 | an error: standard output cannot be written |
+| `memveil report` | 2 | wrong options, or a recording that cannot be read; with --since also when the two cannot be compared, for example of different guests; nothing was printed |
+| `memveil report` | 4 | the recording was cut off and --allow-partial read what is left; with --strict also when it is not complete, or something could not be compared |
+| `memveil activity` | 0 | the parts were printed |
+| `memveil activity` | 1 | an error: standard output cannot be written |
+| `memveil activity` | 2 | wrong options, or a recording that cannot be read |
+| `memveil activity` | 4 | nothing to show was recorded, or the recording was cut off and --allow-partial read what is left |
+| `memveil doctor` | 0 | memveil shared works here, also in part; with --capability: memveil record runs with this list |
+| `memveil doctor` | 1 | an error: standard output cannot be written |
+| `memveil doctor` | 2 | wrong options |
+| `memveil doctor` | 3 | memveil shared cannot work here; with --capability: memveil record refuses this list, or nobody can tell |
+
+`memveil help` and `memveil version` end with 0, or with 1 when standard output cannot be
+written. A command that does not exist, and `memveil` alone, end with 2.
+
+- Two recordings that cannot be compared: `shared --since` ends with 4, because the new
+  recording is good and its screen was printed. `report --since` ends with 2, because
+  nothing was printed.
+- When one limit of `shared` is over and another cannot be judged, the code is 5. With a
+  limit a command that failed is `not judged`, so the code is 4 also without `--strict`.
+- `--strict` judges the sources that you asked for. With `report --since` a source of
+  traffic that neither recording has does not count. `record --strict` with
+  `copy-actual` alone can never pass and is refused with 2.
+- When only the lines of `record` on standard output are lost, the code stays that of the
+  recording.
 
 ## Unsupported (explicitly out of scope)
 

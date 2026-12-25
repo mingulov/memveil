@@ -19,8 +19,7 @@ the program that made the recording. The table in
 formats of each release. A version is never reinterpreted,
 and no schema number may be reused.
 
-The exit codes of `report` with and without `--strict` are in
-[capture integrity](capture-integrity.md#reader-and-report-behavior).
+The exit codes of all commands are in [one table](support.md#exit-codes).
 `complete` is a statement about the sources that were asked for, never about
 others.
 
@@ -82,22 +81,32 @@ upgrade path. Response-time promises start
 with the first stable release; until then
 this route is best-effort.
 
-## Verb and format homes
+## What is stable from 0.7.0 on
 
-Every shipped verb's contract is its built
-`--help` (the single source of truth) plus
-the doc beside it; every format's contract is
-its schema plus the doc beside it. Anything
-without a home is removed, not shipped.
+A script or a program can rely on the left side: no 0.7.x removes, renames or
+gives another meaning to any of it. It can add to it. The right side can change in
+any release; the [release notes](release-notes.md) say so.
 
-| Verb | Help | Doc home |
-| --- | --- | --- |
-| `shared` | `shared --help` | [what the host can read](shared.md) |
-| `record` | `record --help` | [recording selection](recording-selection.md) |
-| `report` | `report --help` | [format compatibility](format-compatibility.md), [checks](oracles.md) |
-| `doctor` | `doctor --help` | [support](support.md), [troubleshooting](troubleshooting.md) |
+| Stable | Can change in any release |
+| --- | --- |
+| The commands `shared`, `record`, `report`, `doctor`, `help` and `version`, and their options | The command `activity`, its options and its JSON |
+| The [exit codes](support.md#exit-codes) | The text on the screen, also of a help text, a message and a report; the order of the lines |
+| The five [schemas](../schemas/README.md): ids, reason codes, units | The words in `why`, `fix` and other sentences inside the JSON |
+| The names of the sources for `--capability`, except the experimental ones | The sources that the help of `record` marks as experimental: `dma-paths` |
+| The two files of a recording, `session.json` and `events.ndjson` | `memveil-seal`, a tool for the tests of MemVeil, which no download has |
 
-| Format | Schema | Doc home |
+Which sources a kernel allows is no promise: it depends on that kernel.
+[Use from a program](for-tools.md) says how to read the JSON.
+
+| Command | Page |
+| --- | --- |
+| `shared` | [What the host can read](shared.md) |
+| `record` | [The sources and their hooks](lifecycle-hooks.md), [recording selection](recording-selection.md) |
+| `report` | [First run](first-run.md), [compare two recordings](comparison-context.md), [checks](oracles.md) |
+| `doctor` | [Troubleshooting](troubleshooting.md), [support](support.md) |
+| `activity` | [Quick tour](observations-quick-tour.md) |
+
+| Format | Schema | Page |
 | --- | --- | --- |
 | shared | `schemas/shared-v*.schema.json` | [use from a program](for-tools.md) |
 | session | `schemas/session-v*.schema.json` | [format compatibility](format-compatibility.md) |

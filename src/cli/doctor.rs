@@ -69,35 +69,51 @@ const NSLABS_CAP: usize = 64;
 /// The options of the doctor verb.
 pub(crate) const VERB: Verb = Verb {
     name: "doctor",
-    before: concat!(
-        "usage: memveil doctor [--format text|json] [--capability LIST]\n",
-        "       [--load-check]\n",
-        "\n",
-        "Say whether memveil shared works on this machine, what memveil record can\n",
-        "take, and what cannot be recorded, with the reason and what helps.\n",
-        "Loads nothing into the kernel. Root sees more.\n",
-        "\n",
-        "Exit 0 when memveil shared works, also in part, and 3 when it cannot.\n",
-        "With --capability: 0 when `record` runs with this list, 3 when it refuses.\n",
-        "2 on usage or internal errors.\n",
+    usage: concat!(
+        "usage: memveil doctor [--capability LIST] [--load-check]\n",
+        "       [--format text|json]\n",
     ),
+    about: "Say whether memveil shared works on this machine, what memveil record can take, \
+        and what cannot be recorded, with the reason and what helps. Loads nothing into the \
+        kernel. Root sees more.",
+    examples: &[
+        ("sudo memveil doctor", "does it work here?"),
+        (
+            "sudo memveil doctor --capability io --load-check",
+            "try these sources",
+        ),
+    ],
     options: &[
-        text("--format", "text|json", "text is the default"),
         text(
             "--capability",
             "LIST",
-            "judge only these sources; ids separated by commas",
+            "judge only these sources, separated by commas",
         ),
-        flag("--load-check", "load the objects without attaching them"),
+        flag("--load-check", "load the programs without starting them"),
+        text("--format", "text|json", "text is the default"),
     ],
-    after: concat!(
-        "--load-check tries the attempt, lifecycle and copy objects.\n",
-        "DMA and object-lifetimes objects stay load-unchecked.\n",
-        "\n",
-        "Example:\n",
-        "  sudo memveil doctor\n",
-        "  sudo memveil doctor --capability io --load-check\n",
-    ),
+    sources: false,
+    more: &[
+        "memveil help record lists the sources. --load-check tries the programs of \
+         attempt-trace, mapping-lifecycle and copy-actual. It does not try those of \
+         bounce-callers, object-lifetimes and dma-paths.",
+    ],
+    exits: &[
+        (
+            0,
+            "memveil shared works here, also in part; with --capability: memveil record runs \
+             with this list",
+        ),
+        (1, "an error: standard output cannot be written"),
+        (2, "wrong options"),
+        (
+            3,
+            "memveil shared cannot work here; with --capability: memveil record refuses this \
+             list, or nobody can tell",
+        ),
+    ],
+    support: false,
+    page: "troubleshooting.md",
     words: Words::None,
 };
 
@@ -1713,12 +1729,19 @@ mod tests {
     #[test]
     fn doctor_help_marks_what_stays_load_unchecked() {
         // --load-check never loads these objects: help must say so.
-        let help = VERB.help();
-        assert!(!help.contains("load every requested object"));
-        assert!(
-            help.contains("DMA and object-lifetimes objects stay load-unchecked."),
-            "{help}"
-        );
+        let help = VERB.help().replace('\n', " ");
+        for (tried, says) in [
+            (true, "tries the programs of "),
+            (false, "not try those of "),
+        ] {
+            let list = help.split_once(says).expect("the sentence").1;
+            let list = list.split_once('.').expect("its end").0;
+            for source in crate::platform::hooks::SOURCES {
+                let named = list.contains(source.capability);
+                let loads = !super::load_kind(source.capability).is_empty();
+                assert_eq!(named, loads == tried, "{} {says}", source.capability);
+            }
+        }
     }
 
     #[test]
@@ -1799,7 +1822,7 @@ mod tests {
 
     #[test]
     fn usage_shape() {
-        assert!(VERB.help().contains("doctor [--format text|json]"));
+        assert!(VERB.help().contains("doctor [--capability LIST]"));
         assert!(VERB.help().contains("--load-check"));
     }
 

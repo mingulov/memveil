@@ -26,7 +26,7 @@ code:
 |---|---|---|
 | `format unreadable: ...` | the description of a tracepoint cannot be read | check that tracefs is mounted and run as root |
 
-A refused run exits 3 and creates nothing: there is no partial
+A refused run exits 3 ([all exit codes](support.md#exit-codes)) and creates nothing: there is no partial
 capture to clean up.
 
 ## Codes

@@ -202,8 +202,7 @@ impl<const POOL_N: usize> PoolTracker<POOL_N> {
     /// The overlay renders call-local detail uncertainty (a
     /// dropped tail) without latching tracker state: gauge
     /// coverage degrades and the proved streak reads zero in
-    /// this view only, so a partial snapshot cannot alter
-    /// later facts. Past the detail budget the per-pool rows
+    /// this view only. Past the detail budget the per-pool rows
     /// stop; the withheld count travels prose-only through
     /// [`PoolTracker::withheld_from_detail`], never as a row.
     pub fn metrics(&self, window: &str, overlay_detail_loss: bool) -> Vec<Metric> {
