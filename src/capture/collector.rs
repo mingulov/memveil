@@ -694,6 +694,8 @@ struct Stored {
     unmaps: u64,
     /// The part of the maps and unmaps that are DMA calls.
     dma: u64,
+    /// Facts about DMA calls and queues.
+    dma_facts: u64,
     copies: u64,
     syncs: u64,
     bytes: u64,
@@ -2774,10 +2776,15 @@ impl Collector {
             return;
         }
         facts.sort_by_key(|(fact, _)| fact.observed_end);
+        let count = facts.len() as u64;
         let lines = facts
             .iter()
             .map(|(fact, hook)| (fact, fact.observed_end.max(1), *hook));
-        if let Group::Undone(why) = self.write_facts(writer, lines, "fentry_fexit") {
+        let group = self.write_facts(writer, lines, "fentry_fexit");
+        if matches!(group, Group::Written) {
+            self.stored.dma_facts += count;
+        }
+        if let Group::Undone(why) = group {
             self.fail_closing(&why);
             self.dma_data.transport_loss = true;
             self.dma_ops_resolved = None;
@@ -5985,8 +5992,13 @@ impl Collector {
             CAP_ATTEMPT_TRACE => Some(self.stored.attempts),
             CAP_MAPPING_LIFECYCLE => Some(self.persisted_bounce_maps()),
             CAP_COPY_ACTUAL => Some(self.stored.copies + self.stored.syncs),
-            CAP_DMA_PATHS => Some(self.stored.dma),
+            CAP_DMA_PATHS => Some(self.stored.dma + self.stored.dma_facts),
             _ => None,
+        };
+        // The loss count of the recording does not have that of the DMA calls.
+        let lost = |name: &str| {
+            !says_no_loss(&session.q_detail)
+                || name == CAP_DMA_PATHS && self.dma_data.transport_loss
         };
         let empty = |source: &str| {
             let rows = session.exposure.sources.iter();
@@ -5997,7 +6009,7 @@ impl Collector {
             let why = match of(source) {
                 _ if denied => Nothing::Denied,
                 Some(0) if self.cfg.has_device_filter => Nothing::OfTheDevice,
-                Some(0) if says_no_loss(&session.q_detail) => Nothing::Seen,
+                Some(0) if !lost(source) => Nothing::Seen,
                 Some(0) => Nothing::Stored,
                 _ => return None,
             };
@@ -9654,6 +9666,10 @@ mod callers_tests;
 #[cfg(test)]
 #[path = "dma_record_tests.rs"]
 mod dma_record_tests;
+
+#[cfg(test)]
+#[path = "nothing_tests.rs"]
+mod nothing_tests;
 
 #[cfg(feature = "test-door")]
 impl Collector {
