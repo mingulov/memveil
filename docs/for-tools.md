@@ -70,6 +70,11 @@ null, and the status is `not_measured`, when the guest does not have both (VBS i
 mark) or they could not be compared. When the two totals differ there is no total, and these
 numbers say how far they are apart.
 
+The list `device_channels` has the open channels to the host by `class` of device, such as
+`network`, `scsi` or `other`, only on Hyper-V: `vmbus_channels`, and of how many the host cannot
+read the messages (`vmbus_hidden_rings`) and the data (`vmbus_hidden_buffers`, left out when the
+kernel does not say it). The sums are in `vmbus_rings`.
+
 Three facts say what this recording changed:
 
 - `shared_at_start` is the total when the recording started: `shared_pages` and

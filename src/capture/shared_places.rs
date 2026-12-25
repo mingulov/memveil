@@ -122,7 +122,6 @@ impl SharedPlaces {
         let kinds = kinds.filter(|(_, slots)| *slots > 0);
         let kinds = kinds.map(|(name, slots)| (name.to_string(), slots));
         let bus = self.bus.iter().flat_map(BusMemory::classes);
-        let bus = bus.map(|(name, n)| (name.to_string(), n));
         [
             (POOL_SHARED_CLASS, pool.map(|pool| pool.shared)),
             (POOL_CLASS, pool.map(|pool| pool.slots)),

@@ -3198,3 +3198,117 @@ fn a_comparison_that_does_not_fit_gives_no_total() {
         "sweep-incomplete"
     );
 }
+
+/// [`VBS`] with these channels: class, all, and of how many the host cannot
+/// read the messages and the data.
+fn with_classes(classes: &[(&str, [u64; 3])]) -> Vec<(String, u64)> {
+    let names = [
+        "vmbus-channels",
+        "vmbus-hidden-rings",
+        "vmbus-hidden-buffers",
+    ];
+    let mut out: Vec<_> = VBS.map(|(key, n)| (key.to_string(), n)).to_vec();
+    for (at, name) in names.iter().enumerate() {
+        let row = out.iter_mut().find(|(key, _)| key == name).unwrap();
+        row.1 = classes.iter().map(|(_, n)| n[at]).sum();
+        out.extend(
+            classes
+                .iter()
+                .map(|(word, n)| (format!("{name}-{word}"), n[at])),
+        );
+    }
+    out
+}
+
+fn of_rows(rows: &[(String, u64)]) -> Pair {
+    let rows: Vec<_> = rows.iter().map(|(key, n)| (key.as_str(), *n)).collect();
+    listed("vbs", &rows)
+}
+
+#[test]
+fn channels_are_shown_by_class_only_where_the_classes_differ() {
+    let page = |classes: &[(&str, [u64; 3])]| text(&show(&of_rows(&with_classes(classes))));
+    let mixed = [
+        ("network", [2, 2, 2]),
+        ("scsi", [2, 0, 0]),
+        ("other", [1, 0, 0]),
+    ];
+    let shown = page(&mixed);
+    let want = "  device messages     1.3 MiB, 5 device channels\n    \
+        network           2 device channels, the host cannot read the messages of 2 and the data of 2 of them\n    \
+        scsi              2 device channels, readable by the host\n    \
+        other             1 device channel, readable by the host\n";
+    assert!(shown.contains(want), "{shown}");
+    // The same of each: one line, as without the classes.
+    for (each, words) in [
+        ([1, 0, 0], "3 device channels, readable by the host\n"),
+        (
+            [2, 1, 2],
+            "6 device channels, the host cannot read the messages of 3 and the data of 6 of them\n",
+        ),
+    ] {
+        let shown = page(&[("network", each), ("scsi", each), ("other", each)]);
+        assert!(
+            shown.contains(&format!("  device messages     1.3 MiB, {words}")),
+            "{shown}"
+        );
+        assert!(!shown.contains("    scsi "), "{shown}");
+    }
+    // The program that reads has them always.
+    let json = |pair: &Pair| json(&show(pair));
+    let rows = r#""device_channels":[{"status":"known","reason":"pages-in-the-kernels-list-of-shared-pages","values":{"class":"network","vmbus_channels":"2","vmbus_hidden_rings":"2","vmbus_hidden_buffers":"2"}},"#;
+    assert!(json(&of_rows(&with_classes(&mixed))).contains(rows));
+    for pair in [snp(), listed("vbs", &VBS)] {
+        assert!(json(&pair).contains(r#""device_channels":[]"#));
+    }
+}
+
+#[test]
+fn channels_by_class_that_do_not_fit_give_no_total() {
+    let good = with_classes(&[("network", [2, 1, 1]), ("scsi", [3, 0, 0])]);
+    let reason = |rows: &[(String, u64)]| {
+        let screen = show(&of_rows(rows));
+        fact(&screen, "shared-at-end").reason.clone()
+    };
+    assert_eq!(reason(&good), "pages-in-the-kernels-list-of-shared-pages");
+    let set = |key: &str, n: Option<u64>| {
+        let mut rows = good.clone();
+        rows.retain(|(name, _)| name != key);
+        rows.extend(n.map(|n| (key.to_string(), n)));
+        rows
+    };
+    for (key, n) in [
+        // Not the sum, a class without a part, and more than there are.
+        ("vmbus-channels", Some(6)),
+        ("vmbus-channels-scsi", Some(4)),
+        ("vmbus-channels-scsi", Some(u64::MAX)),
+        ("vmbus-hidden-rings-scsi", Some(1)),
+        ("vmbus-hidden-buffers-network", Some(3)),
+        ("vmbus-channels-scsi", None),
+        ("vmbus-hidden-rings-scsi", None),
+        ("vmbus-hidden-buffers-scsi", None),
+        ("vmbus-hidden-buffers", None),
+        // Nobody writes a class without a channel, or this one.
+        ("vmbus-channels-mouse", Some(0)),
+        ("vmbus-channels-toaster", Some(0)),
+        // Without the look at the bus.
+        ("vmbus-ring-slots", None),
+    ] {
+        assert_eq!(reason(&set(key, n)), "sweep-incomplete", "{key} {n:?}");
+    }
+    let more = with_classes(&[("network", [2, 3, 0]), ("scsi", [3, 0, 0])]);
+    assert_eq!(reason(&more), "sweep-incomplete");
+    // Only Hyper-V has such channels.
+    let foreign = edited(snp(), |s| {
+        for sample in &mut s.exposure.samples {
+            if sample.source_id == "census.direct-map" {
+                let rows = good.iter().filter(|(key, _)| key.starts_with("vmbus"));
+                sample.counts.extend(rows.cloned());
+            }
+        }
+    });
+    assert_eq!(
+        fact(&show(&foreign), "shared-at-end").reason,
+        "sweep-incomplete"
+    );
+}

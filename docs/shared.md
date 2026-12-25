@@ -218,6 +218,9 @@ SHARED AT THE END     275.9 MiB of 3.95 GiB mapped RAM (6.8%)
 - That the guest is isolated is what the hypervisor states. The guest cannot prove it from
   inside. Only attestation can, and MemVeil does not do that.
 - With VBS isolation the hypervisor keeps the host out, not encryption.
+- The host can be kept out of the channels of one class of device and not of another. Then there
+  is a line for each class below `device messages`, such as `network` or `scsi`. No machine with
+  such hidden channels was at hand: this is tested with made-up data only.
 - `other` of 16 KiB is usual with VBS isolation: pages for messages between the hypervisor and
   each processor.
 - The kernel changes its list before it asks the hypervisor. A list that was read twice and

@@ -298,7 +298,7 @@ const DISK: Channel = Channel {
     open: true,
     data_hidden: false,
     device: 0,
-    kind: [0xba61_63d9, 0x4d29_04a1, 0x4df1_29b6, 0x7f02_4b4a],
+    kind: [0xba61_63d9, 0x4d29_04a1, 0xe272_05b6, 0x7fdc_b1ff],
 };
 
 fn guest(symbols: &str) -> (TestDir, EvidenceReader) {
@@ -376,6 +376,77 @@ fn look(memory: &Memory) -> Option<Look> {
     records(&reader).look(&PAGES, Some(pool), &mut |at| memory.word(at))
 }
 
+/// Channels, hidden rings and hidden data of these classes.
+fn by_class(all: &[(&str, (u64, u64, u64))]) -> [ClassChannels; DEVICE_CLASSES] {
+    let mut out = [ClassChannels::default(); DEVICE_CLASSES];
+    for (word, (channels, hidden_rings, hidden_data)) in all {
+        let class = (0..DEVICE_CLASSES).find(|class| class_word(*class) == *word);
+        out[class.expect(word)] = ClassChannels {
+            channels: *channels,
+            hidden_rings: *hidden_rings,
+            hidden_data: *hidden_data,
+        };
+    }
+    out
+}
+
+#[test]
+fn channels_are_counted_by_class_of_device() {
+    let mut memory = memory();
+    let hidden = |of: Channel| Channel {
+        open: false,
+        data_hidden: true,
+        ..of
+    };
+    let network = Channel {
+        device: 0,
+        kind: NETWORK,
+        ..DISK
+    };
+    let unknown = Channel {
+        kind: [1, 2, 3, 4],
+        ..DISK
+    };
+    let closed = Channel { state: 2, ..DISK };
+    memory.bus(&[
+        &[hidden(network), hidden(network), network],
+        &[DISK, closed],
+        &[unknown],
+        &[hidden(unknown)],
+        &[closed],
+    ]);
+    let bus = look(&memory).expect("a list").bus.expect("a bus");
+    let want = by_class(&[
+        ("network", (3, 2, 2)),
+        ("scsi", (1, 0, 0)),
+        ("other", (2, 1, 1)),
+    ]);
+    assert_eq!(bus.by_class, want);
+    assert_eq!((bus.channels, bus.hidden_rings), (6, 3));
+    let named: Vec<_> = bus.classes().skip(5).collect();
+    let row = |name: &str, n| (name.to_string(), n);
+    assert_eq!(
+        named,
+        [
+            row("vmbus-channels-network", 3),
+            row("vmbus-hidden-rings-network", 2),
+            row("vmbus-hidden-buffers-network", 2),
+            row("vmbus-channels-scsi", 1),
+            row("vmbus-hidden-rings-scsi", 0),
+            row("vmbus-hidden-buffers-scsi", 0),
+            row("vmbus-channels-other", 2),
+            row("vmbus-hidden-rings-other", 1),
+            row("vmbus-hidden-buffers-other", 1),
+        ]
+    );
+    // A kernel that cannot keep the data hidden says nothing about it.
+    let without = BusMemory {
+        hidden_data: None,
+        ..bus
+    };
+    assert!(without.classes().all(|(name, _)| !name.contains("buffers")));
+}
+
 #[test]
 fn every_page_of_the_list_is_counted_with_its_owner() {
     let look = look(&memory()).expect("a list");
@@ -391,6 +462,7 @@ fn every_page_of_the_list_is_counted_with_its_owner() {
         channels: 2,
         hidden_rings: 0,
         hidden_data: Some(0),
+        by_class: by_class(&[("network", (1, 0, 0)), ("scsi", (1, 0, 0))]),
     };
     assert_eq!(look.bus, Some(bus));
     let outside: Vec<_> = look.outside_pools().runs;
@@ -463,7 +535,12 @@ fn channels_are_told_apart() {
         let mut memory = memory();
         memory.bus(channels);
         edit(&mut memory);
-        look(&memory).expect("a list").bus
+        let bus = look(&memory).expect("a list").bus;
+        // Those have a test of their own.
+        bus.map(|bus| BusMemory {
+            by_class: Default::default(),
+            ..bus
+        })
     };
     let none = |_: &mut Memory| {};
     let network = Channel {
@@ -488,6 +565,7 @@ fn channels_are_told_apart() {
             channels,
             hidden_rings,
             hidden_data: Some(hidden_data),
+            by_class: Default::default(),
         })
     };
     assert_eq!(bus(&[], none), some(0, Some(0), 0, 0, 0));
@@ -653,7 +731,7 @@ fn classes(record: &TraversalRecord) -> Vec<(String, u64)> {
 const NOT_USED: &str = "direct-map-close: no list of shared pages: \
     it is empty, could not be read or changed each time";
 
-const WHOLE: [(&str, u64); 9] = [
+const WHOLE: [(&str, u64); 15] = [
     ("shared-pool-slots", 128),
     ("pool-slots", 128),
     ("vmbus-ring-slots", 130),
@@ -661,6 +739,12 @@ const WHOLE: [(&str, u64); 9] = [
     ("vmbus-channels", 2),
     ("vmbus-hidden-rings", 0),
     ("vmbus-hidden-buffers", 0),
+    ("vmbus-channels-network", 1),
+    ("vmbus-hidden-rings-network", 0),
+    ("vmbus-hidden-buffers-network", 0),
+    ("vmbus-channels-scsi", 1),
+    ("vmbus-hidden-rings-scsi", 0),
+    ("vmbus-hidden-buffers-scsi", 0),
     ("shared-unmarked-slots", 172),
     ("kernel-shared-slots", 300),
 ];

@@ -10,7 +10,7 @@ use crate::analysis::first_run::{
     SENT_BYTES, SHARED_WITH_HOST, START_UNREAD, SWAP_LISTED, ServedMount, WRITTEN_PAGES, project,
 };
 use crate::analysis::shared_total::{
-    Encryption, Machine, OTHER_KINDS, both_counts, counts_shared, encryption,
+    Encryption, Machine, OTHER_KINDS, both_counts, counts_shared, device_classes, encryption,
     hypervisor_states_isolation, isolated_on_hyperv, list_and_tables, machine, on_hyperv,
     one_answer, shared_total,
 };
@@ -18,6 +18,7 @@ use crate::analysis::sharing::{
     self, Balance, DOUBTFUL, DOUBTFUL_UNSEEN, Driver, FAILED, FAILED_CALL, FAILED_UNSEEN,
     NOT_SEEN_SHARED, SharerGroup,
 };
+use crate::capture::opened::ClassChannels;
 use crate::model::common::recorded_line;
 use crate::model::exposure::CAP_OBJECT_LIFETIMES;
 use crate::model::fingerprint::{HYPERVISORS, NOT_ARMED, NOT_SET};
@@ -28,8 +29,8 @@ use crate::platform::hooks::LIFETIMES_REFUSED;
 use crate::render::changes::{NOTE, SHARERS_ID, folded};
 use crate::render::json::{json_head, json_key};
 use crate::render::words::{
-    channels_text, kind_code, kind_text, no_kinds_text, no_split_text, size_rounded, size_text,
-    total_text,
+    channel_count, channels_text, kind_code, kind_text, no_kinds_text, no_split_text, size_rounded,
+    size_text, total_text,
 };
 use crate::render::{escape_json, escape_text};
 use std::fmt::Write as _;
@@ -232,6 +233,7 @@ pub(crate) fn screen(rep: &Report, session: &Session) -> Screen {
         lines.extend(list_check(rep, session));
         lines.extend(start);
         lines.extend(places(row));
+        lines.extend(device_channels(rep, session));
     }
     if let Some(row) = row("pool-occupancy") {
         lines.push(counted(
@@ -308,7 +310,7 @@ fn settle(lines: &mut [Fact], machine: Machine) {
 }
 
 /// Facts that a screen can have any number of; in JSON they are always lists.
-const REPEATED: [&str; 8] = [
+const REPEATED: [&str; 9] = [
     "disk",
     "not-disk",
     "not-named",
@@ -317,6 +319,7 @@ const REPEATED: [&str; 8] = [
     BY_DRIVER,
     "gave-back",
     "change",
+    DEVICE_CHANNELS,
 ];
 /// Values that are yes or no.
 const YES_OR_NO: [&str; 8] = [
@@ -562,6 +565,39 @@ fn at_start(rep: &Report, session: &Session) -> Option<(Fact, Option<String>)> {
         write!(text, "; places not compared: {}", words(why, session)).unwrap();
     }
     Some((fact, Some(text)))
+}
+
+const DEVICE_CHANNELS: &str = "device-channels";
+
+/// The channels to the host by class of device, on Hyper-V.
+fn device_channels(rep: &Report, session: &Session) -> Vec<Fact> {
+    let Ok(total) = shared_total(rep, session) else {
+        return Vec::new();
+    };
+    let data = total.bus.and_then(|bus| bus.hidden_data);
+    let fact = |(class, own): (&str, ClassChannels)| {
+        let fact = Fact::known(DEVICE_CHANNELS, IN_THE_LIST)
+            .with("class", class)
+            .with(CHANNELS, own.channels)
+            .with(HIDDEN_RINGS, own.hidden_rings);
+        match data {
+            Some(_) => fact.with(HIDDEN_BUFFERS, own.hidden_data),
+            None => fact,
+        }
+    };
+    device_classes(&total).into_iter().map(fact).collect()
+}
+
+/// Whether the host can read another part of the channels of one class than of
+/// another.
+fn classes_differ(classes: &[&Fact]) -> bool {
+    let part = |f: &Fact, key| (f.number(key).unwrap_or(0), f.number(CHANNELS).unwrap_or(0));
+    [HIDDEN_RINGS, HIDDEN_BUFFERS].into_iter().any(|key| {
+        classes.windows(2).any(|pair| {
+            let [(a, of_a), (b, of_b)] = [part(pair[0], key), part(pair[1], key)];
+            a * of_b != b * of_a
+        })
+    })
 }
 
 /// Where the shared memory is, or why the total is not split.
@@ -1684,15 +1720,24 @@ fn place_lines(page: &mut Page<'_>) {
     page.fact("vmbus-network", "  network buffers", |f| {
         size(f.number("bytes")) + ", receive and send buffers of the Hyper-V network device"
     });
-    page.fact("vmbus-rings", "  device messages", |f| {
+    let who = |f: &Fact| {
         let count = |key| f.number(key).unwrap_or(0);
-        let who = channels_text(
-            count(CHANNELS),
-            count(HIDDEN_RINGS),
-            f.number(HIDDEN_BUFFERS),
-        );
+        let hidden = f.number(HIDDEN_BUFFERS);
+        channels_text(count(CHANNELS), count(HIDDEN_RINGS), hidden)
+    };
+    let classes: Vec<&Fact> = page.all(DEVICE_CHANNELS).collect();
+    let differ = classes_differ(&classes);
+    page.fact("vmbus-rings", "  device messages", |f| {
+        let who = match differ {
+            true => channel_count(f.number(CHANNELS).unwrap_or(0)),
+            false => who(f),
+        };
         format!("{}, {who}", size(f.number("bytes")))
     });
+    for fact in classes.iter().filter(|_| differ) {
+        let class = fact.get("class").unwrap_or_default();
+        page.line(&format!("    {class}"), &who(fact));
+    }
     page.fact("other", "  other", |f| {
         size(f.number("bytes")) + ", owner not identified"
     });
