@@ -631,7 +631,7 @@ def refusals(program, out, end):
     def ask(name, *before):
         for way in numbers_check.ways(name):
             more = ["--load-check"] if way == "load" else []
-            run([*before, program, "doctor", "--json", *more,
+            run([*before, program, "doctor", "--format", "json", *more,
                  "--capability", THREE],
                 os.path.join(out, "doctor-%s-%s.json" % (name, way)), end)
 

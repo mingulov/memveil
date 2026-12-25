@@ -13,6 +13,7 @@ use crate::model::report::Report;
 use crate::model::session::Session;
 use crate::model::sharing::{NAMED, UNKNOWN};
 use crate::model::workload::WorkloadBoundary;
+use crate::render::json::{json_key, report_head};
 use crate::render::{escape_json as q, escape_text};
 use std::fmt::Write as _;
 
@@ -306,7 +307,7 @@ fn optional_sources_json(out: &mut String, session: &Session) {
         let (status, found) = source_declared(session, id);
         write!(
             out,
-            "{{\"id\":{},\"capability\":{},\"declared_status\":{}",
+            "{{\"source_id\":{},\"capability\":{},\"declared_status\":{}",
             q(id),
             q(capability),
             q(status)
@@ -357,7 +358,11 @@ pub(crate) fn render(
                 q(v)
             }
         };
-        write!(out, concat!("{{\"schema_version\":\"1\",\"kind\":\"first-run-assessment\",",
+        out.push('{');
+        for (key, value) in report_head(&rep.recorded_at, &session.session_id) {
+            write!(out, "\"{key}\":{value},").unwrap();
+        }
+        write!(out, concat!("\"kind\":\"first-run-assessment\",",
             "\"capture\":{{\"integrity\":{},\"commitment\":{},\"coverage_verdict\":{},",
             "\"synthetic_declared\":{},\"provenance\":{},\"mode_declared\":{},\"detection_declared\":{},",
             "\"end_reason\":{},\"external_appraisal\":\"not-assessed\",\"attestation_used\":false,\"window_ns\":{}}},",
@@ -390,7 +395,7 @@ pub(crate) fn render(
                 if i != 0 {
                     out.push(',');
                 }
-                write!(out, "{}:\"{value}\"", q(key)).unwrap();
+                write!(out, "{}:\"{value}\"", json_key(key)).unwrap();
             }
             out.push('}');
             if let Some(devices) = &row.devices {

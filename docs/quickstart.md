@@ -47,7 +47,7 @@ per-capability reasons, plus bounded preflight facts
 backing) when the host exposes them; see the
 [support page](support.md) for their meanings and limits.
 Each unavailable capability carries a `fix:` line naming the
-next action (`--json` renders the same report as JSON).
+next action (`--format json` renders the same report as JSON).
 `doctor` attaches nothing, so `available` does not promise that
 a recording will work. A `denied
 (privilege)` hook means: re-run under `sudo` for collection, or

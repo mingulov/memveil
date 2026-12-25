@@ -124,7 +124,7 @@ fn t35_report_flag_eq() {
     );
     assert_eq!(out.status.code(), Some(0), "{out:?}");
     let stdout = String::from_utf8_lossy(&out.stdout);
-    assert!(stdout.starts_with("{\n  \"schema_version\""), "{stdout}");
+    assert!(stdout.starts_with("{\n  \"format\""), "{stdout}");
 }
 
 #[test]
@@ -270,7 +270,7 @@ fn spawn_retries_transient_txtbsy() {
 fn t37_doctor_json_carries_no_text_additions() {
     // The text-only additions (next:, translations, guest note)
     // never leak into the JSON report.
-    let out = run(&bin(), &["doctor", "--json"]);
+    let out = run(&bin(), &["doctor", "--format", "json"]);
     assert!(out.status.code() == Some(0) || out.status.code() == Some(3));
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(!stdout.contains("next: "), "{stdout}");

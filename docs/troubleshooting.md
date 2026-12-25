@@ -32,7 +32,7 @@ capture to clean up.
 
 A code is the short name of one reason. `record` and `top` print it on a `code:`
 line, and `doctor` shows it in `fix [...]` lines and as `reason_code` in
-`--json`. The names of the last table are printed as the reason itself.
+`--format json`. The names of the last table are printed as the reason itself.
 
 The kernel and this user:
 

@@ -104,7 +104,9 @@ def confirm(session, report, ready, phases, duration, listening=0):
     source = unique([row for row in output["sources"] if row["source_id"] == SOURCE
                      and ns(row["start_ns"]) <= low <= high <= ns(row["end_ns"])
                      and low < ns(row["end_ns"])], "no unique covering mapping source")
-    counts = printed["counts"]
+    # A report writes a counter name as a key, with _ for -.
+    counts = {key: printed["counts"][key.replace("-", "_")] for key in COUNTS
+              if key.replace("-", "_") in printed["counts"]}
     require(source["status"] in ("available", "partial") and any(k in counts for k in COUNTS),
             "mapping snapshot unavailable")
     for key in COUNTS:

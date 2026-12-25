@@ -1,19 +1,19 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "doctor-v0.1.1.schema.json",
+  "$id": "https://raw.githubusercontent.com/mingulov/memveil/v0.7.0/schemas/doctor-v0.7.schema.json",
   "title": "MemVeil doctor report",
   "description": "Admission-judged environment and capability report from memveil doctor. Passive runs never load BPF, never change the system, and never claim attachment; load-check runs load without attaching.",
   "type": "object",
-  "required": ["schema_version", "mode", "provenance", "kernel", "guest", "capabilities", "privilege", "requested", "prechecks", "load", "notes", "verdict", "summary"],
-  "additionalProperties": false,
+  "required": ["format", "format_version", "program_version", "mode", "provenance", "kernel", "guest", "capabilities", "privilege", "requested", "prechecks", "load", "notes", "verdict", "summary"],
   "properties": {
-    "schema_version": {"const": "0.1.1"},
+    "format": {"const": "memveil-doctor"},
+    "format_version": {"const": "0.7"},
+    "program_version": {"type": "string", "minLength": 1, "maxLength": 72},
     "mode": {"enum": ["passive", "load-check"]},
     "provenance": {
       "type": "object",
       "description": "Evidence origin: live host evidence, or a recorded fixture tree. Fixture runs never render as live.",
       "required": ["origin"],
-      "additionalProperties": false,
       "properties": {
         "origin": {"enum": ["live", "fixture"]}
       }
@@ -21,14 +21,12 @@
     "kernel": {
       "type": "object",
       "required": ["release", "arch", "btf", "lockdown"],
-      "additionalProperties": false,
       "properties": {
         "release": {"type": "string", "maxLength": 256},
         "arch": {"type": "string", "maxLength": 64},
         "btf": {
           "type": "object",
           "required": ["state", "bytes", "config_btf", "config_src"],
-          "additionalProperties": false,
           "properties": {
             "state": {"enum": ["present", "malformed", "denied", "absent", "not-visible", "unreadable"]},
             "bytes": {"type": ["string", "null"], "pattern": "^[0-9]+$"},
@@ -39,7 +37,6 @@
         "lockdown": {
           "type": "object",
           "required": ["mode", "src"],
-          "additionalProperties": false,
           "properties": {
             "mode": {"type": "string", "maxLength": 32},
             "src": {"type": "string", "maxLength": 32}
@@ -50,12 +47,11 @@
     "guest": {
       "type": "object",
       "required": ["tech", "signals", "asserted", "conflict"],
-      "additionalProperties": false,
       "properties": {
         "tech": {"enum": ["none", "sev", "sev-es", "sev-snp", "tdx", "unknown"]},
         "signals": {
           "type": "array",
-          "description": "Evidence records behind the verdict: node states (sev-node/tdx-node:present|absent|denied), cpu-flags:ok:<tokens>|absent|denied|read-error, ordinary:absent-nodes-inference, ordinary:sev-not-excluded (a guest with SEV or SEV-ES but no SNP can look the same), asserted:<tech>, hyperv-isolation:none|vbs|snp|tdx|unknown:<type> and hyperv-paravisor:present|absent (what the hypervisor states in CPUID, not attested), plus info:-prefixed environment context (btf, config-gz, os, boot-config) that never feeds the verdict.",
+          "description": "Evidence records behind the verdict: node states (sev-node/tdx-node:present|absent|denied), cpu-flags:ok:<tokens>|absent|denied|read-error, guest-none:absent-nodes-inference, guest-none:sev-not-excluded (a guest with SEV or SEV-ES but no SNP can look the same), asserted:<tech>, hyperv-isolation:none|vbs|sev-snp|tdx|unknown:<type> and hyperv-paravisor:present|absent (what the hypervisor states in CPUID, not attested), plus info:-prefixed environment context (btf, config-gz, os, boot-config) that never feeds the verdict.",
           "maxItems": 64,
           "items": {"type": "string", "maxLength": 256}
         },
@@ -68,10 +64,9 @@
       "maxItems": 16,
       "items": {
         "type": "object",
-        "required": ["id", "status", "reason", "reason_code", "evidence"],
-        "additionalProperties": false,
+        "required": ["name", "status", "reason", "reason_code", "evidence"],
         "properties": {
-          "id": {"type": "string", "minLength": 1, "maxLength": 64},
+          "name": {"type": "string", "minLength": 1, "maxLength": 64},
           "status": {"enum": ["available", "available-load-unchecked", "unavailable", "unknown"]},
           "reason": {"type": "string", "maxLength": 512},
           "remedy": {"type": "string", "maxLength": 512},
@@ -87,9 +82,8 @@
     "privilege": {
       "type": "object",
       "required": ["euid", "denied_paths"],
-      "additionalProperties": false,
       "properties": {
-        "euid": {"type": "integer", "minimum": 0},
+        "euid": {"type": "string", "pattern": "^-?[0-9]+$"},
         "denied_paths": {
           "type": "array",
           "description": "Union of environment denials (at most 7) and hook denials (at most 64 over 32 hooks). The bound carries headroom over the structural maximum of 71.",
@@ -109,7 +103,6 @@
       "items": {
         "type": "object",
         "required": ["id", "state", "reason"],
-        "additionalProperties": false,
         "properties": {
           "id": {"type": "string", "minLength": 1, "maxLength": 64},
           "state": {"enum": ["pass", "fail", "unknown"]},
@@ -124,7 +117,6 @@
       "items": {
         "type": "object",
         "required": ["object", "state", "errno", "detail"],
-        "additionalProperties": false,
         "properties": {
           "object": {"type": "string", "maxLength": 4096},
           "state": {"enum": ["loaded", "failed", "skipped"]},

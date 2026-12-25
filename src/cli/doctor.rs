@@ -12,7 +12,7 @@
 //! Only a broken standard error escapes as a failure.
 //!
 //! Text and `--json` render the same DoctorReport2; the JSON matches the
-//! doctor-v0.1.1 schema exactly. Observed preflight facts ride the
+//! doctor-v0.7 schema exactly. Observed preflight facts ride the
 //! existing notes channel as `preflight ...` lines. Every
 //! interpolated evidence fragment is sanitized for its sink.
 
@@ -34,6 +34,7 @@ use crate::model::exposure::{
 };
 use crate::model::guest::GuestType;
 use crate::model::session::LEFT_OUT;
+use crate::model::validate::FORMAT_VERSION;
 use crate::platform::clock::{TimensOut, check_timens, timens_problem};
 use crate::platform::evidence::{
     EnvironmentEvidence, GuestInfo, KernelInfo, PreflightFacts, detect_environment,
@@ -59,16 +60,18 @@ use std::path::Path;
 /// Unavailable collection: the requested set is not ready.
 pub const EXIT_UNAVAILABLE: i64 = EXIT_REFUSAL;
 /// Value-taking doctor flags: the `--flag=value` set.
-const DOCTOR_VALUE_FLAGS: &[&str] = &["--capability"];
+const DOCTOR_VALUE_FLAGS: &[&str] = &["--capability", "--format"];
 /// Byte-wise [`DOCTOR_VALUE_FLAGS`] for the raw parser.
-const DOCTOR_VALUE_FLAGS_OS: &[&[u8]] = &[b"--capability"];
+const DOCTOR_VALUE_FLAGS_OS: &[&[u8]] = &[b"--capability", b"--format"];
+/// What `--json` is refused with.
+const JSON_FLAG_GONE: &str = "--json is now --format json";
 const CMDLINE_CAP: usize = 65536;
 const NSLABS_CAP: usize = 64;
 
 /// Usage text for the doctor verb.
 pub fn doctor_usage() -> String {
     concat!(
-        "usage: memveil doctor [--json] [--capability LIST]\n",
+        "usage: memveil doctor [--format text|json] [--capability LIST]\n",
         "       [--load-check]\n",
         "\n",
         "Ask whether this machine can be measured: the common case is\n",
@@ -83,7 +86,7 @@ pub fn doctor_usage() -> String {
         "DMA and object-lifetimes objects stay load-unchecked.\n",
         "A ready census does not prove its optional direct-map traversal.\n",
         "\n",
-        "  --json            print the doctor-v0.1.1 JSON report.\n",
+        "  --format NAME     text (default) or json.\n",
         "  --capability LIST\n",
         "                    comma-separated capability ids, or io\n",
         "                    (default io).\n",
@@ -947,10 +950,15 @@ fn fit_preflight_notes(mut notes: Vec<String>, room: usize) -> Vec<String> {
     notes
 }
 
-/// Render one DoctorReport2 as doctor-v0.1.1 JSON.
+/// Render one DoctorReport2 as doctor-v0.7 JSON.
 pub fn render_doctor_json2(rep: &DoctorReport2) -> String {
     let mut out = String::from("{\n");
-    out += "  \"schema_version\": \"0.1.1\",\n";
+    out += "  \"format\": \"memveil-doctor\",\n";
+    out += &format!("  \"format_version\": {},\n", escape_json(FORMAT_VERSION));
+    out += &format!(
+        "  \"program_version\": {},\n",
+        escape_json(crate::ENGINE_VERSION)
+    );
     out += &format!("  \"mode\": {},\n", escape_json(&rep.mode));
     out += &format!(
         "  \"provenance\": {{\"origin\": {}}},\n",
@@ -999,7 +1007,7 @@ pub fn render_doctor_json2(rep: &DoctorReport2) -> String {
         if i != 0 {
             out += ", ";
         }
-        out += &format!("{{\"id\": {}", escape_json(&cap.id));
+        out += &format!("{{\"name\": {}", escape_json(&cap.id));
         out += &format!(", \"status\": {}", escape_json(&cap.status));
         out += &format!(", \"reason\": {}", escape_json(&cap.reason));
         out += &format!(", \"remedy\": {}", escape_json(&cap.remedy));
@@ -1015,7 +1023,7 @@ pub fn render_doctor_json2(rep: &DoctorReport2) -> String {
     }
     out += "],\n";
     out += "  \"privilege\": {\n";
-    out += &format!("    \"euid\": {},\n", rep.euid);
+    out += &format!("    \"euid\": \"{}\",\n", rep.euid);
     out += "    \"denied_paths\": [";
     for (i, denied) in rep.denied.iter().enumerate() {
         if i != 0 {
@@ -1116,11 +1124,11 @@ fn translate_signal(code: &str) -> Option<String> {
             "SEV CPU flag without guest node",
         ),
         (
-            "ordinary:absent-nodes-inference",
+            "guest-none:absent-nodes-inference",
             "ordinary guest inferred (no attestation devices)",
         ),
         (
-            "ordinary:sev-not-excluded",
+            "guest-none:sev-not-excluded",
             "a guest with SEV or SEV-ES but no SNP can look the same",
         ),
         (
@@ -1143,10 +1151,7 @@ fn translate_signal(code: &str) -> Option<String> {
             "hypervisor-flag:unavailable",
             "hypervisor CPU flag unavailable",
         ),
-        (
-            "hyperv:ordinary-hyperv-guest",
-            "ordinary Hyper-V guest (no isolation)",
-        ),
+        ("hyperv:guest-none", "ordinary Hyper-V guest (no isolation)"),
         ("info:btf:read-error", "kernel BTF read failed"),
         ("info:btf:denied", "kernel BTF unreadable"),
         ("info:btf:absent", "kernel BTF absent"),
@@ -1493,9 +1498,16 @@ pub fn run_doctor(args: &[String]) -> i64 {
     let mut i = 0;
     while i < args.len() {
         let tok = args[i].as_str();
-        if tok == "--json" {
-            as_json = true;
-            i += 1;
+        if tok == "--format" {
+            match args.get(i + 1).map(String::as_str) {
+                Some("text") => as_json = false,
+                Some("json") => as_json = true,
+                Some("") | None => return doctor_failed("--format needs a value"),
+                Some(other) => return doctor_failed(&format!("unknown format: {other}")),
+            }
+            i += 2;
+        } else if tok == "--json" {
+            return doctor_failed(JSON_FLAG_GONE);
         } else if tok == "--load-check" {
             load_check = true;
             i += 1;
@@ -1557,9 +1569,21 @@ fn parse_doctor_args_os(args: &[OsString]) -> Result<DoctorOptions, OsDoctorFail
     let mut i = 0;
     while i < args.len() {
         let tok = args[i].as_bytes();
-        if tok == b"--json" {
-            as_json = true;
-            i += 1;
+        if tok == b"--format" {
+            match args.get(i + 1).map(|value| value.to_str()) {
+                Some(Some("text")) => as_json = false,
+                Some(Some("json")) => as_json = true,
+                Some(Some("")) | None => {
+                    return Err(OsDoctorFail::Message("--format needs a value".to_string()));
+                }
+                Some(Some(other)) => {
+                    return Err(OsDoctorFail::Message(format!("unknown format: {other}")));
+                }
+                Some(None) => return Err(OsDoctorFail::Silent),
+            }
+            i += 2;
+        } else if tok == b"--json" {
+            return Err(OsDoctorFail::Message(JSON_FLAG_GONE.to_string()));
         } else if tok == b"--load-check" {
             load_check = true;
             i += 1;
@@ -1710,7 +1734,13 @@ mod tests {
         let js = render_doctor_json2(&drep);
         let want = concat!(
             "{\n",
-            "  \"schema_version\": \"0.1.1\",\n",
+            "  \"format\": \"memveil-doctor\",\n",
+            "  \"format_version\": \"0.7\",\n",
+            concat!(
+                "  \"program_version\": \"memveil-",
+                env!("CARGO_PKG_VERSION"),
+                "\",\n"
+            ),
             "  \"mode\": \"passive\",\n",
             "  \"provenance\": {\"origin\": \"fixture\"},\n",
             "  \"kernel\": {\n",
@@ -1723,25 +1753,25 @@ mod tests {
             "  \"guest\": {\n",
             "    \"tech\": \"none\",\n",
             "    \"signals\": [\"sev-node:absent\", \"tdx-node:absent\",",
-            " \"cpu-flags:ok:none\", \"ordinary:absent-nodes-inference\",",
+            " \"cpu-flags:ok:none\", \"guest-none:absent-nodes-inference\",",
             " \"vmbus-bus:absent\", \"hypervisor-flag:present\",",
             " \"info:btf:present:24B\", \"info:config-gz:absent\",",
             " \"info:os:ubuntu:24.04\", \"info:boot-config:absent\"],\n",
             "    \"asserted\": false,\n",
             "    \"conflict\": \"\"\n",
             "  },\n",
-            "  \"capabilities\": [{\"id\": \"attempt-trace\",",
+            "  \"capabilities\": [{\"name\": \"attempt-trace\",",
             " \"status\": \"unavailable\",",
             " \"reason\": \"layout: missing field common_type\",",
             " \"remedy\": \"\", \"reason_code\": \"\", \"evidence\": []},",
-            " {\"id\": \"mapping-lifecycle\", \"status\": \"unavailable\",",
+            " {\"name\": \"mapping-lifecycle\", \"status\": \"unavailable\",",
             " \"reason\": \"layout: missing field common_type\",",
             " \"remedy\": \"\", \"reason_code\": \"\", \"evidence\": []},",
-            " {\"id\": \"copy-actual\", \"status\": \"unavailable\",",
+            " {\"name\": \"copy-actual\", \"status\": \"unavailable\",",
             " \"reason\": \"layout: missing field common_type\",",
             " \"remedy\": \"\", \"reason_code\": \"\", \"evidence\": []}],\n",
             "  \"privilege\": {\n",
-            "    \"euid\": 1001,\n",
+            "    \"euid\": \"1001\",\n",
             "    \"denied_paths\": []\n",
             "  },\n",
             "  \"requested\": [\"attempt-trace\", \"mapping-lifecycle\",",
@@ -2064,6 +2094,20 @@ mod tests {
     }
 
     #[test]
+    fn the_old_json_flag_names_the_new_one() {
+        let as_text = [std::ffi::OsString::from("--json")];
+        match super::parse_doctor_args_os(&as_text) {
+            Err(super::OsDoctorFail::Message(detail)) => {
+                assert_eq!(detail, "--json is now --format json");
+            }
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(super::run_doctor(&["--json".to_string()]), 2);
+        let json = [std::ffi::OsString::from("--format=json")];
+        assert!(super::parse_doctor_args_os(&json).expect("parses").as_json);
+    }
+
+    #[test]
     fn doctor2_text_hyperv_signals_end_to_end() {
         // Frozen Hyper-V spellings render end to end: the
         // none-row signal with its gloss on the ordinary
@@ -2072,9 +2116,7 @@ mod tests {
         let drep = drep2_for("hyperv-ordinary-7.0");
         let text = render_doctor_text2(&drep);
         assert!(
-            text.contains(
-                "signal: hyperv:ordinary-hyperv-guest (ordinary Hyper-V guest (no isolation))"
-            ),
+            text.contains("signal: hyperv:guest-none (ordinary Hyper-V guest (no isolation))"),
             "{text}"
         );
         let drep = drep2_for("hyperv-snp-7.0");
@@ -2148,11 +2190,11 @@ mod tests {
                 "SEV CPU flag without guest node",
             ),
             (
-                "ordinary:absent-nodes-inference",
+                "guest-none:absent-nodes-inference",
                 "ordinary guest inferred (no attestation devices)",
             ),
             (
-                "ordinary:sev-not-excluded",
+                "guest-none:sev-not-excluded",
                 "a guest with SEV or SEV-ES but no SNP can look the same",
             ),
             ("asserted:sev-snp", "caller-asserted technology: sev-snp"),
@@ -2165,10 +2207,7 @@ mod tests {
                 "hypervisor-flag:unavailable",
                 "hypervisor CPU flag unavailable",
             ),
-            (
-                "hyperv:ordinary-hyperv-guest",
-                "ordinary Hyper-V guest (no isolation)",
-            ),
+            ("hyperv:guest-none", "ordinary Hyper-V guest (no isolation)"),
             (
                 "asserted-hyperv:hyperv-snp-paravisor",
                 "caller-asserted Hyper-V topology: hyperv-snp-paravisor",
@@ -2413,7 +2452,7 @@ mod tests {
 
     #[test]
     fn usage_shape() {
-        assert!(doctor_usage().contains("doctor [--json]"));
+        assert!(doctor_usage().contains("doctor [--format text|json]"));
         assert!(doctor_usage().contains("--load-check"));
     }
 
@@ -3219,7 +3258,7 @@ mod tests {
     fn doctor2_json_schema_marker() {
         let drep = assess_doctor(&live38_opts());
         let js = render_doctor_json2(&drep);
-        assert!(js.contains("\"schema_version\": \"0.1.1\""));
+        assert!(js.contains("\"format\": \"memveil-doctor\""));
     }
 
     fn os(words: &[&[u8]]) -> Vec<std::ffi::OsString> {
@@ -3252,9 +3291,9 @@ mod tests {
                 other => panic!("raw list must refuse loudly, got {other:?}"),
             }
         }
-        match super::parse_doctor_args_os(&os(&[b"--json=x".as_slice()])) {
+        match super::parse_doctor_args_os(&os(&[b"--bogus=x".as_slice()])) {
             Err(super::OsDoctorFail::Message(detail)) => {
-                assert_eq!(detail, "unknown option: --json=x");
+                assert_eq!(detail, "unknown option: --bogus=x");
             }
             other => panic!("bool eq must fail loudly, got {other:?}"),
         }
@@ -3361,7 +3400,7 @@ mod tests {
         assert!(drep.preflight.is_empty());
         assert!(preflight_notes_of(&drep).is_empty());
         let js = render_doctor_json2(&drep);
-        assert!(js.contains("\"schema_version\": \"0.1.1\""));
+        assert!(js.contains("\"format\": \"memveil-doctor\""));
         assert!(!js.contains("preflight"));
         let text = render_doctor_text2(&drep);
         assert!(!text.contains("preflight"));
@@ -3506,7 +3545,7 @@ mod tests {
         assert_eq!(branch.reason, "");
         // The dm uuid never reaches any rendering.
         let js = render_doctor_json2(&drep);
-        assert!(js.contains("\"schema_version\": \"0.1.1\""));
+        assert!(js.contains("\"format\": \"memveil-doctor\""));
         assert!(!js.contains("CRYPT-"));
         assert!(!js.contains("46d5a3c2b1e04f3a8d7c6b5a4e3f2a19"));
         assert!(js.contains("preflight branch dev:dm-0 [dev:dm-0]: encrypted"));
@@ -3842,7 +3881,7 @@ mod tests {
         assert_eq!(notes[7], "preflight branch dev:dm-0 [dev:dm-0]: encrypted");
         // The JSON keeps its schema: facts ride the notes array.
         let js = render_doctor_json2(&drep);
-        assert!(js.contains("\"schema_version\": \"0.1.1\""));
+        assert!(js.contains("\"format\": \"memveil-doctor\""));
         assert!(!js.contains("\"preflight\""));
         assert!(
             js.contains("preflight swap: present, zswap unknown backing kernel_reports_encrypted")

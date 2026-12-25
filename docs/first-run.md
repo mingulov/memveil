@@ -28,7 +28,7 @@ fallback or privileged tracing is needed.
 MV="./bin/memveil"
 caps=mapping-inventory,exposure-context
 work=$(mktemp -d)
-"$MV" doctor --json --capability "$caps"
+"$MV" doctor --format json --capability "$caps"
 "$MV" record --capability "$caps" --duration 3 --output "$work/first"
 "$MV" report --assessment "$work/first"
 "$MV" report --assessment --format json "$work/first"
@@ -38,7 +38,7 @@ On a confidential guest the guest device (`/dev/sev-guest` or
 `/dev/tdx_guest`) is usually readable only by root. Without root, `doctor`
 then reports `guest: unknown` and these two sources still work, because they
 do not depend on the guest type. The capture records its platform as
-`unverified` and the assessment says so. A denied device is never treated as
+`unknown` and the assessment says so. A denied device is never treated as
 proof of SNP or TDX. To identify the platform, or to use a source that needs
 it, run the same commands with `sudo`; the refusal of such a source says this.
 `report --since` then says that the platform is unknown, and compares the
@@ -53,7 +53,7 @@ number of bytes; having none does not show that there was no traffic.
 
 The source list separates what the capture declared from what was observed.
 `not-recorded` does not mean this kernel lacks the feature. Run a separate
-passive check, such as `"$MV" doctor --json --capability attempt-trace,copy-actual`,
+passive check, such as `"$MV" doctor --format json --capability attempt-trace,copy-actual`,
 to see current readiness and its reason. A passive match is not attachment;
 attachment is not proof that this workload used the path. A partial mapping
 inventory of an ordinary guest says nothing about a confidential one. The seal
@@ -87,8 +87,8 @@ The total is the memory mapped in the kernel's direct map that the mark in the
 page tables says the host can read, counted by the sweep that closes the recording,
 plus the decrypted section of the kernel image. On AMD the mark means private and
 shared pages lack it; on Intel TDX it means shared, and the number is shown only when
-the kernel counts the same. JSON carries the exact `shared-bytes`
-and `mapped-bytes`. The sweep takes some time, so memory shared or taken back
+the kernel counts the same. JSON carries the exact `shared_bytes`
+and `mapped_bytes`. The sweep takes some time, so memory shared or taken back
 while it runs can be missed or counted. The row does not say whether sharing is
 a fault, or whether the host read it.
 
@@ -108,9 +108,9 @@ The lines below the total say where that memory is:
 - `other`: what is left. The evidence does not say who shared it, but the kernel's
   marks say [what the pages are](shared.md#what-the-other-pages-are).
 
-JSON carries them as `bounce-pool-bytes`, `dma-pool-bytes`,
-`kernel-image-bytes` and `other-bytes`, and the kinds of the last one as
-`other-free-bytes`, `other-process-bytes` and so on, or `no_kinds` with the reason.
+JSON carries them as `bounce_pool_bytes`, `dma_pool_bytes`,
+`kernel_image_bytes` and `other_bytes`, and the kinds of the last one as
+`other_free_bytes`, `other_process_bytes` and so on, or `no_kinds` with the reason.
 A part that was not measured is absent, never zero.
 
 When a part cannot be trusted, a `no split` line, `no_split` in JSON, gives the

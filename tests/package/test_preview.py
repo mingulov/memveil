@@ -59,7 +59,7 @@ def main():
     print("preview: version %s" % p.stdout.strip())
     p = run(["doctor"])
     check("doctor", p.returncode in (0, 3), "exit %d" % p.returncode)
-    p = run(["doctor", "--json"])
+    p = run(["doctor", "--format", "json"])
     check("doctor-json", p.returncode in (0, 3))
 
     p = run(["record", "--output", os.path.join(TESTS, "nope")])

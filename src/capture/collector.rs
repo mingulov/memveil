@@ -7369,7 +7369,7 @@ impl Collector {
         {
             Self::provenance(
                 &mut out,
-                "attempt-trace.liveness_masking",
+                "attempt-trace.liveness-masking",
                 &format_u64(bound),
             );
         }
@@ -7382,7 +7382,7 @@ impl Collector {
         if lc_base_known {
             Self::provenance(
                 &mut out,
-                "mapping-lifecycle.liveness_masking",
+                "mapping-lifecycle.liveness-masking",
                 &format_u64(lc_base),
             );
         }
@@ -7395,7 +7395,7 @@ impl Collector {
         if cp_base_known {
             Self::provenance(
                 &mut out,
-                "copy-actual.liveness_masking",
+                "copy-actual.liveness-masking",
                 &format_u64(cp_base),
             );
         }
@@ -7405,35 +7405,35 @@ impl Collector {
         if self.unknown_copy_slot_read != 0 {
             Self::provenance(
                 &mut out,
-                "copy-actual.unknown_slot_read",
+                "copy-actual.unknown-slot-read",
                 &format_u64(self.unknown_copy_slot_read),
             );
         }
         if self.unknown_copy_mask_read != 0 {
             Self::provenance(
                 &mut out,
-                "copy-actual.unknown_mask_read",
+                "copy-actual.unknown-mask-read",
                 &format_u64(self.unknown_copy_mask_read),
             );
         }
         if self.unknown_copy_bounds != 0 {
             Self::provenance(
                 &mut out,
-                "copy-actual.unknown_bounds",
+                "copy-actual.unknown-bounds",
                 &format_u64(self.unknown_copy_bounds),
             );
         }
         if self.unknown_copy_layout != 0 {
             Self::provenance(
                 &mut out,
-                "copy-actual.unknown_layout",
+                "copy-actual.unknown-layout",
                 &format_u64(self.unknown_copy_layout),
             );
         }
         if self.unknown_copy_shift != 0 {
             Self::provenance(
                 &mut out,
-                "copy-actual.unknown_shift",
+                "copy-actual.unknown-shift",
                 &format_u64(self.unknown_copy_shift),
             );
         }
@@ -7774,7 +7774,7 @@ impl Collector {
             if !self.dma_data.unrecorded.is_empty() {
                 Self::provenance(
                     &mut out,
-                    "dma-paths.not_recorded",
+                    "dma-paths.not-recorded",
                     &self.dma_data.unrecorded.join(", "),
                 );
             }
@@ -14139,9 +14139,9 @@ mod tests {
         );
         assert_eq!(c.outcome, "finalized");
         assert!(c.session.contains(
-            "\"source\":\"mapping-lifecycle.liveness_masking\",\"interpretation\":\"3\""
+            "\"source\":\"mapping-lifecycle.liveness-masking\",\"interpretation\":\"3\""
         ));
-        assert!(!c.session.contains("copy-actual.liveness_masking"));
+        assert!(!c.session.contains("copy-actual.liveness-masking"));
     }
 
     #[test]
@@ -14180,9 +14180,9 @@ mod tests {
         c.copy_attribution = "shared".to_string();
         let full = c.assemble().expect("assemble").evidence;
         for source in [
-            "attempt-trace.liveness_masking",
-            "mapping-lifecycle.liveness_masking",
-            "copy-actual.liveness_masking",
+            "attempt-trace.liveness-masking",
+            "mapping-lifecycle.liveness-masking",
+            "copy-actual.liveness-masking",
         ] {
             assert!(full.iter().any(|e| e.source == source), "{source}");
         }
@@ -14244,10 +14244,10 @@ mod tests {
         assert_eq!(c.outcome, "finalized");
         assert!(
             c.session
-                .contains("\"source\":\"attempt-trace.liveness_masking\",\"interpretation\":\"0\"")
+                .contains("\"source\":\"attempt-trace.liveness-masking\",\"interpretation\":\"0\"")
         );
-        assert!(!c.session.contains("mapping-lifecycle.liveness_masking"));
-        assert!(!c.session.contains("copy-actual.liveness_masking"));
+        assert!(!c.session.contains("mapping-lifecycle.liveness-masking"));
+        assert!(!c.session.contains("copy-actual.liveness-masking"));
     }
 
     #[test]
@@ -16404,23 +16404,23 @@ mod tests {
         assert!(c.session.contains("first unknown copy: LAYOUT"));
         assert!(
             c.session
-                .contains("\"source\":\"copy-actual.unknown_layout\",\"interpretation\":\"2\"")
+                .contains("\"source\":\"copy-actual.unknown-layout\",\"interpretation\":\"2\"")
         );
         assert!(
             c.session
-                .contains("\"source\":\"copy-actual.unknown_shift\",\"interpretation\":\"1\"")
+                .contains("\"source\":\"copy-actual.unknown-shift\",\"interpretation\":\"1\"")
         );
         assert!(
             c.session
-                .contains("\"source\":\"copy-actual.unknown_slot_read\",\"interpretation\":\"1\"")
+                .contains("\"source\":\"copy-actual.unknown-slot-read\",\"interpretation\":\"1\"")
         );
         assert!(
             c.session
-                .contains("\"source\":\"copy-actual.unknown_mask_read\",\"interpretation\":\"1\"")
+                .contains("\"source\":\"copy-actual.unknown-mask-read\",\"interpretation\":\"1\"")
         );
         assert!(
             c.session
-                .contains("\"source\":\"copy-actual.unknown_bounds\",\"interpretation\":\"1\"")
+                .contains("\"source\":\"copy-actual.unknown-bounds\",\"interpretation\":\"1\"")
         );
     }
 
@@ -19442,7 +19442,7 @@ mod tests {
 {"schema_version":"0.7","session_id":"cap-0-7","seq":"5","ts_ns":"121000000","kind":"counter_snapshot","source":{"hook":"swiotlb:swiotlb_bounced","backend":"tracepoint","correlation":"direct"},"data":{"counter_id":"swiotlb.requested_bytes","value":"0","unit":"bytes"}}
 "#;
     const GOLDEN_INTEGRITY: &str = r#","integrity":{"events_bytes":"1618","line_count":"6","first_seq":"0","last_seq":"5","events_sha256":"8388d89b070f8712b871348940190c1aa75a88312a7d412f13e5a71948b5c39e","kinds":{"bounce_attempt":"0","map_result":"0","unmap":"0","copy":"2","sync_request":"0","pool_sample":"0","gap":"0","counter_snapshot":"4","exposure_fact":"0"}}"#;
-    const GOLDEN_SESSION: &str = r#"{"schema_version":"0.7","session_id":"cap-0-7","synthetic":false,"product":{"name":"memveil","version":"memveil-0.1.1"},"recorded_at":"2026-12-25T04:10:00Z","sources":[{"name":"attempt-trace","requested":false,"ran":true},{"name":"mapping-lifecycle","requested":false,"ran":true},{"name":"copy-actual","requested":false,"ran":true}],"environment":{"mode":"unknown","detection":"unverified","evidence":[{"type":"provenance","source":"attach_ns","interpretation":"7000000"},{"type":"provenance","source":"detach_ns","interpretation":"16000000"},{"type":"provenance","source":"drain_closure","interpretation":"proven"},{"type":"provenance","source":"measurement_scope","interpretation":"ordinals below observed at the end cut"},{"type":"provenance","source":"output.fs","interpretation":"btrfs"},{"type":"provenance","source":"attempt-trace.liveness_masking","interpretation":"0"},{"type":"provenance","source":"mapping-lifecycle.liveness_masking","interpretation":"0"},{"type":"provenance","source":"copy-actual.liveness_masking","interpretation":"0"}]},"capture":{"window":{"start_ns":"7000000","end_ns":"127000001","baseline_start_ns":"2000000"},"filters":{},"finalized":true,"requested_duration_ns":"60000000000","end_reason":"signal"},"device_catalog":{"devices":[]},"capabilities":{"attempt-trace":{"status":"partial","reason":"capture ok, 0 attempts persisted; device detail grouped by observed name scope","hooks":["swiotlb:swiotlb_bounced"]},"mapping-lifecycle":{"status":"partial","reason":"capture ok, 0 map_result/unmap events persisted; v2 wire reports opaque mapping generations when observed","hooks":["fexit:swiotlb_tbl_map_single","fentry:swiotlb_map","fexit:swiotlb_map","fentry:__swiotlb_tbl_unmap_single","fentry:swiotlb_release_slots"]},"copy-actual":{"status":"partial","reason":"capture ok, 2 copy events persisted; mapping identity not reported","hooks":["fentry:swiotlb_bounce"]},"copy-actual.sync-requests":{"status":"partial","reason":"capture ok, 0 sync_request events persisted; mapping identity not reported","hooks":["fentry:__swiotlb_sync_single_for_device","fentry:__swiotlb_sync_single_for_cpu"]},"pool-stats":{"status":"unavailable","reason":"No pool source in this capture.","hooks":[]}},"quality":{"detail":{"status":"partial","loss_count":"0","scope":"0 bounce_attempt + 0 map_result/unmap + 2 copy/sync_request events","reason":"detail loss 0 (submit_fail=(0) malformed=(0) recursion_missed=(0) size_omitted=(0) duration_omitted=(0) signal_omitted=(0) rejected=(0) write_failed=(0)); channels attempt:(submit_fail=0 malformed=0) lifecycle:(submit_fail=0 malformed=0) copy:(submit_fail=0 malformed=0); lifecycle loss counts are a lower bound","evidence_refs":[]},"aggregate":{"status":"complete_for_scope","loss_count":"0","scope":"counter snapshots (attempt channel) attached [8000000,15000000)","reason":"counter snapshots present (valid cut, identity holds, coverage valid)","evidence_refs":[]},"correlation":{"status":"partial","loss_count":null,"scope":"correlated lifecycle events","reason":"copy_attribution partial (copy without mapping identity)","evidence_refs":["capture:seq=0","capture:seq=1"],"relations":{"mapping_release":{"status":"complete_for_scope","loss_count":"0","scope":"mapping and release pairing","reason":"all mapping and release relationships paired","evidence_refs":[]},"copy_attribution":{"status":"partial","loss_count":null,"scope":"copy attribution","reason":"copy without mapping identity","evidence_refs":["capture:seq=0","capture:seq=1"]},"sync_attribution":{"status":"complete_for_scope","loss_count":"0","scope":"sync attribution","reason":"all sync attribution relationships paired","evidence_refs":[]}}},"terminal":{"status":"partial","loss_count":null,"scope":"capture finalization","reason":"stop partial: quiescence unproven","evidence_refs":[]}},"stop":{"checkpoint_failures":"0","outcome":"partial","reason":"quiescence unproven","budget_ms":"5000","elapsed_ms":"110","admission_closed":true,"quiescence_observed":false,"drained_records":"0","drain_completed":true,"busy_at_drain":false,"counters_valid":true,"open_mappings":"0"},"verdict":{"name":"partial_unknown_loss","loss_ratio_bps":"0","delivered":"2"}}"#;
+    const GOLDEN_SESSION: &str = r#"{"schema_version":"0.7","session_id":"cap-0-7","synthetic":false,"product":{"name":"memveil","version":"memveil-0.1.1"},"recorded_at":"2026-12-25T04:10:00Z","sources":[{"name":"attempt-trace","requested":false,"ran":true},{"name":"mapping-lifecycle","requested":false,"ran":true},{"name":"copy-actual","requested":false,"ran":true}],"environment":{"mode":"unknown","detection":"unverified","evidence":[{"type":"provenance","source":"attach_ns","interpretation":"7000000"},{"type":"provenance","source":"detach_ns","interpretation":"16000000"},{"type":"provenance","source":"drain_closure","interpretation":"proven"},{"type":"provenance","source":"measurement_scope","interpretation":"ordinals below observed at the end cut"},{"type":"provenance","source":"output.fs","interpretation":"btrfs"},{"type":"provenance","source":"attempt-trace.liveness-masking","interpretation":"0"},{"type":"provenance","source":"mapping-lifecycle.liveness-masking","interpretation":"0"},{"type":"provenance","source":"copy-actual.liveness-masking","interpretation":"0"}]},"capture":{"window":{"start_ns":"7000000","end_ns":"127000001","baseline_start_ns":"2000000"},"filters":{},"finalized":true,"requested_duration_ns":"60000000000","end_reason":"signal"},"device_catalog":{"devices":[]},"capabilities":{"attempt-trace":{"status":"partial","reason":"capture ok, 0 attempts persisted; device detail grouped by observed name scope","hooks":["swiotlb:swiotlb_bounced"]},"mapping-lifecycle":{"status":"partial","reason":"capture ok, 0 map_result/unmap events persisted; v2 wire reports opaque mapping generations when observed","hooks":["fexit:swiotlb_tbl_map_single","fentry:swiotlb_map","fexit:swiotlb_map","fentry:__swiotlb_tbl_unmap_single","fentry:swiotlb_release_slots"]},"copy-actual":{"status":"partial","reason":"capture ok, 2 copy events persisted; mapping identity not reported","hooks":["fentry:swiotlb_bounce"]},"copy-actual.sync-requests":{"status":"partial","reason":"capture ok, 0 sync_request events persisted; mapping identity not reported","hooks":["fentry:__swiotlb_sync_single_for_device","fentry:__swiotlb_sync_single_for_cpu"]},"pool-stats":{"status":"unavailable","reason":"No pool source in this capture.","hooks":[]}},"quality":{"detail":{"status":"partial","loss_count":"0","scope":"0 bounce_attempt + 0 map_result/unmap + 2 copy/sync_request events","reason":"detail loss 0 (submit_fail=(0) malformed=(0) recursion_missed=(0) size_omitted=(0) duration_omitted=(0) signal_omitted=(0) rejected=(0) write_failed=(0)); channels attempt:(submit_fail=0 malformed=0) lifecycle:(submit_fail=0 malformed=0) copy:(submit_fail=0 malformed=0); lifecycle loss counts are a lower bound","evidence_refs":[]},"aggregate":{"status":"complete_for_scope","loss_count":"0","scope":"counter snapshots (attempt channel) attached [8000000,15000000)","reason":"counter snapshots present (valid cut, identity holds, coverage valid)","evidence_refs":[]},"correlation":{"status":"partial","loss_count":null,"scope":"correlated lifecycle events","reason":"copy_attribution partial (copy without mapping identity)","evidence_refs":["capture:seq=0","capture:seq=1"],"relations":{"mapping_release":{"status":"complete_for_scope","loss_count":"0","scope":"mapping and release pairing","reason":"all mapping and release relationships paired","evidence_refs":[]},"copy_attribution":{"status":"partial","loss_count":null,"scope":"copy attribution","reason":"copy without mapping identity","evidence_refs":["capture:seq=0","capture:seq=1"]},"sync_attribution":{"status":"complete_for_scope","loss_count":"0","scope":"sync attribution","reason":"all sync attribution relationships paired","evidence_refs":[]}}},"terminal":{"status":"partial","loss_count":null,"scope":"capture finalization","reason":"stop partial: quiescence unproven","evidence_refs":[]}},"stop":{"checkpoint_failures":"0","outcome":"partial","reason":"quiescence unproven","budget_ms":"5000","elapsed_ms":"110","admission_closed":true,"quiescence_observed":false,"drained_records":"0","drain_completed":true,"busy_at_drain":false,"counters_valid":true,"open_mappings":"0"},"verdict":{"name":"partial_unknown_loss","loss_ratio_bps":"0","delivered":"2"}}"#;
     /// Dma mirror: the accounting read on the sibling channel
     /// carries the same deadline — a late read fails the
     /// drain instead of publishing terminal completeness.

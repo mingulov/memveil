@@ -6,13 +6,17 @@
 | [session-v0.7.schema.json](session-v0.7.schema.json) | `session.json`, and `checkpoint.json` of a recording that goes on | 0.7 |
 | [event-v0.7.schema.json](event-v0.7.schema.json) | One line of `events.ndjson` | 0.7 |
 | [report-v0.7.schema.json](report-v0.7.schema.json) | `memveil report --format json` | 0.7 |
-| [doctor-v0.1.1.schema.json](doctor-v0.1.1.schema.json) | `memveil doctor --json` | 0.1.1 |
+| [doctor-v0.7.schema.json](doctor-v0.7.schema.json) | `memveil doctor --format json` | 0.7 |
 
 The recording has one version for its three files, and there is one kind of
 recording: `exposure` and `workload_boundary` in the session and `observations`
 in the report are there when the recording has something for them. No 0.7.x
 changes these formats. [Format compatibility](../docs/format-compatibility.md)
 says which release wrote and reads what.
+
+The schemas of the two outputs, report and doctor, allow fields that they do not
+name, so a reader of the output must do the same. The schemas of a recording
+allow no unknown field.
 
 The files are JSON Schema Draft 2020-12. Each one is complete: a validator needs
 no other file and no network. MemVeil itself needs no schema; its reader has the

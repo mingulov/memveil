@@ -98,7 +98,7 @@ impl std::error::Error for EvidenceError {}
 /// fixture-declared unreadable paths (always empty live).
 /// `asserted_guest_tech` is non-empty only when a fixture author
 /// recorded an out-of-band guest-tech note using the doctor
-/// vocabulary (`snp`, `sev-classic`, `tdx`); live runs never
+/// vocabulary (`sev-snp`, `sev`, `tdx`); live runs never
 /// assert. `asserted_hyperv_topology` is the Hyper-V analogue:
 /// non-empty only when a fixture author recorded the closed
 /// topology value; live runs never assert.

@@ -224,7 +224,7 @@ sudo memveil record --output ./io-capture --duration 10 \
 
 `mapping-lifecycle` (how long a buffer was mapped) and `copy-actual` (what the
 kernel really copied) need kernel functions that the mainline kernel has since
-6.11. Some distributions have them in older kernels too. `--capability all` records
+6.11. Some distributions have them in older kernels too. `--capability io` records
 those of the three that can run and names the others.
 
 Start your workload when `ready` appears. Then read the recording:

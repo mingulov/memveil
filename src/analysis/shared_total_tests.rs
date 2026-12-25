@@ -375,7 +375,7 @@ fn assessment_opens_with_the_total() {
     assert!(text.contains(NOT_COUNTED), "{text}");
     let json = render(&rep, &session, &rows, true);
     assert!(json.contains(NOT_COUNTED), "{json}");
-    assert!(json.contains("\"shared-bytes\":\"270180352\",\"mapped-bytes\":\"4133892096\""));
+    assert!(json.contains("\"shared_bytes\":\"270180352\",\"mapped_bytes\":\"4133892096\""));
 }
 
 #[test]
@@ -660,7 +660,7 @@ fn census_declaration_is_the_closing_sweep() {
         let text = from(&text, " census.direct-map=", ' ');
         let json = from(
             &json,
-            "\"id\":\"census.direct-map\",\"capability\":\"census\",\"declared_status\":\"",
+            "\"source_id\":\"census.direct-map\",\"capability\":\"census\",\"declared_status\":\"",
             '"',
         );
         assert_eq!(text, json);

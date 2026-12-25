@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Capture-wide summaries of validated source metadata. Never include a raw
 //! fact, object identity, address, offset, or arbitrary producer counter.
-use super::json::escape_json as q;
+use super::json::{escape_json as q, json_key};
 use crate::model::{
     exposure::{CHANNELS, Quality},
     report::Report,
@@ -111,7 +111,7 @@ pub(super) fn render(rep: &Report) -> String {
     let samples = rows(rep.exposure.samples.iter().map(|s| {
         let selected: BTreeMap<_, _> = s.counts.iter().filter(|(k,v)| named_counter(&s.source_id,&s.units,k) && !s.is_untracked_peak(k,*v)).map(|(k,v)|(k.as_str(),*v)).collect();
         let omitted = s.counts.len() - selected.len();
-        let counts = selected.into_iter().map(|(k,v)|format!("{}: \"{v}\"", q(k))).collect::<Vec<_>>().join(", ");
+        let counts = selected.into_iter().map(|(k,v)|format!("{}: \"{v}\"", json_key(k))).collect::<Vec<_>>().join(", ");
         format!("{{\"source_id\": {}, \"scope\": {}, \"start_ns\": \"{}\", \"end_ns\": \"{}\", \"units\": {}, \"counts\": {{{counts}}}, \"omitted_counters\": \"{omitted}\", \"visited\": \"{}\", \"returned\": \"{}\", \"bounded\": {}, \"quality\": {}}}", q(&s.source_id),q(&s.scope),s.start_time,s.end_time,q(&s.units),s.visited,s.returned,s.bounded,quality(&s.quality))
     }));
     let mut groups = BTreeMap::new();
@@ -166,9 +166,9 @@ mod tests {
             ..BaselineSample::example()
         });
         let json = render(&rep);
-        assert!(json.contains("\"mmio-extents-measured\": \"0\""));
-        assert!(json.contains("\"mmio-extents-redacted\": \"24\""));
-        assert!(json.contains("\"mmio-extents-unqualified\": \"1\""));
+        assert!(json.contains("\"mmio_extents_measured\": \"0\""));
+        assert!(json.contains("\"mmio_extents_redacted\": \"24\""));
+        assert!(json.contains("\"mmio_extents_unqualified\": \"1\""));
         assert!(!json.contains("dax-extents"));
         assert!(!json.contains("mapping-address-label"));
     }
@@ -187,8 +187,8 @@ mod tests {
             ..BaselineSample::example()
         });
         let json = render(&rep);
-        assert!(json.contains("\"swap-pages-in\": \"0\""));
-        assert!(json.contains("\"swap-pages-out\": \"12\""));
+        assert!(json.contains("\"swap_pages_in\": \"0\""));
+        assert!(json.contains("\"swap_pages_out\": \"12\""));
         assert!(!json.contains("arbitrary-instance-label"));
     }
 
@@ -216,8 +216,9 @@ mod tests {
         let json = render(&rep);
         assert!(json.contains("\"omitted_counters\": \"0\""), "{json}");
         for name in names {
-            assert!(json.contains(&format!("\"{name}\": \"7\"")), "{json}");
-            assert!(schema.contains(&format!("\"{name}\": {{")), "{name}");
+            let key = name.replace('-', "_");
+            assert!(json.contains(&format!("\"{key}\": \"7\"")), "{json}");
+            assert!(schema.contains(&format!("\"{key}\": {{")), "{name}");
         }
     }
 }

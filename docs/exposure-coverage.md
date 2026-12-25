@@ -64,7 +64,7 @@ setting (`gap-intervals`, `gap-ticks` and `gap-{control}-{index}-from/to` in the
 count sample). Network channels, NICs and devices have no source and stay gaps.
 
 On ordinary Linux, `swap-pages-in` and `swap-pages-out` in the
-`egress-controls` observation count kernel-reported pages across adjacent
+`exposure-context` observation count kernel-reported pages across adjacent
 valid reads. A missing read or a counter decrease censors the corresponding
 interval, so these are totals only over the accepted pairs. They describe the
 kernel view, not a process, device, transfer in bytes, or encryption state.
@@ -226,10 +226,11 @@ records themselves. See [format compatibility](format-compatibility.md).
 ## CLI capability selection
 
 `record --capability` names what to collect as comma-separated
-ids from the exposure catalog. Without it, `record` selects
-`attempt-trace`; the sole item `all` records each of the three
+the names of the sources. Without it, `record` selects
+`attempt-trace`; the sole item `io` records each of the three
 ordinary channels that can run, names the others, and never implies an
-exposure channel.
+exposure channel. There is no `all`. Outputs use the same names; a source with
+parts adds the part after a point, as in `dma-paths.totals`.
 Splitting is strict, so a spaced item names nothing, and a
 repeated name is refused. The two groups behave differently:
 

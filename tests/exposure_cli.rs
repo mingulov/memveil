@@ -195,7 +195,7 @@ fn assessment_command_states_the_shared_total() {
     );
     let json = assess(&["--format", "json"]);
     assert!(
-        json.contains("\"shared-bytes\":\"270180352\",\"mapped-bytes\":\"4133892096\""),
+        json.contains("\"shared_bytes\":\"270180352\",\"mapped_bytes\":\"4133892096\""),
         "{json}"
     );
 }

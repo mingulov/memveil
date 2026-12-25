@@ -106,20 +106,20 @@ const FROZEN_FLAGS: [(&str, &[&str]); 6] = [
     ),
     (
         "doctor",
-        &["--capability", "--help", "--json", "--load-check", "-h"],
+        &["--capability", "--format", "--help", "--load-check", "-h"],
     ),
 ];
-const FROZEN_FORMAT_VALUES: [(&str, &[&str]); 3] = [
+const FROZEN_FORMAT_VALUES: [(&str, &[&str]); 4] = [
+    ("doctor", &["text", "json"]),
     ("shared", &["text", "json"]),
     ("report", &["text", "json", "markdown"]),
     ("activity", &["text", "json"]),
 ];
-const FROZEN_NOVALUE_FLAGS: [&str; 10] = [
+const FROZEN_NOVALUE_FLAGS: [&str; 9] = [
     "--assessment",
     "--help",
     "--allow-partial",
     "--full",
-    "--json",
     "--load-check",
     "--strict",
     "-h",

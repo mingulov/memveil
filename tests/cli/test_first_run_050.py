@@ -35,7 +35,7 @@ class FirstRunAcceptance(unittest.TestCase):
         self.assertFalse(doc['capture']['attestation_used'])
         self.assertTrue(doc['questions'])
         self.assertIn('unknown', {q['outcome'] for q in doc['questions']})
-        sources = {r['id']: r for r in doc['source_declarations']}
+        sources = {r['source_id']: r for r in doc['source_declarations']}
         self.assertEqual(sources['dma-paths']['declared_status'], 'available')
         self.assertEqual(sources['object-lifetimes']['declared_status'], 'not-recorded')
         for q in doc['questions']:
@@ -62,12 +62,12 @@ class FirstRunAcceptance(unittest.TestCase):
         key = 'cpu-copy-original-to-bounce'
         for name in ('baseline', 'partial'):
             self.assertEqual(rows[name][key]['outcome'], 'retained-lower-bound')
-            self.assertEqual(rows[name][key]['observations']['retained-copy-bytes'], '4096')
+            self.assertEqual(rows[name][key]['observations']['retained_copy_bytes'], '4096')
         # An incompatible source is descriptive, not an admissible lower bound.
         self.assertNotEqual(rows['mismatch'][key]['outcome'], 'retained-lower-bound')
         # A trace with no independently witnessed path is not a measured zero.
         self.assertEqual(rows['zero'][key]['outcome'], 'unknown')
-        self.assertNotIn('retained-copy-bytes', rows['zero'][key]['observations'])
+        self.assertNotIn('retained_copy_bytes', rows['zero'][key]['observations'])
 
     def test_strict_coverage_exit_is_preserved(self):
         capture = FIXTURES / 'copy-recordings' / 'partial'

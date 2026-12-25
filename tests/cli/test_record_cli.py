@@ -69,7 +69,7 @@ def test_lifecycle_alone_brings_the_attempts(tmp_path):
 
 
 def doctor(*args):
-    done = memveil("doctor", "--json", *args)
+    done = memveil("doctor", "--format", "json", *args)
     assert done.returncode == 3, done.stderr
     doc = json.loads(done.stdout)
     recording.valid("doctor", doc)
@@ -81,7 +81,7 @@ def test_doctor_says_where_it_runs():
     assert (doc["mode"], doc["verdict"]) == ("passive", "unavailable")
     assert doc["kernel"]["release"] == here.release
     assert doc["kernel"]["arch"] == here.machine
-    assert doc["privilege"]["euid"] == os.geteuid()
+    assert doc["privilege"]["euid"] == str(os.geteuid())
     doc["capabilities"][0]["remedy"] = None
     with pytest.raises(ValueError):
         recording.valid("doctor", doc)

@@ -177,7 +177,7 @@ def spdx_of(path):
 
 # One schema for each format: no older one ships.
 SCHEMA_FILES = {
-    "doctor-v0.1.1.schema.json",
+    "doctor-v0.7.schema.json",
     "event-v0.7.schema.json",
     "report-v0.7.schema.json",
     "session-v0.7.schema.json",
