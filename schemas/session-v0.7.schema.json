@@ -1210,6 +1210,7 @@
           "description": "What the recording saw last of the object."
         },
         "state_evidence": {
+          "description": "The records that show it, the newest where there are more than fit, and samples taken around them.",
           "type": "array",
           "maxItems": 4096,
           "items": {

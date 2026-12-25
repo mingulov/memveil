@@ -163,6 +163,9 @@ CODE_PATTERNS = (
     # The reason may hold commas and semicolons inside its strings.
     r'\b(?:refuse_scan_code|live_refuse_code)\('
     r'(?:"(?:[^"\\]|\\.)*"|[^";])*?,\s*"([a-z_-]+)",?\s*\)',
+    # Reason, code, fix; and a whole message in one string.
+    r'\brefuse\(\s*(?:format!\()?"(?:[^"\\]|\\.)*"\)?,\s*"([a-z-]+)"',
+    r'\bcode: ([a-z-]+)\\n',
 )
 # Matches that are never printed as a refusal: an option, a status and a
 # test value.

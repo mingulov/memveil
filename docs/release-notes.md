@@ -227,8 +227,8 @@ The names of metrics, such as `bounce_attempts`, did not change.
   disk behind stdout), and says so. Before, `record` crashed.
 - `report`, `top`, `activity` and `--since` read everything that `record` can write, up
   to 4 GiB. Before, the default was 1 GiB, and `activity` could not go beyond it.
-- `not a memveil capture` is said only when the files are missing. A disk that cannot be
-  read is named as such.
+- A directory is said to be no recording only when the files are missing. A disk that
+  cannot be read is named as such.
 - What a killed start leaves in `/sys/fs/bpf` is removed by the next recording of
   mappings or copies, one minute later at the earliest.
 - `record --device` with `dma-paths`: a DMA call is no longer called `direct` when its

@@ -318,7 +318,10 @@ def main():
     # timestamps, sizes, and results cross the ring.
     read_sites = {
         "attempt.rs": (1, 0, 0),
-        "copy.rs": (0, 4, 0),
+        "copy.rs": (0, 3, 0),
+        # The word of the trampoline that tells one call from another; it stays
+        # in the probes' own table.
+        "fallback.rs": (0, 1, 0),
         "lifecycle.rs": (0, 0, 0),
         # The words above a program's context and the call before the caller
         # they name; both stay in the probe (`direct_caller`).

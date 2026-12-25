@@ -32,6 +32,7 @@ silently evicted, and no refusal corrupts unrelated state.
 | Reader events total | 4 GiB, the most that `record` writes; less with `--max-events-bytes` of `report` and `top` | `events.ndjson too large`, before the first line is read; capture rejected |
 | Reader tracked identities | 4,194,304 | operations plus mappings plus distinct copy/sync references; past budget, `too many tracked identities` and the capture is rejected |
 | Writer tracked identities | 4,194,304 estimate, +2 headroom | `size_limit` latch while the costliest next record (a map plus its mapping) still fits; a finalized capture passes reader admission |
+| Memory of `report` | about 95 MiB for each million records, about 400 MiB for the largest recording | the program ends with `memory allocation of N bytes failed` and exit code 134; the recording is not changed |
 | Reader JSON depth | 64 | parse error; capture rejected |
 | Diagnostics findings | ≤ 8 per report | fixed code set; stateless by construction |
 
