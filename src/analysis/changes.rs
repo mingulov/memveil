@@ -183,6 +183,7 @@ pub(crate) fn fingerprint(session: &Session) -> Fingerprint {
         device_types,
         consoles,
         crash_dump,
+        vmpl: _,
     } = facts.unwrap_or_default();
     Fingerprint {
         platform: Platform {

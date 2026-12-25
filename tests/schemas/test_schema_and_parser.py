@@ -119,6 +119,10 @@ def _made_up(sessions, events):
                     "iommu": "not-set", "kexec_load_disabled": "0"},
         "device_types": ["pci-0200", "virtio-1"], "consoles": ["ttyS0"],
         "crash_dump": "not-armed"}
+    session["environment"]["mode"] = "sev-snp"
+    for source in session["exposure"]["sources"]:
+        source["platform_cell"] = "sev-snp"
+    session["exposure"]["guest_facts"]["vmpl"] = "2"
     device = {"device_id": "d-callers", "name": "0000:00:05.0"}
     session["device_catalog"]["devices"].append(device)
     source = {"name": "bounce-callers", "requested": False, "ran": True}
@@ -135,6 +139,7 @@ def _made_up(sessions, events):
     unread["bounce_callers"]["missed_calls"] = None
     unread["exposure"]["guest_facts"] = dict.fromkeys(
         session["exposure"]["guest_facts"])
+    del unread["exposure"]["guest_facts"]["vmpl"]
     unread["exposure"]["sharing"].update(
         complete=False, reason="table-full", crosscheck="unknown",
         crosscheck_reason="table-full", crosscheck_pages=None)

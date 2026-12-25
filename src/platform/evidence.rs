@@ -1336,6 +1336,14 @@ fn vmpl_signal(reader: &EvidenceReader) -> String {
     }
 }
 
+/// The VMPL that the kernel shows, on a guest that is surely AMD SEV-SNP.
+pub fn vmpl(reader: &EvidenceReader, guest: &GuestInfo) -> Option<u8> {
+    if guest.tech != GuestType::SevSnp || !guest.conflict.is_empty() {
+        return None;
+    }
+    vmpl_signal(reader).strip_prefix("sev-vmpl:")?.parse().ok()
+}
+
 /// True for a `sev-vmpl:<n>` level signal.
 fn vmpl_is_level(sig: &str) -> bool {
     sig.starts_with("sev-vmpl:") && sig.len() == 10

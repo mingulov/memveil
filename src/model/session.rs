@@ -421,6 +421,13 @@ impl Session {
                 "not the guest type of environment.mode",
             ));
         }
+        let facts = self.exposure.guest_facts.as_ref();
+        if facts.is_some_and(|facts| facts.vmpl.is_some()) && self.env_mode != "sev-snp" {
+            return Err(ValidationError::new(
+                "exposure.guest_facts",
+                "only an AMD SEV-SNP guest has a VMPL",
+            ));
+        }
         Ok(())
     }
 }
@@ -3272,6 +3279,22 @@ mod tests {
                 parse(&encode(&s).unwrap()).unwrap();
             } else {
                 assert_eq!(said(&s).0, "exposure.sources.platform_cell");
+            }
+        }
+        for mode in ["sev-snp", "sev", "tdx", "none", "unknown"] {
+            let mut s = whole.clone();
+            s.env_mode = mode.into();
+            for row in &mut s.exposure.sources {
+                row.platform_cell = "hyper-v".into();
+            }
+            s.exposure.guest_facts = Some(GuestFacts {
+                vmpl: Some(2),
+                ..GuestFacts::default()
+            });
+            if mode == "sev-snp" {
+                parse(&encode(&s).unwrap()).unwrap();
+            } else {
+                assert_eq!(said(&s).0, "exposure.guest_facts", "{mode}");
             }
         }
     }

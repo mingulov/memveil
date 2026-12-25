@@ -115,7 +115,12 @@ pub struct GuestFacts {
     pub consoles: Option<Vec<String>>,
     /// [`ARMED`], [`NOT_ARMED`] or empty.
     pub crash_dump: String,
+    /// Privilege level of an AMD SEV-SNP guest; `None` is not known.
+    pub vmpl: Option<u8>,
 }
+
+/// The highest VMPL.
+const MAX_VMPL: u8 = 3;
 
 /// A kernel is loaded that writes the memory out after a crash.
 pub const ARMED: &str = "armed";
@@ -202,6 +207,9 @@ impl GuestFacts {
         }
         if !["", ARMED, NOT_ARMED].contains(&self.crash_dump.as_str()) {
             return Err(bad("unknown state of the crash dump"));
+        }
+        if self.vmpl.is_some_and(|level| level > MAX_VMPL) {
+            return Err(bad("VMPL out of range"));
         }
         Ok(())
     }
@@ -291,6 +299,8 @@ fn parse_keys(
 /// Read and check one section.
 pub(crate) fn parse_guest_facts(scan: &mut Scanner) -> Result<GuestFacts, ValidationError> {
     let mut out = GuestFacts::default();
+    // The only key that can be absent, and is when it is not known.
+    let mut optional = 0;
     let fields = parse_keys(scan, |scan, key| {
         match key {
             "cpu_family" => out.cpu_family = parse_text(scan)?,
@@ -322,11 +332,16 @@ pub(crate) fn parse_guest_facts(scan: &mut Scanner) -> Result<GuestFacts, Valida
             "device_types" => out.device_types = parse_names(scan)?,
             "consoles" => out.consoles = parse_list(scan)?,
             "crash_dump" => out.crash_dump = parse_text(scan)?,
+            "vmpl" => {
+                let level = u8::try_from(parse_u64_field(scan, FIELD)?);
+                out.vmpl = Some(level.map_err(|_| bad("VMPL out of range"))?);
+                optional = 1;
+            }
             _ => return Err(scan.unknown_field(FIELD)),
         }
         Ok(())
     })?;
-    if fields != 8 {
+    if fields != 8 + optional {
         return Err(bad("missing field"));
     }
     out.validate()?;
@@ -350,6 +365,7 @@ impl GuestFacts {
             device_types: text(&["pci-network-0200", "virtio-block"]),
             consoles: Some(text(&["ttyS0"])),
             crash_dump: NOT_ARMED.into(),
+            vmpl: None,
         }
     }
 }
@@ -363,7 +379,7 @@ mod tests {
         GuestFacts::example().validate().expect("allowed");
         GuestFacts::default().validate().expect("nothing was read");
         type Edit = fn(&mut GuestFacts);
-        let edits: [(&str, Edit); 18] = [
+        let edits: [(&str, Edit); 19] = [
             ("another vendor", |f| f.cpu_family = "SomebodyElse-6".into()),
             ("vendor alone", |f| f.cpu_family = "AuthenticAMD".into()),
             ("family with a zero", |f| {
@@ -398,6 +414,7 @@ mod tests {
             ("another state of the dump", |f| {
                 f.crash_dump = "maybe".into()
             }),
+            ("a VMPL that no CPU has", |f| f.vmpl = Some(4)),
         ];
         for (what, edit) in edits {
             let mut facts = GuestFacts::example();
@@ -458,7 +475,18 @@ mod tests {
         assert_eq!(facts.consoles, Some(Vec::new()));
         let unread = parse(&good.replace("[]", "null")).expect("parses");
         assert_eq!(unread.consoles, None);
+        // Not known is a key that is not there.
+        assert_eq!(facts.vmpl, None);
+        let end = r#""crash_dump":null"#;
+        let with = |value: &str| parse(&good.replace(end, &format!("{end},\"vmpl\":{value}")));
+        for (value, level) in [(r#""0""#, 0), (r#""3""#, 3)] {
+            assert_eq!(with(value).expect("parses").vmpl, Some(level));
+        }
+        for value in [r#""4""#, r#""256""#, r#""-1""#, r#""x""#, "2", "null"] {
+            assert!(with(value).is_err(), "{value}");
+        }
         for (from, to) in [
+            (r#""crash_dump":null"#, r#""vmpl":"0""#),
             (r#""options":null,"#, ""),
             (r#""options":null"#, r#""options":null,"serial":"7""#),
             (r#""options":null"#, r#""options":null,"options":null"#),

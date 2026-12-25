@@ -74,6 +74,8 @@ Not released yet.
   without memory encryption the facts about sharing are `known` with the reason
   `no-memory-encryption`; before, they were `unknown` and `--strict` ended with 4. The type
   of the guest is a code, `.facts.guest.values.type`.
+- `memveil shared` names the VMPL of an AMD SEV-SNP guest when the kernel shows it, and the
+  recording keeps it: `.facts.guest.values.vmpl`, null when it is not known.
 - **`memveil shared` has a total on Hyper-V.** In a guest that Hyper-V isolates (VBS, SEV-SNP
   or TDX) it reads the list that the kernel keeps of all memory it opened to the host
   (mainline Linux since 6.18), and says what it is for: the bounce pool, the network

@@ -80,6 +80,11 @@ impl Fact {
         self
     }
 
+    /// One of [`CAN_BE_NULL`]; not known is an empty text here.
+    fn with_known(self, key: &'static str, value: Option<impl ToString>) -> Self {
+        self.with(key, value.map(|n| n.to_string()).unwrap_or_default())
+    }
+
     /// A size under two names, exact.
     fn sized(self, pages: &'static str, bytes: &'static str, n: u128) -> Self {
         self.with(pages, n).with(bytes, n * u128::from(PAGE_BYTES))
@@ -323,6 +328,9 @@ const YES_OR_NO: [&str; 8] = [
     "built-in",
 ];
 
+/// Values that are null in JSON when they are not known.
+const CAN_BE_NULL: [&str; 1] = ["vmpl"];
+
 /// Whether a line that was asked for is unknown.
 pub(crate) fn has_unknown(screen: &Screen) -> bool {
     screen.lines.iter().any(|f| f.status == Status::Unknown)
@@ -394,6 +402,8 @@ fn guest(session: &Session) -> Fact {
         }
         _ => Fact::unknown("guest", "guest-type-not-identified", guest_words(session)),
     };
+    let facts = session.exposure.guest_facts.as_ref();
+    let fact = fact.with_known("vmpl", facts.and_then(|facts| facts.vmpl));
     let fact = match evidence(session, HYPERVISOR_ISOLATION) {
         Some(stated) => fact.with("hypervisor-states", stated),
         None => fact,
@@ -1544,6 +1554,9 @@ fn header(page: &mut Page<'_>) {
         Machine::NoHypervisor | Machine::Ordinary => "Memory shared with a host",
     };
     let mut platform = platform_words(page.machine, guest);
+    if let Some(level) = guest.and_then(|f| f.number("vmpl")) {
+        write!(platform, ", VMPL {level}").unwrap();
+    }
     if let Some(kernel) = get("kernel") {
         write!(platform, ", kernel {kernel}").unwrap();
     }
@@ -2203,6 +2216,7 @@ fn fact_json(fact: &Fact) -> String {
     let value = |(key, value): &(&str, String)| {
         let value = match YES_OR_NO.contains(key) {
             true => value.clone(),
+            false if value.is_empty() && CAN_BE_NULL.contains(key) => "null".to_string(),
             false => escape_json(value),
         };
         format!("{}:{value}", json_key(key))
