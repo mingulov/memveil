@@ -451,7 +451,9 @@ fn read_bounded_local(path: &str, what: &str, cap: usize) -> Result<Vec<u8>, Evi
     // SAFETY: NUL-terminated path and mode; NULL means unopenable.
     let fp = unsafe { libc::fopen(cpath.as_ptr().cast::<libc::c_char>(), c"rb".as_ptr()) };
     if fp.is_null() {
-        return Err(EvidenceError::new(E_IO, format!("{what}: cannot open")));
+        let why = std::io::Error::last_os_error();
+        let why = format!("{what}: cannot open: {why}");
+        return Err(EvidenceError::new(E_IO, why));
     }
     drain_fp(fp, what, cap)
 }
@@ -630,8 +632,10 @@ fn open_contained(root: &str, path: &str, what: &str) -> Result<*mut libc::FILE,
     // SAFETY: fdopen takes the fd on success; on NULL the fd closes here.
     let fp = unsafe { libc::fdopen(fd, c"rb".as_ptr()) };
     if fp.is_null() {
+        let why = std::io::Error::last_os_error();
         close_quiet_local(fd);
-        return Err(EvidenceError::new(E_IO, format!("{what}: cannot open")));
+        let why = format!("{what}: cannot open: {why}");
+        return Err(EvidenceError::new(E_IO, why));
     }
     Ok(fp)
 }

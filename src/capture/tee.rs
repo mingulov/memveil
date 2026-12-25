@@ -400,6 +400,10 @@ impl<S: RefreshSink, A: LiveAnalyzer> TeeWriter<S, A> {
 }
 
 impl<S: RefreshSink, A: LiveAnalyzer> WriterSource for TeeWriter<S, A> {
+    fn verb(&self) -> &'static str {
+        self.inner.verb()
+    }
+
     fn gaps(&mut self, gaps: &[EvidenceItem]) {
         self.inner.gaps(gaps);
         // The refreshes say it as the recording will.

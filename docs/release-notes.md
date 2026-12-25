@@ -41,9 +41,29 @@ Not released yet.
 - **A wrong number is told in one way**, with status 2: `--max-events-bytes takes a number
   from 131072 to 4294967296, not 1`. Before, `record` and `top --output` ended with status
   3 for this option and did not name it. No number can have a sign, also not `--bins`.
-- Messages have no names of types of the program any more, such as
-  `DurationError(message=...)` or `ValidationError(what=..., message=...)`. The lines of
-  `top --output` about what is not recorded begin with `memveil top:`.
+- **All messages have one form**: `memveil VERB: ` begins every line, the reason comes
+  first, then `code:` and `fix:` on lines of their own. Names of types of the program,
+  such as `DurationError(message=...)`, are gone. The lines of `top --output` begin with
+  `memveil top:`.
+- **When the kernel refuses a probe, the message says which one and why**: the source, the
+  kernel function and the kernel's error, for example `dma-paths: the kernel refused to
+  attach to dma_map_page_attrs: Invalid argument (os error 22)`. New code `attach-failed`.
+  Before, it could be `dma attach failed` and nothing more.
+- Paths in messages are whole. Before, a filter cut them, also in the advice: `mount -t
+  tracefs nodev tracing` could not work.
+- The codes `lifetimes_runtime_technology_not_bound` and
+  `lifetimes_peer_topology_not_bound` are now `guest-not-supported` and
+  `guest-signs-conflict`: all codes have hyphens.
+- `record` ends with `saved in DIR; read it with: memveil report DIR` on stderr, and names
+  each source that ran and saw nothing or could read nothing. Its lines on stdout did not
+  change. When records came too late to be stored, it says so.
+- A report says of a source that recorded nothing that it `ran and saw nothing`. Before, it
+  said that the source was not in the recording.
+- A wrong duration or choice is answered with what is right: `--duration: 1x is no
+  duration; write 10, 10s, 2m or 1h`, `--format takes one of text, json, not yaml`.
+- `memveil -V` prints the version, and `memveil help WORD` ends with status 2 when there is
+  no such command.
+- `activity` and `doctor` say when standard output cannot be written.
 
 For scripts that read the output of 0.6.1:
 

@@ -358,7 +358,7 @@ impl<'a> Scanner<'a> {
             return Err(ValidationError::scan(
                 self.pos - 1,
                 what,
-                format!("expected byte {want}"),
+                format!("expected {}", char::from(want)),
             ));
         }
         Ok(())
@@ -563,7 +563,7 @@ pub(crate) fn parse_nullable_u64(
     what: &str,
 ) -> Result<MaybeU64, ValidationError> {
     let token = parse_nullable_string(scan, what)?;
-    parse_maybe_u64(token.as_deref())
+    parse_maybe_u64(token.as_deref(), what)
 }
 
 /// Parse a JSON integer or null at the cursor.
@@ -747,7 +747,7 @@ mod tests {
         );
         assert_eq!(
             err_of(scan(r#""\uD800x""#).parse_string("c").map(|_| ())),
-            ("c".to_string(), "expected byte 92".to_string())
+            ("c".to_string(), "expected \\".to_string())
         );
         assert_eq!(
             err_of(scan(r#""\uD800\u0041""#).parse_string("c").map(|_| ())),
@@ -851,7 +851,7 @@ mod tests {
         s.end_object("o").unwrap();
         assert_eq!(
             err_of(scan(r#"{"a" 1}"#).parse_string("o").map(|_| ())),
-            ("o".to_string(), "expected byte 34".to_string())
+            ("o".to_string(), "expected \"".to_string())
         );
     }
 
@@ -906,7 +906,7 @@ mod tests {
         assert!(out.has);
         assert_eq!(out.value, 42);
         let err = parse_nullable_u64(&mut scan(r#""01""#), "c").unwrap_err();
-        assert_eq!(err.what, "u64");
+        assert_eq!(err.what, "c");
         let out = parse_nullable_int(&mut scan("null"), "c").unwrap();
         assert!(!out.has);
         let out = parse_nullable_int(&mut scan("5"), "c").unwrap();
@@ -939,7 +939,7 @@ mod tests {
         );
         assert_eq!(
             err_of(parse_u64_field(&mut scan("42"), "f").map(|_| ())),
-            ("f".to_string(), "expected byte 34".to_string())
+            ("f".to_string(), "expected \"".to_string())
         );
         assert_eq!(parse_u64_field(&mut scan(r#""42""#), "f").unwrap(), 42);
     }
@@ -1046,6 +1046,6 @@ mod tests {
         s.begin_object("c").unwrap();
         let err = s.parse_string("c").unwrap_err();
         assert_eq!(err.what, "c");
-        assert_eq!(err.to_string(), "expected byte 34 at byte 1");
+        assert_eq!(err.to_string(), "expected \" at byte 1");
     }
 }

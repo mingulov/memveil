@@ -1,12 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The one parser of the options of all verbs, and the table that it reads.
 
-use super::report::{
-    CliError, EXIT_INTERNAL, EXIT_INVALID, EXIT_OK, sanitize_diagnostic, write_stderr,
-    write_stderr_trusted,
-};
+use super::report::{CliError, EXIT_INTERNAL, EXIT_INVALID, EXIT_OK, stdout_failed};
 use crate::model::validate::parse_u64;
 use crate::platform::stdout::write_stdout;
+use crate::say;
 use std::ffi::{OsStr, OsString};
 use std::fmt::Write as _;
 use std::ops::RangeInclusive;
@@ -234,11 +232,16 @@ pub(crate) fn parse<'a>(verb: &Verb, args: &'a [OsString]) -> Result<Found<'a>, 
                 value.ok_or_else(|| misuse(format!("{name} needs a value")))?
             }
         };
-        if matches!(opt.takes, Takes::Text(_)) && value.to_str().is_none() {
-            return Err(not_text(name));
-        }
         if !opt.many && out.options.iter().any(|(found, _)| *found == name) {
             return Err(misuse(format!("{name} can be given only once")));
+        }
+        if let Takes::Text(what) = opt.takes {
+            let text = value.to_str().ok_or_else(|| not_text(name))?;
+            // `a|b` in the table: one of these.
+            if what.contains('|') && !what.split('|').any(|one| one == text) {
+                let these = what.replace('|', ", ");
+                return Err(misuse(format!("{name} takes one of {these}, not {text}")));
+            }
         }
         out.options.push((name, value));
     }
@@ -251,17 +254,11 @@ pub(crate) fn parse<'a>(verb: &Verb, args: &'a [OsString]) -> Result<Found<'a>, 
 
 /// Print a refused command line; return the exit code.
 fn refused(verb: &str, misuse: &Misuse) -> i64 {
-    let message = sanitize_diagnostic(&misuse.message);
-    let mut said = write_stderr(&format!("memveil {verb}: {message}\n"));
-    if misuse.hint {
-        let hint = format!("try 'memveil {verb} --help'\n");
-        said = said.and_then(|()| write_stderr_trusted(&hint));
+    let code = say::refuse(verb, misuse.message.as_str(), EXIT_INVALID);
+    if misuse.hint && !say::print(&format!("try 'memveil {verb} --help'\n")) {
+        return EXIT_INTERNAL;
     }
-    if said.is_ok() {
-        EXIT_INVALID
-    } else {
-        EXIT_INTERNAL
-    }
+    code
 }
 
 /// Print the help when it is asked for, else read the words with `parse`.
@@ -276,8 +273,7 @@ pub(crate) fn read<T>(
         if write_stdout(&verb.help()).is_ok() {
             return Err(EXIT_OK);
         }
-        let _ = write_stderr(&format!("memveil {}: cannot write stdout\n", verb.name));
-        return Err(EXIT_INTERNAL);
+        return Err(stdout_failed(verb.name));
     }
     parse(args).map_err(|misuse| refused(verb.name, &misuse))
 }
@@ -333,6 +329,24 @@ mod tests {
         assert!(!found.has("--go"));
         assert_eq!(found.dir.as_bytes(), b"d\xff");
         assert_eq!(found.other_than(&["--at"]), Some("--in"));
+    }
+
+    #[test]
+    fn a_choice_is_one_of_the_words_of_the_table() {
+        const FORMAT: &[Opt] = &[text("--format", "text|json", "text is the default")];
+        let verb = Verb {
+            options: FORMAT,
+            ..PLAIN
+        };
+        let found = os(&[b"--format", b"json"]);
+        assert_eq!(
+            parse(&verb, &found).unwrap().texts("--format").unwrap(),
+            ["json"]
+        );
+        for bad in ["yaml", "JSON", "text|json", "a\nb"] {
+            let said = message(&verb, &[b"--format", bad.as_bytes()]);
+            assert_eq!(said, format!("--format takes one of text, json, not {bad}"));
+        }
     }
 
     #[test]

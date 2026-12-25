@@ -37,20 +37,18 @@ use crate::analysis::diagnostics::diagnose_report;
 use crate::analysis::engine::Analyzer;
 use crate::capture::reader::{
     CaptureReader, DEFAULT_MAX_EVENTS_BYTES, DEFAULT_MAX_LINE_BYTES, DEFAULT_MAX_SESSION_BYTES,
-    ReaderLimits, read_capture, read_capture_os, read_remedy,
+    ReaderLimits, read_capture, read_capture_os,
 };
 use crate::capture::run::{
-    RecordOptions, check_device_selection, parse_requested_caps, repair_warning_for,
-    run_collector_with,
+    RecordOptions, check_device_selection, hand_over, parse_requested_caps, run_collector_with,
 };
 use crate::capture::tee::{LiveAnalyzer, RefreshSink, TeeWriter};
 use crate::cli::durations::parse_duration_ns_with_millis;
 use crate::cli::options::{self, Misuse, Opt, Verb, Words, flag, misuse, text};
-use crate::cli::record::recording;
+use crate::cli::record::{nothing_from, recording, saved_in};
 use crate::cli::report::{
     CliError, EXIT_ERROR, EXIT_INTERNAL, EXIT_INVALID, EXIT_OK, EXIT_REFUSAL, MAX_RENDERED_BYTES,
-    check_rendered_size, exit_for_report, refusal_stderr_lines, sanitize_diagnostic, set_limit,
-    write_capture_location, write_stderr, write_stderr_trusted,
+    check_rendered_size, exit_for_report, read_failed, set_limit, stdout_failed,
 };
 use crate::model::event::Event;
 use crate::model::exposure::CAP_MAPPING_LIFECYCLE;
@@ -61,8 +59,8 @@ use crate::platform::clock::MonoClock;
 use crate::platform::signal::{LiveSignalSource, SignalOut};
 use crate::platform::stdout::write_stdout;
 use crate::render::filter::device_filter_resolves;
-use crate::render::render::render;
-use crate::render::text::render_compact;
+use crate::render::text::{escape_text, render_compact, render_text};
+use crate::say::{Refusal, note, refuse};
 use std::ffi::OsString;
 
 mod compare_at;
@@ -556,35 +554,8 @@ pub(crate) fn parse_top_args(args: &[OsString]) -> Result<TopOptions, Misuse> {
     Ok(opts)
 }
 
-fn top_failed(prefix: &str, detail: &str) -> i64 {
-    let line = format!("{prefix}{}\n", sanitize_diagnostic(detail));
-    match write_stderr(&line) {
-        Ok(()) => EXIT_INVALID,
-        Err(_) => EXIT_INTERNAL,
-    }
-}
-
-/// Read failure with a remedy line when one applies.
-///
-/// Open failures with a fixed cause print cause plus fix; every
-/// other read failure keeps today's single scrubbed line.
-fn top_read_failed(detail: &str) -> i64 {
-    match read_remedy(detail) {
-        Some(fix) => {
-            // Fixed literals, no caller bytes: both lines keep
-            // their prose (including the expected-files slash).
-            let cause = format!("memveil top: cannot read capture: {detail}\n");
-            let remedy = format!("memveil top: fix: {fix}\n");
-            match write_stderr_trusted(&cause) {
-                Ok(()) => match write_stderr_trusted(&remedy) {
-                    Ok(()) => EXIT_INVALID,
-                    Err(_) => EXIT_INTERNAL,
-                },
-                Err(_) => EXIT_INTERNAL,
-            }
-        }
-        None => top_failed("memveil top: cannot read capture: ", detail),
-    }
+fn failed(why: impl Into<Refusal>) -> i64 {
+    refuse("top", why, EXIT_INVALID)
 }
 
 /// Reducer surface behind top's replay loops.
@@ -630,7 +601,7 @@ pub fn filter_header_suffix(filt: &str) -> String {
     if filt.is_empty() {
         return String::new();
     }
-    format!(" [device: {}]", sanitize_diagnostic(filt))
+    format!(" [device: {}]", escape_text(filt))
 }
 
 /// Warn-once latch for one top run's device selection.
@@ -664,18 +635,20 @@ impl FilterWatch {
     /// Empty without a filter, once the filter resolves, or once the
     /// run already warned. The warning is a stderr diagnostic, so it
     /// never fails the run.
-    pub fn warn_for(&mut self, rep: &Report) -> String {
-        if self.warned || self.filt.is_empty() {
-            return String::new();
-        }
-        if device_filter_resolves(rep, &self.filt) {
-            return String::new();
+    pub fn warn_for(&mut self, rep: &Report) -> Option<String> {
+        if self.warned || self.filt.is_empty() || device_filter_resolves(rep, &self.filt) {
+            return None;
         }
         self.warned = true;
-        format!(
-            "memveil top: --device '{}' matches no known device\n",
-            sanitize_diagnostic(&self.filt)
-        )
+        let filt = &self.filt;
+        Some(format!("--device '{filt}' matches no known device"))
+    }
+
+    /// Say that line.
+    fn warn(&mut self, rep: &Report) {
+        if let Some(line) = self.warn_for(rep) {
+            note("top", &line);
+        }
     }
 }
 
@@ -722,12 +695,12 @@ fn print_block(
     head += &filter_header_suffix(filt);
     head.push('\n');
     if write_stdout(&head).is_err() || write_stdout(text).is_err() {
-        let _ = write_stderr("memveil top: cannot write stdout\n");
+        stdout_failed("top");
         return Err(());
     }
     let raw = text.as_bytes();
     if (raw.is_empty() || raw[raw.len() - 1] != 0x0a) && write_stdout("\n").is_err() {
-        let _ = write_stderr("memveil top: cannot write stdout\n");
+        stdout_failed("top");
         return Err(());
     }
     Ok(())
@@ -743,18 +716,19 @@ fn diagnose_block(rep: &mut Report, has_long_lived_after: bool, long_lived_after
 /// Compact headlines are global-only; a device filter still names
 /// itself in the header and warns once, and the final full block
 /// honors it.
-fn render_block(rep: &Report, compact: bool, filt: &str) -> Result<String, ()> {
+fn render_block(rep: &Report, compact: bool, filt: &str) -> String {
     if compact {
-        return Ok(render_compact(rep));
+        render_compact(rep)
+    } else {
+        render_text(rep, filt)
     }
-    render(rep, "text", filt).map_err(|_| ())
 }
 
 /// Diagnose, render, and print one refresh block.
 ///
 /// Shared by replay refreshes and the live sink: one policy for every
 /// printed block. Returns the exit code: 0 printed, 2 oversized.
-/// Render and stdout failures return Err.
+/// Only a failed stdout is an Err.
 #[allow(clippy::too_many_arguments)]
 fn emit_report(
     rep: &mut Report,
@@ -768,9 +742,9 @@ fn emit_report(
     milliseconds: bool,
 ) -> Result<i64, ()> {
     diagnose_block(rep, has_long_lived_after, long_lived_after_ns);
-    let text = render_block(rep, compact, filt)?;
+    let text = render_block(rep, compact, filt);
     if check_rendered_size(&text, MAX_RENDERED_BYTES).is_err() {
-        return Ok(top_failed("memveil top: ", "report exceeds size limit"));
+        return Ok(failed("report exceeds size limit"));
     }
     print_block(&text, seq, horizon_ns, start_ns, filt, milliseconds)?;
     Ok(0)
@@ -795,10 +769,7 @@ fn snapshot_block<A: TopReducer>(
     };
     apply_integrity(&mut rep, false, 0, 0);
     rep.integrity_context = "replay prefix (file order)".to_string();
-    let line = watch.warn_for(&rep);
-    if !line.is_empty() {
-        let _ = write_stderr(&line);
-    }
+    watch.warn(&rep);
     match emit_report(
         &mut rep,
         &watch.filt,
@@ -849,10 +820,7 @@ impl RefreshSink for StdoutSink {
         apply_integrity(&mut rep, false, 0, 0);
         rep.integrity_context = "live stream".to_string();
         self.seq += 1;
-        let line = self.watch.warn_for(&rep);
-        if !line.is_empty() {
-            let _ = write_stderr(&line);
-        }
+        self.watch.warn(&rep);
         let start_ns = rep.window_start_ns;
         match emit_report(
             &mut rep,
@@ -986,7 +954,7 @@ fn finish_live(dir: &str, opts: &TopOptions, shown: usize, capture_exit: i64) ->
         },
     ) {
         Ok(reader) => reader,
-        Err(e) => return top_read_failed(&e.message),
+        Err(e) => return read_failed("top", e),
     };
     let mut analyzer = Analyzer::new(reader.session.clone());
     let mut watch = FilterWatch::new(opts);
@@ -1004,7 +972,6 @@ fn finish_live(dir: &str, opts: &TopOptions, shown: usize, capture_exit: i64) ->
         shown as i64,
         &mut watch,
         capture_exit,
-        dir,
     )
 }
 
@@ -1021,29 +988,17 @@ pub fn run_top_live(opts: &TopOptions) -> i64 {
     let mut writer =
         TeeWriter::<StdoutSink, TopLiveAnalyzer>::new(template, opts.interval_ns, sink);
     let result = run_collector_with("", opts.live.clone(), &mut writer);
-    if result.outcome == "finalized" || result.outcome == "error" {
-        // A published capture lands root-owned under sudo; hand it to
-        // the invoking user. Warn-only: the capture stands whatever
-        // ownership repair does.
-        let repair_line = repair_warning_for(&opts.live.output, &writer);
-        if !repair_line.is_empty() {
-            let _ = write_stderr(&repair_line);
+    if matches!(result.outcome.as_str(), "finalized" | "error") {
+        hand_over(&opts.live.output, &writer);
+        note("top", &saved_in(&opts.live.output));
+        for line in nothing_from(&result.empty) {
+            note("top", &line);
         }
     }
+    if !result.diagnostic.is_empty() {
+        refuse("top", result.why(), result.exit_code);
+    }
     if result.exit_code == EXIT_ERROR || result.exit_code == EXIT_REFUSAL {
-        let mut lines = refusal_stderr_lines("top", &result.diagnostic, &result.code, &result.fix);
-        if !result.works.is_empty() {
-            lines.push(format!("memveil top: {}\n", result.works));
-        }
-        // lines[0] is the diagnostic; only it can embed caller
-        // paths, so only it honors the scrub flag.
-        for (i, line) in lines.iter().enumerate() {
-            if result.trusted || i > 0 {
-                let _ = write_stderr_trusted(line);
-            } else {
-                let _ = write_stderr(line);
-            }
-        }
         return result.exit_code;
     }
     finish_live(
@@ -1074,7 +1029,7 @@ pub(crate) fn run_top(args: &[OsString]) -> i64 {
     };
     match read_capture_os(&opts.dir, opts.allow_partial, limits) {
         Ok(mut reader) => run_replay(&mut reader, &opts),
-        Err(e) => top_read_failed(&e.message),
+        Err(e) => read_failed("top", e),
     }
 }
 
@@ -1086,11 +1041,8 @@ fn run_replay(reader: &mut CaptureReader, opts: &TopOptions) -> i64 {
     let mut signal = LiveSignalSource::new();
     let armed = signal.setup();
     if !armed.ok {
-        let _ = write_stderr(&format!(
-            "memveil top: cannot arm signals: {}\n",
-            sanitize_diagnostic(&armed.message)
-        ));
-        return EXIT_INTERNAL;
+        let why = Refusal::from(armed.message).after("cannot arm signals: ");
+        return refuse("top", why, EXIT_INTERNAL);
     }
     let mut analyzer = Analyzer::with_lifetime_threshold(
         reader.session.clone(),
@@ -1178,11 +1130,8 @@ fn wait_interval(clock: &mut MonoClock, signal: &mut LiveSignalSource, total_ms:
 
 /// Report a signal-check failure; always exits internal.
 fn signal_failed(message: &str) -> i64 {
-    let _ = write_stderr(&format!(
-        "memveil top: signal check failed: {}\n",
-        sanitize_diagnostic(message)
-    ));
-    EXIT_INTERNAL
+    let why = Refusal::from(message).after("signal check failed: ");
+    refuse("top", why, EXIT_INTERNAL)
 }
 
 /// Stream events, refreshing at each boundary, then finish.
@@ -1200,14 +1149,14 @@ fn drain<A: TopReducer>(
     loop {
         let more = match reader.has_more() {
             Ok(more) => more,
-            Err(e) => return top_read_failed(&e.message),
+            Err(e) => return read_failed("top", e),
         };
         if !more {
             break;
         }
         let ev = match reader.next_event() {
             Ok(ev) => ev,
-            Err(e) => return top_read_failed(&e.message),
+            Err(e) => return read_failed("top", e),
         };
         let ts = ev.ts_ns;
         // Every boundary the event crosses renders BEFORE the event is
@@ -1255,10 +1204,10 @@ fn drain<A: TopReducer>(
             stopped = wait.state != "none";
         }
         if let Err(message) = analyzer.consume(&ev) {
-            return top_failed("memveil top: cannot reduce capture: ", &message);
+            return failed(Refusal::from(message).after("cannot reduce capture: "));
         }
         if stopped {
-            return finish_after_signal(reader, analyzer, opts, seq, watch, -1, "");
+            return finish_after_signal(reader, analyzer, opts, seq, watch, -1);
         }
         if let Some(outcome) = poll_signal(reader, analyzer, opts, signal, seq, watch) {
             return outcome;
@@ -1267,7 +1216,7 @@ fn drain<A: TopReducer>(
     seq += 1;
     let mut rep = match analyzer.finish(reader.session.window_end_ns, false) {
         Ok(rep) => rep,
-        Err(message) => return top_failed("memveil top: ", &message),
+        Err(message) => return failed(message),
     };
     apply_integrity(
         &mut rep,
@@ -1283,10 +1232,7 @@ fn drain<A: TopReducer>(
             reader.unverified_bytes,
         );
     }
-    let line = watch.warn_for(&rep);
-    if !line.is_empty() {
-        let _ = write_stderr(&line);
-    }
+    watch.warn(&rep);
     diagnose_block(
         &mut rep,
         opts.has_long_lived_after,
@@ -1294,15 +1240,9 @@ fn drain<A: TopReducer>(
     );
     // The final block is always the full report, whatever the
     // refreshes printed.
-    let text = match render_block(&rep, false, &watch.filt) {
-        Ok(text) => text,
-        Err(_) => {
-            let _ = write_stderr("memveil top: internal error: cannot render report\n");
-            return EXIT_INTERNAL;
-        }
-    };
+    let text = render_text(&rep, &watch.filt);
     if check_rendered_size(&text, MAX_RENDERED_BYTES).is_err() {
-        return top_failed("memveil top: ", "report exceeds size limit");
+        return failed("report exceeds size limit");
     }
     if print_block(
         &text,
@@ -1338,9 +1278,7 @@ fn poll_signal<A: TopReducer>(
     if got.state == "error" {
         return Some(signal_failed(&got.message));
     }
-    Some(finish_after_signal(
-        reader, analyzer, opts, seq, watch, -1, "",
-    ))
+    Some(finish_after_signal(reader, analyzer, opts, seq, watch, -1))
 }
 
 /// Drain the rest quietly, print the final summary and code.
@@ -1351,27 +1289,26 @@ fn finish_after_signal<A: TopReducer>(
     seq: i64,
     watch: &mut FilterWatch,
     capture_exit: i64,
-    retained_path: &str,
 ) -> i64 {
     loop {
         let more = match reader.has_more() {
             Ok(more) => more,
-            Err(e) => return top_read_failed(&e.message),
+            Err(e) => return read_failed("top", e),
         };
         if !more {
             break;
         }
         let ev = match reader.next_event() {
             Ok(ev) => ev,
-            Err(e) => return top_read_failed(&e.message),
+            Err(e) => return read_failed("top", e),
         };
         if let Err(message) = analyzer.consume(&ev) {
-            return top_failed("memveil top: cannot reduce capture: ", &message);
+            return failed(Refusal::from(message).after("cannot reduce capture: "));
         }
     }
     let mut rep = match analyzer.finish(reader.session.window_end_ns, false) {
         Ok(rep) => rep,
-        Err(message) => return top_failed("memveil top: ", &message),
+        Err(message) => return failed(message),
     };
     apply_integrity(
         &mut rep,
@@ -1387,10 +1324,7 @@ fn finish_after_signal<A: TopReducer>(
             reader.unverified_bytes,
         );
     }
-    let line = watch.warn_for(&rep);
-    if !line.is_empty() {
-        let _ = write_stderr(&line);
-    }
+    watch.warn(&rep);
     diagnose_block(
         &mut rep,
         opts.has_long_lived_after,
@@ -1398,13 +1332,7 @@ fn finish_after_signal<A: TopReducer>(
     );
     // The final block is always the full report, whatever the
     // refreshes printed.
-    let text = match render_block(&rep, false, &watch.filt) {
-        Ok(text) => text,
-        Err(_) => {
-            let _ = write_stderr("memveil top: internal error: cannot render report\n");
-            return EXIT_INTERNAL;
-        }
-    };
+    let text = render_text(&rep, &watch.filt);
     if print_block(
         &text,
         seq + 1,
@@ -1416,7 +1344,6 @@ fn finish_after_signal<A: TopReducer>(
     .is_err()
     {
         if capture_exit >= 0 {
-            let _ = write_capture_location(retained_path);
             return capture_exit;
         }
         return EXIT_INTERNAL;
@@ -1690,7 +1617,10 @@ mod tests {
         // one duration grammar, so the error matches report/top.
         let err = parse_top_args(&args(&["--output", "out", "--duration", "nope"]))
             .expect_err("bad live duration rejects");
-        assert_eq!(err.message, "--duration: bad duration: nope");
+        assert_eq!(
+            err.message,
+            "--duration: nope is no duration; write 10, 10s, 2m or 1h"
+        );
         // --strict flows into the live record options.
         let opts = parse_top_args(&args(&["--output", "out", "--strict"])).expect("parses");
         assert!(opts.strict);
@@ -1734,16 +1664,6 @@ mod tests {
         assert_eq!(elapsed_label(200, 100), "+0.0s");
         assert_eq!(elapsed_label(100, 200), "+0.0s");
         assert_eq!(elapsed_label(u64::MAX, 0), "+18446744073.7s");
-    }
-
-    #[test]
-    fn top_verb_usage_survives_trusted_writer_byte_exact() {
-        // The raw live arm prints usage to stderr through the
-        // trusted writer, which must preserve it byte for byte, so
-        // that usage error equals `top --help` stdout.
-        use crate::cli::report::neutralize_controls;
-        let text = VERB.help();
-        assert_eq!(neutralize_controls(&text), text);
     }
 
     #[test]
@@ -1893,7 +1813,7 @@ mod tests {
         apply_integrity(&mut oracle, false, 0, 0);
         oracle.integrity_context = "live stream".to_string();
         diagnose_block(&mut oracle, false, 0);
-        let text = render(&oracle, "text", filt).expect("render");
+        let text = render(&oracle, "text", filt);
         let mut head = format!(
             "--- refresh {seq} @ {} ns ({}) ---",
             format_u64(horizon),
@@ -2199,7 +2119,7 @@ mod tests {
 
     #[test]
     fn live_refresh_header_lines() {
-        let text = render(&live_prefix_report(), "text", "").expect("render");
+        let text = render(&live_prefix_report(), "text", "");
         for want in [
             "(live, engine ",
             "window: [100,200)",
@@ -2211,7 +2131,7 @@ mod tests {
         ] {
             assert!(text.contains(want), "missing {want}");
         }
-        let md = render(&live_prefix_report(), "markdown", "").expect("render");
+        let md = render(&live_prefix_report(), "markdown", "");
         for want in [
             "- synthetic: no",
             "- window: [100,200)",
@@ -2828,17 +2748,17 @@ mod tests {
             ..TopOptions::default()
         };
         let mut w0 = FilterWatch::new(&opts);
-        assert_eq!(w0.warn_for(&rep), "");
+        assert_eq!(w0.warn_for(&rep), None);
         opts.device = "disk9".to_string();
         let mut w1 = FilterWatch::new(&opts);
-        assert_eq!(w1.warn_for(&rep), "");
+        assert_eq!(w1.warn_for(&rep), None);
         opts.device = "nope".to_string();
         let mut w2 = FilterWatch::new(&opts);
         assert_eq!(
             w2.warn_for(&rep),
-            "memveil top: --device 'nope' matches no known device\n"
+            Some("--device 'nope' matches no known device".to_string())
         );
-        assert_eq!(w2.warn_for(&rep), "");
+        assert_eq!(w2.warn_for(&rep), None);
     }
 
     #[test]
@@ -2854,7 +2774,7 @@ mod tests {
             ..TopOptions::default()
         };
         let mut watch = FilterWatch::new(&opts);
-        assert_eq!(watch.warn_for(&rep), "");
+        assert_eq!(watch.warn_for(&rep), None);
     }
 
     #[test]
@@ -3014,7 +2934,7 @@ mod tests {
             let mut watch = FilterWatch::new(&opts);
             let saved_out = redirect_fd(1, &out);
             let saved_err = redirect_fd(2, &err_path);
-            let rc = finish_after_signal(&mut reader, &mut stub, &opts, 0, &mut watch, -1, "");
+            let rc = finish_after_signal(&mut reader, &mut stub, &opts, 0, &mut watch, -1);
             restore_fd(1, saved_out);
             restore_fd(2, saved_err);
             assert_eq!(rc, crate::cli::report::EXIT_INVALID);

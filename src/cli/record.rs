@@ -20,19 +20,17 @@
 //! argv); 1 = error or unfinalizable. Only a broken standard
 //! error escapes as a failure.
 
+use crate::capture::collector::Empty;
 use crate::capture::live::LiveWriter;
 use crate::capture::run::{
-    RecordOptions, check_device_selection, parse_requested_caps, repair_warning_for,
-    run_collector_with,
+    RecordOptions, check_device_selection, hand_over, parse_requested_caps, run_collector_with,
 };
 use crate::capture::writer::{MAX_EVENTS_BUDGET, MIN_EVENTS_BUDGET};
 use crate::cli::durations::parse_duration_s;
 use crate::cli::options::{self, Found, Misuse, Verb, Words, flag, misuse, text};
-use crate::cli::report::{
-    CliError, EXIT_ERROR, EXIT_REFUSAL, final_capture_summary, invalid_capability_message,
-    refusal_stderr_lines, write_stderr, write_stderr_trusted,
-};
+use crate::cli::report::{CliError, invalid_capability_message, stdout_failed};
 use crate::platform::stdout::write_stdout;
+use crate::say::{note, refuse as end_with};
 use std::ffi::OsString;
 
 /// The options of the record verb.
@@ -203,47 +201,52 @@ pub fn run_record_with(root: &str, opts: RecordOptions) -> i64 {
     let mut writer = LiveWriter::new();
     let output = opts.output.clone();
     let result = run_collector_with(root, opts, &mut writer);
-    if result.outcome == "finalized" || result.outcome == "error" {
-        // A published capture lands root-owned under sudo;
-        // hand it to the invoking user. Warn-only: the
-        // capture stands whatever ownership repair does.
-        let repair_line = repair_warning_for(&output, &writer);
-        if !repair_line.is_empty() {
-            let _ = write_stderr(&repair_line);
-        }
+    // Both outcomes have a whole recording.
+    let saved = matches!(result.outcome.as_str(), "finalized" | "error");
+    if saved {
+        hand_over(&output, &writer);
     }
-    if result.exit_code == EXIT_ERROR || result.exit_code == EXIT_REFUSAL {
-        let mut lines =
-            refusal_stderr_lines("record", &result.diagnostic, &result.code, &result.fix);
-        if !result.works.is_empty() {
-            lines.push(format!("memveil record: {}\n", result.works));
-        }
-        // lines[0] is the diagnostic; only it can embed
-        // caller paths, so only it honors the scrub flag.
-        for (i, line) in lines.iter().enumerate() {
-            if result.trusted || i > 0 {
-                let _ = write_stderr_trusted(line);
-            } else {
-                let _ = write_stderr(line);
-            }
+    if !result.diagnostic.is_empty() {
+        end_with("record", result.why(), result.exit_code);
+    }
+    if saved {
+        note("record", &saved_in(&output));
+        for line in nothing_from(&result.empty) {
+            note("record", &line);
         }
     }
     if result.end_reason.is_empty() {
         return result.exit_code;
     }
     let done = record_done_line(&result.end_reason, &result.outcome, result.exit_code);
-    // Both outcomes have durably published the final session.
-    if result.outcome == "finalized" || result.outcome == "error" {
-        return final_capture_summary(&format!("{done}\n"), &output, result.exit_code);
+    if write_stdout(&format!("{done}\n")).is_err() {
+        let lost = stdout_failed("record");
+        return if saved { result.exit_code } else { lost };
     }
-    match write_stdout(&format!("{done}\n")) {
-        Ok(()) => result.exit_code,
-        Err(_) => {
-            let _ = write_stderr("memveil record: cannot write stdout\n");
-            EXIT_ERROR
-        }
-    }
+    result.exit_code
 }
+
+/// A line for each source that gave nothing.
+pub(crate) fn nothing_from(empty: &[Empty]) -> impl Iterator<Item = String> {
+    // SAFETY: no arguments, cannot fail.
+    let root = unsafe { libc::geteuid() } == 0;
+    empty.iter().map(move |Empty { source, denied }| {
+        let why = match denied {
+            false => "ran and saw nothing",
+            true if root => "could read nothing: access denied",
+            true => "could read nothing: it needs root",
+        };
+        format!("{source} {why}")
+    })
+}
+
+/// Where a recording is, and how to read it.
+pub(crate) fn saved_in(output: &str) -> String {
+    format!("{SAVED_IN}{output}; read it with: memveil report {output}")
+}
+
+/// How that line begins.
+pub(crate) const SAVED_IN: &str = "saved in ";
 
 /// Run the record verb; return the process exit code.
 ///
@@ -353,11 +356,14 @@ mod tests {
         for bad in ["0", "00", "abc", "12x", "18446744073709551616"] {
             let err =
                 parse_record_args(&base(&["--duration", bad])).expect_err("bad duration rejects");
-            assert_eq!(err.message, format!("--duration: bad duration: {bad}"));
+            assert_eq!(
+                err.message,
+                format!("--duration: {bad} is no duration; write 10, 10s, 2m or 1h")
+            );
         }
         let err = parse_record_args(&base(&["--duration", "18446744074s"]))
             .expect_err("overflow rejects");
-        assert_eq!(err.message, "--duration: duration overflows nanoseconds");
+        assert_eq!(err.message, "--duration: 18446744074s is too long");
         let err = parse_record_args(&args(&["--output", "o", "--duration"]))
             .expect_err("missing value rejects");
         assert_eq!(err.message, "--duration needs a value");

@@ -289,95 +289,58 @@ pub fn read_lockdown(reader: &EvidenceReader, release: &str) -> LockdownState {
     out
 }
 
-/// One fixed remedy text per reason code, else "".
-///
-/// Families share a text; anything outside the table
-/// (unknown codes) carries no line.
-pub fn remedy_for(code: &str) -> String {
-    if code == "lockdown-confidentiality" {
-        return "boot without lockdown=confidentiality or use a kernel without CONFIG_LOCK_DOWN_KERNEL_FORCE_CONFIDENTIALITY; integrity mode is fine"
-            .to_string();
+/// What to do about a refusal with this code; empty when nothing is known.
+pub fn remedy_for(code: &str) -> &'static str {
+    match code {
+        "lockdown-confidentiality" => {
+            "boot without lockdown=confidentiality or use a kernel without CONFIG_LOCK_DOWN_KERNEL_FORCE_CONFIDENTIALITY; integrity mode is fine"
+        }
+        "no-bpf-tracing" => {
+            "kernel has no BPF tracing support: use a kernel built with CONFIG_FTRACE=y and CONFIG_BPF_EVENTS=y"
+        }
+        "tracefs-not-mounted" => "mount tracefs: mount -t tracefs nodev /sys/kernel/tracing",
+        "tracefs-hidden" => {
+            "check the lockdown state (cat /sys/kernel/security/lockdown) and that tracefs is mounted"
+        }
+        "tracefs-denied" | "btf-denied" | "no-bpf-privilege" | "load-eperm" => {
+            "run as root: loading BPF needs CAP_BPF with CAP_PERFMON, or CAP_SYS_ADMIN, and by default only root reads /sys/kernel/tracing"
+        }
+        "btf-absent-config" | "btf-absent-unknown" | "btf-malformed" | "btf-truncated"
+        | "btf-too-large" | "btf-split" | "btf-unreadable" => {
+            "use a kernel built with CONFIG_DEBUG_INFO_BTF=y"
+        }
+        "btf-newer" => "update MemVeil: this kernel is newer than this program",
+        "btf-hook-not-in-btf" => {
+            "this kernel's BTF does not describe the hook function; use a kernel whose BTF includes it"
+        }
+        "btf-hook-missing" => {
+            "check that /proc/kallsyms exists and is readable, so the hook can be verified against the live kernel"
+        }
+        "btf-not-visible" => "run with the host /sys: this view hides /sys/kernel/btf/vmlinux",
+        "btf-hook-absent" | "hook-ambiguous" => {
+            "this kernel does not expose the hook function for tracing; this capability cannot run here"
+        }
+        "ftrace-disabled" => "enable function tracing: sysctl kernel.ftrace_enabled=1",
+        "ftrace-unknown" => "check that /proc/sys/kernel/ftrace_enabled is readable and holds 1",
+        "layout-missing" | "layout-kind" | "layout-size" | "layout-bitfield"
+        | "layout-ambiguous" => {
+            "this kernel's struct layout differs from what the objects were built for; this capability cannot run here"
+        }
+        "signature-mismatch" | "signature-width" => {
+            "this kernel's function takes other arguments or returns another type, so this source cannot run here"
+        }
+        "memcg-headroom" | "load-enomem" => {
+            "raise the cgroup memory limit (memory.max) or RLIMIT_MEMLOCK"
+        }
+        "verifier-rejected" | "load-failed" | "attach-failed" => {
+            "this kernel refuses the probe: report these lines together with the output of: memveil doctor --format json"
+        }
+        "object-lifetimes-not-available" => {
+            "object lifetimes are not recorded here; the reason says why. On the kernel side they need set_memory_decrypted and set_memory_encrypted in its types and symbol table"
+        }
+        "dma-paths-not-available" => "DMA paths are not measured here; the reason says why",
+        _ => "",
     }
-    if code == "no-bpf-tracing" {
-        return "kernel has no BPF tracing support: use a kernel built with CONFIG_FTRACE=y and CONFIG_BPF_EVENTS=y"
-            .to_string();
-    }
-    if code == "tracefs-not-mounted" {
-        return "mount tracefs: mount -t tracefs nodev /sys/kernel/tracing".to_string();
-    }
-    if code == "tracefs-hidden" {
-        return "check the lockdown state (cat /sys/kernel/security/lockdown) and that tracefs is mounted"
-            .to_string();
-    }
-    if code == "tracefs-denied"
-        || code == "btf-denied"
-        || code == "no-bpf-privilege"
-        || code == "load-eperm"
-    {
-        return "run as root: loading BPF needs CAP_BPF with CAP_PERFMON, or CAP_SYS_ADMIN, and by default only root reads /sys/kernel/tracing"
-            .to_string();
-    }
-    if code == "btf-absent-config"
-        || code == "btf-absent-unknown"
-        || code == "btf-malformed"
-        || code == "btf-truncated"
-        || code == "btf-too-large"
-        || code == "btf-split"
-        || code == "btf-unreadable"
-    {
-        return "use a kernel built with CONFIG_DEBUG_INFO_BTF=y".to_string();
-    }
-    if code == "btf-newer" {
-        return "update MemVeil: this kernel is newer than this program".to_string();
-    }
-    if code == "btf-hook-not-in-btf" {
-        return "this kernel's BTF does not describe the hook function; use a kernel whose BTF includes it"
-            .to_string();
-    }
-    if code == "btf-hook-missing" {
-        return "check that /proc/kallsyms exists and is readable, so the hook can be verified against the live kernel"
-            .to_string();
-    }
-    if code == "btf-not-visible" {
-        return "run with the host /sys: this view hides /sys/kernel/btf/vmlinux".to_string();
-    }
-    if code == "btf-hook-absent" || code == "hook-ambiguous" {
-        return "this kernel does not expose the hook function for tracing; this capability cannot run here"
-            .to_string();
-    }
-    if code == "ftrace-disabled" {
-        return "enable function tracing: sysctl kernel.ftrace_enabled=1".to_string();
-    }
-    if code == "ftrace-unknown" {
-        return "check that /proc/sys/kernel/ftrace_enabled is readable and holds 1".to_string();
-    }
-    if code == "layout-missing"
-        || code == "layout-kind"
-        || code == "layout-size"
-        || code == "layout-bitfield"
-        || code == "layout-ambiguous"
-    {
-        return "this kernel's struct layout differs from what the objects were built for; this capability cannot run here"
-            .to_string();
-    }
-    if code == "signature-mismatch" || code == "signature-width" {
-        return "this kernel's function takes other arguments or returns another type, so this source cannot run here"
-            .to_string();
-    }
-    if code == "memcg-headroom" || code == "load-enomem" {
-        return "raise the cgroup memory limit (memory.max) or RLIMIT_MEMLOCK".to_string();
-    }
-    if code == "verifier-rejected" {
-        return "the kernel verifier rejected the object; see the verifier lines above".to_string();
-    }
-    if code == "object-lifetimes-not-available" {
-        return "object lifetimes are not recorded here; the reason says why. On the kernel side they need set_memory_decrypted and set_memory_encrypted in its types and symbol table"
-            .to_string();
-    }
-    if code == "dma-paths-not-available" {
-        return "DMA paths are not measured here; the reason says why".to_string();
-    }
-    String::new()
 }
 
 /// One kernel BTF fact set: state, bytes, config words.
@@ -642,7 +605,7 @@ pub fn kernel_gate(reader: &EvidenceReader, release: &str, caps: &[String]) -> G
         out.code = code.clone();
         out.reason = reason.clone();
         out.unknown = unknown;
-        out.remedy = remedy_for(&code);
+        out.remedy = remedy_for(&code).to_string();
         return out;
     }
     out.ok = true;
@@ -903,6 +866,7 @@ mod tests {
         let layout = "this kernel's struct layout differs from what the objects were built for; this capability cannot run here";
         let sig = "this kernel's function takes other arguments or returns another type, so this source cannot run here";
         let mem = "raise the cgroup memory limit (memory.max) or RLIMIT_MEMLOCK";
+        let refused = "this kernel refuses the probe: report these lines together with the output of: memveil doctor --format json";
         let cases = [
             (
                 "lockdown-confidentiality",
@@ -966,10 +930,9 @@ mod tests {
             ("signature-width", sig),
             ("memcg-headroom", mem),
             ("load-enomem", mem),
-            (
-                "verifier-rejected",
-                "the kernel verifier rejected the object; see the verifier lines above",
-            ),
+            ("verifier-rejected", refused),
+            ("load-failed", refused),
+            ("attach-failed", refused),
         ];
         for (code, want) in cases {
             assert_eq!(remedy_for(code), want, "code {code}");

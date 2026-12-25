@@ -36,6 +36,8 @@ pub mod model;
 pub mod platform;
 #[cfg(feature = "test-door")]
 pub mod render;
+#[cfg(feature = "test-door")]
+pub mod say;
 
 #[cfg(not(feature = "test-door"))]
 mod analysis;
@@ -52,6 +54,8 @@ mod platform;
 mod program;
 #[cfg(not(feature = "test-door"))]
 mod render;
+#[cfg(not(feature = "test-door"))]
+mod say;
 
 pub use program::main;
 

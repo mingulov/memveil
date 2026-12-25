@@ -7,9 +7,8 @@
 //! report misuse). Calls before create report misuse too.
 
 use crate::capture::writer::{EventWriter, WriteError, residual_text};
-use crate::cli::report::write_stderr_trusted;
 use crate::model::session::{EvidenceItem, gap_lines};
-use crate::render::text::escape_text;
+use crate::say::note;
 
 /// One writer-create outcome (`kind` valid when not ok).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -55,6 +54,10 @@ pub struct FinalOut {
 
 /// Capture file surface behind scriptable outcomes.
 pub trait WriterSource {
+    /// The command that records, for its messages.
+    fn verb(&self) -> &'static str {
+        "record"
+    }
     /// What an admitted request will not count, before anything is created.
     fn gaps(&mut self, _gaps: &[EvidenceItem]) {}
     /// Create the capture at `path` with an events budget in bytes.
@@ -129,14 +132,6 @@ pub fn construction_note(residuals: u8) -> String {
     format!("construction residuals: {tail}")
 }
 
-/// The gaps for the terminal, one line each.
-fn gap_text(verb: &str, gaps: &[EvidenceItem]) -> String {
-    let lines = gap_lines(gaps).into_iter();
-    lines
-        .map(|line| format!("memveil {verb}: {}\n", escape_text(&line)))
-        .collect()
-}
-
 impl Default for LiveWriter {
     fn default() -> Self {
         Self::new()
@@ -171,9 +166,15 @@ impl LiveWriter {
 }
 
 impl WriterSource for LiveWriter {
+    fn verb(&self) -> &'static str {
+        self.verb
+    }
+
     fn gaps(&mut self, gaps: &[EvidenceItem]) {
         // The recording says it too.
-        let _ = write_stderr_trusted(&gap_text(self.verb, gaps));
+        for gap in gap_lines(gaps) {
+            note(self.verb, &gap);
+        }
     }
 
     fn create(&mut self, path: &str, budget: u64) -> CreateOut {
@@ -434,23 +435,9 @@ impl WriterSource for LiveWriter {
 #[cfg(test)]
 mod tests {
     use super::Put;
-    use super::{LiveWriter, WriterSource, construction_note, gap_text};
+    use super::{LiveWriter, WriterSource, construction_note};
     use crate::capture::writer::MIN_EVENTS_BUDGET;
     use crate::platform::test_support::TestDir;
-
-    #[test]
-    fn a_gap_line_names_the_command_and_has_no_control_character() {
-        use crate::model::session::{EvidenceItem, LEFT_OUT};
-
-        let gap = EvidenceItem {
-            item_type: "provenance".into(),
-            source: LEFT_OUT.into(),
-            interpretation: "copy-actual: a\n\u{1b}[2J\u{202e}b".into(),
-        };
-        let want = "memveil top: not recorded: copy-actual: a\\n\u{fffd}[2J\u{fffd}b\n";
-        assert_eq!(gap_text("top", &[gap]), want);
-        assert_eq!(LiveWriter::new().verb, "record");
-    }
 
     fn line(text: &str) -> Vec<u8> {
         [text.as_bytes(), b"\n"].concat()

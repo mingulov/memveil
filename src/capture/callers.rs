@@ -12,7 +12,9 @@ use super::kernel::prog_info;
 use super::lifetimes::frame_text;
 use super::normalize::DeviceTable;
 use super::sharer::{MORE_FRAMES, name_caller, unnamed};
+use crate::bpf::{KernelNo, link};
 use crate::model::callers::{BounceCaller, BounceCallers};
+use crate::platform::hooks;
 use crate::platform::runtime::object;
 
 /// Bounce attempts of one function for one device. Never addresses.
@@ -72,16 +74,20 @@ impl NativeCallers {
 
 impl CallerSource for NativeCallers {
     fn start(&mut self, offsets: [u8; 24]) -> Result<(), String> {
-        let bpf = aya::Ebpf::load(object::CALLERS).map_err(|e| format!("load: {e}"))?;
+        let specs = hooks::specs(hooks::CALLERS.hooks);
+        let [spec] = specs.as_slice() else {
+            return Err("no hook".to_string());
+        };
+        let bpf = aya::Ebpf::load(object::CALLERS)
+            .map_err(|error| KernelNo::load("the maps and types", &error).message)?;
         let bpf = self.bpf.insert(bpf);
-        program(bpf)?.load().map_err(|e| format!("load: {e}"))?;
+        link::load(bpf, spec, &mut None).map_err(|no| no.message)?;
         let map = bpf.map_mut("mv_offsets").ok_or("no map")?;
         Array::<_, [u8; 24]>::try_from(map)
             .and_then(|mut map| map.set(0, offsets, 0))
             .map_err(|e| format!("offsets: {e}"))?;
-        program(bpf)?
-            .attach("swiotlb", "swiotlb_bounced")
-            .map_err(|e| format!("attach: {e}"))?;
+        // The hook goes with the object.
+        link::attach(bpf, spec).map_err(|no| no.message)?;
         Ok(())
     }
 

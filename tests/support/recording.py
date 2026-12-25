@@ -124,7 +124,7 @@ def compare(report, session, counts):
     seal = session["capture"]["integrity"]
     require(report["integrity"] == {
         "status": "verified", "verified_bytes": seal["events_bytes"],
-        "verified_events": seal["line_count"], "commitment": "verified"},
+        "verified_events": seal["line_count"]},
         "the integrity is not that of the recording")
     require(report["quality"]["terminal"]["status"] != "complete_for_scope"
             or session["quality"]["terminal"]["status"]

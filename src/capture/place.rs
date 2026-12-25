@@ -3,6 +3,7 @@
 //! start takes seconds. The writer checks again when it creates the directory.
 
 use crate::platform::prechecks;
+use crate::say::Refusal;
 use std::ffi::CString;
 use std::io::ErrorKind;
 use std::os::unix::ffi::OsStrExt;
@@ -11,20 +12,8 @@ use std::path::Path;
 
 use super::writer::FINALIZE_RESERVE_BYTES;
 
-/// Why nothing is recorded: reason, code and fix.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Refusal {
-    pub(crate) why: String,
-    pub(crate) code: &'static str,
-    pub(crate) fix: &'static str,
-}
-
-fn refuse(why: impl Into<String>, code: &'static str, fix: &'static str) -> Result<(), Refusal> {
-    Err(Refusal {
-        why: why.into(),
-        code,
-        fix,
-    })
+fn refuse(why: impl Into<String>, code: &str, fix: &str) -> Result<(), Refusal> {
+    Err(Refusal::new(why, code, fix))
 }
 
 const ELSEWHERE: &str = "name a directory on a local disk with --output";
@@ -159,8 +148,8 @@ mod tests {
     use crate::platform::test_support::TestDir;
     use std::os::unix::fs::PermissionsExt;
 
-    fn code(output: &str) -> &'static str {
-        check_output(output).map_or_else(|no| no.code, |()| "")
+    fn code(output: &str) -> String {
+        check_output(output).map_or_else(|no| no.code, |()| String::new())
     }
 
     #[test]

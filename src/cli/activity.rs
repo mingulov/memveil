@@ -7,11 +7,12 @@ use crate::analysis::mappings::MappingLevel;
 use crate::analysis::pool_windows::{PoolWindows, WindowReport};
 use crate::capture::reader::{CaptureReader, default_limits, read_capture_os};
 use crate::cli::options::{self, Misuse, Verb, Words, flag, misuse, text};
-use crate::cli::report::{CliError, EXIT_INTERNAL, EXIT_INVALID, write_stderr};
+use crate::cli::report::{EXIT_INVALID, stdout_failed};
 use crate::model::common::recorded_line;
 use crate::platform::stdout::write_stdout;
 use crate::render::json::{escape_json, json_head};
 use crate::render::text::escape_text;
+use crate::say::{Refusal, refuse};
 use std::ffi::OsString;
 use std::fmt::Write as _;
 
@@ -366,17 +367,9 @@ struct Options {
 }
 
 fn parse(args: &[OsString]) -> Result<Options, Misuse> {
-    let refuse = |message: &str| {
-        let message = message.to_string();
-        Misuse::from(CliError { message })
-    };
     let found = options::parse(&VERB, args)?;
     let bins = found.number("--bins", 1..=MAX_BINS as u64)?.unwrap_or(16) as usize;
-    let json = match found.text("--format")? {
-        None | Some("text") => false,
-        Some("json") => true,
-        Some(other) => return Err(refuse(&format!("unknown format: {other}"))),
-    };
+    let json = found.text("--format")? == Some("json");
     if found.dir.is_empty() {
         return Err(misuse("missing capture directory"));
     }
@@ -389,10 +382,9 @@ fn parse(args: &[OsString]) -> Result<Options, Misuse> {
     })
 }
 
-fn run(options: &Options) -> Result<(i64, String), String> {
+fn run(options: &Options) -> Result<(i64, String), Refusal> {
     let mut pool_windows = options.pool_windows.then(PoolWindows::default);
-    let mut c =
-        read_capture_os(&options.dir, options.partial, default_limits()).map_err(|e| e.message)?;
+    let mut c = read_capture_os(&options.dir, options.partial, default_limits())?;
     let mut a = Activity::new(
         c.session.window_start_ns,
         c.session.window_end_ns,
@@ -401,8 +393,8 @@ fn run(options: &Options) -> Result<(i64, String), String> {
     .ok_or("activity needs a nonempty recorded window")?;
     a.level = MappingLevel::recorded(&c.session);
     let mut sampling = context_sampling::Sampling::new(&c.session.exposure.sources);
-    while c.has_more().map_err(|e| e.message)? {
-        let event = c.next_event().map_err(|e| e.message)?;
+    while c.has_more()? {
+        let event = c.next_event()?;
         a.observe(&event);
         if let Some(s) = &mut sampling {
             s.observe(&event);
@@ -442,15 +434,9 @@ pub(crate) fn run_activity(args: &[OsString]) -> i64 {
             if write_stdout(&text).is_ok() {
                 code
             } else {
-                EXIT_INTERNAL
+                stdout_failed("activity")
             }
         }
-        Err(e) => {
-            if write_stderr(&format!("memveil activity: {}\n", escape_text(&e))).is_ok() {
-                EXIT_INVALID
-            } else {
-                EXIT_INTERNAL
-            }
-        }
+        Err(why) => refuse("activity", why.after("cannot read capture: "), EXIT_INVALID),
     }
 }

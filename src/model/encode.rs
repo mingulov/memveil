@@ -166,127 +166,100 @@ pub(crate) fn put_opt_u64(buf: &mut Vec<u8>, has: bool, v: u64) {
     }
 }
 
-// The fact field traversal is shared: conservative preflight must not
-// silently omit a field which the actual writer would serialize.
-trait FactOutput {
-    fn literal(&mut self, value: &[u8]);
-    fn text(&mut self, value: &str) -> Result<(), EncodeError>;
-    fn qu64(&mut self, value: u64);
-    fn i64(&mut self, value: i64);
-}
-impl FactOutput for Vec<u8> {
-    fn literal(&mut self, value: &[u8]) {
-        self.extend_from_slice(value);
-    }
-    fn text(&mut self, value: &str) -> Result<(), EncodeError> {
-        put_str(self, value)
-    }
-    fn qu64(&mut self, value: u64) {
-        put_qu64(self, value);
-    }
-    fn i64(&mut self, value: i64) {
-        put_i64(self, value);
-    }
-}
-
-fn put_fact_channel(
-    buf: &mut impl FactOutput,
-    quality: &Quality,
-    index: usize,
-) -> Result<(), EncodeError> {
-    buf.literal(b"{\"status\":");
-    buf.text(&quality[index].status)?;
-    buf.literal(b",\"loss_count\":");
+fn put_fact_channel(buf: &mut Vec<u8>, quality: &Quality, index: usize) -> Result<(), EncodeError> {
+    buf.extend_from_slice(b"{\"status\":");
+    put_str(buf, &quality[index].status)?;
+    buf.extend_from_slice(b",\"loss_count\":");
     match quality[index].loss {
-        Some(loss) => buf.qu64(loss),
-        None => buf.literal(b"null"),
+        Some(loss) => put_qu64(buf, loss),
+        None => buf.extend_from_slice(b"null"),
     }
-    buf.literal(b"}");
+    buf.extend_from_slice(b"}");
     Ok(())
 }
 
-fn put_fact(buf: &mut impl FactOutput, fact: &ExposureFact) -> Result<(), EncodeError> {
-    buf.literal(b"{\"evidence_id\":");
-    buf.text(&fact.evidence_id)?;
-    buf.literal(b",\"source_id\":");
-    buf.text(&fact.source_id)?;
-    buf.literal(b",\"epoch\":");
-    buf.qu64(fact.epoch);
-    buf.literal(b",\"operation_id\":");
-    buf.text(&fact.operation_id)?;
-    buf.literal(b",\"kind\":");
-    buf.text(&fact.kind)?;
-    buf.literal(b",\"direction\":");
-    buf.text(&fact.direction)?;
-    buf.literal(b",\"bytes\":");
+fn put_fact(buf: &mut Vec<u8>, fact: &ExposureFact) -> Result<(), EncodeError> {
+    buf.extend_from_slice(b"{\"evidence_id\":");
+    put_str(buf, &fact.evidence_id)?;
+    buf.extend_from_slice(b",\"source_id\":");
+    put_str(buf, &fact.source_id)?;
+    buf.extend_from_slice(b",\"epoch\":");
+    put_qu64(buf, fact.epoch);
+    buf.extend_from_slice(b",\"operation_id\":");
+    put_str(buf, &fact.operation_id)?;
+    buf.extend_from_slice(b",\"kind\":");
+    put_str(buf, &fact.kind)?;
+    buf.extend_from_slice(b",\"direction\":");
+    put_str(buf, &fact.direction)?;
+    buf.extend_from_slice(b",\"bytes\":");
     match fact.bytes {
-        Some(length) => buf.qu64(length),
-        None => buf.literal(b"null"),
+        Some(length) => put_qu64(buf, length),
+        None => buf.extend_from_slice(b"null"),
     }
     if !fact.bytes_reason.is_empty() {
-        buf.literal(b",\"bytes_reason\":");
-        buf.text(&fact.bytes_reason)?;
+        buf.extend_from_slice(b",\"bytes_reason\":");
+        put_str(buf, &fact.bytes_reason)?;
     }
     match &fact.numbers {
         FactNumbers::None => {}
         FactNumbers::Entries(entries) => {
-            buf.literal(b",\"entries\":");
-            buf.qu64(*entries);
+            buf.extend_from_slice(b",\"entries\":");
+            put_qu64(buf, *entries);
         }
         FactNumbers::Queue {
             device_index,
             queue_index,
             queue_size,
         } => {
-            buf.literal(b",\"device_index\":");
-            buf.qu64(*device_index);
-            buf.literal(b",\"queue_index\":");
-            buf.qu64(*queue_index);
-            buf.literal(b",\"queue_size\":");
+            buf.extend_from_slice(b",\"device_index\":");
+            put_qu64(buf, *device_index);
+            buf.extend_from_slice(b",\"queue_index\":");
+            put_qu64(buf, *queue_index);
+            buf.extend_from_slice(b",\"queue_size\":");
             match queue_size {
-                Some(size) => buf.qu64(*size),
-                None => buf.literal(b"null"),
+                Some(size) => put_qu64(buf, *size),
+                None => buf.extend_from_slice(b"null"),
             }
         }
         FactNumbers::Uses(uses) => {
-            buf.literal(b",\"uses\":");
-            buf.qu64(*uses);
+            buf.extend_from_slice(b",\"uses\":");
+            put_qu64(buf, *uses);
         }
     }
-    buf.literal(b",\"native_result\":");
+    buf.extend_from_slice(b",\"native_result\":");
     match fact.native_result {
-        Some(result) => buf.i64(result),
-        None => buf.literal(b"null"),
+        Some(result) => put_i64(buf, result),
+        None => buf.extend_from_slice(b"null"),
     }
-    buf.literal(b",\"caller_class\":");
-    buf.text(&fact.caller_class)?;
-    buf.literal(b",\"peer_class\":");
-    buf.text(&fact.peer_class)?;
-    buf.literal(b",\"observed_interval\":{\"start_ns\":");
+    buf.extend_from_slice(b",\"caller_class\":");
+    put_str(buf, &fact.caller_class)?;
+    buf.extend_from_slice(b",\"peer_class\":");
+    put_str(buf, &fact.peer_class)?;
+    buf.extend_from_slice(b",\"observed_interval\":{\"start_ns\":");
     match fact.observed_start {
-        Some(start) => buf.qu64(start),
-        None => buf.literal(b"null"),
+        Some(start) => put_qu64(buf, start),
+        None => buf.extend_from_slice(b"null"),
     }
-    buf.literal(b",\"end_ns\":");
-    buf.qu64(fact.observed_end);
-    buf.literal(b"},\"semantics\":");
-    buf.text(&fact.semantics)?;
-    buf.literal(b",\"quality\":{\"detail\":");
+    buf.extend_from_slice(b",\"end_ns\":");
+    put_qu64(buf, fact.observed_end);
+    buf.extend_from_slice(b"},\"semantics\":");
+    put_str(buf, &fact.semantics)?;
+    buf.extend_from_slice(b",\"quality\":{\"detail\":");
     put_fact_channel(buf, &fact.quality, DETAIL)?;
-    buf.literal(b",\"aggregate\":");
+    buf.extend_from_slice(b",\"aggregate\":");
     put_fact_channel(buf, &fact.quality, AGGREGATE)?;
-    buf.literal(b",\"identity\":");
+    buf.extend_from_slice(b",\"identity\":");
     put_fact_channel(buf, &fact.quality, IDENTITY)?;
-    buf.literal(b",\"baseline\":");
+    buf.extend_from_slice(b",\"baseline\":");
     put_fact_channel(buf, &fact.quality, BASELINE)?;
-    buf.literal(b",\"terminal\":");
+    buf.extend_from_slice(b",\"terminal\":");
     put_fact_channel(buf, &fact.quality, TERMINAL)?;
-    buf.literal(b"}");
+    buf.extend_from_slice(b"}");
     if let Some(token) = &fact.object_token {
-        buf.literal(b",\"object_token\":");
-        buf.text(token)?;
-        buf.literal(b",\"generation\":");
-        buf.qu64(fact.generation);
+        buf.extend_from_slice(b",\"object_token\":");
+        put_str(buf, token)?;
+        buf.extend_from_slice(b",\"generation\":");
+        put_qu64(buf, fact.generation);
     }
     Ok(())
 }

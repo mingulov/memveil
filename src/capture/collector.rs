@@ -95,6 +95,7 @@ use crate::platform::reader::{fs_type_name, is_valid_utf8, open_evidence_reader,
 use crate::platform::signal::{LiveSignalSource, SignalOut};
 use crate::platform::stdout::write_stdout;
 use crate::platform::trace_offsets::{encode_offsets_table, validate_table_extents};
+use crate::say::{Refusal, note};
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::io::Write as _;
 
@@ -595,8 +596,46 @@ pub struct RunResult {
     pub works: String,
     /// True when the refusal is uncertainty.
     pub unknown: bool,
-    /// True when the failure is trusted evidence.
-    pub trusted: bool,
+    /// What the kernel said besides, line by line.
+    pub log: Vec<String>,
+    /// The sources that ran and gave nothing.
+    pub empty: Vec<Empty>,
+}
+
+/// A source that ran and gave nothing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Empty {
+    pub source: String,
+    /// It was not allowed to read what it needs.
+    pub denied: bool,
+}
+
+impl RunResult {
+    /// Nothing is recorded, and why.
+    pub(crate) fn refused(exit_code: i64, no: Refusal) -> Self {
+        Self {
+            exit_code,
+            diagnostic: no.reason,
+            log: no.log,
+            code: no.code,
+            fix: no.fix,
+            works: no.works,
+            unknown: no.unknown,
+            ..Self::default()
+        }
+    }
+
+    /// Why it failed.
+    pub(crate) fn why(&self) -> Refusal {
+        Refusal {
+            reason: self.diagnostic.clone(),
+            log: self.log.clone(),
+            code: self.code.clone(),
+            fix: self.fix.clone(),
+            works: self.works.clone(),
+            unknown: self.unknown,
+        }
+    }
 }
 
 /// Seal a session and read it as `report` will; its text, or what is wrong.
@@ -1258,7 +1297,7 @@ impl Collector {
     }
 
     /// Say that every selected source listens: the ready line.
-    fn announce_ready(&mut self) {
+    fn announce_ready(&mut self, verb: &str) {
         let line = format!(
             "ready session={} start_ns={}",
             self.session_id,
@@ -1271,10 +1310,7 @@ impl Collector {
             // The recording is worth more than the line.
             None => {
                 if write_stdout(&format!("{line}\n")).is_err() {
-                    let _ = writeln!(
-                        std::io::stderr(),
-                        "memveil record: cannot write stdout; the recording goes on"
-                    );
+                    note(verb, "cannot write stdout; the recording goes on");
                 }
             }
         }
@@ -3028,11 +3064,11 @@ impl Collector {
         for (name, value_size, max_entries) in [(counters, 8, slots), (claims, 16, 4096)] {
             let map = kernel.map_info_at(channel, name);
             if !map.ok {
-                return Err(format!("map {tag} {name}: {}", map.message));
+                return Err(format!("{tag}: map {name}: {}", map.message));
             }
             let got = (map.map_type, map.key_size, map.value_size, map.max_entries);
             if got != (MAP_TYPE_ARRAY, 4, value_size, max_entries) {
-                return Err(format!("map {tag} {name} geometry"));
+                return Err(format!("{tag}: map {name} is not as it was made"));
             }
         }
         Ok(())
@@ -3049,24 +3085,24 @@ impl Collector {
     ) -> String {
         let counts = kernel.map_info_at(channel, "mv_counts");
         if !counts.ok {
-            return format!("map {tag} mv_counts: {}", counts.message);
+            return format!("{tag}: map mv_counts: {}", counts.message);
         }
         if counts.map_type != MAP_TYPE_ARRAY
             || counts.key_size != 4
             || counts.value_size != 8
             || counts.max_entries != 6
         {
-            return format!("map {tag} mv_counts geometry");
+            return format!("{tag}: map mv_counts is not as it was made");
         }
         let ring = kernel.map_info_at(channel, ring_map);
         if !ring.ok {
-            return format!("map {tag} {ring_map}: {}", ring.message);
+            return format!("{tag}: map {ring_map}: {}", ring.message);
         }
         if ring.map_type != MAP_TYPE_RINGBUF {
-            return format!("map {tag} {ring_map} geometry");
+            return format!("{tag}: map {ring_map} is not as it was made");
         }
         if ring.max_entries != ring_bytes {
-            return format!("map {tag} {ring_map} ring size");
+            return format!("{tag}: map {ring_map} has another size");
         }
         String::new()
     }
@@ -3117,33 +3153,45 @@ impl Collector {
     ) -> Result<(), String> {
         let opened = kernel.open_session();
         if !opened.ok {
-            return Err(format!("open: {}", opened.message));
+            return Err(opened.message);
         }
         let loaded = kernel.load();
         if !loaded.ok {
-            return Err(format!("load: {}", loaded.message));
+            return Err(loaded.message);
         }
         self.copy_attribution = kernel.copy_attribution();
         let counts = kernel.map_info("mv_counts");
         if !counts.ok {
-            return Err(format!("map mv_counts: {}", counts.message));
+            return Err(format!(
+                "{CAP_ATTEMPT_TRACE}: map mv_counts: {}",
+                counts.message
+            ));
         }
         if counts.map_type != MAP_TYPE_ARRAY
             || counts.key_size != 4
             || counts.value_size != 8
             || counts.max_entries != 6
         {
-            return Err("map mv_counts geometry".to_string());
+            return Err(format!(
+                "{CAP_ATTEMPT_TRACE}: map mv_counts is not as it was made"
+            ));
         }
         let ring = kernel.map_info("mv_attempts");
         if !ring.ok {
-            return Err(format!("map mv_attempts: {}", ring.message));
+            return Err(format!(
+                "{CAP_ATTEMPT_TRACE}: map mv_attempts: {}",
+                ring.message
+            ));
         }
         if ring.map_type != MAP_TYPE_RINGBUF {
-            return Err("map mv_attempts geometry".to_string());
+            return Err(format!(
+                "{CAP_ATTEMPT_TRACE}: map mv_attempts is not as it was made"
+            ));
         }
         if self.cfg.has_ring_bytes && ring.max_entries != self.cfg.ring_bytes {
-            return Err("map mv_attempts ring size".to_string());
+            return Err(format!(
+                "{CAP_ATTEMPT_TRACE}: map mv_attempts has another size"
+            ));
         }
         // The load-time offset table installs between load
         // and attach: the program reads every attempt field
@@ -3151,7 +3199,10 @@ impl Collector {
         // any firing can misread.
         let offgeom = kernel.map_info("mv_offsets");
         if !offgeom.ok {
-            return Err(format!("map mv_offsets: {}", offgeom.message));
+            return Err(format!(
+                "{CAP_ATTEMPT_TRACE}: map mv_offsets: {}",
+                offgeom.message
+            ));
         }
         let offsets_len = crate::platform::trace_offsets::MV_OFFSETS_TABLE_LEN as u32;
         if offgeom.map_type != MAP_TYPE_ARRAY
@@ -3159,7 +3210,9 @@ impl Collector {
             || offgeom.value_size != offsets_len
             || offgeom.max_entries != 1
         {
-            return Err("map mv_offsets geometry".to_string());
+            return Err(format!(
+                "{CAP_ATTEMPT_TRACE}: map mv_offsets is not as it was made"
+            ));
         }
         let bad = validate_table_extents(
             self.cfg.off_loc,
@@ -3168,7 +3221,9 @@ impl Collector {
             self.cfg.off_fixed_end,
         );
         if !bad.is_empty() {
-            return Err(format!("install offsets: {bad}"));
+            return Err(format!(
+                "{CAP_ATTEMPT_TRACE}: offsets of the trace event: {bad}"
+            ));
         }
         let table = encode_offsets_table(
             self.cfg.off_loc,
@@ -3178,81 +3233,107 @@ impl Collector {
         );
         let installed = kernel.install_offsets(&table);
         if !installed.ok {
-            return Err(format!("install offsets: {}", installed.message));
+            return Err(format!(
+                "{CAP_ATTEMPT_TRACE}: offsets of the trace event: {}",
+                installed.message
+            ));
         }
         if self.cfg.has_lifecycle {
             let lc_maps = self.check_channel_maps(
                 kernel,
                 1,
-                "lc",
+                CAP_MAPPING_LIFECYCLE,
                 "mv_lifecycle",
                 self.cfg.lifecycle_ring_bytes,
             );
             if !lc_maps.is_empty() {
                 return Err(lc_maps);
             }
-            Self::check_second(kernel, 1, "lc", ["mv_map_fb", "mv_map_claims"], 5)?;
+            Self::check_second(
+                kernel,
+                1,
+                CAP_MAPPING_LIFECYCLE,
+                ["mv_map_fb", "mv_map_claims"],
+                5,
+            )?;
         }
         if self.cfg.has_copy {
-            let cp_maps =
-                self.check_channel_maps(kernel, 2, "cp", "mv_copies", self.cfg.copy_ring_bytes);
+            let cp_maps = self.check_channel_maps(
+                kernel,
+                2,
+                CAP_COPY_ACTUAL,
+                "mv_copies",
+                self.cfg.copy_ring_bytes,
+            );
             if !cp_maps.is_empty() {
                 return Err(cp_maps);
             }
-            Self::check_second(kernel, 2, "cp", ["mv_copy_fb", "mv_claims"], 4)?;
+            Self::check_second(kernel, 2, CAP_COPY_ACTUAL, ["mv_copy_fb", "mv_claims"], 4)?;
         }
         if !self.stable_pair_at(kernel, clock, 0) {
-            return Err("start snapshot unresolved".to_string());
+            return Err(format!(
+                "{CAP_ATTEMPT_TRACE}: the counters change before the start"
+            ));
         }
         self.start_vals = self.end_vals.clone();
         self.start_pair_ts = self.end_pair_ts;
         self.has_start_pair = true;
         self.has_end_cut = false;
         if !all_zero(&self.start_vals) {
-            return Err("start snapshot nonzero".to_string());
+            return Err(format!(
+                "{CAP_ATTEMPT_TRACE}: the counters are not zero at the start"
+            ));
         }
         if self.cfg.has_lifecycle {
             if !self.stable_pair_at(kernel, clock, 1) {
-                return Err("start lc snapshot unresolved".to_string());
+                return Err(format!(
+                    "{CAP_MAPPING_LIFECYCLE}: the counters change before the start"
+                ));
             }
             self.start_vals_lc = self.end_vals_lc.clone();
             self.has_end_cut_lc = false;
             if !all_zero(&self.start_vals_lc) {
-                return Err("start lc snapshot nonzero".to_string());
+                return Err(format!(
+                    "{CAP_MAPPING_LIFECYCLE}: the counters are not zero at the start"
+                ));
             }
         }
         if self.cfg.has_copy {
             if !self.stable_pair_at(kernel, clock, 2) {
-                return Err("start cp snapshot unresolved".to_string());
+                return Err(format!(
+                    "{CAP_COPY_ACTUAL}: the counters change before the start"
+                ));
             }
             self.start_vals_cp = self.end_vals_cp.clone();
             self.has_end_cut_cp = false;
             if !all_zero(&self.start_vals_cp) {
-                return Err("start cp snapshot nonzero".to_string());
+                return Err(format!(
+                    "{CAP_COPY_ACTUAL}: the counters are not zero at the start"
+                ));
             }
         }
         let baseline = kernel.stats();
         if !baseline.ok {
-            return Err(format!("start stats: {}", baseline.message));
+            return Err(baseline.message);
         }
         self.stats_start = baseline;
         if self.extra_channels() {
             let ch0 = kernel.stats_at(0);
             if !ch0.ok {
-                return Err(format!("start ch0 stats: {}", ch0.message));
+                return Err(ch0.message);
             }
             self.stats_start_ch0 = ch0;
             if self.cfg.has_lifecycle {
                 let blc = kernel.stats_at(1);
                 if !blc.ok {
-                    return Err(format!("start lc stats: {}", blc.message));
+                    return Err(blc.message);
                 }
                 self.stats_start_lc = blc;
             }
             if self.cfg.has_copy {
                 let bcp = kernel.stats_at(2);
                 if !bcp.ok {
-                    return Err(format!("start cp stats: {}", bcp.message));
+                    return Err(bcp.message);
                 }
                 self.stats_start_cp = bcp;
             }
@@ -3346,7 +3427,7 @@ impl Collector {
         if self.cfg.has_attempt {
             let attached = kernel.attach();
             if !attached.ok {
-                return format!("attach: {}", attached.message);
+                return attached.message;
             }
         }
         // The window floor: every link exists, and no probe
@@ -3386,8 +3467,9 @@ impl Collector {
         if self.cfg.has_lifetimes && !self.cfg.lifetimes_cell.is_empty() {
             self.name_direct_map(lifetimes);
             let told = lifetimes.missing().len();
-            if !lifetimes.attach().ok {
-                return "object-lifetimes attach failed".to_string();
+            let attached = lifetimes.attach();
+            if !attached.ok {
+                return attached.message;
             }
             self.lifetimes_missing = lifetimes.missing();
             write_refused(
@@ -3397,8 +3479,11 @@ impl Collector {
             );
         }
         let told = dma.missing().len();
-        if self.cfg.has_dma && !self.cfg.dma_cell.is_empty() && !dma.attach().ok {
-            return "dma attach failed".to_string();
+        if self.cfg.has_dma && !self.cfg.dma_cell.is_empty() {
+            let attached = dma.attach();
+            if !attached.ok {
+                return attached.message;
+            }
         }
         self.dma_data.unrecorded = dma.unrecorded();
         self.dma_data.missing = dma.missing();
@@ -3488,7 +3573,7 @@ impl Collector {
             }
             workload.mark_ready(ready);
         }
-        self.announce_ready();
+        self.announce_ready(writer.verb());
         String::new()
     }
 }
@@ -5873,6 +5958,28 @@ impl Collector {
         told.join("; ")
     }
 
+    fn gave_nothing(&self, session: &Session) -> Vec<Empty> {
+        let of = |name: &str| match name {
+            CAP_ATTEMPT_TRACE => Some(self.stored.attempts),
+            CAP_MAPPING_LIFECYCLE => Some(self.persisted_bounce_maps()),
+            CAP_COPY_ACTUAL => Some(self.stored.copies + self.stored.syncs),
+            CAP_DMA_PATHS => Some(self.stored.dma),
+            _ => None,
+        };
+        let empty = |source: &str| {
+            let rows = session.exposure.sources.iter();
+            let mut rows = rows.filter(|row| row.source_id.split('.').next() == Some(source));
+            let denied =
+                |row: &crate::model::exposure::CoverageSource| row.reason == "access-denied";
+            let denied = rows.next().is_some_and(denied) && rows.all(denied);
+            (denied || of(source) == Some(0)).then(|| Empty {
+                source: source.to_string(),
+                denied,
+            })
+        };
+        session.ran().filter_map(empty).collect()
+    }
+
     /// Keep the events file for forensics; no session.
     fn drop_unfinalizable<W: WriterSource>(&mut self, writer: &mut W) -> RunResult {
         // For whoever looks into the file; nothing else reads them.
@@ -5993,6 +6100,7 @@ impl Collector {
                 end_reason: reason,
                 outcome: "finalized".to_string(),
                 diagnostic: self.diagnostic(&late),
+                empty: self.gave_nothing(&assembled),
                 ..RunResult::default()
             };
         }
@@ -10127,7 +10235,7 @@ mod tests {
     #[test]
     fn failed_attach_or_gate_ends_the_start() {
         for (attach, calls, want) in [
-            (true, vec!["attach"], "attach: no link"),
+            (true, vec!["attach"], "no link"),
             (false, vec!["attach", "gate"], "open gate: no write"),
         ] {
             let tmp = TestDir::create("memveil-collector-ts").expect("mkdtemp");
@@ -15429,7 +15537,11 @@ mod tests {
         let mut signal = ScriptSignal::new();
         let result = collector.run(&mut kernel, &mut clock, &mut signal, &mut writer);
         assert_eq!(result.exit_code, EXIT_REFUSAL);
-        assert!(result.diagnostic.contains("start snapshot nonzero"));
+        assert!(
+            result
+                .diagnostic
+                .contains("the counters are not zero at the start")
+        );
     }
 
     #[test]
@@ -16521,7 +16633,11 @@ mod tests {
         let result = collector.run(&mut kernel, &mut clock, &mut signal, &mut writer);
         assert_eq!(result.exit_code, EXIT_REFUSAL);
         assert_eq!(result.outcome, "refused");
-        assert!(result.diagnostic.contains("map lc mv_lifecycle geometry"));
+        assert!(
+            result
+                .diagnostic
+                .contains("mapping-lifecycle: map mv_lifecycle is not")
+        );
         assert!(!std::path::Path::new(&format!("{}/cap/events.ndjson", tmp.as_str())).exists());
     }
 
@@ -16731,7 +16847,7 @@ mod tests {
         };
         let result = run_geom(&tmp, fb, good_claims());
         assert_eq!(result.exit_code, EXIT_REFUSAL);
-        assert!(result.diagnostic.contains("map cp mv_copy_fb:"));
+        assert!(result.diagnostic.contains("copy-actual: map mv_copy_fb:"));
     }
 
     #[test]
@@ -16741,7 +16857,11 @@ mod tests {
         fb.map_type = 1;
         let result = run_geom(&tmp, fb, good_claims());
         assert_eq!(result.exit_code, EXIT_REFUSAL);
-        assert!(result.diagnostic.contains("map cp mv_copy_fb geometry"));
+        assert!(
+            result
+                .diagnostic
+                .contains("copy-actual: map mv_copy_fb is not")
+        );
     }
 
     #[test]
@@ -16751,7 +16871,11 @@ mod tests {
         fb.key_size = 8;
         let result = run_geom(&tmp, fb, good_claims());
         assert_eq!(result.exit_code, EXIT_REFUSAL);
-        assert!(result.diagnostic.contains("map cp mv_copy_fb geometry"));
+        assert!(
+            result
+                .diagnostic
+                .contains("copy-actual: map mv_copy_fb is not")
+        );
     }
 
     #[test]
@@ -16761,7 +16885,11 @@ mod tests {
         fb.value_size = 4;
         let result = run_geom(&tmp, fb, good_claims());
         assert_eq!(result.exit_code, EXIT_REFUSAL);
-        assert!(result.diagnostic.contains("map cp mv_copy_fb geometry"));
+        assert!(
+            result
+                .diagnostic
+                .contains("copy-actual: map mv_copy_fb is not")
+        );
     }
 
     #[test]
@@ -16771,7 +16899,11 @@ mod tests {
         claims.map_type = 1;
         let result = run_geom(&tmp, good_fb(), claims);
         assert_eq!(result.exit_code, EXIT_REFUSAL);
-        assert!(result.diagnostic.contains("map cp mv_claims geometry"));
+        assert!(
+            result
+                .diagnostic
+                .contains("copy-actual: map mv_claims is not")
+        );
     }
 
     #[test]
@@ -16781,7 +16913,11 @@ mod tests {
         claims.key_size = 8;
         let result = run_geom(&tmp, good_fb(), claims);
         assert_eq!(result.exit_code, EXIT_REFUSAL);
-        assert!(result.diagnostic.contains("map cp mv_claims geometry"));
+        assert!(
+            result
+                .diagnostic
+                .contains("copy-actual: map mv_claims is not")
+        );
     }
 
     #[test]
@@ -16791,7 +16927,11 @@ mod tests {
         claims.value_size = 8;
         let result = run_geom(&tmp, good_fb(), claims);
         assert_eq!(result.exit_code, EXIT_REFUSAL);
-        assert!(result.diagnostic.contains("map cp mv_claims geometry"));
+        assert!(
+            result
+                .diagnostic
+                .contains("copy-actual: map mv_claims is not")
+        );
     }
 
     #[test]
@@ -16801,7 +16941,11 @@ mod tests {
         claims.max_entries = 1024;
         let result = run_geom(&tmp, good_fb(), claims);
         assert_eq!(result.exit_code, EXIT_REFUSAL);
-        assert!(result.diagnostic.contains("map cp mv_claims geometry"));
+        assert!(
+            result
+                .diagnostic
+                .contains("copy-actual: map mv_claims is not")
+        );
     }
 
     #[test]
@@ -17274,11 +17418,15 @@ mod tests {
     #[test]
     fn lifecycle_only_detail_failure_names_lifecycle_channel() {
         let tmp = TestDir::create("memveil-lc").expect("mkdtemp");
-        let c = one_lc_run(&tmp, detail_failed(0, "ch1 lifecycle program count"));
+        let c = one_lc_run(
+            &tmp,
+            detail_failed(0, "mapping-lifecycle: lifecycle program count"),
+        );
         assert_eq!(c.outcome, "finalized");
         assert!(
-            c.session
-                .contains("lifecycle detail unreadable: ch1 lifecycle program count")
+            c.session.contains(
+                "lifecycle detail unreadable: mapping-lifecycle: lifecycle program count"
+            )
         );
         assert!(!c.session.contains("copy detail unreadable"));
     }
@@ -17286,11 +17434,15 @@ mod tests {
     #[test]
     fn error_close_lifecycle_only_detail_failure_names_channel() {
         let tmp = TestDir::create("memveil-lc").expect("mkdtemp");
-        let c = error_lc_run(&tmp, detail_failed(0, "ch1 lifecycle program count"));
+        let c = error_lc_run(
+            &tmp,
+            detail_failed(0, "mapping-lifecycle: lifecycle program count"),
+        );
         assert_eq!(c.outcome, "error");
         assert!(
-            c.session
-                .contains("lifecycle detail unreadable: ch1 lifecycle program count")
+            c.session.contains(
+                "lifecycle detail unreadable: mapping-lifecycle: lifecycle program count"
+            )
         );
     }
 
@@ -17298,7 +17450,10 @@ mod tests {
     fn wrapped_fallback_keeps_attempt_count() {
         // Wrapped fallback counters poison detail, not a read attempt count.
         let tmp = TestDir::create("memveil-lc").expect("mkdtemp");
-        let c = one_copy_run(&tmp, detail_failed(3, "ch2 fallback counters wrapped"));
+        let c = one_copy_run(
+            &tmp,
+            detail_failed(3, "copy-actual: fallback counters wrapped"),
+        );
         assert!(
             c.session
                 .contains("\"aggregate\":{\"status\":\"partial\",\"loss_count\":\"3\",")
@@ -17313,7 +17468,7 @@ mod tests {
         );
         assert!(
             c.session
-                .contains("copy detail unreadable: ch2 fallback counters wrapped")
+                .contains("copy detail unreadable: copy-actual: fallback counters wrapped")
         );
     }
 
@@ -17321,7 +17476,7 @@ mod tests {
     fn frame_lost_fallback_keeps_attempt_count() {
         // A lost frame names itself, never a counter wrap.
         let tmp = TestDir::create("memveil-lc").expect("mkdtemp");
-        let c = one_copy_run(&tmp, detail_failed(3, "ch2 fallback frame lost"));
+        let c = one_copy_run(&tmp, detail_failed(3, "copy-actual: fallback frame lost"));
         assert!(
             c.session
                 .contains("\"aggregate\":{\"status\":\"partial\",\"loss_count\":\"3\",")
@@ -17332,7 +17487,7 @@ mod tests {
         );
         assert!(
             c.session
-                .contains("copy detail unreadable: ch2 fallback frame lost")
+                .contains("copy detail unreadable: copy-actual: fallback frame lost")
         );
     }
 
@@ -17340,7 +17495,10 @@ mod tests {
     fn unreadable_fallback_keeps_attempt_count() {
         // An unreadable fallback map poisons detail, not the attempt count.
         let tmp = TestDir::create("memveil-lc").expect("mkdtemp");
-        let c = one_copy_run(&tmp, detail_failed(3, "ch2 fallback: short fallback read"));
+        let c = one_copy_run(
+            &tmp,
+            detail_failed(3, "copy-actual: fallback: short fallback read"),
+        );
         assert!(
             c.session
                 .contains("\"aggregate\":{\"status\":\"partial\",\"loss_count\":\"3\",")
@@ -17351,7 +17509,7 @@ mod tests {
         );
         assert!(
             c.session
-                .contains("copy detail unreadable: ch2 fallback: short fallback read")
+                .contains("copy detail unreadable: copy-actual: fallback: short fallback read")
         );
     }
 
@@ -17359,7 +17517,10 @@ mod tests {
     fn unreadable_lifecycle_misses_keep_attempt_count() {
         // Unreadable lifecycle misses poison detail, not the attempt count.
         let tmp = TestDir::create("memveil-lc").expect("mkdtemp");
-        let c = one_copy_run(&tmp, detail_failed(3, "ch1 lifecycle program count"));
+        let c = one_copy_run(
+            &tmp,
+            detail_failed(3, "mapping-lifecycle: lifecycle program count"),
+        );
         assert!(
             c.session
                 .contains("\"aggregate\":{\"status\":\"partial\",\"loss_count\":\"3\",")
@@ -17370,7 +17531,7 @@ mod tests {
         );
         assert!(
             c.session
-                .contains("copy detail unreadable: ch1 lifecycle program count")
+                .contains("copy detail unreadable: mapping-lifecycle: lifecycle program count")
         );
     }
 
@@ -17378,7 +17539,7 @@ mod tests {
     fn unreadable_copy_misses_keep_attempt_count() {
         // Unreadable copy misses poison detail, not the attempt count.
         let tmp = TestDir::create("memveil-lc").expect("mkdtemp");
-        let c = one_copy_run(&tmp, detail_failed(3, "ch2 copy program count"));
+        let c = one_copy_run(&tmp, detail_failed(3, "copy-actual: copy program count"));
         assert!(
             c.session
                 .contains("\"aggregate\":{\"status\":\"partial\",\"loss_count\":\"3\",")
@@ -17389,7 +17550,7 @@ mod tests {
         );
         assert!(
             c.session
-                .contains("copy detail unreadable: ch2 copy program count")
+                .contains("copy detail unreadable: copy-actual: copy program count")
         );
     }
 
@@ -18146,7 +18307,7 @@ mod tests {
         }
         let opts = LiveOpts {
             duration_s: 3600,
-            misses: detail_failed(0, "ch2 copy program count"),
+            misses: detail_failed(0, "copy-actual: copy program count"),
             ..LiveOpts::default()
         };
         let c = run_live_case(

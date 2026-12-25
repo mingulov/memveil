@@ -72,11 +72,11 @@
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | bounce\_attempts | all | unavailable | count | unavailable | unavailable | high | window \[10000000,20000000), all devices | No attempt source in this fixture. |
 | requested\_bounce\_bytes | all | unavailable | bytes | unavailable | unavailable | high | window \[10000000,20000000), all devices | No attempt source in this fixture. |
-| successful\_allocations | all | unavailable | count | unavailable | unavailable | high | window \[10000000,20000000), all devices | No map\_result source in this fixture; attempts are not successes. |
-| copy\_original\_to\_bounce\_bytes | all | unavailable | bytes | unavailable | unavailable | high | window \[10000000,20000000), all devices | No copy source in this fixture. |
-| copy\_bounce\_to\_original\_bytes | all | unavailable | bytes | unavailable | unavailable | high | window \[10000000,20000000), all devices | No copy source in this fixture. |
-| live\_observed\_allocation\_bytes | all | unavailable | bytes | unavailable | unavailable | high | window \[10000000,20000000), all devices | No lifecycle source in this fixture. |
-| observed\_mapping\_lifetime\_ns | all | unavailable | nanoseconds | unavailable | unavailable | high | window \[10000000,20000000), all devices | No lifecycle source in this fixture. |
+| successful\_allocations | all | unavailable | count | unavailable | unavailable | high | window \[10000000,20000000), all devices | mapping-lifecycle is not in this fixture. Attempts are not successes. |
+| copy\_original\_to\_bounce\_bytes | all | unavailable | bytes | unavailable | unavailable | high | window \[10000000,20000000), all devices | copy-actual is not in this fixture. |
+| copy\_bounce\_to\_original\_bytes | all | unavailable | bytes | unavailable | unavailable | high | window \[10000000,20000000), all devices | copy-actual is not in this fixture. |
+| live\_observed\_allocation\_bytes | all | unavailable | bytes | unavailable | unavailable | high | window \[10000000,20000000), all devices | mapping-lifecycle is not in this fixture. |
+| observed\_mapping\_lifetime\_ns | all | unavailable | nanoseconds | unavailable | unavailable | high | window \[10000000,20000000), all devices | mapping-lifecycle is not in this fixture. |
 | conversion\_request\_bytes | all | unavailable | bytes | unavailable | unavailable | high | window \[10000000,20000000), all devices | No conversion source in this fixture. |
 | pool\_used\_bytes | all | unavailable | bytes | unavailable | unavailable | high | window \[10000000,20000000), all devices | No pool source in this fixture. |
 | pool\_capacity\_bytes | all | unavailable | bytes | unavailable | unavailable | high | window \[10000000,20000000), all devices | No pool source in this fixture. |

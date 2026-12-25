@@ -1891,10 +1891,7 @@ mod tests {
                 "pool_sample",
                 r#"{"pool_id": "p", "used_bytes": null, "capacity_bytes": "8", "unit_bytes": null}"#,
             )),
-            (
-                "pool.unit_bytes".to_string(),
-                "expected byte 34".to_string()
-            )
+            ("pool.unit_bytes".to_string(), "expected \"".to_string())
         );
         let gap = doc(
             "gap",
@@ -1917,17 +1914,11 @@ mod tests {
     fn data_must_be_an_object() {
         assert_eq!(
             err_of(&doc("bounce_attempt", "5")),
-            (
-                "bounce_attempt".to_string(),
-                "expected byte 123".to_string()
-            )
+            ("bounce_attempt".to_string(), "expected {".to_string())
         );
         assert_eq!(
             err_of(&doc("bounce_attempt", "null")),
-            (
-                "bounce_attempt".to_string(),
-                "expected byte 123".to_string()
-            )
+            ("bounce_attempt".to_string(), "expected {".to_string())
         );
     }
 
@@ -1936,7 +1927,7 @@ mod tests {
         let arrays = |n: usize| format!("{}1{}", "[".repeat(n), "]".repeat(n));
         assert_eq!(
             err_of(&doc("unmap", &arrays(63))),
-            ("unmap".to_string(), "expected byte 123".to_string())
+            ("unmap".to_string(), "expected {".to_string())
         );
         assert_eq!(
             err_of(&doc("unmap", &arrays(64))),
@@ -1964,10 +1955,7 @@ mod tests {
             err_of(""),
             ("event".to_string(), "unexpected end of input".to_string())
         );
-        assert_eq!(
-            err_of("["),
-            ("event".to_string(), "expected byte 123".to_string())
-        );
+        assert_eq!(err_of("["), ("event".to_string(), "expected {".to_string()));
         assert_eq!(
             err_of("{\"schema_version\" \"0.7\"}"),
             ("event".to_string(), "want : in event".to_string())

@@ -16,11 +16,13 @@
 use super::dma_ledger::{
     DM_SIZE_ENDED, DM_SIZE_TOO_LONG, DM_SIZE_UNREAD, OpCompletion, OpSize, QueueObservation,
 };
-use crate::bpf::attach::{AttachKind, AttachSpec};
-use crate::bpf::kernel_types;
+use crate::bpf::attach::AttachSpec;
+use crate::bpf::link::{self, Link};
 use crate::bpf::maps::{BPF_MAP_TYPE_ARRAY, BPF_MAP_TYPE_HASH, BPF_MAP_TYPE_RINGBUF};
 use crate::bpf::module::{self, ModulePrograms, map_data};
 use crate::bpf::poll::open_consumer;
+use crate::bpf::refusal::program_for;
+use crate::bpf::{KernelNo, kernel_types};
 use crate::model::exposure::{ChannelQuality, CoverageSource};
 use crate::platform::btf::{MemberNeed, OffsetRefusal, resolve_btf_type, resolve_member};
 use crate::platform::hooks::{self, DMA_CALLS, DMA_LISTS, DMA_NAMES, DMA_QUEUES, Part};
@@ -28,10 +30,7 @@ use crate::platform::live_hooks::exported;
 use crate::platform::outcome::OpOut;
 use crate::platform::runtime::object;
 use aya::maps::{Array, MapData, RingBuf};
-use aya::programs::fentry::FEntryLinkId;
-use aya::programs::fexit::FExitLinkId;
-use aya::programs::{FEntry, FExit, ProgramError};
-use aya::{Btf, Ebpf, EbpfLoader};
+use aya::{Ebpf, EbpfLoader};
 use memveil_ebpf_common::{
     Dma, MV_DMA_FLAG_DIRECT, MV_DMA_FLAG_LIST, MV_DMA_FLAG_NUM_SATURATED, MV_DMA_FLAG_SIZE,
     MV_DMA_OP_ALLOC, MV_DMA_OP_FREE, MV_DMA_OP_MAP, MV_DMA_OP_UNMAP, MV_DMA_QUEUE_CREATE,
@@ -40,7 +39,6 @@ use memveil_ebpf_common::{
     mv_dm_offset_usable,
 };
 use std::collections::BTreeSet;
-use std::os::fd::OwnedFd;
 use std::time::{Duration, Instant};
 
 /// Per-CPU array map type id (absent from the shared map table).
@@ -317,7 +315,7 @@ pub enum Consumed {
 fn refused(message: &str) -> OpOut {
     OpOut {
         ok: false,
-        message: message.to_string(),
+        message: format!("{DMA_SOURCE_ID}: {message}"),
     }
 }
 
@@ -371,80 +369,23 @@ fn write_array_bytes<const N: usize>(bpf: &mut Ebpf, name: &str, key: u32, value
     array.set(key, value, 0).is_ok()
 }
 
-/// One live attach link.
-enum DmaLink {
-    /// Entry program with its link id.
-    Enter { program: String, id: FEntryLinkId },
-    /// Exit program with its link id.
-    Exit { program: String, id: FExitLinkId },
-    /// Program on a module's function; it detaches when this closes.
-    Module(OwnedFd),
-}
-
-/// The kernel's own error in a few words, never a verifier log.
-pub(crate) fn short_error(error: &(dyn std::error::Error + 'static)) -> String {
-    let mut at = Some(error);
-    while let Some(here) = at {
-        if let Some(io) = here.downcast_ref::<std::io::Error>() {
-            return match io.raw_os_error() {
-                // `ENOTSUPP` has no text outside the kernel.
-                Some(524) => "it cannot trace this function (error 524)".to_string(),
-                _ => io.to_string(),
-            };
-        }
-        at = here.source();
-    }
-    let text = error.to_string();
-    text.lines()
-        .next()
-        .unwrap_or_default()
-        .chars()
-        .take(120)
-        .collect()
-}
-
-/// Load and attach one program, or why not.
-fn attach_spec(bpf: &mut Ebpf, spec: &AttachSpec, live_btf: &Btf) -> Result<DmaLink, String> {
-    let words = |error: ProgramError| short_error(&error);
-    let absent = || format!("no program {}", spec.program);
-    let raw = bpf.program_mut(&spec.program).ok_or_else(absent)?;
-    let program = spec.program.clone();
-    match spec.kind {
-        AttachKind::FEntry => {
-            let typed: &mut FEntry = raw.try_into().map_err(words)?;
-            typed.load(&spec.target_a, live_btf).map_err(words)?;
-            let id = typed.attach().map_err(words)?;
-            Ok(DmaLink::Enter { program, id })
-        }
-        AttachKind::FExit => {
-            let typed: &mut FExit = raw.try_into().map_err(words)?;
-            typed.load(&spec.target_a, live_btf).map_err(words)?;
-            let id = typed.attach().map_err(words)?;
-            Ok(DmaLink::Exit { program, id })
-        }
-        AttachKind::Tracepoint => Err(absent()),
-    }
-}
-
-/// Why a part is off that only the attach could try.
-pub(crate) fn refused_by_kernel(why: &str) -> String {
-    format!("this kernel refused to load or attach a probe of it: {why}")
-}
-
-/// The same for a function of a loaded module.
+/// Load and attach a program on a function of a loaded module.
 fn attach_in_module(
     programs: &mut Option<ModulePrograms>,
     elf: &[u8],
     bpf: &Ebpf,
     spec: &AttachSpec,
-) -> Result<DmaLink, String> {
-    let words = |error: ProgramError| short_error(&error);
+) -> Result<Link, KernelNo> {
+    let what = program_for(spec);
     let loaded = match programs {
         Some(loaded) => loaded,
-        None => programs.insert(ModulePrograms::new(elf, bpf).map_err(|e| short_error(&e))?),
+        None => programs
+            .insert(ModulePrograms::new(elf, bpf).map_err(|error| KernelNo::load(&what, &error))?),
     };
-    let program = loaded.load(spec).map_err(words)?;
-    module::attach(&program).map(DmaLink::Module).map_err(words)
+    let program = loaded.load(spec);
+    let program = program.map_err(|error| KernelNo::load(&what, &error))?;
+    let link = module::attach(&program).map_err(|error| KernelNo::attach(spec, &error))?;
+    Ok(Link::Module(link))
 }
 
 /// One owned native dma session.
@@ -454,7 +395,7 @@ struct NativeSession {
     /// Pinned ring consumer for the session's life.
     consumer: RingBuf<MapData>,
     /// Live attach links in attach order.
-    links: Vec<DmaLink>,
+    links: Vec<Link>,
 }
 
 /// The member legs, in `mv_dm_offs` slot order: queue identity,
@@ -507,7 +448,12 @@ fn resolve_members(
     slots: std::ops::Range<usize>,
 ) -> Result<(), OffsetRefusal> {
     for slot in slots {
-        out[slot] = resolve_member(data, "dma", &MEMBER_NEEDS[slot], mv_dm_offset_usable)?;
+        out[slot] = resolve_member(
+            data,
+            DMA_SOURCE_ID,
+            &MEMBER_NEEDS[slot],
+            mv_dm_offset_usable,
+        )?;
     }
     Ok(())
 }
@@ -517,7 +463,7 @@ pub fn resolve_list_offsets(
     data: &[u8],
     out: &mut [u64; DMA_OFFSETS],
 ) -> Result<(), OffsetRefusal> {
-    let refuse = |unknown, what: String| OffsetRefusal::new("dma", unknown, what);
+    let refuse = |unknown, what: String| OffsetRefusal::new(DMA_SOURCE_ID, unknown, what);
     resolve_members(data, out, 3..5)?;
     let entry = resolve_btf_type(data, SG_ENTRY, "struct");
     if entry.ambiguous {
@@ -593,6 +539,8 @@ pub struct NativeDma {
     pub(crate) parts: Vec<(&'static Part, Vec<AttachSpec>)>,
     /// The parts that do not record, complete once attached.
     pub(crate) missing: Vec<MissingPart>,
+    /// What the kernel did not take of what must be there.
+    pub(crate) refused: Option<KernelNo>,
     /// Owned session while open.
     session: Option<NativeSession>,
 }
@@ -607,6 +555,7 @@ impl NativeDma {
             parts: Vec::new(),
             missing: Vec::new(),
             unrecorded: Vec::new(),
+            refused: None,
             session: None,
         }
     }
@@ -646,36 +595,7 @@ impl NativeDma {
 
     /// Detach every live link in reverse order.
     fn detach_links(session: &mut NativeSession) -> bool {
-        let links = std::mem::take(&mut session.links);
-        let mut ok = true;
-        for link in links.into_iter().rev() {
-            let detached = match link {
-                DmaLink::Enter { program, id } => session
-                    .bpf
-                    .program_mut(&program)
-                    .and_then(|raw| {
-                        let typed: Result<&mut FEntry, _> = raw.try_into();
-                        typed.ok()
-                    })
-                    .is_some_and(|typed| typed.detach(id).is_ok()),
-                DmaLink::Exit { program, id } => session
-                    .bpf
-                    .program_mut(&program)
-                    .and_then(|raw| {
-                        let typed: Result<&mut FExit, _> = raw.try_into();
-                        typed.ok()
-                    })
-                    .is_some_and(|typed| typed.detach(id).is_ok()),
-                DmaLink::Module(link) => {
-                    drop(link);
-                    true
-                }
-            };
-            if !detached {
-                ok = false;
-            }
-        }
-        ok
+        link::detach_all(&mut session.bpf, &mut session.links).is_empty()
     }
 }
 
@@ -688,41 +608,46 @@ impl Default for NativeDma {
 impl DmaKernel for NativeDma {
     fn prepare(&mut self, control: &[u8]) -> OpOut {
         if self.session.is_some() {
-            return refused("dma already open");
+            return refused("already open");
         }
         if self.elf.len() < 64 || self.elf[0..4] != [0x7f, b'E', b'L', b'F'] {
-            return refused("dma open/load unavailable");
+            return refused("not a kernel object");
         }
         let mut loader = EbpfLoader::new();
         let live_btf = kernel_types().ok();
         loader.btf(live_btf.as_ref());
         let mut bpf = match loader.load(&self.elf) {
             Ok(bpf) => bpf,
-            Err(_) => return refused("dma open/load unavailable"),
+            Err(error) => {
+                let no = KernelNo::load("the maps and types", &error);
+                let out = refused(&no.message);
+                self.refused = Some(no);
+                return out;
+            }
         };
         for (name, want_type, want_key, want_value, want_max) in EXPECTED_DM_MAPS {
             let geometry = live_geometry(&bpf, name);
             if geometry != Some((want_type, want_key, want_value, want_max)) {
-                return refused("dma map geometry");
+                return refused(&format!("map {name} is not as it was made"));
             }
         }
         // The slots of a missing part stay zero; none of its probes attaches.
         let Some(offsets) = self.preflighted_offsets else {
-            return refused("dma offsets unavailable");
+            return refused("the offsets cannot be written");
         };
         for (slot, offset) in offsets.iter().enumerate() {
             if !write_array_u64(&mut bpf, "mv_dm_offs", slot as u32, *offset)
                 || read_array_u64(&bpf, "mv_dm_offs", slot as u32) != Some(*offset)
             {
-                return refused("dma offsets unavailable");
+                return refused("the offsets cannot be written");
             }
         }
         let consumer = match bpf.map("mv_dma") {
             Some(map) => match open_consumer(map, "mv_dma") {
                 Ok(consumer) => consumer,
-                Err(_) => return refused("dma open/load unavailable"),
+                Err(error) => return refused(&error.to_string()),
             },
-            None => return refused("dma open/load unavailable"),
+            None => return refused("no map mv_dma"),
         };
         let session = NativeSession {
             bpf,
@@ -732,7 +657,7 @@ impl DmaKernel for NativeDma {
         for index in 0..DMA_NATIVE_COUNTERS {
             match read_array_u64(&session.bpf, "mv_dm_counts", index as u32) {
                 Some(0) => {}
-                _ => return refused("dma initial counters unavailable"),
+                _ => return refused("the counters are not zero at the start"),
             }
         }
         self.session = Some(session);
@@ -741,21 +666,20 @@ impl DmaKernel for NativeDma {
 
     fn attach(&mut self) -> OpOut {
         let Some(session) = self.session.as_mut() else {
-            return refused("dma not open");
+            return refused("not open");
         };
         if !session.links.is_empty() {
-            return refused("dma attach failed");
+            return refused("already attached");
         }
-        let live_btf = match kernel_types() {
-            Ok(btf) => btf,
-            Err(_) => return refused("dma attach failed"),
-        };
+        let mut types = None;
         for spec in &self.sites {
-            match attach_spec(&mut session.bpf, spec, &live_btf) {
+            match link::load_and_attach(&mut session.bpf, spec, &mut types) {
                 Ok(link) => session.links.push(link),
-                Err(_) => {
+                Err(no) => {
                     Self::detach_links(session);
-                    return refused("dma attach failed");
+                    let out = refused(&no.message);
+                    self.refused = Some(no);
+                    return out;
                 }
             }
         }
@@ -771,20 +695,20 @@ impl DmaKernel for NativeDma {
                 let link = if spec.module.is_some() {
                     attach_in_module(&mut in_module, &self.elf, &session.bpf, spec)
                 } else {
-                    attach_spec(&mut session.bpf, spec, &live_btf)
+                    link::load_and_attach(&mut session.bpf, spec, &mut types)
                 };
                 link.map(|link| session.links.push(link))
             });
-            let Err(why) = attached else { continue };
+            let Err(no) = attached else { continue };
             let partial = session.links.split_off(before);
             let kept = std::mem::replace(&mut session.links, partial);
             let detached = Self::detach_links(session);
             session.links = kept;
             if !detached {
                 Self::detach_links(session);
-                return refused("dma attach failed");
+                return refused("a hook of a refused part stays in the kernel");
             }
-            self.missing.push((*part, refused_by_kernel(&why)));
+            self.missing.push((*part, no.message));
         }
         OpOut {
             ok: true,
@@ -802,22 +726,22 @@ impl DmaKernel for NativeDma {
 
     fn control(&mut self, value: &[u8]) -> OpOut {
         let Some(session) = self.session.as_mut() else {
-            return refused("dma control unavailable");
+            return refused("no control block");
         };
         if value.len() != CONTROL_LEN {
-            return refused("dma control unavailable");
+            return refused("no control block");
         }
         let mut block = [0u8; CONTROL_LEN];
         block.copy_from_slice(value);
         if !write_array_bytes(&mut session.bpf, "mv_dm_control", 0, block) {
-            return refused("dma control write/readback failed");
+            return refused("the control block cannot be written");
         }
         match read_array_bytes::<CONTROL_LEN>(&session.bpf, "mv_dm_control", 0) {
             Some(actual) if actual == block => OpOut {
                 ok: true,
                 message: String::new(),
             },
-            _ => refused("dma control write/readback failed"),
+            _ => refused("the control block cannot be written"),
         }
     }
 
@@ -1344,6 +1268,7 @@ pub fn build_unavailable_dma_coverage(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::bpf::AttachKind;
     use memveil_ebpf_common::encode_dma;
 
     fn sample_queue() -> Dma {
@@ -1925,27 +1850,27 @@ mod tests {
         for (btf, reason) in [
             (
                 offsets_btf(0, 12, 32, "page_link"),
-                "dma offsets unavailable: scatterlist.page_link not found",
+                "dma-paths offsets unavailable: scatterlist.page_link not found",
             ),
             (
                 offsets_btf(0, 12, 32, "length"),
-                "dma offsets unavailable: scatterlist.length not found",
+                "dma-paths offsets unavailable: scatterlist.length not found",
             ),
             (
                 offsets_btf(0, 12, 32, "scatterlist"),
-                "dma offsets unavailable: scatterlist.page_link not found",
+                "dma-paths offsets unavailable: scatterlist.page_link not found",
             ),
             (
                 offsets_btf(0, 12, 12, ""),
-                "dma offsets unavailable: struct scatterlist size 12",
+                "dma-paths offsets unavailable: struct scatterlist size 12",
             ),
             (
                 entry_btf([(1, 0), (1, 96)], 32, 0, ""),
-                "dma offsets unavailable: scatterlist.page_link size 32",
+                "dma-paths offsets unavailable: scatterlist.page_link size 32",
             ),
             (
                 entry_btf([(2, 0), (1, (20 << 24) | 96)], 32, 1, ""),
-                "dma offsets unavailable: scatterlist.length is a bitfield",
+                "dma-paths offsets unavailable: scatterlist.length is a bitfield",
             ),
         ] {
             // The queues do not need it.

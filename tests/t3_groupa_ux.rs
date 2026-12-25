@@ -197,13 +197,13 @@ fn t35_help_verb_routes() {
         assert_eq!(via_flag.status.code(), Some(0), "{verb} --help");
         assert_eq!(via_help.stdout, via_flag.stdout, "help {verb} bytes");
     }
-    // Bare and unknown help keep the top-level text.
+    // Bare help is the top-level text, and a word that is no command is refused.
     let bare = run(&bin(), &["help"]);
     let top = run(&bin(), &["--help"]);
     assert_eq!(bare.stdout, top.stdout);
     let bogus = run(&bin(), &["help", "bogus"]);
-    assert_eq!(bogus.status.code(), Some(0));
-    assert_eq!(bogus.stdout, top.stdout);
+    assert_eq!(bogus.status.code(), Some(2));
+    assert!(bogus.stdout.is_empty());
 }
 
 // --- T3.7: doctor next step ---

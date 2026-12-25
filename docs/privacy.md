@@ -164,15 +164,10 @@ Verifier tails keep this promise by construction: kernel
 address patterns (`0x` + 8-16 hex digits, bare `ffff` +
 12 hex) are redacted to `0xADDR` before the tail is capped
 or persisted, while offsets, counts, and hashes survive.
-Diagnostics on stderr are sanitized the same way. A path in a
-reason keeps only its final component, so loader messages,
-refused paths, and echoed arguments cannot smuggle home
-directories into logs. Paths of the system stay whole: those
-below `/sys`, `/proc`, `/dev` and `/usr`, except where a user
-can have files, such as `/dev/shm` or `/proc/PID/cwd`. The fixed
-advice on a `fix:` line stays whole too. (`doctor` stdout keeps the full
-probe paths: naming the denied
-path is that report's operational purpose.)
+Messages on stderr are not part of a recording. They name
+paths whole, those that you gave and those of the system, and
+replace control characters. Look at them before you share them:
+a path can hold a user name.
 
 ## Doctor preflight facts
 
@@ -213,9 +208,6 @@ resolved topology, never that any bytes are plaintext.
   overlong and interface-style names get distinct
   `d00000N` ids with `unresolved` labels; the canary bytes
   appear in neither capture file nor any replayed report.
-- Stderr canary: an echoed argument path keeps only its
-  basename on stderr; the username and home prefix never
-  appear.
 - A metadata allowlist test checks the schemas (no
   payload, key, address, command line or environment property), the
   probes (every place where each file reads kernel memory is listed;

@@ -201,6 +201,8 @@ class Uncertainty(unittest.TestCase):
             session['capabilities'][name].update(
                 status='partial', reason='Independent synthetic diagnostics test.',
                 hooks=['synthetic:review'])
+        session['sources'].append(
+            {'name': 'mapping-lifecycle', 'requested': True, 'ran': True})
         session['quality']['detail']['scope'] = 'Independently authored complete synthetic records'
         session['quality']['correlation']['reason'] = 'No omitted records; one explicitly unpaired map'
         events = []

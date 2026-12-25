@@ -13,14 +13,15 @@
 //! coverage row. Identity resolution itself lives in
 //! [`lifetime_resolver`](super::lifetime_resolver).
 
-use super::dma::{MissingPart, refused_by_kernel, short_error};
+use super::dma::MissingPart;
 use super::lifetime_resolver::LifetimeObservation;
 use super::sharer::{MORE_FRAMES, from_caller};
-use crate::bpf::attach::{AttachKind, AttachSpec};
+use crate::bpf::attach::AttachSpec;
+use crate::bpf::link::{self, Link};
 use crate::bpf::maps::{BPF_MAP_TYPE_ARRAY, BPF_MAP_TYPE_HASH, BPF_MAP_TYPE_RINGBUF};
 use crate::bpf::poll::open_consumer;
 use crate::bpf::session::POLL_STEP;
-use crate::bpf::{kernel_btf, kernel_types};
+use crate::bpf::{KernelNo, kernel_btf, kernel_types};
 use crate::model::exposure::{ChannelQuality, CoverageSource};
 use crate::platform::btf::resolve_btf_member;
 use crate::platform::hooks::{self, LIFETIMES_REFUSED};
@@ -29,10 +30,7 @@ use crate::platform::outcome::OpOut;
 use crate::platform::reader::read_host_file;
 use crate::platform::runtime::object;
 use aya::maps::{Array, HashMap, Map, MapData, RingBuf};
-use aya::programs::fentry::FEntryLinkId;
-use aya::programs::fexit::FExitLinkId;
-use aya::programs::{FEntry, FExit};
-use aya::{Btf, Ebpf, EbpfLoader};
+use aya::{Ebpf, EbpfLoader};
 use memveil_ebpf_common::{
     Lifetime, MV_LT_CREATED, MV_LT_DIR_RESTORE, MV_LT_DIR_SHARE, MV_LT_FRAME_BYTES, MV_LT_LIVE,
     MV_LT_QUARANTINED, MV_LT_RELEASED, MV_LT_STACK_BYTES, MV_LT_STACK_FRAMES, decode_lifetime,
@@ -49,9 +47,9 @@ pub const LIFETIMES_SOURCE_ID: &str = "object-lifetimes";
 /// Refusal code: this kernel lacks a hook or a field.
 pub const LIFETIMES_NOT_AVAILABLE: &str = "object-lifetimes-not-available";
 /// Refusal code: no identified AMD SEV or TDX guest.
-pub const LIFETIMES_RUNTIME_TECHNOLOGY_NOT_BOUND: &str = "lifetimes_runtime_technology_not_bound";
+pub const GUEST_NOT_SUPPORTED: &str = "guest-not-supported";
 /// Refusal code: the signs of Hyper-V contradict each other.
-pub const LIFETIMES_PEER_TOPOLOGY_NOT_BOUND: &str = "lifetimes_peer_topology_not_bound";
+pub const GUEST_SIGNS_CONFLICT: &str = "guest-signs-conflict";
 /// Lifetimes control block length in bytes.
 pub const CONTROL_LEN: usize = 48;
 /// Expected live geometry: (name, type, key, value, max entries).
@@ -321,7 +319,7 @@ pub fn is_unattributable(raw: &[u8]) -> bool {
 fn refused(message: &str) -> OpOut {
     OpOut {
         ok: false,
-        message: message.to_string(),
+        message: format!("{LIFETIMES_SOURCE_ID}: {message}"),
     }
 }
 
@@ -380,14 +378,6 @@ fn write_array_bytes<const N: usize>(bpf: &mut Ebpf, name: &str, key: u32, value
     array.set(key, value, 0).is_ok()
 }
 
-/// One live attach link.
-enum LifetimesLink {
-    /// Entry program with its link id.
-    Enter { program: String, id: FEntryLinkId },
-    /// Exit program with its link id.
-    Exit { program: String, id: FExitLinkId },
-}
-
 /// One owned native lifetimes session.
 struct NativeSession {
     /// Loaded object; dropped on close.
@@ -395,26 +385,13 @@ struct NativeSession {
     /// Pinned ring consumer for the session's life.
     consumer: RingBuf<MapData>,
     /// Live attach links in attach order.
-    links: Vec<LifetimesLink>,
+    links: Vec<Link>,
     /// True once the name program could not be loaded or attached.
     names_refused: bool,
     /// True once the program that counts refused requests is attached.
     counts_refused: bool,
     /// Read once, when the first stack is.
     stack_limit: StackLimit,
-}
-
-/// Load and attach one exit program.
-fn attach_exit(bpf: &mut Ebpf, spec: &AttachSpec, types: &Btf) -> Result<LifetimesLink, String> {
-    let program = spec.program.clone();
-    let raw = bpf.program_mut(&program);
-    let raw = raw.ok_or_else(|| format!("no program {program}"))?;
-    let typed: &mut FExit = raw.try_into().map_err(|e| short_error(&e))?;
-    typed
-        .load(&spec.target_a, types)
-        .map_err(|e| short_error(&e))?;
-    let id = typed.attach().map_err(|e| short_error(&e))?;
-    Ok(LifetimesLink::Exit { program, id })
 }
 
 /// Resolve the `task_struct.start_boottime` byte offset from
@@ -534,6 +511,8 @@ pub struct NativeLifetimes {
     pub(crate) optional: Vec<AttachSpec>,
     /// Parts that do not record, and why.
     missing: Vec<MissingPart>,
+    /// What the kernel did not take of what must be there.
+    pub(crate) refused: Option<KernelNo>,
     /// Owned session while open.
     session: Option<NativeSession>,
 }
@@ -547,6 +526,7 @@ impl NativeLifetimes {
             sites: lifetimes_attach_specs(),
             optional: optional_specs(),
             missing: Vec::new(),
+            refused: None,
             session: None,
         }
     }
@@ -598,32 +578,7 @@ impl NativeLifetimes {
 
     /// Detach every live link in reverse order.
     fn detach_links(session: &mut NativeSession) -> bool {
-        let links = std::mem::take(&mut session.links);
-        let mut ok = true;
-        for link in links.into_iter().rev() {
-            let detached = match link {
-                LifetimesLink::Enter { program, id } => session
-                    .bpf
-                    .program_mut(&program)
-                    .and_then(|raw| {
-                        let typed: Result<&mut FEntry, _> = raw.try_into();
-                        typed.ok()
-                    })
-                    .is_some_and(|typed| typed.detach(id).is_ok()),
-                LifetimesLink::Exit { program, id } => session
-                    .bpf
-                    .program_mut(&program)
-                    .and_then(|raw| {
-                        let typed: Result<&mut FExit, _> = raw.try_into();
-                        typed.ok()
-                    })
-                    .is_some_and(|typed| typed.detach(id).is_ok()),
-            };
-            if !detached {
-                ok = false;
-            }
-        }
-        ok
+        link::detach_all(&mut session.bpf, &mut session.links).is_empty()
     }
 }
 
@@ -636,38 +591,43 @@ impl Default for NativeLifetimes {
 impl LifetimesKernel for NativeLifetimes {
     fn prepare(&mut self, control: &[u8]) -> OpOut {
         if self.session.is_some() {
-            return refused("object-lifetimes already open");
+            return refused("already open");
         }
         if self.elf.len() < 64 || self.elf[0..4] != [0x7f, b'E', b'L', b'F'] {
-            return refused("object-lifetimes open/load unavailable");
+            return refused("not a kernel object");
         }
         let mut loader = EbpfLoader::new();
         let live_btf = kernel_types().ok();
         loader.btf(live_btf.as_ref());
         let mut bpf = match loader.load(&self.elf) {
             Ok(bpf) => bpf,
-            Err(_) => return refused("object-lifetimes open/load unavailable"),
+            Err(error) => {
+                let no = KernelNo::load("the maps and types", &error);
+                let out = refused(&no.message);
+                self.refused = Some(no);
+                return out;
+            }
         };
         for (name, want_type, want_key, want_value, want_max) in EXPECTED_LT_MAPS {
             let geometry = live_geometry(&bpf, name);
             if geometry != Some((want_type, want_key, want_value, want_max)) {
-                return refused("object-lifetimes map geometry");
+                return refused(&format!("map {name} is not as it was made"));
             }
         }
         let Some(offset) = self.birth_offset() else {
-            return refused("object-lifetimes offsets unavailable");
+            return refused("the offsets cannot be written");
         };
         if !write_array_u64(&mut bpf, "mv_lt_offs", 0, offset)
             || read_array_u64(&bpf, "mv_lt_offs", 0) != Some(offset)
         {
-            return refused("object-lifetimes offsets unavailable");
+            return refused("the offsets cannot be written");
         }
         let consumer = match bpf.map("mv_lifetimes") {
             Some(map) => match open_consumer(map, "mv_lifetimes") {
                 Ok(consumer) => consumer,
-                Err(_) => return refused("object-lifetimes open/load unavailable"),
+                Err(error) => return refused(&error.to_string()),
             },
-            None => return refused("object-lifetimes open/load unavailable"),
+            None => return refused("no map mv_lifetimes"),
         };
         let session = NativeSession {
             bpf,
@@ -680,7 +640,7 @@ impl LifetimesKernel for NativeLifetimes {
         for index in 0..LIFETIMES_NATIVE_COUNTERS {
             match read_array_u64(&session.bpf, "mv_lt_counts", index as u32) {
                 Some(0) => {}
-                _ => return refused("object-lifetimes initial counters unavailable"),
+                _ => return refused("the counters are not zero at the start"),
             }
         }
         self.session = Some(session);
@@ -693,99 +653,40 @@ impl LifetimesKernel for NativeLifetimes {
             self.optional("mv_lt_map_refused"),
         );
         let Some(session) = self.session.as_mut() else {
-            return refused("object-lifetimes not open");
+            return refused("not open");
         };
         if !session.links.is_empty() {
-            return refused("object-lifetimes attach failed");
+            return refused("already attached");
         }
-        let live_btf = match kernel_types() {
-            Ok(btf) => btf,
-            Err(_) => return refused("object-lifetimes attach failed"),
-        };
-        for spec in self.sites.clone() {
+        let mut types = None;
+        for spec in &self.sites {
             // The kernel runs the program attached last first: this one names
             // what the entry program after it retained. Refused, it costs the
             // names only.
             if spec.program == "mv_lt_dec_enter" {
                 let link = name.as_ref().and_then(|name| {
-                    let raw = session.bpf.program_mut(&name.program)?;
-                    let typed = <&mut FEntry>::try_from(raw).ok()?;
-                    typed.load(&name.target_a, &live_btf).ok()?;
-                    let id = typed.attach().ok()?;
-                    let program = name.program.clone();
-                    Some(LifetimesLink::Enter { program, id })
+                    link::load_and_attach(&mut session.bpf, name, &mut types).ok()
                 });
                 session.names_refused = link.is_none();
                 session.links.extend(link);
             }
-            let loaded = match spec.kind {
-                AttachKind::FEntry => session
-                    .bpf
-                    .program_mut(&spec.program)
-                    .and_then(|raw| {
-                        let typed: Result<&mut FEntry, _> = raw.try_into();
-                        typed.ok()
-                    })
-                    .is_some_and(|typed| typed.load(&spec.target_a, &live_btf).is_ok()),
-                AttachKind::FExit => session
-                    .bpf
-                    .program_mut(&spec.program)
-                    .and_then(|raw| {
-                        let typed: Result<&mut FExit, _> = raw.try_into();
-                        typed.ok()
-                    })
-                    .is_some_and(|typed| typed.load(&spec.target_a, &live_btf).is_ok()),
-                AttachKind::Tracepoint => false,
-            };
-            if !loaded {
-                Self::detach_links(session);
-                return refused("object-lifetimes attach failed");
-            }
-            let link = match spec.kind {
-                AttachKind::FEntry => session
-                    .bpf
-                    .program_mut(&spec.program)
-                    .and_then(|raw| {
-                        let typed: Result<&mut FEntry, _> = raw.try_into();
-                        typed.ok()
-                    })
-                    .and_then(|typed| typed.attach().ok())
-                    .map(|id| LifetimesLink::Enter {
-                        program: spec.program.clone(),
-                        id,
-                    }),
-                AttachKind::FExit => session
-                    .bpf
-                    .program_mut(&spec.program)
-                    .and_then(|raw| {
-                        let typed: Result<&mut FExit, _> = raw.try_into();
-                        typed.ok()
-                    })
-                    .and_then(|typed| typed.attach().ok())
-                    .map(|id| LifetimesLink::Exit {
-                        program: spec.program.clone(),
-                        id,
-                    }),
-                AttachKind::Tracepoint => None,
-            };
-            match link {
-                Some(link) => session.links.push(link),
-                None => {
+            match link::load_and_attach(&mut session.bpf, spec, &mut types) {
+                Ok(link) => session.links.push(link),
+                Err(no) => {
                     Self::detach_links(session);
-                    return refused("object-lifetimes attach failed");
+                    let out = refused(&no.message);
+                    self.refused = Some(no);
+                    return out;
                 }
             }
         }
         if let Some(spec) = refused_maps {
-            match attach_exit(&mut session.bpf, &spec, &live_btf) {
+            match link::load_and_attach(&mut session.bpf, &spec, &mut types) {
                 Ok(link) => {
                     session.links.push(link);
                     session.counts_refused = true;
                 }
-                Err(why) => {
-                    let part = &LIFETIMES_REFUSED;
-                    self.missing.push((part, refused_by_kernel(&why)));
-                }
+                Err(no) => self.missing.push((&LIFETIMES_REFUSED, no.message)),
             }
         }
         OpOut {
@@ -796,22 +697,22 @@ impl LifetimesKernel for NativeLifetimes {
 
     fn control(&mut self, value: &[u8]) -> OpOut {
         let Some(session) = self.session.as_mut() else {
-            return refused("object-lifetimes control unavailable");
+            return refused("no control block");
         };
         if value.len() != CONTROL_LEN {
-            return refused("object-lifetimes control unavailable");
+            return refused("no control block");
         }
         let mut block = [0u8; CONTROL_LEN];
         block.copy_from_slice(value);
         if !write_array_bytes(&mut session.bpf, "mv_lt_control", 0, block) {
-            return refused("object-lifetimes control write/readback failed");
+            return refused("the control block cannot be written");
         }
         match read_array_bytes::<CONTROL_LEN>(&session.bpf, "mv_lt_control", 0) {
             Some(actual) if actual == block => OpOut {
                 ok: true,
                 message: String::new(),
             },
-            _ => refused("object-lifetimes control write/readback failed"),
+            _ => refused("the control block cannot be written"),
         }
     }
 
@@ -1048,8 +949,7 @@ impl LifetimesKernel for FixtureLifetimes {
 
     fn attach(&mut self) -> OpOut {
         if let Some(why) = &self.refuses_counter {
-            self.missing
-                .push((&LIFETIMES_REFUSED, refused_by_kernel(why)));
+            self.missing.push((&LIFETIMES_REFUSED, why.clone()));
         }
         OpOut {
             ok: self.open,
@@ -1391,6 +1291,7 @@ pub fn build_unavailable_lifetimes_coverage(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::bpf::AttachKind;
     use memveil_ebpf_common::{MV_LT_LEN, MV_LT_STACK_KEY, encode_lifetime};
 
     fn sample_record() -> Lifetime {

@@ -6,8 +6,8 @@
 //! call, and puts the session back (close drops it on
 //! success so drop has nothing to retry). Loader
 //! failures surface as OpOut/GeomOut/PollOut/StatsOut/
-//! SnapOut with structured op/domain/code detail; calls
-//! before open (or after close) report "session not open",
+//! SnapOut with a message, and what the kernel refused
+//! also as data (`refused`); calls before open (or after close) report "session not open",
 //! except close, which is idempotent and succeeds.
 //!
 //! Channels share one open state: open_session opens every
@@ -37,22 +37,16 @@
 //! Poll batches re-encode decoded frames to raw payload
 //! bytes: the ring yields items directly, so there is no
 //! staging short or interruptible wait on the live path.
-//! The op/domain/code diagnostic vocabulary of the retired
-//! bridge ABI is retained, with the errno parsed from the
-//! loader message, so load refusal classification keeps
-//! working unchanged.
 
 use super::collector::{GeomOut, KernelSource, MissOut, PollOut, SnapOut, StatsOut};
-use super::loadcheck::{errno_cause, errno_from_chain, errno_name, segment_is_link_phase};
-use crate::bpf::session::{check_replay_maps, core_precondition, declared_map_specs};
 use crate::bpf::{
-    AttachKind, AttachSpec, Channel, Frame, Session, SessionError, copy_specs, lifecycle_specs,
-    resolve_copy_offsets, verify_lifecycle_dirs,
+    AttachKind, AttachSpec, Channel, Frame, KernelNo, Session, SessionError, copy_specs,
+    lifecycle_specs, resolve_copy_offsets, verify_lifecycle_dirs,
 };
+use crate::model::exposure::{CAP_ATTEMPT_TRACE, CAP_COPY_ACTUAL, CAP_MAPPING_LIFECYCLE};
 use crate::platform::outcome::OpOut;
 use crate::platform::reader::{bytes_to_text, read_host_file};
 use crate::platform::trace_offsets::{MV_OFF_TABLE_MAGIC, MV_OFFSETS_TABLE_LEN};
-use aya::EbpfLoader;
 use memveil_ebpf_common::{
     MV_CP_FLAG_CLAMPED, MV_CP_FLAG_EARLY_ZERO, MV_CP_FLAG_KNOWN, MV_CP_FLAG_OFFSET_PAST_ALLOC,
     MV_CP_FLAG_PRIVATE_POOL, MV_CP_FLAG_TO_DEVICE, MV_CP_LEN, MV_CP_MAGIC, MV_CP_OFF_DIR,
@@ -66,18 +60,8 @@ use memveil_ebpf_common::{
     MV_PAYLOAD_LEN, MV_VERSION,
 };
 
-// Retired bridge ABI op vocabulary, kept for diagnostics.
-const OP_OPEN: u32 = 1;
-const OP_LOAD: u32 = 2;
-const OP_ATTACH: u32 = 3;
-const OP_POLL: u32 = 4;
-const OP_MAP_INFO: u32 = 5;
-const OP_MAP_READ: u32 = 6;
-const OP_MAP_WRITE: u32 = 7;
-const OP_DETACH: u32 = 9;
-const OP_CLOSE: u32 = 10;
-// Loader domain in refusal diagnostics.
-const DOMAIN_LOADER: u32 = 2;
+/// The source of each channel.
+const CHANNELS: [&str; 3] = [CAP_ATTEMPT_TRACE, CAP_MAPPING_LIFECYCLE, CAP_COPY_ACTUAL];
 
 const RING_ATTEMPT: &str = "mv_attempts";
 const RING_LIFECYCLE: &str = "mv_lifecycle";
@@ -90,112 +74,11 @@ const PROG_NAME_OFF: usize = 64;
 const PROG_NAME_LEN: usize = 16;
 const PROG_REC_OFF: usize = 208;
 
-/// Last `(os error N)` errno in a loader message, if any.
-fn os_errno(message: &str) -> Option<i32> {
-    let marker = "(os error ";
-    let mut found = None;
-    let mut rest = message;
-    while let Some(at) = rest.find(marker) {
-        let tail = &rest[at + marker.len()..];
-        let digits: String = tail.chars().take_while(|c| c.is_ascii_digit()).collect();
-        if !digits.is_empty()
-            && tail[digits.len()..].starts_with(')')
-            && let Ok(n) = digits.parse::<i32>()
-        {
-            found = Some(n);
-        }
-        rest = &rest[at + 1..];
-    }
-    found
-}
-
-/// One-line cause for a loader errno on one operation, else `""`.
-///
-/// A link-phase attach errno refused the attach operation, never
-/// the verifier, so it earns link wording instead of the verifier
-/// cause. Every other shape keeps the errno's own cause: nested
-/// program loads during attach genuinely fail verification, and
-/// load-phase errnos never link.
-fn errno_cause_for(op: u32, code: i32, message: &str) -> String {
-    if op == OP_ATTACH && (code == -13 || code == -22) && segment_is_link_phase(message) {
-        return "attach refused".to_string();
-    }
-    errno_cause(code)
-}
-
-/// One loader failure as structured op/domain/code detail.
-pub(crate) fn session_message(op: u32, err: &SessionError) -> String {
-    let message = err.to_string();
-    match os_errno(&message) {
-        Some(n) => {
-            let code = 0 - n;
-            let mut out = format!(
-                "op={op} domain={DOMAIN_LOADER} code={code} {}",
-                errno_name(code)
-            );
-            let cause = errno_cause_for(op, code, &message);
-            if !cause.is_empty() {
-                out += &format!(": {cause}");
-            }
-            out + &format!(": {message}")
-        }
-        None => format!("op={op} domain={DOMAIN_LOADER}: {message}"),
-    }
-}
-
-/// One loader failure with an explicit errno, when one was recovered.
-fn session_message_with(op: u32, message: &str, errno: Option<i32>) -> String {
-    match errno {
-        Some(n) => {
-            let code = 0 - n;
-            let mut out = format!(
-                "op={op} domain={DOMAIN_LOADER} code={code} {}",
-                errno_name(code),
-            );
-            let cause = errno_cause_for(op, code, message);
-            if !cause.is_empty() {
-                out += &format!(": {cause}");
-            }
-            out + &format!(": {message}")
-        }
-        None => format!("op={op} domain={DOMAIN_LOADER}: {message}"),
-    }
-}
-
-/// Syscall errno behind a failed load, via a diagnostic replay.
-///
-/// The session verdict swallows the loader error chain, so a failed
-/// load replays once to recover the authoritative errno for refusal
-/// classification. Failed loads leave no kernel state, so the replay
-/// is side-effect free; a replay that loads (or fails without an
-/// errno) yields nothing. The replay shares the session's CO-RE
-/// precondition and declared-map gate for its channel, so it can
-/// neither relocate off a second BTF read nor allocate a map the
-/// session refused (a channel-blind replay keeps the ring abuse
-/// cap).
-fn load_errno(elf: &[u8], channel: Option<Channel>) -> Option<i32> {
-    let pre = core_precondition(elf);
-    if pre.relocations && pre.btf.is_none() {
-        return None;
-    }
-    if let Some(declared) = declared_map_specs(elf)
-        && check_replay_maps(channel, &declared).is_err()
-    {
-        return None;
-    }
-    let mut loader = EbpfLoader::new();
-    loader.btf(pre.btf.as_ref());
-    match loader.load(elf) {
-        Ok(bpf) => {
-            drop(bpf);
-            None
-        }
-        Err(e) => errno_from_chain(&e),
-    }
-}
-
 fn channel_tag(channel: i64) -> String {
-    format!("ch{channel} ")
+    let source = usize::try_from(channel)
+        .ok()
+        .and_then(|at| CHANNELS.get(at));
+    format!("{}: ", source.unwrap_or(&"no source"))
 }
 
 /// Next poll position after a batch found at probe k.
@@ -217,13 +100,6 @@ pub fn join_op_message(acc: &str, channel: i64, message: &str) -> String {
         return piece;
     }
     format!("{acc}; {piece}")
-}
-
-/// Accumulate one failed rollback step: `; rollback ch{j}: msg`
-/// (distinct from the plain channel tag so a failed
-/// rollback never reads as the original attach failure).
-fn rollback_piece(message: &str, channel: i64, detail: &str) -> String {
-    format!("{message}; rollback ch{channel}: {detail}")
 }
 
 /// One bounded poll on one channel; `rotate_poll` owns policy.
@@ -730,12 +606,6 @@ pub fn fb_valid(vals: &[u64]) -> bool {
     vals[2] == 0
 }
 
-/// Detail text for a failed fallback-counter read: the channel tag
-/// keeps the `fallback: ` infix.
-fn fb_read_detail(message: &str) -> String {
-    format!("ch2 fallback: {message}")
-}
-
 /// Detail text for invalid fallback counters: the flag reason (or the
 /// short-read marker) joins the channel tag directly, with no infix.
 fn fb_invalid_detail(vals: &[u64]) -> String {
@@ -744,7 +614,7 @@ fn fb_invalid_detail(vals: &[u64]) -> String {
     } else {
         "short fallback read".to_string()
     };
-    format!("ch2 {reason}")
+    channel_tag(2) + &reason
 }
 
 /// Name for nonzero fallback flags; empty when clean.
@@ -933,6 +803,8 @@ struct ChannelSlot {
     memory_encrypted: bool,
     /// Room for open mappings; None is the smallest table.
     mapping_room: Option<u32>,
+    /// What the kernel did not take.
+    refused: Option<KernelNo>,
 }
 
 /// bpffs `statfs` magic (`linux/magic.h`).
@@ -1018,7 +890,17 @@ impl ChannelSlot {
             attribution: false,
             memory_encrypted: false,
             mapping_room: None,
+            refused: None,
         }
+    }
+
+    /// The message of a failed step; a refusal of the kernel is kept.
+    fn failed(&mut self, error: SessionError) -> OpOut {
+        let message = error.to_string();
+        if let SessionError::Kernel(no) = error {
+            self.refused = Some(no);
+        }
+        OpOut { ok: false, message }
     }
 
     fn setup(&mut self, elf: Vec<u8>, ring: &str, specs: Vec<AttachSpec>) {
@@ -1049,7 +931,7 @@ impl ChannelSlot {
             }
             Err(e) => OpOut {
                 ok: false,
-                message: session_message(OP_OPEN, &e),
+                message: e.to_string(),
             },
         }
     }
@@ -1069,17 +951,8 @@ impl ChannelSlot {
         if let Some(mappings) = self.mapping_room {
             sess.set_mapping_room(mappings);
         }
-        let res = sess.load();
-        if let Err(e) = res {
-            // Static gate refusal: no kernel failure to diagnose,
-            // and replaying would re-attempt the refused allocation.
-            let errno = if matches!(e, SessionError::Geometry(_)) {
-                None
-            } else {
-                load_errno(&self.elf, Channel::from_ring(&self.ring))
-            };
-            let message = session_message_with(OP_LOAD, &e.to_string(), errno);
-            return OpOut { ok: false, message };
+        if let Err(error) = sess.load() {
+            return self.failed(error);
         }
         // The copy object runs on the host-resolved field
         // table: install it between load and attach so every copy
@@ -1111,7 +984,7 @@ impl ChannelSlot {
         }
         let mut table = match resolve_copy_offsets(self.memory_encrypted) {
             Ok(table) => table,
-            Err(e) => return Err(session_message(OP_MAP_WRITE, &e)),
+            Err(e) => return Err(e.to_string()),
         };
         // Attribution only over maps this load really shares.
         if self.attribution {
@@ -1124,7 +997,7 @@ impl ChannelSlot {
             .install_copy_offsets(&table)
         {
             Ok(()) => Ok(()),
-            Err(e) => Err(session_message(OP_MAP_WRITE, &e)),
+            Err(e) => Err(e.to_string()),
         }
     }
 
@@ -1137,7 +1010,7 @@ impl ChannelSlot {
         }
         match verify_lifecycle_dirs() {
             Ok(()) => Ok(()),
-            Err(e) => Err(session_message(OP_LOAD, &e)),
+            Err(e) => Err(e.to_string()),
         }
     }
 
@@ -1208,7 +1081,7 @@ impl ChannelSlot {
             match self.sess.as_ref().expect("open session").read_map_fb() {
                 Ok(slots) => slots,
                 Err(e) => {
-                    return fail(format!("fallback: {}", session_message(OP_MAP_READ, &e)));
+                    return fail(format!("fallback: {}", e.to_string()));
                 }
             };
         let bad = fb_flag_reason(flags & !FB_RELEASE_UNSEEN);
@@ -1259,7 +1132,7 @@ impl ChannelSlot {
             Err(e) => SnapOut {
                 ok: false,
                 vals: Vec::new(),
-                message: session_message(OP_MAP_READ, &e),
+                message: e.to_string(),
             },
         }
     }
@@ -1284,7 +1157,7 @@ impl ChannelSlot {
             },
             Err(e) => OpOut {
                 ok: false,
-                message: session_message(OP_MAP_WRITE, &e),
+                message: e.to_string(),
             },
         }
     }
@@ -1304,7 +1177,7 @@ impl ChannelSlot {
         };
         OpOut {
             ok: done.is_ok(),
-            message: done.map_or_else(|e| session_message(OP_MAP_WRITE, &e), |()| String::new()),
+            message: done.map_or_else(|e| e.to_string(), |()| String::new()),
         }
     }
 
@@ -1329,7 +1202,7 @@ impl ChannelSlot {
                 max_entries: info.max_entries,
                 message: String::new(),
             },
-            Err(e) => bad(session_message(OP_MAP_INFO, &e)),
+            Err(e) => bad(e.to_string()),
         }
     }
 
@@ -1374,7 +1247,7 @@ impl ChannelSlot {
             },
             Err(e) => OpOut {
                 ok: false,
-                message: session_message(OP_MAP_WRITE, &e),
+                message: e.to_string(),
             },
         }
     }
@@ -1416,10 +1289,7 @@ impl ChannelSlot {
                     message: String::new(),
                 }
             }
-            Err(e) => OpOut {
-                ok: false,
-                message: session_message(OP_ATTACH, &e),
-            },
+            Err(error) => self.failed(error),
         }
     }
 
@@ -1452,7 +1322,7 @@ impl ChannelSlot {
                 kind: "error".to_string(),
                 frame: Vec::new(),
                 required: 0,
-                message: session_message(OP_POLL, &e),
+                message: e.to_string(),
             },
         }
     }
@@ -1494,7 +1364,7 @@ impl ChannelSlot {
             Err(e) => SnapOut {
                 ok: false,
                 vals: Vec::new(),
-                message: session_message(OP_MAP_READ, &e),
+                message: e.to_string(),
             },
         }
     }
@@ -1513,7 +1383,7 @@ impl ChannelSlot {
             },
             Err(e) => OpOut {
                 ok: false,
-                message: session_message(OP_DETACH, &e),
+                message: e.to_string(),
             },
         }
     }
@@ -1542,7 +1412,7 @@ impl ChannelSlot {
             }
             Err(e) => OpOut {
                 ok: false,
-                message: session_message(OP_CLOSE, &e),
+                message: e.to_string(),
             },
         }
     }
@@ -1669,6 +1539,12 @@ impl AyaKernel {
     pub fn set_mapping_room(&mut self, mappings: u32) {
         self.ch1.mapping_room = Some(mappings);
         self.ch2.mapping_room = Some(mappings);
+    }
+
+    /// What the kernel refused, for the code and the lines of a message.
+    pub fn refused(&self) -> Option<&KernelNo> {
+        let slots = [&self.ch0, &self.ch1, &self.ch2];
+        slots.iter().find_map(|slot| slot.refused.as_ref())
     }
 
     /// True when the channel exists (attempt always does).
@@ -1852,7 +1728,7 @@ impl KernelSource for AyaKernel {
                 for back in rollback_order(&done) {
                     let undone = self.slot(back).detach();
                     if !undone.ok {
-                        message = rollback_piece(&message, back, &undone.message);
+                        message += &format!("; {}{}", channel_tag(back), undone.message);
                     }
                 }
                 return OpOut { ok: false, message };
@@ -2061,7 +1937,7 @@ impl KernelSource for AyaKernel {
         if !m0.ok {
             return MissOut {
                 ok: false,
-                message: format!("ch0 {}", m0.message),
+                message: channel_tag(0) + &m0.message,
                 ..Default::default()
             };
         }
@@ -2084,7 +1960,7 @@ impl KernelSource for AyaKernel {
                     ok: true,
                     message: String::new(),
                     attempt: m0.count,
-                    detail_error: format!("ch1 {}", lc.message),
+                    detail_error: channel_tag(1) + &lc.message,
                     ..Default::default()
                 };
             }
@@ -2111,7 +1987,7 @@ impl KernelSource for AyaKernel {
                 ok: true,
                 message: String::new(),
                 attempt: m0.count,
-                detail_error: format!("ch1 {}", lc.message),
+                detail_error: channel_tag(1) + &lc.message,
                 ..Default::default()
             };
         }
@@ -2121,7 +1997,7 @@ impl KernelSource for AyaKernel {
                 ok: true,
                 message: String::new(),
                 attempt: m0.count,
-                detail_error: format!("ch2 {}", cp.message),
+                detail_error: channel_tag(2) + &cp.message,
                 ..Default::default()
             };
         }
@@ -2131,7 +2007,7 @@ impl KernelSource for AyaKernel {
                 ok: true,
                 message: String::new(),
                 attempt: m0.count,
-                detail_error: fb_read_detail(&fb.message),
+                detail_error: channel_tag(2) + "fallback: " + &fb.message,
                 ..Default::default()
             };
         }
@@ -2184,14 +2060,13 @@ impl KernelSource for AyaKernel {
 mod tests {
     use super::{
         AyaKernel, ChannelPoller, ChannelSlot, PollRotation, added_fds, channel_attach_order,
-        channel_detach_order, encode_frame, fb_flag_reason, fb_invalid_detail, fb_read_detail,
-        fb_valid, fdinfo_u64, identify_copy_progs, identify_lifecycle_progs, join_op_message,
-        lifecycle_only_loss_count, load_errno, misses_since, os_errno, parse_prog_misses,
-        parse_prog_name, poll_advance, prog_fds, prog_info, rollback_order, rollback_piece,
-        rotate_poll, session_message,
+        channel_detach_order, encode_frame, fb_flag_reason, fb_invalid_detail, fb_valid,
+        fdinfo_u64, identify_copy_progs, identify_lifecycle_progs, join_op_message,
+        lifecycle_only_loss_count, misses_since, parse_prog_misses, parse_prog_name, poll_advance,
+        prog_fds, prog_info, rollback_order, rotate_poll,
     };
     use super::{KernelSource, LifecycleProgs, PollOut};
-    use crate::bpf::{Channel, Frame, SessionError};
+    use crate::bpf::{Frame, KernelNo};
     use crate::platform::runtime::object;
 
     struct ScriptPoller {
@@ -2360,7 +2235,7 @@ mod tests {
         };
         let out = rotate_poll(&mut poller, &mut rot, &[0, 1], 100, 64);
         assert_eq!(out.kind, "error");
-        assert_eq!(out.message, "ch1 boom");
+        assert_eq!(out.message, "mapping-lifecycle: boom");
     }
 
     #[test]
@@ -2630,219 +2505,11 @@ mod tests {
 
     #[test]
     fn join_op_message_accumulates() {
-        assert_eq!(join_op_message("", 0, "a"), "ch0 a");
-        assert_eq!(join_op_message("ch0 a", 2, "b"), "ch0 a; ch2 b");
-    }
-
-    #[test]
-    fn os_errno_matrix() {
+        assert_eq!(join_op_message("", 0, "a"), "attempt-trace: a");
         assert_eq!(
-            os_errno("attempt channel: load failed: program error: x (os error 13)"),
-            Some(13)
+            join_op_message("attempt-trace: a", 2, "b"),
+            "attempt-trace: a; copy-actual: b"
         );
-        assert_eq!(os_errno("no errno here"), None);
-        assert_eq!(os_errno("not an error (os error x)"), None);
-        // Last occurrence wins.
-        assert_eq!(os_errno("(os error 2) then (os error 22)"), Some(22));
-    }
-
-    #[test]
-    fn session_message_shapes() {
-        // Syscall failures carry op/domain/code + errno name.
-        let err = SessionError::Load(
-            "attempt channel: load failed: the BPF_PROG_LOAD syscall returned Permission denied (os error 13). Verifier output: ".to_string(),
-        );
-        let got = session_message(2, &err);
-        assert!(got.contains("op=2 domain=2 code=-13 EACCES"), "{got}");
-        assert!(got.contains("verifier rejected, see log"), "{got}");
-        // The refusal classifier reads the same vocabulary.
-        assert_eq!(
-            crate::capture::loadcheck::load_refusal_code(&got),
-            "verifier-rejected"
-        );
-        // Non-syscall failures carry op/domain without a code.
-        let err2 = SessionError::Geometry("channel ring is not a ring buffer".to_string());
-        let got2 = session_message(2, &err2);
-        assert!(got2.contains("op=2 domain=2:"), "{got2}");
-        assert!(!got2.contains("code="));
-        assert_eq!(crate::capture::loadcheck::load_refusal_code(&got2), "");
-    }
-
-    fn declared_attempt_rows(extra_name: &str) -> Vec<crate::bpf::maps::MapSpec> {
-        let mut rows = crate::bpf::maps::expected_maps(crate::bpf::Channel::Attempt);
-        rows.push(crate::bpf::maps::MapSpec {
-            name: extra_name.to_string(),
-            map_type: crate::bpf::maps::BPF_MAP_TYPE_ARRAY,
-            key_size: 4,
-            value_size: 8,
-            max_entries: 1,
-        });
-        rows
-    }
-
-    fn geometry_refusal_for(extra_name: &str) -> String {
-        // One hostile extra map row through the declared-map
-        // gate and the refusal rendering: the exact path a
-        // renegade object's names travel to the classifier.
-        let rows = declared_attempt_rows(extra_name);
-        let err = crate::bpf::session::check_declared_maps(crate::bpf::Channel::Attempt, &rows)
-            .expect_err("the extra map must refuse");
-        session_message(2, &err)
-    }
-
-    #[test]
-    fn geometry_map_name_forged_segment_stays_codeless() {
-        // A hostile name gluing "ch2 " ahead of a header shape
-        // must not forge a classified segment.
-        let diagnostic = geometry_refusal_for("fooch2 op=3 domain=2 code=-13: x");
-        assert!(
-            diagnostic.starts_with("op=2 domain=2: attempt channel: unexpected map "),
-            "{diagnostic:?}"
-        );
-        assert_eq!(
-            crate::capture::loadcheck::load_refusal_code(&diagnostic),
-            "",
-            "{diagnostic:?}"
-        );
-    }
-
-    #[test]
-    fn geometry_map_name_smuggled_header_stays_codeless() {
-        // A hostile name carrying a literal newline must not
-        // smuggle a fake classified header.
-        let diagnostic = geometry_refusal_for("extra\nch0 op=2 domain=2 code=-1: x");
-        assert!(
-            diagnostic.starts_with("op=2 domain=2: attempt channel: unexpected map "),
-            "{diagnostic:?}"
-        );
-        assert_eq!(
-            crate::capture::loadcheck::load_refusal_code(&diagnostic),
-            "",
-            "{diagnostic:?}"
-        );
-    }
-
-    #[test]
-    fn geometry_map_name_refusal_renders_one_line() {
-        // A hostile name carrying a literal newline must not
-        // break the refusal into lines: it renders as one line.
-        let diagnostic = geometry_refusal_for("extra\nch0 op=2 domain=2 code=-1: x");
-        assert!(
-            !diagnostic.contains('\n'),
-            "a refusal renders as one line: {diagnostic:?}"
-        );
-    }
-
-    #[test]
-    fn geometry_map_name_adaptive_join_forgery_stays_codeless() {
-        // An adaptive forgery: the name carries its own "; "
-        // join, which is a genuine structural boundary the parser
-        // must keep accepting — so the producer constraint is the
-        // load-bearing layer here, and the refusal renders the
-        // neutralized name exactly.
-        let diagnostic = geometry_refusal_for("x; ch2 op=3 domain=2 code=-13: y");
-        assert_eq!(
-            diagnostic,
-            "op=2 domain=2: attempt channel: unexpected map x??ch2?op?3?domain?2?code?-13??y"
-        );
-        assert_eq!(
-            crate::capture::loadcheck::load_refusal_code(&diagnostic),
-            ""
-        );
-    }
-
-    #[test]
-    fn honest_geometry_map_name_text_unchanged() {
-        // An honest unexpected-map name renders byte-identical:
-        // the name constraint is a no-op on the producer's own
-        // alphabet, and the refusal stays codeless.
-        let rows = declared_attempt_rows("mv_extra");
-        let err = crate::bpf::session::check_declared_maps(crate::bpf::Channel::Attempt, &rows)
-            .expect_err("the extra map must refuse");
-        let diagnostic = session_message(2, &err);
-        assert_eq!(
-            diagnostic,
-            "op=2 domain=2: attempt channel: unexpected map mv_extra"
-        );
-        assert_eq!(
-            crate::capture::loadcheck::load_refusal_code(&diagnostic),
-            ""
-        );
-    }
-
-    #[test]
-    fn attach_link_errno_cause_names_the_link() {
-        // An ordinary link failure carries its errno with a
-        // link-worded cause: the program loaded and only the
-        // attach operation failed, so the verifier is never
-        // named.
-        let err = SessionError::Attach(
-            "copy channel program `mv_bounce`: attach to swiotlb_bounce failed: Permission denied (os error 13)".to_string(),
-        );
-        let got = session_message(3, &err);
-        assert!(got.contains("op=3 domain=2 code=-13 EACCES"), "{got}");
-        assert!(got.contains("attach refused"), "{got}");
-        assert!(!got.contains("verifier rejected"), "{got}");
-        // A nested program-load failure during attach keeps the
-        // verifier cause: the verifier genuinely rejected it.
-        let nested = SessionError::Attach(
-            "copy channel program `mv_bounce`: load for swiotlb_bounce failed: Permission denied (os error 13)".to_string(),
-        );
-        let got_nested = session_message(3, &nested);
-        assert!(
-            got_nested.contains("verifier rejected, see log"),
-            "{got_nested}"
-        );
-        // A load-phase errno is untouched: loads never link.
-        let load = SessionError::Load(
-            "attempt channel: load failed: Permission denied (os error 13)".to_string(),
-        );
-        let got_load = session_message(2, &load);
-        assert!(
-            got_load.contains("verifier rejected, see log"),
-            "{got_load}"
-        );
-        // An EINVAL link earns the same link wording, and the
-        // op gates the cause: link-like wording on a load-phase
-        // errno keeps the verifier cause.
-        let einval = SessionError::Attach(
-            "copy channel program `mv_bounce`: attach to swiotlb_bounce failed: Invalid argument (os error 22)".to_string(),
-        );
-        let got_einval = session_message(3, &einval);
-        assert!(
-            got_einval.contains("op=3 domain=2 code=-22 EINVAL"),
-            "{got_einval}"
-        );
-        assert!(got_einval.contains("attach refused"), "{got_einval}");
-        assert!(!got_einval.contains("verifier rejected"), "{got_einval}");
-        let load_link_words = SessionError::Load(
-            "attempt channel: load failed: note attach to x failed: Permission denied (os error 13)".to_string(),
-        );
-        let got_llw = session_message(2, &load_link_words);
-        assert!(got_llw.contains("verifier rejected, see log"), "{got_llw}");
-    }
-
-    #[test]
-    fn load_errno_replay_refuses_renegade_before_load() {
-        // badmap.o declares mv_counts with 7 entries: the ring-only
-        // cap admits it, but the channel-naming replay shares the
-        // session gate and yields no errno without allocating. The
-        // refusal is userspace, so it holds on every privilege;
-        // pre-fix the replay proceeded to the loader (EPERM
-        // unprivileged).
-        let elf = crate::platform::test_support::elf_fixture("badmap.o");
-        assert_eq!(load_errno(&elf, Some(Channel::Attempt)), None);
-    }
-
-    #[test]
-    fn load_errno_replay_still_recovers_errno() {
-        // Positive control: an admitted object still replays for
-        // its errno. Unprivileged the map syscall refuses EPERM;
-        // root loads outright and yields nothing.
-        // SAFETY: pure id query.
-        assert_ne!(unsafe { libc::geteuid() }, 0, "run this as a normal user");
-        let elf = object::ATTEMPT;
-        assert_eq!(load_errno(elf, Some(Channel::Attempt)), Some(1));
     }
 
     #[test]
@@ -2950,8 +2617,11 @@ mod tests {
         );
         let opened = kernel.open_session();
         assert!(!opened.ok);
-        assert!(opened.message.contains("op="), "{}", opened.message);
-        assert!(opened.message.contains("ch0 "), "{}", opened.message);
+        assert!(
+            opened.message.contains("attempt-trace: "),
+            "{}",
+            opened.message
+        );
         assert!(kernel.close().ok);
     }
 
@@ -3007,11 +2677,12 @@ mod tests {
         assert!(kernel.open_session().ok);
         let loaded = kernel.load();
         assert!(!loaded.ok);
-        assert!(loaded.message.contains("code=-1"), "{}", loaded.message);
         assert_eq!(
-            crate::capture::loadcheck::load_refusal_code(&loaded.message),
-            "load-eperm"
+            loaded.message,
+            "attempt-trace: the kernel refused to load the maps and types: \
+             Operation not permitted (os error 1)"
         );
+        assert_eq!(kernel.refused().map(KernelNo::code), Some("load-eperm"));
         let _ = kernel.close();
     }
 
@@ -3152,7 +2823,10 @@ mod tests {
         assert_eq!(log, [read(2), read(1), read(0), open(2), open(1), open(0)]);
         // No gate opens after one that failed.
         let (out, log) = run(Some(1));
-        assert_eq!((out.ok, out.message.as_str()), (false, "ch1 no write"));
+        assert_eq!(
+            (out.ok, out.message.as_str()),
+            (false, "mapping-lifecycle: no write")
+        );
         assert_eq!(log, [read(2), read(1), read(0), open(2), open(1)]);
     }
 
@@ -3237,7 +2911,7 @@ mod tests {
         assert!(m.ok, "detail failure must keep ok:true: {m:?}");
         assert!(m.message.is_empty());
         assert_eq!(m.attempt, 0);
-        assert_eq!(m.detail_error, "ch1 program fds unknown");
+        assert_eq!(m.detail_error, "mapping-lifecycle: program fds unknown");
         let _ = kernel.close();
     }
 
@@ -3265,7 +2939,7 @@ mod tests {
         assert!(m.ok, "detail failure must keep ok:true: {m:?}");
         assert!(m.message.is_empty());
         assert_eq!(m.attempt, 0);
-        assert_eq!(m.detail_error, "ch1 lifecycle program count");
+        assert_eq!(m.detail_error, "mapping-lifecycle: lifecycle program count");
         let _ = kernel.close();
     }
 
@@ -3291,45 +2965,34 @@ mod tests {
         assert!(m.ok, "detail failure must keep ok:true: {m:?}");
         assert!(m.message.is_empty());
         assert_eq!(m.attempt, 0);
-        assert_eq!(m.detail_error, "ch2 copy program count");
+        assert_eq!(m.detail_error, "copy-actual: copy program count");
         let _ = kernel.close();
     }
 
     #[test]
-    fn ch0_misses_failure_carries_channel_tag() {
+    fn a_failed_read_of_the_misses_names_its_source() {
         // The attempt-misses failure names its channel and counts zero.
         let mut kernel = AyaKernel::new(vec![1, 2, 3], "mv_attempts", "p", "s", "e");
         let m = kernel.recursion_misses();
         assert!(!m.ok);
         assert_eq!(m.count, 0);
-        assert_eq!(m.message, "ch0 session not open");
+        assert_eq!(m.message, "attempt-trace: session not open");
         let _ = kernel.close();
     }
 
     #[test]
-    fn fb_detail_strings_name_the_fallback() {
-        // A failed fallback read keeps the `fallback: ` infix;
-        // invalid counters join the flag reason (or the
-        // short-read marker) to the tag directly.
-        assert_eq!(
-            fb_read_detail("short fallback read"),
-            "ch2 fallback: short fallback read"
-        );
+    fn fallback_details_name_their_source() {
         assert_eq!(
             fb_invalid_detail(&[7, 7, 3]),
-            "ch2 fallback counters wrapped"
+            "copy-actual: fallback counters wrapped"
         );
-        assert_eq!(fb_invalid_detail(&[7, 7, 4]), "ch2 fallback frame lost");
-        assert_eq!(fb_invalid_detail(&[7, 7]), "ch2 short fallback read");
-    }
-
-    #[test]
-    fn rollback_piece_names_rollback_channel() {
-        // Attach rollback joins "; rollback ch{j}: msg", not the
-        // plain channel tag.
         assert_eq!(
-            rollback_piece("ch0 boom", 2, "gone"),
-            "ch0 boom; rollback ch2: gone"
+            fb_invalid_detail(&[7, 7, 4]),
+            "copy-actual: fallback frame lost"
+        );
+        assert_eq!(
+            fb_invalid_detail(&[7, 7]),
+            "copy-actual: short fallback read"
         );
     }
 
@@ -3371,7 +3034,7 @@ mod tests {
         let m = kernel.recursion_misses();
         assert!(m.ok, "detail failure must keep ok:true: {m:?}");
         assert!(m.message.is_empty());
-        assert_eq!(m.detail_error, "ch2 fallback frame lost");
+        assert_eq!(m.detail_error, "copy-actual: fallback frame lost");
         let _ = kernel.close();
     }
 

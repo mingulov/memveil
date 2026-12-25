@@ -98,7 +98,6 @@ def confirm(session, report, ready, phases, duration, listening=0):
     low, high = ns(sample["start_ns"]), ns(sample["end_ns"])
     require(start <= low <= high < end and low == ns(printed["start_ns"])
             and high == ns(printed["end_ns"])
-            and sample["scope"] == printed["scope"] == "guest-view"
             and sample["units"] == printed["units"] == "count",
             "mapping snapshot is not the literal retained interval")
     source = unique([row for row in output["sources"] if row["source_id"] == SOURCE
