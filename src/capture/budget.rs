@@ -89,7 +89,7 @@ impl BudgetLoader {
         match self {
             BudgetLoader::Ordinary => 76505448,
             BudgetLoader::Callers => 2195536,
-            BudgetLoader::Lifetimes => 11321644,
+            BudgetLoader::Lifetimes => 11321668,
             BudgetLoader::Dma => 10256752,
             BudgetLoader::DirectMap => 82176,
         }
@@ -238,7 +238,7 @@ mod tests {
     #[test]
     fn declared_table_matches_frozen_charges() {
         assert_eq!(BudgetLoader::Ordinary.declared_nonpercpu(), ORDINARY);
-        assert_eq!(BudgetLoader::Lifetimes.declared_nonpercpu(), 11321644);
+        assert_eq!(BudgetLoader::Lifetimes.declared_nonpercpu(), 11321668);
         assert_eq!(BudgetLoader::Dma.declared_nonpercpu(), 10256752);
         assert_eq!(BudgetLoader::DirectMap.declared_nonpercpu(), 82176);
         assert_eq!(BudgetLoader::Lifetimes.declared_percpu(), 4664);
@@ -258,7 +258,7 @@ mod tests {
         assert!(verdict.fit);
         assert_eq!(
             verdict.total,
-            ORDINARY + 2195536 + 11321644 + 10256752 + 82176 + (8 + 4664 + 2264) * 4096
+            ORDINARY + 2195536 + 11321668 + 10256752 + 82176 + (8 + 4664 + 2264) * 4096
         );
         assert_eq!(verdict.loaders, LOADER_ORDER);
     }
@@ -277,7 +277,7 @@ mod tests {
             verdict.loaders,
             vec![BudgetLoader::Ordinary, BudgetLoader::Lifetimes]
         );
-        assert_eq!(verdict.total, ORDINARY + 11321644 + 4664 * 2);
+        assert_eq!(verdict.total, ORDINARY + 11321668 + 4664 * 2);
         assert!(verdict.fit);
     }
 

@@ -1337,6 +1337,23 @@ fn at_most(ns: u64) -> String {
     duration(ns, u64::div_ceil)
 }
 
+/// How long the recording went on after its command.
+pub(crate) const WAITED: &str = "recorded-after-ns";
+pub(crate) const WAIT_AT_MOST: &str = "recorded-after-at-most-ns";
+
+fn waited_text(f: &Fact) -> String {
+    let ns = |key| f.number(key).and_then(|n| u64::try_from(n).ok());
+    let (Some(waited), Some(most)) = (ns(WAITED), ns(WAIT_AT_MOST)) else {
+        return String::new();
+    };
+    let limit = if waited < most {
+        format!(" of at most {}", at_least(most))
+    } else {
+        String::new()
+    };
+    format!(", recorded for {} more{limit}", at_least(waited))
+}
+
 fn duration(ns: u64, round: fn(u64, u64) -> u64) -> String {
     let ms = round(ns, 1_000_000);
     let hundredths = round(ns, 10_000_000);
@@ -1496,11 +1513,12 @@ fn page_text(screen: &Screen, width: usize) -> String {
         Some(answer) => page.line(ONE_ANSWER, answer),
     }
     page.fact("command", "COMMAND", |f| {
-        match (f.get("exit-status"), f.get("signal")) {
+        let how = match (f.get("exit-status"), f.get("signal")) {
             (Some(code), _) => format!("ended with exit status {code}"),
             (None, Some(_)) => format!("ended by signal {}", signal_text(f)),
             (None, None) => "ended".to_string(),
-        }
+        };
+        how + &waited_text(f)
     });
     page.gap();
     // Not armed needs no line.

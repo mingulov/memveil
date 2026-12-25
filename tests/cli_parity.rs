@@ -438,7 +438,7 @@ guest, or one that Hyper-V isolates.
 
   --output DIR                   new directory for the recording
   --duration DURATION            how long to record without a command
-  --after DURATION               how long to record after the command ended
+  --after DURATION               how long to record at most after the command
   --from DIR                     show this recording again, record nothing
   --since DIR                    also say what changed since this recording
   --fail-if-grown SIZE[:MODULE]  exit 5 when more is shared than before
@@ -451,8 +451,8 @@ guest, or one that Hyper-V isolates.
 
 The default of --output is ./memveil-shared-YYYYMMDD-HHMMSS, in UTC. A
 DURATION is in seconds, or with s, m or h: 90, 2m. The default of --duration
-is 10, or 1 without memory encryption, where nothing changes. --after shows
-what comes back late: 1 to 300 seconds, default 10.
+is 10, or 1 without memory encryption, where nothing changes. --after ends
+when all is back that was shared, at most after 1 to 300 seconds, default 10.
 
 SIZE is in bytes, or with K, M or G: 64M. --fail-if-grown compares with the
 recording of --since, else with the start of this one. --fail-if-kept counts

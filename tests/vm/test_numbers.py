@@ -243,13 +243,17 @@ DRIVER_TABLE = {
     "late": (-8, {"a": (0, 8, 8, -8)}, [
         ("grown", "0", "", 0, -8), ("grown", "0", "a", 0, -8),
         ("grown", "0", "b", 4, None), ("kept", "0", "a", 0, 0)]),
+    "ends-early": (0, {"a": (8, 8, 0, 0)}, [
+        ("grown", "0", "", 0, 0), ("grown", "0", "a", 0, 0),
+        ("grown", "0", "b", 4, None), ("kept", "0", "a", 0, 0),
+        ("kept", "0", "", 0, 0)]),
 }
 DRIVER_CALLS = {
     "a": [("share", 0, 8, 50), ("share", 1, 4, 110), ("return", 0, 8, 120),
           ("share", 2, 8, 130), ("return", 1, 4, 140),
           ("share", 1, 4, 210), ("share", 3, 8, 220), ("return", 1, 4, 230),
           ("share", 1, 4, 310), ("share", 4, 8, 320), ("return", 1, 4, 330),
-          ("return", 2, 8, 510)],
+          ("return", 2, 8, 510), ("share", 5, 8, 610), ("return", 5, 8, 620)],
     "b": [("share", 0, 8, 60), ("return", 0, 8, 340)],
 }
 
@@ -264,11 +268,16 @@ def _driver_facts(name):
         late = {"old_pages_at_least": 8, "old_pages_at_most": 8,
                 "old_longest_delay_at_least_ns": 498000000,
                 "old_longest_delay_at_most_ns": 509000000}
+    command = {"exit_status": 0}
+    if name == "ends-early":
+        late["ranges"] = 1
+        command.update(recorded_after_ns=2110000000,
+                       recorded_after_at_most_ns=30000000000)
     return [
         _fact("shared_at_end", shared_pages=before + total),
         _fact("shared_at_start", shared_pages=before, change_pages=total),
         _fact("page_table_check", pages_more_shared_than_the_calls_say=0),
-        _fact("command", exit_status=0), _fact("given_back_late", **late),
+        _fact("command", **command), _fact("given_back_late", **late),
         *[_fact("by_driver", module="memveil_driver_" + driver,
                 shared_pages=shared, given_back_pages=back,
                 given_back_old_pages=old, change_pages=change, exact=True)
@@ -1403,6 +1412,15 @@ def test_a_wrong_delay_of_old_memory_fails(run, key, value):
     assert _one(run).channel == "shared, drivers-late, given back late"
 
 
+@pytest.mark.parametrize("waited", [1999999999, 8000000001, 30000000000])
+def test_a_recording_that_does_not_end_early_fails(run, waited):
+    facts = _driver_facts("ends-early")
+    next(f for f in facts if f["id"] == "command")["values"][
+        "recorded_after_ns"] = str(waited)
+    (run / "drivers-ends-early.json").write_text(_doc(facts))
+    assert _one(run).channel == "shared, drivers-ends-early, the end after the command"
+
+
 @pytest.mark.parametrize("name,old,new,channel", [
     # A call that failed, that did less, and one that is missing.
     ("driver_a", "pages=8 rc=0 start_ns=220", "pages=8 rc=-5 start_ns=220",
@@ -1766,10 +1784,14 @@ def test_the_guest_asks_each_limit_of_each_case(tmp_path, monkeypatch):
         assert (tmp_path / driver / "command").read_text() == "share 0 8"
     scripts = {log: args[-1] for args, log in runs if "-c" in args}
     for case, letters in (("healthy", "aaaa"), ("leak", "aaa"),
-                          ("masked", "aaab"), ("nothing", ""), ("late", "a")):
+                          ("masked", "aaab"), ("nothing", ""), ("late", "a"),
+                          ("ends-early", "aa")):
         assert re.findall("memveil_driver_(.)", scripts[
             "drivers-%s.json" % case]) == list(letters)
     assert scripts["drivers-late.json"].endswith(" > /dev/null 2>&1 & }")
+    waits = {log: args[args.index("--after") + 1] for args, log in runs if "-c" in args}
+    assert (waits["drivers-late.json"], waits["drivers-ends-early.json"]) == ("2", "30")
+    assert "(sleep 2; " in scripts["drivers-ends-early.json"]
 
 
 def test_the_checked_rows_have_pinned_headers():

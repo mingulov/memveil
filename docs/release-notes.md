@@ -125,6 +125,10 @@ Not released yet.
   another module, and each has its own verdict. `SIZE:fn=NAME` names a kernel function in
   place of a module, for drivers that are built into the kernel. A line on stderr and the list
   `checks` in the JSON say what each limit found.
+- **`--after TIME` is an upper limit.** The recording ends as soon as all memory is back that was
+  shared while it ran, but not before 200 milliseconds. With nothing new shared, after a failed
+  call or with lost records it goes on for the whole time. The line `COMMAND`, and
+  `recorded_after_ns` in the JSON, say how long it was.
 - **`--fail-if-plain FOLDER`** ends with 5 when the disk below a folder is not encrypted by
   dm-crypt, and with 4 when nobody can tell. The recording keeps the answer and never the path.
 - **Two limits need no earlier recording and no change.** `--fail-if-stray SIZE` ends with 5

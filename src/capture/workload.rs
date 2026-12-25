@@ -12,7 +12,14 @@ const RECEIPT_LIMIT: usize = 192;
 /// same signal. Its controller gives up before that.
 pub(super) const STOPPED_WAIT_NS: u64 = 15_000_000_000;
 
+/// The shortest wait after a workload: a driver can begin late to free.
+const LEAST_WAIT_NS: u64 = 200_000_000;
+/// Last word of a receipt whose follow-up can end early.
+const UNTIL_BACK: &str = "until-back";
+
 pub(crate) struct WorkloadTracker {
+    /// The follow-up ends when what was shared is back.
+    until_back: bool,
     boundary: WorkloadBoundary,
     pipe: Option<File>,
     bytes: [u8; RECEIPT_LIMIT + 1],
@@ -40,6 +47,7 @@ impl WorkloadTracker {
             return Err(refusal());
         }
         Ok(Self {
+            until_back: false,
             boundary: WorkloadBoundary {
                 readiness_ns: 0,
                 active_end_ns: 0,
@@ -94,13 +102,12 @@ impl WorkloadTracker {
                     return;
                 }
                 self.boundary.active_end_ns = received;
-                if let Some(receipt) = parse_receipt(
-                    &self.bytes[..self.used],
-                    session_id,
-                    self.boundary.readiness_ns,
-                    received,
-                ) {
+                let (line, until_back) = without_until_back(&self.bytes[..self.used]);
+                if let Some(receipt) =
+                    parse_receipt(&line, session_id, self.boundary.readiness_ns, received)
+                {
                     self.boundary.receipt = Some(receipt);
+                    self.until_back = until_back;
                 } else {
                     self.reject();
                 }
@@ -125,6 +132,12 @@ impl WorkloadTracker {
         self.pipe.is_some()
     }
 
+    /// Whether the recording may end now if all is back.
+    pub(crate) fn may_end(&self, now: u64) -> bool {
+        let ended = self.boundary.receipt.map(|r| r.completion_latest_ns);
+        self.until_back && ended.is_some_and(|end| now.saturating_sub(end) >= LEAST_WAIT_NS)
+    }
+
     pub(crate) fn deadline(&self, hard_deadline: u64) -> u64 {
         self.boundary
             .receipt
@@ -139,6 +152,15 @@ impl WorkloadTracker {
         let mut out = self.boundary;
         out.rejected |= self.pipe.is_some() && self.used != 0;
         out
+    }
+}
+
+/// The receipt without the word that asks for an early end.
+fn without_until_back(input: &[u8]) -> (Vec<u8>, bool) {
+    let word = format!(" {UNTIL_BACK}\n");
+    match input.strip_suffix(word.as_bytes()) {
+        Some(rest) => ([rest, b"\n"].concat(), true),
+        None => (input.to_vec(), false),
     }
 }
 
@@ -233,6 +255,32 @@ mod tests {
         ] {
             assert!(parse_receipt(packet, id, 11, 33).is_none());
         }
+    }
+
+    #[test]
+    fn a_receipt_can_ask_for_an_early_end() {
+        let read = |line: &[u8]| {
+            let (reader, mut writer) = std::io::pipe().unwrap();
+            let path = format!("/proc/self/fd/{}", reader.as_raw_fd());
+            let mut tracker = WorkloadTracker::open(&path, 1_000_000_000).unwrap();
+            tracker.mark_ready(11);
+            writer.write_all(line).unwrap();
+            drop(writer);
+            for now in [33, 34] {
+                tracker.tick("cap-7-8", now, 1 << 40, &mut Clock(now));
+            }
+            let ended = tracker.boundary().receipt.is_some();
+            (
+                ended,
+                [32, 200_000_031, 200_000_032].map(|now| tracker.may_end(now)),
+            )
+        };
+        let early = read(b"complete cap-7-8 20 32 exit 0 until-back\n");
+        assert_eq!(early, (true, [false, false, true]));
+        assert_eq!(read(b"complete cap-7-8 20 32 until-back\n"), early);
+        assert_eq!(read(b"complete cap-7-8 20 32 exit 0\n"), (true, [false; 3]));
+        let twice = b"complete cap-7-8 20 32 exit 0 until-back until-back\n";
+        assert_eq!(read(twice), (false, [false; 3]));
     }
 
     #[test]

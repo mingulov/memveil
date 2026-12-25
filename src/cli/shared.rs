@@ -38,8 +38,8 @@ use crate::platform::signal::LiveSignalSource;
 use crate::platform::stdout::write_stdout;
 use crate::render::changes::{block, facts, no_block, no_facts, refusal};
 use crate::render::shared::{
-    Check, Fact, Screen, Status, cipher_needs_root, json, needs_root_outside, quoted, root_helps,
-    screen, text, words,
+    Check, Fact, Screen, Status, WAIT_AT_MOST, WAITED, cipher_needs_root, json, needs_root_outside,
+    quoted, root_helps, screen, text, words,
 };
 use crate::say::{Refusal, note, refuse};
 use std::ffi::{OsStr, OsString};
@@ -111,7 +111,7 @@ pub(crate) const VERB: Verb = Verb {
         value(
             "--after",
             "DURATION",
-            "how long to record after the command ended",
+            "how long to record at most after the command",
         ),
         path("--from", "DIR", "show this recording again, record nothing"),
         path(
@@ -159,8 +159,8 @@ pub(crate) const VERB: Verb = Verb {
     more: &[
         "The default of --output is ./memveil-shared-YYYYMMDD-HHMMSS, in UTC. A DURATION is \
          in seconds, or with s, m or h: 90, 2m. The default of --duration is 10, or 1 without \
-         memory encryption, where nothing changes. --after shows what comes back late: 1 to \
-         300 seconds, default 10.",
+         memory encryption, where nothing changes. --after ends \
+         when all is back that was shared, at most after 1 to 300 seconds, default 10.",
         "SIZE is in bytes, or with K, M or G: 64M. --fail-if-grown compares with the recording \
          of --since, else with the start of this one. --fail-if-kept counts what was shared \
          while recording and still is. Stderr says what each limit found. With MODULE both are \
@@ -473,14 +473,14 @@ impl Run<'_> {
                 End::Lost => String::new(),
             };
             let line = format!(
-                "complete {} {} {after}{how}\n",
+                "complete {} {} {after}{how} until-back\n",
                 self.session_id, self.seen_running
             );
             if let Some(mut pipe) = self.recorder.receipt.take() {
                 let sent = pipe.write_all(line.as_bytes()).is_ok();
                 if sent && self.stopped.is_none() {
                     say(&format!(
-                        "the command ended; recording for {}",
+                        "the command ended; recording for at most {}",
                         seconds(self.after_s, "more ")
                     ));
                 }
@@ -718,11 +718,29 @@ fn ended(end: CommandEnd) -> Fact {
     }
 }
 
+/// How long the recording went on after the command, and how long at most.
+fn waited(command: Fact, session: &Session) -> Fact {
+    let known = command.status == Status::Known;
+    let boundary = session.workload_boundary.as_ref().filter(|_| known);
+    let Some((boundary, end)) = boundary.and_then(|b| Some((b, b.receipt?))) else {
+        return command;
+    };
+    let after = boundary
+        .active_end_ns
+        .saturating_sub(end.completion_latest_ns);
+    command
+        .with(WAITED, after)
+        .with(WAIT_AT_MOST, boundary.requested_follow_up_ns)
+}
+
 /// The screen of a recording that is finished.
 fn past_screen(rep: &Report, session: &Session) -> Screen {
     let mut screen = screen(rep, session);
     screen.past = true;
-    screen.lines.extend(command_of(session));
+    let command = command_of(session);
+    screen
+        .lines
+        .extend(command.map(|command| waited(command, session)));
     screen
 }
 
@@ -951,7 +969,9 @@ fn add_run(screen: &mut Screen, command: Option<Fact>, user: User, session: &Ses
             }
         }
     }
-    screen.lines.extend(command);
+    screen
+        .lines
+        .extend(command.map(|command| waited(command, session)));
 }
 
 /// Whether the files of a capture are there but closed to who asks now.
