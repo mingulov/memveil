@@ -114,8 +114,7 @@ pub(crate) const VERB: Verb = Verb {
         "--device compares the whole name. Everything but the bounces and their callers is \
          still recorded for all devices. The totals stay exact with --one-of; it \
          is 2 to 1000 and needs mapping-lifecycle, as does --strict with copy-actual.",
-        "--max-events-bytes is 131072 to 4294967296. To read a recording larger than the \
-         default, give report the same limit.",
+        "--max-events-bytes is 131072 to 4294967296.",
         "--observe-after-ms: when every source listens, stdout has the line ready \
          session=SESSION start_ns=N. After it, write one line to a pipe on stdin and close it: \
          complete SESSION EARLIEST_NS LATEST_NS. The workload ended between these times of \

@@ -199,7 +199,7 @@ def doctor_codes():
         schema = json.load(handle)
     rows = schema["properties"]["capabilities"]["items"]
     answer = schema["$defs"]["answer"]["properties"]["reason"]["items"]
-    return {*rows["properties"]["reason_code"]["enum"],
+    return {*rows["properties"]["reason"]["enum"],
             *answer["anyOf"][1]["enum"]}
 
 

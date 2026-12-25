@@ -466,7 +466,7 @@ fn since_another_guest_still_prints_the_screen() {
     let got = run(&new, &["--duration", "1", "--since", since]);
     let report = report_since(&other, &new);
     // The report has nothing else to show; here the screen holds.
-    assert_eq!(report.status.code(), Some(2), "{}", err(&report));
+    assert_eq!(report.status.code(), Some(4), "{}", err(&report));
     assert_eq!(got.status.code(), Some(4), "{}", err(&got));
     let last = "memveil shared: --since: not compared: the guests have different CPU families\n";
     assert!(err(&got).ends_with(last), "{}", err(&got));

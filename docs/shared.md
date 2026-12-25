@@ -254,8 +254,9 @@ hide its hypervisor, and a recording cannot tell the two apart. If the hyperviso
 named, the line says `if this is a virtual machine`. `shared folder` in `NOT DISKS` is a
 filesystem that a host usually serves, such as 9p.
 
-`--strict` exits 4 on such a machine, because `--format json` has every line about sharing as
-`unknown` there. `CHANGED SINCE LAST` has one line for the total and the sharers.
+On such a machine `--format json` has the lines about sharing as `known`, with the reason
+`no-memory-encryption`, and `--strict` does not count them. A limit on shared memory cannot be judged
+there: exit code 4. `CHANGED SINCE LAST` has one line for the total and the sharers.
 
 On a CPU that is not from Intel, a guest with plain SEV or SEV-ES can look like an ordinary
 VM. The kernel has a status word that says it for sure, and root can read that through

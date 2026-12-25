@@ -348,6 +348,419 @@
               "const": true,
               "description": "The end could not be read. These are the disks of the start."
             },
+            "type": {
+              "type": "string",
+              "description": "The type of the guest as a code. Not there when it is not known."
+            },
+            "platform": {
+              "type": "string",
+              "description": "The same in words."
+            },
+            "kernel": {
+              "type": "string",
+              "description": "The release of the running kernel."
+            },
+            "hypervisor_states": {
+              "type": "string",
+              "description": "What the hypervisor says about the isolation. It is not attested."
+            },
+            "answer": {
+              "type": "string",
+              "description": "What an ordinary machine means, in words."
+            },
+            "why": {
+              "type": "string",
+              "description": "Why the status is unknown, in words."
+            },
+            "note": {
+              "type": "string",
+              "description": "What a reader should know about the fact, in words."
+            },
+            "bounce_pool_bytes": {
+              "type": "string",
+              "pattern": "^(0|[1-9][0-9]*)$"
+            },
+            "dma_pools_bytes": {
+              "type": "string",
+              "pattern": "^(0|[1-9][0-9]*)$"
+            },
+            "kernel_image_bytes": {
+              "type": "string",
+              "pattern": "^(0|[1-9][0-9]*)$"
+            },
+            "vmbus_network_bytes": {
+              "type": "string",
+              "pattern": "^(0|[1-9][0-9]*)$"
+            },
+            "vmbus_rings_bytes": {
+              "type": "string",
+              "pattern": "^(0|[1-9][0-9]*)$"
+            },
+            "other_bytes": {
+              "type": "string",
+              "pattern": "^(0|[1-9][0-9]*)$"
+            },
+            "in_use_bytes": {
+              "type": "string",
+              "pattern": "^(0|[1-9][0-9]*)$",
+              "description": "At the last reading."
+            },
+            "most_used_bytes": {
+              "type": "string",
+              "pattern": "^(0|[1-9][0-9]*)$",
+              "description": "The highest reading while recording."
+            },
+            "most_used_since_start_bytes": {
+              "type": "string",
+              "pattern": "^(0|[1-9][0-9]*)$",
+              "description": "The highest since the machine started, as the kernel counts it."
+            },
+            "pool_bytes": {
+              "type": "string",
+              "pattern": "^(0|[1-9][0-9]*)$"
+            },
+            "new_pool_bytes": {
+              "type": "string",
+              "pattern": "^(0|[1-9][0-9]*)$",
+              "description": "A size of the pool that would do, after a restart."
+            },
+            "days_since_start": {
+              "type": "string",
+              "pattern": "^(0|[1-9][0-9]*)$",
+              "description": "How long the machine ran."
+            },
+            "option": {
+              "type": "string",
+              "description": "The option of the kernel's command line for that size."
+            },
+            "requests": {
+              "type": "string",
+              "pattern": "^(0|[1-9][0-9]*)$"
+            },
+            "kind": {
+              "type": "string",
+              "description": "What uses the memory, as a code."
+            },
+            "function": {
+              "type": "string",
+              "description": "A kernel function."
+            },
+            "module": {
+              "type": "string",
+              "description": "A kernel module. Not there for code built into the kernel."
+            },
+            "calls": {
+              "type": "string",
+              "pattern": "^(0|[1-9][0-9]*)$"
+            },
+            "open_at_least_ns": {
+              "type": "string",
+              "pattern": "^(0|[1-9][0-9]*)$",
+              "description": "Each range was shared for at least so long."
+            },
+            "held_at_most_ns": {
+              "type": "string",
+              "pattern": "^(0|[1-9][0-9]*)$",
+              "description": "No range was shared for longer before it came back."
+            },
+            "pages_at_most": {
+              "type": "string",
+              "pattern": "^(0|[1-9][0-9]*)$"
+            },
+            "failed_pages": {
+              "type": "string",
+              "pattern": "^(0|[1-9][0-9]*)$",
+              "description": "Pages of calls that failed."
+            },
+            "pages_returned_without_a_share_seen": {
+              "type": "string",
+              "pattern": "^(0|[1-9][0-9]*)$",
+              "description": "They were shared before the recording."
+            },
+            "of_these_pages_without_a_share_seen": {
+              "type": "string",
+              "pattern": "^(0|[1-9][0-9]*)$"
+            },
+            "pages_more_shared_than_the_calls_say": {
+              "type": "string",
+              "pattern": "^(0|[1-9][0-9]*)$",
+              "description": "The page tables compared with the recorded calls."
+            },
+            "old_pages_at_most": {
+              "type": "string",
+              "pattern": "^(0|[1-9][0-9]*)$",
+              "description": "Pages that were shared before the recording and came back late."
+            },
+            "watched_for_ns": {
+              "type": "string",
+              "pattern": "^(0|[1-9][0-9]*)$",
+              "description": "How long the recording went on after the command."
+            },
+            "longest_delay_at_least_ns": {
+              "type": "string",
+              "pattern": "^(0|[1-9][0-9]*)$"
+            },
+            "longest_delay_at_most_ns": {
+              "type": "string",
+              "pattern": "^(0|[1-9][0-9]*)$"
+            },
+            "pages_in_late_ranges_at_most": {
+              "type": "string",
+              "pattern": "^(0|[1-9][0-9]*)$"
+            },
+            "ranges_returned_as_the_workload_ended": {
+              "type": "string",
+              "pattern": "^(0|[1-9][0-9]*)$",
+              "description": "Nobody can say whether they came back before or after the end."
+            },
+            "pages_returned_as_the_workload_ended_at_most": {
+              "type": "string",
+              "pattern": "^(0|[1-9][0-9]*)$"
+            },
+            "longest_delay_as_the_workload_ended_at_most_ns": {
+              "type": "string",
+              "pattern": "^(0|[1-9][0-9]*)$"
+            },
+            "ranges_shared_as_the_workload_ended": {
+              "type": "string",
+              "pattern": "^(0|[1-9][0-9]*)$"
+            },
+            "returned_pages_in_ranges_shared_as_the_workload_ended": {
+              "type": "string",
+              "pattern": "^(0|[1-9][0-9]*)$"
+            },
+            "signal": {
+              "type": "string",
+              "pattern": "^(0|[1-9][0-9]*)$",
+              "description": "The signal that ended the command."
+            },
+            "signal_name": {
+              "type": "string"
+            },
+            "recorded_after_ns": {
+              "type": "string",
+              "pattern": "^(0|[1-9][0-9]*)$",
+              "description": "How long the recording went on after the command."
+            },
+            "after_limit_ns": {
+              "type": "string",
+              "pattern": "^(0|[1-9][0-9]*)$",
+              "description": "The most that `--after` allowed; the real time can be a little longer."
+            },
+            "class": {
+              "type": "string",
+              "description": "Such as network, scsi or other."
+            },
+            "vmbus_channels": {
+              "type": "string",
+              "pattern": "^(0|[1-9][0-9]*)$"
+            },
+            "vmbus_hidden_rings": {
+              "type": "string",
+              "pattern": "^(0|[1-9][0-9]*)$",
+              "description": "The host cannot read the messages of so many channels."
+            },
+            "vmbus_hidden_buffers": {
+              "type": "string",
+              "pattern": "^(0|[1-9][0-9]*)$",
+              "description": "The host cannot read the data of so many channels."
+            },
+            "types": {
+              "type": "array",
+              "items": {"type": "string"},
+              "description": "Bus and kind of the devices that the host gives, such as vmbus-network."
+            },
+            "names": {
+              "type": "array",
+              "items": {"type": "string"},
+              "description": "The consoles that the host serves."
+            },
+            "used": {
+              "type": "array",
+              "items": {"type": "string"},
+              "description": "The hooks that attach to another function, each as HOOK=NAME."
+            },
+            "not_used": {
+              "type": "array",
+              "items": {"type": "string"},
+              "description": "The hooks that the file names and that keep their usual function, or do not attach."
+            },
+            "without_dm_crypt": {
+              "type": "string",
+              "pattern": "^(0|[1-9][0-9]*)$"
+            },
+            "null_cipher": {
+              "type": "string",
+              "pattern": "^(0|[1-9][0-9]*)$",
+              "description": "dm-crypt with a cipher that does not encrypt."
+            },
+            "with_dm_crypt": {
+              "type": "string",
+              "pattern": "^(0|[1-9][0-9]*)$"
+            },
+            "cipher_not_read": {
+              "type": "string",
+              "pattern": "^(0|[1-9][0-9]*)$",
+              "description": "dm-crypt, but its cipher could not be read."
+            },
+            "not_followed": {
+              "type": "string",
+              "pattern": "^(0|[1-9][0-9]*)$",
+              "description": "The layers below could not be followed."
+            },
+            "without_dm_crypt_at_start": {
+              "type": "string",
+              "pattern": "^(0|[1-9][0-9]*)$"
+            },
+            "null_cipher_at_start": {
+              "type": "string",
+              "pattern": "^(0|[1-9][0-9]*)$"
+            },
+            "with_dm_crypt_at_start": {
+              "type": "string",
+              "pattern": "^(0|[1-9][0-9]*)$"
+            },
+            "not_judged_at_start": {
+              "type": "string",
+              "pattern": "^(0|[1-9][0-9]*)$"
+            },
+            "use": {
+              "type": "string",
+              "description": "What the guest uses it for: root, boot, swap or data."
+            },
+            "device": {
+              "type": "string",
+              "description": "The name of the disk in this guest."
+            },
+            "filesystem": {
+              "type": "string"
+            },
+            "entries": {
+              "type": "string",
+              "pattern": "^(0|[1-9][0-9]*)$"
+            },
+            "area": {
+              "enum": ["none", "in-use"],
+              "description": "Whether the guest has swap."
+            },
+            "written_pages": {
+              "type": "string",
+              "pattern": "^(0|[1-9][0-9]*)$"
+            },
+            "written_bytes": {
+              "type": "string",
+              "pattern": "^(0|[1-9][0-9]*)$"
+            },
+            "read_pages": {
+              "type": "string",
+              "pattern": "^(0|[1-9][0-9]*)$"
+            },
+            "read_bytes": {
+              "type": "string",
+              "pattern": "^(0|[1-9][0-9]*)$"
+            },
+            "received_bytes": {
+              "type": "string",
+              "pattern": "^(0|[1-9][0-9]*)$"
+            },
+            "sent_bytes": {
+              "type": "string",
+              "pattern": "^(0|[1-9][0-9]*)$"
+            },
+            "devices": {
+              "type": "string",
+              "pattern": "^(0|[1-9][0-9]*)$",
+              "description": "Network devices that were counted."
+            },
+            "devices_not_compared": {
+              "type": "string",
+              "pattern": "^(0|[1-9][0-9]*)$",
+              "description": "They came, went or could not be read while recording."
+            },
+            "devices_started_again": {
+              "type": "string",
+              "pattern": "^(0|[1-9][0-9]*)$",
+              "description": "Their counters started again, so the bytes are a lower bound."
+            },
+            "directory": {
+              "type": "string",
+              "description": "Where the recording is."
+            },
+            "read_with": {
+              "type": "string",
+              "description": "The command that shows it again."
+            },
+            "pages_fewer_shared_than_the_calls_say": {
+              "type": "string",
+              "pattern": "^(0|[1-9][0-9]*)$",
+              "description": "The page tables compared with the recorded calls."
+            },
+            "longest_certain_delay_at_least_ns": {
+              "type": "string",
+              "pattern": "^(0|[1-9][0-9]*)$"
+            },
+            "longest_certain_delay_at_most_ns": {
+              "type": "string",
+              "pattern": "^(0|[1-9][0-9]*)$"
+            },
+            "old_pages_at_least": {
+              "type": "string",
+              "pattern": "^(0|[1-9][0-9]*)$",
+              "description": "Pages that were shared before the recording and certainly came back late."
+            },
+            "old_longest_delay_at_least_ns": {
+              "type": "string",
+              "pattern": "^(0|[1-9][0-9]*)$"
+            },
+            "old_longest_delay_at_most_ns": {
+              "type": "string",
+              "pattern": "^(0|[1-9][0-9]*)$"
+            },
+            "served_by_the_host": {
+              "type": "string",
+              "pattern": "^(0|[1-9][0-9]*)$",
+              "description": "Mounted storage that is no disk of this guest."
+            },
+            "over_the_network": {
+              "type": "string",
+              "pattern": "^(0|[1-9][0-9]*)$"
+            },
+            "served_by_a_program": {
+              "type": "string",
+              "pattern": "^(0|[1-9][0-9]*)$"
+            },
+            "part": {
+              "type": "string",
+              "description": "What is compared: platform, kernel, configuration, shared-total or sharers."
+            },
+            "name": {
+              "type": "string",
+              "description": "What changed, such as a module or an option."
+            },
+            "from": {
+              "type": "string",
+              "description": "Before, in words."
+            },
+            "to": {
+              "type": "string",
+              "description": "Now, in words."
+            },
+            "from_bytes": {
+              "type": "string",
+              "pattern": "^(0|[1-9][0-9]*)$"
+            },
+            "to_bytes": {
+              "type": "string",
+              "pattern": "^(0|[1-9][0-9]*)$"
+            },
+            "place": {
+              "type": "string",
+              "description": "A part of the total."
+            },
+            "not_compared": {
+              "type": "string",
+              "description": "What could not be compared, in words."
+            },
             "bytes": {
               "type": "string",
               "pattern": "^(0|[1-9][0-9]*)$"
@@ -425,7 +838,9 @@
           "additionalProperties": {
             "type": [
               "string",
-              "boolean"
+              "boolean",
+              "array",
+              "null"
             ]
           }
         }

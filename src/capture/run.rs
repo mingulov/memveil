@@ -438,7 +438,7 @@ fn run_evidence(
                 }
             }
             let names = clip_gap(functions.join(","));
-            evidence.push(value_item(format!("{name}functions"), names));
+            evidence.push(value_item(format!("{name}.functions"), names));
         }
     }
     let layouts: Vec<String> = admission

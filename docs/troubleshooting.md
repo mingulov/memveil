@@ -32,8 +32,7 @@ capture to clean up.
 ## Codes
 
 A code is the short name of one reason. `record` prints it on a `code:`
-line, and `doctor` has it in the JSON: as `reason_code` of a source and as `reason` of
-`shared` and `record`. Its page has the words. The names of the last table are printed as the reason itself.
+line, and `doctor` has it as `reason` in the JSON, with the words in `why`. Its page has the words too. The names of the last table are printed as the reason itself.
 
 The kernel and this user:
 
@@ -137,8 +136,18 @@ sudo memveil doctor --hooks names.json
 sudo memveil shared --hooks names.json
 ```
 
-The left side is one of [the functions that are hooked](https://github.com/mingulov/memveil/blob/main/docs/dev/lifecycle-hooks.md), the right side
-the names to try before it, in this order. `record` has the option too.
+The right side has the names to try before the usual one, in this order. `record` has the option too.
+The left side is one of these functions: for sharing `set_memory_decrypted`,
+`set_memory_encrypted`; for bounce buffers `__swiotlb_sync_single_for_cpu`,
+`__swiotlb_sync_single_for_device`, `__swiotlb_tbl_unmap_single`, `swiotlb_bounce`, `swiotlb_map`,
+`swiotlb_release_slots`, `swiotlb_tbl_map_single`; for DMA paths `dma_alloc_attrs`,
+`dma_alloc_attrs_node`, `dma_free_attrs`, `dma_map_page_attrs`, `dma_map_phys`,
+`dma_map_sg_attrs`, `dma_unmap_page_attrs`, `dma_unmap_phys`, `dma_unmap_sg_attrs`,
+`virtqueue_add_inbuf`, `virtqueue_add_inbuf_cache_clean`, `virtqueue_add_inbuf_ctx`,
+`virtqueue_add_inbuf_premapped`, `virtqueue_add_outbuf`, `virtqueue_add_outbuf_premapped`,
+`virtqueue_add_sgs`, `virtqueue_get_buf`, `virtqueue_get_buf_ctx`, `virtqueue_kick`,
+`virtqueue_kick_prepare`, `virtqueue_notify`, `vring_create_virtqueue`, `vring_del_virtqueue`.
+
 
 - All checks of the kernel stay. A name that the kernel does not have, or with other arguments, is
   passed over. The one that is taken must be traceable, or the source is refused with the reason.
@@ -149,7 +158,7 @@ the names to try before it, in this order. `record` has the option too.
   from a file: set_memory_decrypted is NEW_NAME here`. In a recording it is `hooks.names` in the
   evidence. Events keep the usual names.
 - The file has at most 64 KiB. An unknown hook, a name that is there twice or an empty list is
-  refused with exit code 2. The tracepoint of the attempts cannot be renamed.
+  refused with exit code 2. Tracepoints cannot be renamed.
 
 ## Reports look wrong
 

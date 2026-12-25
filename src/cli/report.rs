@@ -157,13 +157,13 @@ pub(crate) const VERB: Verb = Verb {
         (1, "an error: standard output cannot be written"),
         (
             2,
-            "wrong options, or a recording that cannot be read; with --since also when the two \
-             cannot be compared, for example of different guests; nothing was printed",
+            "wrong options, or a recording that cannot be read; nothing was printed",
         ),
         (
             4,
-            "the recording was cut off and --allow-partial read what is left; with --strict \
-             also when it is not complete, or something could not be compared",
+            "the recording was cut off and --allow-partial read what is left, or --since has two \
+             that cannot be compared, for example of different guests; with --strict also when \
+             it is not complete, or something could not be compared",
         ),
     ],
     support: true,

@@ -239,8 +239,8 @@ JSON. When a command cannot start and its reason cannot be written to stderr, th
 | `memveil record` | 4 | with --strict: a source that you asked for is not complete |
 | `memveil report` | 0 | the report was printed, also when the verdict is partial |
 | `memveil report` | 1 | an error: standard output cannot be written |
-| `memveil report` | 2 | wrong options, or a recording that cannot be read; with --since also when the two cannot be compared, for example of different guests; nothing was printed |
-| `memveil report` | 4 | the recording was cut off and --allow-partial read what is left; with --strict also when it is not complete, or something could not be compared |
+| `memveil report` | 2 | wrong options, or a recording that cannot be read; nothing was printed |
+| `memveil report` | 4 | the recording was cut off and --allow-partial read what is left, or --since has two that cannot be compared, for example of different guests; with --strict also when it is not complete, or something could not be compared |
 | `memveil activity` | 0 | the parts were printed |
 | `memveil activity` | 1 | an error: standard output cannot be written |
 | `memveil activity` | 2 | wrong options, or a recording that cannot be read |
@@ -258,8 +258,8 @@ JSON. When a command cannot start and its reason cannot be written to stderr, th
 written. A command that does not exist, and `memveil` alone, end with 2.
 
 - Two recordings that cannot be compared: `shared --since` ends with 4, because the new
-  recording is good and its screen was printed. `report --since` ends with 2, because
-  nothing was printed.
+  recording is good and its screen was printed. `report --since` ends with 4 too, and prints
+  nothing.
 - When one limit of `shared` is over and another cannot be judged, the code is 5. With a
   limit a command that failed is `not judged`, so the code is 4 also without `--strict`.
 - `--strict` judges the sources that you asked for. With `report --since` a source of

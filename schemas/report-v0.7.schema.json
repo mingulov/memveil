@@ -492,7 +492,6 @@
             "type": "object",
             "required": [
               "source_id",
-              "scope",
               "start_ns",
               "end_ns",
               "units",
@@ -505,10 +504,6 @@
             ],
             "properties": {
               "source_id": {
-                "type": "string",
-                "maxLength": 256
-              },
-              "scope": {
                 "type": "string",
                 "maxLength": 256
               },
@@ -819,7 +814,7 @@
             "type": "object",
             "required": [
               "source_id",
-              "class",
+              "object_class",
               "state",
               "retained"
             ],
@@ -828,7 +823,7 @@
                 "type": "string",
                 "maxLength": 256
               },
-              "class": {
+              "object_class": {
                 "type": "string",
                 "maxLength": 256
               },

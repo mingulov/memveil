@@ -266,7 +266,7 @@ CHANGED SINCE LAST
   amounts are compared.
 - The total of the kernel's list on Hyper-V is never compared with one from page tables.
 - Two guests of another type or RAM size cannot be compared: `shared --since` then shows the
-  rest of the screen and exits 4, `report --since` exits 2. `report --since` also refuses two
+  rest of the screen and exits 4, `report --since` only exits 4. `report --since` also refuses two
   recordings of one boot in the wrong order. After a new start of the machine the order is
   yours to check.
 - Without memory encryption there is no total and no sharer: one line says so.

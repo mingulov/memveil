@@ -165,8 +165,8 @@ Not released yet.
   tables: what a driver gave away without making it private first. `--fail-if-over SIZE`
   limits the whole total.
 - `memveil shared --strict` ends with 4 also when the command failed, and names what is
-  unknown. `memveil shared --since` with a recording that cannot be compared ends with 4,
-  not 2, when the screen was printed.
+  unknown. `shared --since` and `report --since` with two recordings that cannot be compared end
+  with 4, not 2: 2 is for a wrong option or a recording that cannot be read.
 - No control character of a recording, and no mark that turns text around, reaches the
   terminal: the text outputs show U+FFFD in their place, the JSON outputs an
   escape such as `\u202e`. Before, U+0080 to U+009F and the marks for text direction
@@ -243,6 +243,8 @@ For scripts that read the output of 0.6.1:
 | `schema_version`, `engine_version` of a report | `format` and `format_version`, `program_version` |
 | `capabilities` of a report, an object by name | a list of `name`, `status`, `reason` |
 | `capabilities[].id` of `doctor` | `capabilities[].name` |
+| `reason_code`, `reason` and `remedy` in `capabilities[]` of `doctor` | `reason`, `why` and `fix` |
+| `loss_ratio_bps` `"0"` in the `verdict` of `session.json`, when nobody knows whether records were lost | `null` |
 | `format` of `activity`, `activity-v1` | `memveil-activity`, with `format_version` |
 | counts in the JSON of `activity`, numbers | strings |
 | a counter such as `dax-devices` as a JSON key | `dax_devices` |

@@ -25,7 +25,7 @@ use crate::model::exposure::CAP_OBJECT_LIFETIMES;
 use crate::model::fingerprint::{HYPERVISORS, NOT_ARMED, NOT_SET};
 use crate::model::report::Report;
 use crate::model::session::{
-    FROM_A_FILE, HOOK_NAMES, HYPERVISOR_ISOLATION, Session, not_counted, used_names,
+    HOOK_NAMES, HYPERVISOR_ISOLATION, NONE_USED, NOT_USED, Session, not_counted, used_names,
 };
 use crate::model::sharing::{NAMED, ReturnedBefore, SharedRange, Sharing, UNKNOWN, says_why};
 use crate::platform::hooks::LIFETIMES_REFUSED;
@@ -81,6 +81,12 @@ impl Fact {
     }
 
     pub(crate) fn with(mut self, key: &'static str, value: impl ToString) -> Self {
+        #[cfg(test)]
+        assert!(
+            include_str!("../../schemas/shared-v0.7.schema.json")
+                .contains(&format!("            {}: {{", json_key(key))),
+            "{key} is not in the schema"
+        );
         self.values.push((key, value.to_string()));
         self
     }
@@ -336,6 +342,11 @@ const YES_OR_NO: [&str; 8] = [
     "exact",
     "built-in",
 ];
+
+/// Values that are lists of words in JSON; blanks part them here.
+const LISTS: [&str; 4] = ["names", "types", HOOKS_USED, HOOKS_NOT_USED];
+const HOOKS_USED: &str = "used";
+const HOOKS_NOT_USED: &str = "not-used";
 
 /// Values that are null in JSON when they are not known.
 const CAN_BE_NULL: [&str; 5] = ["vmpl", IN_BOTH, ONLY_LIST, ONLY_TABLES, TABLE_LOADS];
@@ -757,9 +768,16 @@ fn pool_option(slots: u128, now: &str) -> String {
 fn hook_names(session: &Session) -> Option<Fact> {
     let mut all = session.evidence.iter();
     let item = all.find(|item| item.source == HOOK_NAMES)?;
-    let names = item.interpretation.strip_prefix(FROM_A_FILE);
-    let names = names.unwrap_or(&item.interpretation);
-    Some(Fact::known("hook-names", "from-a-file").with("names", names))
+    let text = &item.interpretation;
+    let used = used_names(text).split(", ").filter_map(|one| {
+        let (hook, name) = one.strip_suffix(" here")?.split_once(" is ")?;
+        Some(format!("{hook}={name}"))
+    });
+    let unused = text.split_once(NOT_USED).map_or("", |(_, unused)| unused);
+    let fact = Fact::known("hook-names", "from-a-file")
+        .with(HOOKS_USED, used.collect::<Vec<_>>().join(" "))
+        .with(HOOKS_NOT_USED, unused.replace(',', ""));
+    Some(fact)
 }
 
 /// Whether a crash writes this guest's memory out.
@@ -782,7 +800,7 @@ fn console(session: &Session) -> Option<Fact> {
     Some(match &facts.consoles {
         None => Fact::unknown(ID, "not-read", "the list of consoles could not be read"),
         Some(names) if names.is_empty() => Fact::known(ID, "none"),
-        Some(names) => Fact::known(ID, "served-by-the-host").with("devices", names.join(" ")),
+        Some(names) => Fact::known(ID, "served-by-the-host").with("names", names.join(" ")),
     })
 }
 
@@ -1368,7 +1386,7 @@ fn at_most(ns: u64) -> String {
 
 /// How long the recording went on after its command.
 pub(crate) const WAITED: &str = "recorded-after-ns";
-pub(crate) const WAIT_AT_MOST: &str = "recorded-after-at-most-ns";
+pub(crate) const WAIT_AT_MOST: &str = "after-limit-ns";
 
 fn waited_text(f: &Fact) -> String {
     let ns = |key| f.number(key).and_then(|n| u64::try_from(n).ok());
@@ -1551,13 +1569,21 @@ fn page_text(screen: &Screen, width: usize) -> String {
     });
     page.gap();
     page.fact("hook-names", "NAMES OF HOOKS", |f| {
-        let names = f.get("names").unwrap_or_default();
-        let warning = if used_names(names).is_empty() {
-            ""
-        } else {
-            ". Nobody checked that these functions do the same."
-        };
-        format!("from a file: {names}{warning}")
+        let list = |key| f.get(key).unwrap_or_default().split_whitespace();
+        let used: Vec<String> = list(HOOKS_USED)
+            .map(|pair| format!("{} here", pair.replacen('=', " is ", 1)))
+            .collect();
+        let unused: Vec<&str> = list(HOOKS_NOT_USED).collect();
+        let mut text = "from a file: ".to_string();
+        text += if used.is_empty() { NONE_USED } else { "" };
+        text += &used.join(", ");
+        if !unused.is_empty() {
+            text += &format!("{NOT_USED}{}", unused.join(", "));
+        }
+        if !used.is_empty() {
+            text += ". Nobody checked that these functions do the same.";
+        }
+        text
     });
     // Not armed needs no line.
     if page.all("crash-dump").any(|f| f.reason != NOT_ARMED) {
@@ -1569,7 +1595,7 @@ fn page_text(screen: &Screen, width: usize) -> String {
     }
     if page.all("console").any(|f| f.reason != "none") {
         page.fact("console", "CONSOLE", |f| {
-            let names = f.get("devices").unwrap_or_default().replace(' ', ", ");
+            let names = f.get("names").unwrap_or_default().replace(' ', ", ");
             format!("the kernel's messages go to {names}: the host can read them")
         });
     }
@@ -2367,6 +2393,10 @@ fn fact_json(fact: &Fact) -> String {
         let value = match YES_OR_NO.contains(key) {
             true => value.clone(),
             false if value.is_empty() && CAN_BE_NULL.contains(key) => "null".to_string(),
+            false if LISTS.contains(key) => {
+                let words: Vec<String> = value.split_whitespace().map(escape_json).collect();
+                format!("[{}]", words.join(","))
+            }
             false => escape_json(value),
         };
         format!("{}:{value}", json_key(key))

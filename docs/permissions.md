@@ -14,8 +14,9 @@
   become root again. [More about the command](shared.md#the-command).
 - A user with `CAP_BPF`, `CAP_PERFMON`, `CAP_DAC_READ_SEARCH` and `CAP_SYSLOG` is not refused
   for lack of root, but no setup with capabilities only was tested.
-- Only the BPF programs inside the binary are loaded. No option and no file names another
-  program, hook or kernel structure, and `sudo` needs no setup.
+- Only the BPF programs inside the binary are loaded, and no option names another one. `--hooks FILE`
+  can name [other kernel functions](troubleshooting.md#a-kernel-renamed-a-function) for them to
+  listen to. `sudo` needs no setup.
 - MemVeil makes no network connection, runs no daemon and changes no setting.
 
 ## Capture ownership and file modes
