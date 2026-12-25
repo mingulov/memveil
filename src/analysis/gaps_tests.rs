@@ -65,7 +65,7 @@ fn live(session: &mut Session) {
         note(session, &format!("copy-actual.{name}"), "0");
     }
     for name in ["deferred", "recovered", "without_id"] {
-        note(session, &format!("lifecycle.{name}"), "0");
+        note(session, &format!("mapping-lifecycle.{name}"), "0");
     }
 }
 
@@ -369,6 +369,10 @@ fn a_sample_of_the_dma_records_is_named() {
     let whole = "results=1 direct_phys_results=0 emitted=1 ring_drops=0 not_retained=0";
     let (_, maps) = sampled(&|s| set(s, DMA_TOTALS, whole));
     assert!(!maps.at_least, "{maps:?}");
+    let hung = whole.replace("emitted", "open_calls=4 emitted");
+    let (_, maps) = sampled(&|s| set(s, DMA_TOTALS, &hung));
+    let words = "At least; 4 DMA calls have no result on record. ";
+    assert!(maps.at_least && maps.notes.starts_with(words), "{maps:?}");
 }
 
 /// A busy guest leaves no totals: then the numbers of the recording decide.

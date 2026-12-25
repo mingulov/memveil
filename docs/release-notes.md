@@ -199,6 +199,9 @@ The names of metrics, such as `bounce_attempts`, did not change.
 - Every successful mapping counts, also with more than 32,768 open at one time. The table
   for them gets its size from the bounce pool (up to 1,048,576), and `report` follows
   262,144. Before, the totals stopped at 32,768 and looked measured.
+- The totals of `dma-paths` are there on a busy guest too. Before, a call whose end the
+  kernel skipped took them all away. Now the numbers say `at least`, and how many calls
+  have no result.
 - When a hundredth or more of the traffic is missing, a line says how much is there:
   `4 of 100 bounces are in this recording`. The line about an early end has the size and
   the duration that was set: `stopped early: the size limit was reached with 1.0 GiB

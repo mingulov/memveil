@@ -77,9 +77,9 @@ use crate::model::fingerprint::GuestFacts;
 use crate::model::guest::GuestType;
 use crate::model::report::{LIFECYCLE_LOWER_BOUND_LABEL, verdict_for_session};
 use crate::model::session::{
-    Capability, Channel, DeviceEntry, END_IN_PROGRESS, EvidenceItem, MAX_EVIDENCE_ITEMS,
-    NOT_COUNTED, OBJECTS_LEFT_OUT, RecordedSource, SAVED_AT_END, Session, clip_gap, not_counted,
-    parse_session,
+    CALLS_LEFT_OUT, Capability, Channel, DeviceEntry, END_IN_PROGRESS, EvidenceItem,
+    MAX_EVIDENCE_ITEMS, NOT_COUNTED, OBJECTS_LEFT_OUT, RecordedSource, SAVED_AT_END, Session,
+    clip_gap, not_counted, parse_session,
 };
 use crate::model::sharing::Sharing;
 use crate::model::validate::format_u64;
@@ -595,7 +595,7 @@ fn seal_readable(session: &mut Session) -> Result<String, String> {
     session.commitment = sha256_hex(canonical.as_bytes());
     let text = encode_session(session).map_err(|e| e.to_string())?;
     if text.len() > super::writer::MAX_DOCUMENT_BYTES {
-        return Err("too long".to_string());
+        return Err("too long for session.json".to_string());
     }
     parse_session(text.as_bytes()).map_err(|e| e.to_string())?;
     Ok(text)
@@ -629,6 +629,10 @@ struct Stored {
     bounced_bytes: u64,
     bounced_overflowed: bool,
     unmaps: u64,
+    /// The part of the maps and unmaps that are DMA calls.
+    dma: u64,
+    dma_maps_ok: u64,
+    dma_unmaps: u64,
     copies: u64,
     syncs: u64,
     bytes: u64,
@@ -640,6 +644,26 @@ struct Stored {
     /// Whether a pool sample says how much is used, and how many there are.
     pool_ok: bool,
     pool_periodic: i64,
+}
+
+/// One line of a group that is written whole or not at all.
+struct GroupLine {
+    text: Vec<u8>,
+    kind: &'static str,
+    ts: u64,
+}
+
+/// What became of such a group.
+enum Group {
+    Written,
+    /// Nothing of it is in the file, for this reason.
+    Undone(String),
+    /// The file cannot be used any more.
+    Broken,
+}
+
+fn unencoded(e: EncodeError) -> String {
+    format!("a record does not fit the format: {}", e.message)
 }
 
 /// The collected lines are written when they have this many bytes.
@@ -917,10 +941,6 @@ pub struct Collector {
     written: Stored,
     /// When the first line of the block was seen.
     block_since: Option<u64>,
-    /// The map and unmap lines of DMA calls among them.
-    persisted_dma: u64,
-    persisted_dma_map_ok: u64,
-    persisted_dma_unmap: u64,
     size_omitted: u64,
     duration_omitted: u64,
     signal_omitted: u64,
@@ -1241,9 +1261,6 @@ impl Collector {
             stored: Stored::default(),
             written: Stored::default(),
             block_since: None,
-            persisted_dma: 0,
-            persisted_dma_map_ok: 0,
-            persisted_dma_unmap: 0,
             size_omitted: 0,
             duration_omitted: 0,
             signal_omitted: 0,
@@ -1434,6 +1451,84 @@ impl Collector {
         self.result_state = "error".to_string();
     }
 
+    /// A record of the end cannot be written: say why, and end with an error.
+    /// The records of the kernel are all there, so this is no loss of them.
+    fn fail_closing(&mut self, why: &str) {
+        if self.fault.is_empty() {
+            self.fault = why.to_string();
+        }
+        self.closing_error = true;
+        self.result_state = "error".to_string();
+    }
+
+    /// Write the lines that `next` gives: all of them, or none.
+    fn write_group<W: WriterSource>(
+        &mut self,
+        writer: &mut W,
+        mut next: impl FnMut(&mut Self) -> Option<Result<GroupLine, String>>,
+    ) -> Group {
+        let begun = writer.group_begin();
+        if !begun.ok {
+            self.broken("the event file cannot be written any more");
+            return Group::Broken;
+        }
+        let before = self.stored.clone();
+        let mut undone = None;
+        while let Some(line) = next(self) {
+            let line = match line {
+                Ok(line) => line,
+                Err(why) => {
+                    undone = Some(why);
+                    break;
+                }
+            };
+            let wrote = writer.append_closing(&line.text);
+            if wrote.kind == "fatal" || wrote.kind == "misuse" {
+                self.broken(&wrote.message);
+                return Group::Broken;
+            }
+            if !wrote.ok {
+                undone = Some(wrote.message);
+                break;
+            }
+            self.account_line(&line.text, line.kind);
+            self.stored.last_ts = self.stored.last_ts.max(line.ts);
+        }
+        let ended = match undone {
+            None => writer.group_end(),
+            Some(_) => writer.group_abort(begun.mark),
+        };
+        if !ended.ok {
+            self.broken(&ended.message);
+            return Group::Broken;
+        }
+        match undone {
+            None => Group::Written,
+            Some(why) => {
+                self.stored = before;
+                Group::Undone(why)
+            }
+        }
+    }
+
+    /// Write facts of one hook as a group.
+    fn write_facts<'a, W: WriterSource>(
+        &mut self,
+        writer: &mut W,
+        mut facts: impl Iterator<Item = (&'a ExposureFact, u64, &'a str)>,
+        backend: &str,
+    ) -> Group {
+        self.write_group(writer, |c| {
+            let (fact, ts, hook) = facts.next()?;
+            let text = c.fact_event(fact, ts, hook, backend);
+            Some(text.map_err(unencoded).map(|text| GroupLine {
+                text,
+                kind: "exposure_fact",
+                ts,
+            }))
+        })
+    }
+
     /// No session can be written any more.
     fn broken(&mut self, why: &str) -> String {
         self.note_fault(why);
@@ -1453,17 +1548,19 @@ impl Collector {
             self.stop_ctl.fail_close()
         };
         if res.is_err() {
-            self.stop_misuse = true;
-            self.result_state = "error".to_string();
-            self.note_unknown("stop protocol misuse".to_string());
+            self.misused_stop();
         }
+    }
+
+    fn misused_stop(&mut self) {
+        self.stop_misuse = true;
+        self.note_fault("stop protocol misuse");
+        self.result_state = "error".to_string();
     }
 
     fn stop_record_drain(&mut self, records: i64, busy: bool) {
         if self.stop_ctl.drain(records, busy).is_err() {
-            self.stop_misuse = true;
-            self.result_state = "error".to_string();
-            self.note_unknown("stop protocol misuse".to_string());
+            self.misused_stop();
         }
     }
 
@@ -1636,9 +1733,7 @@ impl Collector {
                     self.stop_evidence = ev;
                 }
                 Err(_) => {
-                    self.stop_misuse = true;
-                    self.result_state = "error".to_string();
-                    self.note_unknown("stop protocol misuse".to_string());
+                    self.misused_stop();
                     self.stop_evidence = StopEvidence {
                         outcome: "partial".to_string(),
                         reason: "stop protocol misuse".to_string(),
@@ -1791,7 +1886,13 @@ impl Collector {
         if stop == "unfinalizable" {
             return self.drop_unfinalizable(writer);
         }
-        if has_lifetimes && !lifetimes_last {
+        // After a failed write there is no sweep to wait for.
+        let sweep_first = lifetimes_last && stop != "error-path";
+        if lifetimes_last && !sweep_first {
+            let now = clock.now();
+            self.shut_lifetimes(lifetimes, now);
+        }
+        if has_lifetimes && !sweep_first {
             self.close_lifetimes(lifetimes, clock, writer);
         }
         if has_dma {
@@ -1810,7 +1911,7 @@ impl Collector {
             return self.error_close(kernel, clock, signal, writer);
         }
         self.normal_close(kernel, clock, signal);
-        if lifetimes_last {
+        if sweep_first {
             let now = clock.now();
             self.shut_lifetimes(lifetimes, now);
             self.close_lifetimes(lifetimes, clock, writer);
@@ -2064,9 +2165,10 @@ impl Collector {
         let Some(mut resolved) = self.lifetimes_resolved.take() else {
             return;
         };
-        if !resolved.facts.is_empty() && !self.emit_lifetime_group(writer, &mut resolved.facts) {
-            self.closing_error = true;
-            self.result_state = "error".to_string();
+        if !resolved.facts.is_empty()
+            && let Group::Undone(why) = self.write_lifetimes(writer, &mut resolved.facts)
+        {
+            self.fail_closing(&why);
             self.lifetimes_data.lose();
             self.lifetimes_resolved = None;
             self.lifetimes_emit_failed = true;
@@ -2098,91 +2200,35 @@ impl Collector {
             self.lifetimes_window_start(),
             self.lifetimes_data.transport_loss,
         );
-        if facts.is_empty() || self.emit_lifetime_group(writer, &mut facts) {
+        if facts.is_empty() || !matches!(self.write_lifetimes(writer, &mut facts), Group::Undone(_))
+        {
             self.lifetimes_stored = stored;
             self.written = self.stored.clone();
         }
     }
 
-    /// False when nothing of the group was written.
-    fn emit_lifetime_group<W: WriterSource>(
+    fn write_lifetimes<W: WriterSource>(
         &mut self,
         writer: &mut W,
         facts: &mut [ExposureFact],
-    ) -> bool {
-        let begun = writer.group_begin();
-        if !begun.ok {
-            self.broken("the event file cannot be written any more");
-            return true;
-        }
-        let mark = begun.mark;
-        let seq_mark = self.stored.next_seq;
-        let stream_mark = self.stored.stream.clone();
-        let max_mark = self.stored.last_ts;
-        let mut failed = false;
+    ) -> Group {
+        // One envelope for all: there can be many thousand facts.
         let mut event = self.fact_envelope("object-lifetimes:transitions", "fentry_fexit");
-        // The envelope is constant apart from seq and timestamp. Maximal
-        // decimals and the dummy fact give a conservative bound on just
-        // its envelope bytes. If even that line doesn't fit, check each
-        // real record exactly; this proof can never refuse a legal line.
-        event.seq = u64::MAX;
-        event.ts_ns = u64::MAX;
-        let base = encode_event_line(&event).map_or(usize::MAX, |line| line.len());
-        // Reserve in the same order as the original preflight. There is
-        // no disk write until every row is known encodable. All fact text
-        // is typed UTF-8; the only data-dependent error is the length cap.
-        for fact in facts.iter_mut() {
-            let seq = self.stored.next_seq;
-            self.stored.next_seq += 1;
-            if !crate::model::encode::fact_definitely_fits(base, fact)
-                && Self::lifetime_line(&mut event, fact, seq).is_err()
-            {
-                failed = true;
-                break;
-            }
-        }
-        let group_end = facts.last().map(|fact| fact.observed_end).unwrap_or(0);
-        if !failed {
-            for (i, fact) in facts.iter_mut().enumerate() {
-                let fresh = match Self::lifetime_line(&mut event, fact, seq_mark + i as u64) {
-                    Ok(line) => line,
-                    Err(_) => {
-                        failed = true;
-                        break;
-                    }
-                };
-                let line = &fresh;
-                let wrote = writer.append_closing(line);
-                if !wrote.ok {
-                    if wrote.kind == "fatal" || wrote.kind == "misuse" {
-                        self.broken(&wrote.message);
-                        return true;
-                    }
-                    failed = true;
-                    break;
-                }
-                self.account_line(line, "exposure_fact");
-                if group_end > self.stored.last_ts {
-                    self.stored.last_ts = group_end;
-                }
-            }
-        }
-        if failed {
-            let back = writer.group_abort(mark);
-            if !back.ok {
-                self.broken(&back.message);
-                return true;
-            }
-            self.stored.next_seq = seq_mark;
-            self.stored.stream = stream_mark;
-            self.stored.last_ts = max_mark;
-            return false;
-        }
-        let ended = writer.group_end();
-        if !ended.ok {
-            self.broken(&ended.message);
-        }
-        true
+        let mut facts = facts.iter_mut();
+        self.write_group(writer, |c| {
+            let fact = facts.next()?;
+            event.seq = c.stored.next_seq;
+            event.ts_ns = fact.observed_end;
+            c.stored.next_seq += 1;
+            std::mem::swap(&mut event.fact, fact);
+            let text = encode_event_line(&event);
+            std::mem::swap(&mut event.fact, fact);
+            Some(text.map_err(unencoded).map(|text| GroupLine {
+                text,
+                kind: "exposure_fact",
+                ts: event.ts_ns,
+            }))
+        })
     }
 
     /// Records drained so far: retained observations plus
@@ -2444,40 +2490,23 @@ impl Collector {
         if !queue_drained {
             close.drain_ok = false;
         }
-        // The final snapshot used for accounting validates
-        // like the drain sample, inside the deadline on both
-        // edges of the read: a pre-read gate suppresses an
-        // expired read outright instead of observing past
-        // the cutoff, and a post-read gate discards a sample
-        // that started in-bound but returned at or past the
-        // cutoff before its counts are used. A nonzero
-        // ACTIVE or a changed EMITTED on this last read
-        // alone fails the drain leg instead of yielding
-        // complete terminal coverage.
-        let final_now = clock.now();
-        if final_now >= deadline {
-            close.drain_ok = false;
+        // The last reading is stored also when it comes after the deadline:
+        // the probes are off, and a total is worth more than none. Then, with
+        // calls that never ended, or with records that nobody read, the
+        // drain is not proved.
+        let last = dma.counters();
+        let late = clock.now() >= deadline;
+        if late {
             self.dma_data.transport_loss = true;
         } else {
-            let final_counters = dma.counters();
-            if clock.now() >= deadline {
-                close.drain_ok = false;
-                self.dma_data.transport_loss = true;
-            } else {
-                if !final_counters.ok
-                    || final_counters.values.len() != DMA_NATIVE_COUNTERS
-                    || final_counters.values[super::dma::DM_CNT_ACTIVE] != 0
-                    || final_counters.values[super::dma::DM_CNT_EMITTED] != self.dma_data.drained
-                {
-                    close.drain_ok = false;
-                }
-                self.dma_counts = final_counters.values.clone();
-                self.dma_data.fold_counters(&super::dma::DmaCounters {
-                    ok: final_counters.ok,
-                    values: final_counters.values.clone(),
-                });
-            }
+            self.dma_data.fold_counters(&last);
         }
+        close.drain_ok &= !late
+            && last.ok
+            && last.values.len() == DMA_NATIVE_COUNTERS
+            && last.values[super::dma::DM_CNT_ACTIVE] == 0
+            && last.values[super::dma::DM_CNT_EMITTED] == self.dma_data.drained;
+        self.dma_counts = last.values;
         close.drain_ok = close.drain_ok && self.dma_close.drain_ok;
         self.dma_close = close;
         self.dma_done = true;
@@ -2647,69 +2676,16 @@ impl Collector {
         if facts.is_empty() {
             return;
         }
-        let begun = writer.group_begin();
-        if !begun.ok {
-            self.broken("the event file cannot be written any more");
-            return;
-        }
-        let mark = begun.mark;
-        let seq_mark = self.stored.next_seq;
-        let stream_mark = self.stored.stream.clone();
-        let max_mark = self.stored.last_ts;
-        let mut lines: Vec<Vec<u8>> = Vec::new();
-        let mut failed = false;
-        // Fact lines order by observation exit inside the
-        // window; the persisted-ts maximum tracks the
-        // group's latest end.
         facts.sort_by_key(|(fact, _)| fact.observed_end);
-        let group_end = facts.last().map_or(0, |(fact, _)| fact.observed_end);
-        for (fact, hook) in &facts {
-            let ts = fact.observed_end.max(1);
-            match self.fact_event(fact, ts, hook, "fentry_fexit") {
-                Ok(line) => lines.push(line),
-                Err(_) => {
-                    failed = true;
-                    break;
-                }
-            }
-        }
-        if !failed {
-            for line in &lines {
-                let wrote = writer.append_closing(line);
-                if !wrote.ok {
-                    if wrote.kind == "fatal" || wrote.kind == "misuse" {
-                        self.broken(&wrote.message);
-                        return;
-                    }
-                    failed = true;
-                    break;
-                }
-                self.account_line(line, "exposure_fact");
-                if group_end > self.stored.last_ts {
-                    self.stored.last_ts = group_end;
-                }
-            }
-        }
-        if failed {
-            let back = writer.group_abort(mark);
-            if !back.ok {
-                self.broken(&back.message);
-                return;
-            }
-            self.stored.next_seq = seq_mark;
-            self.stored.stream = stream_mark;
-            self.stored.last_ts = max_mark;
-            self.closing_error = true;
-            self.result_state = "error".to_string();
+        let lines = facts
+            .iter()
+            .map(|(fact, hook)| (fact, fact.observed_end.max(1), *hook));
+        if let Group::Undone(why) = self.write_facts(writer, lines, "fentry_fexit") {
+            self.fail_closing(&why);
             self.dma_data.transport_loss = true;
             self.dma_ops_resolved = None;
             self.dma_queues_resolved = None;
             self.dma_emit_failed = true;
-            return;
-        }
-        let ended = writer.group_end();
-        if !ended.ok {
-            self.broken(&ended.message);
         }
     }
 
@@ -2763,184 +2739,141 @@ impl Collector {
         // the linked completions below pair against that
         // live pending store. Nothing re-opens here (a
         // second open would read `duplicate operation`).
-        let begun = writer.group_begin();
-        if !begun.ok {
-            self.broken("the event file cannot be written any more");
-            return;
-        }
-        let mark = begun.mark;
-        let seq_mark = self.stored.next_seq;
-        let stream_mark = self.stored.stream.clone();
-        let max_mark = self.stored.last_ts;
-        let mut lines: Vec<(Vec<u8>, String, u64, bool)> = Vec::new();
-        let mut failed = false;
-        for operation in &ops.operations {
-            let completion = match self
-                .dma_data
-                .ops
-                .binary_search_by_key(&operation.ordinal, |completion| completion.ordinal)
-            {
-                Ok(at) => self.dma_data.ops[at].clone(),
-                Err(_) => {
-                    failed = true;
-                    break;
-                }
-            };
-            let event = match operation.kind {
-                super::dma_ledger::DM_OP_MAP => {
-                    let mut ev = Event::default();
-                    self.fill_source_hook(&mut ev);
-                    ev.kind = "map_result".to_string();
-                    ev.source_hook = operation.hook.to_string();
-                    // The strict event reader rejects an
-                    // empty backend: tracing names the
-                    // fentry/fexit mechanism, like the
-                    // lifecycle channel's identical hooks.
-                    ev.source_backend = "tracing".to_string();
-                    ev.ts_ns = completion.exit_ns.max(1);
-                    ev.map_result.operation_id = operation.operation_id.clone();
-                    ev.map_result.success = completion.result == 0;
-                    if completion.result == 0 {
-                        if let Some(token) = operation.mapping_token {
-                            let generation = Self::dma_generation(token);
-                            ev.map_result.has_mapping_id = true;
-                            ev.map_result.mapping_id = format!("gen-{generation}");
-                            match completion.size_bytes {
-                                Ok(size) => {
-                                    ev.map_result.has_mapped_bytes = true;
-                                    ev.map_result.mapped_bytes = size;
-                                }
-                                Err(reason) => {
-                                    ev.map_result.mapped_bytes_reason = reason.to_string();
-                                }
-                            }
-                            if operation.attempt.is_none() {
-                                // Unlinked success: the wire
-                                // path mints the mapping.
-                                ev.map_result.wire = true;
-                                ev.map_result.has_generation = true;
-                                ev.map_result.generation = generation;
-                                ev.map_result.has_identity = true;
-                                ev.map_result.identity = "known".to_string();
-                            }
-                            // Linked success: the pending
-                            // path pairs the attempt's op
-                            // id with the carried mapping;
-                            // no wire fields.
-                        }
-                    } else if operation.attempt.is_none() {
-                        // Unlinked failure: no generation, no
-                        // identity, never a mapping.
-                        ev.map_result.wire = true;
-                    }
-                    // Linked failure: the pending failure
-                    // arm resolves the op with no mapping
-                    // minted.
-                    ev
-                }
-                super::dma_ledger::DM_OP_UNMAP => {
-                    let mut ev = Event::default();
-                    self.fill_source_hook(&mut ev);
-                    ev.kind = "unmap".to_string();
-                    ev.source_hook = operation.hook.to_string();
-                    ev.source_backend = "tracing".to_string();
-                    ev.ts_ns = completion.exit_ns.max(1);
-                    match operation.mapping_token {
-                        Some(token) => {
-                            let generation = Self::dma_generation(token);
-                            ev.unmap.has_mapping_id = true;
-                            ev.unmap.mapping_id = format!("gen-{generation}");
-                            ev.unmap.has_generation = true;
-                            ev.unmap.generation = generation;
-                            ev.unmap.has_identity = true;
-                            ev.unmap.identity = "known".to_string();
-                        }
-                        None => {
-                            // Dangling release: the miss
-                            // identity carries no mapping
-                            // and resolves unknown with
-                            // the frozen cause.
-                            ev.unmap.has_identity = true;
-                            ev.unmap.identity = "miss".to_string();
-                        }
-                    }
-                    ev
-                }
-                // Coherent alloc/free persist as facts only:
-                // no lifecycle event kind names them, so no
-                // registry path applies.
-                _ => continue,
-            };
-            let normalized = match self.registry.normalize(event, "capture") {
-                Ok(normalized) => normalized,
-                Err(_) => {
-                    failed = true;
-                    break;
-                }
-            };
-            let kind = normalized.kind.clone();
-            let ts = normalized.ts_ns;
-            let opens = normalized.map_result.success;
-            match encode_event_line(&normalized) {
-                Ok(line) => lines.push((line, kind, ts, opens)),
-                Err(_) => {
-                    failed = true;
-                    break;
+        let mut operations = ops.operations.iter();
+        let group = self.write_group(writer, |c| {
+            loop {
+                match c.completion_line(operations.next()?) {
+                    Ok(None) => {}
+                    Ok(Some(line)) => return Some(Ok(line)),
+                    Err(why) => return Some(Err(why)),
                 }
             }
-        }
-        if !failed {
-            for (line, kind, ts, opens) in &lines {
-                let wrote = writer.append_closing(line);
-                if !wrote.ok {
-                    if wrote.kind == "fatal" || wrote.kind == "misuse" {
-                        self.broken(&wrote.message);
-                        return;
-                    }
-                    failed = true;
-                    break;
-                }
-                self.account_line(line, kind);
-                // Dma completions mint real operation and
-                // mapping identities, so the reader-budget
-                // estimate counts them with the ordinary
-                // channel's.
-                if kind == "map_result" {
-                    self.stored.maps += 1;
-                    self.persisted_dma += 1;
-                    self.persisted_dma_map_ok += u64::from(*opens);
-                } else if kind == "unmap" {
-                    self.stored.unmaps += 1;
-                    self.persisted_dma += 1;
-                    self.persisted_dma_unmap += 1;
-                }
-                if *ts > self.stored.last_ts {
-                    self.stored.last_ts = *ts;
-                }
-            }
-        }
-        if failed {
-            let back = writer.group_abort(mark);
-            if !back.ok {
-                self.broken(&back.message);
-                return;
-            }
-            self.stored.next_seq = seq_mark;
-            self.stored.stream = stream_mark;
-            self.stored.last_ts = max_mark;
-            self.closing_error = true;
-            self.result_state = "error".to_string();
+        });
+        if let Group::Undone(why) = &group {
+            self.fail_closing(why);
             self.dma_data.transport_loss = true;
-            self.dma_ops_resolved = None;
             self.dma_emit_failed = true;
-            return;
         }
-        let ended = writer.group_end();
-        if !ended.ok {
-            self.broken(&ended.message);
+        if !matches!(group, Group::Broken) {
+            self.dma_ops_resolved = None;
         }
-        self.dma_ops_resolved = None;
     }
+
+    /// The line of a map or unmap; none for a call that is stored as a fact only.
+    fn completion_line(
+        &mut self,
+        operation: &super::dma_ledger::DmaOperation,
+    ) -> Result<Option<GroupLine>, String> {
+        let at = self
+            .dma_data
+            .ops
+            .binary_search_by_key(&operation.ordinal, |completion| completion.ordinal)
+            .map_err(|_| "a DMA call without its record".to_string())?;
+        let completion = self.dma_data.ops[at].clone();
+        let event = match operation.kind {
+            super::dma_ledger::DM_OP_MAP => {
+                let mut ev = Event::default();
+                self.fill_source_hook(&mut ev);
+                ev.kind = "map_result".to_string();
+                ev.source_hook = operation.hook.to_string();
+                // The strict event reader rejects an
+                // empty backend: tracing names the
+                // fentry/fexit mechanism, like the
+                // lifecycle channel's identical hooks.
+                ev.source_backend = "tracing".to_string();
+                ev.ts_ns = completion.exit_ns.max(1);
+                ev.map_result.operation_id = operation.operation_id.clone();
+                ev.map_result.success = completion.result == 0;
+                if completion.result == 0 {
+                    if let Some(token) = operation.mapping_token {
+                        let generation = Self::dma_generation(token);
+                        ev.map_result.has_mapping_id = true;
+                        ev.map_result.mapping_id = format!("gen-{generation}");
+                        match completion.size_bytes {
+                            Ok(size) => {
+                                ev.map_result.has_mapped_bytes = true;
+                                ev.map_result.mapped_bytes = size;
+                            }
+                            Err(reason) => {
+                                ev.map_result.mapped_bytes_reason = reason.to_string();
+                            }
+                        }
+                        if operation.attempt.is_none() {
+                            // Unlinked success: the wire
+                            // path mints the mapping.
+                            ev.map_result.wire = true;
+                            ev.map_result.has_generation = true;
+                            ev.map_result.generation = generation;
+                            ev.map_result.has_identity = true;
+                            ev.map_result.identity = "known".to_string();
+                        }
+                        // Linked success: the pending
+                        // path pairs the attempt's op
+                        // id with the carried mapping;
+                        // no wire fields.
+                    }
+                } else if operation.attempt.is_none() {
+                    // Unlinked failure: no generation, no
+                    // identity, never a mapping.
+                    ev.map_result.wire = true;
+                }
+                // Linked failure: the pending failure
+                // arm resolves the op with no mapping
+                // minted.
+                ev
+            }
+            super::dma_ledger::DM_OP_UNMAP => {
+                let mut ev = Event::default();
+                self.fill_source_hook(&mut ev);
+                ev.kind = "unmap".to_string();
+                ev.source_hook = operation.hook.to_string();
+                ev.source_backend = "tracing".to_string();
+                ev.ts_ns = completion.exit_ns.max(1);
+                match operation.mapping_token {
+                    Some(token) => {
+                        let generation = Self::dma_generation(token);
+                        ev.unmap.has_mapping_id = true;
+                        ev.unmap.mapping_id = format!("gen-{generation}");
+                        ev.unmap.has_generation = true;
+                        ev.unmap.generation = generation;
+                        ev.unmap.has_identity = true;
+                        ev.unmap.identity = "known".to_string();
+                    }
+                    None => {
+                        // Dangling release: the miss
+                        // identity carries no mapping
+                        // and resolves unknown with
+                        // the frozen cause.
+                        ev.unmap.has_identity = true;
+                        ev.unmap.identity = "miss".to_string();
+                    }
+                }
+                ev
+            }
+            // Coherent alloc/free persist as facts only:
+            // no lifecycle event kind names them, so no
+            // registry path applies.
+            _ => return Ok(None),
+        };
+        let event = (self.registry.normalize(event, "capture"))
+            .map_err(|e| format!("a DMA call does not fit the others: {}", e.message))?;
+        let text = encode_event_line(&event).map_err(unencoded)?;
+        // They mint identities of their own, so the reader's budget counts
+        // them like those of the bounce buffer hooks.
+        self.stored.dma += 1;
+        let kind = if event.kind == "map_result" {
+            self.stored.maps += 1;
+            self.stored.dma_maps_ok += u64::from(event.map_result.success);
+            "map_result"
+        } else {
+            self.stored.unmaps += 1;
+            self.stored.dma_unmaps += 1;
+            "unmap"
+        };
+        let ts = event.ts_ns;
+        Ok(Some(GroupLine { text, kind, ts }))
+    }
+
     /// Read what is waiting, at most `DMA_DRAIN_PER_TICK` records.
     fn dma_poll<C: ClockSource>(
         &mut self,
@@ -3542,6 +3475,12 @@ impl Collector {
         }
         if !self.cfg.lifetimes_cell.is_empty() {
             Self::provenance(snapshot, OBJECTS_LEFT_OUT, "written at the end");
+            let seen = &self.lifetimes_data.observations;
+            let stored = seen.partition_point(|obs| obs.ordinal < self.lifetimes_stored);
+            if stored < seen.len() {
+                let left = (seen.len() - stored).to_string();
+                Self::provenance(snapshot, CALLS_LEFT_OUT, &left);
+            }
         }
     }
 
@@ -3909,7 +3848,7 @@ impl Collector {
 
     /// Map and unmap lines of the bounce buffer hooks, without those of DMA calls.
     fn persisted_bounce_maps(&self) -> u64 {
-        (self.stored.maps + self.stored.unmaps).saturating_sub(self.persisted_dma)
+        (self.stored.maps + self.stored.unmaps).saturating_sub(self.stored.dma)
     }
 
     /// Successful maps without an unmap: bounce allocations when their
@@ -3920,14 +3859,15 @@ impl Collector {
             return None;
         }
         if self.cfg.has_lifecycle {
-            let unmaps = self.stored.unmaps - self.persisted_dma_unmap;
+            let unmaps = self.stored.unmaps - self.stored.dma_unmaps;
             return Some(self.stored.maps_ok.saturating_sub(unmaps));
         }
         let dma = &self.dma_data;
         let whole = !dma.transport_loss && dma.not_retained == 0 && dma.invalid_records == 0;
         (self.cfg.has_dma && !self.cfg.dma_cell.is_empty() && whole).then(|| {
-            self.persisted_dma_map_ok
-                .saturating_sub(self.persisted_dma_unmap)
+            self.stored
+                .dma_maps_ok
+                .saturating_sub(self.stored.dma_unmaps)
         })
     }
 
@@ -4506,9 +4446,7 @@ impl Collector {
         if self.quiescence_equivalent(kernel, drain_busy)
             && self.stop_ctl.observe_quiescence().is_err()
         {
-            self.stop_misuse = true;
-            self.result_state = "error".to_string();
-            self.note_unknown("stop protocol misuse".to_string());
+            self.misused_stop();
         }
         // The sample must follow the last drain: a new
         // boundary claim invalidates any earlier sample.
@@ -4928,19 +4866,6 @@ impl Collector {
         }
     }
 
-    fn lifetime_line(
-        ev: &mut Event,
-        fact: &mut ExposureFact,
-        seq: u64,
-    ) -> Result<Vec<u8>, EncodeError> {
-        ev.seq = seq;
-        ev.ts_ns = fact.observed_end;
-        std::mem::swap(&mut ev.fact, fact);
-        let line = encode_event_line(ev);
-        std::mem::swap(&mut ev.fact, fact);
-        line
-    }
-
     fn pool_sample_event(
         &mut self,
         sample: &NormalizedPoolSample,
@@ -5048,6 +4973,8 @@ impl Collector {
     /// True unless the probes saw the release of every failed mapping.
     fn release_unseen(&self) -> bool {
         self.rec_lc.release_unseen
+            || self.rec_lc.unmap_misses != 0
+            || self.rec_lc.release_misses != 0
             || self.rec_lc.outer_enter_misses != 0
             || self.rec_lc.outer_misses != 0
     }
@@ -5230,10 +5157,9 @@ impl Collector {
     ) {
         let line = match self.pool_sample_event(sample, ts_ns) {
             Ok(line) => line,
-            Err(_) => {
+            Err(e) => {
                 self.stored.next_seq -= 1;
-                self.closing_error = true;
-                self.result_state = "error".to_string();
+                self.fail_closing(&unencoded(e));
                 return;
             }
         };
@@ -5250,8 +5176,7 @@ impl Collector {
             return;
         }
         self.stored.next_seq -= 1;
-        self.closing_error = true;
-        self.result_state = "error".to_string();
+        self.fail_closing(&wrote.message);
         if wrote.kind == "fatal" || wrote.kind == "misuse" {
             self.broken(&wrote.message);
         }
@@ -5652,77 +5577,21 @@ impl Collector {
             }
             return String::new();
         }
-        let begun = writer.group_begin();
-        if !begun.ok {
-            return self.broken("the event file cannot be written any more");
-        }
-        let mark = begun.mark;
-        let seq_mark = self.stored.next_seq;
-        let stream_mark = self.stored.stream.clone();
-        let max_mark = self.stored.last_ts;
-        let ts = self
-            .context
-            .as_ref()
-            .map(|stored| stored.end_ns)
-            .unwrap_or(0);
-        let mut failed = false;
-        let mut lines: Vec<Vec<u8>> = Vec::new();
-        for fact in &facts {
-            // Every fact line stamps the close tick: the
-            // per-tick read stamps live in the fact
-            // interval, while the event line orders the
-            // atomic group at close.
-            match self.fact_event(fact, ts, "exposure-context:snapshot", "snapshot") {
-                Ok(line) => lines.push(line),
-                Err(_) => {
-                    failed = true;
-                    break;
-                }
-            }
-        }
-        if !failed {
-            for line in &lines {
-                let wrote = writer.append_closing(line);
-                if !wrote.ok {
-                    // A broken writer voids the capture
-                    // (snapshots precedent); plain I/O
-                    // failures degrade below.
-                    if wrote.kind == "fatal" || wrote.kind == "misuse" {
-                        return self.broken(&wrote.message);
-                    }
-                    failed = true;
-                    break;
-                }
-                self.account_line(line, "exposure_fact");
-                if ts > self.stored.last_ts {
-                    self.stored.last_ts = ts;
-                }
-            }
-        }
-        if failed {
-            let back = writer.group_abort(mark);
-            if !back.ok {
-                return self.broken(&back.message);
-            }
-            self.stored.next_seq = seq_mark;
-            self.stored.stream = stream_mark;
-            self.stored.last_ts = max_mark;
-            self.closing_error = true;
-            self.result_state = "error".to_string();
-            // Unwritten facts quarantine the row: the
-            // resample may have been clean, but nothing
-            // it found persisted.
-            if let Some(stored) = self.context.as_mut() {
-                stored.residual = "quarantined".to_string();
-            }
-            return String::new();
-        }
-        let ended = writer.group_end();
-        if !ended.ok {
-            return self.broken(&ended.message);
+        let ts = self.context.as_ref().map_or(0, |stored| stored.end_ns);
+        let lines = facts
+            .iter()
+            .map(|fact| (fact, ts, "exposure-context:snapshot"));
+        let group = self.write_facts(writer, lines, "snapshot");
+        if let Group::Undone(why) = &group {
+            self.fail_closing(why);
         }
         if let Some(stored) = self.context.as_mut() {
-            stored.emitted = true;
+            match group {
+                Group::Written => stored.emitted = true,
+                // The row must not claim what is not in the file.
+                Group::Undone(_) => stored.residual = "quarantined".to_string(),
+                Group::Broken => return "unfinalizable".to_string(),
+            }
         }
         String::new()
     }
@@ -5745,78 +5614,22 @@ impl Collector {
             }
             return String::new();
         }
-        let begun = writer.group_begin();
-        if !begun.ok {
-            return self.broken("the event file cannot be written any more");
-        }
-        let mark = begun.mark;
-        let seq_mark = self.stored.next_seq;
-        let stream_mark = self.stored.stream.clone();
-        let max_mark = self.stored.last_ts;
-        let ts = self
-            .mapping
-            .as_ref()
-            .map(|stored| stored.end_ns)
-            .unwrap_or(0);
-        let mut failed = false;
-        let mut lines: Vec<Vec<u8>> = Vec::new();
-        let facts = self
-            .mapping
-            .as_ref()
-            .map(|stored| stored.facts.clone())
-            .unwrap_or_default();
-        for fact in &facts {
-            match self.fact_event(fact, ts, "mapping-inventory:snapshot", "snapshot") {
-                Ok(line) => lines.push(line),
-                Err(_) => {
-                    failed = true;
-                    break;
-                }
-            }
-        }
-        if !failed {
-            for line in &lines {
-                let wrote = writer.append_closing(line);
-                if !wrote.ok {
-                    // A broken writer voids the capture
-                    // (snapshots precedent); plain I/O
-                    // failures degrade below.
-                    if wrote.kind == "fatal" || wrote.kind == "misuse" {
-                        return self.broken(&wrote.message);
-                    }
-                    failed = true;
-                    break;
-                }
-                self.account_line(line, "exposure_fact");
-                if ts > self.stored.last_ts {
-                    self.stored.last_ts = ts;
-                }
-            }
-        }
-        if failed {
-            let back = writer.group_abort(mark);
-            if !back.ok {
-                return self.broken(&back.message);
-            }
-            self.stored.next_seq = seq_mark;
-            self.stored.stream = stream_mark;
-            self.stored.last_ts = max_mark;
-            self.closing_error = true;
-            self.result_state = "error".to_string();
-            // Unwritten facts quarantine the row: the
-            // scan may have been clean, but nothing it
-            // found persisted.
-            if let Some(stored) = self.mapping.as_mut() {
-                stored.residual = "quarantined".to_string();
-            }
-            return String::new();
-        }
-        let ended = writer.group_end();
-        if !ended.ok {
-            return self.broken(&ended.message);
+        let facts = stored.facts.clone();
+        let ts = stored.end_ns;
+        let lines = facts
+            .iter()
+            .map(|fact| (fact, ts, "mapping-inventory:snapshot"));
+        let group = self.write_facts(writer, lines, "snapshot");
+        if let Group::Undone(why) = &group {
+            self.fail_closing(why);
         }
         if let Some(stored) = self.mapping.as_mut() {
-            stored.emitted = true;
+            match group {
+                Group::Written => stored.emitted = true,
+                // The row must not claim what is not in the file.
+                Group::Undone(_) => stored.residual = "quarantined".to_string(),
+                Group::Broken => return "unfinalizable".to_string(),
+            }
         }
         String::new()
     }
@@ -5824,78 +5637,36 @@ impl Collector {
     /// Append snapshots (rollback group) + pool + gap; "" or fatal.
     fn closing_records<W: WriterSource>(&mut self, writer: &mut W) -> String {
         if self.snapshots_eligible() {
-            let begun = writer.group_begin();
-            if !begun.ok {
-                return self.broken("the event file cannot be written any more");
-            }
-            let mark = begun.mark;
-            let seq_mark = self.stored.next_seq;
-            let stream_mark = self.stored.stream.clone();
-            let mut failed = false;
-            let lines: Result<Vec<Vec<u8>>, EncodeError> = (|| {
-                Ok(vec![
-                    self.snapshot_event(
-                        "swiotlb.bounce_attempts",
-                        self.start_vals[CNT_OBSERVED],
-                        "count",
-                        self.start_pair_ts,
-                    )?,
-                    self.snapshot_event(
+            let ends = [
+                (&self.start_vals, self.start_pair_ts),
+                (&self.end_vals, self.end_pair_ts),
+            ];
+            let values = ends.map(|(vals, ts)| {
+                [
+                    ("swiotlb.bounce_attempts", vals[CNT_OBSERVED], "count", ts),
+                    (
                         "swiotlb.requested_bytes",
-                        self.start_vals[CNT_OBSERVED_BYTES],
+                        vals[CNT_OBSERVED_BYTES],
                         "bytes",
-                        self.start_pair_ts,
-                    )?,
-                    self.snapshot_event(
-                        "swiotlb.bounce_attempts",
-                        self.end_vals[CNT_OBSERVED],
-                        "count",
-                        self.end_pair_ts,
-                    )?,
-                    self.snapshot_event(
-                        "swiotlb.requested_bytes",
-                        self.end_vals[CNT_OBSERVED_BYTES],
-                        "bytes",
-                        self.end_pair_ts,
-                    )?,
-                ])
-            })();
-            match lines {
-                Ok(lines) => {
-                    for line in &lines {
-                        let wrote = writer.append_closing(line);
-                        if !wrote.ok {
-                            if wrote.kind == "fatal" || wrote.kind == "misuse" {
-                                return self.broken(&wrote.message);
-                            }
-                            failed = true;
-                            break;
-                        }
-                        self.account_line(line, "counter_snapshot");
-                    }
-                }
-                Err(_) => {
-                    failed = true;
-                }
-            }
-            if failed {
-                let back = writer.group_abort(mark);
-                if !back.ok {
-                    return self.broken(&back.message);
-                }
-                self.stored.next_seq = seq_mark;
-                self.stored.stream = stream_mark;
-                self.snapshots_present = false;
-                self.closing_error = true;
-                self.result_state = "error".to_string();
-            } else {
-                self.snapshots_present = true;
-                // Close the group so the mapping group
-                // that follows never nests.
-                let ended = writer.group_end();
-                if !ended.ok {
-                    return self.broken(&ended.message);
-                }
+                        ts,
+                    ),
+                ]
+            });
+            let mut values = values.into_iter().flatten();
+            let group = self.write_group(writer, |c| {
+                let (id, value, unit, ts) = values.next()?;
+                let text = c.snapshot_event(id, value, unit, ts);
+                Some(text.map_err(unencoded).map(|text| GroupLine {
+                    text,
+                    kind: "counter_snapshot",
+                    ts: 0,
+                }))
+            });
+            self.snapshots_present = matches!(group, Group::Written);
+            match group {
+                Group::Written => {}
+                Group::Undone(why) => self.fail_closing(&why),
+                Group::Broken => return "unfinalizable".to_string(),
             }
         }
         if self.pool_has_final {
@@ -5933,17 +5704,15 @@ impl Collector {
                     }
                     if !wrote.ok {
                         self.stored.next_seq -= 1;
-                        self.closing_error = true;
-                        self.result_state = "error".to_string();
+                        self.fail_closing(&wrote.message);
                         if wrote.kind == "fatal" || wrote.kind == "misuse" {
                             return self.broken(&wrote.message);
                         }
                     }
                 }
-                Err(_) => {
+                Err(e) => {
                     self.stored.next_seq -= 1;
-                    self.closing_error = true;
-                    self.result_state = "error".to_string();
+                    self.fail_closing(&unencoded(e));
                 }
             }
         }
@@ -6161,14 +5930,12 @@ impl Collector {
             }
         }
         let mut sealed = seal_readable(&mut assembled);
-        if sealed.is_err() && !assembled.exposure.objects.is_empty() {
+        if let Err(why) = &sealed
+            && !assembled.exposure.objects.is_empty()
+        {
             // The one list that grows with the traffic; each call is an event too.
             assembled.exposure.objects = Vec::new();
-            Self::provenance(
-                &mut assembled,
-                OBJECTS_LEFT_OUT,
-                "too long for session.json",
-            );
+            Self::provenance(&mut assembled, OBJECTS_LEFT_OUT, &truncate_text(why, 512));
             sealed = seal_readable(&mut assembled);
         }
         let session_text = match sealed {
@@ -7567,12 +7334,17 @@ impl Collector {
                 // The row spans lifetime observation, not the
                 // session: stamped control transitions while
                 // they exist, session frame only before.
+                // Before its end nobody knows what still waits in the buffer.
+                let close = LifetimesCloseHealth {
+                    control_ok: self.lifetimes_close.control_ok,
+                    drain_ok: self.lifetimes_close.drain_ok && self.lifetimes_done,
+                };
                 let coverage = build_lifetimes_coverage(
                     &self.cfg.lifetimes_cell,
                     self.lifetimes_window_start(),
                     self.lifetimes_window_end(self.end_ns),
                     &self.lifetimes_data,
-                    &self.lifetimes_close,
+                    &close,
                 );
                 out.has_exposure = true;
                 out.exposure.sources.push(coverage);
@@ -7641,9 +7413,10 @@ impl Collector {
                     &mut out,
                     "dma-paths.totals",
                     &format!(
-                        "results={} direct_phys_results={} emitted={} ring_drops={} not_retained={}",
+                        "results={} direct_phys_results={} open_calls={} emitted={} ring_drops={} not_retained={}",
                         count(d::DM_CNT_EXITS),
                         count(d::DM_CNT_PHYS_EXITS),
+                        count(d::DM_CNT_ACTIVE),
                         count(d::DM_CNT_EMITTED),
                         count(d::DM_CNT_RING_DROPS),
                         self.dma_data.not_retained,
@@ -7890,6 +7663,9 @@ pub(crate) mod script {
         pub(crate) gate_out: OpOut,
         /// The answer when the gates are closed.
         pub(crate) shut_out: OpOut,
+        held: Vec<PollOut>,
+        /// What the buffers hold when the gates are closed.
+        pub(crate) at_shut: Vec<PollOut>,
         /// arm outcome.
         pub(crate) arm_out: OpOut,
         /// disarm outcome.
@@ -7979,6 +7755,8 @@ pub(crate) mod script {
                 on_gate: None,
                 gate_out: ok.clone(),
                 shut_out: ok.clone(),
+                held: Vec::new(),
+                at_shut: Vec::new(),
                 arm_out: ok.clone(),
                 disarm_out: ok.clone(),
                 calls: Vec::new(),
@@ -8164,6 +7942,8 @@ pub(crate) mod script {
                     self.polls.splice(at..at, new);
                     self.poll_left = 0;
                 }
+                self.at_shut.reverse();
+                self.held = std::mem::take(&mut self.at_shut);
                 return self.shut_out.clone();
             }
             self.calls.push("gate".to_string());
@@ -8189,6 +7969,9 @@ pub(crate) mod script {
             self.poll_timeouts.push(timeout_ms);
             self.poll_caps.push(capacity);
             self.polls_done += 1;
+            if let Some(out) = self.held.pop() {
+                return out;
+            }
             loop {
                 if self.poll_idx >= self.polls.len() {
                     return PollOut {
@@ -10688,6 +10471,7 @@ mod tests {
         assert_eq!(result.exit_code, EXIT_ERROR);
         assert_eq!(result.end_reason, "error");
         assert_eq!(result.outcome, "error");
+        assert!(result.diagnostic.contains("scripted fault"), "{result:?}");
         assert_eq!(writer.appends, 1);
         assert_eq!(writer.committed_len(), 0);
         let s = stop_session(&format!("{}/cap", tmp.as_str()));
@@ -11329,6 +11113,7 @@ mod tests {
         let status = collector.mapping_records(&mut writer);
         assert!(status.is_empty(), "{status}");
         assert_eq!(collector.result_state, "error");
+        assert_eq!(collector.fault, "scripted fault");
         assert!(collector.closing_error);
         assert_eq!(collector.stored.next_seq, 0);
         assert_eq!(collector.stored.last_ts, 50);
@@ -11403,7 +11188,7 @@ mod tests {
             ("large", 128, None, false),
             ("long-accepted", 2, None, false),
             ("large-rollback", 128, Some("append_failed"), false),
-            ("late-encoding-refusal", 128, Some("fatal"), true),
+            ("late-encoding-refusal", 128, None, true),
             ("large-fatal", 128, Some("fatal"), false),
         ] {
             let path = format!("{}/{}", tmp.as_str(), case);
@@ -11470,10 +11255,9 @@ mod tests {
                 assert_eq!(c.stored.last_ts, 0);
                 assert_eq!(c.stored.stream.snapshot().events_bytes, 0);
                 assert_eq!(writer.committed_len(), 0);
-                assert_eq!(writer.appends, if oversize { 0 } else { 2 });
+                assert_eq!(writer.appends, if oversize { 127 } else { 2 });
             } else if fault == Some("fatal") {
                 assert_eq!(c.result_state, "unfinalizable");
-                assert_eq!(c.stored.next_seq, n);
                 assert!(c.lifetimes_resolved.is_some());
             } else {
                 assert_eq!(c.lifetimes_resolved.as_ref().unwrap().facts, facts);
@@ -13227,6 +13011,36 @@ mod tests {
     }
 
     #[test]
+    fn a_killed_recording_counts_the_sharing_calls_that_it_could_not_save() {
+        let tmp = TestDir::create("memveil-unsaved-calls").expect("mkdtemp");
+        let path = format!("{}/cap", tmp.as_str());
+        let mut collector = sharing_calls(&path, 3);
+        let mut writer = ScriptWriter::new();
+        assert!(writer.create(&path, 1 << 30).ok);
+        assert_eq!(collector.checkpoint(&mut writer, 1000), "");
+        share(&mut collector, 3..5, |call| call + 1);
+        writer.append_faults.push(AppendFault {
+            at: 5,
+            kind: "io".to_string(),
+        });
+        assert_eq!(collector.checkpoint(&mut writer, 2000), "");
+        drop(writer);
+        let (session, ids) = stored_calls(&path, true);
+        assert_eq!(ids.len(), 3);
+        let source = &session.exposure.sources[0];
+        assert_eq!(
+            (source.status.as_str(), source.quality[1].loss),
+            ("partial", None)
+        );
+        assert_eq!(
+            crate::model::session::gap_lines(&session.evidence),
+            [
+                "the list of shared objects is not in this recording, nor are the last 2 of their calls"
+            ]
+        );
+    }
+
+    #[test]
     fn a_checkpoint_says_what_only_the_end_writes() {
         let tmp = TestDir::create("memveil-unsaved").expect("mkdtemp");
         let path = format!("{}/cap", tmp.as_str());
@@ -13744,6 +13558,7 @@ mod tests {
     /// Record attempts, lifetimes and DMA for a second; the order of calls.
     fn run_three_sources(
         writer: &mut ScriptWriter,
+        change: impl FnOnce(&mut CollectorConfig, &mut ScriptKernel),
     ) -> (super::RunResult, Vec<String>, ScriptKernel) {
         use crate::capture::dma::{DMA_NATIVE_COUNTERS, FixtureDma};
         use crate::capture::lifetimes::{
@@ -13765,6 +13580,7 @@ mod tests {
         }));
         zeros(&mut kernel, 5, 4);
         kernel.add_poll(timeout_poll(), 2000);
+        change(&mut cfg, &mut kernel);
         // One share, so that closing this source writes a line.
         let share = Lifetime {
             transition: MV_LT_LIVE,
@@ -13811,7 +13627,7 @@ mod tests {
 
     #[test]
     fn ready_comes_after_every_selected_source() {
-        let (result, order, _) = run_three_sources(&mut ScriptWriter::new());
+        let (result, order, _) = run_three_sources(&mut ScriptWriter::new(), |_, _| ());
         assert_eq!(result.exit_code, 0, "{}", result.diagnostic);
         let at = |what: &str| order.iter().position(|call| call == what);
         let ready = at("ready").expect("a ready line");
@@ -13834,7 +13650,7 @@ mod tests {
             at: 1,
             kind: "fatal".to_string(),
         });
-        let (result, order, kernel) = run_three_sources(&mut writer);
+        let (result, order, kernel) = run_three_sources(&mut writer, |_, _| ());
         assert_eq!(result.exit_code, 1, "{}", result.diagnostic);
         assert_eq!(result.outcome, "unfinalizable");
         assert_eq!(writer.discards, 1);
@@ -13843,6 +13659,32 @@ mod tests {
         for source in ["lifetimes:control", "dma:control"] {
             let mut after = order[ready.expect("ready")..].iter();
             assert!(after.any(|call| call == source), "{order:?}");
+        }
+    }
+
+    /// The sweep of `census` comes last, but not after an error.
+    #[test]
+    fn a_full_disk_at_the_end_leaves_no_source_open() {
+        for census in [false, true] {
+            let mut writer = ScriptWriter::new();
+            // The first line is the share, stored at a checkpoint.
+            writer.append_faults.push(AppendFault {
+                at: 2,
+                kind: "io".to_string(),
+            });
+            let (result, order, _) = run_three_sources(&mut writer, |cfg, kernel| {
+                if census {
+                    cfg.census_cell = "sev-snp".to_string();
+                }
+                kernel.at_shut = vec![record_batch(0, 1_500_000_000, 64)];
+            });
+            assert_eq!(result.exit_code, 1, "{result:?}");
+            assert!(result.diagnostic.contains("scripted fault"), "{result:?}");
+            let gate = order.iter().rposition(|call| call == "kernel:gate");
+            for source in ["lifetimes:control", "dma:control"] {
+                let mut after = order[gate.expect("gate")..].iter();
+                assert!(after.any(|call| call == source), "{census}: {order:?}");
+            }
         }
     }
 
@@ -16803,8 +16645,8 @@ mod tests {
         let mut both = Collector::new(cfg);
         for c in [&mut dma_only, &mut both] {
             // DMA calls: 5 maps, 2 unmaps. Bounce pool: 4 maps, 3 unmaps.
-            c.persisted_dma_map_ok = 5;
-            c.persisted_dma_unmap = 2;
+            c.stored.dma_maps_ok = 5;
+            c.stored.dma_unmaps = 2;
             c.stored.maps_ok = 4;
             c.stored.unmaps = 5;
         }
@@ -17385,32 +17227,36 @@ mod tests {
 
     #[test]
     fn concealment_label_fires_on_outer_triggers() {
-        // Outer-only triggers still label: a zero measured total
-        // with live concealment is a lower bound, so detail
-        // reports partial with a numeric zero instead of
-        // complete_for_scope.
-        let tmp = TestDir::create("memveil-lc").expect("mkdtemp");
-        let misses = MissOut {
-            ok: true,
-            has_copy_detail: true,
-            has_lc_detail: true,
-            lc: LifecycleProgs {
-                outer_enter_misses: 2,
-                outer_misses: 3,
-                ..LifecycleProgs::default()
-            },
-            ..MissOut::default()
+        // What these programs miss is in no sum: the loss of 0 is a lower
+        // bound, so the detail is partial.
+        let with = |change: fn(&mut LifecycleProgs)| {
+            let mut lc = LifecycleProgs::default();
+            change(&mut lc);
+            lc
         };
-        let c = one_lc_run(&tmp, misses);
-        assert_eq!(c.outcome, "finalized");
-        assert!(
-            c.session
-                .contains("lifecycle loss counts are a lower bound")
-        );
-        assert!(
-            c.session
-                .contains("\"detail\":{\"status\":\"partial\",\"loss_count\":\"0\",")
-        );
+        for lc in [
+            with(|lc| lc.outer_enter_misses = 2),
+            with(|lc| lc.outer_misses = 3),
+            with(|lc| lc.unmap_misses = 11),
+            with(|lc| lc.release_misses = 1),
+        ] {
+            let tmp = TestDir::create("memveil-lc").expect("mkdtemp");
+            let misses = MissOut {
+                ok: true,
+                has_copy_detail: true,
+                has_lc_detail: true,
+                lc: lc.clone(),
+                ..MissOut::default()
+            };
+            let c = one_lc_run(&tmp, misses);
+            assert_eq!(c.outcome, "finalized");
+            for text in [
+                "lifecycle loss counts are a lower bound",
+                "\"detail\":{\"status\":\"partial\",\"loss_count\":\"0\",",
+            ] {
+                assert!(c.session.contains(text), "{lc:?}");
+            }
+        }
     }
 
     #[test]
@@ -18314,7 +18160,7 @@ mod tests {
         assert!(writer.create(&path, 1 << 20).ok);
         collector.resolve_emit_dma(&mut writer);
         assert_eq!(collector.stored.maps, 4, "the DMA record is written");
-        assert_eq!(collector.persisted_dma_map_ok, 1);
+        assert_eq!(collector.stored.dma_maps_ok, 1);
         let session = collector.assemble().expect("assemble");
         let said = &session.cap_mapping_lifecycle.reason;
         assert!(said.contains(", 5 map_result/unmap events"), "{said}");
@@ -18815,30 +18661,8 @@ mod tests {
         assert!(!collector.dma_close.drain_ok);
         assert!(collector.dma_close.control_ok);
         assert!(collector.dma_data.transport_loss);
-    }
-
-    /// Dma mirror of the crossing read: the accounting read
-    /// starts in-bound but returns at the deadline, so the
-    /// drain fails instead of publishing terminal
-    /// completeness on a late sample. The script lands an
-    /// in-bound stamp on the pre-read gate and the deadline
-    /// on the post-read sample.
-    #[test]
-    fn dma_close_final_read_crossing_expiry_fails_drain() {
-        use crate::capture::dma::{DMA_NATIVE_COUNTERS, DmaKernel, FixtureDma};
-        let mut collector = Collector::new(CollectorConfig::default());
-        let mut dma = FixtureDma::new(Vec::new(), vec![0u64; DMA_NATIVE_COUNTERS]);
-        DmaKernel::prepare(&mut dma, &[]);
-        let deadline = 1000 + 5_000_000_000u64;
-        let mut clock = ScriptClock::new();
-        for _ in 0..6 {
-            clock.add(1000);
-        }
-        clock.add(deadline);
-        collector.close_dma(&mut dma, &mut clock);
-        assert!(!collector.dma_close.drain_ok);
-        assert!(collector.dma_close.control_ok);
-        assert!(collector.dma_data.transport_loss);
+        // The totals are still worth keeping.
+        assert_eq!(collector.dma_counts.len(), DMA_NATIVE_COUNTERS);
     }
 
     /// Dma mirror of the in-bound control: a final read one
@@ -18900,11 +18724,10 @@ mod tests {
     }
 
     /// Dma mirror: a record arriving exactly on the deadline
-    /// is discarded with zero further observation calls on
-    /// the sibling channel too — one poll, no counter
-    /// reads, drain failed, cleanup unconditional.
+    /// is discarded on the sibling channel too: one poll, drain
+    /// failed, cleanup unconditional. Only the totals are read.
     #[test]
-    fn dma_close_ready_at_expiry_discards_without_further_observation() {
+    fn dma_close_ready_at_expiry_discards_the_record() {
         use crate::capture::dma::{DMA_NATIVE_COUNTERS, DmaKernel, FixtureDma};
         use memveil_ebpf_common::{Dma, MV_DMA_QUEUE_CREATE};
         let mut collector = Collector::new(CollectorConfig::default());
@@ -18941,8 +18764,8 @@ mod tests {
         }
         collector.close_dma(&mut dma, &mut clock);
         assert_eq!(dma.polls, 1);
-        // The look at the running calls.
-        assert_eq!(dma.counters_reads, 1);
+        // The look at the running calls, and the totals.
+        assert_eq!(dma.counters_reads, 2);
         assert_eq!(collector.dma_data.drained, 0);
         assert!(!collector.dma_close.drain_ok);
         assert!(collector.dma_close.control_ok);

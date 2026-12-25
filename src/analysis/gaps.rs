@@ -350,6 +350,10 @@ impl Gaps {
         if noted(session, DMA_TOTALS).next().is_some() {
             let count = |key| counted(session, DMA_TOTALS, key).unwrap_or(0);
             return match (count("not_retained"), count("ring_drops")) {
+                (0, 0) if count("open_calls") > 0 => {
+                    let open = count("open_calls");
+                    Dma::Part(open, format!("{open} DMA calls have no result on record"))
+                }
                 (0, 0) => Dma::Whole,
                 (0, drops) => Dma::Part(drops, format!("{drops} DMA records were lost")),
                 (more, drops) => Dma::Sample {

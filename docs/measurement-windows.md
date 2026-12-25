@@ -26,9 +26,9 @@ the workload ended, a signal, the size limit or an error. At this moment `record
 switches its probes off and takes the time. Then it
 
 1. waits until the probes that ran at that moment have finished;
-2. stores the records that are still in the buffers, for at most 5 seconds. What is
-   left then is counted as lost, and the recording says that the disk or the machine
-   was too slow;
+2. stores the records that are still in the buffers, at most 5 seconds for each
+   source. What is left then is counted as lost, and the recording says that the disk
+   or the machine was too slow;
 3. reads the counters a last time and writes the recording;
 4. removes its hooks. The kernel can need up to a minute for it, so after two seconds
    `record` says that the recording is complete. To stop the program here loses
