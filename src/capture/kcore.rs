@@ -33,6 +33,11 @@ impl CoreWalk {
         Self { core, base }
     }
 
+    /// The word at this address of the kernel's memory.
+    pub(crate) fn word(&self, at: u64) -> Option<u64> {
+        self.core.read_word(at)
+    }
+
     /// Where the walk starts, from the file alone.
     pub(crate) fn addresses(&self) -> Option<WalkAddresses> {
         (self.core.root != 0 && self.base != 0).then_some(WalkAddresses {

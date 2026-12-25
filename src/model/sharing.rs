@@ -163,24 +163,31 @@ pub(crate) fn parse_function(
     }
 }
 
-/// Functions that say by themselves why memory was shared. What lies above them
-/// in the stack is no name: a worker that runs for nobody in particular, or a
-/// system call.
-pub(crate) fn says_why(function: &str) -> Option<&'static str> {
-    match function {
-        "swiotlb_dyn_alloc" => Some("the I/O bounce pool grew"),
-        "atomic_pool_expand" | "atomic_pool_work_fn" => Some("a DMA pool grew"),
-        "system_heap_allocate" => Some("a program asked for it through /dev/dma_heap"),
-        _ => None,
-    }
+/// Functions that say by themselves why memory was shared, and whether the kernel
+/// made a pool larger there, which it keeps for the next user. What lies above
+/// them in the stack is no name: a worker that runs for nobody in particular, or
+/// a system call.
+const SAY_WHY: [(&str, &str, bool); 4] = [
+    ("swiotlb_dyn_alloc", "the I/O bounce pool grew", true),
+    ("atomic_pool_expand", "a DMA pool grew", true),
+    ("atomic_pool_work_fn", "a DMA pool grew", true),
+    (
+        "system_heap_allocate",
+        "a program asked for it through /dev/dma_heap",
+        false,
+    ),
+];
+
+fn reason_of(function: &str) -> Option<&'static (&'static str, &'static str, bool)> {
+    SAY_WHY.iter().find(|(name, ..)| *name == function)
 }
 
-/// The kernel makes a pool larger there and keeps it for the next user.
+pub(crate) fn says_why(function: &str) -> Option<&'static str> {
+    reason_of(function).map(|(_, why, _)| *why)
+}
+
 pub(crate) fn grows_a_pool(function: &str) -> bool {
-    matches!(
-        function,
-        "swiotlb_dyn_alloc" | "atomic_pool_expand" | "atomic_pool_work_fn"
-    )
+    reason_of(function).is_some_and(|(.., grew)| *grew)
 }
 
 /// A kernel function's name, without offset or address.

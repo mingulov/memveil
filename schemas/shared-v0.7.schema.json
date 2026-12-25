@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://raw.githubusercontent.com/mingulov/memveil/v0.7.0/schemas/shared-v0.7.schema.json",
   "title": "MemVeil shared memory screen",
-  "description": "The facts of `memveil shared --format json`, one line. More facts and more values can come in any release: ignore what you do not know. Numbers are decimal strings, exact and in the unit that the name ends with.",
+  "description": "The facts of `memveil shared --format json`, one line. More facts and more values can come in any release: ignore what you do not know. Numbers are decimal strings and exact. The name says the unit, bytes, pages or ns; without one it is a count.",
   "type": "object",
   "required": [
     "format",

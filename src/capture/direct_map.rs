@@ -1471,11 +1471,11 @@ fn opened_kinds<B: TraversalBackend + ?Sized>(
     total: u64,
     opened: Look,
     backend: &mut B,
-    again: &dyn Fn(&mut B) -> Option<Look>,
+    again: &mut dyn FnMut(&mut B) -> Option<Look>,
 ) -> PageKinds {
     struct Live<'a, B: ?Sized> {
         backend: &'a mut B,
-        again: &'a dyn Fn(&mut B) -> Option<Look>,
+        again: &'a mut dyn FnMut(&mut B) -> Option<Look>,
     }
     impl<B: TraversalBackend + ?Sized> PageSource for Live<'_, B> {
         fn marks(&mut self, first: u64, out: &mut [u64]) -> bool {
@@ -1539,7 +1539,6 @@ pub fn capture_traversal(
         .as_ref()
         .and_then(|found| found.as_ref().err().copied());
     let records = records.and_then(Result::ok);
-    let mut opened = None;
     let mut repeated: Vec<String> = Vec::new();
     // Of the last sweep over the memory. The kernel image, whose shared pages do
     // not change, and the kinds are read after it.
@@ -1565,28 +1564,36 @@ pub fn capture_traversal(
             break (plan.clone(), unusable(&plan, "stopped", 0));
         }
         let pool = plan.pool;
-        let look = |ram: &[(u64, u64)], backend: &mut _| {
-            let word = &mut |at| TraversalBackend::word(backend, at);
+        let look = |ram: &[(u64, u64)], backend: &mut _, stopped: &mut dyn FnMut() -> bool| {
+            let word = &mut |at| {
+                let go = started.elapsed() < control.budget && !stopped();
+                go.then(|| TraversalBackend::word(backend, at)).flatten()
+            };
             records.as_ref()?.look(ram, pool, word)
         };
-        let before = look(&inputs.ram, backend);
-        if before.is_some() {
-            let mark = records.as_ref();
-            let mark = mark.and_then(|own| own.mark(&mut |at| backend.word(at)));
-            // Azure with SEV-SNP or TDX. Otherwise the pages have no mark.
-            if let Some(mask) = mark {
-                plan.at = WalkAddresses {
-                    mask,
-                    mark_shared: true,
-                    count: 0,
-                    ..plan.at
-                };
+        let mut before = look(&inputs.ram, backend, control.stopped);
+        if let (Some(_), Some(own)) = (&before, &records) {
+            match own.mark(&mut |at| backend.word(at)) {
+                // Azure with SEV-SNP or TDX.
+                Some(Some(mask)) => {
+                    plan.at = WalkAddresses {
+                        mask,
+                        mark_shared: true,
+                        count: 0,
+                        ..plan.at
+                    };
+                }
+                Some(None) => {}
+                // A mark that nobody compares with is no list to rely on.
+                None => before = None,
             }
         }
         let dma_before = dma_pool_slots(reader);
         let mut outcome = backend.sweep(&plan, control.stopped);
+        // Of this sweep alone.
+        let mut opened = None;
         if before.is_some() {
-            opened = look(&inputs.ram, backend).filter(|_| outcome.complete);
+            opened = look(&inputs.ram, backend, control.stopped).filter(|_| outcome.complete);
             if opened.is_some() && opened != before {
                 outcome = unusable(&plan, "sharing-changed", outcome.wall_ms);
             }
@@ -1643,8 +1650,8 @@ pub fn capture_traversal(
                 (Some(_), Err(_)) => Err(KINDS_NOT_RECORDED),
                 (Some(opened), Ok(pool)) => {
                     let total = opened.pages() - pool.shared;
-                    let again = |backend: &mut _| look(&inputs.ram, backend);
-                    opened_kinds(total, opened, backend, &again)
+                    let again = &mut |backend: &mut _| look(&inputs.ram, backend, control.stopped);
+                    opened_kinds(total, opened, backend, again)
                 }
                 (None, _) => {
                     kinds_outside_pool(&plan, &outcome, runs, &pools, backend, control.stopped)
@@ -2363,7 +2370,6 @@ impl TraversalBackend for NativeTraversal {
     }
 
     fn word(&mut self, at: u64) -> Option<u64> {
-        let go = &mut || false;
         if self.core.is_none() && self.held.is_none() {
             // The sweep says why a probe did not load.
             match load_probe() {
@@ -2372,12 +2378,12 @@ impl TraversalBackend for NativeTraversal {
             }
         }
         match (&self.core, self.held.as_mut()) {
-            (Some(core), _) => peek(at, &mut KcoreProbe::new(core, go)),
+            (Some(core), _) => core.word(at),
             (None, Some(bpf)) => {
                 let started = std::time::Instant::now();
                 let mut probe = AyaProbe {
                     bpf,
-                    stop: go,
+                    stop: &mut || false,
                     started,
                 };
                 peek(at, &mut probe)

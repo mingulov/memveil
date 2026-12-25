@@ -7,7 +7,8 @@ use crate::capture::direct_map::{
     TRAVERSAL_UNIT, coverage_for,
 };
 use crate::capture::opened::{
-    BusMemory, CHANNEL_CLASS, HIDDEN_DATA_CLASS, HIDDEN_RING_CLASS, NETWORK_CLASS, RING_CLASS,
+    BusMemory, CHANNEL_CLASS, HIDDEN_DATA_CLASS, HIDDEN_RING_CLASS, LIST_NOT_READ, NETWORK_CLASS,
+    NO_LIST, RING_CLASS,
 };
 use crate::capture::page_kinds::{
     KIND_CLASSES, KINDS_DIFFER, KINDS_NO_MARKS, KINDS_NOT_RECORDED, KINDS_NOT_TWICE, NO_KINDS,
@@ -37,6 +38,8 @@ pub(crate) const FROM_THE_LIST: &str = "Read from the guest kernel's own list of
 
 /// No total: this kernel has no list of the shared pages.
 const NO_KERNEL_LIST: &str = "no-kernel-list";
+/// The list is there and was not read.
+const LIST_NOT_USED: &str = "kernel-list-not-read";
 
 /// No split: the parts do not fit into the total.
 pub(crate) const PARTS_EXCEED_TOTAL: &str = "parts-exceed-total";
@@ -123,7 +126,14 @@ pub(crate) fn total_of(session: &Session) -> Result<SharedTotal, &'static str> {
         return Err("census-not-recorded");
     }
     let sweep = closing_sweep(session).ok_or("sweep-incomplete")?;
-    let listed = isolated_on_hyperv(session);
+    let no_list = line_after(session, NO_LIST).filter(|_| isolated_on_hyperv(session));
+    // Intel TDX without a paravisor keeps a count of its own in place of a list.
+    if let Some(why) = no_list
+        && (session.env_mode != "tdx" || !sweep.mark_shared)
+    {
+        return Err(why_no_list(why));
+    }
+    let listed = isolated_on_hyperv(session) && no_list.is_none();
     // The other rule would turn the answer round.
     if !listed && sweep.mark_shared != (session.env_mode == "tdx") {
         return Err("sweep-incomplete");
@@ -185,6 +195,14 @@ fn shared_by_list(sweep: &Sweep) -> Result<u64, &'static str> {
         return Err("kernel-count-differs");
     }
     Ok(count)
+}
+
+/// Only one of the reasons is worth another recording.
+fn why_no_list(why: &str) -> &'static str {
+    match why {
+        LIST_NOT_READ => LIST_NOT_USED,
+        _ => NO_KERNEL_LIST,
+    }
 }
 
 /// Shared pages as the kernel counts them, and as its page tables show them.
@@ -581,6 +599,9 @@ pub(crate) fn next_step(why: &str, session: &Session) -> &'static str {
         }
         NO_KERNEL_LIST => {
             "On Hyper-V the total comes from the kernel's own list of these pages. This kernel has none, or hides it."
+        }
+        LIST_NOT_USED => {
+            "On Hyper-V the total comes from the kernel's own list of these pages, and it must be the same before and after the reading of the page tables. Record again, best while little is shared and given back."
         }
         "no-kernel-count" => {
             "The total of an Intel TDX guest is shown only when the kernel counts the same. This kernel does not list such a count, or hides its symbols."

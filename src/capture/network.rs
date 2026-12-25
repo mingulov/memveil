@@ -23,8 +23,9 @@ pub const NOT_COMPARED: &str = "network-devices-not-compared";
 const INTERFACES: &str = "/sys/class/net";
 const MAX_INTERFACES: usize = 4096;
 
-/// Received and sent bytes of a device since it exists; `None` was not read.
-type Bytes = Option<[u64; 2]>;
+/// The number of a device, and the bytes that it received and sent since it
+/// exists; `None` was not read.
+type Bytes = Option<(u64, [u64; 2])>;
 
 /// All network devices with a driver at one moment.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -38,8 +39,8 @@ pub fn read(reader: &EvidenceReader, ts_ns: u64) -> Option<Reading> {
     let names = list_preflight_dir(reader, INTERFACES, MAX_INTERFACES).ok()?;
     let is_there =
         |name: &str, link: &str| exists_f_ok(reader, &format!("{INTERFACES}/{name}/{link}"));
-    let bytes = |name: &str, counter: &str| {
-        let path = format!("{INTERFACES}/{name}/statistics/{counter}");
+    let number = |name: &str, file: &str| {
+        let path = format!("{INTERFACES}/{name}/{file}");
         let text = read_evidence(reader, &path, 64).ok()?;
         std::str::from_utf8(&text).ok()?.trim().parse::<u64>().ok()
     };
@@ -50,8 +51,10 @@ pub fn read(reader: &EvidenceReader, ts_ns: u64) -> Option<Reading> {
         // The device above it has the same bytes, as on Azure.
         .filter(|name| !is_there(name, "master/device"))
         .map(|name| {
-            let both = bytes(&name, "rx_bytes").zip(bytes(&name, "tx_bytes"));
-            (name, both.map(|(received, sent)| [received, sent]))
+            let file = |file| number(&name, file);
+            let both = file("statistics/rx_bytes").zip(file("statistics/tx_bytes"));
+            let read = file("ifindex").zip(both.map(|(received, sent)| [received, sent]));
+            (name, read)
         })
         .collect();
     Some(Reading { ts_ns, devices })
@@ -62,7 +65,8 @@ pub fn sample(open: &Reading, close: &Reading) -> BaselineSample {
     let (mut sums, mut devices) = ([0u64; 2], 0);
     for (name, now) in &close.devices {
         let before = open.devices.get(name).copied().flatten();
-        let moved = before.zip(*now).and_then(|(before, now)| {
+        let same = before.zip(*now).filter(|(before, now)| before.0 == now.0);
+        let moved = same.and_then(|((_, before), (_, now))| {
             Some([
                 now[0].checked_sub(before[0])?,
                 now[1].checked_sub(before[1])?,
@@ -120,6 +124,7 @@ mod tests {
         for link in links.iter().chain([&"statistics"]) {
             fs::create_dir_all(at.join(link)).expect("a directory");
         }
+        fs::write(at.join("ifindex"), "2\n").expect("a number");
         for (counter, text) in ["rx_bytes", "tx_bytes"].iter().zip(bytes) {
             fs::write(at.join("statistics").join(counter), text).expect("a counter");
         }
@@ -178,6 +183,7 @@ mod tests {
         device(&dir, "stays", &["device"], ["10", "10"]);
         device(&dir, "again", &["device"], ["10", "10"]);
         device(&dir, "goes", &["device"], ["10", "10"]);
+        device(&dir, "other", &["device"], ["10", "10"]);
         device(&dir, "broken", &["device"], ["10", "-1"]);
         let open = at(&dir, 1).expect("a list");
         fs::remove_dir_all(dir.path().join("sys/class/net/goes")).expect("removed");
@@ -185,7 +191,10 @@ mod tests {
         // Received less than before: it is another one, or it was reset.
         device(&dir, "again", &["device"], ["9", "20"]);
         device(&dir, "comes", &["device"], ["99", "99"]);
+        // Another one with the old name.
+        device(&dir, "other", &["device"], ["99", "99"]);
+        fs::write(dir.path().join("sys/class/net/other/ifindex"), "3\n").expect("a number");
         let close = at(&dir, 2).expect("a list");
-        assert_eq!(counts(&open, &close), [20, 1, 1, 4]);
+        assert_eq!(counts(&open, &close), [20, 1, 1, 5]);
     }
 }

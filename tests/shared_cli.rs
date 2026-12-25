@@ -472,9 +472,12 @@ fn command_line_is_not_stored() {
     }
 }
 
-/// The JSON without what only the run itself knows.
+/// The JSON without what only the run itself knows: whether root would help, and
+/// where the recording is.
 fn told_twice(line: &str) -> String {
     let mut line = line.to_string();
+    let asks_root = "dm-crypt, needs root to read its cipher";
+    line = line.replace(asks_root, "dm-crypt, its cipher could not be read");
     for only in ["\"root\":{", "\"saved_in\":{"] {
         let Some(at) = line.find(only) else { continue };
         let end = at + line[at..].find("}}").expect("its end") + 2;
@@ -501,10 +504,8 @@ fn a_recording_shows_the_same_facts_again() {
     };
     let again = from(&["--format", "json"]);
     assert_eq!(again.status.code(), Some(0), "{}", err(&again));
-    // The words about the cipher and the device memory ask who runs it now.
-    if is_root() {
-        assert_eq!(told_twice(&out(&again)), told_twice(&out(&live)));
-    }
+    let last = |got: &Output| told_twice(out(got).lines().last().expect("a line"));
+    assert_eq!(last(&again), last(&live));
     let want = "\"command\":{\"status\":\"known\",\"reason\":\"ended\",\"values\":{\"exit_status\":\"7\"}}";
     assert!(out(&again).contains(want), "{}", out(&again));
     let page = out(&from(&[]));
@@ -655,6 +656,21 @@ fn interrupt_finishes_and_prints() {
         );
         let session = std::fs::read_to_string(at.join("cap/session.json")).unwrap();
         assert!(session.contains("\"end_reason\":\"signal\""), "{session}");
+        // The recording has the end of the command too.
+        let again = memveil()
+            .args(["shared", "--from"])
+            .arg(at.join("cap"))
+            .output()
+            .expect("runs");
+        let again = out(&again);
+        let line = |text: &str| {
+            let of = ["COMMAND  ", "GIVEN BACK LATE  "];
+            let lines = text
+                .lines()
+                .filter(|l| of.iter().any(|id| l.starts_with(id)));
+            lines.map(str::to_string).collect::<Vec<_>>()
+        };
+        assert_eq!(line(&again), line(&text), "{again}");
     }
 }
 

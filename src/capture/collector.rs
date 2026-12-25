@@ -3826,6 +3826,8 @@ impl Collector {
         writer: &mut W,
     ) -> String {
         let mut first_ns = None;
+        // After a stop, when the workload was still running.
+        let mut stop_by = None;
         // After an admitted frame.
         let mut gated = false;
         loop {
@@ -3833,8 +3835,12 @@ impl Collector {
             if !gated || self.block_since.is_none() {
                 let sig = self.early_stop.take().unwrap_or_else(|| signal.check());
                 if sig.state == "pending" {
-                    self.latch("signal".to_string());
-                    return "closed".to_string();
+                    let waits = self.workload.as_ref().is_some_and(|own| own.waits());
+                    if !waits || stop_by.is_some() {
+                        self.latch("signal".to_string());
+                        return "closed".to_string();
+                    }
+                    stop_by = Some(clock.now().saturating_add(super::workload::STOPPED_WAIT_NS));
                 }
                 if sig.state == "error" {
                     self.latch("signal".to_string());
@@ -3850,6 +3856,13 @@ impl Collector {
             if let Some(workload) = &mut self.workload {
                 workload.tick(&self.session_id, now, hard_deadline, clock);
                 deadline = workload.deadline(hard_deadline);
+                if let Some(by) = stop_by {
+                    deadline = deadline.min(by);
+                    if now >= deadline || !workload.waits() {
+                        self.latch("signal".to_string());
+                        return "closed".to_string();
+                    }
+                }
             }
             if now >= deadline {
                 self.latch("duration".to_string());
@@ -10214,6 +10227,112 @@ mod tests {
         assert!(receipt.completion_latest_ns - session.window_start_ns >= 9_800_000_000);
         assert!(boundary.follow_up_complete(), "{boundary:?}");
         assert!(session.window_end_ns - receipt.completion_latest_ns >= FOLLOW_UP_NS);
+    }
+
+    /// Keeps the ready line.
+    #[derive(Clone, Default)]
+    struct ReadyLine(std::rc::Rc<std::cell::RefCell<Vec<u8>>>);
+
+    impl std::io::Write for ReadyLine {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.borrow_mut().extend_from_slice(buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl ReadyLine {
+        fn session(&self) -> String {
+            let line = String::from_utf8(self.0.borrow().clone()).expect("text");
+            let id = line.split_once("session=").expect("a ready line").1;
+            id.split_whitespace().next().expect("an id").to_string()
+        }
+    }
+
+    /// Stopped once the recording runs; then what the test wants, at each look.
+    struct Stop<F>(u32, F);
+
+    impl<F: FnMut(u32) -> bool> super::SignalSource for Stop<F> {
+        fn setup(&mut self) -> OpOut {
+            ScriptSignal::new().setup()
+        }
+        fn check(&mut self) -> super::SignalOut {
+            self.0 += 1;
+            let pending = self.0 == 2 || self.0 > 2 && (self.1)(self.0);
+            let state = if pending { "pending" } else { "none" };
+            super::SignalOut {
+                state: state.to_string(),
+                message: String::new(),
+            }
+        }
+    }
+
+    #[test]
+    fn a_stopped_recording_waits_for_the_end_of_its_workload() {
+        use super::super::workload::{STOPPED_WAIT_NS, WorkloadTracker};
+        use std::io::Write;
+        use std::os::fd::AsRawFd;
+        #[derive(Clone, Copy, PartialEq, Debug)]
+        enum Then {
+            Ends,
+            Closes,
+            StopsAgain,
+            Nothing,
+        }
+        for then in [Then::Ends, Then::Closes, Then::StopsAgain, Then::Nothing] {
+            let tmp = TestDir::create("memveil-stopped-workload").expect("mkdtemp");
+            let out = format!("{}/cap", tmp.as_str());
+            let mut cfg = base_config(&out, 1 << 20);
+            cfg.duration_s = 60;
+            let time = std::rc::Rc::new(std::cell::Cell::new(1_000_000_000));
+            let (read, write) = std::io::pipe().expect("pipe");
+            let path = format!("/proc/self/fd/{}", read.as_raw_fd());
+            let mut collector = Collector::new(cfg);
+            let tracker = WorkloadTracker::open(&path, 2_000_000_000).expect("tracker");
+            collector.set_workload(Some(tracker));
+            let ready = ReadyLine::default();
+            collector.set_ready_out(Box::new(ready.clone()));
+            let mut kernel = ScriptKernel::new();
+            zeros(&mut kernel, 5, 4);
+            kernel.add_poll(timeout_poll(), 5000);
+            let (mut write, at) = (Some(write), time.clone());
+            let mut signal = Stop(0, |look| {
+                if look == 9 && then == Then::Ends {
+                    let now = at.get();
+                    let id = ready.session();
+                    let line = format!("complete {id} {now} {now} signal 2\n");
+                    let mut pipe = write.take().expect("a pipe");
+                    pipe.write_all(line.as_bytes()).expect("a receipt");
+                }
+                if look == 9 && then == Then::Closes {
+                    write = None;
+                }
+                look == 9 && then == Then::StopsAgain
+            });
+            let result = collector.run(
+                &mut kernel,
+                &mut SharedClock(time),
+                &mut signal,
+                &mut ScriptWriter::new(),
+            );
+            assert_eq!(result.end_reason, "signal", "{then:?}");
+            let looks = signal.0;
+            let session = read_text(&format!("{out}/session.json"));
+            let session = crate::model::session::parse_session(session.as_bytes());
+            let session = session.expect("session parses");
+            let boundary = session.workload_boundary.expect("workload boundary");
+            let ended = boundary.receipt.map(|receipt| receipt.ended);
+            let signal = crate::model::workload::CommandEnd::Signal(2);
+            let want = (then == Then::Ends).then_some(Some(signal));
+            assert_eq!(ended, want, "{then:?}");
+            let waited = boundary.active_end_ns - boundary.readiness_ns;
+            match then {
+                Then::Nothing => assert!(waited >= STOPPED_WAIT_NS - 100_000_000, "{waited}"),
+                _ => assert!((9..=11).contains(&looks), "{then:?}: {looks}"),
+            }
+        }
     }
 
     #[test]

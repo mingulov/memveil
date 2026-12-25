@@ -27,7 +27,7 @@ use crate::cli::sizes::parse_size;
 use crate::model::common::utc_text;
 use crate::model::report::{Report, apply_checkpoint, apply_integrity};
 use crate::model::session::Session;
-use crate::model::sharing::{grows_a_pool, plain_module};
+use crate::model::sharing::{UNKNOWN, grows_a_pool, plain_module};
 use crate::model::workload::CommandEnd;
 use crate::platform::clock::{MonoClock, utc_seconds};
 use crate::platform::evidence::{
@@ -40,7 +40,7 @@ use crate::render::assessment::size_text;
 use crate::render::changes::{block, facts, no_block, no_facts, refusal};
 use crate::render::shared::{
     Fact, PAGE_BYTES, Screen, Status, cipher_needs_root, has_unknown, json, needs_root_outside,
-    root_helps, screen, text, words,
+    root_helps, screen, signal_text, text, words,
 };
 use crate::say::{Refusal, note, refuse};
 use std::ffi::{OsStr, OsString};
@@ -56,6 +56,8 @@ const DEFAULT_SECONDS: u64 = 10;
 const MAX_AFTER_S: u64 = crate::model::workload::MAX_FOLLOW_UP_NS / 1_000_000_000;
 /// A recording with a command ends with the command; this only bounds it.
 const COMMAND_CAP_S: u64 = 365 * 86_400;
+const NEW_RECORDING: &str = "memveil shared";
+const OLD_RECORDING: &str = "memveil shared --from";
 /// What a stopped command gets before a stronger signal, and before it is
 /// left alone.
 const GRACE: Duration = Duration::from_secs(5);
@@ -383,6 +385,10 @@ impl Run<'_> {
             {
                 command.signal(signal);
             }
+            if !self.started {
+                // Its end is not to be waited for.
+                self.recorder.receipt = None;
+            }
             self.stopped.get_or_insert_with(Instant::now);
         }
     }
@@ -457,6 +463,7 @@ impl Run<'_> {
         let Some(stopped) = self.stopped else { return };
         if stopped.elapsed() > 2 * GRACE {
             self.given_up = true;
+            self.recorder.receipt = None;
             say(&format!(
                 "the command did not stop and still runs as process {}",
                 command.pid()
@@ -504,9 +511,8 @@ impl Run<'_> {
     }
 }
 
-/// `2 (SIGINT)`, or the number alone.
-fn signal_name(signal: i32) -> String {
-    let name = match signal {
+fn signal_name(signal: i32) -> Option<&'static str> {
+    Some(match signal {
         libc::SIGHUP => "SIGHUP",
         libc::SIGINT => "SIGINT",
         libc::SIGQUIT => "SIGQUIT",
@@ -519,9 +525,8 @@ fn signal_name(signal: i32) -> String {
         libc::SIGPIPE => "SIGPIPE",
         libc::SIGALRM => "SIGALRM",
         libc::SIGTERM => "SIGTERM",
-        _ => return signal.to_string(),
-    };
-    format!("{signal} ({name})")
+        _ => return None,
+    })
 }
 
 /// Take what a nonblocking pipe holds; keeps a bounded start of it.
@@ -672,14 +677,18 @@ fn ended(end: CommandEnd) -> Fact {
     match end {
         CommandEnd::Status(status) => Fact::known("command", "ended").with("exit-status", status),
         CommandEnd::Signal(signal) => {
-            Fact::known("command", "ended-by-a-signal").with("signal", signal_name(signal.into()))
+            let fact = Fact::known("command", "ended-by-a-signal").with("signal", signal);
+            match signal_name(signal.into()) {
+                Some(name) => fact.with("signal-name", name),
+                None => fact,
+            }
         }
     }
 }
 
 /// Show a finished recording once more. Loads and writes nothing.
 fn show_again(options: &Options, dir: &OsStr) -> i64 {
-    let earlier = match earlier(options.since.as_deref()) {
+    let earlier = match earlier(options.since.as_deref(), OLD_RECORDING) {
         Ok(earlier) => earlier,
         Err(why) => {
             return refused(why.after("cannot read the earlier capture: "), EXIT_INVALID);
@@ -695,7 +704,7 @@ fn show_again(options: &Options, dir: &OsStr) -> i64 {
                     true => Ok((rep, loaded)),
                     false => Err("the recording is not finished".into()),
                 });
-        read.map_err(|why| closed_to(who, dir).unwrap_or(why))
+        read.map_err(|why| closed_to(who, dir, OLD_RECORDING).unwrap_or(why))
     };
     let (rep, loaded) = match with_access_of_caller(read) {
         Ok(Ok(read)) => read,
@@ -709,7 +718,8 @@ fn show_again(options: &Options, dir: &OsStr) -> i64 {
         Some(old) => add_since(&mut screen, old, &loaded, true),
         None => true,
     };
-    let judged = judge(&screen, options, earlier.as_ref(), &loaded.0);
+    let fair = fair(true, comparable);
+    let judged = judge(&screen, options, earlier.as_ref(), &loaded.0, fair);
     let body = if options.json {
         json(&screen)
     } else {
@@ -751,10 +761,27 @@ impl Judged {
     }
 }
 
-fn judge(screen: &Screen, options: &Options, old: Option<&Loaded>, new: &Session) -> Judged {
+/// Whether growth since the earlier recording means anything, else why not.
+fn fair(finished: bool, comparable: bool) -> Result<(), &'static str> {
+    match (finished, comparable) {
+        (false, _) => Err("this recording did not finish cleanly"),
+        (_, false) => Err("the two recordings cannot be compared"),
+        _ => Ok(()),
+    }
+}
+
+fn judge(
+    screen: &Screen,
+    options: &Options,
+    old: Option<&Loaded>,
+    new: &Session,
+    fair: Result<(), &'static str>,
+) -> Judged {
     let mut out = Judged::default();
     let limits = &options.limits;
-    if let (Some(limit), Some((old, _))) = (limits.grown, old) {
+    if let (Some(_), Err(why)) = (limits.grown, fair) {
+        out.open.push(format!("--fail-if-grown not judged: {why}"));
+    } else if let (Some(limit), Some((old, _))) = (limits.grown, old) {
         match (total_of(old), total_of(new)) {
             (Ok(a), Ok(b)) if a.image_pages.is_some() == b.image_pages.is_some() => {
                 let more = b.shared_pages.saturating_sub(a.shared_pages);
@@ -796,7 +823,7 @@ fn judge(screen: &Screen, options: &Options, old: Option<&Loaded>, new: &Session
         let how = match (command.get("exit-status"), command.get("signal")) {
             (Some("0"), _) => return out,
             (Some(status), _) => format!("the command ended with exit status {status}"),
-            (_, Some(signal)) => format!("the command ended by signal {signal}"),
+            (_, Some(_)) => format!("the command ended by signal {}", signal_text(command)),
             _ => "nobody can say how the command ended".to_string(),
         };
         out.open.push(format!("not judged: {how}"));
@@ -837,16 +864,19 @@ fn kept(screen: &Screen, limit: u64, module: Option<&str>) -> Kept {
     let (mut sure, mut maybe) = (0, 0);
     for group in screen.lines.iter().filter(|f| f.id == "called-from") {
         let bytes = group.number("bytes").unwrap_or(0);
-        let function = group.get("function").unwrap_or_default();
+        let function = group.get("function").unwrap_or(UNKNOWN);
         if grows_a_pool(function) {
             continue;
         }
-        match module {
-            None => sure += bytes,
-            Some(name) if group.get("module") == Some(name) => sure += bytes,
+        match (module, group.get("module")) {
+            (Some(name), Some(by)) if name != by => {}
+            (_, Some(_)) => sure += bytes,
+            // Nobody knows who: also a pool that grew.
+            (_, None) if function == UNKNOWN => maybe += bytes,
+            (None, None) => sure += bytes,
             // It has no full name, so it can be of any module.
-            Some(_) if group.status != Status::Known => maybe += bytes,
-            Some(_) => {}
+            (Some(_), None) if group.status != Status::Known => maybe += bytes,
+            (Some(_), None) => {}
         }
     }
     if sure > limit {
@@ -875,7 +905,7 @@ pub(crate) fn run_shared(args: &[OsString]) -> i64 {
     if let Err(why) = check_output(&options.output) {
         return refused(why, EXIT_REFUSAL);
     }
-    let earlier = match earlier(options.since.as_deref()) {
+    let earlier = match earlier(options.since.as_deref(), NEW_RECORDING) {
         Ok(earlier) => earlier,
         Err(why) => {
             return refused(why.after("cannot read the earlier capture: "), EXIT_INVALID);
@@ -1024,7 +1054,7 @@ fn is_denied(dir: &OsStr) -> bool {
 }
 
 /// Read and check the recording to compare with, as the user who asks.
-fn earlier(dir: Option<&OsStr>) -> Result<Option<Loaded>, Refusal> {
+fn earlier(dir: Option<&OsStr>, program: &str) -> Result<Option<Loaded>, Refusal> {
     let Some(dir) = dir else {
         return Ok(None);
     };
@@ -1033,17 +1063,24 @@ fn earlier(dir: Option<&OsStr>) -> Result<Option<Loaded>, Refusal> {
             Ok(loaded) => return Ok(Some(loaded)),
             Err(why) => why,
         };
-        Err(closed_to(caller, dir).unwrap_or(why))
+        Err(closed_to(caller, dir, program).unwrap_or(why))
     })?
 }
 
 /// What to say when the user who called `sudo` may not read what root may.
-fn closed_to(caller: Option<String>, dir: &OsStr) -> Option<Refusal> {
+fn closed_to(caller: Option<String>, dir: &OsStr, program: &str) -> Option<Refusal> {
     let who = caller.filter(|_| is_denied(dir))?;
+    // A command runs as root too when the variables are gone.
+    let more = match program {
+        NEW_RECORDING => ", and then a command after -- runs as root too",
+        _ => "",
+    };
     Some(Refusal::new(
         format!("{who}, who called sudo, cannot open it"),
         "",
-        "give that user access to it, or in a root shell use: env -u SUDO_UID -u SUDO_GID memveil shared, and then a command after -- runs as root too",
+        format!(
+            "give that user access to it, or in a root shell use: env -u SUDO_UID -u SUDO_GID {program}{more}"
+        ),
     ))
 }
 
@@ -1107,7 +1144,13 @@ fn show(options: &Options, ran: Ran, earlier: Option<&Loaded>) -> i64 {
     } else {
         text(&screen)
     };
-    let judged = judge(&screen, options, earlier, session);
+    let judged = judge(
+        &screen,
+        options,
+        earlier,
+        session,
+        fair(finished, comparable),
+    );
     if write_stdout(&format!("{gap}{body}")).is_err() {
         say(&saved_in(&options.output));
         return stdout_failed("shared");
@@ -1209,6 +1252,7 @@ mod tests {
                 &limited(Some(limit), None),
                 Some(old),
                 new,
+                Ok(()),
             )
         };
         assert_eq!(judged(5 * 4096, &old, &new), Judged::default());
@@ -1230,6 +1274,17 @@ mod tests {
                 "{open:?}"
             );
             assert_eq!(open.exit_code(EXIT_OK), EXIT_INCOMPLETE);
+        }
+        // Two that nobody can compare, and one that did not finish.
+        for (finished, comparable, why) in [
+            (true, false, "the two recordings cannot be compared"),
+            (false, true, "this recording did not finish cleanly"),
+        ] {
+            let options = limited(Some(0), None);
+            let fair = fair(finished, comparable);
+            let got = judge(&Screen::default(), &options, Some(&old), &guest(), fair);
+            assert_eq!(got.over, [""; 0]);
+            assert_eq!(got.open, [format!("--fail-if-grown not judged: {why}")]);
         }
     }
 
@@ -1270,9 +1325,17 @@ mod tests {
         ] {
             assert_eq!(kept(&screen, limit, module), want, "{limit} {module:?}");
         }
-        // Who has no name can be of any module, and still counts in all.
+        // Who has no name can be of any module, or a pool that grew.
         let screen = sharers(&[("nvme_probe", Some("nvme"), 4096), ("unknown", None, 4096)]);
-        assert_eq!(kept(&screen, 4096, None), Kept::Over(8192));
+        let open = Kept::Open("4 KiB has no known caller".to_string());
+        assert_eq!(kept(&screen, 4096, None), open);
+        assert_eq!(kept(&screen, 4095, None), Kept::Over(4096));
+        assert_eq!(kept(&screen, 8192, None), Kept::Within);
+        // The start-up code of a module has no name, but the module has.
+        let start = sharers(&[("unknown", Some("nvme"), 4096)]);
+        assert_eq!(kept(&start, 0, None), Kept::Over(4096));
+        assert_eq!(kept(&start, 0, Some("nvme")), Kept::Over(4096));
+        assert_eq!(kept(&start, 0, Some("other")), Kept::Within);
         assert_eq!(kept(&screen, 0, Some("nvme")), Kept::Over(4096));
         assert_eq!(kept(&screen, 8192, Some("nvme")), Kept::Within);
         let open = Kept::Open("4 KiB has no known caller".to_string());
@@ -1297,7 +1360,7 @@ mod tests {
         let judged = |callers: &[_], command: Fact| {
             let mut screen = sharers(callers);
             screen.lines.push(command);
-            judge(&screen, &options, None, &guest())
+            judge(&screen, &options, None, &guest(), Ok(()))
         };
         let nvme = ("nvme_probe", Some("nvme"), 4096);
         let (fine, failed) = (ended(CommandEnd::Status(0)), ended(CommandEnd::Status(7)));
@@ -1327,7 +1390,7 @@ mod tests {
         let mut screen = sharers(&[]);
         screen.lines.push(ended(CommandEnd::Status(7)));
         assert_eq!(
-            judge(&screen, &limited(None, None), None, &guest()),
+            judge(&screen, &limited(None, None), None, &guest(), Ok(())),
             Judged::default()
         );
     }

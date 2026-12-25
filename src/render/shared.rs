@@ -204,8 +204,14 @@ fn settle(lines: &mut [Fact], machine: Machine) {
         return;
     };
     let open = ["no-memory-encryption", "encryption-not-known"];
+    // Nothing is returned or marked where all of it is readable.
+    let about_calls = ["failed-returns", "page-table-check"];
     for fact in lines {
         if fact.status == Status::Unknown && open.contains(&&*fact.reason) {
+            if about_calls.contains(&fact.id) {
+                *fact = Fact::not_measured(fact.id, &fact.reason);
+                continue;
+            }
             *fact = match answer.strip_prefix("unknown: ") {
                 Some(why) => Fact::unknown(fact.id, "no-host-reported", why),
                 None => Fact::known(fact.id, "no-memory-encryption").with("answer", answer),
@@ -809,10 +815,15 @@ fn network(row: &AssessmentRow) -> Fact {
     let open = count(DEVICES_NOT_COMPARED).unwrap_or(0);
     let reason = match (devices, open) {
         (0, 0) => "no-network-device",
+        (0, _) => {
+            let why = "every network device came, went or could not be read while recording";
+            return Fact::unknown(ID, "no-network-device-compared", why);
+        }
         (_, 0) => "counted-by-the-network-devices",
         _ => "not-every-network-device",
     };
     Fact::known(ID, reason)
+        .lower_bound(open > 0)
         .with(RECEIVED_BYTES, received)
         .with(SENT_BYTES, sent)
         .with(NETWORK_DEVICES, devices)
@@ -909,7 +920,12 @@ pub(crate) fn words(reason: &str, session: &Session) -> String {
         return format!("the kernel counts {kernel} shared pages, the page tables show {tables}");
     }
     let known = match reason {
-        "no-kernel-list" => "this kernel keeps no list of the pages that it shares",
+        "no-kernel-list" => {
+            "this kernel keeps no list of the pages that it shares, or does not let it be found"
+        }
+        "kernel-list-not-read" => {
+            "the kernel's list of the pages that it shares could not be read, or changed each time"
+        }
         "no-kernel-count" => "the kernel has no count of shared pages to compare with",
         "platform-not-supported" | "guest-type-not-identified" => guest_words(session),
         "capture-or-metadata-unverified" | "mixed-report-and-session" => {
@@ -1132,6 +1148,15 @@ impl<'a> Page<'a> {
     }
 }
 
+/// `2 (SIGINT)`, or the number alone.
+pub(crate) fn signal_text(command: &Fact) -> String {
+    let number = command.get("signal").unwrap_or(UNKNOWN);
+    match command.get("signal-name") {
+        Some(name) => format!("{number} ({name})"),
+        None => number.to_string(),
+    }
+}
+
 pub(crate) fn text(screen: &Screen) -> String {
     page_text(screen, WIDTH)
 }
@@ -1158,7 +1183,7 @@ fn page_text(screen: &Screen, width: usize) -> String {
     page.fact("command", "COMMAND", |f| {
         match (f.get("exit-status"), f.get("signal")) {
             (Some(code), _) => format!("ended with exit status {code}"),
-            (None, Some(signal)) => format!("ended by signal {signal}"),
+            (None, Some(_)) => format!("ended by signal {}", signal_text(f)),
             (None, None) => "ended".to_string(),
         }
     });
@@ -1351,7 +1376,7 @@ fn place_lines(page: &mut Page<'_>) {
         size(f.number("bytes"))
     });
     page.fact("vmbus-network", "  network buffers", |f| {
-        size(f.number("bytes")) + ", all data of the Hyper-V network device"
+        size(f.number("bytes")) + ", receive and send buffers of the Hyper-V network device"
     });
     page.fact("vmbus-rings", "  device messages", |f| {
         let count = |key| f.number(key).unwrap_or(0);
@@ -1676,15 +1701,18 @@ fn network_line(page: &mut Page<'_>) {
         let count = |key| f.number(key).unwrap_or(0);
         let open = count(DEVICES_NOT_COMPARED);
         let devices = plural(count(NETWORK_DEVICES), "device");
-        let more = match open {
-            0 => String::new(),
-            n => format!(", {n} more came, went or could not be read"),
+        let (least, more) = match open {
+            0 => ("", String::new()),
+            n => (
+                "at least ",
+                format!(", {n} more came, went or could not be read"),
+            ),
         };
         if f.reason == "no-network-device" {
             return "no network device is visible here".to_string();
         }
         format!(
-            "{} received and {} sent while recording, by {devices}{more}: {host_reads} \
+            "{least}{} received and {} sent while recording, by {devices}{more}: {host_reads} \
              what programs do not encrypt",
             size(f.number(RECEIVED_BYTES)),
             size(f.number(SENT_BYTES))
