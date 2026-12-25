@@ -1269,7 +1269,7 @@
                 "swiotlb": {
                   "type": "string",
                   "maxLength": 64,
-                  "pattern": "^(not-set|unknown|(force|noforce|[0-9]{1,10})(,(force|noforce|[0-9]{1,10}))*)$"
+                  "pattern": "^(not-set|unknown|(force|noforce|track_hiwater|[0-9]{1,10})(,(force|noforce|track_hiwater|[0-9]{1,10}))*)$"
                 },
                 "mem_encrypt": {
                   "type": "string",

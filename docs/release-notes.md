@@ -34,6 +34,13 @@ Not released yet.
   [advice about its size](shared.md#the-size-of-the-bounce-pool) when the use speaks clearly.
 - Two new lines of `memveil shared`: `CRASH DUMP` when a crash would write the memory of
   the guest out, and `CONSOLE` when the host gets the kernel's messages.
+- `doctor` and `record` ask the same questions: what only the loader refused before is now
+  refused before anything starts, such as a kernel whose rule for the length of a copy is
+  not known.
+- Where a compiler copy of a DMA function hides releases, the open mappings are withheld
+  instead of called `at least`.
+- A dm-crypt volume that was made by hand with `dmsetup` counts as encrypted: as root the
+  table of the device decides, not its UUID.
 - On a machine without memory encryption `memveil shared` records for 1 second instead of
   10, because the answer does not change with time, and no longer tells to run it in an
   SEV-SNP guest. `--duration` still sets another time.

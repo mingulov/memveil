@@ -504,7 +504,42 @@ fn advice_about_the_pool_only_when_its_use_speaks_clearly() {
         some("mostly-unused swiotlb=65536")
     );
     assert_eq!(said(pool_of(1, 1024, Some(256), 9, "not-set")), none);
-    assert_eq!(said(pool_of(1, 64, Some(1), 9, "not-set")), none);
+    assert_eq!(said(pool_of(1, 128, Some(1), 9, "not-set")), none);
+    // 32768 slots are the kernel's default: as an option they change nothing.
+    for (ever, size) in [(1, 256), (10, 1024), (16, 1024)] {
+        assert_eq!(
+            said(pool_of(1, size, Some(ever), 9, "not-set")),
+            some("mostly-unused swiotlb=65536")
+        );
+    }
+    assert_eq!(
+        said(pool_of(30, 32, None, 0, "not-set")),
+        some("nearly-full swiotlb=65536")
+    );
+    assert_eq!(
+        said(pool_of(90, 100, None, 0, "not-set")),
+        some("nearly-full swiotlb=131072")
+    );
+    // Everything else in the option stays; a lost word could switch force off.
+    for (now, new) in [
+        ("524288,force,track_hiwater", "65536,force,track_hiwater"),
+        ("524288,8,force", "65536,8,force"),
+        ("track_hiwater", "65536,track_hiwater"),
+    ] {
+        assert_eq!(
+            said(pool_of(1, 1024, Some(20), 1, now)),
+            some(&format!("mostly-unused swiotlb={new}"))
+        );
+    }
+    let unread = show(&pool_of(1, 1024, Some(20), 1, "unknown"));
+    let page = text(&unread)
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    assert!(
+        page.contains("Advice: make it 128.0 MiB with the boot option swiotlb="),
+        "{page}"
+    );
     let page = text(&show(&pool_of(1, 1024, Some(20), 3, "not-set")));
     let pool = "I/O bounce pool     256.0 MiB: in use 1.0 MiB, highest since start 20.0 MiB\n";
     assert!(page.contains(pool), "{page}");

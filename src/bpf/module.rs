@@ -170,19 +170,25 @@ impl Module {
             read_host_file(path, "btf", MAX_KERNEL_BTF_BYTES)
                 .map_err(|error| failed("read", io::Error::other(error.to_string())))
         };
+        let (id, fd) = module_fd(name)?.ok_or_else(absent)?;
         let split = read(&module_btf_path(name).ok_or_else(absent)?)?;
+        // Loaded again in between: the ids would be those of the old one.
+        if module_fd(name)?.is_none_or(|(now, _)| now != id) {
+            return Err(absent());
+        }
         let joined = join_split_btf(&read("/sys/kernel/btf/vmlinux")?, &split)
             .map_err(|why| failed("read", io::Error::other(why)))?;
         Ok(Self {
             name: name.to_string(),
-            fd: module_fd(name)?.ok_or_else(absent)?,
+            fd,
             types: Btf::parse(&joined, Endianness::default())?,
         })
     }
 }
 
-/// The kernel's type data of the module `name`: ask for one after another.
-fn module_fd(name: &str) -> Result<Option<OwnedFd>, ProgramError> {
+/// The kernel's type data of the module `name` with its number, which is never
+/// used twice: ask for one after another.
+fn module_fd(name: &str) -> Result<Option<(u32, OwnedFd)>, ProgramError> {
     let mut id = 0;
     loop {
         let mut attr = empty_attr();
@@ -203,7 +209,7 @@ fn module_fd(name: &str) -> Result<Option<OwnedFd>, ProgramError> {
             Err(error) => return Err(failed("bpf_btf_get_fd_by_id", error)),
         };
         if kernel_name(&fd)?.as_deref() == Some(name.as_bytes()) {
-            return Ok(Some(fd));
+            return Ok(Some((id, fd)));
         }
     }
 }

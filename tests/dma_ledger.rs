@@ -535,6 +535,20 @@ fn dma_unlinked_use_never_mints() {
     // Lines and objects have one order.
     let at = out.objects.iter().position(|o| o.generation == 1);
     assert_eq!(out.lines[at.expect("retired line")].adds, 1);
+    // A queue made again without a hook on its creation: the
+    // probe gives the use the next generation.
+    let input = queue_input(vec![
+        queue(5, 1, DM_QUEUE_USE, DM_USE_ADD, 100, 100, 0),
+        queue(5, 1, DM_QUEUE_RETIRE, 0, 200, 200, 1),
+        queue(5, 2, DM_QUEUE_USE, DM_USE_ADD, 300, 300, 2),
+    ]);
+    let out = resolve_dma_queues(&input);
+    let states: Vec<_> = out
+        .objects
+        .iter()
+        .map(|o| (o.generation, o.state.as_str()))
+        .collect();
+    assert_eq!(states, [(1, DM_STATE_RETIRED), (2, DM_STATE_PRE_EXISTING)]);
     // Retention overflow stays unlinked unknown: past the
     // line cap no line can mint, so the sample is counted
     // and never borrows a sibling line.

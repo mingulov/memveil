@@ -12,7 +12,9 @@ use crate::model::event::Gap;
 use crate::model::exposure::{CAP_COPY_ACTUAL, CAP_DMA_PATHS};
 use crate::model::metric::Metric;
 use crate::model::report::Report;
-use crate::model::session::{Channel, NOT_COUNTED, SECOND_COPY, Session, not_counted};
+use crate::model::session::{
+    Channel, EvidenceItem, NOT_COUNTED, SECOND_COPY, Session, not_counted,
+};
 use crate::platform::hooks::{DMA_NEW_QUEUES, DMA_QUEUES};
 use crate::render::text::human_seconds;
 
@@ -204,22 +206,29 @@ struct Unhooked {
     maps: Option<String>,
     releases: Option<String>,
     copies: Option<String>,
-    dma: Option<String>,
+    dma_maps: Option<String>,
+    dma_releases: Option<String>,
 }
 
 impl Unhooked {
-    fn of(session: &Session) -> Self {
+    fn of(evidence: &[EvidenceItem]) -> Self {
         let mut out = Self::default();
+        let noted = |source| rows_of(evidence, source);
         // The queues do not count towards the numbers of the calls.
         let queues = [DMA_QUEUES, DMA_NEW_QUEUES].map(|p| not_counted(CAP_DMA_PATHS, p.name, ""));
-        let parts = noted(session, NOT_COUNTED)
-            .filter(|text| !queues.iter().any(|start| text.starts_with(start)));
-        for text in noted(session, SECOND_COPY).chain(parts) {
+        let parts =
+            noted(NOT_COUNTED).filter(|text| !queues.iter().any(|start| text.starts_with(start)));
+        for text in noted(SECOND_COPY).chain(parts) {
             let Some((cap, why)) = text.split_once(": ") else {
                 continue;
             };
             let kind = match cap {
-                CAP_DMA_PATHS => &mut out.dma,
+                CAP_DMA_PATHS if why.contains("virtqueue") => continue,
+                // A whole part misses its maps and their releases.
+                CAP_DMA_PATHS if why.contains("dma_unmap") || why.contains("dma_free") => {
+                    &mut out.dma_releases
+                }
+                CAP_DMA_PATHS => &mut out.dma_maps,
                 CAP_COPY_ACTUAL => &mut out.copies,
                 // A release that no probe saw leaves its mapping open.
                 _ if why.contains("unmap") || why.contains("release") => &mut out.releases,
@@ -231,9 +240,18 @@ impl Unhooked {
     }
 }
 
+/// Whether DMA maps or allocations were made that no probe saw.
+pub(crate) fn dma_maps_unseen(evidence: &[EvidenceItem]) -> bool {
+    Unhooked::of(evidence).dma_maps.is_some()
+}
+
 fn noted<'a>(session: &'a Session, source: &'a str) -> impl Iterator<Item = &'a str> {
-    let rows = session.evidence.iter();
-    rows.filter(move |row| row.source == source)
+    rows_of(&session.evidence, source)
+}
+
+fn rows_of<'a>(rows: &'a [EvidenceItem], source: &'a str) -> impl Iterator<Item = &'a str> {
+    rows.iter()
+        .filter(move |row| row.source == source)
         .map(|row| row.interpretation.as_str())
 }
 
@@ -304,7 +322,7 @@ impl Gaps {
                 exact: loss.exact || !ended,
             },
             dma: Self::dma(session, dma_operations, live),
-            unhooked: Unhooked::of(session),
+            unhooked: Unhooked::of(&session.evidence),
         }
     }
 
@@ -369,7 +387,7 @@ impl Gaps {
     /// Why the number of successful bounce maps, or of DMA maps, is too low.
     pub fn of_maps(&self, dma: bool) -> Option<String> {
         if dma {
-            return join([self.of_dma(), self.unhooked.dma.clone()]);
+            return join([self.of_dma(), self.unhooked.dma_maps.clone()]);
         }
         join([
             self.skipped.maps.words("map"),
@@ -418,7 +436,7 @@ impl Gaps {
             let maps = self.of_maps(dma);
             // A release that was not seen leaves its mapping open.
             let releases = if dma {
-                self.of_dma()
+                join([self.of_dma(), self.unhooked.dma_releases.clone()])
             } else {
                 join([
                     self.skipped.releases.words("release"),
@@ -453,7 +471,7 @@ impl Gaps {
                 }
                 "completed_lifetime_count" => {
                     let why = if dma {
-                        maps
+                        join([maps, self.unhooked.dma_releases.clone()])
                     } else {
                         join([
                             maps,

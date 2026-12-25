@@ -4,8 +4,9 @@
 //! The table of hooks says what a source needs, and the running kernel says
 //! what there is. No release number and no list of known kernels decides.
 
-use crate::bpf::Channel;
 use crate::bpf::attach::{AttachKind, AttachSpec};
+use crate::bpf::offsets::{resolve_copy_offsets_from_btf, verify_lifecycle_dirs_from_btf};
+use crate::bpf::{Channel, SessionError};
 use crate::capture::dma::{
     DMA_NOT_AVAILABLE, DMA_OFFSETS, NativeDma, resolve_list_offsets, resolve_queue_offsets,
     unrecorded_paths,
@@ -168,6 +169,19 @@ impl Refusal {
     }
 }
 
+fn gap_item(source: &str, text: String) -> EvidenceItem {
+    EvidenceItem {
+        item_type: "provenance".to_string(),
+        source: source.to_string(),
+        interpretation: clip_gap(text),
+    }
+}
+
+/// A part of a source that does not record.
+pub(crate) fn not_counted_item(capability: &str, part: &Part, reason: &str) -> EvidenceItem {
+    gap_item(NOT_COUNTED, not_counted(capability, part.name, reason))
+}
+
 /// An admitted request.
 #[derive(Debug, Default)]
 pub(crate) struct Admitted {
@@ -182,11 +196,7 @@ pub(crate) struct Admitted {
 impl Admitted {
     /// What the numbers leave out, for the recording, its report and `doctor`.
     pub(crate) fn gaps(&self) -> Vec<EvidenceItem> {
-        let item = |source: &str, text: String| EvidenceItem {
-            item_type: "provenance".to_string(),
-            source: source.to_string(),
-            interpretation: clip_gap(text),
-        };
+        let item = gap_item;
         let left = self.left_out.iter();
         let mut gaps: Vec<EvidenceItem> = left
             .map(|(cap, no)| item(LEFT_OUT, format!("{cap}: {}", no.reason)))
@@ -194,7 +204,7 @@ impl Admitted {
         for (source, ready) in &self.sources {
             let cap = source.capability;
             for (part, reason) in &ready.missing {
-                gaps.push(item(NOT_COUNTED, not_counted(cap, part.name, reason)));
+                gaps.push(not_counted_item(cap, part, reason));
             }
             for (function, copy) in &ready.copies {
                 let text = format!(
@@ -351,7 +361,9 @@ fn judge_source(source: &Source, evidence: &Evidence) -> Result<Ready, Refusal> 
             CAP_DMA_PATHS => DMA_NOT_AVAILABLE,
             _ => &no.code,
         };
-        Refusal::new(no.unknown, no.reason, code, remedy_for(code))
+        let fix = Some(remedy_for(&no.code)).filter(|fix| !fix.is_empty());
+        let fix = fix.unwrap_or_else(|| remedy_for(code));
+        Refusal::new(no.unknown, no.reason, code, fix)
     })?;
     if source.capability == CAP_OBJECT_LIFETIMES
         && let Some(refusal) = check_guest(evidence.env)
@@ -420,6 +432,14 @@ fn check_kernel(source: &Source, evidence: &Evidence) -> Result<Ready, LiveVerdi
         .map(|site| (site.target_a.as_str(), site.module.as_deref()))
         .collect();
     match source.capability {
+        // What the loader reads again: its refusal must not come later.
+        CAP_MAPPING_LIFECYCLE if !source.layouts.is_empty() => {
+            verify_lifecycle_dirs_from_btf(&btf).map_err(not_as_read)?;
+        }
+        CAP_COPY_ACTUAL if !source.layouts.is_empty() => {
+            resolve_copy_offsets_from_btf(&btf, evidence.env.guest.memory_encrypted())
+                .map_err(not_as_read)?;
+        }
         CAP_OBJECT_LIFETIMES => {
             check_copies(evidence, &functions)?;
             ready.offsets = Offsets::Birth(checked_birth_offset(&btf)?);
@@ -437,6 +457,11 @@ fn check_kernel(source: &Source, evidence: &Evidence) -> Result<Ready, LiveVerdi
         ready.copies = compiler_copies(symbols, &functions);
     }
     Ok(ready)
+}
+
+/// The types of this kernel are not what the probe reads.
+fn not_as_read(why: SessionError) -> LiveVerdict {
+    live_refuse_code(why.to_string(), "layout-kind")
 }
 
 /// The sites of one part, with the offsets that only its probes read.
@@ -761,16 +786,34 @@ fn check_guest(env: &EnvironmentEvidence) -> Option<Refusal> {
             works: String::new(),
         });
     }
-    if hyperv.conflict.is_empty() {
-        return None;
+    if !hyperv.conflict.is_empty() {
+        return Some(Refusal {
+            unknown: false,
+            reason: "the signs of Hyper-V contradict each other".to_string(),
+            code: LIFETIMES_PEER_TOPOLOGY_NOT_BOUND.to_string(),
+            fix: hyperv.conflict.clone(),
+            works: String::new(),
+        });
     }
-    Some(Refusal {
-        unknown: false,
-        reason: "the signs of Hyper-V contradict each other".to_string(),
-        code: LIFETIMES_PEER_TOPOLOGY_NOT_BOUND.to_string(),
-        fix: hyperv.conflict.clone(),
-        works: String::new(),
-    })
+    // The recording names the platform, and without a name nothing runs.
+    if platform_cell_for_capability(CAP_OBJECT_LIFETIMES, guest, hyperv).is_none() {
+        let (reason, fix) = if hyperv.present == "present" {
+            ("Hyper-V does not say how it isolates this guest", "")
+        } else {
+            (
+                "it could not be read whether this guest is on Hyper-V",
+                "allow root to read /sys/bus/vmbus",
+            )
+        };
+        return Some(Refusal {
+            unknown: true,
+            reason: reason.to_string(),
+            code: "guest-unknown".to_string(),
+            fix: fix.to_string(),
+            works: String::new(),
+        });
+    }
+    None
 }
 
 /// A shifted clock would give wrong event times.

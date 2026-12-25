@@ -645,6 +645,25 @@ mod tests {
         );
     }
 
+    /// `dmsetup create` gives no uuid or any uuid.
+    #[test]
+    fn a_table_decides_whatever_the_uuid_is() {
+        let mut g = Guest::new();
+        g.node("8:0", "sda", None, &[]);
+        for (at, uuid) in ["", "my-volume", "CRYPT-NEW-aa"].into_iter().enumerate() {
+            let (number, name) = (format!("252:{at}"), format!("dm-{at}"));
+            g.node(&number, &name, Some(uuid), &["sda"]);
+            for (layer, state) in [
+                (Layer::Encrypts, "crypt"),
+                (Layer::NullCipher, "null"),
+                (Layer::PassesThrough, "plain"),
+            ] {
+                g.tables.insert(number.clone(), layer);
+                assert_eq!(shown(&mut g, &number), state, "{uuid}");
+            }
+        }
+    }
+
     #[test]
     fn a_partition_continues_at_its_disk() {
         let mut g = Guest::new();

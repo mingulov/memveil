@@ -22,10 +22,7 @@ use crate::bpf::{Channel, SessionError, resolve_copy_offsets, verify_lifecycle_d
 use crate::capture::direct_map::{self, SYMBOLS_MISSING, TraversalInputs, TraversalRefusal};
 use crate::capture::judge::{Evidence, judge_request, with_base};
 use crate::capture::loadcheck::{LoadResult, LoadTarget, load_check, load_code_for};
-use crate::capture::run::{
-    attempt_program_names, copy_program_names, decision_text, lifecycle_program_names,
-    parse_requested_caps,
-};
+use crate::capture::run::{decision_text, parse_requested_caps, program_names};
 use crate::cli::report::{
     EXIT_INTERNAL, EXIT_INVALID, EXIT_OK, EXIT_REFUSAL, expand_flag_eq, expand_flag_eq_os,
     invalid_capability_message, sanitize_diagnostic, write_stderr,
@@ -41,6 +38,7 @@ use crate::platform::evidence::{
     guest_source_unread, platform_cell_for_capability, stated_isolation, undefined_isolation,
     unknown_cell_remedy,
 };
+use crate::platform::hooks::{ATTEMPT, COPY, LIFECYCLE};
 use crate::platform::kernelgate::{BtfFacts, LockdownState, kernel_gate, remedy_for};
 use crate::platform::prechecks::{PreCheck, check_memcg, check_privilege, check_unprivileged_bpf};
 use crate::platform::preflight::collect_preflight;
@@ -701,11 +699,11 @@ pub fn assess_doctor(opts: &DoctorOptions) -> DoctorReport2 {
             }
             .to_vec();
             let programs = if kind == "attempt" {
-                attempt_program_names()
+                program_names(&ATTEMPT)
             } else if kind == "lifecycle" {
-                lifecycle_program_names()
+                program_names(&LIFECYCLE)
             } else {
-                copy_program_names()
+                program_names(&COPY)
             };
             let target = LoadTarget {
                 kind: kind.to_string(),

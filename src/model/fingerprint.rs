@@ -28,7 +28,7 @@ const MAX_VALUE: usize = 64;
 
 /// The words kept of each boot option; `swiotlb` also takes numbers.
 const WORDS: [(&str, &[&str]); 3] = [
-    ("swiotlb", &["force", "noforce"]),
+    ("swiotlb", &["force", "noforce", "track_hiwater"]),
     ("mem_encrypt", &["on", "off"]),
     (
         "iommu",

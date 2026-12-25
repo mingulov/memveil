@@ -84,10 +84,13 @@ and commands can be longer. A script reads `--format json`, not this text.
 All of the pool is shared, used or not. When it is full, a request of a disk or a
 network card fails or waits.
 
-- `more than 80% was in use`: make it larger. The advice is twice the size.
+- `more than 80% was in use`: make it larger. The advice is twice the size or a little
+  more: the kernel takes powers of two.
 - `less than 25% was ever in use`: a smaller pool shares less memory. MemVeil says so
   only when the kernel counted the highest use, the guest has run for more than a day
-  and the pool is larger than 64 MiB. The advice leaves four times that use.
+  and the pool is larger than 128 MiB. The advice leaves four times that use, and at
+  least 128 MiB: 64 MiB is the kernel's default, and a guest with memory encryption takes
+  that option as none.
 
 The kernel counts the highest use since the start only where it was built with
 `CONFIG_DEBUG_FS`; some kernels also need `track_hiwater` in the boot option, such as
@@ -188,11 +191,14 @@ This was tested with made-up recordings, not on a guest with plain SEV.
 ### Disks and other storage
 
 ```text
-DISKS                 3 not encrypted by dm-crypt: the host can read their blocks unless encrypted higher up
+DISKS                 3 not encrypted by dm-crypt: the host can read their
+                      blocks unless encrypted higher up
   no dm-crypt         root on nvme0n1p1 (ext4), boot on nvme0n1p15 (vfat)
-  null cipher         data on dm-1 (xfs): dm-crypt is set up but writes plain text
+  null cipher         data on dm-1 (xfs): dm-crypt is set up but writes plain
+                      text
   dm-crypt            data on dm-0 (xfs)
-  cipher not read     data on dm-2 (xfs): dm-crypt, needs root to read its cipher
+  cipher not read     data on dm-2 (xfs): dm-crypt, needs root to read its
+                      cipher
 NOT DISKS             1 served by the host: data (virtiofs)
                       1 over the network: data (nfs4), encryption not known
 ```
