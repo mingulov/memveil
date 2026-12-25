@@ -11,8 +11,9 @@ The JSON of `report`, `activity` and `doctor` begins with `format`
 `session_id`. In all, integers are strings and keys are snake_case. `activity` has
 no schema; [its keys](observations-quick-tour.md#the-json-of-activity) are listed.
 
-**0.7.x never changes a format. Every 0.7.x reads the recordings of every other
-0.7.x.**
+**0.7.x never changes the files of a recording. Every 0.7.x reads the recordings of
+every other 0.7.x.** The JSON of `report` and `doctor`, and that of `shared`, can get new
+fields; none is removed or renamed. That of `activity` can change in any release.
 
 | Release | Formats that it writes |
 | --- | --- |

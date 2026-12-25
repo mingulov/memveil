@@ -804,8 +804,10 @@ fn gen_completions_zsh_format_action() {
         );
     }
     // A list with commas; a directory where one is wanted.
+    let sources = FROZEN_SOURCES.map(|source| format!("\"(io){source}\""));
     let list = format!(
-        ":source: _values -s , source {} io'",
+        ":source: _values -s , source {} \"({})io\"'",
+        sources.join(" "),
         FROZEN_SOURCES.join(" ")
     );
     assert_eq!(zsh.matches(&list).count(), 2, "record and doctor");
@@ -919,6 +921,7 @@ fn gen_completions_bash_functional() {
         assert_eq!(list("census,").len(), FROZEN_SOURCES.len() - 1);
         assert!(list("census,cen").is_empty());
         assert!(list("dma-paths,i").is_empty());
+        assert!(list("io,").is_empty());
     }
     std::fs::create_dir_all(dir.join("place/a dir")).expect("a directory");
     std::fs::write(dir.join("place/file"), "").expect("a file");

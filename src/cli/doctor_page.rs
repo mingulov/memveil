@@ -317,7 +317,12 @@ fn details(rep: &DoctorReport2) -> Vec<String> {
             .any(|cap| cap.id == source.name && !cap.runs())
         {
             let (name, records, needs) = (source.name, source.records, source.needs);
-            out.push(format!("{name} records {records}; it needs: {needs}"));
+            let so = if source.experimental {
+                " (experimental)"
+            } else {
+                ""
+            };
+            out.push(format!("{name}{so} records {records}; it needs: {needs}"));
         }
     }
     out.extend(live_types(rep));

@@ -10,10 +10,11 @@ are named without the `v` prefix until they are tagged.
 
 ## Schema and format windows
 
-Session, event and report have one format version,
-`0.7`. 0.7.x never changes it: every 0.7.x reads the
-recordings of every other 0.7.x. The reader has no code
-for older formats. It refuses them with exit 2 and names
+All formats have one version, `0.7`. 0.7.x never
+changes the files of a recording: every 0.7.x reads the
+recordings of every other 0.7.x. What a command prints
+as JSON [can get new fields](#what-is-stable-from-070-on).
+The reader has no code for older formats. It refuses them with exit 2 and names
 the program that made the recording. The table in
 [format compatibility](format-compatibility.md) has the
 formats of each release. A version is never reinterpreted,
@@ -84,15 +85,18 @@ this route is best-effort.
 ## What is stable from 0.7.0 on
 
 A script or a program can rely on the left side: no 0.7.x removes, renames or
-gives another meaning to any of it. It can add to it. The right side can change in
-any release; the [release notes](release-notes.md) say so.
+gives another meaning to any of it. New options, sources and exit reasons can come, and
+new fields in the JSON that a command prints, but nothing new in the two files of a
+recording. The right side can change in any release; the [release notes](release-notes.md)
+say so.
 
 | Stable | Can change in any release |
 | --- | --- |
-| The commands `shared`, `record`, `report`, `doctor`, `help` and `version`, and their options | The command `activity`, its options and its JSON |
-| The [exit codes](support.md#exit-codes) | The text on the screen, also of a help text, a message and a report; the order of the lines |
+| The commands `shared`, `record`, `report`, `doctor`, `help` and `version`, and their options | The command `activity`, its options, its exit codes and its JSON |
+| The [exit codes](support.md#exit-codes) of these commands | The text on the screen, also of a help text, a message and a report; the order of the lines |
 | The five [schemas](../schemas/README.md): ids, reason codes, units | The words in `why`, `fix` and other sentences inside the JSON |
-| The names of the sources for `--capability`, except the experimental ones | The sources that the help of `record` marks as experimental: `dma-paths` |
+| The names of the sources for `--capability` and of the group `io`, except the experimental ones | The sources that the help of `record` marks as experimental: `dma-paths` |
+| The line `ready session=SESSION start_ns=N` of `record` on standard output, and the line `complete` that `--observe-after-ms` reads | Every other line that is not JSON |
 | The two files of a recording, `session.json` and `events.ndjson` | `memveil-seal`, a tool for the tests of MemVeil, which no download has |
 
 Which sources a kernel allows is no promise: it depends on that kernel.

@@ -127,7 +127,7 @@ fn help_verbs_print_usage_to_stdout() {
             text.starts_with("usage: memveil <shared|record|report"),
             "verb {verb}"
         );
-        assert!(text.contains("Every command has -h and --help."));
+        assert!(text.contains("memveil COMMAND --help, or -h, says more about one."));
     }
 }
 
@@ -406,7 +406,7 @@ Commands:
   help      this text, or that of a command: memveil help record
   version   the version; also -V and --version
 
-Every command has -h and --help.
+memveil COMMAND --help, or -h, says more about one.
 
 Exit codes of all commands:
   0  done; this never means that all is fine or that nothing is missing
@@ -472,7 +472,7 @@ Exit codes:
   1  an error while recording or printing
   2  wrong options, no such command, or --from or --since names a recording
      that cannot be read; nothing was recorded
-  3  cannot record here, or the output exists
+  3  cannot record here, the output exists, or it was stopped before it began
   4  a limit could not be judged, or the recording of --since cannot be
      compared, for example of another guest; with --strict also when a line is
      unknown or the command failed
@@ -505,7 +505,7 @@ it shares. Needs root. memveil report shows the recording.
   mapping-lifecycle  each buffer taken and freed       hooks, BTF
   copy-actual        each copy to or from a buffer     hooks, BTF
   bounce-callers     which kernel code asks for them   swiotlb tracepoint, BTF
-  census             the amount shared, start and end  any kernel
+  census             the amount shared, start and end  any kernel, in part
   object-lifetimes   each range shared or given back   confidential guest, BTF
   dma-paths          DMA maps, queues (experimental)   hooks, BTF
   mapping-inventory  device memory: MMIO and DAX       any kernel
@@ -529,15 +529,16 @@ mapping-lifecycle.
 --max-events-bytes is 131072 to 4294967296. To read a recording larger than
 the default, give report the same limit.
 
---observe-after-ms takes one line on a stdin pipe after the line ready:
-complete SESSION EARLIEST_NS LATEST_NS, then the end of the pipe. SESSION is
-the id in the line ready, and the times are of CLOCK_MONOTONIC of this guest:
-the workload ended between them. --duration still ends the recording.
+--observe-after-ms: when every source listens, stdout has the line ready
+session=SESSION start_ns=N. After it, write one line to a pipe on stdin:
+complete SESSION EARLIEST_NS LATEST_NS, then close the pipe. The times are of
+CLOCK_MONOTONIC of this guest: the workload ended between them. --duration
+still ends the recording.
 
 Exit codes:
   0  the recording is finished, also when it was stopped, has no events or
      lost some
-  1  an error: the recording could not be finished
+  1  an error while recording; a line says when what came before it is saved
   2  wrong options
   3  cannot record here, or the output exists
   4  with --strict: a source that you asked for is not complete
@@ -567,7 +568,7 @@ files are yours.
   --max-events-bytes N         limit of all work, at most 4294967296
 
 For a recording of memveil shared it prints that screen, for any other the
-metrics. --metrics, json and markdown always give the metrics. The line
+metrics. --metrics, json and markdown always give the metrics. Their line
 verdict says whether the recording is complete, and why not.
 
 --since compares two recordings of one guest: platform, kernel, configuration,
@@ -595,8 +596,8 @@ https://github.com/mingulov/memveil/blob/main/docs/first-run.md
        [--format text|json]
 
 Say whether memveil shared works on this machine, what memveil record can
-take, and what cannot be recorded, with the reason and what helps. Loads
-nothing into the kernel. Root sees more.
+take, and what cannot be recorded, with the reason and what helps. Without
+--load-check it loads nothing into the kernel. Root sees more.
 
   sudo memveil doctor                               does it work here?
   sudo memveil doctor --capability io --load-check  try these sources

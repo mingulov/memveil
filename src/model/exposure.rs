@@ -136,7 +136,11 @@ pub const SOURCE_WORDS: [SourceWords; 9] = [
         "which kernel code asks for them",
         "swiotlb tracepoint, BTF",
     ),
-    words(CAP_CENSUS, "the amount shared, start and end", "any kernel"),
+    words(
+        CAP_CENSUS,
+        "the amount shared, start and end",
+        "any kernel, in part",
+    ),
     words(
         CAP_OBJECT_LIFETIMES,
         "each range shared or given back",

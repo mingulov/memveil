@@ -51,6 +51,8 @@ pub const INCOMPLETE_REASONS: [&str; 10] = [
 ];
 /// `crosscheck_reason` when both sides were compared.
 pub const COMPARED: &str = "compared";
+/// Memory changed after the last reading of the page tables.
+pub const AFTER_THE_LAST_SWEEP: &str = "changed-after-the-last-sweep";
 /// Why the calls and the page tables were not compared.
 pub const CROSSCHECK_REASONS: [&str; 15] = [
     "table-full",
@@ -66,7 +68,7 @@ pub const CROSSCHECK_REASONS: [&str; 15] = [
     "sweep-incomplete",
     "sweep-outside-the-window",
     "sweeps-differ-in-extent",
-    "changed-after-the-last-sweep",
+    AFTER_THE_LAST_SWEEP,
     "no-encrypted-pages-seen",
 ];
 

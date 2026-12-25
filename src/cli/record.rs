@@ -100,17 +100,21 @@ pub(crate) const VERB: Verb = Verb {
          still recorded for all devices. --strict with copy-actual needs mapping-lifecycle.",
         "--max-events-bytes is 131072 to 4294967296. To read a recording larger than the \
          default, give report the same limit.",
-        "--observe-after-ms takes one line on a stdin pipe after the line ready: complete \
-         SESSION EARLIEST_NS LATEST_NS, then the end of the pipe. SESSION is the id in the \
-         line ready, and the times are of CLOCK_MONOTONIC of this guest: the workload ended \
-         between them. --duration still ends the recording.",
+        "--observe-after-ms: when every source listens, stdout has the line ready \
+         session=SESSION start_ns=N. After it, write one line to a pipe on stdin: complete \
+         SESSION EARLIEST_NS LATEST_NS, then close the pipe. The times are of \
+         CLOCK_MONOTONIC of this guest: the workload ended between them. --duration still \
+         ends the recording.",
     ],
     exits: &[
         (
             0,
             "the recording is finished, also when it was stopped, has no events or lost some",
         ),
-        (1, "an error: the recording could not be finished"),
+        (
+            1,
+            "an error while recording; a line says when what came before it is saved",
+        ),
         (2, "wrong options"),
         (3, "cannot record here, or the output exists"),
         (

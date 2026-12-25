@@ -103,9 +103,10 @@ _memveil_list() {
     if [[ "$cur" == *,* ]]; then
         before="${cur%,*},"
     fi
+    # The group stands alone.
     for one in $_memveil_sources; do
         case ",$before" in
-            *",$one,"*) ;;
+            *",$one,"* | *",@GROUP@,"*) ;;
             *) left="$left $before$one" ;;
         esac
     done
@@ -201,8 +202,10 @@ def zsh_option(surface, verb, option):
         return "'%s[%s]'" % (option, says)
     # An action that begins with a blank is run as it stands.
     if option == "--capability":
-        action = "source: _values -s , source %s" % " ".join(
-            surface.sources + [GROUP])
+        # The group stands alone.
+        sources = ['"(%s)%s"' % (GROUP, one) for one in surface.sources]
+        sources.append('"(%s)%s"' % (" ".join(surface.sources), GROUP))
+        action = "source: _values -s , source %s" % " ".join(sources)
     elif verb.values(option):
         action = "value:(%s)" % " ".join(verb.values(option))
     elif word in DIRECTORIES:

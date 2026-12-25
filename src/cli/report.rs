@@ -142,7 +142,7 @@ pub(crate) const VERB: Verb = Verb {
     sources: false,
     more: &[
         "For a recording of memveil shared it prints that screen, for any other the metrics. \
-         --metrics, json and markdown always give the metrics. The line verdict says whether \
+         --metrics, json and markdown always give the metrics. Their line verdict says whether \
          the recording is complete, and why not.",
         "--since compares two recordings of one guest: platform, kernel, configuration, \
          shared total, sharers, and the traffic of both. Only --strict can be added.",

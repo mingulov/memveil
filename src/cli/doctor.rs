@@ -74,8 +74,8 @@ pub(crate) const VERB: Verb = Verb {
         "       [--format text|json]\n",
     ),
     about: "Say whether memveil shared works on this machine, what memveil record can take, \
-        and what cannot be recorded, with the reason and what helps. Loads nothing into the \
-        kernel. Root sees more.",
+        and what cannot be recorded, with the reason and what helps. Without --load-check \
+        it loads nothing into the kernel. Root sees more.",
     examples: &[
         ("sudo memveil doctor", "does it work here?"),
         (

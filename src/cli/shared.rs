@@ -173,7 +173,10 @@ pub(crate) const VERB: Verb = Verb {
             "wrong options, no such command, or --from or --since names a recording that cannot \
              be read; nothing was recorded",
         ),
-        (3, "cannot record here, or the output exists"),
+        (
+            3,
+            "cannot record here, the output exists, or it was stopped before it began",
+        ),
         (
             4,
             "a limit could not be judged, or the recording of --since cannot be compared, for \

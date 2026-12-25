@@ -515,8 +515,10 @@ fn a_cut_list_leaves_room_for_what_is_not_in_it() {
     let over = "over: at least 24 KiB (24576 bytes) more is shared";
     expect(&cut, &[(G, "20K", 5, over)]);
     // A return that failed is not in the list either.
-    doubt(&mut cut, "failed-call", "too-many-ranges");
-    expect(&cut, &[(G, "20K", 4, &why.replace("40 KiB", "64 KiB"))]);
+    for reason in ["failed-call", "operation-during-a-sweep"] {
+        doubt(&mut cut, reason, "too-many-ranges");
+        expect(&cut, &[(G, "20K", 4, &why.replace("40 KiB", "64 KiB"))]);
+    }
     // The calls do not explain the page tables: they can also have run after.
     let sharing = cut.exposure.sharing.as_mut().unwrap();
     (sharing.crosscheck, sharing.crosscheck_reason) = ("differs".into(), "compared".into());
