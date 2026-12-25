@@ -12,7 +12,8 @@ More recordings follow: one of mappings made before it and of one that
 fails, one with a mapping that stays and with copies that the kernel cuts
 short, one while the bounce buffer is in use, one of the queues of a real virtio network card
 and disk, one that is stopped and one that is killed in the middle
-of traffic, one that gets more traffic than it can store, eight that end in
+of traffic, one that gets more traffic than it can store, the same with 1 of
+8 mappings, eight that end in
 each way to see what stays in the kernel, and some in a guest that looks
 like one with memory encryption, first of AMD and then of Intel, while a
 module shares and returns pages: see pretend_encryption(). In the first of
@@ -52,6 +53,8 @@ OPS = 64
 BURST = 100
 # Bytes; tests/vm/numbers_check.py has the sum in pages.
 DMA_POOLS = {"pool_size_dma": 12288, "pool_size_kernel": 8192}
+# Fewer rounds: a sample keeps every attempt, and their buffer must hold them.
+SAMPLED = 30
 # Rounds of the traffic that a recording is stopped in.
 ROUNDS = 1000
 # Recordings that are started and ended to see what they leave.
@@ -437,6 +440,48 @@ def measure_overload(program, module, out, end):
         for line in events:
             stored += json.loads(line)["kind"] == "bounce_attempt"
     Path(out, "overload.stored").write_text("%d\n" % stored)
+
+
+def measure_sampled(program, module, out, end):
+    """Record 1 of 8 mappings of traffic whose copies alone would not fit.
+
+    The recorder gets no CPU meanwhile. The kernel counts every call.
+    """
+    log = os.path.join(out, "sampled.log")
+    capture = "/tmp/numbers/sampled"
+    with open(log, "w") as sink:
+        proc = subprocess.Popen(
+            [program, "record", "--output", capture, "--duration", "8",
+             "--capability", THREE, "--one-of", str(numbers_check.ONE_OF)],
+            stdin=subprocess.DEVNULL, stdout=sink, stderr=sink)
+        if not wait_ready(proc, log, end):
+            Path(log + ".exit").write_text("not ready, exit code " +
+                                           ended(proc, end))
+            return
+        for event, trigger in HISTS.values():
+            with open(event / "trigger", "a") as handle:
+                handle.write(trigger + ":clear\n")
+        proc.send_signal(signal.SIGSTOP)
+        try:
+            load(module, "mv_sg_oracle_arm=1",
+                 "mv_sg_oracle_rounds=%d" % SAMPLED)
+        finally:
+            proc.send_signal(signal.SIGCONT)
+        code = ended(proc, end)
+        for name, (event, _) in HISTS.items():
+            text = (event / "hist").read_text()
+            Path(out, "sampled-%s.hist" % name).write_text(text)
+    Path(log + ".exit").write_text(code)
+    with open(os.path.join(out, "sampled.dmesg"), "w") as sink:
+        subprocess.run(["dmesg"], stdin=subprocess.DEVNULL, stdout=sink,
+                       check=True)
+    run([program, "report", "--format", "json", capture],
+        os.path.join(out, "sampled.json"), end)
+    shutil.copy(os.path.join(capture, "session.json"),
+                os.path.join(out, "sampled-session.json"))
+    with open(os.path.join(capture, "events.ndjson")) as events:
+        stored = numbers_check.stored_calls(map(json.loads, events))
+    Path(out, "sampled-stored.json").write_text(json.dumps(stored))
 
 
 def count(event):
@@ -1012,6 +1057,9 @@ def measure(argv):
     measure_overload(program, os.path.join(modules, "memveil_sg_oracle.ko"),
                      out, end)
     step("overload done")
+    measure_sampled(program, os.path.join(modules, "memveil_sg_oracle.ko"),
+                    out, end)
+    step("sampled done")
     measure_edges(program, os.path.join(modules, "memveil_dma_oracle.ko"),
                   out, end)
     step("edges done")

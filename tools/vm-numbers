@@ -6,7 +6,8 @@ Boots pinned kernels with virtme-ng and swiotlb=force. In each guest the two
 DMA test modules make mappings of known size while the program records; the
 module logs and the kernel's own trace histograms say what is right
 (tests/vm/numbers_check.py). More recordings follow: one that gets more
-traffic than it can store, where the loss it names must be exact; one with a
+traffic than it can store, where the loss it names must be exact; one that
+keeps 1 of 8 mappings, whose totals must still be the kernel's; one with a
 mapping older than itself and a mapping that fails; one with copies that the
 kernel cuts short and a mapping that is open at its end; one with a bounce
 buffer in use, which must give the kernel's numbers of it; one of a real

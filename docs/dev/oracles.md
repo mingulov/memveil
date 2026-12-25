@@ -12,6 +12,7 @@ A passing check proves only what its row says. All of them run in CI, except
 | A copy that the kernel cuts short counts with the bytes that were copied; a mapping without an unmap is open at the end | the module, which reads its own bounce slot | `tools/vm-numbers` |
 | Size and use of the bounce buffer | the kernel's own numbers in debugfs | `tools/vm-numbers` |
 | Records that could not be stored are declared as lost | the kernel's count of all of them | `tools/vm-numbers` |
+| With `--one-of 8` the totals are still those of all calls, and each mapping is there with its copy and its release or not at all | the kernel's own trace histograms and the log of a test module | `tools/vm-numbers` |
 | A recording stopped in the middle of traffic is whole; a killed one gives only what was saved | the same | `tools/vm-numbers` |
 | Memory shared with the host, who shared it and what was given back | the ledger of a module that shares its own pages | `tools/vm-numbers`, `tools/vm-sweep --witness` |
 | What each driver shared and gave back, and the exit codes of the limits (`--fail-if-grown` and the others) | two test drivers that share a known number of pages, and their ledgers | `tools/vm-numbers` |
