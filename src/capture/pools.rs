@@ -141,7 +141,9 @@ fn read_counter(reader: &EvidenceReader, path: &str) -> (bool, u64, String) {
 /// read just before it, is not measured. The value is
 /// historical, and analysis scopes it as allocator-lifetime
 /// with an unproved reset epoch.
-pub fn read_pool_counters(reader: &EvidenceReader) -> PoolCounterRead {
+/// Without `ask_peak` its file is not opened: a locked down kernel refuses it
+/// and logs a line each time.
+pub fn read_pool_counters(reader: &EvidenceReader, ask_peak: bool) -> PoolCounterRead {
     let mut out = PoolCounterRead::default();
     let used = read_counter(reader, POOL_SWIOTLB_USED);
     out.has_used = used.0;
@@ -149,7 +151,11 @@ pub fn read_pool_counters(reader: &EvidenceReader) -> PoolCounterRead {
     let cap = read_counter(reader, POOL_SWIOTLB_NSLABS);
     out.has_cap = cap.0;
     out.cap_slots = cap.1;
-    let water = read_counter(reader, POOL_SWIOTLB_HIWATER);
+    let water = if ask_peak {
+        read_counter(reader, POOL_SWIOTLB_HIWATER)
+    } else {
+        (false, 0, "denied".to_string())
+    };
     let tracked = water.1 > 0 && (!used.0 || water.1 >= used.1);
     out.has_hiwater = water.0 && tracked;
     if out.has_hiwater {
@@ -211,8 +217,9 @@ pub fn sample_default_pool(
     reader: &EvidenceReader,
     pool_id: &str,
     unit_size: u64,
+    ask_peak: bool,
 ) -> NormalizedPoolSample {
-    let counters = read_pool_counters(reader);
+    let counters = read_pool_counters(reader, ask_peak);
     match normalize_pool_sample(
         pool_id,
         counters.has_used,
@@ -324,7 +331,7 @@ mod tests {
     #[test]
     fn ok_counters_read() {
         let reader = open_evidence_reader(&fixture("debugfs-ok")).expect("reader");
-        let got = read_pool_counters(&reader);
+        let got = read_pool_counters(&reader, true);
         assert!(got.has_used);
         assert_eq!(got.used_slots, 12);
         assert!(got.has_cap);
@@ -335,9 +342,18 @@ mod tests {
     }
 
     #[test]
+    fn a_refused_peak_is_not_asked_for_again() {
+        let reader = open_evidence_reader(&fixture("debugfs-ok")).expect("reader");
+        let got = read_pool_counters(&reader, false);
+        assert_eq!((got.used_slots, got.cap_slots), (12, 32768));
+        assert!(!got.has_hiwater);
+        assert_eq!(got.reason, "denied");
+    }
+
+    #[test]
     fn denied_used_names_denied_first() {
         let reader = open_evidence_reader(&fixture("debugfs-denied")).expect("reader");
-        let got = read_pool_counters(&reader);
+        let got = read_pool_counters(&reader, true);
         assert!(!got.has_used);
         assert!(got.has_cap);
         assert_eq!(got.reason, "denied");
@@ -346,7 +362,7 @@ mod tests {
     #[test]
     fn absent_counters_name_absent() {
         let reader = open_evidence_reader(&fixture("debugfs-absent")).expect("reader");
-        let got = read_pool_counters(&reader);
+        let got = read_pool_counters(&reader, true);
         assert!(!got.has_used);
         assert!(!got.has_cap);
         assert!(!got.has_hiwater);
@@ -356,14 +372,14 @@ mod tests {
     #[test]
     fn bad_counters_name_unparseable() {
         let reader = open_evidence_reader(&fixture("debugfs-bad")).expect("reader");
-        let got = read_pool_counters(&reader);
+        let got = read_pool_counters(&reader, true);
         assert_eq!(got.reason, "unparseable");
     }
 
     #[test]
     fn sample_converts_slots_to_bytes() {
         let reader = open_evidence_reader(&fixture("debugfs-ok")).expect("reader");
-        let got = sample_default_pool(&reader, POOL_SWIOTLB_POOL_ID, POOL_SWIOTLB_UNIT);
+        let got = sample_default_pool(&reader, POOL_SWIOTLB_POOL_ID, POOL_SWIOTLB_UNIT, true);
         assert_eq!(got.pool_id, POOL_SWIOTLB_POOL_ID);
         assert!(got.has_used_bytes);
         assert_eq!(got.used_bytes, 12 * 2048);
@@ -379,7 +395,7 @@ mod tests {
     #[test]
     fn sample_denied_stays_unavailable() {
         let reader = open_evidence_reader(&fixture("debugfs-denied")).expect("reader");
-        let got = sample_default_pool(&reader, POOL_SWIOTLB_POOL_ID, POOL_SWIOTLB_UNIT);
+        let got = sample_default_pool(&reader, POOL_SWIOTLB_POOL_ID, POOL_SWIOTLB_UNIT, true);
         assert!(!got.has_used_bytes);
         assert!(got.has_capacity_bytes);
         assert_eq!(got.reason, "denied");
@@ -404,7 +420,7 @@ mod tests {
             }
         }
         let reader = open_evidence_reader(tmp.as_str()).expect("reader");
-        sample_default_pool(&reader, POOL_SWIOTLB_POOL_ID, POOL_SWIOTLB_UNIT)
+        sample_default_pool(&reader, POOL_SWIOTLB_POOL_ID, POOL_SWIOTLB_UNIT, true)
     }
 
     fn assert_not_measured(used: u64, peak: u64) {

@@ -1206,7 +1206,10 @@ fn evidence_listable(path: &str) -> bool {
     }
     if matches!(
         path,
-        "/sys/bus/pci/devices" | "/sys/bus/dax/devices" | "/sys/bus/virtio/devices"
+        "/sys/bus/pci/devices"
+            | "/sys/bus/dax/devices"
+            | "/sys/bus/virtio/devices"
+            | "/sys/bus/vmbus/devices"
     ) {
         return true;
     }

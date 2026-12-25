@@ -118,6 +118,8 @@ pub const EXIT_INVALID: i64 = 2;
 pub const EXIT_REFUSAL: i64 = 3;
 /// Partial (strict) exit.
 pub const EXIT_PARTIAL: i64 = 4;
+/// A limit that the caller set was passed.
+pub const EXIT_OVER: i64 = 5;
 
 /// Identity budget shared with the reader's tracked-id cap:
 /// the writer stops while the next record still fits, so
@@ -1129,6 +1131,8 @@ pub struct Collector {
     pool_reason: String,
     /// The latest sample had no usable peak.
     pool_untracked: bool,
+    /// The kernel lets the use be read, but not its peak.
+    pool_peak_refused: bool,
     pool_next_ts: u64,
     stop_ctl: StopController,
     /// Where the ready line goes; stdout when unset.
@@ -1456,6 +1460,7 @@ impl Collector {
             context_outer_bounded: false,
             pool_reason: String::new(),
             pool_untracked: false,
+            pool_peak_refused: false,
             pool_next_ts: 0,
             stop_ctl: StopController::new(),
             ready_out: None,
@@ -4958,7 +4963,12 @@ impl Collector {
     fn sample_pool_now<C: ClockSource>(&self, clock: &mut C) -> (NormalizedPoolSample, u64) {
         let ts = clock.now();
         let sample = match open_evidence_reader(&self.cfg.pool_root) {
-            Ok(reader) => sample_default_pool(&reader, POOL_SWIOTLB_POOL_ID, POOL_SWIOTLB_UNIT),
+            Ok(reader) => sample_default_pool(
+                &reader,
+                POOL_SWIOTLB_POOL_ID,
+                POOL_SWIOTLB_UNIT,
+                !self.pool_peak_refused,
+            ),
             Err(_) => NormalizedPoolSample {
                 pool_id: POOL_SWIOTLB_POOL_ID.to_string(),
                 reason: "denied".to_string(),
@@ -5237,7 +5247,10 @@ impl Collector {
     /// once a sample has a good one.
     fn note_pool_reason(&mut self, sample: &NormalizedPoolSample) {
         self.pool_untracked = sample.reason == POOL_UNTRACKED;
-        if self.pool_reason.is_empty() && !self.pool_untracked {
+        let read = sample.has_used_bytes && sample.has_capacity_bytes;
+        if read && sample.reason == "denied" {
+            self.pool_peak_refused = true;
+        } else if self.pool_reason.is_empty() && !self.pool_untracked {
             self.pool_reason.clone_from(&sample.reason);
         }
     }
@@ -6746,6 +6759,8 @@ impl Collector {
             }
             if self.pool_untracked {
                 cadence += "; peak not measured: the kernel gives no usable one";
+            } else if self.pool_peak_refused {
+                cadence += "; peak not measured: the kernel does not let it be read";
             }
             pcap.reason = cadence;
             pcap.hooks.push("swiotlb:debugfs".to_string());
@@ -12706,6 +12721,19 @@ mod tests {
         coll.note_pool_reason(&sample("untracked"));
         let reason = coll.assemble().expect("assemble").cap_pool_stats.reason;
         assert!(reason.contains("peak not measured"), "{reason}");
+        assert!(!reason.contains("read failure"), "{reason}");
+        // Nor is a peak that a locked down kernel keeps to itself.
+        let mut refused = pool_collector(&pool_fixture("debugfs-ok"));
+        refused.stored.pool_ok = true;
+        refused.note_pool_reason(&crate::capture::pools::NormalizedPoolSample {
+            has_used_bytes: true,
+            has_capacity_bytes: true,
+            ..sample("denied")
+        });
+        let (next, _) = refused.sample_pool_now(&mut ScriptClock::new());
+        assert!(next.has_used_bytes && !next.has_hiwater_bytes);
+        let reason = refused.assemble().expect("assemble").cap_pool_stats.reason;
+        assert!(reason.contains("does not let it be read"), "{reason}");
         assert!(!reason.contains("read failure"), "{reason}");
         // A real failure after it is still named.
         coll.note_pool_reason(&sample("denied"));

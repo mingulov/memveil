@@ -76,6 +76,36 @@ fn facts_come_from_their_files_and_nothing_else_is_kept() {
 }
 
 #[test]
+fn a_guest_with_only_hyperv_devices_has_a_list() {
+    let guest = Guest(TestDir::create("memveil-guest-facts").unwrap());
+    guest.put("meta.txt", "arch=x86_64\nrelease=7.0.0-test\neuid=1000\n");
+    let bus = "sys/bus/vmbus/devices";
+    for (name, class) in [
+        (
+            "1ebb7283-4da6-45e0-9fb9-8edc038785c9",
+            "635161f83edfc546913ff2d2f965ed0e",
+        ),
+        (
+            "2ebb7283-4da6-45e0-9fb9-8edc038785c9",
+            "d96361baa104294db60572e2ffb1dc7f",
+        ),
+        (
+            "3ebb7283-4da6-45e0-9fb9-8edc038785c9",
+            "00000000000000000000000000000001",
+        ),
+    ] {
+        guest.put(
+            &format!("{bus}/{name}/modalias"),
+            &format!("vmbus:{class}\n"),
+        );
+    }
+    let list = ["vmbus-network", "vmbus-other", "vmbus-scsi"];
+    assert_eq!(guest.read().device_types, list);
+    guest.put(&format!("{bus}/4ebb7283/modalias"), "text\n");
+    assert!(guest.read().device_types.is_empty());
+}
+
+#[test]
 fn option_text_that_is_not_documented_becomes_unknown() {
     let guest = Guest::new();
     for (line, want) in [

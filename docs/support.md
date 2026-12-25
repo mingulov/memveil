@@ -26,14 +26,14 @@ for any machine or kernel.
 | 0.6.0 and 0.6.1 | local VM, on every change | mainline kernels | 6.0, 6.12, 7.2 | since 2026-12-21 | the kernel accepts every probe program; nothing is recorded |
 | 0.7.0, development build | local VM, on every change | mainline kernels | 6.0, 6.1, 6.12, 7.2, 7.4 | since 2026-12-24 | the kernel accepts the expected number of probe programs; nothing is recorded |
 | 0.7.0, development build | local VM, on every change | AlmaLinux 9 and 10 | 5.14.0-611.55.1.el9_7, 6.12.0-124.56.5.el10_1 | since 2026-12-24 | the kernel accepts the expected number of probe programs; nothing is recorded |
+| 0.7.0, development build | Hyper-V, VM with VBS isolation | Fedora 44, Secure Boot, SELinux enforcing | 7.3.4-200.fc44 | 2026-12-25 | attempts: each equal to the kernel's own trace, in size and order; all other sources but object lifetimes record |
 | 0.6.1, development build | local VM, on every change | mainline kernels | 6.12, 7.4 | since 2026-12-24 | the numbers of a report equal the kernel's own counters |
 | 0.7.0, development build | local VM made to look like a confidential guest, on every change | mainline kernels | 6.12, 7.4 | since 2026-12-24 | the numbers of `memveil shared` equal the count of a test kernel module |
 | 0.6.1, development build | local VM | mainline kernels | 7.2.6, 7.3.0, 7.3.11, 7.4.0 | 2026-12-24 | attempts, mappings, copies and syncs are recorded: [equal, or declared as lost](#linux-73-and-74) |
 | 0.6.1, development build | local VM | CentOS Stream 9 | 5.14.0-775.el9 | 2026-12-23 | which disks are reported as encrypted |
 | 0.6.1, development build | local VM | Rocky Linux 9 | 5.14.0-741.37.1.el9_9 | 2026-12-23 | which disks are reported as encrypted |
 
-A version was tested only where the table names it. 0.6.1 was not tested again on
-Hyper-V: the results there are of 0.6.0. A release that only updates
+A version was tested only where the table names it. A release that only updates
 dependencies is tested in local virtual machines, not on these systems again.
 
 Every AWS guest was AMD SEV-SNP at VMPL0: c6a.large with 2 CPUs and 4 GiB of
@@ -202,9 +202,15 @@ What such a guest can record:
 - MemVeil gives no total of the memory the host can read there; the assessment
   says `platform-not-supported`.
 
-This was checked on ordinary Hyper-V guests and with synthetic CPUID leaves.
-It has not been run on an Azure confidential VM or any other isolated Hyper-V
-guest.
+This was checked on ordinary Hyper-V guests, on one with VBS isolation and no
+paravisor, and with synthetic CPUID leaves. It has not been run on an Azure
+confidential VM or any other Hyper-V guest with SEV-SNP or TDX.
+
+With VBS isolation the guest's disk traffic goes through the bounce pool, and
+MemVeil records it as in a confidential guest. The Hyper-V network driver has
+shared buffers of its own, which are not in these numbers. The guest kernel tells
+Hyper-V which pages are shared and puts no mark into its page tables, so there
+is nothing to count a total from.
 
 ## Confidence and device scope
 

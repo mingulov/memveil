@@ -1046,7 +1046,11 @@ fn conversions_need_an_identified_guest() {
         for present in ["absent", "present"] {
             let no = cannot(judged(tech, "", [present, "unknown", "two signs"]));
             assert_eq!(no.code, GUEST_SIGNS_CONFLICT);
-            assert_eq!(no.fix, "two signs");
+            // It is a reason, nobody can do anything about it.
+            assert!(
+                no.reason.ends_with(": two signs") && no.fix.is_empty(),
+                "{no:?}"
+            );
         }
     }
     for tech in ["none", "unknown"] {
