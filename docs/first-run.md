@@ -110,8 +110,8 @@ The lines below the total say where that memory is:
 
 JSON carries them as `bounce-pool-bytes`, `dma-pool-bytes`,
 `kernel-image-bytes` and `other-bytes`, and the kinds of the last one as
-`other-free-bytes`, `other-process-bytes` and so on. A part that was not measured is absent,
-never zero.
+`other-free-bytes`, `other-process-bytes` and so on, or `no_kinds` with the reason.
+A part that was not measured is absent, never zero.
 
 When a part cannot be trusted, a `no split` line, `no_split` in JSON, gives the
 reason and only the total and the kernel image are shown:

@@ -113,7 +113,8 @@ impl Kcore {
         }
     }
 
-    /// The 8 bytes at a kernel address.
+    /// The 8 bytes at a kernel address. The kernel gives zeros for memory that
+    /// it may not touch, such as a broken page; no page table is in one.
     pub(crate) fn read_word(&self, addr: u64) -> Option<u64> {
         let end = addr.checked_add(8)?;
         let part = self

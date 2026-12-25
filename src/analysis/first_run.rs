@@ -50,6 +50,8 @@ pub(crate) struct AssessmentRow {
     pub served: Vec<ServedMount>,
     /// Set only on the shared row: why it has no parts.
     pub no_split: Option<&'static str>,
+    /// Why nobody can say what the pages of `other` are.
+    pub no_kinds: Option<&'static str>,
     /// Set only on `not-given-back`.
     pub sharers: Option<Vec<SharerGroup>>,
 }
@@ -73,6 +75,7 @@ impl AssessmentRow {
             devices: None,
             served: Vec::new(),
             no_split: None,
+            no_kinds: None,
             sharers: None,
         }
     }
@@ -565,9 +568,11 @@ fn shared_with_host(rep: &Report, session: &Session) -> AssessmentRow {
         ("kernel-image-bytes", total.image_pages),
         ("other-bytes", split.map(|split| split.other).ok()),
     ]);
-    let kinds = split.ok().and_then(|split| split.kinds.clone());
-    let kinds = kinds.unwrap_or_default().into_iter();
-    parts.extend(kinds.map(|(key, pages)| (key, Some(pages))));
+    let kinds = split.ok().map(|split| &split.kinds);
+    if let Some(Ok(kinds)) = kinds {
+        parts.extend(kinds.iter().map(|(key, pages)| (*key, Some(*pages))));
+    }
+    r.no_kinds = kinds.and_then(|kinds| kinds.as_ref().err().copied());
     r.observations = parts
         .into_iter()
         .filter_map(|(key, pages)| Some((key, u128::from(pages?) * PAGE_BYTES)))

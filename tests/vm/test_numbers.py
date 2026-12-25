@@ -1071,7 +1071,7 @@ def test_a_block_that_was_used_again_is_no_failure(run):
     assert nc.check(run) == []
     (run / "kinds.json").write_text(json.dumps({"facts": [
         {"id": "other-kind", "status": "unknown", "values": {},
-         "reason": "page-kinds-not-read"}]}))
+         "reason": "no-page-marks"}]}))
     assert len(nc.check(run)) == 6
 
 

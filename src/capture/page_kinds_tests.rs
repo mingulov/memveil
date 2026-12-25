@@ -61,7 +61,8 @@ fn each_mark_has_its_kind() {
         (NOPAGE, 5),
         (COMPOUND_HEAD, UNMARKED),
         // A driver's buffer that a process has mapped.
-        (1 << 11, UNMARKED),
+        (MAPPED, 1),
+        (MAPPED | UPTODATE, 2),
     ];
     for (mark, kind) in marks {
         assert_eq!(kind_of(mark), kind, "{mark:#x}");
@@ -92,6 +93,41 @@ fn a_later_page_has_the_kind_of_its_large_page() {
 }
 
 #[test]
+fn a_mapped_later_page_has_the_kind_of_the_first_one() {
+    let mapped = COMPOUND_TAIL | MAPPED;
+    let mut marks = BTreeMap::from([(512, COMPOUND_HEAD | LRU), (1024, COMPOUND_HEAD)]);
+    marks.extend((513..1024).map(|page| (page, mapped)));
+    marks.extend([(1025, mapped), (1026, COMPOUND_TAIL)]);
+    let list = runs(&[(1000, 1027)]);
+    let got = page_kinds(27, &list, &mut quiet(marks, &list)).expect("read");
+    // A large buffer of a driver, one page of it mapped.
+    assert_eq!(got, [0, 1, 24, 0, 0, 0, 2, 0, 0]);
+}
+
+#[test]
+fn a_large_page_is_looked_up_once() {
+    struct Count(Fake, u32);
+    impl PageSource for Count {
+        fn marks(&mut self, first: u64, out: &mut [u64]) -> bool {
+            self.1 += u32::from(out.len() == 1);
+            self.0.marks(first, out)
+        }
+        fn again(&mut self) -> Option<SharedRuns> {
+            self.0.again()
+        }
+    }
+    let mut marks = BTreeMap::from([(1024, COMPOUND_HEAD | ANON), (2048, COMPOUND_HEAD)]);
+    marks.extend((1025..2048).map(|page| (page, COMPOUND_TAIL)));
+    marks.extend((2049..2060).map(|page| (page, COMPOUND_TAIL)));
+    let list = runs(&[(1500, 2060)]);
+    let mut source = Count(quiet(marks, &list), 0);
+    let got = page_kinds(560, &list, &mut source).expect("read");
+    assert_eq!((got[1], got[usize::from(UNMARKED)]), (548, 12));
+    // Ten steps down to page 1024, in both readings.
+    assert!(source.1 <= 2 * 10, "{}", source.1);
+}
+
+#[test]
 fn what_was_not_looked_at_is_said() {
     // More pieces than the list takes.
     let mut list = runs(&[(1, 3)]);
@@ -112,12 +148,12 @@ fn a_doubt_gives_no_kinds() {
         change(&mut fake);
         page_kinds(total, &list, &mut fake)
     };
-    assert!(kinds(2, |_| {}).is_some());
+    assert!(kinds(2, |_| {}).is_ok());
     // The list does not fit the total, cannot be had again, or has no marks.
-    assert_eq!(kinds(3, |_| {}), None);
-    assert_eq!(kinds(1, |_| {}), None);
-    assert_eq!(kinds(2, |fake| fake.again = None), None);
-    assert_eq!(kinds(2, |fake| fake.closed = true), None);
+    assert_eq!(kinds(3, |_| {}), Err(KINDS_DIFFER));
+    assert_eq!(kinds(1, |_| {}), Err(KINDS_DIFFER));
+    assert_eq!(kinds(2, |fake| fake.again = None), Err(KINDS_NOT_TWICE));
+    assert_eq!(kinds(2, |fake| fake.closed = true), Err(KINDS_NO_MARKS));
 }
 
 #[test]

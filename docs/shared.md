@@ -78,11 +78,11 @@ marks again. Only kinds with pages have a line. In JSON each one is a fact `othe
 | Line | The pages are | `kind` in JSON |
 |---|---|---|
 | `free memory` | On the kernel's list of free memory. What the last owner left in them is readable, and so is what the next owner writes. | `free` |
-| `process memory` | Memory of a program. | `process` |
+| `process memory` | Memory of a program, or a buffer of a driver that a program has mapped. | `process` |
 | `cached files` | File contents, or memory that processes share. | `file-cache` |
 | `kernel objects` | A slab: small objects of the kernel. | `slab` |
 | `page tables` | Page tables. | `page-table` |
-| `reserved` | Set aside at boot, or not usable as memory. | `reserved` |
+| `reserved` | Set aside by the kernel, or not usable as memory. | `reserved` |
 | `kernel` | Without a mark. Buffers of drivers look like this, and so does a page that was given back a moment ago. | `unmarked` |
 | `changed` | Of another kind at the second look, or not shared any more. | `changed` |
 | `not known` | Not looked at: MemVeil looks at up to 4096 pieces and 1 GiB. The DMA pools can be among them, so pages without a mark are counted here too. | `unread` |
@@ -90,11 +90,12 @@ marks again. Only kinds with pages have a line. In JSON each one is a fact `othe
 `kernel` and `reserved` are usual: buffers of drivers, and pages that each processor
 uses to talk to the host. Free memory, process memory or files here mean, as a rule,
 that something gave pages back without making them private first: a fault in a driver.
-Shared page tables or kernel objects are, as a rule, a fault too, and a serious one. To find who
-shared, record while it happens: `called from` names the function.
+Shared page tables or kernel objects are, as a rule, a fault too, and a serious one.
+To find who shared, record while it happens: `called from` names the function.
 
-`what it is` with `unknown` stands there when the kernel has no such file, or when the
-parts do not add up. The total does not depend on it.
+`what it is` with `unknown` stands there when nobody can say, with the reason: the
+kernel has no such file, there was no time for the second look, or the pages changed
+meanwhile. The total does not depend on it.
 
 ### Without memory encryption
 
@@ -285,8 +286,10 @@ command there is no end of a workload that something could be late for.
 
 The common reasons:
 
-- `not supported here yet`: this confidential guest runs on Hyper-V, or its type
-  is not one of the four above.
+- `Hyper-V and Azure guests are not supported: nobody has tested them`: there the
+  hypervisor's rules say which mark means shared. The rest of the screen holds.
+- `not supported here yet`: the type of this confidential guest is not one of the
+  four above.
 - `the kernel counts 512 shared pages, the page tables show 514`: on Intel TDX both
   must be equal, else there is no total. Please report it.
 - `it is not known whether memory is encrypted`: only the page tables tell, and

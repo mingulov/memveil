@@ -7,6 +7,7 @@ use crate::analysis::first_run::{
 use crate::analysis::shared_total::{OTHER_KINDS, closing_row};
 use crate::analysis::sharing::SharerGroup;
 use crate::capture::direct_map::TRAVERSAL_SOURCE_ID;
+use crate::capture::page_kinds::{KINDS_DIFFER, KINDS_NO_MARKS, KINDS_NOT_TWICE};
 use crate::model::exposure::{CoverageSource, DETAIL, SOURCE_CAPABILITIES, TERMINAL};
 use crate::model::report::Report;
 use crate::model::session::Session;
@@ -170,6 +171,16 @@ pub(crate) fn no_split_text(why: &str) -> &'static str {
     }
 }
 
+/// Why nobody can say what the pages of `other` are, in words.
+pub(crate) fn no_kinds_text(why: &str) -> &'static str {
+    match why {
+        KINDS_NO_MARKS => "the kernel's marks of its pages (/proc/kpageflags) could not be read",
+        KINDS_NOT_TWICE => "the pages could not be looked at twice",
+        KINDS_DIFFER => "the pages do not add up, perhaps they changed meanwhile",
+        _ => "this recording does not say",
+    }
+}
+
 /// One line per place of the shared memory, or why it is not split.
 fn part_lines(row: &AssessmentRow) -> Vec<String> {
     if row.question != SHARED_WITH_HOST || row.outcome != "observed" {
@@ -201,6 +212,14 @@ fn part_lines(row: &AssessmentRow) -> Vec<String> {
         format!("other: {}, owner not identified", known("other-bytes")),
     ];
     lines.extend(kinds);
+    if let Some(why) = row.no_kinds
+        && size("other-bytes") != Some(size_text(0))
+    {
+        lines.push(format!(
+            "other, what it is: not known, {}",
+            no_kinds_text(why)
+        ));
+    }
     lines
 }
 
@@ -220,10 +239,13 @@ pub(crate) fn kind_text(kind: &str) -> [&'static str; 2] {
         ],
         "slab" => ["kernel objects", ", the host can read them"],
         "page-table" => ["page tables", ", the host can read them"],
-        "reserved" => ["reserved", ", set aside by the kernel at boot"],
+        "reserved" => [
+            "reserved",
+            ", set aside by the kernel or not usable as memory",
+        ],
         "unmarked" => ["kernel", ", in use by it or given back a moment ago"],
         "changed" => ["changed", " while it was looked at"],
-        _ => ["not known", ", too many pieces to look at"],
+        _ => ["not known", ", more than MemVeil looks at"],
     }
 }
 
@@ -374,6 +396,9 @@ pub(crate) fn render(
             }
             if let Some(why) = row.no_split {
                 write!(out, ",\"no_split\":{}", q(why)).unwrap();
+            }
+            if let Some(why) = row.no_kinds {
+                write!(out, ",\"no_kinds\":{}", q(why)).unwrap();
             }
             if let Some(sharers) = &row.sharers {
                 out.push_str(&sharers_json(sharers));

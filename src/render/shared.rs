@@ -16,7 +16,7 @@ use crate::model::report::Report;
 use crate::model::session::{HYPERVISOR_ISOLATION, Session};
 use crate::model::sharing::{NAMED, SharedRange, Sharing, UNKNOWN};
 use crate::render::assessment::{
-    kind_code, kind_text, no_split_text, size_rounded, size_text, total_text,
+    kind_code, kind_text, no_kinds_text, no_split_text, size_rounded, size_text, total_text,
 };
 use crate::render::changes::{NOTE, SHARERS_ID};
 use crate::render::{escape_json, escape_text};
@@ -242,6 +242,10 @@ fn guest(session: &Session) -> Fact {
 }
 
 fn guest_words(session: &Session) -> &'static str {
+    // Their pages are marked by the rules of the hypervisor.
+    if on_hyperv(session) || hypervisor_states_isolation(session) {
+        return "Hyper-V and Azure guests are not supported: nobody has tested them";
+    }
     match session.env_detection.as_str() {
         "conflicting" => "the kernel reports more than one guest type",
         "unverified" if encryption(session) != Some(Encryption::On) => {
@@ -343,10 +347,10 @@ fn places(row: &AssessmentRow) -> Vec<Fact> {
         Some(fact.pages(u64::try_from(pages).ok()?))
     });
     lines.extend(kinds);
-    let last = lines.last().map(|fact| fact.id);
-    if last == Some("other") && observation(row, "other-bytes") != Some(0) {
-        let why = "the kernel did not say what these pages are";
-        lines.push(Fact::unknown("other-kind", "page-kinds-not-read", why));
+    if let Some(why) = row.no_kinds
+        && observation(row, "other-bytes") != Some(0)
+    {
+        lines.push(Fact::unknown("other-kind", why, no_kinds_text(why)));
     }
     lines
 }

@@ -631,6 +631,7 @@ fn recorded_with_iomem(iomem: &str) -> Pair {
         &mut SweepControl {
             budget: TRAVERSAL_BUDGET,
             stopped: &mut || false,
+            kinds: true,
         },
     );
     edited(|e| {
@@ -758,7 +759,7 @@ fn real_guest_split() {
         pool: 65_536,
         dma_pools: Some(384),
         other: 42,
-        kinds: None,
+        kinds: Err(KINDS_NOT_RECORDED),
     };
     assert_eq!(total.split, Ok(split.clone()));
 
@@ -777,6 +778,7 @@ fn real_guest_split() {
             "DMA pools: 1.5 MiB",
             "kernel image: 20 KiB",
             "other: 168 KiB, owner not identified",
+            "other, what it is: not known, this recording does not say",
         ]
     );
     let row = &project(&pair.0, &pair.1)[0];
@@ -840,13 +842,43 @@ fn the_rest_is_named_by_kind_without_the_dma_pools() {
         ]),
         [
             "other, kernel objects: 4 KiB, the host can read them",
-            "other, not known: 164 KiB, too many pieces to look at",
+            "other, not known: 164 KiB, more than MemVeil looks at",
         ]
     );
     // Kinds that do not add up are not shown, and the total stands.
-    let none: [&str; 0] = [];
-    assert_eq!(kinds(&[("shared-unmarked-slots", 425)]), none);
-    assert_eq!(kinds(&[("shared-free-slots", 426)]), none);
+    let differ =
+        ["other, what it is: not known, the pages do not add up, perhaps they changed meanwhile"];
+    assert_eq!(kinds(&[("shared-unmarked-slots", 425)]), differ);
+    assert_eq!(kinds(&[("shared-free-slots", 426)]), differ);
+}
+
+#[test]
+fn the_recorder_says_why_there_are_no_kinds() {
+    let words = |why: &str| {
+        let line = format!("direct-map-close: no kinds of pages: {why}");
+        let pair = with_evidence(placed(&REAL), &line);
+        let row = project(&pair.0, &pair.1).remove(0);
+        let code = row.no_kinds.expect("a reason");
+        let json = render(&pair.0, &pair.1, &[row], true);
+        assert!(json.contains(&format!("\"no_kinds\":\"{code}\"")), "{json}");
+        (part_lines(&pair)[4].clone(), code)
+    };
+    for (why, text) in [
+        (
+            KINDS_NO_MARKS,
+            "the kernel's marks of its pages (/proc/kpageflags) could not be read",
+        ),
+        (KINDS_NOT_TWICE, "the pages could not be looked at twice"),
+        (
+            KINDS_DIFFER,
+            "the pages do not add up, perhaps they changed meanwhile",
+        ),
+    ] {
+        let line = format!("other, what it is: not known, {text}");
+        assert_eq!(words(why), (line, why));
+    }
+    // Words that no recorder writes are not repeated.
+    assert_eq!(words("anything").1, KINDS_NOT_RECORDED);
 }
 
 #[test]

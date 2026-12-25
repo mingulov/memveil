@@ -103,6 +103,7 @@ fn live_sweep_is_complete_and_matches_the_witness() {
             &mut SweepControl {
                 budget: TRAVERSAL_BUDGET,
                 stopped: &mut || false,
+                kinds: true,
             },
         );
         let after = witness.then(witness_walk);
@@ -153,6 +154,7 @@ fn sweep_now(backend: &mut NativeTraversal) -> (Pages, bool) {
         &mut SweepControl {
             budget: TRAVERSAL_BUDGET,
             stopped: &mut || false,
+            kinds: true,
         },
     );
     let at = record.outcome;
