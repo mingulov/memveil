@@ -16,16 +16,16 @@ use crate::analysis::diagnostics::diagnose_report;
 use crate::analysis::engine::Analyzer;
 use crate::capture::reader::{
     CaptureReader, DEFAULT_MAX_EVENTS_BYTES, DEFAULT_MAX_LINE_BYTES, DEFAULT_MAX_SESSION_BYTES,
-    ReaderLimits, read_capture, read_capture_os, read_remedy,
+    ReaderLimits, read_capture_os, read_remedy,
 };
 use crate::cli::durations::parse_duration_ns_with_millis;
+use crate::cli::options::{self, Found, Misuse, Verb, Words, flag, misuse, path, text};
 use crate::model::exposure::{CAP_GROUP_IO, ORDINARY_CAPABILITIES, PLANNED_CAPABILITIES};
 use crate::model::report::{Report, apply_checkpoint, apply_commitment, apply_integrity};
 use crate::platform::stdout::write_stdout;
 use crate::render::render::render;
 use crate::render::text::{escape_text, is_harmful};
 use std::ffi::{OsStr, OsString};
-use std::os::unix::ffi::OsStrExt;
 
 /// Error exit, shared with the collector.
 pub use crate::capture::collector::EXIT_ERROR;
@@ -98,7 +98,9 @@ pub struct ReportOptions {
     /// Informational long-lived finding threshold in nanoseconds.
     pub long_lived_after_ns: u64,
     /// Capture directory to read.
-    pub dir: String,
+    pub dir: OsString,
+    /// An earlier capture directory to compare with.
+    pub since: Option<OsString>,
     /// Per-record byte cap.
     pub max_line_bytes: usize,
     /// Session-file byte cap.
@@ -116,10 +118,21 @@ impl Default for ReportOptions {
             assessment: false,
             has_long_lived_after: false,
             long_lived_after_ns: 0,
-            dir: String::new(),
+            dir: OsString::new(),
+            since: None,
             max_line_bytes: DEFAULT_MAX_LINE_BYTES,
             max_session_bytes: DEFAULT_MAX_SESSION_BYTES,
             max_events_bytes: DEFAULT_MAX_EVENTS_BYTES,
+        }
+    }
+}
+
+impl ReportOptions {
+    fn limits(&self) -> ReaderLimits {
+        ReaderLimits {
+            max_session_bytes: self.max_session_bytes,
+            max_line_bytes: self.max_line_bytes,
+            max_events_bytes: self.max_events_bytes,
         }
     }
 }
@@ -141,9 +154,10 @@ pub fn final_capture_summary(text: &str, path: &str, capture_exit: i64) -> i64 {
     capture_exit
 }
 
-/// Usage text for the report verb.
-pub fn report_usage() -> String {
-    concat!(
+/// The options of the report verb.
+pub(crate) const VERB: Verb = Verb {
+    name: "report",
+    before: concat!(
         "usage: memveil report [--format text|json|markdown] [--allow-partial]\n",
         "       [--strict] [--assessment] [--long-lived-after DURATION]\n",
         "       [--max-line-bytes N] [--max-session-bytes N]\n",
@@ -154,29 +168,45 @@ pub fn report_usage() -> String {
         "(no root needed). Read the capture in DIR, reduce its events\n",
         "to metrics, and print one report on stdout. Diagnostics go to\n",
         "stderr. Counts always cover the whole capture window.\n",
+    ),
+    options: &[
+        text("--format", "text|json|markdown", "text is the default"),
+        flag("--allow-partial", "recover a verified checkpoint prefix"),
+        flag("--strict", "exit 4 unless the report verdict is complete"),
+        flag(
+            "--assessment",
+            "observations, gaps and next checks in short",
+        ),
+        path("--since", "OLD", "say what changed from OLD to NEW"),
+        text(
+            "--long-lived-after",
+            "DURATION",
+            "name the mappings open for longer",
+        ),
+        text("--max-line-bytes", "N", "limit of a line, at most 65536"),
+        text(
+            "--max-session-bytes",
+            "N",
+            "limit of session.json, at most 16777216",
+        ),
+        text(
+            "--max-events-bytes",
+            "N",
+            "limit of all work, at most 4294967296",
+        ),
+    ],
+    after: concat!(
+        "--assessment summarizes guest-visible observations, as text or json,\n",
+        "with unchanged exits.\n",
         "\n",
-        "  --format NAME     text (default), json, or markdown.\n",
-        "  --allow-partial   recover a verified checkpoint prefix.\n",
-        "  --strict          exit 4 unless the report verdict is\n",
-        "                    complete.\n",
-        "  --assessment      summarize guest-visible observations, gaps and next checks\n",
-        "                    (text/json; unchanged exits).\n",
-        "  --since OLD NEW   say what changed between two recordings of one guest:\n",
-        "                    platform, kernel, configuration, shared total, sharers.\n",
-        "                    Only --strict can be added: exit 4 when a part, or\n",
-        "                    something in it, could not be compared. Recordings of\n",
-        "                    different guests are refused with exit 2.\n",
-        "  --long-lived-after DURATION\n",
-        "                    enable the informational long-lived\n",
-        "                    finding past this open age, plus count\n",
-        "                    bounds for observed mapping births.\n",
-        "                    Units: ms, s, m, h (bare digits: s).\n",
-        "  --max-line-bytes N\n",
-        "                    per-record cap, at most 65536.\n",
-        "  --max-session-bytes N\n",
-        "                    session file cap, at most 16777216.\n",
-        "  --max-events-bytes N\n",
-        "                    total work cap, at most 4294967296.\n",
+        "--since compares two recordings of one guest: platform, kernel,\n",
+        "configuration, shared total, sharers. Only --strict can be added: exit 4\n",
+        "when a part, or something in it, could not be compared. Recordings of\n",
+        "different guests are refused with exit 2.\n",
+        "\n",
+        "--long-lived-after enables the informational long-lived finding past\n",
+        "this open age, plus count bounds for observed mapping births.\n",
+        "Units: ms, s, m, h (bare digits: s).\n",
         "\n",
         "Example:\n",
         "  memveil report /tmp/cap1\n",
@@ -195,9 +225,9 @@ pub fn report_usage() -> String {
         "evidence. Read `verdict:` or use `--strict`. Metadata includes boot and\n",
         "kernel fingerprints. See\n",
         "https://github.com/mingulov/memveil/blob/main/docs/support.md\n",
-    )
-    .to_string()
-}
+    ),
+    words: Words::Dir,
+};
 
 /// Escape one untrusted fragment for a single-line diagnostic.
 ///
@@ -403,111 +433,6 @@ pub fn write_stderr_trusted(text: &str) -> Result<(), StderrError> {
     write_fd2(neutralize_controls(text).as_bytes())
 }
 
-fn is_option(text: &str) -> bool {
-    text.as_bytes().first() == Some(&0x2d)
-}
-
-/// Split one `--flag=value` word into its flag and inline value.
-///
-/// Returns `None` unless the word starts with `--` and carries `=`;
-/// the split lands on the first `=`, so values may contain more.
-/// Single-dash words never split.
-pub fn split_flag_eq(tok: &str) -> Option<(&str, &str)> {
-    if tok.len() > 2
-        && tok.as_bytes().starts_with(b"--")
-        && let Some(eq) = tok.find('=')
-    {
-        return Some((&tok[..eq], &tok[eq + 1..]));
-    }
-    None
-}
-
-/// Byte-wise [`split_flag_eq`] over a raw argv word.
-pub fn split_flag_eq_bytes(raw: &[u8]) -> Option<(&[u8], &[u8])> {
-    if raw.len() > 2
-        && raw.starts_with(b"--")
-        && let Some(eq) = raw.iter().position(|&b| b == 0x3d)
-    {
-        return Some((&raw[..eq], &raw[eq + 1..]));
-    }
-    None
-}
-
-/// Expand `--flag=value` words for known value flags into pairs.
-///
-/// Only flags in `value_flags` split, into the bare flag plus the
-/// inline value (which may itself contain `=`); every other word
-/// passes through untouched, so unknown-option errors keep echoing
-/// the original token and boolean flags never gain an inline form.
-/// A word in value position never splits: the parsers consume the
-/// word after a bare value flag unconditionally, so the expansion
-/// tracks the same consumption (a bare value flag arms the next
-/// word; an inline word never does). Callers parse the expansion
-/// exactly like spaced words, so both spellings share every error
-/// path.
-pub fn expand_flag_eq(args: &[String], value_flags: &[&str]) -> Vec<String> {
-    let mut out = Vec::with_capacity(args.len());
-    let mut value_next = false;
-    for arg in args {
-        if value_next {
-            out.push(arg.clone());
-            value_next = false;
-            continue;
-        }
-        if value_flags.contains(&arg.as_str()) {
-            out.push(arg.clone());
-            value_next = true;
-            continue;
-        }
-        let mut split = false;
-        if let Some((flag, value)) = split_flag_eq(arg)
-            && value_flags.contains(&flag)
-        {
-            out.push(flag.to_string());
-            out.push(value.to_string());
-            split = true;
-        }
-        if !split {
-            out.push(arg.clone());
-        }
-    }
-    out
-}
-
-/// Byte-wise [`expand_flag_eq`] over raw argv words.
-///
-/// Value-position words pass through untouched, exactly like the
-/// text form: a bare value flag arms the next word.
-pub fn expand_flag_eq_os(args: &[OsString], value_flags: &[&[u8]]) -> Vec<OsString> {
-    use std::os::unix::ffi::{OsStrExt, OsStringExt};
-    let mut out = Vec::with_capacity(args.len());
-    let mut value_next = false;
-    for arg in args {
-        if value_next {
-            out.push(arg.clone());
-            value_next = false;
-            continue;
-        }
-        if value_flags.contains(&arg.as_bytes()) {
-            out.push(arg.clone());
-            value_next = true;
-            continue;
-        }
-        let mut split = false;
-        if let Some((flag, value)) = split_flag_eq_bytes(arg.as_bytes())
-            && value_flags.contains(&flag)
-        {
-            out.push(OsString::from_vec(flag.to_vec()));
-            out.push(OsString::from_vec(value.to_vec()));
-            split = true;
-        }
-        if !split {
-            out.push(arg.clone());
-        }
-    }
-    out
-}
-
 /// Accepted `--capability` ids and the `io` group. Built
 /// from the model-owned family lists so the error vocabulary
 /// cannot drift from the parser.
@@ -526,13 +451,7 @@ pub fn invalid_capability_message(err: &str) -> String {
 
 /// Strict decimal limit: 1..cap, no leading zeros.
 pub(crate) fn parse_limit(text: &str, what: &str, cap: u64) -> Result<usize, CliError> {
-    parse_limit_bytes(text.as_bytes(), what, cap)
-}
-
-/// Byte-wise [`parse_limit`]: non-UTF-8 values fail exactly like
-/// ASCII garbage, because the decimal grammar never echoes its
-/// input.
-pub(crate) fn parse_limit_bytes(raw: &[u8], what: &str, cap: u64) -> Result<usize, CliError> {
+    let raw = text.as_bytes();
     if raw.is_empty() || raw.len() > 10 {
         return Err(CliError {
             message: format!("{what} needs a decimal value"),
@@ -561,15 +480,6 @@ pub(crate) fn parse_limit_bytes(raw: &[u8], what: &str, cap: u64) -> Result<usiz
     Ok(v as usize)
 }
 
-/// Value-taking report flags: the `--flag=value` set.
-const REPORT_VALUE_FLAGS: &[&str] = &[
-    "--format",
-    "--long-lived-after",
-    "--max-line-bytes",
-    "--max-session-bytes",
-    "--max-events-bytes",
-];
-
 fn report_format_supported(format: &str) -> bool {
     matches!(format, "text" | "json" | "markdown")
 }
@@ -587,300 +497,78 @@ fn validate_report_view(opts: &ReportOptions) -> Result<(), CliError> {
     Ok(())
 }
 
-/// Parse report arguments without the leading verb.
-pub fn parse_report_args(args: &[String]) -> Result<ReportOptions, CliError> {
-    let expanded = expand_flag_eq(args, REPORT_VALUE_FLAGS);
-    let args = &expanded;
-    let mut opts = ReportOptions::default();
-    let mut i = 0;
-    while i < args.len() {
-        let tok = args[i].as_str();
-        if tok == "--format" {
-            if i + 1 >= args.len() {
-                return Err(CliError {
-                    message: "--format needs a value".to_string(),
-                });
-            }
-            let v = args[i + 1].as_str();
-            if !report_format_supported(v) {
-                return Err(CliError {
-                    message: format!("unknown format: {v}"),
-                });
-            }
-            opts.format = v.to_string();
-            i += 2;
-        } else if tok == "--allow-partial" {
-            opts.allow_partial = true;
-            i += 1;
-        } else if tok == "--assessment" {
-            opts.assessment = true;
-            i += 1;
-        } else if tok == "--strict" {
-            opts.strict = true;
-            i += 1;
-        } else if tok == "--long-lived-after" {
-            if i + 1 >= args.len() {
-                return Err(CliError {
-                    message: "--long-lived-after needs a value".to_string(),
-                });
-            }
-            match parse_duration_ns_with_millis(&args[i + 1]) {
-                Ok(ns) => opts.long_lived_after_ns = ns,
-                Err(e) => {
-                    return Err(CliError {
-                        message: format!("--long-lived-after {e}"),
-                    });
-                }
-            }
-            opts.has_long_lived_after = true;
-            i += 2;
-        } else if tok == "--max-line-bytes" {
-            if i + 1 >= args.len() {
-                return Err(CliError {
-                    message: "--max-line-bytes needs a value".to_string(),
-                });
-            }
-            opts.max_line_bytes = parse_limit(&args[i + 1], "--max-line-bytes", 65536)?;
-            i += 2;
-        } else if tok == "--max-session-bytes" {
-            if i + 1 >= args.len() {
-                return Err(CliError {
-                    message: "--max-session-bytes needs a value".to_string(),
-                });
-            }
-            opts.max_session_bytes = parse_limit(&args[i + 1], "--max-session-bytes", 16777216)?;
-            i += 2;
-        } else if tok == "--max-events-bytes" {
-            if i + 1 >= args.len() {
-                return Err(CliError {
-                    message: "--max-events-bytes needs a value".to_string(),
-                });
-            }
-            opts.max_events_bytes = parse_limit(&args[i + 1], "--max-events-bytes", 4294967296)?;
-            i += 2;
-        } else if is_option(tok) {
-            return Err(CliError {
-                message: format!("unknown option: {tok}"),
-            });
-        } else {
-            if !opts.dir.is_empty() {
-                return Err(CliError {
-                    message: "too many arguments".to_string(),
-                });
-            }
-            opts.dir = tok.to_string();
-            i += 1;
-        }
+/// Read a size limit where it is given.
+pub(crate) fn set_limit(
+    found: &Found,
+    name: &'static str,
+    cap: u64,
+    limit: &mut usize,
+) -> Result<(), Misuse> {
+    if let Some(text) = found.text(name)? {
+        *limit = parse_limit(text, name, cap)?;
     }
+    Ok(())
+}
+
+/// Parse report arguments without the leading verb.
+pub(crate) fn parse_report_args(args: &[OsString]) -> Result<ReportOptions, Misuse> {
+    let found = options::parse(&VERB, args)?;
+    let mut opts = ReportOptions {
+        allow_partial: found.has("--allow-partial"),
+        strict: found.has("--strict"),
+        assessment: found.has("--assessment"),
+        since: found.path("--since").map(OsStr::to_owned),
+        dir: found.dir.to_owned(),
+        ..ReportOptions::default()
+    };
+    if opts.since.is_some() && found.other_than(&["--since", "--strict"]).is_some() {
+        return Err(misuse("--since can be combined only with --strict"));
+    }
+    if let Some(format) = found.text("--format")? {
+        if !report_format_supported(format) {
+            let message = format!("unknown format: {format}");
+            return Err(CliError { message }.into());
+        }
+        opts.format = format.to_string();
+    }
+    if let Some(age) = found.text("--long-lived-after")? {
+        opts.has_long_lived_after = true;
+        opts.long_lived_after_ns = parse_duration_ns_with_millis(age).map_err(|e| CliError {
+            message: format!("--long-lived-after {e}"),
+        })?;
+    }
+    set_limit(&found, "--max-line-bytes", 65536, &mut opts.max_line_bytes)?;
+    set_limit(
+        &found,
+        "--max-session-bytes",
+        16777216,
+        &mut opts.max_session_bytes,
+    )?;
+    set_limit(
+        &found,
+        "--max-events-bytes",
+        4294967296,
+        &mut opts.max_events_bytes,
+    )?;
     if opts.dir.is_empty() {
-        return Err(CliError {
-            message: "missing capture directory".to_string(),
-        });
+        return Err(misuse("missing capture directory"));
     }
     validate_report_view(&opts)?;
     Ok(opts)
 }
 
-/// Raw parse failure: a printable usage error, or silence.
+/// Run the report verb; return the process exit code.
 ///
-/// `Silent`: the diagnostic
-/// would embed non-UTF-8 bytes, so the run exits 1 printing
-/// nothing instead of lossy-decoding a misleading path.
-#[derive(Debug)]
-enum OsParseFail {
-    /// Emit through `report_failed` (exit 2).
-    Message(CliError),
-    /// Exit 1 with no output.
-    Silent,
-}
-
-/// Byte-wise [`parse_report_args`] result: decoded options plus the raw directory.
-#[derive(Debug)]
-struct ReportArgsOs {
-    /// Decoded flags, formats, durations, and limits.
-    opts: ReportOptions,
-    /// Capture directory positional in raw bytes.
-    dir_os: OsString,
-}
-
-/// Byte-wise [`parse_report_args`] over raw argv words.
-///
-/// Flags compare as bytes, values that never echo (`--max-*`)
-/// parse as bytes, and values the diagnostics would echo
-/// (`--format`, `--long-lived-after`, unknown options) silence
-/// the run when they cannot decode. Error precedence and
-/// recorded values match [`parse_report_args`] exactly.
-fn parse_report_args_os(args: &[OsString]) -> Result<ReportArgsOs, OsParseFail> {
-    const FLAGS: &[&[u8]] = &[
-        b"--format",
-        b"--long-lived-after",
-        b"--max-line-bytes",
-        b"--max-session-bytes",
-        b"--max-events-bytes",
-    ];
-    let expanded = expand_flag_eq_os(args, FLAGS);
-    let args = &expanded;
-    let mut opts = ReportOptions::default();
-    let mut dir_os = OsString::new();
-    let mut i = 0;
-    while i < args.len() {
-        let tok = args[i].as_bytes();
-        if tok == b"--format" {
-            if i + 1 >= args.len() {
-                return Err(OsParseFail::Message(CliError {
-                    message: "--format needs a value".to_string(),
-                }));
-            }
-            match args[i + 1].to_str() {
-                Some(v) if report_format_supported(v) => {
-                    opts.format = v.to_string();
-                }
-                Some(v) => {
-                    return Err(OsParseFail::Message(CliError {
-                        message: format!("unknown format: {v}"),
-                    }));
-                }
-                // The refusal echoes the value, which cannot decode.
-                None => return Err(OsParseFail::Silent),
-            }
-            i += 2;
-        } else if tok == b"--allow-partial" {
-            opts.allow_partial = true;
-            i += 1;
-        } else if tok == b"--assessment" {
-            opts.assessment = true;
-            i += 1;
-        } else if tok == b"--strict" {
-            opts.strict = true;
-            i += 1;
-        } else if tok == b"--long-lived-after" {
-            if i + 1 >= args.len() {
-                return Err(OsParseFail::Message(CliError {
-                    message: "--long-lived-after needs a value".to_string(),
-                }));
-            }
-            let Some(text) = args[i + 1].to_str() else {
-                // The duration refusal echoes its input.
-                return Err(OsParseFail::Silent);
-            };
-            match parse_duration_ns_with_millis(text) {
-                Ok(ns) => opts.long_lived_after_ns = ns,
-                Err(e) => {
-                    return Err(OsParseFail::Message(CliError {
-                        message: format!("--long-lived-after {e}"),
-                    }));
-                }
-            }
-            opts.has_long_lived_after = true;
-            i += 2;
-        } else if tok == b"--max-line-bytes" {
-            if i + 1 >= args.len() {
-                return Err(OsParseFail::Message(CliError {
-                    message: "--max-line-bytes needs a value".to_string(),
-                }));
-            }
-            match parse_limit_bytes(args[i + 1].as_bytes(), "--max-line-bytes", 65536) {
-                Ok(v) => opts.max_line_bytes = v,
-                Err(e) => return Err(OsParseFail::Message(e)),
-            }
-            i += 2;
-        } else if tok == b"--max-session-bytes" {
-            if i + 1 >= args.len() {
-                return Err(OsParseFail::Message(CliError {
-                    message: "--max-session-bytes needs a value".to_string(),
-                }));
-            }
-            match parse_limit_bytes(args[i + 1].as_bytes(), "--max-session-bytes", 16777216) {
-                Ok(v) => opts.max_session_bytes = v,
-                Err(e) => return Err(OsParseFail::Message(e)),
-            }
-            i += 2;
-        } else if tok == b"--max-events-bytes" {
-            if i + 1 >= args.len() {
-                return Err(OsParseFail::Message(CliError {
-                    message: "--max-events-bytes needs a value".to_string(),
-                }));
-            }
-            match parse_limit_bytes(args[i + 1].as_bytes(), "--max-events-bytes", 4294967296) {
-                Ok(v) => opts.max_events_bytes = v,
-                Err(e) => return Err(OsParseFail::Message(e)),
-            }
-            i += 2;
-        } else if tok.first() == Some(&0x2d) {
-            match args[i].to_str() {
-                Some(text) => {
-                    return Err(OsParseFail::Message(CliError {
-                        message: format!("unknown option: {text}"),
-                    }));
-                }
-                // The refusal echoes the token, which cannot decode.
-                None => return Err(OsParseFail::Silent),
-            }
-        } else {
-            // An empty positional leaves the directory empty, so
-            // a later word still claims it, exactly like the &str
-            // parser above.
-            if !dir_os.is_empty() {
-                return Err(OsParseFail::Message(CliError {
-                    message: "too many arguments".to_string(),
-                }));
-            }
-            dir_os = args[i].clone();
-            i += 1;
-        }
-    }
-    if dir_os.is_empty() {
-        return Err(OsParseFail::Message(CliError {
-            message: "missing capture directory".to_string(),
-        }));
-    }
-    validate_report_view(&opts).map_err(OsParseFail::Message)?;
-    Ok(ReportArgsOs { opts, dir_os })
-}
-
-/// Run the report verb over raw argv words; return the exit code.
-///
-/// Byte-identical to [`run_report`] on UTF-8 input (which it
-/// delegates to); non-UTF-8 words compare as bytes
-/// instead of failing as usage.
-pub fn run_report_os(args: &[OsString]) -> i64 {
-    if args
-        .iter()
-        .any(|a| a.as_bytes() == b"--help" || a.as_bytes() == b"-h")
-    {
-        match write_stdout(&report_usage()) {
-            Ok(()) => return EXIT_OK,
-            Err(_) => {
-                let _ = write_stderr("memveil report: cannot write stdout\n");
-                return EXIT_INTERNAL;
-            }
-        }
-    }
-    if super::since::wanted(args) {
-        return super::since::run(args);
-    }
-    let words: Option<Vec<String>> = args
-        .iter()
-        .map(|a| a.to_str().map(str::to_string))
-        .collect();
-    if let Some(words) = words {
-        return run_report(&words);
-    }
-    match parse_report_args_os(args) {
-        Ok(parsed) => {
-            if parsed.dir_os.to_str().is_some() {
-                // Unreachable: every non-UTF-8 word except the
-                // capture directory fails or silences the parse
-                // above, so a parsed UTF-8 directory means all
-                // words decoded — which the fast path handled.
-                // Fail closed without writing rather than risk a
-                // lossy open.
-                return EXIT_INTERNAL;
-            }
-            run_report_parsed(&parsed.opts, Some(&parsed.dir_os))
-        }
-        Err(OsParseFail::Message(e)) => report_failed("memveil report: ", &e.message),
-        Err(OsParseFail::Silent) => EXIT_INTERNAL,
+/// `args` excludes the program name and the report word. The rendered
+/// report goes to stdout and nothing else does; every diagnostic
+/// goes to stderr. A broken standard error maps to exit 1.
+pub(crate) fn run_report(args: &[OsString]) -> i64 {
+    match options::read(&VERB, args, parse_report_args) {
+        Ok(opts) => match &opts.since {
+            Some(old) => super::since::run(old, &opts.dir, opts.strict),
+            None => run_report_parsed(&opts),
+        },
+        Err(code) => code,
     }
 }
 
@@ -937,28 +625,6 @@ fn report_read_failed(detail: &str) -> i64 {
     }
 }
 
-/// Run the report verb; return the process exit code.
-///
-/// `args` excludes the program name and the report word. The rendered
-/// report goes to stdout and nothing else does; every diagnostic
-/// goes to stderr. A broken standard error maps to exit 1.
-pub fn run_report(args: &[String]) -> i64 {
-    if args.iter().any(|a| a == "--help" || a == "-h") {
-        match write_stdout(&report_usage()) {
-            Ok(()) => return EXIT_OK,
-            Err(_) => {
-                let _ = write_stderr("memveil report: cannot write stdout\n");
-                return EXIT_INTERNAL;
-            }
-        }
-    }
-    let opts = match parse_report_args(args) {
-        Ok(opts) => opts,
-        Err(e) => return report_failed("memveil report: ", &e.message),
-    };
-    run_report_parsed(&opts, None)
-}
-
 fn render_assessment(
     rep: &Report,
     reader: &CaptureReader,
@@ -975,22 +641,8 @@ fn render_assessment(
 }
 
 /// Run the report pipeline over parsed options; return the exit code.
-///
-/// `dir_os` carries the raw capture directory when the words did
-/// not decode; otherwise the report opens `opts.dir`.
-fn run_report_parsed(opts: &ReportOptions, dir_os: Option<&OsStr>) -> i64 {
-    if let Err(err) = validate_report_view(opts) {
-        return report_failed("memveil report: ", &err.message);
-    }
-    let limits = ReaderLimits {
-        max_session_bytes: opts.max_session_bytes,
-        max_line_bytes: opts.max_line_bytes,
-        max_events_bytes: opts.max_events_bytes,
-    };
-    let opened = match dir_os {
-        Some(raw) => read_capture_os(raw, opts.allow_partial, limits),
-        None => read_capture(&opts.dir, opts.allow_partial, limits),
-    };
+fn run_report_parsed(opts: &ReportOptions) -> i64 {
+    let opened = read_capture_os(&opts.dir, opts.allow_partial, opts.limits());
     let mut reader = match opened {
         Ok(reader) => reader,
         Err(e) => return report_read_failed(&e.message),
@@ -1092,15 +744,14 @@ fn run_report_parsed(opts: &ReportOptions, dir_os: Option<&OsStr>) -> i64 {
 #[cfg(test)]
 mod tests {
     use super::{
-        EXIT_INCOMPLETE, EXIT_INVALID, EXIT_OK, MAX_RENDERED_BYTES, ReportOptions,
+        EXIT_INCOMPLETE, EXIT_INVALID, EXIT_OK, MAX_RENDERED_BYTES, ReportOptions, VERB,
         check_rendered_size, exit_for_report, neutralize_controls, parse_report_args,
-        refusal_stderr_lines, report_failed, report_usage, sanitize_diagnostic, scrub_paths,
+        refusal_stderr_lines, report_failed, sanitize_diagnostic, scrub_paths,
     };
     use crate::model::report::Report;
-    use std::os::unix::ffi::OsStrExt;
 
-    fn args(words: &[&str]) -> Vec<String> {
-        words.iter().map(|w| w.to_string()).collect()
+    fn args(words: &[&str]) -> Vec<std::ffi::OsString> {
+        words.iter().map(std::ffi::OsString::from).collect()
     }
 
     #[test]
@@ -1184,60 +835,9 @@ mod tests {
             parse_report_args(&args(&["--format=yaml", "d"])).expect_err("bad format rejects");
         assert_eq!(err.message, "unknown format: yaml");
         let err = parse_report_args(&args(&["--strict=x", "d"])).expect_err("bool eq rejects");
-        assert_eq!(err.message, "unknown option: --strict=x");
+        assert_eq!(err.message, "--strict takes no value");
         let err = parse_report_args(&args(&["--bogus=x", "d"])).expect_err("unknown eq rejects");
-        assert_eq!(err.message, "unknown option: --bogus=x");
-    }
-
-    #[test]
-    fn expand_flag_eq_vectors() {
-        use super::{expand_flag_eq, expand_flag_eq_os, split_flag_eq};
-        assert_eq!(split_flag_eq("--format=json"), Some(("--format", "json")));
-        assert_eq!(split_flag_eq("--device=a=b"), Some(("--device", "a=b")));
-        assert_eq!(split_flag_eq("--flag="), Some(("--flag", "")));
-        assert_eq!(split_flag_eq("--format"), None);
-        assert_eq!(split_flag_eq("-h=x"), None);
-        assert_eq!(split_flag_eq("plain"), None);
-        let out = expand_flag_eq(&args(&["--format=json", "--strict", "d"]), &["--format"]);
-        assert_eq!(out, args(&["--format", "json", "--strict", "d"]));
-        // Unknown and boolean flags pass through untouched.
-        let out = expand_flag_eq(&args(&["--bogus=x", "--strict=x"]), &["--format"]);
-        assert_eq!(out, args(&["--bogus=x", "--strict=x"]));
-        // A word in value position never splits, even when it
-        // spells another known flag inline.
-        let out = expand_flag_eq(
-            &args(&["--output", "--device=x"]),
-            &["--output", "--device"],
-        );
-        assert_eq!(out, args(&["--output", "--device=x"]));
-        // A consumed flag-word does not arm the next word: only
-        // genuine flag position does.
-        let out = expand_flag_eq(
-            &args(&["--output", "--capability", "--device=x"]),
-            &["--output", "--capability", "--device"],
-        );
-        assert_eq!(out, args(&["--output", "--capability", "--device", "x"]));
-        // An inline word never arms the next word either.
-        let out = expand_flag_eq(
-            &args(&["--format=json", "--device=x"]),
-            &["--format", "--device"],
-        );
-        assert_eq!(out, args(&["--format", "json", "--device", "x"]));
-        // Byte-level expansion keeps raw value bytes.
-        let raw = expand_flag_eq_os(
-            &os(&[b"--format=json".as_slice(), b"d".as_slice()]),
-            &[b"--format".as_slice()],
-        );
-        assert_eq!(
-            raw,
-            os(&[b"--format".as_slice(), b"json".as_slice(), b"d".as_slice()])
-        );
-        // The raw arm tracks value position the same way.
-        let raw = expand_flag_eq_os(
-            &os(&[b"--output".as_slice(), b"--device=x".as_slice()]),
-            &[b"--output".as_slice(), b"--device".as_slice()],
-        );
-        assert_eq!(raw, os(&[b"--output".as_slice(), b"--device=x".as_slice()]));
+        assert_eq!(err.message, "unknown option: --bogus");
     }
 
     #[test]
@@ -1260,273 +860,6 @@ mod tests {
     fn report_too_many_positionals() {
         let err = parse_report_args(&args(&["a", "b"])).expect_err("two dirs reject");
         assert_eq!(err.message, "too many arguments");
-    }
-
-    fn os(words: &[&[u8]]) -> Vec<std::ffi::OsString> {
-        use std::os::unix::ffi::OsStringExt;
-        words
-            .iter()
-            .map(|w| std::ffi::OsString::from_vec(w.to_vec()))
-            .collect()
-    }
-
-    fn os_fail_message(words: &[&[u8]]) -> String {
-        match super::parse_report_args_os(&os(words)) {
-            Err(super::OsParseFail::Message(e)) => e.message,
-            Err(super::OsParseFail::Silent) => panic!("{words:?} must fail loudly, not silently"),
-            Ok(dir) => panic!("{words:?} must fail, parsed {dir:?}"),
-        }
-    }
-
-    fn os_is_silent(words: &[&[u8]]) -> bool {
-        matches!(
-            super::parse_report_args_os(&os(words)),
-            Err(super::OsParseFail::Silent)
-        )
-    }
-
-    #[test]
-    fn report_os_echo_sites_silence_non_utf8() {
-        // These values cannot be echoed: exit 1 with no
-        // output; ASCII twins keep their exact messages.
-        for words in [
-            vec![b"--format".as_slice(), b"\xff".as_slice()],
-            vec![b"--format".as_slice(), b"text\xff".as_slice()],
-            vec![b"--long-lived-after".as_slice(), b"\xff".as_slice()],
-            vec![b"--\xff".as_slice()],
-            vec![b"-\xff".as_slice()],
-        ] {
-            assert!(os_is_silent(&words), "{words:?}");
-        }
-        assert_eq!(
-            os_fail_message(&[b"--format".as_slice(), b"yaml".as_slice()]),
-            "unknown format: yaml"
-        );
-        assert_eq!(
-            os_fail_message(&[b"--long-lived-after".as_slice(), b"bogus".as_slice()]),
-            "--long-lived-after DurationError(message=bad duration: bogus)"
-        );
-        assert_eq!(
-            os_fail_message(&[b"--bogus".as_slice()]),
-            "unknown option: --bogus"
-        );
-    }
-
-    #[test]
-    fn report_os_flag_eq_forms() {
-        // Inline values follow the spaced echo/silence rules: a
-        // decodable inline format parses beside a raw directory,
-        // while an undecodable one silences the run.
-        let dir =
-            super::parse_report_args_os(&os(&[b"--format=json".as_slice(), b"\xff".as_slice()]))
-                .expect("eq form parses");
-        assert_eq!(dir.opts.format, "json");
-        assert_eq!(
-            dir.dir_os.as_bytes(),
-            b"\xff".as_slice(),
-            "raw directory survives"
-        );
-        assert!(os_is_silent(&[
-            b"--format=\xff".as_slice(),
-            b"d".as_slice()
-        ]));
-    }
-
-    #[test]
-    fn report_os_limits_parse_bytes() {
-        // The decimal grammar never echoes, so non-UTF-8 fails
-        // exactly like ASCII garbage.
-        for flag in [
-            b"--max-line-bytes".as_slice(),
-            b"--max-session-bytes".as_slice(),
-            b"--max-events-bytes".as_slice(),
-        ] {
-            let flag_text = String::from_utf8_lossy(flag).into_owned();
-            assert_eq!(
-                os_fail_message(&[flag, b"\xff".as_slice(), b"d".as_slice()]),
-                format!("{flag_text} needs a decimal value")
-            );
-            assert_eq!(
-                os_fail_message(&[flag, b"12\xff".as_slice(), b"d".as_slice()]),
-                format!("{flag_text} needs a decimal value")
-            );
-        }
-        // Valid values still validate (errors keep precedence).
-        assert_eq!(
-            os_fail_message(&[
-                b"--max-line-bytes".as_slice(),
-                b"65537".as_slice(),
-                b"\xff".as_slice()
-            ]),
-            "--max-line-bytes above cap"
-        );
-    }
-
-    #[test]
-    fn report_os_positional_rules() {
-        // Second positional and missing dir never echo.
-        assert_eq!(
-            os_fail_message(&[b"d".as_slice(), b"\xff".as_slice()]),
-            "too many arguments"
-        );
-        assert_eq!(
-            os_fail_message(&[b"\xff".as_slice(), b"d".as_slice()]),
-            "too many arguments"
-        );
-        assert_eq!(
-            os_fail_message(&[b"--strict".as_slice(), b"\xff".as_slice(), b"d".as_slice()]),
-            "too many arguments"
-        );
-        assert_eq!(
-            os_fail_message(&[b"--strict".as_slice()]),
-            "missing capture directory"
-        );
-        // A lone non-UTF-8 positional parses to the raw directory.
-        let dir = super::parse_report_args_os(&os(&[b"\xff".as_slice()])).expect("dir parses");
-        assert_eq!(dir.dir_os.as_bytes(), b"\xff".as_slice());
-        let dir = super::parse_report_args_os(&os(&[
-            b"--format".as_slice(),
-            b"json".as_slice(),
-            b"--strict".as_slice(),
-            b"a\xffb".as_slice(),
-        ]))
-        .expect("valid flags parse");
-        assert_eq!(dir.dir_os.as_bytes(), b"a\xffb".as_slice());
-        // Parsed option values ride along for the report run.
-        assert_eq!(dir.opts.format, "json");
-        assert!(dir.opts.strict);
-    }
-
-    #[test]
-    fn report_os_empty_positional_overwrites() {
-        // An
-        // empty word never claims the directory: a later word
-        // still takes it, and a lone empty word reads as missing.
-        for words in [
-            vec![b"".as_slice(), b"\xff".as_slice()],
-            vec![b"".as_slice(), b"".as_slice(), b"\xff".as_slice()],
-            vec![b"".as_slice(), b"--strict".as_slice(), b"\xff".as_slice()],
-        ] {
-            let parsed =
-                super::parse_report_args_os(&os(&words)).expect("later word claims the dir");
-            assert_eq!(parsed.dir_os.as_bytes(), b"\xff".as_slice());
-        }
-        let parsed = super::parse_report_args_os(&os(&[
-            b"".as_slice(),
-            b"--strict".as_slice(),
-            b"\xff".as_slice(),
-        ]))
-        .expect("flags ride along");
-        assert!(parsed.opts.strict);
-        // A non-empty directory still refuses a second word, and
-        // an empty-only line still reads as missing — the &str
-        // parser agrees on every ASCII twin.
-        assert_eq!(
-            os_fail_message(&[b"\xff".as_slice(), b"".as_slice()]),
-            "too many arguments"
-        );
-        assert_eq!(
-            os_fail_message(&[b"".as_slice()]),
-            "missing capture directory"
-        );
-        let mut want =
-            parse_report_args(&args(&["", "capdir"])).expect("str claims the later word");
-        assert_eq!(want.dir, "capdir");
-        want.dir.clear();
-        let got = super::parse_report_args_os(&os(&[b"".as_slice(), b"capdir".as_slice()]))
-            .expect("os claims the later word");
-        assert_eq!(got.opts, want);
-        assert_eq!(got.dir_os.to_str(), Some("capdir"));
-        assert_eq!(
-            parse_report_args(&args(&[""]))
-                .expect_err("str reads empty as missing")
-                .message,
-            "missing capture directory"
-        );
-    }
-
-    #[test]
-    fn report_os_parse_matches_str_parse() {
-        // Differential pin: the byte parser records the &str
-        // parser's own options on every ASCII shape, so a
-        // non-UTF-8 directory runs the same report its UTF-8
-        // twin would.
-        for words in [
-            vec!["capdir"],
-            vec!["--format", "json", "--strict", "--allow-partial", "capdir"],
-            vec![
-                "--long-lived-after",
-                "1h",
-                "--max-line-bytes",
-                "64",
-                "--max-session-bytes",
-                "128",
-                "--max-events-bytes",
-                "256",
-                "capdir",
-            ],
-        ] {
-            let text: Vec<String> = words.iter().map(|w| w.to_string()).collect();
-            let mut want = parse_report_args(&text).expect("str parses");
-            // The byte parser keeps the directory raw; the decoded
-            // options must otherwise match exactly.
-            want.dir.clear();
-            let raw: Vec<&[u8]> = words.iter().map(|w| w.as_bytes()).collect();
-            let got = super::parse_report_args_os(&os(&raw)).expect("os parses");
-            assert_eq!(got.opts, want);
-            assert_eq!(got.dir_os.to_str(), Some("capdir"));
-        }
-        // Error precedence matches too: the first bad word wins
-        // in both spellings.
-        for words in [
-            vec!["--format"],
-            vec!["--format", "yaml", "d"],
-            vec!["--bogus", "d"],
-            vec!["a", "b"],
-            vec!["--max-line-bytes", "65537", "d"],
-            vec!["--long-lived-after", "bogus", "d"],
-        ] {
-            let text: Vec<String> = words.iter().map(|w| w.to_string()).collect();
-            let want = parse_report_args(&text).expect_err("str rejects").message;
-            let raw: Vec<&[u8]> = words.iter().map(|w| w.as_bytes()).collect();
-            match super::parse_report_args_os(&os(&raw)) {
-                Err(super::OsParseFail::Message(e)) => assert_eq!(e.message, want),
-                _ => panic!("os must reject {words:?} with a message"),
-            }
-        }
-    }
-
-    #[test]
-    fn report_os_parse_non_utf8_shapes() {
-        // Values the diagnostics would echo silence the run when
-        // they cannot decode; values that never echo parse as
-        // bytes; the directory keeps its raw bytes.
-        for words in [
-            vec![b"--format".as_slice(), b"\xff", b"cap"],
-            vec![b"--long-lived-after", b"\xff", b"cap"],
-            vec![b"--bogus\xff", b"cap"],
-            vec![b"-\xff", b"cap"],
-        ] {
-            assert!(
-                matches!(
-                    super::parse_report_args_os(&os(&words)),
-                    Err(super::OsParseFail::Silent)
-                ),
-                "{words:?} must silence"
-            );
-        }
-        match super::parse_report_args_os(&os(&[b"--max-line-bytes", b"\xff", b"cap"])) {
-            Err(super::OsParseFail::Message(e)) => {
-                assert_eq!(e.message, "--max-line-bytes needs a decimal value");
-            }
-            _ => panic!("non-UTF-8 limit must fail as bad decimal"),
-        }
-        let parsed =
-            super::parse_report_args_os(&os(&[b"--format", b"json", b"--allow-partial", b"d\xff"]))
-                .expect("raw dir parses");
-        assert_eq!(parsed.opts.format, "json");
-        assert!(parsed.opts.allow_partial);
-        assert_eq!(parsed.dir_os, os(&[b"d\xff".as_slice()])[0]);
     }
 
     #[test]
@@ -1587,7 +920,7 @@ mod tests {
 
     #[test]
     fn report_limit_bad_decimals() {
-        for bad in ["0", "00", "064", "abc", "12x", "", "99999999999"] {
+        for bad in ["0", "00", "064", "abc", "12x", "99999999999"] {
             let err = parse_report_args(&args(&["--max-line-bytes", bad, "d"]))
                 .expect_err("bad decimal rejects");
             assert_eq!(err.message, "--max-line-bytes needs a decimal value");
@@ -1738,7 +1071,7 @@ mod tests {
 
     #[test]
     fn report_usage_shape() {
-        let text = report_usage();
+        let text = VERB.help();
         assert!(text.starts_with("usage: memveil report [--format text|json|markdown]"));
         assert!(text.contains("--long-lived-after DURATION"));
         assert!(text.contains("at most 4294967296"));
@@ -1757,13 +1090,6 @@ mod tests {
         assert!(parsed.assessment);
         assert_eq!(parsed.format, "json");
         assert!(parsed.strict);
-        let mut raw = words
-            .iter()
-            .map(std::ffi::OsString::from)
-            .collect::<Vec<_>>();
-        use std::os::unix::ffi::OsStringExt;
-        *raw.last_mut().unwrap() = std::ffi::OsString::from_vec(b"capture-\xff".to_vec());
-        assert!(super::parse_report_args_os(&raw).unwrap().opts.assessment);
         for extra in [
             vec!["--format", "markdown"],
             vec!["--long-lived-after", "1s"],

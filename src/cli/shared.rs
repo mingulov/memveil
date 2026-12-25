@@ -14,6 +14,7 @@ use crate::capture::collector::{detection_for, env_mode_for};
 use crate::capture::reader::{default_limits, read_capture};
 use crate::capture::run::SHARED_CAPS;
 use crate::cli::durations::parse_duration_s;
+use crate::cli::options::{self, Misuse, Verb, Words, flag, misuse, path, text as value};
 use crate::cli::report::{
     CliError, EXIT_ERROR, EXIT_INCOMPLETE, EXIT_INTERNAL, EXIT_INVALID, EXIT_OK, EXIT_REFUSAL,
     refusal_stderr_lines, sanitize_diagnostic, scrub_paths, write_capture_location, write_stderr,
@@ -35,7 +36,7 @@ use crate::render::shared::{
     Fact, Screen, Status, cipher_needs_root, has_unknown, json, needs_root_outside, root_helps,
     screen, text, words,
 };
-use std::ffi::{CString, OsString};
+use std::ffi::{CString, OsStr, OsString};
 use std::fs::File;
 use std::io::{Read, Write};
 use std::os::fd::AsRawFd;
@@ -72,9 +73,10 @@ const SELECTIONS: [&str; 3] = [
 ];
 const ROOTLESS: &str = "mapping-inventory,exposure-context";
 
-/// Usage text for the shared verb.
-pub fn shared_usage() -> String {
-    concat!(
+/// The options of the shared verb.
+pub(crate) const VERB: Verb = Verb {
+    name: "shared",
+    before: concat!(
         "usage: memveil shared [--output DIR] [--duration SECONDS] [--after SECONDS]\n",
         "       [--since DIR] [--format text|json] [--strict] [-- COMMAND [ARG...]]\n",
         "\n",
@@ -84,17 +86,39 @@ pub fn shared_usage() -> String {
         "\n",
         "  sudo memveil shared                    record for 10 seconds\n",
         "  sudo memveil shared -- ./my-workload   record while a command runs\n",
-        "\n",
-        "--output DIR       new directory for the recording\n",
-        "                   (default: ./memveil-shared-YYYYMMDD-HHMMSS, in UTC)\n",
-        "--duration SECONDS how long to record without a command (default: 10, or\n",
-        "                   1 without memory encryption, where nothing changes)\n",
-        "--after SECONDS    how long to record after the command ended, to see\n",
-        "                   what comes back late (1 to 300, default: 10)\n",
-        "--since DIR        also say what changed since the recording in DIR, which\n",
-        "                   must be of this guest\n",
-        "--format json      the same facts as one JSON line, with exact numbers\n",
-        "--strict           exit 4 when a line that was asked for is unknown\n",
+    ),
+    options: &[
+        value("--output", "DIR", "new directory for the recording"),
+        value(
+            "--duration",
+            "SECONDS",
+            "how long to record without a command",
+        ),
+        value(
+            "--after",
+            "SECONDS",
+            "how long to record after the command ended",
+        ),
+        path(
+            "--since",
+            "DIR",
+            "also say what changed since the recording in DIR",
+        ),
+        value(
+            "--format",
+            "text|json",
+            "json: the same facts as one JSON line",
+        ),
+        flag(
+            "--strict",
+            "exit 4 when a line that was asked for is unknown",
+        ),
+    ],
+    after: concat!(
+        "The default of --output is ./memveil-shared-YYYYMMDD-HHMMSS, in UTC. The\n",
+        "default of --duration is 10, or 1 without memory encryption, where nothing\n",
+        "changes. --after shows what comes back late: 1 to 300, default 10. The\n",
+        "recording of --since must be of this guest. The JSON has exact numbers.\n",
         "\n",
         "Under sudo the command runs as the user who called sudo, not as root.\n",
         "Its name, arguments and environment are never stored or shown, only how\n",
@@ -106,16 +130,16 @@ pub fn shared_usage() -> String {
         "compared, for example another guest or RAM size. See\n",
         "https://github.com/mingulov/memveil/blob/main/docs/shared.md\n",
         "MemVeil performs no attestation and cannot observe host reads.\n",
-    )
-    .to_string()
-}
+    ),
+    words: Words::Command,
+};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Options {
     /// Empty: a new name in the current directory.
     output: String,
-    /// An earlier recording; empty: none.
-    since: String,
+    /// An earlier recording.
+    since: Option<OsString>,
     /// `None`: the default for this machine.
     duration_s: Option<u64>,
     after_s: u64,
@@ -124,81 +148,50 @@ struct Options {
     command: Vec<OsString>,
 }
 
-fn usage(message: impl Into<String>) -> CliError {
-    CliError {
-        message: message.into(),
-    }
+fn refuse(message: impl Into<String>) -> Misuse {
+    let message = message.into();
+    CliError { message }.into()
 }
 
 /// Parse the arguments without the leading verb. Words after `--` are never
 /// part of a message.
-fn parse(args: &[OsString]) -> Result<Options, CliError> {
-    let mut out = Options {
-        output: String::new(),
-        since: String::new(),
-        duration_s: None,
-        after_s: DEFAULT_SECONDS,
-        json: false,
-        strict: false,
-        command: Vec::new(),
+fn parse(args: &[OsString]) -> Result<Options, Misuse> {
+    let found = options::parse(&VERB, args)?;
+    let seconds = |name| match found.text(name)? {
+        None => Ok(None),
+        Some(value) => match parse_duration_s(value) {
+            Ok(seconds) => Ok(Some(seconds)),
+            Err(_) => Err(refuse(format!("{name} needs a number of seconds from 1"))),
+        },
     };
-    let (own, command) = match args.iter().position(|arg| arg == "--") {
-        Some(at) => (&args[..at], Some(&args[at + 1..])),
-        None => (args, None),
+    let (duration_s, after_s) = (seconds("--duration")?, seconds("--after")?);
+    let json = match found.text("--format")? {
+        None | Some("text") => false,
+        Some("json") => true,
+        Some(other) => return Err(refuse(format!("unknown format: {other}"))),
     };
-    let mut after = false;
-    let mut words = own.iter();
-    while let Some(word) = words.next() {
-        let word = word
-            .to_str()
-            .ok_or_else(|| usage("an option is not UTF-8 text"))?;
-        let (flag, joined) = match word.split_once('=') {
-            Some((flag, value)) if flag.starts_with("--") => (flag, Some(value)),
-            _ => (word, None),
-        };
-        let mut value = || match joined.or_else(|| words.next().and_then(|w| w.to_str())) {
-            Some(value) if !value.is_empty() => Ok(value),
-            _ => Err(usage(format!("{flag} needs a value"))),
-        };
-        match flag {
-            "--output" => out.output = value()?.to_string(),
-            "--since" => out.since = value()?.to_string(),
-            "--duration" | "--after" => {
-                let seconds = parse_duration_s(value()?)
-                    .map_err(|_| usage(format!("{flag} needs a number of seconds from 1")))?;
-                if flag == "--after" {
-                    (out.after_s, after) = (seconds, true);
-                } else {
-                    out.duration_s = Some(seconds);
-                }
-            }
-            "--format" => {
-                out.json = match value()? {
-                    "text" => false,
-                    "json" => true,
-                    _ => return Err(usage("--format is text or json")),
-                }
-            }
-            "--strict" if joined.is_none() => out.strict = true,
-            _ if flag.starts_with('-') => return Err(usage(format!("unknown option: {flag}"))),
-            _ => return Err(usage("write -- before the command")),
-        }
+    if after_s > Some(MAX_AFTER_S) {
+        return Err(refuse(format!("--after is at most {MAX_AFTER_S} seconds")));
     }
-    if out.after_s > MAX_AFTER_S {
-        return Err(usage(format!("--after is at most {MAX_AFTER_S} seconds")));
-    }
-    match command {
-        Some([]) => return Err(usage("no command after --")),
-        Some(_) if out.duration_s.is_some() => {
-            return Err(usage(
+    match found.command {
+        Some([]) => return Err(misuse("no command after --")),
+        Some(_) if duration_s.is_some() => {
+            return Err(refuse(
                 "--duration cannot be used with a command: the recording ends --after seconds after it",
             ));
         }
-        None if after => return Err(usage("--after needs a command after --")),
-        Some(command) => out.command = command.to_vec(),
-        None => {}
+        None if after_s.is_some() => return Err(misuse("--after needs a command after --")),
+        _ => {}
     }
-    Ok(out)
+    Ok(Options {
+        output: found.text("--output")?.unwrap_or_default().to_string(),
+        since: found.path("--since").map(OsStr::to_owned),
+        duration_s,
+        after_s: after_s.unwrap_or(DEFAULT_SECONDS),
+        json,
+        strict: found.has("--strict"),
+        command: found.command.unwrap_or_default().to_vec(),
+    })
 }
 
 /// `YYYYMMDD-HHMMSS` in UTC.
@@ -655,17 +648,10 @@ fn all_refused(refusals: &[String]) -> Vec<String> {
 }
 
 /// Run the shared verb; return the process exit code.
-pub fn run_shared_os(args: &[OsString]) -> i64 {
-    let own = args.split(|arg| arg == "--").next().unwrap_or_default();
-    if own.iter().any(|arg| arg == "--help" || arg == "-h") {
-        return match write_stdout(&shared_usage()) {
-            Ok(()) => EXIT_OK,
-            Err(_) => refused("cannot write stdout", EXIT_ERROR),
-        };
-    }
-    let mut options = match parse(args) {
+pub(crate) fn run_shared(args: &[OsString]) -> i64 {
+    let mut options = match options::read(&VERB, args, parse) {
         Ok(options) => options,
-        Err(e) => return refused(&e.message, EXIT_INVALID),
+        Err(code) => return code,
     };
     if options.output.is_empty() {
         options.output = format!("./memveil-shared-{}", stamp(utc_seconds()));
@@ -676,7 +662,7 @@ pub fn run_shared_os(args: &[OsString]) -> i64 {
         }
         return EXIT_REFUSAL;
     }
-    let earlier = match earlier(&options.since) {
+    let earlier = match earlier(options.since.as_deref()) {
         Ok(earlier) => earlier,
         Err(why) => {
             let why = format!("cannot read the earlier capture: {why}");
@@ -815,7 +801,7 @@ fn add_run(screen: &mut Screen, command: Option<Fact>, user: User, session: &Ses
 }
 
 /// Whether the files of a capture are there but closed to who asks now.
-fn is_denied(dir: &str) -> bool {
+fn is_denied(dir: &OsStr) -> bool {
     ["session.json", "events.ndjson"].iter().any(|file| {
         let mut open = std::fs::OpenOptions::new();
         // Never waits for the other side of a pipe.
@@ -826,12 +812,12 @@ fn is_denied(dir: &str) -> bool {
 }
 
 /// Read and check the recording to compare with, as the user who asks.
-fn earlier(dir: &str) -> Result<Option<Loaded>, String> {
-    if dir.is_empty() {
+fn earlier(dir: Option<&OsStr>) -> Result<Option<Loaded>, String> {
+    let Some(dir) = dir else {
         return Ok(None);
-    }
+    };
     with_access_of_caller(|caller| {
-        let why = match since::load(dir.as_ref()) {
+        let why = match since::load(dir) {
             Ok(loaded) => return Ok(Some(loaded)),
             Err(why) => why,
         };

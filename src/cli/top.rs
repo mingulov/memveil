@@ -45,12 +45,12 @@ use crate::capture::run::{
 };
 use crate::capture::tee::{LiveAnalyzer, RefreshSink, TeeWriter};
 use crate::cli::durations::parse_duration_ns_with_millis;
-use crate::cli::record::parse_record_args;
+use crate::cli::options::{self, Misuse, Opt, Verb, Words, flag, misuse, text};
+use crate::cli::record::recording;
 use crate::cli::report::{
     CliError, EXIT_ERROR, EXIT_INTERNAL, EXIT_INVALID, EXIT_OK, EXIT_REFUSAL, MAX_RENDERED_BYTES,
-    analysis_error_text, check_rendered_size, exit_for_report, expand_flag_eq, expand_flag_eq_os,
-    parse_limit, parse_limit_bytes, refusal_stderr_lines, sanitize_diagnostic,
-    write_capture_location, write_stderr, write_stderr_trusted,
+    analysis_error_text, check_rendered_size, exit_for_report, refusal_stderr_lines,
+    sanitize_diagnostic, set_limit, write_capture_location, write_stderr, write_stderr_trusted,
 };
 use crate::model::event::Event;
 use crate::model::exposure::CAP_MAPPING_LIFECYCLE;
@@ -64,7 +64,6 @@ use crate::render::filter::device_filter_resolves;
 use crate::render::render::render;
 use crate::render::text::render_compact;
 use std::ffi::OsString;
-use std::os::unix::ffi::OsStrExt;
 
 mod compare_at;
 
@@ -101,7 +100,7 @@ pub struct TopOptions {
     /// Informational long-lived finding threshold in nanoseconds.
     pub long_lived_after_ns: u64,
     /// Replay capture directory.
-    pub dir: String,
+    pub dir: OsString,
     /// Per-record byte cap.
     pub max_line_bytes: usize,
     /// Session-file byte cap.
@@ -128,7 +127,7 @@ impl Default for TopOptions {
             full: false,
             has_long_lived_after: false,
             long_lived_after_ns: 0,
-            dir: String::new(),
+            dir: OsString::new(),
             max_line_bytes: DEFAULT_MAX_LINE_BYTES,
             max_session_bytes: DEFAULT_MAX_SESSION_BYTES,
             max_events_bytes: DEFAULT_MAX_EVENTS_BYTES,
@@ -203,9 +202,10 @@ impl TopOptions {
     }
 }
 
-/// Usage text for the top verb.
-pub fn top_usage() -> String {
-    concat!(
+/// The options of the top verb.
+pub(crate) const VERB: Verb = Verb {
+    name: "top",
+    before: concat!(
         "usage: memveil top [--interval DURATION] [--device NAME]\n",
         "       [--refresh-range START:END] [--no-wait]\n",
         "       [--strict] [--full] [--long-lived-after DURATION]\n",
@@ -218,8 +218,6 @@ pub fn top_usage() -> String {
         "       [--device NAME] [--strict] [--full]\n",
         "       [--long-lived-after DURATION]\n",
         "\n",
-        "Only mapping-lifecycle and copy-actual imply attempt-trace.\n",
-        "\n",
         "Replay the capture in DIR: the common case is memveil top DIR,\n",
         "printing one short headline block per interval of capture time\n",
         "plus a final full-window report. Each refresh prints the six-line\n",
@@ -227,55 +225,91 @@ pub fn top_usage() -> String {
         "prints the full report.\n",
         "With --output, observe the live system instead, retaining\n",
         "the capture in DIR while printing the same summaries.\n",
+        "Diagnostics go to stderr.\n",
+    ),
+    options: &[
+        text(
+            "--interval",
+            "DURATION",
+            "time between refreshes, default 1s",
+        ),
+        text("--device", "NAME", "show only the rows of this device"),
+        text(
+            "--refresh-range",
+            "START:END",
+            "replay: only the refreshes in this range",
+        ),
+        flag("--no-wait", "replay: do not wait between refreshes"),
+        Opt {
+            many: true,
+            ..text(
+                "--compare-at",
+                "DURATION",
+                "replay: compare file order and time here",
+            )
+        },
+        flag("--strict", "exit 4 unless the final verdict is complete"),
+        flag("--full", "print the full report at each refresh"),
+        text(
+            "--long-lived-after",
+            "DURATION",
+            "name the mappings open for longer",
+        ),
+        flag("--allow-partial", "recover a verified checkpoint prefix"),
+        text("--max-line-bytes", "N", "limit of a line, at most 65536"),
+        text(
+            "--max-session-bytes",
+            "N",
+            "limit of session.json, at most 16777216",
+        ),
+        text(
+            "--max-events-bytes",
+            "N",
+            "limit of all work; live: of the events",
+        ),
+        text("--output", "DIR", "live: new directory for the recording"),
+        text("--duration", "SEC", "live: how long to record, default 60"),
+        text(
+            "--capability",
+            "IDS",
+            "live: the sources, separated by commas",
+        ),
+    ],
+    after: concat!(
+        "DURATION is a decimal count with optional unit s, m, or h\n",
+        "(bare digits mean seconds); zero and overflow are refused.\n",
+        "A replay also accepts milliseconds (ms).\n",
+        "\n",
+        "Only mapping-lifecycle and copy-actual imply attempt-trace.\n",
         "--duration counts from the ready line, printed once every\n",
         "selected source listens. The recorded window can start before\n",
         "that line, so it can be longer by the time the start takes.\n",
+        "\n",
         "Replay refreshes show the file prefix seen so far, not every\n",
         "record before the displayed timestamp. Later rows can have earlier\n",
         "timestamps; they never revise an already printed refresh.\n",
-        "Diagnostics go to stderr.\n",
         "\n",
-        "  --interval DURATION\n",
-        "                    refresh cadence and wall wait, default 1s;\n",
-        "                    replay also accepts millisecond units (ms).\n",
-        "  --refresh-range START:END\n",
-        "                    replay only: display interim refreshes in\n",
-        "                    the half-open capture-relative range;\n",
-        "                    offsets accept s, m, h, ms, and start may\n",
-        "                    be zero. Every event still contributes to\n",
-        "                    prefix state and the full final report.\n",
-        "  --no-wait         replay only: skip the wall wait between refreshes.\n",
-        "  --compare-at DURATION\n",
-        "                    offline only: compare file-prefix and timestamp\n",
-        "                    totals strictly before each capture-relative cut.\n",
-        "                    The cut may be zero; accepts s, m, h, or ms.\n",
-        "                    Repeat for up to 16 distinct cuts (ascending order).\n",
-        "                    No animation or device filtering.\n",
-        "  --device NAME     show only this device's per-device rows\n",
-        "                    (exact device id or catalog name);\n",
-        "                    analysis still covers the whole capture.\n",
-        "                    Blocks name the active filter; a filter\n",
-        "                    matching no device warns once.\n",
-        "                    Refresh headlines stay global; the\n",
-        "                    final block honors the filter.\n",
-        "  --long-lived-after DURATION\n",
-        "                    enable the informational long-lived\n",
-        "                    finding past this open age. Replay also\n",
-        "                    shows mapping lifetime count bounds and\n",
-        "                    accepts milliseconds (ms).\n",
-        "  --strict          exit 4 unless the final verdict is\n",
-        "                    complete (live mode also runs the\n",
-        "                    collection strictly).\n",
-        "  --full            print the full report per refresh\n",
-        "                    instead of the short headlines block.\n",
+        "--refresh-range displays interim refreshes in the half-open\n",
+        "capture-relative range; start may be zero. Every event still\n",
+        "contributes to prefix state and the full final report.\n",
+        "\n",
+        "--compare-at compares file-prefix and timestamp totals strictly\n",
+        "before each capture-relative cut. The cut may be zero. Repeat for up\n",
+        "to 16 distinct cuts (ascending order). No animation or device filtering.\n",
+        "\n",
+        "--device takes the exact device id or catalog name; analysis still\n",
+        "covers the whole capture. Blocks name the active filter; a filter\n",
+        "matching no device warns once. Refresh headlines stay global; the\n",
+        "final block honors the filter.\n",
+        "\n",
+        "--long-lived-after enables the informational long-lived finding past\n",
+        "this open age. Replay also shows mapping lifetime count bounds.\n",
+        "--strict in live mode also runs the collection strictly.\n",
         "\n",
         "Example:\n",
         "  memveil top --interval 1s /tmp/cap1\n",
         "  memveil top --no-wait --interval 100ms --refresh-range 2s:3s /tmp/cap1\n",
         "  sudo memveil top --output /tmp/cap2 --duration 10\n",
-        "\n",
-        "DURATION is a decimal count with optional unit s, m, or h\n",
-        "(bare digits mean seconds); zero and overflow are refused.\n",
         "\n",
         "Exit 0 for printed summaries (completeness rides in the\n",
         "verdict field), 4 under --strict unless the verdict is\n",
@@ -290,9 +324,9 @@ pub fn top_usage() -> String {
         "evidence. Read `verdict:` or use `--strict`. Metadata includes boot and\n",
         "kernel fingerprints. See\n",
         "https://github.com/mingulov/memveil/blob/main/docs/support.md\n",
-    )
-    .to_string()
-}
+    ),
+    words: Words::Dir,
+};
 
 /// Incremental interval horizons strictly inside (start, end).
 ///
@@ -395,52 +429,6 @@ impl BoundaryCursor {
     }
 }
 
-fn is_option(text: &str) -> bool {
-    text.as_bytes().first() == Some(&0x2d)
-}
-
-/// True for record-flow flags, parsed by the shared parser.
-fn is_live_flag(tok: &str) -> bool {
-    matches!(
-        tok,
-        "--output" | "--capability" | "--duration" | "--max-events-bytes"
-    )
-}
-
-/// Value-taking top flags: the `--flag=value` set.
-///
-/// Own options plus the live-flow flags forwarded to the
-/// record parser, so both spellings share every error path
-/// (including the capability ID list).
-const TOP_VALUE_FLAGS: &[&str] = &[
-    "--interval",
-    "--refresh-range",
-    "--compare-at",
-    "--device",
-    "--long-lived-after",
-    "--max-line-bytes",
-    "--max-session-bytes",
-    "--max-events-bytes",
-    "--output",
-    "--capability",
-    "--duration",
-];
-
-/// Byte-wise [`TOP_VALUE_FLAGS`] for the raw parser.
-const TOP_VALUE_FLAGS_OS: &[&[u8]] = &[
-    b"--interval",
-    b"--refresh-range",
-    b"--compare-at",
-    b"--device",
-    b"--long-lived-after",
-    b"--max-line-bytes",
-    b"--max-session-bytes",
-    b"--max-events-bytes",
-    b"--output",
-    b"--capability",
-    b"--duration",
-];
-
 fn parse_duration_opt(text: &str, what: &str) -> Result<u64, CliError> {
     match parse_duration_ns_with_millis(text) {
         Ok(ns) => Ok(ns),
@@ -450,8 +438,9 @@ fn parse_duration_opt(text: &str, what: &str) -> Result<u64, CliError> {
     }
 }
 
-fn parse_replay_duration_opt(text: &str, what: &str, allow_zero: bool) -> Result<u64, CliError> {
-    if allow_zero && matches!(text, "0" | "0s" | "0m" | "0h" | "0ms") {
+/// A time from the start of the capture, which can be zero.
+fn parse_offset(text: &str, what: &str) -> Result<u64, CliError> {
+    if matches!(text, "0" | "0s" | "0m" | "0h" | "0ms") {
         return Ok(0);
     }
     parse_duration_opt(text, what)
@@ -461,8 +450,8 @@ fn parse_refresh_range(text: &str) -> Result<RefreshRange, CliError> {
     let (from, until) = text.split_once(':').ok_or_else(|| CliError {
         message: "--refresh-range needs START:END".to_string(),
     })?;
-    let start_ns = parse_replay_duration_opt(from, "--refresh-range start", true)?;
-    let end_ns = parse_replay_duration_opt(until, "--refresh-range end", true)?;
+    let start_ns = parse_offset(from, "--refresh-range start")?;
+    let end_ns = parse_offset(until, "--refresh-range end")?;
     if start_ns >= end_ns {
         return Err(CliError {
             message: "--refresh-range end must be after start".to_string(),
@@ -472,154 +461,62 @@ fn parse_refresh_range(text: &str) -> Result<RefreshRange, CliError> {
 }
 
 /// Parse top arguments without the leading verb.
-pub fn parse_top_args(args: &[String]) -> Result<TopOptions, CliError> {
-    let expanded = expand_flag_eq(args, TOP_VALUE_FLAGS);
-    let args = &expanded;
-    let mut opts = TopOptions::default();
-    let mut live_args: Vec<String> = Vec::new();
-    let mut stashed_max_events = String::new();
-    let mut has_stash = false;
-    let mut replay_milliseconds = false;
-    let mut interval_given = false;
-    let mut i = 0;
-    while i < args.len() {
-        let tok = args[i].as_str();
-        if tok == "--interval" {
-            if i + 1 >= args.len() {
-                return Err(CliError {
-                    message: "--interval needs a value".to_string(),
-                });
-            }
-            let text = &args[i + 1];
-            opts.interval_ns = parse_replay_duration_opt(text, "--interval", false)?;
-            replay_milliseconds |= text.ends_with("ms");
-            interval_given = true;
-            i += 2;
-        } else if tok == "--refresh-range" {
-            let text = args.get(i + 1).ok_or_else(|| CliError {
-                message: "--refresh-range needs START:END".to_string(),
-            })?;
-            opts.refresh_range = Some(parse_refresh_range(text)?);
-            i += 2;
-        } else if tok == "--compare-at" {
-            let text = args.get(i + 1).ok_or_else(|| CliError {
-                message: "--compare-at needs a duration".into(),
-            })?;
-            opts.add_compare_at(parse_replay_duration_opt(text, "--compare-at", true)?)?;
-            i += 2;
-        } else if tok == "--no-wait" {
-            opts.no_wait = true;
-            i += 1;
-        } else if tok == "--device" {
-            if i + 1 >= args.len() || args[i + 1].is_empty() {
-                return Err(CliError {
-                    message: "--device needs a value".to_string(),
-                });
-            }
-            opts.has_device = true;
-            opts.device = args[i + 1].clone();
-            i += 2;
-        } else if tok == "--long-lived-after" {
-            if i + 1 >= args.len() {
-                return Err(CliError {
-                    message: "--long-lived-after needs a value".to_string(),
-                });
-            }
-            opts.has_long_lived_after = true;
-            opts.long_lived_after_ns = parse_duration_opt(&args[i + 1], "--long-lived-after")?;
-            replay_milliseconds |= args[i + 1].ends_with("ms");
-            i += 2;
-        } else if tok == "--max-line-bytes" {
-            if i + 1 >= args.len() {
-                return Err(CliError {
-                    message: "--max-line-bytes needs a value".to_string(),
-                });
-            }
-            opts.max_line_bytes = parse_limit(&args[i + 1], "--max-line-bytes", 65536)?;
-            i += 2;
-        } else if tok == "--max-session-bytes" {
-            if i + 1 >= args.len() {
-                return Err(CliError {
-                    message: "--max-session-bytes needs a value".to_string(),
-                });
-            }
-            opts.max_session_bytes = parse_limit(&args[i + 1], "--max-session-bytes", 16777216)?;
-            i += 2;
-        } else if tok == "--max-events-bytes" {
-            if i + 1 >= args.len() {
-                return Err(CliError {
-                    message: "--max-events-bytes needs a value".to_string(),
-                });
-            }
-            stashed_max_events = args[i + 1].clone();
-            has_stash = true;
-            i += 2;
-        } else if tok == "--allow-partial" {
-            opts.allow_partial = true;
-            i += 1;
-        } else if tok == "--strict" {
-            opts.strict = true;
-            i += 1;
-        } else if tok == "--full" {
-            opts.full = true;
-            i += 1;
-        } else if is_live_flag(tok) {
-            if tok == "--output" {
-                opts.has_output = true;
-            }
-            live_args.push(tok.to_string());
-            if i + 1 < args.len() {
-                live_args.push(args[i + 1].clone());
-                i += 2;
-            } else {
-                i += 1;
-            }
-        } else if is_option(tok) {
-            return Err(CliError {
-                message: format!("unknown option: {tok}"),
-            });
-        } else {
-            if !opts.dir.is_empty() {
-                return Err(CliError {
-                    message: "too many arguments".to_string(),
-                });
-            }
-            opts.dir = tok.to_string();
-            i += 1;
-        }
+pub(crate) fn parse_top_args(args: &[OsString]) -> Result<TopOptions, Misuse> {
+    let found = options::parse(&VERB, args)?;
+    let mut opts = TopOptions {
+        no_wait: found.has("--no-wait"),
+        allow_partial: found.has("--allow-partial"),
+        strict: found.has("--strict"),
+        full: found.has("--full"),
+        has_output: found.has("--output"),
+        dir: found.dir.to_owned(),
+        ..TopOptions::default()
+    };
+    let mut milliseconds = false;
+    let interval = found.text("--interval")?;
+    if let Some(text) = interval {
+        opts.interval_ns = parse_duration_opt(text, "--interval")?;
+        milliseconds |= text.ends_with("ms");
     }
+    if let Some(text) = found.text("--refresh-range")? {
+        opts.refresh_range = Some(parse_refresh_range(text)?);
+    }
+    for text in found.texts("--compare-at")? {
+        opts.add_compare_at(parse_offset(text, "--compare-at")?)?;
+    }
+    if let Some(name) = found.text("--device")? {
+        opts.has_device = true;
+        opts.device = name.to_string();
+    }
+    if let Some(text) = found.text("--long-lived-after")? {
+        opts.has_long_lived_after = true;
+        opts.long_lived_after_ns = parse_duration_opt(text, "--long-lived-after")?;
+        milliseconds |= text.ends_with("ms");
+    }
+    let has_dir = !opts.dir.is_empty();
     if opts.allow_partial && opts.has_output {
-        return Err(CliError {
-            message: "--allow-partial requires replay DIR".to_string(),
-        });
+        return Err(misuse("--allow-partial requires replay DIR"));
     }
-    if !opts.dir.is_empty() && opts.has_output {
-        return Err(CliError {
-            message: "cannot combine replay DIR with live --output".to_string(),
-        });
+    if has_dir && opts.has_output {
+        return Err(misuse("cannot combine replay DIR with live --output"));
     }
-    if opts.dir.is_empty() && !opts.has_output {
-        return Err(CliError {
-            message: "missing capture directory".to_string(),
-        });
+    if !has_dir && !opts.has_output {
+        return Err(misuse("missing capture directory"));
     }
-    if !opts.has_output && !live_args.is_empty() {
-        return Err(CliError {
-            message: "live options need --output DIR".to_string(),
-        });
+    if !opts.has_output && (found.has("--duration") || found.has("--capability")) {
+        return Err(misuse("live options need --output DIR"));
     }
-    opts.validate_replay_controls(replay_milliseconds, interval_given)?;
+    opts.validate_replay_controls(milliseconds, interval.is_some())?;
+    set_limit(&found, "--max-line-bytes", 65536, &mut opts.max_line_bytes)?;
+    set_limit(
+        &found,
+        "--max-session-bytes",
+        16777216,
+        &mut opts.max_session_bytes,
+    )?;
     if opts.has_output {
-        if has_stash {
-            live_args.push("--max-events-bytes".to_string());
-            live_args.push(stashed_max_events);
-        }
-        opts.live = parse_record_args(&live_args)?;
-        opts.live.strict = opts.strict;
-        // Top owns --device itself (render-side), so the live
-        // selection re-validates with top's filter. The live
-        // parser already accepted its own words, so only the
-        // top-owned device combination can fail this check.
+        opts.live = recording(&found)?;
+        // `--device` of top only filters what it shows.
         check_device_selection(
             &parse_requested_caps(&opts.live.capabilities).caps,
             opts.has_device,
@@ -627,260 +524,15 @@ pub fn parse_top_args(args: &[String]) -> Result<TopOptions, CliError> {
         .map_err(|e| CliError {
             message: e.to_string(),
         })?;
-    } else if has_stash {
-        opts.max_events_bytes = parse_limit(&stashed_max_events, "--max-events-bytes", 4294967296)?;
-    }
-    Ok(opts)
-}
-
-/// Byte-wise [`parse_top_args`] result: decoded replay options plus raw words.
-struct TopArgsOs {
-    /// Decoded flags, filters, durations, and limits.
-    opts: TopOptions,
-    /// Replay directory positional in raw bytes.
-    dir_os: OsString,
-    /// Raw `--device` value; None when `--device` was absent.
-    device_os: Option<OsString>,
-}
-
-/// Byte-wise [`parse_top_args`] outcome: a replay run, or live mode.
-enum TopOsArgs {
-    /// Replay the raw directory with the decoded options.
-    Replay(Box<TopArgsOs>),
-    /// Live collection: keeps text words, so the caller refuses usage.
-    Live,
-}
-
-/// Raw top parse failure: a printable usage error, or silence.
-///
-/// `Silent`: the diagnostic
-/// would embed non-UTF-8 bytes, so the run exits 1 printing
-/// nothing instead of lossy-decoding a misleading value.
-#[derive(Debug)]
-enum TopOsFail {
-    /// Emit through `top_failed` (exit 2).
-    Message(CliError),
-    /// Exit 1 with no output.
-    Silent,
-}
-
-/// True for record-flow flags, compared as bytes.
-fn is_live_flag_os(tok: &[u8]) -> bool {
-    matches!(
-        tok,
-        b"--output" | b"--capability" | b"--duration" | b"--max-events-bytes"
-    )
-}
-
-/// Byte-wise [`parse_top_args`] over raw argv words.
-///
-/// Flags compare as bytes, values that never echo (`--max-*`)
-/// parse as bytes, and values the diagnostics would echo
-/// (`--interval`, `--long-lived-after`, unknown options)
-/// silence the run when they cannot decode. The `--device`
-/// value keeps its raw bytes: a non-UTF-8 filter parses and
-/// fails at the first block. Error checks
-/// run in [`parse_top_args`] order, so precedence matches;
-/// only a live run (which would collect through text words)
-/// returns [`TopOsArgs::Live`] instead of replaying.
-fn parse_top_args_os(args: &[OsString]) -> Result<TopOsArgs, TopOsFail> {
-    let expanded = expand_flag_eq_os(args, TOP_VALUE_FLAGS_OS);
-    let args = &expanded;
-    let mut opts = TopOptions::default();
-    let mut dir_os = OsString::new();
-    let mut device_os: Option<OsString> = None;
-    let mut has_live_args = false;
-    let mut stashed_max_events = OsString::new();
-    let mut has_stash = false;
-    let mut replay_milliseconds = false;
-    let mut interval_given = false;
-    let mut i = 0;
-    while i < args.len() {
-        let tok = args[i].as_bytes();
-        if tok == b"--interval" {
-            if i + 1 >= args.len() {
-                return Err(TopOsFail::Message(CliError {
-                    message: "--interval needs a value".to_string(),
-                }));
-            }
-            let Some(text) = args[i + 1].to_str() else {
-                // The duration refusal echoes its input.
-                return Err(TopOsFail::Silent);
-            };
-            opts.interval_ns =
-                parse_replay_duration_opt(text, "--interval", false).map_err(TopOsFail::Message)?;
-            replay_milliseconds |= text.ends_with("ms");
-            interval_given = true;
-            i += 2;
-        } else if tok == b"--refresh-range" {
-            let value = args.get(i + 1).ok_or_else(|| {
-                TopOsFail::Message(CliError {
-                    message: "--refresh-range needs START:END".to_string(),
-                })
-            })?;
-            let text = value.to_str().ok_or(TopOsFail::Silent)?;
-            opts.refresh_range = Some(parse_refresh_range(text).map_err(TopOsFail::Message)?);
-            i += 2;
-        } else if tok == b"--compare-at" {
-            let raw = args.get(i + 1).ok_or_else(|| {
-                TopOsFail::Message(CliError {
-                    message: "--compare-at needs a duration".into(),
-                })
-            })?;
-            let text = raw.to_str().ok_or(TopOsFail::Silent)?;
-            opts.add_compare_at(
-                parse_replay_duration_opt(text, "--compare-at", true)
-                    .map_err(TopOsFail::Message)?,
-            )
-            .map_err(TopOsFail::Message)?;
-            i += 2;
-        } else if tok == b"--no-wait" {
-            opts.no_wait = true;
-            i += 1;
-        } else if tok == b"--device" {
-            if i + 1 >= args.len() || args[i + 1].is_empty() {
-                return Err(TopOsFail::Message(CliError {
-                    message: "--device needs a value".to_string(),
-                }));
-            }
-            opts.has_device = true;
-            if let Some(text) = args[i + 1].to_str() {
-                opts.device = text.to_string();
-            }
-            device_os = Some(args[i + 1].clone());
-            i += 2;
-        } else if tok == b"--long-lived-after" {
-            if i + 1 >= args.len() {
-                return Err(TopOsFail::Message(CliError {
-                    message: "--long-lived-after needs a value".to_string(),
-                }));
-            }
-            let Some(text) = args[i + 1].to_str() else {
-                // The duration refusal echoes its input.
-                return Err(TopOsFail::Silent);
-            };
-            match parse_duration_opt(text, "--long-lived-after") {
-                Ok(ns) => opts.long_lived_after_ns = ns,
-                Err(e) => return Err(TopOsFail::Message(e)),
-            }
-            replay_milliseconds |= text.ends_with("ms");
-            opts.has_long_lived_after = true;
-            i += 2;
-        } else if tok == b"--max-line-bytes" {
-            if i + 1 >= args.len() {
-                return Err(TopOsFail::Message(CliError {
-                    message: "--max-line-bytes needs a value".to_string(),
-                }));
-            }
-            match parse_limit_bytes(args[i + 1].as_bytes(), "--max-line-bytes", 65536) {
-                Ok(v) => opts.max_line_bytes = v,
-                Err(e) => return Err(TopOsFail::Message(e)),
-            }
-            i += 2;
-        } else if tok == b"--max-session-bytes" {
-            if i + 1 >= args.len() {
-                return Err(TopOsFail::Message(CliError {
-                    message: "--max-session-bytes needs a value".to_string(),
-                }));
-            }
-            match parse_limit_bytes(args[i + 1].as_bytes(), "--max-session-bytes", 16777216) {
-                Ok(v) => opts.max_session_bytes = v,
-                Err(e) => return Err(TopOsFail::Message(e)),
-            }
-            i += 2;
-        } else if tok == b"--max-events-bytes" {
-            if i + 1 >= args.len() {
-                return Err(TopOsFail::Message(CliError {
-                    message: "--max-events-bytes needs a value".to_string(),
-                }));
-            }
-            stashed_max_events = args[i + 1].clone();
-            has_stash = true;
-            i += 2;
-        } else if tok == b"--allow-partial" {
-            opts.allow_partial = true;
-            i += 1;
-        } else if tok == b"--strict" {
-            opts.strict = true;
-            i += 1;
-        } else if tok == b"--full" {
-            opts.full = true;
-            i += 1;
-        } else if is_live_flag_os(tok) {
-            if tok == b"--output" {
-                opts.has_output = true;
-            }
-            has_live_args = true;
-            // Live values are consumed positionally, exactly
-            // like the text parser; a live run never starts.
-            if i + 1 < args.len() {
-                i += 2;
-            } else {
-                i += 1;
-            }
-        } else if tok.first() == Some(&0x2d) {
-            match args[i].to_str() {
-                Some(text) => {
-                    return Err(TopOsFail::Message(CliError {
-                        message: format!("unknown option: {text}"),
-                    }));
-                }
-                // The refusal echoes the token, which cannot decode.
-                None => return Err(TopOsFail::Silent),
-            }
-        } else {
-            // An empty positional leaves the directory empty, so
-            // a later word still claims it, exactly like the &str
-            // parser above.
-            if !dir_os.is_empty() {
-                return Err(TopOsFail::Message(CliError {
-                    message: "too many arguments".to_string(),
-                }));
-            }
-            dir_os = args[i].clone();
-            i += 1;
-        }
-    }
-    if opts.allow_partial && opts.has_output {
-        return Err(TopOsFail::Message(CliError {
-            message: "--allow-partial requires replay DIR".to_string(),
-        }));
-    }
-    if !dir_os.is_empty() && opts.has_output {
-        return Err(TopOsFail::Message(CliError {
-            message: "cannot combine replay DIR with live --output".to_string(),
-        }));
-    }
-    if dir_os.is_empty() && !opts.has_output {
-        return Err(TopOsFail::Message(CliError {
-            message: "missing capture directory".to_string(),
-        }));
-    }
-    if !opts.has_output && has_live_args {
-        return Err(TopOsFail::Message(CliError {
-            message: "live options need --output DIR".to_string(),
-        }));
-    }
-    opts.validate_replay_controls(replay_milliseconds, interval_given)
-        .map_err(TopOsFail::Message)?;
-    if opts.has_output {
-        return Ok(TopOsArgs::Live);
-    }
-    if has_stash {
-        match parse_limit_bytes(
-            stashed_max_events.as_bytes(),
+    } else {
+        set_limit(
+            &found,
             "--max-events-bytes",
             4294967296,
-        ) {
-            Ok(v) => opts.max_events_bytes = v,
-            Err(e) => return Err(TopOsFail::Message(e)),
-        }
+            &mut opts.max_events_bytes,
+        )?;
     }
-    Ok(TopOsArgs::Replay(Box::new(TopArgsOs {
-        opts,
-        dir_os,
-        device_os,
-    })))
+    Ok(opts)
 }
 
 fn top_failed(prefix: &str, detail: &str) -> i64 {
@@ -978,7 +630,6 @@ pub fn filter_header_suffix(filt: &str) -> String {
 pub struct FilterWatch {
     filt: String,
     warned: bool,
-    unrenderable: bool,
 }
 
 impl FilterWatch {
@@ -991,38 +642,15 @@ impl FilterWatch {
                 String::new()
             },
             warned: false,
-            unrenderable: false,
         }
-    }
-
-    /// Mark a device filter that cannot decode as UTF-8.
-    ///
-    /// A non-UTF-8 filter never resolves, so the warn echo would
-    /// be unescapable: the warning blanks it and the block fails
-    /// the run.
-    pub fn mark_device_unrenderable(&mut self) {
-        self.unrenderable = true;
-    }
-
-    /// True when the device filter cannot decode as UTF-8.
-    pub fn device_unrenderable(&self) -> bool {
-        self.unrenderable
     }
 
     /// Warning line once when filt matches no rows.
     ///
     /// Empty without a filter, once the filter resolves, or once the
     /// run already warned. The warning is a stderr diagnostic, so it
-    /// never fails the run. An unrenderable filter warns once with
-    /// a blanked echo.
+    /// never fails the run.
     pub fn warn_for(&mut self, rep: &Report) -> String {
-        if self.unrenderable {
-            if self.warned {
-                return String::new();
-            }
-            self.warned = true;
-            return "memveil top: --device '' matches no known device\n".to_string();
-        }
         if self.warned || self.filt.is_empty() {
             return String::new();
         }
@@ -1156,10 +784,6 @@ fn snapshot_block<A: TopReducer>(
     let line = watch.warn_for(&rep);
     if !line.is_empty() {
         let _ = write_stderr(&line);
-    }
-    if watch.device_unrenderable() {
-        // An undecodable filter matches nothing: fail with no stdout.
-        return EXIT_INTERNAL;
     }
     match emit_report(
         &mut rep,
@@ -1421,43 +1045,27 @@ pub fn run_top_live(opts: &TopOptions) -> i64 {
 /// `args` excludes the program name and the top word. Summaries go to
 /// stdout and nothing else does; every diagnostic goes to stderr.
 /// Only a broken standard error escapes as a failure.
-pub fn run_top(args: &[String]) -> i64 {
-    if args.iter().any(|a| a == "--help" || a == "-h") {
-        match write_stdout(&top_usage()) {
-            Ok(()) => return EXIT_OK,
-            Err(_) => {
-                let _ = write_stderr("memveil top: cannot write stdout\n");
-                return EXIT_INTERNAL;
-            }
-        }
-    }
-    let opts = match parse_top_args(args) {
+pub(crate) fn run_top(args: &[OsString]) -> i64 {
+    let opts = match options::read(&VERB, args, parse_top_args) {
         Ok(opts) => opts,
-        Err(e) => return top_failed("memveil top: ", &e.message),
+        Err(code) => return code,
     };
     if opts.has_output {
         return run_top_live(&opts);
     }
-    let mut reader = match read_capture(
-        &opts.dir,
-        opts.allow_partial,
-        ReaderLimits {
-            max_session_bytes: opts.max_session_bytes,
-            max_line_bytes: opts.max_line_bytes,
-            max_events_bytes: opts.max_events_bytes,
-        },
-    ) {
-        Ok(reader) => reader,
-        Err(e) => return top_read_failed(&e.message),
+    let limits = ReaderLimits {
+        max_session_bytes: opts.max_session_bytes,
+        max_line_bytes: opts.max_line_bytes,
+        max_events_bytes: opts.max_events_bytes,
     };
-    run_replay(&mut reader, &opts, false)
+    match read_capture_os(&opts.dir, opts.allow_partial, limits) {
+        Ok(mut reader) => run_replay(&mut reader, &opts),
+        Err(e) => top_read_failed(&e.message),
+    }
 }
 
 /// Stream one opened capture to periodic summaries; return the exit code.
-///
-/// `device_unrenderable` carries a non-UTF-8 `--device` value past
-/// the open: the first block warns with a blanked echo and fails.
-fn run_replay(reader: &mut CaptureReader, opts: &TopOptions, device_unrenderable: bool) -> i64 {
+fn run_replay(reader: &mut CaptureReader, opts: &TopOptions) -> i64 {
     if !opts.compare_at_ns.is_empty() {
         return compare_at::run(reader, &opts.compare_at_ns);
     }
@@ -1483,9 +1091,6 @@ fn run_replay(reader: &mut CaptureReader, opts: &TopOptions, device_unrenderable
     );
     let seq = 0;
     let mut watch = FilterWatch::new(opts);
-    if device_unrenderable {
-        watch.mark_device_unrenderable();
-    }
     let code = drain(
         reader,
         &mut analyzer,
@@ -1498,56 +1103,6 @@ fn run_replay(reader: &mut CaptureReader, opts: &TopOptions, device_unrenderable
     );
     signal.teardown();
     code
-}
-
-/// Run the top verb over raw argv words; return the exit code.
-///
-/// The dispatcher routes here only when a word cannot decode
-/// (all-UTF-8 words run through [`run_top`], which owns the
-/// live signal guard): replay opens the raw directory,
-/// while a live run keeps text words and stays a usage error.
-pub fn run_top_os(args: &[OsString]) -> i64 {
-    if args
-        .iter()
-        .any(|a| a.as_bytes() == b"--help" || a.as_bytes() == b"-h")
-    {
-        match write_stdout(&top_usage()) {
-            Ok(()) => return EXIT_OK,
-            Err(_) => {
-                let _ = write_stderr("memveil top: cannot write stdout\n");
-                return EXIT_INTERNAL;
-            }
-        }
-    }
-    match parse_top_args_os(args) {
-        Ok(TopOsArgs::Live) => {
-            // Fixed compile-time text: the trusted writer keeps its
-            // slashes, so this equals `top --help` stdout byte for byte.
-            let _ = write_stderr_trusted(&top_usage());
-            EXIT_INVALID
-        }
-        Ok(TopOsArgs::Replay(parsed)) => {
-            let mut reader = match read_capture_os(
-                &parsed.dir_os,
-                parsed.opts.allow_partial,
-                ReaderLimits {
-                    max_session_bytes: parsed.opts.max_session_bytes,
-                    max_line_bytes: parsed.opts.max_line_bytes,
-                    max_events_bytes: parsed.opts.max_events_bytes,
-                },
-            ) {
-                Ok(reader) => reader,
-                Err(e) => return top_read_failed(&e.message),
-            };
-            let device_unrenderable = parsed
-                .device_os
-                .as_ref()
-                .is_some_and(|raw| raw.to_str().is_none());
-            run_replay(&mut reader, &parsed.opts, device_unrenderable)
-        }
-        Err(TopOsFail::Message(e)) => top_failed("memveil top: ", &e.message),
-        Err(TopOsFail::Silent) => EXIT_INTERNAL,
-    }
 }
 
 const WAIT_SLICE_MS: i64 = 100;
@@ -1719,10 +1274,6 @@ fn drain<A: TopReducer>(
     if !line.is_empty() {
         let _ = write_stderr(&line);
     }
-    if watch.device_unrenderable() {
-        // An undecodable filter matches nothing: fail with no stdout.
-        return EXIT_INTERNAL;
-    }
     diagnose_block(
         &mut rep,
         opts.has_long_lived_after,
@@ -1828,10 +1379,6 @@ fn finish_after_signal<A: TopReducer>(
     if !line.is_empty() {
         let _ = write_stderr(&line);
     }
-    if watch.device_unrenderable() {
-        // An undecodable filter matches nothing: fail with no stdout.
-        return EXIT_INTERNAL;
-    }
     diagnose_block(
         &mut rep,
         opts.has_long_lived_after,
@@ -1871,12 +1418,10 @@ fn finish_after_signal<A: TopReducer>(
 #[cfg(test)]
 mod tests {
     use super::{
-        BoundaryCursor, FilterWatch, StdoutSink, TopLiveAnalyzer, TopOptions, WaitSlices,
+        BoundaryCursor, FilterWatch, StdoutSink, TopLiveAnalyzer, TopOptions, VERB, WaitSlices,
         diagnose_block, drain, elapsed_label, filter_header_suffix, finish_after_signal,
-        finish_live, live_template, parse_top_args, parse_top_args_os, snapshot_block, top_usage,
-        wait_interval,
+        finish_live, live_template, parse_top_args, snapshot_block, wait_interval,
     };
-    use super::{EXIT_INTERNAL, TopOsArgs, TopOsFail};
     use crate::analysis::engine::Analyzer;
     use crate::capture::reader::{ReaderLimits, read_capture};
     use crate::capture::tee::{LiveAnalyzer, RefreshSink};
@@ -1892,8 +1437,8 @@ mod tests {
     use crate::render::filter::device_filter_resolves;
     use crate::render::render::render;
 
-    fn args(words: &[&str]) -> Vec<String> {
-        words.iter().map(|w| w.to_string()).collect()
+    fn args(words: &[&str]) -> Vec<std::ffi::OsString> {
+        words.iter().map(std::ffi::OsString::from).collect()
     }
 
     fn repo(path: &str) -> String {
@@ -1949,30 +1494,22 @@ mod tests {
     }
 
     #[test]
-    fn navigation_controls_use_the_same_text_and_raw_parsers() {
-        let words = args(&[
+    fn navigation_controls_are_for_a_replay() {
+        let got = parse_top_args(&args(&[
             "--interval=25ms",
             "--refresh-range=0ms:1s",
             "--no-wait",
             "capture",
-        ]);
-        let got = parse_top_args(&words).expect("text controls parse");
-        let raw: Vec<_> = words.into_iter().map(std::ffi::OsString::from).collect();
-        let TopOsArgs::Replay(parsed) = parse_top_args_os(&raw).expect("raw controls parse") else {
-            panic!("expected a raw replay");
-        };
-        assert_eq!(parsed.opts.interval_ns, 25_000_000);
-        assert_eq!(parsed.opts.refresh_range, got.refresh_range);
-        assert!(parsed.opts.no_wait);
+        ]))
+        .expect("controls parse");
+        assert_eq!(got.interval_ns, 25_000_000);
+        let range = got.refresh_range.expect("a range");
+        assert_eq!((range.start_ns, range.end_ns), (0, 1_000_000_000));
+        assert!(got.no_wait);
         for control in ["--no-wait", "--refresh-range=0:1", "--interval=25ms"] {
             let words = args(&["--output", "capture", control]);
             let got = parse_top_args(&words).expect_err("replay controls must not alter live mode");
             assert!(got.message.contains("require replay DIR"));
-            let raw: Vec<_> = words.into_iter().map(std::ffi::OsString::from).collect();
-            let Err(TopOsFail::Message(raw_error)) = parse_top_args_os(&raw) else {
-                panic!("raw live parser did not refuse replay controls");
-            };
-            assert_eq!(raw_error.message, got.message);
         }
     }
 
@@ -1981,31 +1518,16 @@ mod tests {
         let words = args(&["--compare-at=23000ms", "capture"]);
         let parsed = parse_top_args(&words).expect("one-shot replay");
         assert_eq!(parsed.compare_at_ns, [23_000_000_000]);
-        let raw: Vec<_> = words.into_iter().map(std::ffi::OsString::from).collect();
-        let TopOsArgs::Replay(parsed) = parse_top_args_os(&raw).expect("raw replay") else {
-            panic!("expected replay");
-        };
-        assert_eq!(parsed.opts.compare_at_ns, [23_000_000_000]);
-
         for words in [
-            args(&["--compare-at", "23s", "--output", "capture"]),
-            args(&["--compare-at", "23s", "capture", "--strict"]),
-            args(&["--compare-at", "23s", "capture", "--interval", "1s"]),
-            args(&["--compare-at", "23s", "capture", "--device", "d123"]),
-            args(&[
-                "--compare-at",
-                "23s",
-                "capture",
-                "--refresh-range",
-                "0s:40s",
-            ]),
+            &["--output", "capture"][..],
+            &["capture", "--strict"],
+            &["capture", "--interval", "1s"],
+            &["capture", "--device", "d123"],
+            &["capture", "--refresh-range", "0s:40s"],
         ] {
+            let words = args(&[&["--compare-at", "23s"], words].concat());
             let error = parse_top_args(&words).expect_err("no live or conflicting options");
-            let raw: Vec<_> = words.into_iter().map(std::ffi::OsString::from).collect();
-            let Err(TopOsFail::Message(raw_error)) = parse_top_args_os(&raw) else {
-                panic!("raw parser accepted incompatible options");
-            };
-            assert_eq!(raw_error.message, error.message);
+            assert!(error.message.contains("--compare-at"), "{}", error.message);
         }
     }
 
@@ -2142,7 +1664,7 @@ mod tests {
 
     #[test]
     fn top_usage_shape() {
-        let text = top_usage();
+        let text = VERB.help();
         assert!(!text.contains("discover"));
         assert!(text.contains("[--capability IDS]"));
         assert!(text.contains("[--full]"));
@@ -2159,259 +1681,14 @@ mod tests {
         assert_eq!(elapsed_label(u64::MAX, 0), "+18446744073.7s");
     }
 
-    fn os(words: &[&[u8]]) -> Vec<std::ffi::OsString> {
-        use std::os::unix::ffi::OsStringExt;
-        words
-            .iter()
-            .map(|w| std::ffi::OsString::from_vec(w.to_vec()))
-            .collect()
-    }
-
-    #[test]
-    fn top_os_parse_matches_str_parse() {
-        // Differential pin: the byte parser records the &str
-        // parser's own replay options on every ASCII shape, so a
-        // non-UTF-8 directory replays exactly like its UTF-8 twin.
-        for words in [
-            vec!["capdir"],
-            vec![
-                "--interval",
-                "2s",
-                "--device",
-                "dev-1",
-                "--strict",
-                "--allow-partial",
-                "capdir",
-            ],
-            vec![
-                "--long-lived-after",
-                "1h",
-                "--max-line-bytes",
-                "64",
-                "--max-session-bytes",
-                "128",
-                "--max-events-bytes",
-                "256",
-                "capdir",
-            ],
-            vec!["--full", "--device", "d", "capdir"],
-            vec!["--interval=2s", "--device=d", "capdir"],
-        ] {
-            let text: Vec<String> = words.iter().map(|w| w.to_string()).collect();
-            let mut want = parse_top_args(&text).expect("str parses");
-            // The byte parser keeps the directory raw; the decoded
-            // options must otherwise match exactly.
-            want.dir.clear();
-            let raw: Vec<&[u8]> = words.iter().map(|w| w.as_bytes()).collect();
-            match parse_top_args_os(&os(&raw)).expect("os parses") {
-                TopOsArgs::Replay(got) => {
-                    assert_eq!(got.opts, want);
-                    assert_eq!(got.dir_os.to_str(), Some("capdir"));
-                }
-                TopOsArgs::Live => panic!("{words:?} must replay, not live"),
-            }
-        }
-        // Error precedence matches too: the first bad word wins
-        // in both spellings.
-        for words in [
-            vec!["--interval", "nope", "capdir"],
-            vec!["--nope", "capdir"],
-            vec!["--compact", "capdir"],
-            vec!["a", "b"],
-            vec!["--capability", "census", "capdir"],
-            vec!["--max-events-bytes", "99999999999", "capdir"],
-            vec!["--long-lived-after", "0s", "capdir"],
-        ] {
-            let text: Vec<String> = words.iter().map(|w| w.to_string()).collect();
-            let want = parse_top_args(&text).expect_err("str rejects").message;
-            let raw: Vec<&[u8]> = words.iter().map(|w| w.as_bytes()).collect();
-            match parse_top_args_os(&os(&raw)) {
-                Err(TopOsFail::Message(e)) => assert_eq!(e.message, want),
-                _ => panic!("os must reject {words:?} with a message"),
-            }
-        }
-    }
-
-    #[test]
-    fn top_os_parse_non_utf8_shapes() {
-        // Values the diagnostics would echo silence the run when
-        // they cannot decode; values that never echo parse as
-        // bytes; the directory and device keep their raw bytes.
-        for words in [
-            vec![b"--interval".as_slice(), b"\xff", b"cap"],
-            vec![b"--long-lived-after", b"\xff", b"cap"],
-            vec![b"--bogus\xff", b"cap"],
-            vec![b"-\xff", b"cap"],
-        ] {
-            assert!(
-                matches!(parse_top_args_os(&os(&words)), Err(TopOsFail::Silent)),
-                "{words:?} must silence"
-            );
-        }
-        match parse_top_args_os(&os(&[b"--max-events-bytes", b"\xff", b"cap"])) {
-            Err(TopOsFail::Message(e)) => {
-                assert_eq!(e.message, "--max-events-bytes needs a decimal value");
-            }
-            _ => panic!("non-UTF-8 limit must fail as bad decimal"),
-        }
-        // A non-UTF-8 device parses: it fails at the first block,
-        // not at parse time.
-        match parse_top_args_os(&os(&[b"--device", b"\xff", b"d\xff"])) {
-            Ok(TopOsArgs::Replay(got)) => {
-                assert!(got.opts.has_device);
-                assert_eq!(got.device_os.as_ref().expect("raw device").to_str(), None);
-                assert_eq!(got.dir_os.to_str(), None);
-            }
-            _ => panic!("raw device and dir must parse to replay"),
-        }
-    }
-
-    #[test]
-    fn top_os_live_shapes_stay_usage() {
-        // Live checks fire before any collection in both
-        // spellings; a live run keeps text words and stays a
-        // usage error.
-        for words in [
-            vec![b"--output".as_slice(), b"out", b"--allow-partial"],
-            vec![b"cap", b"--output", b"out"],
-            vec![b"d\xff", b"--output", b"out"],
-        ] {
-            let text: Vec<String> = words
-                .iter()
-                .map(|w| String::from_utf8_lossy(w).into_owned())
-                .collect();
-            let str_message = match parse_top_args(&text) {
-                Err(e) => e.message,
-                Ok(_) => panic!("{words:?} must reject in the str parser"),
-            };
-            match parse_top_args_os(&os(&words)) {
-                Err(TopOsFail::Message(e)) => assert_eq!(e.message, str_message),
-                _ => panic!("{words:?} must reject with a message"),
-            }
-        }
-        for words in [
-            vec![b"--output".as_slice(), b"out"],
-            vec![b"--output".as_slice(), b"o\xff"],
-            vec![b"--output".as_slice(), b"out", b"--device", b"\xff"],
-        ] {
-            assert!(
-                matches!(parse_top_args_os(&os(&words)), Ok(TopOsArgs::Live)),
-                "{words:?} must stay live"
-            );
-        }
-    }
-
     #[test]
     fn top_verb_usage_survives_trusted_writer_byte_exact() {
         // The raw live arm prints usage to stderr through the
         // trusted writer, which must preserve it byte for byte, so
         // that usage error equals `top --help` stdout.
         use crate::cli::report::neutralize_controls;
-        let text = top_usage();
+        let text = VERB.help();
         assert_eq!(neutralize_controls(&text), text);
-    }
-
-    #[test]
-    fn top_os_empty_positional_matches_str_parse() {
-        // An
-        // empty word never claims the directory: option-only
-        // lines read as missing, and a later word still takes it.
-        for words in [
-            vec![b"".as_slice(), b"--device".as_slice(), b"\xff".as_slice()],
-            vec![b"".as_slice(), b"--duration".as_slice(), b"\xff".as_slice()],
-            vec![b"".as_slice()],
-        ] {
-            match parse_top_args_os(&os(&words)) {
-                Err(TopOsFail::Message(e)) => {
-                    assert_eq!(e.message, "missing capture directory")
-                }
-                _ => panic!("{words:?} must read as missing"),
-            }
-        }
-        // A non-empty directory still refuses a second word.
-        match parse_top_args_os(&os(&[b"\xff".as_slice(), b"".as_slice()])) {
-            Err(TopOsFail::Message(e)) => assert_eq!(e.message, "too many arguments"),
-            _ => panic!("second positional must reject"),
-        }
-        // An empty word plus live --output stays live (no replay
-        // DIR to combine), exactly like the &str parser; a later
-        // word still claims the replay directory in both.
-        assert!(
-            matches!(
-                parse_top_args_os(&os(&[
-                    b"".as_slice(),
-                    b"--output".as_slice(),
-                    b"out".as_slice()
-                ])),
-                Ok(TopOsArgs::Live)
-            ),
-            "empty dir plus --output must stay live"
-        );
-        let live = parse_top_args(&args(&["", "--output", "out"])).expect("str stays live");
-        assert!(live.has_output);
-        let mut want = parse_top_args(&args(&["", "capdir"])).expect("str claims the later word");
-        assert_eq!(want.dir, "capdir");
-        want.dir.clear();
-        match parse_top_args_os(&os(&[b"".as_slice(), b"capdir".as_slice()])) {
-            Ok(TopOsArgs::Replay(got)) => {
-                assert_eq!(got.opts, want);
-                assert_eq!(got.dir_os.to_str(), Some("capdir"));
-            }
-            _ => panic!("later word must claim the replay dir"),
-        }
-    }
-
-    #[test]
-    fn top_unrenderable_device_warns_blank_then_fails() {
-        // A non-UTF-8 filter warns once with a blanked echo and
-        // fails the first block with no stdout; event errors before
-        // the first block still win.
-        let opts = parse_top_args(&args(&["--device", "d", "capdir"])).expect("parses");
-        let mut watch = FilterWatch::new(&opts);
-        assert!(!watch.device_unrenderable());
-        watch.mark_device_unrenderable();
-        assert!(watch.device_unrenderable());
-        let rep = Report::default();
-        assert_eq!(
-            watch.warn_for(&rep),
-            "memveil top: --device '' matches no known device\n"
-        );
-        assert_eq!(watch.warn_for(&rep), "");
-        // A resolving UTF-8 filter is untouched by the latch.
-        let plain = parse_top_args(&args(&["capdir"])).expect("parses");
-        let mut watch = FilterWatch::new(&plain);
-        assert_eq!(watch.warn_for(&rep), "");
-    }
-
-    struct SnapshotStub;
-
-    impl super::TopReducer for SnapshotStub {
-        fn consume(&mut self, _ev: &Event) -> Result<(), String> {
-            Ok(())
-        }
-
-        fn snapshot(&mut self, _horizon_ns: u64, _partial: bool) -> Result<Report, String> {
-            Ok(Report::default())
-        }
-
-        fn finish(&mut self, _end_ns: u64, _partial: bool) -> Result<Report, String> {
-            Ok(Report::default())
-        }
-    }
-
-    #[test]
-    fn top_unrenderable_snapshot_block_fails_internal() {
-        // The refresh path fails 1 after the warn without
-        // rendering or printing.
-        let opts = parse_top_args(&args(&["--device", "d", "capdir"])).expect("parses");
-        let mut watch = FilterWatch::new(&opts);
-        watch.mark_device_unrenderable();
-        let mut stub = SnapshotStub;
-        assert_eq!(
-            snapshot_block(&mut stub, &opts, 1, 1, &mut watch, 0),
-            EXIT_INTERNAL
-        );
-        assert!(watch.device_unrenderable());
     }
 
     #[test]

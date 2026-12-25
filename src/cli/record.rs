@@ -26,35 +26,66 @@ use crate::capture::run::{
     run_collector_with,
 };
 use crate::cli::durations::parse_duration_s;
+use crate::cli::options::{self, Found, Misuse, Verb, Words, flag, misuse, text};
 use crate::cli::report::{
-    CliError, EXIT_ERROR, EXIT_INTERNAL, EXIT_INVALID, EXIT_OK, EXIT_REFUSAL, expand_flag_eq,
-    final_capture_summary, invalid_capability_message, refusal_stderr_lines, sanitize_diagnostic,
-    write_stderr, write_stderr_trusted,
+    CliError, EXIT_ERROR, EXIT_REFUSAL, final_capture_summary, invalid_capability_message,
+    refusal_stderr_lines, write_stderr, write_stderr_trusted,
 };
 use crate::platform::stdout::write_stdout;
+use std::ffi::OsString;
 
-/// Usage text for the record verb.
-pub fn record_usage() -> String {
-    concat!(
+/// The options of the record verb.
+pub(crate) const VERB: Verb = Verb {
+    name: "record",
+    before: concat!(
         "usage: memveil record --output DIR\n",
         "       [--duration SEC] [--max-events-bytes N] [--observe-after-ms N]\n",
         "       [--capability IDS] [--device NAME] [--strict]\n",
         "\n",
-        "Capture swiotlb bounce attempts into DIR (needs root): the\n",
+        "Record selected activity of this guest into DIR (needs root): the\n",
         "common case is sudo memveil record --output DIR --duration 10.\n",
-        "SEC defaults to 60; N defaults to 1073741824 (1 GiB, the replay\n",
-        "default) and must lie in 131072..4294967296; a larger\n",
-        "capture replays with the same --max-events-bytes.\n",
+        "The running kernel decides: each hook is checked in its own\n",
+        "type data before anything attaches. Diagnostics go to stderr.\n",
+    ),
+    options: &[
+        text(
+            "--output",
+            "DIR",
+            "new directory for the recording (required)",
+        ),
+        text("--duration", "SEC", "how long to record, default 60"),
+        text(
+            "--max-events-bytes",
+            "N",
+            "size limit of the events, default 1 GiB",
+        ),
+        text(
+            "--observe-after-ms",
+            "N",
+            "take one completion receipt on stdin",
+        ),
+        text("--capability", "IDS", "the sources, separated by commas"),
+        text(
+            "--device",
+            "NAME",
+            "only the bounce attempts of this device",
+        ),
+        flag("--strict", "exit 4 unless the record verdict is complete"),
+    ],
+    after: concat!(
         "SEC counts from the ready line, printed once every selected\n",
         "source listens. The recorded window can start before that\n",
         "line, so it can be longer than SEC by the time the start takes.\n",
+        "\n",
+        "--max-events-bytes defaults to 1073741824, the replay default,\n",
+        "and must lie in 131072..4294967296; a larger capture replays\n",
+        "with the same --max-events-bytes.\n",
+        "\n",
         "--observe-after-ms N opts into one completion receipt via stdin pipe.\n",
         "After readiness, send: complete SESSION EARLIEST_NS LATEST_NS\n",
         "then close the pipe. Use guest CLOCK_MONOTONIC nanoseconds.\n",
         "The normal duration and size limits still apply. The marker is\n",
         "controller-declared, and follow-up does not prove source coverage.\n",
-        "The running kernel decides: each hook is checked in its own\n",
-        "type data before anything attaches. Diagnostics go to stderr.\n",
         "\n",
         "--capability selects extra channels as a comma-separated\n",
         "list without spaces (default: attempt-trace).\n",
@@ -74,8 +105,6 @@ pub fn record_usage() -> String {
         "the selector is recorded in the session capture\n",
         "filters with its dropped-attempt count.\n",
         "\n",
-        "--strict exits 4 unless the record verdict is complete.\n",
-        "\n",
         "Example:\n",
         "  sudo memveil record --output /tmp/cap1 --duration 10\n",
         "  sudo memveil record --output /tmp/cap2 --duration 30 --capability attempt-trace,mapping-lifecycle\n",
@@ -94,13 +123,9 @@ pub fn record_usage() -> String {
         "evidence. Read `verdict:` or use `--strict`. Metadata includes boot and\n",
         "kernel fingerprints. See\n",
         "https://github.com/mingulov/memveil/blob/main/docs/support.md\n",
-    )
-    .to_string()
-}
-
-fn is_option(text: &str) -> bool {
-    text.as_bytes().first() == Some(&0x2d)
-}
+    ),
+    words: Words::None,
+};
 
 /// Strict decimal: no leading zeros, 1..2^64-1.
 fn parse_decimal_u64(text: &str) -> Result<u64, CliError> {
@@ -133,173 +158,68 @@ fn parse_decimal_u64(text: &str) -> Result<u64, CliError> {
     Ok(v)
 }
 
-/// Value-taking record flags: the `--flag=value` set.
-const RECORD_VALUE_FLAGS: &[&str] = &[
-    "--duration",
-    "--max-events-bytes",
-    "--observe-after-ms",
-    "--output",
-    "--capability",
-    "--device",
-];
-
-/// Parse record arguments without the leading verb.
-pub fn parse_record_args(args: &[String]) -> Result<RecordOptions, CliError> {
-    let expanded = expand_flag_eq(args, RECORD_VALUE_FLAGS);
-    let args = &expanded;
+/// What `record` and a live `top` share.
+pub(crate) fn recording(found: &Found) -> Result<RecordOptions, Misuse> {
     let mut opts = RecordOptions::default();
-    let mut seen_capability = false;
-    let mut i = 0;
-    while i < args.len() {
-        let tok = args[i].as_str();
-        if tok == "--duration" {
-            if i + 1 >= args.len() {
-                return Err(CliError {
-                    message: "--duration needs a value".to_string(),
-                });
-            }
-            match parse_duration_s(&args[i + 1]) {
-                Ok(s) => opts.duration_s = s,
-                Err(e) => {
-                    return Err(CliError {
-                        message: format!("--duration {e}"),
-                    });
-                }
-            }
-            i += 2;
-        } else if tok == "--observe-after-ms" {
-            let Some(value) = args.get(i + 1) else {
-                return Err(CliError {
-                    message: "--observe-after-ms needs a value".to_string(),
-                });
-            };
-            let ms = parse_decimal_u64(value)?;
-            if opts.observe_after_ms.is_some()
-                || ms > crate::model::workload::MAX_FOLLOW_UP_NS / 1_000_000
-            {
-                return Err(CliError {
-                    message: "--observe-after-ms requires one number from 1 to 300000".to_string(),
-                });
-            }
-            opts.observe_after_ms = Some(ms);
-            i += 2;
-        } else if tok == "--max-events-bytes" {
-            if i + 1 >= args.len() {
-                return Err(CliError {
-                    message: "--max-events-bytes needs a value".to_string(),
-                });
-            }
-            let v = parse_decimal_u64(&args[i + 1])?;
-            if v > i64::MAX as u64 {
-                return Err(CliError {
-                    message: "--max-events-bytes too large".to_string(),
-                });
-            }
-            opts.max_events_bytes = v;
-            i += 2;
-        } else if tok == "--output" {
-            if i + 1 >= args.len() {
-                return Err(CliError {
-                    message: "--output needs a value".to_string(),
-                });
-            }
-            if args[i + 1].is_empty() {
-                return Err(CliError {
-                    message: "--output needs a value".to_string(),
-                });
-            }
-            opts.output = args[i + 1].clone();
-            i += 2;
-        } else if tok == "--capability" {
-            // A repeated flag refuses instead of silently
-            // keeping the last list: dropping a requested
-            // channel without telling would uncollect
-            // evidence the operator asked for.
-            if seen_capability {
-                return Err(CliError {
-                    message: "duplicate --capability flag".to_string(),
-                });
-            }
-            if i + 1 >= args.len() {
-                return Err(CliError {
-                    message: "--capability needs a value".to_string(),
-                });
-            }
-            if args[i + 1].is_empty() {
-                return Err(CliError {
-                    message: "--capability needs a value".to_string(),
-                });
-            }
-            opts.capabilities = args[i + 1].clone();
-            seen_capability = true;
-            i += 2;
-        } else if tok == "--device" {
-            if i + 1 >= args.len() {
-                return Err(CliError {
-                    message: "--device needs a value".to_string(),
-                });
-            }
-            if args[i + 1].is_empty() {
-                return Err(CliError {
-                    message: "--device needs a value".to_string(),
-                });
-            }
-            if args[i + 1].chars().count() > 256 {
-                return Err(CliError {
-                    message: "--device must be 1..256 characters".to_string(),
-                });
-            }
-            opts.device = args[i + 1].clone();
-            opts.has_device = true;
-            i += 2;
-        } else if tok == "--strict" {
-            opts.strict = true;
-            i += 1;
-        } else if is_option(tok) {
-            return Err(CliError {
-                message: format!("unknown option: {tok}"),
-            });
-        } else {
-            return Err(CliError {
-                message: format!("unexpected argument: {tok}"),
-            });
+    if let Some(value) = found.text("--duration")? {
+        opts.duration_s = parse_duration_s(value).map_err(|e| CliError {
+            message: format!("--duration {e}"),
+        })?;
+    }
+    if let Some(value) = found.text("--max-events-bytes")? {
+        opts.max_events_bytes = parse_decimal_u64(value)?;
+        if opts.max_events_bytes > i64::MAX as u64 {
+            return Err(refuse("--max-events-bytes too large"));
         }
     }
-    if opts
-        .observe_after_ms
-        .is_some_and(|ms| ms > opts.duration_s.saturating_mul(1000))
-    {
-        return Err(CliError {
-            message: "--observe-after-ms exceeds --duration".to_string(),
-        });
+    let Some(output) = found.text("--output")? else {
+        return Err(misuse("missing --output"));
+    };
+    opts.output = output.to_string();
+    if let Some(value) = found.text("--capability")? {
+        opts.capabilities = value.to_string();
     }
-    if opts.output.is_empty() {
-        return Err(CliError {
-            message: "missing --output".to_string(),
-        });
-    }
-    // A malformed capability list is a usage error (exit 2), like
-    // doctor: admission refusals (exit 3) are reserved for wellformed
-    // lists the world cannot satisfy.
+    // A malformed list is a usage error (exit 2), like doctor: exit 3 is for
+    // wellformed lists that this machine cannot satisfy.
     let ask = parse_requested_caps(&opts.capabilities);
     if !ask.ok {
-        return Err(CliError {
-            message: invalid_capability_message(&ask.err),
-        });
+        return Err(refuse(&invalid_capability_message(&ask.err)));
     }
-    check_device_selection(&ask.caps, opts.has_device).map_err(|e| CliError {
-        message: e.to_string(),
-    })?;
+    opts.strict = found.has("--strict");
     Ok(opts)
 }
 
-/// Report one usage failure; return EXIT_INVALID.
-fn record_misused(detail: &str) -> i64 {
-    let line = format!("memveil record: {}\n", sanitize_diagnostic(detail));
-    match write_stderr(&line) {
-        Ok(()) => EXIT_INVALID,
-        Err(_) => EXIT_INTERNAL,
+fn refuse(message: &str) -> Misuse {
+    let message = message.to_string();
+    CliError { message }.into()
+}
+
+/// Parse record arguments without the leading verb.
+pub(crate) fn parse_record_args(args: &[OsString]) -> Result<RecordOptions, Misuse> {
+    let found = options::parse(&VERB, args)?;
+    let mut opts = recording(&found)?;
+    if let Some(value) = found.text("--observe-after-ms")? {
+        let ms = parse_decimal_u64(value)?;
+        if ms > crate::model::workload::MAX_FOLLOW_UP_NS / 1_000_000 {
+            return Err(refuse(
+                "--observe-after-ms requires one number from 1 to 300000",
+            ));
+        }
+        if ms > opts.duration_s.saturating_mul(1000) {
+            return Err(refuse("--observe-after-ms exceeds --duration"));
+        }
+        opts.observe_after_ms = Some(ms);
     }
+    if let Some(value) = found.text("--device")? {
+        if value.chars().count() > 256 {
+            return Err(refuse("--device must be 1..256 characters"));
+        }
+        opts.device = value.to_string();
+        opts.has_device = true;
+    }
+    let ask = parse_requested_caps(&opts.capabilities);
+    check_device_selection(&ask.caps, opts.has_device).map_err(|e| refuse(&e.to_string()))?;
+    Ok(opts)
 }
 
 /// One stdout summary line for a run that reached an end reason.
@@ -361,33 +281,23 @@ pub fn run_record_with(root: &str, opts: RecordOptions) -> i64 {
 /// Run the record verb; return the process exit code.
 ///
 /// `args` excludes the program name and the record word.
-pub fn run_record(args: &[String]) -> i64 {
-    if args.iter().any(|a| a == "--help" || a == "-h") {
-        match write_stdout(&record_usage()) {
-            Ok(()) => return EXIT_OK,
-            Err(_) => {
-                let _ = write_stderr("memveil record: cannot write stdout\n");
-                return EXIT_ERROR;
-            }
-        }
+pub(crate) fn run_record(args: &[OsString]) -> i64 {
+    match options::read(&VERB, args, parse_record_args) {
+        Ok(opts) => run_record_with("", opts),
+        Err(code) => code,
     }
-    let opts = match parse_record_args(args) {
-        Ok(opts) => opts,
-        Err(e) => return record_misused(&e.message),
-    };
-    run_record_with("", opts)
 }
 
 #[cfg(test)]
 mod tests {
 
-    use super::{parse_record_args, record_done_line, record_usage};
+    use super::{VERB, parse_record_args, record_done_line};
 
-    fn args(words: &[&str]) -> Vec<String> {
-        words.iter().map(|w| w.to_string()).collect()
+    fn args(words: &[&str]) -> Vec<std::ffi::OsString> {
+        words.iter().map(std::ffi::OsString::from).collect()
     }
 
-    fn base(extra: &[&str]) -> Vec<String> {
+    fn base(extra: &[&str]) -> Vec<std::ffi::OsString> {
         let mut words = vec!["--output", "out"];
         words.extend(extra.iter());
         args(&words)
@@ -520,9 +430,9 @@ mod tests {
         let err = parse_record_args(&args(&["--output="])).expect_err("empty eq rejects");
         assert_eq!(err.message, "--output needs a value");
         let err = parse_record_args(&base(&["--strict=x"])).expect_err("bool eq rejects");
-        assert_eq!(err.message, "unknown option: --strict=x");
+        assert_eq!(err.message, "--strict takes no value");
         let err = parse_record_args(&base(&["--bogus=x"])).expect_err("unknown eq rejects");
-        assert_eq!(err.message, "unknown option: --bogus=x");
+        assert_eq!(err.message, "unknown option: --bogus");
     }
 
     #[test]
@@ -578,7 +488,7 @@ mod tests {
             "attempt-trace",
         ]))
         .expect_err("repeated flag rejects");
-        assert_eq!(err.message, "duplicate --capability flag");
+        assert_eq!(err.message, "--capability can be given only once");
     }
 
     #[test]
@@ -643,7 +553,7 @@ mod tests {
 
     #[test]
     fn record_usage_shape() {
-        let text = record_usage();
+        let text = VERB.help();
         assert!(text.starts_with("usage: memveil record --output DIR\n"));
         assert!(!text.contains("discover"));
         assert!(text.contains("--device NAME"));

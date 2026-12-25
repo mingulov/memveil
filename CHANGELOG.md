@@ -34,6 +34,12 @@ Text of a recording:
 - One function names the characters that no output may show as they are, for text,
   markdown, JSON and stderr. A test puts each into each text field of six recordings.
 
+Command line:
+
+- One parser (`src/cli/options.rs`) reads the options of all verbs from a table for each
+  verb; the help lists them from the same table. Eight parsers went. `tests/options.rs`
+  tries the same mistakes on every verb.
+
 Recording:
 
 - The check for tracefs uses the rights that the program has, not those of the

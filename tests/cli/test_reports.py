@@ -216,8 +216,9 @@ def test_errors_are_added_to_a_log(tmp_path):
         done = subprocess.run([PROGRAM, "report"], stderr=sink,
                               stdout=subprocess.DEVNULL, timeout=120)
     assert done.returncode == 2
-    first, *_, last = log.read_text().splitlines()
-    assert first == "earlier" and last.startswith("memveil report:")
+    first, why, hint = log.read_text().splitlines()
+    assert first == "earlier" and why.startswith("memveil report:")
+    assert hint == "try 'memveil report --help'"
 
 
 def test_the_program_needs_no_bpf_library():

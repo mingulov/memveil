@@ -249,6 +249,6 @@ These usage errors exit 2. The first three also list the valid ids:
 | `unknown capability: NAME` | A name outside the catalog |
 | `bad capability list` | An empty item in the list |
 | `duplicate capability: NAME` | A name given twice |
-| `--capability needs a value` | An explicitly empty list |
+| `--capability needs a value` | No list, or an empty one |
 | `--device must be 1..256 characters` | An overlong device filter |
 | `device selects alongside ordinary channels only` | A device filter without an ordinary channel |

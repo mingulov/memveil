@@ -23,8 +23,16 @@ Not released yet.
   `doctor --format json`. In both, integers are strings and keys are snake_case.
   Their schemas allow fields that they do not name.
 - No control character of a recording, and no mark that turns text around, reaches the
-  terminal: the text outputs show U+FFFD in their place, the JSON outputs `\uXXXX`.
-  Before, U+0080 to U+009F and the marks for text direction went through.
+  terminal: the text outputs show U+FFFD in their place, the JSON outputs an
+  escape such as `\u202e`. Before, U+0080 to U+009F and the marks for text direction
+  went through.
+- **All verbs read their options in one way.** `--name value` and `--name=value` work for
+  each, `--` ends the options, and `-h` or `--help` anywhere before it prints the help. An
+  unknown option, a missing value, a value for an option that takes none, and an option
+  given twice are refused with status 2, one message and a pointer to the help. Before,
+  the last of two won, and `report` or `doctor` with a word that is not UTF-8 could end
+  with status 1 and no message. Only `top --compare-at` can be repeated. The path of a
+  recording can have any bytes; a new `--output` must be UTF-8.
 
 For scripts that read the output of 0.6.1:
 
