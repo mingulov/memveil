@@ -560,22 +560,17 @@ fn spare_recorder() {
     }
 }
 
-/// Refuse what this place cannot hold before anything is loaded.
-fn check_room(
-    reader: &EvidenceReader,
-    caps: &[String],
-    output: &str,
-    live: bool,
-) -> Option<RunResult> {
-    if live && let Err(no) = super::place::check_output(output) {
-        return Some(RunResult::refused(EXIT_REFUSAL, no));
-    }
-    let memory = check_memcg(reader, memory_needed(caps, mapping_room(reader)));
+/// Judge a request before anything is loaded: what this machine can record, and
+/// what the memory limit leaves room for. `doctor` asks the same.
+pub(crate) fn admit(asked: &CapsOut, evidence: &Evidence) -> Result<Admitted, Refusal> {
+    let request = judge_request(&asked.caps, asked.every, evidence)?;
+    let reader = evidence.reader;
+    let memory = check_memcg(reader, memory_needed(&request.caps, mapping_room(reader)));
     if memory.state == "fail" {
-        let no = Refusal::new(memory.reason, memory.code, remedy_for(memory.code));
-        return Some(RunResult::refused(EXIT_REFUSAL, no));
+        let fix = remedy_for(memory.code);
+        return Err(Refusal::new(memory.reason, memory.code, fix));
     }
-    None
+    Ok(request)
 }
 
 /// Admit configured recording and run its bounded capture.
@@ -617,14 +612,18 @@ pub fn run_collector_with<W: WriterSource>(
     let env = detect_environment(&reader);
     let timens = check_timens();
     let evidence = Evidence::new(&reader, &env, &timens);
-    let request = match judge_request(&precheck.caps, precheck.every, &evidence) {
+    let request = match admit(&precheck, &evidence) {
         Ok(request) => request,
         Err(no) => {
             return RunResult::refused(EXIT_REFUSAL, no);
         }
     };
-    if let Some(refusal) = check_room(&reader, &request.caps, &opts.output, root.is_empty()) {
-        return refusal;
+    // The files of the kernel need no memory while recording.
+    drop(evidence);
+    if root.is_empty()
+        && let Err(no) = super::place::check_output(&opts.output)
+    {
+        return RunResult::refused(EXIT_REFUSAL, no);
     }
     writer.gaps(&request.gaps());
     let format = attempt_format(&reader, &request);

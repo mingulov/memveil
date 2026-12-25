@@ -124,7 +124,11 @@ pub fn check_privilege(reader: &EvidenceReader) -> PreCheck {
             }
         };
         if !is_init_uidmap(&umap) {
-            return unknown("non-init user namespace: CapEff is namespaced".to_string());
+            // Rights in a namespace load nothing.
+            return PreCheck {
+                code: "no-bpf-privilege",
+                ..unknown("non-init user namespace: CapEff is namespaced".to_string())
+            };
         }
     }
     let text = match read_evidence(reader, P_STATUS, STATUS_CAP) {

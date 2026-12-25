@@ -15,6 +15,7 @@ use super::reader::{
     exists_f_ok, file_state, read_evidence,
 };
 use super::tracefs::{TracefsProbe, probe_tracefs};
+use std::cell::Cell;
 
 /// available_filter_functions read cap: 8 MiB.
 pub const MAX_FILTER_FUNCS_BYTES: usize = 8_388_608;
@@ -412,17 +413,24 @@ fn config_has_line(text: &str, line: &str) -> bool {
     text.split('\n').any(|candidate| candidate == line)
 }
 
-/// Admit capabilities through the shared kernel checks.
-///
-/// Lockdown, tracing support, tracefs, and (for the BTF
-/// channels) BTF presence decide in that order; the
-/// first match wins and the facts always fill in for
-/// doctor. Unhealthy BTF bytes are recorded, never
-/// refused here: the live path reports them.
-pub fn kernel_gate(reader: &EvidenceReader, release: &str, caps: &[String]) -> GateVerdict {
-    let mut out = GateVerdict::new();
-    out.lockdown = read_lockdown(reader, release);
-    out.tracefs = probe_tracefs(reader);
+/// What the shared kernel checks read, once for every request.
+pub(crate) struct GateFacts {
+    pub btf: BtfFacts,
+    pub lockdown: LockdownState,
+    /// Healthy type data, for the first caller to take.
+    pub types: Cell<Option<Vec<u8>>>,
+    tracefs: TracefsProbe,
+    config: String,
+    btf_state: i32,
+    btf_too_big: bool,
+    btf_read_ok: bool,
+    btf_error: String,
+    has_notes: bool,
+}
+
+/// Read them. Unhealthy BTF bytes are recorded, never refused here: the live
+/// path reports them.
+pub(crate) fn read_gate(reader: &EvidenceReader, release: &str) -> GateFacts {
     let cfg = read_live_config_text(reader, release);
     let mut cfg_text = String::new();
     if cfg.state == "text" {
@@ -442,6 +450,7 @@ pub fn kernel_gate(reader: &EvidenceReader, release: &str, caps: &[String]) -> G
         }
     }
     let btf_st = file_state(reader, "/sys/kernel/btf/vmlinux");
+    let mut types = None;
     let mut btf_too_big = false;
     let mut btf_read_ok = false;
     let mut btf_err = String::new();
@@ -449,11 +458,13 @@ pub fn kernel_gate(reader: &EvidenceReader, release: &str, caps: &[String]) -> G
         match read_evidence(reader, KERNEL_BTF, MAX_KERNEL_BTF_BYTES) {
             Ok(btf_bytes) => {
                 facts.bytes = btf_bytes.len() as i64;
-                let health = check_btf_health(&known_btf(btf_bytes));
+                let btf_bytes = known_btf(btf_bytes);
+                let health = check_btf_health(&btf_bytes);
                 facts.has_bytes = true;
                 btf_read_ok = true;
                 if health.ok {
                     facts.state = "present".to_string();
+                    types = Some(btf_bytes);
                 } else {
                     facts.state = "malformed".to_string();
                 }
@@ -476,7 +487,31 @@ pub fn kernel_gate(reader: &EvidenceReader, release: &str, caps: &[String]) -> G
     } else if !btf_read_ok {
         facts.state = "unreadable".to_string();
     }
-    out.btf = facts;
+    GateFacts {
+        btf: facts,
+        lockdown: read_lockdown(reader, release),
+        types: Cell::new(types),
+        tracefs: probe_tracefs(reader),
+        config: cfg_text,
+        btf_state: btf_st,
+        btf_too_big,
+        btf_read_ok,
+        btf_error: btf_err,
+        has_notes: exists_f_ok(reader, "/sys/kernel/notes"),
+    }
+}
+
+/// Admit capabilities through the shared kernel checks.
+///
+/// Lockdown, tracing support, tracefs, and (for the BTF
+/// channels) BTF presence decide in that order; the
+/// first match wins.
+pub(crate) fn judge_gate(facts: &GateFacts, caps: &[String]) -> GateVerdict {
+    let mut out = GateVerdict::new();
+    out.lockdown = facts.lockdown.clone();
+    out.tracefs = facts.tracefs.clone();
+    out.btf = facts.btf.clone();
+    let (cfg_text, btf_st) = (&facts.config, facts.btf_state);
     let mut want_btf = false;
     for cap in caps {
         if cap == "mapping-lifecycle" || cap == "copy-actual" {
@@ -513,14 +548,14 @@ pub fn kernel_gate(reader: &EvidenceReader, release: &str, caps: &[String]) -> G
             "kernel lockdown is confidentiality ({lsrc}): tracefs is hidden and bpf_probe_read_kernel is denied"
         );
         refused = true;
-    } else if want_tracing && config_has_line(&cfg_text, "# CONFIG_FTRACE is not set") {
+    } else if want_tracing && config_has_line(cfg_text, "# CONFIG_FTRACE is not set") {
         code = "no-bpf-tracing";
         reason =
             "kernel has no BPF tracing support (config has # CONFIG_FTRACE is not set)".to_string();
         refused = true;
     } else if want_tracing
-        && config_has_line(&cfg_text, "CONFIG_FTRACE=y")
-        && !config_has_line(&cfg_text, "CONFIG_BPF_EVENTS=y")
+        && config_has_line(cfg_text, "CONFIG_FTRACE=y")
+        && !config_has_line(cfg_text, "CONFIG_BPF_EVENTS=y")
     {
         code = "no-bpf-tracing";
         reason = "kernel has no BPF tracing support (config has CONFIG_FTRACE=y without CONFIG_BPF_EVENTS=y)"
@@ -570,10 +605,7 @@ pub fn kernel_gate(reader: &EvidenceReader, release: &str, caps: &[String]) -> G
         reason = "BTF denied (privilege)".to_string();
         unknown = true;
         refused = true;
-    } else if want_btf
-        && btf_st == EVIDENCE_ABSENT
-        && out.btf.config_btf == "n"
-        && exists_f_ok(reader, "/sys/kernel/notes")
+    } else if want_btf && btf_st == EVIDENCE_ABSENT && out.btf.config_btf == "n" && facts.has_notes
     {
         code = "btf-absent-config";
         reason = "no BTF visible: the kernel was built without it, or this /sys is not the one of the host".to_string();
@@ -589,15 +621,15 @@ pub fn kernel_gate(reader: &EvidenceReader, release: &str, caps: &[String]) -> G
         reason = "no BTF visible: the kernel was built without it, or this /sys is not the one of the host"
             .to_string();
         refused = true;
-    } else if want_btf && btf_too_big {
+    } else if want_btf && facts.btf_too_big {
         let cap = MAX_KERNEL_BTF_BYTES;
         code = "btf-too-large";
         reason = format!("BTF too large (over {cap} bytes)");
         unknown = true;
         refused = true;
-    } else if want_btf && !btf_read_ok {
+    } else if want_btf && !facts.btf_read_ok {
         code = "btf-unreadable";
-        reason = format!("BTF unreadable: {btf_err}");
+        reason = format!("BTF unreadable: {}", facts.btf_error);
         unknown = true;
         refused = true;
     }
@@ -615,11 +647,15 @@ pub fn kernel_gate(reader: &EvidenceReader, release: &str, caps: &[String]) -> G
 #[cfg(test)]
 mod tests {
     use super::{
-        GateVerdict, LockdownState, filter_line, kernel_gate, read_ftrace_enabled,
-        read_ftrace_text, read_lockdown, remedy_for,
+        GateVerdict, LockdownState, filter_line, judge_gate, read_ftrace_enabled, read_ftrace_text,
+        read_gate, read_lockdown, remedy_for,
     };
-    use crate::platform::reader::open_evidence_reader;
+    use crate::platform::reader::{EvidenceReader, open_evidence_reader};
     use crate::platform::test_support::{TestDir, gate_fixture};
+
+    fn kernel_gate(reader: &EvidenceReader, release: &str, caps: &[String]) -> GateVerdict {
+        judge_gate(&read_gate(reader, release), caps)
+    }
 
     fn lockdown_of(name: &str) -> LockdownState {
         let r = open_evidence_reader(&gate_fixture(name)).expect("fixture opens");

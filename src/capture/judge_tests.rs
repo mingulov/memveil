@@ -303,6 +303,10 @@ impl Kernel {
 
 /// A kernel that has everything, with the other files of a gate fixture.
 pub(crate) fn kernel_like(name: &str) -> TestDir {
+    kernel_of(name, &Types::full())
+}
+
+fn kernel_of(name: &str, types: &Types) -> TestDir {
     fn copy(kernel: &Kernel, root: &std::path::Path, dir: &std::path::Path) {
         for entry in std::fs::read_dir(dir).expect("fixture") {
             let path = entry.expect("entry").path();
@@ -318,7 +322,7 @@ pub(crate) fn kernel_like(name: &str) -> TestDir {
             }
         }
     }
-    let kernel = Kernel::new(&Types::full());
+    let kernel = Kernel::new(types);
     let root = gate_fixture(name);
     copy(&kernel, root.as_ref(), root.as_ref());
     kernel.dir
@@ -1263,4 +1267,24 @@ fn the_loaders_attach_where_the_judge_found_the_hooks() {
     assert_eq!(dma.parts, [(&DMA.parts[0], site("part"))]);
     assert_eq!(dma.missing, [(&DMA.parts[1], "why".to_string())]);
     assert_eq!(dma.preflighted_offsets, Some([4; DMA_OFFSETS]));
+}
+
+/// Some of these files take the kernel a second, so nothing reads them twice.
+#[test]
+fn the_large_files_of_the_kernel_are_read_once() {
+    let kernel = Kernel::new(&Types::full().without("swiotlb_bounce"));
+    let reader = open_evidence_reader(kernel.dir.as_str()).expect("tree opens");
+    let env = detect_environment(&reader);
+    let clock = clock(true, false);
+    let evidence = Evidence::new(&reader, &env, &clock);
+    let judged = || -> Vec<Verdict> {
+        let sources = SOURCES.iter();
+        sources.map(|source| judge_new(source, &evidence)).collect()
+    };
+    let before = judged();
+    assert!(before.iter().any(Result::is_ok) && before.iter().any(Result::is_err));
+    for file in [VMLINUX, FILTER, "proc/kallsyms"] {
+        kernel.remove(file);
+    }
+    assert_eq!(judged(), before);
 }
