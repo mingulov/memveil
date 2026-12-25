@@ -101,6 +101,7 @@ fn make_dma_fixture(path: &Path, uses: &[(u64, u16)], counter_overrides: &[(usiz
         queue_index: 0,
         num_or_nents: num,
         result: 0,
+        thread: 0,
     };
     let operation = |kind, token, size, dir, (entry, exit), result| Dma {
         kind,
@@ -115,6 +116,7 @@ fn make_dma_fixture(path: &Path, uses: &[(u64, u16)], counter_overrides: &[(usiz
         queue_index: 0,
         num_or_nents: 0,
         result,
+        thread: 0,
     };
     let mut rows = vec![
         queue(MV_DMA_QUEUE_CREATE, 1, 20, 128),
@@ -340,6 +342,7 @@ fn page_maps_and_allocations_record_without_queues_and_lists() {
             queue_index: 0,
             num_or_nents: details,
             result: 0,
+            thread: 0,
         };
         let mut rows = vec![
             op(MV_DMA_OP_MAP, 1, 1, 20, 0),
@@ -460,6 +463,11 @@ fn the_dma_fixture_is_what_the_recorder_writes() {
     let checked = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/fixtures")
         .join(name);
+    if std::env::var_os("MEMVEIL_WRITE_SYNTHETIC_ORDINARY_FIXTURES").is_some() {
+        for file in ["events.ndjson", "session.json"] {
+            fs::copy(generated.join(file), checked.join(file)).unwrap();
+        }
+    }
     let (stored, _) = sealed(&checked);
     assert_eq!(stored.session_id, session.session_id);
     let fresh_events = fs::read_to_string(generated.join("events.ndjson")).unwrap();

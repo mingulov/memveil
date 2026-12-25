@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Attempt payload decode and normalization.
 //!
-//! Decodes the 98-byte product payloads produced by the swiotlb
+//! Decodes the 102-byte product payloads produced by the swiotlb
 //! attempt probe, assigns stable per-capture device ids, and maps
 //! decoded fields onto normalized attempt records.
 //!
@@ -16,7 +16,7 @@ use crate::platform::hash::bytes_to_hex;
 use crate::platform::reader::is_valid_utf8;
 
 /// Product payload length in bytes.
-pub const PAYLOAD_LEN: usize = 98;
+pub const PAYLOAD_LEN: usize = memveil_ebpf_common::MV_PAYLOAD_LEN;
 /// Maximum distinct devices interned per capture.
 pub const DEVICE_MAX: usize = 4096;
 
@@ -90,6 +90,8 @@ pub struct DecodedAttempt {
     pub force: bool,
     /// Raw device-name bytes.
     pub name: Vec<u8>,
+    /// The thread, to find the call around it; never written.
+    pub thread: u32,
 }
 
 /// One normalized attempt ready for the event writer.
@@ -105,6 +107,8 @@ pub struct NormalizedAttempt {
     pub operation_id: String,
     /// Event timestamp in nanoseconds.
     pub ts_ns: u64,
+    /// The thread, to find the call around it; never written.
+    pub thread: u32,
 }
 
 /// Decode and strictly validate one product payload.
@@ -143,6 +147,7 @@ pub fn decode_payload(raw: &[u8]) -> Result<DecodedAttempt, DecodeError> {
         name_len,
         force: wire.force,
         name: wire.name[..name_len].to_vec(),
+        thread: wire.thread,
     })
 }
 
@@ -307,6 +312,7 @@ pub fn normalize_attempt(
         forced: decoded.force,
         operation_id: format!("op{}", format_u64(decoded.seq)),
         ts_ns: decoded.ktime,
+        thread: decoded.thread,
     })
 }
 
@@ -340,6 +346,7 @@ mod tests {
         for i in 0..64usize {
             out.push(if i < name.len() { name[i] } else { 0 });
         }
+        out.extend_from_slice(&7u32.to_le_bytes());
         out
     }
 
@@ -347,7 +354,7 @@ mod tests {
     fn decode_valid() {
         let raw = make_payload(98, false, 7, b"dev0");
         let got = decode_payload(&raw).expect("decodes");
-        assert_eq!(got.size, 98);
+        assert_eq!((got.size, got.thread), (98, 7));
         assert_eq!(got.seq, 7);
         assert_eq!(got.name_len, 4);
         assert!(!got.force);
@@ -498,7 +505,7 @@ mod tests {
 
     #[test]
     fn payload_constants() {
-        assert_eq!(PAYLOAD_LEN, 98);
+        assert_eq!(PAYLOAD_LEN, 102);
     }
 
     #[test]

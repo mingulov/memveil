@@ -15,6 +15,7 @@ silently evicted, and no refusal corrupts unrelated state.
 | Pending operations | 65,536 | `pending table exhausted`; event unpaired |
 | Resolved operations | 16,384 | oldest history cycles; `resolved-operation history exceeded`, quality partial |
 | Active mappings | 65,536 | `active table exhausted`; event unpaired |
+| Live mappings that the probes of `dma-paths` remember | 32,768 made while recording | the release of a further one is unpaired |
 | Nested copies per operation | 8 | `nesting budget exceeded`; event unpaired |
 | Retired identities | 16,384 tombstones | oldest tombstone cycles; repeat release unpaired |
 | Device identities | 4,096 | `device table exhausted`; event unpaired |

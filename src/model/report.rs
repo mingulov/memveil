@@ -34,6 +34,44 @@ pub struct ReportCap {
     pub reason: String,
 }
 
+/// The functions that drivers map memory with.
+const DMA_MAPS: [&str; 3] = ["dma_map_page_attrs", "dma_map_sg_attrs", "dma_map_phys"];
+
+/// How many recorded calls of each of them bounced, did not, or may have.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct DmaCalls([[u64; 3]; DMA_MAPS.len()]);
+
+impl DmaCalls {
+    /// Count one recorded call by its probe and the path in its direction.
+    pub fn add(&mut self, hook: &str, direction: &str) {
+        let function = hook.strip_prefix("fexit:");
+        if let Some(at) = DMA_MAPS.iter().position(|name| function == Some(name)) {
+            let path = match direction.rsplit('-').next() {
+                Some("bounced") => 0,
+                Some("direct") => 1,
+                _ => 2,
+            };
+            self.0[at][path] += 1;
+        }
+    }
+
+    /// `NAME 2 of 5` for each function that was called; empty without a call.
+    pub fn text(&self) -> String {
+        let known = self.0.iter().any(|[yes, no, _]| yes + no > 0);
+        let row = |(name, [yes, no, unknown]): (&&str, &[u64; 3])| {
+            let all = yes + no + unknown;
+            let low = if *unknown > 0 { "at least " } else { "" };
+            (all > 0).then(|| format!("{name} {low}{yes} of {all}"))
+        };
+        let rows: Vec<String> = DMA_MAPS.iter().zip(&self.0).filter_map(row).collect();
+        match (known, rows.is_empty()) {
+            (_, true) => String::new(),
+            (true, _) => rows.join(", "),
+            _ => "not known without a full record of the bounce attempts".to_string(),
+        }
+    }
+}
+
 /// One deterministic offline analysis result.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Report {
@@ -70,6 +108,8 @@ pub struct Report {
     pub stopped_early: String,
     /// DMA map and allocation results, counted in the kernel.
     pub dma_results: Option<u64>,
+    /// How many of the recorded DMA calls bounced.
+    pub dma_calls: DmaCalls,
     /// Set when the DMA records are a sample.
     pub dma_sample: Option<String>,
     /// Echoed session environment.
@@ -149,6 +189,7 @@ impl Default for Report {
             end_reason: String::new(),
             stopped_early: String::new(),
             dma_results: None,
+            dma_calls: DmaCalls::default(),
             dma_sample: None,
             env: ReportEnv::default(),
             devices: Vec::new(),

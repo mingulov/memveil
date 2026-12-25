@@ -33,10 +33,11 @@ use aya::programs::fexit::FExitLinkId;
 use aya::programs::{FEntry, FExit, ProgramError};
 use aya::{Btf, Ebpf, EbpfLoader};
 use memveil_ebpf_common::{
-    Dma, MV_DMA_FLAG_DIRECT, MV_DMA_FLAG_NUM_SATURATED, MV_DMA_FLAG_SIZE, MV_DMA_OP_ALLOC,
-    MV_DMA_OP_FREE, MV_DMA_OP_MAP, MV_DMA_OP_UNMAP, MV_DMA_QUEUE_CREATE, MV_DMA_QUEUE_RETIRE,
-    MV_DMA_QUEUE_USE, MV_DMA_SIZE_SHIFT, MV_DMA_USE_ADD, MV_DMA_USE_COMPLETE, MV_DMA_USE_KICK,
-    MV_DMA_USE_NOTIFY, MV_SG_ENDED, MV_SG_LONG, MV_SG_WHOLE, decode_dma, mv_dm_offset_usable,
+    Dma, MV_DMA_FLAG_DIRECT, MV_DMA_FLAG_LIST, MV_DMA_FLAG_NUM_SATURATED, MV_DMA_FLAG_SIZE,
+    MV_DMA_OP_ALLOC, MV_DMA_OP_FREE, MV_DMA_OP_MAP, MV_DMA_OP_UNMAP, MV_DMA_QUEUE_CREATE,
+    MV_DMA_QUEUE_RETIRE, MV_DMA_QUEUE_USE, MV_DMA_SIZE_SHIFT, MV_DMA_USE_ADD, MV_DMA_USE_COMPLETE,
+    MV_DMA_USE_KICK, MV_DMA_USE_NOTIFY, MV_SG_ENDED, MV_SG_LONG, MV_SG_WHOLE, decode_dma,
+    mv_dm_offset_usable,
 };
 use std::collections::BTreeSet;
 use std::os::fd::OwnedFd;
@@ -91,7 +92,7 @@ pub const DMA_DRAIN_PER_TICK: usize = 10_000;
 pub const DMA_NATIVE_COUNTERS: usize = 20;
 
 /// Expected live map geometry: (name, type, key, value, max).
-pub const EXPECTED_DM_MAPS: [(&str, u32, u32, u32, u32); 9] = [
+pub const EXPECTED_DM_MAPS: [(&str, u32, u32, u32, u32); 10] = [
     ("mv_dm_tasks", BPF_MAP_TYPE_HASH, 32, 16, 4096),
     ("mv_dm_ops", BPF_MAP_TYPE_HASH, 32, 40, 4096),
     ("mv_dm_control", BPF_MAP_TYPE_ARRAY, 4, 48, 1),
@@ -99,6 +100,7 @@ pub const EXPECTED_DM_MAPS: [(&str, u32, u32, u32, u32); 9] = [
     ("mv_dm_sequence", BPF_MAP_TYPE_PERCPU_ARRAY, 4, 8, 1),
     ("mv_dm_queues", BPF_MAP_TYPE_HASH, 8, 32, 1024),
     ("mv_dm_devs", BPF_MAP_TYPE_HASH, 8, 16, 1024),
+    ("mv_dm_live", BPF_MAP_TYPE_HASH, 24, 16, 32768),
     ("mv_dma", BPF_MAP_TYPE_RINGBUF, 0, 0, 8388608),
     ("mv_dm_offs", BPF_MAP_TYPE_ARRAY, 4, 8, DMA_OFFSETS as u32),
 ];
@@ -284,6 +286,8 @@ pub fn normalize_dma(record: &Dma, ordinal: u64) -> Option<DmaObservation> {
                     0
                 },
                 direct: record.flags & MV_DMA_FLAG_DIRECT != 0,
+                list: record.flags & MV_DMA_FLAG_LIST != 0,
+                thread: record.thread,
                 entry_ns: record.entry_ns,
                 exit_ns: record.exit_ns,
                 result: record.result,
@@ -1375,6 +1379,7 @@ mod tests {
             queue_index: 1,
             num_or_nents: 256,
             result: 0,
+            thread: 0,
         }
     }
 
@@ -1392,6 +1397,7 @@ mod tests {
             queue_index: 0,
             num_or_nents: 0,
             result: 0,
+            thread: 0,
         }
     }
 
@@ -1418,8 +1424,8 @@ mod tests {
                 panic!("{name} has an unchargeable map type {map_type}");
             }
         }
-        assert_eq!(EXPECTED_DM_MAPS.len(), 9);
-        assert_eq!(nonpercpu, 8946032);
+        assert_eq!(EXPECTED_DM_MAPS.len(), 10);
+        assert_eq!(nonpercpu, 10256752);
         assert_eq!(percpu_per_cpu, 8);
     }
 
@@ -1427,7 +1433,7 @@ mod tests {
     fn embedded_object_parses_with_frozen_inventory() {
         // Offline loadable-shape proof (no kernel needed):
         // the embedded object parses, carries the programs of
-        // the table and nine frozen maps, and keeps BTF for
+        // the table and its frozen maps, and keeps BTF for
         // the verifier.
         let bytes = crate::platform::runtime::object::DMA;
         assert!(check_dma_object_geometry(bytes), "dma geometry gates");
@@ -1855,7 +1861,7 @@ mod tests {
             (3, "scatter-list-unreadable"),
         ] {
             let mut record = sample_op();
-            record.flags = why << MV_DMA_SIZE_SHIFT;
+            record.flags = why << MV_DMA_SIZE_SHIFT | MV_DMA_FLAG_LIST;
             record.idem = 0;
             let Some(DmaObservation::Op(op)) = decode_observation(&encode_dma(&record), 0) else {
                 panic!("an operation of unknown size is kept");

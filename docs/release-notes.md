@@ -161,6 +161,17 @@ The names of metrics, such as `bounce_attempts`, did not change.
   The module must be loaded when the recording starts.
   Linux before 6.6 cannot trace the function that makes a queue: there a queue made
   while recording counts as one that was there before.
+- The virtio queues of the network card and the disk are recorded in full. Before,
+  `dma-paths` missed what drivers add as single buffers, as buffers that they mapped
+  themselves, and what they get back with a context.
+- With `attempt-trace` and `dma-paths` in one recording, the report says how many calls
+  of each DMA function bounced. Before, the two were matched by time and size, and most
+  calls of a busy guest stayed unknown.
+- `dma-paths` finds the map of each unmap, so its report has open mappings and how long
+  the others lived. Before, every mapping counted as still open. A mapping made before
+  the recording stays unknown, and so does one of memory that is mapped twice.
+- `doctor` and the recording name the DMA and virtio functions of the running kernel
+  that are not recorded. Before, the names came from a list in the program.
 - When the compiler made a second copy of a traced function, `doctor` and the report
   name it, and the numbers of that source say `at least`. `object-lifetimes` refuses,
   as before.
@@ -283,6 +294,7 @@ holds.
 | Sync attribution as complete although all syncs or unmaps were lost | New report: `partial`, and it names what is missing. To get the records, record again |
 | `loss >=0.00%` in the verdict, although the recorder knew of lost records | New report: for example `loss at least 84.33%`, or `loss not known`. When the recorder could not count its loss, all its numbers say `at least` |
 | `failed_allocations = 0`, and mapping, copy and sync numbers that were too low without a word, when the kernel had skipped probes (Linux 7.0 to 7.4) | New report: `at least` with the number of missing calls, and no value for failed allocations |
+| Use counts of virtio queues of a network card, which were too low (a busy one could look idle) | Record again |
 | `dma-paths` numbers of a sample as if they were all: above 65,536 records only a sample is kept | New report: `at least`, and `sample: 65536 of N records`. The other records count as lost in the verdict |
 
 ### Which recordings still open

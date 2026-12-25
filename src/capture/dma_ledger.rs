@@ -41,7 +41,7 @@ use crate::model::exposure::{
     LENGTH_TOO_LONG, LENGTH_UNREAD, Quality, Uncertainty, example_quality,
 };
 use crate::platform::hooks::DMA;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Queue-create wire kind.
 pub const DM_QUEUE_CREATE: u16 = 1;
@@ -127,7 +127,7 @@ pub const DM_SIZE_UNREAD: &str = LENGTH_UNREAD;
 pub struct OpCompletion {
     /// Capture epoch.
     pub epoch: u64,
-    /// Op token (0 on unmap/free: paired userside).
+    /// Op token; on unmap/free that of the mapping, 0 unknown.
     pub token: u64,
     /// Wire kind: map/unmap/alloc/free.
     pub kind: u16,
@@ -139,6 +139,10 @@ pub struct OpCompletion {
     pub nents: u16,
     /// True for a direct physical-range map or unmap.
     pub direct: bool,
+    /// True for a map or unmap of a scatter list.
+    pub list: bool,
+    /// The thread that called; never written.
+    pub thread: u32,
     /// Entry nanoseconds (0 when the entry is unknown).
     pub entry_ns: u64,
     /// Exit nanoseconds.
@@ -149,6 +153,27 @@ pub struct OpCompletion {
     pub ordinal: u64,
 }
 
+impl OpCompletion {
+    /// True for an unmap or a free.
+    fn releases(&self) -> bool {
+        matches!(self.kind, DM_OP_UNMAP | DM_OP_FREE)
+    }
+
+    /// The probe that saw the call.
+    pub fn hook(&self) -> &'static str {
+        match (self.kind, self.list, self.direct) {
+            (DM_OP_MAP, true, _) => "fexit:dma_map_sg_attrs",
+            (DM_OP_MAP, _, true) => "fexit:dma_map_phys",
+            (DM_OP_MAP, ..) => "fexit:dma_map_page_attrs",
+            (DM_OP_UNMAP, true, _) => "fentry:dma_unmap_sg_attrs",
+            (DM_OP_UNMAP, _, true) => "fentry:dma_unmap_phys",
+            (DM_OP_UNMAP, ..) => "fentry:dma_unmap_page_attrs",
+            (DM_OP_ALLOC, ..) => "fexit:dma_alloc_attrs",
+            _ => "fentry:dma_free_attrs",
+        }
+    }
+}
+
 /// One bounce attempt (existing channel evidence).
 #[derive(Debug, Clone)]
 pub struct BounceAttempt {
@@ -156,10 +181,10 @@ pub struct BounceAttempt {
     pub operation_id: String,
     /// Requested bytes.
     pub requested_bytes: u64,
-    /// Attempt entry nanoseconds.
-    pub entry_ns: u64,
-    /// Attempt exit nanoseconds.
-    pub exit_ns: u64,
+    /// When it was, in nanoseconds.
+    pub at_ns: u64,
+    /// The thread that bounced; never written.
+    pub thread: u32,
 }
 
 /// Operation ledger input: one window of completions.
@@ -192,9 +217,8 @@ pub struct DmaOperation {
     pub operation_id: String,
     /// Wire kind: map/unmap/alloc/free.
     pub kind: u16,
-    /// Mapped nents for op-map, released nents for
-    /// op-unmap, else 0.
-    pub nents: u16,
+    /// The probe that saw the call.
+    pub hook: &'static str,
     /// Mapping token for registry pairing: the own token
     /// for successful maps, the paired mapping's token
     /// for paired releases, else None.
@@ -215,10 +239,6 @@ pub struct ResolvedOperations {
     /// Completions outside the window (or undecodable),
     /// counted, never silent.
     pub dropped_out_of_window: u64,
-    /// True when the join's pair budget exhausted: the
-    /// candidate relation is unproven, so every unlinked
-    /// completion resolved unknown.
-    pub join_truncated: bool,
 }
 
 /// One normalized queue event.
@@ -281,191 +301,56 @@ pub struct ResolvedQueues {
     pub dropped_out_of_window: u64,
 }
 
-/// Maximum timestamp-candidate pairs evaluated per window, counting
-/// forward and reverse scans. Disjoint pairs removed by the time index
-/// need no evaluation. Past this bound the relation is unproven, so
-/// nothing links and all associations are unknown. The index and counts
-/// use linear space; the join never materializes a relation.
-pub const DMA_JOIN_MAX_PAIRS: usize = 1_000_000;
-
-/// One bounded pre-pass join outcome.
-#[derive(Debug, Clone)]
-pub struct JoinOutcome {
-    /// Linked attempt index per completion (all None
-    /// when truncated).
-    pub links: Vec<Option<usize>>,
-    /// True per completion when any attempt window
-    /// overlaps it (any size): unattributed bounce
-    /// evidence, so the completion cannot resolve
-    /// direct. All true when truncated.
-    pub any_overlap: Vec<bool>,
-    /// True when the pair budget exhausted before the
-    /// relation proved.
-    pub truncated: bool,
+/// What the bounces inside one DMA call say.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Bounced {
+    /// There is none.
+    No,
+    /// The call bounced; this is the first one.
+    By(usize),
+    /// A bounce that this call cannot have asked for.
+    Odd,
 }
 
-/// True when two half-open windows overlap.
-fn windows_overlap(a_entry: u64, a_exit: u64, b_entry: u64, b_exit: u64) -> bool {
-    a_entry < b_exit && b_entry < a_exit
-}
-
-struct IndexedWindow {
-    original: usize,
-    entry: u64,
-    max_exit: u64,
-}
-
-/// Start-sorted intervals with a prefix maximum end. A query excludes both
-/// the prefix that ended before it and the suffix not yet started. A long
-/// earlier interval can retain intervening non-overlaps in the candidate
-/// slice; the exact interval predicate still runs on those rows.
-struct WindowIndex(Vec<IndexedWindow>);
-
-impl WindowIndex {
-    fn new(windows: impl Iterator<Item = (u64, u64)>) -> Self {
-        let mut rows: Vec<_> = windows
-            .enumerate()
-            .map(|(original, (entry, max_exit))| IndexedWindow {
-                original,
-                entry,
-                max_exit,
-            })
-            .collect();
-        rows.sort_unstable_by_key(|row| row.entry);
-        let mut max_exit = 0;
-        for row in &mut rows {
-            max_exit = max_exit.max(row.max_exit);
-            row.max_exit = max_exit;
-        }
-        Self(rows)
-    }
-
-    fn candidates(&self, entry: u64, exit: u64) -> &[IndexedWindow] {
-        let past = self.0.partition_point(|row| row.entry < exit);
-        let first = self.0[..past].partition_point(|row| row.max_exit <= entry);
-        &self.0[first..past]
-    }
-}
-
-/// Pre-pass join: the linked attempt index per completion.
+/// The bounces that the thread of each call made while it was in the call.
 ///
-/// A completion links an attempt exactly when sizes agree
-/// and the half-open windows overlap, and the link holds
-/// only as a bidirectional singleton over the FULL
-/// eligible candidate relation: the completion names one
-/// attempt alone AND that attempt names this completion
-/// alone, or no link. Filtering either side before
-/// counting (a reverse-degree pass) mis-links asymmetric
-/// overlaps, so both degrees count over the unfiltered
-/// relation. Directions never join (attempts carry
-/// none). A completion of unknown size never links and
-/// keeps every attempt it overlaps from linking.
-/// Non-singleton candidates stay unlinked with
-/// wire-derived status. At most `max_pairs` pairs are
-/// evaluated; past the budget the outcome truncates
-/// (nothing links, every overlap reads true).
-pub fn link_attempts_bounded(
-    completions: &[OpCompletion],
-    attempts: &[BounceAttempt],
-    max_pairs: usize,
-) -> JoinOutcome {
-    let truncated = || JoinOutcome {
-        links: vec![None; completions.len()],
-        any_overlap: vec![true; completions.len()],
-        truncated: true,
-    };
-    // Pass 1: per-completion equal-size candidate count
-    // (capped at 2 — none, one, or many is all the
-    // singleton needs) plus any-size overlap, over the
-    // full attempt stream with no reverse filtering.
-    let mut counts = vec![0u8; completions.len()];
-    let mut first = vec![None; completions.len()];
-    let mut any_overlap = vec![false; completions.len()];
-    let mut pairs: usize = 0;
-    let attempt_windows = WindowIndex::new(attempts.iter().map(|a| (a.entry_ns, a.exit_ns)));
-    for (i, completion) in completions.iter().enumerate() {
-        for candidate in attempt_windows.candidates(completion.entry_ns, completion.exit_ns) {
-            let j = candidate.original;
-            let attempt = &attempts[j];
-            if pairs >= max_pairs {
-                return truncated();
-            }
-            pairs += 1;
-            if !windows_overlap(
-                completion.entry_ns,
-                completion.exit_ns,
-                attempt.entry_ns,
-                attempt.exit_ns,
-            ) {
-                continue;
-            }
-            any_overlap[i] = true;
-            if completion.size_bytes != Ok(attempt.requested_bytes) {
-                continue;
-            }
-            if counts[i] == 0 {
-                first[i] = Some(j);
-            }
-            counts[i] += 1;
-            if counts[i] == 2 {
-                // Any overlap is already true (both
-                // equal-size matches overlap), so the
-                // count cap loses nothing.
+/// A call that interrupts another one ends first and takes its own. A list
+/// bounces once for each part that needs it, any other call once as a whole.
+pub fn link_attempts(completions: &[OpCompletion], attempts: &[BounceAttempt]) -> Vec<Bounced> {
+    let mut bounces: Vec<usize> = (0..attempts.len()).collect();
+    let place = |j: usize| (attempts[j].thread, attempts[j].at_ns);
+    bounces.sort_by_key(|&j| place(j));
+    let mut taken = vec![false; bounces.len()];
+    let mut calls: Vec<usize> = (0..completions.len())
+        .filter(|&i| !completions[i].releases() && completions[i].entry_ns != 0)
+        .collect();
+    calls.sort_by_key(|&i| completions[i].exit_ns);
+    let mut links = vec![Bounced::No; completions.len()];
+    for i in calls {
+        let call = &completions[i];
+        let start = bounces.partition_point(|&j| place(j) < (call.thread, call.entry_ns));
+        let mut bytes = 0u64;
+        for (&j, taken) in bounces[start..].iter().zip(&mut taken[start..]) {
+            if place(j) > (call.thread, call.exit_ns) {
                 break;
             }
-        }
-    }
-    // Pass 2: each singleton candidate's attempt degree,
-    // over the full completion stream, capped at 2.
-    let mut links = vec![None; completions.len()];
-    if !counts.contains(&1) {
-        return JoinOutcome {
-            links,
-            any_overlap,
-            truncated: false,
-        };
-    }
-    let completion_windows = WindowIndex::new(completions.iter().map(|c| (c.entry_ns, c.exit_ns)));
-    for i in 0..completions.len() {
-        let Some(j) = first[i] else { continue };
-        if counts[i] != 1 {
-            continue;
-        }
-        let attempt = &attempts[j];
-        let mut degree = 0u8;
-        for candidate in completion_windows.candidates(attempt.entry_ns, attempt.exit_ns) {
-            let other = &completions[candidate.original];
-            if pairs >= max_pairs {
-                return truncated();
+            if std::mem::replace(taken, true) {
+                continue;
             }
-            pairs += 1;
-            // An unknown size may be this one: it never joins, and it
-            // leaves no other completion alone with the attempt.
-            if other
-                .size_bytes
-                .map_or(true, |size| size == attempt.requested_bytes)
-                && windows_overlap(
-                    other.entry_ns,
-                    other.exit_ns,
-                    attempt.entry_ns,
-                    attempt.exit_ns,
-                )
-            {
-                degree += 1;
-                if degree == 2 {
-                    break;
-                }
-            }
-        }
-        if degree == 1 {
-            links[i] = Some(j);
+            bytes = bytes.saturating_add(attempts[j].requested_bytes);
+            let fits = match call.size_bytes {
+                Ok(size) if call.list => bytes <= size,
+                Ok(size) => bytes == size,
+                Err(_) => true,
+            };
+            links[i] = match links[i] {
+                _ if !fits => Bounced::Odd,
+                Bounced::No => Bounced::By(j),
+                earlier => earlier,
+            };
         }
     }
-    JoinOutcome {
-        links,
-        any_overlap,
-        truncated: false,
-    }
+    links
 }
 
 /// True inside the half-open capture window.
@@ -525,36 +410,20 @@ fn fact_quality(transport_loss: bool, close_ok: bool) -> Quality {
 /// Resolve one window of outer completions into operations
 /// plus their persisted facts.
 ///
-/// Path rule: a linked completion resolves bounced
-/// only with settled coverage over a complete join
-/// relation (a lost competing completion can leave
-/// a surviving attempt falsely unique, so the link
-/// alone never mints); an unlinked completion
-/// resolves direct only with attempt coverage and
-/// no overlapping attempt of any size — otherwise
-/// unknown. Transport loss voids coverage at the
-/// classifier, so a lossy stream never resolves
-/// direct or bounced. Releases always resolve
-/// unlinked-unknown: no
-/// opaque mapping identity crosses the wire, so no
-/// release inherits or consumes an observed mapping.
-/// Outcome always follows the wire result, never the
-/// path. Join exhaustion degrades fact quality like
-/// transport loss (the relation is unproven).
+/// A call bounced when its thread did so inside it. That is a fact also when
+/// other records are lost. It is direct only when no attempt can be missing.
+/// A release names its mapping only when that is among the records and none
+/// is missing; it never says a path. The outcome always follows the wire
+/// result, never the path.
 pub fn resolve_dma_operations(input: &OpInput) -> ResolvedOperations {
-    let join = link_attempts_bounded(&input.completions, &input.attempts, DMA_JOIN_MAX_PAIRS);
+    let links = link_attempts(&input.completions, &input.attempts);
     let covered = input.attempt_coverage && !input.transport_loss;
-    // A singleton mints a positive association only
-    // over a settled stream and a complete relation:
-    // under a lossy candidate relation a surviving
-    // attempt can look unique against the wrong map.
-    let settled = covered && !join.truncated;
-    let loss = input.transport_loss || join.truncated;
     let mut order: Vec<usize> = (0..input.completions.len()).collect();
     order.sort_by_key(|&i| input.completions[i].ordinal);
     let mut operations = Vec::new();
     let mut facts = Vec::new();
     let mut dropped = 0u64;
+    let mut live = BTreeSet::new();
     for &i in &order {
         let completion = &input.completions[i];
         let Some(op) = op_label(completion.kind) else {
@@ -574,58 +443,27 @@ pub fn resolve_dma_operations(input: &OpInput) -> ResolvedOperations {
             dropped += 1;
             continue;
         }
-        let release = completion.kind == DM_OP_UNMAP || completion.kind == DM_OP_FREE;
-        // Releases never attempt-link: the bounce question
-        // belongs to a mapping the release cannot name.
-        // An unsettled or truncated relation likewise
-        // refuses the link: the attempt and the outer
-        // result persist with unknown association.
-        let linked = if release || !settled {
-            None
-        } else {
-            join.links[i].map(|j| input.attempts[j].operation_id.clone())
+        let release = completion.releases();
+        let linked = match links[i] {
+            Bounced::By(j) => Some(input.attempts[j].operation_id.clone()),
+            _ => None,
         };
-        let (operation_id, path, mapping_token) = if release {
-            (
-                format!("op-dm-{}", completion.ordinal),
-                DM_PATH_UNKNOWN.to_string(),
-                None,
-            )
-        } else if let Some(attempt) = linked.clone() {
-            (attempt, DM_PATH_BOUNCED.to_string(), None)
-        } else if !covered {
-            // No settled attempt stream (the source was
-            // never selected, the stream never settled,
-            // or transport loss voids it): a bounce
-            // could have happened unobserved, so direct
-            // is unproven.
-            (
-                format!("op-dm-{}", completion.ordinal),
-                DM_PATH_UNKNOWN.to_string(),
-                None,
-            )
-        } else if join.any_overlap[i] {
-            // An overlapping attempt of any size is
-            // unattributed bounce evidence (a sub-size
-            // overlap is an unattributed segment); only a
-            // linked singleton resolves bounced and only
-            // a clean window resolves direct.
-            (
-                format!("op-dm-{}", completion.ordinal),
-                DM_PATH_UNKNOWN.to_string(),
-                None,
-            )
-        } else {
-            (
-                format!("op-dm-{}", completion.ordinal),
-                DM_PATH_DIRECT.to_string(),
-                None,
-            )
+        let path = match links[i] {
+            Bounced::By(_) => DM_PATH_BOUNCED,
+            Bounced::No if covered && !release => DM_PATH_DIRECT,
+            _ => DM_PATH_UNKNOWN,
         };
-        let mapping_token = if !release && completion.result == 0 && completion.kind == DM_OP_MAP {
-            Some(completion.token)
-        } else {
-            mapping_token
+        let operation_id = linked
+            .clone()
+            .unwrap_or_else(|| format!("op-dm-{}", completion.ordinal));
+        let token = completion.token;
+        let mapping_token = match completion.kind {
+            DM_OP_MAP if completion.result == 0 => {
+                live.insert(token);
+                Some(token)
+            }
+            DM_OP_UNMAP if !input.transport_loss && live.remove(&token) => Some(token),
+            _ => None,
         };
         let shared = path == DM_PATH_BOUNCED;
         facts.push(ExposureFact {
@@ -649,12 +487,12 @@ pub fn resolve_dma_operations(input: &OpInput) -> ResolvedOperations {
             observed_start: Some(completion.entry_ns),
             observed_end: completion.exit_ns,
             semantics: "result".to_string(),
-            quality: fact_quality(loss, input.close_ok),
+            quality: fact_quality(input.transport_loss, input.close_ok),
         });
         operations.push(DmaOperation {
             operation_id,
             kind: completion.kind,
-            nents: completion.nents,
+            hook: completion.hook(),
             mapping_token,
             attempt: linked,
             ordinal: completion.ordinal,
@@ -664,7 +502,6 @@ pub fn resolve_dma_operations(input: &OpInput) -> ResolvedOperations {
         operations,
         facts,
         dropped_out_of_window: dropped,
-        join_truncated: join.truncated,
     }
 }
 

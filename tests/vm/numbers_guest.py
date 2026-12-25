@@ -76,6 +76,9 @@ QUEUE_CALLS = ("virtqueue_add_sgs", "virtqueue_add_outbuf",
                "virtqueue_kick_prepare", "virtqueue_notify")
 QUEUE_GETS = ("virtqueue_get_buf", "virtqueue_get_buf_ctx")
 QUEUES = TRACE / "events/memveil_queues"
+# The kernel's own events for the calls with one DMA address, since Linux 6.12.
+DMA_EVENTS = [TRACE / "events/dma" / name for name in (
+    "dma_map_page", "dma_map_phys", "dma_unmap_page", "dma_unmap_phys")]
 
 
 def ended(proc, end):
@@ -522,6 +525,21 @@ def queue_events():
     return found
 
 
+def dma_pairs(text):
+    """(maps, unmaps, unmaps of one of these maps) of the kernel's events."""
+    live, seen = {}, [0, 0, 0]
+    for call, dev, address in re.findall(
+            r": dma_(map|unmap)_p\w+: (\S+) .*?dma_addr=(\w+)", text):
+        key = (dev, address)
+        if call == "map":
+            seen[0] += 1
+            live[key] = live.get(key, 0) + 1
+        else:
+            seen[1] += 1
+            seen[2] += live.pop(key, 0) == 1
+    return seen
+
+
 def measure_queues(program, out, end):
     """Send packets and read a disk through real virtio devices.
 
@@ -545,12 +563,16 @@ def measure_queues(program, out, end):
     with open(log, "w") as sink:
         proc = subprocess.Popen(
             [program, "record", "--output", "/tmp/numbers/queues",
-             "--duration", "3", "--capability", "dma-paths"],
+             "--duration", "3", "--capability", "attempt-trace,dma-paths"],
             stdin=subprocess.DEVNULL, stdout=sink, stderr=sink)
         if wait_ready(proc, log, end):
             for name, (trigger, only) in events.items():
                 with open(QUEUES / name / "trigger", "a") as handle:
                     handle.write(trigger + ":clear" + only + "\n")
+            dma = [event for event in DMA_EVENTS if event.exists()]
+            (TRACE / "trace").write_text("")
+            for event in dma:
+                (event / "enable").write_text("1\n")
             with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
                 for _ in range(30):
                     sock.sendto(bytes(1000), ("10.0.2.2", 9))
@@ -564,6 +586,9 @@ def measure_queues(program, out, end):
             # The console calls virtqueue_kick, the other two do not.
             os.write(1, b"queues\n")
         Path(log + ".exit").write_text(ended(proc, end))
+    for event in dma:
+        (event / "enable").write_text("0\n")
+    pairs = dma_pairs((TRACE / "trace").read_text()) if dma else None
     rows = []
     for name in events:
         text = (QUEUES / name / "hist").read_text()
@@ -573,11 +598,13 @@ def measure_queues(program, out, end):
     numbers = {kind: int(re.search(r"/virtio(\d+)/", str(path.resolve()))[1])
                for kind, path in device.items()}
     Path(out, "queues.json").write_text(json.dumps(
-        {"devices": numbers, "calls": rows}))
+        {"devices": numbers, "calls": rows, "dma": pairs}))
     subprocess.run(["ip", "link", "set", card, "down"], check=True,
                    stdin=subprocess.DEVNULL)
     shutil.copy("/tmp/numbers/queues/events.ndjson",
                 os.path.join(out, "queues-events.ndjson"))
+    run([program, "report", "/tmp/numbers/queues"],
+        os.path.join(out, "queues-report.txt"), end)
 
 
 def measure_stop(program, module, out, end, kill):

@@ -19,7 +19,10 @@ counted`, and a queue made while recording counts as one that was there before. 
 does not attach a probe, so it cannot know that. While the recording runs, the
 module cannot be unloaded. In the same way it goes on without scatter-gather maps, or without the
 maps that drivers make through `dma_map_phys` (`direct maps`): the number of DMA
-calls is then `at least`.
+calls is then `at least`. Some functions exist only on newer kernels, such as those
+for buffers that a driver mapped itself. Where the kernel does not have them, nothing is
+missing and nothing is said. A DMA function of the kernel that this program does not know
+is named as `not recorded`.
 
 To learn whether a command moves its data through memory that the host can
 read, [`memveil shared -- COMMAND`](shared.md) is the short way. This section is for the
@@ -76,24 +79,31 @@ before comparing windows.
 ```
 
 - A virtio queue generation can be retained without proved use. Use-hook
-  calls combine observed add, completion, kick, and notify events, not
-  I/O requests, bytes, or causal attribution to a process.
+  calls count each buffer that a driver adds, each one that it gets back, and
+  each kick. A kick by `virtqueue_kick` counts once, with the notification that it may
+  send. A driver that calls the two halves itself (network card, disk) has one for each.
+  They are not I/O requests, bytes, or causal attribution to a process.
   The report shows up to four retained generations by capture-local
   queue number. A queue can have multiple generations. No retained use
   window is not proof of idle; windows without a usable displayed
   generation stay in the global retained counts. The queue numbers are
   display labels, not device IDs or stable identifiers across captures.
 - `dma-paths` distinguishes mapping/allocation outcomes from observed
-  unmap/free calls. Separately, `attempt-trace` counts SWIOTLB attempts;
-  it does not count executed copies or prove successful DMA. Absence of
-  a matching attempt is not proof of the physical DMA path. Missing or
-  lost attempt coverage leaves the association unknown.
+  unmap/free calls. With `attempt-trace` in the same recording, the report says
+  how many calls of each DMA function bounced: `Recorded DMA calls that bounced:
+  dma_map_page_attrs 431 of 431`. A bounce belongs to the call that its thread was in at
+  that time. When records are lost it says `at least`, as a call without a
+  bounce may be one whose bounce was lost. An attempt is not an executed copy and does
+  not prove successful DMA.
+- An unmap is joined to its map by the DMA address, in the kernel; the address is not
+  recorded. The map stays unknown when it was made before the recording, when the
+  same memory was mapped twice at the same time, or when records were lost. Then the
+  report gives no number of open mappings.
 - The size of a scatter/gather operation is the sum of all entries of its
   list, or unknown. It is unknown when the list has more than 2,560
   entries (links between its parts count too), ends before the stated
   count, or cannot be read. The fact then shows `size=unknown` with the
-  reason, the operation joins no attempt by size, and byte totals that
-  would include it are withheld.
+  reason, and byte totals that would include it are withheld.
   Reading a list takes time in the driver's own call. Measured in a VM on a
   busy machine, the median added to one map was 1 to 2 microseconds for a
   single entry, about 12 for 128 entries and about 240 for 2,048, and about half

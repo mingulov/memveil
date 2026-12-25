@@ -22,7 +22,7 @@ use crate::analysis::gaps::{Gaps, dma_results, dma_share, note_recording};
 use crate::capture::correlation::{detail_may_be_lost, rollup_correlation};
 use crate::model::event::Event;
 use crate::model::metric::Metric;
-use crate::model::report::Report;
+use crate::model::report::{DmaCalls, Report};
 use crate::model::session::{Channel, Session, truncate_codepoints};
 
 /// Merged metric-row budget.
@@ -200,6 +200,7 @@ pub struct Analyzer {
     pools: PoolTracker,
     /// DMA calls among the events.
     dma_operations: u64,
+    dma_calls: DmaCalls,
     session: Session,
 }
 
@@ -220,6 +221,7 @@ impl Analyzer {
             mappings,
             pools: PoolTracker::new(),
             dma_operations: 0,
+            dma_calls: DmaCalls::default(),
             session,
         }
     }
@@ -233,6 +235,7 @@ impl Analyzer {
         self.pools.consume(ev);
         if ev.kind == "exposure_fact" && ev.fact.kind == "dma-operation" {
             self.dma_operations += 1;
+            self.dma_calls.add(&ev.source_hook, &ev.fact.direction);
         }
         Ok(())
     }
@@ -427,6 +430,7 @@ impl Analyzer {
         let gaps = Gaps::of(&self.session, loss, self.dma_operations, ended);
         gaps.mark(&mut rep.metrics);
         rep.dma_sample = gaps.dma_sample();
+        rep.dma_calls = self.dma_calls;
         if strict {
             rep.dma_results = dma_results(&self.session);
             note_recording(&self.session, &mut rep);

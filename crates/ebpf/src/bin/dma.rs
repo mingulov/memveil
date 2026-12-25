@@ -33,7 +33,8 @@
 //! Emission bans: NO_ADDRESSES (no pointer, address, or offset crosses the
 //! ring — the ring carries tokens, generations, counts, timestamps, sizes,
 //! and boolean results only), NO_FRAMES (no stack reads at all), NO_TASK_NAMES
-//! (task identity stays a transient map key), NO_DEVICE_NAMES (devices are
+//! (the thread number crosses the ring, so that a bounce finds its call, and
+//! is never written), NO_DEVICE_NAMES (devices are
 //! opaque in-probe tokens that never cross the ring).
 //!
 //! Verifier shape: the hooks are thin stubs over BPF subprograms
@@ -64,7 +65,7 @@ use aya_ebpf::{
 mod common;
 
 use crate::common::{
-    count_cas, count_fetch_add, count_or, func_arg_cnt, slot_load, slot_store,
+    count_cas, count_fetch_add, count_or, func_arg_cnt, mv_thread, slot_load, slot_store,
 };
 use memveil_ebpf_common::{
     mv_ptr_failed, mv_sg_size, SgLayout, MV_DMA_OFF_MAX, MV_DMA_SIZE_SHIFT, MV_SG_UNREAD,
@@ -102,7 +103,9 @@ const MV_DM_OFF_QUEUE: usize = 56;
 const MV_DM_OFF_NUM: usize = 58;
 /// Wire result field offset.
 const MV_DM_OFF_RESULT: usize = 60;
-/// Layout check: the trailing reserved trio ends the record.
+/// Wire thread field offset, 0 on queue kinds.
+const MV_DM_OFF_THREAD: usize = 64;
+/// Layout check: the thread and two reserved fields end the record.
 const _: () = assert!(MV_DM_OFF_RESULT + 4 + 4 + 2 + 2 == MV_DM_LEN);
 
 /// Wire kinds.
@@ -133,6 +136,8 @@ const MV_DM_DIR_NONE: u16 = 3;
 const MV_DM_FLAG_NUM_SATURATED: u16 = 1 << 1;
 /// Wire flags bit: a direct physical-range map or unmap.
 const MV_DM_FLAG_DIRECT: u16 = 1 << 2;
+/// Wire flags bit: a scatter list.
+const MV_DM_FLAG_LIST: u16 = 1 << 5;
 /// In-probe kind bit for direct operations, so a direct frame never pairs
 /// with a page frame. Stripped into the wire flag at emission.
 const MV_DM_KIND_DIRECT: u16 = 1 << 15;
@@ -141,10 +146,20 @@ const MV_DM_KIND_DIRECT: u16 = 1 << 15;
 const MV_DM_KIND_SIZE_SHIFT: u16 = 12;
 /// Mask of the in-probe reason bits.
 const MV_DM_KIND_SIZE: u16 = 3 << MV_DM_KIND_SIZE_SHIFT;
+/// In-probe kind bit for a scatter list, moved into the wire flag.
+const MV_DM_KIND_LIST: u16 = 1 << 14;
 /// Saturated queue num spelling.
 const MV_DM_NUM_SATURATED: u16 = 0xFFFF;
 /// Saturation threshold: nums above this saturate.
 const MV_DM_NUM_SATURATE_ABOVE: u32 = 65534;
+/// A mapping is given back by its DMA address.
+const MV_DM_LIVE_ADDRESS: u64 = 0;
+/// A scatter list is given back by the list.
+const MV_DM_LIVE_LIST: u64 = 1;
+/// An allocation is given back by its address in the kernel.
+const MV_DM_LIVE_ALLOC: u64 = 2;
+/// Most mappings that are live at the same time and made while recording.
+const MV_DM_LIVE_ENTRIES: u32 = 32768;
 /// Queue row states: active, idle, retired, pre-existing.
 const MV_DM_STATE_ACTIVE: u16 = 1;
 /// Idle row state.
@@ -310,6 +325,30 @@ struct DmOp {
     dir: u32,
 }
 
+/// What a driver has mapped or allocated now, by what it gives back at the
+/// end. In-probe only.
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct DmLiveKey {
+    /// Device pointer.
+    dev: u64,
+    /// DMA address, scatter list or allocation, as `what` says.
+    at: u64,
+    /// `MV_DM_LIVE_*`.
+    what: u64,
+}
+
+/// The live mapping of one key.
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct DmLive {
+    /// Its token.
+    token: u64,
+    /// How many mappings share the key: the same memory can be mapped twice.
+    /// Then no release can say which one it ends.
+    shared_by: u64,
+}
+
 /// Queue identity key: the integer pair. Internal map key
 /// only; never enters the wire as a pointer.
 #[repr(C)]
@@ -397,6 +436,10 @@ static MV_DM_QUEUES: HashMap<DmQueueKey, DmQueue> = HashMap::with_max_entries(10
 
 #[map(name = "mv_dm_devs")]
 static MV_DM_DEVS: HashMap<u64, DmDev> = HashMap::with_max_entries(1024, 0);
+
+#[map(name = "mv_dm_live")]
+static MV_DM_LIVE: HashMap<DmLiveKey, DmLive> =
+    HashMap::with_max_entries(MV_DM_LIVE_ENTRIES, 0);
 
 #[map(name = "mv_dma")]
 static MV_DMA: RingBuf = RingBuf::with_byte_size(MV_DM_RING_BYTES, 0);
@@ -943,7 +986,7 @@ fn mv_sg_read(at: u64, bytes: usize) -> (u64, i64) {
 fn mv_sg_op(kind: u16, sg: u64, nents: i32, size: &mut u64) -> u16 {
     *size = 0;
     if mv_observing() == 0 {
-        return kind | (MV_SG_UNREAD << MV_DM_KIND_SIZE_SHIFT);
+        return kind | MV_DM_KIND_LIST | (MV_SG_UNREAD << MV_DM_KIND_SIZE_SHIFT);
     }
     let mut at = SgLayout {
         link: 0,
@@ -954,17 +997,17 @@ fn mv_sg_op(kind: u16, sg: u64, nents: i32, size: &mut u64) -> u16 {
         || mv_member_off(4, &mut at.length) == 0
         || mv_member_off(5, &mut at.entry) == 0
     {
-        return kind | (MV_SG_UNREAD << MV_DM_KIND_SIZE_SHIFT);
+        return kind | MV_DM_KIND_LIST | (MV_SG_UNREAD << MV_DM_KIND_SIZE_SHIFT);
     }
     // The verifier knows `sg` as a typed kernel pointer and refuses the walk's
     // arithmetic on it. The same value read back from the stack is a number.
     let (sg, failed) = mv_sg_read(&sg as *const u64 as u64, 8);
     if failed != 0 {
-        return kind | (MV_SG_UNREAD << MV_DM_KIND_SIZE_SHIFT);
+        return kind | MV_DM_KIND_LIST | (MV_SG_UNREAD << MV_DM_KIND_SIZE_SHIFT);
     }
     let (total, why) = mv_sg_size(sg, nents, &at, mv_sg_read);
     *size = total;
-    kind | (why << MV_DM_KIND_SIZE_SHIFT)
+    kind | MV_DM_KIND_LIST | (why << MV_DM_KIND_SIZE_SHIFT)
 }
 
 /// Shared entry-side pairing frame: hold ACTIVE across admission,
@@ -1235,6 +1278,9 @@ fn mv_submit(emit: *const DmEmit) -> u64 {
     if kind & MV_DM_KIND_DIRECT != 0 {
         flags |= MV_DM_FLAG_DIRECT;
     }
+    if kind & MV_DM_KIND_LIST != 0 {
+        flags |= MV_DM_FLAG_LIST;
+    }
     let why = (kind & MV_DM_KIND_SIZE) >> MV_DM_KIND_SIZE_SHIFT;
     flags |= why << MV_DMA_SIZE_SHIFT;
     let slot = match MV_DM_SEQUENCE.get_ptr_mut(0) {
@@ -1253,7 +1299,11 @@ fn mv_submit(emit: *const DmEmit) -> u64 {
     let mut payload = [0u8; MV_DM_LEN];
     put_u32(&mut payload, MV_DM_OFF_MAGIC, MV_DM_MAGIC);
     put_u16(&mut payload, MV_DM_OFF_VERSION, 1);
-    put_u16(&mut payload, MV_DM_OFF_KIND, kind & !(MV_DM_KIND_DIRECT | MV_DM_KIND_SIZE));
+    let plain = kind & !(MV_DM_KIND_DIRECT | MV_DM_KIND_SIZE | MV_DM_KIND_LIST);
+    put_u16(&mut payload, MV_DM_OFF_KIND, plain);
+    if plain >= MV_DM_OP_MAP {
+        put_u32(&mut payload, MV_DM_OFF_THREAD, mv_thread());
+    }
     put_u16(&mut payload, MV_DM_OFF_FLAGS, flags);
     put_u16(&mut payload, MV_DM_OFF_DIR, unsafe { (*emit).dir });
     put_u64(&mut payload, MV_DM_OFF_SEQ, sequence);
@@ -1598,7 +1648,46 @@ fn mv_exit_create(index: u32, num: u32, vdev_ptr: u64, ret: u64) {
     }
 }
 
-/// Exit-side pairing and emission for maps and allocs: match, submit.
+/// Remember one new mapping, so that its release can name it. When the table is
+/// full the release says that it knows none.
+#[inline(never)]
+fn mv_live_add(dev: u64, what: u64, at: u64, token: u64) {
+    if token == 0 {
+        return;
+    }
+    let key = DmLiveKey { dev, at, what };
+    let live = DmLive {
+        token,
+        shared_by: 1,
+    };
+    if MV_DM_LIVE.insert(&key, &live, BPF_NOEXIST as u64).is_err() {
+        if let Some(live) = MV_DM_LIVE.get_ptr_mut(&key) {
+            unsafe { count_fetch_add(core::ptr::addr_of_mut!((*live).shared_by), 1) };
+            unsafe { (*live).token = 0 };
+        }
+    }
+}
+
+/// Forget one mapping at its release: its token, or 0 when that is not known.
+#[inline(never)]
+fn mv_live_take(dev: u64, what: u64, at: u64) -> u64 {
+    if mv_observing() == 0 {
+        return 0;
+    }
+    let key = DmLiveKey { dev, at, what };
+    let Some(live) = MV_DM_LIVE.get_ptr_mut(&key) else {
+        return 0;
+    };
+    let token = unsafe { (*live).token };
+    let shared_by = unsafe { count_fetch_add(core::ptr::addr_of_mut!((*live).shared_by), u64::MAX) };
+    if shared_by <= 1 {
+        let _ = MV_DM_LIVE.remove(&key);
+    }
+    token
+}
+
+/// Exit-side pairing and emission for maps and allocs: match, submit. The
+/// token of a successful one, else 0.
 ///
 /// A matched exit emits its outer completion on the bound op
 /// token: outer failure is a normal outcome (result -1, no
@@ -1608,15 +1697,15 @@ fn mv_exit_create(index: u32, num: u32, vdev_ptr: u64, ret: u64) {
 /// exit mints a fresh op token and emits with an unknown
 /// entry, so the completion is never silently lost.
 #[inline(never)]
-fn mv_exit_op(kind: u16, size: u64, dir: u16, failed: bool, nents: u16) {
+fn mv_exit_op(kind: u16, size: u64, dir: u16, failed: bool, nents: u16) -> u64 {
     let control = match MV_DM_CONTROL.get_ptr_mut(0) {
         Some(slot) => slot,
-        None => return,
+        None => return 0,
     };
     let epoch = unsafe { (*control).epoch };
     let observe = unsafe { (*control).observe };
     if epoch == 0 || observe == 0 {
-        return;
+        return 0;
     }
     let now = unsafe { bpf_ktime_get_ns() };
     let mut pair = DmExitMatch {
@@ -1644,7 +1733,7 @@ fn mv_exit_op(kind: u16, size: u64, dir: u16, failed: bool, nents: u16) {
         // completion emits instead of vanishing.
         if mv_increment(MV_DM_NEXT_TOKEN, MV_DM_TOKEN_MAX, &mut token) == 0 {
             mv_count(MV_DM_TOKEN_EXHAUSTION);
-            return;
+            return 0;
         }
     }
     let mismatched = pair.mismatch != 0;
@@ -1665,6 +1754,11 @@ fn mv_exit_op(kind: u16, size: u64, dir: u16, failed: bool, nents: u16) {
     mv_submit(&emit);
     if held {
         mv_release();
+    }
+    if emit.result == 0 {
+        token
+    } else {
+        0
     }
 }
 
@@ -1904,7 +1998,7 @@ fn mv_del(vq: u64) {
 /// carry their nents so userspace pairs page and sg releases
 /// to the right mapping kind; page and free releases carry 0.
 #[inline(never)]
-fn mv_release_op(kind: u16, dev: u64, size: u64, dir: u16, nents: u16) {
+fn mv_release_op(kind: u16, dev: u64, size: u64, shape: u32, token: u64) {
     let control = match MV_DM_CONTROL.get_ptr_mut(0) {
         Some(slot) => slot,
         None => return,
@@ -1928,14 +2022,14 @@ fn mv_release_op(kind: u16, dev: u64, size: u64, dir: u16, nents: u16) {
     let emit = DmEmit {
         kind,
         flags: 0,
-        dir,
+        dir: shape as u16,
         queue: 0,
         entry_ns: now,
         exit_ns: now,
-        token: 0,
+        token,
         idem: size,
         vdev: 0,
-        num: nents,
+        num: (shape >> 16) as u16,
         result: 0,
         quarantine: 0,
     };
@@ -2335,6 +2429,7 @@ pub fn mv_dm_map_page_exit(ctx: FExitContext) -> i32 {
         mv_count(MV_DM_IDENTITY_FAILURE);
         return 0;
     }
+    let dev: u64 = ctx.arg(0);
     let size: u64 = ctx.arg(3);
     let dir: u16 = ctx.arg(4);
     let ret: u64 = match ctx.ret() {
@@ -2346,7 +2441,8 @@ pub fn mv_dm_map_page_exit(ctx: FExitContext) -> i32 {
             return 0;
         }
     };
-    mv_exit_op(MV_DM_OP_MAP, size, dir, ret == MV_DM_MAPPING_ERROR, 0);
+    let token = mv_exit_op(MV_DM_OP_MAP, size, dir, ret == MV_DM_MAPPING_ERROR, 0);
+    mv_live_add(dev, MV_DM_LIVE_ADDRESS, ret, token);
     0
 }
 
@@ -2360,7 +2456,8 @@ pub fn mv_dm_unmap_page(ctx: FEntryContext) -> i32 {
     let dev: u64 = ctx.arg(0);
     let size: u64 = ctx.arg(2);
     let dir: u16 = ctx.arg(3);
-    mv_release_op(MV_DM_OP_UNMAP, dev, size, dir, 0);
+    let token = mv_live_take(dev, MV_DM_LIVE_ADDRESS, ctx.arg(1));
+    mv_release_op(MV_DM_OP_UNMAP, dev, size, dir as u32, token);
     0
 }
 
@@ -2461,7 +2558,9 @@ pub fn mv_dm_map_phys_exit(ctx: FExitContext) -> i32 {
     if mv_observing() != 0 {
         mv_count(MV_DM_PHYS_EXITS);
     }
-    mv_exit_op(MV_DM_OP_MAP | MV_DM_KIND_DIRECT, size, dir, ret == MV_DM_MAPPING_ERROR, 0);
+    let kind = MV_DM_OP_MAP | MV_DM_KIND_DIRECT;
+    let token = mv_exit_op(kind, size, dir, ret == MV_DM_MAPPING_ERROR, 0);
+    mv_live_add(dev, MV_DM_LIVE_ADDRESS, ret, token);
     0
 }
 
@@ -2477,7 +2576,8 @@ pub fn mv_dm_unmap_phys(ctx: FEntryContext) -> i32 {
     let size: u64 = ctx.arg(2);
     let dir: u16 = ctx.arg(3);
     if mv_marked(MV_DM_MARK_UNMAP, addr, size, dir) == 0 {
-        mv_release_op(MV_DM_OP_UNMAP | MV_DM_KIND_DIRECT, dev, size, dir, 0);
+        let token = mv_live_take(dev, MV_DM_LIVE_ADDRESS, addr);
+        mv_release_op(MV_DM_OP_UNMAP | MV_DM_KIND_DIRECT, dev, size, dir as u32, token);
     }
     0
 }
@@ -2506,6 +2606,7 @@ pub fn mv_dm_map_sg_exit(ctx: FExitContext) -> i32 {
         mv_count(MV_DM_IDENTITY_FAILURE);
         return 0;
     }
+    let dev: u64 = ctx.arg(0);
     let sg: u64 = ctx.arg(1);
     let nents: i32 = ctx.arg(2);
     let dir: u16 = ctx.arg(3);
@@ -2521,7 +2622,8 @@ pub fn mv_dm_map_sg_exit(ctx: FExitContext) -> i32 {
     let mapped = ret.clamp(0, u16::MAX as i32) as u16;
     let mut size = 0u64;
     let kind = mv_sg_op(MV_DM_OP_MAP, sg, nents, &mut size);
-    mv_exit_op(kind, size, dir, ret <= 0, mapped);
+    let token = mv_exit_op(kind, size, dir, ret <= 0, mapped);
+    mv_live_add(dev, MV_DM_LIVE_LIST, sg, token);
     0
 }
 
@@ -2538,7 +2640,9 @@ pub fn mv_dm_unmap_sg(ctx: FEntryContext) -> i32 {
     let dir: u16 = ctx.arg(3);
     let mut size = 0u64;
     let kind = mv_sg_op(MV_DM_OP_UNMAP, sg, nents, &mut size);
-    mv_release_op(kind, dev, size, dir, nents.clamp(0, u16::MAX as i32) as u16);
+    let shape = (nents.clamp(0, u16::MAX as i32) as u32) << 16 | dir as u32;
+    let token = mv_live_take(dev, MV_DM_LIVE_LIST, sg);
+    mv_release_op(kind, dev, size, shape, token);
     0
 }
 
@@ -2577,7 +2681,8 @@ fn mv_allocated(ctx: &FExitContext, size: u64) -> i32 {
             return 0;
         }
     };
-    mv_exit_op(MV_DM_OP_ALLOC, size, MV_DM_DIR_NONE, ret == 0, 0);
+    let token = mv_exit_op(MV_DM_OP_ALLOC, size, MV_DM_DIR_NONE, ret == 0, 0);
+    mv_live_add(ctx.arg(0), MV_DM_LIVE_ALLOC, ret, token);
     0
 }
 
@@ -2643,7 +2748,8 @@ pub fn mv_dm_free(ctx: FEntryContext) -> i32 {
     }
     let dev: u64 = ctx.arg(0);
     let size: u64 = ctx.arg(1);
-    mv_release_op(MV_DM_OP_FREE, dev, size, MV_DM_DIR_NONE, 0);
+    let token = mv_live_take(dev, MV_DM_LIVE_ALLOC, ctx.arg(2));
+    mv_release_op(MV_DM_OP_FREE, dev, size, MV_DM_DIR_NONE as u32, token);
     0
 }
 
