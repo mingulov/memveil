@@ -162,6 +162,8 @@ pub(crate) fn fingerprint(session: &Session) -> Fingerprint {
         options,
         modules,
         device_types,
+        consoles,
+        crash_dump,
     } = facts.unwrap_or_default();
     Fingerprint {
         platform: Platform {
@@ -183,6 +185,8 @@ pub(crate) fn fingerprint(session: &Session) -> Fingerprint {
             options,
             modules,
             device_types,
+            consoles,
+            crash_dump,
         },
     }
 }
@@ -291,7 +295,7 @@ fn config(
         .all(|s| s.exposure.guest_facts.is_some());
     if !recorded {
         part.gap(
-            "kernel options, modules, device types",
+            "kernel options, modules, device types, consoles, crash dump",
             "guest-facts-not-recorded",
         );
     }
@@ -363,6 +367,27 @@ fn config(
         if a.union(&b).any(|name| name.as_str() == UNKNOWN) {
             part.gap(what, "name-not-plain");
         }
+    }
+    match (&old.consoles, &new.consoles) {
+        (Some(a), Some(b)) => {
+            for name in b.iter().filter(|name| !a.contains(name)) {
+                let text = format!("new console that the host can read: {name}");
+                part.add("console-new", text, vec![("name", name.clone())]);
+            }
+            for name in a.iter().filter(|name| !b.contains(name)) {
+                let text = format!("console not in use this time: {name}");
+                part.add("console-not-in-use", text, vec![("name", name.clone())]);
+            }
+        }
+        _ => part.gap("consoles", "consoles-not-read"),
+    }
+    let (a, b) = (&old.crash_dump, &new.crash_dump);
+    if a.is_empty() || b.is_empty() {
+        part.gap("crash dump", "crash-dump-not-read");
+    } else if a != b {
+        let shown = |state: &str| state.replace('-', " ");
+        let text = format!("crash dump: {} -> {}", shown(a), shown(b));
+        part.add("crash-dump", text, ends(a, b));
     }
     part.verdict()
 }

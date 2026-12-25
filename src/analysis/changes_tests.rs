@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use super::*;
 use crate::model::exposure::{BaselineSample, CoverageSource};
+use crate::model::fingerprint::ARMED;
 use crate::model::session::EvidenceItem;
 use crate::model::sharing::{COMPARED, COMPLETE, INCOMPLETE_REASONS, SharedRange, Sharing};
 use PartChange::{Changed, Same, Unknown};
@@ -309,12 +310,14 @@ fn a_recording_without_the_facts_is_unknown_never_the_same() {
         assert_eq!((found.kernel, found.total), (Same, Same));
     }
     // Read but empty: each says so.
-    let edits: [(&str, Edit); 6] = [
+    let edits: [(&str, Edit); 8] = [
         ("hypervisor-not-recorded", |s| facts(s).hypervisor.clear()),
         ("ram-size-not-recorded", |s| facts(s).ram_class_gib = 0),
         ("kernel-options-not-read", |s| facts(s).options.clear()),
         ("modules-not-read", |s| facts(s).modules.clear()),
         ("device-types-not-read", |s| facts(s).device_types.clear()),
+        ("consoles-not-read", |s| facts(s).consoles = None),
+        ("crash-dump-not-read", |s| facts(s).crash_dump.clear()),
         ("kernel-option-not-known", |s| {
             facts(s).options[2].1 = UNKNOWN.into()
         }),
@@ -331,6 +334,8 @@ fn new_module_and_new_sharer_are_named() {
         let facts = facts(s);
         facts.modules = vec!["ena".into(), "nvme_tcp".into()];
         facts.device_types.push("virtio-net".into());
+        facts.consoles = Some(vec!["hvc0".into()]);
+        facts.crash_dump = ARMED.into();
         facts.options[0].1 = "131072".into();
         set(s, "pool-slots", 71);
         s.exposure.sharing = Some(sharing(&[
@@ -347,6 +352,9 @@ fn new_module_and_new_sharer_are_named() {
             "new module: nvme_tcp",
             "module not loaded this time: sev_guest",
             "new device type: virtio-net",
+            "new console that the host can read: hvc0",
+            "console not in use this time: ttyS0",
+            "crash dump: not armed -> armed",
         ]
     );
     assert_eq!(

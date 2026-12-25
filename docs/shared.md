@@ -26,11 +26,12 @@ line](#without-memory-encryption) instead.
 An example, put together from test data:
 
 ```text
-Memory this guest shares with the host        AMD SEV-SNP, kernel 7.0.0-1021-aws
+Memory this guest shares with the host
+AMD SEV-SNP, kernel 7.0.0-1021-aws
 State at the end of the recording, as the guest kernel sees it.
 
 SHARED AT THE END     261.7 MiB of 3.85 GiB mapped RAM (6.6%)
-  I/O bounce pool     256.0 MiB (8.0 MiB in use at the last reading)
+  I/O bounce pool     256.0 MiB: in use 8.0 MiB, highest seen 19.1 MiB
   DMA pools           1.5 MiB, kernel reserve for device buffers
   kernel image        4.0 MiB
   other               168 KiB, owner not identified
@@ -43,18 +44,25 @@ SHARED DURING THE RECORDING
   could not be undone none seen
   page tables         agree with the recorded calls
 
-GIVEN BACK LATE       1 range, at most 4 KiB, 1.90-2.01 s after the workload ended
+GIVEN BACK LATE       1 range, at most 4 KiB, 1.90-2.01 s after the workload
+                      ended
 COMMAND               ended with exit status 0
 
-DISKS                 2 not encrypted by dm-crypt: the host can read their blocks unless encrypted higher up
+CONSOLE               the kernel's messages go to ttyS0: the host can read them
+DISKS                 2 not encrypted by dm-crypt: the host can read their
+                      blocks unless encrypted higher up
   no dm-crypt         root on nvme0n1p1 (ext4), boot on nvme0n1p15 (vfat)
 DEVICE MEMORY         8 ranges listed, outside RAM and not in the total
 ```
 
+No line is wider than 78 columns, so that a serial console can show it; only paths
+and commands can be longer. A script reads `--format json`, not this text.
+
 | Line | Says | Does not say |
 |---|---|---|
 | `SHARED AT THE END` | Memory that the guest's own page tables show without the encryption mark, when the recording ended. | Who shared it, or whether the host read it. Memory shared only through another mapping can be missing: see [first run](first-run.md#how-much-memory-is-shared-with-the-host). |
-| `I/O bounce pool` | How much of the kernel's copy buffer for devices is shared, used or not, and how much was in use at the last reading. Without a total only the part in use is shown. | |
+| `I/O bounce pool` | How much of the kernel's copy buffer for devices is shared, used or not, how much was in use at the last reading, and the highest use: `highest since start` where the kernel counts it, else `highest seen` in the readings of this recording, about one a second. Without a total only the part in use is shown. | Every short peak between two readings. |
+| `its size` | [Advice](#the-size-of-the-bounce-pool), only when the use of the pool speaks clearly. | |
 | `DMA pools` | Shared memory that the kernel keeps ready for device buffers. | |
 | `kernel image` | The part of the kernel's own image that it shares, such as clock data. | |
 | `other` | The rest of the total, and below it [what these pages are](#what-the-other-pages-are). | Who owns it. |
@@ -65,9 +73,26 @@ DEVICE MEMORY         8 ranges listed, outside RAM and not in the total
 | `page tables` | Whether the recorded calls explain how the page tables changed. If not, memory was shared or returned in a way that was not recorded, and the lines above are withheld. `unknown` with `after the last reading` means that the total misses that change. | |
 | `GIVEN BACK LATE` | Memory shared before the command ended and returned after it. The delay lies between the two times; with several ranges it is the longest one. `at least` and a second line stand there when a call ran just as the command ended: see below. | That the command shared it. Any part of the guest can. |
 | `COMMAND` | How the command ended. This is the only line that is not in the capture. | |
+| `CRASH DUMP` | A kernel for the time after a crash is loaded (`armed`). After a crash it writes the memory of this guest out, in plain text unless the target encrypts. Not armed has no line; JSON says `not-armed`. | Where the dump goes. |
+| `CONSOLE` | The kernel's messages go to a console that the host serves (`ttyS`, `hvc`, `ttyAMA`) or over the network (`netcon`). Only in a virtual machine, and only consoles in use. | What was written there. |
 | `DISKS` | Mounted filesystems and swap, by what dm-crypt does below them. See [disks and other storage](#disks-and-other-storage). | Whether something above encrypts, such as fscrypt or ZFS, and who holds the key. |
 | `NOT DISKS` | Mounted storage that comes from the host, over the network or from a program. The line is missing when there is none. | Whether a network filesystem encrypts, and where a program keeps its data. |
 | `DEVICE MEMORY` | Address ranges of devices that the guest lists. | Whether anybody reads them. `no range with a known label is listed` does not mean that there is no device memory. |
+
+### The size of the bounce pool
+
+All of the pool is shared, used or not. When it is full, a request of a disk or a
+network card fails or waits.
+
+- `more than 80% was in use`: make it larger. The advice is twice the size.
+- `less than 25% was ever in use`: a smaller pool shares less memory. MemVeil says so
+  only when the kernel counted the highest use, the guest has run for more than a day
+  and the pool is larger than 64 MiB. The advice leaves four times that use.
+
+The kernel counts the highest use since the start only where it was built with
+`CONFIG_DEBUG_FS`; some kernels also need `track_hiwater` in the boot option, such as
+`swiotlb=131072,track_hiwater`. The number in the option counts slots of 2 KiB. It is
+advice: a day without a backup or an update does not show their load.
 
 ### What the other pages are
 
@@ -102,11 +127,14 @@ meanwhile. The total does not depend on it.
 An ordinary VM, with test data:
 
 ```text
-Memory this guest shares with the host        ordinary VM, no memory encryption, kernel 7.0.0-1021-aws
+Memory this guest shares with the host
+ordinary VM, no memory encryption, kernel 7.0.0-1021-aws
 
-SHARED WITH THE HOST  all of it: without memory encryption the host can read all memory of this VM
+SHARED WITH THE HOST  all of it: without memory encryption the host can read
+                      all memory of this VM
 
-DISKS                 2 not encrypted by dm-crypt: the host can read their blocks unless encrypted higher up
+DISKS                 2 not encrypted by dm-crypt: the host can read their
+                      blocks unless encrypted higher up
   no dm-crypt         root on nvme0n1p1 (ext4), boot on nvme0n1p15 (vfat)
   dm-crypt            data on dm-0 (xfs)
 DEVICE MEMORY         8 ranges listed, outside RAM
@@ -116,7 +144,9 @@ Real hardware has no host, but a VM can hide its hypervisor, and a recording
 cannot tell the two apart. If no hypervisor is reported, the same line says
 
 ```text
-SHARED WITH THE HOST  unknown: no hypervisor is reported. On real hardware there is no host; a VM can hide its hypervisor, and then the host can read all memory that is not encrypted
+SHARED WITH THE HOST  unknown: no hypervisor is reported. On real hardware
+                      there is no host; a VM can hide its hypervisor, and then
+                      the host can read all memory that is not encrypted
 ```
 
 `shared folder` in `NOT DISKS` is then a filesystem that a host usually serves,
@@ -217,7 +247,8 @@ unknown.
 
 ```text
     called from       snp_msg_alloc, module sev_guest, 8 KiB in 1 range
-    called from       vring_alloc_queue, 12 KiB in 1 range, module unknown: the call stack is longer than what is read
+    called from       vring_alloc_queue, 12 KiB in 1 range, module unknown: the
+                      call stack is longer than what is read
     called from       example_ring_alloc, module example_net, 4 KiB in 1 range
                       the module in this call stack is no longer loaded
 ```

@@ -4,7 +4,7 @@
 
 use super::lifetime_resolver::{LT_DIR_SHARE, LifetimeObservation};
 use super::lifetimes::LifetimesKernel;
-use crate::model::sharing::{NAMED, Sharer, UNKNOWN, plain_function, plain_module};
+use crate::model::sharing::{NAMED, Sharer, UNKNOWN, plain_function, plain_module, pool_growth};
 use memveil_ebpf_common::{MV_LT_STACK_FAILED, MV_LT_STACK_KEY, MV_LT_STACK_NONE};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -110,6 +110,11 @@ pub(crate) fn name_sharer(frames: &[String]) -> Sharer {
                 return out;
             }
         };
+        if module.is_none() && out.function == UNKNOWN && pool_growth(function).is_some() {
+            out.function = function.to_string();
+            out.reason = NAMED.to_string();
+            return out;
+        }
         let layer = |name: &str| SHARED_LAYERS.iter().any(|l| name.starts_with(l));
         if out.function == UNKNOWN && (module.is_some() || !layer(function)) {
             // Prefer the module's own caller of its wrapper.

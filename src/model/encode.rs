@@ -1542,6 +1542,24 @@ fn put_guest_facts(buf: &mut Vec<u8>, facts: &GuestFacts) -> Result<(), EncodeEr
         }
         buf.extend_from_slice(if names.is_empty() { b"null" } else { b"]" });
     }
+    buf.push(b',');
+    put_key(buf, "consoles")?;
+    match &facts.consoles {
+        None => buf.extend_from_slice(b"null"),
+        Some(names) => {
+            buf.push(b'[');
+            for (i, name) in names.iter().enumerate() {
+                if i > 0 {
+                    buf.push(b',');
+                }
+                put_str(buf, name)?;
+            }
+            buf.push(b']');
+        }
+    }
+    buf.push(b',');
+    put_key(buf, "crash_dump")?;
+    put_opt_str(buf, !facts.crash_dump.is_empty(), &facts.crash_dump)?;
     buf.push(b'}');
     Ok(())
 }

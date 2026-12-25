@@ -62,7 +62,8 @@ GUEST_FACTS = {
     'cpu_family': 'AuthenticAMD-25', 'hypervisor': None, 'ram_class_gib': '8',
     'options': {'swiotlb': 'force', 'mem_encrypt': 'not-set', 'iommu': 'pt',
                 'kexec_load_disabled': '0'},
-    'modules': ['planted_mod', 'virtio_net'], 'device_types': None}
+    'modules': ['planted_mod', 'virtio_net'], 'device_types': None,
+    'consoles': [], 'crash_dump': 'armed'}
 
 
 class OracleTests(unittest.TestCase):

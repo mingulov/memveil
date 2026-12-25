@@ -1209,7 +1209,9 @@
         "ram_class_gib",
         "options",
         "modules",
-        "device_types"
+        "device_types",
+        "consoles",
+        "crash_dump"
       ],
       "additionalProperties": false,
       "description": "What the guest is and how it is configured, read once at the end of the recording. Null was not read. No serial number, machine id or address; of the kernel command line only the options listed here. Absent in open checkpoints.",
@@ -1333,6 +1335,31 @@
               "type": "null"
             }
           ]
+        },
+        "consoles": {
+          "anyOf": [
+            {
+              "type": "array",
+              "maxItems": 1024,
+              "uniqueItems": true,
+              "description": "Consoles that get the kernel's messages and that the host serves or carries. Others are not listed.",
+              "items": {
+                "type": "string",
+                "pattern": "^(ttyS|hvc|ttyAMA|netcon|netcon_ext)[0-9]{1,4}$"
+              }
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "crash_dump": {
+          "enum": [
+            "armed",
+            "not-armed",
+            null
+          ],
+          "description": "Whether a kernel is loaded that writes the memory out after a crash."
         }
       }
     },

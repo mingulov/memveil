@@ -6,6 +6,8 @@ const CPUINFO: &str = "processor\t: 0\nvendor_id\t: AuthenticAMD\ncpu family\t: 
 /// 3999 + 780000 + 200000 pages are 3.75 GiB; `Device` is not RAM.
 const ZONEINFO: &str = "Node 0, zone      DMA\n  per-node stats\n      nr_inactive_anon 0\n  pages free     3840\n        spanned  4095\n        present  3999\n        managed  3840\n        protection: (0, 2939, 3843)\n      nr_free_pages 3840\n  pagesets\n    cpu: 0\n              count:    0\nNode 0, zone    DMA32\n        present  780000\nNode 1, zone   Normal\n        present  200000\nNode 1, zone  Movable\n        present  0\nNode 1, zone   Device\n        present  9000000\n";
 const MODULES: &str = "sev_guest 24576 0 - Live 0x0000000000000000\nena 135168 0 - Live 0xffffffffc0a00000 (OE)\nold 1 0 - Unloading 0x0\n";
+/// As the kernel prints them; `E` in the brackets is enabled.
+const CONSOLES: &str = "ttyS0                -W- (EC   p a)    4:64\nhvc0                 -W- (E    p  )  229:0\ntty0                 -WU (E    p  )    4:7\nttyS1                -W- (C    p  )    4:65\n";
 
 struct Guest(TestDir);
 
@@ -26,6 +28,8 @@ impl Guest {
             "root=UUID=secret-1 iommu=pt password=hunter2 swiotlb=65536 swiotlb=force -- mem_encrypt=on\n",
         );
         guest.put("proc/sys/kernel/kexec_load_disabled", "1\n");
+        guest.put("proc/consoles", CONSOLES);
+        guest.put("sys/kernel/kexec_crash_loaded", "1\n");
         guest.put("sys/bus/pci/devices/0000:00:01.0/class", "0x020000\n");
         guest.put("sys/bus/pci/devices/0000:00:02.0/class", "0x020000\n");
         guest.put("sys/bus/virtio/devices/virtio0/device", "0x0002\n");
@@ -92,6 +96,40 @@ fn option_text_that_is_not_documented_becomes_unknown() {
 }
 
 #[test]
+fn only_consoles_in_use_that_a_host_serves_are_kept() {
+    let guest = Guest::new();
+    let list = |text: &str| {
+        guest.put("proc/consoles", text);
+        guest.read().consoles
+    };
+    let names = |names: &[&str]| Some(names.iter().map(|n| n.to_string()).collect());
+    assert_eq!(list(CONSOLES), names(&["hvc0", "ttyS0"]));
+    assert_eq!(list("tty0 -WU (EC p  ) 4:1\n"), names(&[]));
+    assert_eq!(list(""), names(&[]));
+    // Its name only, never where it sends.
+    assert_eq!(list("netcon_ext0 -W- (E  p  )\n"), names(&["netcon_ext0"]));
+    let away = guest.0.path().join("proc/consoles");
+    std::fs::remove_file(away).unwrap();
+    assert_eq!(guest.read().consoles, None);
+}
+
+#[test]
+fn a_crash_dump_is_armed_only_when_the_kernel_says_so() {
+    let guest = Guest::new();
+    let state = |text: &str| {
+        guest.put("sys/kernel/kexec_crash_loaded", text);
+        guest.read().crash_dump
+    };
+    assert_eq!(state("1\n"), ARMED);
+    assert_eq!(state("0\n"), NOT_ARMED);
+    assert_eq!(state("x\n"), "");
+    // The kernel cannot do it.
+    let away = guest.0.path().join("sys/kernel/kexec_crash_loaded");
+    std::fs::remove_file(away).unwrap();
+    assert_eq!(guest.read().crash_dump, NOT_ARMED);
+}
+
+#[test]
 fn an_option_is_found_with_either_dash() {
     let guest = Guest::new();
     guest.put("proc/cmdline", "mem-encrypt=on mem_encrypt=off\n");
@@ -151,7 +189,7 @@ fn what_cannot_be_read_stays_empty() {
     let guest = Guest::new();
     guest.put(
         "meta.txt",
-        "arch=x86_64\nrelease=7.0.0-test\neuid=1000\ndenied=/proc/cpuinfo,/proc/zoneinfo,/proc/modules,/proc/cmdline,/sys/bus/pci/devices\n",
+        "arch=x86_64\nrelease=7.0.0-test\neuid=1000\ndenied=/proc/cpuinfo,/proc/zoneinfo,/proc/modules,/proc/cmdline,/proc/consoles,/sys/kernel/kexec_crash_loaded,/sys/bus/pci/devices\n",
     );
     assert_eq!(guest.read(), GuestFacts::default());
     // One device that does not say what it is.

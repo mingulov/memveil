@@ -1225,7 +1225,7 @@ mod tests {
                 ..Screen::default()
             })
         };
-        let whole = "Saved in './a b'   Details: memveil report --assessment './a b'\n";
+        let whole = "Saved in './a b'\nDetails: memveil report --assessment './a b'\n";
         assert!(last(true, true).ends_with(whole));
         let part = "Details: memveil report --allow-partial --assessment './a b'\n";
         assert!(last(false, false).ends_with(part));
@@ -1326,7 +1326,11 @@ mod tests {
         let sharing = new.exposure.sharing.as_mut().unwrap();
         sharing.ranges[1].sharer.as_mut().unwrap().function = "other".into();
         let (screen, ..) = since(&guest(), &new, true);
-        assert!(text(&screen).contains(note));
+        let words: Vec<_> = text(&screen)
+            .split_whitespace()
+            .map(str::to_string)
+            .collect();
+        assert!(words.join(" ").contains(note));
         let line = json(&screen);
         let limits = &line[line.find("\"limits\":[").expect("limits")..];
         assert!(limits.contains(note), "{line}");

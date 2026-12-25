@@ -94,6 +94,10 @@ pub struct Config {
     pub modules: Vec<String>,
     /// PCI classes and virtio types of the devices present.
     pub device_types: Vec<String>,
+    /// Consoles that the host serves; `None` was not read.
+    pub consoles: Option<Vec<String>>,
+    /// [`ARMED`], [`NOT_ARMED`] or empty.
+    pub crash_dump: String,
 }
 
 /// The part of the fingerprint that a capture holds nowhere else.
@@ -105,6 +109,26 @@ pub struct GuestFacts {
     pub options: Vec<(String, String)>,
     pub modules: Vec<String>,
     pub device_types: Vec<String>,
+    /// Consoles that the host serves; `None` was not read.
+    pub consoles: Option<Vec<String>>,
+    /// [`ARMED`], [`NOT_ARMED`] or empty.
+    pub crash_dump: String,
+}
+
+/// A kernel is loaded that writes the memory out after a crash.
+pub const ARMED: &str = "armed";
+/// No such kernel is loaded.
+pub const NOT_ARMED: &str = "not-armed";
+/// Consoles that a virtual machine gets from its host, and the one over the
+/// network.
+const HOST_CONSOLES: [&str; 5] = ["ttyS", "hvc", "ttyAMA", "netcon_ext", "netcon"];
+
+/// The name of a console that the host can read.
+pub(crate) fn plain_console(name: &str) -> bool {
+    HOST_CONSOLES.iter().any(|kind| {
+        let number = name.strip_prefix(kind);
+        number.is_some_and(|n| (1..=4).contains(&n.len()) && n.bytes().all(|b| b.is_ascii_digit()))
+    })
 }
 
 const FIELD: &str = "exposure.guest_facts";
@@ -170,6 +194,13 @@ impl GuestFacts {
         if !names(&self.modules) || !names(&self.device_types) {
             return Err(bad("invalid list of names"));
         }
+        let consoles = self.consoles.as_deref().unwrap_or_default();
+        if !names(consoles) || !consoles.iter().all(|name| plain_console(name)) {
+            return Err(bad("unknown console"));
+        }
+        if !["", ARMED, NOT_ARMED].contains(&self.crash_dump.as_str()) {
+            return Err(bad("unknown state of the crash dump"));
+        }
         Ok(())
     }
 }
@@ -197,13 +228,21 @@ fn parse_text(scan: &mut Scanner) -> Result<String, ValidationError> {
 
 /// Null is an empty list, and an empty list is refused.
 fn parse_names(scan: &mut Scanner) -> Result<Vec<String>, ValidationError> {
+    match parse_list(scan)? {
+        Some(list) if list.is_empty() => Err(bad("empty value")),
+        list => Ok(list.unwrap_or_default()),
+    }
+}
+
+fn parse_list(scan: &mut Scanner) -> Result<Option<Vec<String>>, ValidationError> {
     let mut out = Vec::new();
     if is_null(scan)? {
-        return Ok(out);
+        return Ok(None);
     }
     scan.begin_array(FIELD)?;
     if array_is_empty(scan, FIELD)? {
-        return Err(bad("empty value"));
+        scan.end_array(FIELD)?;
+        return Ok(Some(out));
     }
     loop {
         scan.skip_ws();
@@ -216,7 +255,7 @@ fn parse_names(scan: &mut Scanner) -> Result<Vec<String>, ValidationError> {
         }
     }
     scan.end_array(FIELD)?;
-    Ok(out)
+    Ok(Some(out))
 }
 
 /// Read an object, `each` reading the value of its key. Refuses repeats.
@@ -279,11 +318,13 @@ pub(crate) fn parse_guest_facts(scan: &mut Scanner) -> Result<GuestFacts, Valida
             }
             "modules" => out.modules = parse_names(scan)?,
             "device_types" => out.device_types = parse_names(scan)?,
+            "consoles" => out.consoles = parse_list(scan)?,
+            "crash_dump" => out.crash_dump = parse_text(scan)?,
             _ => return Err(bad("unknown field")),
         }
         Ok(())
     })?;
-    if fields != 6 {
+    if fields != 8 {
         return Err(bad("missing field"));
     }
     out.validate()?;
@@ -305,6 +346,8 @@ impl GuestFacts {
                 .collect(),
             modules: text(&["ena", "sev_guest"]),
             device_types: text(&["pci-network-0200", "virtio-block"]),
+            consoles: Some(text(&["ttyS0"])),
+            crash_dump: NOT_ARMED.into(),
         }
     }
 }
@@ -318,7 +361,7 @@ mod tests {
         GuestFacts::example().validate().expect("allowed");
         GuestFacts::default().validate().expect("nothing was read");
         type Edit = fn(&mut GuestFacts);
-        let edits: [(&str, Edit); 15] = [
+        let edits: [(&str, Edit); 18] = [
             ("another vendor", |f| f.cpu_family = "SomebodyElse-6".into()),
             ("vendor alone", |f| f.cpu_family = "AuthenticAMD".into()),
             ("family with a zero", |f| {
@@ -343,6 +386,15 @@ mod tests {
             ("unsorted", |f| f.modules.reverse()),
             ("PCI address as a device", |f| {
                 f.device_types[0] = "0000:00:01.0".into()
+            }),
+            ("screen as a console", |f| {
+                f.consoles = Some(vec!["tty0".into()])
+            }),
+            ("console without a number", |f| {
+                f.consoles = Some(vec!["ttyS".into()])
+            }),
+            ("another state of the dump", |f| {
+                f.crash_dump = "maybe".into()
             }),
         ];
         for (what, edit) in edits {
@@ -377,6 +429,15 @@ mod tests {
         }
         let family = format!("\"^({})-(0|[1-9][0-9]{{0,2}})$\"", VENDORS.join("|"));
         assert!(new.contains(&family));
+        let consoles = format!(
+            "\"^({})[0-9]{{1,4}}$\"",
+            "ttyS|hvc|ttyAMA|netcon|netcon_ext"
+        );
+        assert!(new.contains(&consoles));
+        assert!(HOST_CONSOLES.iter().all(|kind| consoles.contains(kind)));
+        for state in [ARMED, NOT_ARMED] {
+            assert!(new.contains(&format!("\"{state}\"")), "{state}");
+        }
         // As `plain_module`, for both lists.
         let name = r#""^(?!0x)(?![0-9A-Fa-f]{8,}$)[A-Za-z0-9_-]+$""#;
         assert_eq!(new.matches(name).count(), 2);
@@ -387,10 +448,14 @@ mod tests {
 
     #[test]
     fn parser_refuses_what_the_encoder_never_writes() {
-        let good = r#"{"cpu_family":null,"hypervisor":"kvm","ram_class_gib":"4","options":null,"modules":["a"],"device_types":null}"#;
+        let good = r#"{"cpu_family":null,"hypervisor":"kvm","ram_class_gib":"4","options":null,"modules":["a"],"device_types":null,"consoles":[],"crash_dump":null}"#;
         let parse = |text: &str| parse_guest_facts(&mut Scanner::new(text.as_bytes()));
         let facts = parse(good).expect("parses");
         assert_eq!((facts.ram_class_gib, facts.modules.len()), (4, 1));
+        // None in use is not the same as not read.
+        assert_eq!(facts.consoles, Some(Vec::new()));
+        let unread = parse(&good.replace("[]", "null")).expect("parses");
+        assert_eq!(unread.consoles, None);
         for (from, to) in [
             (r#""options":null,"#, ""),
             (r#""options":null"#, r#""options":null,"serial":"7""#),
@@ -401,6 +466,9 @@ mod tests {
             (r#""ram_class_gib":"4""#, r#""ram_class_gib":"0""#),
             (r#""ram_class_gib":"4""#, r#""ram_class_gib":4"#),
             (r#"["a"]"#, "[]"),
+            (r#""consoles":[]"#, r#""consoles":["tty0"]"#),
+            (r#""consoles":[],"#, ""),
+            (r#""crash_dump":null"#, r#""crash_dump":"yes""#),
             (r#"["a"]"#, r#"["b","a"]"#),
         ] {
             let bad = good.replace(from, to);

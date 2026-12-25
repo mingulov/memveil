@@ -524,8 +524,15 @@ fn pool(rep: &Report, session: &Session) -> AssessmentRow {
     };
     if let Some(used) = gauge("pool_used_bytes") {
         r.add("in-use-bytes", used.value);
-        if let Some(total) = gauge("pool_capacity_bytes") {
-            r.add("pool-total-bytes", total.value);
+        for (key, name) in [
+            ("pool-total-bytes", "pool_capacity_bytes"),
+            ("most-used-bytes", "pool_most_used_bytes"),
+            // Of all time since the start, where the kernel counts it.
+            ("most-used-since-start-bytes", "pool_hiwater_bytes"),
+        ] {
+            if let Some(found) = gauge(name) {
+                r.add(key, found.value);
+            }
         }
         r.observed("gauge-not-continuous-state-or-copy-activity");
         // The native metric has no exact timestamp. Never substitute

@@ -311,7 +311,8 @@ fn since_shows_the_block_of_the_report() {
         let platform = if tag == "facts" {
             "same\n"
         } else {
-            "unknown  the CPU family is missing from one or both recordings\n"
+            // Broken at 78 columns.
+            "unknown  the CPU family is missing from one or both\n                          recordings\n"
         };
         assert!(
             text.contains(&format!("  platform       {platform}")),

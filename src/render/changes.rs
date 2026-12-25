@@ -5,9 +5,13 @@ use crate::analysis::shared_total::{Machine, counts_shared, machine};
 use crate::model::session::Session;
 use crate::render::{
     escape_text,
-    shared::{Fact, words},
+    shared::{Fact, fold, words},
 };
 
+/// Where the text of a row begins.
+const CHANGE_AT: usize = 26;
+/// In place of all rows.
+const NOT_COMPARED: &str = "  not compared: ";
 /// Most entries of one part in the text.
 const SHOWN: usize = 12;
 const TITLE: &str = "CHANGED SINCE LAST";
@@ -147,9 +151,24 @@ pub(crate) fn block(changes: &Changes, old: &Session, new: &Session) -> String {
     out
 }
 
+/// The block with no line wider than `width`.
+pub(crate) fn folded(block: &str, width: usize) -> String {
+    let mut out = String::new();
+    for line in block.lines() {
+        let at = match line.starts_with(' ') {
+            true if line.ends_with(NOTE) || line.starts_with(NOT_COMPARED) => 2,
+            true => CHANGE_AT,
+            false => 0,
+        };
+        out.push_str(&fold(line, at, width));
+        out.push('\n');
+    }
+    out
+}
+
 /// The block when the two are not compared at all.
 pub(crate) fn no_block(words: &str) -> String {
-    format!("{TITLE}\n  not compared: {}\n", escape_text(words))
+    format!("{TITLE}\n{NOT_COMPARED}{}\n", escape_text(words))
 }
 
 /// The same in the list of facts.

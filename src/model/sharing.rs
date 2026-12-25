@@ -145,6 +145,16 @@ fn plain(name: &str, max: usize, extra: &[u8]) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || extra.contains(&b))
 }
 
+/// Work of the kernel that makes a pool larger, and what it means. It runs for
+/// nobody in particular: what lies above it in the stack is no name.
+pub(crate) fn pool_growth(function: &str) -> Option<&'static str> {
+    match function {
+        "swiotlb_dyn_alloc" => Some("the I/O bounce pool grew"),
+        "atomic_pool_expand" | "atomic_pool_work_fn" => Some("a DMA pool grew"),
+        _ => None,
+    }
+}
+
 /// A kernel function's name, without offset or address.
 pub(crate) fn plain_function(name: &str) -> bool {
     plain(name, MAX_FUNCTION, b"_.") && !name.starts_with(|c: char| c == '.' || c.is_ascii_digit())

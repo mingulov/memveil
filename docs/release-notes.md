@@ -30,6 +30,13 @@ Not released yet.
   free memory, memory of processes, files, or in use by the kernel. Free memory that is
   still shared is a fault that the total alone does not show.
 - `kernel image` counts the pages that are really shared, not the size of the section.
+- `memveil shared` shows the highest use of the I/O bounce pool, and gives
+  [advice about its size](shared.md#the-size-of-the-bounce-pool) when the use speaks clearly.
+- Two new lines of `memveil shared`: `CRASH DUMP` when a crash would write the memory of
+  the guest out, and `CONSOLE` when the host gets the kernel's messages.
+- When the kernel makes a pool larger, `called from` says `the I/O bounce pool grew` or
+  `a DMA pool grew`. Before, it named the kernel's worker, `process_one_work`.
+- No line of `memveil shared` is wider than 78 columns but for paths and commands.
 - `memveil.spdx.json` has an address for each crate (`pkg:cargo/NAME@VERSION`) that
   scanners understand, and names the compiler and the linker of the kernel programs.
 - The running kernel alone decides what can be recorded. `record`, `top` and
