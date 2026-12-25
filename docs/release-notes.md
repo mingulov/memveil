@@ -8,8 +8,9 @@ Not released yet.
 - A user who is not root but has the needed capabilities (`CAP_BPF`,
   `CAP_PERFMON`, `CAP_DAC_READ_SEARCH`, `CAP_SYSLOG`) is no longer refused with
   `tracefs-denied`.
-- **Recordings and JSON reports have one format, `0.7`.** 0.7.x never changes it: every
-  0.7.x reads the recordings of every other 0.7.x. Recordings of 0.6.1 and earlier are
+- **Recordings and JSON reports have one format, `0.7`.** 0.7.x never changes the
+  files of a recording: every 0.7.x reads the recordings of every other 0.7.x. The JSON
+  that a command prints can get new fields. Recordings of 0.6.1 and earlier are
   not read; [format compatibility](format-compatibility.md) has the formats of each
   release. The five [schemas](../schemas/README.md) have an address in `$id` and need
   no other file.

@@ -84,7 +84,7 @@ run on this kernel; drop it from `--capability`:
 | `hook-ambiguous` | the kernel lists the function more than once | drop the source |
 | `signature-mismatch` | the function takes other arguments | drop the source |
 | `signature-width` | an argument of the function has a size the probe cannot read | drop the source |
-| `layout-missing` | a needed field of a kernel structure is absent | drop the source |
+| `layout-missing` | a needed field of a kernel structure is absent, or a tracepoint has another form | drop the source |
 | `layout-kind` | the field has another type | drop the source |
 | `layout-size` | the field has another size | drop the source |
 | `layout-bitfield` | the field is a bit field | drop the source |
