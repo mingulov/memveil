@@ -490,7 +490,7 @@ details live in `permissions.md`; surprises go to
   how the recording stopped, and removes its hooks last. A stop that takes more
   than 5 s is recorded as partial (see
   [measurement windows](measurement-windows.md)). The exit is still 0, and
-  `--strict` returns 4 unless the verdict is complete. When only the lines on
+  `--strict` returns 4 unless each source that you asked for is complete. When only the lines on
   stdout are lost, the exit stays that of the recording; a blocked pipe can wait
   without a time limit.
 
@@ -504,13 +504,15 @@ A finalized capture does not by itself provide complete terminal evidence.
   is recorded; 2 with a screen when the recording in `--since` cannot be
   compared; 3 recording is not possible or the output exists; 1 error.
 - `record`: 0 valid finalized capture (including partial or zero-event and
-  signal stops); 4 under `--strict` unless complete; 3 cannot start;
-  2 usage error; 1 runtime/output error or unfinalizable capture.
+  signal stops); 4 under `--strict` unless each source that you asked for is
+  complete, with the reasons on stderr; 3 cannot start; 2 usage error, also
+  `--strict` with `copy-actual` alone, which can never pass; 1 runtime/output error or unfinalizable capture.
 - `report`: 0 successfully rendered valid report, including partial evidence;
-  4 under `--strict` unless complete; 2 invalid input or usage;
+  4 under `--strict` as for `record`; 2 invalid input or usage;
   1 internal/render/output failure. Recovery of an unfinalized capture
   exits 4 in both modes. With `--since`: 0 the block was
-  printed; 4 under `--strict` when a part is unknown or not compared; 2 when a
+  printed; 4 under `--strict` when a part is unknown or not compared (a source of
+  traffic that neither recording has does not count); 2 when a
   recording is unusable or the two cannot be compared.
 - `top`: same normal/strict verdict policy as `report`, judged on the final
   summary. Live `top` adds 3 for startup/collection refusal and 1 for runtime

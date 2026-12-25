@@ -137,7 +137,10 @@ zero, and finalized is not settled.
 
 `record`, `report` and `top` return 0 for valid
 finalized output even when evidence is partial; `--strict` returns 4 unless
-the verdict is complete. Runtime/internal or output failures return 1,
+the verdict is complete, and says on stderr which source is not and why, in at
+most five lines. Only the sources that were asked for are judged. What a source
+cannot see by design is not a gap; a loss, a full table, a refused read, a
+source that stopped or a number that is `at least` is. Runtime/internal or output failures return 1,
 invalid usage/input/schema returns 2, and explicitly requested unavailable
 collection returns 3. Findings do not change the exit code. The checkpoint-recovery exit 4 is unconditional, including
 normal mode. Invalid finalized evidence remains exit 2 in both modes.

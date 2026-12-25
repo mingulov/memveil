@@ -597,7 +597,7 @@ fn read_back(output: &str, session_id: &str) -> Result<(Report, Loaded), Refusal
     analyzed(reader)
 }
 
-fn analyzed(mut reader: CaptureReader) -> Result<(Report, Loaded), Refusal> {
+pub(crate) fn analyzed(mut reader: CaptureReader) -> Result<(Report, Loaded), Refusal> {
     let mut analyzer = Analyzer::new(reader.session.clone());
     let mut pool = PoolSize::default();
     while reader.has_more()? {
@@ -705,11 +705,17 @@ pub(crate) enum Shown {
     Nothing,
 }
 
+/// Whether the screen can say something about this recording.
+pub(crate) fn has_sharing(session: &Session) -> bool {
+    let sharing = |name| matches!(name, CAP_CENSUS | CAP_OBJECT_LIFETIMES);
+    let mut sources = session.sources.iter();
+    sources.any(|source| sharing(source.name.as_str()))
+}
+
 /// How this recording is shown without an option, by its content alone.
 pub(crate) fn shown(rep: &Report, session: &Session, dir: &OsStr) -> Shown {
     let asked = || session.sources.iter().map(|source| source.name.as_str());
     let of_shared = |name| SHARED_CAPS.split(',').any(|cap| cap == name);
-    let sharing = |name| matches!(name, CAP_CENSUS | CAP_OBJECT_LIFETIMES);
     // The screen refuses every other one.
     if !sealed(rep, session) {
         return Shown::Nothing;
@@ -720,7 +726,7 @@ pub(crate) fn shown(rep: &Report, session: &Session, dir: &OsStr) -> Shown {
         Shown::Screen(format!(
             "{screen}\nMetrics: memveil report --metrics {dir}\n"
         ))
-    } else if asked().any(sharing) {
+    } else if has_sharing(session) {
         Shown::Hint(format!("What the host can read: {OLD_RECORDING} {dir}\n"))
     } else {
         Shown::Nothing

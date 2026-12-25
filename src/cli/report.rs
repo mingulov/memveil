@@ -11,6 +11,7 @@
 //! failure on an accepted report is an internal error and exits 1.
 //! An oversized render exits 2, like invalid input.
 
+use crate::analysis::complete::lines;
 use crate::analysis::diagnostics::diagnose_report;
 use crate::analysis::engine::Analyzer;
 use crate::capture::reader::{
@@ -140,9 +141,9 @@ pub(crate) const VERB: Verb = Verb {
         "json and markdown always do.\n",
         "\n",
         "--since compares two recordings of one guest: platform, kernel,\n",
-        "configuration, shared total, sharers. Only --strict can be added: exit 4\n",
-        "when a part, or something in it, could not be compared. Recordings of\n",
-        "different guests are refused with exit 2.\n",
+        "configuration, shared total, sharers, and the traffic of both. Only\n",
+        "--strict can be added: exit 4 when a part, or something in it, could not\n",
+        "be compared. Recordings of different guests are refused with exit 2.\n",
         "\n",
         "Example:\n",
         "  memveil report /tmp/cap1\n",
@@ -238,6 +239,17 @@ pub(crate) fn run_report(args: &[OsString]) -> i64 {
     }
 }
 
+/// The exit code of a report, and under --strict what is missing.
+pub(crate) fn finish(verb: &str, rep: &Report, strict: bool) -> i64 {
+    let code = exit_for_report(rep, strict);
+    if code != EXIT_OK {
+        for line in lines(&rep.shortfalls) {
+            note(verb, &line);
+        }
+    }
+    code
+}
+
 /// Map the report verdict to the process exit code.
 ///
 /// A rendered report is valid no matter what it records, so the
@@ -314,6 +326,7 @@ fn run_report_parsed(opts: &ReportOptions) -> i64 {
         );
     }
     diagnose_report(&mut rep);
+    rep.dir = opts.dir.to_string_lossy().into_owned();
     let shown = if opts.metrics || opts.format != "text" {
         Shown::Nothing
     } else {
@@ -344,7 +357,7 @@ fn run_report_parsed(opts: &ReportOptions) -> i64 {
         }
         return EXIT_INCOMPLETE;
     }
-    exit_for_report(&rep, opts.strict)
+    finish("report", &rep, opts.strict)
 }
 
 #[cfg(test)]

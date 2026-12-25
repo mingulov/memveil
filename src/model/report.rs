@@ -12,6 +12,7 @@ use super::exposure::ExposureFact;
 use super::metric::{Finding, Metric};
 use super::session::{Channel, DeviceEntry, EvidenceItem, Session, SessionExposure, StopState};
 use crate::ENGINE_VERSION;
+use crate::analysis::complete::{Shortfall, Shortfalls, asks_for_events, shortfalls};
 
 /// Echoed session environment.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -136,6 +137,8 @@ pub struct Report {
     pub q_terminal: Channel,
     /// Derived metric rows.
     pub metrics: Vec<Metric>,
+    /// Numbers of records for a comparison; no format lists them.
+    pub record_counts: Vec<Metric>,
     /// Evidence-linked observations.
     pub findings: Vec<Finding>,
     /// Analysis limitations.
@@ -146,6 +149,12 @@ pub struct Report {
     pub detail_delivered: u64,
     /// Measurement verdict.
     pub verdict: Verdict,
+    /// Whether a source that writes a record for each event was asked for.
+    pub asks_for_events: bool,
+    /// Why the verdict is not complete, by source.
+    pub shortfalls: Vec<Shortfall>,
+    /// The directory of the recording, as the user gave it.
+    pub dir: String,
     /// Pools beyond the per-pool detail budget, counted for the
     /// prose headline only: no renderer emits this as a metric
     /// row, so JSON keeps its pre-budget shape byte-identically.
@@ -203,11 +212,15 @@ impl Default for Report {
             q_baseline: Channel::default(),
             q_terminal: Channel::default(),
             metrics: Vec::new(),
+            record_counts: Vec::new(),
             findings: Vec::new(),
             limitations: Vec::new(),
             counter_disagreement: false,
             detail_delivered: 0,
             verdict: Verdict::default(),
+            asks_for_events: true,
+            shortfalls: Vec::new(),
+            dir: String::new(),
             pools_withheld_from_detail: 0,
             pool_samples_refused: 0,
             has_exposure: false,
@@ -241,6 +254,16 @@ impl Verdict {
     /// Whether the ratio says anything: a 0 without any known loss does not.
     pub fn ratio_known(&self) -> bool {
         self.name != "partial_unknown_loss" || self.known_lost > 0
+    }
+
+    /// The same without the word complete when something is missing. What is
+    /// missing outside the event records has no number.
+    pub(crate) fn with(mut self, missing: &Shortfalls) -> Self {
+        let complete = self.name == "complete" && !missing.events.is_empty();
+        if complete || !missing.others.is_empty() {
+            self.name = "partial_unknown_loss".to_string();
+        }
+        self
     }
 }
 
@@ -326,6 +349,8 @@ pub fn verdict_for_counts(
 
 /// Record-time verdict from session channels plus stop evidence.
 ///
+/// Only the sources that were asked for count: the event records when one of
+/// them writes some, and each other source by its own rows.
 /// The record side performs no counter comparison (the stream is not
 /// read back), so the counters leg is vacuously agreed: the analysis
 /// cross-check can only add unknown, never remove it. The detail leg
@@ -334,6 +359,10 @@ pub fn verdict_for_counts(
 /// report verdict is never better than this record verdict; the two
 /// agree on intact gap-free loads.
 pub fn verdict_for_session(session: &Session, delivered: u64) -> Verdict {
+    let missing = shortfalls(session);
+    if !asks_for_events(session) {
+        return verdict_for_counts(true, true, 0, false, false, true, 0, delivered).with(&missing);
+    }
     let term = terminal_loss_leg(&session.q_terminal.status, &session.stop);
     let detail_known = session.q_detail.has_loss_count && !detail_loss_is_lower_bound(session);
     verdict_for_counts(
@@ -346,6 +375,7 @@ pub fn verdict_for_session(session: &Session, delivered: u64) -> Verdict {
         term.2,
         delivered,
     )
+    .with(&missing)
 }
 
 /// Severity for the aggregate incompleteness finding.
@@ -432,6 +462,12 @@ fn demote_integrity(rep: &mut Report, note: &str) {
     unverified_channel(&mut rep.q_baseline, note);
     unverified_channel(&mut rep.q_terminal, note);
     rep.verdict.name = "partial_unknown_loss".to_string();
+    if rep.shortfalls.is_empty() {
+        rep.shortfalls.push(Shortfall {
+            source: "the recording".to_string(),
+            why: "its files could not be checked to the end".to_string(),
+        });
+    }
     for m in &mut rep.metrics {
         if m.coverage == "complete_for_scope" {
             m.coverage = "partial".to_string();

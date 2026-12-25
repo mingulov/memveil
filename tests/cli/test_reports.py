@@ -91,7 +91,9 @@ def test_a_count_of_the_events_confirms_the_report(line):
         "kinds", "attempts", "bytes")]
     for flags, code in ((), 0), (("--strict",), int(strict)):
         done = memveil("report", "--format=json", *flags, FIXTURES / name)
-        assert (done.returncode, done.stderr) == (code, b"")
+        assert (done.returncode, bool(done.stderr)) == (code, code == 4)
+        for line in done.stderr.splitlines():
+            assert line.startswith(b"memveil report: not complete: ")
         recording.compare(recording.parse(done.stdout), session, counts)
 
 

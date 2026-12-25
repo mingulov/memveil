@@ -23,6 +23,7 @@ use std::collections::BTreeMap;
 
 use super::mappings::MappingLevel;
 use crate::ENGINE_VERSION;
+use crate::analysis::complete::{Shortfall, asks_for_events, shortfalls};
 use crate::analysis::gaps::{DmaShare, StreamGaps, known_loss, says_no_loss};
 use crate::capture::correlation::{empty_relation_under_loss, rollup_correlation};
 use crate::capture::dma_ledger::{DM_FACT_DMA_OPERATION, DM_FACT_QUEUE_USE_WINDOW};
@@ -40,6 +41,8 @@ use crate::model::report::{
 use crate::model::session::{Capability, Channel, Session};
 use crate::model::validate::{checked_add, format_u64};
 
+/// The limitation of a recording whose filter matched nothing.
+pub(crate) const NO_DEVICE_MATCHED: &str = "Capture device selector matched no devices.";
 const MAX_SUMMANDS: usize = 8;
 const MAX_EXPOSURE_FACTS: usize = 4096;
 const MAX_METRICS: usize = 4096;
@@ -1495,18 +1498,44 @@ impl AttemptAnalyzer {
         if self.dma.missing > 0 {
             measured = (measured - self.dma_detail).saturating_add(self.dma.kept);
         }
+        let events = asks_for_events(&self.session);
+        let mut missing = shortfalls(&self.session);
+        if out.counter_disagreement {
+            let why = "its records and the counters of the kernel differ";
+            missing.events.push(Shortfall {
+                source: CAP_ATTEMPT_TRACE.to_string(),
+                why: why.to_string(),
+            });
+        }
+        if self.detail.count > 0 && missing.events.is_empty() {
+            missing.events.push(Shortfall {
+                source: self.session.ran().collect::<Vec<_>>().join(", "),
+                why: "some records were lost".to_string(),
+            });
+        }
+        out.asks_for_events = events;
         out.verdict = verdict_for_counts(
             !out.counter_disagreement,
-            out.q_detail.has_loss_count,
+            !events || out.q_detail.has_loss_count,
             detail_lost.saturating_add(self.dma.missing),
-            out.q_detail.status != "complete_for_scope",
-            term.0,
-            term.1,
-            term.2,
+            events && out.q_detail.status != "complete_for_scope",
+            events && term.0,
+            !events || term.1,
+            if events { term.2 } else { 0 },
             measured,
-        );
+        )
+        .with(&missing);
+        out.shortfalls = missing.events;
+        out.shortfalls.extend(missing.others.iter().cloned());
         let mut causes: Vec<String> = Vec::new();
         let mut refs: Vec<String> = Vec::new();
+        for one in &missing.others {
+            causes.push(format!("{}: {}", one.source, one.why));
+            let source = format!("source:{}", one.source);
+            if !refs.contains(&source) {
+                refs.push(source);
+            }
+        }
         if self.detail.count > 0 {
             causes.push("Detail loss observed".to_string());
             refs.push("channel:detail-loss".to_string());
@@ -1519,14 +1548,14 @@ impl AttemptAnalyzer {
             causes.push("read from a checkpoint".to_string());
             refs.push("capture:checkpoint-prefix".to_string());
         }
-        if self.detail.count == 0 && out.q_detail.status != "complete_for_scope" {
+        if events && self.detail.count == 0 && out.q_detail.status != "complete_for_scope" {
             causes.push(format!(
                 "Detail evidence incomplete: {}",
                 out.q_detail.reason
             ));
             refs.push("channel:detail".to_string());
         }
-        if out.q_terminal.status != "complete_for_scope" {
+        if events && out.q_terminal.status != "complete_for_scope" {
             causes.push(format!(
                 "Terminal evidence incomplete: {}",
                 out.q_terminal.reason
@@ -1590,7 +1619,7 @@ impl AttemptAnalyzer {
         if self.session.has_filter_device && !self.session.filter_matched {
             // Unmatched selectors persist no literal (arbitrary
             // untrusted text), so the scope fact stands alone.
-            self.note_fixed("Capture device selector matched no devices.".to_string());
+            self.note_fixed(NO_DEVICE_MATCHED.to_string());
         }
         if self.session.has_filter_device
             && self.session.filter_matched
@@ -2629,7 +2658,8 @@ mod tests {
         let attempts = metric_by_name(&rep, "bounce_attempts", "");
         assert!(attempts.has_value);
         assert_eq!(attempts.value, 3);
-        assert_eq!(rep.verdict.name, "complete");
+        let before = analyze("tests/fixtures/reader/exposure-030", false);
+        assert_eq!(rep.verdict, before.verdict);
     }
 
     #[test]

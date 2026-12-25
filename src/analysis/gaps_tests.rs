@@ -182,6 +182,24 @@ fn each_probe_marks_its_own_rows() {
     assert_eq!(rows("mapping-lifecycle.mv_unmap_misses", "5"), with(5));
 }
 
+/// The numbers for a comparison are as doubtful as the rows beside them.
+#[test]
+fn the_numbers_of_a_comparison_are_marked_too() {
+    let low = |source: &str| {
+        let rep = report(BOUNCE, |s| {
+            live(s);
+            set(s, source, "5");
+        });
+        let mut rows = rep.record_counts.into_iter();
+        // A number of none becomes unknown.
+        let doubtful = |row: &Metric| row.at_least || !row.has_value;
+        [(); 3].map(|()| doubtful(&rows.next().unwrap()))
+    };
+    let release = "mapping-lifecycle.mv_unmap_misses";
+    assert_eq!(low(release), [true, false, false]);
+    assert_eq!(low("copy-actual.mv_bounce_misses"), [false, true, true]);
+}
+
 /// The rows about open mappings name the table that was full.
 #[test]
 fn a_full_table_in_the_kernel_is_named() {

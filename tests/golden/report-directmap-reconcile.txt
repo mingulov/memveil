@@ -2,7 +2,7 @@ summary: window 0.01 s
 summary devices: none recorded
 summary pool: used unavailable of unavailable capacity
 summary scope: proves nothing (attempts uncounted); does not prove bouncing occurred, bytes moved, or DMA ran
-verdict: partial_unknown_loss (loss not known, 0 delivered)
+verdict: complete
 integrity: verified (verified bytes=0, events=0); literal capture bytes match SHA-256; no authenticity claim
 memveil report synthetic-census-directmap-pair (synthetic, engine memveil-0.7.0-dev)
 recorded  2026-12-25 04:10:00 UTC by memveil 0.4.0
@@ -83,11 +83,7 @@ metrics (11):
   pool_hiwater_bytes = unavailable bytes [unavailable, unavailable, high]
     scope: window [10000000,20000000), all devices
     notes: No pool source in this fixture.
-findings (2):
-  [warning] CAPTURE_INCOMPLETE: Capture incomplete: Detail evidence incomplete: Producer detail status unavailable (loss unknown); attempt source did not run.; Terminal evidence incomplete: Synthetic control does not assert live settlement..
-    scope: window [10000000,20000000)
-    limitations: Counts exclude missing evidence. Terminal completeness requires a proven settlement protocol; repeating a capture does not by itself establish settlement.
-    refs: channel:detail, channel:terminal
+findings (1):
   [warning] PROBE_UNAVAILABLE: Detail probe unavailable: Producer detail status unavailable (loss unknown); attempt source did not run.
     scope: window [10000000,20000000)
     limitations: The detail channel carries no measurements; rerun with the probe attached.

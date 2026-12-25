@@ -21,6 +21,8 @@ and no schema number may be reused.
 
 The exit codes of `report` with and without `--strict` are in
 [capture integrity](capture-integrity.md#reader-and-report-behavior).
+`complete` is a statement about the sources that were asked for, never about
+others.
 
 Tests refuse recordings of the earlier formats and of a
 later one, and compare the schemas with the reader field

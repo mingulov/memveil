@@ -7,6 +7,7 @@
 
 pub mod attempts;
 pub(crate) mod changes;
+pub mod complete;
 pub mod diagnostics;
 pub mod engine;
 pub(crate) mod exposure_timeline;

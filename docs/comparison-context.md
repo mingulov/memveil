@@ -24,6 +24,17 @@ CHANGED SINCE LAST
   shared total   changed  +8.0 MiB (257.7 MiB -> 265.7 MiB)
                           I/O bounce pool: +8.0 MiB
   sharers        unknown  some calls were lost
+
+TRAFFIC
+  attempts                   1,200 (120.0/s) -> 900 (90.0/s)
+  requested bytes            4,915,200 (491,520.0/s) -> 3,686,400 (368,640.0/s)
+  not compared: the earlier recording has no copies
+  by device, the largest change of requested bytes first:
+  0000:00:04.0
+    attempts                 1,200 (120.0/s) -> 900 (90.0/s)
+    requested bytes          4,915,200 (491,520.0/s) -> 3,686,400 (368,640.0/s)
+
+Sharing: memveil shared --from NEW --since OLD
 ```
 
 | Part | Compared |
@@ -58,6 +69,27 @@ CHANGED SINCE LAST
   [`memveil shared`](shared.md) shows one. The sharers need two recordings without lost records or full
   tables, with the probes attached throughout. The session itself need not be
   complete.
+
+## Traffic
+
+`TRAFFIC` has the numbers of `memveil report` for each recording, as a total and
+per second of its window: attempts and requested bytes, mappings and unmappings,
+copies and copied bytes in both directions, DMA calls. Below them are attempts and
+bytes of the ten devices whose rate changed most, by name. The report itself does not
+print the number of unmappings and of copies.
+
+- It never says whether a change is good.
+- `at least` stands before a number that is known to be too low. `not known` is one
+  that the recording cannot tell.
+- A source that only one recording has is one line, `not compared:`. So are mappings
+  when one recording counts DMA API calls and the other bounce allocations.
+- Recordings with different `--device` filters are not compared.
+- `--strict` exits 4 for each `not compared` and `not known`. A source that neither
+  recording has does not count, and `at least` does not either.
+- `Sharing:` names the command that compares what the host can read, when both
+  recordings can say something about it.
+
+A program reads [two JSON reports](for-tools.md#compare-two-recordings) instead.
 - The size of the I/O bounce pool comes from the sweeps. If neither recording has
   it there, it comes from their pool samples, when all samples of a recording
   agree. A sweep is never compared with samples.

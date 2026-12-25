@@ -71,7 +71,8 @@ it, so it can be longer by the time the start takes.
 **Exit 0 does not mean complete measurement. Read the `verdict:` line, or pass `--strict` in scripts.**
 Normal exit 0 includes finalized output with partial terminal evidence,
 including zero-event and signal stops; inspect the recorded verdict. With
-`--strict`, partial evidence returns 4. Exit 3 names the refusal reason
+`--strict`, the exit is 4 when a source that you asked for is not complete, and stderr
+says which and why. Exit 3 names the refusal reason
 (a hook that this kernel lacks, privilege); exit 2 is a usage error; exit 1 is an error.
 
 The running kernel is checked at every start. A source whose hooks do not fit it

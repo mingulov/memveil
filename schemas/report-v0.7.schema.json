@@ -154,6 +154,7 @@
         "required": [
           "name",
           "value",
+          "at_least",
           "unit",
           "measurement",
           "coverage",
@@ -181,6 +182,10 @@
               }
             ],
             "description": "Canonical decimal string or null. A null value requires measurement 'unavailable'. Never zero for unknown."
+          },
+          "at_least": {
+            "type": "boolean",
+            "description": "True when the value is known to be too low; the notes say why. Such a value must not be subtracted from another."
           },
           "unit": {
             "type": "string",

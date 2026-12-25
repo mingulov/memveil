@@ -334,7 +334,8 @@ pub fn render_json(rep: &Report, device_filter: &str) -> String {
                 out.push_str("null");
             }
             out.push_str(&format!(
-                ", \"unit\": {}, \"measurement\": {}, \"coverage\": {}, \"confidence\": {}",
+                ", \"at_least\": {}, \"unit\": {}, \"measurement\": {}, \"coverage\": {}, \"confidence\": {}",
+                m.at_least,
                 escape_json(&m.unit),
                 escape_json(&m.measurement),
                 escape_json(&m.coverage),

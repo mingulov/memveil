@@ -97,6 +97,11 @@ impl MappingLevel {
 /// Prefix of a row note when only DMA API calls were recorded.
 pub(crate) const DMA_API_NOTE: &str = "DMA API mappings, not bounce allocations. ";
 
+/// Rows of [`MappingTracker::record_counts`].
+pub(crate) const RELEASE_COUNT: &str = "release_count";
+pub(crate) const COPY_OUT_COUNT: &str = "copy_original_to_bounce_count";
+pub(crate) const COPY_BACK_COUNT: &str = "copy_bounce_to_original_count";
+
 /// What the session says about the private-pool marker of its copies.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum PrivatePools {
@@ -193,9 +198,12 @@ pub struct MappingTracker<
     mapped_total: u64,
     mapped_overflow: bool,
     unknown_sizes: usize,
+    releases: u64,
     o2b: u64,
+    o2b_count: u64,
     o2b_overflow: bool,
     b2o: u64,
+    b2o_count: u64,
     b2o_overflow: bool,
     priv_bytes: u64,
     priv_overflow: bool,
@@ -280,9 +288,12 @@ impl<
             mapped_total: 0,
             mapped_overflow: false,
             unknown_sizes: 0,
+            releases: 0,
             o2b: 0,
+            o2b_count: 0,
             o2b_overflow: false,
             b2o: 0,
+            b2o_count: 0,
             b2o_overflow: false,
             priv_bytes: 0,
             priv_overflow: false,
@@ -622,6 +633,7 @@ impl<
         if kind == "unmap" {
             self.lifecycle_events += 1;
             self.saw_unmap = true;
+            self.releases += 1;
             self.apply_unmap(ev, paired)?;
             return Ok(());
         }
@@ -824,6 +836,7 @@ impl<
         // before pairing decides attribution.
         let n = ev.copy.bytes;
         if direction == "original_to_bounce" {
+            self.o2b_count += 1;
             match checked_add(self.o2b, n) {
                 Ok(v) => self.o2b = v,
                 Err(_) => {
@@ -834,6 +847,7 @@ impl<
                 }
             }
         } else {
+            self.b2o_count += 1;
             match checked_add(self.b2o, n) {
                 Ok(v) => self.b2o = v,
                 Err(_) => {
@@ -1771,6 +1785,27 @@ impl<
         self.device_rows(&mut out, window, overlay_detail_loss);
         self.name_level(&mut out);
         Ok(out)
+    }
+
+    /// Numbers of records that only a comparison of recordings shows.
+    pub(crate) fn record_counts(&self) -> Vec<Metric> {
+        let row = |name: &str, value| Metric {
+            name: name.to_string(),
+            has_value: true,
+            value,
+            unit: "count".to_string(),
+            ..Default::default()
+        };
+        let mut out = Vec::new();
+        if self.saw_map || self.saw_unmap {
+            out.push(row(RELEASE_COUNT, self.releases));
+        }
+        if self.saw_copy {
+            out.push(row(COPY_OUT_COUNT, self.o2b_count));
+            out.push(row(COPY_BACK_COUNT, self.b2o_count));
+        }
+        self.name_level(&mut out);
+        out
     }
 
     fn no_map_note(&self) -> &'static str {

@@ -18,6 +18,7 @@ use super::attempts::{AttemptAnalyzer, window_label};
 use super::mappings::{MappingLevel, MappingTracker};
 use super::pools::PoolTracker;
 use super::shared_total::private_pools;
+use crate::analysis::complete::Shortfall;
 use crate::analysis::gaps::{Gaps, dma_results, dma_share, note_recording};
 use crate::capture::correlation::{detail_may_be_lost, rollup_correlation};
 use crate::model::event::Event;
@@ -420,6 +421,17 @@ impl Analyzer {
         }
         let gaps = Gaps::of(&self.session, loss, self.dma_operations, ended);
         gaps.mark(&mut rep.metrics);
+        rep.record_counts = self.mappings.record_counts();
+        gaps.mark(&mut rep.record_counts);
+        if rep.verdict.name == "complete"
+            && let Some(row) = rep.metrics.iter().find(|row| row.at_least)
+        {
+            rep.shortfalls.push(Shortfall {
+                source: self.session.ran().collect::<Vec<_>>().join(", "),
+                why: format!("{} is only a lower bound", row.name),
+            });
+            rep.verdict.name = "partial_unknown_loss".to_string();
+        }
         rep.dma_sample = gaps.dma_sample();
         rep.dma_calls = self.dma_calls;
         rep.bounce_callers = self.session.bounce_callers.clone();

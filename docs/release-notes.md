@@ -28,6 +28,19 @@ Not released yet.
   [`bounce-callers`](lifecycle-hooks.md#callers) counts them in the kernel. It runs by
   default beside `attempt-trace`. Alone it writes nothing for each bounce, so a recording
   of days stays small.
+- **`--strict` judges only the sources that you asked for.** A healthy recording of any
+  source is now `complete`; before, one without attempts never was. When it is not, stderr
+  says which source and why. `record --strict` with `copy-actual` alone can never pass and
+  is refused before it starts. Where the loss is not known there is no percentage.
+- **`record --device NAME` that matched nothing says so**, with the names of the devices
+  that it saw, and the report begins with the same.
+- **`memveil report --since OLD NEW` compares the traffic**: attempts, mappings, copies and
+  DMA calls, as totals and per second, and the ten devices that changed most. See
+  [compare two recordings](comparison-context.md#traffic).
+- Each metric of `report --format json` has `at_least`: true when the number is known to be
+  too low.
+- The text report shows 20 lines of each source in the lists of exposure facts, objects and
+  samples, and names the command that shows all.
 - The JSON of `shared`, `report`, `activity` and `doctor` begins with `format`,
   `format_version` and `program_version`, and that of a recording says when it was made and
   for how long. `doctor --json` is now `doctor --format json`. In all, integers are strings
