@@ -196,8 +196,8 @@ pub(crate) const VERB: Verb = Verb {
         ),
         (
             4,
-            "a limit or --since cannot be judged, or the recording for --junit is cut off; with \
-             --strict also when a line is unknown or the command failed",
+            "a limit cannot be judged, --since cannot be compared, or --junit has a cut-off \
+             recording; --strict: also an unknown line or a failed command",
         ),
         (5, "more than a limit allows"),
     ],

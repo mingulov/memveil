@@ -477,8 +477,8 @@ Exit codes:
   2  wrong options, no such command, folder or file, or --from or --since
      names a recording that cannot be read; nothing was recorded
   3  cannot record here, the output exists, or it was stopped before it began
-  4  a limit or --since cannot be judged, or the recording for --junit is cut
-     off; with --strict also when a line is unknown or the command failed
+  4  a limit cannot be judged, --since cannot be compared, or --junit has a
+     cut-off recording; --strict: also an unknown line or a failed command
   5  more than a limit allows
 
 MemVeil performs no attestation and cannot observe host reads.

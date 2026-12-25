@@ -1,15 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The lines about how long written data waited in memory.
 
-use super::text::human_bytes;
 use crate::capture::writeback::{
-    self, HALF, KINDS, LONGEST, NINE_TENTHS, NOT_COUNTED, PAGES, SCOPE, WRITES,
+    self, HALF, KINDS, LONGEST, NINE_TENTHS, NOT_COUNTED, SCOPE, WRITES,
 };
 use crate::model::exposure::BaselineSample;
 use crate::model::report::Report;
 
-/// The probes run only where a page has this size.
-const PAGE_BYTES: u64 = 4096;
 const TO: [&str; KINDS.len()] = [
     "to disks encrypted by dm-crypt",
     "to disks that are not encrypted",
@@ -41,7 +38,6 @@ fn line(sample: &BaselineSample, kind: &str, to: &str) -> String {
         (n, _) => format!("{n} writes"),
     };
     let low = if all { "" } else { "at least " };
-    let size = human_bytes(get(PAGES).unwrap_or(0).saturating_mul(PAGE_BYTES));
     let waits = match (get(HALF), get(NINE_TENTHS), get(LONGEST)) {
         (Some(half), Some(most), Some(longest)) => format!(
             "half of them after at most {}, 9 of 10 after at most {}, the longest at most {}",
@@ -52,12 +48,14 @@ fn line(sample: &BaselineSample, kind: &str, to: &str) -> String {
         _ => "how long they waited is not known: this kernel does not say how long its tick is"
             .to_string(),
     };
-    format!("{to}: {low}{said}, {size}: {waits}")
+    format!("{to}: {low}{said}: {waits}")
 }
 
 /// Rounded up, for each is an "at most".
 fn seconds(ms: u64) -> String {
-    if ms < 10_000 {
+    if ms < 1000 {
+        format!("{ms} ms")
+    } else if ms < 10_000 {
         let tenths = ms.div_ceil(100);
         format!("{}.{} s", tenths / 10, tenths % 10)
     } else {

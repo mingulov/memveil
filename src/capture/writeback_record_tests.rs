@@ -52,11 +52,10 @@ impl WritebackSource for ScriptWriteback {
     }
 }
 
-/// Writes of 512 pages, each with the ticks that it waited.
+/// Writes, each with the ticks that it waited.
 fn waits(ticks: &[u64]) -> Waits {
     let mut out = Waits::default();
     for wait in ticks {
-        out.pages += 512;
         out.longest = out.longest.max(*wait);
         out.classes[mv_wb_class(*wait)] += 1;
     }
@@ -88,7 +87,11 @@ fn record(
     let guest = tmp.path().join("guest");
     for (path, text) in [
         ("meta.txt", "arch=x86_64\nrelease=7.0.0\neuid=0\n"),
-        ("sys/dev/block/8:0/uevent", "DEVNAME=sda\n"),
+        (
+            "sys/block/sda/uevent",
+            "MAJOR=8\nMINOR=0\nDEVNAME=sda\nDISKSEQ=1\n",
+        ),
+        ("proc/self/mountinfo", "1 0 0:1 / / rw - rootfs rootfs rw\n"),
         ("sys/block/sda/dev", "8:0\n"),
     ] {
         let path = guest.join(path);
@@ -155,10 +158,10 @@ fn the_waits_alone_are_a_complete_recording() {
     let report = report.expect("a report");
     let lines = [
         "to disks encrypted by dm-crypt: no writes",
-        "to disks that are not encrypted: 4 writes, 8 MiB (8388608 bytes): half of them after at most 3.1 s, \
+        "to disks that are not encrypted: 4 writes: half of them after at most 3.1 s, \
          9 of 10 after at most 31 s, the longest at most 31 s",
-        "to what is no disk or is not known: 1 write, 2 MiB (2097152 bytes): half of them after at most 0.1 s, \
-         9 of 10 after at most 0.1 s, the longest at most 0.1 s",
+        "to what is no disk or is not known: 1 write: half of them after at most 44 ms, \
+         9 of 10 after at most 44 ms, the longest at most 44 ms",
     ];
     for page in [render_text(&report), render_markdown(&report)] {
         let page = page.replace('\\', "");

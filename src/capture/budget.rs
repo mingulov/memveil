@@ -95,7 +95,7 @@ impl BudgetLoader {
             BudgetLoader::Callers => 2195536,
             BudgetLoader::Lifetimes => 11321668,
             BudgetLoader::Dma => 10256752,
-            BudgetLoader::Writeback => 507740,
+            BudgetLoader::Writeback => 505676,
             BudgetLoader::DirectMap => 82176,
         }
     }
@@ -272,7 +272,7 @@ mod tests {
         assert!(verdict.fit);
         assert_eq!(
             verdict.total,
-            ORDINARY + 2195536 + 11321668 + 10256752 + 507740 + 82176 + (8 + 4664 + 2264) * 4096
+            ORDINARY + 2195536 + 11321668 + 10256752 + 505676 + 82176 + (8 + 4664 + 2264) * 4096
         );
         assert_eq!(verdict.loaders, LOADER_ORDER);
     }

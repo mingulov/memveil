@@ -85,18 +85,22 @@ layer, such as `dma_map_page_attrs`; the
 `dirtied_when` and `wrote` are read from the `format` file of the running kernel. A field that
 is not there or has another type refuses the source with `layout-missing`.
 
-- A write with `wrote` above 0 counts. Its wait is `bpf_jiffies64()` less `dirtied_when`, modulo
-  2^64: the time since the first write after the file was last clean.
-- The kernel has one row for each backing device: pages, the longest wait, and 240 classes of
+- A write with `wrote` above 0 counts. `wrote` is not used as a size: before Linux 6.5 it can
+  count a large folio as one page. The wait is `bpf_jiffies64()` less `dirtied_when`, modulo
+  2^64. The kernel sets `dirtied_when` at the first change after the file was clean, and again
+  when it puts the file back in its queue (`redirty_tail`).
+- The kernel has one row for each backing device: the longest wait, and 240 classes of
   the wait in ticks. The first 16 classes are exact; then a class ends at most an eighth after
   its start. A share in the report is the end of its class, and never above the longest.
 - The length of a tick is the resolution that the kernel states for its coarse clock, if it is
   that of 100, 250, 300 or 1000 ticks a second. Else the report has the counts without times.
 - `writes_not_counted` are writes that the kernel did not show the program or whose record it
   could not read. Where the kernel does not say how many it skipped, the count is missing.
-- `fsync`, `O_SYNC` and `O_DIRECT` do not pass this tracepoint.
+- `fsync`, `msync`, `sync_file_range`, `O_SYNC` and `O_DIRECT` do not pass this tracepoint, nor
+  do `filemap_flush` of a file system, data in a journal, and page reclaim.
 - The names of the devices are read at each checkpoint and at the end, and only the sums of
-  each kind of disk are stored.
+  each kind of disk are stored. The kind is that of a disk with the same `DISKSEQ` and the same
+  layers before the first count and at the reading; else it is not known.
 
 ## Signatures
 

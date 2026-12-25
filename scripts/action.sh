@@ -25,7 +25,8 @@ esac
 [ "$(uname -sm)" = "Linux x86_64" ] || wrong "only Linux on x86-64 has a release"
 [ -n "$COMMAND" ] || wrong "command is empty"
 [[ $OUTPUT =~ ^[^-] && $OUTPUT != *$'\n'* ]] || wrong "output must be the name of a directory"
-output=${OUTPUT%/}
+output=$OUTPUT
+while [[ $output == */ ]]; do output=${output%/}; done
 [ -n "$output" ] || wrong "output must be the name of a directory"
 
 # Words, without what the shell does to them. No other option gets in.

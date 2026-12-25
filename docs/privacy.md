@@ -64,7 +64,7 @@ not a confidential-guest signal.
   device channels are read the same way: the recording has the number of pages and
   channels, never which.
 - With `writeback-delay`, for each kind of disk (encrypted by dm-crypt, not encrypted, not
-  known) how many writes of files there were, their pages and how long the data waited. The
+  known) how many writes of files there were and how long the data waited. The
   kernel probe counts by the number of the disk; that number, names of files and what is in
   them are never stored.
 - With `exposure-context`, the sum of the bytes that the network devices received and sent

@@ -230,7 +230,7 @@ JSON. When a command cannot start and its reason cannot be written to stderr, th
 | `memveil shared` | 1 | an error while recording or printing |
 | `memveil shared` | 2 | wrong options, no such command, folder or file, or --from or --since names a recording that cannot be read; nothing was recorded |
 | `memveil shared` | 3 | cannot record here, the output exists, or it was stopped before it began |
-| `memveil shared` | 4 | a limit or --since cannot be judged, or the recording for --junit is cut off; with --strict also when a line is unknown or the command failed |
+| `memveil shared` | 4 | a limit cannot be judged, --since cannot be compared, or --junit has a cut-off recording; --strict: also an unknown line or a failed command |
 | `memveil shared` | 5 | more than a limit allows |
 | `memveil record` | 0 | the recording is finished, also when it was stopped, has no events or lost some |
 | `memveil record` | 1 | an error while recording; a line says when what came before it is saved |

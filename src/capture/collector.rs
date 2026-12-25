@@ -92,7 +92,7 @@ use crate::model::session::{
 };
 use crate::model::sharing::Sharing;
 use crate::model::validate::format_u64;
-use crate::platform::block_stack::read_block_stack;
+use crate::platform::block_stack::{Disks, read_block_stack};
 use crate::platform::clock::{MonoClock, utc_seconds};
 use crate::platform::dm_ima;
 use crate::platform::dm_table::tables;
@@ -3542,6 +3542,10 @@ impl Collector {
                 return attached.message;
             }
         }
+        if self.writeback.runs() {
+            let disks = self.disks_now();
+            self.writeback.set_disks(disks);
+        }
         // The window floor: every link exists, and no probe
         // records before the gate opens below, so no event is
         // older than the floor (the reader would refuse it) and
@@ -6739,14 +6743,18 @@ impl Collector {
         if last < session_end { last + 1 } else { last }
     }
 
-    /// The writeback delays until now, by the disks as they are now.
+    /// The disks as they are now, for the writeback delays.
+    fn disks_now(&self) -> Option<Disks> {
+        let reader = open_evidence_reader(&self.cfg.context_root).ok()?;
+        Some(Disks::now(&reader, &*tables(&reader)))
+    }
+
+    /// The writeback delays until now, by the disks from the start until now.
     fn writeback_section(&mut self) -> Option<(CoverageSource, BaselineSample)> {
         if self.cfg.writeback_cell.is_empty() || self.end_ns < self.attach_ns {
             return None;
         }
-        let reader = open_evidence_reader(&self.cfg.context_root).ok();
-        let tables = reader.as_ref().map(|reader| tables(reader));
-        let disks = reader.as_ref().zip(tables.as_deref());
+        let disks = self.disks_now();
         let window = (self.attach_ns, self.end_ns);
         self.writeback
             .section(disks, &self.cfg.writeback_cell, window)
@@ -7100,7 +7108,7 @@ impl Collector {
             // No counter explains them, so no loss count holds.
             out.q_detail.has_loss_count = false;
         }
-        if self.cfg.attempt_loss_lower_bound {
+        if self.cfg.attempt_loss_lower_bound && self.cfg.has_attempt {
             // The kernel skips tracepoint programs uncounted (or the
             // live check could not tell), so detail never claims complete.
             out.q_detail.status = "partial".to_string();

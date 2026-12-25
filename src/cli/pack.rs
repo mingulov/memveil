@@ -148,6 +148,8 @@ fn open_member(dir: &OsStr, name: &str) -> io::Result<Option<File>> {
     }
 }
 
+const CHANGED: &str = "it was changed just now";
+
 /// What tells that a file is still the one that was checked.
 fn mark(about: &Metadata) -> [i64; 4] {
     let (inode, size) = (about.ino() as i64, about.len() as i64);
@@ -184,7 +186,12 @@ fn look(dir: &OsStr) -> Result<Found, Refusal> {
     for ((name, says), before) in MEMBERS.into_iter().zip(before) {
         let file = match open_member(dir, name) {
             Ok(Some(file)) => file,
-            Ok(None) => continue,
+            Ok(None) => {
+                if before.is_some() && state == State::Whole {
+                    state = State::Damaged(CHANGED.to_string());
+                }
+                continue;
+            }
             Err(e) => return Err(cannot(refusal.unwrap_or(format!("{name}: {e}").into()))),
         };
         let about = file.metadata().map_err(|e| cannot(e.to_string().into()))?;
@@ -192,7 +199,7 @@ fn look(dir: &OsStr) -> Result<Found, Refusal> {
             return Err(cannot(format!("{name} is too large").into()));
         }
         if before != Some(mark(&about)) && state == State::Whole {
-            state = State::Damaged("it was changed just now".to_string());
+            state = State::Damaged(CHANGED.to_string());
         }
         if members.is_empty() {
             mtime = about.mtime().clamp(0, MAX_SIZE as i64) as u64;
