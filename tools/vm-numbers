@@ -119,11 +119,19 @@ def build_modules(row, work, log):
     out.mkdir()
     copy_modules(out)
     compiler = kernel_compiler(tree)
-    proc = subprocess.run(
-        ["make", "-C", str(tree), "M=" + str(out), "CC=" + compiler,
-         "modules"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT, text=True)
-    Path(log, "modules.log").write_text(proc.stdout)
+
+    def make(folder):
+        return subprocess.run(
+            ["make", "-C", str(tree), "M=" + str(folder), "CC=" + compiler,
+             "HOSTCC=" + compiler, "modules"], stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    # A package can have only the source of this program: as the daily builds
+    # after 7.4.
+    tool, text = tree / "scripts/mod/modpost", ""
+    if not tool.exists():
+        text = make(tool.parent).stdout
+    proc = make(out)
+    Path(log, "modules.log").write_text(text + proc.stdout)
     if proc.returncode != 0:
         raise RuntimeError("modules do not build with %s: %s" % (
             compiler, " / ".join(line for line in proc.stdout.splitlines()
