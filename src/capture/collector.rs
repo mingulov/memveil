@@ -51,7 +51,8 @@ use super::lifetimes::{
 };
 use super::live::WriterSource;
 use super::liveness::{
-    LIVENESS_GUARD_NS, LivenessLoss, LivenessTally, LivenessVerdict, evaluate_liveness, sat_add_u64,
+    LIVENESS_GUARD_NS, LivenessLoss, LivenessTally, LivenessVerdict, Sampled, evaluate_liveness,
+    sat_add_u64,
 };
 use super::mapping_scan::{
     CoverageCtx, MappingInputs, MappingStored, SourceRead, build_coverage,
@@ -6567,8 +6568,9 @@ impl Collector {
         let Some(left) = self.left_out else {
             return ((0, 0), false);
         };
+        // Copies are compared with their maps, see `Sampled`.
         let left = if is_copy {
-            (left.copies(), left.syncs)
+            (0, left.syncs)
         } else {
             (left.maps, left.unmaps)
         };
@@ -6606,7 +6608,19 @@ impl Collector {
         // exact and never collapses; everything else
         // cause-side is tolerated (bounded, documented).
         let (attempt_transport, known_attempt_transport) = self.liveness_attempt_transport();
+        let sampled = match (self.cfg.one_of, self.left_out) {
+            (Some(one_of), Some(left)) => Some(Sampled {
+                one_of,
+                maps: left.maps,
+                copies_to: left
+                    .copies_to_device
+                    .saturating_add(left.copies_of_unknown_length),
+                lost: loss_lc.0.0.saturating_sub(left.maps),
+            }),
+            _ => None,
+        };
         let loss = LivenessLoss {
+            sampled,
             lc_map: loss_lc.0.0,
             lc_unmap_tol: loss_lc.0.1,
             cp_bounce: loss_cp.0.0,
@@ -18497,6 +18511,20 @@ mod tests {
         };
         let c = sampled_run(&tmp, Some(left));
         assert!(c.session.contains("hooks silent: map->copy"));
+        // Half of the copies of the others are missing.
+        let tmp = TestDir::create("memveil-lc").expect("mkdtemp");
+        let left = LeftOut {
+            copies_to_device: 800,
+            copies_to_device_bytes: 800 * 4096,
+            ..left
+        };
+        let c = sampled_run(&tmp, Some(left));
+        // Too short to prove it: most maps can have been near its ends.
+        assert!(
+            c.session.contains("liveness unverified (1472 vs 800)"),
+            "{}",
+            c.session
+        );
     }
 
     #[test]

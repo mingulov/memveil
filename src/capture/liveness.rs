@@ -392,6 +392,34 @@ pub struct LivenessLoss {
     pub known_lc_detail: bool,
     /// Attempt transport is measured.
     pub known_attempt_transport: bool,
+    /// With `--one-of`: what the probes saw and left out.
+    pub sampled: Option<Sampled>,
+}
+
+/// Maps that `--one-of` left out, and their copies.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Sampled {
+    pub one_of: u64,
+    pub maps: u64,
+    /// Copies to the device, and those whose length is not known.
+    pub copies_to: u64,
+    /// Records of kept maps that can be missing.
+    pub lost: u64,
+}
+
+/// How far the kept maps of any stretch of time can be from one N-th of all:
+/// the numbers of the mappings are spread that evenly (6 at most, measured).
+const SPREAD: u64 = 16;
+
+impl Sampled {
+    /// At least so many left-out maps lie in a window: `all` maps were kept
+    /// in the whole recording and `inside` in the window. They have no time.
+    fn maps_inside(&self, all: u64, inside: u64) -> u64 {
+        let outside = all.saturating_sub(inside);
+        let outside = sat_sum2(outside, sat_sum2(self.lost, SPREAD));
+        self.maps
+            .saturating_sub(outside.saturating_mul(self.one_of))
+    }
 }
 
 /// state in hooks_silent/unverified/verified/not_exercised.
@@ -558,11 +586,25 @@ pub fn evaluate_liveness(
     // its duration holds on a stalled machine: maps past the start
     // guard prove silent hooks, less one for such a call, and any
     // other excess stays unverified with unknown loss.
-    let no_copy = tally.all.copies_to == 0;
+    // What `--one-of` left out is on both sides: a kept map can have a copy
+    // that was not kept, when it found no room in the table.
+    let left_copies = loss.sampled.map_or(0, |s| s.copies_to);
+    let left_maps = |inside: u64| match loss.sampled {
+        Some(s) => s.maps_inside(tally.all.maps_ok, inside),
+        None => 0,
+    };
+    let no_copy = tally.all.copies_to == 0 && left_copies == 0;
     let causes = if no_copy { &tally.all } else { &win_f };
-    let lhs = sat_sum2(causes.maps_ok, causes.syncd_to);
-    let proven = sat_sum2(win_r.maps_ok.saturating_sub(1), win_f.syncd_to);
-    let rhs = sat_sum2(tally.all.copies_to, loss.cp_bounce);
+    let left = match (no_copy, loss.sampled) {
+        (true, Some(s)) => s.maps,
+        _ => left_maps(causes.maps_ok),
+    };
+    let lhs = sat_sum2(sat_sum2(causes.maps_ok, causes.syncd_to), left);
+    let proven = sat_sum2(
+        sat_sum2(win_r.maps_ok.saturating_sub(1), win_f.syncd_to),
+        left_maps(win_r.maps_ok),
+    );
+    let rhs = sat_sum2(sat_sum2(tally.all.copies_to, left_copies), loss.cp_bounce);
     names.push("map->copy");
     let lc_known = !has_lifecycle || loss.known_lc;
     let state = judge(
@@ -613,6 +655,8 @@ pub fn evaluate_liveness(
     // ships skip-sync forced, and the tally excludes
     // skip-sync unmaps, so concealed synths never enter
     // this left-hand side.
+    // With `--one-of` both sides are of kept mappings: a release and its copy
+    // take the number from the same table, so they stay or go together.
     // As above, without any copy every unmap and sync counts, however
     // short the run. Its copy follows, so one in flight at the end can
     // lack it: only those before the guard prove silent hooks.
@@ -736,6 +780,7 @@ mod tests {
             attempt_transport: 0,
             known_lc_detail: true,
             known_attempt_transport: true,
+            sampled: None,
         }
     }
 
@@ -758,6 +803,7 @@ mod tests {
             attempt_transport: 0,
             known_lc_detail: true,
             known_attempt_transport: true,
+            sampled: None,
         }
     }
 
@@ -954,6 +1000,7 @@ mod tests {
                 attempt_transport: 0,
                 known_lc_detail: true,
                 known_attempt_transport: true,
+                sampled: None,
             },
         );
         assert_eq!(v.state, "unverified");
@@ -1009,6 +1056,112 @@ mod tests {
         assert_eq!(v.state, "unverified");
         assert_eq!(v.equation, "map->copy");
         assert_eq!(v.detail, "50 vs 0");
+    }
+
+    /// `kept` maps in the window, each with a copy unless `silent`, and the
+    /// left-out ones with so many copies.
+    fn sampled(kept: u64, silent: u64, maps: u64, copies_to: u64) -> LivenessVerdict {
+        let mut t = tally();
+        for i in 0..kept {
+            t.note_map(4_000_000_000, true);
+            if i >= silent {
+                t.note_copy(4_000_000_000, 1);
+            }
+        }
+        let loss = LivenessLoss {
+            sampled: Some(Sampled {
+                one_of: 10,
+                maps,
+                copies_to,
+                lost: 0,
+            }),
+            ..loss4(maps, 0, 0, 0)
+        };
+        evaluate_liveness(&t, td(), true, true, true, &loss)
+    }
+
+    #[test]
+    fn a_sample_shows_a_hook_that_misses_a_part_of_the_copies() {
+        assert_eq!(sampled(140, 0, 1260, 1260).state, "verified");
+        for copies in [0, 630, 1000] {
+            let v = sampled(140, 70, 1260, copies);
+            assert_eq!(
+                (v.state.as_str(), v.equation.as_str()),
+                ("hooks_silent", "map->copy")
+            );
+            assert!(v.copies_missing);
+        }
+        // No kept map lacks a copy, but the others do.
+        assert_eq!(sampled(140, 0, 1260, 630).state, "hooks_silent");
+        // Without one copy each map counts, also when none was kept.
+        assert_eq!(sampled(5, 5, 40, 0).state, "hooks_silent");
+    }
+
+    #[test]
+    fn left_out_maps_outside_the_window_prove_nothing() {
+        // 30 kept maps before the end have 300 left-out ones near them.
+        let mut t = tally();
+        for ts in [4_000_000_000, 9_500_000_000] {
+            for _ in 0..30 {
+                t.note_map(ts, true);
+                t.note_copy(ts, 1);
+            }
+        }
+        let judged = |copies_to, lost| {
+            let loss = LivenessLoss {
+                sampled: Some(Sampled {
+                    one_of: 10,
+                    maps: 540,
+                    copies_to,
+                    lost,
+                }),
+                ..loss4(540, 0, 0, 0)
+            };
+            evaluate_liveness(&t, td(), true, true, true, &loss).state
+        };
+        assert_eq!(judged(540, 0), "verified");
+        // The spread takes 160 more: only 80 are certain in the window.
+        assert_eq!(judged(240, 0), "verified");
+        assert_eq!(judged(40, 0), "hooks_silent");
+        // A lost record can have been outside, with 10 more.
+        assert_eq!(judged(40, 6), "verified");
+    }
+
+    #[test]
+    fn a_kept_map_whose_copy_was_left_out_is_no_silent_hook() {
+        // No room in the table: these maps are always kept, their copies not.
+        assert_eq!(sampled(500, 450, 0, 450).state, "verified");
+        // One call can have been under way at the start.
+        assert_eq!(sampled(500, 450, 0, 449).state, "unverified");
+        assert_eq!(sampled(500, 450, 0, 448).state, "hooks_silent");
+    }
+
+    #[test]
+    fn a_sample_shows_missing_copies_back() {
+        let mut t = tally();
+        for i in 0..100 {
+            t.note_map(4_000_000_000, true);
+            t.note_copy(4_000_000_000, 1);
+            t.note_unmap(4_100_000_000, 2, false);
+            if i % 2 == 0 {
+                t.note_copy(4_100_000_000, 2);
+            }
+        }
+        let loss = LivenessLoss {
+            sampled: Some(Sampled {
+                one_of: 10,
+                maps: 900,
+                copies_to: 900,
+                lost: 0,
+            }),
+            ..loss4(900, 900, 0, 0)
+        };
+        let v = evaluate_liveness(&t, td(), true, true, true, &loss);
+        assert_eq!(
+            (v.state.as_str(), v.equation.as_str()),
+            ("hooks_silent", "unmap->copy")
+        );
+        assert_eq!(v.detail, "100 > 50");
     }
 
     #[test]

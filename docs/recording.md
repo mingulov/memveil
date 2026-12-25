@@ -225,8 +225,9 @@ at most so many seconds, 9 of 10 after at most so many, and the longest.
 - `encrypted by dm-crypt` and `not encrypted` are said only of a disk that was there at the
   start and at the end, with the same layers below it. These are `not known`: a disk that came
   or went during the recording, a loop device, btrfs, NFS and FUSE, and an encrypted disk with
-  a mount that uses or can use a second disk. A mount that came and went during the recording is
-  not seen.
+  a mount that uses or can use a second disk. On a kernel that gives disks no `DISKSEQ` all
+  are `not known`. A mount that came and went during the recording is not seen, and neither is
+  one that only a container has.
 - The recording has the sums of each kind of disk. No name of a file, a device or a program is
   in it. There is room for 256 devices; writes to further ones are in `not known`, and the
   recording is then not complete.
@@ -294,6 +295,8 @@ sample: 1 of 10 mappings with their copies; 48,211 mappings were left out on pur
 - What was open at one moment, and the mappings and copies of each device, have no value: the
   kernel does not count them for what it leaves out.
 - `activity` shows the kept mappings only and says `mappings and copies: 1 of 10`.
+- On some systems the probes of the copies cannot know the mapping. Then every copy is stored,
+  and the first line says `1 of 10 mappings and all copies`.
 - Every attempt is still stored, and so is every mapping that failed. When attempts alone are
   too many, `bounce-callers` counts them without a record for each.
 - The number is 2 to 1000, and `mapping-lifecycle` must be among the sources.

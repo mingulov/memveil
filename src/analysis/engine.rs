@@ -387,7 +387,7 @@ impl Analyzer {
         let gaps = Gaps::of(&self.session, loss, self.dma_operations);
         gaps.mark(&mut rep.metrics);
         if let Some(sample) = sample {
-            sampled::mark(sample, &mut rep.metrics);
+            sampled::mark(sample, sampled::Copies::of(&self.session), &mut rep.metrics);
         }
         rep.sample = sampled::line(&self.session, gaps.records_lost());
         rep.record_counts = self.mappings.record_counts();

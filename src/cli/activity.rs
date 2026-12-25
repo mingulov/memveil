@@ -5,6 +5,7 @@ use crate::analysis::activity::{Activity, Bin, Family, MAX_BINS};
 use crate::analysis::gaps::{Gaps, Lost, stopped_early};
 use crate::analysis::mappings::MappingLevel;
 use crate::analysis::pool_windows::{PoolWindows, WindowReport};
+use crate::analysis::sampled::Copies;
 use crate::capture::reader::{CaptureReader, default_limits, read_capture_os};
 use crate::cli::options::{self, Misuse, Verb, Words, flag, misuse, text};
 use crate::cli::report::{EXIT_INVALID, stdout_failed, unread};
@@ -101,13 +102,14 @@ impl<'a> View<'a> {
         let gaps = Gaps::of(&c.session, loss, a.dma_operations);
         // Only the kept mappings and copies are in the bins.
         let sampled = c.session.sample.is_some();
+        let part = sampled && Copies::of(&c.session) == Copies::Kept;
         let low = [
             ("attempts", gaps.of_attempts().filter(|_| attempt)),
             ("copies", gaps.of_copies().filter(|_| copy)),
             ("maps", gaps.of_maps(dma).filter(|_| map)),
         ];
         let sum = &a.total;
-        let copies = |n: u128| copy && (n > 0 || low[1].1.is_none() && !sampled);
+        let copies = |n: u128| copy && (n > 0 || low[1].1.is_none() && !part);
         let has = Shown {
             attempts: attempt && (sum.attempts > 0 || low[0].1.is_none()),
             outbound: copies(sum.outbound),
@@ -126,7 +128,7 @@ impl<'a> View<'a> {
             loss,
             low: low
                 .into_iter()
-                .zip([false, sampled && copy, sampled && map && !dma])
+                .zip([false, part && copy, sampled && map && !dma])
                 .filter(|((_, why), part)| why.is_some() || *part)
                 .map(|(row, _)| row)
                 .collect(),
@@ -200,7 +202,7 @@ impl<'a> View<'a> {
         }
         write!(
             out,
-            "\"basis\":\"retained-events\",\"recorded_by\":{},\"synthetic\":{},\"integrity\":\"{}\",\"detail\":\"{}\",\"detail_loss\":{},\"terminal\":\"{}\",\"end_reason\":\"{}\",\"at_least\":[{}],\"peak_attempt_bin\":{},\"peak_copy_bin\":{},\"active_attempt_bins\":{},\"unlocated_detail_gaps\":\"{}\",\"map_level\":{},\"shortest_90pct_retained_span\":{{\"attempts\":{},\"executed_copy_bytes\":{}}},\"totals\":{{{}}},\"bins\":[",
+            "\"basis\":\"retained-events\",\"recorded_by\":{},\"synthetic\":{},\"integrity\":\"{}\",\"detail\":\"{}\",\"detail_loss\":{},\"terminal\":\"{}\",\"end_reason\":\"{}\",\"one_of\":{},\"at_least\":[{}],\"peak_attempt_bin\":{},\"peak_copy_bin\":{},\"active_attempt_bins\":{},\"unlocated_detail_gaps\":\"{}\",\"map_level\":{},\"shortest_90pct_retained_span\":{{\"attempts\":{},\"executed_copy_bytes\":{}}},\"totals\":{{{}}},\"bins\":[",
             escape_json(&s.recorded_by()),
             s.synthetic,
             self.integrity(),
@@ -208,6 +210,8 @@ impl<'a> View<'a> {
             loss,
             s.q_terminal.status,
             s.end_reason,
+            s.sample
+                .map_or("null".to_string(), |sample| format!("\"{}\"", sample.one_of)),
             self.low
                 .iter()
                 .map(|(what, _)| format!("\"{what}\""))
@@ -277,7 +281,11 @@ impl<'a> View<'a> {
             writeln!(out, "End of the recording: {end}.").unwrap();
         }
         if let Some(sample) = &s.sample {
-            writeln!(out, "mappings and copies: 1 of {}", sample.one_of).unwrap();
+            let what = match Copies::of(s) {
+                Copies::Kept => "mappings and copies",
+                Copies::All | Copies::NotRecorded => "mappings",
+            };
+            writeln!(out, "{what}: 1 of {}", sample.one_of).unwrap();
         }
         for (what, why) in &self.low {
             if let Some(why) = why {

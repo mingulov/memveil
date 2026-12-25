@@ -7,6 +7,7 @@ use crate::model::callers::{BounceCaller, BounceCallers};
 use crate::model::event::Event;
 use crate::model::exposure::{AGGREGATE, BaselineSample, ChannelQuality, CoverageSource, DETAIL};
 use crate::model::report::{Report, verdict_for_session};
+use crate::model::sample::{LeftOut, Sample};
 use crate::model::session::{EvidenceItem, NOT_COUNTED, RecordedSource, Session, not_counted};
 use crate::model::sharing::Sharing;
 
@@ -358,6 +359,29 @@ fn lost_events_name_their_source() {
         session.evidence.push(note("hooks.second_copy", copy));
     });
     assert!(why.contains("no probe sees"), "{why}");
+}
+
+#[test]
+fn a_sample_is_complete_when_all_it_left_out_was_counted() {
+    let sampled = |left_out| {
+        let mut session = healthy(&["mapping-lifecycle", "copy-actual"]);
+        session.sample = Some(Sample {
+            one_of: 10,
+            left_out,
+        });
+        missing(&session)
+    };
+    let nothing: [String; 0] = [];
+    assert_eq!(sampled(Some(LeftOut::default())), nothing);
+    let left = LeftOut {
+        copies_of_unknown_length: 3,
+        ..LeftOut::default()
+    };
+    let why = ["copy-actual: the length of 3 copies is not known"];
+    assert_eq!(sampled(Some(left)), why);
+    let why = "the calls left out were not counted";
+    let both = ["mapping-lifecycle", "copy-actual"].map(|name| format!("{name}: {why}"));
+    assert_eq!(sampled(None), both);
 }
 
 #[test]

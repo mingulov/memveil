@@ -617,8 +617,8 @@ def _sampled():
     left = SAMPLED_HITS - SAMPLED_KEPT
     names = ("maps", "map_bytes", "unmaps", "copies_to_device",
              "copies_to_device_bytes", "copies_from_device",
-             "copies_from_device_bytes", "syncs", "private_pool_bytes",
-             "past_allocation", "unknown_length")
+             "copies_from_device_bytes", "syncs", "copies_private_pool_bytes",
+             "copies_past_allocation", "copies_of_unknown_length")
     counts = dict.fromkeys(names, "0")
     counts.update(maps=str(left), map_bytes=str(512 * left), unmaps=str(left),
                   copies_to_device=str(left),
@@ -1288,7 +1288,7 @@ def test_a_sample_of_another_size_or_without_counts_fails(run):
     assert _one(run) == ("sampled, one_of", "8", "9")
     path.write_text(right)
     _edit_json(path, lambda doc: doc["capture"]["sample"]["left_out"].update(
-        unknown_length="2"))
+        copies_of_unknown_length="2"))
     assert _one(run).channel == "sampled, copies of unknown length"
     for change in (lambda doc: doc["capture"].pop("sample"),
                    lambda doc: doc["capture"]["sample"].update(left_out=None)):

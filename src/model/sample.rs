@@ -33,10 +33,10 @@ pub struct LeftOut {
     pub copies_from_device_bytes: u64,
     pub syncs: u64,
     /// A part of these copies.
-    pub private_pool_bytes: u64,
-    pub past_allocation: u64,
+    pub copies_private_pool_bytes: u64,
+    pub copies_past_allocation: u64,
     /// Copies whose length the probe could not read; in no other number.
-    pub unknown_length: u64,
+    pub copies_of_unknown_length: u64,
 }
 
 /// The keys of [`LeftOut`], in the order of the file.
@@ -49,9 +49,9 @@ const KEYS: [&str; 11] = [
     "copies_from_device",
     "copies_from_device_bytes",
     "syncs",
-    "private_pool_bytes",
-    "past_allocation",
-    "unknown_length",
+    "copies_private_pool_bytes",
+    "copies_past_allocation",
+    "copies_of_unknown_length",
 ];
 
 impl LeftOut {
@@ -59,7 +59,7 @@ impl LeftOut {
     pub fn copies(&self) -> u64 {
         self.copies_to_device
             .saturating_add(self.copies_from_device)
-            .saturating_add(self.unknown_length)
+            .saturating_add(self.copies_of_unknown_length)
     }
 
     /// Itself, unless the numbers contradict each other.
@@ -77,9 +77,9 @@ impl LeftOut {
             &mut self.copies_from_device,
             &mut self.copies_from_device_bytes,
             &mut self.syncs,
-            &mut self.private_pool_bytes,
-            &mut self.past_allocation,
-            &mut self.unknown_length,
+            &mut self.copies_private_pool_bytes,
+            &mut self.copies_past_allocation,
+            &mut self.copies_of_unknown_length,
         ]
     }
 
@@ -130,7 +130,7 @@ impl LeftOut {
         let copies = self
             .copies_to_device
             .saturating_add(self.copies_from_device);
-        if self.private_pool_bytes > bytes || self.past_allocation > copies {
+        if self.copies_private_pool_bytes > bytes || self.copies_past_allocation > copies {
             return Err(ValidationError::new(LEFT_OUT, "a part is more than all"));
         }
         Ok(())
@@ -232,9 +232,9 @@ mod tests {
             copies_from_device: 6,
             copies_from_device_bytes: 600,
             syncs: 5,
-            private_pool_bytes: 7600,
-            past_allocation: 13,
-            unknown_length: 3,
+            copies_private_pool_bytes: 7600,
+            copies_past_allocation: 13,
+            copies_of_unknown_length: 3,
         }
     }
 
@@ -279,7 +279,7 @@ mod tests {
         let text = stored(Some(left()), &BOTH);
         assert!(
             text.contains(
-                r#""filters":{},"sample":{"one_of":"10","left_out":{"maps":"9","map_bytes":"36864","unmaps":"8","copies_to_device":"7","copies_to_device_bytes":"7000","copies_from_device":"6","copies_from_device_bytes":"600","syncs":"5","private_pool_bytes":"7600","past_allocation":"13","unknown_length":"3"}}"#
+                r#""filters":{},"sample":{"one_of":"10","left_out":{"maps":"9","map_bytes":"36864","unmaps":"8","copies_to_device":"7","copies_to_device_bytes":"7000","copies_from_device":"6","copies_from_device_bytes":"600","syncs":"5","copies_private_pool_bytes":"7600","copies_past_allocation":"13","copies_of_unknown_length":"3"}}"#
             ),
             "{text}"
         );
@@ -313,13 +313,13 @@ mod tests {
                 "bytes without a call",
             ),
             (
-                r#""private_pool_bytes":"7600""#,
-                r#""private_pool_bytes":"7601""#,
+                r#""copies_private_pool_bytes":"7600""#,
+                r#""copies_private_pool_bytes":"7601""#,
                 "more than all",
             ),
             (
-                r#""past_allocation":"13""#,
-                r#""past_allocation":"14""#,
+                r#""copies_past_allocation":"13""#,
+                r#""copies_past_allocation":"14""#,
                 "more than all",
             ),
         ] {
