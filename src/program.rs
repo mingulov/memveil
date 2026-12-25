@@ -6,6 +6,7 @@ use crate::capture::collector::EXIT_REFUSAL;
 use crate::cli::activity::run_activity;
 use crate::cli::doctor::run_doctor;
 use crate::cli::options::{EXITS, VERBS, columns, ending, exits};
+use crate::cli::pack::run_pack;
 use crate::cli::record::run_record;
 use crate::cli::report::{EXIT_INTERNAL, EXIT_INVALID, EXIT_OK, run_report};
 use crate::cli::shared::run_shared;
@@ -19,7 +20,7 @@ use std::process::ExitCode;
 /// Usage text for the memveil program.
 fn top_usage() -> String {
     let mut out = String::from(concat!(
-        "usage: memveil <shared|record|report|activity|doctor|help|version> [args]\n",
+        "usage: memveil <shared|record|report|activity|doctor|pack|help|version> [args]\n",
         "\n",
         "Show what memory of this Linux guest the host can read, and what moves\n",
         "through it.\n",
@@ -51,6 +52,10 @@ fn top_usage() -> String {
             "find the busiest times of a recording (experimental)",
         ),
         ("doctor", "say what works on this machine and what helps"),
+        (
+            "pack",
+            "put a recording in one file, to send it to somebody",
+        ),
         (
             "help",
             "this text, or that of a command: memveil help record",
@@ -190,6 +195,7 @@ fn run_verb(verb: &str, args: &[OsString]) -> i64 {
         "record" => run_record(args),
         "report" => run_report(args),
         "activity" => run_activity(args),
+        "pack" => run_pack(args),
         "shared" => run_shared(args),
         _ => run_doctor(args),
     }
@@ -246,7 +252,7 @@ mod tests {
     #[test]
     fn help_verb_routes_to_verb_help() {
         // Words past the verb are ignored, a word that is no verb is named.
-        for verb in ["record", "report", "activity", "doctor"] {
+        for verb in ["record", "report", "activity", "doctor", "pack"] {
             for flag in [b"help".as_slice(), b"--help", b"-h"] {
                 match dispatch(&os(&[flag, verb.as_bytes()])) {
                     Dispatch::VerbHelp { verb: v } => assert_eq!(v, verb),

@@ -131,6 +131,9 @@ Not released yet.
   `recorded_after_ns` in the JSON, say how long it was.
 - **`--fail-if-plain FOLDER`** ends with 5 when the disk below a folder is not encrypted by
   dm-crypt, and with 4 when nobody can tell. The recording keeps the answer and never the path.
+- **`memveil pack DIR -o FILE.tar.gz`** puts a recording in one file, to send it to somebody, with
+  what `memveil doctor` says about this machine and a list of what is inside. The list is printed
+  before the file is written. [How](recording.md#send-a-recording-to-somebody).
 - **`--hooks FILE`** for `shared`, `record` and `doctor` gives other names of kernel functions, for
   a later kernel that renamed one. All checks of the kernel stay, and the recording says which
   names were used. [How](troubleshooting.md#a-kernel-renamed-a-function).

@@ -277,17 +277,14 @@ Open an [issue](https://github.com/mingulov/memveil/issues) with this, or write 
 maintainer of a driver:
 
 ```sh
-memveil version
-sudo memveil doctor
+sudo memveil pack DIR -o memveil-report.tar.gz
 ```
 
-Pack the recording without the name of your user:
+This one file has the recording DIR, what `memveil doctor` says about this machine, and a list of
+both that you see before the file is written. It names no owner. Without a recording send the
+output of `memveil version` and `sudo memveil doctor`. [More](recording.md#send-a-recording-to-somebody).
 
-```sh
-tar --owner=0 --group=0 --numeric-owner -czf memveil-report.tar.gz DIR
-```
-
-What is in the directory of a recording:
+What is in a recording:
 
 - the release of the kernel, hashes of its build, and the id of this boot;
 - the names of all loaded kernel modules, also your own, and of kernel functions that shared

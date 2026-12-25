@@ -93,6 +93,11 @@ fn every_verb_says_which_words_do_not_belong() {
         ),
         ("report", &[b"--since", b"a"], "missing capture directory"),
         ("activity", &[], "missing capture directory"),
+        ("pack", &[b"-o", b"f"], "missing capture directory"),
+        ("pack", &[b"d"], "missing --output"),
+        ("pack", &[b"d", b"-o"], "--output needs a value"),
+        ("pack", &[b"d", b"-of"], "unknown option: -of"),
+        ("pack", &[b"d", b"e", b"-o=f"], "too many arguments"),
         ("activity", &[b"a", b"b"], "too many arguments"),
         ("activity", &[b"a", b"\xff"], "too many arguments"),
         ("shared", &[b"secret"], "write -- before the command"),
@@ -160,6 +165,7 @@ fn a_path_can_have_any_bytes() {
         ("report", &[b"--", b"--no-\xff"]),
         ("report", &[b"--since=no-\xff", b"d"]),
         ("activity", &[b"no-\xff"]),
+        ("pack", &[b"--output=/tmp/no-\xfe", b"no-\xff"]),
         ("shared", &[b"--since", b"no-\xff"]),
     ];
     for (verb, words) in cases {

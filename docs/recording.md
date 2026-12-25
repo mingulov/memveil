@@ -132,6 +132,24 @@ dd if=/path/on/that/disk/memveil-read of=/dev/null bs=1M iflag=direct
 Make the file before the recording, and read it while one runs. If `dd` answers `Invalid
 input`, as the one of Ubuntu 26.04 can, use `gnudd`.
 
+### Send a recording to somebody
+
+```sh
+sudo memveil pack ./rec -o rec.tar.gz
+```
+
+One new file with the recording, what `memveil doctor --format json` says about this machine, and
+`CONTENTS.txt`. This list has each file, its size and what it says, and whether the recording is
+whole. It is on the screen before the file is written, and nothing is sent.
+
+- Pack on the machine that recorded: `doctor.json` is about the machine where you pack.
+- With `sudo` the answers of `doctor` are complete, and the file belongs to you. `sudo` gives no
+  access to a recording that you cannot open yourself.
+- There are no memory contents, memory addresses or keys inside, but it is
+  [not anonymous](privacy.md).
+- It works for recordings of `shared` too, and for one that was cut off or changed: the list says so.
+- To read it: `tar -xzf rec.tar.gz`, then `memveil report memveil-pack/recording`.
+
 ### Which code causes the bounces
 
 ```sh

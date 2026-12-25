@@ -1367,6 +1367,16 @@ pub fn render_doctor_json2(rep: &DoctorReport2) -> String {
     out
 }
 
+/// What `doctor --format json` prints here, for `pack`.
+pub(crate) fn json_of_this_machine() -> Result<String, Refusal> {
+    open_evidence_reader("").map_err(|e| Refusal::from(format!("cannot open evidence: {e}")))?;
+    let opts = DoctorOptions {
+        as_json: true,
+        ..DoctorOptions::default()
+    };
+    Ok(render_doctor_json2(&assess_doctor(&opts)))
+}
+
 /// The worked example of the archive or package this program is in. "" when
 /// there is none, or when its path could not be pasted into a shell.
 fn find_example(exe: &Path) -> String {

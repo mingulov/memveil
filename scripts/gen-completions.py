@@ -57,7 +57,7 @@ class Verb:
         # `[--name WORD]...` can be given again.
         self.again = set(re.findall(r"\[(--[a-z-]+) \S+\]\.\.\.", usage))
         # A directory that belongs to no option.
-        self.takes_dir = bool(re.search(r"\] DIR$", usage, re.M))
+        self.takes_dir = bool(re.search(r"(?:\]|FILE) DIR$", usage, re.M))
         self.takes_command = "[-- COMMAND" in usage
 
     def values(self, option):

@@ -1012,7 +1012,7 @@ fn earlier(dir: Option<&OsStr>, program: &str) -> Result<Option<Loaded>, Refusal
 }
 
 /// What to say when the user who called `sudo` may not read what root may.
-fn closed_to(caller: Option<String>, dir: &OsStr, program: &str) -> Option<Refusal> {
+pub(super) fn closed_to(caller: Option<String>, dir: &OsStr, program: &str) -> Option<Refusal> {
     let who = caller.filter(|_| is_denied(dir))?;
     // A command runs as root too when the variables are gone.
     let more = match program {

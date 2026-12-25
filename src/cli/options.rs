@@ -25,6 +25,8 @@ pub(crate) enum Takes {
 #[derive(Debug)]
 pub(crate) struct Opt {
     pub name: &'static str,
+    /// Another spelling, like `-o`; empty without one.
+    pub short: &'static str,
     pub takes: Takes,
     /// One line.
     pub help: &'static str,
@@ -35,6 +37,12 @@ pub(crate) struct Opt {
 }
 
 impl Opt {
+    /// The same option with a short spelling, which its help names.
+    pub(crate) const fn short(mut self, short: &'static str) -> Self {
+        self.short = short;
+        self
+    }
+
     /// The same option, but any number of them.
     pub(crate) const fn many(mut self) -> Self {
         self.many = true;
@@ -51,6 +59,7 @@ impl Opt {
 const fn option(name: &'static str, takes: Takes, help: &'static str) -> Opt {
     Opt {
         name,
+        short: "",
         takes,
         help,
         many: false,
@@ -340,7 +349,8 @@ pub(crate) fn parse<'a>(verb: &Verb, args: &'a [OsString]) -> Result<Found<'a>, 
             Some(at) => (&raw[..at], Some(OsStr::from_bytes(&raw[at + 1..]))),
             None => (raw, None),
         };
-        let known = verb.options.iter().find(|o| o.name.as_bytes() == name);
+        let is = |o: &&Opt| [o.name, o.short].iter().any(|own| own.as_bytes() == name);
+        let known = verb.options.iter().find(is);
         let Some(opt) = known else {
             // The value stays out: it can name something of the user.
             let name = String::from_utf8_lossy(name);
@@ -413,12 +423,13 @@ pub(crate) fn read<T>(
 }
 
 /// All verbs, in the order of the help.
-pub(crate) const VERBS: [&Verb; 5] = [
+pub(crate) const VERBS: [&Verb; 6] = [
     &super::shared::VERB,
     &super::doctor::VERB,
     &super::record::VERB,
     &super::report::VERB,
     &super::activity::VERB,
+    &super::pack::VERB,
 ];
 
 #[cfg(test)]
@@ -505,6 +516,25 @@ mod tests {
         assert_eq!(found.command, Some(&args[2..]));
         assert_eq!(parse(&command, &args[..1]).unwrap().command, None);
         assert_eq!(message(&command, &[b"x"]), "write -- before the command");
+    }
+
+    #[test]
+    fn a_short_spelling_is_the_same_option() {
+        const TO: &[Opt] = &[path("--to", "FILE", "there; also -t FILE").short("-t")];
+        let verb = Verb {
+            options: TO,
+            ..PLAIN
+        };
+        for args in [os(&[b"-t", b"x", b"d"]), os(&[b"-t=x", b"d"])] {
+            assert_eq!(parse(&verb, &args).unwrap().path("--to").unwrap(), "x");
+        }
+        let twice = message(&verb, &[b"-t", b"x", b"--to", b"y"]);
+        assert_eq!(twice, "--to can be given only once");
+        for verb in VERBS {
+            for opt in verb.options.iter().filter(|opt| !opt.short.is_empty()) {
+                assert!(opt.help.contains(opt.short), "{} {}", verb.name, opt.name);
+            }
+        }
     }
 
     #[test]

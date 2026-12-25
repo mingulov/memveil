@@ -6,7 +6,7 @@ body:
     id: what
     attributes:
       label: What happened, and what did you expect?
-      description: The command and what it printed.
+      description: The command and what it printed. For a recording, `sudo memveil pack DIR -o FILE.tar.gz` (from 0.7.0 on) makes one file to attach; read its list first.
     validations:
       required: true
   - type: textarea

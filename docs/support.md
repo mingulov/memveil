@@ -247,6 +247,10 @@ JSON. When a command cannot start and its reason cannot be written to stderr, th
 | `memveil doctor` | 1 | an error: standard output cannot be written |
 | `memveil doctor` | 2 | wrong options |
 | `memveil doctor` | 3 | memveil shared cannot work here; with --capability: memveil record refuses this list, or nobody can tell |
+| `memveil pack` | 0 | the file is there, also when the recording is not whole |
+| `memveil pack` | 1 | an error while writing; no part of the file is left |
+| `memveil pack` | 2 | wrong options, no recording there, or one that cannot be opened |
+| `memveil pack` | 3 | the file exists already, or cannot be made there |
 
 `memveil help` and `memveil version` end with 0, or with 1 when standard output cannot be
 written. A command that does not exist, and `memveil` alone, end with 2.
