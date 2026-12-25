@@ -24,19 +24,12 @@ pub(crate) enum Takes {
 pub(crate) struct Opt {
     pub name: &'static str,
     pub takes: Takes,
-    /// Can be given more than once.
-    pub many: bool,
     /// One line.
     pub help: &'static str,
 }
 
 const fn option(name: &'static str, takes: Takes, help: &'static str) -> Opt {
-    Opt {
-        name,
-        takes,
-        many: false,
-        help,
-    }
+    Opt { name, takes, help }
 }
 
 pub(crate) const fn flag(name: &'static str, help: &'static str) -> Opt {
@@ -136,15 +129,12 @@ impl<'a> Found<'a> {
         same.next().map(|(_, value)| *value)
     }
 
-    /// Every value of an option in its order. UTF-8 text, or refused.
-    pub(crate) fn texts(&self, name: &'static str) -> Result<Vec<&'a str>, Misuse> {
-        let same = self.options.iter().filter(|(found, _)| *found == name);
-        same.map(|(_, value)| value.to_str().ok_or_else(|| not_text(name)))
-            .collect()
-    }
-
+    /// The value of an option as UTF-8 text, or refused.
     pub(crate) fn text(&self, name: &'static str) -> Result<Option<&'a str>, Misuse> {
-        Ok(self.texts(name)?.first().copied())
+        let value = self.path(name);
+        value
+            .map(|value| value.to_str().ok_or_else(|| not_text(name)))
+            .transpose()
     }
 
     /// A whole number of this range, without a sign or a leading zero.
@@ -232,7 +222,7 @@ pub(crate) fn parse<'a>(verb: &Verb, args: &'a [OsString]) -> Result<Found<'a>, 
                 value.ok_or_else(|| misuse(format!("{name} needs a value")))?
             }
         };
-        if !opt.many && out.options.iter().any(|(found, _)| *found == name) {
+        if out.options.iter().any(|(found, _)| *found == name) {
             return Err(misuse(format!("{name} can be given only once")));
         }
         if let Takes::Text(what) = opt.takes {
@@ -298,10 +288,7 @@ mod tests {
         before: "usage: memveil plain [--go] [--at N] [--in DIR] DIR\n",
         options: &[
             flag("--go", "go"),
-            Opt {
-                many: true,
-                ..text("--at", "N", "where")
-            },
+            text("--at", "N", "where"),
             path("--in", "DIR", "from"),
         ],
         after: "The end.\n",
@@ -320,12 +307,19 @@ mod tests {
     }
 
     #[test]
-    fn both_spellings_repeats_and_any_bytes_of_a_path() {
-        let args = os(&[b"--at=1=2", b"--in", b"\xff", b"--at", b"--go", b"d\xff"]);
+    fn both_spellings_and_any_bytes_of_a_path() {
+        let args = os(&[b"--at=1=2", b"--in", b"\xff", b"d\xff"]);
         let found = parse(&PLAIN, &args).unwrap();
-        assert_eq!(found.texts("--at").unwrap(), ["1=2", "--go"]);
+        assert_eq!(found.text("--at").unwrap(), Some("1=2"));
         assert_eq!(found.path("--in").unwrap().as_bytes(), b"\xff");
-        assert!(found.texts("--in").is_err());
+        // The word after a name is its value, also one like an option.
+        let args = os(&[b"--at", b"--go", b"d"]);
+        let next = parse(&PLAIN, &args).unwrap();
+        assert_eq!(
+            (next.text("--at").unwrap(), next.has("--go")),
+            (Some("--go"), false)
+        );
+        assert!(found.text("--in").is_err());
         assert!(!found.has("--go"));
         assert_eq!(found.dir.as_bytes(), b"d\xff");
         assert_eq!(found.other_than(&["--at"]), Some("--in"));
@@ -340,8 +334,8 @@ mod tests {
         };
         let found = os(&[b"--format", b"json"]);
         assert_eq!(
-            parse(&verb, &found).unwrap().texts("--format").unwrap(),
-            ["json"]
+            parse(&verb, &found).unwrap().text("--format").unwrap(),
+            Some("json")
         );
         for bad in ["yaml", "JSON", "text|json", "a\nb"] {
             let said = message(&verb, &[b"--format", bad.as_bytes()]);

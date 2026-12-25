@@ -4,22 +4,16 @@
 //! The engine reads quality channels and metric rows and emits
 //! findings with stable codes, each referencing the evidence it
 //! explains. It never duplicates a code the report already
-//! carries, never scores security, and never turns an open
-//! allocation into a leak verdict: the long-lived policy is
-//! informational and disabled unless configured.
+//! carries and never scores security.
 
 use super::attempts::window_label;
 use crate::model::metric::{Finding, Metric};
 use crate::model::report::Report;
 use crate::model::validate::format_u64;
 
-/// Diagnosis inputs: long-lived threshold plus requested scope.
+/// Diagnosis inputs: the requested scope.
 #[derive(Debug, Clone, Default)]
 pub struct DiagnosticPolicy {
-    /// True when a long-lived threshold was configured.
-    pub has_long_lived_after: bool,
-    /// Long-lived age threshold in nanoseconds.
-    pub long_lived_after_ns: u64,
     /// Requested evidence scopes.
     pub requested: Vec<String>,
 }
@@ -45,25 +39,9 @@ fn any_valued(metrics: &[Metric], name: &str) -> bool {
     metrics.iter().any(|m| m.name == name && m.has_value)
 }
 
-fn row_notes(metrics: &[Metric], name: &str) -> String {
-    // Notes of the first row with this name, valued or not.
-    for m in metrics {
-        if m.name == name && !m.has_device_id && !m.has_pool_id {
-            return m.notes.clone();
-        }
-    }
-    "no oldest_open_mapping_age_ns row".to_string()
-}
-
 /// Append derived findings to a finished report.
-pub fn diagnose_report(rep: &mut Report, has_long_lived_after: bool, long_lived_after_ns: u64) {
-    let mut policy = DiagnosticPolicy::default();
-    if has_long_lived_after {
-        policy.has_long_lived_after = true;
-        policy.long_lived_after_ns = long_lived_after_ns;
-    }
-    let eng = DiagnosisEngine::new();
-    let extra = eng.evaluate(rep, &policy);
+pub fn diagnose_report(rep: &mut Report) {
+    let extra = DiagnosisEngine::new().evaluate(rep, &DiagnosticPolicy::default());
     rep.findings.extend(extra);
 }
 
@@ -89,11 +67,6 @@ impl DiagnosisEngine {
         }
         if !has_code(&report.findings, "POOL_PRESSURE") {
             self.pressure(report, &window, &mut out);
-        }
-        if !has_code(&report.findings, "LONG_LIVED_ALLOCATION")
-            && !has_code(&report.findings, "LONG_LIVED_NOT_EVALUATED")
-        {
-            self.long_lived(report, policy, &window, &mut out);
         }
         if !has_code(&report.findings, "PROBE_UNAVAILABLE") {
             self.requested(report, policy, &window, &mut out);
@@ -181,64 +154,6 @@ impl DiagnosisEngine {
                     .to_string(),
             });
         }
-    }
-
-    fn long_lived(
-        &self,
-        report: &Report,
-        policy: &DiagnosticPolicy,
-        window: &str,
-        out: &mut Vec<Finding>,
-    ) {
-        if !policy.has_long_lived_after {
-            return;
-        }
-        let row = valued_metric(&report.metrics, "oldest_open_mapping_age_ns", "");
-        let Some(row) = row else {
-            self.long_lived_unknown(report, policy, window, out);
-            return;
-        };
-        if row.value < policy.long_lived_after_ns {
-            return;
-        }
-        out.push(Finding {
-            code: "LONG_LIVED_ALLOCATION".to_string(),
-            severity: "informational".to_string(),
-            explanation: format!(
-                "Oldest map without a matched release was observed {} ns before the report horizon (threshold: {} ns).",
-                format_u64(row.value),
-                format_u64(policy.long_lived_after_ns)
-            ),
-            evidence_refs: vec!["metric:oldest_open_mapping_age_ns".to_string()],
-            scope: window.to_string(),
-            limitations: "An open observation is not a leak or proof that occupancy continued to the horizon."
-                .to_string(),
-        });
-    }
-
-    fn long_lived_unknown(
-        &self,
-        report: &Report,
-        _policy: &DiagnosticPolicy,
-        window: &str,
-        out: &mut Vec<Finding>,
-    ) {
-        // The threshold was configured but the age input is
-        // missing: say so explicitly instead of vanishing.
-        // The missing row's notes name the cause.
-        let why = row_notes(&report.metrics, "oldest_open_mapping_age_ns");
-        out.push(Finding {
-            code: "LONG_LIVED_NOT_EVALUATED".to_string(),
-            severity: "informational".to_string(),
-            explanation: format!(
-                "Long-lived check not evaluated: age input unavailable ({why})."
-            ),
-            evidence_refs: vec!["metric:oldest_open_mapping_age_ns".to_string()],
-            scope: window.to_string(),
-            limitations:
-                "No long-lived verdict either way; rerun with the mapping state that produced the age row."
-                    .to_string(),
-        });
     }
 
     fn requested(
@@ -402,81 +317,6 @@ mod tests {
     }
 
     #[test]
-    fn long_lived_disabled_by_default() {
-        let eng = DiagnosisEngine::new();
-        let mut r = report();
-        r.metrics
-            .push(metric("oldest_open_mapping_age_ns", 900, ""));
-        let out = eng.evaluate(&r, &DiagnosticPolicy::default());
-        assert_eq!(codes(&out, "LONG_LIVED_ALLOCATION"), 0);
-    }
-
-    #[test]
-    fn long_lived_threshold() {
-        let eng = DiagnosisEngine::new();
-        let p = DiagnosticPolicy {
-            has_long_lived_after: true,
-            long_lived_after_ns: 500,
-            ..Default::default()
-        };
-        let mut r = report();
-        r.metrics
-            .push(metric("oldest_open_mapping_age_ns", 900, ""));
-        let out = eng.evaluate(&r, &p);
-        assert_eq!(codes(&out, "LONG_LIVED_ALLOCATION"), 1);
-        assert_eq!(out[0].severity, "informational");
-        let mut r2 = report();
-        r2.metrics
-            .push(metric("oldest_open_mapping_age_ns", 100, ""));
-        let out2 = eng.evaluate(&r2, &p);
-        assert_eq!(codes(&out2, "LONG_LIVED_ALLOCATION"), 0);
-    }
-
-    #[test]
-    fn long_lived_not_evaluated() {
-        let eng = DiagnosisEngine::new();
-        let p = DiagnosticPolicy {
-            has_long_lived_after: true,
-            long_lived_after_ns: 500,
-            ..Default::default()
-        };
-        let mut r = report();
-        r.metrics.push(missing_metric(
-            "oldest_open_mapping_age_ns",
-            "Release without open mapping; age withheld.",
-        ));
-        let out = eng.evaluate(&r, &p);
-        assert_eq!(codes(&out, "LONG_LIVED_NOT_EVALUATED"), 1);
-        assert_eq!(codes(&out, "LONG_LIVED_ALLOCATION"), 0);
-        assert_eq!(out[0].severity, "informational");
-        assert!(
-            out[0].explanation.contains("not evaluated"),
-            "{}",
-            out[0].explanation
-        );
-        assert!(
-            out[0].explanation.contains("Release without open mapping"),
-            "{}",
-            out[0].explanation
-        );
-        assert_eq!(out[0].evidence_refs.len(), 1);
-        assert_eq!(out[0].evidence_refs[0], "metric:oldest_open_mapping_age_ns");
-        // Disabled policy stays silent even with the age missing.
-        let mut r2 = report();
-        r2.metrics
-            .push(missing_metric("oldest_open_mapping_age_ns", "withheld"));
-        let out2 = eng.evaluate(&r2, &DiagnosticPolicy::default());
-        assert_eq!(codes(&out2, "LONG_LIVED_NOT_EVALUATED"), 0);
-        // A valued row below threshold stays silent too: evaluated,
-        // not missing.
-        let mut r3 = report();
-        r3.metrics
-            .push(metric("oldest_open_mapping_age_ns", 100, ""));
-        let out3 = eng.evaluate(&r3, &p);
-        assert_eq!(codes(&out3, "LONG_LIVED_NOT_EVALUATED"), 0);
-    }
-
-    #[test]
     fn pool_pressure() {
         let eng = DiagnosisEngine::new();
         let mut r = report();
@@ -569,7 +409,7 @@ mod tests {
         let mut r = report();
         r.q_detail.status = "unavailable".to_string();
         r.q_detail.reason = "tracepoint missing".to_string();
-        diagnose_report(&mut r, false, 0);
+        diagnose_report(&mut r);
         assert_eq!(r.findings.len(), 1);
         assert_eq!(r.findings[0].code, "PROBE_UNAVAILABLE");
     }

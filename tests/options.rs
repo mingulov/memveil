@@ -28,7 +28,7 @@ fn misused(verb: &str, words: &[&[u8]], message: &str) {
 /// right so far.
 const VERBS: [(&str, &str, &str, Words); 6] = [
     ("record", "--device", "--strict", &[b"--output", b"o"]),
-    ("report", "--long-lived-after", "--strict", &[b"d"]),
+    ("report", "--max-events-bytes", "--strict", &[b"d"]),
     ("top", "--interval", "--full", &[b"d"]),
     ("activity", "--bins", "--pool-windows", &[b"d"]),
     ("shared", "--duration", "--strict", &[]),

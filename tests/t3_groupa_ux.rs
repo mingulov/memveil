@@ -118,7 +118,12 @@ fn t35_report_flag_eq() {
         .to_string();
     let out = run(
         &bin(),
-        &["report", "--format=json", "--long-lived-after=90s", &dir],
+        &[
+            "report",
+            "--format=json",
+            "--max-events-bytes=1048576",
+            &dir,
+        ],
     );
     assert_eq!(out.status.code(), Some(0), "{out:?}");
     let stdout = String::from_utf8_lossy(&out.stdout);

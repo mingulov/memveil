@@ -207,13 +207,7 @@ pub struct Analyzer {
 impl Analyzer {
     /// Empty reducer over one session's claims.
     pub fn new(session: Session) -> Self {
-        Self::with_lifetime_threshold(session, None)
-    }
-
-    /// Replay with a preselected threshold over observed mapping births.
-    pub(crate) fn with_lifetime_threshold(session: Session, threshold_ns: Option<u64>) -> Self {
-        let threshold = threshold_ns.and_then(std::num::NonZeroU64::new);
-        let mut mappings: MappingTracker = MappingTracker::with_lifetime_threshold(threshold);
+        let mut mappings: MappingTracker = MappingTracker::new();
         mappings.set_level(MappingLevel::recorded(&session));
         mappings.set_private_pools(private_pools(&session));
         Self {
@@ -377,9 +371,6 @@ impl Analyzer {
             rep.metrics.extend(mrows);
             rep.limitations.extend(self.mappings.limitations());
         }
-        self.mappings
-            .append_lifetime_threshold_rows(&mut rep.metrics, &window, partial)
-            .map_err(|e| EngineError::new(e.message))?;
         if self.pools.sees_pools() {
             rep.metrics.extend(self.pools.metrics(&window, partial));
             rep.limitations.extend(self.pools.limitations());

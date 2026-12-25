@@ -36,18 +36,18 @@ use crate::PRODUCT_VERSION;
 use crate::analysis::diagnostics::diagnose_report;
 use crate::analysis::engine::Analyzer;
 use crate::capture::reader::{
-    CaptureReader, DEFAULT_MAX_EVENTS_BYTES, DEFAULT_MAX_LINE_BYTES, DEFAULT_MAX_SESSION_BYTES,
-    ReaderLimits, read_capture, read_capture_os,
+    CaptureReader, DEFAULT_MAX_EVENTS_BYTES, ReaderLimits, default_limits, read_capture,
+    read_capture_os,
 };
 use crate::capture::run::{
     RecordOptions, check_device_selection, hand_over, parse_requested_caps, run_collector_with,
 };
 use crate::capture::tee::{LiveAnalyzer, RefreshSink, TeeWriter};
 use crate::cli::durations::parse_duration_ns_with_millis;
-use crate::cli::options::{self, Misuse, Opt, Verb, Words, flag, misuse, text};
+use crate::cli::options::{self, Misuse, Verb, Words, flag, misuse, text};
 use crate::cli::record::{nothing_from, recording, saved_in};
 use crate::cli::report::{
-    CliError, EXIT_ERROR, EXIT_INTERNAL, EXIT_INVALID, EXIT_OK, EXIT_REFUSAL, MAX_RENDERED_BYTES,
+    CliError, EXIT_ERROR, EXIT_INTERNAL, EXIT_INVALID, EXIT_REFUSAL, MAX_RENDERED_BYTES,
     check_rendered_size, exit_for_report, read_failed, set_limit, stdout_failed,
 };
 use crate::model::event::Event;
@@ -62,8 +62,6 @@ use crate::render::filter::device_filter_resolves;
 use crate::render::text::{escape_text, render_compact, render_text};
 use crate::say::{Refusal, note, refuse};
 use std::ffi::OsString;
-
-mod compare_at;
 
 /// Wall sleep between refreshes, default 1s.
 pub const DEFAULT_INTERVAL_NS: u64 = 1_000_000_000;
@@ -81,7 +79,6 @@ pub struct TopOptions {
     /// Wall sleep between refreshes in nanoseconds.
     pub interval_ns: u64,
     refresh_range: Option<RefreshRange>,
-    compare_at_ns: Vec<u64>,
     no_wait: bool,
     /// True when --device was passed.
     pub has_device: bool,
@@ -93,16 +90,8 @@ pub struct TopOptions {
     pub strict: bool,
     /// Print the full report per refresh instead of the headlines.
     pub full: bool,
-    /// True when --long-lived-after was passed.
-    pub has_long_lived_after: bool,
-    /// Informational long-lived finding threshold in nanoseconds.
-    pub long_lived_after_ns: u64,
     /// Replay capture directory.
     pub dir: OsString,
-    /// Per-record byte cap.
-    pub max_line_bytes: usize,
-    /// Session-file byte cap.
-    pub max_session_bytes: usize,
     /// Total work byte cap.
     pub max_events_bytes: usize,
     /// True when live --output was passed.
@@ -116,18 +105,13 @@ impl Default for TopOptions {
         Self {
             interval_ns: DEFAULT_INTERVAL_NS,
             refresh_range: None,
-            compare_at_ns: Vec::new(),
             no_wait: false,
             has_device: false,
             device: String::new(),
             allow_partial: false,
             strict: false,
             full: false,
-            has_long_lived_after: false,
-            long_lived_after_ns: 0,
             dir: OsString::new(),
-            max_line_bytes: DEFAULT_MAX_LINE_BYTES,
-            max_session_bytes: DEFAULT_MAX_SESSION_BYTES,
             max_events_bytes: DEFAULT_MAX_EVENTS_BYTES,
             has_output: false,
             live: RecordOptions::default(),
@@ -136,29 +120,7 @@ impl Default for TopOptions {
 }
 
 impl TopOptions {
-    fn validate_replay_controls(
-        &self,
-        replay_milliseconds: bool,
-        interval_given: bool,
-    ) -> Result<(), CliError> {
-        if !self.compare_at_ns.is_empty() {
-            if self.has_output {
-                return Err(CliError {
-                    message: "--compare-at requires offline replay DIR, not --output".into(),
-                });
-            }
-            if interval_given
-                || self.refresh_range.is_some()
-                || self.has_device
-                || self.has_long_lived_after
-                || self.full
-                || self.strict
-            {
-                return Err(CliError {
-                    message: "--compare-at is a single capture-wide comparison; omit replay cadence, display and verdict options".into(),
-                });
-            }
-        }
+    fn validate_replay_controls(&self, replay_milliseconds: bool) -> Result<(), CliError> {
         if self.has_output && (replay_milliseconds || self.refresh_range.is_some() || self.no_wait)
         {
             return Err(CliError {
@@ -173,24 +135,6 @@ impl TopOptions {
             });
         }
         Ok(())
-    }
-
-    fn add_compare_at(&mut self, ns: u64) -> Result<(), CliError> {
-        match self.compare_at_ns.binary_search(&ns) {
-            Ok(_) => Err(CliError {
-                message: "duplicate --compare-at cut".into(),
-            }),
-            Err(_) if self.compare_at_ns.len() == compare_at::MAX_CUTS => Err(CliError {
-                message: format!(
-                    "--compare-at accepts at most {} distinct cuts",
-                    compare_at::MAX_CUTS
-                ),
-            }),
-            Err(index) => {
-                self.compare_at_ns.insert(index, ns);
-                Ok(())
-            }
-        }
     }
 
     fn replay_wait_ms(&self) -> i64 {
@@ -212,15 +156,12 @@ pub(crate) const VERB: Verb = Verb {
     before: concat!(
         "usage: memveil top [--interval DURATION] [--device NAME]\n",
         "       [--refresh-range START:END] [--no-wait]\n",
-        "       [--strict] [--full] [--long-lived-after DURATION]\n",
-        "       [--allow-partial] [--max-line-bytes N]\n",
-        "       [--max-session-bytes N] [--max-events-bytes N] DIR\n",
-        "   or: memveil top DIR --compare-at DURATION [--allow-partial]\n",
+        "       [--strict] [--full] [--allow-partial]\n",
+        "       [--max-events-bytes N] DIR\n",
         "   or: memveil top --output DIR\n",
         "       [--duration SEC] [--max-events-bytes N]\n",
         "       [--capability IDS] [--interval DURATION]\n",
         "       [--device NAME] [--strict] [--full]\n",
-        "       [--long-lived-after DURATION]\n",
         "\n",
         "Replay the capture in DIR: the common case is memveil top DIR,\n",
         "printing one short headline block per interval of capture time\n",
@@ -244,28 +185,9 @@ pub(crate) const VERB: Verb = Verb {
             "replay: only the refreshes in this range",
         ),
         flag("--no-wait", "replay: do not wait; skip unchanged refreshes"),
-        Opt {
-            many: true,
-            ..text(
-                "--compare-at",
-                "DURATION",
-                "replay: compare file order and time here",
-            )
-        },
         flag("--strict", "exit 4 unless the final verdict is complete"),
         flag("--full", "print the full report at each refresh"),
-        text(
-            "--long-lived-after",
-            "DURATION",
-            "name the mappings open for longer",
-        ),
         flag("--allow-partial", "recover a verified checkpoint prefix"),
-        text("--max-line-bytes", "N", "limit of a line, at most 65536"),
-        text(
-            "--max-session-bytes",
-            "N",
-            "limit of session.json, at most 16777216",
-        ),
         text(
             "--max-events-bytes",
             "N",
@@ -298,17 +220,11 @@ pub(crate) const VERB: Verb = Verb {
         "needs it. Every event still\n",
         "contributes to prefix state and the full final report.\n",
         "\n",
-        "--compare-at compares file-prefix and timestamp totals strictly\n",
-        "before each capture-relative cut. The cut may be zero. Repeat for up\n",
-        "to 16 distinct cuts (ascending order). No animation or device filtering.\n",
-        "\n",
         "--device takes the exact device id or catalog name; analysis still\n",
         "covers the whole capture. Blocks name the active filter; a filter\n",
         "matching no device warns once. Refresh headlines stay global; the\n",
         "final block honors the filter.\n",
         "\n",
-        "--long-lived-after enables the informational long-lived finding past\n",
-        "this open age. Replay also shows mapping lifetime count bounds.\n",
         "--strict in live mode also runs the collection strictly.\n",
         "\n",
         "Example:\n",
@@ -495,25 +411,16 @@ pub(crate) fn parse_top_args(args: &[OsString]) -> Result<TopOptions, Misuse> {
         ..TopOptions::default()
     };
     let mut milliseconds = false;
-    let interval = found.text("--interval")?;
-    if let Some(text) = interval {
+    if let Some(text) = found.text("--interval")? {
         opts.interval_ns = parse_duration_opt(text, "--interval")?;
-        milliseconds |= text.ends_with("ms");
+        milliseconds = text.ends_with("ms");
     }
     if let Some(text) = found.text("--refresh-range")? {
         opts.refresh_range = Some(parse_refresh_range(text)?);
     }
-    for text in found.texts("--compare-at")? {
-        opts.add_compare_at(parse_offset(text, "--compare-at")?)?;
-    }
     if let Some(name) = found.text("--device")? {
         opts.has_device = true;
         opts.device = name.to_string();
-    }
-    if let Some(text) = found.text("--long-lived-after")? {
-        opts.has_long_lived_after = true;
-        opts.long_lived_after_ns = parse_duration_opt(text, "--long-lived-after")?;
-        milliseconds |= text.ends_with("ms");
     }
     let has_dir = !opts.dir.is_empty();
     if opts.allow_partial && opts.has_output {
@@ -528,14 +435,7 @@ pub(crate) fn parse_top_args(args: &[OsString]) -> Result<TopOptions, Misuse> {
     if !opts.has_output && (found.has("--duration") || found.has("--capability")) {
         return Err(misuse("live options need --output DIR"));
     }
-    opts.validate_replay_controls(milliseconds, interval.is_some())?;
-    set_limit(&found, "--max-line-bytes", 65536, &mut opts.max_line_bytes)?;
-    set_limit(
-        &found,
-        "--max-session-bytes",
-        16777216,
-        &mut opts.max_session_bytes,
-    )?;
+    opts.validate_replay_controls(milliseconds)?;
     if opts.has_output {
         opts.live = recording(&found)?;
         // `--device` of top only filters what it shows.
@@ -706,11 +606,6 @@ fn print_block(
     Ok(())
 }
 
-/// Diagnose one refresh report under the run's policy.
-fn diagnose_block(rep: &mut Report, has_long_lived_after: bool, long_lived_after_ns: u64) {
-    diagnose_report(rep, has_long_lived_after, long_lived_after_ns);
-}
-
 /// Render one refresh body: compact headlines or full text.
 ///
 /// Compact headlines are global-only; a device filter still names
@@ -733,15 +628,13 @@ fn render_block(rep: &Report, compact: bool, filt: &str) -> String {
 fn emit_report(
     rep: &mut Report,
     filt: &str,
-    has_long_lived_after: bool,
-    long_lived_after_ns: u64,
     seq: i64,
     horizon_ns: u64,
     start_ns: u64,
     compact: bool,
     milliseconds: bool,
 ) -> Result<i64, ()> {
-    diagnose_block(rep, has_long_lived_after, long_lived_after_ns);
+    diagnose_report(rep);
     let text = render_block(rep, compact, filt);
     if check_rendered_size(&text, MAX_RENDERED_BYTES).is_err() {
         return Ok(failed("report exceeds size limit"));
@@ -773,8 +666,6 @@ fn snapshot_block<A: TopReducer>(
     match emit_report(
         &mut rep,
         &watch.filt,
-        opts.has_long_lived_after,
-        opts.long_lived_after_ns,
         seq,
         horizon_ns,
         start_ns,
@@ -796,8 +687,6 @@ fn snapshot_block<A: TopReducer>(
 /// with no hint the filter is dead.
 pub struct StdoutSink {
     watch: FilterWatch,
-    has_long_lived_after: bool,
-    long_lived_after_ns: u64,
     compact: bool,
     seq: i64,
 }
@@ -807,8 +696,6 @@ impl StdoutSink {
     pub fn new(opts: &TopOptions) -> Self {
         Self {
             watch: FilterWatch::new(opts),
-            has_long_lived_after: opts.has_long_lived_after,
-            long_lived_after_ns: opts.long_lived_after_ns,
             compact: !opts.full,
             seq: 0,
         }
@@ -825,8 +712,6 @@ impl RefreshSink for StdoutSink {
         match emit_report(
             &mut rep,
             &self.watch.filt,
-            self.has_long_lived_after,
-            self.long_lived_after_ns,
             self.seq,
             horizon_ns,
             start_ns,
@@ -948,9 +833,8 @@ fn finish_live(dir: &str, opts: &TopOptions, shown: usize, capture_exit: i64) ->
         dir,
         false,
         ReaderLimits {
-            max_session_bytes: opts.max_session_bytes,
-            max_line_bytes: opts.max_line_bytes,
             max_events_bytes: events_cap,
+            ..default_limits()
         },
     ) {
         Ok(reader) => reader,
@@ -1023,9 +907,8 @@ pub(crate) fn run_top(args: &[OsString]) -> i64 {
         return run_top_live(&opts);
     }
     let limits = ReaderLimits {
-        max_session_bytes: opts.max_session_bytes,
-        max_line_bytes: opts.max_line_bytes,
         max_events_bytes: opts.max_events_bytes,
+        ..default_limits()
     };
     match read_capture_os(&opts.dir, opts.allow_partial, limits) {
         Ok(mut reader) => run_replay(&mut reader, &opts),
@@ -1035,20 +918,13 @@ pub(crate) fn run_top(args: &[OsString]) -> i64 {
 
 /// Stream one opened capture to periodic summaries; return the exit code.
 fn run_replay(reader: &mut CaptureReader, opts: &TopOptions) -> i64 {
-    if !opts.compare_at_ns.is_empty() {
-        return compare_at::run(reader, &opts.compare_at_ns);
-    }
     let mut signal = LiveSignalSource::new();
     let armed = signal.setup();
     if !armed.ok {
         let why = Refusal::from(armed.message).after("cannot arm signals: ");
         return refuse("top", why, EXIT_INTERNAL);
     }
-    let mut analyzer = Analyzer::with_lifetime_threshold(
-        reader.session.clone(),
-        opts.has_long_lived_after
-            .then_some(opts.long_lived_after_ns),
-    );
+    let mut analyzer = Analyzer::new(reader.session.clone());
     let mut clock = MonoClock::new();
     let mut cursor = BoundaryCursor::for_replay(
         reader.session.window_start_ns,
@@ -1233,11 +1109,7 @@ fn drain<A: TopReducer>(
         );
     }
     watch.warn(&rep);
-    diagnose_block(
-        &mut rep,
-        opts.has_long_lived_after,
-        opts.long_lived_after_ns,
-    );
+    diagnose_report(&mut rep);
     // The final block is always the full report, whatever the
     // refreshes printed.
     let text = render_text(&rep, &watch.filt);
@@ -1325,11 +1197,7 @@ fn finish_after_signal<A: TopReducer>(
         );
     }
     watch.warn(&rep);
-    diagnose_block(
-        &mut rep,
-        opts.has_long_lived_after,
-        opts.long_lived_after_ns,
-    );
+    diagnose_report(&mut rep);
     // The final block is always the full report, whatever the
     // refreshes printed.
     let text = render_text(&rep, &watch.filt);
@@ -1358,11 +1226,11 @@ fn finish_after_signal<A: TopReducer>(
 mod tests {
     use super::{
         BoundaryCursor, FilterWatch, StdoutSink, TopLiveAnalyzer, TopOptions, VERB, WaitSlices,
-        diagnose_block, drain, elapsed_label, filter_header_suffix, finish_after_signal,
+        diagnose_report, drain, elapsed_label, filter_header_suffix, finish_after_signal,
         finish_live, live_template, parse_top_args, snapshot_block, wait_interval,
     };
     use crate::analysis::engine::Analyzer;
-    use crate::capture::reader::{ReaderLimits, read_capture};
+    use crate::capture::reader::{ReaderLimits, default_limits, read_capture};
     use crate::capture::tee::{LiveAnalyzer, RefreshSink};
     use crate::model::event::Event;
     use crate::model::metric::{Finding, Metric};
@@ -1499,36 +1367,15 @@ mod tests {
     }
 
     #[test]
-    fn one_shot_parser_does_not_enter_live_mode_or_ignore_other_replay_controls() {
-        let words = args(&["--compare-at=23000ms", "capture"]);
-        let parsed = parse_top_args(&words).expect("one-shot replay");
-        assert_eq!(parsed.compare_at_ns, [23_000_000_000]);
-        for words in [
-            &["--output", "capture"][..],
-            &["capture", "--strict"],
-            &["capture", "--interval", "1s"],
-            &["capture", "--device", "d123"],
-            &["capture", "--refresh-range", "0s:40s"],
-        ] {
-            let words = args(&[&["--compare-at", "23s"], words].concat());
-            let error = parse_top_args(&words).expect_err("no live or conflicting options");
-            assert!(error.message.contains("--compare-at"), "{}", error.message);
-        }
-    }
-
-    #[test]
     fn top_defaults() {
         let opts = parse_top_args(&args(&["capdir"])).expect("dir parses");
         assert_eq!(opts.interval_ns, 1_000_000_000);
         assert!(!opts.has_device);
-        assert!(!opts.has_long_lived_after);
         assert_eq!(opts.dir, "capdir");
         assert!(!opts.allow_partial);
         assert!(!opts.strict);
         assert!(!opts.full);
         assert!(!opts.has_output);
-        assert_eq!(opts.max_line_bytes, 65536);
-        assert_eq!(opts.max_session_bytes, 16777216);
         assert_eq!(opts.max_events_bytes, 4294967296);
     }
 
@@ -1539,16 +1386,12 @@ mod tests {
             "2s",
             "--device",
             "d000001",
-            "--long-lived-after",
-            "1m",
             "capdir",
         ]))
         .expect("flags parse");
         assert_eq!(opts.interval_ns, 2_000_000_000);
         assert!(opts.has_device);
         assert_eq!(opts.device, "d000001");
-        assert!(opts.has_long_lived_after);
-        assert_eq!(opts.long_lived_after_ns, 60_000_000_000);
     }
 
     #[test]
@@ -1580,13 +1423,6 @@ mod tests {
         assert_eq!(err.message, "unknown option: --nope");
         let err = parse_top_args(&args(&["a", "b"])).expect_err("two dirs reject");
         assert_eq!(err.message, "too many arguments");
-        let err = parse_top_args(&args(&["--long-lived-after", "0s", "capdir"]))
-            .expect_err("zero long-lived rejects");
-        assert!(
-            err.message.starts_with("--long-lived-after: "),
-            "{}",
-            err.message
-        );
     }
 
     #[test]
@@ -1812,7 +1648,7 @@ mod tests {
         let mut oracle = sink_report(horizon);
         apply_integrity(&mut oracle, false, 0, 0);
         oracle.integrity_context = "live stream".to_string();
-        diagnose_block(&mut oracle, false, 0);
+        diagnose_report(&mut oracle);
         let text = render(&oracle, "text", filt);
         let mut head = format!(
             "--- refresh {seq} @ {} ns ({}) ---",
@@ -2887,9 +2723,8 @@ mod tests {
             let cap = repo("tests/fixtures/attempts");
             let opts = TopOptions::default();
             let limits = ReaderLimits {
-                max_session_bytes: opts.max_session_bytes,
-                max_line_bytes: opts.max_line_bytes,
                 max_events_bytes: opts.max_events_bytes,
+                ..default_limits()
             };
             let want = format!("memveil top: cannot reduce capture: {message}\n");
 

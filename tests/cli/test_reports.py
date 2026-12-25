@@ -35,8 +35,7 @@ def refused(done, code=2):
     ("lifecycle/lifecycle-nested", (), "lifecycle-nested.txt"),
     ("lifecycle/copy-before-failure", (), "copy-before-failure.txt"),
     ("pools/pressure", (), "pool-pressure.txt"),
-    ("attempts", ("--max-line-bytes", 65536, "--max-session-bytes", 16777216,
-                  "--max-events-bytes", 4294967296), "attempts.txt")])
+    ("attempts", ("--max-events-bytes", 4294967296), "attempts.txt")])
 def test_the_text_is_the_stored_one(name, flags, golden):
     done = memveil("report", *flags, FIXTURES / name)
     assert done.returncode == 0, done.stderr
@@ -131,8 +130,6 @@ def test_a_refusal_does_not_repeat_what_it_read(name, secret):
 
 
 @pytest.mark.parametrize("args", [
-    ("report", "--max-line-bytes", 65537, ATTEMPTS),
-    ("report", "--max-session-bytes", 16777217, ATTEMPTS),
     ("report", "--max-events-bytes", 4294967297, ATTEMPTS),
     ("report", "--max-events-bytes", 10, ATTEMPTS),
     ("report", "--format", "yaml", ATTEMPTS), ("report", "--nope", ATTEMPTS),
