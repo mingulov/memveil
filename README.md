@@ -145,8 +145,8 @@ Tested on AMD SEV-SNP on AWS, and on Hyper-V with VBS isolation. AMD SEV, SEV-ES
   independent count on each. Every system was tested with 4 GiB of memory, and
   Ubuntu 24.04 also with 128 GiB. 0.6.1 was tested again on Ubuntu 24.04 and
   AlmaLinux 9, with the same result.
-- **Not tested:** AMD SEV and SEV-ES, Intel TDX and Azure on a real guest, more than 128 GiB, and guests with several
-  memory nodes (NUMA).
+- **Not tested:** AMD SEV and SEV-ES, Intel TDX and Azure on a real guest, more than
+  128 GiB, and guests with several memory nodes (NUMA).
 - **On Hyper-V** the total is the list that the guest's kernel keeps of all memory it
   opened to the host. Mainline Linux has that list since 6.18. Without it there is no
   total, and the program says so. It was tested on Fedora 44 with VBS isolation, page for

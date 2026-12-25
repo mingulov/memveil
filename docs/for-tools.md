@@ -83,6 +83,15 @@ Three facts say what this recording changed:
 jq -r '.facts.by_driver[] | [.values.module // (if .values.built_in then "built in" else .reason end), .values.change_bytes] | @tsv' shared.json
 ```
 
+With `--since` there is one fact for each part: `changed_platform`, `changed_kernel`,
+`changed_configuration`, `changed_shared_total` and `changed_sharers`. A `known` one has the
+reason `same` or `changed`, and the list `change` has each difference with its values. If the two
+cannot be compared at all, there is one fact `changed_since_last` with the reason instead.
+
+The fact `root` with the status `not_measured` is there when root would show more:
+`the-shared-total-needs-root` when it would give the total, `root-can-show-more` when that is
+not promised.
+
 ## Whether `memveil shared` works here
 
 Ask `doctor` before a long run. It loads nothing into the kernel, and its exit status is
