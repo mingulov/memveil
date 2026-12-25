@@ -53,7 +53,7 @@ fn note(session: &mut Session, source: &str, value: &str) {
 fn live(session: &mut Session) {
     session.synthetic = false;
     for name in ["map_result", "map_enter", "map_outer", "unmap", "release"] {
-        note(session, &format!("lifecycle.mv_{name}_misses"), "0");
+        note(session, &format!("mapping-lifecycle.mv_{name}_misses"), "0");
     }
     for name in [
         "mv_bounce_misses",
@@ -96,7 +96,7 @@ fn skipped_map_probes_make_the_maps_a_lower_bound() {
     ] {
         let rep = report(BOUNCE, |s| {
             live(s);
-            set(s, "lifecycle.mv_map_result_misses", skipped);
+            set(s, "mapping-lifecycle.mv_map_result_misses", skipped);
         });
         for name in ["successful_allocations", "mapped_bytes_total"] {
             let m = row(&rep, name);
@@ -168,8 +168,8 @@ fn each_probe_marks_its_own_rows() {
         "the counters disagree"
     );
     assert_eq!(rows("copy-actual.mv_sync_cpu_misses", "5"), with(3));
-    assert_eq!(rows("lifecycle.mv_map_outer_misses", "5"), with(4));
-    assert_eq!(rows("lifecycle.mv_unmap_misses", "5"), with(5));
+    assert_eq!(rows("mapping-lifecycle.mv_map_outer_misses", "5"), with(4));
+    assert_eq!(rows("mapping-lifecycle.mv_unmap_misses", "5"), with(5));
 }
 
 /// 5 skipped copies of which the exit probe recorded 5: nothing is missing.
@@ -187,7 +187,7 @@ fn a_recovered_copy_is_not_missing() {
 fn records_lost_for_another_reason_touch_every_count() {
     let rep = report(BOUNCE, |s| {
         live(s);
-        set(s, "lifecycle.mv_map_result_misses", "10");
+        set(s, "mapping-lifecycle.mv_map_result_misses", "10");
         s.q_detail.status = "partial".to_string();
         s.q_detail.has_loss_count = true;
         s.q_detail.loss_count = 14;

@@ -23,9 +23,7 @@
       "end_ns": "4000000000"
     },
     "requested_duration_ns": "3000000000",
-    "filters": {
-      "device": null
-    },
+    "filters": {},
     "end_reason": "duration",
     "integrity": {
       "events_bytes": "2629",
@@ -93,13 +91,15 @@
       "status": "complete_for_scope",
       "loss_count": "0",
       "scope": "8 lifecycle events",
-      "reason": "Authored fixture: no loss."
+      "reason": "Authored fixture: no loss.",
+      "evidence_refs": []
     },
     "aggregate": {
       "status": "unavailable",
       "loss_count": null,
       "scope": "counter snapshots",
-      "reason": "No counter snapshots in this fixture."
+      "reason": "No counter snapshots in this fixture.",
+      "evidence_refs": []
     },
     "correlation": {
       "status": "complete_for_scope",
@@ -135,7 +135,8 @@
       "status": "complete_for_scope",
       "loss_count": "0",
       "scope": "authored fixture finalization",
-      "reason": "Authored fixture: finalized."
+      "reason": "Authored fixture: finalized.",
+      "evidence_refs": []
     }
   },
   "stop": {

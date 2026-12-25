@@ -16,7 +16,6 @@ const S: u64 = 1_000_000_000;
 fn source(id: &str, from: u64, to: u64) -> CoverageSource {
     let mut row = CoverageSource {
         source_id: id.into(),
-        subject_id: "guest-direct-map".into(),
         platform_cell: "sev-snp".into(),
         status: "available".into(),
         reason: "none".into(),
@@ -78,18 +77,18 @@ fn range(id: u64, pages: u64, opened: u64, back: Option<(u64, u64)>) -> SharedRa
         failed_pages: 0,
         opened: (opened, opened + 1000),
         last_return: back,
-        sharer: None,
+        sharer: Sharer::unnamed("stack-not-read"),
     }
 }
 
 fn sharing() -> Sharing {
     let mut kept = range(1, 2, 20 * S, None);
-    kept.sharer = Some(Sharer {
+    kept.sharer = Sharer {
         function: "snp_msg_alloc".into(),
         module: Some("sev_guest".into()),
         module_loaded_at_end: Some(true),
         reason: "named".into(),
-    });
+    };
     Sharing {
         complete: true,
         reason: COMPLETE.into(),
@@ -151,11 +150,8 @@ fn snp() -> Pair {
     let (first_row, first) = sweep("direct-map-baseline", 11 * S, 11 * S + 5);
     let (last_row, last) = sweep("direct-map-close", 36 * S, 36 * S + 5);
     let lineage = source("object-lifetimes", 10 * S, 37 * S);
-    let mut egress = source("exposure-context", 5 * S, 38 * S);
-    egress.subject_id = "guest-configuration".into();
-    egress.address_namespace = "not_applicable".into();
-    let mut maps = source("mapping-inventory", 5 * S, 38 * S);
-    maps.subject_id = "guest-kernel-memory-management".into();
+    let context = source("exposure-context", 5 * S, 38 * S);
+    let maps = source("mapping-inventory", 5 * S, 38 * S);
     let counts = [
         ("block-plain", 2),
         ("block-crypt", 1),
@@ -163,7 +159,7 @@ fn snp() -> Pair {
         ("block-cipher-unread", 0),
         ("block-unknown", 0),
     ];
-    let blocks = sample(&egress, block_facts::SAMPLE_ID, (6 * S, 6 * S), &counts);
+    let blocks = sample(&context, block_facts::SAMPLE_ID, (6 * S, 6 * S), &counts);
     let counts = [
         ("mmio-entries", 8),
         ("mmio-extents-measured", 8),
@@ -172,7 +168,7 @@ fn snp() -> Pair {
     ];
     let mmio = sample(&maps, "mapping-sweep-count", (35 * S, 35 * S), &counts);
     let exposure = SessionExposure {
-        sources: vec![first_row, last_row, lineage, egress, maps],
+        sources: vec![first_row, last_row, lineage, context, maps],
         samples: vec![first, last, blocks, mmio],
         sharing: Some(sharing()),
         guest_facts: Some(quiet_facts()),
@@ -362,7 +358,7 @@ fn every() -> Vec<Pair> {
     out.push(beside(true, &[UNCLEAR, AT_END]));
     out.push(beside(false, &[AT_END]));
     out.push(with_sharing(|s| {
-        let who = s.ranges[0].sharer.as_mut().unwrap();
+        let who = &mut s.ranges[0].sharer;
         who.function = "unknown".into();
         (who.module, who.module_loaded_at_end) = (None, None);
         who.reason = "stack-not-read".into();
@@ -631,7 +627,7 @@ fn console_and_crash_dump_are_shown_when_there_is_one() {
 #[test]
 fn a_pool_that_grew_is_said_with_its_function() {
     let page = text(&show(&with_sharing(|s| {
-        let who = s.ranges[0].sharer.as_mut().unwrap();
+        let who = &mut s.ranges[0].sharer;
         who.function = "swiotlb_dyn_alloc".into();
         (who.module, who.module_loaded_at_end) = (None, None);
     })));
@@ -2000,12 +1996,12 @@ fn called(by: &[(&str, Option<&str>, Option<bool>, &str)]) -> Screen {
         s.shared_pages = 5 + by.len() as u64;
         for (at, (function, module, loaded, reason)) in by.iter().enumerate() {
             let mut open = range(10 + at as u64, 1, 20 * S, None);
-            open.sharer = Some(Sharer {
+            open.sharer = Sharer {
                 function: function.to_string(),
                 module: module.map(str::to_string),
                 module_loaded_at_end: *loaded,
                 reason: reason.to_string(),
-            });
+            };
             s.ranges.push(open);
         }
     }))
@@ -2258,7 +2254,7 @@ fn no_text_of_a_recording_is_harmful_on_the_screen() {
             item.interpretation.push_str(&hostile);
         }
         let sharing = s.exposure.sharing.as_mut().unwrap();
-        let sharer = sharing.ranges[0].sharer.as_mut().unwrap();
+        let sharer = &mut sharing.ranges[0].sharer;
         sharer.function = format!("Zq{hostile}");
         sharer.module = Some(format!("Zq{hostile}"));
         s.exposure.guest_facts.as_mut().unwrap().consoles = Some(vec![format!("Zq{hostile}")]);

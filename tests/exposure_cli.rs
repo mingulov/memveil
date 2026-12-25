@@ -109,9 +109,7 @@ fn add_two_census_intervals(session: &mut Session) {
         let end = start + 100;
         session.exposure.sources.push(CoverageSource {
             source_id: "census.direct-map".to_string(),
-            subject_id: "guest-direct-map".to_string(),
             platform_cell: "none".to_string(),
-            address_namespace: "guest_physical".to_string(),
             status: "available".to_string(),
             reason: "none".to_string(),
             window_start_ns: start,

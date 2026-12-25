@@ -53,12 +53,7 @@ const NO_FUNCTION: [&str; 2] = ["init_module", "cleanup_module"];
 
 /// A sharer without a name.
 pub(crate) fn unnamed(reason: &str) -> Sharer {
-    Sharer {
-        function: UNKNOWN.to_string(),
-        module: None,
-        module_loaded_at_end: None,
-        reason: reason.to_string(),
-    }
+    Sharer::unnamed(reason)
 }
 
 /// Function and module of one frame, or why it names neither.

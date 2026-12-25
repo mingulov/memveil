@@ -46,7 +46,7 @@
     "exposure_fact": "8"
    }
   },
-  "commitment": "f26da6d93874a0355f77fc9bb5eeca5654f8572dd29968db4d273fa92c7b29e7"
+  "commitment": "4b6be27cbeab9a76ade76527f4bb5790834ec9fff3b6bb2ad168fce13c1435cc"
  },
  "device_catalog": {
   "devices": [
@@ -186,9 +186,7 @@
   "sources": [
    {
     "source_id": "dma-paths",
-    "subject_id": "guest-driver-virtio",
     "platform_cell": "none",
-    "address_namespace": "guest_physical",
     "status": "partial",
     "reason": "channel-not-recorded",
     "window": {

@@ -852,7 +852,7 @@ fn each_range_keeps_the_sharer_of_its_own_call() {
         .ranges
         .iter()
         .map(|r| {
-            let s = r.sharer.as_ref().expect("always recorded");
+            let s = &r.sharer;
             (r.pages, s.function.as_str(), s.module.as_deref())
         })
         .collect();

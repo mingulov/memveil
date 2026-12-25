@@ -26,8 +26,6 @@ fn ordinary_timeline_fixture_is_synthetic_and_reproducible() {
     session.window_end_ns = start + 2100;
     let row = &mut session.exposure.sources[0];
     row.source_id = "exposure-context".into();
-    row.subject_id = "guest-configuration".into();
-    row.address_namespace = "not_applicable".into();
     row.status = "partial".into();
     row.reason = "no-safe-source".into();
     row.window_start_ns = start + 20;

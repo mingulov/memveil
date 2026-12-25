@@ -46,10 +46,6 @@ use memveil_ebpf_common::DmRun;
 
 /// Catalog source this producer observes (a reserved wire id).
 pub const TRAVERSAL_SOURCE_ID: &str = "census.direct-map";
-/// Subject class of the traversal.
-pub const TRAVERSAL_SUBJECT_ID: &str = "guest-direct-map";
-/// Address namespace of traversal observations.
-pub const TRAVERSAL_NAMESPACE: &str = "guest_physical";
 /// Deferred scan scope of traversal samples.
 pub const TRAVERSAL_SCOPE: &str = "guest-view";
 /// Traversal count unit (the admitted census count unit).
@@ -445,9 +441,7 @@ pub fn build_traversal_coverage(
     };
     CoverageSource {
         source_id: TRAVERSAL_SOURCE_ID.to_string(),
-        subject_id: TRAVERSAL_SUBJECT_ID.to_string(),
         platform_cell: platform_cell.to_string(),
-        address_namespace: TRAVERSAL_NAMESPACE.to_string(),
         status: status.to_string(),
         reason: reason.to_string(),
         window_start_ns: outcome.start_ns,

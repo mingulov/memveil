@@ -5,9 +5,7 @@ use super::shared_total::{counts_shared, next_step, not_supported};
 use crate::model::{
     report::Report,
     session::Session,
-    sharing::{
-        COMPARED, CROSSCHECK_REASONS, INCOMPLETE_REASONS, SharedRange, Sharer, Sharing, UNKNOWN,
-    },
+    sharing::{COMPARED, CROSSCHECK_REASONS, INCOMPLETE_REASONS, SharedRange, Sharer, Sharing},
     workload::WorkloadBoundary,
 };
 use std::collections::BTreeMap;
@@ -112,12 +110,7 @@ pub(crate) fn not_given_back(s: &Sharing) -> Result<Vec<&SharedRange>, &'static 
 pub(crate) fn by_sharer(s: &Sharing) -> Result<Vec<SharerGroup>, &'static str> {
     let mut groups: BTreeMap<_, SharerGroup> = BTreeMap::new();
     for range in not_given_back(s)? {
-        let sharer = range.sharer.clone().unwrap_or_else(|| Sharer {
-            function: UNKNOWN.into(),
-            module: None,
-            module_loaded_at_end: None,
-            reason: "stack-not-read".into(),
-        });
+        let sharer = range.sharer.clone();
         let key = (
             sharer.function.clone(),
             sharer.module.clone(),

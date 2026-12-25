@@ -75,10 +75,6 @@ pub(crate) fn is_blank(value: &str) -> bool {
 
 /// Catalog source this sweep observes.
 pub const SWEEP_SOURCE_ID: &str = "census.sharing";
-/// Subject class of the sweep.
-pub const SWEEP_SUBJECT_ID: &str = "guest-direct-map";
-/// Address namespace of sweep observations.
-pub const SWEEP_NAMESPACE: &str = "guest_physical";
 /// Deferred scan scope of sweep samples.
 pub const SWEEP_SCOPE: &str = "guest-view";
 
@@ -326,9 +322,7 @@ pub fn sweep_census(input: &SweepInput) -> SweepOutput {
     let closed = input.session_detail_complete;
     let coverage = CoverageSource {
         source_id: SWEEP_SOURCE_ID.to_string(),
-        subject_id: SWEEP_SUBJECT_ID.to_string(),
         platform_cell: input.platform_cell.clone(),
-        address_namespace: SWEEP_NAMESPACE.to_string(),
         status: status.to_string(),
         reason: reason.to_string(),
         window_start_ns: input.window_start_ns,

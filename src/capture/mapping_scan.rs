@@ -341,9 +341,7 @@ pub fn build_coverage(scan: &MappingScan, ctx: &CoverageCtx) -> (CoverageSource,
     ];
     let coverage = CoverageSource {
         source_id: "mapping-inventory".to_string(),
-        subject_id: "guest-kernel-memory-management".to_string(),
         platform_cell: ctx.cell.clone(),
-        address_namespace: "guest_physical".to_string(),
         status: scan.status.to_string(),
         reason: scan.residual.to_string(),
         window_start_ns: ctx.start_ns,
@@ -438,9 +436,7 @@ pub fn build_unavailable_coverage(
     ];
     let coverage = CoverageSource {
         source_id: "mapping-inventory".to_string(),
-        subject_id: "guest-kernel-memory-management".to_string(),
         platform_cell: ctx.cell.clone(),
-        address_namespace: "guest_physical".to_string(),
         status: "unavailable".to_string(),
         reason: residual.to_string(),
         window_start_ns: ctx.start_ns,

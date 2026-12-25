@@ -292,7 +292,6 @@ fn build_coverage_pins_row_and_sample() {
     coverage.validate().expect("coverage validates");
     sample.validate().expect("sample validates");
     assert_eq!(coverage.source_id, "mapping-inventory");
-    assert_eq!(coverage.subject_id, "guest-kernel-memory-management");
     assert_eq!(coverage.status, "available");
     assert_eq!(coverage.reason, "none");
     assert_eq!(

@@ -4656,8 +4656,8 @@ impl Collector {
         // excluded miss hides at most one synth, and only when the
         // missed call's outer actually fails on a bypassing kernel;
         // the raw per-program counters persist in provenance
-        // (lifecycle.mv_map_enter_misses,
-        // lifecycle.mv_map_outer_misses) and bound it. A missed
+        // (mapping-lifecycle.mv_map_enter_misses,
+        // mapping-lifecycle.mv_map_outer_misses) and bound it. A missed
         // inner is charged once for its map and can hide one
         // further synth. Unlike the bounce_exit exclusion
         // (exit-only misses cannot hide a copy), this residual
@@ -7324,27 +7324,27 @@ impl Collector {
         if self.rec_has_lc_detail && !self.misses_unstable_lc {
             Self::provenance(
                 &mut out,
-                "lifecycle.mv_map_result_misses",
+                "mapping-lifecycle.mv_map_result_misses",
                 &format_u64(self.rec_lc_map),
             );
             Self::provenance(
                 &mut out,
-                "lifecycle.mv_map_enter_misses",
+                "mapping-lifecycle.mv_map_enter_misses",
                 &format_u64(self.rec_lc_outer_enter),
             );
             Self::provenance(
                 &mut out,
-                "lifecycle.mv_map_outer_misses",
+                "mapping-lifecycle.mv_map_outer_misses",
                 &format_u64(self.rec_lc_outer),
             );
             Self::provenance(
                 &mut out,
-                "lifecycle.mv_unmap_misses",
+                "mapping-lifecycle.mv_unmap_misses",
                 &format_u64(self.rec_lc_unmap),
             );
             Self::provenance(
                 &mut out,
-                "lifecycle.mv_release_misses",
+                "mapping-lifecycle.mv_release_misses",
                 &format_u64(self.rec_lc_release),
             );
         }
@@ -7798,12 +7798,8 @@ impl Collector {
                 );
             }
             if self.dma_emit_failed {
-                let coverage = build_unavailable_dma_coverage(
-                    &self.dma_data,
-                    &self.cfg.dma_cell,
-                    self.attach_ns,
-                    self.end_ns,
-                );
+                let coverage =
+                    build_unavailable_dma_coverage(&self.cfg.dma_cell, self.attach_ns, self.end_ns);
                 out.has_exposure = true;
                 out.exposure.sources.push(coverage);
             } else {
@@ -13218,6 +13214,10 @@ mod tests {
             if lines == 2 {
                 let mut fact = crate::model::exposure::ExposureFact::example("ev-1", sources[0], 1);
                 (fact.observed_start, fact.observed_end) = (Some(500), 600);
+                if sources[0] == "exposure-context" {
+                    fact.length_bytes = None;
+                    fact.length_bytes_reason = crate::model::exposure::LENGTH_NONE.to_string();
+                }
                 let line =
                     collector.fact_event(&fact, 600, "exposure-context:snapshot", "snapshot");
                 let line = line.expect("fact line");
@@ -18020,8 +18020,8 @@ mod tests {
         let c = one_lc_run(&tmp, misses);
         assert_eq!(c.outcome, "finalized");
         assert!(c.session.contains("recursion_missed=(7)"));
-        assert!(c.session.contains("lifecycle.mv_map_enter_misses"));
-        assert!(c.session.contains("lifecycle.mv_map_outer_misses"));
+        assert!(c.session.contains("mapping-lifecycle.mv_map_enter_misses"));
+        assert!(c.session.contains("mapping-lifecycle.mv_map_outer_misses"));
     }
 
     #[test]
@@ -18158,10 +18158,10 @@ mod tests {
         };
         let c = one_lc_run(&tmp, misses);
         assert_eq!(c.outcome, "finalized");
-        assert!(c.session.contains("lifecycle.mv_map_result_misses"));
-        assert!(c.session.contains("lifecycle.mv_map_enter_misses"));
-        assert!(c.session.contains("lifecycle.mv_map_outer_misses"));
-        assert!(c.session.contains("lifecycle.mv_unmap_misses"));
+        assert!(c.session.contains("mapping-lifecycle.mv_map_result_misses"));
+        assert!(c.session.contains("mapping-lifecycle.mv_map_enter_misses"));
+        assert!(c.session.contains("mapping-lifecycle.mv_map_outer_misses"));
+        assert!(c.session.contains("mapping-lifecycle.mv_unmap_misses"));
         assert!(
             c.session
                 .contains("lifecycle loss counts are a lower bound")

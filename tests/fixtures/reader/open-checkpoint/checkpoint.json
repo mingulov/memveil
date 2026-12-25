@@ -21,9 +21,7 @@
       "end_ns": "4000000000"
     },
     "requested_duration_ns": "3000000000",
-    "filters": {
-      "device": null
-    },
+    "filters": {},
     "end_reason": "in_progress",
     "integrity": {
       "events_bytes": "954",
@@ -88,37 +86,43 @@
       "status": "partial",
       "loss_count": "0",
       "scope": "3 bounce_attempt events",
-      "reason": "checkpoint: measurement window remains open"
+      "reason": "checkpoint: measurement window remains open",
+      "evidence_refs": []
     },
     "aggregate": {
       "status": "unavailable",
       "loss_count": null,
       "scope": "counter snapshots",
-      "reason": "No counter snapshots in this fixture."
+      "reason": "No counter snapshots in this fixture.",
+      "evidence_refs": []
     },
     "correlation": {
       "status": "partial",
       "loss_count": "0",
       "scope": "attempt counting",
       "reason": "checkpoint: measurement window remains open",
+      "evidence_refs": [],
       "relations": {
         "mapping_release": {
           "status": "partial",
           "loss_count": "0",
           "scope": "attempt counting",
-          "reason": "checkpoint: measurement window remains open"
+          "reason": "checkpoint: measurement window remains open",
+          "evidence_refs": []
         },
         "copy_attribution": {
           "status": "partial",
           "loss_count": "0",
           "scope": "attempt counting",
-          "reason": "checkpoint: measurement window remains open"
+          "reason": "checkpoint: measurement window remains open",
+          "evidence_refs": []
         },
         "sync_attribution": {
           "status": "partial",
           "loss_count": "0",
           "scope": "attempt counting",
-          "reason": "checkpoint: measurement window remains open"
+          "reason": "checkpoint: measurement window remains open",
+          "evidence_refs": []
         }
       }
     },
@@ -126,7 +130,8 @@
       "status": "partial",
       "loss_count": "0",
       "scope": "authored fixture finalization",
-      "reason": "checkpoint: measurement window remains open"
+      "reason": "checkpoint: measurement window remains open",
+      "evidence_refs": []
     }
   },
   "stop": {

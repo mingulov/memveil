@@ -304,7 +304,7 @@ fn value_item(source: String, value: String) -> EvidenceItem {
 /// item unless the kernel was seen to count skipped programs.
 pub fn attempt_loss_evidence(release: &str, check: &LossCheck) -> Vec<EvidenceItem> {
     let mut out = vec![value_item(
-        "attempt.loss_check".to_string(),
+        "attempt-trace.loss-check".to_string(),
         check.provenance(),
     )];
     if check.lower_bound() {
@@ -1176,7 +1176,7 @@ mod tests {
     fn attempt_loss_evidence_matrix() {
         let exact = attempt_loss_evidence("7.3.0", &crate::capture::loss_check::LossCheck::Exact);
         assert_eq!(exact.len(), 1);
-        assert_eq!(exact[0].source, "attempt.loss_check");
+        assert_eq!(exact[0].source, "attempt-trace.loss-check");
         assert!(exact[0].interpretation.starts_with("exact: "));
         let old =
             attempt_loss_evidence("5.14.0", &crate::capture::loss_check::LossCheck::LowerBound);

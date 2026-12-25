@@ -93,37 +93,43 @@
       "status": "complete_for_scope",
       "loss_count": "0",
       "scope": "1 bounce_attempt + 2 map_result/unmap + 1 copy/sync_request events; device selection testdev0 dropped 2 non-matching attempts",
-      "reason": "Authored fixture: no loss."
+      "reason": "Authored fixture: no loss.",
+      "evidence_refs": []
     },
     "aggregate": {
       "status": "complete_for_scope",
       "loss_count": "0",
       "scope": "counter snapshots",
-      "reason": "Authored fixture: snapshots present."
+      "reason": "Authored fixture: snapshots present.",
+      "evidence_refs": []
     },
     "correlation": {
       "status": "complete_for_scope",
       "loss_count": "0",
       "scope": "correlated lifecycle events",
       "reason": "Authored fixture: every relationship pairs.",
+      "evidence_refs": [],
       "relations": {
         "mapping_release": {
           "status": "complete_for_scope",
           "loss_count": "0",
           "scope": "correlated lifecycle events",
-          "reason": "Authored fixture: every relationship pairs."
+          "reason": "Authored fixture: every relationship pairs.",
+          "evidence_refs": []
         },
         "copy_attribution": {
           "status": "complete_for_scope",
           "loss_count": "0",
           "scope": "correlated lifecycle events",
-          "reason": "Authored fixture: every relationship pairs."
+          "reason": "Authored fixture: every relationship pairs.",
+          "evidence_refs": []
         },
         "sync_attribution": {
           "status": "complete_for_scope",
           "loss_count": "0",
           "scope": "correlated lifecycle events",
-          "reason": "Authored fixture: every relationship pairs."
+          "reason": "Authored fixture: every relationship pairs.",
+          "evidence_refs": []
         }
       }
     },
@@ -131,7 +137,8 @@
       "status": "complete_for_scope",
       "loss_count": "0",
       "scope": "authored fixture finalization",
-      "reason": "Authored fixture: finalized."
+      "reason": "Authored fixture: finalized.",
+      "evidence_refs": []
     }
   },
   "stop": {

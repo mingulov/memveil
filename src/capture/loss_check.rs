@@ -54,7 +54,7 @@ impl LossCheck {
         !matches!(self, LossCheck::Exact)
     }
 
-    /// Provenance text for `attempt.loss_check`.
+    /// Provenance text for `attempt-trace.loss-check`.
     pub fn provenance(&self) -> String {
         match self {
             LossCheck::Exact => "exact: this kernel counted a probe program it skipped".to_string(),

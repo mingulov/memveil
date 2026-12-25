@@ -27,7 +27,7 @@ use super::integrity::{Integrity, check_digest, integrity_kind};
 use super::session::{
     Capability, Channel, DeviceEntry, EvidenceItem, PRODUCT_NAME, Session, StopState,
 };
-use super::sharing::{SharedRange, Sharer, Sharing};
+use super::sharing::{SharedRange, Sharer, Sharing, UNKNOWN};
 use super::validate::FORMAT_VERSION;
 use super::workload::WorkloadBoundary;
 use std::fmt;
@@ -785,14 +785,8 @@ fn put_coverage_source(buf: &mut Vec<u8>, source: &CoverageSource) -> Result<(),
     put_key(buf, "source_id")?;
     put_str(buf, &source.source_id)?;
     buf.push(b',');
-    put_key(buf, "subject_id")?;
-    put_str(buf, &source.subject_id)?;
-    buf.push(b',');
     put_key(buf, "platform_cell")?;
     put_str(buf, &source.platform_cell)?;
-    buf.push(b',');
-    put_key(buf, "address_namespace")?;
-    put_str(buf, &source.address_namespace)?;
     buf.push(b',');
     put_key(buf, "status")?;
     put_str(buf, &source.status)?;
@@ -915,7 +909,7 @@ fn put_baseline_sample(buf: &mut Vec<u8>, sample: &BaselineSample) -> Result<(),
 fn put_interval(buf: &mut Vec<u8>, interval: (u64, u64)) -> Result<(), EncodeError> {
     buf.push(b'{');
     put_key(buf, "entry_ns")?;
-    put_qu64(buf, interval.0);
+    put_opt_u64(buf, interval.0 != 0, interval.0);
     buf.push(b',');
     put_key(buf, "exit_ns")?;
     put_qu64(buf, interval.1);
@@ -947,10 +941,7 @@ fn put_shared_range(buf: &mut Vec<u8>, range: &SharedRange) -> Result<(), Encode
     }
     buf.push(b',');
     put_key(buf, "sharer")?;
-    match &range.sharer {
-        Some(sharer) => put_sharer(buf, sharer)?,
-        None => buf.extend_from_slice(b"null"),
-    }
+    put_sharer(buf, &range.sharer)?;
     buf.push(b'}');
     Ok(())
 }
@@ -958,7 +949,7 @@ fn put_shared_range(buf: &mut Vec<u8>, range: &SharedRange) -> Result<(), Encode
 fn put_sharer(buf: &mut Vec<u8>, sharer: &Sharer) -> Result<(), EncodeError> {
     buf.push(b'{');
     put_key(buf, "function")?;
-    put_str(buf, &sharer.function)?;
+    put_opt_str(buf, sharer.function != UNKNOWN, &sharer.function)?;
     buf.push(b',');
     put_key(buf, "module")?;
     let module = sharer.module.as_deref();
@@ -1800,7 +1791,7 @@ mod tests {
             |s| s.ranges[1].failed_pages = 2,
             |s| s.ranges[0].opened.0 = 1101,
             |s| s.ranges[0].last_return = Some((1300, 1401)),
-            |s| s.ranges[1].sharer = None,
+            |s| s.ranges[1].sharer = Sharer::unnamed("stack-not-read"),
             |s| {
                 s.complete = false;
                 s.reason = "share-failed".to_string();

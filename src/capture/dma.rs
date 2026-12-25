@@ -54,12 +54,6 @@ pub type MissingPart = (&'static Part, String);
 
 /// Coverage capability id.
 pub const DMA_CAPABILITY: &str = "dma-paths";
-/// Coverage subject id.
-pub const DMA_SUBJECT_ID: &str = "guest-driver-virtio";
-/// Coverage subject id of a recording without the virtio queues.
-pub const DMA_PAGE_SUBJECT_ID: &str = "guest-driver-dma";
-/// Coverage address namespace.
-pub const DMA_NAMESPACE: &str = "guest_physical";
 
 /// Admission refusal: a needed hook or layout is not there.
 pub const DMA_NOT_AVAILABLE: &str = "dma-paths-not-available";
@@ -1120,14 +1114,6 @@ impl DmaCapture {
         self.missing.iter().all(|(missing, _)| **missing != part)
     }
 
-    fn subject_id(&self) -> &'static str {
-        if self.has_queues() {
-            DMA_SUBJECT_ID
-        } else {
-            DMA_PAGE_SUBJECT_ID
-        }
-    }
-
     /// Tap one persisted bounce attempt for the pre-pass
     /// join (bounded, overflow marks transport loss). The
     /// device rides alongside in lockstep: one entry per
@@ -1298,9 +1284,7 @@ pub fn build_dma_coverage(
     let settled_loss = if close.ok() { Some(0) } else { None };
     CoverageSource {
         source_id: DMA_SOURCE_ID.to_string(),
-        subject_id: capture.subject_id().to_string(),
         platform_cell: platform_cell.to_string(),
-        address_namespace: DMA_NAMESPACE.to_string(),
         status: status.to_string(),
         reason: reason.to_string(),
         window_start_ns,
@@ -1338,16 +1322,13 @@ pub fn build_dma_coverage(
 /// Build an unavailable `dma-paths` coverage row: unwritten
 /// facts stay visible as quarantined, never a silent skip.
 pub fn build_unavailable_dma_coverage(
-    capture: &DmaCapture,
     platform_cell: &str,
     window_start_ns: u64,
     window_end_ns: u64,
 ) -> CoverageSource {
     CoverageSource {
         source_id: DMA_SOURCE_ID.to_string(),
-        subject_id: capture.subject_id().to_string(),
         platform_cell: platform_cell.to_string(),
-        address_namespace: DMA_NAMESPACE.to_string(),
         status: "unavailable".to_string(),
         reason: "quarantined".to_string(),
         window_start_ns,
@@ -1611,16 +1592,10 @@ mod tests {
         };
         let lists = row(&missing(&DMA_LISTS));
         assert_eq!(lists.status, "partial");
-        assert_eq!(
-            (&*lists.subject_id, &*lists.quality[3].status),
-            (DMA_SUBJECT_ID, "complete_for_scope")
-        );
+        assert_eq!(lists.quality[3].status, "complete_for_scope");
         let queues = row(&missing(&DMA_QUEUES));
         assert_eq!(queues.reason, "channel-not-recorded");
-        assert_eq!(
-            (&*queues.subject_id, &*queues.quality[3].status),
-            (DMA_PAGE_SUBJECT_ID, "unavailable")
-        );
+        assert_eq!(queues.quality[3].status, "unavailable");
         // Loss stays the stronger statement.
         capture.transport_loss = true;
         assert_eq!(row(&capture).reason, "quarantined");
@@ -2103,7 +2078,6 @@ mod tests {
         assert_eq!(clean.reason, "none");
         assert_eq!(clean.source_id, "dma-paths");
         assert_eq!(clean.capability(), "dma-paths");
-        assert_eq!(clean.subject_id, "guest-driver-virtio");
         let lossy_capture = DmaCapture {
             transport_loss: true,
             ..DmaCapture::default()
@@ -2118,7 +2092,7 @@ mod tests {
         };
         let unsettled = build_dma_coverage("cell", 1, 2, &capture, &failed);
         assert_eq!(unsettled.status, "partial");
-        let unavailable = build_unavailable_dma_coverage(&capture, "cell", 1, 2);
+        let unavailable = build_unavailable_dma_coverage("cell", 1, 2);
         assert_eq!(unavailable.status, "unavailable");
     }
 }

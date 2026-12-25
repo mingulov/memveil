@@ -70,8 +70,8 @@ interval, so these are totals only over the accepted pairs. They describe the
 kernel view, not a process, device, transfer in bytes, or encryption state.
 A zero with an accepted pair is measured quiet; a missing count is unknown.
 
-The text egress-control timeline separately locates retained `/proc/swaps`
-inventory reads by their first and last sample stamps, using only directly
+The `exposure-context` timeline of the text report separately locates retained
+`/proc/swaps` inventory reads by their first and last sample stamps, using only directly
 observed records from the matching snapshot source. `empty` means a
 readable table explicitly reported no entries; `listed-entry` means at
 least one entry was retained at a sampled tick, not that all rows were
@@ -101,9 +101,8 @@ environment dumps are never collected; see
 
 ## Sources and platforms
 
-Every fact names its catalog source, the platform it was recorded on and the
-address namespace of its fields. Namespaces never mix: `guest_physical` and
-`session_token` values stay separate, and no token is a physical address. MemVeil was tested on
+Every fact names its catalog source, and the coverage row of the source names the
+platform. No token or number in a fact is a physical address. MemVeil was tested on
 AMD SEV-SNP. TDX and Hyper-V confidential guests have not been tested, so what a
 capability records there is unproven.
 

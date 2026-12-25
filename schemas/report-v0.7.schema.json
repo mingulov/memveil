@@ -418,7 +418,6 @@
     "observations": {
       "type": "object",
       "required": [
-        "scope",
         "sources",
         "samples",
         "fact_counts",
@@ -426,18 +425,13 @@
         "withheld_facts"
       ],
       "properties": {
-        "scope": {
-          "const": "capture-wide"
-        },
         "sources": {
           "type": "array",
           "items": {
             "type": "object",
             "required": [
               "source_id",
-              "subject_id",
               "platform_cell",
-              "address_namespace",
               "status",
               "reason",
               "start_ns",
@@ -449,15 +443,7 @@
                 "type": "string",
                 "maxLength": 256
               },
-              "subject_id": {
-                "type": "string",
-                "maxLength": 256
-              },
               "platform_cell": {
-                "type": "string",
-                "maxLength": 256
-              },
-              "address_namespace": {
                 "type": "string",
                 "maxLength": 256
               },
@@ -728,7 +714,6 @@
               },
               "semantics": {
                 "enum": [
-                  "request",
                   "result",
                   "inventory",
                   "lifecycle",

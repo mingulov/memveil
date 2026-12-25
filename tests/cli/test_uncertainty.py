@@ -30,6 +30,8 @@ class Uncertainty(unittest.TestCase):
         lost = self.session['quality'][channel]
         for part in (lost, *lost.get('relations', {}).values()):
             part.update(status=status, loss_count='1', reason='Producer evidence lost')
+        if channel == 'detail':
+            self.session['stop']['open_mappings'] = None
 
     def gap(self, template):
         ev = copy.deepcopy(template)

@@ -1669,7 +1669,6 @@ mod tests {
         };
         rep.exposure.sources.push(CoverageSource {
             source_id: "mapping-inventory".into(),
-            subject_id: "guest-kernel-memory-management".into(),
             status: "partial".into(),
             reason: "no-safe-source".into(),
             window_start_ns: 950,

@@ -162,11 +162,11 @@ impl<const POOL_N: usize> PoolTracker<POOL_N> {
                 st.used = ev.pool.used_bytes;
                 st.most_used = st.most_used.max(st.used);
             }
-            if let Some(peak) = ev.pool.usable_hiwater() {
+            if ev.pool.has_hiwater {
                 st.has_hiwater = true;
-                st.hiwater = peak;
+                st.hiwater = ev.pool.hiwater_bytes;
                 st.untracked = false;
-            } else if ev.pool.has_hiwater || ev.pool.reason == "untracked" {
+            } else if ev.pool.reason == "untracked" {
                 st.untracked = true;
             }
             st.failed = ev.pool.refused_requests.or(st.failed);
@@ -612,27 +612,16 @@ mod tests {
         assert_eq!(streak.coverage, "complete_for_scope");
     }
 
-    /// 0.6.0 recorded the 0 of a kernel that does not track the peak.
     #[test]
-    fn a_recorded_peak_that_cannot_be_one_is_not_measured() {
-        for (used, peak, want) in [
-            (8192, 0, None),
-            (0, 0, None),
-            (8192, 4096, None),
-            (8192, 8192, Some(8192)),
-        ] {
-            let mut t: PoolTracker = PoolTracker::new();
-            let mut ev = sample("p1", true, used, true, 65536, 1);
-            ev.pool.has_hiwater = true;
-            ev.pool.hiwater_bytes = peak;
-            t.consume(&ev);
-            let rows = t.metrics("window [0,2000)", false);
-            let h = find(&rows, "pool_hiwater_bytes", "p1");
-            assert_eq!(h.has_value.then_some(h.value), want, "{used} {peak}");
-            if want.is_none() {
-                assert_eq!(h.notes, "Not measured: the kernel gives no usable peak.");
-            }
-        }
+    fn an_untracked_peak_is_not_measured() {
+        let mut t: PoolTracker = PoolTracker::new();
+        let mut ev = sample("p1", true, 8192, true, 65536, 1);
+        ev.pool.reason = "untracked".into();
+        t.consume(&ev);
+        let rows = t.metrics("window [0,2000)", false);
+        let h = find(&rows, "pool_hiwater_bytes", "p1");
+        assert!(!h.has_value);
+        assert_eq!(h.notes, "Not measured: the kernel gives no usable peak.");
     }
 
     #[test]

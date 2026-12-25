@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Egress-context producer: read outcomes to control facts.
+//! `exposure-context` producer: read outcomes to control facts.
 //!
 //! Pure classification over read outcomes plus the resample
 //! schedule: configured swap/dump/hibernation/module inputs
@@ -1035,7 +1035,7 @@ fn coverage_ctx() -> CoverageCtx {
 
 #[test]
 fn build_coverage_pins_row_and_sample() {
-    // The row names the egress source with its catalog
+    // The row names the source with its catalog
     // subject and namespace; three controls have no
     // live source, so even a clean scan grades partial
     // with the design-gap residual, never available.
@@ -1047,9 +1047,7 @@ fn build_coverage_pins_row_and_sample() {
     sample.validate().expect("sample validates");
     assert_eq!(coverage.source_id, "exposure-context");
     assert_eq!(coverage.capability(), "exposure-context");
-    assert_eq!(coverage.subject_id, "guest-configuration");
     assert_eq!(coverage.platform_cell, "none");
-    assert_eq!(coverage.address_namespace, "not_applicable");
     assert_eq!(coverage.status, "partial");
     assert_eq!(coverage.reason, "no-safe-source");
     assert_eq!(

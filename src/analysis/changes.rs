@@ -10,7 +10,7 @@ use crate::model::{
     event::Event,
     fingerprint::{Config, Fingerprint, GuestFacts, Kernel, NOT_SET, Platform},
     session::Session,
-    sharing::{NAMED, Sharer, UNKNOWN},
+    sharing::{NAMED, UNKNOWN},
 };
 use crate::render::assessment::size_text;
 use std::collections::{BTreeMap, BTreeSet};
@@ -506,17 +506,12 @@ fn seen(session: &Session) -> Result<Seen, &'static str> {
         unnamed: false,
     };
     for range in ranges {
-        match &range.sharer {
-            Some(Sharer {
-                function,
-                module,
-                reason,
-                ..
-            }) if reason == NAMED => {
-                let key = (function.clone(), module.clone());
-                *out.named.entry(key).or_default() += kept_pages(sharing, range);
-            }
-            _ => out.unnamed = true,
+        let sharer = &range.sharer;
+        if sharer.reason == NAMED {
+            let key = (sharer.function.clone(), sharer.module.clone());
+            *out.named.entry(key).or_default() += kept_pages(sharing, range);
+        } else {
+            out.unnamed = true;
         }
     }
     Ok(out)

@@ -281,10 +281,11 @@ impl Skipped {
             None if !live => Missed::Calls(0),
             _ => Missed::NotKnown,
         };
-        let maps = read("lifecycle.mv_map_result_misses");
-        let outer =
-            read("lifecycle.mv_map_enter_misses").plus(read("lifecycle.mv_map_outer_misses"));
-        let releases = read("lifecycle.mv_unmap_misses").plus(read("lifecycle.mv_release_misses"));
+        let maps = read("mapping-lifecycle.mv_map_result_misses");
+        let outer = read("mapping-lifecycle.mv_map_enter_misses")
+            .plus(read("mapping-lifecycle.mv_map_outer_misses"));
+        let releases = read("mapping-lifecycle.mv_unmap_misses")
+            .plus(read("mapping-lifecycle.mv_release_misses"));
         let copies = match (
             read("copy-actual.mv_bounce_misses").plus(read("copy-actual.deferred")),
             read("copy-actual.recovered"),

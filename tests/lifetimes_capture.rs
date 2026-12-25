@@ -2745,7 +2745,7 @@ fn sharers_are_stored_with_the_state_of_their_module() {
             (4, 2),
             "{tag}"
         );
-        let sharer = sharing.ranges[0].sharer.as_ref().expect("stored");
+        let sharer = &sharing.ranges[0].sharer;
         assert_eq!(
             (sharer.function.as_str(), sharer.module_loaded_at_end),
             want,
@@ -2868,7 +2868,7 @@ fn planted_page_recorder() {
     let sharing = session.exposure.sharing.expect("section stored");
     assert!(sharing.complete, "{}", sharing.reason);
     assert_eq!(sharing.returned_unseen_pages, 1);
-    let sharer = sharing.ranges[0].sharer.as_ref().expect("stored");
+    let sharer = &sharing.ranges[0].sharer;
     assert_eq!(sharer.function, "vring_alloc_queue");
     assert_eq!(
         (sharer.module.as_deref(), sharer.reason.as_str()),
@@ -3037,7 +3037,7 @@ fn live_shares_name_the_witness_module() {
     // Loaded with leave=1: unload returns nothing.
     assert_eq!(pages(&gone), [(1, 0)]);
     for (range, loaded) in kept.iter().map(|r| (r, true)).chain([(&gone[0], false)]) {
-        let sharer = range.sharer.as_ref().expect("stored");
+        let sharer = &range.sharer;
         // The compiler may have inlined the innermost ones.
         assert!(
             sharer.function.starts_with("witness_"),

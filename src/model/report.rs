@@ -124,7 +124,7 @@ pub struct Report {
     pub exposure_facts: Vec<ExposureFact>,
     /// Internal envelope witness aligned with `exposure_facts`. True only
     /// for producer-declared observed/direct swap facts from the matching
-    /// egress snapshot hook. Not a serialized field.
+    /// snapshot hook. Not a serialized field.
     pub observed_swap_snapshot_witnesses: Vec<bool>,
     /// Fact records withheld past the report budget.
     pub exposure_facts_withheld: usize,
