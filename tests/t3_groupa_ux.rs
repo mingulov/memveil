@@ -214,37 +214,29 @@ fn t35_help_verb_routes() {
 // --- T3.7: doctor next step ---
 
 #[test]
-fn t37_doctor_text_next_and_grouped_remedy() {
-    // Live admission decides the exit; the shape rides along: an
-    // unavailable doctor ends with exactly one next: line, remedy
-    // blocks never repeat, and a ready doctor carries no next:.
+fn t37_doctor_ends_the_answers_with_a_command_that_works() {
+    // What this machine allows decides the exit. Where `shared` works, the next
+    // command is `shared`, and never a report of another machine's recording.
     let out = run(&bin(), &["doctor"]);
-    assert!(out.status.code() == Some(0) || out.status.code() == Some(3));
     assert!(out.stderr.is_empty());
     let stdout = String::from_utf8_lossy(&out.stdout);
-    assert!(stdout.ends_with('\n'));
-    let fixes: Vec<&str> = stdout
+    let (answers, _) = stdout.split_once("\nDetails\n").expect("details");
+    let nexts: Vec<&str> = answers
         .lines()
-        .filter(|l| l.starts_with("    fix "))
+        .filter(|l| l.starts_with("Next: "))
         .collect();
-    let mut unique = fixes.clone();
-    unique.sort();
-    unique.dedup();
-    assert_eq!(fixes.len(), unique.len(), "remedy blocks repeat: {fixes:?}");
-    let nexts: Vec<&str> = stdout.lines().filter(|l| l.starts_with("next: ")).collect();
-    if out.status.code() == Some(3) {
-        assert_eq!(nexts.len(), 1, "{stdout}");
+    if out.status.code() == Some(0) {
+        assert!(answers.contains("\nshared   works "), "{stdout}");
+        // The program under test is not the one in PATH.
+        let shared = format!("{} shared", env!("CARGO_BIN_EXE_memveil"));
+        assert!(nexts.len() == 1 && nexts[0].ends_with(&shared), "{stdout}");
+    } else {
+        assert_eq!(out.status.code(), Some(3));
+        assert!(answers.contains("\nshared   does not work: "), "{stdout}");
         assert!(
-            // The program under test is not the one in PATH.
-            stdout.ends_with(&format!(
-                "next: sudo {} shared\n",
-                env!("CARGO_BIN_EXE_memveil")
-            )) || (stdout.ends_with("/examples/real-capture\n")
-                && nexts[0].starts_with("next: memveil report /")),
+            nexts.iter().all(|next| !next.contains("shared")),
             "{stdout}"
         );
-    } else {
-        assert!(nexts.is_empty(), "{stdout}");
     }
 }
 
@@ -277,15 +269,10 @@ fn spawn_retries_transient_txtbsy() {
 
 #[test]
 fn t37_doctor_json_carries_no_text_additions() {
-    // The text-only additions (next:, translations, guest note)
-    // never leak into the JSON report.
+    // The words of the page about signals and the next command stay there.
     let out = run(&bin(), &["doctor", "--format", "json"]);
     assert!(out.status.code() == Some(0) || out.status.code() == Some(3));
     let stdout = String::from_utf8_lossy(&out.stdout);
-    assert!(!stdout.contains("next: "), "{stdout}");
-    assert!(
-        !stdout.contains("not attested, not a platform qualification"),
-        "{stdout}"
-    );
+    assert!(!stdout.contains("Next: "), "{stdout}");
     assert!(!stdout.contains("guest device "), "{stdout}");
 }

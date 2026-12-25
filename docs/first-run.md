@@ -36,7 +36,7 @@ work=$(mktemp -d)
 
 On a confidential guest the guest device (`/dev/sev-guest` or
 `/dev/tdx_guest`) is usually readable only by root. Without root, `doctor`
-then reports `guest: unknown` and these two sources still work, because they
+then cannot name the type of the guest, and these two sources still work, because they
 do not depend on the guest type. The capture records its platform as
 `unknown` and the screen says so. A denied device is never treated as
 proof of SNP or TDX. To identify the platform, or to use a source that needs

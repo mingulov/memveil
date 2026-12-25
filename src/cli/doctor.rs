@@ -1,47 +1,48 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! memveil doctor: passive environment and capability report.
+//! memveil doctor: what works on this machine, and why the rest does not.
 //!
-//! `run_doctor` implements the `doctor` verb against the live host.
-//! `run_doctor_opts` is the same flow against an explicit evidence root,
-//! so tests drive fixtures through the identical code path.
+//! Without `--capability` the question is whether `shared` works; with it, whether
+//! each named source can record. Both ask the admission of the recorder itself.
+//! `run_doctor_opts` takes another evidence root, so tests drive fixtures
+//! through the same code.
 //!
-//! Exit codes: 0 when attempt-trace is available (ready), 3 when the
-//! requested collection is unavailable or unknown, 2 on usage or internal
-//! errors (bad fixture header). The rendered report
-//! goes to stdout and nothing else does; every diagnostic goes to stderr.
-//! Only a broken standard error escapes as a failure.
-//!
-//! Text and `--format json` render the same DoctorReport2; the JSON matches the
-//! doctor-v0.7 schema exactly. Observed preflight facts ride the
-//! existing notes channel as `preflight ...` lines. Every
-//! interpolated evidence fragment is sanitized for its sink.
+//! Exit codes: 0 when what was asked for works, also in part; 3 when it cannot;
+//! 2 on usage or internal errors. The page goes to stdout and every diagnostic
+//! to stderr. `doctor_page` has the words of the page.
 
+use crate::analysis::shared_total::{counts_shared, machine, one_answer};
 use crate::bpf::{SessionError, resolve_copy_offsets, verify_lifecycle_dirs};
-
 use crate::capture::budget::memory_needed;
+use crate::capture::collector::{detection_for, env_mode_for};
 use crate::capture::direct_map::{self, SYMBOLS_MISSING, TraversalInputs, TraversalRefusal};
-use crate::capture::judge::{Evidence, judge_request, with_base};
+use crate::capture::judge::{Admitted, Evidence, with_base};
 use crate::capture::loadcheck::{LoadResult, LoadTarget, load_check};
 use crate::capture::pools::mapping_room;
-use crate::capture::run::{decision_text, parse_requested_caps};
+use crate::capture::run::{
+    CapsOut, SHARED_CAPS, admit, decision_text, parse_requested_caps, stated_isolation_item,
+};
+use crate::cli::doctor_page::{render_doctor_text2, say_fix, say_why};
 use crate::cli::options::{self, Misuse, Verb, Words, flag, misuse, text};
 use crate::cli::report::{
     CliError, EXIT_INVALID, EXIT_OK, EXIT_REFUSAL, invalid_capability_message, stdout_failed,
 };
+use crate::cli::shared::{selections, without_encryption};
+use crate::model::common::utc_text;
 use crate::model::exposure::{
-    CAP_ATTEMPT_TRACE, CAP_CENSUS, CAP_COPY_ACTUAL, CAP_DMA_PATHS, CAP_EXPOSURE_CONTEXT,
-    CAP_GROUP_IO, CAP_MAPPING_INVENTORY, CAP_MAPPING_LIFECYCLE, UNKNOWN_CELL,
+    CAP_ATTEMPT_TRACE, CAP_BOUNCE_CALLERS, CAP_CENSUS, CAP_COPY_ACTUAL, CAP_DMA_PATHS,
+    CAP_EXPOSURE_CONTEXT, CAP_GROUP_IO, CAP_MAPPING_INVENTORY, CAP_MAPPING_LIFECYCLE,
+    CAP_OBJECT_LIFETIMES, CoverageSource, ORDINARY_CAPABILITIES, UNKNOWN_CELL,
     is_planned_capability,
 };
 use crate::model::guest::GuestType;
-use crate::model::session::LEFT_OUT;
+use crate::model::session::{LEFT_OUT, Session};
 use crate::model::validate::FORMAT_VERSION;
-use crate::platform::clock::{TimensOut, check_timens, timens_problem};
+use crate::platform::clock::{TimensOut, check_timens, utc_seconds};
 use crate::platform::evidence::{
     EnvironmentEvidence, GuestInfo, KernelInfo, PreflightFacts, detect_environment,
-    guest_source_unread, platform_cell_for_capability, stated_isolation, undefined_isolation,
-    unknown_cell_remedy,
+    platform_cell_for_capability, unknown_cell_remedy, unknown_guest_words,
 };
+use crate::platform::hooks::source_names;
 use crate::platform::kernelgate::{BtfFacts, LockdownState, remedy_for};
 use crate::platform::prechecks::{PreCheck, check_memcg, check_privilege, check_unprivileged_bpf};
 use crate::platform::preflight::collect_preflight;
@@ -52,8 +53,8 @@ use crate::platform::reader::{
 use crate::platform::runtime::object;
 use crate::platform::stdout::write_stdout;
 use crate::render::json::escape_json;
-use crate::render::text::escape_text;
-use crate::say::refuse;
+use crate::render::shared::{guest_line, root_helps};
+use crate::say::{Refusal, refuse};
 use std::ffi::{OsStr, OsString};
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
@@ -72,22 +73,20 @@ pub(crate) const VERB: Verb = Verb {
         "usage: memveil doctor [--format text|json] [--capability LIST]\n",
         "       [--load-check]\n",
         "\n",
-        "Ask whether this machine can be measured: the common case is\n",
-        "memveil doctor (passive, no root needed), which judges every\n",
-        "requested capability through record admission and prints one\n",
-        "environment and capability report on stdout.\n",
-        "Diagnostics go to stderr. Exit 0 when the requested\n",
-        "capabilities are available, 3 when requested collection\n",
-        "is unavailable or unknown, 2 on usage or internal errors.\n",
-        "Passive by default: no BPF load.\n",
-        "A ready census does not prove its optional direct-map traversal.\n",
+        "Say whether memveil shared works on this machine, what memveil record can\n",
+        "take, and what cannot be recorded, with the reason and what helps.\n",
+        "Loads nothing into the kernel. Root sees more.\n",
+        "\n",
+        "Exit 0 when memveil shared works, also in part, and 3 when it cannot.\n",
+        "With --capability: 0 when all these sources can record, 3 when one cannot.\n",
+        "2 on usage or internal errors.\n",
     ),
     options: &[
         text("--format", "text|json", "text is the default"),
         text(
             "--capability",
             "LIST",
-            "ids separated by commas, default io",
+            "judge only these sources; ids separated by commas",
         ),
         flag("--load-check", "load the objects without attaching them"),
     ],
@@ -96,8 +95,8 @@ pub(crate) const VERB: Verb = Verb {
         "DMA and object-lifetimes objects stay load-unchecked.\n",
         "\n",
         "Example:\n",
-        "  memveil doctor\n",
-        "  memveil doctor --load-check\n",
+        "  sudo memveil doctor\n",
+        "  sudo memveil doctor --capability io --load-check\n",
     ),
     words: Words::None,
 };
@@ -133,29 +132,80 @@ impl Default for DoctorCap {
     }
 }
 
+impl DoctorCap {
+    /// Whether this source can record, as far as was checked.
+    pub(crate) fn runs(&self) -> bool {
+        self.status.starts_with("available")
+    }
+}
+
 /// Doctor inputs: roots, requested set, objects, load flag.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct DoctorOptions {
     /// Evidence root ("" for the live host).
     pub root: String,
     /// Render JSON instead of text.
     pub as_json: bool,
-    /// Requested capability list.
+    /// The sources asked for; empty asks whether `shared` works.
     pub capabilities: String,
     /// Load every requested object without attaching.
     pub load_check: bool,
 }
 
-impl Default for DoctorOptions {
-    fn default() -> Self {
-        Self {
-            root: String::new(),
-            as_json: false,
-            capabilities: CAP_GROUP_IO.to_string(),
-            load_check: false,
+/// What a command can do here.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Answer {
+    /// `works`, `works-in-part` or `does-not-work`.
+    pub status: &'static str,
+    /// What it shows or records here.
+    pub parts: Vec<String>,
+    /// What it cannot, for the reasons that follow.
+    pub missing: Vec<String>,
+    /// Codes; one entry in each of the three lists for each reason.
+    pub reason: Vec<String>,
+    pub why: Vec<String>,
+    pub fix: Vec<String>,
+    /// `shared`: the sentence that answers for all memory, where one does.
+    pub answer: &'static str,
+    /// `record`: what `--capability io` takes besides.
+    pub with_io: Vec<String>,
+}
+
+impl Answer {
+    fn lacks(&mut self, parts: &[&str], no: &Refusal) {
+        self.missing
+            .extend(parts.iter().map(|part| part.to_string()));
+        let mut code = "not-available";
+        if !no.code.is_empty() {
+            code = no.code;
+        }
+        if !self.reason.iter().any(|known| known == code) {
+            self.reason.push(code.to_string());
+            self.why.push(say_why(no.code, &no.reason));
+            self.fix.push(say_fix(no.code, &no.reason, &no.fix));
         }
     }
+
+    fn settle(mut self) -> Self {
+        self.status = if self.parts.is_empty() {
+            NOT
+        } else if self.missing.is_empty() {
+            WORKS
+        } else {
+            IN_PART
+        };
+        self
+    }
 }
+
+pub(crate) const WORKS: &str = "works";
+pub(crate) const IN_PART: &str = "works-in-part";
+pub(crate) const NOT: &str = "does-not-work";
+/// The parts of the screen of `shared`.
+pub(crate) const ANSWER: &str = "answer";
+pub(crate) const TOTAL: &str = "total";
+pub(crate) const CALLERS: &str = "callers";
+pub(crate) const DISKS: &str = "disks";
 
 /// One admission-judged doctor report, ready to render.
 ///
@@ -169,13 +219,20 @@ impl Default for DoctorOptions {
 pub struct DoctorReport2 {
     /// `live` or `fixture`.
     pub origin: String,
+    /// When, as `YYYY-MM-DDTHH:MM:SSZ`.
+    pub checked_at: String,
+    /// The type of the guest in the words of `shared`.
+    pub platform: String,
+    /// What `shared` and `record` do here; `None` when sources were named.
+    pub shared: Option<Answer>,
+    pub record: Option<Answer>,
     /// Kernel identity.
     pub kernel: KernelInfo,
     /// Guest-technology verdict.
     pub guest: GuestInfo,
     /// Path of the worked example in the package; "" when there is none.
     pub example: String,
-    /// How a shell starts this program, when its name alone does not; else "".
+    /// How a shell starts this program.
     pub program: String,
     /// One judged capability per requested id.
     pub caps: Vec<DoctorCap>,
@@ -187,12 +244,10 @@ pub struct DoctorReport2 {
     pub verdict: String,
     /// Human verdict line.
     pub summary: String,
-    /// True when the clock of this process refuses recording.
-    pub clock_refused: bool,
-    /// The request that works in place of the refused one; else empty.
-    pub works: String,
-    /// Requested ids that a recording leaves out, for the reason in their row.
-    pub left_out: Vec<String>,
+    /// Whether the page tables can be read, in words; empty when not looked at.
+    pub page_tables: String,
+    /// The next command; empty when none works here.
+    pub next: String,
     /// `passive` or `load-check`.
     pub mode: String,
     /// Kernel gate BTF facts.
@@ -215,6 +270,10 @@ impl Default for DoctorReport2 {
     fn default() -> Self {
         Self {
             origin: "fixture".to_string(),
+            checked_at: String::new(),
+            platform: String::new(),
+            shared: None,
+            record: None,
             kernel: KernelInfo {
                 release: String::new(),
                 arch: String::new(),
@@ -232,9 +291,8 @@ impl Default for DoctorReport2 {
             denied: Vec::new(),
             verdict: "unavailable".to_string(),
             summary: String::new(),
-            clock_refused: false,
-            works: String::new(),
-            left_out: Vec::new(),
+            page_tables: String::new(),
+            next: String::new(),
             mode: "passive".to_string(),
             btf: BtfFacts {
                 state: String::new(),
@@ -320,6 +378,15 @@ fn swiotlb_pool_inactive(reader: &EvidenceReader) -> bool {
         Ok(raw) => ascii_is_zero(&raw),
         Err(_) => false,
     }
+}
+
+/// These read files of the guest and load nothing; a census then records
+/// without the page tables.
+fn only_reads(cap: &str) -> bool {
+    matches!(
+        cap,
+        CAP_CENSUS | CAP_MAPPING_INVENTORY | CAP_EXPOSURE_CONTEXT
+    )
 }
 
 /// One evidence line for a non-pass pre-check.
@@ -439,13 +506,9 @@ fn doctor_verdict_name(
     // loader roster. Only the ordinary hookless core can succeed without
     // loading anything; its optional direct-map traversal is separate.
     let checked = !selected.is_empty()
-        && selected.iter().all(|id| {
-            !load_kind(id).is_empty()
-                || matches!(
-                    id.as_str(),
-                    CAP_CENSUS | CAP_MAPPING_INVENTORY | CAP_EXPOSURE_CONTEXT
-                )
-        });
+        && selected
+            .iter()
+            .all(|id| !load_kind(id).is_empty() || only_reads(id));
     if !whole_ok || !all_ok {
         "unavailable"
     } else if loading && checked {
@@ -455,39 +518,7 @@ fn doctor_verdict_name(
     }
 }
 
-/// Judge every requested capability through record admission.
-///
-/// Passive: no BPF load, no attach. Each of the three
-/// record capabilities runs `judge_request` over its own set for its
-/// display row, and the verdict judges the requested set through one
-/// more call. A failed passive pre-check demotes an
-/// admitted capability to unavailable with that
-/// check's code. Bad roots or capability lists yield an
-/// unavailable report naming the failure; the exit-code mapping lives in
-/// `run_doctor_opts`. On the live host, `--load-check` tries the three
-/// supported load checks without attaching. Successfully loaded objects
-/// read `available` and the verdict is `ready` only when every mandatory
-/// channel is covered. Hookless core rows need no load; other selected
-/// channels without a load check keep the verdict explicitly load-unchecked.
-/// Preflight facts collect alongside the gate facts
-/// from the same reader; error reports keep them empty. Observed
-/// facts append `preflight ...` notes after the existing ones, so
-/// the JSON keeps its schema and empty facts render nothing.
-/// Census traversal readiness lines (passive): input
-/// resolvability plus the lockdown hard block. Display only:
-/// unreadiness degrades the traversal row at capture time,
-/// never the census row itself.
-fn traversal_readiness_lines(reader: &EvidenceReader, lockdown_mode: &str) -> Vec<String> {
-    if lockdown_mode == "confidentiality" {
-        return vec![
-            "traversal refused under lockdown=confidentiality: BPF is blocked".to_string(),
-        ];
-    }
-    vec![traversal_line(&direct_map::resolve_inputs_here(
-        reader, None,
-    ))]
-}
-
+/// Whether the page tables can be read. Without them the census still records.
 fn traversal_line(found: &Result<TraversalInputs, TraversalRefusal>) -> String {
     match found {
         Ok(inputs) => {
@@ -512,9 +543,180 @@ fn traversal_line(found: &Result<TraversalInputs, TraversalRefusal>) -> String {
     }
 }
 
-/// Judge every requested capability and return the report.
+/// The guest as a recording would name it.
+fn guest_seen(reader: &EvidenceReader, env: &EnvironmentEvidence) -> Session {
+    let mut seen = Session {
+        env_mode: env_mode_for(&env.guest),
+        env_detection: detection_for(&env.guest),
+        evidence: stated_isolation_item(&env.guest).into_iter().collect(),
+        ..Session::default()
+    };
+    seen.exposure.guest_facts = Some(crate::capture::guest_facts::read(reader));
+    let cell = platform_cell_for_capability(CAP_MAPPING_INVENTORY, &env.guest, &env.hyperv);
+    seen.exposure.sources.push(CoverageSource {
+        platform_cell: cell.unwrap_or_default().to_string(),
+        ..CoverageSource::example()
+    });
+    seen
+}
+
+/// Everything that the answers and the rows are judged by.
+struct Judge<'a> {
+    evidence: &'a Evidence<'a>,
+    seen: &'a Session,
+    /// Why this process cannot load anything, if so.
+    no_bpf: Option<Refusal>,
+    /// Whether the page tables can be read; `None` when nobody can load what
+    /// reads them.
+    tables: Option<Result<TraversalInputs, TraversalRefusal>>,
+}
+
+impl Judge<'_> {
+    /// The admission of the recorder, and the right to load that it finds
+    /// missing only when it loads.
+    fn admit(&self, asked: &CapsOut) -> Result<Admitted, Refusal> {
+        let request = admit(asked, self.evidence)?;
+        match &self.no_bpf {
+            Some(no) if !request.caps.iter().all(|cap| only_reads(cap)) => Err(no.clone()),
+            _ => Ok(request),
+        }
+    }
+
+    /// Why there is no total on a machine with a selection that has a census.
+    fn no_total(&self) -> Option<Refusal> {
+        if let Some(no) = &self.no_bpf {
+            return Some(no.clone());
+        }
+        match self.tables.as_ref()? {
+            Ok(_) => None,
+            Err(no) => {
+                let why = no.detail.trim_start_matches("census.direct-map: ");
+                let fix = if self.evidence.gate().lockdown.mode == "confidentiality" {
+                    remedy_for("lockdown-confidentiality")
+                } else if why.starts_with(SYMBOLS_MISSING) {
+                    "use a kernel built with CONFIG_KALLSYMS_ALL=y"
+                } else {
+                    ""
+                };
+                let why = format!("the page tables cannot be read: {why}");
+                Some(Refusal::new(why, "page-tables-not-readable", fix))
+            }
+        }
+    }
+
+    /// What `shared` shows here: its own selections, asked in its own order.
+    fn shared(&self) -> (Answer, Option<Admitted>) {
+        let env = self.evidence.env;
+        let root = self.evidence.reader.euid == 0;
+        let plain = without_encryption(env);
+        let mut out = Answer::default();
+        let mut refusals = Vec::new();
+        let mut admitted = None;
+        for selection in selections(root, plain) {
+            match self.admit(&parse_requested_caps(selection)) {
+                Ok(request) => {
+                    admitted = Some(request);
+                    break;
+                }
+                Err(no) => refusals.push(no),
+            }
+        }
+        let Some(request) = &admitted else {
+            // The narrowest one names what stops every recording.
+            if let Some(no) = refusals.last() {
+                out.lacks(&[], no);
+            }
+            return (out.settle(), None);
+        };
+        let has = |cap: &str| request.caps.iter().any(|known| known == cap);
+        let why = "only root can read this";
+        let needs_root = Refusal::new(why, "needs-root", "run it as root");
+        let known = one_answer(machine(self.seen));
+        if plain && let Some(answer) = known {
+            out.answer = answer;
+            out.parts.push(ANSWER.to_string());
+        } else if plain {
+            // The marks in the page tables tell it.
+            match (root, self.no_total()) {
+                (false, _) => out.lacks(&[ANSWER], &needs_root),
+                (true, Some(no)) => out.lacks(&[ANSWER], &no),
+                (true, None) => out.parts.push(ANSWER.to_string()),
+            }
+        } else if !root && (root_helps(self.seen) || counts_shared(self.seen)) {
+            out.lacks(&[TOTAL, CALLERS], &needs_root);
+        } else {
+            let unknown = || {
+                let (why, fix) = unknown_guest_words(&env.guest, &env.hyperv);
+                let what = "the type of this guest is not known";
+                let why = if why.is_empty() {
+                    what.to_string()
+                } else {
+                    format!("{what}: {why}")
+                };
+                Refusal::new(why, "guest-unknown", fix)
+            };
+            if !counts_shared(self.seen) {
+                out.lacks(&[TOTAL], &unknown());
+            } else if !has(CAP_CENSUS) {
+                let first = refusals.first().cloned();
+                out.lacks(&[TOTAL], &first.unwrap_or_else(unknown));
+            } else if let Some(no) = self.no_total() {
+                out.lacks(&[TOTAL], &no);
+            } else {
+                out.parts.push(TOTAL.to_string());
+            }
+            if has(CAP_OBJECT_LIFETIMES) {
+                out.parts.push(CALLERS.to_string());
+            } else {
+                let first = refusals.first().cloned();
+                out.lacks(&[CALLERS], &first.unwrap_or_else(unknown));
+            }
+        }
+        out.parts.push(DISKS.to_string());
+        (out.settle(), admitted)
+    }
+
+    /// What `record` takes here, by the rows and as one request.
+    fn record(&self, rows: &[DoctorCap]) -> Answer {
+        let mut out = Answer::default();
+        let refusal = |row: &DoctorCap| Refusal {
+            reason: row.reason.clone(),
+            fix: row.remedy.clone(),
+            ..Refusal::default()
+        };
+        if let Err(no) = self.admit(&parse_requested_caps("")) {
+            out.lacks(&[CAP_ATTEMPT_TRACE, CAP_BOUNCE_CALLERS], &no);
+            return out.settle();
+        }
+        let io = self.admit(&parse_requested_caps(CAP_GROUP_IO)).is_ok();
+        for row in rows {
+            let usual = [CAP_ATTEMPT_TRACE, CAP_BOUNCE_CALLERS].contains(&&*row.id);
+            if row.runs() && usual {
+                out.parts.push(row.id.clone());
+            } else if usual {
+                out.lacks(&[&row.id], &refusal(row));
+                // A row can have a code of a failed load.
+                if let (Some(code), false) = (out.reason.last_mut(), row.reason_code.is_empty()) {
+                    code.clone_from(&row.reason_code);
+                }
+            } else if io && row.runs() && ORDINARY_CAPABILITIES.contains(&&*row.id) {
+                out.with_io.push(row.id.clone());
+            }
+        }
+        out.settle()
+    }
+}
+
+/// Judge this machine and return the report.
+///
+/// Passive: nothing is loaded. On the live host `--load-check` tries the three
+/// supported objects without attaching them, and a row that loaded reads
+/// `available`.
 pub fn assess_doctor(opts: &DoctorOptions) -> DoctorReport2 {
-    let mut out = DoctorReport2::default();
+    let mut out = DoctorReport2 {
+        checked_at: utc_text(utc_seconds()),
+        ..DoctorReport2::default()
+    };
     let reader = match open_evidence_reader(&opts.root) {
         Ok(reader) => reader,
         Err(e) => {
@@ -530,14 +732,26 @@ pub fn assess_doctor(opts: &DoctorOptions) -> DoctorReport2 {
     out.guest = env.guest.clone();
     out.euid = reader.euid;
     out.denied.clone_from(&env.denied);
-    let ask = parse_requested_caps(&opts.capabilities);
+    // Without a list the rows are all sources, and `shared` decides.
+    let about_shared = opts.capabilities.is_empty();
+    let ask = if about_shared {
+        CapsOut {
+            ok: true,
+            caps: source_names().map(str::to_string).collect(),
+            ..CapsOut::default()
+        }
+    } else {
+        parse_requested_caps(&opts.capabilities)
+    };
     if !ask.ok {
         out.summary = format!("unavailable: {}", invalid_capability_message(&ask.err));
         return out;
     }
     out.example = std::env::current_exe().map_or_else(|_| String::new(), |exe| find_example(&exe));
     out.program = typed_program();
-    out.requested.clone_from(&ask.caps);
+    if !about_shared {
+        out.requested.clone_from(&ask.caps);
+    }
     // The clock belongs to this process: a fixture is judged without it.
     let live = out.origin == "live";
     let timens = if live {
@@ -553,35 +767,53 @@ pub fn assess_doctor(opts: &DoctorOptions) -> DoctorReport2 {
     out.btf = evidence.gate().btf.clone();
     out.lockdown = evidence.gate().lockdown.clone();
     out.preflight = collect_preflight(&reader, &env.kernel.release, &out.lockdown);
+    let seen = guest_seen(&reader, &env);
+    out.platform = guest_line(&seen);
     let privc = check_privilege(&reader);
-    let mem = check_memcg(&reader, memory_needed(&ask.caps, mapping_room(&reader)));
+    let for_shared = || SHARED_CAPS.split(',').map(str::to_string).collect();
+    let room = if about_shared {
+        for_shared()
+    } else {
+        ask.caps.clone()
+    };
+    let mem = check_memcg(&reader, memory_needed(&room, mapping_room(&reader)));
     let unp = check_unprivileged_bpf(&reader);
-    out.prechecks.push(privc.clone());
-    out.prechecks.push(mem.clone());
-    out.prechecks.push(unp.clone());
-    let mut fail_code = String::new();
-    let mut fail_reason = String::new();
-    if privc.state == "fail" {
-        fail_code = privc.code.to_string();
-        fail_reason = privc.reason.clone();
-    } else if mem.state == "fail" {
-        fail_code = mem.code.to_string();
-        fail_reason = mem.reason.clone();
-    }
-    let loading = opts.load_check && opts.root.is_empty();
+    out.prechecks = vec![privc.clone(), mem.clone(), unp.clone()];
+    let loading = opts.load_check && live;
     let mut plines: Vec<String> = Vec::new();
-    if privc.state != "pass" && plines.len() < 64 {
-        plines.push(clip_n(&precheck_line(&privc), 512));
+    for check in [&privc, &mem, &unp] {
+        if check.state != "pass" {
+            plines.push(clip_n(&precheck_line(check), 512));
+        }
     }
-    if mem.state != "pass" && plines.len() < 64 {
-        plines.push(clip_n(&precheck_line(&mem), 512));
-    }
-    if unp.state != "pass" && plines.len() < 64 {
-        plines.push(clip_n(&precheck_line(&unp), 512));
-    }
-    // The verdict judges the requested set as one record admission;
-    // per-capability rows are display only.
-    let whole = judge_request(&ask.caps, ask.every, &evidence);
+    let wants_tables = about_shared || ask.caps.iter().any(|cap| cap == CAP_CENSUS);
+    let no_bpf = precheck_demotes(privc.code, false)
+        .then(|| Refusal::new(privc.reason.clone(), privc.code, remedy_for(privc.code)));
+    let blocked = out.lockdown.mode == "confidentiality";
+    let tables = (wants_tables && no_bpf.is_none()).then(|| {
+        if blocked {
+            return Err(TraversalRefusal {
+                reason: "refused under lockdown=confidentiality",
+                detail: "BPF is blocked".to_string(),
+            });
+        }
+        direct_map::resolve_inputs_here(&reader, evidence.symbols())
+    });
+    out.page_tables = match &tables {
+        Some(Ok(_)) => "can be read".to_string(),
+        Some(Err(no)) => {
+            let why = no.detail.trim_start_matches("census.direct-map: ");
+            format!("cannot be read: {why}")
+        }
+        None => String::new(),
+    };
+    let judge = Judge {
+        evidence: &evidence,
+        seen: &seen,
+        no_bpf,
+        tables,
+    };
+    let mut admitted: Vec<Admitted> = Vec::new();
     for cap in &ask.caps {
         let mut entry = DoctorCap {
             id: cap.clone(),
@@ -597,8 +829,13 @@ pub fn assess_doctor(opts: &DoctorOptions) -> DoctorReport2 {
             entry.evidence.push(said);
         }
         // Judged alone: the rest of the request says nothing about it.
-        let admitted = match judge_request(&with_base(cap), false, &evidence) {
-            Ok(admitted) => admitted,
+        let alone = CapsOut {
+            ok: true,
+            caps: with_base(cap),
+            ..CapsOut::default()
+        };
+        let request = match admit(&alone, &evidence) {
+            Ok(request) => request,
             Err(no) => {
                 let status = if no.unknown { "unknown" } else { "unavailable" };
                 entry.status = status.to_string();
@@ -609,7 +846,7 @@ pub fn assess_doctor(opts: &DoctorOptions) -> DoctorReport2 {
                 continue;
             }
         };
-        if let Some((_, ready)) = admitted
+        if let Some((_, ready)) = request
             .sources
             .iter()
             .find(|(source, _)| source.capability == CAP_DMA_PATHS)
@@ -623,42 +860,28 @@ pub fn assess_doctor(opts: &DoctorOptions) -> DoctorReport2 {
                 512,
             ));
         }
-        // These record guest files. Keep the BPF prechecks visible, but
-        // apply them only to rows that cannot do without BPF: census
-        // then records without the page tables.
-        let records_without_bpf = matches!(
-            cap.as_str(),
-            CAP_CENSUS | CAP_MAPPING_INVENTORY | CAP_EXPOSURE_CONTEXT
-        );
-        if !records_without_bpf && precheck_demotes(&fail_code, loading) {
-            entry.status = "unavailable".to_string();
-            entry.reason = clip_n(&fail_reason, 512);
-            entry.reason_code = fail_code.clone();
-            entry.remedy = clip_n(remedy_for(&fail_code), 512);
-        } else {
-            entry.status = "available-load-unchecked".to_string();
-            entry.reason = decision_text(&admitted).to_string();
-            entry.reason_code = "available".to_string();
-            entry.remedy = String::new();
-        }
-        for line in &plines {
-            if entry.evidence.len() < 64 {
-                entry.evidence.push(line.clone());
+        // Under --load-check the load itself decides.
+        match &judge.no_bpf {
+            Some(no) if !only_reads(cap) && precheck_demotes(no.code, loading) => {
+                entry.status = "unavailable".to_string();
+                entry.reason = clip_n(&no.reason, 512);
+                entry.reason_code = no.code.to_string();
+                entry.remedy = clip_n(&no.fix, 512);
+            }
+            _ => {
+                entry.status = "available-load-unchecked".to_string();
+                entry.reason = decision_text(&request).to_string();
+                entry.reason_code = "available".to_string();
             }
         }
-        if entry.id == CAP_CENSUS && entry.evidence.len() < 64 {
-            let traversal = if privc.state == "fail" {
-                out.notes.push(NO_PAGE_TABLES.to_string());
-                Vec::new()
-            } else {
-                traversal_readiness_lines(&reader, &out.lockdown.mode)
-            };
-            for line in traversal {
-                if entry.evidence.len() < 64 {
-                    entry.evidence.push(line);
-                }
+        entry.evidence.extend(plines.iter().cloned());
+        if entry.id == CAP_CENSUS {
+            match &judge.tables {
+                Some(found) => entry.evidence.push(traversal_line(found)),
+                None => out.notes.push(NO_PAGE_TABLES.to_string()),
             }
         }
+        admitted.push(request);
         out.caps.push(entry);
     }
     if loading {
@@ -734,55 +957,42 @@ pub fn assess_doctor(opts: &DoctorOptions) -> DoctorReport2 {
             out.load.push(res);
         }
     }
-    // Record goes on without these, so they do not decide.
-    out.left_out = whole.as_ref().map_or_else(
-        |_| Vec::new(),
-        |request| {
-            request
-                .left_out
-                .iter()
-                .map(|(cap, _)| cap.clone())
-                .collect()
-        },
-    );
-    let mut all_ok = true;
-    let mut first_refusal = String::new();
-    for cap in out
-        .caps
-        .iter()
-        .filter(|cap| !out.left_out.contains(&cap.id))
-    {
-        // Rows with nothing to load (hookless exposure)
-        // satisfy --load-check at load-unchecked: no
-        // load can prove more, and demanding
-        // "available" would fail healthy rows.
-        let mut want = "available-load-unchecked";
-        if loading && !load_kind(&cap.id).is_empty() {
-            want = "available";
-        }
-        if cap.status != want {
-            all_ok = false;
-            if first_refusal.is_empty() {
-                first_refusal = cap.reason.clone();
+    let runs = |cap: &DoctorCap| cap.runs();
+    let shared_works;
+    if about_shared {
+        let (shared, request) = judge.shared();
+        shared_works = shared.status != NOT;
+        out.verdict = doctor_verdict_name(shared_works, true, false, &ask.caps).to_string();
+        out.summary = shared.status.to_string();
+        out.record = Some(judge.record(&out.caps));
+        out.shared = Some(shared);
+        admitted.extend(request);
+    } else {
+        let whole = judge.admit(&ask);
+        // Under --load-check a row that has an object must have loaded it.
+        let as_wanted = |cap: &DoctorCap| {
+            let loads = loading && !load_kind(&cap.id).is_empty();
+            cap.runs() && (!loads || cap.status == "available")
+        };
+        let failed = out.caps.iter().find(|cap| !as_wanted(cap));
+        let ok = whole.is_ok() || (loading && failed.is_none());
+        out.verdict = doctor_verdict_name(ok, failed.is_none(), loading, &ask.caps).to_string();
+        out.summary = match (&whole, failed) {
+            (_, Some(cap)) => clip_n(&format!("unavailable: {}", cap.reason), 1024),
+            (Err(no), None) if !ok => clip_n(&format!("unavailable: {}", no.reason), 1024),
+            _ => format!("{} available", ask.caps.join(", ")),
+        };
+        if let (Err(no), None, false) = (&whole, failed, ok) {
+            // Each alone could: only the memory for all of them is missing.
+            for cap in &mut out.caps {
+                cap.status = "unavailable".to_string();
+                cap.reason = clip_n(&no.reason, 512);
+                cap.reason_code = no.code.to_string();
+                cap.remedy = clip_n(&no.fix, 512);
             }
         }
-    }
-    let recorded = whole.as_ref().map_or(&ask.caps, |request| &request.caps);
-    let mut names = format!("{} available", recorded.join(", "));
-    if !out.left_out.is_empty() {
-        names += &format!("; not recorded: {}", out.left_out.join(", "));
-    }
-    out.verdict = doctor_verdict_name(whole.is_ok(), all_ok, loading, recorded).to_string();
-    if let Err(no) = &whole {
-        out.summary = clip_n(&format!("unavailable: {}", no.reason), 1024);
-        out.works = no.works.clone();
-        out.clock_refused = timens_problem(&timens).is_some_and(|(reason, _)| reason == no.reason);
-    } else if out.verdict == "ready" {
-        out.summary = format!("ready: {names}");
-    } else if all_ok {
-        out.summary = format!("ready (load not checked): {names}");
-    } else {
-        out.summary = clip_n(&format!("unavailable: {first_refusal}"), 1024);
+        // Only when none of them runs does the page end with `shared`.
+        shared_works = !out.caps.iter().any(runs) && judge.shared().0.status != NOT;
     }
     let mut cmdline = String::new();
     let mut cmd_ok = false;
@@ -794,18 +1004,19 @@ pub fn assess_doctor(opts: &DoctorOptions) -> DoctorReport2 {
         out.notes
             .push("no swiotlb pool active: attempts will be 0".to_string());
     }
-    if unp.state == "pass" {
-        out.notes.push(unp.reason.clone());
-    }
-    if let Ok(request) = &whole {
+    let mut gaps: Vec<String> = Vec::new();
+    for request in &admitted {
         // The rows of the ones left out say why.
-        let gaps = request.gaps().into_iter();
-        out.notes.extend(
-            gaps.filter(|item| item.source != LEFT_OUT)
-                .map(|item| clip_n(&item.interpretation, 512))
-                .take(8),
-        );
+        let items = request.gaps().into_iter();
+        for item in items.filter(|item| item.source != LEFT_OUT) {
+            let gap = clip_n(&item.interpretation, 512);
+            if !gaps.contains(&gap) {
+                gaps.push(gap);
+            }
+        }
     }
+    gaps.truncate(6);
+    out.notes.extend(gaps);
     // At most 4 existing notes precede 7 fact notes, 6 branch
     // notes, and 1 truncation note: 18, two over the schema cap of 16.
     if !out.preflight.is_empty() {
@@ -813,9 +1024,10 @@ pub fn assess_doctor(opts: &DoctorOptions) -> DoctorReport2 {
         out.notes
             .extend(fit_preflight_notes(preflight_notes(&out.preflight), room));
     }
-    if live && whole.is_ok() && !timens.message.is_empty() && out.notes.len() < 16 {
+    if live && timens.ok && !timens.message.is_empty() && out.notes.len() < 16 {
         out.notes.push(timens.message.clone());
     }
+    out.next = next_command(&out, runs, shared_works);
     out
 }
 
@@ -913,6 +1125,40 @@ fn fit_preflight_notes(mut notes: Vec<String>, room: usize) -> Vec<String> {
     notes
 }
 
+fn list_json(list: &[String]) -> String {
+    let items: Vec<String> = list.iter().map(|item| escape_json(item)).collect();
+    format!("[{}]", items.join(", "))
+}
+
+fn answer_json(answer: &Answer) -> String {
+    let said = |list: &[String]| {
+        let words: Vec<&str> = list.iter().map(String::as_str).collect();
+        escape_json(
+            &words
+                .into_iter()
+                .filter(|w| !w.is_empty())
+                .collect::<Vec<_>>()
+                .join("; "),
+        )
+    };
+    let mut out = format!(
+        "{{\"status\": {}, \"reason\": {}, \"why\": {}, \"fix\": {}, \"parts\": {}, \"missing\": {}",
+        escape_json(answer.status),
+        list_json(&answer.reason),
+        said(&answer.why),
+        said(&answer.fix),
+        list_json(&answer.parts),
+        list_json(&answer.missing)
+    );
+    if !answer.answer.is_empty() {
+        out += &format!(", \"answer\": {}", escape_json(answer.answer));
+    }
+    if !answer.with_io.is_empty() {
+        out += &format!(", \"with_io\": {}", list_json(&answer.with_io));
+    }
+    out + "}"
+}
+
 /// Render one DoctorReport2 as doctor-v0.7 JSON.
 pub fn render_doctor_json2(rep: &DoctorReport2) -> String {
     let mut out = String::from("{\n");
@@ -922,11 +1168,14 @@ pub fn render_doctor_json2(rep: &DoctorReport2) -> String {
         "  \"program_version\": {},\n",
         escape_json(crate::PRODUCT_VERSION)
     );
+    let checked_at = escape_json(&rep.checked_at);
+    out += &format!("  \"checked_at\": {checked_at},\n");
     out += &format!("  \"mode\": {},\n", escape_json(&rep.mode));
-    out += &format!(
-        "  \"provenance\": {{\"origin\": {}}},\n",
-        escape_json(&rep.origin)
-    );
+    for (name, answer) in [("shared", &rep.shared), ("record", &rep.record)] {
+        if let Some(answer) = answer {
+            out += &format!("  \"{name}\": {},\n", answer_json(answer));
+        }
+    }
     out += "  \"kernel\": {\n";
     out += &format!("    \"release\": {},\n", escape_json(&rep.kernel.release));
     out += &format!("    \"arch\": {},\n", escape_json(&rep.kernel.arch));
@@ -950,6 +1199,7 @@ pub fn render_doctor_json2(rep: &DoctorReport2) -> String {
     out += "  },\n";
     out += "  \"guest\": {\n";
     out += &format!("    \"tech\": {},\n", escape_json(rep.guest.tech.word()));
+    out += &format!("    \"platform\": {},\n", escape_json(&rep.platform));
     out += "    \"signals\": [";
     for (i, signal) in rep.guest.signals.iter().enumerate() {
         if i != 0 {
@@ -958,11 +1208,6 @@ pub fn render_doctor_json2(rep: &DoctorReport2) -> String {
         out += &escape_json(signal);
     }
     out += "],\n";
-    if rep.guest.asserted {
-        out += "    \"asserted\": true,\n";
-    } else {
-        out += "    \"asserted\": false,\n";
-    }
     out += &format!("    \"conflict\": {}\n", escape_json(&rep.guest.conflict));
     out += "  },\n";
     out += "  \"capabilities\": [";
@@ -1004,16 +1249,6 @@ pub fn render_doctor_json2(rep: &DoctorReport2) -> String {
         out += &escape_json(req);
     }
     out += "],\n";
-    out += "  \"prechecks\": [";
-    for (i, pc) in rep.prechecks.iter().enumerate() {
-        if i != 0 {
-            out += ", ";
-        }
-        out += &format!("{{\"id\": {}", escape_json(&pc.id));
-        out += &format!(", \"state\": {}", escape_json(&pc.state));
-        out += &format!(", \"reason\": {}}}", escape_json(&pc.reason));
-    }
-    out += "],\n";
     out += "  \"load\": [";
     for (i, entry) in rep.load.iter().enumerate() {
         if i != 0 {
@@ -1038,138 +1273,9 @@ pub fn render_doctor_json2(rep: &DoctorReport2) -> String {
         out += &escape_json(note);
     }
     out += "],\n";
-    out += &format!("  \"verdict\": {},\n", escape_json(&rep.verdict));
-    out += &format!("  \"summary\": {}\n", escape_json(&rep.summary));
+    out += &format!("  \"verdict\": {}\n", escape_json(&rep.verdict));
     out += "}\n";
     out
-}
-
-/// Text spelling of one capability status.
-fn doctor2_status_text(status: &str) -> String {
-    if status == "available-load-unchecked" {
-        return "available (load not checked)".to_string();
-    }
-    status.to_string()
-}
-
-/// Human words for one guest signal code, text mode only.
-///
-/// Returns `None` for unknown codes, which render raw. Dynamic tails
-/// (`cpu-flags:ok:…`, `asserted:…`, `info:…` values) keep their values
-/// inside the translation; the renderer sanitizes both fragments.
-fn translate_signal(code: &str) -> Option<String> {
-    let fixed: &[(&str, &str)] = &[
-        ("sev-node:present", "SEV-SNP guest device present"),
-        ("sev-node:absent", "SEV-SNP guest device absent"),
-        ("sev-node:denied", "SEV-SNP guest device unreadable"),
-        ("tdx-node:present", "TDX guest device present"),
-        ("tdx-node:absent", "TDX guest device absent"),
-        ("tdx-node:denied", "TDX guest device unreadable"),
-        ("tsm:present", "TSM report interface present"),
-        ("sev-vmpl:denied", "SEV VMPL level unreadable"),
-        ("sev-vmpl:malformed", "SEV VMPL level malformed"),
-        ("sev-device:present", "SEV-SNP platform device present"),
-        ("sev-device:denied", "SEV-SNP platform device unreadable"),
-        ("cpu-flags:denied", "CPU flags unreadable"),
-        ("cpu-flags:absent", "CPU info absent"),
-        ("cpu-flags:read-error", "CPU info read failed"),
-        ("cpu-flags:ok:none", "no confidential-computing CPU flags"),
-        (
-            "cc-flags:without-node:sev_snp",
-            "SEV-SNP CPU flag without guest node",
-        ),
-        (
-            "cc-flags:without-node:tdx_guest",
-            "TDX CPU flag without guest node",
-        ),
-        (
-            "cc-flags:without-node:sev",
-            "SEV CPU flag without guest node",
-        ),
-        (
-            "guest-none:absent-nodes-inference",
-            "ordinary guest inferred (no attestation devices)",
-        ),
-        (
-            "guest-none:sev-not-excluded",
-            "a guest with SEV or SEV-ES but no SNP can look the same",
-        ),
-        (
-            "sev-status:none",
-            "the kernel uses no AMD memory encryption",
-        ),
-        ("sev-status:sev", "the kernel runs under AMD SEV"),
-        ("sev-status:sev-es", "the kernel runs under AMD SEV-ES"),
-        ("sev-status:sev-snp", "the kernel runs under AMD SEV-SNP"),
-        (
-            "sev-status:vtom",
-            "the kernel leaves memory encryption to a paravisor",
-        ),
-        ("vmbus-bus:present", "VMBus device present"),
-        ("vmbus-bus:absent", "VMBus device absent"),
-        ("vmbus-bus:denied", "VMBus device unreadable"),
-        ("hypervisor-flag:present", "hypervisor CPU flag present"),
-        ("hypervisor-flag:absent", "hypervisor CPU flag absent"),
-        (
-            "hypervisor-flag:unavailable",
-            "hypervisor CPU flag unavailable",
-        ),
-        ("hyperv:guest-none", "ordinary Hyper-V guest (no isolation)"),
-        ("info:btf:read-error", "kernel BTF read failed"),
-        ("info:btf:denied", "kernel BTF unreadable"),
-        ("info:btf:absent", "kernel BTF absent"),
-        ("info:config-gz:present", "kernel config present"),
-        ("info:config-gz:denied", "kernel config unreadable"),
-        ("info:config-gz:absent", "kernel config absent"),
-        ("info:os:read-error", "OS release read failed"),
-        ("info:os:denied", "OS release unreadable"),
-        ("info:os:absent", "OS release absent"),
-        ("info:boot-config:present", "boot config present"),
-        ("info:boot-config:denied", "boot config unreadable"),
-        ("info:boot-config:absent", "boot config absent"),
-        (
-            "info:boot-config:skipped-unsafe-release",
-            "boot config check skipped",
-        ),
-    ];
-    for (known, human) in fixed {
-        if *known == code {
-            return Some(human.to_string());
-        }
-    }
-    if let Some(rest) = code.strip_prefix("sev-vmpl:")
-        && rest.len() == 1
-        && rest.as_bytes()[0].is_ascii_digit()
-    {
-        return Some(format!("SEV VMPL level {rest}"));
-    }
-    if let Some(rest) = code.strip_prefix("cpu-flags:ok:") {
-        return Some(format!("CPU flags: {}", rest.replace('+', ", ")));
-    }
-    if let Some(rest) = code.strip_prefix("asserted:") {
-        return Some(format!("caller-asserted technology: {rest}"));
-    }
-    if let Some(rest) = code.strip_prefix("hyperv-isolation:") {
-        let what = match rest.strip_prefix("unknown:") {
-            Some(kind) => undefined_isolation(kind),
-            None if rest == "none" => "no isolation".to_string(),
-            None => format!("{rest} isolation"),
-        };
-        return Some(format!("hypervisor states {what}, not attested"));
-    }
-    if let Some(rest) = code.strip_prefix("hyperv-paravisor:") {
-        return Some(format!("hypervisor states paravisor {rest}, not attested"));
-    }
-    if let Some(rest) = code.strip_prefix("asserted-hyperv:") {
-        return Some(format!("caller-asserted Hyper-V topology: {rest}"));
-    }
-    if let Some(rest) = code.strip_prefix("info:btf:present:") {
-        return Some(format!("kernel BTF present ({rest})"));
-    }
-    if let Some(rest) = code.strip_prefix("info:os:") {
-        return Some(format!("OS {}", rest.replace(':', " ")));
-    }
-    None
 }
 
 /// The worked example of the archive or package this program is in. "" when
@@ -1225,194 +1331,50 @@ fn pasteable(path: &str) -> bool {
         .all(|b| b.is_ascii_alphanumeric() || b"/._-+~".contains(&b))
 }
 
-/// The next command for an unavailable doctor report, if any.
+/// The next command: one that works here, or nothing.
 ///
-/// It is `shared`, by the name that starts this program. Recording is
-/// impossible when a capability
-/// admission fails hard (tracefs, BTF, lockdown, memory): then the offline
-/// replay takes its place. An unknown row with root-collected evidence
-/// blocks the same way: elevation cannot reveal what root could not
-/// observe. A privilege-only failure, or an unknown row from unprivileged
-/// evidence, does not: sudo overcomes it. Ready reports carry no next step.
-/// The example is named only where it exists: a program downloaded alone
-/// has none. A refused clock has no next step: `shared` would refuse for
-/// it too. Where only a part of the request can run, that part comes first.
-fn doctor_next_line(rep: &DoctorReport2) -> Option<String> {
-    if rep.verdict != "unavailable" || rep.clock_refused {
-        return None;
-    }
+/// A command for root begins with `sudo`, except for a root that has none, as
+/// in a container.
+fn next_command(rep: &DoctorReport2, runs: impl Fn(&DoctorCap) -> bool, shared: bool) -> String {
     let program = if rep.program.is_empty() {
         "memveil"
     } else {
         &rep.program
     };
-    if let Some(at) = rep.works.find("--capability ") {
-        let what = &rep.works[at..];
-        return Some(format!("next: sudo {program} record --output DIR {what}\n"));
-    }
-    let replay = if rep.example.is_empty() {
-        "next: memveil report DIR, with a capture from a system that can record\n".to_string()
-    } else {
-        format!("next: memveil report {}\n", rep.example)
-    };
-    if rep.caps.is_empty() {
-        return Some(replay);
-    }
-    // Admission failures surface per capability with their own
-    // codes; only the privilege demotion and the unprivileged
-    // unknown are failures the suggested sudo command can get
-    // past.
-    let mut asked = rep
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let sudo = std::env::split_paths(&path).any(|dir| dir.join("sudo").is_file());
+    let sudo = if rep.euid != 0 || sudo { "sudo " } else { "" };
+    let on: Vec<&str> = rep
         .caps
         .iter()
-        .filter(|cap| !rep.left_out.contains(&cap.id));
-    let blocked = asked.any(|cap| {
-        if cap.status == "unavailable" {
-            return cap.reason_code != "no-bpf-privilege";
-        }
-        cap.status == "unknown" && rep.euid == 0
-    });
-    if blocked {
-        return Some(replay);
+        .filter(|c| runs(c))
+        .map(|c| &*c.id)
+        .collect();
+    if rep.shared.is_none() && !on.is_empty() {
+        let list = on.join(",");
+        return format!("{sudo}{program} record --output DIR --capability {list}");
     }
-    Some(format!("next: sudo {program} shared\n"))
+    let hidden = |cap: &DoctorCap| {
+        let by_right = ["no-bpf-privilege", "tracefs-denied", "btf-denied"];
+        cap.status == "unknown" || by_right.contains(&&*cap.reason_code)
+    };
+    if rep.shared.is_none() && rep.euid != 0 && rep.caps.iter().any(hidden) {
+        let list = rep.requested.join(",");
+        return format!("sudo {program} doctor --capability {list}");
+    }
+    if shared {
+        return format!("{sudo}{program} shared");
+    }
+    if rep.example.is_empty() {
+        return String::new();
+    }
+    format!("{program} report {}", rep.example)
 }
 
-/// Render one DoctorReport2 as human-readable text.
+/// Judge and print; return the exit code.
 ///
-/// Same shape as the 0.1.0 text, plus one `note:` line per note;
-/// load-unchecked statuses print in words. Every interpolated evidence
-/// fragment passes through the single-line diagnostic sanitizer.
-/// Remedies group by reason code (one block per code, in first-seen
-/// order); signal codes translate to words; an unavailable report
-/// ends with one `next:` command.
-pub fn render_doctor_text2(rep: &DoctorReport2) -> String {
-    let mut out = format!("memveil doctor ({}, {} evidence)\n", rep.mode, rep.origin);
-    out += &format!(
-        "kernel: {} {}\n",
-        escape_text(&rep.kernel.release),
-        escape_text(&rep.kernel.arch)
-    );
-    out += &format!("guest: {}", escape_text(rep.guest.tech.word()));
-    if rep.guest.asserted {
-        out += " (user-asserted)";
-    }
-    out += "\n";
-    if !matches!(rep.guest.tech, GuestType::None | GuestType::Unknown) {
-        out += "note: kernel-reported guest signal; not attested, not a platform qualification.\n";
-    }
-    if rep.guest.tech == GuestType::Unknown
-        && rep.guest.conflict.is_empty()
-        && let Some(stated) = stated_isolation(&rep.guest)
-    {
-        out += &format!(
-            "note: hypervisor-stated isolation {}; not attested",
-            escape_text(&stated)
-        );
-        if !guest_source_unread(&rep.guest) {
-            out += ", and not shown by this guest's kernel";
-        }
-        out += ".";
-        if stated.starts_with("vbs ") {
-            out += " VBS is not memory encryption.";
-        }
-        out += "\n";
-    }
-    for signal in &rep.guest.signals {
-        match translate_signal(signal) {
-            Some(human) => {
-                out += &format!(
-                    "  signal: {} ({})\n",
-                    escape_text(signal),
-                    escape_text(&human)
-                );
-            }
-            None => {
-                out += &format!("  signal: {}\n", escape_text(signal));
-            }
-        }
-    }
-    if !rep.guest.conflict.is_empty() {
-        out += &format!("  conflict: {}\n", escape_text(&rep.guest.conflict));
-    }
-    out += "capabilities:\n";
-    for cap in &rep.caps {
-        out += &format!(
-            "  {}: {} - {}\n",
-            escape_text(&cap.id),
-            escape_text(&doctor2_status_text(&cap.status)),
-            escape_text(&cap.reason)
-        );
-    }
-    // One remedy block per (reason code, remedy) pair: identical
-    // remedies print once with their capability list.
-    let mut blocks: Vec<(String, String, Vec<String>)> = Vec::new();
-    for cap in &rep.caps {
-        if cap.remedy.is_empty() {
-            continue;
-        }
-        let mut placed = false;
-        for block in blocks.iter_mut() {
-            if block.0 == cap.reason_code && block.1 == cap.remedy {
-                block.2.push(cap.id.clone());
-                placed = true;
-                break;
-            }
-        }
-        if !placed {
-            blocks.push((
-                cap.reason_code.clone(),
-                cap.remedy.clone(),
-                vec![cap.id.clone()],
-            ));
-        }
-    }
-    for (code, remedy, ids) in &blocks {
-        let mut names = String::new();
-        for (i, id) in ids.iter().enumerate() {
-            if i != 0 {
-                names += ", ";
-            }
-            names += &escape_text(id);
-        }
-        if code.is_empty() {
-            out += &format!("    fix ({names}): {}\n", escape_text(remedy));
-        } else {
-            out += &format!(
-                "    fix [{}] ({names}): {}\n",
-                escape_text(code),
-                escape_text(remedy)
-            );
-        }
-    }
-    for note in &rep.notes {
-        out += &format!("note: {}\n", escape_text(note));
-    }
-    out += &format!("privilege: euid {}", rep.euid);
-    if !rep.denied.is_empty() {
-        out += ", denied:";
-        for denied in &rep.denied {
-            out += &format!(" {}", escape_text(denied));
-        }
-    }
-    out += "\n";
-    out += &format!("verdict: {}\n", escape_text(&rep.verdict));
-    out += &format!("summary: {}\n", escape_text(&rep.summary));
-    if let Some(next) = doctor_next_line(rep) {
-        out += &next;
-    }
-    out
-}
-
-/// Run the admission-judging doctor flow; return exit code.
-///
-/// Argv validates before the world is probed: a malformed
-/// capability list fails with exit 2 even when the evidence root
-/// is also bad, exactly like the text entry.
-/// A load check against a fixture root and a bad root fail with
-/// exit 2 next. Otherwise the report goes to
-/// stdout with exit 0 when the requested set is ready and 3 when
-/// it is unavailable.
+/// The words of the command are judged before the machine: a wrong list fails
+/// with exit 2 also where the evidence root is bad.
 pub fn run_doctor_opts(opts: &DoctorOptions) -> i64 {
     let ask = parse_requested_caps(&opts.capabilities);
     if !ask.ok {
@@ -1445,7 +1407,10 @@ fn parse_doctor_args(args: &[OsString]) -> Result<DoctorOptions, Misuse> {
         _ => e,
     })?;
     let as_json = found.text("--format")? == Some("json");
-    let capabilities = found.text("--capability")?.unwrap_or(CAP_GROUP_IO);
+    let capabilities = match found.text("--capability")? {
+        Some("") => return Err(misuse("--capability needs one or more sources")),
+        found => found.unwrap_or_default(),
+    };
     // Argv validates before the world is probed.
     let ask = parse_requested_caps(capabilities);
     if !ask.ok {
@@ -1472,9 +1437,9 @@ pub(crate) fn run_doctor(args: &[OsString]) -> i64 {
 #[cfg(test)]
 mod tests {
     use super::{
-        DoctorCap, DoctorOptions, DoctorReport2, EXIT_UNAVAILABLE, VERB, apply_copy_preflight,
-        apply_lifecycle_dma_verify, assess_doctor, copy_preflight_for, precheck_demotes,
-        render_doctor_json2, render_doctor_text2, run_doctor, run_doctor_opts,
+        DoctorOptions, EXIT_UNAVAILABLE, VERB, apply_copy_preflight, apply_lifecycle_dma_verify,
+        assess_doctor, copy_preflight_for, precheck_demotes, render_doctor_json2,
+        render_doctor_text2, run_doctor, run_doctor_opts,
     };
     use crate::capture::judge::tests::kernel_like;
 
@@ -1541,7 +1506,8 @@ mod tests {
 
     #[test]
     fn doctor2_json_ordinary_exact() {
-        let drep = drep2_for("ordinary-7.0");
+        let mut drep = drep2_for("ordinary-7.0");
+        drep.checked_at = "2027-01-05T10:00:00Z".to_string();
         let js = render_doctor_json2(&drep);
         let want = concat!(
             "{\n",
@@ -1552,8 +1518,8 @@ mod tests {
                 env!("CARGO_PKG_VERSION"),
                 "\",\n"
             ),
+            "  \"checked_at\": \"2027-01-05T10:00:00Z\",\n",
             "  \"mode\": \"passive\",\n",
-            "  \"provenance\": {\"origin\": \"fixture\"},\n",
             "  \"kernel\": {\n",
             "    \"release\": \"7.0.0-34-generic\",\n",
             "    \"arch\": \"x86_64\",\n",
@@ -1563,12 +1529,12 @@ mod tests {
             "  },\n",
             "  \"guest\": {\n",
             "    \"tech\": \"none\",\n",
+            "    \"platform\": \"ordinary machine, no memory encryption\",\n",
             "    \"signals\": [\"sev-node:absent\", \"tdx-node:absent\",",
             " \"cpu-flags:ok:none\", \"guest-none:absent-nodes-inference\",",
             " \"vmbus-bus:absent\", \"hypervisor-flag:present\",",
             " \"info:btf:present:24B\", \"info:config-gz:absent\",",
             " \"info:os:ubuntu:24.04\", \"info:boot-config:absent\"],\n",
-            "    \"asserted\": false,\n",
             "    \"conflict\": \"\"\n",
             "  },\n",
             "  \"capabilities\": [{\"name\": \"attempt-trace\",",
@@ -1590,109 +1556,12 @@ mod tests {
             "  },\n",
             "  \"requested\": [\"attempt-trace\", \"mapping-lifecycle\",",
             " \"copy-actual\", \"bounce-callers\"],\n",
-            "  \"prechecks\": [{\"id\": \"privilege\", \"state\": \"unknown\",",
-            " \"reason\": \"CapEff unreadable: absent\"},",
-            " {\"id\": \"memcg\", \"state\": \"unknown\",",
-            " \"reason\": \"cgroup unreadable: absent\"},",
-            " {\"id\": \"unprivileged-bpf\", \"state\": \"unknown\",",
-            " \"reason\": \"unprivileged_bpf_disabled unreadable: absent\"}],\n",
             "  \"load\": [],\n",
             "  \"notes\": [],\n",
-            "  \"verdict\": \"unavailable\",\n",
-            "  \"summary\": \"unavailable: layout: missing field common_type\"\n",
+            "  \"verdict\": \"unavailable\"\n",
             "}\n",
         );
         assert_eq!(js, want);
-    }
-
-    #[test]
-    fn doctor2_text_fix_lines() {
-        // Identical remedies group into one block naming every
-        // capability; the long why prints once.
-        let drep = drep2_for("meta-release-hostile");
-        let text = render_doctor_text2(&drep);
-        assert!(text.contains("tracefs not found"), "{text}");
-        let remedy = remedy_for("tracefs-not-mounted");
-        let blocks = text.lines().filter(|l| l.starts_with("    fix ")).count();
-        assert_eq!(blocks, 1, "{text}");
-        assert!(
-            text.contains(&format!(
-                "    fix [tracefs-not-mounted] (attempt-trace, mapping-lifecycle, copy-actual, bounce-callers): {remedy}\n"
-            )),
-            "{text}"
-        );
-    }
-
-    #[test]
-    fn doctor2_text_remedy_grouping_edges() {
-        // Mixed codes split into first-seen blocks; empty remedies
-        // print nothing; an empty code drops the brackets.
-        let mut rep = DoctorReport2 {
-            verdict: "ready".to_string(),
-            caps: vec![
-                DoctorCap {
-                    id: "attempt-trace".to_string(),
-                    status: "unavailable".to_string(),
-                    reason: "r1".to_string(),
-                    remedy: "same why".to_string(),
-                    reason_code: "code-a".to_string(),
-                    evidence: Vec::new(),
-                },
-                DoctorCap {
-                    id: "mapping-lifecycle".to_string(),
-                    status: "unavailable".to_string(),
-                    reason: "r2".to_string(),
-                    remedy: "same why".to_string(),
-                    reason_code: "code-a".to_string(),
-                    evidence: Vec::new(),
-                },
-                DoctorCap {
-                    id: "copy-actual".to_string(),
-                    status: "unavailable".to_string(),
-                    reason: "r3".to_string(),
-                    remedy: "other why".to_string(),
-                    reason_code: "code-b".to_string(),
-                    evidence: Vec::new(),
-                },
-                DoctorCap {
-                    id: "dma-paths".to_string(),
-                    status: "unknown".to_string(),
-                    reason: "no channel".to_string(),
-                    ..DoctorCap::default()
-                },
-            ],
-            ..Default::default()
-        };
-        let text = render_doctor_text2(&rep);
-        assert!(
-            text.contains("    fix [code-a] (attempt-trace, mapping-lifecycle): same why\n"),
-            "{text}"
-        );
-        assert!(
-            text.contains("    fix [code-b] (copy-actual): other why\n"),
-            "{text}"
-        );
-        fn blocks(rep: &DoctorReport2) -> usize {
-            render_doctor_text2(rep)
-                .lines()
-                .filter(|l| l.starts_with("    fix "))
-                .count()
-        }
-        assert_eq!(blocks(&rep), 2, "{text}");
-        assert!(!text.contains("dma-paths):"), "{text}");
-        // Same code but different remedies must not merge.
-        rep.caps[1].remedy = "split why".to_string();
-        let text = render_doctor_text2(&rep);
-        assert_eq!(blocks(&rep), 3, "{text}");
-        // Empty code, nonempty remedy: bare capability list.
-        rep.caps[1].remedy = "same why".to_string();
-        rep.caps[1].reason_code = String::new();
-        rep.caps[2].remedy = String::new();
-        let text = render_doctor_text2(&rep);
-        assert!(
-            text.contains("    fix (mapping-lifecycle): same why\n"),
-            "{text}"
-        );
     }
 
     #[test]
@@ -1740,171 +1609,6 @@ mod tests {
             assert_eq!(typed_name(&odd, &none, None), "", "{dir:?}");
             assert_eq!(typed_name(&odd, &none, odd.parent()), "./memveil");
         }
-
-        let mut rep = DoctorReport2 {
-            verdict: "unavailable".to_string(),
-            program: "./memveil".to_string(),
-            caps: vec![super::DoctorCap {
-                status: "available-load-unchecked".to_string(),
-                ..Default::default()
-            }],
-            ..Default::default()
-        };
-        assert!(render_doctor_text2(&rep).ends_with("next: sudo ./memveil shared\n"));
-        rep.program.clear();
-        assert!(render_doctor_text2(&rep).ends_with("next: sudo memveil shared\n"));
-    }
-
-    #[test]
-    fn doctor2_text_next_line() {
-        // Unavailable reports end with exactly one next: line: the
-        // command that records when that is possible, else the
-        // offline replay. Ready reports carry none.
-        let mut rep = DoctorReport2 {
-            verdict: "unavailable".to_string(),
-            example: "/opt/memveil/examples/real-capture".to_string(),
-            caps: vec![super::DoctorCap {
-                status: "available-load-unchecked".to_string(),
-                ..Default::default()
-            }],
-            ..Default::default()
-        };
-        let text = render_doctor_text2(&rep);
-        assert_eq!(text.matches("next: ").count(), 1, "{text}");
-        assert!(text.ends_with("next: sudo memveil shared\n"), "{text}");
-        rep.caps.clear();
-        let text = render_doctor_text2(&rep);
-        assert!(
-            text.ends_with("next: memveil report /opt/memveil/examples/real-capture\n"),
-            "{text}"
-        );
-        rep.verdict = "ready".to_string();
-        let text = render_doctor_text2(&rep);
-        assert!(!text.contains("next: "), "{text}");
-        rep.verdict = "ready-load-unchecked".to_string();
-        let text = render_doctor_text2(&rep);
-        assert!(!text.contains("next: "), "{text}");
-    }
-
-    #[test]
-    fn doctor2_text_next_considers_admission() {
-        // A hard admission failure replaces the record command
-        // with the offline replay even on a kernel that has every hook: recording is impossible until
-        // the environment is fixed.
-        let mut rep = DoctorReport2 {
-            verdict: "unavailable".to_string(),
-            example: "/opt/memveil/examples/real-capture".to_string(),
-            ..Default::default()
-        };
-        rep.caps.push(DoctorCap {
-            id: "attempt-trace".to_string(),
-            status: "unavailable".to_string(),
-            reason_code: "tracefs-not-mounted".to_string(),
-            ..DoctorCap::default()
-        });
-        let text = render_doctor_text2(&rep);
-        assert!(
-            text.ends_with("next: memveil report /opt/memveil/examples/real-capture\n"),
-            "{text}"
-        );
-        // A privilege-only failure keeps the record command:
-        // sudo overcomes it.
-        rep.caps[0].reason_code = "no-bpf-privilege".to_string();
-        let text = render_doctor_text2(&rep);
-        assert!(text.ends_with("next: sudo memveil shared\n"), "{text}");
-    }
-
-    /// The worked example of the checkout.
-    fn checkout_example() -> String {
-        let path = std::fs::canonicalize("examples/real-capture").expect("example");
-        path.to_str().expect("utf-8").to_string()
-    }
-
-    #[test]
-    fn doctor2_tracefs_hidden_next_is_replay() {
-        // End to end over the shipped fixture: the kernel is supported, but the attempt-trace row is
-        // unknown with root-collected evidence, so the next step
-        // is the offline replay, not sudo record: elevation
-        // cannot reveal what root could not observe.
-        let opts = doctor2_opts(gate_fixture("tracefs-hidden"), "attempt-trace");
-        let mut rep = assess_doctor(&opts);
-        rep.example = checkout_example();
-        assert_eq!(rep.verdict, "unavailable");
-        assert_eq!(rep.euid, 0);
-        assert_eq!(rep.caps.len(), 1);
-        assert_eq!(rep.caps[0].status, "unknown");
-        assert_eq!(rep.caps[0].reason_code, "tracefs-hidden");
-        let text = render_doctor_text2(&rep);
-        assert_eq!(text.matches("next: ").count(), 1, "{text}");
-        assert!(
-            text.ends_with(&format!("next: memveil report {}\n", checkout_example())),
-            "{text}"
-        );
-        assert_eq!(run_doctor_opts(&opts), EXIT_UNAVAILABLE);
-    }
-
-    #[test]
-    fn doctor2_unprivileged_unknown_next_stays_record() {
-        // Genuinely-unknown rows (unprivileged evidence that could
-        // not observe) keep the record command: sudo may reveal
-        // them. Root-collected unknowns block instead.
-        let mut rep = DoctorReport2 {
-            verdict: "unavailable".to_string(),
-            example: "/opt/memveil/examples/real-capture".to_string(),
-            ..Default::default()
-        };
-        rep.caps.push(DoctorCap {
-            id: "attempt-trace".to_string(),
-            status: "unknown".to_string(),
-            reason_code: "tracefs-hidden".to_string(),
-            ..DoctorCap::default()
-        });
-        rep.euid = 1000;
-        let text = render_doctor_text2(&rep);
-        assert!(text.ends_with("next: sudo memveil shared\n"), "{text}");
-        rep.euid = 0;
-        let text = render_doctor_text2(&rep);
-        assert!(
-            text.ends_with("next: memveil report /opt/memveil/examples/real-capture\n"),
-            "{text}"
-        );
-    }
-
-    #[test]
-    fn doctor2_tracefs_unmounted_next_is_replay() {
-        // End to end over the shipped fixture: the kernel is supported, but tracefs refuses admission,
-        // so the next step is the offline replay, not record.
-        let opts = doctor2_opts(gate_fixture("tracefs-unmounted"), "attempt-trace");
-        let mut rep = assess_doctor(&opts);
-        rep.example = checkout_example();
-        assert_eq!(rep.verdict, "unavailable");
-        let text = render_doctor_text2(&rep);
-        assert_eq!(text.matches("next: ").count(), 1, "{text}");
-        assert!(
-            text.ends_with(&format!("next: memveil report {}\n", checkout_example())),
-            "{text}"
-        );
-    }
-
-    #[test]
-    fn doctor2_text_guest_note() {
-        // A non-ordinary, non-unknown guest verdict carries the
-        // not-attested line verbatim, right after the guest line.
-        let drep = drep2_for("user-asserted-snp");
-        let text = render_doctor_text2(&drep);
-        assert!(
-            text.contains(
-                "guest: sev-snp (user-asserted)\n\
-                 note: kernel-reported guest signal; not attested, not a platform qualification.\n"
-            ),
-            "{text}"
-        );
-        let drep = drep2_for("ordinary-7.0");
-        let text = render_doctor_text2(&drep);
-        assert!(
-            !text.contains("not attested, not a platform qualification"),
-            "{text}"
-        );
     }
 
     #[test]
@@ -1913,166 +1617,6 @@ mod tests {
         assert_eq!(gone.message, "--json is now --format json");
         let json = super::parse_doctor_args(&args(&["--format=json"]));
         assert!(json.expect("parses").as_json);
-    }
-
-    #[test]
-    fn doctor2_text_hyperv_signals_end_to_end() {
-        // Frozen Hyper-V spellings render end to end: the
-        // none-row signal with its gloss on the ordinary
-        // root, the asserted prefix on the asserted root,
-        // and unavailable flags where cpuinfo is missing.
-        let drep = drep2_for("hyperv-ordinary-7.0");
-        let text = render_doctor_text2(&drep);
-        assert!(
-            text.contains("signal: hyperv:guest-none (ordinary Hyper-V guest (no isolation))"),
-            "{text}"
-        );
-        let drep = drep2_for("hyperv-snp-7.0");
-        let text = render_doctor_text2(&drep);
-        assert!(
-            text.contains(
-                "signal: asserted-hyperv:hyperv-snp-paravisor \
-                 (caller-asserted Hyper-V topology: hyperv-snp-paravisor)"
-            ),
-            "{text}"
-        );
-        assert!(!text.contains("hyperv-asserted:"), "{text}");
-        let drep = drep2_for("user-asserted-snp");
-        let text = render_doctor_text2(&drep);
-        assert!(
-            text.contains("signal: hypervisor-flag:unavailable (hypervisor CPU flag unavailable)"),
-            "{text}"
-        );
-        assert!(!text.contains("hypervisor-flag:unknown"), "{text}");
-        assert!(!text.contains("vmbus-bus:unknown"), "{text}");
-    }
-
-    #[test]
-    fn doctor2_text_isolated_hyperv_says_who_states_it() {
-        for (root, isolation, vbs) in [
-            ("hyperv-isolated-snp", "sev-snp", false),
-            ("hyperv-isolated-tdx", "tdx", false),
-            ("hyperv-isolated-vbs", "vbs", true),
-        ] {
-            let text = render_doctor_text2(&drep2_for(root));
-            let note = format!(
-                "guest: unknown\n\
-                 note: hypervisor-stated isolation {isolation} paravisor=present; not attested, \
-                 and not shown by this guest's kernel."
-            );
-            assert!(text.contains(&note), "{text}");
-            assert_eq!(text.contains("VBS is not memory encryption"), vbs, "{text}");
-            assert!(!text.contains("guest: none"), "{text}");
-        }
-        let text = render_doctor_text2(&drep2_for("hyperv-ordinary-7.0"));
-        assert!(!text.contains("hypervisor-stated"), "{text}");
-        // An unread guest source is not a source that shows nothing.
-        let mut unread = drep2_for("hyperv-isolated-snp");
-        unread.guest.signals[0] = "sev-node:denied".to_string();
-        let text = render_doctor_text2(&unread);
-        assert!(
-            text.contains("paravisor=present; not attested.\n"),
-            "{text}"
-        );
-    }
-
-    #[test]
-    fn doctor2_text_signal_translation() {
-        // Known codes render as code plus words; unknown codes
-        // render raw; JSON keeps every code raw.
-        let cases: &[(&str, &str)] = &[
-            ("sev-node:absent", "SEV-SNP guest device absent"),
-            ("tdx-node:present", "TDX guest device present"),
-            ("tsm:present", "TSM report interface present"),
-            ("sev-vmpl:2", "SEV VMPL level 2"),
-            ("sev-device:present", "SEV-SNP platform device present"),
-            ("sev-device:denied", "SEV-SNP platform device unreadable"),
-            ("cpu-flags:ok:none", "no confidential-computing CPU flags"),
-            ("cpu-flags:ok:sev+sev_snp", "CPU flags: sev, sev_snp"),
-            (
-                "cc-flags:without-node:tdx_guest",
-                "TDX CPU flag without guest node",
-            ),
-            (
-                "cc-flags:without-node:sev",
-                "SEV CPU flag without guest node",
-            ),
-            (
-                "guest-none:absent-nodes-inference",
-                "ordinary guest inferred (no attestation devices)",
-            ),
-            (
-                "guest-none:sev-not-excluded",
-                "a guest with SEV or SEV-ES but no SNP can look the same",
-            ),
-            ("asserted:sev-snp", "caller-asserted technology: sev-snp"),
-            ("vmbus-bus:present", "VMBus device present"),
-            ("vmbus-bus:absent", "VMBus device absent"),
-            ("vmbus-bus:denied", "VMBus device unreadable"),
-            ("hypervisor-flag:present", "hypervisor CPU flag present"),
-            ("hypervisor-flag:absent", "hypervisor CPU flag absent"),
-            (
-                "hypervisor-flag:unavailable",
-                "hypervisor CPU flag unavailable",
-            ),
-            ("hyperv:guest-none", "ordinary Hyper-V guest (no isolation)"),
-            (
-                "asserted-hyperv:hyperv-snp-paravisor",
-                "caller-asserted Hyper-V topology: hyperv-snp-paravisor",
-            ),
-            (
-                "hyperv-isolation:none",
-                "hypervisor states no isolation, not attested",
-            ),
-            (
-                "hyperv-isolation:sev-snp",
-                "hypervisor states sev-snp isolation, not attested",
-            ),
-            (
-                "hyperv-isolation:unknown:9",
-                "hypervisor states an unknown isolation type (9), not attested",
-            ),
-            (
-                "hyperv-isolation:unknown:unread",
-                "hypervisor states isolation but not its type, not attested",
-            ),
-            (
-                "hyperv-isolation:unknown:0",
-                "hypervisor states a paravisor but no isolation type, not attested",
-            ),
-            (
-                "hyperv-paravisor:absent",
-                "hypervisor states paravisor absent, not attested",
-            ),
-            ("info:btf:present:24B", "kernel BTF present (24B)"),
-            ("info:os:ubuntu:24.04", "OS ubuntu 24.04"),
-            ("info:boot-config:absent", "boot config absent"),
-        ];
-        for (code, human) in cases {
-            assert_eq!(
-                super::translate_signal(code).as_deref(),
-                Some(*human),
-                "{code}"
-            );
-        }
-        assert_eq!(super::translate_signal("future:code"), None);
-        let mut rep = DoctorReport2 {
-            verdict: "ready".to_string(),
-            ..Default::default()
-        };
-        rep.guest.signals = vec!["sev-node:absent".to_string(), "future:code".to_string()];
-        let text = render_doctor_text2(&rep);
-        assert!(
-            text.contains("  signal: sev-node:absent (SEV-SNP guest device absent)\n"),
-            "{text}"
-        );
-        assert!(text.contains("  signal: future:code\n"), "{text}");
-        let js = render_doctor_json2(&rep);
-        assert!(
-            js.contains("\"signals\": [\"sev-node:absent\", \"future:code\"]"),
-            "{js}"
-        );
-        assert!(!js.contains("SEV-SNP guest device absent"), "{js}");
     }
 
     #[test]
@@ -2092,46 +1636,6 @@ mod tests {
         assert_eq!(drep.origin, "live");
     }
 
-    #[test]
-    fn doctor2_text_key_lines() {
-        let drep = drep2_for("ordinary-7.0");
-        let tx = render_doctor_text2(&drep);
-        assert!(tx.contains("memveil doctor (passive, fixture evidence)"));
-        assert!(tx.contains("guest: none"));
-        assert!(!tx.contains("profile"));
-        assert!(tx.contains("privilege: euid 1001"));
-        assert!(tx.contains("verdict: unavailable"));
-    }
-
-    #[test]
-    fn doctor2_text_conflict_line() {
-        let drep = drep2_for("conflicting-evidence");
-        let tx = render_doctor_text2(&drep);
-        assert!(tx.contains("conflict: sev-guest and tdx-guest nodes both present"));
-    }
-
-    #[test]
-    fn doctor2_text_asserted_mark() {
-        let drep = drep2_for("user-asserted-snp");
-        let tx = render_doctor_text2(&drep);
-        assert!(tx.contains("guest: sev-snp (user-asserted)"));
-    }
-
-    #[test]
-    fn doctor2_text_denied_lists() {
-        let drep = drep2_for("denied-guest-node");
-        let tx = render_doctor_text2(&drep);
-        assert!(tx.contains("denied: /dev/sev-guest"));
-    }
-
-    #[test]
-    fn doctor2_text_sanitizes_hostile() {
-        let drep = drep2_for("meta-release-hostile");
-        let tx = render_doctor_text2(&drep);
-        assert!(!tx.contains('\u{1b}'));
-        assert!(tx.contains("7.0/evil"));
-    }
-
     fn run_doctor_with(root: &str, as_json: bool) -> i64 {
         run_doctor_opts(&DoctorOptions {
             root: root.to_string(),
@@ -2142,8 +1646,10 @@ mod tests {
 
     #[test]
     fn exit_unavailable() {
-        let code = run_doctor_with(&fx("ordinary-7.0"), false);
+        let code = run_doctor_opts(&doctor2_opts(fx("ordinary-7.0"), "io"));
         assert_eq!(code, EXIT_UNAVAILABLE);
+        // Without a list the question is `shared`.
+        assert_eq!(run_doctor_with(&fx("ordinary-7.0"), false), 0);
     }
 
     #[test]
@@ -2244,18 +1750,6 @@ mod tests {
             );
         }
         assert_eq!(super::find_example(&root.join("memveil")), "");
-    }
-
-    #[test]
-    fn next_line_names_the_example_only_where_it_exists() {
-        let rep = DoctorReport2::default();
-        let text = render_doctor_text2(&rep);
-        assert!(
-            text.ends_with(
-                "next: memveil report DIR, with a capture from a system that can record\n"
-            ),
-            "{text}"
-        );
     }
 
     #[test]
@@ -2431,8 +1925,7 @@ mod tests {
         }
     }
 
-    /// Two of three sources can record: for `all` that is enough, and by name
-    /// the report ends with the command that works.
+    /// Where one source cannot run, the page ends with the command that works.
     #[test]
     fn doctor_follows_the_rule_of_record_when_one_source_cannot_run() {
         use crate::capture::run::{RecordOptions, run_collector_with};
@@ -2443,28 +1936,20 @@ mod tests {
         std::fs::write(&list, text.replace("swiotlb_bounce\n", "\n")).expect("cut");
         let judged = |caps: &str| assess_doctor(&doctor2_opts(kernel.as_str().to_string(), caps));
 
+        // `record --capability io` goes on without it; the question was all four.
         let all = judged("io");
-        assert_eq!(all.verdict, "ready-load-unchecked");
-        let text = render_doctor_text2(&all);
-        assert!(
-            text.ends_with(
-                "summary: ready (load not checked): attempt-trace, mapping-lifecycle, \
-                 bounce-callers available; \
-                 not recorded: copy-actual\n"
-            ),
-            "{text}"
-        );
+        assert_eq!(all.verdict, "unavailable");
         assert_eq!(all.caps[2].status, "unavailable");
         assert!(all.caps[2].reason.contains("swiotlb_bounce"));
+        let on = "attempt-trace,mapping-lifecycle,bounce-callers";
+        let works = format!("record --output DIR --capability {on}");
+        assert!(all.next.ends_with(&works), "{}", all.next);
 
         let named = "attempt-trace,mapping-lifecycle,copy-actual";
         let drep = judged(named);
         assert_eq!(drep.verdict, "unavailable");
-        let text = render_doctor_text2(&drep);
-        let next = text.lines().last().unwrap_or_default();
-        assert!(next.starts_with("next: sudo "), "{next}");
         let works = "record --output DIR --capability attempt-trace,mapping-lifecycle";
-        assert!(next.ends_with(works), "{next}");
+        assert!(drep.next.ends_with(works), "{}", drep.next);
         let opts = RecordOptions {
             output: "unused".to_string(),
             capabilities: named.to_string(),
@@ -2511,18 +1996,6 @@ mod tests {
     }
 
     #[test]
-    fn a_refused_clock_refuses_every_row_and_names_no_next_step() {
-        let mut rep = DoctorReport2 {
-            verdict: "unavailable".to_string(),
-            clock_refused: true,
-            ..Default::default()
-        };
-        assert!(!render_doctor_text2(&rep).contains("next: "));
-        rep.clock_refused = false;
-        assert!(render_doctor_text2(&rep).contains("next: "));
-    }
-
-    #[test]
     fn doctor2_precheck_fail() {
         let like = |name: &str| {
             let kernel = kernel_like(name);
@@ -2535,10 +2008,6 @@ mod tests {
             assert_eq!(cap.status, "unavailable");
             assert_eq!(cap.reason_code, "no-bpf-privilege");
         }
-        // Root settles that.
-        let text = render_doctor_text2(&drep);
-        let next = text.lines().last().unwrap_or_default();
-        assert!(next.starts_with("next: sudo ") && next.ends_with(" shared"));
         let mdrep = like("memcg-v1");
         assert_eq!(mdrep.caps.len(), 4);
         for cap in &mdrep.caps {
@@ -3223,7 +2692,7 @@ mod tests {
         assert!(!js.contains("46d5a3c2b-1e04-4f3a-8d7c-6b5a4e3f2a19"));
         let text = render_doctor_text2(&on);
         assert!(!text.contains("46d5a3c2b-1e04-4f3a-8d7c-6b5a4e3f2a19"));
-        assert!(text.contains("note: preflight hibernation: runtime available"));
+        assert!(text.contains("  Hibernation: possible\n"), "{text}");
         let off = drep2_for("preflight-hibernate-off");
         assert_eq!(off.preflight.hibernation.runtime, "unavailable");
         assert_eq!(off.preflight.hibernation.method, "unknown");
@@ -3237,7 +2706,7 @@ mod tests {
         assert_eq!(loaded.preflight.kdump.image, "loaded");
         assert_eq!(loaded.preflight.kdump.reservation, "268435456");
         let text = render_doctor_text2(&loaded);
-        assert!(text.contains("note: preflight kdump: image loaded reservation 268435456B"));
+        assert!(text.contains("  Kernel for a crash dump: loaded, 256 MiB reserved\n"));
         // The ceiling kernel parses the same stable kdump interface.
         let ceiling = drep2_for("preflight-kdump-73");
         assert_eq!(ceiling.preflight.kdump.image, "not_loaded");
@@ -3268,7 +2737,7 @@ mod tests {
         assert!(js.contains("preflight branch dev:dm-0 [dev:dm-0]: encrypted"));
         let text = render_doctor_text2(&drep);
         assert!(!text.contains("CRYPT-"));
-        assert!(text.contains("note: preflight branch dev:dm-0 [dev:dm-0]: encrypted"));
+        assert!(text.contains("  Swap on dm-0: encrypted by the guest\n"));
     }
 
     #[test]
@@ -3277,9 +2746,7 @@ mod tests {
         let swap = &drep.preflight.swap;
         assert_eq!(swap.backing_protection, "no_guest_encryption_observed");
         let text = render_doctor_text2(&drep);
-        assert!(text.contains(
-            "note: preflight branch dev:dm-0 [dev:dm-0]: no_encryption_observed (null_cipher)"
-        ));
+        assert!(text.contains("  Swap on dm-0: no encryption by the guest found\n"));
         assert!(!text.contains("kernel_reports_encrypted"));
     }
 
@@ -3583,11 +3050,7 @@ mod tests {
             ]
         );
         let text = render_doctor_text2(&drep);
-        assert!(
-            text.contains(
-                "note: preflight swap: none, zswap unknown backing null (not_applicable)\n"
-            )
-        );
+        assert!(text.ends_with("  Swap: none\n"), "{text}");
         let drep = drep2_for("preflight-swap-encrypted");
         let notes = preflight_notes_of(&drep);
         assert_eq!(notes.len(), 8);
@@ -3635,3 +3098,7 @@ mod tests {
         assert_eq!(super::fit_preflight_notes(notes.clone(), 14), notes);
     }
 }
+
+#[cfg(test)]
+#[path = "doctor_tests.rs"]
+mod page_tests;

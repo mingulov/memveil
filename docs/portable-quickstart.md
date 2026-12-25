@@ -26,9 +26,8 @@ and download it again. `sha256sum` finds a broken download. It does not find a
 changed release, because the list comes from the same place: see
 [who built it](#who-built-it).
 
-`"./$file" doctor` checks whether this machine allows I/O tracing.
-Without root it usually ends with `verdict: unavailable`, because only root can
-read the tracing files. That verdict is about I/O tracing, not about `shared`.
+`sudo "./$file" doctor` says whether `shared` works on this machine, what else can
+be recorded, and the next command. It loads nothing.
 
 ## The bundle
 
@@ -80,13 +79,11 @@ See what memory the host can read:
 sudo ./bin/memveil shared
 ```
 
-Check whether this machine allows I/O tracing, without attaching probes:
+Ask what works on this machine, without loading anything into the kernel:
 
 ```sh
-./bin/memveil doctor
+sudo ./bin/memveil doctor
 ```
-
-As above, `verdict: unavailable` without root says nothing about `shared`.
 
 Follow [First run on an unfamiliar guest](first-run.md)
 for a useful local report. This does not require a reference, provider connection or guest attestation.

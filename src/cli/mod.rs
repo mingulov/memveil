@@ -8,6 +8,7 @@
 //! escaping, and refusal lines.
 
 pub mod doctor;
+mod doctor_page;
 pub mod durations;
 pub(crate) mod options;
 pub mod record;

@@ -3,6 +3,14 @@
 
 ## Unreleased
 
+`doctor`:
+
+- The page and the exit code answer for `shared`, asked through the selections of `shared`
+  and the admission of the recorder. The words are in `src/cli/doctor_page.rs`.
+- The recorder and `doctor` read the symbols, the types and the list of traceable functions
+  once for each run, and search them once for each source.
+- Root of a user namespace counts as without the right to load programs.
+
 Reports:
 
 - `--strict` judges the sources that were asked for and names what is missing.

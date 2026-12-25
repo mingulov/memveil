@@ -70,15 +70,19 @@ def test_lifecycle_alone_brings_the_attempts(tmp_path):
 
 def doctor(*args):
     done = memveil("doctor", "--format", "json", *args)
-    assert done.returncode == 3, done.stderr
     doc = json.loads(done.stdout)
+    works = doc["verdict"] != "unavailable"
+    assert done.returncode == (0 if works else 3), done.stderr
+    if not args:
+        assert works == (doc["shared"]["status"] != "does-not-work")
     recording.valid("doctor", doc)
     return doc
 
 
 def test_doctor_says_where_it_runs():
     doc, here = doctor(), os.uname()
-    assert (doc["mode"], doc["verdict"]) == ("passive", "unavailable")
+    assert doc["mode"] == "passive" and doc["requested"] == []
+    assert doc["checked_at"].endswith("Z") and doc["guest"]["platform"]
     assert doc["kernel"]["release"] == here.release
     assert doc["kernel"]["arch"] == here.machine
     assert doc["privilege"]["euid"] == str(os.geteuid())
@@ -89,7 +93,8 @@ def test_doctor_says_where_it_runs():
 
 def test_doctor_promises_nothing_that_it_did_not_check():
     doc = doctor("--capability", "io")
-    assert doc["mode"] == "passive" and doc["capabilities"]
+    assert doc["mode"] == "passive" and doc["verdict"] == "unavailable"
+    assert len(doc["capabilities"]) == 4 and not {"shared", "record"} & set(doc)
     assert {cap["status"] for cap in doc["capabilities"]} <= {
         "unknown", "unavailable", "unsupported"}
     doc = doctor("--load-check", "--capability", "attempt-trace")
@@ -98,9 +103,12 @@ def test_doctor_promises_nothing_that_it_did_not_check():
 
 def test_doctor_text_help_and_wrong_use():
     done = memveil("doctor")
-    assert done.returncode == 3
-    assert "memveil doctor (passive, live evidence)" in (
-        done.stdout.splitlines()[0])
+    assert done.returncode in (0, 3) and done.stdout.isascii()
+    lines = done.stdout.splitlines()
+    version = memveil("version").stdout.strip().removeprefix("memveil-")
+    assert lines[0].startswith("memveil %s, 20" % version)
+    assert [line[:9] for line in lines if line[:6] in ("shared", "record")] == [
+        "shared   ", "record   "]
     done = memveil("doctor", "--help")
     assert done.returncode == 0 and done.stdout
     done = memveil("doctor", "--bogus")
@@ -115,4 +123,4 @@ def test_doctor_does_not_wait_for_input(args):
     finally:
         os.close(reader)
         os.close(writer)
-    assert done.returncode == 3 and done.stdout
+    assert done.returncode in (0, 3) and done.stdout

@@ -81,7 +81,7 @@ fn single_file_runs_doctor_and_record_admission() {
             stderr(&out)
         );
         assert_eq!(stderr(&out), "", "{args:?}");
-        assert!(text.contains("\nverdict: "), "{args:?} {text}");
+        assert!(text.contains("\nDetails\n"), "{args:?} {text}");
         assert!(!text.contains("profile"), "{args:?} {text}");
         assert!(!text.contains("examples/"), "{args:?} {text}");
     }

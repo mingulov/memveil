@@ -24,7 +24,7 @@ fn top_usage() -> String {
         "\n",
         "Investigate memory sharing and I/O in x86-64 Linux guests. Verbs:\n",
         "  shared        show what memory the host can read, on one screen\n",
-        "  doctor        check which observations are available (passive by default)\n",
+        "  doctor        say whether shared works here and what record can take\n",
         "  record        capture selected guest activity (root for eBPF tracing)\n",
         "  report        inspect a capture offline\n",
         "  activity      find bounce and copy bursts, including between pool samples\n",

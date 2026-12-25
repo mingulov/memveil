@@ -179,10 +179,9 @@ example `memveil report DIR`. It holds no memory contents, keys or
 addresses, but it does hold names of kernel functions and modules, and facts
 about the VM. [Read what is stored](docs/privacy.md) before you share one.
 
-`memveil doctor` checks whether this machine allows I/O tracing. It loads nothing
-and runs without root, but then it usually ends with `verdict: unavailable`,
-because only root can read the tracing files. That verdict is not about
-`memveil shared`.
+`sudo memveil doctor` says whether `memveil shared` works on this machine, what
+`memveil record` can take, what it cannot and why, and what to do next. It loads
+nothing. It runs without root too, and then says what root adds.
 
 ## Look deeper
 

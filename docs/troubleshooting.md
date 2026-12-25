@@ -1,8 +1,8 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 # Troubleshooting
 
-Start with `memveil doctor`: it reports what this host can and
-cannot do without attaching anything. A `record` refusal names
+Start with `sudo memveil doctor`: it says whether `memveil shared` works
+here, what cannot be recorded, why and what helps, and loads nothing. A `record` refusal names
 the first check that failed (see `permissions.md`); fix that one
 before looking for a later problem.
 
@@ -32,8 +32,8 @@ capture to clean up.
 ## Codes
 
 A code is the short name of one reason. `record` and `top` print it on a `code:`
-line, and `doctor` shows it in `fix [...]` lines and as `reason_code` in
-`--format json`. The names of the last table are printed as the reason itself.
+line, and `doctor` has it in the JSON: as `reason_code` of a source and as `reason` of
+`shared` and `record`. Its page has the words. The names of the last table are printed as the reason itself.
 
 The kernel and this user:
 
@@ -48,6 +48,14 @@ The kernel and this user:
 | `ftrace-disabled` | function tracing is switched off | `sysctl kernel.ftrace_enabled=1` |
 | `ftrace-unknown` | `/proc/sys/kernel/ftrace_enabled` cannot be read | run as root; the file must hold `1` |
 | `memcg-headroom` | the memory limit may be too small for the BPF maps | raise `memory.max` of the cgroup |
+
+Only `doctor` says these, about `shared` and `record`:
+
+| Code | Meaning | What to do |
+|---|---|---|
+| `needs-root` | what is missing can be read by root only | run as root |
+| `page-tables-not-readable` | `shared` cannot count the total; the message says what is hidden or missing | follow the message; a missing symbol needs a kernel with `CONFIG_KALLSYMS_ALL=y` |
+| `not-available` | a reason that has no code of its own | read the message |
 
 BTF, the description of types that the kernel carries:
 
@@ -175,6 +183,5 @@ What was asked for:
 - `cannot write stdout` and exit 1: the reader of a pipe is gone, or the disk is
   full. Free it and run again. `record` keeps its own exit code when the recording
   is whole and only its lines on stdout are lost.
-- `doctor` exits 3: collection is unavailable or unknown on
-  this host. Read its reasons; they name the exact
-  missing piece (BTF, tracefs, a hook).
+- `doctor` exits 3: `memveil shared` cannot work here, or with `--capability`
+  one of these sources cannot record. The page says why and what helps.
