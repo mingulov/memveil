@@ -18,6 +18,7 @@ use super::text::{
     NO_ATTESTATION, escape_text, exposure_operation_marker, integrity_line,
     push_exposure_fact_window, push_unknown_size, summary_lines, verdict_line,
 };
+use crate::model::common::recorded_line;
 use crate::model::exposure::{DETAIL, Quality};
 use crate::model::report::Report;
 use crate::model::session::Channel;
@@ -265,6 +266,10 @@ pub fn render_markdown(rep: &Report, device_filter: &str) -> String {
         out.push_str("- synthetic: yes\n");
     } else {
         out.push_str("- synthetic: no\n");
+    }
+    if !rep.recorded_at.is_empty() {
+        let line = recorded_line(&rep.recorded_at, &rep.recorded_by);
+        out.push_str(&format!("- {}\n", escape_markdown(&line)));
     }
     out.push_str("- engine: ");
     out.push_str(&escape_text(&rep.engine_version));

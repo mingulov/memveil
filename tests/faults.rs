@@ -387,6 +387,10 @@ impl ScriptClock {
 }
 
 impl ClockSource for ScriptClock {
+    fn utc_seconds(&mut self) -> u64 {
+        1_798_171_800
+    }
+
     fn now(&mut self) -> u64 {
         let out = if self.idx < self.vals.len() {
             self.vals[self.idx]

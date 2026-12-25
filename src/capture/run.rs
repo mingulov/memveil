@@ -110,6 +110,8 @@ pub struct CapsOut {
     pub ok: bool,
     /// Requested caps in order.
     pub caps: Vec<String>,
+    /// The caps without those that the program adds.
+    pub asked: Vec<String>,
     /// True for `all`: each of them that can run.
     pub every: bool,
     /// Parse failure; empty when ok.
@@ -144,6 +146,7 @@ pub fn parse_requested_caps(want: &str) -> CapsOut {
     if want == "all" {
         out.caps
             .extend(ORDINARY_CAPABILITIES.iter().map(|cap| cap.to_string()));
+        out.asked = out.caps.clone();
         out.every = true;
         out.ok = true;
         return out;
@@ -173,6 +176,7 @@ pub fn parse_requested_caps(want: &str) -> CapsOut {
         }
         out.caps.push(item.clone());
     }
+    out.asked = out.caps.clone();
     let mut has_attempt = false;
     let mut has_ordinary = false;
     for cap in &out.caps {
@@ -551,6 +555,7 @@ fn collector_config(
     // in the samples as unavailable halves, never as failed runs.
     CollectorConfig {
         duration_s: opts.duration_s,
+        requested: parse_requested_caps(&opts.capabilities).asked,
         max_events_bytes: opts.max_events_bytes,
         output: opts.output.clone(),
         off_loc: offset(|probe| probe.loc_off),
@@ -971,6 +976,15 @@ mod tests {
         assert_eq!(result.exit_code, 2);
         assert_eq!(result.diagnostic, "invalid capability selector");
         assert_eq!(writer.creates, 0);
+    }
+
+    #[test]
+    fn a_source_that_the_program_adds_was_not_asked_for() {
+        let asked = |want: &str| parse_requested_caps(want).asked;
+        assert_eq!(asked("copy-actual"), ["copy-actual"]);
+        assert_eq!(asked(""), ["attempt-trace"]);
+        assert_eq!(asked("all").len(), 3);
+        assert_eq!(asked("copy-actual,census"), ["copy-actual", "census"]);
     }
 
     #[test]
@@ -1398,7 +1412,10 @@ mod tests {
                 lifetimes: "l".to_string(),
                 dma: "d".to_string(),
             };
-            let cfg = collector_config("", &run_opts(), &admission, cells);
+            let mut opts = run_opts();
+            opts.capabilities = caps.join(",");
+            let cfg = collector_config("", &opts, &admission, cells);
+            assert_eq!(cfg.requested, *caps);
             let attempts = caps[0] == CAP_ATTEMPT_TRACE;
             assert_eq!((cfg.has_attempt, cfg.has_copy), (attempts, copies));
             assert_eq!(cfg.has_lifecycle, copies);

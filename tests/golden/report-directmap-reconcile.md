@@ -5,6 +5,7 @@
 - summary pool: used unavailable of unavailable capacity
 - summary scope: proves nothing (attempts uncounted); does not prove bouncing occurred, bytes moved, or DMA ran
 - synthetic: yes
+- recorded  2026-12-25 04:10:00 UTC by memveil 0.4.0
 - engine: memveil-0.7.0-dev
 - integrity: verified (verified bytes=0, events=0); literal capture bytes match SHA-256; no authenticity claim; commitment=verified
 - verdict: partial_unknown_loss (loss not known, 0 delivered)

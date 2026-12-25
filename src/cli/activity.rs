@@ -7,7 +7,10 @@ use crate::analysis::mappings::MappingLevel;
 use crate::analysis::pool_windows::{PoolWindows, WindowReport};
 use crate::capture::reader::{CaptureReader, default_limits, read_capture_os};
 use crate::cli::report::{EXIT_INTERNAL, EXIT_INVALID, write_stderr};
+use crate::model::common::recorded_line;
 use crate::platform::stdout::write_stdout;
+use crate::render::json::escape_json;
+use crate::render::text::escape_text;
 use std::ffi::{OsStr, OsString};
 use std::fmt::Write as _;
 
@@ -149,7 +152,9 @@ impl<'a> View<'a> {
         };
         let overlaps = a.detail_gap_overlap();
         let mut out = format!(
-            "{{\"format\":\"activity-v1\",\"basis\":\"retained-events\",\"synthetic\":{},\"integrity\":\"{}\",\"commitment_verified\":{},\"finalized\":{},\"detail\":\"{}\",\"detail_loss\":{},\"terminal\":\"{}\",\"end_reason\":{},\"at_least\":[{}],\"peak_attempt_bin\":{},\"peak_copy_bin\":{},\"active_attempt_bins\":{},\"unlocated_detail_gaps\":{},\"map_level\":{},\"shortest_90pct_retained_span\":{{\"attempts\":{},\"executed_copy_bytes\":{}}},\"totals\":{{{}}},\"bins\":[",
+            "{{\"format\":\"activity-v1\",\"basis\":\"retained-events\",\"recorded_at\":\"{}\",\"recorded_by\":{},\"synthetic\":{},\"integrity\":\"{}\",\"commitment_verified\":{},\"finalized\":{},\"detail\":\"{}\",\"detail_loss\":{},\"terminal\":\"{}\",\"end_reason\":\"{}\",\"at_least\":[{}],\"peak_attempt_bin\":{},\"peak_copy_bin\":{},\"active_attempt_bins\":{},\"unlocated_detail_gaps\":{},\"map_level\":{},\"shortest_90pct_retained_span\":{{\"attempts\":{},\"executed_copy_bytes\":{}}},\"totals\":{{{}}},\"bins\":[",
+            s.recorded_at,
+            escape_json(&s.recorded_by()),
             s.synthetic,
             self.integrity(),
             self.capture.commitment_verified,
@@ -157,11 +162,7 @@ impl<'a> View<'a> {
             self.detail(),
             loss,
             s.q_terminal.status,
-            if s.has_end_reason {
-                format!("\"{}\"", s.end_reason)
-            } else {
-                "null".into()
-            },
+            s.end_reason,
             self.low
                 .iter()
                 .map(|(what, _)| format!("\"{what}\""))
@@ -224,6 +225,8 @@ impl<'a> View<'a> {
             },
             s.q_terminal.status
         );
+        let line = recorded_line(&s.recorded_at, &s.recorded_by());
+        writeln!(out, "{}", escape_text(&line)).unwrap();
         if let Some(end) = stopped_early(s) {
             writeln!(out, "End of the recording: {end}.").unwrap();
         }

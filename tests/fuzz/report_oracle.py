@@ -403,7 +403,7 @@ def accepted_report(path, out, code, *, strict=False, allow_partial=False):
         recording.valid('session', session)
         capture = session['capture']
         require(capture['finalized'] is False, 'checkpoint finalized')
-        require(capture['end_reason'] == 'checkpoint', 'checkpoint reason')
+        require(capture['end_reason'] == 'in_progress', 'checkpoint reason')
         require(int(capture['checkpoint_generation']) > 0, 'checkpoint generation')
         sealed = capture['integrity']
         extent = int(sealed['events_bytes'])

@@ -247,6 +247,10 @@ struct ScriptClock {
 }
 
 impl ClockSource for ScriptClock {
+    fn utc_seconds(&mut self) -> u64 {
+        1_798_171_800
+    }
+
     fn now(&mut self) -> u64 {
         self.now_ns += 1_000_000;
         self.now_ns
@@ -512,6 +516,10 @@ struct FineClock {
 }
 
 impl ClockSource for FineClock {
+    fn utc_seconds(&mut self) -> u64 {
+        1_798_171_800
+    }
+
     fn now(&mut self) -> u64 {
         self.now_ns += 10_000;
         self.now_ns
@@ -1359,6 +1367,10 @@ struct JumpClock {
 }
 
 impl ClockSource for JumpClock {
+    fn utc_seconds(&mut self) -> u64 {
+        1_798_171_800
+    }
+
     fn now(&mut self) -> u64 {
         self.now_ns.set(self.now_ns.get() + 1_000_000);
         self.now_ns.get() + self.jump.get()

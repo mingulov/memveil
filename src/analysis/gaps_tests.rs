@@ -206,6 +206,22 @@ fn records_lost_for_another_reason_touch_every_count() {
 }
 
 #[test]
+fn the_report_says_when_and_by_what_it_was_recorded() {
+    for version in ["memveil-0.7.0", "0.7.0"] {
+        let rep = report(BOUNCE, |s| {
+            s.recorded_at = "2026-12-25T04:10:00Z".into();
+            s.product_version = version.into();
+        });
+        let line = "recorded  2026-12-25 04:10:00 UTC by memveil 0.7.0\n";
+        assert!(render_text(&rep, "").contains(&format!("\n{line}")));
+        assert!(render_markdown(&rep, "").contains(&format!("\n- {line}")));
+        let json = render_json(&rep, "");
+        assert!(json.contains("\"recorded_at\": \"2026-12-25T04:10:00Z\",\n"));
+        assert!(json.contains("\"recorded_by\": \"memveil 0.7.0\",\n"));
+    }
+}
+
+#[test]
 fn the_report_says_why_the_recording_ended_early() {
     for (reason, words) in [
         (

@@ -13,7 +13,8 @@ use crate::model::exposure::{CAP_COPY_ACTUAL, CAP_DMA_PATHS};
 use crate::model::metric::Metric;
 use crate::model::report::Report;
 use crate::model::session::{
-    Channel, EvidenceItem, NOT_COUNTED, SECOND_COPY, Session, not_counted,
+    Channel, END_CUT_OFF, END_IN_PROGRESS, EvidenceItem, NOT_COUNTED, SECOND_COPY, Session,
+    not_counted,
 };
 use crate::platform::hooks::{DMA_NEW_QUEUES, DMA_QUEUES};
 use crate::render::text::human_seconds;
@@ -541,13 +542,17 @@ pub(crate) fn stopped_early(session: &Session) -> Option<String> {
         }
         "signal" => format!("stopped by a signal after {after}"),
         "error" => format!("stopped early by an error after {after}"),
-        "checkpoint" => format!("not finished: this is its last checkpoint, after {after}"),
+        END_IN_PROGRESS | END_CUT_OFF => {
+            format!("not finished: this is its last checkpoint, after {after}")
+        }
         _ => return None,
     })
 }
 
-/// Put the end of the recording into its report.
-pub(crate) fn note_end(session: &Session, rep: &mut Report) {
+/// Put into a report when, by what and until when its recording was made.
+pub(crate) fn note_recording(session: &Session, rep: &mut Report) {
+    rep.recorded_at = session.recorded_at.clone();
+    rep.recorded_by = session.recorded_by();
     rep.end_reason = session.end_reason.clone();
     rep.stopped_early = stopped_early(session).unwrap_or_default();
 }

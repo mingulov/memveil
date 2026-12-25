@@ -665,6 +665,10 @@ fn traversal_window_stamps_both_capture_clock_endpoints() {
         next: Vec<u64>,
     }
     impl ClockSource for ScriptedClock {
+        fn utc_seconds(&mut self) -> u64 {
+            1_798_171_800
+        }
+
         fn now(&mut self) -> u64 {
             self.next.remove(0)
         }
@@ -833,6 +837,10 @@ impl Drop for Guest {
 struct Ticks(u64);
 
 impl memveil::capture::collector::ClockSource for Ticks {
+    fn utc_seconds(&mut self) -> u64 {
+        1_798_171_800
+    }
+
     fn now(&mut self) -> u64 {
         self.0 += 1_000;
         self.0

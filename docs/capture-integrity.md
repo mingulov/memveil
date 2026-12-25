@@ -123,7 +123,7 @@ before the integrity quality overlay, preserving independent channel facts.
 Before readiness, durably publish a zero-or-more-event checkpoint. Publish
 another every 10 seconds or 1,000 committed events of a progressing poll loop. A checkpoint is a
 session-shaped snapshot with `finalized=false`,
-`end_reason="checkpoint"`, prefix integrity, a monotonic checkpoint
+`end_reason="in_progress"`, prefix integrity, a monotonic checkpoint
 generation and partial quality. It does not claim a closed measurement
 window. A stalled loop does not promise at most ten seconds of loss.
 
@@ -170,7 +170,7 @@ for lifecycle and copies.
 
 Checkpoint generations are positive numbers that grow with every attempt, so a
 failed checkpoint leaves a gap. Checkpoints have `finalized=false`,
-`end_reason="checkpoint"` and partial terminal quality, and final sessions and
+`end_reason="in_progress"` and partial terminal quality, and final sessions and
 checkpoints count `stop.checkpoint_failures`. A new checkpoint replaces the old
 one in one atomic exchange after checking it; no checkpoint is written inside a
 group of records that may still be rolled back.

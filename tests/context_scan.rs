@@ -1203,6 +1203,8 @@ fn base_session() -> Session {
     let mut s = Session {
         session_id: "s1".to_string(),
         product_version: "0.0.0".to_string(),
+        recorded_at: "2026-12-25T04:10:00Z".to_string(),
+        end_reason: "duration".to_string(),
         env_mode: "unknown".to_string(),
         env_detection: "unverified".to_string(),
         capture_mode: "live".to_string(),

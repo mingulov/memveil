@@ -8,6 +8,7 @@
 use crate::bpf::attach::{AttachKind, AttachSpec};
 use crate::model::exposure::{
     CAP_ATTEMPT_TRACE, CAP_COPY_ACTUAL, CAP_DMA_PATHS, CAP_MAPPING_LIFECYCLE, CAP_OBJECT_LIFETIMES,
+    PLANNED_CAPABILITIES,
 };
 
 /// One kernel function, or one tracepoint as `system:event`.
@@ -85,6 +86,14 @@ pub struct Source {
 
 /// Every source that attaches a hook, in the order in which a request meets them.
 pub const SOURCES: [&Source; 5] = [&ATTEMPT, &LIFETIMES, &DMA, &LIFECYCLE, &COPY];
+
+/// Every source by name: those with hooks in the order of the table, then the others.
+pub fn source_names() -> impl Iterator<Item = &'static str> {
+    let hooked = |name: &str| SOURCES.iter().any(|source| source.capability == name);
+    let others = PLANNED_CAPABILITIES.into_iter();
+    let others = others.filter(move |name| !hooked(name));
+    SOURCES.iter().map(|source| source.capability).chain(others)
+}
 
 impl Source {
     /// Every hook, those of the parts last.

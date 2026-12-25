@@ -1134,6 +1134,28 @@ fn encode(s: &Session, with_commitment: bool) -> Result<String, EncodeError> {
     put_str(&mut buf, &s.product_version)?;
     buf.extend_from_slice(b"}");
     buf.push(b',');
+    put_key(&mut buf, "recorded_at")?;
+    put_str(&mut buf, &s.recorded_at)?;
+    buf.push(b',');
+    put_key(&mut buf, "sources")?;
+    buf.push(b'[');
+    for (i, source) in s.sources.iter().enumerate() {
+        if i > 0 {
+            buf.push(b',');
+        }
+        buf.push(b'{');
+        put_key(&mut buf, "name")?;
+        put_str(&mut buf, &source.name)?;
+        buf.push(b',');
+        put_key(&mut buf, "requested")?;
+        put_bool(&mut buf, source.requested);
+        buf.push(b',');
+        put_key(&mut buf, "ran")?;
+        put_bool(&mut buf, source.ran);
+        buf.push(b'}');
+    }
+    buf.push(b']');
+    buf.push(b',');
     put_key(&mut buf, "environment")?;
     buf.push(b'{');
     put_key(&mut buf, "mode")?;
@@ -1186,11 +1208,14 @@ fn encode(s: &Session, with_commitment: bool) -> Result<String, EncodeError> {
     buf.push(b',');
     put_key(&mut buf, "finalized")?;
     put_bool(&mut buf, s.finalized);
-    if s.has_end_reason {
+    if let Some(asked) = s.requested_duration_ns {
         buf.push(b',');
-        put_key(&mut buf, "end_reason")?;
-        put_str(&mut buf, &s.end_reason)?;
+        put_key(&mut buf, "requested_duration_ns")?;
+        put_qu64(&mut buf, asked);
     }
+    buf.push(b',');
+    put_key(&mut buf, "end_reason")?;
+    put_str(&mut buf, &s.end_reason)?;
     if s.has_checkpoint_generation {
         buf.push(b',');
         put_key(&mut buf, "checkpoint_generation")?;
@@ -1614,6 +1639,8 @@ mod tests {
             session_id: "s1".to_string(),
             commitment: EMPTY_SHA256.to_string(),
             product_version: "0.0.0".to_string(),
+            recorded_at: "2026-12-25T04:10:00Z".to_string(),
+            end_reason: "duration".to_string(),
             env_mode: "unknown".to_string(),
             env_detection: "unverified".to_string(),
             capture_mode: "live".to_string(),
@@ -1992,8 +2019,7 @@ mod tests {
         // A checkpoint session: unfinalized with integrity, so the
         // generation key survives the reparse validity rules.
         s.finalized = false;
-        s.has_end_reason = true;
-        s.end_reason = "checkpoint".to_string();
+        s.end_reason = "in_progress".to_string();
         s.has_checkpoint_generation = true;
         s.checkpoint_generation = 2;
         s.has_verdict = true;

@@ -64,24 +64,28 @@ use super::pools::{
 };
 use super::stop::{STOP_BUDGET_MS, StopController, StopEvidence};
 use super::writer::CommittedStream;
+use crate::model::common::utc_text;
 use crate::model::encode::{EncodeError, canonical_commitment, encode_event_line, encode_session};
 use crate::model::event::{BounceAttempt, CounterSnapshot, Event, Gap, PoolSample};
 use crate::model::exposure::{
-    AGGREGATE, CAP_OBJECT_LIFETIMES, ChannelQuality, CoverageSource, DETAIL, ExposureFact, TERMINAL,
+    AGGREGATE, CAP_ATTEMPT_TRACE, CAP_CENSUS, CAP_COPY_ACTUAL, CAP_DMA_PATHS, CAP_EXPOSURE_CONTEXT,
+    CAP_MAPPING_INVENTORY, CAP_MAPPING_LIFECYCLE, CAP_OBJECT_LIFETIMES, ChannelQuality,
+    CoverageSource, DETAIL, ExposureFact, TERMINAL,
 };
 use crate::model::fingerprint::GuestFacts;
 use crate::model::report::{LIFECYCLE_LOWER_BOUND_LABEL, verdict_for_session};
 use crate::model::session::{
-    Capability, Channel, DeviceEntry, EvidenceItem, MAX_EVIDENCE_ITEMS, NOT_COUNTED, Session,
-    clip_gap, not_counted,
+    Capability, Channel, DeviceEntry, END_IN_PROGRESS, EvidenceItem, MAX_EVIDENCE_ITEMS,
+    NOT_COUNTED, RecordedSource, Session, clip_gap, not_counted,
 };
 use crate::model::sharing::Sharing;
 use crate::model::validate::format_u64;
 use crate::platform::block_stack::read_block_stack;
-use crate::platform::clock::MonoClock;
+use crate::platform::clock::{MonoClock, utc_seconds};
 use crate::platform::dm_table::tables;
 use crate::platform::evidence::GuestInfo;
 use crate::platform::hash::sha256_hex;
+use crate::platform::hooks::source_names;
 use crate::platform::outcome::OpOut;
 use crate::platform::reader::{fs_type_name, is_valid_utf8, open_evidence_reader, read_evidence};
 use crate::platform::signal::{LiveSignalSource, SignalOut};
@@ -331,11 +335,17 @@ pub trait KernelSource {
 pub trait ClockSource {
     /// Monotonic now in nanoseconds.
     fn now(&mut self) -> u64;
+    /// The time of day, in seconds since 1970 (UTC).
+    fn utc_seconds(&mut self) -> u64;
     /// Sleep `ms` milliseconds.
     fn sleep_ms(&mut self, ms: i64);
 }
 
 impl ClockSource for MonoClock {
+    fn utc_seconds(&mut self) -> u64 {
+        utc_seconds()
+    }
+
     fn now(&mut self) -> u64 {
         MonoClock::now(self)
     }
@@ -368,6 +378,8 @@ impl SignalSource for LiveSignalSource {
 pub struct CollectorConfig {
     /// Capture duration in seconds.
     pub duration_s: u64,
+    /// The sources that the user named, or that a word like `all` stands for.
+    pub requested: Vec<String>,
     /// Events budget in bytes.
     pub max_events_bytes: u64,
     /// Output capture directory.
@@ -488,6 +500,7 @@ impl Default for CollectorConfig {
     fn default() -> Self {
         Self {
             duration_s: 60,
+            requested: Vec::new(),
             max_events_bytes: 1073741824,
             output: String::new(),
             pid: 0,
@@ -840,6 +853,8 @@ pub fn detection_for(guest: &GuestInfo) -> String {
 pub struct Collector {
     cfg: CollectorConfig,
     stop_reason: String,
+    /// The time of day of the start, as the recording says it.
+    recorded_at: String,
     result_state: String,
     unknown_cause: String,
     persisted: u64,
@@ -1165,6 +1180,7 @@ impl Collector {
         Self {
             cfg,
             stop_reason: String::new(),
+            recorded_at: String::new(),
             result_state: "ok".to_string(),
             unknown_cause: String::new(),
             persisted: 0,
@@ -3363,6 +3379,7 @@ impl Collector {
             return format!("signal setup: {}", sig_ready.message);
         }
         self.start_ns = clock.now();
+        self.recorded_at = utc_text(clock.utc_seconds());
         self.max_persisted_ts = self.start_ns;
         self.session_id = format!("cap-{}-{}", format_u64(self.start_ns), self.cfg.pid);
         // One startup path: the aggregate-budget guard
@@ -3575,8 +3592,7 @@ impl Collector {
             self.end_ns = held_end;
             let mut snapshot = assembled?;
             snapshot.finalized = false;
-            snapshot.end_reason = "checkpoint".to_string();
-            snapshot.has_end_reason = true;
+            snapshot.end_reason = END_IN_PROGRESS.to_string();
             snapshot.has_checkpoint_generation = true;
             snapshot.checkpoint_generation = self.checkpoint_generation;
             snapshot.window_end_ns = horizon + 1;
@@ -6767,6 +6783,29 @@ impl Collector {
         if last < session_end { last + 1 } else { last }
     }
 
+    /// The sources that were asked for or that ran.
+    fn recorded_sources(&self) -> Vec<RecordedSource> {
+        let cfg = &self.cfg;
+        source_names()
+            .map(|name| RecordedSource {
+                name: name.to_string(),
+                requested: cfg.requested.iter().any(|asked| asked == name),
+                ran: match name {
+                    CAP_ATTEMPT_TRACE => cfg.has_attempt,
+                    CAP_OBJECT_LIFETIMES => cfg.has_lifetimes && !cfg.lifetimes_cell.is_empty(),
+                    CAP_DMA_PATHS => cfg.has_dma && !cfg.dma_cell.is_empty(),
+                    CAP_MAPPING_LIFECYCLE => cfg.has_lifecycle,
+                    CAP_COPY_ACTUAL => cfg.has_copy,
+                    CAP_CENSUS => !cfg.census_cell.is_empty(),
+                    CAP_MAPPING_INVENTORY => !cfg.mapping_cell.is_empty(),
+                    CAP_EXPOSURE_CONTEXT => !cfg.context_cell.is_empty(),
+                    _ => false,
+                },
+            })
+            .filter(|source| source.requested || source.ran)
+            .collect()
+    }
+
     /// Build the session header for the closed capture.
     //
     // Sequential field writes mirror the behavior source
@@ -6781,6 +6820,8 @@ impl Collector {
         out.synthetic = false;
         out.product_name = "memveil".to_string();
         out.product_version = crate::ENGINE_VERSION.to_string();
+        out.recorded_at = self.recorded_at.clone();
+        out.sources = self.recorded_sources();
         out.env_mode = env_mode_for(&self.cfg.guest);
         out.env_detection = detection_for(&self.cfg.guest);
         out.capture_mode = "live".to_string();
@@ -6792,6 +6833,11 @@ impl Collector {
         }
         out.window_start_ns = self.attach_ns;
         out.window_end_ns = self.end_ns;
+        // The end of a workload ends its recording: then the duration is only a limit.
+        out.requested_duration_ns = self
+            .workload
+            .is_none()
+            .then(|| self.cfg.duration_s.saturating_mul(1_000_000_000));
         out.has_baseline_start_ns = self.has_start_pair;
         out.baseline_start_ns = self.start_pair_ts;
         out.has_filter_device = self.cfg.has_device_filter;
@@ -6803,7 +6849,6 @@ impl Collector {
             out.filter_device = self.cfg.device_filter.clone();
         }
         out.finalized = true;
-        out.has_end_reason = true;
         out.end_reason = self.stop_reason.clone();
         if self.result_state == "error" {
             out.end_reason = "error".to_string();
@@ -8518,6 +8563,10 @@ pub(crate) mod script {
     }
 
     impl ClockSource for ScriptClock {
+        fn utc_seconds(&mut self) -> u64 {
+            1_798_171_800
+        }
+
         fn now(&mut self) -> u64 {
             self.reads += 1;
             self.shared_reads.set(self.shared_reads.get() + 1);
@@ -9849,8 +9898,12 @@ mod tests {
         identity_estimate, op_limited, stable_cut, submit_valid,
     };
     use crate::capture::live::WriterSource;
-    use crate::model::exposure::{DETAIL, TERMINAL};
+    use crate::model::common::utc_text;
+    use crate::model::exposure::{
+        CAP_ATTEMPT_TRACE, CAP_CENSUS, CAP_COPY_ACTUAL, DETAIL, TERMINAL,
+    };
     use crate::model::session::{Session, parse_session};
+    use crate::platform::hooks::source_names;
     use crate::platform::outcome::OpOut;
     use crate::platform::test_support::TestDir;
 
@@ -10229,6 +10282,10 @@ mod tests {
     struct SharedClock(std::rc::Rc<std::cell::Cell<u64>>);
 
     impl super::ClockSource for SharedClock {
+        fn utc_seconds(&mut self) -> u64 {
+            1_798_171_800
+        }
+
         fn now(&mut self) -> u64 {
             self.0.set(self.0.get() + 10_000_000);
             self.0.get()
@@ -10294,6 +10351,8 @@ mod tests {
             read_text(&format!("{out}/session.json")).as_bytes(),
         )
         .expect("session parses");
+        // The duration was only a limit.
+        assert_eq!(session.requested_duration_ns, None);
         let boundary = session.workload_boundary.expect("workload boundary");
         let receipt = boundary.receipt.expect("receipt admitted");
         // The receipt left after a start that used all but 0.2 s of the duration.
@@ -11551,6 +11610,7 @@ mod tests {
         cfg.mapping_cell = "ordinary-linux".to_string();
         let mut collector = Collector::new(cfg);
         collector.session_id = "cap-1".to_string();
+        collector.recorded_at = utc_text(1_798_171_800);
         collector.has_end_cut = true;
         collector.start_vals = vec![0, 0, 0, 0, 0, 0];
         collector.end_vals = vec![5, 500, 5, 500, 0, 0];
@@ -11597,6 +11657,7 @@ mod tests {
             let cfg = base_config(&path, 4 << 20);
             let mut c = Collector::new(cfg);
             c.session_id = "cap-bounded".into();
+            c.recorded_at = utc_text(1_798_171_800);
             c.attach_ns = 100;
             for k in 0..n {
                 c.lifetimes_data.observations.push(LifetimeObservation {
@@ -11851,6 +11912,7 @@ mod tests {
         }
         let mut c = swept_lifetimes(3, &calls);
         c.session_id = "cap-900-4242".to_string();
+        c.recorded_at = utc_text(1_798_171_800);
         c.stop_reason = "duration".to_string();
         let mut session = c.assemble().expect("close");
         session.integrity = c.committed_stream.snapshot();
@@ -12227,6 +12289,7 @@ mod tests {
         let mut clock = ScriptClock::new();
         clock.add(4_000_000_000);
         collector.session_id = "cap-1".to_string();
+        collector.recorded_at = utc_text(1_798_171_800);
         collector.run_context_close(&mut clock);
         let stored = collector.context.as_ref().expect("stored");
         assert_eq!(stored.start_ns, 1_000_000_000);
@@ -12254,6 +12317,7 @@ mod tests {
         cfg.context_root = context_fixture("full");
         let mut collector = Collector::new(cfg);
         collector.session_id = "cap-1".to_string();
+        collector.recorded_at = utc_text(1_798_171_800);
         collector.attach_ns = 1;
         collector.end_ns = 4_000_000_000;
         let mut clock = ScriptClock::new();
@@ -12309,6 +12373,7 @@ mod tests {
         let mut clock = ScriptClock::new();
         clock.add(1_500_000_000);
         collector.session_id = "cap-1".to_string();
+        collector.recorded_at = utc_text(1_798_171_800);
         collector.run_context_close(&mut clock);
         let stored = collector.context.as_ref().expect("stored");
         let shot = stored.scan.as_ref().expect("scan");
@@ -13084,6 +13149,7 @@ mod tests {
         let mut collector = Collector::new(cfg);
         collector.attach_ns = 100;
         collector.session_id = "cap-100-4242".to_string();
+        collector.recorded_at = utc_text(1_798_171_800);
         collector.persisted_attempt = 5;
         let mut writer = ScriptWriter::new();
         let made = writer.create(&collector.cfg.output.clone(), 1 << 20);
@@ -13111,6 +13177,42 @@ mod tests {
                 .iter()
                 .any(|(name, value)| name == "bounce-attempts" && *value == 5)
         );
+    }
+
+    #[test]
+    fn a_recording_names_what_was_asked_for_and_what_ran() {
+        let mut cfg = base_config("cap", 1 << 20);
+        cfg.duration_s = 7;
+        cfg.requested = vec![CAP_COPY_ACTUAL.to_string(), CAP_CENSUS.to_string()];
+        cfg.census_cell = "ordinary-linux".to_string();
+        let mut collector = Collector::new(cfg);
+        let names = |c: &mut Collector| {
+            let list = c.recorded_sources().into_iter();
+            let list = list.map(|source| (source.name, source.requested, source.ran));
+            list.collect::<Vec<_>>()
+        };
+        let row = |name: &str, requested, ran| (name.to_string(), requested, ran);
+        let attempts = row(CAP_ATTEMPT_TRACE, false, true);
+        let want = [
+            attempts,
+            row(CAP_COPY_ACTUAL, true, false),
+            row(CAP_CENSUS, true, true),
+        ];
+        assert_eq!(names(&mut collector), want);
+        let asked = |c: &mut Collector| c.assemble().expect("assemble").requested_duration_ns;
+        assert_eq!(asked(&mut collector), Some(7_000_000_000));
+        // Every field that starts a source has its name in the list.
+        for (at, name) in source_names().enumerate() {
+            let mut cfg = base_config("cap", 1 << 20);
+            cfg.has_attempt = at == 0;
+            (cfg.has_lifetimes, cfg.has_dma) = (at == 1, at == 2);
+            (cfg.lifetimes_cell, cfg.dma_cell) = ("c".to_string(), "c".to_string());
+            (cfg.has_lifecycle, cfg.has_copy) = (at == 3, at == 4);
+            let cell = |nth| if at == nth { "c" } else { "" }.to_string();
+            (cfg.census_cell, cfg.mapping_cell) = (cell(5), cell(6));
+            cfg.context_cell = cell(7);
+            assert_eq!(names(&mut Collector::new(cfg)), [row(name, false, true)]);
+        }
     }
 
     #[test]
@@ -13166,6 +13268,7 @@ mod tests {
             let mut collector = Collector::new(cfg);
             collector.attach_ns = 100;
             collector.session_id = "cap-100-4242".to_string();
+            collector.recorded_at = utc_text(1_798_171_800);
             let (receipts, _sender) = std::io::pipe().expect("pipe");
             if has("workload") {
                 let fd = format!("/proc/self/fd/{}", receipts.as_raw_fd());
@@ -13219,6 +13322,9 @@ mod tests {
             assert_eq!(reader.unverified_bytes, 18, "{what}");
             assert!(reader.commitment_verified, "{what}");
             let session = parse_session(&saved).expect("parses");
+            // The file goes on; what the reader recovers was cut off.
+            let ends = [&session.end_reason, &reader.session.end_reason];
+            assert_eq!(ends, ["in_progress", "cut_off"], "{what}");
             // Only a finished recording has compared the calls.
             assert_eq!(session.exposure.sharing, None, "{what}");
             let rows = &session.exposure.sources;
@@ -13274,6 +13380,7 @@ mod tests {
         let mut collector = Collector::new(cfg);
         collector.attach_ns = 100;
         collector.session_id = "cap-100-4242".to_string();
+        collector.recorded_at = utc_text(1_798_171_800);
         collector
             .lifetimes_data
             .consume(&encode_lifetime(&Lifetime {
@@ -13449,6 +13556,7 @@ mod tests {
         let mut collector = Collector::new(cfg);
         collector.attach_ns = 100;
         collector.session_id = "cap-100-4242".to_string();
+        collector.recorded_at = utc_text(1_798_171_800);
         collector.direct_map = Some(DirectMapStored {
             baseline: Some(TraversalRecord {
                 outcome: TraversalOutcome {
@@ -13928,6 +14036,7 @@ mod tests {
         collector.attach_ns = 100;
         collector.end_ns = 200;
         collector.session_id = "cap-100-4242".to_string();
+        collector.recorded_at = utc_text(1_798_171_800);
         collector.stop_reason = "duration".to_string();
         collector.direct_map = Some(DirectMapStored {
             baseline: Some(heavy(TRAVERSAL_BASELINE_HANDLE)),
@@ -14114,6 +14223,7 @@ mod tests {
         c.attach_ns = 100;
         c.end_ns = 200;
         c.session_id = "cap-100-4242".to_string();
+        c.recorded_at = utc_text(1_798_171_800);
         c.stop_reason = "duration".to_string();
         c.rec_has_detail = true;
         c.rec_has_lc_detail = true;
@@ -18890,6 +19000,7 @@ mod tests {
         collector.attach_ns = 100;
         collector.end_ns = 900;
         collector.session_id = "cap-100-4242".to_string();
+        collector.recorded_at = utc_text(1_798_171_800);
         collector.persisted_map = 3;
         collector.persisted_unmap = 2;
         collector.dma_data.ops.push(OpCompletion {
@@ -19388,7 +19499,7 @@ mod tests {
 {"schema_version":"0.7","session_id":"cap-0-7","seq":"5","ts_ns":"121000000","kind":"counter_snapshot","source":{"hook":"swiotlb:swiotlb_bounced","backend":"tracepoint","measurement":"observed","correlation":"direct"},"data":{"counter_id":"swiotlb.requested_bytes","epoch":"0","scope":{},"value":"0","unit":"bytes"}}
 "#;
     const GOLDEN_INTEGRITY: &str = r#","integrity":{"events_bytes":"1860","line_count":"6","first_seq":"0","last_seq":"5","events_sha256":"bf347ed8b0ee8837fb044793dcfe027b02a72696e15ecccba3260ea0687924bb","kinds":{"bounce_attempt":"0","map_result":"0","unmap":"0","copy":"2","sync_request":"0","pool_sample":"0","gap":"0","counter_snapshot":"4","exposure_fact":"0"}}"#;
-    const GOLDEN_SESSION: &str = r#"{"schema_version":"0.7","session_id":"cap-0-7","synthetic":false,"product":{"name":"memveil","version":"memveil-0.1.1"},"environment":{"mode":"unknown","detection":"unverified","evidence":[{"type":"provenance","source":"attach_ns","interpretation":"7000000"},{"type":"provenance","source":"detach_ns","interpretation":"16000000"},{"type":"provenance","source":"drain_closure","interpretation":"proven"},{"type":"provenance","source":"measurement_scope","interpretation":"ordinals below observed at the end cut"},{"type":"provenance","source":"output.fs","interpretation":"btrfs"},{"type":"provenance","source":"liveness.attempt_masking","interpretation":"0"},{"type":"provenance","source":"liveness.lc_base_masking","interpretation":"0"},{"type":"provenance","source":"liveness.cp_base_masking","interpretation":"0"}]},"capture":{"mode":"live","window":{"start_ns":"7000000","end_ns":"127000001","baseline_start_ns":"2000000"},"filters":{},"finalized":true,"end_reason":"signal"},"device_catalog":{"devices":[]},"capabilities":{"bounce_attempts":{"status":"partial","reason":"capture ok, 0 attempts persisted; device detail grouped by observed name scope","hooks":["swiotlb:swiotlb_bounced"]},"mapping_lifecycle":{"status":"partial","reason":"capture ok, 0 map_result/unmap events persisted; v2 wire reports opaque mapping generations when observed","hooks":["fexit:swiotlb_tbl_map_single","fentry:swiotlb_map","fexit:swiotlb_map","fentry:__swiotlb_tbl_unmap_single","fentry:swiotlb_release_slots"]},"copy_bytes":{"status":"partial","reason":"capture ok, 2 copy events persisted; mapping identity not reported","hooks":["fentry:swiotlb_bounce"]},"sync_requests":{"status":"partial","reason":"capture ok, 0 sync_request events persisted; mapping identity not reported","hooks":["fentry:__swiotlb_sync_single_for_device","fentry:__swiotlb_sync_single_for_cpu"]},"pool_stats":{"status":"unavailable","reason":"No pool source in this capture.","hooks":[]}},"quality":{"detail":{"status":"partial","loss_count":"0","scope":"0 bounce_attempt + 0 map_result/unmap + 2 copy/sync_request events","reason":"detail loss 0 (submit_fail=(0) malformed=(0) recursion_missed=(0) size_omitted=(0) duration_omitted=(0) signal_omitted=(0) rejected=(0) write_failed=(0)); channels attempt:(submit_fail=0 malformed=0) lifecycle:(submit_fail=0 malformed=0) copy:(submit_fail=0 malformed=0); lifecycle loss counts are a lower bound","evidence_refs":[]},"aggregate":{"status":"complete_for_scope","loss_count":"0","scope":"counter snapshots (attempt channel) attached [8000000,15000000)","reason":"counter snapshots present (valid cut, identity holds, coverage valid)","evidence_refs":[]},"correlation":{"status":"partial","loss_count":null,"scope":"correlated lifecycle events","reason":"copy_attribution partial (copy without mapping identity)","evidence_refs":["capture:seq=0","capture:seq=1"],"relations":{"mapping_release":{"status":"complete_for_scope","loss_count":"0","scope":"mapping and release pairing","reason":"all mapping and release relationships paired","evidence_refs":[]},"copy_attribution":{"status":"partial","loss_count":null,"scope":"copy attribution","reason":"copy without mapping identity","evidence_refs":["capture:seq=0","capture:seq=1"]},"sync_attribution":{"status":"complete_for_scope","loss_count":"0","scope":"sync attribution","reason":"all sync attribution relationships paired","evidence_refs":[]}}},"terminal":{"status":"partial","loss_count":null,"scope":"capture finalization","reason":"stop partial: quiescence unproven","evidence_refs":[]}},"stop":{"checkpoint_failures":"0","outcome":"partial","reason":"quiescence unproven","budget_ms":"5000","elapsed_ms":"110","admission_closed":true,"quiescence_observed":false,"drained_records":"0","drain_completed":true,"busy_at_drain":false,"counters_valid":true,"open_mappings":"0"},"verdict":{"name":"partial_unknown_loss","loss_ratio_bps":"0","delivered":"2"}}"#;
+    const GOLDEN_SESSION: &str = r#"{"schema_version":"0.7","session_id":"cap-0-7","synthetic":false,"product":{"name":"memveil","version":"memveil-0.1.1"},"recorded_at":"2026-12-25T04:10:00Z","sources":[{"name":"attempt-trace","requested":false,"ran":true},{"name":"mapping-lifecycle","requested":false,"ran":true},{"name":"copy-actual","requested":false,"ran":true}],"environment":{"mode":"unknown","detection":"unverified","evidence":[{"type":"provenance","source":"attach_ns","interpretation":"7000000"},{"type":"provenance","source":"detach_ns","interpretation":"16000000"},{"type":"provenance","source":"drain_closure","interpretation":"proven"},{"type":"provenance","source":"measurement_scope","interpretation":"ordinals below observed at the end cut"},{"type":"provenance","source":"output.fs","interpretation":"btrfs"},{"type":"provenance","source":"liveness.attempt_masking","interpretation":"0"},{"type":"provenance","source":"liveness.lc_base_masking","interpretation":"0"},{"type":"provenance","source":"liveness.cp_base_masking","interpretation":"0"}]},"capture":{"mode":"live","window":{"start_ns":"7000000","end_ns":"127000001","baseline_start_ns":"2000000"},"filters":{},"finalized":true,"requested_duration_ns":"60000000000","end_reason":"signal"},"device_catalog":{"devices":[]},"capabilities":{"bounce_attempts":{"status":"partial","reason":"capture ok, 0 attempts persisted; device detail grouped by observed name scope","hooks":["swiotlb:swiotlb_bounced"]},"mapping_lifecycle":{"status":"partial","reason":"capture ok, 0 map_result/unmap events persisted; v2 wire reports opaque mapping generations when observed","hooks":["fexit:swiotlb_tbl_map_single","fentry:swiotlb_map","fexit:swiotlb_map","fentry:__swiotlb_tbl_unmap_single","fentry:swiotlb_release_slots"]},"copy_bytes":{"status":"partial","reason":"capture ok, 2 copy events persisted; mapping identity not reported","hooks":["fentry:swiotlb_bounce"]},"sync_requests":{"status":"partial","reason":"capture ok, 0 sync_request events persisted; mapping identity not reported","hooks":["fentry:__swiotlb_sync_single_for_device","fentry:__swiotlb_sync_single_for_cpu"]},"pool_stats":{"status":"unavailable","reason":"No pool source in this capture.","hooks":[]}},"quality":{"detail":{"status":"partial","loss_count":"0","scope":"0 bounce_attempt + 0 map_result/unmap + 2 copy/sync_request events","reason":"detail loss 0 (submit_fail=(0) malformed=(0) recursion_missed=(0) size_omitted=(0) duration_omitted=(0) signal_omitted=(0) rejected=(0) write_failed=(0)); channels attempt:(submit_fail=0 malformed=0) lifecycle:(submit_fail=0 malformed=0) copy:(submit_fail=0 malformed=0); lifecycle loss counts are a lower bound","evidence_refs":[]},"aggregate":{"status":"complete_for_scope","loss_count":"0","scope":"counter snapshots (attempt channel) attached [8000000,15000000)","reason":"counter snapshots present (valid cut, identity holds, coverage valid)","evidence_refs":[]},"correlation":{"status":"partial","loss_count":null,"scope":"correlated lifecycle events","reason":"copy_attribution partial (copy without mapping identity)","evidence_refs":["capture:seq=0","capture:seq=1"],"relations":{"mapping_release":{"status":"complete_for_scope","loss_count":"0","scope":"mapping and release pairing","reason":"all mapping and release relationships paired","evidence_refs":[]},"copy_attribution":{"status":"partial","loss_count":null,"scope":"copy attribution","reason":"copy without mapping identity","evidence_refs":["capture:seq=0","capture:seq=1"]},"sync_attribution":{"status":"complete_for_scope","loss_count":"0","scope":"sync attribution","reason":"all sync attribution relationships paired","evidence_refs":[]}}},"terminal":{"status":"partial","loss_count":null,"scope":"capture finalization","reason":"stop partial: quiescence unproven","evidence_refs":[]}},"stop":{"checkpoint_failures":"0","outcome":"partial","reason":"quiescence unproven","budget_ms":"5000","elapsed_ms":"110","admission_closed":true,"quiescence_observed":false,"drained_records":"0","drain_completed":true,"busy_at_drain":false,"counters_valid":true,"open_mappings":"0"},"verdict":{"name":"partial_unknown_loss","loss_ratio_bps":"0","delivered":"2"}}"#;
     /// Dma mirror: the accounting read on the sibling channel
     /// carries the same deadline — a late read fails the
     /// drain instead of publishing terminal completeness.
@@ -20299,6 +20410,7 @@ mod tests {
         collector.attach_ns = 100;
         collector.end_ns = 200;
         collector.session_id = "cap-100-4242".to_string();
+        collector.recorded_at = utc_text(1_798_171_800);
         collector.persisted_attempt = 5;
         collector.has_stop_evidence = true;
         collector.stop_evidence.outcome = "complete".to_string();

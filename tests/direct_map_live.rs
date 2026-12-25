@@ -22,6 +22,10 @@ const WITNESS: &str = "/sys/module/memveil_shared_witness/parameters";
 struct Uptime(std::time::Instant);
 
 impl ClockSource for Uptime {
+    fn utc_seconds(&mut self) -> u64 {
+        1_798_171_800
+    }
+
     fn now(&mut self) -> u64 {
         self.0.elapsed().as_nanos() as u64
     }

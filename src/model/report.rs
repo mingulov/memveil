@@ -60,7 +60,11 @@ pub struct Report {
     pub window_start_ns: u64,
     /// Observation window end in nanoseconds.
     pub window_end_ns: u64,
-    /// Why the recording ended; empty when not recorded or not reached.
+    /// Time of day of the start, RFC 3339; empty before the end of the replay.
+    pub recorded_at: String,
+    /// The program and version that recorded; empty as above.
+    pub recorded_by: String,
+    /// Why the recording ended; empty when not reached.
     pub end_reason: String,
     /// The same in words, when it did not run to its end.
     pub stopped_early: String,
@@ -140,6 +144,8 @@ impl Default for Report {
             engine_version: ENGINE_VERSION.to_string(),
             window_start_ns: 0,
             window_end_ns: 0,
+            recorded_at: String::new(),
+            recorded_by: String::new(),
             end_reason: String::new(),
             stopped_early: String::new(),
             dma_results: None,

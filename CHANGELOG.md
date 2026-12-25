@@ -9,6 +9,8 @@ Formats:
   session. Another format is refused with the name of the program that made it.
 - Fields and words that could hold only one value are out of recordings and
   reports. Queue events without a queue are named in the evidence.
+- A session has its time of day, its sources, the duration that was set and always
+  an end reason. `report` and `activity` show when and by what it was recorded.
 
 Recording:
 
