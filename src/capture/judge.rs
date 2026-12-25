@@ -159,7 +159,7 @@ impl Ready {
     }
 }
 
-fn no(unknown: bool, reason: String, code: &str, fix: impl Into<String>) -> Refusal {
+fn no(unknown: bool, reason: String, code: &'static str, fix: impl Into<String>) -> Refusal {
     Refusal {
         unknown,
         ..Refusal::new(reason, code, fix)
@@ -333,7 +333,7 @@ fn judge_sources(
     }
     let gate = kernel_gate(evidence.reader, &kernel.release, caps);
     if !gate.ok {
-        return Err(no(gate.unknown, gate.reason, &gate.code, gate.remedy));
+        return Err(no(gate.unknown, gate.reason, gate.code, gate.remedy));
     }
     let ready = sources
         .iter()
@@ -352,9 +352,9 @@ fn judge_source(source: &Source, evidence: &Evidence) -> Result<Ready, Refusal> 
         let code = match source.capability {
             CAP_OBJECT_LIFETIMES => LIFETIMES_NOT_AVAILABLE,
             CAP_DMA_PATHS => DMA_NOT_AVAILABLE,
-            _ => &no.code,
+            _ => no.code,
         };
-        let fix = Some(remedy_for(&no.code)).filter(|fix| !fix.is_empty());
+        let fix = Some(remedy_for(no.code)).filter(|fix| !fix.is_empty());
         let fix = fix.unwrap_or_else(|| remedy_for(code));
         self::no(no.unknown, no.reason, code, fix)
     })?;
@@ -591,10 +591,7 @@ fn find_function(btf: &BtfFunctions, hook: &Hook) -> Result<Option<&'static Targ
         if !live.ok {
             let code = classify_btf_message(&live.message);
             if !code.is_empty() {
-                return Err(live_unknown_code(
-                    format!("{name}: {}", live.message),
-                    &code,
-                ));
+                return Err(live_unknown_code(format!("{name}: {}", live.message), code));
             }
             if live.message != format!("function {} not found", target.name) {
                 other_shape.get_or_insert(live_refuse(format!("{name}: {}", live.message)));

@@ -66,6 +66,8 @@ use super::pools::{
 };
 use super::stop::{STOP_BUDGET_MS, StopController, StopEvidence};
 use super::writer::CommittedStream;
+use crate::analysis::gaps::says_no_loss;
+use crate::bpf::KernelNo;
 use crate::model::common::utc_text;
 use crate::model::encode::{EncodeError, canonical_commitment, encode_event_line, encode_session};
 use crate::model::event::{BounceAttempt, CounterSnapshot, Event, Gap, PoolSample};
@@ -591,7 +593,7 @@ pub struct RunResult {
     /// User fix line.
     pub fix: String,
     /// Machine reason code.
-    pub code: String,
+    pub code: &'static str,
     /// The request that works in place of a refused one; else empty.
     pub works: String,
     /// True when the refusal is uncertainty.
@@ -606,8 +608,20 @@ pub struct RunResult {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Empty {
     pub source: String,
+    pub why: Nothing,
+}
+
+/// Why a source gave nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Nothing {
     /// It was not allowed to read what it needs.
-    pub denied: bool,
+    Denied,
+    /// Nothing was lost or left out.
+    Seen,
+    /// Only one device was asked for.
+    OfTheDevice,
+    /// Records were lost or left out, or nobody knows.
+    Stored,
 }
 
 impl RunResult {
@@ -630,7 +644,7 @@ impl RunResult {
         Refusal {
             reason: self.diagnostic.clone(),
             log: self.log.clone(),
-            code: self.code.clone(),
+            code: self.code,
             fix: self.fix.clone(),
             works: self.works.clone(),
             unknown: self.unknown,
@@ -1275,10 +1289,17 @@ impl Collector {
         self.callers.counts_misses = !self.cfg.attempt_loss_lower_bound;
     }
 
+    /// What the kernel refused of the probe that counts callers.
+    pub(crate) fn callers_refused(&self) -> Option<&KernelNo> {
+        self.callers.refused()
+    }
+
     /// An error when the source of the callers fails that the user named.
     fn callers_or_refuse(&self) -> Result<(), String> {
         match self.callers.refused() {
-            Some(why) if self.cfg.callers_needed => Err(format!("{CAP_BOUNCE_CALLERS}: {why}")),
+            Some(no) if self.cfg.callers_needed => {
+                Err(format!("{CAP_BOUNCE_CALLERS}: {}", no.message))
+            }
             _ => Ok(()),
         }
     }
@@ -3035,9 +3056,9 @@ impl Collector {
         // The aggregate-budget refusal carries its frozen
         // code; every other startup refusal stays codeless.
         let code = if reason.starts_with(super::budget::AGGREGATE_OVER_BUDGET) {
-            super::budget::AGGREGATE_OVER_BUDGET.to_string()
+            super::budget::AGGREGATE_OVER_BUDGET
         } else {
-            String::new()
+            ""
         };
         RunResult {
             exit_code: EXIT_REFUSAL,
@@ -3440,8 +3461,9 @@ impl Collector {
         if let Err(why) = self.callers_or_refuse() {
             return why;
         }
-        if let Some(why) = self.callers.refused() {
-            writer.gaps(&[super::judge::left_out_item(CAP_BOUNCE_CALLERS, why)]);
+        if let Some(no) = self.callers.refused() {
+            let left = super::judge::left_out_item(CAP_BOUNCE_CALLERS, &no.message);
+            writer.gaps(&[left]);
         }
         if self.cfg.has_attempt {
             let opened = kernel.set_gate(true);
@@ -5972,10 +5994,15 @@ impl Collector {
             let denied =
                 |row: &crate::model::exposure::CoverageSource| row.reason == "access-denied";
             let denied = rows.next().is_some_and(denied) && rows.all(denied);
-            (denied || of(source) == Some(0)).then(|| Empty {
-                source: source.to_string(),
-                denied,
-            })
+            let why = match of(source) {
+                _ if denied => Nothing::Denied,
+                Some(0) if self.cfg.has_device_filter => Nothing::OfTheDevice,
+                Some(0) if says_no_loss(&session.q_detail) => Nothing::Seen,
+                Some(0) => Nothing::Stored,
+                _ => return None,
+            };
+            let source = source.to_string();
+            Some(Empty { source, why })
         };
         session.ran().filter_map(empty).collect()
     }
@@ -6543,7 +6570,7 @@ impl Collector {
             && out
                 .bounce_callers
                 .as_ref()
-                .is_some_and(|callers| !callers.rows.is_empty());
+                .is_some_and(|callers| callers.rows.iter().any(|row| row.device_id.is_some()));
         out.sources = self.recorded_sources();
         out.env_mode = env_mode_for(&self.cfg.guest);
         out.env_detection = detection_for(&self.cfg.guest);
@@ -6990,8 +7017,8 @@ impl Collector {
                 interpretation: truncate_text(&item.interpretation, 512),
             });
         }
-        if let Some(why) = self.callers.refused() {
-            let left = super::judge::left_out_item(CAP_BOUNCE_CALLERS, why);
+        if let Some(no) = self.callers.refused() {
+            let left = super::judge::left_out_item(CAP_BOUNCE_CALLERS, &no.message);
             out.evidence.push(left);
         }
         // These stamps need an attached channel:

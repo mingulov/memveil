@@ -292,7 +292,7 @@ pub struct LiveVerdict {
     /// True when evidence was unreadable.
     pub unknown: bool,
     /// Machine reason class; empty when ok or unclassified.
-    pub code: String,
+    pub code: &'static str,
     /// One line per checked layout item.
     pub evidence: Vec<String>,
 }
@@ -303,7 +303,7 @@ pub(crate) fn live_refuse(reason: String) -> LiveVerdict {
         ok: false,
         reason,
         unknown: false,
-        code: String::new(),
+        code: "",
         evidence: Vec::new(),
     }
 }
@@ -314,29 +314,29 @@ pub(crate) fn live_unknown(reason: String) -> LiveVerdict {
         ok: false,
         reason,
         unknown: true,
-        code: String::new(),
+        code: "",
         evidence: Vec::new(),
     }
 }
 
 /// One coded refusal verdict: not ok, known, with the code.
-pub(crate) fn live_refuse_code(reason: String, code: &str) -> LiveVerdict {
+pub(crate) fn live_refuse_code(reason: String, code: &'static str) -> LiveVerdict {
     LiveVerdict {
         ok: false,
         reason,
         unknown: false,
-        code: code.to_string(),
+        code,
         evidence: Vec::new(),
     }
 }
 
 /// One coded unknown verdict: unreadable evidence, with the code.
-pub(crate) fn live_unknown_code(reason: String, code: &str) -> LiveVerdict {
+pub(crate) fn live_unknown_code(reason: String, code: &'static str) -> LiveVerdict {
     LiveVerdict {
         ok: false,
         reason,
         unknown: true,
-        code: code.to_string(),
+        code,
         evidence: Vec::new(),
     }
 }
@@ -374,7 +374,7 @@ pub(crate) fn read_live_btf(reader: &EvidenceReader) -> Result<Vec<u8>, LiveVerd
     })?);
     let health = check_btf_health(&btf);
     if !health.ok {
-        return Err(live_unknown_code(health.message.clone(), &health.code));
+        return Err(live_unknown_code(health.message.clone(), health.code));
     }
     Ok(btf)
 }
@@ -513,7 +513,7 @@ fn core_reader_unknown(disp: String, message: &str) -> LiveVerdict {
     let scode = classify_btf_message(message);
     let why = format!("{disp}: {message}");
     if !scode.is_empty() {
-        return live_unknown_code(why, &scode);
+        return live_unknown_code(why, scode);
     }
     live_unknown(why)
 }
@@ -733,7 +733,7 @@ mod tests {
     }
 
     /// The code and text of a refusal, or the lines of a pass.
-    fn check(btf: &[u8], item: Layout) -> Result<Vec<String>, (String, String)> {
+    fn check(btf: &[u8], item: Layout) -> Result<Vec<String>, (&'static str, String)> {
         let mut lines = Vec::new();
         let v = verify_core_layouts(btf, &[item], &mut lines);
         if v.ok {
@@ -782,7 +782,7 @@ mod tests {
                 "layout: io_tlb_pool.start kind int differs from object kind ptr",
             ),
         ] {
-            assert_eq!(check(&raw, item), Err((code.into(), reason.into())));
+            assert_eq!(check(&raw, item), Err((code, reason.into())));
         }
     }
 
@@ -841,7 +841,7 @@ mod tests {
                 "layout: mvt_tag.q size 64 bits differs from object size 32 bits",
             ),
         ] {
-            assert_eq!(check(&raw, item), Err((code.into(), reason.into())));
+            assert_eq!(check(&raw, item), Err((code, reason.into())));
         }
     }
 
@@ -860,7 +860,7 @@ mod tests {
                 "struct mvt_dup: 2 definitions disagree on flags",
             ),
         ] {
-            assert_eq!(check(&raw, item), Err((code.into(), reason.into())));
+            assert_eq!(check(&raw, item), Err((code, reason.into())));
         }
     }
 
@@ -1024,7 +1024,7 @@ mod tests {
         // Without the symbol table nothing shows where virtio is.
         let got = split(None, "vring_create_virtqueue");
         assert_eq!(
-            (got.code.as_str(), got.reason.as_str()),
+            (got.code, got.reason.as_str()),
             (
                 "btf-hook-missing",
                 "fentry:x: function vring_create_virtqueue not found"

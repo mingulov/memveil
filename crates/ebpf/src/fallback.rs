@@ -13,6 +13,7 @@ use aya_ebpf::{
 use core::ffi::c_void;
 
 use crate::common::{count_cas, count_fetch_add, count_or, slot_load, slot_store};
+use memveil_ebpf_common::mv_claim_is_old;
 
 /// Claim-table slot count (one entry per slot).
 pub const CLAIM_SLOTS: u32 = 4096;
@@ -42,8 +43,6 @@ const TIME: u32 = 48;
 const CALL: u64 = ((1 << TIME) - 1) & !TURN;
 /// Marks a claim of the second program.
 const SECOND: u64 = TURN + 1;
-/// No call runs for so many seconds between two programs.
-const CLAIM_AGE: u64 = 10;
 
 /// One claim-table entry.
 #[repr(C)]
@@ -137,7 +136,7 @@ fn clock() -> u64 {
 #[inline(always)]
 fn free(owner: u64, tag: u64, now: u64) -> bool {
     owner & !TURN == 0
-        || (tag & TURN == owner & TURN && now.wrapping_sub(tag >> TIME) & 0xffff > CLAIM_AGE)
+        || (tag & TURN == owner & TURN && mv_claim_is_old(now, tag >> TIME))
 }
 
 /// Takes a slot that `held` was read from. Each owner has another word than

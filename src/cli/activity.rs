@@ -7,7 +7,7 @@ use crate::analysis::mappings::MappingLevel;
 use crate::analysis::pool_windows::{PoolWindows, WindowReport};
 use crate::capture::reader::{CaptureReader, default_limits, read_capture_os};
 use crate::cli::options::{self, Misuse, Verb, Words, flag, misuse, text};
-use crate::cli::report::{EXIT_INVALID, stdout_failed};
+use crate::cli::report::{EXIT_INVALID, stdout_failed, unread};
 use crate::model::common::recorded_line;
 use crate::platform::stdout::write_stdout;
 use crate::render::json::{escape_json, json_head};
@@ -384,7 +384,7 @@ fn parse(args: &[OsString]) -> Result<Options, Misuse> {
 
 fn run(options: &Options) -> Result<(i64, String), Refusal> {
     let mut pool_windows = options.pool_windows.then(PoolWindows::default);
-    let mut c = read_capture_os(&options.dir, options.partial, default_limits())?;
+    let mut c = read_capture_os(&options.dir, options.partial, default_limits()).map_err(unread)?;
     let mut a = Activity::new(
         c.session.window_start_ns,
         c.session.window_end_ns,
@@ -393,8 +393,8 @@ fn run(options: &Options) -> Result<(i64, String), Refusal> {
     .ok_or("activity needs a nonempty recorded window")?;
     a.level = MappingLevel::recorded(&c.session);
     let mut sampling = context_sampling::Sampling::new(&c.session.exposure.sources);
-    while c.has_more()? {
-        let event = c.next_event()?;
+    while c.has_more().map_err(unread)? {
+        let event = c.next_event().map_err(unread)?;
         a.observe(&event);
         if let Some(s) = &mut sampling {
             s.observe(&event);
@@ -437,6 +437,6 @@ pub(crate) fn run_activity(args: &[OsString]) -> i64 {
                 stdout_failed("activity")
             }
         }
-        Err(why) => refuse("activity", why.after("cannot read capture: "), EXIT_INVALID),
+        Err(why) => refuse("activity", why, EXIT_INVALID),
     }
 }

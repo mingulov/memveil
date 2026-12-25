@@ -49,7 +49,8 @@ impl AttachSpec {
 }
 
 /// Attempt-channel specs: the tracepoint program on its site.
-pub fn attempt_specs(tp_system: &str, tp_event: &str) -> Vec<AttachSpec> {
+#[cfg(test)]
+pub(crate) fn attempt_specs(tp_system: &str, tp_event: &str) -> Vec<AttachSpec> {
     vec![AttachSpec::new(
         "mv_swiotlb_attempt",
         AttachKind::Tracepoint,

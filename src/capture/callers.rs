@@ -41,7 +41,7 @@ pub struct CallerTable {
 /// The probe, for the collector.
 pub trait CallerSource {
     /// Load and attach the probe; it counts nothing before its gate opens.
-    fn start(&mut self, offsets: [u8; 24]) -> Result<(), String>;
+    fn start(&mut self, offsets: [u8; 24]) -> Result<(), KernelNo>;
     fn set_gate(&mut self, open: bool) -> Result<(), String>;
     /// What it counted until now.
     fn read(&mut self) -> Result<CallerTable, String>;
@@ -73,21 +73,22 @@ impl NativeCallers {
 }
 
 impl CallerSource for NativeCallers {
-    fn start(&mut self, offsets: [u8; 24]) -> Result<(), String> {
+    fn start(&mut self, offsets: [u8; 24]) -> Result<(), KernelNo> {
         let specs = hooks::specs(hooks::CALLERS.hooks);
         let [spec] = specs.as_slice() else {
-            return Err("no hook".to_string());
+            return Err(KernelNo::plain("no hook"));
         };
         let bpf = aya::Ebpf::load(object::CALLERS)
-            .map_err(|error| KernelNo::load("the maps and types", &error).message)?;
+            .map_err(|error| KernelNo::load("the maps and types", &error))?;
         let bpf = self.bpf.insert(bpf);
-        link::load(bpf, spec, &mut None).map_err(|no| no.message)?;
-        let map = bpf.map_mut("mv_offsets").ok_or("no map")?;
+        link::load(bpf, spec, &mut None)?;
+        let map = bpf.map_mut("mv_offsets");
+        let map = map.ok_or_else(|| KernelNo::plain("no map"))?;
         Array::<_, [u8; 24]>::try_from(map)
             .and_then(|mut map| map.set(0, offsets, 0))
             .map_err(|e| format!("offsets: {e}"))?;
         // The hook goes with the object.
-        link::attach(bpf, spec).map_err(|no| no.message)?;
+        link::attach(bpf, spec)?;
         Ok(())
     }
 
@@ -138,7 +139,7 @@ pub(crate) struct CallerWatch {
     probe: Option<Box<dyn CallerSource>>,
     /// The kernel says how many calls it did not show the probe.
     pub(crate) counts_misses: bool,
-    refused: Option<String>,
+    refused: Option<KernelNo>,
 }
 
 impl CallerWatch {
@@ -147,16 +148,16 @@ impl CallerWatch {
     }
 
     /// What goes wrong ends the counting, not the recording.
-    fn with<T>(
+    fn with<T, E: Into<KernelNo>>(
         &mut self,
-        step: impl FnOnce(&mut dyn CallerSource) -> Result<T, String>,
+        step: impl FnOnce(&mut dyn CallerSource) -> Result<T, E>,
     ) -> Option<T> {
         let probe = self.probe.as_mut()?;
         match step(probe.as_mut()) {
             Ok(done) => Some(done),
             Err(why) => {
                 self.probe = None;
-                self.refused = Some(why);
+                self.refused = Some(why.into());
                 None
             }
         }
@@ -171,8 +172,8 @@ impl CallerWatch {
     }
 
     /// Why nothing is counted, if it was asked for.
-    pub(crate) fn refused(&self) -> Option<&str> {
-        self.refused.as_deref()
+    pub(crate) fn refused(&self) -> Option<&KernelNo> {
+        self.refused.as_ref()
     }
 
     /// True while the probe counts.
@@ -188,7 +189,9 @@ impl CallerWatch {
     ) -> Option<BounceCallers> {
         let table = self.with(|probe| probe.read())?;
         let rows = table.rows.into_iter();
-        let rows = rows.filter(|row| only.is_none_or(|only| row.device == only));
+        // What has no device can be of any.
+        let of = |row: &CallerCount, only| row.device == only || row.device.is_empty();
+        let rows = rows.filter(|row| only.is_none_or(|only| of(row, only)));
         let mut lost = 0;
         let mut out = Vec::new();
         for row in rows {
@@ -214,7 +217,7 @@ impl CallerWatch {
         }
         let missed = table.missed.saturating_add(lost);
         Some(BounceCallers {
-            missed_calls: (self.counts_misses || missed > 0).then_some(missed),
+            missed_calls: self.counts_misses.then_some(missed),
             rows: out,
         })
     }

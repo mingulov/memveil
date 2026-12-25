@@ -24,7 +24,7 @@ use crate::bpf::session::POLL_STEP;
 use crate::bpf::{KernelNo, kernel_btf, kernel_types};
 use crate::model::exposure::{ChannelQuality, CoverageSource};
 use crate::platform::btf::resolve_btf_member;
-use crate::platform::hooks::{self, LIFETIMES_REFUSED};
+use crate::platform::hooks::{self, LIFETIMES_CALLERS, LIFETIMES_REFUSED};
 use crate::platform::live_types::{LiveVerdict, live_refuse, live_unknown};
 use crate::platform::outcome::OpOut;
 use crate::platform::reader::read_host_file;
@@ -664,11 +664,15 @@ impl LifetimesKernel for NativeLifetimes {
             // what the entry program after it retained. Refused, it costs the
             // names only.
             if spec.program == "mv_lt_dec_enter" {
-                let link = name.as_ref().and_then(|name| {
-                    link::load_and_attach(&mut session.bpf, name, &mut types).ok()
-                });
-                session.names_refused = link.is_none();
-                session.links.extend(link);
+                let link = name
+                    .as_ref()
+                    .map(|name| link::load_and_attach(&mut session.bpf, name, &mut types));
+                session.names_refused = !matches!(link, Some(Ok(_)));
+                match link {
+                    Some(Ok(link)) => session.links.push(link),
+                    Some(Err(no)) => self.missing.push((&LIFETIMES_CALLERS, no.message)),
+                    None => {}
+                }
             }
             match link::load_and_attach(&mut session.bpf, spec, &mut types) {
                 Ok(link) => session.links.push(link),

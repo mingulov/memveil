@@ -123,10 +123,10 @@ def _slots():
             _event("map_result", "fexit:swiotlb_tbl_map_single",
                    mapped_bytes=size, mapping_id="gen-%d" % i),
             _event("copy", direction="original_to_bounce", bytes=size),
-            _event("sync_request", sync + "cpu", length=size),
+            _event("sync_request", sync + "cpu", bytes=size),
             _event("unmap", "fentry:__swiotlb_tbl_unmap_single",
                    mapping_id="gen-%d" % i)]
-    out += [_event("sync_request", sync + "device", length=n)
+    out += [_event("sync_request", sync + "device", bytes=n)
             for n in ("512", "1024", "1024")]
     out += [_event("copy", direction="original_to_bounce", bytes="512"),
             _event("copy", direction="bounce_to_original", bytes="1024")]
@@ -350,7 +350,7 @@ def _kept_events():
         if size != "4096":
             out += [_event("unmap", "fentry:__swiotlb_tbl_unmap_single",
                            mapping_id="gen-%d" % i)]
-    out += [_event("sync_request", sync, length=size)
+    out += [_event("sync_request", sync, bytes=size)
             for size in ("4096", "2048", "512", "4096")]
     return _timed(out + [
         _event("copy", direction="original_to_bounce", bytes=size)
@@ -573,8 +573,8 @@ def run(tmp_path):
             *({"data": {"kind": "queue-use-window", "uses": str(n)}}
               for n in (85, 204, 77, 2000, 3)),
             *[_mapped("bounced"), _event("map_result")] * 2,
-            _event("unmap", wire_identity="known"),
-            _event("unmap", wire_identity="miss")]),
+            _event("unmap", generation="7"),
+            _event("unmap", generation=None)]),
         "queues-report.txt": "that bounced: dma_map_page_attrs 2 of 2\n",
         "cycles.json": _cycles(),
         "full-disk.json.exit": "0\n",

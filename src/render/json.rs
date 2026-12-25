@@ -167,7 +167,9 @@ fn callers_json(rep: &Report, device: &str) -> String {
     let text = |text: &Option<String>| text_or_null(text.as_deref().unwrap_or(""));
     let mut rows = Vec::new();
     for row in &table.rows {
-        if !device.is_empty() && row.device_id.as_deref() != Some(device) {
+        let id = row.device_id.as_deref();
+        // What has no device can be of any.
+        if !device.is_empty() && id.is_some_and(|id| id != device) {
             continue;
         }
         rows.push(format!(
@@ -467,7 +469,9 @@ mod tests {
             |rows| format!("{{\n    \"missed_calls\": null,\n    \"rows\": [\n      {rows}]\n  }}");
         let both = format!("{first},\n      {second}");
         assert_eq!(callers_json(&rep, ""), whole(both));
-        assert_eq!(callers_json(&rep, "dev-1"), whole(first.to_string()));
+        // The row without a device can be of any.
+        assert_eq!(callers_json(&rep, "dev-1"), callers_json(&rep, ""));
+        assert_eq!(callers_json(&rep, "dev-2"), whole(second.to_string()));
         assert_wellformed(&render_json(&rep, ""));
     }
 

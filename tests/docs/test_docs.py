@@ -17,6 +17,7 @@ not duplicate it.
 """
 
 import glob
+import json
 import os
 import re
 import subprocess
@@ -153,7 +154,7 @@ BACKTICK_RE = re.compile(r"`([^`\n]+)`")
 # reaches the user another way, such as through a variable, another
 # function, or a constant whose name has another ending.
 CODE_PATTERNS = (
-    r'"((?:btf|hook|layout|signature|ftrace|tracefs|load|lockdown)'
+    r'"((?:btf|hook|layout|signature|ftrace|tracefs|load|attach|lockdown)'
     r'-[a-z]+(?:-[a-z]+)*|no-bpf-[a-z]+|memcg-headroom'
     r'|verifier-rejected)"',
     r'(?:refusal_code|reason_code|code)\s*[:=]\s*"([a-z_-]+)"',
@@ -161,6 +162,7 @@ CODE_PATTERNS = (
     # The reason may hold commas and semicolons inside its strings.
     r'\b(?:refuse_scan_code|live_refuse_code)\('
     r'(?:"(?:[^"\\]|\\.)*"|[^";])*?,\s*"([a-z_-]+)",?\s*\)',
+    r'\bRefusal::new\(\s*\w+,\s*"([a-z-]+)"',
     # Reason, code, fix; and a whole message in one string.
     r'\brefuse\(\s*(?:format!\()?"(?:[^"\\]|\\.)*"\)?,\s*"([a-z-]+)"',
     r'\bcode: ([a-z-]+)\\n',
@@ -168,6 +170,10 @@ CODE_PATTERNS = (
 # Matches that are never printed as a refusal: an option, a status and a
 # test value.
 UNUSED_CODES = {"load-check", "available", "no-hook"}
+# `doctor` attaches nothing, starts no recorder and writes no recording.
+NOT_IN_DOCTOR = {"attach-failed", "recorder-killed", "no-space", "output-denied",
+                 "output-exists", "output-not-private", "output-parent-missing",
+                 "workload-receipt-unavailable"}
 # The catalog of measurement sources has reason words of its own.
 NOT_REFUSALS = os.path.join("src", "model", "exposure.rs")
 
@@ -184,6 +190,14 @@ def source_codes():
         for pattern in CODE_PATTERNS:
             found.update(re.findall(pattern, text))
     return found - UNUSED_CODES
+
+
+def doctor_codes():
+    """The codes that the JSON of `doctor` can have."""
+    with open(os.path.join(ROOT, "schemas", "doctor-v0.7.schema.json"),
+              encoding="utf-8") as handle:
+        rows = json.load(handle)["properties"]["capabilities"]["items"]
+    return set(rows["properties"]["reason_code"]["enum"])
 
 
 def documented_codes():
@@ -393,6 +407,9 @@ def main():
     check("refusal-codes-documented", printed == listed,
           "not in troubleshooting.md: %s; not in the source: %s"
           % (sorted(printed - listed), sorted(listed - printed)))
+    allowed = doctor_codes()
+    check("doctor-codes-in-its-schema", listed - allowed == NOT_IN_DOCTOR,
+          "not in the schema: %s" % sorted((listed - allowed) ^ NOT_IN_DOCTOR))
 
     print("docs: %d files checked" % len(docs))
     return 0

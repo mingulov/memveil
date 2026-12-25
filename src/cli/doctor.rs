@@ -549,10 +549,10 @@ pub fn assess_doctor(opts: &DoctorOptions) -> DoctorReport2 {
     let mut fail_code = String::new();
     let mut fail_reason = String::new();
     if privc.state == "fail" {
-        fail_code = privc.code.clone();
+        fail_code = privc.code.to_string();
         fail_reason = privc.reason.clone();
     } else if mem.state == "fail" {
-        fail_code = mem.code.clone();
+        fail_code = mem.code.to_string();
         fail_reason = mem.reason.clone();
     }
     let loading = opts.load_check && opts.root.is_empty();
@@ -602,7 +602,7 @@ pub fn assess_doctor(opts: &DoctorOptions) -> DoctorReport2 {
                 let status = if no.unknown { "unknown" } else { "unavailable" };
                 entry.status = status.to_string();
                 entry.reason = clip_n(&no.reason, 512);
-                entry.reason_code = no.code;
+                entry.reason_code = no.code.to_string();
                 entry.remedy = clip_n(&no.fix, 512);
                 out.caps.push(entry);
                 continue;
@@ -633,7 +633,7 @@ pub fn assess_doctor(opts: &DoctorOptions) -> DoctorReport2 {
             entry.status = "unavailable".to_string();
             entry.reason = clip_n(&fail_reason, 512);
             entry.reason_code = fail_code.clone();
-            entry.remedy = clip_n(&remedy_for(&fail_code), 512);
+            entry.remedy = clip_n(remedy_for(&fail_code), 512);
         } else {
             entry.status = "available-load-unchecked".to_string();
             entry.reason = decision_text(&admitted).to_string();
@@ -723,7 +723,7 @@ pub fn assess_doctor(opts: &DoctorOptions) -> DoctorReport2 {
                 out.caps[i].reason = clip_n(&res.detail, 512);
                 out.caps[i].reason_code = res.code.to_string();
                 let rcode = out.caps[i].reason_code.clone();
-                out.caps[i].remedy = clip_n(&remedy_for(&rcode), 512);
+                out.caps[i].remedy = clip_n(remedy_for(&rcode), 512);
                 for line in &res.lines {
                     if out.caps[i].evidence.len() < 64 {
                         out.caps[i].evidence.push(line.clone());

@@ -15,7 +15,7 @@ pub struct Refusal {
     /// What the kernel said besides, line by line.
     pub log: Vec<String>,
     /// The code of docs/troubleshooting.md, or empty.
-    pub code: String,
+    pub code: &'static str,
     /// What to do; empty when nothing helps.
     pub fix: String,
     /// The request that works here; empty when there is none.
@@ -25,10 +25,10 @@ pub struct Refusal {
 }
 
 impl Refusal {
-    pub fn new(reason: impl Into<String>, code: &str, fix: impl Into<String>) -> Self {
+    pub fn new(reason: impl Into<String>, code: &'static str, fix: impl Into<String>) -> Self {
         Self {
             reason: reason.into(),
-            code: code.to_string(),
+            code,
             fix: fix.into(),
             ..Self::default()
         }
@@ -44,7 +44,7 @@ impl Refusal {
     pub fn lines(&self) -> Vec<String> {
         let mut lines = vec![self.reason.clone()];
         lines.extend(self.log.iter().cloned());
-        for (name, text) in [("code: ", &self.code), ("fix: ", &self.fix)] {
+        for (name, text) in [("code: ", self.code), ("fix: ", &self.fix)] {
             if !text.is_empty() {
                 lines.push(format!("{name}{text}"));
             }

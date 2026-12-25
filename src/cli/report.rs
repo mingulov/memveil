@@ -316,8 +316,11 @@ pub fn exit_for_report(rep: &Report, strict: bool) -> i64 {
 
 /// A capture that cannot be read, with the remedy when there is one.
 pub(crate) fn read_failed(verb: &str, error: ReadError) -> i64 {
-    let why = Refusal::from(error).after("cannot read capture: ");
-    refuse(verb, why, EXIT_INVALID)
+    refuse(verb, unread(error), EXIT_INVALID)
+}
+
+pub(crate) fn unread(error: ReadError) -> Refusal {
+    Refusal::from(error).after("cannot read capture: ")
 }
 
 /// The output is lost, and that is all that is wrong.

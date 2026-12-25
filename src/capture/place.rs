@@ -12,7 +12,7 @@ use std::path::Path;
 
 use super::writer::FINALIZE_RESERVE_BYTES;
 
-fn refuse(why: impl Into<String>, code: &str, fix: &str) -> Result<(), Refusal> {
+fn refuse(why: impl Into<String>, code: &'static str, fix: &str) -> Result<(), Refusal> {
     Err(Refusal::new(why, code, fix))
 }
 
@@ -148,8 +148,8 @@ mod tests {
     use crate::platform::test_support::TestDir;
     use std::os::unix::fs::PermissionsExt;
 
-    fn code(output: &str) -> String {
-        check_output(output).map_or_else(|no| no.code, |()| String::new())
+    fn code(output: &str) -> &'static str {
+        check_output(output).map_or_else(|no| no.code, |()| "")
     }
 
     #[test]

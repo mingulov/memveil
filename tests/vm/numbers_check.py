@@ -680,7 +680,7 @@ def queues(out):
         elif event["kind"] in ("map_result", "unmap"):
             release = event["kind"] == "unmap"
             pairs[release] += 1
-            pairs[2] += release and data["wire_identity"] == "known"
+            pairs[2] += release and data["generation"] is not None
         elif data.get("direction", "").startswith("map-"):
             ways = maps.setdefault(event["source"]["hook"], [])
             ways.append(data["direction"].rpartition("-")[2])

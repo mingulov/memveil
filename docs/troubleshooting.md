@@ -88,7 +88,7 @@ Loading the probe programs:
 | `load-eperm` | the kernel did not permit the load | run as root; check lockdown |
 | `load-enomem` | not enough memory to load | raise `memory.max` or the locked memory limit |
 | `verifier-rejected` | the kernel refused a program; its last words follow the reason | report it with these lines and the output of `memveil doctor --format json` |
-| `load-failed` | loading failed for another reason | read the message, and report it in the same way |
+| `load-failed` | the kernel refused the program or its tables without a word of the verifier | read the message, and report it in the same way |
 | `attach-failed` | the kernel loaded the program and refused to attach it | read the message, and report it in the same way |
 
 What was asked for:

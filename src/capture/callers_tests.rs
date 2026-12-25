@@ -4,6 +4,7 @@
 
 use super::script::{ScriptClock, ScriptKernel, ScriptSignal, timeout_poll};
 use super::{Collector, CollectorConfig, RunResult};
+use crate::bpf::KernelNo;
 use crate::capture::callers::{CallerCount, CallerSource, CallerTable};
 use crate::capture::live::LiveWriter;
 use crate::capture::reader::{default_limits, read_capture};
@@ -29,9 +30,9 @@ impl ScriptCallers {
 }
 
 impl CallerSource for ScriptCallers {
-    fn start(&mut self, offsets: [u8; 24]) -> Result<(), String> {
+    fn start(&mut self, offsets: [u8; 24]) -> Result<(), KernelNo> {
         assert_ne!(offsets, [0; 24]);
-        self.step("load")
+        Ok(self.step("load")?)
     }
 
     fn set_gate(&mut self, open: bool) -> Result<(), String> {
@@ -140,7 +141,7 @@ fn a_kernel_that_does_not_count_its_skipped_calls_is_not_called_exact() {
     };
     assert_eq!(missed(false, 3), Some(3));
     assert_eq!(missed(true, 0), None);
-    assert_eq!(missed(true, 3), Some(3));
+    assert_eq!(missed(true, 3), None);
 }
 
 #[test]
@@ -154,8 +155,9 @@ fn a_device_filter_keeps_the_rows_of_its_device() {
         let attempts: Vec<u64> = rows.iter().map(|row| row.attempts).collect();
         (session.filter_matched, session.devices.len(), attempts)
     };
-    assert_eq!(only("0000:00:06.0"), (true, 1, vec![1]));
-    assert_eq!(only("0000:00:07.0"), (false, 0, vec![]));
+    // What found no room can be of any device.
+    assert_eq!(only("0000:00:06.0"), (true, 1, vec![1, 2]));
+    assert_eq!(only("0000:00:07.0"), (false, 0, vec![2]));
 }
 
 #[test]

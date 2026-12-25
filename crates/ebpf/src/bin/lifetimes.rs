@@ -261,8 +261,6 @@ struct LtRange {
     reserved: u32,
 }
 
-/// Words of text per frame.
-
 /// One call stack as the kernel prints it, innermost frame first.
 #[repr(C)]
 struct LtStack {

@@ -317,7 +317,7 @@ pub fn render_provenance(source: &str, v: &LiveValue) -> EvidenceItem {
 fn name_full_disk(out: &mut RunResult) {
     let full = [super::writer::NO_SPACE, "(os error 28)", "(os error 122)"];
     if out.code.is_empty() && full.iter().any(|text| out.diagnostic.contains(text)) {
-        out.code = "no-space".to_string();
+        out.code = "no-space";
         out.fix =
             "make room there, or name a directory on another file system with --output".to_string();
     }
@@ -572,7 +572,7 @@ fn check_room(
     }
     let memory = check_memcg(reader, memory_needed(caps, mapping_room(reader)));
     if memory.state == "fail" {
-        let no = Refusal::new(memory.reason, &memory.code, remedy_for(&memory.code));
+        let no = Refusal::new(memory.reason, memory.code, remedy_for(memory.code));
         return Some(RunResult::refused(EXIT_REFUSAL, no));
     }
     None
@@ -708,10 +708,13 @@ pub fn run_collector_with<W: WriterSource>(
     } else {
         collector.run(&mut kernel, &mut clock, &mut signal, writer)
     };
-    let refused = kernel.refused().or(lifetimes.refused.as_ref());
-    if let Some(no) = refused.or(dma.refused.as_ref()) {
-        name_refusal(&mut out, no);
-    }
+    let refused = [
+        kernel.refused(),
+        lifetimes.refused.as_ref(),
+        dma.refused.as_ref(),
+        collector.callers_refused(),
+    ];
+    name_refusal(&mut out, refused.into_iter().flatten());
     name_full_disk(&mut out);
     let verb = writer.verb();
     let told = |text: &str| {
@@ -761,12 +764,17 @@ fn remove_hooks(
     }
 }
 
-/// What the kernel refused gives a refused start its code, its fix and the
-/// lines of the verifier.
-fn name_refusal(out: &mut RunResult, no: &KernelNo) {
-    if out.exit_code == EXIT_REFUSAL && out.code.is_empty() {
-        out.code = no.code().to_string();
-        out.fix = remedy_for(&out.code).to_string();
+/// What the kernel refused gives a start that ended with it its code, its fix
+/// and the lines of the verifier.
+fn name_refusal<'a>(out: &mut RunResult, refused: impl Iterator<Item = &'a KernelNo>) {
+    let start = ["refused", "refusal-rollback-failed"].contains(&out.outcome.as_str());
+    let mut refused = refused.filter(|no| out.diagnostic.contains(&no.message));
+    if start
+        && out.code.is_empty()
+        && let Some(no) = refused.next()
+    {
+        out.code = no.code();
+        out.fix = remedy_for(out.code).to_string();
         out.log.clone_from(&no.log);
     }
 }
@@ -1456,19 +1464,24 @@ mod tests {
     #[test]
     fn a_start_that_the_kernel_refused_has_its_code_its_fix_and_the_log() {
         let refused = |loaded| KernelNo {
-            message: "the kernel refused to load the program for swiotlb_bounce: no".to_string(),
+            message: "no".to_string(),
             errno: Some(13),
             log: vec!["R1 invalid".to_string()],
             loaded,
         };
-        let result = |exit_code| RunResult {
-            exit_code,
-            diagnostic: "copy-actual: no".to_string(),
+        let result = |outcome: &str, diagnostic: &str| RunResult {
+            outcome: outcome.to_string(),
+            diagnostic: diagnostic.to_string(),
             ..RunResult::default()
         };
-        for (loaded, code) in [(false, "verifier-rejected"), (true, "attach-failed")] {
-            let mut out = result(EXIT_REFUSAL);
-            name_refusal(&mut out, &refused(loaded));
+        let told = "copy-actual: no";
+        for (outcome, loaded, code) in [
+            ("refused", false, "verifier-rejected"),
+            ("refused", true, "attach-failed"),
+            ("refusal-rollback-failed", true, "attach-failed"),
+        ] {
+            let mut out = result(outcome, told);
+            name_refusal(&mut out, [&refused(loaded)].into_iter());
             assert_eq!(out.code, code);
             assert!(
                 out.fix.contains("memveil doctor --format json"),
@@ -1477,10 +1490,12 @@ mod tests {
             );
             assert_eq!(out.why().lines()[..2], ["copy-actual: no", "R1 invalid"]);
         }
-        // Another end keeps its own words.
-        let mut out = result(EXIT_OK);
-        name_refusal(&mut out, &refused(false));
-        assert_eq!((out.code.as_str(), out.fix.as_str()), ("", ""));
+        // Another end, or another reason, keeps its own words.
+        for (outcome, told) in [("finalized", told), ("refused", "the disk is full")] {
+            let mut out = result(outcome, told);
+            name_refusal(&mut out, [&refused(false)].into_iter());
+            assert_eq!((out.code, out.fix.as_str()), ("", ""));
+        }
     }
 
     #[test]
