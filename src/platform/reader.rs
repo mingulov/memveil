@@ -29,6 +29,7 @@
 //! refuse dotdot escapes; the open itself classifies, with no
 //! access-then-open race.
 
+use std::io::{BufRead, BufReader, Read};
 /// Evidence path exists and reads.
 pub const EVIDENCE_OK: i32 = 0;
 /// Evidence path is missing.
@@ -668,28 +669,36 @@ pub trait LineSink {
     fn feed(&mut self, line: Vec<u8>) -> String;
 }
 
-/// Stream one host file to a line sink, capped at `cap` bytes.
+/// Stream the first `upto` bytes of one host file to a line sink.
 ///
-/// Same open/read/cap semantics as `read_host_file`:
-/// E_IO on open/read failure, E_TOO_BIG past the cap. Lines
-/// are nonempty spans split on LF; a trailing span without a
-/// newline is still delivered, and empty spans are skipped.
-/// Stops after the first feed failure; the sink owns the
-/// detail. Unlike `read_evidence` this never maps a fixture
-/// root: the path is taken literally.
+/// Lines are nonempty spans split on LF; a trailing span without a newline is
+/// still delivered, and empty spans are skipped. Stops after the first feed
+/// failure; the sink owns the detail. Unlike `read_evidence` this never maps a
+/// fixture root: the path is taken literally.
 pub fn stream_host_lines<S: LineSink>(
     path: &str,
     what: &str,
-    cap: usize,
+    upto: u64,
     sink: &mut S,
 ) -> Result<(), EvidenceError> {
-    let cpath = to_cstr_local(path);
-    // SAFETY: NUL-terminated path and mode; NULL means unopenable.
-    let fp = unsafe { libc::fopen(cpath.as_ptr().cast::<libc::c_char>(), c"rb".as_ptr()) };
-    if fp.is_null() {
-        return Err(EvidenceError::new(E_IO, format!("{what}: cannot open")));
+    let file = std::fs::File::open(path)
+        .map_err(|_| EvidenceError::new(E_IO, format!("{what}: cannot open")))?;
+    let mut lines = BufReader::with_capacity(CHUNK_BYTES, file.take(upto));
+    loop {
+        let mut line = Vec::new();
+        let got = lines
+            .read_until(b'\n', &mut line)
+            .map_err(|_| EvidenceError::new(E_IO, format!("{what}: cannot read")))?;
+        if got == 0 {
+            return Ok(());
+        }
+        if line.last() == Some(&b'\n') {
+            line.pop();
+        }
+        if !line.is_empty() && !sink.feed(line).is_empty() {
+            return Ok(());
+        }
     }
-    feed_fp_lines(fp, what, cap, sink)
 }
 
 /// Stream one evidence file to a line sink: the opens of
@@ -1888,16 +1897,16 @@ mod tests {
     }
 
     #[test]
-    fn stream_cap_and_open_errors() {
+    fn stream_ends_where_it_is_told_and_names_open_errors() {
         let mut sink = CollectSink { lines: Vec::new() };
         let err = stream_host_lines("/nonexistent-memveil-stream-xyz", "probe", 65536, &mut sink)
             .unwrap_err();
         assert_eq!(err.code, E_IO);
         let tmp = TestDir::create("memveil-stream").expect("mkdtemp");
         let f = tmp.path().join("f");
-        std::fs::write(&f, b"0123456789").expect("write f");
-        let err = stream_host_lines(f.to_str().unwrap(), "probe", 4, &mut sink).unwrap_err();
-        assert_eq!(err.code, E_TOO_BIG);
+        std::fs::write(&f, b"01\n3456789\n").expect("write f");
+        stream_host_lines(f.to_str().unwrap(), "probe", 4, &mut sink).expect("a part");
+        assert_eq!(sink.lines, [b"01".to_vec(), b"3".to_vec()]);
     }
 
     #[test]

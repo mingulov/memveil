@@ -206,7 +206,7 @@ impl<S: RefreshSink, A: LiveAnalyzer> TeeWriter<S, A> {
         if !rolled.ok {
             return rolled;
         }
-        let rewound = self.rebuild();
+        let rewound = self.rebuild(self.inner.committed_len());
         if !rewound.ok {
             return rewound;
         }
@@ -219,7 +219,8 @@ impl<S: RefreshSink, A: LiveAnalyzer> TeeWriter<S, A> {
     /// after the snapshot, matching replay. The first event only
     /// establishes the window; horizons at or below the last emission
     /// never re-emit, so a rewound horizon cannot wrap the unsigned gap.
-    fn fold(&mut self, line: &[u8]) -> AppendOut {
+    /// `upto` is where the line ends in the file.
+    fn fold(&mut self, line: &[u8], upto: u64) -> AppendOut {
         let body = strip_newline(line);
         let ev = match parse_event(&body) {
             Ok(ev) => ev,
@@ -294,7 +295,7 @@ impl<S: RefreshSink, A: LiveAnalyzer> TeeWriter<S, A> {
             // Below the stamped floor: refold the retained prefix with
             // the floor lowered to the retained minimum, so nothing
             // counts below the window.
-            return self.rebuild();
+            return self.rebuild(upto);
         }
         match self.analyzer.as_mut() {
             Some(work) => match work.consume(ev) {
@@ -326,8 +327,8 @@ impl<S: RefreshSink, A: LiveAnalyzer> TeeWriter<S, A> {
     /// abort path. The window floor is the retained minimum, never the
     /// first arrival. The emission cadence keeps its place: shown
     /// horizons stand.
-    fn rebuild(&mut self) -> AppendOut {
-        if !self.created || self.inner.committed_len() == 0 {
+    fn rebuild(&mut self, upto: u64) -> AppendOut {
+        if !self.created || upto == 0 {
             self.analyzer = None;
             self.horizon_ns = 0;
             self.floor_ns = 0;
@@ -338,9 +339,8 @@ impl<S: RefreshSink, A: LiveAnalyzer> TeeWriter<S, A> {
             };
         }
         let events_path = format!("{}/events.ndjson", self.path);
-        let bound = self.inner.committed_len() as usize;
         let mut scan = FloorScan::new();
-        if let Err(e) = stream_host_lines(&events_path, "events", bound, &mut scan) {
+        if let Err(e) = stream_host_lines(&events_path, "events", upto, &mut scan) {
             return AppendOut {
                 ok: false,
                 kind: "internal".to_string(),
@@ -365,7 +365,7 @@ impl<S: RefreshSink, A: LiveAnalyzer> TeeWriter<S, A> {
             };
         }
         let mut refold = Refold::<A>::new(self.template.clone(), scan.floor_ns);
-        if let Err(e) = stream_host_lines(&events_path, "events", bound, &mut refold) {
+        if let Err(e) = stream_host_lines(&events_path, "events", upto, &mut refold) {
             return AppendOut {
                 ok: false,
                 kind: "internal".to_string(),
@@ -442,8 +442,10 @@ impl<S: RefreshSink, A: LiveAnalyzer> WriterSource for TeeWriter<S, A> {
         if !out.ok {
             return out;
         }
+        let mut upto = mark;
         for line in block.split_inclusive(|&byte| byte == b'\n') {
-            let folded = self.fold(line);
+            upto += line.len() as u64;
+            let folded = self.fold(line, upto);
             if !folded.ok {
                 return self.undo_append(mark, folded);
             }
@@ -457,7 +459,7 @@ impl<S: RefreshSink, A: LiveAnalyzer> WriterSource for TeeWriter<S, A> {
         if !out.ok {
             return out;
         }
-        let folded = self.fold(line);
+        let folded = self.fold(line, self.inner.committed_len());
         if folded.ok {
             return folded;
         }
@@ -479,7 +481,7 @@ impl<S: RefreshSink, A: LiveAnalyzer> WriterSource for TeeWriter<S, A> {
         if !out.ok {
             return out;
         }
-        self.rebuild()
+        self.rebuild(self.inner.committed_len())
     }
 
     fn checkpoint(&mut self, session: &[u8]) -> AppendOut {
@@ -1154,6 +1156,31 @@ mod tests {
         assert!(tee.put(&l2).ok);
         assert_eq!(tee.emission_count(), 1);
         let want = format!("200 {}\n", tee_direct(&tmpl, 60, &[l0, l1], 200));
+        assert_eq!(std::fs::read_to_string(&obs).expect("obs"), want);
+    }
+
+    #[test]
+    fn an_older_record_in_a_block_counts_the_later_ones_once() {
+        let tmp = scratch();
+        let obs = tmp.path().join("obs.ndjson");
+        let tmpl = tee_template();
+        let mut tee = tee_with(tmpl.clone(), 100, obs.clone());
+        assert!(
+            tee.create(tmp.path().join("cap").to_str().unwrap(), 131072)
+                .ok
+        );
+        let lines: Vec<Vec<u8>> = [100, 60, 120, 200, 300]
+            .iter()
+            .enumerate()
+            .map(|(i, &ts)| tee_line(&tee_attempt(&format!("op{i}"), i as u64, ts)))
+            .collect();
+        for line in &lines[..4] {
+            assert!(tee.append(line).ok);
+        }
+        assert!(tee.flush().ok);
+        assert!(tee.put(&lines[4]).ok);
+        let shown = |upto: usize, at: u64| tee_direct(&tmpl, 60, &lines[..upto], at);
+        let want = format!("200 {}\n300 {}\n", shown(3, 200), shown(4, 300));
         assert_eq!(std::fs::read_to_string(&obs).expect("obs"), want);
     }
 

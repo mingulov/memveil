@@ -26,6 +26,14 @@ pub(crate) const FINALIZE_RESERVE_BYTES: u64 = 17 * 1024 * 1024;
 /// The end of a message about a full disk; the reserve is the 17 MiB in it.
 pub(crate) const NO_SPACE: &str = ", no space left there; it needs more than 17 MiB";
 
+/// The system's words for an error number.
+fn words(errno: i32) -> String {
+    if errno == 0 {
+        return "nothing was written".to_string();
+    }
+    std::io::Error::from_raw_os_error(errno).to_string()
+}
+
 fn no_space(errno: i32) -> &'static str {
     if [libc::ENOSPC, libc::EDQUOT].contains(&errno) {
         NO_SPACE
@@ -440,7 +448,10 @@ impl EventWriter {
             if no == libc::EEXIST {
                 return Err(WriteError::new("exists", "output exists"));
             }
-            return Err(WriteError::new("io", format!("mkdir failed: errno {no}")));
+            return Err(WriteError::new(
+                "io",
+                format!("mkdir failed: {}", words(no)),
+            ));
         }
         // SAFETY: as above.
         let dir_fd = unsafe {
@@ -457,7 +468,7 @@ impl EventWriter {
             close_quiet(parent_fd);
             return Err(WriteError::new(
                 "io",
-                format!("dir open failed: errno {no}"),
+                format!("dir open failed: {}", words(no)),
             ));
         }
         if let Err(e) = require_private_empty_dir(dir_fd) {
@@ -497,7 +508,7 @@ impl EventWriter {
             close_quiet(parent_fd);
             return Err(WriteError::new(
                 "io",
-                format!("events create failed: errno {no}"),
+                format!("events create failed: {}", words(no)),
             ));
         }
         let dir_ids = match fstat_ids(dir_fd) {
@@ -620,7 +631,7 @@ impl EventWriter {
                 let full = no_space(allocated);
                 return Err(WriteError::new(
                     "io",
-                    format!("reserve allocation failed: errno {allocated}{full}"),
+                    format!("reserve allocation failed: {}{full}", words(allocated)),
                 ));
             }
             let block = [0u8; 65536];
@@ -908,7 +919,7 @@ impl EventWriter {
         if done == 0 {
             return Err(WriteError::new(
                 "append_failed",
-                format!("zero-byte append failed: errno {no}"),
+                format!("cannot write the event file: {}", words(no)),
             ));
         }
         if sys_ftruncate(self.ev_fd, self.committed as i64, "events.ndjson") != 0 {
@@ -918,12 +929,15 @@ impl EventWriter {
             self.close_all();
             return Err(WriteError::new(
                 "fatal",
-                format!("torn append unrecoverable: errno {}", errno_now()),
+                format!(
+                    "cannot repair the event file after a short write: {}",
+                    words(errno_now())
+                ),
             ));
         }
         Err(WriteError::new(
             "append_failed",
-            format!("torn append recovered: errno {no}"),
+            format!("cannot write the event file: {}", words(no)),
         ))
     }
 
@@ -967,7 +981,7 @@ impl EventWriter {
             self.close_all();
             return Err(WriteError::new(
                 "fatal",
-                format!("group rollback failed: errno {}", errno_now()),
+                format!("group rollback failed: {}", words(errno_now())),
             ));
         }
         self.committed = mark;
@@ -1010,7 +1024,7 @@ impl EventWriter {
             self.close_all();
             return Ok(FinalOutcome {
                 status: "unfinalized".to_string(),
-                message: format!("events fsync: errno {no}"),
+                message: format!("events fsync: {}", words(no)),
             });
         }
         let (tmp_fd, tmp_ids) = match self.fill_or_write_stage(session) {
@@ -1066,7 +1080,7 @@ impl EventWriter {
         ) != 0
         {
             let no = errno_now();
-            let mut msg = format!("rename failed: errno {no}");
+            let mut msg = format!("rename failed: {}", words(no));
             if !self.remove_tmp_if_owned(stage_name, &tmp_ids) {
                 msg.push_str("; tmp replacement left in place");
             }
@@ -1094,7 +1108,7 @@ impl EventWriter {
             self.close_all();
             return Ok(FinalOutcome {
                 status: "present_unsynced".to_string(),
-                message: format!("dir fsync: errno {no}"),
+                message: format!("dir fsync: {}", words(no)),
             });
         }
         if sys_fsync(self.parent_fd, "parent") != 0 {
@@ -1102,7 +1116,7 @@ impl EventWriter {
             self.close_all();
             return Ok(FinalOutcome {
                 status: "present_unsynced".to_string(),
-                message: format!("parent fsync: {}: errno {no}", self.parent_path),
+                message: format!("parent fsync: {}: {}", self.parent_path, words(no)),
             });
         }
         let session_ok = self
@@ -1499,7 +1513,7 @@ impl EventWriter {
         if fd < 0 {
             return Err(WriteError::new(
                 "io",
-                format!("tmp create failed: errno {}", errno_now()),
+                format!("tmp create failed: {}", words(errno_now())),
             ));
         }
         let ids = match fstat_ids(fd) {
@@ -1527,7 +1541,7 @@ impl EventWriter {
                 }
                 let gone = self.remove_tmp_if_owned(name, &ids);
                 close_quiet(fd);
-                let mut msg = format!("tmp write failed: errno {no}");
+                let mut msg = format!("tmp write failed: {}", words(no));
                 if !gone {
                     msg.push_str("; tmp replacement left in place");
                 }
@@ -1548,7 +1562,7 @@ impl EventWriter {
             let no = errno_now();
             let gone = self.remove_tmp_if_owned(name, &ids);
             close_quiet(fd);
-            let mut msg = format!("tmp fsync failed: errno {no}");
+            let mut msg = format!("tmp fsync failed: {}", words(no));
             if !gone {
                 msg.push_str("; tmp replacement left in place");
             }
@@ -1665,7 +1679,7 @@ fn require_private_empty_dir(dir_fd: i32) -> Result<(), WriteError> {
     if bad {
         return Err(WriteError::new(
             "io",
-            format!("dir read failed: errno {bad_no}"),
+            format!("dir read failed: {}", words(bad_no)),
         ));
     }
     if dirty {
@@ -2900,7 +2914,10 @@ mod tests {
         });
         let err = w.put(&line(0x41, 100)).unwrap_err();
         assert_eq!(err.kind, "append_failed");
-        assert!(err.message.contains("zero-byte"), "{}", err.message);
+        assert_eq!(
+            err.message,
+            "cannot write the event file: No space left on device (os error 28)"
+        );
         assert_eq!(w.committed_len(), 0);
         assert_eq!(read_bytes(&tmp.path().join("cap/events.ndjson")).len(), 0);
     }
@@ -2938,7 +2955,7 @@ mod tests {
         let err = w.put(&line(0x42, 100)).unwrap_err();
         assert_eq!(err.kind, "append_failed");
         assert!(
-            err.message.contains("torn append recovered"),
+            err.message.contains("cannot write the event file: "),
             "{}",
             err.message
         );
@@ -2964,7 +2981,7 @@ mod tests {
         let err = w.put(&line(0x41, 100)).unwrap_err();
         assert_eq!(err.kind, "fatal");
         assert!(
-            err.message.contains("torn append unrecoverable"),
+            err.message.contains("cannot repair the event file"),
             "{}",
             err.message
         );

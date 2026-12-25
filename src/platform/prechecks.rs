@@ -6,7 +6,8 @@
 //! leaves it load-unchecked with the check line as evidence.
 
 use super::reader::{
-    EVIDENCE_ABSENT, EVIDENCE_DENIED, EvidenceReader, bytes_to_text, file_state, read_evidence,
+    EVIDENCE_ABSENT, EVIDENCE_DENIED, EVIDENCE_OK, EvidenceReader, bytes_to_text, file_state,
+    read_evidence,
 };
 use crate::model::validate::format_u64;
 
@@ -258,146 +259,126 @@ fn read_mem_val(reader: &EvidenceReader, path: &str, allow_max: bool) -> MemVal 
     out
 }
 
-/// Pass iff every ancestor cgroup fits `need` bytes.
+/// The path of the own memory group below [`P_CGROUP_ROOT`].
+fn own_group(reader: &EvidenceReader) -> Result<Vec<String>, String> {
+    let state = file_state(reader, P_CGROUP_SELF);
+    if state == EVIDENCE_ABSENT {
+        return Err("cgroup unreadable: absent".to_string());
+    }
+    if state == EVIDENCE_DENIED {
+        return Err("cgroup unreadable: denied".to_string());
+    }
+    let raw = read_evidence(reader, P_CGROUP_SELF, CGROUP_CAP)
+        .map_err(|e| format!("cgroup unreadable: {}", e.message))?;
+    let text = bytes_to_text(&raw);
+    let line = text.split('\n').find_map(|line| line.strip_prefix("0::"));
+    let path = bytes_to_text(&strip_token(
+        line.ok_or("no 0:: cgroup line".to_string())?.as_bytes(),
+    ));
+    let names: Vec<String> = path
+        .split('/')
+        .filter(|name| !name.is_empty())
+        .map(str::to_string)
+        .collect();
+    if path.bytes().any(is_blank) || names.iter().any(|name| name == "." || name == "..") {
+        return Err("malformed cgroup path".to_string());
+    }
+    Ok(names)
+}
+
+/// Bytes of file cache in a group, which the kernel gives back before it ends
+/// a process.
+fn cached_bytes(reader: &EvidenceReader, dir: &str) -> Option<u64> {
+    let raw = read_evidence(reader, &format!("{dir}/memory.stat"), CGROUP_CAP).ok()?;
+    let text = bytes_to_text(&raw);
+    let row = |name: &str| {
+        text.lines()
+            .find_map(|line| line.strip_prefix(name)?.trim().parse::<u64>().ok())
+    };
+    row("inactive_file ")?.checked_add(row("active_file ")?)
+}
+
+/// Pass iff the own memory group and all groups above it have `need` bytes left.
 ///
-/// A shortfall is unknown, not fail: memory.current
-/// counts reclaimable page cache and map allocation
-/// reclaims. A root path is unknown too: it may be a
-/// cgroup-namespace root with invisible outer limits.
-pub fn check_memcg(reader: &EvidenceReader, need: i64) -> PreCheck {
-    let unknown = |reason: String, code: &str| PreCheck {
+/// Without `memory.stat` a shortfall is not certain: the file cache counts in
+/// `memory.current` and can go.
+pub fn check_memcg(reader: &EvidenceReader, need: u64) -> PreCheck {
+    let result = |state: &str, reason: String, code: &str| PreCheck {
         id: "memcg".to_string(),
-        state: "unknown".to_string(),
+        state: state.to_string(),
         reason,
         code: code.to_string(),
     };
-    let st = file_state(reader, P_CGROUP_SELF);
-    if st == EVIDENCE_ABSENT {
-        return unknown("cgroup unreadable: absent".to_string(), "");
-    }
-    if st == EVIDENCE_DENIED {
-        return unknown("cgroup unreadable: denied".to_string(), "");
-    }
-    let text = match read_evidence(reader, P_CGROUP_SELF, CGROUP_CAP) {
-        Ok(raw) => bytes_to_text(&raw),
-        Err(e) => {
-            return unknown(format!("cgroup unreadable: {}", e.message), "");
-        }
+    let names = match own_group(reader) {
+        Ok(names) => names,
+        Err(why) => return result("unknown", why, ""),
     };
-    let mut cgpath = String::new();
-    let mut found = false;
-    for line in text.split('\n') {
-        if !line.starts_with("0::") {
+    // The least room, its place, and whether the file cache is known there.
+    let mut least: Option<(u64, String, bool)> = None;
+    let mut path = String::new();
+    let mut seen = false;
+    // In a container the root is the group of the container, with files.
+    for name in std::iter::once("").chain(names.iter().map(String::as_str)) {
+        if !name.is_empty() {
+            path = format!("{path}/{name}");
+        }
+        let dir = format!("{P_CGROUP_ROOT}{path}");
+        let limit = read_mem_val(reader, &format!("{dir}/memory.max"), true);
+        if !limit.why.is_empty() {
+            return result("unknown", limit.why, "");
+        }
+        seen |= !name.is_empty() || file_state(reader, &format!("{dir}/memory.max")) == EVIDENCE_OK;
+        if limit.unlimited {
             continue;
         }
-        let lb = line.as_bytes();
-        let stripped = strip_token(&lb[3..]);
-        for &b in &stripped {
-            if is_blank(b) {
-                return unknown("malformed cgroup path".to_string(), "");
-            }
+        let used = read_mem_val(reader, &format!("{dir}/memory.current"), false);
+        if !used.known {
+            let why = if used.why.is_empty() {
+                format!("{dir}/memory.current unreadable: absent")
+            } else {
+                used.why
+            };
+            return result("unknown", why, "");
         }
-        cgpath = bytes_to_text(&stripped);
-        found = true;
-        break;
-    }
-    if !found {
-        return unknown("no 0:: cgroup line".to_string(), "");
-    }
-    let mut comps = Vec::new();
-    let mut cur = Vec::new();
-    for &b in cgpath.as_bytes() {
-        if b == 0x2F {
-            if !cur.is_empty() {
-                comps.push(bytes_to_text(&cur));
-                cur = Vec::new();
-            }
-        } else {
-            cur.push(b);
+        let cached = cached_bytes(reader, &dir);
+        let used = used.value.saturating_sub(cached.unwrap_or(0));
+        let room = limit.value.saturating_sub(used);
+        if least.as_ref().is_none_or(|(bytes, ..)| room < *bytes) {
+            let at = if path.is_empty() { "/" } else { &path };
+            least = Some((room, at.to_string(), cached.is_some()));
         }
     }
-    if !cur.is_empty() {
-        comps.push(bytes_to_text(&cur));
-    }
-    if comps.is_empty() {
-        return unknown(
+    let shown = if path.is_empty() { "/" } else { &path };
+    match least {
+        None if !seen => result(
+            "unknown",
             "cgroup at /: possible cgroup namespace, outer limits unknown".to_string(),
             "",
-        );
-    }
-    for c in &comps {
-        if c == "." || c == ".." {
-            return unknown("malformed cgroup path".to_string(), "");
-        }
-    }
-    let mut want: u64 = 0;
-    if need > 0 {
-        want = need as u64;
-    }
-    let mut best = u64::MAX;
-    let mut best_path = "/".to_string();
-    let mut constrained = false;
-    let mut prefix = String::new();
-    for c in &comps {
-        prefix += "/";
-        prefix += c;
-        let dir = format!("{}{}", P_CGROUP_ROOT, prefix);
-        let maxv = read_mem_val(reader, &format!("{dir}/memory.max"), true);
-        if !maxv.why.is_empty() {
-            return unknown(maxv.why, "");
-        }
-        if maxv.unlimited {
-            continue;
-        }
-        let curv = read_mem_val(reader, &format!("{dir}/memory.current"), false);
-        if !curv.why.is_empty() {
-            return unknown(curv.why, "");
-        }
-        if curv.unlimited {
-            return unknown(format!("{dir}/memory.current unreadable: absent"), "");
-        }
-        let mut headroom: u64 = 0;
-        if maxv.value >= curv.value {
-            headroom = maxv.value - curv.value;
-        }
-        if !constrained || headroom < best {
-            best = headroom;
-            best_path = prefix.clone();
-            constrained = true;
-        }
-    }
-    let mut disp = cgpath.clone();
-    if disp.is_empty() {
-        disp = "/".to_string();
-    }
-    if !constrained {
-        return PreCheck {
-            id: "memcg".to_string(),
-            state: "pass".to_string(),
-            reason: format!("memcg headroom unlimited ({disp})"),
-            code: String::new(),
-        };
-    }
-    if best < want {
-        return PreCheck {
-            id: "memcg".to_string(),
-            state: "unknown".to_string(),
-            reason: format!(
-                "memcg headroom {} bytes below the objects' {need} bytes (at {best_path})",
-                format_u64(best)
-            ),
-            code: "memcg-headroom".to_string(),
-        };
-    }
-    PreCheck {
-        id: "memcg".to_string(),
-        state: "pass".to_string(),
-        reason: format!(
-            "memcg headroom {} bytes covers the objects' {need} bytes (at {best_path})",
-            format_u64(best)
         ),
-        code: String::new(),
+        None => result("pass", format!("no memory limit ({shown})"), ""),
+        Some((room, at, certain)) if room < need => result(
+            if certain { "fail" } else { "unknown" },
+            format!(
+                "the memory limit of {at} leaves {}, {} needed",
+                mebibytes(room),
+                mebibytes(need)
+            ),
+            "memcg-headroom",
+        ),
+        Some((room, at, _)) => result(
+            "pass",
+            format!(
+                "the memory limit of {at} leaves {}, {} needed",
+                mebibytes(room),
+                mebibytes(need)
+            ),
+            "",
+        ),
     }
+}
+
+fn mebibytes(bytes: u64) -> String {
+    format!("{} MiB", format_u64(bytes.div_ceil(1 << 20)))
 }
 
 /// Report the unprivileged-BPF sysctl; never fails.
@@ -530,8 +511,10 @@ mod tests {
         );
         assert_eq!(big.state, "unknown");
         assert_eq!(big.code, "memcg-headroom");
-        assert!(big.reason.contains("50000000"));
-        assert!(big.reason.contains("/a"));
+        assert_eq!(
+            big.reason,
+            "the memory limit of /a leaves 48 MiB, 73 MiB needed"
+        );
         let leaf = check_memcg(
             &open_evidence_reader(&gate("memcg-small")).expect("fixture opens"),
             8_388_680,
@@ -555,6 +538,42 @@ mod tests {
         );
         assert_eq!(big.state, "unknown");
         assert_eq!(big.code, "memcg-headroom");
+    }
+
+    #[test]
+    fn the_file_cache_is_room_and_a_shortfall_is_then_certain() {
+        let tmp = TestDir::create("memveil-memcg").expect("test dir");
+        let put = |path: &str, text: &str| {
+            let path = tmp.path().join(path);
+            std::fs::create_dir_all(path.parent().expect("parent")).expect("dirs");
+            std::fs::write(path, text).expect("file");
+        };
+        put("meta.txt", "arch=x86_64\nrelease=7.0.0\neuid=0\n");
+        put("proc/self/cgroup", "0::/\n");
+        // A container sees its own group as the root.
+        put("sys/fs/cgroup/memory.max", "104857600\n");
+        put("sys/fs/cgroup/memory.current", "94371840\n");
+        let look = |need: u64| {
+            check_memcg(
+                &open_evidence_reader(tmp.as_str()).expect("opens"),
+                need << 20,
+            )
+        };
+        assert_eq!(look(30).state, "unknown");
+        put(
+            "sys/fs/cgroup/memory.stat",
+            "anon 1\nfile 9\ninactive_file 20971520\nactive_file 10485760\n",
+        );
+        assert_eq!(
+            (look(40).state.as_str(), look(41).state.as_str()),
+            ("pass", "fail")
+        );
+        assert_eq!(
+            look(41).reason,
+            "the memory limit of / leaves 40 MiB, 41 MiB needed"
+        );
+        put("sys/fs/cgroup/memory.max", "max\n");
+        assert_eq!(look(41).state, "pass");
     }
 
     #[test]
