@@ -2,7 +2,7 @@
 # What can the host read? `memveil shared`
 
 ```sh
-sudo memveil shared                      # record for 10 seconds
+sudo memveil shared                      # record for 10 seconds (an ordinary machine: 1)
 sudo memveil shared -- ./my-workload     # record while a command runs
 sudo memveil shared --since DIR          # and say what changed since DIR
 ```

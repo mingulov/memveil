@@ -34,6 +34,9 @@ Not released yet.
   [advice about its size](shared.md#the-size-of-the-bounce-pool) when the use speaks clearly.
 - Two new lines of `memveil shared`: `CRASH DUMP` when a crash would write the memory of
   the guest out, and `CONSOLE` when the host gets the kernel's messages.
+- On a machine without memory encryption `memveil shared` records for 1 second instead of
+  10, because the answer does not change with time, and no longer tells to run it in an
+  SEV-SNP guest. `--duration` still sets another time.
 - When the kernel makes a pool larger, `called from` says `the I/O bounce pool grew` or
   `a DMA pool grew`. Before, it named the kernel's worker, `process_one_work`.
 - No line of `memveil shared` is wider than 78 columns but for paths and commands.
