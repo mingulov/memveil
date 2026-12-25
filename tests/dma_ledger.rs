@@ -15,20 +15,16 @@
 
 use memveil::capture::correlation::CorrelationRegistry;
 use memveil::capture::dma_ledger::{
-    BounceAttempt, DM_CALLER_UNOBSERVED, DM_FACT_DMA_OPERATION, DM_FACT_QUEUE_TRANSITION,
+    BounceAttempt, Bounced, DM_CALLER_UNOBSERVED, DM_FACT_DMA_OPERATION, DM_FACT_QUEUE_TRANSITION,
     DM_FACT_QUEUE_USE_WINDOW, DM_NAMESPACE_GPHYS, DM_OP_ALLOC, DM_OP_FREE, DM_OP_MAP, DM_OP_UNMAP,
     DM_PATH_BOUNCED, DM_PATH_DIRECT, DM_PATH_UNKNOWN, DM_QUEUE_CREATE, DM_QUEUE_RETIRE,
     DM_QUEUE_USE, DM_STATE_ACTIVE, DM_STATE_IDLE, DM_STATE_PRE_EXISTING, DM_STATE_RETIRED,
-    DM_USE_ADD, DM_USE_COMPLETE, DM_USE_KICK, DM_USE_NOTIFY, DMA_JOIN_MAX_PAIRS, DMA_MAX_LINES,
-    OpCompletion, OpInput, QueueInput, QueueObservation, admit_dma_hooks, link_attempts_bounded,
-    resolve_dma_operations, resolve_dma_queues,
+    DM_USE_ADD, DM_USE_COMPLETE, DM_USE_KICK, DM_USE_NOTIFY, DMA_MAX_LINES, OpCompletion, OpInput,
+    QueueInput, QueueObservation, admit_dma_hooks, link_attempts, resolve_dma_operations,
+    resolve_dma_queues,
 };
 use memveil::model::event::Event;
 use memveil::model::exposure::{ExposureFact, FactNumbers};
-
-fn link_attempts(completions: &[OpCompletion], attempts: &[BounceAttempt]) -> Vec<Option<usize>> {
-    link_attempts_bounded(completions, attempts, DMA_JOIN_MAX_PAIRS).links
-}
 
 /// The path that a fact says: the last word of its direction.
 fn path(fact: &ExposureFact) -> &str {
@@ -52,6 +48,8 @@ fn op(
         dir: 1,
         nents: 0,
         direct: false,
+        list: false,
+        thread: 7,
         entry_ns,
         exit_ns,
         result,
@@ -59,12 +57,12 @@ fn op(
     }
 }
 
-fn attempt(operation_id: &str, requested_bytes: u64, entry_ns: u64, exit_ns: u64) -> BounceAttempt {
+fn attempt(operation_id: &str, requested_bytes: u64, at_ns: u64) -> BounceAttempt {
     BounceAttempt {
         operation_id: operation_id.to_string(),
         requested_bytes,
-        entry_ns,
-        exit_ns,
+        at_ns,
+        thread: 7,
     }
 }
 
@@ -186,7 +184,7 @@ fn dma_bounced_op_pairs_with_attempt() {
     // claim.
     let input = op_input(
         vec![op(9, DM_OP_MAP, 4096, 100, 150, 0, 0)],
-        vec![attempt("op-bounce-1", 4096, 105, 145)],
+        vec![attempt("op-bounce-1", 4096, 105)],
     );
     let out = resolve_dma_operations(&input);
     assert_eq!(out.operations.len(), 1);
@@ -203,34 +201,53 @@ fn dma_bounced_op_pairs_with_attempt() {
     assert_eq!(fact.caller_class, DM_CALLER_UNOBSERVED);
     assert_eq!(fact.peer_class, "device");
     fact.validate().expect("bounced fact validates");
-    // The pre-pass join itself is exact: size, window,
-    // and singleton all gate the link.
-    let completions = vec![op(9, DM_OP_MAP, 4096, 100, 150, 0, 0)];
+}
+
+#[test]
+fn a_bounce_belongs_to_the_call_that_its_thread_was_in() {
+    let call = |thread, entry_ns, exit_ns, ordinal| OpCompletion {
+        thread,
+        ..op(9, DM_OP_MAP, 4096, entry_ns, exit_ns, 0, ordinal)
+    };
+    let bounce = |thread, at_ns, requested_bytes| BounceAttempt {
+        thread,
+        ..attempt("op-a", requested_bytes, at_ns)
+    };
+    let one = [call(7, 100, 150, 0)];
+    for (thread, at, bytes, want) in [
+        (7, 100, 4096, Bounced::By(0)),
+        (7, 150, 4096, Bounced::By(0)),
+        (7, 99, 4096, Bounced::No),
+        (7, 151, 4096, Bounced::No),
+        // At the same time, but another thread.
+        (8, 120, 4096, Bounced::No),
+        // Not what this call asked for.
+        (7, 120, 2048, Bounced::Odd),
+    ] {
+        assert_eq!(link_attempts(&one, &[bounce(thread, at, bytes)]), [want]);
+    }
+    let twice = [bounce(7, 110, 4096), bounce(7, 120, 4096)];
+    assert_eq!(link_attempts(&one, &twice), [Bounced::Odd]);
+    // Two processors at the same time, and an interrupt inside a call.
+    let calls = [
+        call(7, 100, 200, 0),
+        call(8, 100, 200, 1),
+        call(7, 120, 160, 2),
+        call(9, 100, 200, 3),
+    ];
+    let bounces = [
+        bounce(7, 190, 4096),
+        bounce(7, 130, 4096),
+        bounce(8, 130, 4096),
+    ];
     assert_eq!(
-        link_attempts(&completions, &[attempt("op-a", 4096, 105, 145)]),
-        vec![Some(0)]
+        link_attempts(&calls, &bounces),
+        [Bounced::By(0), Bounced::By(2), Bounced::By(1), Bounced::No]
     );
-    assert_eq!(
-        link_attempts(&completions, &[attempt("op-a", 2048, 105, 145)]),
-        vec![None],
-        "size mismatch never links"
-    );
-    assert_eq!(
-        link_attempts(&completions, &[attempt("op-a", 4096, 160, 200)]),
-        vec![None],
-        "disjoint window never links"
-    );
-    assert_eq!(
-        link_attempts(
-            &completions,
-            &[
-                attempt("op-a", 4096, 105, 145),
-                attempt("op-b", 4096, 110, 140)
-            ]
-        ),
-        vec![None],
-        "non-singleton candidates never link"
-    );
+    // A release and a call of unknown start take none.
+    let mut others = [call(7, 100, 200, 0), call(7, 0, 200, 1)];
+    others[0].kind = DM_OP_UNMAP;
+    assert_eq!(link_attempts(&others, &bounces), [Bounced::No; 2]);
 }
 
 #[test]
@@ -284,7 +301,7 @@ fn dma_failed_outer_keeps_copy_without_mapping() {
     // take this arm.
     let input = op_input(
         vec![op(9, DM_OP_MAP, 4096, 100, 150, -1, 0)],
-        vec![attempt("op-fail-1", 4096, 105, 145)],
+        vec![attempt("op-fail-1", 4096, 105)],
     );
     let out = resolve_dma_operations(&input);
     assert_eq!(out.operations.len(), 1);
@@ -579,28 +596,26 @@ fn dma_unlinked_use_never_mints() {
 }
 
 #[test]
-fn dma_sg_with_subsize_attempts_resolves_unknown() {
-    // W4 shape: a 12,288-byte sg op with three forced
-    // 4,096-byte attempts inside its window. Segment
-    // attribution is insufficient (no equal-size
-    // singleton), so the op resolves unknown — the
-    // absence of an equal-size attempt is never proof
-    // of direct.
-    let mut completion = op(9, DM_OP_MAP, 12288, 100, 150, 0, 0);
-    completion.nents = 3;
-    let input = op_input(
-        vec![completion],
-        vec![
-            attempt("op-sg-a", 4096, 105, 120),
-            attempt("op-sg-b", 4096, 121, 135),
-            attempt("op-sg-c", 4096, 136, 145),
-        ],
-    );
-    let out = resolve_dma_operations(&input);
-    assert_eq!(out.operations.len(), 1);
+fn a_scatter_list_that_bounced_in_parts_bounced() {
+    let list = |size_bytes| OpCompletion {
+        size_bytes,
+        nents: 3,
+        list: true,
+        ..op(9, DM_OP_MAP, 0, 100, 150, 0, 0)
+    };
+    let parts = vec![attempt("op-sg-a", 4096, 105), attempt("op-sg-b", 4096, 121)];
+    for size in [Ok(12288), Ok(8192), Err("scatter-list-too-long")] {
+        let out = resolve_dma_operations(&op_input(vec![list(size)], parts.clone()));
+        assert_eq!(out.operations[0].attempt.as_deref(), Some("op-sg-a"));
+        assert_eq!(out.operations[0].hook, "fexit:dma_map_sg_attrs");
+        assert_eq!(out.facts[0].direction, "map-to-device-bounced");
+        assert_eq!(out.facts[0].length_bytes, size.ok());
+        out.facts[0].validate().expect("a bounced list validates");
+    }
+    // More than the list holds.
+    let out = resolve_dma_operations(&op_input(vec![list(Ok(4096))], parts));
     assert_eq!(path(&out.facts[0]), DM_PATH_UNKNOWN);
     assert_eq!(out.operations[0].attempt, None);
-    assert_eq!(out.facts[0].direction, "map-to-device-unknown");
 }
 
 #[test]
@@ -623,7 +638,7 @@ fn dma_size_mismatched_overlap_resolves_unknown() {
     // unattributed bounce evidence, not proof of direct.
     let input = op_input(
         vec![op(9, DM_OP_MAP, 8192, 100, 150, 0, 0)],
-        vec![attempt("op-x", 4096, 105, 145)],
+        vec![attempt("op-x", 4096, 105)],
     );
     let out = resolve_dma_operations(&input);
     assert_eq!(out.operations.len(), 1);
@@ -632,286 +647,59 @@ fn dma_size_mismatched_overlap_resolves_unknown() {
 }
 
 #[test]
-fn dma_join_asymmetric_overlap_stays_unlinked() {
-    // A overlaps X and Y while B overlaps only Y: a
-    // reverse-degree filter must not discard Y and link
-    // A-X. The bidirectional singleton runs over the
-    // FULL eligible relation (A has two candidates, Y
-    // has two completions), so nothing links and both
-    // stay unknown.
-    let completions = vec![
-        op(9, DM_OP_MAP, 4096, 100, 150, 0, 0),
-        op(10, DM_OP_MAP, 4096, 135, 160, 0, 1),
-    ];
-    let attempts = vec![
-        attempt("op-x", 4096, 105, 120),
-        attempt("op-y", 4096, 130, 145),
-    ];
-    assert_eq!(
-        link_attempts(&completions, &attempts),
-        vec![None, None],
-        "asymmetric overlap links nothing"
-    );
-    let out = resolve_dma_operations(&op_input(completions, attempts));
-    assert_eq!(out.operations.len(), 2);
-    for (operation, fact) in out.operations.iter().zip(&out.facts) {
-        assert_eq!(path(fact), DM_PATH_UNKNOWN);
-        assert_eq!(operation.attempt, None);
-    }
-}
-
-#[test]
-fn dma_sparse_join_keeps_all_separated_bounces() {
-    // 1,100 disjoint equal-size windows, each with a unique, strictly
-    // interior attempt. Unrelated time ranges must not consume the budget.
-    let mut completions = Vec::new();
-    let mut attempts = Vec::new();
-    for i in 0..1100u64 {
-        let at = 100 + i * 10;
-        completions.push(op(1000 + i, DM_OP_MAP, 4096, at, at + 5, 0, i));
-        attempts.push(attempt(&format!("op-t{i}"), 4096, at + 1, at + 4));
-    }
-    let join = memveil::capture::dma_ledger::link_attempts_bounded(&completions, &attempts, 2200);
-    assert!(
-        !join.truncated,
-        "one forward and reverse visit per pair suffices"
-    );
-    let short = memveil::capture::dma_ledger::link_attempts_bounded(&completions, &attempts, 2199);
-    assert!(short.truncated);
-    assert!(short.links.iter().all(Option::is_none));
-    let mut input = op_input(completions, attempts);
-    input.window_start_ns = 50;
-    input.window_end_ns = 100_000;
-    let out = resolve_dma_operations(&input);
-    assert!(
-        !out.join_truncated,
-        "non-overlapping intervals spend no pair budget"
-    );
-    assert_eq!(out.operations.len(), 1100);
-    for (i, operation) in out.operations.iter().enumerate() {
-        assert_eq!(path(&out.facts[i]), DM_PATH_BOUNCED);
-        assert_eq!(
-            operation.attempt.as_deref(),
-            Some(format!("op-t{i}").as_str())
-        );
-    }
-}
-
-#[test]
-fn unknown_size_never_joins_and_is_never_zero() {
+fn an_unknown_size_is_never_zero() {
     let unknown = OpCompletion {
         size_bytes: Err("scatter-list-too-long"),
+        list: true,
         ..op(9, DM_OP_MAP, 0, 100, 150, 0, 0)
     };
-    // The attempt lies in the window of the unknown one alone: no size
-    // agrees, so nothing links, and the overlap still stops "direct".
-    let alone = op_input(vec![unknown.clone()], vec![attempt("op-a", 4096, 105, 145)]);
-    let out = resolve_dma_operations(&alone);
-    assert_eq!(out.operations[0].attempt, None);
-    assert_eq!(path(&out.facts[0]), DM_PATH_UNKNOWN);
+    let out = resolve_dma_operations(&op_input(vec![unknown], Vec::new()));
+    assert_eq!(path(&out.facts[0]), DM_PATH_DIRECT);
     assert_eq!(out.facts[0].length_bytes, None);
     assert_eq!(out.facts[0].length_bytes_reason, "scatter-list-too-long");
     out.facts[0].validate().expect("an unknown size validates");
-    // An attempt of zero bytes is no match either.
-    assert_eq!(
-        link_attempts(
-            std::slice::from_ref(&unknown),
-            &[attempt("op-z", 0, 105, 145)]
-        ),
-        vec![None]
-    );
-    // The unknown one may be the bounced one, so the known one of the
-    // same size does not take the attempt.
-    let known = op(10, DM_OP_MAP, 4096, 100, 150, 0, 1);
-    assert_eq!(
-        link_attempts(
-            &[known.clone(), unknown],
-            &[attempt("op-a", 4096, 105, 145)]
-        ),
-        vec![None, None]
-    );
-    assert_eq!(
-        link_attempts(&[known], &[attempt("op-a", 4096, 105, 145)]),
-        vec![Some(0)]
-    );
 }
 
 #[test]
-fn dma_index_agrees_with_materialized_overlap_relation() {
-    use memveil::capture::dma_ledger::link_attempts_bounded;
-
-    // Deterministic shapes include tied stamps, point intervals, mixed sizes,
-    // nested intervals and input in arbitrary order. A small full-matrix
-    // oracle uses original ordinals and computes both degrees independently.
-    let mut random = 17u64;
-    let mut draw = |bound| {
-        random = random.wrapping_mul(6364136223846793005).wrapping_add(1);
-        (random >> 33) % bound
+fn a_release_names_its_mapping_only_when_that_is_recorded() {
+    let map = |token, ordinal| op(token, DM_OP_MAP, 4096, 100, 150, 0, ordinal);
+    let unmap = |token, ordinal| op(token, DM_OP_UNMAP, 4096, 200, 200, 0, ordinal);
+    let tokens = |input: &OpInput| {
+        let out = resolve_dma_operations(input);
+        let releases = out.operations.iter().zip(&out.facts);
+        let releases = releases.filter(|(operation, _)| operation.kind == DM_OP_UNMAP);
+        let tokens = releases.map(|(operation, fact)| {
+            assert_eq!(fact.direction, "unmap-to-device-unknown");
+            assert_eq!(operation.attempt, None);
+            operation.mapping_token
+        });
+        tokens.collect::<Vec<_>>()
     };
-    for _ in 0..256 {
-        let completions: Vec<_> = (0..draw(9))
-            .map(|ordinal| {
-                let begin = 100 + draw(11);
-                op(
-                    5 + ordinal,
-                    DM_OP_MAP,
-                    4096 * (1 + draw(2)),
-                    begin,
-                    begin + draw(12),
-                    0,
-                    ordinal,
-                )
-            })
-            .collect();
-        let attempts: Vec<_> = (0..draw(9))
-            .map(|ordinal| {
-                let begin = 100 + draw(11);
-                attempt(
-                    &format!("a-{ordinal}"),
-                    4096 * (1 + draw(2)),
-                    begin,
-                    begin + draw(12),
-                )
-            })
-            .collect();
-        let mut forward = vec![vec![]; completions.len()];
-        let mut reverse = vec![0; attempts.len()];
-        let mut overlaps = vec![false; completions.len()];
-        for (i, completion) in completions.iter().enumerate() {
-            for (j, attempt) in attempts.iter().enumerate() {
-                if attempt.entry_ns >= completion.exit_ns || completion.entry_ns >= attempt.exit_ns
-                {
-                    continue;
-                }
-                overlaps[i] = true;
-                if completion.size_bytes == Ok(attempt.requested_bytes) {
-                    forward[i].push(j);
-                    reverse[j] += 1;
-                }
-            }
-        }
-        let links = forward
-            .iter()
-            .map(|row| match row.as_slice() {
-                [j] if reverse[*j] == 1 => Some(*j),
-                _ => None,
-            })
-            .collect::<Vec<_>>();
-        let indexed = link_attempts_bounded(&completions, &attempts, 1000);
-        assert!(!indexed.truncated);
-        assert_eq!(indexed.any_overlap, overlaps);
-        assert_eq!(indexed.links, links);
-    }
-}
-
-#[test]
-fn dma_join_truncation_forces_unknown() {
-    // Every one of 1,100 operations overlaps every attempt,
-    // but no sizes match. The real candidate work exceeds
-    // the budget: every operation remains unknown.
-    let mut completions = Vec::new();
-    let mut attempts = Vec::new();
-    for i in 0..1100u64 {
-        completions.push(op(1000 + i, DM_OP_MAP, 4096, 100, 4_000, 0, i));
-        attempts.push(attempt(&format!("op-t{i}"), 2048, 1000 + i, 1001 + i));
-    }
-    let mut input = op_input(completions, attempts);
-    input.window_start_ns = 50;
-    input.window_end_ns = 100_000;
-    let out = resolve_dma_operations(&input);
-    assert_eq!(out.operations.len(), 1100);
-    assert!(out.join_truncated, "the budget exhaustion flags");
-    for (operation, fact) in out.operations.iter().zip(&out.facts) {
-        assert_eq!(path(fact), DM_PATH_UNKNOWN);
-        assert_eq!(operation.attempt, None);
-    }
-    // Join exhaustion degrades fact quality like
-    // transport loss: the relation
-    // is unproven, so detail and identity read
-    // partial on every fact.
-    assert_eq!(out.facts.len(), 1100);
-    for fact in &out.facts {
-        assert_eq!(fact.quality[0].status, "partial");
-        assert_eq!(fact.quality[2].status, "partial");
-    }
-    // Small inputs never truncate: the exact join still
-    // links a clean singleton through the bounded path.
-    assert!(!resolve_dma_operations(&op_input(vec![], vec![])).join_truncated);
-}
-
-#[test]
-fn dma_ambiguous_outer_stays_unlinked() {
-    // Concurrent identical ops (non-singleton candidate
-    // set) stay unlinked with wire-derived status:
-    // ambiguous joins fail, exactly like B4.
-    let input = op_input(
-        vec![op(9, DM_OP_MAP, 4096, 100, 150, 0, 0)],
+    // The second one is not known to the probe, the third belongs to a map
+    // before the recording, the last is a repeat.
+    let mut input = op_input(
         vec![
-            attempt("op-a", 4096, 105, 145),
-            attempt("op-b", 4096, 110, 140),
-        ],
-    );
-    let out = resolve_dma_operations(&input);
-    assert_eq!(out.operations.len(), 1);
-    assert_eq!(path(&out.facts[0]), DM_PATH_UNKNOWN);
-    assert_eq!(out.operations[0].attempt, None);
-    assert_eq!(out.facts[0].direction, "map-to-device-unknown");
-}
-
-#[test]
-fn dma_release_never_inherits_mapping() {
-    // Releases carry no opaque mapping identity on the
-    // wire, so even a same-shape release stays
-    // unlinked-unknown: it never inherits (or consumes)
-    // an observed mapping. A second same-shape release
-    // (the unrelated pre-existing mapping's unmap) is
-    // equally unlinked — no pairing, no consumption.
-    let input = op_input(
-        vec![
-            op(9, DM_OP_MAP, 4096, 100, 150, 0, 0),
-            OpCompletion {
-                token: 0,
-                kind: DM_OP_UNMAP,
-                entry_ns: 200,
-                exit_ns: 210,
-                ordinal: 1,
-                ..op(9, DM_OP_MAP, 4096, 100, 150, 0, 0)
-            },
-            OpCompletion {
-                token: 0,
-                kind: DM_OP_UNMAP,
-                entry_ns: 220,
-                exit_ns: 230,
-                ordinal: 2,
-                ..op(9, DM_OP_MAP, 4096, 100, 150, 0, 0)
-            },
+            map(9, 0),
+            map(10, 1),
+            unmap(10, 2),
+            unmap(0, 3),
+            unmap(8, 4),
+            unmap(9, 5),
+            unmap(9, 6),
         ],
         Vec::new(),
     );
-    let out = resolve_dma_operations(&input);
-    assert_eq!(out.operations.len(), 3);
-    for release in &out.operations[1..] {
-        assert_eq!(release.mapping_token, None);
-        assert_ne!(
-            release.operation_id, out.operations[0].operation_id,
-            "a release never joins a mapping's operation"
-        );
-    }
-    assert_eq!(out.facts[1].direction, "unmap-to-device-unknown");
-    assert_eq!(out.facts[2].direction, "unmap-to-device-unknown");
-    // A dangling release (no live mapping) stays
-    // unlinked-unknown, never erasure or reprivatization.
-    let input = op_input(
-        vec![OpCompletion {
-            token: 0,
-            kind: DM_OP_UNMAP,
-            ..op(0, DM_OP_MAP, 4096, 200, 210, 0, 0)
-        }],
-        Vec::new(),
+    assert_eq!(tokens(&input), [Some(10), None, None, Some(9), None]);
+    // The map of a release may be the record that is missing.
+    input.transport_loss = true;
+    assert_eq!(tokens(&input), [None; 5]);
+    // A failed map has nothing to give back.
+    let mut failed = map(9, 0);
+    failed.result = -1;
+    assert_eq!(
+        tokens(&op_input(vec![failed, unmap(9, 1)], Vec::new())),
+        [None]
     );
-    let out = resolve_dma_operations(&input);
-    assert_eq!(out.operations.len(), 1);
-    assert_eq!(path(&out.facts[0]), DM_PATH_UNKNOWN);
 }
 
 #[test]
@@ -930,53 +718,30 @@ fn dma_transport_loss_voids_direct() {
 }
 
 #[test]
-fn dma_lossy_singleton_never_mints_bounced() {
-    // Two same-size overlapping maps race one bounce
-    // window, but the dma stream loses the completion
-    // that actually bounced — the surviving attempt
-    // looks like a singleton against the other map.
-    // The candidate relation is incomplete, so the
-    // survivor resolves unknown with its own id and
-    // the wire outcome: a singleton mints a positive
-    // association only over a settled stream and a
-    // complete relation, never from the link alone.
-    // An unsettled attempt stream refuses the
-    // singleton the same way.
+fn a_seen_bounce_counts_also_when_records_are_missing() {
+    // The bounce is in the call's own thread, so no lost record can own it.
+    // Without one, the lost record may have been it.
+    let good = op_input(vec![op(9, DM_OP_MAP, 4096, 100, 150, 0, 0)], Vec::new());
     for lossy in [
         OpInput {
             transport_loss: true,
-            ..op_input(
-                vec![op(9, DM_OP_MAP, 4096, 100, 150, 0, 0)],
-                vec![attempt("op-survivor", 4096, 105, 145)],
-            )
+            ..good.clone()
         },
         OpInput {
             attempt_coverage: false,
-            ..op_input(
-                vec![op(9, DM_OP_MAP, 4096, 100, 150, 0, 0)],
-                vec![attempt("op-survivor", 4096, 105, 145)],
-            )
+            ..good
         },
     ] {
         let out = resolve_dma_operations(&lossy);
-        assert_eq!(out.operations.len(), 1);
-        let operation = &out.operations[0];
         assert_eq!(path(&out.facts[0]), DM_PATH_UNKNOWN);
-        assert_eq!(operation.operation_id, "op-dm-0");
-        assert_eq!(operation.attempt, None);
-        assert_eq!(out.facts.len(), 1);
-        assert_eq!(out.facts[0].direction, "map-to-device-unknown");
-        assert_eq!(out.facts[0].peer_class, "none-observed");
+        assert_eq!(out.operations[0].operation_id, "op-dm-0");
+        let out = resolve_dma_operations(&OpInput {
+            attempts: vec![attempt("op-seen", 4096, 105)],
+            ..lossy
+        });
+        assert_eq!(path(&out.facts[0]), DM_PATH_BOUNCED);
+        assert_eq!(out.operations[0].operation_id, "op-seen");
     }
-    // The settled twin keeps the positive control: a
-    // singleton over a settled stream and a complete
-    // relation still links bounced (the W2 shape).
-    let out = resolve_dma_operations(&op_input(
-        vec![op(9, DM_OP_MAP, 4096, 100, 150, 0, 0)],
-        vec![attempt("op-survivor", 4096, 105, 145)],
-    ));
-    assert_eq!(path(&out.facts[0]), DM_PATH_BOUNCED);
-    assert_eq!(out.operations[0].operation_id, "op-survivor");
 }
 
 #[test]

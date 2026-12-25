@@ -147,7 +147,7 @@ impl KernelSource for IdleKernel {
 
 /// One scripted attempt batch: the wire layout mirrors
 /// the collector's attempt payload (magic, version,
-/// flags, seq, ktime, size, name), padded to 98 bytes.
+/// flags, seq, ktime, size, name), padded to 102 bytes.
 fn attempt_batch(seq: u64, ktime: u64, size: u64, name: &str) -> Vec<u8> {
     let mut out = Vec::new();
     out.extend_from_slice(&0x3741564Du32.to_le_bytes());
@@ -158,7 +158,7 @@ fn attempt_batch(seq: u64, ktime: u64, size: u64, name: &str) -> Vec<u8> {
     out.extend_from_slice(&size.to_le_bytes());
     out.extend_from_slice(&(name.len() as u16).to_le_bytes());
     out.extend_from_slice(name.as_bytes());
-    while out.len() < 98 {
+    while out.len() < 102 {
         out.push(0);
     }
     out

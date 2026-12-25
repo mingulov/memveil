@@ -62,8 +62,8 @@ use memveil_ebpf_common::{
     MV_LC_FLAG_SKIP_SYNC, MV_LC_KIND_MAP, MV_LC_LEN, MV_LC_MAGIC, MV_LC_OFF_DIR, MV_LC_OFF_FLAGS,
     MV_LC_OFF_GEN, MV_LC_OFF_KIND, MV_LC_OFF_KTIME, MV_LC_OFF_MAGIC, MV_LC_OFF_SEQ, MV_LC_OFF_SIZE,
     MV_LC_OFF_VERSION, MV_LC_VERSION, MV_MAGIC, MV_OFF_FLAGS, MV_OFF_KTIME, MV_OFF_MAGIC,
-    MV_OFF_NAME, MV_OFF_NAME_LEN, MV_OFF_SEQ, MV_OFF_SIZE, MV_OFF_VERSION, MV_PAYLOAD_LEN,
-    MV_VERSION,
+    MV_OFF_NAME, MV_OFF_NAME_LEN, MV_OFF_SEQ, MV_OFF_SIZE, MV_OFF_THREAD, MV_OFF_VERSION,
+    MV_PAYLOAD_LEN, MV_VERSION,
 };
 
 // Retired bridge ABI op vocabulary, kept for diagnostics.
@@ -831,6 +831,7 @@ fn encode_attempt_frame(a: &memveil_ebpf_common::Attempt) -> Vec<u8> {
     put_u64(&mut out, MV_OFF_SIZE, a.size);
     put_u16(&mut out, MV_OFF_NAME_LEN, a.name_len);
     out[MV_OFF_NAME..MV_OFF_NAME + 64].copy_from_slice(&a.name);
+    put_u32(&mut out, MV_OFF_THREAD, a.thread);
     out
 }
 

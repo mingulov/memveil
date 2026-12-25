@@ -2448,10 +2448,7 @@ impl Collector {
 
     /// Resolve the retained dma capture over the
     /// observation window: queue lines plus outer
-    /// operations with the tapped attempts joined. A
-    /// truncated join leaves the candidate relation
-    /// unproven, so it marks transport loss beside the
-    /// unknown paths.
+    /// operations with the tapped attempts joined.
     fn resolve_dma(&mut self) {
         if self.dma_queues_resolved.is_some() {
             return;
@@ -2459,11 +2456,7 @@ impl Collector {
         self.dma_data.order_ops();
         let (queues, ops) = self.dma_resolve_inputs();
         self.dma_queues_resolved = Some(resolve_dma_queues(&queues));
-        let resolved = resolve_dma_operations(&ops);
-        if resolved.join_truncated {
-            self.dma_data.transport_loss = true;
-        }
-        self.dma_ops_resolved = Some(resolved);
+        self.dma_ops_resolved = Some(resolve_dma_operations(&ops));
     }
 
     /// True when the tapped attempt stream settled
@@ -2596,12 +2589,13 @@ impl Collector {
     /// encode all, append all, or abort atomically with
     /// the seq, stream, and ts marks rolled back.
     fn emit_dma_facts<W: WriterSource>(&mut self, writer: &mut W) {
-        let mut facts: Vec<crate::model::exposure::ExposureFact> = Vec::new();
+        let mut facts: Vec<(crate::model::exposure::ExposureFact, &str)> = Vec::new();
         if let Some(ops) = self.dma_ops_resolved.as_ref() {
-            facts.extend(ops.facts.iter().cloned());
+            let hooks = ops.operations.iter().map(|operation| operation.hook);
+            facts.extend(ops.facts.iter().cloned().zip(hooks));
         }
         if let Some(queues) = self.dma_queues_resolved.as_ref() {
-            facts.extend(queues.facts.iter().cloned());
+            facts.extend(queues.facts.iter().cloned().map(|fact| (fact, "dma:paths")));
         }
         if facts.is_empty() {
             return;
@@ -2620,11 +2614,11 @@ impl Collector {
         // Fact lines order by observation exit inside the
         // window; the persisted-ts maximum tracks the
         // group's latest end.
-        facts.sort_by_key(|fact| fact.observed_end);
-        let group_end = facts.last().map(|fact| fact.observed_end).unwrap_or(0);
-        for fact in &facts {
+        facts.sort_by_key(|(fact, _)| fact.observed_end);
+        let group_end = facts.last().map_or(0, |(fact, _)| fact.observed_end);
+        for (fact, hook) in &facts {
             let ts = fact.observed_end.max(1);
-            match self.fact_event(fact, ts, "dma-paths:operations", "fentry_fexit") {
+            match self.fact_event(fact, ts, hook, "fentry_fexit") {
                 Ok(line) => lines.push(line),
                 Err(_) => {
                     failed = true;
@@ -2745,20 +2739,12 @@ impl Collector {
                     break;
                 }
             };
-            let sg = operation.nents > 0;
             let event = match operation.kind {
                 super::dma_ledger::DM_OP_MAP => {
                     let mut ev = Event::default();
                     self.fill_source_hook(&mut ev);
                     ev.kind = "map_result".to_string();
-                    ev.source_hook = if sg {
-                        "fexit:dma_map_sg_attrs"
-                    } else if completion.direct {
-                        "fexit:dma_map_phys"
-                    } else {
-                        "fexit:dma_map_page_attrs"
-                    }
-                    .to_string();
+                    ev.source_hook = operation.hook.to_string();
                     // The strict event reader rejects an
                     // empty backend: tracing names the
                     // fentry/fexit mechanism, like the
@@ -2809,14 +2795,7 @@ impl Collector {
                     let mut ev = Event::default();
                     self.fill_source_hook(&mut ev);
                     ev.kind = "unmap".to_string();
-                    ev.source_hook = if sg {
-                        "fentry:dma_unmap_sg_attrs"
-                    } else if completion.direct {
-                        "fentry:dma_unmap_phys"
-                    } else {
-                        "fentry:dma_unmap_page_attrs"
-                    }
-                    .to_string();
+                    ev.source_hook = operation.hook.to_string();
                     ev.source_backend = "tracing".to_string();
                     ev.ts_ns = completion.exit_ns.max(1);
                     match operation.mapping_token {
@@ -4038,11 +4017,8 @@ impl Collector {
     /// arrival order: any later live event naming the op
     /// pairs immediately, and the close path resolves
     /// against already-open pending ops instead of
-    /// reconstructing them after copy processing. The tap
-    /// transcribes the instantaneous attempt as the
-    /// tick-wide window [ts, ts+1): the same-tick entry
-    /// edge links, while point completions (unmaps)
-    /// still never overlap. Registry-only: the persisted
+    /// reconstructing them after copy processing.
+    /// Registry-only: the persisted
     /// attempt line already went out, so nothing here
     /// double-persists. The hook mirrors the pin shape
     /// (any admitted dma hook opens; the attempt arm
@@ -4055,8 +4031,8 @@ impl Collector {
             DmaBounceAttempt {
                 operation_id: normalized.operation_id.clone(),
                 requested_bytes: normalized.requested_bytes,
-                entry_ns: normalized.ts_ns,
-                exit_ns: normalized.ts_ns.saturating_add(1),
+                at_ns: normalized.ts_ns,
+                thread: normalized.thread,
             },
             &normalized.device_id,
         );
@@ -7852,13 +7828,6 @@ impl Collector {
                         Self::provenance(&mut out, "dma-paths", &text);
                     }
                 }
-                // A truncated join names its cause beside
-                // the loss it folds into: the candidate
-                // relation is unproven, so every unlinked
-                // completion resolved unknown.
-                if ops.join_truncated {
-                    Self::provenance(&mut out, "dma-paths", "join_truncated");
-                }
                 // Probe-quarantined exits (mismatched exits
                 // refused at the bound) persist as one bounded
                 // item from the final counter snapshot: they
@@ -9036,7 +9005,7 @@ pub(crate) mod script {
         v.to_le_bytes()
     }
 
-    /// One 98-byte attempt payload.
+    /// One attempt payload, of thread 0.
     pub(crate) fn attempt_payload(seq: u64, ktime: u64, size: u64, name: &str) -> Vec<u8> {
         let mut out = Vec::new();
         out.extend_from_slice(&le32(0x3741564D));
@@ -9049,7 +9018,7 @@ pub(crate) mod script {
         let nlen = raw.len().min(63);
         out.extend_from_slice(&le16(nlen as u64));
         out.extend_from_slice(&raw[..nlen]);
-        out.resize(out.len() + (64 - nlen), 0);
+        out.resize(crate::capture::normalize::PAYLOAD_LEN, 0);
         out
     }
 
@@ -9961,6 +9930,7 @@ mod tests {
             forced: true,
             operation_id: "op9".to_string(),
             ts_ns: 100,
+            thread: 7,
         });
         let mut ev = Event {
             kind: "copy".to_string(),
@@ -18984,6 +18954,8 @@ mod tests {
             dir: 1,
             nents: 0,
             direct: false,
+            list: false,
+            thread: 7,
             entry_ns: 200,
             exit_ns: 300,
             result: 0,
@@ -19612,6 +19584,7 @@ mod tests {
             queue_index: 0,
             num_or_nents: 0,
             result: 0,
+            thread: 0,
         };
         let inner = FixtureDma::new(vec![record], vec![0u64; DMA_NATIVE_COUNTERS]);
         let mut dma = CountingDma {

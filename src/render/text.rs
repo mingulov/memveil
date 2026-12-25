@@ -729,7 +729,6 @@ fn ordinary_observation_lines(rep: &Report) -> Vec<String> {
         let label = "DMA paths";
         let mut operations = 0;
         let mut outcomes = [0; 3];
-        let mut paths = [0; 3];
         let mut releases = 0;
         let mut use_windows = 0;
         let mut calls = Some(0u64);
@@ -747,11 +746,6 @@ fn ordinary_observation_lines(rep: &Report) -> Vec<String> {
                         Some(0) => 0,
                         Some(_) => 1,
                         None => 2,
-                    }] += 1;
-                    paths[match direction.rsplit_once('-').map(|(_, path)| path) {
-                        Some("bounced") => 0,
-                        Some("direct") => 1,
-                        _ => 2,
                     }] += 1;
                 }
                 ("dma-operation", direction)
@@ -779,12 +773,17 @@ fn ordinary_observation_lines(rep: &Report) -> Vec<String> {
             lines.push(format!("{label}: no outer results retained"));
         } else {
             lines.push(format!(
-                "{label}: {low}{} ({} successful, {} failed, {} unknown), {}; SWIOTLB association: {}, {} no matched bounce with coverage, {} unknown (not a physical DMA path)",
+                "{label}: {low}{} ({} successful, {} failed, {} unknown), {}",
                 count(operations, "retained map/alloc result"),
-                outcomes[0], outcomes[1], outcomes[2],
+                outcomes[0],
+                outcomes[1],
+                outcomes[2],
                 count(releases, "unmap/free observation"),
-                count(paths[0], "linked bounce"), paths[1], paths[2],
             ));
+        }
+        let bounced = rep.dma_calls.text();
+        if !bounced.is_empty() {
+            lines.push(format!("Recorded DMA calls that bounced: {bounced}"));
         }
         // The numbers of a made example can contradict each other.
         if let Some(all) = rep.dma_results.filter(|all| *all >= operations) {
@@ -1357,9 +1356,26 @@ mod tests {
             }
         }
         let dma = "dma-paths";
+        let mut dma_calls = crate::model::report::DmaCalls::default();
+        assert_eq!(dma_calls.text(), "");
+        for (function, path) in [
+            ("map_sg_attrs", "unknown"),
+            ("map_sg_attrs", "bounced"),
+            ("map_page_attrs", "direct"),
+            ("map_page_attrs", "bounced"),
+            ("alloc_attrs", "direct"),
+        ] {
+            dma_calls.add(
+                &format!("fexit:dma_{function}"),
+                &format!("map-none-{path}"),
+            );
+            let known = path != "unknown";
+            assert_eq!(dma_calls.text().starts_with("not known"), !known);
+        }
         let rep = Report {
             has_exposure: true,
             exposure_facts_withheld: 1,
+            dma_calls,
             exposure_facts: vec![
                 fact(dma, "dma-operation", "map-to-device-bounced"),
                 fact(dma, "dma-operation", "alloc-none-direct"),
@@ -1402,7 +1418,9 @@ mod tests {
                 ),
                 "{out}"
             );
-            assert!(out.contains("1 linked bounce, 1 no matched bounce with coverage, 1 unknown"));
+            assert!(out.contains(
+                "Recorded DMA calls that bounced: dma_map_page_attrs 1 of 2, dma_map_sg_attrs at least 1 of 2"
+            ));
             assert!(out.contains(
                 "virtio queues: 2 retained generations, 1 use window, 17 observed use-hook calls"
             ));

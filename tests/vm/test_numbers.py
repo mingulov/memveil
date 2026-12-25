@@ -379,6 +379,11 @@ QUEUE_CALLS = [
 ]
 
 
+def _mapped(way):
+    return _event("exposure_fact", "fexit:dma_map_page_attrs",
+                  kind="dma-operation", direction="map-to-device-" + way)
+
+
 def _lines(events):
     return "".join(json.dumps(event) + "\n" for event in events)
 
@@ -486,10 +491,15 @@ def run(tmp_path):
             *(_row(name, None) for name in nc.WITHHELD)]}),
         "queues.log.exit": "0\n",
         "queues.json": json.dumps({"devices": {"net": 9, "block": 8},
-                                   "calls": QUEUE_CALLS}),
-        "queues-events.ndjson": _lines(
-            {"data": {"kind": "queue-use-window", "length_bytes": str(n)}}
-            for n in (85, 204, 77, 2000, 3)),
+                                   "calls": QUEUE_CALLS,
+                                   "dma": [2, 2, 1]}),
+        "queues-events.ndjson": _lines([
+            *({"data": {"kind": "queue-use-window", "length_bytes": str(n)}}
+              for n in (85, 204, 77, 2000, 3)),
+            *[_mapped("bounced"), _event("map_result")] * 2,
+            _event("unmap", wire_identity="known"),
+            _event("unmap", wire_identity="miss")]),
+        "queues-report.txt": "that bounced: dma_map_page_attrs 2 of 2\n",
         "cycles.json": _cycles(),
         "full-disk.json.exit": "0\n",
         **_ended("stopped"), **_ended("killed"), **_refused(),
@@ -862,6 +872,36 @@ def test_a_wrong_number_of_queue_uses_fails(run, name, queue, more, kind):
     row[3] = more
     (run / "queues.json").write_text(json.dumps(facts))
     assert "uses of one of " + kind in _one(run).channel
+
+
+@pytest.mark.parametrize("name, right, wrong", [
+    ("queues-events.ndjson", "-bounced", "-unknown"),
+    ("queues-report.txt", "2 of 2", "1 of 2"),
+    ("queues-events.ndjson", "miss", "known"),
+    ("queues.json", "[2, 2, 1]", "[2, 3, 1]"),
+])
+def test_a_call_that_is_not_said_to_bounce_fails(run, name, right, wrong):
+    text = (run / name).read_text()
+    (run / name).write_text(text.replace(right, wrong, 1))
+    pairs = "pairs of them" if name == "queues.json" or right == "miss" else ""
+    assert (pairs or "calls that bounced") in _one(run).channel
+
+
+def test_a_kernel_without_dma_events_has_no_pairs(run):
+    text = (run / "queues.json").read_text()
+    (run / "queues.json").write_text(text.replace("[2, 2, 1]", "null"))
+    assert nc.check(run) == []
+
+
+def test_pairs_of_dma_events():
+    import numbers_guest as ng
+    line = "  dd-7 [001] ..... 1.5: dma_%s: 0000:00:03.0 dir=TO_DEVICE dma_addr=%s size=8"
+    text = "\n".join(line % row for row in [
+        ("map_phys", "a1"), ("map_phys", "a2"), ("unmap_phys", "a1"),
+        # Made before, and the same memory mapped twice.
+        ("unmap_phys", "a3"), ("map_page", "a4"), ("map_page", "a4"),
+        ("unmap_page", "a4")])
+    assert ng.dma_pairs(text) == [4, 3, 1]
 
 
 def test_devices_that_did_nothing_are_no_test(run):

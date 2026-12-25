@@ -66,14 +66,15 @@ def ctx_moved(loc_off, size_off, force_off, fixed_end, dev_off,
 
 
 def payload(magic=MAGIC, version=1, flags=0, seq=7, ktime=123456789,
-            size=98, name=b"0000:00:02.0"):
-    """98-byte product payload; name must exclude its NUL."""
+            size=98, name=b"0000:00:02.0", thread=7):
+    """102-byte product payload; name must exclude its NUL."""
     if len(name) > 63:
         raise ValueError("name too long for a valid payload")
     body = struct.pack("<IHHQQQH", magic, version, flags, seq,
                        ktime, size, len(name))
-    raw = body + name + b"\0" * (64 - len(name))
-    assert len(raw) == 98, len(raw)
+    raw = (body + name + b"\0" * (64 - len(name))
+           + struct.pack("<I", thread))
+    assert len(raw) == 102, len(raw)
     return raw
 
 
@@ -152,7 +153,7 @@ def build_vectors():
             "OK", size=U64MAX, force=1, seq=U64MAX, ktime=U64MAX,
             namelen=63, name=hexed(name63))
     # 19-20: bad lengths.
-    pay_vec(payload()[:97], "PAY_SHORT")
+    pay_vec(payload()[:101], "PAY_SHORT")
     pay_vec(payload() + b"\0", "PAY_LONG")
     # 21-23: bad header fields.
     pay_vec(payload(magic=0x0), "PAY_MAGIC")

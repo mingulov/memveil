@@ -1,7 +1,7 @@
 //! SPDX-License-Identifier: GPL-2.0-or-later
 //! MemVeil eBPF/host shared wire record types and decoders.
 //!
-//! Record sizes: attempt 98 B,
+//! Record sizes: attempt 102 B,
 //! lifecycle 44 B, copy 56 B, offsets table 24 B.
 
 #![cfg_attr(not(feature = "user"), no_std)]
@@ -9,9 +9,9 @@
 #[cfg(test)]
 extern crate std;
 
-/* Attempt wire format: 98 bytes, little-endian, packed. */
+/* Attempt wire format: 102 bytes, little-endian, packed. */
 /// Attempt payload length in bytes.
-pub const MV_PAYLOAD_LEN: usize = 98;
+pub const MV_PAYLOAD_LEN: usize = 102;
 /// Attempt magic (`"MVA7"`).
 pub const MV_MAGIC: u32 = 0x3741_564D;
 /// Attempt version.
@@ -29,6 +29,8 @@ pub const MV_OFF_KTIME: usize = 16;
 pub const MV_OFF_SIZE: usize = 24;
 pub const MV_OFF_NAME_LEN: usize = 32;
 pub const MV_OFF_NAME: usize = 34;
+/// The thread, see `mv_thread` of the probes.
+pub const MV_OFF_THREAD: usize = 98;
 
 /// Tracepoint context bounds (`swiotlb_bounced`).
 pub const MV_CTX_READ_CAP: usize = 512;
@@ -151,7 +153,7 @@ pub const MV_INVALID_PHYS: u64 = 0xFFFF_FFFF_FFFF_FFFF;
 // exist only as layout pins (plus `OffsetsTable` as the map
 // value type) and accessors would be dead surface. Direct
 // field borrows are rejected by the compiler (E0793).
-/// Wire attempt record: exactly 98 bytes, packed. Fields are
+/// Wire attempt record: exactly 102 bytes, packed. Fields are
 /// unaligned; read them with `addr_of!` plus `read_unaligned`.
 #[repr(C, packed)]
 pub struct AttemptRecord {
@@ -171,6 +173,8 @@ pub struct AttemptRecord {
     pub name_len: u16,
     /// NUL-terminated device name with zero padding.
     pub name: [u8; 64],
+    /// The thread, see `mv_thread` of the probes.
+    pub thread: u32,
 }
 
 impl AttemptRecord {
@@ -282,6 +286,8 @@ pub struct Attempt {
     pub force: bool,
     /// Device name with zero padding.
     pub name: [u8; 64],
+    /// The thread, see `mv_thread` of the probes.
+    pub thread: u32,
 }
 
 /// Decoded lifecycle fields (host struct, not wire layout).
@@ -579,7 +585,7 @@ fn read_le64(buf: &[u8], off: usize) -> u64 {
     ])
 }
 
-/// Decode and strictly validate one 98-byte attempt payload.
+/// Decode and strictly validate one 102-byte attempt payload.
 pub fn decode_attempt(buf: &[u8]) -> Result<Attempt, DecodeError> {
     if buf.len() < MV_PAYLOAD_LEN {
         return Err(DecodeError::Short);
@@ -623,6 +629,7 @@ pub fn decode_attempt(buf: &[u8]) -> Result<Attempt, DecodeError> {
         name_len: name_len_raw,
         force: flags & MV_FLAG_FORCE != 0,
         name,
+        thread: read_le32(buf, MV_OFF_THREAD),
     })
 }
 
@@ -2037,6 +2044,8 @@ pub const MV_DMA_FLAG_DIRECT: u16 = 1 << 2;
 pub const MV_DMA_SIZE_SHIFT: u16 = 3;
 /// Mask of the two bits above. Every other flags bit rejects.
 pub const MV_DMA_FLAG_SIZE: u16 = 3 << MV_DMA_SIZE_SHIFT;
+/// DMA flags bit: a scatter list. Map and unmap kinds only.
+pub const MV_DMA_FLAG_LIST: u16 = 1 << 5;
 /// Every entry of the scatter list was read: the size is exact.
 pub const MV_SG_WHOLE: u16 = 0;
 /// The scatter list takes more steps than [`MV_SG_STEPS`].
@@ -2066,7 +2075,8 @@ pub const MV_DMA_OFF_VDEV: usize = 52;
 pub const MV_DMA_OFF_QUEUE: usize = 56;
 pub const MV_DMA_OFF_NUM: usize = 58;
 pub const MV_DMA_OFF_RESULT: usize = 60;
-pub const MV_DMA_OFF_RESERVED0: usize = 64;
+/// The thread, see `mv_thread` of the probes; 0 on queue kinds.
+pub const MV_DMA_OFF_THREAD: usize = 64;
 pub const MV_DMA_OFF_RESERVED1: usize = 68;
 pub const MV_DMA_OFF_RESERVED2: usize = 70;
 /// Ceiling for a usable member byte offset: the probe
@@ -2169,7 +2179,7 @@ pub struct DmaRecord {
     pub entry_ns: u64,
     /// Exit kernel timestamp.
     pub exit_ns: u64,
-    /// Queue/op token (0 on op-unmap/op-free: paired userside).
+    /// Queue/op token; on op-unmap/op-free that of the mapping, 0 unknown.
     pub token: u64,
     /// Generation, 1-based, on queue kinds; size bytes on op kinds.
     pub idem: u64,
@@ -2210,7 +2220,7 @@ pub struct Dma {
     pub entry_ns: u64,
     /// Exit kernel timestamp.
     pub exit_ns: u64,
-    /// Queue/op token (0 on op-unmap/op-free: paired userside).
+    /// Queue/op token; on op-unmap/op-free that of the mapping, 0 unknown.
     pub token: u64,
     /// Generation, 1-based, on queue kinds; size bytes on op kinds.
     pub idem: u64,
@@ -2223,6 +2233,8 @@ pub struct Dma {
     pub num_or_nents: u16,
     /// Boolean result: 0 success, -1 failed.
     pub result: i32,
+    /// The thread on op kinds, see `mv_thread` of the probes.
+    pub thread: u32,
 }
 
 /// Encode one DMA record to wire bytes.
@@ -2242,6 +2254,7 @@ pub fn encode_dma(dm: &Dma) -> [u8; MV_DMA_LEN] {
     out[MV_DMA_OFF_QUEUE..MV_DMA_OFF_QUEUE + 2].copy_from_slice(&dm.queue_index.to_le_bytes());
     out[MV_DMA_OFF_NUM..MV_DMA_OFF_NUM + 2].copy_from_slice(&dm.num_or_nents.to_le_bytes());
     out[MV_DMA_OFF_RESULT..MV_DMA_OFF_RESULT + 4].copy_from_slice(&dm.result.to_le_bytes());
+    out[MV_DMA_OFF_THREAD..MV_DMA_OFF_THREAD + 4].copy_from_slice(&dm.thread.to_le_bytes());
     out
 }
 
@@ -2275,13 +2288,18 @@ pub fn decode_dma(buf: &[u8]) -> Result<Dma, DecodeError> {
     let admitted = if dma_is_queue(kind) {
         MV_DMA_FLAG_NUM_SATURATED
     } else if kind == MV_DMA_OP_MAP || kind == MV_DMA_OP_UNMAP {
-        MV_DMA_FLAG_DIRECT | MV_DMA_FLAG_SIZE
+        MV_DMA_FLAG_DIRECT | MV_DMA_FLAG_SIZE | MV_DMA_FLAG_LIST
     } else {
         0
     };
     // Only scatter lists have an unknown size, and no direct call takes one.
-    if flags & !admitted != 0 || (flags & MV_DMA_FLAG_DIRECT != 0 && flags & MV_DMA_FLAG_SIZE != 0)
-    {
+    let list = flags & MV_DMA_FLAG_LIST != 0;
+    let odd = if list {
+        MV_DMA_FLAG_DIRECT
+    } else {
+        MV_DMA_FLAG_SIZE
+    };
+    if flags & !admitted != 0 || flags & odd != 0 {
         return Err(DecodeError::Flags);
     }
     let dir = read_le16(buf, MV_DMA_OFF_DIR);
@@ -2292,7 +2310,8 @@ pub fn decode_dma(buf: &[u8]) -> Result<Dma, DecodeError> {
     } else if dir > MV_DMA_DIR_NONE {
         return Err(DecodeError::Dir);
     }
-    if read_le32(buf, MV_DMA_OFF_RESERVED0) != 0
+    let thread = read_le32(buf, MV_DMA_OFF_THREAD);
+    if (dma_is_queue(kind) && thread != 0)
         || read_le16(buf, MV_DMA_OFF_RESERVED1) != 0
         || read_le16(buf, MV_DMA_OFF_RESERVED2) != 0
     {
@@ -2310,14 +2329,12 @@ pub fn decode_dma(buf: &[u8]) -> Result<Dma, DecodeError> {
         if idem == 0 || idem > MV_DMA_ID_MAX {
             return Err(DecodeError::Range);
         }
-    } else if kind == MV_DMA_OP_UNMAP || kind == MV_DMA_OP_FREE {
-        // Releases carry token 0: userspace pairs them to
-        // a live mapping; any token here is misattribution.
-        if token != 0 {
+    } else {
+        // A release has the token of its mapping, or 0 when it is not known.
+        let release = kind == MV_DMA_OP_UNMAP || kind == MV_DMA_OP_FREE;
+        if (token == 0 && !release) || token > MV_DMA_ID_MAX {
             return Err(DecodeError::Range);
         }
-    } else if token == 0 || token > MV_DMA_ID_MAX {
-        return Err(DecodeError::Range);
     }
     let result = read_le_i32(buf, MV_DMA_OFF_RESULT);
     if result != 0 && result != -1 {
@@ -2336,6 +2353,7 @@ pub fn decode_dma(buf: &[u8]) -> Result<Dma, DecodeError> {
         queue_index: read_le16(buf, MV_DMA_OFF_QUEUE),
         num_or_nents: read_le16(buf, MV_DMA_OFF_NUM),
         result,
+        thread,
     })
 }
 
@@ -2505,7 +2523,7 @@ mod tests {
 
     #[test]
     fn attempt_size_and_offsets() {
-        assert_eq!(core::mem::size_of::<AttemptRecord>(), 98);
+        assert_eq!(core::mem::size_of::<AttemptRecord>(), 102);
         assert_eq!(core::mem::offset_of!(AttemptRecord, magic), 0);
         assert_eq!(core::mem::offset_of!(AttemptRecord, version), 4);
         assert_eq!(core::mem::offset_of!(AttemptRecord, flags), 6);
@@ -2514,6 +2532,7 @@ mod tests {
         assert_eq!(core::mem::offset_of!(AttemptRecord, size), 24);
         assert_eq!(core::mem::offset_of!(AttemptRecord, name_len), 32);
         assert_eq!(core::mem::offset_of!(AttemptRecord, name), 34);
+        assert_eq!(core::mem::offset_of!(AttemptRecord, thread), MV_OFF_THREAD);
     }
 
     #[test]
@@ -2583,6 +2602,7 @@ mod tests {
 
     #[test]
     fn dma_unknown_size_is_marked_and_carries_no_size() {
+        let list = MV_DMA_FLAG_LIST;
         let marked = |kind: u16, extra: u16, size: u64| {
             let mut bytes = dma_op_bytes();
             let flags = (MV_SG_LONG << MV_DMA_SIZE_SHIFT) | extra;
@@ -2592,15 +2612,15 @@ mod tests {
             decode_dma(&bytes).map(|record| record.flags)
         };
         assert_eq!(
-            marked(MV_DMA_OP_MAP, 0, 0),
-            Ok(MV_SG_LONG << MV_DMA_SIZE_SHIFT)
+            marked(MV_DMA_OP_MAP, list, 0),
+            Ok(MV_SG_LONG << MV_DMA_SIZE_SHIFT | list)
         );
-        assert_eq!(marked(MV_DMA_OP_MAP, 0, 4096), Err(DecodeError::Range));
-        assert_eq!(
-            marked(MV_DMA_OP_MAP, MV_DMA_FLAG_DIRECT, 0),
-            Err(DecodeError::Flags)
-        );
-        assert_eq!(marked(MV_DMA_OP_ALLOC, 0, 0), Err(DecodeError::Flags));
+        assert_eq!(marked(MV_DMA_OP_MAP, list, 4096), Err(DecodeError::Range));
+        // Only a list has an unknown size, and no direct call takes one.
+        for extra in [0, MV_DMA_FLAG_DIRECT, MV_DMA_FLAG_DIRECT | list] {
+            assert_eq!(marked(MV_DMA_OP_MAP, extra, 0), Err(DecodeError::Flags));
+        }
+        assert_eq!(marked(MV_DMA_OP_ALLOC, list, 0), Err(DecodeError::Flags));
     }
 
     /// Made-up memory: 8-byte words by address.
@@ -2758,6 +2778,7 @@ mod tests {
             queue_index: 1,
             num_or_nents: 256,
             result: 0,
+            thread: 0,
         };
         encode_dma(&dm)
     }
@@ -2776,6 +2797,7 @@ mod tests {
             queue_index: 0,
             num_or_nents: 0,
             result: 0,
+            thread: 77,
         };
         encode_dma(&dm)
     }
@@ -2790,9 +2812,9 @@ mod tests {
         let op = decode_dma(&dma_op_bytes()).expect("valid op record");
         assert_eq!(op.kind, MV_DMA_OP_MAP);
         assert_eq!(op.dir, 1);
-        assert_eq!((op.token, op.idem), (9, 4096));
-        // Releases carry token 0; saturation flags a
-        // queue record only.
+        assert_eq!((op.token, op.idem, op.thread), (9, 4096, 77));
+        // A release may not know its mapping; saturation
+        // flags a queue record only.
         let mut release = dma_op_bytes();
         release[MV_DMA_OFF_KIND..MV_DMA_OFF_KIND + 2]
             .copy_from_slice(&MV_DMA_OP_UNMAP.to_le_bytes());
@@ -2857,12 +2879,17 @@ mod tests {
         assert_eq!(decode_dma(&bad), Err(DecodeError::Range));
         let mut bad = dma_op_bytes();
         bad[MV_DMA_OFF_KIND..MV_DMA_OFF_KIND + 2].copy_from_slice(&MV_DMA_OP_FREE.to_le_bytes());
+        assert_eq!(decode_dma(&bad).map(|free| free.token), Ok(9));
+        bad[MV_DMA_OFF_TOKEN..MV_DMA_OFF_TOKEN + 8].copy_from_slice(&u64::MAX.to_le_bytes());
         assert_eq!(decode_dma(&bad), Err(DecodeError::Range));
         let mut bad = dma_op_bytes();
         bad[MV_DMA_OFF_RESULT..MV_DMA_OFF_RESULT + 4].copy_from_slice(&1i32.to_le_bytes());
         assert_eq!(decode_dma(&bad), Err(DecodeError::Range));
         let mut bad = dma_queue_bytes();
         bad[MV_DMA_OFF_RESERVED1] = 1;
+        assert_eq!(decode_dma(&bad), Err(DecodeError::Pad));
+        let mut bad = dma_queue_bytes();
+        bad[MV_DMA_OFF_THREAD] = 1;
         assert_eq!(decode_dma(&bad), Err(DecodeError::Pad));
         assert_eq!(
             decode_dma(&dma_queue_bytes()[..71]),
@@ -2884,8 +2911,8 @@ mod tests {
         assert_eq!(core::mem::offset_of!(OffsetsTable, fixed_end), 20);
     }
 
-    fn attempt_bytes() -> [u8; 98] {
-        let mut buf = [0u8; 98];
+    fn attempt_bytes() -> [u8; MV_PAYLOAD_LEN] {
+        let mut buf = [0u8; MV_PAYLOAD_LEN];
         buf[0..4].copy_from_slice(&MV_MAGIC.to_le_bytes());
         buf[4..6].copy_from_slice(&MV_VERSION.to_le_bytes());
         buf

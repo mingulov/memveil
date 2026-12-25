@@ -17,7 +17,7 @@ use std::os::fd::AsFd;
 /// One decoded event frame.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Frame {
-    /// Decoded 98-byte attempt record.
+    /// Decoded 102-byte attempt record.
     Attempt(Attempt),
     /// Decoded 44-byte lifecycle record.
     Lifecycle(Lifecycle),
@@ -102,7 +102,7 @@ mod tests {
         buf[at..at + 8].copy_from_slice(&value.to_le_bytes());
     }
 
-    /// Minimal valid 98-byte attempt record: forced bounce of 4096 bytes on
+    /// Minimal valid 102-byte attempt record: forced bounce of 4096 bytes on
     /// device "vd0", seq 7.
     fn valid_attempt() -> [u8; MV_PAYLOAD_LEN] {
         let mut buf = [0u8; MV_PAYLOAD_LEN];

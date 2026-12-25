@@ -2,7 +2,7 @@
 //! MemVeil swiotlb attempt probe.
 //!
 //! Tracepoint program on `swiotlb:swiotlb_bounced`. Extracts (size, force,
-//! device name) from the trace context, packs the 98-byte product payload,
+//! device name) from the trace context, packs the 102-byte product payload,
 //! and submits it on the `mv_attempts` ring. All accounting lives in
 //! `mv_counts`; every firing is counted exactly once across observed /
 //! emitted / submit_fail (counter conservation: observed == emitted +
@@ -32,11 +32,11 @@ use memveil_ebpf_common::{
     MV_CTX_READ_CAP, MV_FIXED_MAX, MV_FLAG_BYTE_COVERAGE, MV_FLAG_EMITTED_BYTES_WRAP,
     MV_FLAG_EMITTED_WRAP, MV_FLAG_FORCE, MV_FLAG_OBSERVED_BYTES_WRAP, MV_FLAG_OBSERVED_WRAP,
     MV_FLAG_SUBMIT_WRAP, MV_MAGIC, MV_NAME_MAX, MV_OFF_FLAGS, MV_OFF_KTIME, MV_OFF_MAGIC,
-    MV_OFF_NAME, MV_OFF_NAME_LEN, MV_OFF_SEQ, MV_OFF_SIZE, MV_OFF_VERSION, MV_PAYLOAD_LEN,
-    MV_VERSION,
+    MV_OFF_NAME, MV_OFF_NAME_LEN, MV_OFF_SEQ, MV_OFF_SIZE, MV_OFF_THREAD, MV_OFF_VERSION,
+    MV_PAYLOAD_LEN, MV_VERSION,
 };
 
-use crate::common::{count_fetch_add, count_or};
+use crate::common::{count_fetch_add, count_or, mv_thread};
 use crate::gate::gate_open;
 
 /// Attempt ring capacity in bytes (8 MiB, the production `MV_RING_BYTES`).
@@ -250,6 +250,7 @@ pub fn mv_swiotlb_attempt(ctx: TracePointContext) -> u32 {
     payload[MV_OFF_SEQ..MV_OFF_SEQ + 8].copy_from_slice(&seq.to_le_bytes());
     payload[MV_OFF_KTIME..MV_OFF_KTIME + 8].copy_from_slice(&ktime.to_le_bytes());
     payload[MV_OFF_SIZE..MV_OFF_SIZE + 8].copy_from_slice(&size.to_le_bytes());
+    payload[MV_OFF_THREAD..MV_OFF_THREAD + 4].copy_from_slice(&mv_thread().to_le_bytes());
     payload[MV_OFF_NAME_LEN..MV_OFF_NAME_LEN + 2].copy_from_slice(&(dlen as u16 - 1).to_le_bytes());
     if MV_ATTEMPTS
         .output::<[u8; MV_PAYLOAD_LEN]>(&payload, 0)

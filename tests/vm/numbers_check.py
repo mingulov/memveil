@@ -635,20 +635,44 @@ def queue_uses(calls):
 
 
 def queues(out):
-    """Failures of the uses of virtio queues with real devices behind them."""
+    """Failures of the uses of virtio queues with real devices behind them.
+
+    The guest has swiotlb=force, so each map call for them bounced.
+    """
     code = read(out, "queues.log.exit").strip()
     if code != "0":
         raise Missing("queues", "exit 0 of the recording", code)
     facts = read_json(out, "queues.json")
     uses = queue_uses(facts["calls"])
-    recorded = []
+    recorded, maps = [], {}
+    pairs = [0, 0, 0]
     for line in read(out, "queues-events.ndjson").splitlines():
-        data = json.loads(line)["data"]
+        event = json.loads(line)
+        data = event["data"]
         if data.get("kind") == "queue-use-window":
             recorded.append(int(data["length_bytes"]))
+        elif event["kind"] in ("map_result", "unmap"):
+            release = event["kind"] == "unmap"
+            pairs[release] += 1
+            pairs[2] += release and data["wire_identity"] == "known"
+        elif data.get("direction", "").startswith("map-"):
+            ways = maps.setdefault(event["source"]["hook"], [])
+            ways.append(data["direction"].rpartition("-")[2])
     kicked = {(device, queue) for name, device, queue, _ in facts["calls"]
               if name == "virtqueue_kick"}
     fails = []
+    if not maps:
+        raise Missing("queues", "map calls", "none")
+    report = read(out, "queues-report.txt")
+    for hook, ways in maps.items():
+        said = "%s %d of %d" % (hook.partition(":")[2], len(ways), len(ways))
+        others = len(ways) - ways.count("bounced")
+        if others or said not in report:
+            fails.append(Failure("queues, calls that bounced", said,
+                                 "%d others" % others))
+    if facts["dma"] is not None and facts["dma"] != pairs:
+        fails.append(Failure("queues, maps, unmaps and pairs of them",
+                             facts["dma"], pairs))
     # Nothing else uses these: the network card in both directions, the disk
     # and the console.
     for kind, least in (("net", 2), ("block", 1), ("console", 1)):

@@ -25,8 +25,8 @@ use memveil::platform::outcome::OpOut;
 use memveil::platform::signal::SignalOut;
 use memveil::platform::trace_offsets::MV_OFFSETS_TABLE_LEN;
 use memveil_ebpf_common::{
-    Dma, MV_DMA_OP_ALLOC, MV_DMA_OP_FREE, MV_DMA_OP_MAP, MV_DMA_OP_UNMAP, MV_DMA_QUEUE_CREATE,
-    MV_DMA_QUEUE_RETIRE, MV_DMA_QUEUE_USE, MV_DMA_USE_ADD,
+    Dma, MV_DMA_FLAG_LIST, MV_DMA_OP_ALLOC, MV_DMA_OP_FREE, MV_DMA_OP_MAP, MV_DMA_OP_UNMAP,
+    MV_DMA_QUEUE_CREATE, MV_DMA_QUEUE_RETIRE, MV_DMA_QUEUE_USE, MV_DMA_USE_ADD,
 };
 use std::path::PathBuf;
 use std::process::Command;
@@ -138,7 +138,7 @@ impl KernelSource for IdleKernel {
 
 /// One scripted attempt batch: the wire layout mirrors the
 /// collector's attempt payload (magic, version, flags, seq,
-/// ktime, size, name), padded to 98 bytes.
+/// ktime, size, name), padded to 102 bytes.
 fn attempt_batch(seq: u64, ktime: u64, size: u64, name: &str) -> Vec<u8> {
     let mut out = Vec::new();
     out.extend_from_slice(&0x3741564Du32.to_le_bytes());
@@ -149,7 +149,7 @@ fn attempt_batch(seq: u64, ktime: u64, size: u64, name: &str) -> Vec<u8> {
     out.extend_from_slice(&size.to_le_bytes());
     out.extend_from_slice(&(name.len() as u16).to_le_bytes());
     out.extend_from_slice(name.as_bytes());
-    while out.len() < 98 {
+    while out.len() < 102 {
         out.push(0);
     }
     out
@@ -307,6 +307,7 @@ fn queue_create(token: u64, generation: u64, exit_ns: u64) -> Dma {
         queue_index: 3,
         num_or_nents: 256,
         result: 0,
+        thread: 0,
     }
 }
 
@@ -345,6 +346,7 @@ fn op_map(token: u64, size: u64, dir: u16, entry_ns: u64, exit_ns: u64) -> Dma {
         queue_index: 0,
         num_or_nents: 0,
         result: 0,
+        thread: 0,
     }
 }
 
@@ -679,9 +681,10 @@ fn direct_maps_name_their_own_hook_and_gaps_stay_visible() {
     assert!(noted("dma-paths.totals").contains("emitted=3 ring_drops=0 not_retained=0"));
     let events = std::fs::read_to_string(out.join("events.ndjson")).expect("events read");
     let count = |text: &str| events.matches(text).count();
-    assert_eq!(count("\"hook\":\"fexit:dma_map_phys\""), 1);
-    assert_eq!(count("\"hook\":\"fentry:dma_unmap_phys\""), 1);
-    assert_eq!(count("\"hook\":\"fexit:dma_map_page_attrs\""), 1);
+    // Each call has two lines, the call and its result.
+    assert_eq!(count("\"hook\":\"fexit:dma_map_phys\""), 2);
+    assert_eq!(count("\"hook\":\"fentry:dma_unmap_phys\""), 2);
+    assert_eq!(count("\"hook\":\"fexit:dma_map_page_attrs\""), 2);
     let _ = std::fs::remove_dir_all(dir);
 }
 
@@ -743,7 +746,7 @@ fn dma_only_capture_pairs_unlinked_wire() {
 fn unknown_list_size_is_shown_with_its_reason_and_never_summed() {
     // One map of 4096 bytes and one whose list was too long to read.
     let mut long = op_map(10, 0, 1, 1_300_000, 1_400_000);
-    long.flags = 1 << 3;
+    long.flags = 1 << 3 | MV_DMA_FLAG_LIST;
     let out = run_dma_capture(
         "unsized",
         &mut IdleKernel,
@@ -2293,7 +2296,7 @@ fn bad_utf8_attempt_batch(seq: u64, ktime: u64, size: u64) -> Vec<u8> {
     out.extend_from_slice(&size.to_le_bytes());
     out.extend_from_slice(&3u16.to_le_bytes());
     out.extend_from_slice(&[0xff, 0xfe, 0xfd]);
-    while out.len() < 98 {
+    while out.len() < 102 {
         out.push(0);
     }
     out
@@ -2628,67 +2631,58 @@ fn dma_confirm_stats_failure_voids_coverage() {
 }
 
 #[test]
-fn dma_join_exhaustion_degrades_operation_fact_quality() {
-    // 1001 broad operations each overlap 1001 smaller-sized
-    // attempts. The real overlap candidates exhaust the
-    // million-pair budget, so the candidate relation
-    // is unprovable: every op resolves unknown AND
-    // the persisted operation facts carry partial
-    // detail and identity quality (not the complete
-    // block the pre-fix resolver stamped before the
-    // collector marked the truncation).
-    let dir = std::env::temp_dir().join(format!("memveil-dmcap-trunc-{}", std::process::id()));
+fn a_list_that_bounced_in_two_parts_is_one_bounced_call() {
+    let dir = std::env::temp_dir().join(format!("memveil-dmcap-list-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("scratch dir");
     let out = dir.join("cap");
-    let mut frames = Vec::new();
-    for seq in 1..=1001u64 {
-        frames.push(attempt_batch(seq, 500_000_000 + seq, 2048, "0000:00:0c.0"));
-    }
+    let frames = [1, 2]
+        .map(|seq| attempt_batch(seq, 500_000_000 + seq, 4096, "0000:00:0c.0"))
+        .to_vec();
     let mut kernel = ScriptedKernel { frames, served: 0 };
-    let mut cfg = dma_config(out.to_str().unwrap(), true);
-    cfg.duration_s = 30;
-    let mut records = Vec::new();
-    for i in 0..1001u64 {
-        records.push(op_map(1000 + i, 4096, 1, 100, 800_000_000 + i));
-    }
-    let mut dma = FixtureDma::new_relative(skew_all(records), dma_counters(1001));
+    let list = Dma {
+        flags: MV_DMA_FLAG_LIST,
+        num_or_nents: 3,
+        ..op_map(9, 12288, 1, 100, 800_000_000)
+    };
+    // The same time in another thread, and one before it.
+    let other = Dma {
+        thread: 5,
+        ..op_map(10, 4096, 1, 100, 800_000_001)
+    };
+    let records = vec![op_map(8, 4096, 1, 50, 90), list, other];
+    let mut dma = FixtureDma::new_relative(skew_all(records), dma_counters(3));
+    let cfg = dma_config(out.to_str().unwrap(), true);
     let out = run_dma_capture_core(&out, &mut kernel, cfg, &mut dma);
-    let session = parse_session(&std::fs::read(out.join("session.json")).expect("session reads"))
-        .expect("dma session parses");
-    assert_eq!(
-        dma_coverage(&session).status,
-        "partial",
-        "truncation quarantines the row"
-    );
     let events = std::fs::read_to_string(out.join("events.ndjson")).expect("events read");
-    let mut op_facts = 0u32;
-    assert_eq!(events.matches("\"kind\":\"bounce_attempt\"").count(), 1001);
-    for line in events.lines() {
-        if !line.contains("\"kind\":\"exposure_fact\"") {
-            continue;
-        }
-        let parsed = parse_event(line.as_bytes()).expect("fact parses");
-        if parsed.fact.kind != "dma-operation" {
-            continue;
-        }
-        op_facts += 1;
-        assert!(
-            parsed.fact.direction.ends_with("-unknown"),
-            "truncated ops resolve unknown: {}",
-            parsed.fact.direction
-        );
-        assert_eq!(
-            parsed.fact.quality[0].status, "partial",
-            "truncation degrades detail quality"
-        );
-        assert_eq!(
-            parsed.fact.quality[2].status, "partial",
-            "truncation degrades identity quality"
-        );
-    }
-    assert_eq!(op_facts, 1001, "every op persists its fact");
-    let _ = std::fs::remove_dir_all(out.parent().unwrap());
+    let parsed: Vec<_> = events
+        .lines()
+        .map(|line| parse_event(line.as_bytes()).expect("line parses"))
+        .collect();
+    let calls: Vec<_> = parsed
+        .iter()
+        .filter(|ev| ev.fact.kind == "dma-operation")
+        .map(|ev| (ev.source_hook.as_str(), ev.fact.direction.as_str()))
+        .collect();
+    assert_eq!(
+        calls,
+        [
+            ("fexit:dma_map_page_attrs", "map-to-device-direct"),
+            ("fexit:dma_map_sg_attrs", "map-to-device-bounced"),
+            ("fexit:dma_map_page_attrs", "map-to-device-direct"),
+        ]
+    );
+    let maps = parsed.iter().filter(|ev| ev.kind == "map_result");
+    assert!(maps.clone().all(|ev| ev.map_result.success));
+    assert_eq!(maps.count(), 3);
+    let report = run_report(&out, &["--format", "text"]);
+    assert!(
+        report.contains(
+            "Recorded DMA calls that bounced: dma_map_page_attrs 0 of 2, dma_map_sg_attrs 1 of 1"
+        ),
+        "{report}"
+    );
+    let _ = std::fs::remove_dir_all(dir);
 }
 
 #[test]

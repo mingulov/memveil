@@ -120,6 +120,19 @@ pub unsafe fn count_cas(ptr: *mut u64, old: u64, new: u64) -> u64 {
     }
 }
 
+/// The current thread, so that userspace finds the DMA call around a bounce:
+/// its number, or the processor for the idle threads, which all have 0.
+/// Never recorded.
+#[inline(always)]
+pub fn mv_thread() -> u32 {
+    let thread = aya_ebpf::helpers::bpf_get_current_pid_tgid() as u32;
+    if thread != 0 {
+        thread
+    } else {
+        1 << 31 | unsafe { aya_ebpf::helpers::generated::bpf_get_smp_processor_id() }
+    }
+}
+
 /// Live argument count of the traced kernel function for fentry/fexit
 /// signature-drift checks. Returns the helper value verbatim; callers
 /// compare it against the expected argc and take the unknown-with-reason
