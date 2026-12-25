@@ -746,16 +746,17 @@ fn is_helper_uuid(raw: &[u8]) -> bool {
     raw.starts_with(b"CRYPT-SUBDEV-")
 }
 
-/// How the UUIDs begin of tools that never build a crypt target: LVM,
-/// multipath, dmraid, kpartx, VDO and Stratis. `dmsetup` takes any text.
-const BUILT_BY_OTHERS: [&[u8]; 6] = [
-    b"LVM-",
-    b"mpath-",
-    b"DMRAID-",
-    b"part",
-    b"VDO-",
-    b"stratis-",
-];
+/// True for the UUID of a tool that never builds a crypt target: LVM,
+/// multipath, dmraid, VDO, Stratis and kpartx. `dmsetup` takes any text.
+fn is_built_by_others(raw: &[u8]) -> bool {
+    const OTHERS: [&[u8]; 5] = [b"LVM-", b"mpath-", b"DMRAID-", b"VDO-", b"stratis-"];
+    // kpartx: `part`, the number of the partition, `-`.
+    let partition = raw.strip_prefix(b"part").is_some_and(|rest| {
+        let digits = rest.iter().take_while(|b| b.is_ascii_digit()).count();
+        digits > 0 && rest.get(digits) == Some(&b'-')
+    });
+    partition || OTHERS.iter().any(|by| raw.starts_with(by))
+}
 
 /// One branch verdict under construction.
 fn branch_of(source: String, device: String, verdict: &str, reason: &str) -> PreflightSwapBranch {
@@ -1018,7 +1019,7 @@ pub(super) fn walk_node(
                         walk.failure = Some("unknown_crypt_type".to_string());
                         return Paths::PLAIN;
                     }
-                    if !BUILT_BY_OTHERS.iter().any(|by| raw.starts_with(by)) {
+                    if !is_built_by_others(&raw) {
                         walk.failure = Some("unknown_mapper_type".to_string());
                         return Paths::PLAIN;
                     }
