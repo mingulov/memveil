@@ -5,7 +5,7 @@
 
 In short; the
 [release notes](docs/release-notes.md#070---which-driver-keeps-memory-a-total-on-hyper-v-and-one-lasting-format)
-have the text. Tag v0.7.0.
+have the text.
 
 - One format, `0.7`, for recordings and JSON. Recordings of 0.6.1 and earlier are not read.
 - `memveil shared`: a total on Hyper-V, AMD SEV and SEV-ES and Intel TDX; what the recording

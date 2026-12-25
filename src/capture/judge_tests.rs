@@ -903,6 +903,14 @@ fn the_writeback_probe_reads_its_fields_where_they_are() {
     (later[2].1, later[4].2, later[5].2, later[7].2) = ("u64", 64, 72, 80);
     (later[3].2, later[6].2) = (56, 88);
     assert_eq!(ready(with(&later)).offsets, Offsets::Writeback([8, 64, 80]));
+    // Enterprise Linux 9 has 4 more bytes before the event: the name starts there.
+    let mut longer = WRITE_FIELDS.to_vec();
+    longer[1].2 = 12;
+    longer[2..].iter_mut().for_each(|field| field.2 += 8);
+    assert_eq!(
+        ready(with(&longer)).offsets,
+        Offsets::Writeback([12, 64, 88])
+    );
     for (at, field, want) in [
         (1, ("title[32]", "char", 8, 32), "missing field name[32]"),
         (1, ("name[16]", "char", 8, 16), "missing field name[32]"),
