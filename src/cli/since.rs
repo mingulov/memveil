@@ -9,8 +9,9 @@ use crate::analysis::changes::{PoolSize, changes};
 use crate::capture::reader::{default_limits, read_capture_os};
 use crate::model::session::Session;
 use crate::platform::stdout::write_stdout;
-use crate::render::changes::{block, has_unknown, refusal};
+use crate::render::changes::{block, folded, has_unknown, refusal};
 use crate::render::escape_text;
+use crate::render::shared::WIDTH;
 use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::OsStrExt;
 
@@ -122,7 +123,10 @@ pub(crate) fn run(args: &[OsString]) -> i64 {
             ));
         }
     };
-    let text = header("earlier", &old) + &header("later", &new) + "\n" + &block(&found, &old, &new);
+    let text = header("earlier", &old)
+        + &header("later", &new)
+        + "\n"
+        + &folded(&block(&found, &old, &new), WIDTH);
     if write_stdout(&text).is_err() {
         let _ = write_stderr("memveil report: cannot write stdout\n");
         return EXIT_INTERNAL;

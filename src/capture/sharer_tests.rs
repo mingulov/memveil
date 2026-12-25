@@ -92,6 +92,36 @@ fn module_symbol_is_kept_with_module_name() {
 }
 
 #[test]
+fn a_pool_that_grew_is_named_and_not_the_worker_that_did_it() {
+    let bounce = [
+        "swiotlb_alloc_tlb",
+        "swiotlb_alloc_pool",
+        "swiotlb_dyn_alloc",
+        "process_one_work",
+        "worker_thread",
+    ];
+    assert_eq!(named(&bounce), is("swiotlb_dyn_alloc", None, "named"));
+    let dma = [
+        "atomic_pool_expand.constprop.0",
+        "atomic_pool_work_fn",
+        "process_one_work",
+    ];
+    assert_eq!(named(&dma), is("atomic_pool_expand", None, "named"));
+    // A buffer for one request belongs to who asked for it.
+    let one = [
+        "swiotlb_alloc_pool",
+        "swiotlb_find_slots",
+        "swiotlb_tbl_map_single",
+        "dma_map_page_attrs",
+        "e1000_xmit_frame [e1000]",
+    ];
+    assert_eq!(
+        named(&one),
+        is("dma_map_page_attrs", Some("e1000"), "named")
+    );
+}
+
+#[test]
 fn shared_layers_are_skipped_by_name() {
     for layer in [
         "set_memory_decrypted",
@@ -102,7 +132,7 @@ fn shared_layers_are_skipped_by_name() {
         "dma_common_contiguous_remap",
         "dma_set_decrypted",
         "swiotlb_alloc_tlb",
-        "atomic_pool_expand",
+        "atomic_pool_resize",
         "bpf_prog_0123456789abcdef_mv_lt_dec_name",
         "bpf_trampoline_6442536467",
         "alloc_shared_pages",

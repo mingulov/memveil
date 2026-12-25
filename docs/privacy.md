@@ -100,7 +100,10 @@ not a confidential-guest signal.
     and `iommu`, and the running setting `kexec_load_disabled`. Only
     documented words and pool sizes are kept; other text becomes
     `unknown`. Nothing else of the kernel command line is stored or
-    shown.
+    shown;
+  - which consoles in use the host serves or that send over the network, such
+    as `ttyS0`, never what was written to them;
+  - whether a kernel is loaded that writes the memory out after a crash.
 
   Serial numbers, machine ids, and device or network addresses are
   not read for this.

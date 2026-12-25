@@ -29,6 +29,8 @@ struct PoolState {
     streak: usize,
     has_used: bool,
     used: u64,
+    /// The highest of all samples.
+    most_used: u64,
     has_cap: bool,
     cap: u64,
     has_hiwater: bool,
@@ -168,6 +170,7 @@ impl<const POOL_N: usize> PoolTracker<POOL_N> {
             if ev.pool.has_used {
                 st.has_used = true;
                 st.used = ev.pool.used_bytes;
+                st.most_used = st.most_used.max(st.used);
             }
             if let Some(peak) = ev.pool.usable_hiwater() {
                 st.has_hiwater = true;
@@ -223,17 +226,17 @@ impl<const POOL_N: usize> PoolTracker<POOL_N> {
                     "observed".to_string(),
                     cov.clone(),
                     "gauge".to_string(),
-                    "Latest available usage sample.".to_string(),
+                    "Latest available usage sample.",
                 )
             } else {
                 (
                     "unavailable".to_string(),
                     "unavailable".to_string(),
                     String::new(),
-                    "No available usage sample for this pool.".to_string(),
+                    "No available usage sample for this pool.",
                 )
             };
-            out.push(Metric {
+            let used = Metric {
                 name: "pool_used_bytes".to_string(),
                 has_value: st.has_used,
                 value: st.used,
@@ -243,11 +246,23 @@ impl<const POOL_N: usize> PoolTracker<POOL_N> {
                 coverage: u_coverage,
                 has_aggregation: !u_agg.is_empty(),
                 aggregation: u_agg,
-                notes: u_notes,
+                notes: u_notes.to_string(),
                 has_pool_id: true,
                 pool_id: pool.clone(),
                 scope: scope.clone(),
                 ..Default::default()
+            };
+            out.push(used.clone());
+            out.push(Metric {
+                name: "pool_most_used_bytes".to_string(),
+                value: st.most_used,
+                notes: if st.has_used {
+                    "Highest usage sample of this recording; use between samples is not seen."
+                } else {
+                    u_notes
+                }
+                .to_string(),
+                ..used
             });
             let (c_measurement, c_coverage, c_agg, c_notes) = if st.has_cap {
                 (

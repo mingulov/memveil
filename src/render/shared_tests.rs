@@ -179,6 +179,7 @@ fn snp() -> Pair {
         sources: vec![first_row, last_row, lineage, egress, maps],
         samples: vec![first, last, blocks, mmio],
         sharing: Some(sharing()),
+        guest_facts: Some(quiet_facts()),
         ..Default::default()
     };
     let session = Session {
@@ -220,6 +221,7 @@ fn snp() -> Pair {
         ],
         metrics: vec![
             gauge("pool_used_bytes", 8 << 20),
+            gauge("pool_most_used_bytes", 9778 << 11),
             gauge("pool_capacity_bytes", 256 << 20),
         ],
         ..Report::default()
@@ -242,6 +244,7 @@ fn with_sharing(edit: impl FnOnce(&mut Sharing)) -> Pair {
 fn ordinary() -> Pair {
     edited(snp(), |s| {
         s.env_mode = "none".into();
+        s.exposure.guest_facts = None;
         s.exposure
             .sources
             .retain(|s| s.source_id != "object-lineage");
@@ -286,9 +289,23 @@ fn machine_on(hypervisor: &str) -> Pair {
     edited(ordinary(), |s| {
         s.exposure.guest_facts = Some(GuestFacts {
             hypervisor: hypervisor.into(),
-            ..GuestFacts::default()
+            ..quiet_facts()
         });
     })
+}
+
+/// No console and no crash dump, so no line about them.
+fn quiet_facts() -> GuestFacts {
+    GuestFacts {
+        consoles: Some(Vec::new()),
+        crash_dump: NOT_ARMED.into(),
+        ..GuestFacts::default()
+    }
+}
+
+/// The page without line breaks inside an answer.
+fn text(screen: &Screen) -> String {
+    page_text(screen, usize::MAX)
 }
 
 fn show((rep, session): &Pair) -> Screen {
@@ -373,13 +390,14 @@ fn every() -> Vec<Pair> {
 #[test]
 fn the_whole_screen_of_an_snp_guest() {
     assert_eq!(
-        text(&show(&snp())),
+        super::text(&show(&snp())),
         "\
-Memory this guest shares with the host        AMD SEV-SNP, kernel 7.0.0-1021-aws
+Memory this guest shares with the host
+AMD SEV-SNP, kernel 7.0.0-1021-aws
 State at the end of the recording, as the guest kernel sees it.
 
 SHARED AT THE END     261.7 MiB of 3.85 GiB mapped RAM (6.6%)
-  I/O bounce pool     256.0 MiB (8.0 MiB in use at the last reading)
+  I/O bounce pool     256.0 MiB: in use 8.0 MiB, highest seen 19.1 MiB
   DMA pools           1.5 MiB, kernel reserve for device buffers
   kernel image        4.0 MiB
   other               168 KiB, owner not identified
@@ -392,9 +410,11 @@ SHARED DURING THE RECORDING
   could not be undone none seen
   page tables         agree with the recorded calls
 
-GIVEN BACK LATE       1 range, at most 4 KiB, 1.90-2.01 s after the workload ended
+GIVEN BACK LATE       1 range, at most 4 KiB, 1.90-2.01 s after the workload
+                      ended
 
-DISKS                 2 not encrypted by dm-crypt: the host can read their blocks unless encrypted higher up
+DISKS                 2 not encrypted by dm-crypt: the host can read their
+                      blocks unless encrypted higher up
   no dm-crypt         root on nvme0n1p1 (ext4), boot on nvme0n1p15 (vfat)
   dm-crypt            data on dm-0 (xfs)
 DEVICE MEMORY         8 ranges listed, outside RAM and not in the total
@@ -403,6 +423,151 @@ This shows what the host CAN read. It cannot show what the host DID read.
 It trusts the guest kernel. It is not attestation and not a verdict.
 "
     );
+}
+
+#[test]
+fn no_line_is_wider_than_a_serial_console() {
+    let mut pairs = every();
+    pairs.push(pool_of(900, 1024, None, 0, "force"));
+    pairs.push(pool_of(10, 1024, Some(20), 9, "force"));
+    pairs.push(edited(snp(), |s| {
+        let facts = s.exposure.guest_facts.as_mut().unwrap();
+        facts.consoles = Some(vec!["hvc0".into(), "ttyS0".into()]);
+        facts.crash_dump = "armed".into();
+    }));
+    let guest = crate::analysis::changes::tests::guest;
+    for pair in pairs {
+        let mut screen = show(&pair);
+        let found = crate::analysis::changes::changes(&guest(), &pair.1, [None; 2]);
+        screen.since = Some(match found {
+            Ok(found) => crate::render::changes::block(&found, &guest(), &pair.1),
+            Err(why) => crate::render::changes::no_block(why),
+        });
+        let page = super::text(&screen);
+        for line in page.lines() {
+            assert!(line.chars().count() <= WIDTH, "{line}\n{page}");
+            assert_eq!(line, line.trim_end(), "{page}");
+        }
+        // The breaks change nothing else.
+        let words = |page: &str| {
+            page.split_whitespace()
+                .map(str::to_string)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(words(&page), words(&text(&screen)));
+    }
+}
+
+#[test]
+fn a_long_word_keeps_its_line_whole() {
+    assert_eq!(fold("ab cd ef", 0, 5), "ab cd\nef");
+    assert_eq!(fold("a  bc de fg", 3, 8), "a  bc de\n   fg");
+    assert_eq!(fold("a  abcdefghij b", 3, 8), "a  abcdefghij\n   b");
+    assert_eq!(fold("short", 22, 78), "short");
+}
+
+/// The default pool: slots of 1 MiB in use now, in all, and at most since the
+/// start of the machine, which was `days` ago.
+fn pool_of(used: u64, size: u64, ever: Option<u64>, days: u64, option: &str) -> Pair {
+    let (mut rep, session) = edited(snp(), |s| {
+        s.window_end_ns = days * DAY_NS + 40 * S;
+        s.exposure.guest_facts.as_mut().unwrap().options = vec![("swiotlb".into(), option.into())];
+    });
+    rep.window_end_ns = session.window_end_ns;
+    rep.metrics = vec![
+        gauge("pool_used_bytes", used << 20),
+        gauge("pool_most_used_bytes", used << 20),
+        gauge("pool_capacity_bytes", size << 20),
+    ];
+    rep.metrics
+        .extend(ever.map(|ever| gauge("pool_hiwater_bytes", ever << 20)));
+    (rep, session)
+}
+
+#[test]
+fn advice_about_the_pool_only_when_its_use_speaks_clearly() {
+    let said = |pair: Pair| {
+        let screen = show(&pair);
+        let found = screen.lines.iter().find(|f| f.id == "bounce-pool-size");
+        found.map(|f| format!("{} {}", f.reason, value(f, "option")))
+    };
+    let none = None::<String>;
+    // More than 80 percent, now or ever.
+    assert_eq!(
+        said(pool_of(52, 64, None, 0, "not-set")),
+        some("nearly-full swiotlb=65536")
+    );
+    assert_eq!(said(pool_of(51, 64, None, 0, "not-set")), none);
+    assert_eq!(
+        said(pool_of(1, 64, Some(60), 0, "force")),
+        some("nearly-full swiotlb=65536,force")
+    );
+    // Too big needs the peak of a whole day, not of one recording.
+    assert_eq!(said(pool_of(1, 1024, None, 9, "not-set")), none);
+    assert_eq!(said(pool_of(1, 1024, Some(20), 0, "not-set")), none);
+    assert_eq!(
+        said(pool_of(1, 1024, Some(20), 1, "not-set")),
+        some("mostly-unused swiotlb=65536")
+    );
+    assert_eq!(said(pool_of(1, 1024, Some(256), 9, "not-set")), none);
+    assert_eq!(said(pool_of(1, 64, Some(1), 9, "not-set")), none);
+    let page = text(&show(&pool_of(1, 1024, Some(20), 3, "not-set")));
+    let pool = "I/O bounce pool     256.0 MiB: in use 1.0 MiB, highest since start 20.0 MiB\n";
+    assert!(page.contains(pool), "{page}");
+    let size = "    its size          less than 25% was ever in use in 3 days. Advice: \
+        swiotlb=65536 at boot makes it 128.0 MiB, and less is shared\n";
+    assert!(page.contains(size), "{page}");
+    let page = text(&show(&pool_of(60, 64, None, 0, "not-set")));
+    assert!(page.contains("more than 80% was in use"), "{page}");
+}
+
+fn some(text: &str) -> Option<String> {
+    Some(text.to_string())
+}
+
+#[test]
+fn console_and_crash_dump_are_shown_when_there_is_one() {
+    let with = |hypervisor: &str, consoles: Option<&[&str]>, dump: &str| {
+        let page = text(&show(&edited(snp(), |s| {
+            let facts = s.exposure.guest_facts.as_mut().unwrap();
+            facts.hypervisor = hypervisor.into();
+            facts.consoles = consoles.map(|list| list.iter().map(|n| n.to_string()).collect());
+            facts.crash_dump = dump.into();
+        })));
+        let of = |label| {
+            page.lines()
+                .find(|l| l.starts_with(label))
+                .map(str::to_string)
+        };
+        (of("CONSOLE"), of("CRASH DUMP"))
+    };
+    assert_eq!(with("kvm", Some(&[]), "not-armed"), (None, None));
+    let (console, dump) = with("kvm", Some(&["hvc0", "ttyS0"]), "armed");
+    assert_eq!(
+        console.unwrap(),
+        "CONSOLE               the kernel's messages go to hvc0, ttyS0: the host can read them"
+    );
+    assert!(dump.unwrap().contains(" armed: after a crash "));
+    let (console, dump) = with("kvm", None, "");
+    assert!(console.unwrap().contains(" unknown: the list of consoles "));
+    assert!(dump.unwrap().contains(" unknown: the kernel's setting "));
+    // A real serial port.
+    assert_eq!(with("none", Some(&["ttyS0"]), "not-armed"), (None, None));
+    // Not armed is a fact for scripts.
+    let screen = show(&snp());
+    assert_eq!(fact(&screen, "crash-dump").reason, "not-armed");
+    assert_eq!(fact(&screen, "console").reason, "none");
+}
+
+#[test]
+fn a_pool_that_grew_is_said_with_its_function() {
+    let page = text(&show(&with_sharing(|s| {
+        let who = s.ranges[0].sharer.as_mut().unwrap();
+        who.function = "swiotlb_dyn_alloc".into();
+        (who.module, who.module_loaded_at_end) = (None, None);
+    })));
+    let said = "    called from       swiotlb_dyn_alloc: the I/O bounce pool grew, ";
+    assert!(page.contains(said), "{page}");
 }
 
 #[test]
@@ -528,7 +693,8 @@ fn an_ordinary_vm_gets_one_answer() {
         assert_eq!(
             page,
             "\
-Memory this guest shares with the host        ordinary VM, no memory encryption, kernel 7.0.0-1021-aws
+Memory this guest shares with the host
+ordinary VM, no memory encryption, kernel 7.0.0-1021-aws
 
 SHARED WITH THE HOST  all of it: without memory encryption the host can read all memory of this VM
 
@@ -547,7 +713,9 @@ It trusts the guest kernel. It is not attestation and not a verdict.
         // The facts and --strict do not depend on the hypervisor, only the
         // sentence does.
         assert!(has_unknown(&screen));
-        let other = show(&ordinary());
+        let other = show(&edited(ordinary(), |s| {
+            s.exposure.guest_facts = Some(quiet_facts());
+        }));
         let facts = |screen: &Screen| -> Vec<_> {
             let lines = screen.lines.iter();
             lines.map(|f| (f.id, f.status, f.reason.clone())).collect()
@@ -576,7 +744,8 @@ fn a_machine_without_a_hypervisor_gets_one_answer() {
     assert_eq!(
         page,
         "\
-Memory shared with a host                     no hypervisor is reported, kernel 7.0.0-1021-aws
+Memory shared with a host
+no hypervisor is reported, kernel 7.0.0-1021-aws
 
 SHARED WITH THE HOST  unknown: no hypervisor is reported. On real hardware there is no host; a VM can hide its hypervisor, and then the host can read all memory that is not encrypted
 
@@ -607,7 +776,7 @@ It trusts the guest kernel. It is not attestation and not a verdict.
 fn an_ordinary_machine_without_a_named_hypervisor_makes_no_claim() {
     for pair in [ordinary(), machine_on("")] {
         let page = text(&show(&pair));
-        let first = "Memory shared with a host                     ordinary machine, no memory encryption, kernel 7.0.0-1021-aws\n";
+        let first = "Memory shared with a host\nordinary machine, no memory encryption, kernel 7.0.0-1021-aws\n";
         assert!(page.starts_with(first), "{page}");
         assert_eq!(
             line(&page, "SHARED WITH"),
@@ -648,7 +817,7 @@ fn marked_pages_mean_that_memory_encryption_is_active() {
         let screen = show(&vm(cpu, Some(900_000)));
         let (page, line) = (text(&screen), json(&screen));
         assert_eq!(screen.machine, Machine::Other, "{cpu}");
-        let first = "Memory this guest shares with the host        memory encryption is active, type not known, kernel 7.0.0-1021-aws\n";
+        let first = "Memory this guest shares with the host\nmemory encryption is active, type not known, kernel 7.0.0-1021-aws\n";
         assert!(page.starts_with(first), "{page}");
         assert_eq!(
             fact(&screen, "shared-at-end").reason,
@@ -691,7 +860,7 @@ fn without_the_marks_only_intel_is_called_ordinary() {
         let screen = show(&pair);
         let (page, line) = (text(&screen), json(&screen));
         assert_eq!(screen.machine, Machine::Other);
-        let first = "Memory this guest shares with the host        no sign of memory encryption, not proven on this CPU, kernel 7.0.0-1021-aws\n";
+        let first = "Memory this guest shares with the host\nno sign of memory encryption, not proven on this CPU, kernel 7.0.0-1021-aws\n";
         assert!(page.starts_with(first), "{page}");
         for id in ["shared-at-end", "not-given-back", "given-back-late"] {
             assert_eq!(fact(&screen, id).reason, "encryption-not-known", "{id}");
@@ -725,7 +894,7 @@ fn a_cpu_that_was_not_recorded_is_not_judged() {
     let screen = show(&edited(ordinary(), |s| set_marks(s, None)));
     let (page, line) = (text(&screen), json(&screen));
     assert_eq!(screen.machine, Machine::Other);
-    let first = "Memory this guest shares with the host        no sign of memory encryption, the CPU was not recorded, kernel ";
+    let first = "Memory this guest shares with the host\nno sign of memory encryption, the CPU was not recorded, kernel ";
     assert!(page.starts_with(first), "{page}");
     assert_eq!(
         fact(&screen, "shared-at-end").reason,
@@ -786,7 +955,7 @@ fn a_guest_with_the_sev_flag_alone_gets_the_long_screen() {
         let (page, line) = (text(&screen), json(&screen));
         assert_eq!(screen.machine, Machine::Other);
         assert_eq!(fact(&screen, "guest").status, Status::Unknown);
-        let first = format!("Memory this guest shares with the host        {platform}, kernel ");
+        let first = format!("Memory this guest shares with the host\n{platform}, kernel ");
         assert!(page.starts_with(&first), "{page}");
         let total = format!("SHARED AT THE END     unknown: {why}\n");
         assert!(page.contains(&total), "{page}");

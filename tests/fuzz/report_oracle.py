@@ -122,11 +122,12 @@ def canon_guest_facts(facts):
         if key == 'options' and item is not None:
             return canon_fields(item, ('swiotlb', 'mem_encrypt', 'iommu',
                                        'kexec_load_disabled'))
-        if key in ('modules', 'device_types') and item is not None:
+        if key in ('modules', 'device_types', 'consoles') and item is not None:
             return '[%s]' % ','.join(canon_str(name) for name in item)
         return canon_opt_str(item)
     return canon_fields(facts, ('cpu_family', 'hypervisor', 'ram_class_gib',
-                                'options', 'modules', 'device_types'), write)
+                                'options', 'modules', 'device_types',
+                                'consoles', 'crash_dump'), write)
 
 
 def canon_opt_u64(value):

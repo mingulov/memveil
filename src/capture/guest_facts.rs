@@ -3,7 +3,8 @@
 //! Of each file only the listed names and values leave this module.
 
 use crate::model::fingerprint::{
-    GuestFacts, HYPERVISORS, MAX_NAMES, NOT_PRESENT, NOT_SET, OPTIONS, plain_family, plain_option,
+    ARMED, GuestFacts, HYPERVISORS, MAX_NAMES, NOT_ARMED, NOT_PRESENT, NOT_SET, OPTIONS,
+    plain_console, plain_family, plain_option,
 };
 use crate::model::sharing::{UNKNOWN, plain_module};
 use crate::platform::reader::{
@@ -87,6 +88,38 @@ pub(crate) fn read(reader: &EvidenceReader) -> GuestFacts {
         options: options(reader).unwrap_or_default(),
         modules: modules.and_then(|text| loaded(&text)).unwrap_or_default(),
         device_types: device_types(reader).unwrap_or_default(),
+        consoles: consoles(reader),
+        crash_dump: crash_dump(reader).unwrap_or_default().into(),
+    }
+}
+
+/// Consoles in use that a virtual machine gets from its host, or that send over
+/// the network. A line is `ttyS0   -W- (EC p  )   4:64`; `E` is enabled.
+fn consoles(reader: &EvidenceReader) -> Option<Vec<String>> {
+    let text = read_text(reader, "/proc/consoles", SMALL_CAP)?;
+    let enabled = |line: &str| {
+        let flags = line.split_once('(')?.1.split_once(')')?.0;
+        flags.contains('E').then_some(())
+    };
+    let name = |line: &str| line.split_ascii_whitespace().next().map(str::to_string);
+    let names = text.lines().filter(|line| enabled(line).is_some());
+    sorted(
+        names
+            .filter_map(name)
+            .filter(|n| plain_console(n))
+            .collect(),
+    )
+}
+
+/// Whether a kernel for the time after a crash is loaded.
+fn crash_dump(reader: &EvidenceReader) -> Option<&'static str> {
+    let path = "/sys/kernel/kexec_crash_loaded";
+    match read_evidence(reader, path, 16) {
+        Ok(raw) if raw.trim_ascii() == b"1" => Some(ARMED),
+        Ok(raw) if raw.trim_ascii() == b"0" => Some(NOT_ARMED),
+        // A kernel without this function has no such file.
+        Err(e) if e.code == E_ABSENT => Some(NOT_ARMED),
+        _ => None,
     }
 }
 

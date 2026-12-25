@@ -12,13 +12,14 @@ use crate::analysis::shared_total::{
 use crate::analysis::sharing::{
     self, DOUBTFUL, DOUBTFUL_UNSEEN, FAILED, FAILED_CALL, FAILED_UNSEEN, SharerGroup,
 };
+use crate::model::fingerprint::{HYPERVISORS, NOT_ARMED};
 use crate::model::report::Report;
 use crate::model::session::{HYPERVISOR_ISOLATION, Session};
-use crate::model::sharing::{NAMED, SharedRange, Sharing, UNKNOWN};
+use crate::model::sharing::{NAMED, SharedRange, Sharing, UNKNOWN, pool_growth};
 use crate::render::assessment::{
     kind_code, kind_text, no_kinds_text, no_split_text, size_rounded, size_text, total_text,
 };
-use crate::render::changes::{NOTE, SHARERS_ID};
+use crate::render::changes::{NOTE, SHARERS_ID, folded};
 use crate::render::{escape_json, escape_text};
 use std::fmt::Write as _;
 
@@ -144,10 +145,15 @@ pub(crate) fn screen(rep: &Report, session: &Session) -> Screen {
             &[
                 ("in-use-bytes", "in-use-bytes"),
                 ("pool-total-bytes", "pool-bytes"),
+                ("most-used-bytes", "most-used-bytes"),
+                ("most-used-since-start-bytes", "most-used-since-start-bytes"),
             ],
         ));
+        lines.extend(pool_size(row, session));
     }
     lines.extend(calls(rep, session));
+    lines.extend(crash_dump(session));
+    lines.extend(console(session));
     if let Some(row) = row("block-io-protection") {
         lines.extend(disks(row, session));
     }
@@ -353,6 +359,71 @@ fn places(row: &AssessmentRow) -> Vec<Fact> {
         lines.push(Fact::unknown("other-kind", why, no_kinds_text(why)));
     }
     lines
+}
+
+/// What the kernel takes as one slot of the bounce pool.
+const SLOT_BYTES: u128 = 2048;
+/// A pool up to this size is never called too big.
+const SMALL_POOL: u128 = 64 << 20;
+const DAY_NS: u64 = 86_400_000_000_000;
+
+/// Advice about the size of the bounce pool, only when its use speaks clearly.
+fn pool_size(row: &AssessmentRow, session: &Session) -> Option<Fact> {
+    let size = observation(row, "pool-total-bytes")?;
+    let ever = observation(row, "most-used-since-start-bytes");
+    let most = ever.max(observation(row, "most-used-bytes"))?;
+    // The clock of a recording starts with the machine.
+    let days = session.window_end_ns / DAY_NS;
+    let (reason, better) = if most * 5 > size * 4 {
+        ("nearly-full", size * 2)
+    } else if ever.is_some_and(|ever| ever * 4 < size) && size > SMALL_POOL && days > 0 {
+        let enough = (most * 4).max(SMALL_POOL).checked_next_power_of_two()?;
+        (
+            "mostly-unused",
+            Some(enough).filter(|enough| *enough < size)?,
+        )
+    } else {
+        return None;
+    };
+    let facts = session.exposure.guest_facts.as_ref();
+    let options = facts.map_or(&[][..], |facts| &facts.options);
+    let forced = options
+        .iter()
+        .any(|(name, value)| name == "swiotlb" && value.split(',').any(|word| word == "force"));
+    let option = format!(
+        "swiotlb={}{}",
+        better / SLOT_BYTES,
+        if forced { ",force" } else { "" }
+    );
+    let fact = Fact::known("bounce-pool-size", reason)
+        .with("option", option)
+        .with("new-pool-bytes", better)
+        .with("days-since-start", days);
+    Some(fact)
+}
+
+/// Whether a crash writes this guest's memory out.
+fn crash_dump(session: &Session) -> Option<Fact> {
+    const ID: &str = "crash-dump";
+    let facts = session.exposure.guest_facts.as_ref()?;
+    Some(match &facts.crash_dump[..] {
+        "" => Fact::unknown(ID, "not-read", "the kernel's setting could not be read"),
+        state => Fact::known(ID, state),
+    })
+}
+
+/// Where the host gets the kernel's messages.
+fn console(session: &Session) -> Option<Fact> {
+    const ID: &str = "console";
+    let facts = session.exposure.guest_facts.as_ref()?;
+    if facts.hypervisor == HYPERVISORS[0] {
+        return None;
+    }
+    Some(match &facts.consoles {
+        None => Fact::unknown(ID, "not-read", "the list of consoles could not be read"),
+        Some(names) if names.is_empty() => Fact::known(ID, "none"),
+        Some(names) => Fact::known(ID, "served-by-the-host").with("devices", names.join(" ")),
+    })
 }
 
 /// What was shared while recording, what came back, and whether the page
@@ -738,11 +809,15 @@ pub(crate) fn words(reason: &str, session: &Session) -> String {
             "the size of the I/O bounce pool is missing from one or both recordings"
         }
         "guest-facts-not-recorded" => {
-            "the options, modules and device types are missing from one or both recordings"
+            "the facts about the guest are missing from one or both recordings"
         }
         "kernel-options-not-read" => "the kernel options are missing from one or both recordings",
         "modules-not-read" => "the modules are missing from one or both recordings",
         "device-types-not-read" => "the device types are missing from one or both recordings",
+        "consoles-not-read" => "the consoles are missing from one or both recordings",
+        "crash-dump-not-read" => {
+            "the state of the crash dump is missing from one or both recordings"
+        }
         "kernel-option-not-known" => "its value could not be read or is not one that is kept",
         "kernel-image-counted-only-once" => "only one of the totals includes the kernel image",
         "kernel-image-not-counted" => "the size of the kernel image could not be read",
@@ -808,8 +883,40 @@ fn capped_with(names: Vec<String>, total: usize, least: &str, all: &str) -> Stri
     out
 }
 
-/// The screen as text; one line per answer.
+/// Widest line of the screen but for paths and commands: a serial console has
+/// 80 columns.
+pub(crate) const WIDTH: usize = 78;
+/// Where the text begins behind the labels.
+const TEXT_AT: usize = 22;
+
+/// `line` with breaks at blanks, so that no part is wider than `width`; what
+/// follows a break begins at column `at`.
+pub(crate) fn fold(line: &str, at: usize, width: usize) -> String {
+    let mut out = String::new();
+    let mut column = 0;
+    // The label with its blanks stays as it is.
+    let start = line.char_indices().nth(at).map_or(0, |(i, _)| i);
+    let (label, text) = line.split_at(start);
+    out.push_str(label);
+    column += label.chars().count();
+    for (i, word) in text.split(' ').enumerate() {
+        let long = word.chars().count();
+        if i > 0 && column + 1 + long > width && column > at {
+            write!(out, "\n{:at$}", "").unwrap();
+            column = at;
+        } else if i > 0 {
+            out.push(' ');
+            column += 1;
+        }
+        out.push_str(word);
+        column += long;
+    }
+    out
+}
+
+/// The screen as text; one answer after the other.
 struct Page<'a> {
+    width: usize,
     facts: &'a [Fact],
     machine: Machine,
     out: String,
@@ -823,7 +930,8 @@ impl<'a> Page<'a> {
     }
 
     fn line(&mut self, label: &str, text: &str) {
-        writeln!(self.out, "{label:<21} {}", escape_text(text)).unwrap();
+        let line = format!("{label:<21} {}", escape_text(text));
+        writeln!(self.out, "{}", fold(&line, TEXT_AT, self.width)).unwrap();
     }
 
     fn gap(&mut self) {
@@ -856,7 +964,12 @@ impl<'a> Page<'a> {
 }
 
 pub(crate) fn text(screen: &Screen) -> String {
+    page_text(screen, WIDTH)
+}
+
+fn page_text(screen: &Screen, width: usize) -> String {
     let mut page = Page {
+        width,
         facts: &screen.lines,
         machine: screen.machine,
         out: String::new(),
@@ -875,6 +988,20 @@ pub(crate) fn text(screen: &Screen) -> String {
         }
     });
     page.gap();
+    // Not armed needs no line.
+    if page.all("crash-dump").any(|f| f.reason != NOT_ARMED) {
+        page.fact("crash-dump", "CRASH DUMP", |_| {
+            "armed: after a crash another kernel writes this guest's memory out, as a \
+             rule to a disk or over the network"
+                .to_string()
+        });
+    }
+    if page.all("console").any(|f| f.reason != "none") {
+        page.fact("console", "CONSOLE", |f| {
+            let names = f.get("devices").unwrap_or_default().replace(' ', ", ");
+            format!("the kernel's messages go to {names}: the host can read them")
+        });
+    }
     disk_lines(&mut page);
     let with_total = page.machine == Machine::Other;
     page.fact("device-memory", "DEVICE MEMORY", |f| {
@@ -891,7 +1018,7 @@ pub(crate) fn text(screen: &Screen) -> String {
     });
     page.gap();
     if let Some(block) = &screen.since {
-        page.out.push_str(block);
+        page.out.push_str(&folded(block, width));
         page.gap();
     }
     for limit in LIMITS {
@@ -900,7 +1027,7 @@ pub(crate) fn text(screen: &Screen) -> String {
     for fact in page.all("saved-in") {
         let path = quoted(fact.get("directory").unwrap_or_default());
         let read = fact.get("read-with").unwrap_or(READ_FINISHED);
-        writeln!(page.out, "Saved in {path}   Details: {read} {path}").unwrap();
+        writeln!(page.out, "Saved in {path}\nDetails: {read} {path}").unwrap();
     }
     page.out
 }
@@ -957,7 +1084,8 @@ fn header(page: &mut Page<'_>) {
     if let Some(kernel) = get("kernel") {
         write!(platform, ", kernel {kernel}").unwrap();
     }
-    writeln!(page.out, "{title:<45} {}", escape_text(&platform)).unwrap();
+    let platform = escape_text(&platform);
+    writeln!(page.out, "{title}\n{}", fold(&platform, 0, page.width)).unwrap();
     if page.machine == Machine::Other {
         page.out
             .push_str("State at the end of the recording, as the guest kernel sees it.\n");
@@ -965,7 +1093,8 @@ fn header(page: &mut Page<'_>) {
     if get("tested") == Some("no") {
         let platform = get("platform").unwrap_or_default();
         let line = format!("Not tested on a real {platform} guest. {TELL_US}");
-        writeln!(page.out, "{}", escape_text(&line)).unwrap();
+        let line = fold(&escape_text(&line), 0, page.width);
+        writeln!(page.out, "{line}").unwrap();
     }
     for fact in page.all("root") {
         let what = match fact.reason.as_str() {
@@ -982,13 +1111,20 @@ fn place_lines(page: &mut Page<'_>) {
         Some(all) => format!("{} of {}", size(f.number("in-use-bytes")), size_text(all)),
         None => size(f.number("in-use-bytes")),
     };
+    let most = |f: &Fact| match f.number("most-used-since-start-bytes") {
+        Some(n) => format!(", highest since start {}", size_text(n)),
+        None => match f.number("most-used-bytes") {
+            Some(n) => format!(", highest seen {}", size_text(n)),
+            None => String::new(),
+        },
+    };
     let used = page.all("bounce-pool-in-use").next();
     if page.all("bounce-pool").next().is_some() {
         page.fact("bounce-pool", "  I/O bounce pool", |f| {
             let used = used.filter(|used| used.status == Status::Known);
             let used = used.map(|used| {
-                let used = size(used.number("in-use-bytes"));
-                format!(" ({used} in use at the last reading)")
+                let now = size(used.number("in-use-bytes"));
+                format!(": in use {now}{}", most(used))
             });
             size(f.number("bytes")) + &used.unwrap_or_default()
         });
@@ -997,9 +1133,24 @@ fn place_lines(page: &mut Page<'_>) {
         }
     } else {
         page.fact("bounce-pool-in-use", "  I/O bounce pool", |f| {
-            in_use(f) + " in use at the last reading"
+            format!("in use {}{}", in_use(f), most(f))
         });
     }
+    page.fact("bounce-pool-size", "    its size", |f| {
+        let option = f.get("option").unwrap_or_default();
+        let better = size(f.number("new-pool-bytes"));
+        let days = plural(f.number("days-since-start").unwrap_or(0), "day");
+        match &f.reason[..] {
+            "nearly-full" => format!(
+                "more than 80% was in use. When it is full, requests of disks and \
+                 network cards fail or wait. Advice: {option} at boot makes it {better}"
+            ),
+            _ => format!(
+                "less than 25% was ever in use in {days}. Advice: {option} at boot \
+                 makes it {better}, and less is shared"
+            ),
+        }
+    });
     page.fact("places", "  where it is", |_| String::new());
     page.fact("dma-pools", "  DMA pools", |f| {
         size(f.number("bytes")) + ", kernel reserve for device buffers"
@@ -1086,6 +1237,9 @@ fn caller_lines(page: &mut Page<'_>) {
     for fact in shown {
         let function = fact.get("function").unwrap_or(UNKNOWN);
         let mut text = function.to_string();
+        if let Some(grew) = pool_growth(function) {
+            write!(text, ": {grew}").unwrap();
+        }
         if let Some(module) = fact.get("module") {
             write!(text, ", module {module}").unwrap();
         }
