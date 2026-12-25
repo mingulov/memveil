@@ -207,7 +207,7 @@ def audit_recorded_examples():
         bad = [b for doc in docs for b in private_in(doc)]
         check("recorded-example-%s" % name, not bad, bad[:5])
         audited.append(name)
-    check("recorded-examples-present", audited == ["lifecycle-copy", "real-capture"], audited)
+    check("recorded-examples-present", audited == ["lifecycle-copy", "real-capture", "shared"], audited)
 
 
 def audit_flags(flags):
