@@ -1032,11 +1032,10 @@ fn with_evidence(mut pair: Pair, line: &str) -> Pair {
 #[test]
 fn second_pool_withholds_the_split() {
     let dma = [("dma-pool-slots", 384)];
-    let line = "direct-map-close: no split: more-than-one-pool";
-    assert_eq!(
-        no_split(&with_evidence(placed(&dma), line)),
-        "more-than-one-pool"
-    );
+    for why in ["more-than-one-pool", "pool-differs"] {
+        let line = format!("direct-map-close: no split: {why}");
+        assert_eq!(no_split(&with_evidence(placed(&dma), &line)), why);
+    }
     // The opening sweep's pools say nothing about the closing one.
     let line = "direct-map-baseline: no split: more-than-one-pool";
     assert_eq!(

@@ -300,10 +300,14 @@ fn context(session: &Session, row: &CoverageSource, add: &mut dyn FnMut(String))
     }
     match sample(network::SAMPLE_ID) {
         None => say("the network devices were not read"),
-        Some(read) if some(read, network::NOT_COMPARED) => {
-            say("a network device came, went or could not be read");
+        Some(read) => {
+            if some(read, network::NOT_COMPARED) {
+                say("a network device came, went or could not be read");
+            }
+            if some(read, network::STARTED_AGAIN) {
+                say("the counters of a network device started again");
+            }
         }
-        Some(_) => {}
     }
 }
 

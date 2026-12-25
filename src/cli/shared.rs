@@ -4,7 +4,7 @@
 //! It starts `memveil record` and the command, and reads everything on the
 //! screen from the finished capture, except how the command ended.
 
-use crate::analysis::changes::{PoolSize, changes};
+use crate::analysis::changes::{PoolSize, changes, differ};
 use crate::analysis::engine::Analyzer;
 use crate::analysis::first_run::sealed;
 use crate::analysis::shared_total::total_of;
@@ -838,7 +838,10 @@ fn judge(
         out.open.push(format!("--fail-if-grown not judged: {why}"));
     } else if let (Some(limit), Some((old, _))) = (limits.grown, old) {
         match (total_of(old), total_of(new)) {
-            (Ok(a), Ok(b)) if a.image_pages.is_some() == b.image_pages.is_some() => {
+            (Ok(a), Ok(b)) if let Some(why) = differ(&a, &b) => {
+                out.open.push(open("--fail-if-grown", why, new));
+            }
+            (Ok(a), Ok(b)) => {
                 let more = b.shared_pages.saturating_sub(a.shared_pages);
                 let more = u128::from(more) * u128::from(PAGE_BYTES);
                 if more > limit.into() {
@@ -850,11 +853,6 @@ fn judge(
             }
             (Err(why), _) => out.open.push(open("--fail-if-grown", why, old)),
             (_, Err(why)) => out.open.push(open("--fail-if-grown", why, new)),
-            _ => out.open.push(open(
-                "--fail-if-grown",
-                "kernel-image-counted-only-once",
-                new,
-            )),
         }
     }
     if let Some((limit, module)) = &limits.kept {

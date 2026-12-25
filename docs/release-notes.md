@@ -70,8 +70,14 @@ Not released yet.
   back while recording, with the driver, and how many device channels the host cannot
   read. Tested on Fedora 44 with VBS isolation, page for page against an independent
   reader. Not tested on Azure. See [on Hyper-V](shared.md#on-hyper-v).
+- **Two recordings of a guest on Hyper-V can be compared.** `--since` takes the type of the
+  guest from what the hypervisor states, so `platform` is no longer `unknown` there and
+  `--strict` can pass. Guests with and without a paravisor are refused as different, a total
+  of the kernel's list is not compared with one of the page tables, and more or fewer device
+  channels are a line of their own.
 - `memveil shared` shows how many bytes the network devices received and sent while
-  recording, and which kinds of devices the host gives the guest.
+  recording, and which kinds of devices the host gives the guest. When a driver sets its
+  counters back meanwhile, the numbers are lower bounds.
 - `memveil shared` has a line `SWAP` where a swap area is in use: how much was written to
   swap and read back while recording, and whether the host can read it. Confidential
   guests count these pages too now. In JSON the fact `swap` is always there.

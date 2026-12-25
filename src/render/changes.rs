@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The block `CHANGED SINCE LAST`: what changed, never whether that is good.
-use crate::analysis::changes::{Change, Changes, PartChange};
+use crate::analysis::changes::{Change, Changes, PartChange, has_guest_type};
 use crate::analysis::shared_total::{Machine, counts_shared, machine};
 use crate::model::session::Session;
 use crate::render::{
@@ -83,9 +83,7 @@ pub(crate) fn has_unknown(changes: &Changes) -> bool {
 /// A reason in the words of the screen, for the recording that has it.
 fn pair_words(why: &str, old: &Session, new: &Session) -> String {
     let fine = match why {
-        "guest-type-not-identified" => {
-            old.env_detection == "kernel_reported" && old.env_mode != "unknown"
-        }
+        "guest-type-not-identified" => has_guest_type(old),
         _ => counts_shared(old),
     };
     words(why, if fine { new } else { old })
@@ -220,7 +218,9 @@ pub(crate) fn refusal(why: &str, old: &Session, new: &Session) -> String {
         "wrong-order" => {
             "the later recording started before the earlier one, swap the two directories"
         }
-        "other-confidential-mode" => "the guests have different confidential modes",
+        "other-confidential-mode" => {
+            "the guests are of different confidential types, or only one has a paravisor"
+        }
         "other-cpu-family" => "the guests have different CPU families",
         "other-hypervisor" => "the guests run on different hypervisors",
         _ => "the recordings count in different units",

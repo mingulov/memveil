@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use super::*;
+use crate::analysis::shared_total::SharedTotal;
 use crate::model::exposure::{BaselineSample, CoverageSource};
 use crate::model::fingerprint::ARMED;
 use crate::model::session::EvidenceItem;
@@ -605,4 +606,98 @@ fn boot_id_and_serials_are_not_compared() {
         found.sharers,
     ];
     assert!(parts.iter().all(|part| *part == Same), "{parts:?}");
+}
+
+/// A guest whose kernel does not name its type, on a Hyper-V that states one.
+fn stated(text: &str) -> Session {
+    let mut out = guest();
+    (out.env_mode, out.env_detection) = ("unknown".into(), "unverified".into());
+    out.evidence.push(EvidenceItem {
+        item_type: "provenance".into(),
+        source: HYPERVISOR_ISOLATION.into(),
+        interpretation: format!("{text} (stated by the hypervisor, not attested)"),
+    });
+    for row in &mut out.exposure.sources {
+        row.platform_cell = "hyper-v".into();
+    }
+    out
+}
+
+const VBS: &str = "vbs paravisor=absent";
+
+#[test]
+fn hyper_v_says_what_type_of_guest_it_is() {
+    let same = changes(&stated(VBS), &stated(VBS)).expect("one guest");
+    assert_eq!(same.platform, Same);
+    for other in ["sev-snp paravisor=present", "vbs paravisor=present"] {
+        let refused = changes(&stated(VBS), &stated(other)).map(|_| ());
+        assert_eq!(refused, Err("other-confidential-mode"), "{other}");
+    }
+    // Its kernel can name the type too, but only for root.
+    let snp = "sev-snp paravisor=absent";
+    let mut named = stated(snp);
+    (named.env_mode, named.env_detection) = ("sev-snp".into(), "kernel_reported".into());
+    for (old, new) in [
+        (&named, &stated(snp)),
+        (&stated(snp), &named),
+        (&named, &named),
+    ] {
+        assert_eq!(changes(old, new).expect("one guest").platform, Same);
+    }
+    let mut other = named.clone();
+    other.env_mode = "tdx".into();
+    let refused = changes(&named, &other).map(|_| ());
+    assert_eq!(refused, Err("other-confidential-mode"));
+    // Only one of them has a statement: it can have a paravisor.
+    let gap = Unknown("guest-type-not-identified");
+    let found = changes(&guest(), &named).expect("not refused");
+    assert_eq!(found.platform, gap);
+}
+
+#[test]
+fn a_type_that_nobody_knows_is_not_the_same_type() {
+    let mut conflicting = stated(VBS);
+    conflicting.env_detection = "conflicting".into();
+    for guest in [
+        conflicting,
+        stated("unknown:unread paravisor=unknown"),
+        stated("unknown:5 paravisor=present"),
+    ] {
+        let found = changes(&guest, &guest).expect("not refused");
+        assert_eq!(found.platform, Unknown("guest-type-not-identified"));
+    }
+}
+
+#[test]
+fn totals_of_two_sources_are_not_compared() {
+    let of = |listed, mark_shared| SharedTotal {
+        listed,
+        mark_shared,
+        ..total_of(&guest()).expect("a total")
+    };
+    let why = Some("total-from-another-source");
+    assert_eq!(differ(&of(true, false), &of(false, false)), why);
+    assert_eq!(differ(&of(false, true), &of(false, false)), why);
+    assert_eq!(differ(&of(true, true), &of(true, true)), None);
+}
+
+#[test]
+fn more_channels_are_a_change_of_the_configuration() {
+    let with = |channels: u64| {
+        let mut out = stated(VBS);
+        let close = &mut out.exposure.samples[0].counts;
+        for (name, n) in [
+            ("vmbus-ring-slots", 344),
+            ("vmbus-channels", channels),
+            ("vmbus-hidden-rings", 0),
+        ] {
+            close.push((name.into(), n));
+        }
+        out
+    };
+    let found = changes(&with(5), &with(21)).expect("one guest").config;
+    assert_eq!(texts(&found), ["Hyper-V device channels: 5 -> 21"]);
+    assert_eq!(changes(&with(5), &with(5)).expect("one guest").config, Same);
+    let found = changes(&stated(VBS), &with(5)).expect("one guest").config;
+    assert_eq!(found, Unknown("vmbus-devices-not-read"));
 }

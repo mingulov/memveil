@@ -69,6 +69,8 @@ pub struct Fingerprint {
 pub struct Platform {
     /// Confidential mode, as the guest kernel reports it.
     pub mode: String,
+    /// The same as Hyper-V states it, with or without a paravisor.
+    pub stated: String,
     /// CPU vendor and family.
     pub cpu_family: String,
     /// One of [`HYPERVISORS`].

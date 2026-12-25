@@ -2,14 +2,14 @@
 //! What changed between two recordings of one guest. Each part is judged on
 //! its own: a gap in one withholds that part only.
 use super::shared_total::{
-    SharedTotal, closing_row, counts_shared, not_supported, pool_pages, total_of,
+    SharedTotal, channels, closing_row, counts_shared, not_supported, pool_pages, total_of,
 };
 use super::sharing::{FAILED_CALL, SOURCE, all_doubtful, kept_pages, settled};
 use crate::capture::pools::POOL_SWIOTLB_POOL_ID;
 use crate::model::{
     event::Event,
     fingerprint::{Config, Fingerprint, GuestFacts, Kernel, NOT_SET, Platform},
-    session::Session,
+    session::{HYPERVISOR_ISOLATION, Session},
     sharing::{NAMED, UNKNOWN},
 };
 use crate::render::words::size_text;
@@ -144,16 +144,34 @@ pub(crate) fn changes(
     })
 }
 
+/// The type of guest that its kernel identifies, and what Hyper-V states, with
+/// the paravisor. Either can be empty; signs that contradict each other say nothing.
+fn guest_types(session: &Session) -> [String; 2] {
+    let identified = session.env_detection == "kernel_reported" && session.env_mode != "unknown";
+    let mode = if identified { &session.env_mode } else { "" };
+    let stated = evidence(session, HYPERVISOR_ISOLATION);
+    let stated = stated.split(" (stated").next().unwrap_or_default();
+    let usable = session.env_detection != "conflicting" && !stated.starts_with("unknown");
+    [mode, if usable { stated } else { "" }].map(str::to_string)
+}
+
+/// Whether somebody said which type of guest this is.
+pub(crate) fn has_guest_type(session: &Session) -> bool {
+    guest_types(session).iter().any(|text| !text.is_empty())
+}
+
+fn evidence(session: &Session, source: &str) -> String {
+    let found = session.evidence.iter().find(|item| item.source == source);
+    found
+        .map(|item| item.interpretation.clone())
+        .filter(|text| !text.starts_with("unavailable"))
+        .unwrap_or_default()
+}
+
 /// Gather the fingerprint from where the capture holds each field.
 pub(crate) fn fingerprint(session: &Session) -> Fingerprint {
-    let evidence = |source: &str| {
-        let found = session.evidence.iter().find(|item| item.source == source);
-        found
-            .map(|item| item.interpretation.clone())
-            .filter(|text| !text.starts_with("unavailable"))
-            .unwrap_or_default()
-    };
-    let identified = session.env_detection == "kernel_reported" && session.env_mode != "unknown";
+    let evidence = |source| evidence(session, source);
+    let [mode, stated] = guest_types(session);
     let facts = session.exposure.guest_facts.clone();
     let GuestFacts {
         cpu_family,
@@ -167,10 +185,8 @@ pub(crate) fn fingerprint(session: &Session) -> Fingerprint {
     } = facts.unwrap_or_default();
     Fingerprint {
         platform: Platform {
-            mode: match identified {
-                true => session.env_mode.clone(),
-                false => String::new(),
-            },
+            mode,
+            stated,
             cpu_family,
             hypervisor,
             ram_class_gib,
@@ -191,6 +207,8 @@ pub(crate) fn fingerprint(session: &Session) -> Fingerprint {
     }
 }
 
+const NO_GUEST_TYPE: &str = "guest-type-not-identified";
+
 /// Any known difference is another guest.
 fn platform(old: &Platform, new: &Platform) -> Result<PartChange, &'static str> {
     let ram = |p: &Platform| match p.ram_class_gib {
@@ -198,13 +216,21 @@ fn platform(old: &Platform, new: &Platform) -> Result<PartChange, &'static str> 
         gib => gib.to_string(),
     };
     let mut part = Part::default();
+    // The kernel can name its type in one recording only, for example without
+    // root in the other: what both have is compared.
+    let of = |a: &str, b: &str| match (a, b) {
+        ("", "") => None,
+        ("", _) | (_, "") => Some(Err("one")),
+        _ => Some(Ok(a == b)),
+    };
+    let types = [of(&old.mode, &new.mode), of(&old.stated, &new.stated)];
+    if types.contains(&Some(Ok(false))) {
+        return Err("other-confidential-mode");
+    }
+    if !types.contains(&Some(Ok(true))) || matches!(types[1], Some(Err(_))) {
+        part.gap(NO_GUEST_TYPE, NO_GUEST_TYPE);
+    }
     for (a, b, differs, unread) in [
-        (
-            old.mode.clone(),
-            new.mode.clone(),
-            "other-confidential-mode",
-            "guest-type-not-identified",
-        ),
         (
             old.cpu_family.clone(),
             new.cpu_family.clone(),
@@ -312,6 +338,15 @@ fn config(
         }
         None => part.gap("I/O bounce pool size", "bounce-pool-size-not-recorded"),
     }
+    // Each channel has its own rings, and more processors can mean more channels.
+    match (channels(old_session), channels(new_session)) {
+        (Some(a), Some(b)) if a != b => {
+            let text = format!("Hyper-V device channels: {a} -> {b}");
+            part.add("vmbus-channels", text, ends(&a.to_string(), &b.to_string()));
+        }
+        (None, Some(_)) | (Some(_), None) => part.gap("Hyper-V device channels", VMBUS_NOT_READ),
+        _ => {}
+    }
     if !recorded {
         return part.verdict();
     }
@@ -416,14 +451,23 @@ fn change(old: u64, new: u64) -> Option<String> {
     Some(format!("{delta} ({} -> {})", size(old), size(new)))
 }
 
+/// Why two totals do not count the same thing.
+pub(crate) fn differ(a: &SharedTotal, b: &SharedTotal) -> Option<&'static str> {
+    if (a.listed, a.mark_shared) != (b.listed, b.mark_shared) {
+        return Some("total-from-another-source");
+    }
+    // One total holds a part that the other leaves out.
+    let one = a.image_pages.is_some() != b.image_pages.is_some();
+    one.then_some("kernel-image-counted-only-once")
+}
+
 fn total(old: &Session, new: &Session) -> PartChange {
     let (a, b) = match (total_of(old), total_of(new)) {
         (Ok(a), Ok(b)) => (a, b),
         (Err(why), _) | (_, Err(why)) => return PartChange::Unknown(why),
     };
-    // One total holds a part that the other leaves out.
-    if a.image_pages.is_some() != b.image_pages.is_some() {
-        return PartChange::Unknown("kernel-image-counted-only-once");
+    if let Some(why) = differ(&a, &b) {
+        return PartChange::Unknown(why);
     }
     let mut part = Part::default();
     let (from, to) = (a.shared_pages, b.shared_pages);
