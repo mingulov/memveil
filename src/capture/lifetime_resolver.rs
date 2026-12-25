@@ -21,6 +21,7 @@ use crate::model::exposure::{
     ChannelQuality, ExposureFact, ExposureObject, FactNumbers, Quality, Uncertainty,
     example_quality, is_opaque_id,
 };
+use crate::model::session::MAX_OBJECT_STATE_EVIDENCE;
 use std::collections::BTreeMap;
 
 /// Wire transition: created.
@@ -132,6 +133,8 @@ pub struct ResolverInput {
     /// Co-recorded census sample windows (empty when census did
     /// not co-record or close ran before census completed).
     pub census_windows: Vec<CensusWindow>,
+    /// The facts of the observations before this ordinal are already stored.
+    pub stored_below: u64,
 }
 
 /// Resolved identity lines plus detail facts.
@@ -233,6 +236,19 @@ fn build_fact(
     }
 }
 
+/// Facts of an open recording: what is known of each observation now.
+pub(super) fn facts_so_far(
+    observations: &[LifetimeObservation],
+    start: u64,
+    transport_loss: bool,
+) -> Vec<ExposureFact> {
+    let kept = observations
+        .iter()
+        .filter(|obs| in_window(obs, start, u64::MAX));
+    kept.map(|obs| build_fact(obs, &render_token(obs.token), transport_loss, obs.epoch))
+        .collect()
+}
+
 /// Resolve one capture window into identity lines and facts.
 pub fn resolve_lifetimes(input: &ResolverInput) -> ResolvedLifetimes {
     let mut dropped = 0u64;
@@ -281,12 +297,15 @@ pub fn resolve_lifetimes(input: &ResolverInput) -> ResolvedLifetimes {
             LT_STATE_RESTORE_PENDING
         };
         let name = render_token(token);
-        let mut evidence = Vec::new();
-        for obs in &rows {
-            let fact = build_fact(obs, &name, input.transport_loss, obs.epoch);
-            evidence.push(fact.evidence_id.clone());
-            facts.push(fact);
+        for obs in rows.iter().filter(|obs| obs.ordinal >= input.stored_below) {
+            facts.push(build_fact(obs, &name, input.transport_loss, obs.epoch));
         }
+        // The newest ones where a session has no room for all.
+        let room = MAX_OBJECT_STATE_EVIDENCE.saturating_sub(input.census_windows.len());
+        let newest = rows.iter().skip(rows.len().saturating_sub(room));
+        let mut evidence: Vec<String> = newest
+            .map(|obs| fact_id(obs.token, obs.generation, obs.ordinal))
+            .collect();
         // Census containment: the line span inside a sample
         // window cites that sample (temporal co-location only).
         // Invalid handles never cite; each sample cites once.
@@ -367,6 +386,7 @@ mod tests {
             window_end_ns: 1000,
             transport_loss: false,
             census_windows: Vec::new(),
+            stored_below: 0,
         }
     }
 
@@ -569,5 +589,31 @@ mod tests {
         // Independent expected cut: reject a straddling entry and an exit
         // at the right boundary; keep the unknown entry and unknown direction.
         assert_eq!(dropped_out_of_window(&observations[..4], 50, 150), 2);
+    }
+
+    #[test]
+    fn an_object_names_its_newest_4096_calls_and_every_call_is_a_fact() {
+        let mut seen: Vec<LifetimeObservation> = Vec::new();
+        for ordinal in 0..5000 {
+            let (start, end) = (100 + ordinal, 101 + ordinal);
+            seen.push(obs(7, 1, ordinal, LT_CREATED, LT_DIR_SHARE, start, end, 0));
+        }
+        let mut given = input(seen);
+        given.window_end_ns = 10_000;
+        given.census_windows = vec![CensusWindow {
+            start_ns: 0,
+            end_ns: 9_000,
+            evidence_id: "sweep-1".to_string(),
+        }];
+        given.stored_below = 4_990;
+        let out = resolve_lifetimes(&given);
+        let ids = &out.objects[0].state_evidence;
+        assert_eq!(ids.len(), MAX_OBJECT_STATE_EVIDENCE);
+        assert_eq!(ids[0], "lt-7-1-905");
+        assert_eq!(ids[4094], "lt-7-1-4999");
+        assert_eq!(ids[4095], "sweep-1");
+        // The first 4,990 are in the file already.
+        assert_eq!(out.facts.len(), 10);
+        assert_eq!(out.facts[0].evidence_id, "lt-7-1-4990");
     }
 }

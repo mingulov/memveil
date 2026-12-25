@@ -17,6 +17,8 @@ silently evicted, and no refusal corrupts unrelated state.
 | Active mappings | 65,536 | `active table exhausted`; event unpaired |
 | Live mappings that the probes of `dma-paths` remember | 32,768 made while recording | the release of a further one is unpaired |
 | Nested copies per operation | 8 | `nesting budget exceeded`; event unpaired |
+| Calls that one shared object names in `session.json` | the newest 4,096 | none: every call is in `events.ndjson` |
+| Shared objects in `session.json` | as many as fit into 16 MiB, about 50,000 | the list is left out and the report says so; every call is in `events.ndjson` |
 | Retired identities | 16,384 tombstones | oldest tombstone cycles; repeat release unpaired |
 | Device identities | 4,096 | `device table exhausted`; event unpaired |
 | Pool table | 1,024 | sample refused; `pool table exhausted` note |

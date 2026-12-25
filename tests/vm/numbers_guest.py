@@ -607,6 +607,12 @@ def measure_queues(program, out, end):
         os.path.join(out, "queues-report.txt"), end)
 
 
+def saved_attempts(capture):
+    """How many bounces the last checkpoint covers."""
+    session = json.loads((capture / "checkpoint.json").read_text())
+    return int(session["capture"]["integrity"]["kinds"]["bounce_attempt"])
+
+
 def measure_stop(program, module, out, end, kill):
     """End a recording while records arrive, with a signal or by a kill.
 
@@ -638,6 +644,9 @@ def measure_stop(program, module, out, end, kill):
     events = capture / "events.ndjson"
     while (time.monotonic() < end and proc.poll() is None
            and events.stat().st_size < 1 << 20):
+        time.sleep(0.02)
+    while (kill and time.monotonic() < end and proc.poll() is None
+           and not saved_attempts(capture)):
         time.sleep(0.02)
     facts = {"before": count(event)}
     if kill:

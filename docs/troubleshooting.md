@@ -133,7 +133,10 @@ Object lifetimes print these names as the reason, usually with a `fix:` line:
 - `no final session`: the recording was stopped before it
   could finish. `report --allow-partial` then shows the part
   up to the last checkpoint, and exits 4 (see
-  [capture integrity](capture-integrity.md)).
+  [capture integrity](capture-integrity.md)). The calls and
+  queues of `dma-paths` and what `mapping-inventory` and
+  `exposure-context` find are written only at the end, so they
+  are not in it; the report says so.
 - `the recording is still being written`: its writer runs, or was
   killed a moment ago. Try again when it has ended.
 - A killed recording leaves the file `.finalization-reserve` (17 MiB)

@@ -155,6 +155,8 @@ another after 0.2 seconds, then each time after twice as long, and from 10 secon
 on every 10 seconds of a progressing poll loop. Records reach the file in
 blocks: at 64 KiB, or 100 ms after the first one. So the file of a killed recorder
 lacks at most its last 100 ms, and what a recovery reads ends at the last checkpoint.
+The sharing calls of `object-lifetimes` are stored at each checkpoint. DMA calls, queues
+and the two scans of the guest are stored only at the end.
 A block that cannot be written is lost as a whole, and its records are counted.
 A checkpoint is a
 session-shaped snapshot with

@@ -48,6 +48,7 @@ fn input(observations: Vec<LifetimeObservation>) -> ResolverInput {
         window_end_ns: 1000,
         transport_loss: false,
         census_windows: Vec::new(),
+        stored_below: 0,
     }
 }
 
