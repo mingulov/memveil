@@ -107,6 +107,18 @@
         "not_disks": {
           "$ref": "#/$defs/fact"
         },
+        "network": {
+          "$ref": "#/$defs/fact"
+        },
+        "host_devices": {
+          "$ref": "#/$defs/fact"
+        },
+        "vmbus_network": {
+          "$ref": "#/$defs/fact"
+        },
+        "vmbus_rings": {
+          "$ref": "#/$defs/fact"
+        },
         "device_memory": {
           "$ref": "#/$defs/fact"
         },

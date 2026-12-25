@@ -55,6 +55,7 @@ use super::mapping_scan::{
     CoverageCtx, MappingInputs, MappingStored, SourceRead, build_coverage,
     build_unavailable_coverage, project_facts, read_inputs, scan,
 };
+use super::network;
 use super::normalize::{
     DecodedAttempt, DeviceTable, NormalizedAttempt, PAYLOAD_LEN, decode_payload, is_pci_scope,
     normalize_attempt, selection_matches,
@@ -1112,6 +1113,8 @@ pub struct Collector {
     context: Option<context_scan::ContextStored>,
     /// Block stack read with the open context sample.
     context_block: Option<BlockReading>,
+    /// The network devices at the open and at the close sample.
+    context_network: [Option<network::Reading>; 2],
     direct_map: Option<direct_map::DirectMapStored>,
     /// Stop signal read during the opening sweep, for the poll loop.
     early_stop: Option<SignalOut>,
@@ -1455,6 +1458,7 @@ impl Collector {
             guest_facts: None,
             context_records: Vec::new(),
             context_block: None,
+            context_network: [None, None],
             context_samples: 0,
             context_next_ts: 0,
             context_outer_bounded: false,
@@ -5531,12 +5535,13 @@ impl Collector {
         }
         let now = clock.now();
         let record = self.context_tick_record(0, now);
-        self.context_block = open_evidence_reader(&self.cfg.context_root)
-            .ok()
-            .map(|reader| BlockReading {
+        if let Ok(reader) = open_evidence_reader(&self.cfg.context_root) {
+            self.context_block = Some(BlockReading {
                 ts_ns: now,
                 stack: read_block_stack(&reader, &*tables(&reader)),
             });
+            self.context_network[0] = network::read(&reader, now);
+        }
         self.context_samples += record.samples.len() as u64;
         self.context_records.push(record);
         self.context_next_ts = checked_add(now, context_scan::RESAMPLE_INTERVAL_NS);
@@ -5628,6 +5633,9 @@ impl Collector {
             return;
         }
         let now = clock.now();
+        self.context_network[1] = open_evidence_reader(&self.cfg.context_root)
+            .ok()
+            .and_then(|reader| network::read(&reader, now));
         let computed = match self.context_records.first() {
             Some(first) => now.saturating_sub(first.ts_ns) / 1_000_000_000,
             None => 0,
@@ -7434,11 +7442,15 @@ impl Collector {
             out.has_exposure = true;
             out.exposure.sources.push(coverage);
             out.exposure.samples.push(sample);
-            if stored.emitted
-                && stored.scan.is_some()
-                && let Some(reading) = &self.context_block
-            {
-                out.exposure.samples.push(reading.sample());
+            if stored.emitted && stored.scan.is_some() {
+                let blocks = self.context_block.as_ref().map(BlockReading::sample);
+                let network = match &self.context_network {
+                    [Some(open), Some(close)] => Some(network::sample(open, close)),
+                    _ => None,
+                };
+                out.exposure
+                    .samples
+                    .extend(blocks.into_iter().chain(network));
             }
         } else if let Some(ctx) = self.unended_ctx(&self.cfg.context_cell) {
             let row = context_scan::build_unavailable_coverage(UNENDED_REASON, &ctx).0;
@@ -12093,6 +12105,9 @@ mod tests {
             .find(|s| s.sample_id == "block-stack-count")
             .expect("block sample");
         assert!(sample.counts.contains(&("block-plain".to_string(), 1)));
+        // This guest has no list of network devices.
+        let samples = &session.exposure.samples;
+        assert!(samples.iter().all(|s| s.sample_id != "network-bytes"));
     }
 
     #[test]

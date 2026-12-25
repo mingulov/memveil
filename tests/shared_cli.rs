@@ -364,8 +364,7 @@ fn since_another_guest_still_prints_the_screen() {
     let args = ["--duration", "1", "--since", since, "--format", "json"];
     let got = run(&at.join("json"), &args);
     assert_eq!(got.status.code(), Some(2), "{}", err(&got));
-    let want =
-        "{\"id\":\"changed-since-last\",\"status\":\"unknown\",\"reason\":\"other-cpu-family\",";
+    let want = "\"changed_since_last\":{\"status\":\"unknown\",\"reason\":\"other-cpu-family\",";
     assert!(out(&got).contains(want), "{}", out(&got));
 }
 

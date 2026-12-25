@@ -15,12 +15,11 @@ back, and what is not known. The recording is an ordinary capture in a new
 directory, so every other verb can read it.
 
 The total and the lines about sharing need root and an AMD SEV, SEV-ES, SEV-SNP
-or Intel TDX guest that is not on Hyper-V. Only SEV-SNP was tested on real guests:
-on the others the screen says so and asks you to tell us what you see. On Intel TDX
-the total appears only when the kernel's own count of shared pages (Linux 6.10 and
-later) is equal to it. A guest behind a paravisor says that its type was not
-identified. The rest is still shown. A machine without memory encryption gets [one
-line](#without-memory-encryption) instead.
+or Intel TDX guest, or one that [Hyper-V isolates](#on-hyper-v). Only SEV-SNP and VBS
+isolation were tested on real guests: on the others the screen says so and asks you to
+tell us what you see. On Intel TDX the total appears only when the kernel's own count of
+shared pages (Linux 6.10 and later) is equal to it. The rest is still shown. A machine
+without memory encryption gets [one line](#without-memory-encryption) instead.
 
 ## The lines
 
@@ -50,9 +49,13 @@ GIVEN BACK LATE       1 range, at most 4 KiB, 1.90-2.01 s after the workload
 COMMAND               ended with exit status 0
 
 CONSOLE               the kernel's messages go to ttyS0: the host can read them
+HOST DEVICES          pci-network-0200, pci-storage-0108: their drivers here
+                      take data from the host
 DISKS                 2 not encrypted by dm-crypt: the host can read their
                       blocks unless encrypted higher up
   no dm-crypt         root on nvme0n1p1 (ext4), boot on nvme0n1p15 (vfat)
+NETWORK               3.0 MiB received and 40 KiB sent while recording, by 1
+                      device: the host can read what programs do not encrypt
 DEVICE MEMORY         8 ranges listed, outside RAM and not in the total
 ```
 
@@ -67,6 +70,8 @@ and commands can be longer. A script reads `--format json`, not this text.
 | `its size` | [Advice](#the-size-of-the-bounce-pool), only when the use of the pool speaks clearly. | |
 | `DMA pools` | Shared memory that the kernel keeps ready for device buffers. | |
 | `kernel image` | The part of the kernel's own image that it shares, such as clock data. | |
+| `network buffers` | Only [on Hyper-V](#on-hyper-v): the two buffers of its network device. All data of that device passes them. | What was in them, and which connection was encrypted. |
+| `device messages` | Only [on Hyper-V](#on-hyper-v): the rings through which the guest and the host exchange requests, with the number of device channels in use, and how many of them the host cannot read. | |
 | `other` | The rest of the total, and below it [what these pages are](#what-the-other-pages-are). | Who owns it. |
 | `where it is` | Only when the total cannot be split into these parts: the reason. The total itself still holds. | |
 | `not given back` | Memory shared during the recording and still shared at its end. `at least` stands there when a return failed and nobody can say whether the kernel took those pages back: they are left out and named in `could not be undone`, and `given back` shows no time. | That this is a fault. A driver keeps shared memory while it works. Memory shared before the recording is only in the total. |
@@ -77,8 +82,10 @@ and commands can be longer. A script reads `--format json`, not this text.
 | `COMMAND` | How the command ended. This is the only line that is not in the capture. | |
 | `CRASH DUMP` | A kernel for the time after a crash is loaded (`armed`). After a crash it writes the memory of this guest out, in plain text unless the target encrypts. Not armed has no line; JSON says `not-armed`. | Where the dump goes. |
 | `CONSOLE` | The kernel's messages go to a console that the host serves (`ttyS`, `hvc`, `ttyAMA`) or over the network (`netcon`). Only in a virtual machine, and only consoles in use. | What was written there. |
+| `HOST DEVICES` | The kinds of devices that the guest has from the host. Each has a driver in the guest that takes data from the host, so fewer kinds are less to attack. Only where memory can be private. | How many there are, and whether a driver is safe. |
 | `DISKS` | Mounted filesystems and swap, by what dm-crypt does below them. See [disks and other storage](#disks-and-other-storage). | Whether something above encrypts, such as fscrypt or ZFS, and who holds the key. |
 | `NOT DISKS` | Mounted storage that comes from the host, over the network or from a program. The line is missing when there is none. | Whether a network filesystem encrypts, and where a program keeps its data. |
+| `NETWORK` | Bytes that the network devices received and sent during the recording, as they count them: all of it passed the host. Bridges, tunnels and the ends of containers are not counted, their data is in these numbers when it leaves the guest. | Whether a program encrypted it, for example with TLS. |
 | `DEVICE MEMORY` | Address ranges of devices that the guest lists. | Whether anybody reads them. `no range with a known label is listed` does not mean that there is no device memory. |
 
 ### The size of the bounce pool
@@ -132,6 +139,35 @@ To find who shared, record while it happens: `called from` names the function.
 kernel has no such file, there was no time for the second look, or the pages changed
 meanwhile. The total does not depend on it.
 
+### On Hyper-V
+
+Hyper-V can isolate a guest in three ways: AMD SEV-SNP, Intel TDX, and VBS, which needs no
+special CPU and does not encrypt memory. In all of them the kernel of the guest opens pages
+to the host, and mainline Linux since 6.18 keeps a list of them. That list is the total. A
+part of a guest with VBS isolation, as recorded:
+
+```text
+Hyper-V with VBS isolation, memory is not encrypted, stated by the hypervisor,
+not attested, kernel 7.3.4-200.fc44.x86_64
+
+SHARED AT THE END     275.9 MiB of 3.95 GiB mapped RAM (6.8%)
+  I/O bounce pool     256.0 MiB: in use 0 KiB, highest seen 0 KiB
+  DMA pools           1.5 MiB, kernel reserve for device buffers
+  network buffers     17.0 MiB, all data of the Hyper-V network device
+  device messages     1.3 MiB, 5 device channels, readable by the host
+  other               16 KiB, owner not identified
+```
+
+- The list is read before and after the page tables. When it changed meanwhile, all of it is
+  read again.
+- With SEV-SNP and TDX, as on Azure, the page tables have a mark for shared pages too. The
+  total then appears only when both say the same. This was not tested on Azure.
+- That the guest is isolated is what the hypervisor states. The guest cannot prove it from
+  inside: only attestation can.
+- With VBS isolation the hypervisor keeps the host out, not encryption.
+- `this kernel keeps no list of the pages that it shares`: there is no total. What was
+  shared during the recording, the pool, the disks and the network are still shown.
+
 ### Without memory encryption
 
 An ordinary VM, with test data:
@@ -147,6 +183,8 @@ DISKS                 2 not encrypted by dm-crypt: the host can read their
                       blocks unless encrypted higher up
   no dm-crypt         root on nvme0n1p1 (ext4), boot on nvme0n1p15 (vfat)
   dm-crypt            data on dm-0 (xfs)
+NETWORK               3.0 MiB received and 40 KiB sent while recording, by 1
+                      device: the host can read what programs do not encrypt
 DEVICE MEMORY         8 ranges listed, outside RAM
 ```
 
@@ -330,8 +368,10 @@ command there is no end of a workload that something could be late for.
 
 The common reasons:
 
-- `not supported on Hyper-V, which includes Azure`: the page tables there need not have a
-  mark for shared pages. The rest of the screen holds.
+- `this kernel keeps no list of the pages that it shares`: a guest on Hyper-V with a kernel
+  before 6.18, or one that hides the list. The rest of the screen holds.
+- `on Hyper-V, and nothing that can be relied on says how it isolates this guest`: the
+  hypervisor states no isolation, or the signs contradict each other.
 - `not supported here yet`: the type of this confidential guest is not one of the
   four above.
 - `the kernel counts 512 shared pages, the page tables show 514`: on Intel TDX both
@@ -471,10 +511,9 @@ seen that `/dev/sev-guest` exists and that only root can read it.
 
 Where it is not known that root gives a total, but root can show more about the
 guest, it says `Root can show more: sudo memveil shared`: on a guest of unknown
-type, and on an ordinary guest whose CPU is not from Intel, which can turn out to be
-an SEV guest. It says neither where
-root adds nothing, such as on an ordinary guest with an Intel CPU, or where
-Hyper-V states isolation. A guest whose signs about its type contradict each
+type or on Hyper-V with isolation, and on an ordinary guest whose CPU is not from Intel,
+which can turn out to be an SEV guest. It says neither where root adds nothing, such as on
+an ordinary guest with an Intel CPU. A guest whose signs about its type contradict each
 other gets neither the line for an ordinary machine nor one of these two
 lines.
 

@@ -1198,8 +1198,8 @@ pub fn preflight_state(reader: &EvidenceReader, path: &str) -> i32 {
 /// True when `path` is an allowlisted preflight directory listing.
 ///
 /// Only `/sys/block` (partition-parent scan), `.../slaves`
-/// (topology walk), and the mapping-inventory bus device
-/// dirs list; every other allowlisted path reads as a file.
+/// (topology walk), the network devices, and the mapping-inventory
+/// bus device dirs list; every other allowlisted path reads as a file.
 fn evidence_listable(path: &str) -> bool {
     if path == "/sys/block" {
         return true;
@@ -1210,6 +1210,7 @@ fn evidence_listable(path: &str) -> bool {
             | "/sys/bus/dax/devices"
             | "/sys/bus/virtio/devices"
             | "/sys/bus/vmbus/devices"
+            | "/sys/class/net"
     ) {
         return true;
     }

@@ -3,8 +3,9 @@
 //! It says nothing that the capture does not hold.
 use crate::analysis::first_run::{
     AssessmentRow, BY_HOST, BY_NETWORK, BY_PROGRAM, BlockDevice, CHANNELS, CIPHER_NOT_READ,
-    HIDDEN_BUFFERS, HIDDEN_RINGS, IN_THE_LIST, NEEDS_ROOT, NETWORK_BYTES, NULL_CIPHER, RING_BYTES,
-    SHARED_WITH_HOST, ServedMount, project,
+    DEVICES_NOT_COMPARED, HIDDEN_BUFFERS, HIDDEN_RINGS, IN_THE_LIST, NEEDS_ROOT, NETWORK_BYTES,
+    NETWORK_DEVICES, NULL_CIPHER, RECEIVED_BYTES, RING_BYTES, SENT_BYTES, SHARED_WITH_HOST,
+    ServedMount, project,
 };
 use crate::analysis::shared_total::{
     Encryption, Machine, OTHER_KINDS, both_counts, counts_shared, encryption,
@@ -168,8 +169,12 @@ pub(crate) fn screen(rep: &Report, session: &Session) -> Screen {
     lines.extend(calls(rep, session));
     lines.extend(crash_dump(session));
     lines.extend(console(session));
+    lines.extend(host_devices(session));
     if let Some(row) = row("block-io-protection") {
         lines.extend(disks(row, session));
+    }
+    if let Some(row) = row("network-io-protection") {
+        lines.push(network(row));
     }
     if let Some(row) = row("mmio-extents") {
         lines.push(counted(
@@ -547,6 +552,24 @@ fn console(session: &Session) -> Option<Fact> {
     })
 }
 
+/// The kinds of devices that the host gives this guest. Without a hypervisor
+/// they are real ones.
+fn host_devices(session: &Session) -> Option<Fact> {
+    const ID: &str = "host-devices";
+    let facts = session.exposure.guest_facts.as_ref()?;
+    if facts.hypervisor == HYPERVISORS[0] {
+        return None;
+    }
+    Some(match &facts.device_types[..] {
+        [] => Fact::unknown(
+            ID,
+            "not-read",
+            "the devices could not be listed, or there are none",
+        ),
+        types => Fact::known(ID, "given-by-the-host").with("types", types.join(" ")),
+    })
+}
+
 /// What was shared while recording, what came back, and whether the page
 /// tables agree.
 fn calls(rep: &Report, session: &Session) -> Vec<Fact> {
@@ -771,6 +794,29 @@ pub(crate) fn cipher_needs_root(screen: &mut Screen) {
             }
         }
     }
+}
+
+/// How much passed the network devices. The row itself stays unknown: nobody
+/// here can see whether a program encrypted it.
+fn network(row: &AssessmentRow) -> Fact {
+    const ID: &str = "network";
+    let count = |key| observation(row, key);
+    let (Some(received), Some(sent)) = (count(RECEIVED_BYTES), count(SENT_BYTES)) else {
+        let why = "the counters of the network devices were not read";
+        return Fact::unknown(ID, "network-counters-not-read", why);
+    };
+    let devices = count(NETWORK_DEVICES).unwrap_or(0);
+    let open = count(DEVICES_NOT_COMPARED).unwrap_or(0);
+    let reason = match (devices, open) {
+        (0, 0) => "no-network-device",
+        (_, 0) => "counted-by-the-network-devices",
+        _ => "not-every-network-device",
+    };
+    Fact::known(ID, reason)
+        .with(RECEIVED_BYTES, received)
+        .with(SENT_BYTES, sent)
+        .with(NETWORK_DEVICES, devices)
+        .with(DEVICES_NOT_COMPARED, open)
 }
 
 fn disks(row: &AssessmentRow, session: &Session) -> Vec<Fact> {
@@ -1131,7 +1177,15 @@ fn page_text(screen: &Screen, width: usize) -> String {
             format!("the kernel's messages go to {names}: the host can read them")
         });
     }
+    // Where the host reads all memory it needs no driver for that.
+    if one_answer(page.machine).is_none() {
+        page.fact("host-devices", "HOST DEVICES", |f| {
+            let types = f.get("types").unwrap_or_default().replace(' ', ", ");
+            format!("{types}: their drivers here take data from the host")
+        });
+    }
     disk_lines(&mut page);
+    network_line(&mut page);
     let with_total = page.machine == Machine::Other;
     page.fact("device-memory", "DEVICE MEMORY", |f| {
         if f.number("ranges") == Some(0) {
@@ -1611,6 +1665,31 @@ fn disk_lines(page: &mut Page<'_>) {
         let n = fact.number("entries").unwrap_or(0);
         page.line("  not named", &format!("{n} of these are only counted"));
     }
+}
+
+fn network_line(page: &mut Page<'_>) {
+    let host_reads = match page.machine {
+        Machine::NoHypervisor => "a host, if there is one, can read",
+        _ => "the host can read",
+    };
+    page.fact("network", "NETWORK", |f| {
+        let count = |key| f.number(key).unwrap_or(0);
+        let open = count(DEVICES_NOT_COMPARED);
+        let devices = plural(count(NETWORK_DEVICES), "device");
+        let more = match open {
+            0 => String::new(),
+            n => format!(", {n} more came, went or could not be read"),
+        };
+        if f.reason == "no-network-device" {
+            return "no network device is visible here".to_string();
+        }
+        format!(
+            "{} received and {} sent while recording, by {devices}{more}: {host_reads} \
+             what programs do not encrypt",
+            size(f.number(RECEIVED_BYTES)),
+            size(f.number(SENT_BYTES))
+        )
+    });
 }
 
 fn not_disk_lines(page: &mut Page<'_>) {

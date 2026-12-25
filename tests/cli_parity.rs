@@ -463,7 +463,7 @@ https://github.com/mingulov/memveil/blob/main/docs/support.md
 
 Show on one screen what memory of this guest the host can read, what was
 given back, and what is not known. The total needs root and an AMD SEV
-or Intel TDX guest that is not on Hyper-V.
+or Intel TDX guest, or one that Hyper-V isolates.
 
   sudo memveil shared                    record for 10 seconds
   sudo memveil shared -- ./my-workload   record while a command runs

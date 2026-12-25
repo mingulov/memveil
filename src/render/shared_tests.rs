@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use super::*;
-use crate::capture::block_facts;
+use crate::capture::{block_facts, network};
 use crate::model::exposure::{BLOCK_SCANNER, BaselineSample, CoverageSource, ExposureFact};
 use crate::model::fingerprint::GuestFacts;
 use crate::model::metric::Metric;
@@ -167,9 +167,16 @@ fn snp() -> Pair {
         ("mmio-extents-unqualified", 0),
     ];
     let mmio = sample(&maps, "mapping-sweep-count", (35 * S, 35 * S), &counts);
+    let counts = [
+        ("network-received-bytes", 3 << 20),
+        ("network-sent-bytes", 40_960),
+        ("network-devices", 1),
+        ("network-devices-not-compared", 0),
+    ];
+    let network = sample(&context, network::SAMPLE_ID, (6 * S, 37 * S), &counts);
     let exposure = SessionExposure {
         sources: vec![first_row, last_row, lineage, context, maps],
-        samples: vec![first, last, blocks, mmio],
+        samples: vec![first, last, blocks, network, mmio],
         sharing: Some(sharing()),
         guest_facts: Some(quiet_facts()),
         ..Default::default()
@@ -284,6 +291,7 @@ fn quiet_facts() -> GuestFacts {
     GuestFacts {
         consoles: Some(Vec::new()),
         crash_dump: NOT_ARMED.into(),
+        device_types: vec!["pci-network-0200".into(), "pci-storage-0108".into()],
         ..GuestFacts::default()
     }
 }
@@ -398,10 +406,14 @@ SHARED DURING THE RECORDING
 GIVEN BACK LATE       1 range, at most 4 KiB, 1.90-2.01 s after the workload
                       ended
 
+HOST DEVICES          pci-network-0200, pci-storage-0108: their drivers here
+                      take data from the host
 DISKS                 2 not encrypted by dm-crypt: the host can read their
                       blocks unless encrypted higher up
   no dm-crypt         root on nvme0n1p1 (ext4), boot on nvme0n1p15 (vfat)
   dm-crypt            data on dm-0 (xfs)
+NETWORK               3.0 MiB received and 40 KiB sent while recording, by 1
+                      device: the host can read what programs do not encrypt
 DEVICE MEMORY         8 ranges listed, outside RAM and not in the total
 
 This shows what the host CAN read. It cannot show what the host DID read.
@@ -841,6 +853,57 @@ fn an_isolated_guest_of_hyperv_has_its_own_places() {
 }
 
 #[test]
+fn network_bytes_and_host_devices_have_a_line() {
+    let guest = |counts: Option<[u64; 4]>, types: &[&str], hypervisor: &str| {
+        show(&edited(snp(), |s| {
+            let samples = &mut s.exposure.samples;
+            let at = samples
+                .iter()
+                .position(|s| s.sample_id == network::SAMPLE_ID);
+            let at = at.expect("a sample");
+            match counts {
+                Some(counts) => {
+                    for (row, n) in samples[at].counts.iter_mut().zip(counts) {
+                        row.1 = n;
+                    }
+                }
+                None => drop(samples.remove(at)),
+            }
+            let facts = s.exposure.guest_facts.as_mut().expect("facts");
+            facts.device_types = types.iter().map(|t| t.to_string()).collect();
+            facts.hypervisor = hypervisor.into();
+        }))
+    };
+    let kinds = ["virtio-block", "virtio-network"];
+    let screen = guest(Some([5 << 20, 2048, 1, 0]), &kinds, "kvm");
+    let network = fact(&screen, "network");
+    assert_eq!(network.reason, "counted-by-the-network-devices");
+    assert_eq!(value(network, "received-bytes"), "5242880");
+    let page = text(&screen);
+    for want in [
+        "HOST DEVICES          virtio-block, virtio-network: their drivers here take data",
+        "NETWORK               5.0 MiB received and 2 KiB sent while recording, by 1",
+    ] {
+        assert!(page.contains(want), "{want}\n{page}");
+    }
+    let screen = guest(Some([0, 0, 1, 2]), &kinds, "kvm");
+    let network = fact(&screen, "network");
+    assert_eq!(network.reason, "not-every-network-device");
+    let page = text(&screen);
+    assert!(page.contains("2 more came,"), "{page}");
+    let page = text(&guest(Some([0; 4]), &kinds, "kvm"));
+    assert!(page.contains("no network device is visible here"), "{page}");
+    // Not read is not zero.
+    let screen = guest(None, &[], "kvm");
+    for id in ["network", "host-devices"] {
+        assert_eq!(fact(&screen, id).status, Status::Unknown);
+    }
+    // Real devices are nobody's gift.
+    let screen = guest(Some([0, 0, 1, 0]), &kinds, "none");
+    assert!(screen.lines.iter().all(|f| f.id != "host-devices"));
+}
+
+#[test]
 fn tdx_counts_that_differ_are_both_named() {
     let screen = show(&guest_of("tdx", "tdx", Some(512)));
     assert_eq!(
@@ -878,6 +941,7 @@ SHARED WITH THE HOST  all of it: without memory encryption the host can read all
 DISKS                 2 not encrypted by dm-crypt: the host can read their blocks unless encrypted higher up
   no dm-crypt         root on nvme0n1p1 (ext4), boot on nvme0n1p15 (vfat)
   dm-crypt            data on dm-0 (xfs)
+NETWORK               3.0 MiB received and 40 KiB sent while recording, by 1 device: the host can read what programs do not encrypt
 DEVICE MEMORY         8 ranges listed, outside RAM
 
 This shows what the host CAN read. It cannot show what the host DID read.
@@ -931,6 +995,7 @@ DISKS                 2 not encrypted by dm-crypt: a host, if there is one, can 
   dm-crypt            data on dm-0 (xfs)
 NOT DISKS             1 shared folder: data (9p)
                       1 over the network: data (nfs4), encryption not known
+NETWORK               3.0 MiB received and 40 KiB sent while recording, by 1 device: a host, if there is one, can read what programs do not encrypt
 DEVICE MEMORY         8 ranges listed, outside RAM
 
 This shows what the host CAN read. It cannot show what the host DID read.
@@ -1717,7 +1782,7 @@ fn with_storage(kinds: &[&str], counts: &[(&str, u64)]) -> Pair {
 /// The lines about disks and other storage.
 fn storage(text: &str) -> String {
     let from = text.find("DISKS ").expect("DISKS");
-    let to = text.find("DEVICE MEMORY").expect("DEVICE MEMORY");
+    let to = text.find("NETWORK").expect("NETWORK");
     text[from..to].to_string()
 }
 

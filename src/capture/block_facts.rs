@@ -23,7 +23,7 @@ pub struct BlockReading {
     pub stack: BlockStack,
 }
 
-fn quality(complete: bool) -> Quality {
+pub(super) fn quality(complete: bool) -> Quality {
     let (status, loss) = if complete {
         ("complete_for_scope", Some(0))
     } else {

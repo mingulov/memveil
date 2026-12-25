@@ -34,6 +34,15 @@ Not released yet.
   without memory encryption the facts about sharing are `known` with the reason
   `no-memory-encryption`; before, they were `unknown` and `--strict` ended with 4. The type
   of the guest is a code, `.facts.guest.values.type`.
+- **`memveil shared` has a total on Hyper-V.** In a guest that Hyper-V isolates (VBS, SEV-SNP
+  or TDX) it reads the list that the kernel keeps of all memory it opened to the host
+  (mainline Linux since 6.18), and says what it is for: the bounce pool, the network
+  buffers, the message rings of the devices. It also says what was shared and not given
+  back while recording, with the driver, and how many device channels the host cannot
+  read. Tested on Fedora 44 with VBS isolation, page for page against an independent
+  reader. Not tested on Azure. See [on Hyper-V](shared.md#on-hyper-v).
+- `memveil shared` shows how many bytes the network devices received and sent while
+  recording, and which kinds of devices the host gives the guest.
 - **`memveil shared --from DIR` shows a recording again**, without root, also on another
   machine. A recording now has the exit status or the signal of the command.
 - **`memveil shared` can fail a test.** `--fail-if-grown SIZE` ends with status 5 when the
@@ -187,8 +196,8 @@ The names of metrics, such as `bounce_attempts`, did not change.
   scanners understand, and names the compiler and the linker of the kernel programs.
 - The running kernel alone decides what can be recorded. `record`, `top` and
   `doctor` ask in one place, so `doctor` gives the reason that `record` would give.
-- `object-lifetimes` also records in an SEV-SNP or TDX guest on Hyper-V. Before, it
-  was refused there. This was not tested on Hyper-V.
+- `object-lifetimes` also records in a guest that Hyper-V isolates. Before, it was refused
+  there. Tested with VBS isolation.
 - A recording says which hooks it used and that they were `checked on this running
   kernel` (`hooks.check` in the evidence).
 - One missing function no longer stops everything. `--capability all` records each of
