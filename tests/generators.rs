@@ -16,8 +16,8 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-const FROZEN_VERBS: [&str; 8] = [
-    "shared", "record", "report", "activity", "top", "doctor", "help", "version",
+const FROZEN_VERBS: [&str; 7] = [
+    "shared", "record", "report", "activity", "doctor", "help", "version",
 ];
 const FROZEN_TOP_FLAGS: [&str; 3] = ["--help", "--version", "-h"];
 /// Long flags top --help names outside the top-level surface:
@@ -27,7 +27,7 @@ const FROZEN_TOP_FLAGS: [&str; 3] = ["--help", "--version", "-h"];
 /// binds FROZEN_TOP_FLAGS alone); they are pinned here so a
 /// typo'd example token fails naming it.
 const FROZEN_TOP_EXAMPLE_FLAGS: [&str; 3] = ["--output", "--duration", "--strict"];
-const FROZEN_FLAGS: [(&str, &[&str]); 6] = [
+const FROZEN_FLAGS: [(&str, &[&str]); 5] = [
     (
         "shared",
         &[
@@ -85,24 +85,6 @@ const FROZEN_FLAGS: [(&str, &[&str]); 6] = [
         ],
     ),
     (
-        "top",
-        &[
-            "--allow-partial",
-            "--capability",
-            "--device",
-            "--duration",
-            "--full",
-            "--help",
-            "--interval",
-            "--max-events-bytes",
-            "--no-wait",
-            "--output",
-            "--refresh-range",
-            "--strict",
-            "-h",
-        ],
-    ),
-    (
         "doctor",
         &["--capability", "--format", "--help", "--load-check", "-h"],
     ),
@@ -113,18 +95,16 @@ const FROZEN_FORMAT_VALUES: [(&str, &[&str]); 4] = [
     ("report", &["text", "json", "markdown"]),
     ("activity", &["text", "json"]),
 ];
-const FROZEN_NOVALUE_FLAGS: [&str; 9] = [
+const FROZEN_NOVALUE_FLAGS: [&str; 7] = [
     "--help",
     "--allow-partial",
-    "--full",
     "--load-check",
     "--metrics",
     "--strict",
     "-h",
-    "--no-wait",
     "--pool-windows",
 ];
-const MAN_VERBS: [&str; 6] = ["shared", "record", "report", "activity", "top", "doctor"];
+const MAN_VERBS: [&str; 5] = ["shared", "record", "report", "activity", "doctor"];
 
 fn frozen_flags(verb: &str) -> &'static [&'static str] {
     FROZEN_FLAGS
@@ -793,10 +773,10 @@ fn gen_completions_bash_functional() {
         complete(&["memveil", "report", "--for"], 2),
         vec!["--format".to_string()]
     );
-    // Pin the top --allow-partial token through the live
+    // Pin the report --allow-partial token through the live
     // completion table, not just file tokens.
     assert_eq!(
-        complete(&["memveil", "top", "--allow"], 2),
+        complete(&["memveil", "report", "--allow"], 2),
         vec!["--allow-partial".to_string()]
     );
     for (verb, formats) in FROZEN_FORMAT_VALUES {
@@ -806,7 +786,7 @@ fn gen_completions_bash_functional() {
             "{verb} bash --format values"
         );
     }
-    assert!(complete(&["memveil", "top", "--format", ""], 3).is_empty());
+    assert!(complete(&["memveil", "record", "--format", ""], 3).is_empty());
     assert!(complete(&["memveil", "record", "--output", ""], 3).is_empty());
     assert!(complete(&["memveil", "bogus", "--"], 2).is_empty());
     let _ = std::fs::remove_dir_all(&dir);

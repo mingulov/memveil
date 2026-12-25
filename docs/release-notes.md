@@ -126,12 +126,11 @@ Not released yet.
   with status 1 and no message. The path of a recording can have any bytes; a new
   `--output` must be UTF-8.
 - **A wrong number is told in one way**, with status 2: `--max-events-bytes takes a number
-  from 131072 to 4294967296, not 1`. Before, `record` and `top --output` ended with status
+  from 131072 to 4294967296, not 1`. Before, `record` ended with status
   3 for this option and did not name it. No number can have a sign, also not `--bins`.
 - **All messages have one form**: `memveil VERB: ` begins every line, the reason comes
   first, then `code:` and `fix:` on lines of their own. Names of types of the program,
-  such as `DurationError(message=...)`, are gone. The lines of `top --output` begin with
-  `memveil top:`.
+  such as `DurationError(message=...)`, are gone.
 - **When the kernel refuses a probe, the message says which one and why**: the source, the
   kernel function and the kernel's error, for example `dma-paths: the kernel refused to
   attach to dma_map_page_attrs: Invalid argument (os error 22)`. New code `attach-failed`.
@@ -256,7 +255,7 @@ The names of metrics, such as `bounce_attempts`, did not change.
 - No line of `memveil shared` is wider than 78 columns but for paths and commands.
 - `memveil.spdx.json` has an address for each crate (`pkg:cargo/NAME@VERSION`) that
   scanners understand, and names the compiler and the linker of the kernel programs.
-- The running kernel alone decides what can be recorded. `record`, `top` and
+- The running kernel alone decides what can be recorded. `record` and
   `doctor` ask in one place, so `doctor` gives the reason that `record` would give.
 - `object-lifetimes` also records in a guest that Hyper-V isolates. Before, it was refused
   there. Tested with VBS isolation.
@@ -284,9 +283,9 @@ The names of metrics, such as `bounce_attempts`, did not change.
   most 100 ms old, and checkpoints come often in the first seconds, then every 10. In a test with more
   records than can be stored it stored between 1.6 and 13 times as many as 0.6.1. On a
   quiet guest it wakes up 40 times a second and not 380 times.
-- While `record` or `top` records as root, the kernel ends other processes first when
+- While `record` records as root, the kernel ends other processes first when
   memory runs out (`oom_score_adj` -500).
-- `record`, `top` and `shared` look at the place before they load anything: whether the
+- `record` and `shared` look at the place before they load anything: whether the
   directory can be made and kept private, 18 MiB of room, and enough memory under the
   memory limits of its cgroup and all above it. Before, a refusal came after seconds of
   loading, left an empty directory, and could say `output exists` for a FAT disk.
@@ -338,7 +337,7 @@ The names of metrics, such as `bounce_attempts`, did not change.
   was nearly full.
 - A recording goes on when its `ready` line cannot be written (a closed pipe, a full
   disk behind stdout), and says so. Before, `record` crashed.
-- `report`, `top`, `activity` and `--since` read everything that `record` can write, up
+- `report`, `activity` and `--since` read everything that `record` can write, up
   to 4 GiB. Before, the default was 1 GiB, and `activity` could not go beyond it.
 - A directory is said to be no recording only when the files are missing. A disk that
   cannot be read is named as such.
@@ -346,8 +345,6 @@ The names of metrics, such as `bounce_attempts`, did not change.
   mappings or copies, one minute later at the earliest.
 - `record --device` with `dma-paths`: a DMA call is no longer called `direct` when its
   bounce may be one that the filter left out.
-- `top --no-wait` prints only refreshes that a new record precedes, and an `--interval`
-  below 100 ms needs `--refresh-range`.
 - `dma-paths` finds the map of each unmap, so its report has open mappings and how long
   the others lived. Before, every mapping counted as still open. A mapping made before
   the recording stays unknown, and so does one of memory that is mapped twice.
@@ -365,8 +362,8 @@ The names of metrics, such as `bounce_attempts`, did not change.
 
 | Gone | Use instead |
 | --- | --- |
-| `--profile` of `record`, `top` and `doctor` | Nothing: the running kernel decides. `memveil doctor` says for each source what fits. A kernel whose hooks differ needs a changed program |
-| `--profiles-dir` of `record`, `top` and `doctor` | Nothing: the hooks are fixed in the program |
+| `--profile` of `record` and `doctor` | Nothing: the running kernel decides. `memveil doctor` says for each source what fits. A kernel whose hooks differ needs a changed program |
+| `--profiles-dir` of `record` and `doctor` | Nothing: the hooks are fixed in the program |
 | The profile documents (the directory `profiles`, `linux-x86_64-7.0-reference` and the others, the exposure catalog), the schema `profile-v0.1.3` and the page about them | [What the running kernel decides](support.md#what-the-running-kernel-decides) and the [lifecycle hooks](lifecycle-hooks.md#signatures) |
 | The profile `linux-x86-64-dma-page-coherent` | Nothing: `dma-paths` does it by itself. Without virtio in the kernel or in a loaded module it records without the virtio queues |
 | `profile` in the JSON of `doctor`, its lines `profile`, `profile-source` and `profile-sha256`, the status `unsupported` and the code `profile` | `capabilities` has the status, the reason and the code of each source |
@@ -400,7 +397,7 @@ The names of metrics, such as `bounce_attempts`, did not change.
 | `--journal-callers` | `memveil shared` names the function and the module that shared the memory |
 | `--journal-profile` | Nothing: the running kernel decides |
 | `--journal-object` | Nothing: the probes are inside the program |
-| `--object`, `--lc-object` and `--cp-object` of `record`, `doctor` and `top`, and the reason code `object-missing` | Nothing: `memveil` loads only the probes that it was built with. Build the program to try a changed probe |
+| `--object`, `--lc-object` and `--cp-object` of `record` and `doctor`, and the reason code `object-missing` | Nothing: `memveil` loads only the probes that it was built with. Build the program to try a changed probe |
 | `--exercise-sev-guest` | Nothing: it checked only the probes of the conversion journal |
 | `observations.scope` of a report, `subject_id` and `address_namespace` of its `observations.sources` | Nothing: the scope had one value, the others follow from `source_id` |
 | Session 0.2.0 and 0.3.3, event 0.2.0, report 0.2.0 | Format `0.7`, like every recording |
@@ -416,9 +413,9 @@ The names of metrics, such as `bounce_attempts`, did not change.
 | `compare`, with the roles, workload names and epochs that it asked for | `memveil report --since OLD NEW` [says what changed](comparison-context.md), and `shared --since OLD` records and says it. For one number, two JSON reports and `jq` |
 | `profile save` and `profile compare`, stored references, and the declared context (`--context`, `--vary`, `--completed-bytes`, `--input-class`) | Keep the directory of the earlier recording and give it to `--since`. Write your settings down yourself |
 | `report --assessment`, and its JSON with `kind` `first-run-assessment` | `memveil report DIR` for a recording of `memveil shared`, and `memveil shared --from DIR` for any other: the same questions as one screen, with `--format json` too. The bytes copied each way are in `memveil report --format json` (`copy_original_to_bounce_bytes`, `copy_bounce_to_original_bytes`). What it said about the crash-dump and hibernation settings and about DAX is in the samples of that JSON (`observations`) |
-| `--long-lived-after` of `report` and `top`, the findings `LONG_LIVED_ALLOCATION` and `LONG_LIVED_NOT_EVALUATED`, and the rows `mapping_lifetime_threshold_ns`, `mapping_lifetime_observed_births`, `mapping_lifetime_at_least_lower_count`, `mapping_lifetime_at_least_upper_count`, `mapping_lifetime_unresolved_count` and `mapping_extent_time_qualified_pairs` | The rows `oldest_open_mapping_age_ns` and `open_mappings` of every report with mappings. On a confidential guest `memveil shared` says what was not given back and who shared it |
-| `--max-line-bytes` and `--max-session-bytes` of `report` and `top` | Nothing: a lower limit could only make a good recording unreadable. The limits themselves stay: 65536 bytes for a line, 16777216 for `session.json` |
-| `top --compare-at` | `top --no-wait --refresh-range START:END` shows the totals up to a time in the recording |
+| `--long-lived-after` of `report`, the findings `LONG_LIVED_ALLOCATION` and `LONG_LIVED_NOT_EVALUATED`, and the rows `mapping_lifetime_threshold_ns`, `mapping_lifetime_observed_births`, `mapping_lifetime_at_least_lower_count`, `mapping_lifetime_at_least_upper_count`, `mapping_lifetime_unresolved_count` and `mapping_extent_time_qualified_pairs` | The rows `oldest_open_mapping_age_ns` and `open_mappings` of every report with mappings. On a confidential guest `memveil shared` says what was not given back and who shared it |
+| `--max-line-bytes` and `--max-session-bytes` of `report` | Nothing: a lower limit could only make a good recording unreadable. The limits themselves stay: 65536 bytes for a line, 16777216 for `session.json` |
+| `top` | `record`, then `memveil report DIR`, or `memveil activity DIR` for when it was busy. Nothing replaces the numbers while a recording runs. `memveil shared` says what the host can read |
 | The page about behavior profiles | [Compare two recordings](comparison-context.md) |
 | The kernel programs as files: `bpf/` in the archive, `/usr/lib/memveil/` in the packages | Nothing: `memveil` always used the copy inside it |
 | `MANIFEST.json` and the licence directories `licenses/` | `BUILD.json`, and one file with every licence text: `THIRD-PARTY-LICENSES.txt` |

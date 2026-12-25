@@ -83,7 +83,7 @@ impl<'a> View<'a> {
         let attempt = ran(&c.session.cap_attempt_trace.status, a.total.attempts);
         let dma = a.map_level() == Some(MappingLevel::DmaApi);
         let loss = a.detail.loss(&c.session, c.partial);
-        let gaps = Gaps::of(&c.session, loss, a.dma_operations, true);
+        let gaps = Gaps::of(&c.session, loss, a.dma_operations);
         let low = [
             ("attempts", gaps.of_attempts().filter(|_| attempt)),
             ("copies", gaps.of_copies().filter(|_| copy)),

@@ -17,42 +17,25 @@ const NS_PER_H: u64 = 3_600_000_000_000;
 
 /// Parse DURATION to nanoseconds.
 pub fn parse_duration_ns(text: &str) -> Result<u64, CliError> {
-    seconds(text, "10, 10s, 2m or 1h")
-}
-
-fn seconds(text: &str, examples: &str) -> Result<u64, CliError> {
     let (count, unit) = match text.as_bytes().last() {
         Some(b's') => (&text[..text.len() - 1], NS_PER_S),
         Some(b'm') => (&text[..text.len() - 1], NS_PER_M),
         Some(b'h') => (&text[..text.len() - 1], NS_PER_H),
         _ => (text, NS_PER_S),
     };
-    scaled(text, count, unit, examples)
-}
-
-/// The same, and whole milliseconds.
-pub(crate) fn parse_duration_ns_with_millis(text: &str) -> Result<u64, CliError> {
-    let examples = "500ms, 10, 10s, 2m or 1h";
-    match text.strip_suffix("ms") {
-        Some(count) => scaled(text, count, 1_000_000, examples),
-        None => seconds(text, examples),
-    }
-}
-
-/// Parse DURATION to whole seconds.
-pub fn parse_duration_s(text: &str) -> Result<u64, CliError> {
-    Ok(parse_duration_ns(text)? / NS_PER_S)
-}
-
-fn scaled(text: &str, count: &str, unit: u64, examples: &str) -> Result<u64, CliError> {
     let count = parse_u64(count).ok().filter(|count| *count != 0);
     let Some(count) = count else {
-        let message = format!("{text} is no duration; write {examples}");
+        let message = format!("{text} is no duration; write 10, 10s, 2m or 1h");
         return Err(CliError { message });
     };
     count.checked_mul(unit).ok_or_else(|| CliError {
         message: format!("{text} is too long"),
     })
+}
+
+/// Parse DURATION to whole seconds.
+pub fn parse_duration_s(text: &str) -> Result<u64, CliError> {
+    Ok(parse_duration_ns(text)? / NS_PER_S)
 }
 
 #[cfg(test)]

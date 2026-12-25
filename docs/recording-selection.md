@@ -73,7 +73,7 @@ matched PCI filter keeps the literal selector.
 
 ## Replay
 
-`memveil report DIR` and replay `memveil top DIR` read
+`memveil report DIR` reads
 the recorded selector from the session. Device-scoped
 metric rows say `recorded devices (filter: NAME)` while
 other global rows keep their
@@ -88,6 +88,4 @@ report limitation. A matched non-PCI filter renders as
 `recorded devices (filtered)` with a limitation noting
 the withheld literal. A global counter next to a
 narrowed detail channel compares as inconclusive rather
-than agreeing or disagreeing. The `top --device NAME`
-display filter composes with the recorded selector and
-warns once when it matches no rows.
+than agreeing or disagreeing.

@@ -378,7 +378,7 @@ def _cycles():
                        "ends": ends})
 
 
-SCREEN = """\
+POOL_REPORT = """\
 summary: attempts 7
   bounce_attempts = 7 count [observed]
   pool_used_bytes{pool=swiotlb-default} = 4096 bytes [observed]
@@ -558,12 +558,11 @@ def run(tmp_path):
         "edges.json": json.dumps({"metrics": [
             _row("completed_lifetime_count", "2"),
             *_open_rows(None, None, None, None, None)]}),
-        "top.txt": "--- refresh 1 ---\nshort\n--- refresh 2 ---\n" + SCREEN,
-        "top.txt.exit": "0\n",
-        "top.count": "7\n",
-        "top.pool": "32768 2 3\n",
-        "top-report.txt": SCREEN,
-        "top-report.txt.exit": "0\n",
+        "pool.log.exit": "0\n",
+        "pool.count": "7\n",
+        "pool.slots": "32768 2 3\n",
+        "pool.txt": POOL_REPORT,
+        "pool.txt.exit": "0\n",
         "kept.log.exit": "0\n",
         "kept.json.exit": "0\n",
         "kept.in-time": "True\n",
@@ -1112,13 +1111,12 @@ def test_a_number_for_an_older_mapping_fails(run, name):
 
 
 @pytest.mark.parametrize("name,text", [
-    ("top.txt", "--- refresh 2 ---\n" + SCREEN + "more\n"),
-    ("top.count", "8\n"), ("top.txt.exit", "1\n"),
-    ("top.pool", "32769 2 2\n"), ("top.pool", "32768 0 2\n"),
-    ("top.pool", "32768 3 4\n"), ("top.pool", "32768 1 1\n")])
-def test_a_wrong_screen_of_top_fails(run, name, text):
+    ("pool.count", "8\n"), ("pool.count", "0\n"), ("pool.log.exit", "1\n"), ("pool.txt.exit", "1\n"),
+    ("pool.slots", "32769 2 2\n"), ("pool.slots", "32768 0 2\n"),
+    ("pool.slots", "32768 3 4\n"), ("pool.slots", "32768 1 1\n")])
+def test_a_wrong_number_of_the_bounce_buffer_fails(run, name, text):
     (run / name).write_text(text)
-    assert _one(run).channel.startswith("top")
+    assert _one(run).channel.startswith("pool")
 
 
 def _kept(run, change):

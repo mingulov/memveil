@@ -8,7 +8,6 @@
 //! [`is_harmful`] becomes U+FFFD, and the rest passes through untouched.
 
 use super::context::{hypervisor_isolation, measured_duration, recorded_value};
-use super::filter::resolve_device_filter;
 use super::shared::{name_words, quoted};
 use crate::analysis::attempts::NO_DEVICE_MATCHED;
 use crate::analysis::gaps::dma_maps_unseen;
@@ -398,17 +397,6 @@ fn exposure_facts_text(rep: &Report) -> String {
     out
 }
 
-/// True when the row survives the display device filter.
-fn shown(m: &Metric, device_filter: &str) -> bool {
-    if device_filter.is_empty() {
-        return true;
-    }
-    if !m.has_device_id {
-        return true;
-    }
-    m.device_id == device_filter
-}
-
 /// Format basis points as an exact two-place percent.
 fn bps_percent(bps: i64) -> String {
     // Basis points are non-negative by construction: fail loudly
@@ -759,7 +747,7 @@ fn virtio_queue_scope_lines(rep: &Report, source: &str, total: u64) -> Vec<Strin
 
 /// Explain retained ordinary observations without treating wire slots as
 /// generic bytes or equating a quiet/partial capture with absent activity.
-/// The same bounded view is used by text, Markdown and replay top.
+/// The same bounded view is used by text and Markdown.
 fn ordinary_observation_lines(rep: &Report) -> Vec<String> {
     const DMA: &str = "dma-paths";
     let saw_source = |id| rep.exposure.sources.iter().any(|row| row.source_id == id);
@@ -918,14 +906,8 @@ fn part_line(rep: &Report) -> Option<String> {
     })
 }
 
-/// Which code asked for the bounce buffers: the first `most` rows, all of them
-/// or those of one device.
-fn caller_lines(
-    rep: &Report,
-    esc: &dyn Fn(&str) -> String,
-    device: &str,
-    most: usize,
-) -> Vec<String> {
+/// Which code asked for the bounce buffers: the first `most` rows.
+fn caller_lines(rep: &Report, esc: &dyn Fn(&str) -> String, most: usize) -> Vec<String> {
     let Some(table) = &rep.bounce_callers else {
         return Vec::new();
     };
@@ -940,13 +922,7 @@ fn caller_lines(
         };
         format!("{attempts}, {}", human_bytes(sum(|row| row.bytes)))
     };
-    let mut rows = table.rows.clone();
-    // What has no device can be of any.
-    let of_device = |row: &BounceCaller| {
-        let id = row.device_id.as_deref();
-        device.is_empty() || id.is_none() || id == Some(device)
-    };
-    rows.retain(of_device);
+    let rows = &table.rows;
     let (with, without): (Vec<_>, Vec<_>) = rows
         .iter()
         .cloned()
@@ -1005,15 +981,8 @@ fn stopped_line(rep: &Report) -> Option<String> {
 /// `esc` neutralizes device text for the calling format. The
 /// copies line appears only when a copy channel measured
 /// something; the scope line always states what the numbers do
-/// and do not prove. Whole-capture truth except for one line:
-/// the resolved display device id narrows `summary devices:`
-/// to the recorded devices it names (empty narrows nothing),
-/// while attempts, copies, pool, and scope stay global.
-pub fn summary_lines<E: Fn(&str) -> String>(
-    rep: &Report,
-    esc: E,
-    device_filter: &str,
-) -> Vec<String> {
+/// and do not prove.
+pub fn summary_lines<E: Fn(&str) -> String>(rep: &Report, esc: E) -> Vec<String> {
     let attempts = global_metric_text(rep, "bounce_attempts");
     let attempts_known = global_metric_value(rep, "bounce_attempts").is_some();
     let bytes = match global_metric_value(rep, "requested_bounce_bytes") {
@@ -1051,9 +1020,6 @@ pub fn summary_lines<E: Fn(&str) -> String>(
     } else {
         let mut parts = Vec::new();
         for d in &rep.devices {
-            if !device_filter.is_empty() && d.device_id != device_filter {
-                continue;
-            }
             let a = fmt_count(device_metric_value(rep, "bounce_attempts", &d.device_id));
             let b = fmt_bytes(device_metric_value(
                 rep,
@@ -1068,11 +1034,7 @@ pub fn summary_lines<E: Fn(&str) -> String>(
                 low(rep, "requested_bounce_bytes", &d.device_id)
             ));
         }
-        if parts.is_empty() {
-            lines.push("summary devices: no recorded device matches the filter".to_string());
-        } else {
-            lines.push(format!("summary devices: {}", parts.join("; ")));
-        }
+        lines.push(format!("summary devices: {}", parts.join("; ")));
     }
     let to_bounce = global_metric_value(rep, "copy_original_to_bounce_bytes");
     let to_original = global_metric_value(rep, "copy_bounce_to_original_bytes");
@@ -1161,115 +1123,16 @@ pub fn summary_lines<E: Fn(&str) -> String>(
         }
     };
     lines.push(format!("summary scope: {scope}"));
-    lines.extend(caller_lines(rep, &esc, device_filter, 10));
+    lines.extend(caller_lines(rep, &esc, 10));
     lines.extend(ordinary);
     lines.extend(gap_lines(&rep.env.evidence).iter().map(|line| esc(line)));
     lines
 }
 
-/// Render the per-refresh summary: verdict plus headlines.
-pub fn render_compact(rep: &Report) -> String {
-    let mut out = String::new();
-    if let Some(line) = stopped_line(rep) {
-        out.push_str(&line);
-        out.push('\n');
-    }
-    out.push_str(&verdict_line(rep));
-    out.push('\n');
-    out.push_str(&integrity_line(rep));
-    out.push('\n');
-    if let Some(line) = part_line(rep) {
-        out.push_str(&line);
-        out.push('\n');
-    }
-    out.push_str("attempts: ");
-    out.push_str(&global_metric_text(rep, "bounce_attempts"));
-    out.push_str("  requested bytes: ");
-    out.push_str(&global_metric_text(rep, "requested_bounce_bytes"));
-    out.push('\n');
-    out.push_str("detail: ");
-    out.push_str(&rep.q_detail.status);
-    if rep.q_detail.has_loss_count {
-        out.push_str(", loss ");
-        out.push_str(&format_u64(rep.q_detail.loss_count));
-    } else {
-        out.push_str(", loss unknown");
-    }
-    out.push('\n');
-    out.push_str("terminal: ");
-    out.push_str(&rep.q_terminal.status);
-    out.push('\n');
-    if rep.findings.is_empty() {
-        out.push_str("findings: none\n");
-    } else {
-        out.push_str("findings: ");
-        out.push_str(&rep.findings.len().to_string());
-        out.push_str(": ");
-        for (i, finding) in rep.findings.iter().enumerate() {
-            if i > 0 {
-                out.push_str(", ");
-            }
-            out.push_str(&finding.code);
-            out.push('(');
-            out.push_str(&finding.severity);
-            out.push(')');
-        }
-        out.push('\n');
-    }
-    if rep.has_exposure || !rep.exposure_facts.is_empty() {
-        out.push_str("exposure: ");
-        let mut parts: Vec<String> = Vec::new();
-        for source in &rep.exposure.sources {
-            parts.push(format!(
-                "{}/{} {}",
-                escape_text(&source.source_id),
-                source.capability(),
-                escape_text(&source.status)
-            ));
-        }
-        for sample in &rep.exposure.samples {
-            parts.push(format!(
-                "{} {}/{}",
-                escape_text(&sample.sample_id),
-                format_u64(sample.returned),
-                format_u64(sample.visited)
-            ));
-        }
-        if !rep.exposure_facts.is_empty() {
-            // Compact carries no limitations section, so a
-            // capped fact list must disclose its withheld
-            // tail inline: a bare count would understate.
-            if rep.exposure_facts_withheld > 0 {
-                parts.push(format!(
-                    "{} facts (+{} withheld)",
-                    rep.exposure_facts.len(),
-                    rep.exposure_facts_withheld
-                ));
-            } else {
-                parts.push(format!("{} facts", rep.exposure_facts.len()));
-            }
-        }
-        if parts.is_empty() {
-            out.push_str("block present, no entries");
-        } else {
-            out.push_str(&parts.join(", "));
-        }
-        out.push('\n');
-    }
-    let mut more = caller_lines(rep, &escape_text, "", 3);
-    more.extend(ordinary_observation_lines(rep));
-    for line in more {
-        out.push_str(&line);
-        out.push('\n');
-    }
-    out
-}
-
 /// Render the report as plain text, one trailing newline.
-pub fn render_text(rep: &Report, device_filter: &str) -> String {
-    let filt = resolve_device_filter(&rep.devices, device_filter);
+pub fn render_text(rep: &Report) -> String {
     let mut out = String::new();
-    for line in summary_lines(rep, escape_text, &filt) {
+    for line in summary_lines(rep, escape_text) {
         out.push_str(&line);
         out.push('\n');
     }
@@ -1345,14 +1208,10 @@ pub fn render_text(rep: &Report, device_filter: &str) -> String {
     out.push_str(&channel_block("baseline", &rep.q_baseline));
     out.push_str(&channel_block("terminal", &rep.q_terminal));
     out.push_str(&exposure_text(rep));
-    let shown_count = rep.metrics.iter().filter(|m| shown(m, &filt)).count();
     out.push_str("metrics (");
-    out.push_str(&shown_count.to_string());
+    out.push_str(&rep.metrics.len().to_string());
     out.push_str("):\n");
     for m in &rep.metrics {
-        if !shown(m, &filt) {
-            continue;
-        }
         out.push_str("  ");
         out.push_str(&escape_text(&m.name));
         out.push_str(&dims_text(
@@ -1425,12 +1284,6 @@ pub fn render_text(rep: &Report, device_filter: &str) -> String {
 }
 
 pub fn integrity_line(rep: &Report) -> String {
-    if rep.integrity_context != "capture" {
-        return format!(
-            "integrity: unverified {}; finalized file verification pending; completeness withheld",
-            rep.integrity_context
-        );
-    }
     let mut out = String::from("integrity: ");
     out.push_str(&rep.integrity_status);
     out.push_str(" (verified bytes=");
@@ -1491,32 +1344,29 @@ mod tests {
             }),
             ..Default::default()
         };
-        let lines = |rep: &Report, device, most| caller_lines(rep, &str::to_string, device, most);
+        let lines = |rep: &Report, most| caller_lines(rep, &str::to_string, most);
         let first = "caller virtblk_add_req in module virtio_blk for 0000:00:05.0: 16 attempts, 8 KiB (8192 bytes)";
         let second = "caller virtblk_prep_rq in module virtio_blk for 0000:00:05.0: 2 attempts, 1 KiB (1024 bytes)";
         let third = "caller unknown (its call stack was not read, or there were too many different ones): 1 attempt, 512 bytes";
         let all = "callers: 18 attempts, 9 KiB (9216 bytes), and 1 attempt, 512 bytes of a device that was not kept";
-        assert_eq!(lines(&rep, "", 3), [all, first, second, third]);
+        assert_eq!(lines(&rep, 3), [all, first, second, third]);
         let rest =
             "callers not shown: 2, 3 attempts, 1.5 KiB (1536 bytes); report --format json has all";
-        assert_eq!(lines(&rep, "", 1), [all, first, rest]);
-        // What found no room can be of the device that was asked for.
-        assert_eq!(lines(&rep, "dev-1", 3), [all, first, second, third]);
+        assert_eq!(lines(&rep, 1), [all, first, rest]);
         let mut whole = rep.clone();
         whole.bounce_callers.as_mut().expect("a table").rows.pop();
         let one = "callers: 18 attempts, 9 KiB (9216 bytes) in all";
-        assert_eq!(lines(&whole, "dev-1", 3), [one, first, second]);
-        assert!(render_text(&rep, "").contains(&format!("\n{all}\n{first}\n")));
-        assert!(render_compact(&rep).contains(&format!("\n{all}\n{first}\n")));
+        assert_eq!(lines(&whole, 3), [one, first, second]);
+        assert!(render_text(&rep).contains(&format!("\n{all}\n{first}\n")));
         let mut missed = |calls| {
             rep.bounce_callers.as_mut().expect("a table").missed_calls = calls;
-            lines(&rep, "", 3).pop().expect("a line")
+            lines(&rep, 3).pop().expect("a line")
         };
         assert_eq!(missed(Some(4)), "callers: 4 calls are not in this count");
         let unsaid = "callers: this kernel does not say how many calls it hid from this count";
         assert_eq!(missed(None), unsaid);
         rep.bounce_callers = None;
-        assert!(lines(&rep, "", 3).is_empty());
+        assert!(lines(&rep, 3).is_empty());
     }
 
     #[test]
@@ -1563,7 +1413,7 @@ mod tests {
             exposure_facts: vec![fact],
             ..Report::default()
         };
-        let out = render_text(&rep, "");
+        let out = render_text(&rep);
         assert!(
             out.contains("size=unknown (scatter-list-too-long)"),
             "{out}"
@@ -1644,9 +1494,8 @@ mod tests {
             ..Default::default()
         };
         for out in [
-            render_text(&rep, ""),
-            super::super::markdown::render_markdown(&rep, ""),
-            render_compact(&rep),
+            render_text(&rep),
+            super::super::markdown::render_markdown(&rep),
         ] {
             assert!(
                 out.contains(
@@ -1695,7 +1544,7 @@ mod tests {
                 source: NOT_COUNTED.into(),
                 interpretation: not_counted("dma-paths", part, "why"),
             });
-            summary_lines(&rep, str::to_string, "").join("\n")
+            summary_lines(&rep, str::to_string).join("\n")
         };
         let out = summary("virtio queues");
         assert!(
@@ -1736,7 +1585,7 @@ mod tests {
             },
             ..Default::default()
         };
-        let out = render_text(&unavailable, "");
+        let out = render_text(&unavailable);
         assert!(
             out.contains("DMA paths: no outer results retained"),
             "{out}"
@@ -1754,7 +1603,7 @@ mod tests {
             ..Report::default()
         };
         assert!(
-            render_compact(&overflow).contains("unknown observed use-hook calls (count overflow)")
+            render_text(&overflow).contains("unknown observed use-hook calls (count overflow)")
         );
     }
 
@@ -1812,9 +1661,8 @@ mod tests {
             ..Default::default()
         };
         for result in [
-            render_text(&rep, ""),
-            super::super::markdown::render_markdown(&rep, ""),
-            render_compact(&rep),
+            render_text(&rep),
+            super::super::markdown::render_markdown(&rep),
         ] {
             let scoped = result
                 .lines()
@@ -1854,7 +1702,7 @@ mod tests {
             ],
             ..Default::default()
         };
-        let observed = render_compact(&rep);
+        let observed = render_text(&rep);
         assert!(observed.contains("scope 1 generation 1 (capture-local): 2 retained use windows, unknown observed use-hook calls (count overflow)"));
         assert!(!observed.contains("scope 5 generation 1"));
         assert!(observed.contains("1 additional retained generation row not shown"));
@@ -1905,7 +1753,7 @@ mod tests {
     fn golden_text_attempts() {
         let rep = analyze_fixture("tests/fixtures/attempts");
         assert_eq!(
-            render_text(&rep, ""),
+            render_text(&rep),
             golden("tests/golden/report-attempts.txt")
         );
     }
@@ -1944,7 +1792,7 @@ mod tests {
     #[test]
     fn mapping_read_span_is_the_literal_sample_not_the_widened_coverage_interval() {
         let rep = mapping_span_case();
-        let view = render_text(&rep, "");
+        let view = render_text(&rep);
         assert!(view.contains("mapping inventory sweep: +850 to +885 ns from capture start (35 ns read span; snapshot only)"), "{view}");
         assert!(!view.contains("+886 ns"), "{view}");
     }
@@ -1975,7 +1823,7 @@ mod tests {
                 "unavailable" => rep.exposure.sources[0].status = "unavailable".into(),
                 _ => unreachable!(),
             }
-            let view = render_text(&rep, "");
+            let view = render_text(&rep);
             assert!(!view.contains("mapping inventory sweep:"), "{case}: {view}");
         }
     }
@@ -1984,7 +1832,7 @@ mod tests {
     fn golden_text_exposure() {
         let rep = analyze_fixture("tests/fixtures/reader/exposure-030");
         assert_eq!(
-            render_text(&rep, ""),
+            render_text(&rep),
             golden("tests/golden/report-exposure.txt")
         );
     }
@@ -1993,7 +1841,7 @@ mod tests {
     fn golden_text_directmap_reconcile() {
         let rep = analyze_fixture("tests/fixtures/reader/census-directmap-synthetic");
         assert_eq!(
-            render_text(&rep, ""),
+            render_text(&rep),
             golden("tests/golden/report-directmap-reconcile.txt")
         );
     }
@@ -2008,33 +1856,27 @@ mod tests {
             },
             ..Default::default()
         };
-        let out = render_text(&rep, "");
+        let out = render_text(&rep);
         assert!(out.contains("exposure objects (1):\n  tok-1 gen=1 mapping live shared\n"));
     }
 
     #[test]
     fn golden_text_mapping() {
         let rep = analyze_fixture("tests/fixtures/reader/mapping-030");
-        assert_eq!(
-            render_text(&rep, ""),
-            golden("tests/golden/report-mapping.txt")
-        );
+        assert_eq!(render_text(&rep), golden("tests/golden/report-mapping.txt"));
     }
 
     #[test]
     fn golden_text_escape() {
         let rep = analyze_fixture("tests/fixtures/reader/escape");
-        assert_eq!(
-            render_text(&rep, ""),
-            golden("tests/golden/report-escape.txt")
-        );
+        assert_eq!(render_text(&rep), golden("tests/golden/report-escape.txt"));
     }
 
     #[test]
     fn golden_text_lifecycle_nested() {
         let rep = analyze_fixture("tests/fixtures/lifecycle/lifecycle-nested");
         assert_eq!(
-            render_text(&rep, ""),
+            render_text(&rep),
             golden("tests/golden/report-lifecycle-nested.txt")
         );
     }
@@ -2043,7 +1885,7 @@ mod tests {
     fn golden_text_copy_before_failure() {
         let rep = analyze_fixture("tests/fixtures/lifecycle/copy-before-failure");
         assert_eq!(
-            render_text(&rep, ""),
+            render_text(&rep),
             golden("tests/golden/report-copy-before-failure.txt")
         );
     }
@@ -2052,7 +1894,7 @@ mod tests {
     fn golden_text_pool_pressure() {
         let rep = analyze_fixture("tests/fixtures/pools/pressure");
         assert_eq!(
-            render_text(&rep, ""),
+            render_text(&rep),
             golden("tests/golden/report-pool-pressure.txt")
         );
     }
@@ -2074,7 +1916,7 @@ mod tests {
 
     #[test]
     fn capabilities_matrix_text() {
-        let text = render_text(&capabilities_probe(), "");
+        let text = render_text(&capabilities_probe());
         assert!(text.contains(
             "capabilities:\n  attempt-trace: partial - capture ok\n  mapping-lifecycle: unavailable - no source\n"
         ));
@@ -2104,19 +1946,10 @@ mod tests {
     #[test]
     fn render_text_verdict_header() {
         let rep = analyze_fixture("tests/fixtures/attempts");
-        let doc = render_text(&rep, "");
+        let doc = render_text(&rep);
         assert!(doc.starts_with(
             "summary: attempts 3, requested bytes 9 KiB (9216 bytes) in 3.00 s\nsummary devices: dev-1 (testdev0): attempts 3, requested bytes 9 KiB (9216 bytes)\nsummary pool: used unavailable of unavailable capacity\nsummary scope: proves bounce attempts were counted; does not prove bytes were copied or DMA succeeded\nverdict: partial_unknown_loss (loss not known, 3 delivered)\nintegrity: verified (verified bytes=954, events=3); literal capture bytes match SHA-256; no authenticity claim\nmemveil report "
         ));
-    }
-
-    #[test]
-    fn render_compact_attempts() {
-        let rep = analyze_fixture("tests/fixtures/attempts");
-        assert_eq!(
-            render_compact(&rep),
-            "verdict: partial_unknown_loss (loss not known, 3 delivered)\nintegrity: verified (verified bytes=954, events=3); literal capture bytes match SHA-256; no authenticity claim\nattempts: 3  requested bytes: 9216\ndetail: complete_for_scope, loss 0\nterminal: complete_for_scope\nfindings: none\n"
-        );
     }
 
     #[test]
@@ -2132,7 +1965,7 @@ mod tests {
                 .all(|m| !m.has_value),
             "unrun channels stay valueless"
         );
-        let out = render_text(&rep, "");
+        let out = render_text(&rep);
         assert!(out.contains("summary scope: proves nothing (attempts uncounted)"));
         assert!(out.contains("bounce_attempts = unavailable"));
     }
@@ -2189,75 +2022,10 @@ mod tests {
     fn a_filter_that_matched_nothing_counts_nothing() {
         let rep = analyze_fixture("tests/fixtures/reader/selection-unmatched");
         let want = "summary: no device matched the filter, so no attempt was counted";
-        assert_eq!(render_text(&rep, "").lines().next(), Some(want));
+        assert_eq!(render_text(&rep).lines().next(), Some(want));
         assert_ne!(rep.verdict.name, "complete");
         let whole = analyze_fixture("tests/fixtures/reader/exposure-030");
-        assert!(!render_text(&whole, "").contains("matched the filter"));
-    }
-
-    #[test]
-    fn render_compact_exposure() {
-        let rep = analyze_fixture("tests/fixtures/reader/exposure-030");
-        assert_eq!(
-            render_compact(&rep),
-            "verdict: partial_unknown_loss (loss not known, 3 delivered)\nintegrity: verified (verified bytes=954, events=3); literal capture bytes match SHA-256; no authenticity claim\nattempts: 3  requested bytes: 9216\ndetail: complete_for_scope, loss 0\nterminal: complete_for_scope\nfindings: 1: CAPTURE_INCOMPLETE(warning)\nexposure: census.sharing/census available, sample-1 1/7\n"
-        );
-    }
-
-    #[test]
-    fn render_compact_mapping() {
-        let rep = analyze_fixture("tests/fixtures/reader/mapping-030");
-        assert_eq!(
-            render_compact(&rep),
-            "verdict: complete (loss 0.00%, 1 delivered)\nintegrity: verified (verified bytes=2206, events=3); literal capture bytes match SHA-256; no authenticity claim\nattempts: 1  requested bytes: 4096\ndetail: complete_for_scope, loss 0\nterminal: complete_for_scope\nfindings: none\nexposure: mapping-inventory/mapping-inventory available, mapping-sweep-count 2/4, 2 facts\n"
-        );
-    }
-
-    #[test]
-    fn render_compact_direct_map() {
-        // The compact exposure line carries direct-map rows
-        // verbatim: sources stay distinct per row.
-        use crate::capture::direct_map::{ClassCounts, TraversalOutcome};
-        let outcome = TraversalOutcome {
-            counts: ClassCounts {
-                slots_4k: 10,
-                leaves_2m: 2,
-                leaves_1g: 0,
-                unmapped: 5,
-                marked: 0,
-            },
-            visited_slots: 1039,
-            range_slots: 1039,
-            gaps: Vec::new(),
-            wall_ms: 3,
-            complete: true,
-            start_ns: 100,
-            end_ns: 3_000_100,
-            ..TraversalOutcome::default()
-        };
-        let coverage = crate::capture::direct_map::build_traversal_coverage(
-            &outcome,
-            "none",
-            "direct-map-baseline",
-        );
-        let sample =
-            crate::capture::direct_map::build_traversal_sample(&outcome, "direct-map-baseline");
-        let rep = Report {
-            has_exposure: true,
-            exposure: SessionExposure {
-                sources: vec![coverage],
-                samples: vec![sample],
-                ..Default::default()
-            },
-            ..Default::default()
-        };
-        let out = render_compact(&rep);
-        assert!(
-            out.contains(
-                "exposure: census.direct-map/census available, direct-map-baseline 1039/1039\n"
-            ),
-            "{out}"
-        );
+        assert!(!render_text(&whole).contains("matched the filter"));
     }
 
     #[test]
@@ -2267,7 +2035,7 @@ mod tests {
         // beside the samples. Fails while the renderer emits
         // samples only.
         let rep = analyze_fixture("tests/fixtures/reader/census-directmap-synthetic");
-        let out = render_text(&rep, "");
+        let out = render_text(&rep);
         assert!(
             out.contains("exposure direct-map reconcile (5):\n"),
             "reconcile block renders: {out}"
@@ -2285,7 +2053,7 @@ mod tests {
         // reason, never zeroes. Fails while the renderer emits
         // samples only.
         let rep = analyze_fixture("tests/fixtures/reader/census-denied-040-synthetic");
-        let out = render_text(&rep, "");
+        let out = render_text(&rep);
         assert!(
             out.contains("exposure direct-map reconcile (5):\n"),
             "reconcile block renders: {out}"
@@ -2294,67 +2062,6 @@ mod tests {
             out.contains("direct-4k-slots: unknown (access-denied) [compatible]\n"),
             "unknown rows name the coverage reason: {out}"
         );
-    }
-
-    #[test]
-    fn render_compact_facts_disclose_withheld() {
-        // Compact carries no limitations section: a
-        // capped fact list discloses its withheld tail
-        // inline instead of understating the total.
-        use crate::model::exposure::ExposureFact;
-        let fact = ExposureFact {
-            evidence_id: "iomem-0001".to_string(),
-            source_id: "mapping-inventory".to_string(),
-            kind: "mmio-entry".to_string(),
-            semantics: "inventory".to_string(),
-            peer_class: "device".to_string(),
-            bytes: None,
-            bytes_reason: "withheld".to_string(),
-            ..Default::default()
-        };
-        let rep = crate::model::report::Report {
-            exposure_facts: vec![fact.clone(), fact.clone(), fact],
-            exposure_facts_withheld: 2,
-            ..Default::default()
-        };
-        let out = render_compact(&rep);
-        assert!(
-            out.contains("3 facts (+2 withheld)"),
-            "compact must disclose the tail: {out}"
-        );
-    }
-
-    #[test]
-    fn render_compact_detail_gap() {
-        let rep = analyze_fixture("tests/fixtures/reader/detail-gap");
-        assert_eq!(
-            render_compact(&rep),
-            "verdict: partial_unknown_loss (loss at least 50.00%, 2 delivered)\nintegrity: verified (verified bytes=960, events=3); literal capture bytes match SHA-256; no authenticity claim\nattempts: at least 2  requested bytes: at least 5120\ndetail: partial, loss 2\nterminal: complete_for_scope\nfindings: 1: CAPTURE_INCOMPLETE(warning)\n"
-        );
-    }
-
-    #[test]
-    fn device_name_filter_resolves_text() {
-        let rep = analyze_fixture("tests/fixtures/attempts");
-        let by_name = render_text(&rep, "testdev0");
-        let by_id = render_text(&rep, "dev-1");
-        assert_eq!(by_name, by_id);
-        assert!(by_name.contains("{device=dev-1}"));
-        let unknown = render_text(&rep, "nope");
-        assert!(!unknown.contains("{device="));
-    }
-
-    #[test]
-    fn unfinalized_stream_presentation() {
-        let mut rep = analyze_fixture("tests/fixtures/reader/complete-stop");
-        crate::model::report::apply_integrity(&mut rep, false, 0, 0);
-        rep.integrity_context = "live stream".to_string();
-        let text = render_compact(&rep);
-        assert!(text.contains("integrity: unverified live stream"));
-        assert!(!text.contains("checkpoint_prefix"));
-        assert!(!text.contains("complete_for_scope"));
-        rep.integrity_context = "replay prefix".to_string();
-        assert!(render_text(&rep, "").contains("integrity: unverified replay prefix"));
     }
 
     #[test]
@@ -2427,7 +2134,7 @@ mod tests {
     #[test]
     fn summary_copies_line_needs_a_measured_copy() {
         let rep = analyze_fixture("tests/fixtures/lifecycle/copy-before-failure");
-        let lines = summary_lines(&rep, escape_text, "");
+        let lines = summary_lines(&rep, escape_text);
         assert_eq!(lines.len(), 5);
         // A measured zero is a value, not an unknown.
         assert_eq!(
@@ -2439,7 +2146,7 @@ mod tests {
             "summary scope: proves bounce attempts were counted and executed copies were observed; does not prove DMA success"
         );
         let plain = analyze_fixture("tests/fixtures/attempts");
-        let lines = summary_lines(&plain, escape_text, "");
+        let lines = summary_lines(&plain, escape_text);
         assert_eq!(lines.len(), 4);
         assert!(lines.iter().all(|l| !l.starts_with("summary copies:")));
     }
@@ -2447,7 +2154,7 @@ mod tests {
     #[test]
     fn summary_pool_sums_measured_pool_rows() {
         let rep = analyze_fixture("tests/fixtures/pools/pressure");
-        let lines = summary_lines(&rep, escape_text, "");
+        let lines = summary_lines(&rep, escape_text);
         assert!(lines.contains(&"summary pool: used 900 bytes of 1000 bytes capacity".to_string()));
         let mut two = Report::default();
         two.metrics
@@ -2458,7 +2165,7 @@ mod tests {
             .push(pooled_metric("pool_used_bytes", 50, "pool-1"));
         two.metrics
             .push(pooled_metric("pool_capacity_bytes", 500, "pool-1"));
-        let lines = summary_lines(&two, escape_text, "");
+        let lines = summary_lines(&two, escape_text);
         assert!(lines.contains(
             &"summary pool: used 150 bytes of 1.5 KiB (1500 bytes) capacity".to_string()
         ));
@@ -2469,7 +2176,7 @@ mod tests {
             .push(pooled_metric("pool_used_bytes", 0, "pool-0"));
         zero.metrics
             .push(pooled_metric("pool_capacity_bytes", 1000, "pool-0"));
-        let lines = summary_lines(&zero, escape_text, "");
+        let lines = summary_lines(&zero, escape_text);
         assert!(lines.contains(&"summary pool: used 0 bytes of 1000 bytes capacity".to_string()));
     }
 
@@ -2488,7 +2195,7 @@ mod tests {
         split
             .metrics
             .push(pooled_metric("pool_capacity_bytes", 1000, "pool-1"));
-        let lines = summary_lines(&split, escape_text, "");
+        let lines = summary_lines(&split, escape_text);
         assert!(
             lines
                 .contains(&"summary pool: occupancy unknown (no pool has both gauges)".to_string())
@@ -2500,7 +2207,7 @@ mod tests {
             .push(pooled_metric("pool_used_bytes", 100, "pool-0"));
         half.metrics
             .push(pooled_gap("pool_capacity_bytes", "pool-0"));
-        let lines = summary_lines(&half, escape_text, "");
+        let lines = summary_lines(&half, escape_text);
         assert!(
             lines
                 .contains(&"summary pool: occupancy unknown (no pool has both gauges)".to_string())
@@ -2524,7 +2231,7 @@ mod tests {
         mixed
             .metrics
             .push(pooled_gap("pool_capacity_bytes", "pool-1"));
-        let lines = summary_lines(&mixed, escape_text, "");
+        let lines = summary_lines(&mixed, escape_text);
         assert!(lines.contains(
             &"summary pool: used 900 bytes of 1000 bytes capacity (partial: 1 of 2 pools fully gauged)"
                 .to_string()
@@ -2546,7 +2253,7 @@ mod tests {
         covered
             .metrics
             .push(pooled_metric("pool_capacity_bytes", 1000, "pool-0"));
-        let lines = summary_lines(&covered, escape_text, "");
+        let lines = summary_lines(&covered, escape_text);
         assert!(
             lines.contains(
                 &"summary pool: used 900 bytes of 1000 bytes capacity (covers 1 of 2 pools)"
@@ -2569,7 +2276,7 @@ mod tests {
         partial
             .metrics
             .push(pooled_gap("pool_capacity_bytes", "pool-1"));
-        let lines = summary_lines(&partial, escape_text, "");
+        let lines = summary_lines(&partial, escape_text);
         assert!(lines.contains(
             &"summary pool: used 900 bytes of 1000 bytes capacity (partial: 1 of 2 pools fully gauged; covers 2 of 4 pools)"
                 .to_string()
@@ -2584,7 +2291,7 @@ mod tests {
         unknown
             .metrics
             .push(pooled_gap("pool_capacity_bytes", "pool-0"));
-        let lines = summary_lines(&unknown, escape_text, "");
+        let lines = summary_lines(&unknown, escape_text);
         assert!(lines.contains(
             &"summary pool: occupancy unknown (covers 1 of 2 pools; no covered pool has both gauges)"
                 .to_string()
@@ -2607,7 +2314,7 @@ mod tests {
         covered
             .metrics
             .push(pooled_metric("pool_capacity_bytes", 1000, "pool-0"));
-        let lines = summary_lines(&covered, escape_text, "");
+        let lines = summary_lines(&covered, escape_text);
         assert!(
             lines.contains(
                 &"summary pool: used 900 bytes of 1000 bytes capacity (covers 1 of 2 tracked pools; 2 pool samples refused)"
@@ -2631,7 +2338,7 @@ mod tests {
         partial
             .metrics
             .push(pooled_gap("pool_capacity_bytes", "pool-1"));
-        let lines = summary_lines(&partial, escape_text, "");
+        let lines = summary_lines(&partial, escape_text);
         assert!(lines.contains(
             &"summary pool: used 900 bytes of 1000 bytes capacity (partial: 1 of 2 pools fully gauged; covers 2 of 4 tracked pools; 1 pool samples refused)"
                 .to_string()
@@ -2647,7 +2354,7 @@ mod tests {
         unknown
             .metrics
             .push(pooled_gap("pool_capacity_bytes", "pool-0"));
-        let lines = summary_lines(&unknown, escape_text, "");
+        let lines = summary_lines(&unknown, escape_text);
         assert!(lines.contains(
             &"summary pool: occupancy unknown (covers 1 of 2 tracked pools; 3 pool samples refused; no covered pool has both gauges)"
                 .to_string()
@@ -2725,7 +2432,7 @@ mod tests {
         // per-pool rows plus the withheld count, and the
         // headline qualifies its total.
         let rep = pool_report(257, "memveil-257pools");
-        let lines = summary_lines(&rep, escape_text, "");
+        let lines = summary_lines(&rep, escape_text);
         assert!(
             lines.iter().any(|l| l.starts_with("summary pool: used ")
                 && l.ends_with("(covers 256 of 257 pools)")),
@@ -2745,7 +2452,7 @@ mod tests {
         // the headline scopes to tracked pools instead of
         // claiming it.
         let rep = pool_report(1025, "memveil-1025pools");
-        let lines = summary_lines(&rep, escape_text, "");
+        let lines = summary_lines(&rep, escape_text);
         assert!(
             lines.iter().any(|l| l.starts_with("summary pool: used ")
                 && l.ends_with("(covers 256 of 1024 tracked pools; 1 pool samples refused)")),
@@ -2766,7 +2473,7 @@ mod tests {
     #[test]
     fn attempts_line_only_when_attempts_were_recorded() {
         let mut rep = analyze_fixture("tests/fixtures/reader/census-directmap-synthetic");
-        let lines = summary_lines(&rep, escape_text, "");
+        let lines = summary_lines(&rep, escape_text);
         assert!(
             !lines.iter().any(|l| l.starts_with("summary: attempts")),
             "{lines:?}"
@@ -2781,7 +2488,7 @@ mod tests {
         rep.window_end_ns = 0;
         rep.window_start_ns = 1;
         assert_eq!(
-            summary_lines(&rep, escape_text, "")[0],
+            summary_lines(&rep, escape_text)[0],
             "summary: window unavailable: invalid recorded window"
         );
         // A selected source that counted nothing still says so.
@@ -2790,7 +2497,7 @@ mod tests {
                 cap.status = "partial".to_string();
             }
         }
-        assert!(summary_lines(&rep, escape_text, "")[0].starts_with("summary: attempts withheld"));
+        assert!(summary_lines(&rep, escape_text)[0].starts_with("summary: attempts withheld"));
     }
 
     #[test]
@@ -2799,7 +2506,7 @@ mod tests {
         both.metrics.push(valued_metric("bounce_attempts", 2));
         both.metrics
             .push(valued_metric("copy_original_to_bounce_bytes", 64));
-        let lines = summary_lines(&both, escape_text, "");
+        let lines = summary_lines(&both, escape_text);
         assert_eq!(
             lines[lines.len() - 1],
             "summary scope: proves bounce attempts were counted and executed copies were observed; does not prove DMA success"
@@ -2808,7 +2515,7 @@ mod tests {
         copies_only
             .metrics
             .push(valued_metric("copy_original_to_bounce_bytes", 64));
-        let lines = summary_lines(&copies_only, escape_text, "");
+        let lines = summary_lines(&copies_only, escape_text);
         assert_eq!(
             lines[0],
             "summary: attempts withheld, requested bytes withheld in 0.00 s"
@@ -2817,7 +2524,7 @@ mod tests {
             lines[lines.len() - 1],
             "summary scope: proves executed copies were observed (attempts uncounted); does not prove DMA success"
         );
-        let lines = summary_lines(&Report::default(), escape_text, "");
+        let lines = summary_lines(&Report::default(), escape_text);
         assert_eq!(
             lines[lines.len() - 1],
             "summary scope: proves nothing (attempts uncounted); does not prove bouncing occurred, bytes moved, or DMA ran"
@@ -2843,7 +2550,7 @@ mod tests {
         rep.metrics.push(scoped_metric("bounce_attempts", 3, "d1"));
         rep.metrics
             .push(scoped_metric("requested_bounce_bytes", 67108864, "d1"));
-        let lines = summary_lines(&rep, escape_text, "");
+        let lines = summary_lines(&rep, escape_text);
         assert_eq!(
             lines[0],
             "summary: attempts 3, requested bytes 64 MiB (67108864 bytes) in 10.03 s"
@@ -2852,7 +2559,7 @@ mod tests {
             lines[1],
             "summary devices: d1 (eth0): attempts 3, requested bytes 64 MiB (67108864 bytes); d2 (eth1): attempts unavailable, requested bytes unavailable"
         );
-        let bare = summary_lines(&Report::default(), escape_text, "");
+        let bare = summary_lines(&Report::default(), escape_text);
         assert_eq!(bare[1], "summary devices: none recorded");
     }
 
@@ -2863,7 +2570,7 @@ mod tests {
             device_id: "d1".to_string(),
             name: "a\nb|c\x1bd".to_string(),
         });
-        let lines = summary_lines(&rep, escape_text, "");
+        let lines = summary_lines(&rep, escape_text);
         assert_eq!(
             lines[1],
             "summary devices: d1 (a\\nb|c�d): attempts unavailable, requested bytes unavailable"
@@ -2879,7 +2586,7 @@ mod tests {
             window_end_ns: 100,
             ..Report::default()
         };
-        let lines = summary_lines(&rep, escape_text, "");
+        let lines = summary_lines(&rep, escape_text);
         assert_eq!(
             lines[0],
             "summary: attempts withheld, requested bytes withheld (window unavailable: invalid recorded window)"
@@ -2892,31 +2599,7 @@ mod tests {
         let line = "
 MemVeil performs no attestation.
 ";
-        assert_eq!(render_text(&rep, "").matches(line).count(), 1);
-        assert!(!super::super::json::render_json(&rep, "").contains("attestation"));
-    }
-
-    #[test]
-    fn summary_devices_honors_the_display_filter() {
-        let rep = analyze_fixture("tests/fixtures/attempts");
-        // No filter: the full per-device line, as before.
-        let plain = render_text(&rep, "");
-        assert!(plain.contains(
-            "summary devices: dev-1 (testdev0): attempts 3, requested bytes 9 KiB (9216 bytes)"
-        ));
-        // Id or catalog name narrows to the recorded device.
-        for filt in ["dev-1", "testdev0"] {
-            let filtered = render_text(&rep, filt);
-            assert!(filtered.contains(
-                "summary devices: dev-1 (testdev0): attempts 3, requested bytes 9 KiB (9216 bytes)"
-            ));
-        }
-        // An unmatched filter prints no per-device values.
-        let filtered = render_text(&rep, "nope");
-        assert!(filtered.contains("summary devices: no recorded device matches the filter"));
-        assert!(!filtered.contains("dev-1 (testdev0)"));
-        assert!(!filtered.contains("{device="));
-        // The other headlines stay global under any filter.
-        assert!(filtered.contains("summary: attempts 3, requested bytes 9 KiB (9216 bytes)"));
+        assert_eq!(render_text(&rep).matches(line).count(), 1);
+        assert!(!super::super::json::render_json(&rep).contains("attestation"));
     }
 }

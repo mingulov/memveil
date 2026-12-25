@@ -27,7 +27,7 @@ no schema; [its keys](observations-quick-tour.md#the-json-of-activity) are liste
 
 ## Recordings of another format
 
-There is no reader for older formats and nothing converts them. `report`, `top`,
+There is no reader for older formats and nothing converts them. `report`,
 `activity` and `shared --since` refuse such a recording with exit 2, and the message
 names the program that made it:
 

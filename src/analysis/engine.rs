@@ -5,11 +5,8 @@
 //! their rows into one report. Attempts-only captures keep exactly
 //! their old rows and notes; lifecycle and pool rows
 //! appear only with observed evidence, and the scope note switches
-//! to the extended wording exactly then. Snapshot and finish share
-//! every tracker reducer with no destructive finalization: consumed
-//! loss latches tracker state monotonically, while a partial call
-//! overlays its call-local uncertainty on the returned view only,
-//! so a partial snapshot cannot alter later facts. The merged row
+//! to the extended wording exactly then. Consumed loss latches
+//! tracker state monotonically. The merged row
 //! set never exceeds the 4096-row external budget: any excess is
 //! withheld deterministically (tracker order, then row order) with
 //! a visible limitation.
@@ -235,23 +232,6 @@ impl Analyzer {
         Ok(())
     }
 
-    /// Reduce the stream so far; the horizon may narrow.
-    pub fn snapshot(&mut self, end_ns: u64, partial: bool) -> Result<Report, EngineError> {
-        // Producer correlation claims may still lack an explanation at
-        // this horizon. Withhold an unproved value in this view, but do
-        // not let the view mark later mapping evidence as lost. Losses
-        // recorded by consume() are already included in the checkpoint.
-        let coverage = self.mappings.coverage_checkpoint();
-        let report = self.merge(end_ns, partial, false);
-        self.mappings.restore_coverage(coverage);
-        report
-    }
-
-    /// Reduce the whole capture; the horizon must match.
-    pub fn finish(&mut self, end_ns: u64, partial: bool) -> Result<Report, EngineError> {
-        self.merge(end_ns, partial, true)
-    }
-
     fn fold_observed_unpaired(&self, rep: &mut Report) {
         // Fold analyzer-observed unpaired counts into relations.
         //
@@ -306,34 +286,21 @@ impl Analyzer {
         rep.q_corr_sync = sync;
     }
 
-    fn merge(&mut self, end_ns: u64, partial: bool, strict: bool) -> Result<Report, EngineError> {
+    /// Reduce the whole capture; the horizon must match.
+    pub fn finish(&mut self, end_ns: u64, partial: bool) -> Result<Report, EngineError> {
         let has_pools = self.pools.sees_pools();
-        let ended = strict || self.session.finalized();
-        if strict {
-            self.attempts.dma = dma_share(&self.session, self.dma_operations);
-        }
-        let mut rep: Report;
-        if strict {
-            rep = self
-                .attempts
-                .finish(end_ns, partial, has_pools)
-                .map_err(|e| EngineError::new(e.message))?;
-        } else {
-            rep = self
-                .attempts
-                .snapshot(end_ns, partial, has_pools)
-                .map_err(|e| EngineError::new(e.message))?;
-        }
+        self.attempts.dma = dma_share(&self.session, self.dma_operations);
+        let mut rep = self
+            .attempts
+            .finish(end_ns, partial, has_pools)
+            .map_err(|e| EngineError::new(e.message))?;
         // The attempt reducer folds observed gaps, recovered
         // tails, and producer claims into the quality channels;
         // trackers only see events, so loss the stream never
         // shows is propagated here before any tracker rows emit.
         // Consumed detail loss latches tracker state
         // monotonically: observed gaps already folded at consume
-        // time, producer claims echoed here. The call-local
-        // dropped tail never latches; it renders as a view
-        // overlay in this report only, so a partial snapshot
-        // cannot alter later facts.
+        // time, producer claims echoed here.
         if self.session.q_detail.status != "complete_for_scope" {
             self.mappings.note_detail_loss();
             self.pools.note_detail_loss();
@@ -411,15 +378,8 @@ impl Analyzer {
                 ..Default::default()
             });
         }
-        // A prefix is still running: only the end has final counters.
-        let mut loss = self.attempts.detail.loss(&self.session, partial);
-        if !strict {
-            // A prefix cannot place the loss of the whole recording.
-            let seen = self.attempts.detail.lost;
-            loss.exact &= loss.known == seen;
-            loss.known = seen;
-        }
-        let gaps = Gaps::of(&self.session, loss, self.dma_operations, ended);
+        let loss = self.attempts.detail.loss(&self.session, partial);
+        let gaps = Gaps::of(&self.session, loss, self.dma_operations);
         gaps.mark(&mut rep.metrics);
         rep.record_counts = self.mappings.record_counts();
         gaps.mark(&mut rep.record_counts);
@@ -435,10 +395,8 @@ impl Analyzer {
         rep.dma_sample = gaps.dma_sample();
         rep.dma_calls = self.dma_calls;
         rep.bounce_callers = self.session.bounce_callers.clone();
-        if strict {
-            rep.dma_results = dma_results(&self.session);
-            note_recording(&self.session, &mut rep);
-        }
+        rep.dma_results = dma_results(&self.session);
+        note_recording(&self.session, &mut rep);
         let mut withheld_rows = 0;
         if rep.metrics.len() > MAX_REPORT_METRICS {
             let cut = budget_rows(&rep.metrics, MAX_REPORT_METRICS as i64);
@@ -745,46 +703,27 @@ mod tests {
     }
 
     #[test]
-    fn looking_at_an_early_mapping_prefix_does_not_poison_later_evidence() {
+    fn a_release_without_a_map_leaves_the_live_bytes_known() {
         let mut a = Analyzer::new(split_mapping_session());
         a.consume(&attempt("op1", 1)).unwrap();
         a.consume(&map("op1", "m1", 1300000000, 2)).unwrap();
-        let early = a.snapshot(1350000000, false).unwrap();
-        assert!(!find(&early.metrics, "live_observed_allocation_bytes").has_value);
-
         a.consume(&unmap("ghost", 1400000000, 3)).unwrap();
-        let after = a.snapshot(1450000000, false).unwrap();
+        let after = a.finish(2300000000, false).unwrap();
         let live = find(&after.metrics, "live_observed_allocation_bytes");
         assert!(live.has_value);
         assert_eq!(live.value, 4096);
         assert_eq!(live.coverage, "partial");
         assert!(!find(&after.metrics, "peak_live_observed_allocation_bytes").has_value);
-        let final_report = a.finish(2300000000, false).unwrap();
-        let settled = find(&final_report.metrics, "live_observed_allocation_bytes");
-        assert!(settled.has_value);
-        assert_eq!(settled.value, live.value);
-        assert_eq!(settled.coverage, live.coverage);
     }
 
     #[test]
-    fn an_early_view_claims_no_loss_of_the_whole_capture() {
-        // The recorder's loss count covers the whole recording:
-        // a refresh over the first event cannot place it.
+    fn the_loss_of_the_recorder_is_stated() {
         let mut s = split_complete_session();
         s.q_detail.status = "partial".to_string();
         s.q_detail.has_loss_count = true;
         s.q_detail.loss_count = 7;
         let mut a = Analyzer::new(s);
         a.consume(&attempt("op1", 1)).unwrap();
-        let early = a.snapshot(1350000000, false).unwrap();
-        assert!(!early.q_detail.has_loss_count);
-        assert!(
-            early.q_detail.reason.contains("loss unknown"),
-            "{}",
-            early.q_detail.reason
-        );
-        assert_eq!(early.verdict.name, "partial_unknown_loss");
-        assert_eq!(early.verdict.loss_ratio_bps, 0);
         let last = a.finish(2300000000, false).unwrap();
         assert_eq!(last.q_detail.loss_count, 7);
         assert!(
@@ -1203,27 +1142,9 @@ mod tests {
     }
 
     #[test]
-    fn snapshot_finish_equivalence() {
-        let mut a = Analyzer::new(session());
-        feed_nested(&mut a);
-        let snap = a.snapshot(2300000000, false).unwrap();
-        let fin = a.finish(2300000000, false).unwrap();
-        assert_eq!(snap.metrics.len(), fin.metrics.len());
-        for (s, f) in snap.metrics.iter().zip(fin.metrics.iter()) {
-            assert_eq!(s.name, f.name);
-            assert_eq!(s.has_value, f.has_value);
-            if s.has_value {
-                assert_eq!(s.value, f.value);
-            }
-        }
-    }
-
-    #[test]
-    fn snapshot_narrowed_ok_finish_strict() {
+    fn a_narrowed_window_is_refused() {
         let mut a = Analyzer::new(session());
         a.consume(&attempt("op1", 1)).unwrap();
-        let snap = a.snapshot(1000000000, false).unwrap();
-        assert_eq!(snap.window_end_ns, 1000000000);
         assert!(a.finish(1000000000, false).is_err());
     }
 
@@ -1301,7 +1222,7 @@ mod tests {
         );
     }
 
-    fn feed_snapshot_control(a: &mut Analyzer) {
+    fn feed_open_state(a: &mut Analyzer) {
         // Open 4096-byte mapping, 3 pressure samples, 8192 shared bytes.
         a.consume(&attempt("op1", 1)).unwrap();
         a.consume(&map("op1", "m1", 1300000000, 2)).unwrap();
@@ -1310,25 +1231,11 @@ mod tests {
         a.consume(&pool("p1", 900, 1000, 5)).unwrap();
     }
 
-    fn assert_same_metrics(got: &Report, want: &Report) {
-        // Every returned row matches: name, value, and coverage.
-        assert_eq!(got.metrics.len(), want.metrics.len());
-        for (g, w) in got.metrics.iter().zip(want.metrics.iter()) {
-            assert_eq!(g.name, w.name);
-            assert_eq!(g.has_value, w.has_value);
-            if g.has_value {
-                assert_eq!(g.value, w.value);
-            }
-            assert_eq!(g.coverage, w.coverage);
-            assert_eq!(g.measurement, w.measurement);
-        }
-    }
-
     #[test]
-    fn partial_snapshot_preserves_later_facts() {
+    fn a_dropped_tail_withholds_live_state() {
         let mut probed = Analyzer::new(session());
-        feed_snapshot_control(&mut probed);
-        let snap = probed.snapshot(2300000000, true).unwrap();
+        feed_open_state(&mut probed);
+        let snap = probed.finish(2300000000, true).unwrap();
         // The partial view itself stays degraded: a dropped tail may
         // hide a release, a transition, or the latest pool sample.
         let snap_live = find(&snap.metrics, "live_observed_allocation_bytes");
@@ -1337,12 +1244,10 @@ mod tests {
         let snap_streak = find_pool(&snap.metrics, "pool_pressure_samples", "p1");
         assert_eq!(snap_streak.value, 0);
         assert_eq!(snap_streak.coverage, "partial");
-        // The later finish matches a fresh analyzer exactly.
-        let fin = probed.finish(2300000000, false).unwrap();
-        let mut fresh = Analyzer::new(session());
-        feed_snapshot_control(&mut fresh);
-        let want = fresh.finish(2300000000, false).unwrap();
-        assert_same_metrics(&fin, &want);
+        // Without a dropped tail all of it is known.
+        let mut whole = Analyzer::new(session());
+        feed_open_state(&mut whole);
+        let fin = whole.finish(2300000000, false).unwrap();
         let live = find(&fin.metrics, "live_observed_allocation_bytes");
         assert!(live.has_value);
         assert_eq!(live.value, 4096);
@@ -1355,51 +1260,12 @@ mod tests {
     }
 
     #[test]
-    fn repeated_partial_snapshots_preserve_facts() {
-        let mut probed = Analyzer::new(session());
-        probed.consume(&attempt("op1", 1)).unwrap();
-        probed.consume(&map("op1", "m1", 1300000000, 2)).unwrap();
-        probed.consume(&pool("p1", 900, 1000, 3)).unwrap();
-        probed.consume(&pool("p1", 900, 1000, 4)).unwrap();
-        probed.snapshot(2300000000, true).unwrap();
-        probed.snapshot(2300000000, false).unwrap();
-        probed.snapshot(2300000000, true).unwrap();
-        probed.consume(&pool("p1", 900, 1000, 6)).unwrap();
-        probed.snapshot(2300000000, true).unwrap();
-        let fin = probed.finish(2300000000, false).unwrap();
-        let mut fresh = Analyzer::new(session());
-        fresh.consume(&attempt("op1", 1)).unwrap();
-        fresh.consume(&map("op1", "m1", 1300000000, 2)).unwrap();
-        fresh.consume(&pool("p1", 900, 1000, 3)).unwrap();
-        fresh.consume(&pool("p1", 900, 1000, 4)).unwrap();
-        fresh.consume(&pool("p1", 900, 1000, 6)).unwrap();
-        let want = fresh.finish(2300000000, false).unwrap();
-        assert_same_metrics(&fin, &want);
-        assert_eq!(
-            find_pool(&fin.metrics, "pool_pressure_samples", "p1").value,
-            3
-        );
-        assert_eq!(
-            find(&fin.metrics, "live_observed_allocation_bytes").value,
-            4096
-        );
-    }
-
-    #[test]
     fn consumed_detail_gap_stays_degraded() {
         let mut probed = Analyzer::new(session());
-        feed_snapshot_control(&mut probed);
+        feed_open_state(&mut probed);
         probed.consume(&gap(7)).unwrap();
         probed.consume(&pool("p1", 900, 1000, 8)).unwrap();
-        probed.snapshot(2300000000, true).unwrap();
-        probed.snapshot(2300000000, false).unwrap();
         let fin = probed.finish(2300000000, false).unwrap();
-        let mut fresh = Analyzer::new(session());
-        feed_snapshot_control(&mut fresh);
-        fresh.consume(&gap(7)).unwrap();
-        fresh.consume(&pool("p1", 900, 1000, 8)).unwrap();
-        let want = fresh.finish(2300000000, false).unwrap();
-        assert_same_metrics(&fin, &want);
         // Real loss stays degraded: live and current region state
         // are withheld, counters keep partial coverage, and only
         // the post-gap pool sample rebuilds the streak.
@@ -1420,18 +1286,11 @@ mod tests {
     }
 
     #[test]
-    fn gap_between_snapshots_stays_degraded() {
+    fn a_gap_at_the_end_withholds_live_state() {
         let mut probed = Analyzer::new(session());
-        feed_snapshot_control(&mut probed);
-        probed.snapshot(2300000000, true).unwrap();
+        feed_open_state(&mut probed);
         probed.consume(&gap(7)).unwrap();
-        probed.snapshot(2300000000, false).unwrap();
         let fin = probed.finish(2300000000, false).unwrap();
-        let mut fresh = Analyzer::new(session());
-        feed_snapshot_control(&mut fresh);
-        fresh.consume(&gap(7)).unwrap();
-        let want = fresh.finish(2300000000, false).unwrap();
-        assert_same_metrics(&fin, &want);
         assert!(!find(&fin.metrics, "live_observed_allocation_bytes").has_value);
         assert_eq!(
             find_pool(&fin.metrics, "pool_pressure_samples", "p1").value,
@@ -1440,17 +1299,12 @@ mod tests {
     }
 
     #[test]
-    fn post_gap_pool_run_survives_snapshots() {
+    fn a_pool_run_restarts_after_a_gap() {
         let mut a = Analyzer::new(session());
         a.consume(&pool("p1", 900, 1000, 1)).unwrap();
         a.consume(&pool("p1", 900, 1000, 2)).unwrap();
         a.consume(&gap(3)).unwrap();
         a.consume(&pool("p1", 900, 1000, 4)).unwrap();
-        let before = a.snapshot(2300000000, false).unwrap();
-        assert_eq!(
-            find_pool(&before.metrics, "pool_pressure_samples", "p1").value,
-            1
-        );
         a.consume(&pool("p1", 900, 1000, 5)).unwrap();
         a.consume(&pool("p1", 900, 1000, 6)).unwrap();
         let after = a.finish(2300000000, false).unwrap();

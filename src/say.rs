@@ -142,10 +142,13 @@ mod tests {
 
     #[test]
     fn no_text_steers_a_terminal_or_adds_a_line() {
-        let said = line("top", "opt \u{1b}[2J\nmemveil top: fix: x\u{7f} \u{e9}");
+        let said = line(
+            "record",
+            "opt \u{1b}[2J\nmemveil record: fix: x\u{7f} \u{e9}",
+        );
         assert_eq!(
             said,
-            "memveil top: opt \u{fffd}[2J\\nmemveil top: fix: x\u{fffd} \u{e9}\n"
+            "memveil record: opt \u{fffd}[2J\\nmemveil record: fix: x\u{fffd} \u{e9}\n"
         );
         assert_eq!(
             without_controls("usage:\n  a \u{1b} b\n"),

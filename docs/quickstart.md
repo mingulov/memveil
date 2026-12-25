@@ -162,12 +162,10 @@ capture, not the machine that reads it.
 Duration uses the recorded window with exact integer arithmetic; JSON
 retains full provenance hashes. Missing or conflicting values remain explicit.
 
-    ./bin/memveil top --interval 1s examples/real-capture
+    ./bin/memveil activity examples/lifecycle-copy
 
-This replays a finished capture in periodic prefixes; it does not follow a
-new workload live. Each summary shows its own measured prefix duration.
-Refreshes print the short verdict-plus-headlines block. With `--device`,
-headlines stay global and the final block honors the filter.
+This shows when a finished capture was busy: its attempts, mappings and
+copies in equal bins of time.
 
 ## Limits
 

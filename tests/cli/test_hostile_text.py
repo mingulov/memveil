@@ -24,8 +24,7 @@ FIXTURES = ('attempts', 'lifecycle/lifecycle-nested', 'reader/exposure-030',
 OUTPUTS = (
     ('report',), ('report', '--format', 'markdown'), ('report', '--format', 'json'),
     ('report', '--metrics'), ('shared', '--from'), ('shared', '--format', 'json', '--from'),
-    ('report', '--since', 'FIRST'), ('activity',), ('activity', '--format', 'json'),
-    ('top', '--no-wait'), ('top', '--no-wait', '--full'))
+    ('report', '--since', 'FIRST'), ('activity',), ('activity', '--format', 'json'))
 
 # These show only words that the parser checks, no free text of a recording.
 SILENT = {output for output in OUTPUTS if output[0] == 'activity'}

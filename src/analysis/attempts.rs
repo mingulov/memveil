@@ -671,12 +671,9 @@ impl AttemptAnalyzer {
         self.ctrs.iter().map(|g| g.count).sum()
     }
 
-    fn build_detail(&mut self, partial: bool, whole: bool) -> Channel {
+    fn build_detail(&mut self, partial: bool) -> Channel {
         let mut ch = Channel::default();
-        let mut producer = self.session.q_detail.clone();
-        if !whole && producer.loss_count > 0 {
-            producer.has_loss_count = false;
-        }
+        let producer = self.session.q_detail.clone();
         let gaps = self.detail.count > 0;
         if gaps || partial {
             ch.status = "partial".to_string();
@@ -916,9 +913,7 @@ impl AttemptAnalyzer {
         let mut rel_mapping = self.session.q_corr_mapping.clone();
         let mut rel_copy = self.session.q_corr_copy.clone();
         let mut rel_sync = self.session.q_corr_sync.clone();
-        // A live view knows no loss yet; its last block is a report on the finished recording.
-        let live = self.session.live_prefix;
-        let selected = |cap: &Capability| !live && cap.status != "unavailable";
+        let selected = |cap: &Capability| cap.status != "unavailable";
         if selected(&self.session.cap_mapping_lifecycle) {
             let kinds = [("map", self.saw_map), ("unmap", self.saw_unmap)];
             empty_relation_under_loss(&mut rel_mapping, &kinds, detail);
@@ -928,14 +923,6 @@ impl AttemptAnalyzer {
         }
         if selected(&self.session.cap_sync_requests) {
             empty_relation_under_loss(&mut rel_sync, &[("sync", self.saw_sync)], detail);
-        }
-        if live {
-            return (
-                self.session.q_correlation.clone(),
-                rel_mapping,
-                rel_copy,
-                rel_sync,
-            );
         }
         let agg = rollup_split_relations(&rel_mapping, &rel_copy, &rel_sync);
         (agg, rel_mapping, rel_copy, rel_sync)
@@ -1334,46 +1321,10 @@ impl AttemptAnalyzer {
         if end_ns != self.session.window_end_ns {
             return Err(AnalysisError::new("narrowed horizon unsupported"));
         }
-        Ok(self.render(end_ns, partial, has_pools, true))
+        Ok(self.build(end_ns, partial, has_pools))
     }
 
-    /// Reduce the stream so far through the finish reducers.
-    ///
-    /// Unlike finish, the horizon may narrow to a replay prefix.
-    /// The build checkpoints and restores its note state, so
-    /// snapshot and finish share every reducer with no
-    /// destructive finalization; the equivalence tests pin this.
-    /// The recorder's own loss count covers the whole capture, so
-    /// only finish states it: a prefix cannot place that loss.
-    pub fn snapshot(
-        &mut self,
-        end_ns: u64,
-        partial: bool,
-        has_pools: bool,
-    ) -> Result<Report, AnalysisError> {
-        if end_ns < self.session.window_start_ns || end_ns > self.session.window_end_ns {
-            return Err(AnalysisError::new("horizon outside session window"));
-        }
-        Ok(self.render(end_ns, partial, has_pools, false))
-    }
-
-    fn render(&mut self, end_ns: u64, partial: bool, has_pools: bool, whole: bool) -> Report {
-        // Build one report, restoring mutable build state after.
-        let saved_fixed = self.fixed_notes.clone();
-        let saved_data = self.data_notes.clone();
-        let saved_text = self.disagree_text.clone();
-        let saved_extra = self.disagree_extra;
-        let saved_refs = self.disagree_refs.clone();
-        let out = self.build(end_ns, partial, has_pools, whole);
-        self.fixed_notes = saved_fixed;
-        self.data_notes = saved_data;
-        self.disagree_text = saved_text;
-        self.disagree_extra = saved_extra;
-        self.disagree_refs = saved_refs;
-        out
-    }
-
-    fn build(&mut self, end_ns: u64, partial: bool, has_pools: bool, whole: bool) -> Report {
+    fn build(&mut self, end_ns: u64, partial: bool, has_pools: bool) -> Report {
         self.scope_elided = false;
         let mut out = Report {
             session_id: self.session.session_id.clone(),
@@ -1428,7 +1379,7 @@ impl AttemptAnalyzer {
             );
         }
         let order = self.group_order();
-        out.q_detail = self.build_detail(partial, whole);
+        out.q_detail = self.build_detail(partial);
         out.q_aggregate = self.build_aggregate(noun, &order);
         let (agg, rel_mapping, rel_copy, rel_sync) = self.build_correlation(&out.q_detail);
         out.q_correlation = agg;
@@ -1483,11 +1434,10 @@ impl AttemptAnalyzer {
         // channels, so a bounce-only denominator would
         // overstate it.
         out.detail_delivered = self.detail_total as u64;
-        // Without an exact count what is known stays a lower bound. A
-        // prefix cannot place the loss of the whole recording.
+        // Without an exact count what is known stays a lower bound.
         let detail_lost = if out.q_detail.has_loss_count {
             out.q_detail.loss_count
-        } else if whole && !partial {
+        } else if !partial {
             known_loss(&self.session).max(self.detail.lost)
         } else {
             self.detail.lost
@@ -1647,17 +1597,10 @@ impl AttemptAnalyzer {
         }
         self.merge_limitations(&mut out);
         // Exposure renders verbatim from the session block;
-        // analysis adds no derived exposure rows. The block
-        // is final-capture state (the sweep runs at close),
-        // so replay prefixes before the full horizon carry
-        // none: a prefix must never show future measurements.
-        if end_ns == self.session.window_end_ns {
-            out.has_exposure = self.session.has_exposure;
-            out.exposure = self.session.exposure.clone();
-        }
-        // Stream facts ride the consumed prefix (close-time
-        // records naturally fall past early horizons); the
-        // withheld count stays visible, never silent.
+        // analysis adds no derived exposure rows.
+        out.has_exposure = self.session.has_exposure;
+        out.exposure = self.session.exposure.clone();
+        // The withheld count stays visible, never silent.
         out.exposure_facts = self.facts.clone();
         out.observed_swap_snapshot_witnesses = self.observed_swap_snapshot_witnesses.clone();
         out.exposure_facts_withheld = self.facts_withheld;
@@ -2677,26 +2620,6 @@ mod tests {
     }
 
     #[test]
-    fn snapshot_prefix_excludes_close_time_facts() {
-        // Close-time fact records fall past early
-        // horizons by stream position: a prefix that
-        // consumed only the bounce line carries no facts,
-        // while the full finish carries both.
-        let mut r = read_capture(
-            &fixture("tests/fixtures/reader/mapping-030"),
-            false,
-            default_limits(),
-        )
-        .expect("read");
-        let mut pre = AttemptAnalyzer::new(r.session.clone());
-        pre.consume(&r.next_event().expect("first"));
-        let rep = pre.snapshot(1500000000, false, false).expect("prefix");
-        assert!(rep.exposure_facts.is_empty());
-        let rep = analyze("tests/fixtures/reader/mapping-030", false);
-        assert_eq!(rep.exposure_facts.len(), 2);
-    }
-
-    #[test]
     fn a_queue_row_takes_the_place_of_a_dma_call() {
         let session = Session {
             window_end_ns: 100,
@@ -2760,9 +2683,7 @@ mod tests {
     }
 
     #[test]
-    fn snapshot_prefix_carries_no_exposure() {
-        // The exposure block is final-capture state: a
-        // replay prefix must not show the closing sweep.
+    fn finish_carries_the_exposure() {
         let r = read_capture(
             &fixture("tests/fixtures/reader/exposure-030"),
             false,
@@ -2770,24 +2691,10 @@ mod tests {
         )
         .expect("read");
         assert!(r.session.has_exposure);
-        let mut pre = AttemptAnalyzer::new(r.session.clone());
-        let rep = pre.snapshot(2500000000, false, false).expect("prefix");
-        assert_eq!(rep.window_end_ns, 2500000000);
-        assert!(!rep.has_exposure);
-        assert!(rep.exposure.sources.is_empty());
         let mut full = AttemptAnalyzer::new(r.session.clone());
         let rep = full.finish(4000000000, false, false).expect("finish");
         assert!(rep.has_exposure);
         assert_eq!(rep.exposure.sources.len(), 1);
-    }
-
-    #[test]
-    fn snapshot_narrowed_ok() {
-        let r = read_capture(&fixture("tests/fixtures/attempts"), false, default_limits())
-            .expect("read");
-        let mut a = AttemptAnalyzer::new(r.session.clone());
-        let snap = a.snapshot(2500000000, false, false).expect("snapshot");
-        assert_eq!(snap.window_end_ns, 2500000000);
     }
 
     fn channel(status: &str, loss: bool) -> Channel {

@@ -117,7 +117,6 @@ fn support_text_is_one_sentence() {
         ("--help", usage.clone()),
         ("record --help", help(&["record", "--help"])),
         ("report --help", help(&["report", "--help"])),
-        ("top --help", help(&["top", "--help"])),
     ];
     for (name, text) in surfaces {
         assert!(text.contains(line), "{name} lacks the support line");

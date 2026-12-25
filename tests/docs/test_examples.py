@@ -97,13 +97,6 @@ def check_three_channel():
     check("3ch-markdown-copy", "copy\\_original\\_to\\_bounce\\_bytes"
           in proc.stdout and "| 688128 |" in proc.stdout)
 
-    proc = subprocess.run(
-        [BIN, "top", "--no-wait", "--interval", "60s", EXAMPLE3],
-        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-    check("3ch-top-exit", proc.returncode == 0,
-          "exit %d: %s" % (proc.returncode, proc.stderr.strip()))
-    check("3ch-top-count", "bounce_attempts = 168" in proc.stdout)
-
 
 def jq_lines():
     with open(os.path.join(ROOT, "docs", "observations-quick-tour.md")) as page:

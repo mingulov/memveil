@@ -321,8 +321,6 @@ pub struct Session {
     pub q_corr_copy: Channel,
     /// Sync-attribution relation channel.
     pub q_corr_sync: Channel,
-    /// Set only by the live view of `top`: its channels are provisional. Never written or read.
-    pub live_prefix: bool,
     /// Terminal quality channel.
     pub q_terminal: Channel,
     /// Terminal stop evidence.
@@ -349,9 +347,9 @@ impl Session {
         format!("{PRODUCT_NAME} {}", self.product_version)
     }
 
-    /// True when the recording ended: neither a live view nor a checkpoint.
+    /// True when the recording ended: it is no checkpoint.
     pub fn finalized(&self) -> bool {
-        !self.live_prefix && self.end_reason != END_IN_PROGRESS && self.end_reason != END_CUT_OFF
+        self.end_reason != END_IN_PROGRESS && self.end_reason != END_CUT_OFF
     }
 
     /// True when any source was recorded without an identified platform.

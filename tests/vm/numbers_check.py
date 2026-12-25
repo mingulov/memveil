@@ -610,35 +610,31 @@ POOL_ROW = re.compile(r"^  pool_(used|capacity)_bytes\{pool=swiotlb-default\} = 
                   r"(\d+) bytes ", re.M)
 
 
-def watched(out):
-    """Failures of `memveil top` while traffic goes on.
+def pool(out):
+    """Failures of the numbers of a bounce buffer that is in use.
 
     The kernel's own count of used slots was read all the time from the end
     of the traffic to the end of the program.
     """
-    for step in ("top.txt", "top-report.txt"):
+    for step in ("pool.log", "pool.txt"):
         code = read(out, step + ".exit").strip()
         if code != "0":
-            raise Missing("top", "exit 0 of " + step, code)
-    last = read(out, "top.txt").split("--- refresh ")[-1].partition("\n")[2]
-    report = read(out, "top-report.txt")
+            raise Missing("pool", "exit 0 of " + step, code)
+    report = read(out, "pool.txt")
     fails = []
-    if last != report:
-        fails.append(Failure("top", "the report as its last screen",
-                             "%d other characters" % len(last)))
-    hits = read(out, "top.count").strip()
+    hits = read(out, "pool.count").strip()
     if hits == "0" or "bounce_attempts = %s count" % hits not in report:
-        fails.append(Failure("top, bounce_attempts", hits, "another number"))
-    slots, least, most = map(int, read(out, "top.pool").split())
+        fails.append(Failure("pool, bounce_attempts", hits, "another number"))
+    slots, least, most = map(int, read(out, "pool.slots").split())
     if not least:
-        raise Missing("top", "a bounce buffer in use", "0 slots")
-    pool = {name: int(size) for name, size in POOL_ROW.findall(report)}
-    if pool.get("capacity") != slots * SLOT:
-        fails.append(Failure("top, pool capacity", slots * SLOT,
-                             pool.get("capacity", "no number")))
-    if not least * SLOT <= pool.get("used", -1) <= most * SLOT:
-        fails.append(Failure("top, pool use", "%d to %d" % (
-            least * SLOT, most * SLOT), pool.get("used", "no number")))
+        raise Missing("pool", "a bounce buffer in use", "0 slots")
+    rows = {name: int(size) for name, size in POOL_ROW.findall(report)}
+    if rows.get("capacity") != slots * SLOT:
+        fails.append(Failure("pool, capacity", slots * SLOT,
+                             rows.get("capacity", "no number")))
+    if not least * SLOT <= rows.get("used", -1) <= most * SLOT:
+        fails.append(Failure("pool, use", "%d to %d" % (
+            least * SLOT, most * SLOT), rows.get("used", "no number")))
     return fails
 
 
@@ -1223,7 +1219,7 @@ def held(calls, ranges, value):
 
 
 # All but the first recording, which alone may be worth another run.
-PARTS = (overload, edges, kept, watched, queues, busy, ends, cycles, sharing,
+PARTS = (overload, edges, kept, pool, queues, busy, ends, cycles, sharing,
          kinds, as_tdx, refused)
 
 

@@ -30,28 +30,20 @@ fn tmp_output(tag: &str) -> PathBuf {
 }
 
 #[test]
-fn record_and_top_refuse_alike_and_leave_nothing() {
-    // Whatever this host lacks, both verbs ask the same judge.
-    let output = tmp_output("top-confidential");
+fn a_refused_record_leaves_nothing() {
+    let output = tmp_output("confidential");
     let output = output.to_str().expect("output path is UTF-8");
-    let mut said = Vec::new();
-    for verb in ["record", "top"] {
-        let args = [verb, "--output", output, "--duration", "1"];
-        let result = run(
-            &bin(),
-            &[&args[..], &["--capability", "object-lifetimes"]].concat(),
-        );
-        let stderr = String::from_utf8_lossy(&result.stderr);
-        assert_eq!(result.status.code(), Some(3), "{verb}: {stderr}");
-        assert!(
-            stderr.contains("\nmemveil") && stderr.contains("fix: "),
-            "{stderr}"
-        );
-        assert!(result.stdout.is_empty(), "{verb} produced stdout");
-        assert!(!Path::new(output).exists(), "{verb} created output");
-        said.push(stderr.replace(&format!("memveil {verb}: "), ""));
-    }
-    assert_eq!(said[0], said[1]);
+    let mut args = vec!["record", "--output", output, "--duration", "1"];
+    args.extend(["--capability", "object-lifetimes"]);
+    let result = run(&bin(), &args);
+    let stderr = String::from_utf8_lossy(&result.stderr);
+    assert_eq!(result.status.code(), Some(3), "{stderr}");
+    assert!(
+        stderr.contains("\nmemveil") && stderr.contains("fix: "),
+        "{stderr}"
+    );
+    assert!(result.stdout.is_empty(), "stdout is not empty");
+    assert!(!Path::new(output).exists(), "output was created");
 }
 
 #[test]

@@ -141,7 +141,7 @@ fn stage_unreadable(dir: &Path, member: &str, recovery: bool) {
 
 #[test]
 fn open_failures_print_cause_and_fix() {
-    for verb in ["report", "top"] {
+    for verb in ["report", "activity"] {
         for case in cases() {
             if case.unreadable_member.is_some() {
                 // Root reads through file modes.
@@ -191,7 +191,7 @@ fn unremedied_failures_stay_single_line() {
     // A mid-stream parse failure carries caller bytes and has no
     // remedy: one scrubbed line, no fix line.
     let dir = repo_root().join("tests/fixtures/reader/badkind");
-    for verb in ["report", "top"] {
+    for verb in ["report", "activity"] {
         let out = Command::new(bin())
             .arg(verb)
             .arg(&dir)

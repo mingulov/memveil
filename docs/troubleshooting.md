@@ -31,7 +31,7 @@ capture to clean up.
 
 ## Codes
 
-A code is the short name of one reason. `record` and `top` print it on a `code:`
+A code is the short name of one reason. `record` prints it on a `code:`
 line, and `doctor` has it in the JSON: as `reason_code` of a source and as `reason` of
 `shared` and `record`. Its page has the words. The names of the last table are printed as the reason itself.
 
@@ -153,14 +153,6 @@ What was asked for:
 - The check finds accidental changes. It does not find a
   change by someone who also rewrote the digest in
   `session.json`.
-- `top` is slow on long windows: it sleeps `--interval`
-  (default `1s`) between refreshes, so a ten-second window
-  takes about ten seconds. A replay also takes milliseconds,
-  such as `500ms` (below `100ms` only with `--refresh-range`),
-  and `--no-wait` skips the wait and every refresh without a
-  new record. Recording
-  with `top --output` takes whole seconds. The final summary
-  matches `report` on the same capture.
 
 ## Silent hooks
 

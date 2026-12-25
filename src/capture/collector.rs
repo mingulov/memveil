@@ -1337,7 +1337,7 @@ impl Collector {
     }
 
     /// Say that every selected source listens: the ready line.
-    fn announce_ready(&mut self, verb: &str) {
+    fn announce_ready(&mut self) {
         let line = format!(
             "ready session={} start_ns={}",
             self.session_id,
@@ -1350,7 +1350,7 @@ impl Collector {
             // The recording is worth more than the line.
             None => {
                 if write_stdout(&format!("{line}\n")).is_err() {
-                    note(verb, "cannot write stdout; the recording goes on");
+                    note("record", "cannot write stdout; the recording goes on");
                 }
             }
         }
@@ -3622,7 +3622,7 @@ impl Collector {
             }
             workload.mark_ready(ready);
         }
-        self.announce_ready(writer.verb());
+        self.announce_ready();
         String::new()
     }
 }
@@ -11385,8 +11385,8 @@ mod tests {
             exposure: parsed.exposure.clone(),
             ..Default::default()
         };
-        let text = crate::render::text::render_text(&report, "");
-        let json = crate::render::json::render_json(&report, "");
+        let text = crate::render::text::render_text(&report);
+        let json = crate::render::json::render_json(&report);
         for view in [&text, &json] {
             assert!(view.contains("access-denied"));
             assert!(

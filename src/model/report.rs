@@ -77,8 +77,6 @@ impl DmaCalls {
 /// One deterministic offline analysis result.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Report {
-    /// Integrity scope label.
-    pub integrity_context: String,
     /// Integrity status enum.
     pub integrity_status: String,
     /// Suffix bytes past the verified prefix.
@@ -182,7 +180,6 @@ pub struct Report {
 impl Default for Report {
     fn default() -> Self {
         Self {
-            integrity_context: "capture".to_string(),
             integrity_status: "unverified".to_string(),
             unverified_bytes: 0,
             verified_bytes: 0,
@@ -527,7 +524,6 @@ mod tests {
     #[test]
     fn report_defaults_echo_unverified_capture() {
         let r = Report::default();
-        assert_eq!(r.integrity_context, "capture");
         assert_eq!(r.integrity_status, "unverified");
         assert_eq!(r.unverified_bytes, 0);
         assert_eq!(r.verified_bytes, 0);

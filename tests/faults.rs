@@ -707,14 +707,10 @@ fn report_top_stream_refusal() {
         } else {
             std::fs::create_dir(&target).expect("mkdir events");
         }
-        for verb in ["report", "top"] {
-            let mut args = vec![verb];
-            if verb == "top" {
-                args.extend(["--interval", "1s"]);
-            }
-            args.push(work.to_str().unwrap());
+        for verb in ["report", "activity"] {
+            let args = [verb, work.to_str().unwrap()];
             let out = std::process::Command::new(&bin)
-                .args(&args)
+                .args(args)
                 .current_dir(repo_root())
                 .output()
                 .expect("run verb");

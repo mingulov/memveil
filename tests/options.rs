@@ -26,10 +26,9 @@ fn misused(verb: &str, words: &[&[u8]], message: &str) {
 
 /// For each verb an option with a text value, a flag, and words that are
 /// right so far.
-const VERBS: [(&str, &str, &str, Words); 6] = [
+const VERBS: [(&str, &str, &str, Words); 5] = [
     ("record", "--device", "--strict", &[b"--output", b"o"]),
     ("report", "--max-events-bytes", "--strict", &[b"d"]),
-    ("top", "--interval", "--full", &[b"d"]),
     ("activity", "--bins", "--pool-windows", &[b"d"]),
     ("shared", "--duration", "--strict", &[]),
     ("doctor", "--capability", "--load-check", &[]),
@@ -95,18 +94,7 @@ fn every_verb_says_which_words_do_not_belong() {
         ("report", &[b"--since", b"a"], "missing capture directory"),
         ("activity", &[], "missing capture directory"),
         ("activity", &[b"a", b"b"], "too many arguments"),
-        ("top", &[], "missing capture directory"),
-        ("top", &[b"a", b"\xff"], "too many arguments"),
-        (
-            "top",
-            &[b"a", b"--duration", b"1"],
-            "live options need --output DIR",
-        ),
-        (
-            "top",
-            &[b"a", b"--output", b"o"],
-            "cannot combine replay DIR with live --output",
-        ),
+        ("activity", &[b"a", b"\xff"], "too many arguments"),
         ("shared", &[b"secret"], "write -- before the command"),
         ("shared", &[b"--"], "no command after --"),
         (
@@ -130,7 +118,7 @@ fn a_refused_value_is_told_with_its_option_and_without_a_type_name() {
             format!("--max-events-bytes {sizes} 1"),
         ),
         (
-            "top",
+            "record",
             &[b"--output", b"o", b"--max-events-bytes=01"],
             format!("--max-events-bytes {sizes} 01"),
         ),
@@ -143,11 +131,6 @@ fn a_refused_value_is_told_with_its_option_and_without_a_type_name() {
             "record",
             &[b"--output=o", b"--device=x", b"--capability=census"],
             "--device selects alongside ordinary channels only".into(),
-        ),
-        (
-            "top",
-            &[b"d", b"--interval", b"x"],
-            "--interval: x is no duration; write 500ms, 10, 10s, 2m or 1h".into(),
         ),
         (
             "activity",
@@ -177,7 +160,6 @@ fn a_path_can_have_any_bytes() {
         ("report", &[b"--", b"--no-\xff"]),
         ("report", &[b"--since=no-\xff", b"d"]),
         ("activity", &[b"no-\xff"]),
-        ("top", &[b"no-\xff"]),
         ("shared", &[b"--since", b"no-\xff"]),
     ];
     for (verb, words) in cases {

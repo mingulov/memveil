@@ -61,7 +61,6 @@ From the bundle root (or a source checkout, with
     bin/memveil report --format json examples/lifecycle-copy
     bin/memveil report --format markdown examples/lifecycle-copy
     bin/memveil activity examples/lifecycle-copy --pool-windows
-    bin/memveil top examples/lifecycle-copy
 
 Expected: exit 0 with a partial verdict, and among the metrics:
 

@@ -329,10 +329,9 @@ impl Skipped {
 
 impl Gaps {
     /// `loss` is the loss of detail records for any reason, and
-    /// `dma_operations` the number of DMA calls among the events. An open
-    /// recording has no final counters, so `ended` says whether to ask.
-    pub fn of(session: &Session, loss: Lost, dma_operations: u64, ended: bool) -> Self {
-        let live = ended && !session.synthetic;
+    /// `dma_operations` the number of DMA calls among the events.
+    pub fn of(session: &Session, loss: Lost, dma_operations: u64) -> Self {
+        let live = !session.synthetic;
         let skipped = Skipped::of(session, live);
         Self {
             skipped,
@@ -342,7 +341,7 @@ impl Gaps {
                 .unwrap_or(0),
             lost: Lost {
                 known: loss.known.saturating_sub(skipped.records()),
-                exact: loss.exact || !ended,
+                exact: loss.exact,
             },
             dma: Self::dma(session, dma_operations, live),
             unhooked: Unhooked::of(&session.evidence),

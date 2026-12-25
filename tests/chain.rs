@@ -1,14 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Cross-module chain: one capture through analyze, render, and replay.
+//! Cross-module chain: one capture through analyze and render.
 //!
 //! The per-verb suites pin each boundary in isolation; these tests drive the
 //! whole path through the public CLI and assert the end-to-end contract:
 //! every render of the same capture agrees on the session identity, the
-//! verified byte count, and the bounce total, and the replayed final block
-//! is byte-identical to the text report.
+//! verified byte count, and the bounce total.
 //!
-//! `capture_report_top_chain` runs offline over a checked-in fixture.
-//! `record_report_top_live_chain` records for 2 s first, as root in a guest.
+//! `capture_report_chain` runs offline over a checked-in fixture.
+//! `record_report_live_chain` records for 2 s first, as root in a guest.
 
 use std::path::PathBuf;
 use std::process::{Command, Output};
@@ -49,16 +48,6 @@ fn workdir(tag: &str) -> PathBuf {
     dir
 }
 
-/// Body of the last `--- refresh` block: everything after its header line.
-fn final_block(stdout: &[u8]) -> Vec<u8> {
-    let text = String::from_utf8_lossy(stdout);
-    let blocks: Vec<&str> = text.split("--- refresh ").collect();
-    assert!(blocks.len() >= 2, "top prints at least a final block");
-    let last = blocks[blocks.len() - 1];
-    let body = last.split_once('\n').expect("header line").1;
-    body.as_bytes().to_vec()
-}
-
 /// Byte-shape all three renders share: exit 0, silent stderr, newline end.
 fn check_render_shape(out: &Output, what: &str) -> String {
     assert_eq!(out.status.code(), Some(0), "{what} exit");
@@ -69,7 +58,7 @@ fn check_render_shape(out: &Output, what: &str) -> String {
 }
 
 #[test]
-fn capture_report_top_chain() {
+fn capture_report_chain() {
     let dir = repo_root()
         .join("tests/fixtures/reader/sealed-complete")
         .to_string_lossy()
@@ -117,24 +106,11 @@ fn capture_report_top_chain() {
         markdown.contains("| bounce\\_attempts | all | 3 | count |"),
         "markdown bounce total"
     );
-    // Leg 4: replay the capture; the final block is the text report.
-    let top = run(&["top", "--interval", "1s", dir.as_str()]);
-    assert_eq!(top.status.code(), Some(0), "top exit");
-    assert!(top.stderr.is_empty(), "top stderr");
-    assert_eq!(
-        final_block(&top.stdout),
-        text.as_bytes(),
-        "replayed final block equals the report"
-    );
-    // End-to-end: all four legs agree on identity, bytes, and total.
+    // End-to-end: all three legs agree on identity, bytes, and total.
     for (what, body) in [
         ("text", text.as_str()),
         ("json", json.as_str()),
         ("markdown", markdown.as_str()),
-        (
-            "top",
-            std::str::from_utf8(&top.stdout).expect("top stdout is UTF-8"),
-        ),
     ] {
         assert!(body.contains("attempts-3-session"), "{what} session id");
         assert!(body.contains("954"), "{what} verified bytes");
@@ -143,7 +119,7 @@ fn capture_report_top_chain() {
 
 #[test]
 #[ignore = "needs root: tools/vm-root-tests runs it"]
-fn record_report_top_live_chain() {
+fn record_report_live_chain() {
     let work = workdir("live");
     let cap = work.join("cap");
     // Leg 0: record a real 2 s capture.
@@ -166,7 +142,7 @@ fn record_report_top_live_chain() {
     assert!(cap.join("events.ndjson").is_file(), "record mints events");
     let dir = cap.to_string_lossy().into_owned();
     // Legs 1-3: every render reads the live capture.
-    let text = check_render_shape(&run(&["report", dir.as_str()]), "live text");
+    check_render_shape(&run(&["report", dir.as_str()]), "live text");
     let json = check_render_shape(
         &run(&["report", "--format", "json", dir.as_str()]),
         "live json",
@@ -179,14 +155,6 @@ fn record_report_top_live_chain() {
     assert!(
         markdown.starts_with("# Memveil report `"),
         "live markdown title"
-    );
-    // Leg 4: replay agrees byte-for-byte with the text report.
-    let top = run(&["top", "--interval", "1s", dir.as_str()]);
-    assert_eq!(top.status.code(), Some(0), "live top exit");
-    assert_eq!(
-        final_block(&top.stdout),
-        text.as_bytes(),
-        "live replayed final block equals the report"
     );
     let _ = std::fs::remove_dir_all(&work);
 }

@@ -26,7 +26,7 @@ import re
 import subprocess
 import sys
 
-VERBS = ("shared", "record", "report", "activity", "top",
+VERBS = ("shared", "record", "report", "activity",
          "doctor")
 
 

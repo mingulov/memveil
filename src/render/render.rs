@@ -6,13 +6,12 @@ use super::markdown::render_markdown;
 use super::text::render_text;
 use crate::model::report::Report;
 
-/// Render the report as `json`, `markdown` or, for any other word, text. A
-/// device filter leaves only the rows of that device beside the global ones.
-pub fn render(rep: &Report, format: &str, device_filter: &str) -> String {
+/// Render the report as `json`, `markdown` or, for any other word, text.
+pub fn render(rep: &Report, format: &str) -> String {
     match format {
-        "json" => render_json(rep, device_filter),
-        "markdown" => render_markdown(rep, device_filter),
-        _ => render_text(rep, device_filter),
+        "json" => render_json(rep),
+        "markdown" => render_markdown(rep),
+        _ => render_text(rep),
     }
 }
 
@@ -46,29 +45,29 @@ mod tests {
     #[test]
     fn dispatch_renders_three_distinct_documents() {
         let rep = analyze_fixture("tests/fixtures/attempts");
-        let text = render(&rep, "text", "");
-        let json = render(&rep, "json", "");
-        let md = render(&rep, "markdown", "");
+        let text = render(&rep, "text");
+        let json = render(&rep, "json");
+        let md = render(&rep, "markdown");
         assert_ne!(text, json);
         assert_ne!(text, md);
         assert_ne!(json, md);
-        assert_eq!(text, render_text(&rep, ""));
-        assert_eq!(json, render_json(&rep, ""));
-        assert_eq!(md, render_markdown(&rep, ""));
+        assert_eq!(text, render_text(&rep));
+        assert_eq!(json, render_json(&rep));
+        assert_eq!(md, render_markdown(&rep));
     }
 
     #[test]
     fn hostile_metadata_keeps_table_structure() {
         for cap in ["escape", "privacy-canary"] {
             let rep = analyze_fixture(&format!("tests/fixtures/reader/{cap}"));
-            let md = render(&rep, "markdown", "");
+            let md = render(&rep, "markdown");
             assert!(
                 tables_rectangular(&md),
                 "{cap}: tables must stay rectangular"
             );
             assert!(!md.contains('\x1b'), "{cap}: no raw ESC in markdown");
 
-            let text = render(&rep, "text", "");
+            let text = render(&rep, "text");
             let devs: Vec<&str> = text
                 .split('\n')
                 .filter(|ln| ln.starts_with("  dev-"))
@@ -76,9 +75,9 @@ mod tests {
             assert_eq!(devs.len(), 1, "{cap}: one device line");
             assert!(!text.contains('\x1b'), "{cap}: no raw ESC in text");
 
-            let json = render(&rep, "json", "");
+            let json = render(&rep, "json");
             assert!(!json.contains('\x1b'), "{cap}: no raw ESC in json");
-            let again = render(&rep, "json", "");
+            let again = render(&rep, "json");
             assert_eq!(again, json, "{cap}: renders are byte-stable");
         }
     }
@@ -86,9 +85,9 @@ mod tests {
     #[test]
     fn canary_controls_never_render_raw() {
         let rep = analyze_fixture("tests/fixtures/reader/privacy-canary");
-        let text = render(&rep, "text", "");
-        let md = render(&rep, "markdown", "");
-        let json = render(&rep, "json", "");
+        let text = render(&rep, "text");
+        let md = render(&rep, "markdown");
+        let json = render(&rep, "json");
         for (name, blob) in [
             ("text", text.as_bytes()),
             ("markdown", md.as_bytes()),

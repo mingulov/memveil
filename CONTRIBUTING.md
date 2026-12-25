@@ -79,8 +79,8 @@ the kernel counted, and the program may use at most
 256 MiB of memory. Further recordings hold a mapping
 older than they are and one that fails, copies that the
 kernel cuts short, and a mapping still open at the end;
-or they run under `memveil top`, whose numbers of the
-bounce buffer must be the kernel's; or they end in the
+or have a bounce buffer in use, whose numbers must be
+the kernel's; or they end in the
 middle of traffic: stopped while nobody reads the output,
 and killed. Eight more end by a stop, a kill or a full
 disk, and no BPF program or map may stay. After that

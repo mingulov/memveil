@@ -112,16 +112,6 @@ class ReportContext(unittest.TestCase):
                 with self.subTest(start=start, end=end, fmt=fmt):
                     self.assertIn("duration: " + want, self.report(fmt))
 
-    def test_top_duration_tracks_each_replay_prefix(self):
-        cap = ROOT / "tests/fixtures/lifecycle/lifecycle-nested"
-        proc = subprocess.run([BIN, "top", "--full", "--interval", "1s", cap],
-                              capture_output=True, text=True)
-        self.assertEqual(proc.returncode, 0, proc.stderr)
-        blocks = [b for b in proc.stdout.split("--- refresh ") if b.strip()]
-        self.assertEqual(len(blocks), 2)
-        self.assertIn("duration: 1.000000000 s (1000000000 ns)", blocks[0])
-        self.assertIn("duration: 1.500000000 s (1500000000 ns)", blocks[1])
-
 
 if __name__ == "__main__":
     unittest.main()

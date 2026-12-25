@@ -6,7 +6,7 @@ use crate::model::event::Event;
 use crate::model::session::EvidenceItem;
 use crate::render::json::render_json;
 use crate::render::markdown::render_markdown;
-use crate::render::text::{render_compact, render_text};
+use crate::render::text::render_text;
 
 const BOUNCE: &str = "tests/fixtures/lifecycle/mapping-levels";
 const DMA_ONLY: &str = "tests/fixtures/ordinary-dma-synthetic";
@@ -105,14 +105,14 @@ fn skipped_map_probes_make_the_maps_a_lower_bound() {
             let m = row(&rep, name);
             assert!(m.has_value && m.at_least && m.notes.contains(why), "{m:?}");
             assert_eq!(m.confidence, "medium");
-            let text = render_text(&rep, "");
+            let text = render_text(&rep);
             assert!(
                 text.contains(&format!("{name} = at least {} ", m.value)),
                 "{text}"
             );
-            let json = render_json(&rep, "");
+            let json = render_json(&rep);
             assert!(json.contains(why), "{json}");
-            let markdown = render_markdown(&rep, "");
+            let markdown = render_markdown(&rep);
             assert!(markdown.contains(&format!("| at least {} |", m.value)));
         }
         let failed = row(&rep, "failed_allocations");
@@ -213,7 +213,7 @@ fn a_full_table_in_the_kernel_is_named() {
         known: 0,
         exact: true,
     };
-    Gaps::of(&session, lost, 0, true).mark(&mut rows);
+    Gaps::of(&session, lost, 0).mark(&mut rows);
     let notes = &rows[at].notes;
     assert!(notes.starts_with("7232 mappings found no room"), "{notes}");
     assert!(notes.contains("mv_gen_table"), "{notes}");
@@ -261,7 +261,7 @@ fn records_lost_for_another_reason_touch_every_count() {
         attempts.at_least && attempts.notes.contains("4 records were lost"),
         "{attempts:?}"
     );
-    let text = render_text(&rep, "");
+    let text = render_text(&rep);
     assert!(text.starts_with("summary: attempts at least "), "{text}");
     assert!(text.contains("(loss at least "), "{text}");
     assert!(!text.contains("0.00%"), "{text}");
@@ -274,9 +274,9 @@ fn the_report_says_when_and_by_what_it_was_recorded() {
         s.product_version = "0.7.0".into();
     });
     let line = "recorded  2026-12-25 04:10:00 UTC by memveil 0.7.0\n";
-    assert!(render_text(&rep, "").contains(&format!("\n{line}")));
-    assert!(render_markdown(&rep, "").contains(&format!("\n- {line}")));
-    let json = render_json(&rep, "");
+    assert!(render_text(&rep).contains(&format!("\n{line}")));
+    assert!(render_markdown(&rep).contains(&format!("\n- {line}")));
+    let json = render_json(&rep);
     assert!(json.contains("\"recorded_at\": \"2026-12-25T04:10:00Z\",\n"));
     assert!(json.contains("\"recorded_by\": \"memveil 0.7.0\",\n"));
 }
@@ -296,15 +296,14 @@ fn the_report_says_why_the_recording_ended_early() {
             s.end_reason = reason.to_string();
             s.integrity.events_bytes = 981;
         });
-        for page in [render_text(&rep, ""), render_compact(&rep)] {
-            assert_eq!(page.starts_with("stopped"), !words.is_empty(), "{page}");
-            assert!(page.starts_with(words), "{page}");
-        }
+        let page = render_text(&rep);
+        assert_eq!(page.starts_with("stopped"), !words.is_empty(), "{page}");
+        assert!(page.starts_with(words), "{page}");
         assert_eq!(
-            render_markdown(&rep, "").contains("\n- stopped"),
+            render_markdown(&rep).contains("\n- stopped"),
             !words.is_empty()
         );
-        let json = render_json(&rep, "");
+        let json = render_json(&rep);
         assert!(
             json.contains(&format!("\"end_reason\": \"{reason}\"")),
             "{json}"
@@ -344,16 +343,12 @@ fn a_recording_with_a_part_of_the_traffic_says_which_part() {
             let row = row.filter(|m| m.name == name && !m.has_device_id);
             row.for_each(|m| (m.has_value, m.value) = (true, value));
         }
-        let pages = [
-            render_text(&rep, ""),
-            render_compact(&rep),
-            render_markdown(&rep, ""),
-        ];
+        let pages = [render_text(&rep), render_markdown(&rep)];
         let said = pages.map(|page| {
             let line = page.lines().find(|l| l.contains("bounces are in"));
             line.map(|l| l.trim_start_matches("- ").to_string())
         });
-        assert!(said[0] == said[1] && said[1] == said[2], "{said:?}");
+        assert!(said[0] == said[1], "{said:?}");
         said[0].clone()
     };
     assert_eq!(line(100, 100), None);
@@ -376,7 +371,7 @@ fn a_filter_is_not_a_gap() {
     let rows = rep.metrics.iter_mut();
     let all = rows.filter(|m| m.name == "counter_bounce_attempts" && !m.has_device_id);
     all.for_each(|m| (m.has_value, m.value) = (true, 1_000_000));
-    let page = render_text(&rep, "");
+    let page = render_text(&rep);
     assert!(!page.contains("bounces are in"), "{page}");
 }
 
@@ -393,7 +388,7 @@ fn a_sample_of_the_dma_records_is_named() {
     let words = "sample: 65536 of 147574 records";
     assert!(maps.at_least && maps.notes.contains(words), "{maps:?}");
     assert!(row(&rep, "failed_allocations").at_least, "one is on record");
-    let text = render_text(&rep, "");
+    let text = render_text(&rep);
     assert!(text.contains(&format!("DMA records: {words}\n")), "{text}");
     let all = "DMA calls: 70000 map/alloc results in the whole recording, counted in the kernel\n";
     assert!(text.contains(all), "{text}");
@@ -436,7 +431,7 @@ fn a_sample_is_known_without_the_totals() {
             known: 0,
             exact: true,
         };
-        Gaps::of(s, none, operations, true).dma_sample()
+        Gaps::of(s, none, operations).dma_sample()
     };
     let full = session("invalid=82038");
     let words = Some("sample: 65536 of 147574 records".to_string());
@@ -499,11 +494,11 @@ fn a_loss_that_nobody_counted_touches_every_row() {
     for name in ["failed_allocations", "open_mappings"] {
         assert!(!row(&rep, name).has_value, "{name}");
     }
-    assert!(render_text(&rep, "").contains("(loss not known, "));
+    assert!(render_text(&rep).contains("(loss not known, "));
     // The counter of the probe is still a lower bound.
     let rep = uncounted("60");
     assert_eq!(rep.verdict.known_lost, 60);
-    assert!(render_text(&rep, "").contains("(loss at least "));
+    assert!(render_text(&rep).contains("(loss at least "));
 }
 
 #[test]
@@ -615,7 +610,7 @@ fn calls_without_a_hook_make_a_lower_bound() {
             |event| usize::from(event.kind != "unmap"),
         );
         assert_eq!((maps(&rep), open(&rep)), (low, known), "{function}");
-        let page = crate::render::text::render_text(&rep, "");
+        let page = crate::render::text::render_text(&rep);
         assert_eq!(page.contains("DMA paths: at least"), low, "{page}");
     }
     let rep = copy("copy-actual", "swiotlb_bounce");

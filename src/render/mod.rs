@@ -1,15 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Report renderers: text, JSON, and Markdown views over [`Report`](crate::model::report::Report).
 //!
-//! Every renderer takes a finished report plus a display device
-//! filter; analysis and capture never meet rendering here. The text
+//! Every renderer takes a finished report; analysis and capture never meet rendering here. The text
 //! and Markdown layouts are pinned byte-for-byte by the golden files
 //! under `tests/golden/`; JSON has canonical decimal strings for every number.
 
 pub(crate) mod changes;
 pub mod context;
 mod context_timeline;
-pub mod filter;
 pub mod json;
 pub mod markdown;
 mod observations;

@@ -14,8 +14,6 @@ from individual sources. See [requirements](support.md#requirements).
 | `doctor` | none by default | passive checks. The optional `--load-check` tries loading selected BPF objects without attaching. |
 | `activity` | read access to input captures | offline analysis of saved records |
 | `report` | read access to the capture directory | reads `session.json` + `events.ndjson` |
-| `top DIR` (replay) | read access to the capture directory | same as `report`, repeatedly |
-| `top --output` (live) | root: same admission as `record` | retains a capture while printing prefix summaries |
 | `record` | root for BPF tracing. Selected snapshots can run without root | creates the capture directory and reads the selected sources |
 
 `record` loads only the BPF programs inside the binary. No option and no file

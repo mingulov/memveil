@@ -88,11 +88,11 @@ fn t31_bogus_verb_is_named_before_the_help() {
 }
 
 #[test]
-fn t31_top_names_a_live_word_that_is_not_utf8() {
+fn t31_record_names_a_word_that_is_not_utf8() {
     let raw = run_os(
         &bin(),
         &[
-            OsString::from("top"),
+            OsString::from("record"),
             OsString::from("--output"),
             OsString::from_vec(b"o\xff".to_vec()),
         ],
@@ -100,7 +100,8 @@ fn t31_top_names_a_live_word_that_is_not_utf8() {
     assert_eq!(raw.status.code(), Some(2));
     assert!(raw.stdout.is_empty());
     let err = String::from_utf8_lossy(&raw.stderr);
-    let want = "memveil top: the value of --output is not UTF-8 text\ntry 'memveil top --help'\n";
+    let want =
+        "memveil record: the value of --output is not UTF-8 text\ntry 'memveil record --help'\n";
     assert_eq!(err, want);
 }
 
@@ -153,7 +154,7 @@ fn t35_record_flag_eq_and_duration_parse() {
         b"memveil record: unknown option: --bogus\ntry 'memveil record --help'\n"
     );
     assert!(!dir.join("cap-eq").exists());
-    // Spaced `10s` parses too (same grammar, shared with top live).
+    // Spaced `10s` parses too.
     let out = run(
         &bin(),
         &["record", "--output", &cap, "--duration", "10s", "--bogus"],
@@ -194,7 +195,7 @@ fn t35_capability_invalid_lists_valid_ids() {
 
 #[test]
 fn t35_help_verb_routes() {
-    for verb in ["shared", "record", "report", "top", "doctor"] {
+    for verb in ["shared", "record", "report", "doctor"] {
         let via_help = run(&bin(), &["help", verb]);
         assert_eq!(via_help.status.code(), Some(0), "help {verb}");
         assert!(via_help.stderr.is_empty(), "help {verb}");

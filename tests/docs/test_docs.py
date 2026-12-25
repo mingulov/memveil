@@ -36,18 +36,15 @@ FORBIDDEN = (
 )
 
 # Resolved absence claims: each once contradicted the support
-# capability table (shipped periodic pool samples, live top,
+# capability table (shipped periodic pool samples,
 # lifecycle/copy channels, shared bridge use). They must never
 # come back; the table stays the single support contract.
 # Matching runs on normalized text (lowercase, collapsed
 # whitespace, no backticks) so rewrapping or restyling cannot
 # smuggle a stale claim past the gate.
 STALE_ABSENCE = (
-    "a live summary is still missing",
-    "live top is not implemented",
     "start/end samples",
     "only record loads it",
-    "replay-only top",
 )
 
 STALE_PROXIMITY_RE = re.compile(
@@ -130,8 +127,8 @@ def unsupported_section(text):
     return text[starts[0]:end]
 
 
-EXPECTED_TOP_ROW = ("  top           watch live, or replay a capture"
-                    " over time")
+EXPECTED_ACTIVITY_ROW = ("  activity      find bounce and copy bursts, including"
+                         " between pool samples")
 EXPECTED_RECORD_ROW = "  record        capture selected guest activity (root for eBPF tracing)"
 
 
@@ -271,7 +268,7 @@ def main():
     check("verbs-from-source", bool(match))
     verbs = set(match.group(1).split("|"))
     check("verbs-known", verbs == {
-        "shared", "record", "report", "activity", "top", "doctor", "help",
+        "shared", "record", "report", "activity", "doctor", "help",
         "version"},
         " ".join(sorted(verbs)))
 
@@ -399,8 +396,8 @@ def main():
     check("help-no-stale-absence", not help_stale,
           "; ".join(help_stale[:5]))
     for tag, out in (("dash", dash_help), ("verb", verb_help)):
-        check("help-%s-top-row" % tag,
-              verb_line(out, "top") == EXPECTED_TOP_ROW,
+        check("help-%s-activity-row" % tag,
+              verb_line(out, "activity") == EXPECTED_ACTIVITY_ROW,
               repr(out[:160]))
         check("help-%s-record-row" % tag,
               verb_line(out, "record") == EXPECTED_RECORD_ROW,
