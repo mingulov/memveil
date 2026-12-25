@@ -38,7 +38,7 @@ pub struct PreCheck {
     /// Human reason.
     pub reason: String,
     /// Machine code, or `""`.
-    pub code: String,
+    pub code: &'static str,
 }
 
 fn is_hex(b: u8) -> bool {
@@ -103,7 +103,7 @@ pub fn check_privilege(reader: &EvidenceReader) -> PreCheck {
         id: "privilege".to_string(),
         state: "unknown".to_string(),
         reason,
-        code: String::new(),
+        code: "",
     };
     let st = file_state(reader, P_STATUS);
     if st == EVIDENCE_ABSENT {
@@ -189,14 +189,14 @@ pub fn check_privilege(reader: &EvidenceReader) -> PreCheck {
             id: "privilege".to_string(),
             state: "pass".to_string(),
             reason: format!("CapEff has {grant}"),
-            code: String::new(),
+            code: "",
         };
     }
     PreCheck {
         id: "privilege".to_string(),
         state: "fail".to_string(),
         reason: "CapEff lacks CAP_BPF+CAP_PERFMON and CAP_SYS_ADMIN".to_string(),
-        code: "no-bpf-privilege".to_string(),
+        code: "no-bpf-privilege",
     }
 }
 
@@ -304,11 +304,11 @@ fn cached_bytes(reader: &EvidenceReader, dir: &str) -> Option<u64> {
 /// Without `memory.stat` a shortfall is not certain: the file cache counts in
 /// `memory.current` and can go.
 pub fn check_memcg(reader: &EvidenceReader, need: u64) -> PreCheck {
-    let result = |state: &str, reason: String, code: &str| PreCheck {
+    let result = |state: &str, reason: String, code: &'static str| PreCheck {
         id: "memcg".to_string(),
         state: state.to_string(),
         reason,
-        code: code.to_string(),
+        code,
     };
     let names = match own_group(reader) {
         Ok(names) => names,
@@ -388,7 +388,7 @@ pub fn check_unprivileged_bpf(reader: &EvidenceReader) -> PreCheck {
         id: "unprivileged-bpf".to_string(),
         state: "unknown".to_string(),
         reason: reason.to_string(),
-        code: String::new(),
+        code: "",
     };
     let st = file_state(reader, P_UNPRIV_BPF);
     if st == EVIDENCE_ABSENT {
@@ -404,7 +404,7 @@ pub fn check_unprivileged_bpf(reader: &EvidenceReader) -> PreCheck {
                 id: "unprivileged-bpf".to_string(),
                 state: "unknown".to_string(),
                 reason: format!("unprivileged_bpf_disabled unreadable: {}", e.message),
-                code: String::new(),
+                code: "",
             };
         }
     };
@@ -420,7 +420,7 @@ pub fn check_unprivileged_bpf(reader: &EvidenceReader) -> PreCheck {
         id: "unprivileged-bpf".to_string(),
         state: "pass".to_string(),
         reason: format!("unprivileged_bpf_disabled={}", bytes_to_text(&[v])),
-        code: String::new(),
+        code: "",
     }
 }
 

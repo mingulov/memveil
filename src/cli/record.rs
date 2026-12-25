@@ -20,7 +20,7 @@
 //! argv); 1 = error or unfinalizable. Only a broken standard
 //! error escapes as a failure.
 
-use crate::capture::collector::Empty;
+use crate::capture::collector::{Empty, Nothing};
 use crate::capture::live::LiveWriter;
 use crate::capture::run::{
     RecordOptions, check_device_selection, hand_over, parse_requested_caps, run_collector_with,
@@ -230,11 +230,13 @@ pub fn run_record_with(root: &str, opts: RecordOptions) -> i64 {
 pub(crate) fn nothing_from(empty: &[Empty]) -> impl Iterator<Item = String> {
     // SAFETY: no arguments, cannot fail.
     let root = unsafe { libc::geteuid() } == 0;
-    empty.iter().map(move |Empty { source, denied }| {
-        let why = match denied {
-            false => "ran and saw nothing",
-            true if root => "could read nothing: access denied",
-            true => "could read nothing: it needs root",
+    empty.iter().map(move |Empty { source, why }| {
+        let why = match why {
+            Nothing::Seen => "ran and saw nothing",
+            Nothing::OfTheDevice => "stored nothing of this device",
+            Nothing::Stored => "stored nothing, and some records were lost or left out",
+            Nothing::Denied if root => "could read nothing: access denied",
+            Nothing::Denied => "could read nothing: it needs root",
         };
         format!("{source} {why}")
     })

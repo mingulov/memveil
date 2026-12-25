@@ -1232,12 +1232,14 @@ impl AttemptAnalyzer {
         }
         let uscope = self.bounded_device_scope(window, "");
         let ran: Vec<&str> = self.session.ran().collect();
-        let none = |source: &str| {
-            if ran.contains(&source) {
-                format!("{source} ran and saw nothing.")
-            } else {
-                format!("{source} is not in this {noun}.")
+        let whole = self.session.finalized() && says_no_loss(&self.session.q_detail);
+        let none = |source: &str| match (ran.contains(&source), whole) {
+            (false, _) => format!("{source} is not in this {noun}."),
+            _ if self.session.has_filter_device => {
+                format!("{source} stored nothing of this device.")
             }
+            (true, true) => format!("{source} ran and saw nothing."),
+            (true, false) => format!("{source} ran and stored nothing."),
         };
         // Placeholders are skipped exactly when the composed
         // engine's tracker rows cover the same (name,

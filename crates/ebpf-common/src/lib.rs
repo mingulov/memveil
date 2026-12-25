@@ -2103,6 +2103,17 @@ pub const fn mv_dm_offset_usable(off: u64) -> bool {
     off < MV_DMA_OFF_MAX && off & 3 == 0
 }
 
+/// No call runs for so many seconds between two programs of one hook.
+pub const MV_CLAIM_AGE: u64 = 10;
+
+/// Is a claim from the second `at` old? Both have 16 bits of the clock. A claim
+/// that another CPU makes in between can be newer than `now`.
+#[inline(always)]
+pub const fn mv_claim_is_old(now: u64, at: u64) -> bool {
+    const AHEAD: u64 = 8;
+    now.wrapping_sub(at).wrapping_add(AHEAD) & 0xffff > MV_CLAIM_AGE + AHEAD
+}
+
 /// True when a kernel function returned no object: 0 or an error pointer,
 /// which is one of the last 4095 addresses.
 #[inline(always)]
@@ -2452,6 +2463,19 @@ mod tests {
         let all = PROBE.iter().chain(rest);
         out.iter_mut().zip(all).for_each(|(to, from)| *to = *from);
         out
+    }
+
+    #[test]
+    fn a_claim_is_old_after_its_age_and_never_when_it_is_new() {
+        for now in [0, 5, 100, 0xffff, 0x1_0003, u64::MAX >> 30] {
+            let old = |age: u64| mv_claim_is_old(now, now.wrapping_sub(age) & 0xffff);
+            assert!(!old(0) && !old(MV_CLAIM_AGE), "{now}");
+            assert!(old(MV_CLAIM_AGE + 1) && old(3600), "{now}");
+            // Made on another CPU after this one read the clock.
+            for ahead in 1..=8 {
+                assert!(!mv_claim_is_old(now, (now + ahead) & 0xffff), "{now}");
+            }
+        }
     }
 
     #[test]

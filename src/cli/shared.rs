@@ -557,11 +557,11 @@ fn narrowed(refusals: &[String]) -> Vec<String> {
     let Some(words) = refusals.first() else {
         return Vec::new();
     };
-    let why = words.lines().next().unwrap_or_default();
-    let fix = words.lines().find(|line| line.starts_with("fix: "));
+    let mut lines = words.lines();
+    let why = lines.next().unwrap_or_default();
     [format!("not everything can be recorded here: {why}")]
         .into_iter()
-        .chain(fix.map(str::to_string))
+        .chain(lines.map(str::to_string))
         .collect()
 }
 
@@ -886,7 +886,7 @@ mod tests {
                 all_refused(std::slice::from_ref(&refusal)),
             ] {
                 assert!(lines[0].ends_with("at /sys/kernel/tracing"));
-                assert_eq!(lines[1], format!("fix: {remedy}"));
+                assert_eq!(lines.last(), Some(&format!("fix: {remedy}")));
             }
         }
     }
@@ -899,6 +899,7 @@ mod tests {
             narrowed(&both),
             [
                 "not everything can be recorded here: no hook",
+                "code: no-hook",
                 "fix: turn it on"
             ]
         );

@@ -26,6 +26,12 @@ pub struct KernelNo {
     pub loaded: bool,
 }
 
+impl From<String> for KernelNo {
+    fn from(message: String) -> Self {
+        Self::plain(message)
+    }
+}
+
 impl KernelNo {
     /// A program, or the object with its maps and types, did not load.
     /// `what` names it.
@@ -69,7 +75,7 @@ impl KernelNo {
             _ if self.loaded => "attach-failed",
             Some(libc::EPERM) => "load-eperm",
             Some(libc::ENOMEM) => "load-enomem",
-            Some(libc::EACCES | libc::EINVAL) => "verifier-rejected",
+            Some(libc::EACCES | libc::EINVAL) if !self.log.is_empty() => "verifier-rejected",
             _ => "load-failed",
         }
     }
@@ -80,7 +86,8 @@ impl KernelNo {
     }
 
     /// The message and the lines of the verifier.
-    pub fn text(&self) -> String {
+    #[cfg(test)]
+    fn text(&self) -> String {
         let mut out = self.message.clone();
         for line in &self.log {
             out.push('\n');
@@ -286,14 +293,19 @@ mod tests {
         for (errno, code, name) in [
             (1, "load-eperm", "EPERM"),
             (12, "load-enomem", "ENOMEM"),
-            (13, "verifier-rejected", "EACCES"),
-            (22, "verifier-rejected", "EINVAL"),
+            (13, "load-failed", "EACCES"),
+            (22, "load-failed", "EINVAL"),
             (7, "load-failed", "E2BIG"),
             (95, "load-failed", "EOPNOTSUPP"),
             (99, "load-failed", "errno 99"),
         ] {
             let no = KernelNo::load("the maps", &std::io::Error::from_raw_os_error(errno));
             assert_eq!((no.code(), no.errno_name().as_str()), (code, name));
+        }
+        // Only a verifier that said something refused it.
+        for errno in [13, 22] {
+            let no = KernelNo::load("the program", &rejected(errno, "R1 invalid"));
+            assert_eq!(no.code(), "verifier-rejected");
         }
         let no = KernelNo::load("the object", &aya::EbpfError::NoBTF);
         assert_eq!(

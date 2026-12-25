@@ -876,8 +876,24 @@ fn caller_lines(
         format!("{attempts}, {}", human_bytes(sum(|row| row.bytes)))
     };
     let mut rows = table.rows.clone();
-    rows.retain(|row| device.is_empty() || row.device_id.as_deref() == Some(device));
-    let mut lines = vec![format!("callers: {} in all", of(&rows))];
+    // What has no device can be of any.
+    let of_device = |row: &BounceCaller| {
+        let id = row.device_id.as_deref();
+        device.is_empty() || id.is_none() || id == Some(device)
+    };
+    rows.retain(of_device);
+    let (with, without): (Vec<_>, Vec<_>) = rows
+        .iter()
+        .cloned()
+        .partition(|row| row.device_id.is_some());
+    let mut lines = vec![match without.is_empty() {
+        true => format!("callers: {} in all", of(&with)),
+        false => format!(
+            "callers: {}, and {} of a device that was not kept",
+            of(&with),
+            of(&without)
+        ),
+    }];
     let (shown, rest) = rows.split_at(rows.len().min(most));
     for row in shown {
         let mut line = format!("caller {}", esc(&row.function));
@@ -903,7 +919,7 @@ fn caller_lines(
     }
     match table.missed_calls {
         Some(0) => {}
-        Some(n) => lines.push(format!("callers: the kernel hid {n} calls from this count")),
+        Some(n) => lines.push(format!("callers: {n} calls are not in this count")),
         None => lines.push(
             "callers: this kernel does not say how many calls it hid from this count".to_string(),
         ),
@@ -1409,24 +1425,25 @@ mod tests {
         let lines = |rep: &Report, device, most| caller_lines(rep, &str::to_string, device, most);
         let first = "caller virtblk_add_req in module virtio_blk for 0000:00:05.0: 16 attempts, 8 KiB (8192 bytes)";
         let second = "caller virtblk_prep_rq in module virtio_blk for 0000:00:05.0: 2 attempts, 1 KiB (1024 bytes)";
-        let third = "caller unknown (too many different call stacks to keep this one): 1 attempt, 512 bytes";
-        let all = "callers: 19 attempts, 9.5 KiB (9728 bytes) in all";
+        let third = "caller unknown (its call stack was not read, or there were too many different ones): 1 attempt, 512 bytes";
+        let all = "callers: 18 attempts, 9 KiB (9216 bytes), and 1 attempt, 512 bytes of a device that was not kept";
         assert_eq!(lines(&rep, "", 3), [all, first, second, third]);
         let rest =
             "callers not shown: 2, 3 attempts, 1.5 KiB (1536 bytes); report --format json has all";
         assert_eq!(lines(&rep, "", 1), [all, first, rest]);
+        // What found no room can be of the device that was asked for.
+        assert_eq!(lines(&rep, "dev-1", 3), [all, first, second, third]);
+        let mut whole = rep.clone();
+        whole.bounce_callers.as_mut().expect("a table").rows.pop();
         let one = "callers: 18 attempts, 9 KiB (9216 bytes) in all";
-        assert_eq!(lines(&rep, "dev-1", 3), [one, first, second]);
+        assert_eq!(lines(&whole, "dev-1", 3), [one, first, second]);
         assert!(render_text(&rep, "").contains(&format!("\n{all}\n{first}\n")));
         assert!(render_compact(&rep).contains(&format!("\n{all}\n{first}\n")));
         let mut missed = |calls| {
             rep.bounce_callers.as_mut().expect("a table").missed_calls = calls;
             lines(&rep, "", 3).pop().expect("a line")
         };
-        assert_eq!(
-            missed(Some(4)),
-            "callers: the kernel hid 4 calls from this count"
-        );
+        assert_eq!(missed(Some(4)), "callers: 4 calls are not in this count");
         let unsaid = "callers: this kernel does not say how many calls it hid from this count";
         assert_eq!(missed(None), unsaid);
         rep.bounce_callers = None;

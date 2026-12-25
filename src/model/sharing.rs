@@ -145,9 +145,6 @@ fn plain(name: &str, max: usize, extra: &[u8]) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || extra.contains(&b))
 }
 
-/// Functions that say by themselves why memory was shared. What lies above them
-/// in the stack is no name: a worker that runs for nobody in particular, or a
-/// system call.
 /// The name for a file: null when it is not known.
 pub(crate) fn known(function: &str) -> Option<&str> {
     (function != UNKNOWN).then_some(function)
@@ -166,6 +163,9 @@ pub(crate) fn parse_function(
     }
 }
 
+/// Functions that say by themselves why memory was shared. What lies above them
+/// in the stack is no name: a worker that runs for nobody in particular, or a
+/// system call.
 pub(crate) fn says_why(function: &str) -> Option<&'static str> {
     match function {
         "swiotlb_dyn_alloc" => Some("the I/O bounce pool grew"),

@@ -379,7 +379,7 @@ pub struct GateVerdict {
     /// True when the refusal is uncertainty, not fact.
     pub unknown: bool,
     /// Machine-stable reason code; empty when ok.
-    pub code: String,
+    pub code: &'static str,
     /// Human reason; empty when ok.
     pub reason: String,
     /// Fixed remedy; empty when ok.
@@ -397,7 +397,7 @@ impl GateVerdict {
         Self {
             ok: false,
             unknown: false,
-            code: String::new(),
+            code: "",
             reason: String::new(),
             remedy: String::new(),
             btf: BtfFacts::new(),
@@ -501,20 +501,20 @@ pub fn kernel_gate(reader: &EvidenceReader, release: &str, caps: &[String]) -> G
             break;
         }
     }
-    let mut code = String::new();
+    let mut code = "";
     let mut reason = String::new();
     let mut unknown = false;
     let mut refused = false;
     let troot = out.tracefs.root.clone();
     if want_tracing && out.lockdown.mode == "confidentiality" {
         let lsrc = out.lockdown.src.clone();
-        code = "lockdown-confidentiality".to_string();
+        code = "lockdown-confidentiality";
         reason = format!(
             "kernel lockdown is confidentiality ({lsrc}): tracefs is hidden and bpf_probe_read_kernel is denied"
         );
         refused = true;
     } else if want_tracing && config_has_line(&cfg_text, "# CONFIG_FTRACE is not set") {
-        code = "no-bpf-tracing".to_string();
+        code = "no-bpf-tracing";
         reason =
             "kernel has no BPF tracing support (config has # CONFIG_FTRACE is not set)".to_string();
         refused = true;
@@ -522,7 +522,7 @@ pub fn kernel_gate(reader: &EvidenceReader, release: &str, caps: &[String]) -> G
         && config_has_line(&cfg_text, "CONFIG_FTRACE=y")
         && !config_has_line(&cfg_text, "CONFIG_BPF_EVENTS=y")
     {
-        code = "no-bpf-tracing".to_string();
+        code = "no-bpf-tracing";
         reason = "kernel has no BPF tracing support (config has CONFIG_FTRACE=y without CONFIG_BPF_EVENTS=y)"
             .to_string();
         refused = true;
@@ -531,42 +531,42 @@ pub fn kernel_gate(reader: &EvidenceReader, release: &str, caps: &[String]) -> G
         && out.tracefs.events == EVIDENCE_ABSENT
         && out.lockdown.mode != "unknown"
     {
-        code = "no-bpf-tracing".to_string();
+        code = "no-bpf-tracing";
         reason = format!(
             "kernel has no BPF tracing support (tracefs mounted at {troot} but has no events/)"
         );
         refused = true;
     } else if want_tracing && !out.tracefs.has_root {
-        code = "tracefs-not-mounted".to_string();
+        code = "tracefs-not-mounted";
         reason =
             "tracefs not found: neither /sys/kernel/tracing nor /sys/kernel/debug/tracing exists"
                 .to_string();
         refused = true;
     } else if want_tracing && out.tracefs.events == EVIDENCE_DENIED {
-        code = "tracefs-denied".to_string();
+        code = "tracefs-denied";
         reason = format!("tracefs denied (privilege): {troot}/events");
         unknown = true;
         refused = true;
     } else if want_tracing && out.tracefs.events == EVIDENCE_ABSENT && out.tracefs.mounted == "no" {
-        code = "tracefs-not-mounted".to_string();
+        code = "tracefs-not-mounted";
         reason = format!("tracefs not mounted at {troot} (no tracefs entry in /proc/mounts)");
         refused = true;
     } else if want_tracing
         && out.tracefs.events == EVIDENCE_ABSENT
         && out.lockdown.mode == "unknown"
     {
-        code = "tracefs-hidden".to_string();
+        code = "tracefs-hidden";
         reason =
             "tracepoint absent or tracefs hidden by lockdown (lockdown state unknown)".to_string();
         unknown = true;
         refused = true;
     } else if want_tracing && out.tracefs.events == EVIDENCE_ABSENT {
-        code = "tracefs-not-mounted".to_string();
+        code = "tracefs-not-mounted";
         reason = format!("{troot}/events absent (tracefs not mounted or mount state unreadable)");
         unknown = true;
         refused = true;
     } else if want_btf && btf_st == EVIDENCE_DENIED {
-        code = "btf-denied".to_string();
+        code = "btf-denied";
         reason = "BTF denied (privilege)".to_string();
         unknown = true;
         refused = true;
@@ -575,37 +575,37 @@ pub fn kernel_gate(reader: &EvidenceReader, release: &str, caps: &[String]) -> G
         && out.btf.config_btf == "n"
         && exists_f_ok(reader, "/sys/kernel/notes")
     {
-        code = "btf-absent-config".to_string();
+        code = "btf-absent-config";
         reason = "no BTF visible: the kernel was built without it, or this /sys is not the one of the host".to_string();
         refused = true;
     } else if want_btf && btf_st == EVIDENCE_ABSENT && out.btf.config_btf == "y" {
-        code = "btf-not-visible".to_string();
+        code = "btf-not-visible";
         reason = "BTF not visible (config has CONFIG_DEBUG_INFO_BTF=y but /sys/kernel/btf/vmlinux is missing)"
             .to_string();
         unknown = true;
         refused = true;
     } else if want_btf && btf_st == EVIDENCE_ABSENT {
-        code = "btf-absent-unknown".to_string();
+        code = "btf-absent-unknown";
         reason = "no BTF visible: the kernel was built without it, or this /sys is not the one of the host"
             .to_string();
         refused = true;
     } else if want_btf && btf_too_big {
         let cap = MAX_KERNEL_BTF_BYTES;
-        code = "btf-too-large".to_string();
+        code = "btf-too-large";
         reason = format!("BTF too large (over {cap} bytes)");
         unknown = true;
         refused = true;
     } else if want_btf && !btf_read_ok {
-        code = "btf-unreadable".to_string();
+        code = "btf-unreadable";
         reason = format!("BTF unreadable: {btf_err}");
         unknown = true;
         refused = true;
     }
     if refused {
-        out.code = code.clone();
+        out.code = code;
         out.reason = reason.clone();
         out.unknown = unknown;
-        out.remedy = remedy_for(&code).to_string();
+        out.remedy = remedy_for(code).to_string();
         return out;
     }
     out.ok = true;

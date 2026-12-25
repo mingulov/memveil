@@ -57,8 +57,9 @@ Not released yet.
 - `record` ends with `saved in DIR; read it with: memveil report DIR` on stderr, and names
   each source that ran and saw nothing or could read nothing. Its lines on stdout did not
   change. When records came too late to be stored, it says so.
-- A report says of a source that recorded nothing that it `ran and saw nothing`. Before, it
-  said that the source was not in the recording.
+- A report says of a source without records that it `ran and saw nothing`, or `ran and
+  stored nothing` when records were lost or nobody can tell. Before, it said that the
+  source was not in the recording.
 - A wrong duration or choice is answered with what is right: `--duration: 1x is no
   duration; write 10, 10s, 2m or 1h`, `--format takes one of text, json, not yaml`.
 - `memveil -V` prints the version, and `memveil help WORD` ends with status 2 when there is

@@ -782,10 +782,10 @@ fn encode_frame(frame: &Frame) -> Vec<u8> {
     }
 }
 
-/// One object's session slot: elf, ring, sites, session.
 /// Kernel names and misses, both for every program in order.
 type NamesMisses = (Vec<String>, Vec<u64>);
 
+/// One object's session slot: elf, ring, sites, session.
 struct ChannelSlot {
     elf: Vec<u8>,
     ring: String,
@@ -1081,7 +1081,7 @@ impl ChannelSlot {
             match self.sess.as_ref().expect("open session").read_map_fb() {
                 Ok(slots) => slots,
                 Err(e) => {
-                    return fail(format!("fallback: {}", e.to_string()));
+                    return fail(format!("fallback: {e}"));
                 }
             };
         let bad = fb_flag_reason(flags & !FB_RELEASE_UNSEEN);

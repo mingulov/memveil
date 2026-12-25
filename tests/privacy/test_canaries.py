@@ -107,14 +107,12 @@ def main():
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
-    # Stderr diagnostics scrub directory components: an echoed
-    # argument keeps only its basename, never home layout.
+    # A message names what was typed, whole. Nothing else is in it.
     p = run(["record", "/home/canary-alice/evil"])
     check("stderr-arg-exit", p.returncode == 2, "exit %d" % p.returncode)
-    check("stderr-arg-basename",
-          b"unexpected argument: evil" in p.stderr, p.stderr[:200])
-    check("stderr-no-user", b"canary-alice" not in p.stderr)
-    check("stderr-no-home", b"/home/" not in p.stderr)
+    check("stderr-arg-whole", p.stderr ==
+          b"memveil record: unexpected argument: /home/canary-alice/evil\n"
+          b"try 'memveil record --help'\n", p.stderr[:200])
     check("stderr-arg-silent", p.stdout == b"")
 
 

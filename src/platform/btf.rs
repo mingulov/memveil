@@ -333,29 +333,29 @@ fn walk_btf(data: &[u8], base: i64, size: i64) -> BtfWalk {
 /// Structural failures classify as truncated or
 /// malformed; anything else (missing names, prototype
 /// detail) is not structural and stays unclassified.
-pub fn classify_btf_message(message: &str) -> String {
+pub fn classify_btf_message(message: &str) -> &'static str {
     if message == "BTF too small" {
-        return "btf-truncated".to_string();
+        return "btf-truncated";
     }
     if message == "BTF sections out of range" {
-        return "btf-truncated".to_string();
+        return "btf-truncated";
     }
     if message == "bad BTF header" {
-        return "btf-malformed".to_string();
+        return "btf-malformed";
     }
     if message == "BTF types corrupt" {
-        return "btf-malformed".to_string();
+        return "btf-malformed";
     }
     if message == "BTF strings corrupt" {
-        return "btf-malformed".to_string();
+        return "btf-malformed";
     }
     if message == "type id out of range" {
-        return "btf-malformed".to_string();
+        return "btf-malformed";
     }
     if message.starts_with(UNKNOWN_KIND) {
-        return "btf-newer".to_string();
+        return "btf-newer";
     }
-    String::new()
+    ""
 }
 
 /// One BTF blob health verdict: ok, or a stable code.
@@ -364,7 +364,7 @@ pub struct BtfHealth {
     /// True when the blob walks cleanly.
     pub ok: bool,
     /// Stable code; empty on success.
-    pub code: String,
+    pub code: &'static str,
     /// Detail; empty on success.
     pub message: String,
 }
@@ -373,7 +373,7 @@ impl BtfHealth {
     fn new() -> Self {
         Self {
             ok: false,
-            code: String::new(),
+            code: "",
             message: String::new(),
         }
     }
@@ -393,7 +393,7 @@ pub fn check_btf_health(data: &[u8]) -> BtfHealth {
         return out;
     }
     if walk.str_end > walk.str_base && data[walk.str_base as usize] != 0 {
-        out.code = "btf-split".to_string();
+        out.code = "btf-split";
         out.message = "split BTF needs base (string section does not start with NUL)".to_string();
         return out;
     }

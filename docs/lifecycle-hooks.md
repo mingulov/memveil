@@ -69,11 +69,12 @@ layer, such as `dma_map_page_attrs`; the
 - Alone (`--capability bounce-callers`) it writes no record for each bounce. The
   recording stays small however long it runs, and nothing can be lost because the
   recorder is slow. It has no times: it says how much, not when.
-- The table has room for 1,024 pairs of device and call stack. What comes later is
-  counted in one row, without a function and a device.
-- `missed_calls` is the number of bounces that the kernel hid from the program:
-  it skips a program that is already running on the same processor. Where the
-  kernel does not say how many, it is `null`.
+- The table has room for 1,024 pairs of device and call stack. What comes later, or
+  has a call stack that cannot be read, is counted in one row without a function and a
+  device. With `--device` that row stays: it can hold calls of the device.
+- `missed_calls` is the number of bounces that are in no row: the kernel skips a program
+  that is already running on the same processor, or the call could not be read. Where the
+  kernel does not say how many it skipped, it is `null`.
 - Beside `attempt-trace` it starts a moment earlier and stops a moment later, so
   its sums can be a few attempts higher.
 

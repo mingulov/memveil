@@ -28,7 +28,6 @@ ONLY_PARSER = {
     "page overflow": "a sum",
     "more pages returned than shared": "two numbers compared",
     "invalid page count": "two numbers compared",
-    "mapping_id names another generation": "two numbers compared",
     "invalid interval": "the order of two times",
     "start after end": "the order of two times",
     "below the use": "two numbers compared",
