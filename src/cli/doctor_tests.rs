@@ -454,6 +454,24 @@ fn the_next_command_is_one_that_record_takes() {
 }
 
 #[test]
+fn the_next_command_keeps_the_file_with_names_of_hooks() {
+    let guest = snp("base");
+    let rep = guest.report();
+    let next = |records, shared, file: &str| {
+        let said = next_command(&rep, "io", records, shared, Some(OsStr::new(file)));
+        // Not where this test runs from.
+        let words = said.trim_start_matches("sudo ").split_once(' ');
+        words.expect("a command").1.to_string()
+    };
+    assert_eq!(next("", true, "a/n.json"), "shared --hooks a/n.json");
+    assert_eq!(next("", true, "a b"), "shared --hooks FILE");
+    assert_eq!(
+        next("io", true, "n.json"),
+        "record --output DIR --hooks n.json --capability io"
+    );
+}
+
+#[test]
 fn tracefs_that_is_not_mounted_leaves_the_total() {
     let guest = snp("tracefs-unmounted");
     std::fs::remove_dir_all(guest.at("sys/kernel/tracing")).expect("removed");
@@ -513,9 +531,9 @@ fn signs_that_contradict_each_other_stop_shared() {
     // Then only the example is left, where there is one.
     rep.example = "/opt/memveil/examples/real-capture".to_string();
     let example = " report /opt/memveil/examples/real-capture";
-    assert!(next_command(&rep, "", "", false).ends_with(example));
+    assert!(next_command(&rep, "", "", false, None).ends_with(example));
     rep.example.clear();
-    assert_eq!(next_command(&rep, "", "", false), "");
+    assert_eq!(next_command(&rep, "", "", false, None), "");
 }
 
 #[test]

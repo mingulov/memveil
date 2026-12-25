@@ -7262,8 +7262,10 @@ impl Collector {
         }
         let record_verdict = verdict_for_session(&out, self.persisted_detail_total());
         out.has_verdict = true;
+        out.verdict_loss_bps = record_verdict
+            .ratio_known()
+            .then_some(record_verdict.loss_ratio_bps);
         out.verdict_name = record_verdict.name;
-        out.verdict_loss_bps = record_verdict.loss_ratio_bps;
         out.verdict_delivered = self.persisted_detail_total();
         for item in &self.cfg.evidence {
             let mut source = truncate_text(&item.source, 128);

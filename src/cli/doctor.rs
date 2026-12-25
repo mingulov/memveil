@@ -1116,7 +1116,8 @@ pub fn assess_doctor(opts: &DoctorOptions) -> DoctorReport2 {
         // Each alone could.
         String::new()
     };
-    out.next = next_command(&out, &asked, &records, shared_works);
+    let hooks = opts.hooks_file.as_deref();
+    out.next = next_command(&out, &asked, &records, shared_works, hooks);
     out
 }
 
@@ -1306,9 +1307,9 @@ pub fn render_doctor_json2(rep: &DoctorReport2) -> String {
         }
         out += &format!("{{\"name\": {}", escape_json(&cap.id));
         out += &format!(", \"status\": {}", escape_json(&cap.status));
-        out += &format!(", \"reason\": {}", escape_json(&cap.reason));
-        out += &format!(", \"remedy\": {}", escape_json(&cap.remedy));
-        out += &format!(", \"reason_code\": {}", escape_json(&cap.reason_code));
+        out += &format!(", \"reason\": {}", escape_json(&cap.reason_code));
+        out += &format!(", \"why\": {}", escape_json(&cap.reason));
+        out += &format!(", \"fix\": {}", escape_json(&cap.remedy));
         out += ", \"evidence\": [";
         for (j, line) in cap.evidence.iter().enumerate() {
             if j != 0 {
@@ -1434,8 +1435,15 @@ fn pasteable(path: &str) -> bool {
 ///
 /// A command for root begins with `sudo`, except for a root that has none, as
 /// in a container. `asked` is the list of the user, and `records` what of it
-/// `record` takes: `io` has a rule that its four names have not.
-fn next_command(rep: &DoctorReport2, asked: &str, records: &str, shared: bool) -> String {
+/// `record` takes: `io` has a rule that its four names have not. A file with
+/// names of hooks goes along: what was found here was found with it.
+fn next_command(
+    rep: &DoctorReport2,
+    asked: &str,
+    records: &str,
+    shared: bool,
+    hooks: Option<&OsStr>,
+) -> String {
     let program = if rep.program.is_empty() {
         "memveil"
     } else {
@@ -1444,18 +1452,22 @@ fn next_command(rep: &DoctorReport2, asked: &str, records: &str, shared: bool) -
     let path = std::env::var_os("PATH").unwrap_or_default();
     let sudo = std::env::split_paths(&path).any(|dir| dir.join("sudo").is_file());
     let sudo = if rep.euid != 0 || sudo { "sudo " } else { "" };
+    let hooks = hooks.map_or_else(String::new, |file| {
+        let file = file.to_str().filter(|file| pasteable(file));
+        format!(" --hooks {}", file.unwrap_or("FILE"))
+    });
     if !records.is_empty() {
-        return format!("{sudo}{program} record --output DIR --capability {records}");
+        return format!("{sudo}{program} record --output DIR{hooks} --capability {records}");
     }
     let hidden = |cap: &DoctorCap| {
         let by_right = ["no-bpf-privilege", "tracefs-denied", "btf-denied"];
         cap.status == "unknown" || by_right.contains(&&*cap.reason_code)
     };
     if rep.shared.is_none() && rep.euid != 0 && rep.caps.iter().any(hidden) {
-        return format!("sudo {program} doctor --capability {asked}");
+        return format!("sudo {program} doctor{hooks} --capability {asked}");
     }
     if shared {
-        return format!("{sudo}{program} shared");
+        return format!("{sudo}{program} shared{hooks}");
     }
     if rep.example.is_empty() {
         return String::new();
@@ -1642,21 +1654,21 @@ mod tests {
             "  },\n",
             "  \"capabilities\": [{\"name\": \"attempt-trace\",",
             " \"status\": \"unavailable\",",
-            " \"reason\": \"layout: missing field common_type\",",
-            " \"remedy\": \"a structure or tracepoint of this kernel has another form than the probe reads, so this source cannot run here\",",
-            " \"reason_code\": \"layout-missing\", \"evidence\": []},",
+            " \"reason\": \"layout-missing\",",
+            " \"why\": \"layout: missing field common_type\",",
+            " \"fix\": \"a structure or tracepoint of this kernel has another form than the probe reads, so this source cannot run here\", \"evidence\": []},",
             " {\"name\": \"mapping-lifecycle\", \"status\": \"unavailable\",",
-            " \"reason\": \"layout: missing field common_type\",",
-            " \"remedy\": \"a structure or tracepoint of this kernel has another form than the probe reads, so this source cannot run here\",",
-            " \"reason_code\": \"layout-missing\", \"evidence\": []},",
+            " \"reason\": \"layout-missing\",",
+            " \"why\": \"layout: missing field common_type\",",
+            " \"fix\": \"a structure or tracepoint of this kernel has another form than the probe reads, so this source cannot run here\", \"evidence\": []},",
             " {\"name\": \"copy-actual\", \"status\": \"unavailable\",",
-            " \"reason\": \"layout: missing field common_type\",",
-            " \"remedy\": \"a structure or tracepoint of this kernel has another form than the probe reads, so this source cannot run here\",",
-            " \"reason_code\": \"layout-missing\", \"evidence\": []},",
+            " \"reason\": \"layout-missing\",",
+            " \"why\": \"layout: missing field common_type\",",
+            " \"fix\": \"a structure or tracepoint of this kernel has another form than the probe reads, so this source cannot run here\", \"evidence\": []},",
             " {\"name\": \"bounce-callers\", \"status\": \"unavailable\",",
-            " \"reason\": \"layout: missing field common_type\",",
-            " \"remedy\": \"a structure or tracepoint of this kernel has another form than the probe reads, so this source cannot run here\",",
-            " \"reason_code\": \"layout-missing\", \"evidence\": []}],\n",
+            " \"reason\": \"layout-missing\",",
+            " \"why\": \"layout: missing field common_type\",",
+            " \"fix\": \"a structure or tracepoint of this kernel has another form than the probe reads, so this source cannot run here\", \"evidence\": []}],\n",
             "  \"privilege\": {\n",
             "    \"euid\": \"1001\",\n",
             "    \"denied_paths\": []\n",

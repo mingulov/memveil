@@ -65,13 +65,13 @@
       "maxItems": 16,
       "items": {
         "type": "object",
-        "required": ["name", "status", "reason", "reason_code", "evidence"],
+        "required": ["name", "status", "reason", "why", "fix", "evidence"],
         "properties": {
           "name": {"type": "string", "minLength": 1, "maxLength": 64},
           "status": {"enum": ["available", "available-load-unchecked", "unavailable", "unknown"]},
-          "reason": {"type": "string", "maxLength": 512},
-          "remedy": {"type": "string", "maxLength": 512},
-          "reason_code": {"enum": ["", "lockdown-confidentiality", "no-bpf-tracing", "tracefs-not-mounted", "tracefs-hidden", "tracefs-denied", "btf-denied", "no-bpf-privilege", "load-eperm", "btf-absent-config", "btf-absent-unknown", "btf-malformed", "btf-newer", "btf-truncated", "btf-too-large", "btf-split", "btf-unreadable", "btf-hook-not-in-btf", "btf-hook-missing", "btf-not-visible", "btf-hook-absent", "hook-ambiguous", "ftrace-disabled", "ftrace-unknown", "layout-missing", "layout-kind", "layout-size", "layout-bitfield", "layout-ambiguous", "signature-mismatch", "signature-width", "memcg-headroom", "load-enomem", "verifier-rejected", "load-failed", "guest-unknown", "available", "object-lifetimes-not-available", "dma-paths-not-available", "guest-not-supported", "guest-signs-conflict"]},
+          "reason": {"enum": ["", "lockdown-confidentiality", "no-bpf-tracing", "tracefs-not-mounted", "tracefs-hidden", "tracefs-denied", "btf-denied", "no-bpf-privilege", "load-eperm", "btf-absent-config", "btf-absent-unknown", "btf-malformed", "btf-newer", "btf-truncated", "btf-too-large", "btf-split", "btf-unreadable", "btf-hook-not-in-btf", "btf-hook-missing", "btf-not-visible", "btf-hook-absent", "hook-ambiguous", "ftrace-disabled", "ftrace-unknown", "layout-missing", "layout-kind", "layout-size", "layout-bitfield", "layout-ambiguous", "signature-mismatch", "signature-width", "memcg-headroom", "load-enomem", "verifier-rejected", "load-failed", "guest-unknown", "available", "object-lifetimes-not-available", "dma-paths-not-available", "guest-not-supported", "guest-signs-conflict"]},
+          "why": {"type": "string", "maxLength": 512, "description": "The same in words; empty for an available source."},
+          "fix": {"type": "string", "maxLength": 512, "description": "What helps; empty when nothing is known to."},
           "evidence": {
             "type": "array",
             "maxItems": 64,
@@ -134,7 +134,7 @@
           "description": "Why something is missing; not-available stands for a reason without a code.",
           "maxItems": 16,
           "items": {"anyOf": [
-            {"$ref": "#/properties/capabilities/items/properties/reason_code"},
+            {"$ref": "#/properties/capabilities/items/properties/reason"},
             {"enum": ["needs-root", "page-tables-not-readable", "no-kernel-list", "no-kernel-count", "not-available"]}
           ]}
         },

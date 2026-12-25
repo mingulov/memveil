@@ -2738,7 +2738,7 @@ fn names_of_hooks_from_a_file_are_on_the_screen() {
     assert!(page.contains(line) && !page.contains('\u{1b}'), "{page}");
     let json = json(&screen);
     let want = "\"hook_names\":{\"status\":\"known\",\"reason\":\"from-a-file\",\"values\":\
-                {\"names\":\"old_name is new\\u001bname here\"}}";
+                {\"used\":[\"old_name=new\\u001bname\"],\"not_used\":[]}}";
     assert!(json.contains(want), "{json}");
 }
 

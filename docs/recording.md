@@ -146,6 +146,8 @@ One new file with the recording, what `memveil doctor --format json` says about 
 whole. It is on the screen before the file is written, and nothing is sent.
 
 - Pack on the machine that recorded: `doctor.json` is about the machine where you pack.
+- `doctor.json` knows nothing of a file for `--hooks`: a source that ran with one can be `unavailable`
+  there.
 - With `sudo` the answers of `doctor` are complete, and the file belongs to you. `sudo` gives no
   access to a recording that you cannot open yourself.
 - There are no memory contents, memory addresses or keys inside, but it is
@@ -282,7 +284,7 @@ always refused, with exit code 2.
 
 When the report says that records were lost, record again with `--one-of 10`. MemVeil then
 stores 1 of 10 mappings, each with all its copies, sync requests and its release, and counts
-the others in the kernel. The report begins with
+the others in the kernel. Near the top the report says
 
 ```text
 sample: 1 of 10 mappings with their copies; 48,211 mappings were left out on purpose, the totals include them
@@ -296,7 +298,7 @@ sample: 1 of 10 mappings with their copies; 48,211 mappings were left out on pur
   kernel does not count them for what it leaves out.
 - `activity` shows the kept mappings only and says `mappings and copies: 1 of 10`.
 - On some systems the probes of the copies cannot know the mapping. Then every copy is stored,
-  and the first line says `1 of 10 mappings and all copies`.
+  and that line says `1 of 10 mappings and all copies`.
 - Every attempt is still stored, and so is every mapping that failed. When attempts alone are
   too many, `bounce-callers` counts them without a record for each.
 - The number is 2 to 1000, and `mapping-lifecycle` must be among the sources.

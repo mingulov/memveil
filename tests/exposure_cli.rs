@@ -381,12 +381,12 @@ fn report_since_says_how_the_guests_or_the_order_differ() {
     let large = mint_census_capture("ram-8", false, true, |s| size(s, 8));
     let since = std::ffi::OsStr::new("--since");
     let (code, text, err) = run_since(&[since, small.as_os_str(), large.as_os_str()]);
-    assert_eq!((code, text.as_str()), (Some(2), ""), "{err}");
+    assert_eq!((code, text.as_str()), (Some(4), ""), "{err}");
     assert!(err.contains("4 GiB and 8 GiB"), "{err}");
     let late = mint_census_capture("late", false, true, |s| s.window_start_ns += 1);
     let first = mint_census_capture("first", false, true, |_| ());
     let (code, text, err) = run_since(&[since, late.as_os_str(), first.as_os_str()]);
-    assert_eq!((code, text.as_str()), (Some(2), ""), "{err}");
+    assert_eq!((code, text.as_str()), (Some(4), ""), "{err}");
     assert!(err.contains("swap the two directories"), "{err}");
     let (code, _, err) = run_since(&[since, first.as_os_str(), late.as_os_str()]);
     assert_eq!(code, Some(0), "{err}");
@@ -418,15 +418,15 @@ fn report_since_refuses_what_it_cannot_compare() {
         (vec![since, nowhere.as_os_str(), old], "earlier capture"),
         (vec![since, old, nowhere.as_os_str()], "later capture"),
         (vec![since, bare, old], COMMITMENT_MISSING),
-        (
-            vec![since, old, other.as_os_str()],
-            "different confidential types",
-        ),
     ] {
         let (code, text, err) = run_since(&words);
         assert_eq!((code, text.as_str()), (Some(2), ""), "{err}");
         assert!(err.contains(want), "{want}: {err}");
     }
+    // Two good recordings, which is no wrong word.
+    let (code, text, err) = run_since(&[since, old, other.as_os_str()]);
+    assert_eq!((code, text.as_str()), (Some(4), ""), "{err}");
+    assert!(err.contains("different confidential types"), "{err}");
 }
 
 // Report CLI fixtures over a minted copy of the made-up mapping

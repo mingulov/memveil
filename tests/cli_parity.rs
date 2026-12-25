@@ -532,8 +532,7 @@ ready, when every source listens. Ctrl-C ends the recording and keeps it.
 is still recorded for all devices. The totals stay exact with --one-of; it is
 2 to 1000 and needs mapping-lifecycle, as does --strict with copy-actual.
 
---max-events-bytes is 131072 to 4294967296. To read a recording larger than
-the default, give report the same limit.
+--max-events-bytes is 131072 to 4294967296.
 
 --observe-after-ms: when every source listens, stdout has the line ready
 session=SESSION start_ns=N. After it, write one line to a pipe on stdin and
@@ -591,11 +590,11 @@ changed or cut is always refused.
 Exit codes:
   0  the report was printed, also when the verdict is partial
   1  an error: standard output cannot be written
-  2  wrong options, or a recording that cannot be read; with --since also when
-     the two cannot be compared, for example of different guests; nothing was
-     printed
-  4  the recording was cut off and --allow-partial read what is left; with
-     --strict also when it is not complete, or something could not be compared
+  2  wrong options, or a recording that cannot be read; nothing was printed
+  4  the recording was cut off and --allow-partial read what is left, or
+     --since has two that cannot be compared, for example of different guests;
+     with --strict also when it is not complete, or something could not be
+     compared
 
 Tested on AMD SEV-SNP on AWS, and on Hyper-V with VBS isolation. AMD SEV,
 SEV-ES and Intel TDX are counted too, and Azure confidential VMs whose kernel

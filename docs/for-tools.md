@@ -20,7 +20,8 @@ their fields.
 - `format_version` is `0.7` in every 0.7.x. **Ignore fields, facts and reasons that you
   do not know**: a release can add some. It does not remove or rename any, except in the
   JSON of `activity`, which is experimental.
-- Keys are written with `_`. Codes, such as a `reason`, are written with `-`.
+- Keys are written with `_`, and so are the words of `status` and `verdict`, such as
+  `not_measured`. Codes, such as a `reason`, are written with `-`.
 - Numbers of bytes, pages and nanoseconds are strings with decimal digits: they can be
   larger than what a JSON reader keeps exactly. The name says the unit, `bytes`, `pages`
   or `ns`; without one it is a count, a status or a signal.
@@ -63,14 +64,16 @@ higher.
 
 `guest` has the `type` of the guest as a code, when it is known, and beside it `vmpl`, the
 privilege level of an AMD SEV-SNP guest, `"0"` to `"3"`. It is null when the kernel does not
-show it, and on every other guest.
+show it, and on every other guest. In the JSON of `report` a guest that only its hypervisor calls
+isolated has `environment.mode` `unknown`: use `platform_cell` there, or `type` here.
 
 `disks` has `table_loads_measured`: how many disk tables were loaded while recording, at least,
 as the kernel measured it with dm-IMA. It is null when the kernel's list has no new one or could
 not be read. **Null does not say that none was loaded**: by default the kernel measures none.
 
-`hook_names` is there only when `--hooks` was given: which kernel functions a file named in place
-of the usual ones.
+`hook_names` is there only when `--hooks` was given. `used` is a list of the hooks that attach to
+another function, each as `HOOK=NAME`, and `not_used` one of those that keep their usual one.
+`host_devices` has the list `types`, and `console` the list `names`.
 
 On Hyper-V `list_and_page_tables` compares the kernel's list of shared pages with the marks in
 the page tables, page by page: `both_pages`, `only_list_pages` and `only_tables_pages`. All three
@@ -210,8 +213,9 @@ what a command did that did not end. In the recording that is `end-not-recorded`
 
 ## In GitHub Actions
 
-The runner must be a confidential guest of your own. On the runners of GitHub there is no memory
-encryption, so no limit can be judged and the step fails with 4.
+The runner must be a confidential guest of your own. The runners of GitHub have no memory
+encryption: a limit on shared memory cannot be judged there, and the step fails with 4. **Give at
+least one such limit.** Without one the step can pass on the wrong machine, also with `--strict`.
 
 ```yaml
 - uses: mingulov/memveil@v0.7.0
@@ -241,6 +245,10 @@ its SHA-256 and who built it, and runs `sudo memveil shared` with your command.
 
 **`sudo` drops the variables of the job.** Set those that the command needs in the command itself:
 `MODE=test ./my-workload`.
+
+The directory must be new. A runner of your own can keep the files of the last job, so give each
+run its own name: `output: memveil-${{ github.run_id }}-${{ github.run_attempt }}`, and the same
+names under `path`. A recording that was cut off belongs to root: remove it with `sudo`.
 
 The exit code of the step is that of `memveil shared`: 5 is over a limit, 4 not judged. It is 1
 too when a download fails or is not the right one, and 2 for a wrong input. The outputs

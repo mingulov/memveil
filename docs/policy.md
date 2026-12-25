@@ -26,9 +26,9 @@ message names the program that made the recording: keep that program as long as 
 ## What is stable from 0.7.0 on
 
 A script or a program can rely on the left side: no 0.7.x removes, renames or
-gives another meaning to any of it. New options, sources and exit reasons can come, and
-new fields in the JSON that a command prints, but nothing new in the two files of a
-recording. The right side can change in any release; the [release notes](release-notes.md)
+gives another meaning to any of it. New options can come, and new fields and reasons in the
+JSON that a command prints, but nothing new in the two files of a recording. So a new source
+or a new reason for the end of a recording needs a new version of the formats. The right side can change in any release; the [release notes](release-notes.md)
 say so.
 
 | Stable | Can change in any release |

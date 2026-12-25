@@ -347,7 +347,7 @@ pub struct Session {
     /// Verdict name enum; empty unless `has_verdict`.
     pub verdict_name: String,
     /// Verdict loss ratio in basis points.
-    pub verdict_loss_bps: i64,
+    pub verdict_loss_bps: Option<i64>,
     /// Verdict delivered records.
     pub verdict_delivered: u64,
     /// Which code asked for bounce buffers; `None` when nobody counted it.
@@ -2010,14 +2010,14 @@ fn parse_verdict(scan: &mut Scanner, out: &mut Session) -> Result<(), Validation
                 if has_bps {
                     return Err(ValidationError::new("verdict.loss_ratio_bps", "duplicate"));
                 }
-                let v = parse_u64_field(scan, "verdict.loss_ratio_bps")?;
-                if v > 10000 {
+                let v = parse_nullable_u64(scan, "verdict.loss_ratio_bps")?;
+                if v.has && v.value > 10000 {
                     return Err(ValidationError::new(
                         "verdict.loss_ratio_bps",
                         "out of range",
                     ));
                 }
-                out.verdict_loss_bps = v as i64;
+                out.verdict_loss_bps = v.has.then_some(v.value as i64);
                 has_bps = true;
             } else if key == "delivered" {
                 if has_delivered {
@@ -2619,7 +2619,7 @@ mod tests {
         assert_eq!(s.stop.checkpoint_failures, 0);
         assert!(s.has_verdict);
         assert_eq!(s.verdict_name, "complete");
-        assert_eq!(s.verdict_loss_bps, 0);
+        assert_eq!(s.verdict_loss_bps, Some(0));
         assert_eq!(s.verdict_delivered, 3);
     }
 
@@ -3192,7 +3192,9 @@ mod tests {
             )
         );
         let max = EV012.replace("\"loss_ratio_bps\": \"0\"", "\"loss_ratio_bps\": \"10000\"");
-        assert_eq!(parse(&max).unwrap().verdict_loss_bps, 10000);
+        assert_eq!(parse(&max).unwrap().verdict_loss_bps, Some(10000));
+        let unknown = EV012.replace("\"loss_ratio_bps\": \"0\"", "\"loss_ratio_bps\": null");
+        assert_eq!(parse(&unknown).unwrap().verdict_loss_bps, None);
     }
 
     #[test]

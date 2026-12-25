@@ -159,12 +159,16 @@ fn list(scan: &mut Scanner, hook: &str) -> Result<Vec<String>, No> {
     Ok(names)
 }
 
-/// The function of the table with this name. A tracepoint is none.
-fn hooked(name: &str) -> Option<&'static str> {
+/// The functions of the table. A tracepoint is none.
+fn functions() -> impl Iterator<Item = &'static str> {
     let hooks = SOURCES.into_iter().flat_map(|source| source.all_hooks());
     let functions = hooks.filter(|hook| hook.kind != AttachKind::Tracepoint);
-    let mut names = functions.map(|hook| hook.first().name);
-    names.find(|known| *known == name)
+    functions.map(|hook| hook.first().name)
+}
+
+/// The function of the table with this name.
+fn hooked(name: &str) -> Option<&'static str> {
+    functions().find(|known| *known == name)
 }
 
 /// Whether C could have a function of this name.
@@ -179,6 +183,18 @@ fn plain(name: &str) -> bool {
 mod tests {
     use super::*;
     use crate::platform::test_support::TestDir;
+
+    #[test]
+    fn the_page_lists_every_function_that_a_file_can_name() {
+        let page = concat!(env!("CARGO_MANIFEST_DIR"), "/docs/troubleshooting.md");
+        let page = std::fs::read_to_string(page).expect("the page");
+        let (_, list) = page
+            .split_once("The left side is one of these functions:")
+            .expect("the list");
+        let (list, _) = list.split_once("\n\n").expect("the end of the list");
+        let listed: std::collections::BTreeSet<&str> = list.split('`').skip(1).step_by(2).collect();
+        assert_eq!(listed, functions().collect());
+    }
 
     #[test]
     fn names_keep_their_order_and_belong_to_one_hook() {

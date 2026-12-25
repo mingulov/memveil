@@ -72,10 +72,8 @@ pub(crate) fn run(old: &OsStr, new: &OsStr, strict: bool) -> i64 {
     let found = match changes(&old, &new, [old_pool, new_pool]) {
         Ok(found) => found,
         Err(why) => {
-            return refused(format!(
-                "cannot compare: {} ({why})",
-                refusal(why, &old, &new)
-            ));
+            let why = format!("cannot compare: {} ({why})", refusal(why, &old, &new));
+            return refuse("report", why, EXIT_INCOMPLETE);
         }
     };
     let traffic = traffic(&Side::of(&old_rep, &old), &Side::of(&new_rep, &new));

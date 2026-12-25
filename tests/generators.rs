@@ -699,7 +699,7 @@ fn one_table_of_exit_codes() {
         row.expect("the row").2.contains(says)
     };
     assert!(since("memveil shared", "4", "--since cannot be compared"));
-    assert!(since("memveil report", "2", "cannot be compared"));
+    assert!(since("memveil report", "4", "cannot be compared"));
     let mut pages = 0;
     for entry in std::fs::read_dir(dir.join("man")).expect("the pages") {
         let path = entry.expect("a page").path();

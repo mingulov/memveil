@@ -46,7 +46,7 @@
     "exposure_fact": "8"
    }
   },
-  "commitment": "4b282ea7cfd8746c1e9115a7663d50138b5bc9ee7310eee0faba3ad44e927670"
+  "commitment": "fd0513f17908ff3bdae027e075b2866a8ca6317c4432331c4466dee58294500f"
  },
  "device_catalog": {
   "devices": [
@@ -178,7 +178,7 @@
  },
  "verdict": {
   "name": "partial_unknown_loss",
-  "loss_ratio_bps": "0",
+  "loss_ratio_bps": null,
   "delivered": "53"
  },
  "exposure": {

@@ -1198,7 +1198,9 @@ fn encode(s: &Session, with_commitment: bool) -> Result<String, EncodeError> {
     put_key(&mut buf, "stop")?;
     put_stop(&mut buf, &s.stop)?;
     if s.has_verdict {
-        if s.verdict_loss_bps < 0 || s.verdict_loss_bps > 10000 {
+        if s.verdict_loss_bps
+            .is_some_and(|n| !(0..=10000).contains(&n))
+        {
             return Err(EncodeError::new("verdict.loss_ratio_bps", "out of range"));
         }
         buf.push(b',');
@@ -1208,7 +1210,10 @@ fn encode(s: &Session, with_commitment: bool) -> Result<String, EncodeError> {
         put_str(&mut buf, &s.verdict_name)?;
         buf.push(b',');
         put_key(&mut buf, "loss_ratio_bps")?;
-        put_qu64(&mut buf, s.verdict_loss_bps as u64);
+        match s.verdict_loss_bps {
+            Some(n) => put_qu64(&mut buf, n as u64),
+            None => buf.extend_from_slice(b"null"),
+        }
         buf.push(b',');
         put_key(&mut buf, "delivered")?;
         put_qu64(&mut buf, s.verdict_delivered);
@@ -1940,7 +1945,7 @@ mod tests {
         s.checkpoint_generation = 2;
         s.has_verdict = true;
         s.verdict_name = "complete".to_string();
-        s.verdict_loss_bps = 0;
+        s.verdict_loss_bps = Some(0);
         s.verdict_delivered = 50;
         s.stop.drain_completed = true;
         let text = encode_session(&s).unwrap();
@@ -2139,7 +2144,7 @@ mod tests {
         let mut s = base_session();
         s.has_verdict = true;
         s.verdict_name = "partial_known_loss".to_string();
-        s.verdict_loss_bps = 500;
+        s.verdict_loss_bps = Some(500);
         s.verdict_delivered = 95;
         let text = encode_session(&s).unwrap();
         assert!(text.contains(
@@ -2147,12 +2152,12 @@ mod tests {
         ));
         let back = parse_session(text.as_bytes()).unwrap();
         assert_eq!(encode_session(&back).unwrap(), text);
-        s.verdict_loss_bps = -1;
+        s.verdict_loss_bps = Some(-1);
         assert_eq!(
             encode_session(&s).unwrap_err().what,
             "verdict.loss_ratio_bps"
         );
-        s.verdict_loss_bps = 10001;
+        s.verdict_loss_bps = Some(10001);
         assert_eq!(
             encode_session(&s).unwrap_err().what,
             "verdict.loss_ratio_bps"
