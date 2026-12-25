@@ -193,7 +193,7 @@ class OracleTests(unittest.TestCase):
         for name, change in (
             ('arithmetic', lambda d: d['metrics'][0].update(value='999')),
             ('integrity', lambda d: d['integrity'].update(verified_bytes='0')),
-            ('schema', lambda d: d.update(unrecognized=True)),
+            ('schema', lambda d: d.update(format='other')),
             ('quality', lambda d: d['quality']['detail'].update(loss_count='8')),
             ('identity', lambda d: d.update(session_id='other')),
             ('provenance', lambda d: d.update(synthetic=False)),

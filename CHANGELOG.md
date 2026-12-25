@@ -11,6 +11,12 @@ Formats:
   `source.hook` is no scan or hook, and an unassigned mapping that has an id.
 - The oracle of the fuzz test computes the commitment from its own list of the fields.
   The two scripts in `examples/ordinary-observations` read the new format.
+- One word for each source and guest type, from one table and one enum
+  (`src/model/exposure.rs`, `src/model/guest.rs`). Report and doctor JSON share a
+  head; their schemas are open to new fields.
+- The doctor schema is `doctor-v0.7.schema.json`. The evidence names that begin with
+  a source have hyphens: `attempt-trace.liveness-masking`, `dma-paths.not-recorded`,
+  `copy-actual.unknown-layout`.
 - One session, event and report format, `0.7`. The commitment covers the whole
   session. Another format is refused with the name of the program that made it.
 - Fields and words that could hold only one value are out of recordings and

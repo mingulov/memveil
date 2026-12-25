@@ -676,7 +676,7 @@ evidence. Read `verdict:` or use `--strict`. Metadata includes boot and
 kernel fingerprints. See
 https://github.com/mingulov/memveil/blob/main/docs/support.md
 "#;
-    const DOCTOR_HELP: &str = r#"usage: memveil doctor [--json] [--capability LIST]
+    const DOCTOR_HELP: &str = r#"usage: memveil doctor [--format text|json] [--capability LIST]
        [--load-check]
 
 Ask whether this machine can be measured: the common case is
@@ -691,7 +691,7 @@ Passive by default: no BPF load;
 DMA and object-lifetimes objects stay load-unchecked.
 A ready census does not prove its optional direct-map traversal.
 
-  --json            print the doctor-v0.1.1 JSON report.
+  --format NAME     text (default) or json.
   --capability LIST
                     comma-separated capability ids, or io
                     (default io).
@@ -983,16 +983,16 @@ fn doctor_text_shape() {
 
 #[test]
 fn doctor_json_shape_and_schema() {
-    let out = run(&bin(), &["doctor", "--json"]);
+    let out = run(&bin(), &["doctor", "--format", "json"]);
     assert!(out.status.code() == Some(0) || out.status.code() == Some(3));
     assert!(out.stderr.is_empty());
     let stdout = String::from_utf8_lossy(&out.stdout);
-    assert!(stdout.contains("\"schema_version\": \"0.1.1\""));
+    assert!(stdout.contains("\"format\": \"memveil-doctor\""));
     assert!(stdout.contains("\"mode\": \"passive\""));
     // Oracle check: the emitted JSON validates against the schema.
     let tmp = std::env::temp_dir().join(format!("memveil-doctor-{}.json", std::process::id()));
     std::fs::write(&tmp, &out.stdout).expect("write doctor json");
-    let schema = repo_root().join("schemas/doctor-v0.1.1.schema.json");
+    let schema = repo_root().join("schemas/doctor-v0.7.schema.json");
     let check = std::process::Command::new("python3")
         .arg("-c")
         .arg("import json,jsonschema,sys; jsonschema.validate(json.load(open(sys.argv[1])), json.load(open(sys.argv[2])))")

@@ -2,16 +2,20 @@
 # Format compatibility
 
 A recording has one format version for its files: `session.json`, `checkpoint.json`
-and each line of `events.ndjson`. The JSON report has the same version. It is `0.7`.
-`doctor --json` has its own version, 0.1.1. The version of the kernel records
-is internal.
+and each line of `events.ndjson`. The JSON of `report` and of `doctor` has the same
+version. It is `0.7`. The version of the kernel records is internal.
+
+The JSON of `report` and `doctor` begins with `format` (`memveil-report` or
+`memveil-doctor`), `format_version` and `program_version`; a report then has
+`recorded_at` and `session_id`. In both, integers are strings and keys are
+snake_case.
 
 **0.7.x never changes a format. Every 0.7.x reads the recordings of every other
 0.7.x.**
 
 | Release | Formats that it writes |
 | --- | --- |
-| 0.7.x | session, event and report 0.7 |
+| 0.7.x | session, event, report and doctor 0.7 |
 | 0.6.1 | session 0.1.7, 0.2.0, 0.3.2, 0.3.3, 0.3.4; event 0.1.2, 0.2.0, 0.3.0; report 0.1.4, 0.2.0, 0.3.0, 0.4.0 |
 | 0.6.0 | session 0.1.6, 0.1.7, 0.2.0, 0.3.2, 0.3.3, 0.3.4; event 0.1.1, 0.1.2, 0.2.0, 0.3.0; report 0.1.4, 0.2.0, 0.3.0, 0.4.0 |
 | 0.5.0 | session 0.1.6, 0.1.7, 0.2.0, 0.3.2, 0.3.3, 0.3.4; event 0.1.1, 0.1.2, 0.3.0; report 0.1.4, 0.2.0, 0.3.0, 0.4.0 |
@@ -53,7 +57,7 @@ them:
 | `capture.filters.device`, or `capture.filters.matched` | A device filter. `matched: false` says that the device was not found; its name is not kept |
 | `capture.checkpoint_generation` | A checkpoint |
 
-An exposure source can have the platform label `unverified`: the recording user could
+An exposure source can have the platform label `unknown`: the recording user could
 not read the guest device, or the kernel shows only the `sev` flag.
 
 The JSON report has `observations` when exposure sources ran: their windows, named

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 //! The types of guest, each with the one word that every file and output uses.
 
 use std::fmt;

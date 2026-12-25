@@ -673,7 +673,7 @@ fn direct_maps_name_their_own_hook_and_gaps_stay_visible() {
             .expect("provenance persists")
     };
     assert_eq!(
-        noted("dma-paths.not_recorded"),
+        noted("dma-paths.not-recorded"),
         "dma_map_sgtable, dma_iova_link"
     );
     assert!(noted("dma-paths.totals").contains("emitted=3 ring_drops=0 not_retained=0"));

@@ -64,7 +64,7 @@ flag tokens.
 | `meta-bad-euid-alpha/` | non-decimal euid |
 | `meta-bad-euid-huge/` | euid past 2**31-1 |
 | `meta-bad-denied-relative/` | non-absolute denied entry |
-| `meta-bad-tech/` | assertion outside the `snp`/`sev-classic`/`tdx` vocabulary |
+| `meta-bad-tech/` | assertion outside the `sev-snp`/`sev`/`tdx` vocabulary |
 | `meta-bad-arch-long/` | 33-byte arch (bound is 32) |
 | `meta-bad-release-long/` | 129-byte release (bound is 128) |
 | `meta-bad-denied-long/` | 257-byte denied entry (bound is 256) |

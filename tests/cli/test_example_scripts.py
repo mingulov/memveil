@@ -127,8 +127,8 @@ def test_a_snapshot_that_does_not_fit_is_refused(tmp_path):
         'two samples': lambda s, r, *_: s['exposure'][
             'baseline_samples'].append(dict(sweep(s))),
         'another count': lambda s, r, *_: shown(r)['counts'].update(
-            {next(k for k in script['COUNTS'] if k in shown(r)['counts']):
-             '4242'}),
+            {next(k for k in shown(r)['counts']
+                  if k.replace('_', '-') in script['COUNTS']): '4242'}),
         'another time': lambda s, r, *_: shown(r).update(
             end_ns=str(int(shown(r)['end_ns']) + 1)),
         'a phase is missing': lambda s, r, ready, phases, *_: phases.pop(0),

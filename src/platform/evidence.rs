@@ -447,7 +447,7 @@ fn detect_hyperv(
             // E7: the none row.
             GuestType::None => {
                 isolation = "none";
-                signals.push("hyperv:ordinary-hyperv-guest".to_string());
+                signals.push("hyperv:guest-none".to_string());
             }
             // E8: sev has no isolation mapping.
             GuestType::Sev | GuestType::SevEs => {
@@ -562,7 +562,7 @@ fn detect_hyperv(
 /// Either conflict refuses; proven or hypervisor-stated Hyper-V
 /// isolation maps to the `hyper-v` cell, VBS included: the cell
 /// names the platform, not encrypted memory. A proven non-isolated Hyper-V
-/// guest maps to `ordinary-linux`; a proven-absent bus
+/// guest maps to `none`; a proven-absent bus
 /// defers to [`platform_cell_for_guest`]; anything unproven
 /// maps to nothing.
 pub fn platform_cell_for_environment(
@@ -586,7 +586,7 @@ pub fn platform_cell_for_environment(
 }
 
 /// Signal of a guest that shows nothing and may still have SEV.
-const SEV_NOT_EXCLUDED: &str = "ordinary:sev-not-excluded";
+const SEV_NOT_EXCLUDED: &str = "guest-none:sev-not-excluded";
 
 /// Signal of a lone `sev` flag where root could not read `sev_status`.
 const SEV_STATUS_UNREADABLE: &str = "sev-status:unreadable";
@@ -1531,7 +1531,7 @@ fn detect_guest(reader: &EvidenceReader, scan: &CpuScan, sev: i32) -> GuestInfo 
             tech = GuestType::Unknown;
         } else {
             tech = GuestType::None;
-            signals.push("ordinary:absent-nodes-inference".to_string());
+            signals.push("guest-none:absent-nodes-inference".to_string());
             // The kernel hides the flag when the host hides a register.
             if has_hypervisor && !scan.intel {
                 signals.push(SEV_NOT_EXCLUDED.to_string());
@@ -2069,7 +2069,7 @@ mod tests {
                 "none",
                 "",
             ),
-            // E8: sev-classic has no isolation mapping.
+            // E8: plain SEV has no isolation mapping.
             (
                 "hyperv-ordinary-7.0",
                 true,
@@ -2135,7 +2135,7 @@ mod tests {
             vec![
                 "vmbus-bus:present".to_string(),
                 "hypervisor-flag:present".to_string(),
-                "hyperv:ordinary-hyperv-guest".to_string(),
+                "hyperv:guest-none".to_string(),
             ]
         );
         // E2 names the true bus state with unavailable
@@ -2501,7 +2501,7 @@ mod tests {
     fn cross_assertion_table() {
         // An asserted SNP or TDX presence beside a guest
         // assertion of a different technology (including
-        // sev-classic) contradicts both verdicts with the
+        // sev) contradicts both verdicts with the
         // one frozen text; agreement, VBS, none, and
         // missing assertions never cross-contradict.
         assert_eq!(
@@ -2562,7 +2562,7 @@ mod tests {
         assert_eq!(env.guest.signals[0], "sev-node:absent");
         assert_eq!(env.guest.signals[1], "tdx-node:absent");
         assert_eq!(env.guest.signals[2], "cpu-flags:ok:none");
-        assert_eq!(env.guest.signals[3], "ordinary:absent-nodes-inference");
+        assert_eq!(env.guest.signals[3], "guest-none:absent-nodes-inference");
         assert_eq!(env.guest.signals[4], "vmbus-bus:absent");
         assert_eq!(env.guest.signals[5], "hypervisor-flag:present");
         assert_eq!(env.guest.signals[6], "info:btf:present:24B");
@@ -2593,7 +2593,7 @@ mod tests {
     fn guest_tdx_needs_hypervisor_evidence() {
         // A node plus tdx_guest flag without the hypervisor
         // token withholds the tdx label (unknown plus a
-        // conflict), never tdx-standalone. Regresses if the
+        // conflict), never tdx. Regresses if the
         // verdict stops requiring hypervisor evidence.
         let r = open_evidence_reader(&fx("tdx-no-hypervisor-7.0")).expect("fixture opens");
         let env = detect_environment(&r);
@@ -2911,7 +2911,10 @@ mod tests {
                     (tech, ""),
                     "{root}"
                 );
-                assert!(!has_signal(&env.guest.signals, "ordinary:sev-not-excluded"));
+                assert!(!has_signal(
+                    &env.guest.signals,
+                    "guest-none:sev-not-excluded"
+                ));
                 let got = platform_cell_for_environment(&env.guest, &env.hyperv);
                 assert_eq!(got, Some(cell), "{root}");
             }
@@ -2944,13 +2947,16 @@ mod tests {
 
     #[test]
     fn a_plain_sev_guest_is_not_excluded_without_an_intel_cpu() {
-        const SIGNAL: &str = "ordinary:sev-not-excluded";
+        const SIGNAL: &str = "guest-none:sev-not-excluded";
         let of = |root: String| {
             detect_environment(&open_evidence_reader(&root).expect("fixture opens")).guest
         };
         let amd = of(gate("cc-amd-noflags"));
         assert_eq!((amd.tech.word(), &*amd.conflict), ("none", ""));
-        assert!(has_signal(&amd.signals, "ordinary:absent-nodes-inference"));
+        assert!(has_signal(
+            &amd.signals,
+            "guest-none:absent-nodes-inference"
+        ));
         assert!(has_signal(&amd.signals, SIGNAL));
         // Intel has no SEV, and a host is no guest.
         for root in [fx("ordinary-7.0"), gate("cc-flags-host")] {
@@ -3300,10 +3306,7 @@ mod tests {
             ] {
                 assert!(has_signal(&env.guest.signals, &signal), "{root} {signal}");
             }
-            for signal in [
-                "ordinary:absent-nodes-inference",
-                "hyperv:ordinary-hyperv-guest",
-            ] {
+            for signal in ["guest-none:absent-nodes-inference", "hyperv:guest-none"] {
                 assert!(!has_signal(&env.guest.signals, signal), "{root} {signal}");
             }
             assert_eq!(

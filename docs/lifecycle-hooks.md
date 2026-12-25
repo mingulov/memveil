@@ -32,7 +32,7 @@ The attempt tracepoint `swiotlb:swiotlb_bounced` is the only source of attempts.
 ## Choosing the sources
 
 Attempts are recorded by default and when the list names `attempt-trace`,
-`mapping-lifecycle`, `copy-actual` or `all`. A list of only other sources
+`mapping-lifecycle`, `copy-actual` or `io`. A list of only other sources
 records none. Mappings and copies are recorded only when asked for:
 
 ```sh
@@ -48,8 +48,8 @@ exit, the entry and exit of `swiotlb_map`, the unmap entry and the release entry
 `mapping-inventory` and `exposure-context` attach no hook.
 
 A source that cannot be used refuses the whole recording with exit 3 and names
-the hook and the reason; `--capability all` goes on with the others. `memveil doctor` shows the reason for each source. A
-requested source is never recorded without its checks.
+the hook and the reason; `--capability io` goes on with the others. `memveil
+doctor` shows the reason for each source. A requested source is never recorded without its checks.
 
 ## Signatures
 

@@ -713,7 +713,7 @@ def asked(out, name, verdict, code, codes):
     fails = []
     for way in ways(name):
         doc = read_json(out, "doctor-%s-%s.json" % (name, way))
-        found = {c["id"]: c["reason_code"] for c in doc["capabilities"]}
+        found = {c["name"]: c["reason_code"] for c in doc["capabilities"]}
         want = dict(zip(SOURCES, codes))
         said = verdict
         if way == "passive":

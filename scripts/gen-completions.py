@@ -49,17 +49,18 @@ FROZEN_FLAGS = {
             "--max-session-bytes", "--no-wait", "--output",
             "--refresh-range", "--strict", "-h"),
     "doctor": ("--capability",
-               "--help",
-               "--json", "--load-check",
+               "--format", "--help",
+               "--load-check",
                "-h"),
 }
 FROZEN_FORMAT_VALUES = {
     "shared": ("text", "json"),
+    "doctor": ("text", "json"),
     "report": ("text", "json", "markdown"),
     "activity": ("text", "json"),
 }
 FROZEN_NOVALUE_FLAGS = ("--assessment", "--help", "--allow-partial", "--full",
-                          "--json", "--load-check", "--strict",
+                          "--load-check", "--strict",
                           "--no-wait", "--pool-windows", "-h")
 
 # One-line zsh descriptions; flag presence (not these words)
@@ -78,7 +79,6 @@ _ZSH_DESC = {
     "--full": "full report per refresh",
     "--help": "show help",
     "--interval": "refresh interval",
-    "--json": "print the JSON report",
     "--load-check": "load objects without attaching",
     "--long-lived-after": "long-lived finding age",
     "--max-events-bytes": "total work cap",

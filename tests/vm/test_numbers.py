@@ -284,7 +284,7 @@ def _doctor(name, verdict, codes):
         files["doctor-%s-%s.json" % (name, way)] = json.dumps({
             "verdict": "ready-load-unchecked" if ready and way == "passive"
                        else verdict,
-            "capabilities": [{"id": source, "reason_code": code}
+            "capabilities": [{"name": source, "reason_code": code}
                              for source, code in zip(nc.SOURCES, said)]})
         files["doctor-%s-%s.json.exit" % (name, way)] = (
             "0\n" if ready else "3\n")

@@ -146,12 +146,30 @@ fn text_or_null(text: &str) -> String {
     }
 }
 
+/// A name as a key: keys are `snake_case`.
+pub(crate) fn json_key(name: &str) -> String {
+    escape_json(&name.replace('-', "_"))
+}
+
+/// The head of every JSON report, up to and with `session_id`.
+pub(crate) fn report_head(recorded_at: &str, session_id: &str) -> [(&'static str, String); 5] {
+    [
+        ("format", escape_json("memveil-report")),
+        ("format_version", escape_json(FORMAT_VERSION)),
+        ("program_version", escape_json(crate::ENGINE_VERSION)),
+        ("recorded_at", text_or_null(recorded_at)),
+        ("session_id", escape_json(session_id)),
+    ]
+}
+
 /// Render the JSON report.
 pub fn render_json(rep: &Report, device_filter: &str) -> String {
     let filt = resolve_device_filter(&rep.devices, device_filter);
     let observations = rep.has_exposure || !rep.exposure_facts.is_empty();
     let mut out = String::from("{\n");
-    out.push_str(&format!("  \"schema_version\": \"{FORMAT_VERSION}\",\n"));
+    for (key, value) in report_head(&rep.recorded_at, &rep.session_id) {
+        out.push_str(&format!("  \"{key}\": {value},\n"));
+    }
     out.push_str(&format!(
         "  \"integrity\": {{\"status\": {}, \"verified_bytes\": \"{}\", \"verified_events\": \"{}\"",
         escape_json(&rep.integrity_status),
@@ -171,22 +189,13 @@ pub fn render_json(rep: &Report, device_filter: &str) -> String {
         ));
     }
     out.push_str("},\n");
-    out.push_str(&format!(
-        "  \"session_id\": {},\n",
-        escape_json(&rep.session_id)
-    ));
     if rep.synthetic {
         out.push_str("  \"synthetic\": true,\n");
     } else {
         out.push_str("  \"synthetic\": false,\n");
     }
     out.push_str(&format!(
-        "  \"engine_version\": {},\n",
-        escape_json(&rep.engine_version)
-    ));
-    out.push_str(&format!(
-        "  \"recorded_at\": {},\n  \"recorded_by\": {},\n",
-        text_or_null(&rep.recorded_at),
+        "  \"recorded_by\": {},\n",
         text_or_null(&rep.recorded_by)
     ));
     out.push_str(&format!(
@@ -460,7 +469,7 @@ mod tests {
     #[test]
     fn json_report_version() {
         let rep = analyze_fixture("tests/fixtures/attempts");
-        assert!(render_json(&rep, "").contains("\"schema_version\": \"0.7\""));
+        assert!(render_json(&rep, "").contains("\"format_version\": \"0.7\""));
     }
 
     #[test]
@@ -478,11 +487,13 @@ mod tests {
         let rep = analyze_fixture("tests/fixtures/attempts");
         let doc = render_json(&rep, "");
         let keys = [
-            "\"schema_version\"",
-            "\"integrity\"",
+            "\"format\"",
+            "\"format_version\"",
+            "\"program_version\"",
+            "\"recorded_at\"",
             "\"session_id\"",
+            "\"integrity\"",
             "\"synthetic\"",
-            "\"engine_version\"",
             "\"environment\"",
             "\"device_catalog\"",
             "\"capabilities\"",
@@ -546,11 +557,11 @@ mod tests {
         let rep = analyze_fixture("tests/fixtures/reader/context-030-synthetic");
         let out = render_json(&rep, "");
         assert_wellformed(&out);
-        assert!(out.contains("\"schema_version\": \"0.7\""));
+        assert!(out.contains("\"format_version\": \"0.7\""));
         assert!(out.contains("\"observations\":"));
-        assert!(out.contains("\"dax-devices\": \"0\""));
-        assert!(out.contains("\"mmio-entries\": \"2\""));
-        assert!(out.contains("\"pci-devices\": \"7\""));
+        assert!(out.contains("\"dax_devices\": \"0\""));
+        assert!(out.contains("\"mmio_entries\": \"2\""));
+        assert!(out.contains("\"pci_devices\": \"7\""));
         assert!(out.contains("\"semantics\": \"state\", \"retained\": \"2\""));
         assert!(out.contains("\"semantics\": \"inventory\", \"retained\": \"2\""));
         assert!(out.contains("no-safe-source"));
@@ -595,7 +606,7 @@ mod tests {
     fn json_summarizes_exposure_without_raw_records() {
         let rep = analyze_fixture("tests/fixtures/reader/exposure-030");
         let out = render_json(&rep, "");
-        assert!(out.contains("\"schema_version\": \"0.7\""));
+        assert!(out.contains("\"format_version\": \"0.7\""));
         assert!(out.contains("\"observations\":"));
         assert!(!out.contains("\"object_token\""));
         assert!(

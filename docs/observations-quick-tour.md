@@ -69,10 +69,10 @@ At most 1 MiB copied into the bounce pool, for the whole guest:
 ./bin/memveil report --format json DIR | jq -e '[.metrics[] | select(.name == "copy_original_to_bounce_bytes" and .dimensions.device_id == null) | .value] | length == 1 and .[0] != null and (.[0] | tonumber) <= 1048576'
 ```
 
-At most 9 retained records of one source, here `dma-virtio-paths`:
+At most 9 retained records of one source, here `dma-paths`:
 
 ```sh
-./bin/memveil report --format json DIR | jq -e '.observations as $o | $o.withheld_facts == "0" and any($o.sources[]?; .source_id == "dma-virtio-paths" and .status == "available") and ([$o.fact_counts[] | select(.source_id == "dma-virtio-paths") | .retained | tonumber] | add // 0) <= 9'
+./bin/memveil report --format json DIR | jq -e '.observations as $o | $o.withheld_facts == "0" and any($o.sources[]?; .source_id == "dma-paths" and .status == "available") and ([$o.fact_counts[] | select(.source_id == "dma-paths") | .retained | tonumber] | add // 0) <= 9'
 ```
 
 A report counts the first 4,096 records of all sources together; with more

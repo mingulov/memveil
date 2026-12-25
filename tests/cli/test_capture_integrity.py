@@ -126,7 +126,7 @@ class IntegrityTests(unittest.TestCase):
                         self.assertEqual(proc.returncode, wanted, proc.stderr)
                         if fmt == 'json':
                             doc = json.loads(proc.stdout)
-                            self.assertEqual(doc['schema_version'], '0.7')
+                            self.assertEqual(doc['format_version'], '0.7')
                             self.assertEqual(doc['integrity'], {
                                 'status': 'verified', 'verified_bytes': str(len(raw)),
                                 'verified_events': sealed['line_count'],

@@ -11,8 +11,48 @@ Not released yet.
 - **Recordings and JSON reports have one format, `0.7`.** 0.7.x never changes it: every
   0.7.x reads the recordings of every other 0.7.x. Recordings of 0.6.1 and earlier are
   not read; [format compatibility](format-compatibility.md) has the formats of each
-  release. The three [schemas](../schemas/README.md) have an address in `$id` and need
+  release. The four [schemas](../schemas/README.md) have an address in `$id` and need
   no other file.
+- **A source and a guest type have one word each**, the same in the options, the
+  recording, the reports, `doctor` and the messages. The word of a source is its
+  `--capability` word, with a part after a point where it has parts. There are no
+  aliases. `--capability all` is refused: it recorded only the three sources of the
+  I/O bounce pool, which are now called `io`.
+- `report --format json` and `doctor --format json` begin with `format`,
+  `format_version` and `program_version`. `doctor --json` is now
+  `doctor --format json`. In both, integers are strings and keys are snake_case.
+  Their schemas allow fields that they do not name.
+
+For scripts that read the output of 0.6.1:
+
+| 0.6.1 | 0.7.0 |
+| --- | --- |
+| `--capability all` | `--capability io` |
+| `doctor --json` | `doctor --format json` |
+| `bounce_attempts`, `mapping_lifecycle`, as capability names | `attempt-trace`, `mapping-lifecycle` |
+| `copy_bytes`, `sync_requests`, `pool_stats`, as capability names | `copy-actual`, `copy-actual.sync-requests`, `pool-stats` |
+| `sharing-census`, `direct-map-census` | `census.sharing`, `census.direct-map` |
+| `object-lineage`, `dma-virtio-paths` | `object-lifetimes`, `dma-paths` |
+| `mapping-inventory-scan`, `egress-controls` | `mapping-inventory`, `exposure-context` |
+| `object.*`, `lc.*`, `cp.*`, in the evidence | `attempt-trace.*`, `mapping-lifecycle.*`, `copy-actual.*` |
+| `copy_attribution`, `liveness.attempt_masking`, in the evidence | `copy-actual.attribution`, `attempt-trace.liveness-masking` |
+| `doctor-v0.1.1.schema.json` | `doctor-v0.7.schema.json` |
+| `sev_es`, `sev_snp`, `snp`, as guest types | `sev-es`, `sev-snp` |
+| `sev-classic`, as guest type | `sev` |
+| `ordinary`, `ordinary-linux` | `none` |
+| `tdx-standalone` | `tdx` |
+| `unverified`, as platform label | `unknown` |
+| `ordinary:*` signals of `doctor` | `guest-none:*` |
+| `hyperv-isolation:snp` | `hyperv-isolation:sev-snp` |
+| `schema_version`, `engine_version` of a report | `format` and `format_version`, `program_version` |
+| `capabilities` of a report, an object by name | a list of `name`, `status`, `reason` |
+| `capabilities[].id` of `doctor` | `capabilities[].name` |
+| `source_declarations[].id` of an assessment | `source_declarations[].source_id` |
+| a counter such as `dax-devices` as a JSON key | `dax_devices` |
+| `privilege.euid` of `doctor`, a number | a string |
+
+The names of metrics, such as `bounce_attempts`, did not change.
+
 - `session.json` says when it was recorded (`recorded_at`, UTC), which sources were
   asked for and which ran (`sources`), the duration that was set
   (`capture.requested_duration_ns`, absent when a workload ended the recording) and
