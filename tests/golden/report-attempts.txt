@@ -52,19 +52,19 @@ metrics (13):
     notes: 4096 + 4096 + 1024 requested bytes on device dev-1.
   successful_allocations = unavailable count [unavailable, unavailable, high]
     scope: window [1000000000,4000000000), all devices
-    notes: No map_result source in this fixture; attempts are not successes.
+    notes: mapping-lifecycle is not in this fixture. Attempts are not successes.
   copy_original_to_bounce_bytes = unavailable bytes [unavailable, unavailable, high]
     scope: window [1000000000,4000000000), all devices
-    notes: No copy source in this fixture.
+    notes: copy-actual is not in this fixture.
   copy_bounce_to_original_bytes = unavailable bytes [unavailable, unavailable, high]
     scope: window [1000000000,4000000000), all devices
-    notes: No copy source in this fixture.
+    notes: copy-actual is not in this fixture.
   live_observed_allocation_bytes = unavailable bytes [unavailable, unavailable, high]
     scope: window [1000000000,4000000000), all devices
-    notes: No lifecycle source in this fixture.
+    notes: mapping-lifecycle is not in this fixture.
   observed_mapping_lifetime_ns = unavailable nanoseconds [unavailable, unavailable, high]
     scope: window [1000000000,4000000000), all devices
-    notes: No lifecycle source in this fixture.
+    notes: mapping-lifecycle is not in this fixture.
   conversion_request_bytes = unavailable bytes [unavailable, unavailable, high]
     scope: window [1000000000,4000000000), all devices
     notes: No conversion source in this fixture.

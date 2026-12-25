@@ -397,9 +397,15 @@ struct Capture {
 }
 
 impl Session {
+    /// The sources that recorded.
+    pub fn ran(&self) -> impl Iterator<Item = &str> {
+        let ran = self.sources.iter().filter(|source| source.ran);
+        ran.map(|source| source.name.as_str())
+    }
+
     /// Parts that speak of the same thing say the same.
     fn agrees(&self) -> Result<(), ValidationError> {
-        let ran = |name| self.sources.iter().any(|s| s.ran && s.name == name);
+        let ran = |name| self.ran().any(|source| source == name);
         for (capability, source) in [
             (&self.cap_attempt_trace, CAP_ATTEMPT_TRACE),
             (&self.cap_mapping_lifecycle, CAP_MAPPING_LIFECYCLE),
@@ -3098,7 +3104,7 @@ mod tests {
             err_of(&SEALED.replace("\"bounce_attempt\": \"3\"", "\"bounce_attempt\": 3")),
             (
                 "capture.integrity.kinds".to_string(),
-                "expected byte 34".to_string()
+                "expected \"".to_string()
             )
         );
         assert_eq!(
@@ -3182,7 +3188,7 @@ mod tests {
         assert_eq!(s.boot_id, "b1");
         assert_eq!(
             err_of(&boot.replace("\"boot_id\": \"b1\"", "\"boot_id\": null")),
-            ("boot_id".to_string(), "expected byte 34".to_string())
+            ("boot_id".to_string(), "expected \"".to_string())
         );
         assert_eq!(
             err_of(&boot.replace("\"boot_id\": \"b1\"", "\"boot_id\": \"bad id\"")).0,
@@ -3390,7 +3396,7 @@ mod tests {
             err_of(&EV012.replacen("\"loss_count\": \"0\"", "\"loss_count\": 0", 1)),
             (
                 "quality.detail.loss_count".to_string(),
-                "expected byte 34".to_string()
+                "expected \"".to_string()
             )
         );
     }
@@ -3402,10 +3408,10 @@ mod tests {
         use crate::model::event::parse_event;
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/reader");
         let rejects: &[(&str, usize, &str, &str)] = &[
-            ("adv-bad-seq-int", 0, "event.seq", "u64: leading zero"),
+            ("adv-bad-seq-int", 0, "event.seq", "number: leading zero"),
             ("adv-bad-utf8", 0, "data", "invalid utf-8 in string"),
-            ("adv-depth-64", 0, "event", "expected byte 123"),
-            ("adv-depth-65", 0, "event", "expected byte 123"),
+            ("adv-depth-64", 0, "event", "expected {"),
+            ("adv-depth-65", 0, "event", "expected {"),
             ("adv-nul", 0, "data", "control in string"),
             (
                 "adv-unknown-field",
@@ -3415,10 +3421,10 @@ mod tests {
             ),
             ("badkind", 0, "kind", "unknown event kind"),
             ("corrupt-tail", 2, "event", "want : in event"),
-            ("interior-corrupt", 1, "event", "expected byte 34"),
+            ("interior-corrupt", 1, "event", "expected \""),
             ("open-checkpoint", 3, "source", "unexpected end of input"),
-            ("size-ok", 0, "event", "expected byte 123"),
-            ("size-over", 0, "event", "expected byte 123"),
+            ("size-ok", 0, "event", "expected {"),
+            ("size-over", 0, "event", "expected {"),
             (
                 "unsanitized-error",
                 0,

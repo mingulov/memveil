@@ -10,11 +10,7 @@
 //! refusals return exit 3 with an unprefixed diagnostic
 //! and create no BPF or output resource; each command
 //! adds its own verb prefix and renders its own output.
-//! Ownership repair of a finalized capture stays shared
-//! through [`repair_warning_for`] (pure: it returns the
-//! warn-once line, else ""), while writing that line
-//! stays with the calling command. Argument parsing and
-//! presentation stay in the commands.
+//! Argument parsing and presentation stay in the commands.
 
 use super::budget::memory_needed;
 use super::callers::NativeCallers;
@@ -26,11 +22,10 @@ use super::judge::{Admitted, Evidence, judge_request, tracepoint_file, with_base
 use super::kernel::AyaKernel;
 use super::lifetimes::{LifetimesKernel, NativeLifetimes};
 use super::live::WriterSource;
-use super::loadcheck::{LoadDiag, LoadRefusal, diagnose_load, parse_load_refusal};
 use super::loss_check::{LossCheck, check_live};
 use super::pools::mapping_room;
-use crate::bpf::Channel;
 use crate::bpf::maps::ring_bytes;
+use crate::bpf::{Channel, KernelNo};
 use crate::cli::report::CliError;
 use crate::model::exposure::{
     CAP_ATTEMPT_TRACE, CAP_BOUNCE_CALLERS, CAP_CENSUS, CAP_COPY_ACTUAL, CAP_DMA_PATHS,
@@ -49,7 +44,6 @@ use crate::platform::evidence::{
     stated_isolation,
 };
 use crate::platform::hash::sha256_hex;
-use crate::platform::hooks::{ATTEMPT, COPY, LIFECYCLE, Source};
 use crate::platform::kernelgate::remedy_for;
 use crate::platform::live_config::{
     LiveValue, MAX_IMAGE_BYTES, read_live_bid, read_live_bytes, read_live_config,
@@ -62,7 +56,7 @@ use crate::platform::reader::{
 use crate::platform::runtime::object;
 use crate::platform::signal::LiveSignalSource;
 use crate::platform::trace_offsets::{MAX_FORMAT_BYTES, OffsetProbe};
-use std::io::Write as _;
+use crate::say::{Refusal, note};
 use std::time::Duration;
 
 /// Default capture duration in seconds.
@@ -189,38 +183,6 @@ pub fn parse_requested_caps(want: &str) -> CapsOut {
     }
     out.ok = true;
     out
-}
-
-/// The programs of a source, for load diagnostics.
-pub fn program_names(source: &Source) -> Vec<String> {
-    let parts = source.parts.iter().flat_map(|part| part.hooks);
-    let hooks = source.hooks.iter().chain(parts);
-    hooks.map(|hook| hook.program.to_string()).collect()
-}
-
-/// True when a parsed refusal names an EINVAL/EACCES load errno.
-///
-/// Only load-phase verifier-rejected refusals earn a replay:
-/// other errnos carry no verifier lines worth recovering, a
-/// codeless diagnostic replays nothing at all, and a link-phase
-/// failure's program already loaded successfully — the link
-/// failure itself has no verifier log, so a replay would reach
-/// the next program and append its foreign verifier log to
-/// this link refusal.
-fn is_load_errno_failure(refusal: Option<&LoadRefusal>) -> bool {
-    matches!(refusal, Some(parsed) if parsed.code == "verifier-rejected" && !parsed.link_phase)
-}
-
-/// 0/1/2 for the load channel a parsed refusal blames, else 0.
-///
-/// The blamed channel is the classifying header's own tag, so
-/// routing can never disagree with the stamped code; the
-/// verifier replay diagnoses the blamed object's load. An
-/// unparsed diagnostic answers the attempt default, and the
-/// caller replays only when `is_load_errno_failure` holds, so a
-/// codeless diagnostic replays nothing at all.
-fn load_fail_channel(refusal: Option<&LoadRefusal>) -> i64 {
-    refusal.map(|parsed| parsed.channel).unwrap_or(0)
 }
 
 /// What identifies the running kernel, as the recording names it.
@@ -354,9 +316,7 @@ pub fn render_provenance(source: &str, v: &LiveValue) -> EvidenceItem {
 /// Give a refusal for lack of space its code and its advice.
 fn name_full_disk(out: &mut RunResult) {
     let full = [super::writer::NO_SPACE, "(os error 28)", "(os error 122)"];
-    // A program that the kernel refuses can have the same number.
-    let load = parse_load_refusal(&out.diagnostic).is_some();
-    if out.code.is_empty() && !load && full.iter().any(|text| out.diagnostic.contains(text)) {
+    if out.code.is_empty() && full.iter().any(|text| out.diagnostic.contains(text)) {
         out.code = "no-space".to_string();
         out.fix =
             "make room there, or name a directory on another file system with --output".to_string();
@@ -585,15 +545,8 @@ fn collector_config(
 /// prefix. The collector runs only on approval, so
 /// refusals create no BPF or output resource.
 fn workload_refusal(reason: &str) -> RunResult {
-    RunResult {
-        exit_code: EXIT_REFUSAL,
-        end_reason: String::new(),
-        outcome: String::new(),
-        diagnostic: reason.to_string(),
-        code: "workload-receipt-unavailable".to_string(),
-        trusted: true,
-        ..RunResult::default()
-    }
+    let no = Refusal::new(reason, "workload-receipt-unavailable", "");
+    RunResult::refused(EXIT_REFUSAL, no)
 }
 
 /// When memory runs out, let the kernel end other processes first: the recorder
@@ -614,23 +567,13 @@ fn check_room(
     output: &str,
     live: bool,
 ) -> Option<RunResult> {
-    let refuse = |why: String, code: &str, fix: &str| {
-        Some(RunResult {
-            exit_code: EXIT_REFUSAL,
-            diagnostic: why,
-            code: code.to_string(),
-            fix: fix.to_string(),
-            trusted: true,
-            ..RunResult::default()
-        })
-    };
     if live && let Err(no) = super::place::check_output(output) {
-        return refuse(no.why, no.code, no.fix);
+        return Some(RunResult::refused(EXIT_REFUSAL, no));
     }
     let memory = check_memcg(reader, memory_needed(caps, mapping_room(reader)));
     if memory.state == "fail" {
-        let fix = remedy_for(&memory.code);
-        return refuse(memory.reason, &memory.code, &fix);
+        let no = Refusal::new(memory.reason, &memory.code, remedy_for(&memory.code));
+        return Some(RunResult::refused(EXIT_REFUSAL, no));
     }
     None
 }
@@ -643,14 +586,7 @@ pub fn run_collector_with<W: WriterSource>(
 ) -> RunResult {
     let precheck = parse_requested_caps(&opts.capabilities);
     if !precheck.ok {
-        return RunResult {
-            exit_code: EXIT_INVALID,
-            end_reason: String::new(),
-            outcome: String::new(),
-            diagnostic: "invalid capability selector".to_string(),
-            trusted: true,
-            ..RunResult::default()
-        };
+        return RunResult::refused(EXIT_INVALID, "invalid capability selector".into());
     }
     let workload = if let Some(ms) = opts.observe_after_ms {
         let Some(ns) = ms
@@ -674,13 +610,8 @@ pub fn run_collector_with<W: WriterSource>(
     let reader = match open_evidence_reader(root) {
         Ok(reader) => reader,
         Err(e) => {
-            return RunResult {
-                exit_code: EXIT_REFUSAL,
-                end_reason: String::new(),
-                outcome: String::new(),
-                diagnostic: format!("cannot open evidence: {e}"),
-                ..RunResult::default()
-            };
+            let why = format!("cannot open evidence: {e}");
+            return RunResult::refused(EXIT_REFUSAL, why.into());
         }
     };
     let env = detect_environment(&reader);
@@ -689,16 +620,7 @@ pub fn run_collector_with<W: WriterSource>(
     let request = match judge_request(&precheck.caps, precheck.every, &evidence) {
         Ok(request) => request,
         Err(no) => {
-            return RunResult {
-                exit_code: EXIT_REFUSAL,
-                diagnostic: no.reason,
-                fix: no.fix,
-                code: no.code,
-                works: no.works,
-                unknown: no.unknown,
-                trusted: true,
-                ..RunResult::default()
-            };
+            return RunResult::refused(EXIT_REFUSAL, no);
         }
     };
     if let Some(refusal) = check_room(&reader, &request.caps, &opts.output, root.is_empty()) {
@@ -786,31 +708,19 @@ pub fn run_collector_with<W: WriterSource>(
     } else {
         collector.run(&mut kernel, &mut clock, &mut signal, writer)
     };
+    let refused = kernel.refused().or(lifetimes.refused.as_ref());
+    if let Some(no) = refused.or(dma.refused.as_ref()) {
+        name_refusal(&mut out, no);
+    }
     name_full_disk(&mut out);
-    let told = |text: &str| drop(writeln!(std::io::stderr(), "memveil: {text}"));
+    let verb = writer.verb();
+    let told = |text: &str| {
+        note(verb, text);
+    };
     let saved = out.outcome == "finalized";
     remove_hooks(HOOKS_SLOW, saved, told, || {
         [kernel.close(), lifetimes.close(), dma.close()]
     });
-    let mut replay_lines = false;
-    // One parse feeds routing, replay eligibility, and the stamp
-    // below: the three read the same structure, never free text.
-    let refusal = parse_load_refusal(&out.diagnostic);
-    if is_load_errno_failure(refusal.as_ref()) {
-        let fail_ch = load_fail_channel(refusal.as_ref());
-        let diag: LoadDiag = if fail_ch == 1 {
-            diagnose_load(object::LIFECYCLE, &program_names(&LIFECYCLE))
-        } else if fail_ch == 2 {
-            diagnose_load(object::COPY, &program_names(&COPY))
-        } else {
-            diagnose_load(object::ATTEMPT, &program_names(&ATTEMPT))
-        };
-        for line in &diag.lines {
-            out.diagnostic += &format!("\n{line}");
-        }
-        replay_lines = !diag.lines.is_empty();
-    }
-    stamp_parsed_refusal_code(&mut out, replay_lines, refusal.as_ref());
     out
 }
 
@@ -851,85 +761,25 @@ fn remove_hooks(
     }
 }
 
-/// Fix for a stamped load/attach refusal code: the shared remedy,
-/// except a verifier rejection earns the evidence-aware text —
-/// link-phase wording when the blamed segment failed linking an
-/// already loaded program (the link step itself has no verifier
-/// log), otherwise the
-/// shared tail pointer when replay lines exist and the honest
-/// lineless text when they do not. A refusal that yields no lines
-/// (the blamed object loads fine, as in a link failure) fails
-/// honest here, never silent with a promise of absent lines.
-fn refusal_fix(code: &str, replay_lines: bool, link_phase: bool) -> String {
-    if code == "verifier-rejected" && link_phase {
-        return "the program loaded but the kernel refused to attach it; run as root and check the attach target".to_string();
-    }
-    if code == "verifier-rejected" && !replay_lines {
-        return "the kernel verifier rejected the object; no verifier lines were recovered"
-            .to_string();
-    }
-    remedy_for(code)
-}
-
-/// Stamp a parsed load/attach refusal onto a codeless refusal.
-///
-/// The collector reports the diagnostic without a machine code;
-/// the parsed code (and its phase-aware remedy) stamps the
-/// result so record agrees with the load-check doctor.
-/// `replay_lines` tells whether the refusal replay appended
-/// verifier lines, so the remedy never promises absent lines.
-/// Non-refusals and already-coded results pass through untouched.
-fn stamp_parsed_refusal_code(
-    out: &mut RunResult,
-    replay_lines: bool,
-    refusal: Option<&LoadRefusal>,
-) {
-    if out.exit_code == EXIT_REFUSAL
-        && out.code.is_empty()
-        && let Some(parsed) = refusal
-    {
-        out.code = parsed.code.clone();
-        let code = out.code.clone();
-        out.fix = refusal_fix(&code, replay_lines, parsed.link_phase);
+/// What the kernel refused gives a refused start its code, its fix and the
+/// lines of the verifier.
+fn name_refusal(out: &mut RunResult, no: &KernelNo) {
+    if out.exit_code == EXIT_REFUSAL && out.code.is_empty() {
+        out.code = no.code().to_string();
+        out.fix = remedy_for(&out.code).to_string();
+        out.log.clone_from(&no.log);
     }
 }
 
-/// Stamp a load/attach refusal code onto a codeless refusal.
-///
-/// Parses the diagnostic once, then stamps from the parse: the
-/// offline shape of the record refusal path, where the live path
-/// threads its own earlier parse through instead.
-#[cfg(test)]
-fn stamp_load_refusal_code(out: &mut RunResult, replay_lines: bool) {
-    let refusal = parse_load_refusal(&out.diagnostic);
-    stamp_parsed_refusal_code(out, replay_lines, refusal.as_ref());
-}
-
-/// Warn-once line for a failed ownership repair, with newline.
-///
-/// The record-flow wording stays fixed across callers:
-/// live top reuses the record
-/// flow, so its repair warnings keep the record
-/// prefix, as before.
-pub fn ownership_warning(uid: i64, gid: i64) -> String {
-    format!("memveil record: warning: cannot restore capture ownership to {uid}:{gid}\n")
-}
-
-/// Restore a finalized capture's ownership; warn, or "".
-///
-/// Best-effort hand-back of a root-made capture to the
-/// invoking user through the writer's finalize pin
-/// (dev/inode continuity; only the recorded dir and
-/// files transfer). Returns the warn-once line when an
-/// attempted repair did not hold, else "": the capture
-/// stands either way. Call only for a finalized
-/// outcome; never raises.
-pub fn repair_warning_for<W: WriterSource>(output: &str, writer: &W) -> String {
+/// Give a finished recording to the user who called sudo, and say when that
+/// fails: the recording stands either way.
+pub fn hand_over<W: WriterSource>(output: &str, writer: &W) {
     let repair = restore_capture_ownership(output, &writer.finalized_identity());
     if repair.attempted && !repair.repaired {
-        return ownership_warning(repair.uid, repair.gid);
+        let to = format!("{}:{}", repair.uid, repair.gid);
+        let why = format!("cannot give the recording to the user {to}");
+        note(writer.verb(), &why);
     }
-    String::new()
 }
 
 /// Evidence of attempts, lifecycle, and copies in one
@@ -938,6 +788,7 @@ pub fn repair_warning_for<W: WriterSource>(output: &str, writer: &W) -> String {
 pub(crate) fn largest_mix_evidence() -> Vec<EvidenceItem> {
     use super::judge::{Offsets, Ready};
     use crate::model::guest::GuestType;
+    use crate::platform::hooks::{ATTEMPT, COPY, LIFECYCLE};
     let layouts = [
         "dma_data_direction.DMA_BIDIRECTIONAL: size 32 bits",
         "dma_data_direction.DMA_FROM_DEVICE: size 32 bits",
@@ -998,22 +849,15 @@ pub(crate) fn largest_mix_evidence() -> Vec<EvidenceItem> {
 #[cfg(test)]
 mod tests {
     use super::{
-        RecordOptions, attempt_loss_evidence, is_load_errno_failure, load_fail_channel,
-        ownership_warning, parse_requested_caps, refusal_fix, render_provenance,
-        repair_warning_for, run_collector_with, stamp_load_refusal_code,
+        KernelNo, RecordOptions, attempt_loss_evidence, name_refusal, parse_requested_caps,
+        render_provenance, run_collector_with,
     };
-    use crate::bpf::session::{Channel, SessionError, format_failed_link, spec_for_program};
     use crate::capture::collector::EXIT_REFUSAL;
-    use crate::capture::collector::script::{
-        ScriptClock, ScriptKernel, ScriptSignal, ScriptWriter, zeros,
-    };
-    use crate::capture::collector::{Collector, CollectorConfig, EXIT_OK, RunResult};
-    use crate::capture::kernel::session_message;
+    use crate::capture::collector::script::ScriptWriter;
+    use crate::capture::collector::{EXIT_OK, RunResult};
     use crate::model::guest::GuestType;
 
     use crate::capture::live::WriterSource;
-    use crate::capture::loadcheck::parse_load_refusal;
-    use crate::cli::report::refusal_stderr_lines;
 
     use crate::platform::live_config::LiveValue;
     use crate::platform::outcome::OpOut;
@@ -1228,14 +1072,6 @@ mod tests {
     }
 
     #[test]
-    fn ownership_warning_shape() {
-        assert_eq!(
-            ownership_warning(1000, 100),
-            "memveil record: warning: cannot restore capture ownership to 1000:100\n"
-        );
-    }
-
-    #[test]
     fn a_new_recording_has_no_bridge_rows() {
         let rows = super::largest_mix_evidence();
         assert!(rows.iter().any(|row| row.source == "image.sha256"));
@@ -1352,7 +1188,6 @@ mod tests {
             "{}",
             out.diagnostic
         );
-        assert!(out.trusted);
     }
 
     #[test]
@@ -1376,7 +1211,6 @@ mod tests {
             "{}",
             out.diagnostic
         );
-        assert!(out.trusted);
     }
 
     #[test]
@@ -1400,7 +1234,6 @@ mod tests {
             "{}",
             out.diagnostic
         );
-        assert!(out.trusted);
     }
 
     #[test]
@@ -1618,551 +1451,36 @@ mod tests {
         let out = run_collector_with("/nonexistent-evidence-root-xyz", opts, &mut writer);
         assert_eq!(out.exit_code, EXIT_REFUSAL);
         assert!(out.diagnostic.contains("cannot open evidence"));
-        assert!(!out.trusted);
     }
 
     #[test]
-    fn repair_warning_unattempted_empty() {
-        // No finalize pin, no sudo: nothing attempted, no warning.
-        let writer = NullWriter;
-        assert_eq!(repair_warning_for("/tmp/whatever", &writer), "");
-    }
-
-    fn failed_out(message: &str) -> OpOut {
-        OpOut {
-            ok: false,
-            message: message.to_string(),
-        }
-    }
-
-    /// Drive one scripted refusal through the collector and the
-    /// refusal-code stamp: the offline shape of the record
-    /// refusal path.
-    fn run_scripted_refusal(tmp: &TestDir, load_out: OpOut, attach_out: OpOut) -> RunResult {
-        let cfg = CollectorConfig {
-            duration_s: 60,
-            max_events_bytes: 134217728,
-            output: format!("{}/cap", tmp.as_str()),
-            pid: 4242,
-            ..Default::default()
+    fn a_start_that_the_kernel_refused_has_its_code_its_fix_and_the_log() {
+        let refused = |loaded| KernelNo {
+            message: "the kernel refused to load the program for swiotlb_bounce: no".to_string(),
+            errno: Some(13),
+            log: vec!["R1 invalid".to_string()],
+            loaded,
         };
-        let mut kernel = ScriptKernel::new();
-        kernel.load_out = load_out;
-        kernel.attach_out = attach_out;
-        zeros(&mut kernel, 2, 2);
-        let mut clock = ScriptClock::new();
-        clock.add(1000000000);
-        let mut signal = ScriptSignal::new();
-        let mut writer = ScriptWriter::new();
-        let mut collector = Collector::new(cfg);
-        let mut result = collector.run(&mut kernel, &mut clock, &mut signal, &mut writer);
-        // The scripted path performs no verifier replay, so the
-        // stamp never promises replay lines here.
-        stamp_load_refusal_code(&mut result, false);
-        result
-    }
-
-    fn ok_out() -> OpOut {
-        OpOut {
-            ok: true,
-            message: String::new(),
-        }
-    }
-
-    /// The exact attach-path nested-load diagnostic the kernel
-    /// layer reports when the verifier rejects a program load
-    /// during attach.
-    fn nested_attach_failure() -> String {
-        "ch2 op=3 domain=2 code=-13 EACCES: verifier rejected, see log: copy channel program `mv_bounce`: load for swiotlb_bounce failed: Permission denied (os error 13)".to_string()
-    }
-
-    #[test]
-    fn attach_nested_refusal_emits_code_line() {
-        // Attach-path nested load rejection: exit 3, no
-        // capture, and the exact verifier-rejected code line.
-        let tmp = TestDir::create("memveil-refuse").expect("mkdtemp");
-        let failed = nested_attach_failure();
-        let result = run_scripted_refusal(&tmp, ok_out(), failed_out(&failed));
-        assert_eq!(result.exit_code, EXIT_REFUSAL);
-        assert_eq!(result.end_reason, "unknown");
-        assert_eq!(result.outcome, "refused");
-        assert_eq!(result.diagnostic, format!("attach: {failed}"));
-        assert!(
-            !std::path::Path::new(&format!("{}/cap", tmp.as_str())).exists(),
-            "a refused record leaves no capture"
-        );
-        assert_eq!(result.code, "verifier-rejected");
-        let lines = refusal_stderr_lines("record", &result.diagnostic, &result.code, &result.fix);
-        assert_eq!(lines.len(), 3);
-        assert_eq!(lines[1], "memveil record: code: verifier-rejected\n");
-        // The scripted path performs no verifier replay, so its
-        // lineless diagnostic earns the honest remedy, not the tail
-        // pointer the live path shows above real replay lines.
-        assert_eq!(
-            lines[2],
-            "memveil record: fix: the kernel verifier rejected the object; no verifier lines were recovered\n"
-        );
-    }
-
-    #[test]
-    fn attach_link_refusal_emits_code_line() {
-        // Ordinary link failure, same errno: classified by the
-        // errno, not by nested-load wording. The site marker —
-        // not the cause text — steers the remedy, so even this
-        // older producer shape (verifier cause, link site) earns
-        // the honest link wording.
-        let tmp = TestDir::create("memveil-refuse").expect("mkdtemp");
-        let failed = "ch2 op=3 domain=2 code=-13 EACCES: verifier rejected, see log: copy channel program `mv_bounce`: attach to swiotlb_bounce failed: Permission denied (os error 13)".to_string();
-        let result = run_scripted_refusal(&tmp, ok_out(), failed_out(&failed));
-        assert_eq!(result.exit_code, EXIT_REFUSAL);
-        assert_eq!(result.outcome, "refused");
-        assert_eq!(result.diagnostic, format!("attach: {failed}"));
-        assert!(
-            !std::path::Path::new(&format!("{}/cap", tmp.as_str())).exists(),
-            "a refused record leaves no capture"
-        );
-        assert_eq!(result.code, "verifier-rejected");
-        let lines = refusal_stderr_lines("record", &result.diagnostic, &result.code, &result.fix);
-        assert_eq!(lines[1], "memveil record: code: verifier-rejected\n");
-        assert_eq!(
-            lines[2],
-            "memveil record: fix: the program loaded but the kernel refused to attach it; run as root and check the attach target\n"
-        );
-    }
-
-    #[test]
-    fn load_phase_refusal_emits_code_line() {
-        // Load-phase refusal with the same errno: the
-        // precedent pin for the attach-path contract.
-        let tmp = TestDir::create("memveil-refuse").expect("mkdtemp");
-        let failed = "ch0 op=2 domain=2 code=-13 EACCES: verifier rejected, see log: attempt channel: load failed: Permission denied (os error 13)".to_string();
-        let result = run_scripted_refusal(&tmp, failed_out(&failed), ok_out());
-        assert_eq!(result.exit_code, EXIT_REFUSAL);
-        assert_eq!(result.outcome, "refused");
-        assert_eq!(result.diagnostic, format!("load: {failed}"));
-        assert!(
-            !std::path::Path::new(&format!("{}/cap", tmp.as_str())).exists(),
-            "a refused record leaves no capture"
-        );
-        assert_eq!(result.code, "verifier-rejected");
-        let lines = refusal_stderr_lines("record", &result.diagnostic, &result.code, &result.fix);
-        assert_eq!(lines[1], "memveil record: code: verifier-rejected\n");
-    }
-
-    #[test]
-    fn real_link_errno_flows_to_code_line() {
-        // A genuine ordinary-link failure end to end: the program
-        // loads, then the raw-tracepoint link syscall refuses
-        // EACCES and rollback succeeds (no suffix). Aya's Display
-        // names only the failed call while the errno rides the
-        // source chain, so every stage below must carry the real
-        // errno without any injected code text.
-        let error = aya::programs::ProgramError::from(aya::sys::SyscallError {
-            call: "bpf_raw_tracepoint_open",
-            io_error: std::io::Error::from_raw_os_error(libc::EACCES),
-        });
-        // Premise pin: the loader Display really is codeless, which
-        // is why formatting it alone loses the errno.
-        assert_eq!(error.to_string(), "`bpf_raw_tracepoint_open` failed");
-        let spec = spec_for_program("mv_bounce").expect("copy channel bounce spec");
-        let tag = format!("{} channel program `{}`", Channel::Copy, spec.program);
-        let message = format_failed_link(&tag, &spec, &error);
-        assert!(
-            !message.contains("code=-13"),
-            "the link message must not inject the code itself: {message}"
-        );
-        let oped = session_message(3, &SessionError::Attach(message));
-        // Collector verb plus kernel channel tag wrap the segment.
-        let diagnostic = format!("attach: ch2 {oped}");
-        assert!(
-            diagnostic.contains("op=3 domain=2 code=-13 EACCES"),
-            "the op-3 segment carries the real errno: {diagnostic}"
-        );
-        let mut result = RunResult {
-            exit_code: EXIT_REFUSAL,
-            end_reason: "unknown".to_string(),
-            outcome: "refused".to_string(),
-            diagnostic,
+        let result = |exit_code| RunResult {
+            exit_code,
+            diagnostic: "copy-actual: no".to_string(),
             ..RunResult::default()
         };
-        // A link failure's blamed object loads fine, so the replay
-        // yields no lines; the remedy names the failed link
-        // operation instead of the verifier, which never ran.
-        stamp_load_refusal_code(&mut result, false);
-        assert_eq!(result.code, "verifier-rejected");
-        let lines = refusal_stderr_lines("record", &result.diagnostic, &result.code, &result.fix);
-        assert_eq!(lines[1], "memveil record: code: verifier-rejected\n");
-        assert_eq!(
-            lines[2],
-            "memveil record: fix: the program loaded but the kernel refused to attach it; run as root and check the attach target\n"
-        );
-    }
-
-    #[test]
-    fn real_link_errno_carries_link_worded_diagnosis() {
-        // A genuine ordinary-link failure end to end: the program
-        // loads, then the raw-tracepoint link syscall refuses
-        // EACCES. The machine code stays verifier-rejected per
-        // the errno contract, but every human-readable word must
-        // name the failed link operation — the program loaded fine
-        // and only its link failed.
-        let error = aya::programs::ProgramError::from(aya::sys::SyscallError {
-            call: "bpf_raw_tracepoint_open",
-            io_error: std::io::Error::from_raw_os_error(libc::EACCES),
-        });
-        let spec = spec_for_program("mv_bounce").expect("copy channel bounce spec");
-        let tag = format!("{} channel program `{}`", Channel::Copy, spec.program);
-        let message = format_failed_link(&tag, &spec, &error);
-        let oped = session_message(3, &SessionError::Attach(message));
-        let diagnostic = format!("attach: ch2 {oped}");
-        assert!(
-            oped.contains("attach refused"),
-            "the cause names the failed link operation: {oped}"
-        );
-        assert!(
-            !oped.contains("verifier rejected"),
-            "a link failure never blames the verifier: {oped}"
-        );
-        let mut result = RunResult {
-            exit_code: EXIT_REFUSAL,
-            end_reason: "unknown".to_string(),
-            outcome: "refused".to_string(),
-            diagnostic,
-            ..RunResult::default()
-        };
-        stamp_load_refusal_code(&mut result, false);
-        assert_eq!(result.code, "verifier-rejected");
-        let lines = refusal_stderr_lines("record", &result.diagnostic, &result.code, &result.fix);
-        assert_eq!(lines[1], "memveil record: code: verifier-rejected\n");
-        assert_eq!(
-            lines[2],
-            "memveil record: fix: the program loaded but the kernel refused to attach it; run as root and check the attach target\n"
-        );
-    }
-
-    /// Replay eligibility plus blamed channel for one
-    /// diagnostic through the production call pattern: parse
-    /// once, then route from the parse.
-    fn replay_routing(diagnostic: &str) -> (bool, i64) {
-        let refusal = parse_load_refusal(diagnostic);
-        (
-            is_load_errno_failure(refusal.as_ref()),
-            load_fail_channel(refusal.as_ref()),
-        )
-    }
-
-    #[test]
-    fn load_fail_channel_recognizes_collector_verbs() {
-        // The collector prefixes the first tagged segment with its
-        // verb ("attach: ch2 ...", "load: ch1 ..."): the blamed
-        // channel hides behind ": ", not just the string start or
-        // a join separator. Missing it replays the attempt object
-        // instead of the blamed one.
-        assert_eq!(
-            replay_routing(
-                "attach: ch2 op=3 domain=2 code=-13 EACCES: verifier rejected, see log: copy channel program `mv_bounce`: load for swiotlb_bounce failed: Permission denied (os error 13)"
-            ),
-            (true, 2)
-        );
-        assert_eq!(
-            replay_routing("load: ch1 op=2 domain=2 code=-22 EINVAL: x"),
-            (true, 1)
-        );
-        // Bare tags, joins, and untagged diagnostics keep their
-        // established shapes; a non-verifier errno classifies but
-        // earns no replay.
-        assert_eq!(replay_routing("ch2 op=3 domain=2 code=-13: x"), (true, 2));
-        assert_eq!(
-            replay_routing("ch0 op=2 domain=2: x; ch2 op=3 domain=2 code=-13: y"),
-            (true, 2)
-        );
-        assert_eq!(
-            replay_routing("load: ch0 op=2 domain=2 code=-1: x"),
-            (false, 0)
-        );
-        assert_eq!(replay_routing("op=2 domain=2 code=-13: x"), (true, 0));
-        // Two errno'd segments route to the first classifying
-        // header — the one whose errno selects the stamped code —
-        // never to a later tag the code ignores.
-        assert_eq!(
-            replay_routing("attach: ch2 op=3 domain=2 code=-13: x; ch1 op=2 domain=2 code=-13: y"),
-            (true, 2)
-        );
-        // A rollback note names a channel without blaming it:
-        // "rollback ch2:" carries a colon, never the tag's space,
-        // and the codeless diagnostic replays nothing at all.
-        assert_eq!(
-            replay_routing("attach: ch0 op=2 domain=2: x; rollback ch2: detach failed"),
-            (false, 0)
-        );
-    }
-
-    #[test]
-    fn codeless_diagnostic_replays_nothing() {
-        // Replay eligibility and channel routing read the same
-        // parsed refusal as the classifier: a codeless geometry
-        // refusal whose free text happens to name a channel and
-        // an errno replays no object at all.
-        let diagnostic =
-            "load: ch0 op=2 domain=2: attempt channel: unexpected map extra: ch2 note code=-13";
-        assert_eq!(crate::capture::loadcheck::load_refusal_code(diagnostic), "");
-        let refusal = parse_load_refusal(diagnostic);
-        assert_eq!(refusal, None);
-        assert!(
-            !is_load_errno_failure(refusal.as_ref()),
-            "a codeless diagnostic is never replay-eligible"
-        );
-        assert_eq!(load_fail_channel(refusal.as_ref()), 0);
-    }
-
-    #[test]
-    fn blamed_channel_routing_follows_the_classifying_header() {
-        // Genuine shapes route to the blamed object: the channel
-        // tag of the header whose errno slot classified, with
-        // untagged diagnostics replaying the attempt object.
-        assert_eq!(
-            replay_routing("attach: ch2 op=3 domain=2 code=-13 EACCES: x"),
-            (true, 2)
-        );
-        assert_eq!(
-            replay_routing("load: ch1 op=2 domain=2 code=-22 EINVAL: x"),
-            (true, 1)
-        );
-        assert_eq!(
-            replay_routing("ch0 op=2 domain=2: x; ch2 op=3 domain=2 code=-13: y"),
-            (true, 2)
-        );
-        assert_eq!(replay_routing("op=2 domain=2 code=-13: x"), (true, 0));
-        // A codeless later tag votes nothing: the blamed object is
-        // the copy one even though ch1 is named.
-        assert_eq!(
-            replay_routing("attach: ch2 op=3 domain=2 code=-13: x; ch1 op=2 domain=2: y"),
-            (true, 2)
-        );
-        // A non-verifier errno classifies but replays nothing:
-        // only EINVAL/EACCES refusals carry verifier lines worth
-        // recovering.
-        assert_eq!(
-            replay_routing("load: ch0 op=2 domain=2 code=-1 EPERM: x"),
-            (false, 0)
-        );
-    }
-
-    #[test]
-    fn refusal_fix_honesty_matrix() {
-        // Only the verifier remedy promises lines, so only it
-        // branches on the replay evidence; link-phase refusals
-        // name the failed attach instead, since the verifier
-        // never ran; every other code keeps the shared remedy
-        // either way.
-        assert_eq!(
-            refusal_fix("verifier-rejected", false, false),
-            "the kernel verifier rejected the object; no verifier lines were recovered"
-        );
-        assert!(
-            !refusal_fix("verifier-rejected", false, false).contains("lines above"),
-            "a lineless remedy must not promise lines"
-        );
-        assert_eq!(
-            refusal_fix("verifier-rejected", true, false),
-            crate::platform::kernelgate::remedy_for("verifier-rejected")
-        );
-        assert!(
-            refusal_fix("verifier-rejected", true, false).contains("lines above"),
-            "real replay lines earn the tail pointer"
-        );
-        for replay_lines in [false, true] {
-            let fix = refusal_fix("verifier-rejected", replay_lines, true);
-            assert_eq!(
-                fix,
-                "the program loaded but the kernel refused to attach it; run as root and check the attach target"
-            );
+        for (loaded, code) in [(false, "verifier-rejected"), (true, "attach-failed")] {
+            let mut out = result(EXIT_REFUSAL);
+            name_refusal(&mut out, &refused(loaded));
+            assert_eq!(out.code, code);
             assert!(
-                !fix.contains("verifier"),
-                "a link remedy never names the verifier: {fix}"
+                out.fix.contains("memveil doctor --format json"),
+                "{}",
+                out.fix
             );
+            assert_eq!(out.why().lines()[..2], ["copy-actual: no", "R1 invalid"]);
         }
-        for code in ["load-eperm", "load-enomem", "load-failed"] {
-            let shared = crate::platform::kernelgate::remedy_for(code);
-            assert_eq!(refusal_fix(code, false, false), shared);
-            assert_eq!(refusal_fix(code, true, false), shared);
-            assert_eq!(
-                refusal_fix(code, false, true),
-                shared,
-                "the link flag only steers the verifier text"
-            );
-        }
-    }
-
-    #[test]
-    fn attach_nested_refusal_with_lines_keeps_tail_pointer() {
-        // The fixed live shape: the blamed-channel replay appends
-        // real verifier lines to the diagnostic, so the stamp
-        // keeps the shared tail-pointer remedy and the lines are
-        // really above it in the rendered refusal line.
-        let tmp = TestDir::create("memveil-refuse").expect("mkdtemp");
-        let failed = nested_attach_failure();
-        let mut result = run_scripted_refusal(&tmp, ok_out(), failed_out(&failed));
-        assert_eq!(result.code, "verifier-rejected");
-        // Replay the fixed production append verbatim: one newline
-        // plus each tail line, then re-stamp with lines present.
-        result.code.clear();
-        result.fix.clear();
-        result.diagnostic += "\n0: R1=ctx() R2=0";
-        result.diagnostic += "\n1: R0=0";
-        stamp_load_refusal_code(&mut result, true);
-        assert_eq!(result.code, "verifier-rejected");
-        let lines = refusal_stderr_lines("record", &result.diagnostic, &result.code, &result.fix);
-        assert_eq!(lines.len(), 3);
-        assert_eq!(lines[1], "memveil record: code: verifier-rejected\n");
-        assert_eq!(
-            lines[2],
-            "memveil record: fix: the kernel verifier rejected the object; see the verifier lines above\n"
-        );
-        assert!(
-            lines[0].contains("R1=ctx()") && lines[0].contains("R0=0"),
-            "the promised lines are really in the refusal line: {}",
-            lines[0]
-        );
-    }
-
-    #[test]
-    fn refusal_stamp_base_control() {
-        // Base control: finalized runs stay codeless and print
-        // no code line; coded and unclassified refusals pass
-        // through untouched. The finalized and pre-coded
-        // controls carry a classifiable op-3 errno, so each
-        // preservation guard is tested independently: without
-        // its guard, the stamp would fire here.
-        let classifiable =
-            "ch2 op=3 domain=2 code=-13 EACCES: verifier rejected, see log: x".to_string();
-        let mut done = RunResult {
-            exit_code: EXIT_OK,
-            end_reason: "complete".to_string(),
-            outcome: "finalized".to_string(),
-            diagnostic: classifiable.clone(),
-            ..RunResult::default()
-        };
-        stamp_load_refusal_code(&mut done, false);
-        assert!(done.code.is_empty());
-        assert!(done.fix.is_empty());
-        let lines = refusal_stderr_lines("record", "ready", &done.code, &done.fix);
-        assert_eq!(lines, vec!["memveil record: ready\n".to_string()]);
-        let mut coded = RunResult {
-            exit_code: EXIT_REFUSAL,
-            end_reason: "unknown".to_string(),
-            outcome: "refused".to_string(),
-            diagnostic: classifiable,
-            fix: "check the lockdown state".to_string(),
-            code: "tracefs-hidden".to_string(),
-            ..RunResult::default()
-        };
-        stamp_load_refusal_code(&mut coded, false);
-        assert_eq!(coded.code, "tracefs-hidden");
-        assert_eq!(coded.fix, "check the lockdown state");
-        let mut other_op = RunResult {
-            exit_code: EXIT_REFUSAL,
-            end_reason: "unknown".to_string(),
-            outcome: "refused".to_string(),
-            diagnostic: "op=4 domain=2 code=-13: poll failed".to_string(),
-            ..RunResult::default()
-        };
-        stamp_load_refusal_code(&mut other_op, false);
-        assert!(other_op.code.is_empty());
-        assert!(other_op.fix.is_empty());
-    }
-
-    /// The genuine mv_bounce link-EACCES diagnostic, built exactly
-    /// like `real_link_errno_flows_to_code_line`: the program
-    /// loads, then the raw-tracepoint link syscall refuses EACCES.
-    fn genuine_link_eacces_diagnostic() -> String {
-        let error = aya::programs::ProgramError::from(aya::sys::SyscallError {
-            call: "bpf_raw_tracepoint_open",
-            io_error: std::io::Error::from_raw_os_error(libc::EACCES),
-        });
-        let spec = spec_for_program("mv_bounce").expect("copy channel bounce spec");
-        let tag = format!("{} channel program `{}`", Channel::Copy, spec.program);
-        let message = format_failed_link(&tag, &spec, &error);
-        let oped = session_message(3, &SessionError::Attach(message));
-        format!("attach: ch2 {oped}")
-    }
-
-    #[test]
-    fn link_phase_verifier_rejection_replays_nothing() {
-        // A genuine link denial parses link-phase with the
-        // verifier-rejected machine code —
-        // but the blamed program loaded fine and only its link
-        // failed, so no replay may run (a replay would reach the next
-        // program and append its foreign verifier log to this
-        // link refusal). The machine code and link remedy stay.
-        let diagnostic = genuine_link_eacces_diagnostic();
-        let refusal = parse_load_refusal(&diagnostic).expect("a link errno classifies");
-        assert_eq!(refusal.code, "verifier-rejected");
-        assert_eq!(refusal.channel, 2);
-        assert_eq!(refusal.op, 3);
-        assert!(
-            refusal.link_phase,
-            "the blamed segment failed linking: {diagnostic}"
-        );
-        assert_eq!(
-            replay_routing(&diagnostic),
-            (false, 2),
-            "a link-phase failure must not replay: {diagnostic}"
-        );
-        // The stamp still codes the refusal and words the remedy
-        // for the failed link (no replay lines: nothing replayed).
-        let mut result = RunResult {
-            exit_code: EXIT_REFUSAL,
-            end_reason: "unknown".to_string(),
-            outcome: "refused".to_string(),
-            diagnostic,
-            ..RunResult::default()
-        };
-        stamp_load_refusal_code(&mut result, false);
-        assert_eq!(result.code, "verifier-rejected");
-        assert_eq!(
-            result.fix,
-            "the program loaded but the kernel refused to attach it; run as root and check the attach target"
-        );
-    }
-
-    #[test]
-    fn nested_load_phase_verifier_rejection_still_replays() {
-        // Control: an attach-path nested program-load rejection
-        // genuinely failed verification, so its blamed-channel
-        // replay stays eligible.
-        let diagnostic = format!("attach: {}", nested_attach_failure());
-        let refusal = parse_load_refusal(&diagnostic).expect("a nested errno classifies");
-        assert_eq!(refusal.code, "verifier-rejected");
-        assert!(
-            !refusal.link_phase,
-            "a nested load failure is load-phase: {diagnostic}"
-        );
-        assert_eq!(
-            replay_routing(&diagnostic),
-            (true, 2),
-            "a load-phase failure keeps its replay: {diagnostic}"
-        );
-    }
-
-    #[test]
-    fn link_phase_first_header_suppresses_later_load_replay() {
-        // The first classifying header wins: when it is
-        // link-phase, no replay runs even though a later segment
-        // names a load-phase errno.
-        let diagnostic = "attach: ch2 op=3 domain=2 code=-13 EACCES: attach refused: copy channel program `mv_bounce`: attach to swiotlb_bounce failed: Permission denied (os error 13); ch1 op=2 domain=2 code=-22 EINVAL: x";
-        let refusal = parse_load_refusal(diagnostic).expect("the first errno classifies");
-        assert_eq!(refusal.code, "verifier-rejected");
-        assert_eq!(refusal.channel, 2);
-        assert!(
-            refusal.link_phase,
-            "the classifying header is link-phase: {diagnostic}"
-        );
-        assert_eq!(
-            replay_routing(diagnostic),
-            (false, 2),
-            "a link-phase classifying header suppresses replay: {diagnostic}"
-        );
+        // Another end keeps its own words.
+        let mut out = result(EXIT_OK);
+        name_refusal(&mut out, &refused(false));
+        assert_eq!((out.code.as_str(), out.fix.as_str()), ("", ""));
     }
 
     #[test]

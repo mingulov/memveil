@@ -34,6 +34,7 @@ use super::shared_places::{
     MORE_THAN_ONE_POOL, NO_POOL_RANGE, POOL_RANGE_NOT_FOUND, PlaceSymbols, PoolAddresses,
     PoolPages, SharedPlaces, dma_pool_slots, fixed_places,
 };
+use crate::bpf::KernelNo;
 use crate::model::exposure::{BaselineSample, ChannelQuality, CoverageSource, UNITS};
 use crate::model::session::SessionExposure;
 use crate::platform::reader::{
@@ -2157,26 +2158,23 @@ fn run_chunk(bpf: &mut aya::Ebpf, input: &[u8; 64]) -> Result<u32, ()> {
         .map_err(|_| ())
 }
 
+/// One line for a sweep without its program, the end of the verifier log in it.
+fn load_refused(what: &str, error: &(dyn std::error::Error + 'static)) -> String {
+    let no = KernelNo::load(what, error);
+    let lines = no.log.iter().map(|line| format!(" | {line}"));
+    format!(
+        "census.direct-map: {}{}",
+        no.message,
+        lines.collect::<String>()
+    )
+}
+
 /// Load the probe and check its maps and its program.
 fn load_probe() -> Result<aya::Ebpf, String> {
     use aya::programs::SocketFilter;
     let mut bpf = aya::EbpfLoader::new()
         .load(object::DIRECT_MAP)
-        .map_err(|error| {
-            let mut detail = "census.direct-map: object load refused".to_string();
-            if let Some(raw) = super::loadcheck::errno_from_chain(&error) {
-                detail.push_str(&format!(
-                    " (errno {})",
-                    super::loadcheck::errno_name(0 - raw)
-                ));
-            }
-            if let Some(log) = super::loadcheck::verifier_log_from_error(&error) {
-                for line in super::loadcheck::verifier_tail(log.as_bytes(), false) {
-                    detail.push_str(&format!(" | verifier: {line}"));
-                }
-            }
-            detail
-        })?;
+        .map_err(|error| load_refused("the maps and types", &error))?;
     // Geometry gate: the two declared maps at frozen sizes,
     // verified live after load; a mismatch unloads again.
     for (name, want_type, want_key, want_value, want_max) in EXPECTED_MAPS {
@@ -2202,12 +2200,8 @@ fn load_probe() -> Result<aya::Ebpf, String> {
     let program = bpf
         .program_mut(TRAVERSE_PROGRAM)
         .ok_or_else(|| format!("census.direct-map: program `{TRAVERSE_PROGRAM}` missing"))?;
-    let traverse: Result<&mut SocketFilter, _> = program.try_into();
-    if !traverse.is_ok_and(|traverse| traverse.load().is_ok()) {
-        return Err(format!(
-            "census.direct-map: program `{TRAVERSE_PROGRAM}` load refused"
-        ));
-    }
+    let loaded = <&mut SocketFilter>::try_from(program).and_then(|traverse| traverse.load());
+    loaded.map_err(|error| load_refused("the program", &error))?;
     Ok(bpf)
 }
 

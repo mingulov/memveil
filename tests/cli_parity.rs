@@ -185,7 +185,10 @@ fn the_removed_commands_are_usage_errors() {
             let named = format!("memveil: unknown command: {verb}\n");
             assert_eq!(out.stderr, [named.as_bytes(), &usage].concat(), "{args:?}");
         }
-        assert_eq!(run(&bin(), &["help", verb]).stdout, usage, "help {verb}");
+        let out = run(&bin(), &["help", verb]);
+        assert_eq!(out.status.code(), Some(2), "help {verb}");
+        let named = format!("memveil: unknown command: {verb}\n");
+        assert_eq!(out.stderr, [named.as_bytes(), &usage].concat());
         assert!(!String::from_utf8_lossy(&usage).contains(verb), "{verb}");
     }
 }
@@ -206,7 +209,8 @@ fn report_bad_format_exits_two() {
     let dir = fixture("sealed-complete");
     let out = run_report(&bin(), &["--format", "yaml"], &dir);
     assert_eq!(out.status.code(), Some(2));
-    assert_eq!(out.stderr, b"memveil report: unknown format: yaml\n");
+    let said = "memveil report: --format takes one of text, json, markdown, not yaml\ntry 'memveil report --help'\n";
+    assert_eq!(out.stderr, said.as_bytes());
 }
 
 #[test]
@@ -216,7 +220,7 @@ fn report_bad_duration_exits_two() {
     assert_eq!(out.status.code(), Some(2));
     assert_eq!(
         out.stderr,
-        b"memveil report: --long-lived-after: bad duration: bogus\n"
+        b"memveil report: --long-lived-after: bogus is no duration; write 500ms, 10, 10s, 2m or 1h\n"
     );
 }
 
@@ -961,7 +965,10 @@ fn top_live_mode_refusals() {
     // duration grammar everywhere, so the error matches report/top.
     let out = run(&bin(), &["top", "--output", live_str, "--duration", "nope"]);
     assert_eq!(out.status.code(), Some(2));
-    assert!(String::from_utf8_lossy(&out.stderr).contains("--duration: bad duration: nope"));
+    assert!(
+        String::from_utf8_lossy(&out.stderr)
+            .contains("--duration: nope is no duration; write 10, 10s, 2m or 1h")
+    );
     // Replay refuses live-only flags.
     let out = run(&bin(), &["top", &nested, "--capability", "census"]);
     assert_eq!(out.status.code(), Some(2));

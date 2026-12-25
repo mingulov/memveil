@@ -6,7 +6,7 @@
 //! to record admission (upper bound) plus the collector gate (live size
 //! versus the admitted size).
 
-use super::session::{Channel, SessionError, refusal_name};
+use super::session::{Channel, SessionError};
 
 /// `BPF_MAP_TYPE_HASH` (`linux/bpf.h`).
 pub const BPF_MAP_TYPE_HASH: u32 = 1;
@@ -163,7 +163,7 @@ pub fn map_bytes(maps: &[MapSpec]) -> i64 {
 fn check_loaded_against(expected: &[MapSpec], actual: &[MapSpec]) -> Result<(), String> {
     for want in expected {
         let Some(got) = actual.iter().find(|spec| spec.name == want.name) else {
-            return Err(format!("missing map {}", refusal_name(&want.name)));
+            return Err(format!("missing map {}", want.name));
         };
         let ring = want.map_type == BPF_MAP_TYPE_RINGBUF;
         let same = if ring {
@@ -180,7 +180,7 @@ fn check_loaded_against(expected: &[MapSpec], actual: &[MapSpec]) -> Result<(), 
         if !same {
             return Err(format!(
                 "map {}: want type={} key={} value={} entries={}, got type={} key={} value={} entries={}",
-                refusal_name(&want.name),
+                want.name,
                 want.map_type,
                 want.key_size,
                 want.value_size,
@@ -194,7 +194,7 @@ fn check_loaded_against(expected: &[MapSpec], actual: &[MapSpec]) -> Result<(), 
     }
     for got in actual {
         if !expected.iter().any(|want| want.name == got.name) {
-            return Err(format!("unexpected map {}", refusal_name(&got.name)));
+            return Err(format!("unexpected map {}", got.name));
         }
     }
     Ok(())
@@ -217,8 +217,7 @@ fn check_loaded_against(expected: &[MapSpec], actual: &[MapSpec]) -> Result<(), 
 /// fail-closed with the same refusal texts as [`check_maps`].
 pub fn check_maps_loaded(channel: Channel, actual: &[MapSpec]) -> Result<(), SessionError> {
     let expected = expected_maps(channel);
-    check_loaded_against(&expected, actual)
-        .map_err(|reason| SessionError::Geometry(format!("{channel} channel: {reason}")))
+    check_loaded_against(&expected, actual).map_err(SessionError::Geometry)
 }
 
 #[cfg(test)]

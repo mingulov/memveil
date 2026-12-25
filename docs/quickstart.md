@@ -64,7 +64,8 @@ and plain `sudo` works:
     sudo ./bin/memveil record --output /tmp/cap1 --duration 10
 
 Expected: `ready session=...`, then `end=duration
-outcome=finalized exit=0`.
+outcome=finalized exit=0`. On stderr `record` says where the recording is and which
+command reads it, and names each source that ran and saw nothing or could read nothing.
 `--duration` counts from the `ready` line. The recorded window can start before
 it, so it can be longer by the time the start takes.
 **Exit 0 does not mean complete measurement. Read the `verdict:` line, or pass `--strict` in scripts.**

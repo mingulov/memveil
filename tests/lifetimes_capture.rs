@@ -473,8 +473,7 @@ fn refused_requests_are_in_the_last_pool_sample() {
         let row = "pool_refused_requests{pool=swiotlb-default} = 3 count";
         assert_eq!(report.contains(row), counted.is_some(), "{report}");
         // A counter that is off is said, in the recording and in the report.
-        let off = "bounce pool are not counted: this kernel refused to load or attach a probe \
-                   of it: why";
+        let off = "bounce pool are not counted: why";
         let session = std::fs::read_to_string(out.join("session.json")).expect("session");
         assert_eq!(session.contains(off), counted.is_none(), "{session}");
         assert_eq!(report.contains("are not counted"), counted.is_none());

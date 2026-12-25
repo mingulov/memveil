@@ -9,10 +9,12 @@
 
 pub mod attach;
 pub mod btf;
+pub(crate) mod link;
 pub mod maps;
 pub mod module;
 pub mod offsets;
 pub mod poll;
+pub mod refusal;
 pub mod session;
 pub mod wait;
 
@@ -36,4 +38,5 @@ pub(crate) fn kernel_types() -> Result<aya::Btf, aya::BtfError> {
 pub use attach::{AttachKind, AttachSpec, copy_specs, lifecycle_specs};
 pub use offsets::{resolve_copy_offsets, verify_lifecycle_dirs};
 pub use poll::Frame;
+pub use refusal::KernelNo;
 pub use session::{Channel, Session, SessionError};

@@ -28,10 +28,10 @@ fn misused(verb: &str, words: &[&[u8]], message: &str) {
 /// right so far.
 const VERBS: [(&str, &str, &str, Words); 6] = [
     ("record", "--device", "--strict", &[b"--output", b"o"]),
-    ("report", "--format", "--strict", &[b"d"]),
+    ("report", "--long-lived-after", "--strict", &[b"d"]),
     ("top", "--interval", "--full", &[b"d"]),
     ("activity", "--bins", "--pool-windows", &[b"d"]),
-    ("shared", "--format", "--strict", &[]),
+    ("shared", "--duration", "--strict", &[]),
     ("doctor", "--capability", "--load-check", &[]),
 ];
 
@@ -79,6 +79,11 @@ fn every_verb_says_which_words_do_not_belong() {
         ),
         ("doctor", &[b"\xff"], "unexpected argument: \u{fffd}"),
         ("doctor", &[b"--json"], "--json is now --format json"),
+        (
+            "doctor",
+            &[b"--format", b"yaml"],
+            "--format takes one of text, json, not yaml",
+        ),
         ("report", &[], "missing capture directory"),
         ("report", &[b""], "missing capture directory"),
         ("report", &[b"a", b"b"], "too many arguments"),
@@ -132,7 +137,7 @@ fn a_refused_value_is_told_with_its_option_and_without_a_type_name() {
         (
             "record",
             &[b"--output", b"o", b"--duration", b"0"],
-            "--duration: bad duration: 0".into(),
+            "--duration: 0 is no duration; write 10, 10s, 2m or 1h".into(),
         ),
         (
             "record",
@@ -142,7 +147,7 @@ fn a_refused_value_is_told_with_its_option_and_without_a_type_name() {
         (
             "top",
             &[b"d", b"--interval", b"x"],
-            "--interval: bad duration: x".into(),
+            "--interval: x is no duration; write 500ms, 10, 10s, 2m or 1h".into(),
         ),
         (
             "activity",

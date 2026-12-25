@@ -5,7 +5,7 @@
 //! a retained event contributes to the suffix after its own timestamp.
 //! Its file-prefix contribution goes to the suffix after the greatest
 //! timestamp already seen (including the current event).
-use super::{EXIT_INTERNAL, EXIT_OK, top_failed, top_read_failed, write_stdout};
+use super::{EXIT_INTERNAL, EXIT_OK, failed, read_failed, write_stdout};
 use crate::capture::reader::CaptureReader;
 use crate::cli::report::EXIT_INCOMPLETE;
 use crate::model::event::{Event, Gap};
@@ -203,18 +203,18 @@ pub(super) fn run(reader: &mut CaptureReader, offsets_ns: &[u64]) -> i64 {
         })
         .collect::<Option<Vec<_>>>()
     else {
-        return top_failed("memveil top: ", "--compare-at cut outside recorded window");
+        return failed("--compare-at cut outside recorded window");
     };
     let mut batch = Batch::new(start, cuts);
     loop {
         match reader.has_more() {
             Ok(true) => {}
             Ok(false) => break,
-            Err(e) => return top_read_failed(&e.message),
+            Err(e) => return read_failed("top", e),
         }
         match reader.next_event() {
             Ok(event) => batch.observe(&event),
-            Err(e) => return top_read_failed(&e.message),
+            Err(e) => return read_failed("top", e),
         }
     }
     let source_ran = |status: &str| status == "partial";

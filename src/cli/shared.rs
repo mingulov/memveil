@@ -11,15 +11,14 @@ use crate::capture::child::{
     Child, End, Recorder, keep_ends_of_children, spawn_as_caller, with_access_of_caller,
 };
 use crate::capture::collector::{detection_for, env_mode_for};
-use crate::capture::place::{Refusal, check_output};
+use crate::capture::place::check_output;
 use crate::capture::reader::{default_limits, read_capture};
 use crate::capture::run::SHARED_CAPS;
 use crate::cli::durations::parse_duration_s;
 use crate::cli::options::{self, Misuse, Verb, Words, flag, misuse, path, text as value};
+use crate::cli::record::{SAVED_IN, saved_in};
 use crate::cli::report::{
-    CliError, EXIT_ERROR, EXIT_INCOMPLETE, EXIT_INTERNAL, EXIT_INVALID, EXIT_OK, EXIT_REFUSAL,
-    refusal_stderr_lines, sanitize_diagnostic, scrub_paths, write_capture_location, write_stderr,
-    write_stderr_trusted,
+    CliError, EXIT_ERROR, EXIT_INCOMPLETE, EXIT_INVALID, EXIT_OK, EXIT_REFUSAL, stdout_failed,
 };
 use crate::cli::since::{self, Loaded};
 use crate::model::common::utc_text;
@@ -37,6 +36,7 @@ use crate::render::shared::{
     Fact, Screen, Status, cipher_needs_root, has_unknown, json, needs_root_outside, root_helps,
     screen, text, words,
 };
+use crate::say::{Refusal, note, refuse};
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
 use std::io::{Read, Write};
@@ -148,7 +148,7 @@ struct Options {
     command: Vec<OsString>,
 }
 
-fn refuse(message: impl Into<String>) -> Misuse {
+fn wrong(message: impl Into<String>) -> Misuse {
     let message = message.into();
     CliError { message }.into()
 }
@@ -161,22 +161,18 @@ fn parse(args: &[OsString]) -> Result<Options, Misuse> {
         None => Ok(None),
         Some(value) => match parse_duration_s(value) {
             Ok(seconds) => Ok(Some(seconds)),
-            Err(_) => Err(refuse(format!("{name} needs a number of seconds from 1"))),
+            Err(_) => Err(wrong(format!("{name} needs a number of seconds from 1"))),
         },
     };
     let (duration_s, after_s) = (seconds("--duration")?, seconds("--after")?);
-    let json = match found.text("--format")? {
-        None | Some("text") => false,
-        Some("json") => true,
-        Some(other) => return Err(refuse(format!("unknown format: {other}"))),
-    };
+    let json = found.text("--format")? == Some("json");
     if after_s > Some(MAX_AFTER_S) {
-        return Err(refuse(format!("--after is at most {MAX_AFTER_S} seconds")));
+        return Err(wrong(format!("--after is at most {MAX_AFTER_S} seconds")));
     }
     match found.command {
         Some([]) => return Err(misuse("no command after --")),
         Some(_) if duration_s.is_some() => {
-            return Err(refuse(
+            return Err(wrong(
                 "--duration cannot be used with a command: the recording ends --after seconds after it",
             ));
         }
@@ -200,19 +196,8 @@ fn stamp(seconds: u64) -> String {
     text.replace('T', "-")
 }
 
-/// One line for stderr. Advice is fixed text and stays whole; a reason can
-/// hold a path of the user.
-fn stderr_line(text: &str) -> String {
-    let line = format!("memveil shared: {text}\n");
-    if text.starts_with("fix: ") {
-        line
-    } else {
-        scrub_paths(&line)
-    }
-}
-
 fn say(text: &str) {
-    let _ = write_stderr_trusted(&stderr_line(text));
+    note("shared", text);
 }
 
 /// Whether the kernel says that there is no memory encryption, and nothing
@@ -419,7 +404,8 @@ impl Run<'_> {
             }
             return Outcome::Refused(why_refused(words, end));
         }
-        for line in words.lines() {
+        // From there on it is about the recording, and so is the screen.
+        for line in words.lines().take_while(|line| !line.starts_with(SAVED_IN)) {
             say(line);
         }
         let command = self.command.is_some().then(|| match self.ended {
@@ -522,15 +508,15 @@ fn record(
 
 /// Read the finished capture. Another user can own the directory above it,
 /// so it counts only when it is the recording of this run.
-fn read_back(output: &str, session_id: &str) -> Result<(Report, Loaded), String> {
-    let mut reader = read_capture(output, true, default_limits()).map_err(|e| e.message)?;
+fn read_back(output: &str, session_id: &str) -> Result<(Report, Loaded), Refusal> {
+    let mut reader = read_capture(output, true, default_limits())?;
     if reader.session.session_id != session_id {
-        return Err("another recording is at the output now".to_string());
+        return Err("another recording is at the output now".into());
     }
     let mut analyzer = Analyzer::with_lifetime_threshold(reader.session.clone(), None);
     let mut pool = PoolSize::default();
-    while reader.has_more().map_err(|e| e.message)? {
-        let event = reader.next_event().map_err(|e| e.message)?;
+    while reader.has_more()? {
+        let event = reader.next_event()?;
         pool.add(&event);
         analyzer.consume(&event).map_err(|e| e.message)?;
     }
@@ -562,12 +548,8 @@ fn why_refused(words: String, end: End) -> String {
         .to_string()
 }
 
-fn refused(message: &str, code: i64) -> i64 {
-    let line = format!("memveil shared: {}\n", sanitize_diagnostic(message));
-    match write_stderr(&line) {
-        Ok(()) => code,
-        Err(_) => EXIT_INTERNAL,
-    }
+fn refused(why: impl Into<Refusal>, code: i64) -> i64 {
+    refuse("shared", why, code)
 }
 
 /// What to say when a narrower selection worked.
@@ -607,31 +589,27 @@ pub(crate) fn run_shared(args: &[OsString]) -> i64 {
     if options.output.is_empty() {
         options.output = format!("./memveil-shared-{}", stamp(utc_seconds()));
     }
-    if let Err(Refusal { why, code, fix }) = check_output(&options.output) {
-        for line in refusal_stderr_lines("shared", &why, code, fix) {
-            let _ = write_stderr_trusted(&line);
-        }
-        return EXIT_REFUSAL;
+    if let Err(why) = check_output(&options.output) {
+        return refused(why, EXIT_REFUSAL);
     }
     let earlier = match earlier(options.since.as_deref()) {
         Ok(earlier) => earlier,
         Err(why) => {
-            let why = format!("cannot read the earlier capture: {why}");
-            return refused(&why, EXIT_INVALID);
+            return refused(why.after("cannot read the earlier capture: "), EXIT_INVALID);
         }
     };
     // Before any child: they inherit the mask, so no stop gets lost.
     let mut signals = LiveSignalSource::new();
     let armed = signals.setup();
     if !armed.ok {
-        return refused(&armed.message, EXIT_ERROR);
+        return refused(armed.message, EXIT_ERROR);
     }
     keep_ends_of_children();
     let mut command = None;
     if !options.command.is_empty() {
         match spawn_as_caller(&options.command) {
             Ok(child) => command = Some(child),
-            Err(why) => return refused(&why, EXIT_INVALID),
+            Err(why) => return refused(why, EXIT_INVALID),
         }
     }
     let plain = open_evidence_reader("").is_ok_and(|reader| without_encryption(&reader));
@@ -647,10 +625,10 @@ pub(crate) fn run_shared(args: &[OsString]) -> i64 {
     let mut refusals: Vec<String> = Vec::new();
     for selection in selections {
         match record(&options, selection, command.as_mut(), &mut signals) {
-            Err(why) => return refused(&why, EXIT_ERROR),
+            Err(why) => return refused(why, EXIT_ERROR),
             Ok(Outcome::NotStarted(why)) => {
                 say("the recording without the command was kept");
-                return refused(&why, EXIT_ERROR);
+                return refused(why, EXIT_ERROR);
             }
             Ok(Outcome::Stopped) => {
                 return refused("stopped before the recording began", EXIT_REFUSAL);
@@ -763,7 +741,7 @@ fn is_denied(dir: &OsStr) -> bool {
 }
 
 /// Read and check the recording to compare with, as the user who asks.
-fn earlier(dir: Option<&OsStr>) -> Result<Option<Loaded>, String> {
+fn earlier(dir: Option<&OsStr>) -> Result<Option<Loaded>, Refusal> {
     let Some(dir) = dir else {
         return Ok(None);
     };
@@ -773,8 +751,10 @@ fn earlier(dir: Option<&OsStr>) -> Result<Option<Loaded>, String> {
             Err(why) => why,
         };
         match caller {
-            Some(who) if is_denied(dir) => Err(format!(
-                "{who}, who called sudo, cannot open it; give that user access to it, or in a root shell use: env -u SUDO_UID -u SUDO_GID memveil shared, and then a command after -- runs as root too"
+            Some(who) if is_denied(dir) => Err(Refusal::new(
+                format!("{who}, who called sudo, cannot open it"),
+                "",
+                "give that user access to it, or in a root shell use: env -u SUDO_UID -u SUDO_GID memveil shared, and then a command after -- runs as root too",
             )),
             _ => Err(why),
         }
@@ -820,7 +800,7 @@ fn show(options: &Options, ran: Ran, earlier: Option<&Loaded>) -> i64 {
         Ok(pair) => pair,
         Err(why) => {
             return refused(
-                &format!("cannot read the finished recording: {why}"),
+                why.after("cannot read the finished recording: "),
                 EXIT_ERROR,
             );
         }
@@ -842,8 +822,8 @@ fn show(options: &Options, ran: Ran, earlier: Option<&Loaded>) -> i64 {
         text(&screen)
     };
     if write_stdout(&format!("{gap}{body}")).is_err() {
-        let _ = write_capture_location(&options.output);
-        return EXIT_INTERNAL;
+        say(&saved_in(&options.output));
+        return stdout_failed("shared");
     }
     exit_code(&screen, comparable, options.strict)
 }
@@ -892,9 +872,10 @@ mod tests {
         use crate::platform::kernelgate::remedy_for;
         // Every code that the table of remedies names.
         let table = include_str!("../platform/kernelgate.rs");
-        let codes = table.split("code == \"").skip(1);
-        let remedies: Vec<String> = codes
-            .map(|rest| remedy_for(rest.split('"').next().unwrap()))
+        let table = table.split("pub fn remedy_for").nth(1).unwrap();
+        let codes = table.split("\n}\n").next().unwrap().split('"');
+        let remedies: Vec<&str> = codes
+            .map(remedy_for)
             .filter(|remedy| !remedy.is_empty())
             .collect();
         assert!(remedies.iter().filter(|r| r.contains("/sys/")).count() >= 4);
@@ -904,15 +885,10 @@ mod tests {
                 narrowed(std::slice::from_ref(&refusal)),
                 all_refused(std::slice::from_ref(&refusal)),
             ] {
-                let said: String = lines.iter().map(|line| stderr_line(line)).collect();
-                assert!(said.contains("at /sys/kernel/tracing\n"), "{said}");
-                assert!(said.ends_with(&format!(": fix: {remedy}\n")), "{said}");
+                assert!(lines[0].ends_with("at /sys/kernel/tracing"));
+                assert_eq!(lines[1], format!("fix: {remedy}"));
             }
         }
-        assert_eq!(
-            stderr_line("cannot open /home/alice/x"),
-            "memveil shared: cannot open x\n"
-        );
     }
 
     #[test]

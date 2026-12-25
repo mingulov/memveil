@@ -20,6 +20,7 @@ silently evicted, and no refusal corrupts unrelated state.
 | Pairs of device and call stack that `bounce-callers` counts | 1,024 | a further one is counted in one row without a device and with the function `unknown` |
 | Nested copies per operation | 8 | `nesting budget exceeded`; event unpaired |
 | Calls that one shared object names in `session.json` | the newest 4,096 | none: every call is in `events.ndjson` |
+| Share and return calls of one recording (`object-lifetimes`) | the first 65,536 | the rest is counted as lost, and the lines about shared memory say `some calls were lost` |
 | Shared objects in `session.json` | as many as fit into 16 MiB, about 50,000 | the list is left out and the report says so; every call is in `events.ndjson` |
 | Retired identities | 16,384 tombstones | oldest tombstone cycles; repeat release unpaired |
 | Device identities | 4,096 | `device table exhausted`; event unpaired |

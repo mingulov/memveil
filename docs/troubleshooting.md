@@ -8,7 +8,8 @@ before looking for a later problem.
 
 ## `record` refuses
 
-A refusal prints the reason on stderr. Where MemVeil has a short name for the
+A refusal prints the reason on stderr. When the kernel's verifier refused a program,
+the end of its log follows. Where MemVeil has a short name for the
 reason, a `code:` line follows, and where it knows a remedy, a `fix:` line.
 Without root the usual refusal is:
 
@@ -86,14 +87,17 @@ Loading the probe programs:
 |---|---|---|
 | `load-eperm` | the kernel did not permit the load | run as root; check lockdown |
 | `load-enomem` | not enough memory to load | raise `memory.max` or the locked memory limit |
-| `verifier-rejected` | the kernel refused a program | report it with the lines above and `uname -r` |
-| `load-failed` | loading failed for another reason | read the message |
+| `verifier-rejected` | the kernel refused a program; its last words follow the reason | report it with these lines and the output of `memveil doctor --format json` |
+| `load-failed` | loading failed for another reason | read the message, and report it in the same way |
+| `attach-failed` | the kernel loaded the program and refused to attach it | read the message, and report it in the same way |
 
 What was asked for:
 
 | Code | Meaning | What to do |
 |---|---|---|
 | `guest-unknown` | the type of this guest could not be told | read the reason beside it |
+| `guest-not-supported` | object lifetimes need an identified AMD SEV or Intel TDX guest | drop the source |
+| `guest-signs-conflict` | the signs of the guest type contradict each other | read the reason; drop the source |
 | `object-lifetimes-not-available` | object lifetimes are not recorded here: this kernel lacks a hook or a field | read the reason |
 | `dma-paths-not-available` | DMA paths are not recorded here: this kernel lacks a hook for page maps or coherent allocations. Virtio that is not loaded does not refuse, see [Virtio and SWIOTLB](ordinary-io.md#virtio-and-swiotlb) | read the reason |
 | `workload-receipt-unavailable` | `--observe-after-ms` cannot be used here | pass the end signal on a stdin pipe |
@@ -104,13 +108,6 @@ What was asked for:
 | `output-exists` | the directory of `--output` already exists | name a new one |
 | `output-parent-missing` | the directory above it does not exist | create it, or name another one |
 | `output-denied` | the directory cannot be created there | name a directory that you can write to |
-
-Object lifetimes print these names as the reason, usually with a `fix:` line:
-
-| Code | Meaning | What to do |
-|---|---|---|
-| `lifetimes_runtime_technology_not_bound` | the guest is not of the type object lifetimes need | drop the source |
-| `lifetimes_peer_topology_not_bound` | the signs of Hyper-V contradict each other | drop the source |
 
 ## Reports look wrong
 
@@ -174,9 +171,9 @@ Object lifetimes print these names as the reason, usually with a `fix:` line:
 
 ## Startup and loading failures
 
-- `memveil` prints nothing and exits 1: stdout is blocked
-  (closed pipe, full disk). Free the sink and rerun; output
-  is never silently dropped.
+- `cannot write stdout` and exit 1: the reader of a pipe is gone, or the disk is
+  full. Free it and run again. `record` keeps its own exit code when the recording
+  is whole and only its lines on stdout are lost.
 - `doctor` exits 3: collection is unavailable or unknown on
   this host. Read its reasons; they name the exact
   missing piece (BTF, tracefs, a hook).

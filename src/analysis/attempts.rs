@@ -1231,6 +1231,14 @@ impl AttemptAnalyzer {
             ));
         }
         let uscope = self.bounded_device_scope(window, "");
+        let ran: Vec<&str> = self.session.ran().collect();
+        let none = |source: &str| {
+            if ran.contains(&source) {
+                format!("{source} ran and saw nothing.")
+            } else {
+                format!("{source} is not in this {noun}.")
+            }
+        };
         // Placeholders are skipped exactly when the composed
         // engine's tracker rows cover the same (name,
         // dimensions) key, so each key keeps one measurement
@@ -1240,25 +1248,28 @@ impl AttemptAnalyzer {
                 "successful_allocations",
                 "count",
                 &uscope,
-                &format!("No map_result source in this {noun}; attempts are not successes."),
+                &format!(
+                    "{} Attempts are not successes.",
+                    none(CAP_MAPPING_LIFECYCLE)
+                ),
             ));
             out.metrics.push(unavailable_metric(
                 "copy_original_to_bounce_bytes",
                 "bytes",
                 &uscope,
-                &format!("No copy source in this {noun}."),
+                &none(CAP_COPY_ACTUAL),
             ));
             out.metrics.push(unavailable_metric(
                 "copy_bounce_to_original_bytes",
                 "bytes",
                 &uscope,
-                &format!("No copy source in this {noun}."),
+                &none(CAP_COPY_ACTUAL),
             ));
             out.metrics.push(unavailable_metric(
                 "live_observed_allocation_bytes",
                 "bytes",
                 &uscope,
-                &format!("No lifecycle source in this {noun}."),
+                &none(CAP_MAPPING_LIFECYCLE),
             ));
         }
         if !self.saw_map && !self.saw_unmap {
@@ -1266,7 +1277,7 @@ impl AttemptAnalyzer {
                 "observed_mapping_lifetime_ns",
                 "nanoseconds",
                 &uscope,
-                &format!("No lifecycle source in this {noun}."),
+                &none(CAP_MAPPING_LIFECYCLE),
             ));
         }
         out.metrics.push(unavailable_metric(

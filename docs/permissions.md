@@ -26,8 +26,8 @@ names another program, hook or kernel structure.
 Captures are created mode `0700` (directory) with mode `0600`
 files (`session.json`, `events.ndjson`). A capture recorded
 under `sudo` is handed back to the invoking user
-automatically (a `cannot restore capture ownership`
-warning means the restore failed); only a root run outside
+automatically (`cannot give the recording to the user`
+means that this failed); only a root run outside
 `sudo` stays root-owned and needs a manual handoff before
 unprivileged replay:
 

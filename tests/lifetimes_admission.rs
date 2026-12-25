@@ -6,9 +6,7 @@
 //! case (i) before startup, with zero loader calls and zero
 //! output.
 
-use memveil::capture::lifetimes::{
-    LIFETIMES_NOT_AVAILABLE, LIFETIMES_RUNTIME_TECHNOLOGY_NOT_BOUND,
-};
+use memveil::capture::lifetimes::{GUEST_NOT_SUPPORTED, LIFETIMES_NOT_AVAILABLE};
 use memveil::capture::live::LiveWriter;
 use memveil::capture::run::{RecordOptions, SHARED_CAPS, run_collector_with};
 use memveil::cli::doctor::{DoctorCap, DoctorOptions, assess_doctor};
@@ -716,11 +714,7 @@ fn an_ordinary_guest_with_the_functions_is_refused_for_its_technology() {
     let mut writer = LiveWriter::new();
     let result = run_collector_with(guest.to_str().expect("utf-8"), opts, &mut writer);
     assert_eq!(result.exit_code, 3, "{}", result.diagnostic);
-    assert_eq!(
-        result.code, LIFETIMES_RUNTIME_TECHNOLOGY_NOT_BOUND,
-        "{}",
-        result.diagnostic
-    );
+    assert_eq!(result.code, GUEST_NOT_SUPPORTED, "{}", result.diagnostic);
     assert!(!out.exists(), "zero output");
     let _ = std::fs::remove_dir_all(guest.parent().expect("scratch parent"));
 }

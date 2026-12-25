@@ -30,8 +30,8 @@ def refused(verb, path, args, code, reasons):
 
 @pytest.mark.parametrize("args,code,reason", [
     (("--bogus",), 2, "unknown option"),
-    (("--duration", 0), 2, "bad duration: 0"),
-    (("--duration", "bogus"), 2, "bad duration: bogus"),
+    (("--duration", 0), 2, "--duration: 0 is no duration"),
+    (("--duration", "bogus"), 2, "--duration: bogus is no duration"),
     (("--device", ""), 2, "--device needs a value"),
     (("--device", "d" * 257), 2, "--device must be 1..256 characters"),
     (("--max-events-bytes", 131071), 2, "from 131072 to 4294967296, not 131071"),

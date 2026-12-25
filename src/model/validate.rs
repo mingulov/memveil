@@ -16,7 +16,7 @@ use std::fmt;
 /// One scalar validation failure naming its field.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ValidationError {
-    /// Field or check that failed (e.g. `"u64"`, `"operation_id"`).
+    /// Field or check that failed (e.g. `"number"`, `"operation_id"`).
     pub what: String,
     /// Machine-stable reason (e.g. `"leading zero"`, `"overflow"`).
     pub message: String,
@@ -150,22 +150,22 @@ pub fn parse_u64(text: &str) -> Result<u64, ValidationError> {
     let raw = text.as_bytes();
     let n = raw.len();
     if n == 0 {
-        return Err(ValidationError::new("u64", "empty value"));
+        return Err(ValidationError::new("number", "empty value"));
     }
     if n > 20 {
-        return Err(ValidationError::new("u64", "too many digits"));
+        return Err(ValidationError::new("number", "too many digits"));
     }
     if n > 1 && raw[0] == b'0' {
-        return Err(ValidationError::new("u64", "leading zero"));
+        return Err(ValidationError::new("number", "leading zero"));
     }
     let mut acc: u64 = 0;
     for &b in raw {
         if !b.is_ascii_digit() {
-            return Err(ValidationError::new("u64", "non-digit"));
+            return Err(ValidationError::new("number", "non-digit"));
         }
         let digit = u64::from(b - b'0');
         if acc > (u64::MAX - digit) / 10 {
-            return Err(ValidationError::new("u64", "overflow"));
+            return Err(ValidationError::new("number", "overflow"));
         }
         acc = acc * 10 + digit;
     }
@@ -269,7 +269,7 @@ mod tests {
     #[test]
     fn u64_error_identity() {
         let err = parse_u64("").unwrap_err();
-        assert_eq!(err.what, "u64");
+        assert_eq!(err.what, "number");
         assert_eq!(err.message, "empty value");
         assert_eq!(
             parse_u64("111111111111111111111").unwrap_err().message,
@@ -345,16 +345,16 @@ mod tests {
 
     #[test]
     fn error_display_names_the_field_and_no_type() {
-        let err = ValidationError::new("u64", "leading zero");
+        let err = ValidationError::new("number", "leading zero");
         assert_eq!(err.offset, None);
-        assert_eq!(err.to_string(), "u64: leading zero");
+        assert_eq!(err.to_string(), "number: leading zero");
     }
 
     #[test]
     fn scan_error_renders_the_offset() {
-        let err = ValidationError::scan(1, "event", "expected byte 34");
+        let err = ValidationError::scan(1, "event", "expected \"");
         assert_eq!(err.offset, Some(1));
-        assert_eq!(err.to_string(), "expected byte 34 at byte 1");
+        assert_eq!(err.to_string(), "expected \" at byte 1");
     }
 
     #[test]

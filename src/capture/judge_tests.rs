@@ -1042,16 +1042,16 @@ fn conversions_need_an_identified_guest() {
         assert_eq!(no.code, "guest-unknown");
         assert!(no.reason.contains("Hyper-V"), "{no:?}");
         let no = cannot(judged(tech, "two signs", absent));
-        assert_eq!(no.code, LIFETIMES_RUNTIME_TECHNOLOGY_NOT_BOUND);
+        assert_eq!(no.code, GUEST_SIGNS_CONFLICT);
         for present in ["absent", "present"] {
             let no = cannot(judged(tech, "", [present, "unknown", "two signs"]));
-            assert_eq!(no.code, LIFETIMES_PEER_TOPOLOGY_NOT_BOUND);
+            assert_eq!(no.code, GUEST_SIGNS_CONFLICT);
             assert_eq!(no.fix, "two signs");
         }
     }
     for tech in ["none", "unknown"] {
         let no = cannot(judged(tech, "", absent));
-        assert_eq!(no.code, LIFETIMES_RUNTIME_TECHNOLOGY_NOT_BOUND);
+        assert_eq!(no.code, GUEST_NOT_SUPPORTED);
         assert!(
             no.reason
                 .starts_with("needs an identified AMD SEV or Intel TDX guest")
@@ -1171,7 +1171,7 @@ fn one_source_that_cannot_run_refuses_its_request() {
     let all = ["attempt-trace", "mapping-lifecycle", "copy-actual"];
     assert_eq!(request(&kernel, &all, &fine).expect("runs"), all);
     let no = request(&kernel, &["census", "object-lifetimes"], &fine).expect_err("ordinary");
-    assert_eq!(no.code, LIFETIMES_RUNTIME_TECHNOLOGY_NOT_BOUND);
+    assert_eq!(no.code, GUEST_NOT_SUPPORTED);
     kernel.remove(&format!("{SITE}/id"));
     let no = request(&kernel, &all, &fine).expect_err("no id");
     assert!(no.reason.contains("id absent"), "{no:?}");

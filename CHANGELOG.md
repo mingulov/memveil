@@ -67,6 +67,12 @@ Command line:
 - One parser (`src/cli/options.rs`) reads the options of all verbs from a table for each
   verb; the help lists them from the same table. Eight parsers went. `tests/options.rs`
   tries the same mistakes on every verb.
+- One module prints every message (`src/say.rs`). The filter that cut paths out of
+  messages is gone.
+- What the kernel refuses is data with its error number (`src/bpf/refusal.rs`), not a text
+  that other code took apart again. One type attaches the programs of all sources
+  (`src/bpf/link.rs`).
+- A test searches the sources for texts that show a value in the form of the source.
 
 Recording:
 

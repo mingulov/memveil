@@ -7,14 +7,13 @@ use crate::cli::activity::run_activity;
 use crate::cli::doctor::run_doctor;
 use crate::cli::options::VERBS;
 use crate::cli::record::run_record;
-use crate::cli::report::{
-    EXIT_INTERNAL, EXIT_INVALID, EXIT_OK, run_report, write_stderr, write_stderr_trusted,
-};
+use crate::cli::report::{EXIT_INTERNAL, EXIT_INVALID, EXIT_OK, run_report};
 use crate::cli::shared::run_shared;
 use crate::cli::top::run_top;
 use crate::platform::runtime::embedded_manifest;
 use crate::platform::signal::{block_stop_signals, ignore_write_signals};
 use crate::platform::stdout::write_stdout;
+use crate::say::{note, print};
 use std::ffi::OsString;
 use std::process::ExitCode;
 
@@ -48,7 +47,7 @@ fn top_usage() -> String {
 
 /// Report a top-level stdout failure; exit 1.
 fn stdout_failed() -> ! {
-    let _ = write_stderr("memveil: cannot write stdout\n");
+    note("", "cannot write stdout");
     std::process::exit(EXIT_INTERNAL as i32)
 }
 
@@ -79,35 +78,31 @@ enum Dispatch {
 ///
 /// Linux passes arbitrary bytes, and `std::env::args()` panics on
 /// undecodable words. An undecodable verb is an unknown command.
-/// `version` ignores trailing words. `help` routes a second word naming
-/// a verb to that verb's usage and otherwise prints the top-level text,
-/// ignoring the rest. Each verb reads its own words.
+/// `version` ignores the words after it, `help` those after the name of a
+/// command. Each verb reads its own words.
 fn dispatch(raw: &[OsString]) -> Dispatch {
     let verb_os = match raw.first() {
         None => return Dispatch::InvalidUsage,
         Some(word) => word,
     };
-    let unknown = || Dispatch::UnknownCommand {
-        name: verb_os.to_string_lossy().into_owned(),
+    let unknown = |word: &OsString| Dispatch::UnknownCommand {
+        name: word.to_string_lossy().into_owned(),
     };
     let Some(verb) = verb_os.to_str() else {
-        return unknown();
+        return unknown(verb_os);
     };
     let known = |word: &str| VERBS.iter().map(|v| v.name).find(|name| *name == word);
-    if verb == "help" || verb == "--help" || verb == "-h" {
-        // `help <verb>` routes to the verb's own usage; anything else
-        // (bare help, unknown words, undecodable bytes) keeps the
-        // top-level text.
-        let second = raw.get(1).and_then(|word| word.to_str());
-        if let Some(verb) = second.and_then(known) {
-            return Dispatch::VerbHelp { verb };
-        }
-        return Dispatch::Help;
+    if matches!(verb, "help" | "--help" | "-h") {
+        let Some(of) = raw.get(1) else {
+            return Dispatch::Help;
+        };
+        return match of.to_str().map(|word| (word, known(word))) {
+            Some((_, Some(verb))) => Dispatch::VerbHelp { verb },
+            Some(("help" | "--help" | "-h" | "version", None)) => Dispatch::Help,
+            _ => unknown(of),
+        };
     }
-    // `version` ignores trailing arguments and always prints the
-    // engine version: extra words after `memveil --version` are
-    // accepted, not an error.
-    if verb == "version" || verb == "--version" {
+    if matches!(verb, "version" | "--version" | "-V") {
         return Dispatch::Version;
     }
     // Hidden packager probe: trailing words are ignored like
@@ -115,28 +110,24 @@ fn dispatch(raw: &[OsString]) -> Dispatch {
     if verb == "--embedded-manifest" {
         return Dispatch::EmbeddedManifest;
     }
-    known(verb).map_or_else(unknown, |verb| Dispatch::Run { verb })
+    known(verb).map_or_else(|| unknown(verb_os), |verb| Dispatch::Run { verb })
 }
 
 /// The whole program: one verb per run.
 pub fn main() -> ExitCode {
     if !ignore_write_signals() {
-        let _ = write_stderr("memveil: cannot ignore SIGPIPE and SIGXFSZ\n");
+        note("", "cannot ignore SIGPIPE and SIGXFSZ");
         return ExitCode::from(EXIT_INTERNAL as u8);
     }
     let raw: Vec<OsString> = std::env::args_os().skip(1).collect();
     match dispatch(&raw) {
         Dispatch::InvalidUsage => {
-            // Fixed compile-time text: the trusted writer keeps its
-            // slashes, so no-args/bogus stderr equals --help stdout.
-            let _ = write_stderr_trusted(&top_usage());
+            print(&top_usage());
             ExitCode::from(EXIT_INVALID as u8)
         }
         Dispatch::UnknownCommand { name } => {
-            let name = crate::render::escape_text(&name);
-            // The name can be a path of the user: not the trusted writer.
-            let _ = write_stderr(&format!("memveil: unknown command: {name}\n"));
-            let _ = write_stderr_trusted(&top_usage());
+            note("", &format!("unknown command: {name}"));
+            print(&top_usage());
             ExitCode::from(EXIT_INVALID as u8)
         }
         Dispatch::Help => match write_stdout(&top_usage()) {
@@ -175,7 +166,7 @@ pub fn main() -> ExitCode {
 fn run_verb(verb: &str, args: &[OsString]) -> i64 {
     // The two that can record take the stop signals from a queue.
     if matches!(verb, "record" | "top") && !block_stop_signals() {
-        let _ = write_stderr(&format!("memveil {verb}: cannot block signals\n"));
+        note(verb, "cannot block signals");
         return EXIT_REFUSAL;
     }
     match verb {
@@ -208,19 +199,6 @@ mod tests {
         matches!(dispatch(raw), Dispatch::UnknownCommand { .. })
     }
 
-    #[test]
-    fn top_usage_survives_trusted_writer_byte_exact() {
-        // The InvalidUsage arm routes usage through the trusted
-        // writer, which must preserve it byte for byte, so no-args
-        // and bogus-verb stderr equal --help stdout. The scrubbing
-        // writer would mutilate it (slashes in prose), which is why
-        // the routing matters.
-        use crate::cli::report::{neutralize_controls, scrub_paths};
-        let text = top_usage();
-        assert_eq!(neutralize_controls(&text), text);
-        assert_ne!(scrub_paths(&text), text);
-    }
-
     fn is_help(raw: &[OsString]) -> bool {
         matches!(dispatch(raw), Dispatch::Help)
     }
@@ -250,19 +228,8 @@ mod tests {
     }
 
     #[test]
-    fn help_ignores_trailing_words_before_decoding() {
-        for verb in [b"help".as_slice(), b"--help", b"-h"] {
-            assert!(is_help(&os(&[verb])));
-            assert!(is_help(&os(&[verb, b"extra"])));
-            assert!(is_help(&os(&[verb, b"\xff"])));
-        }
-    }
-
-    #[test]
     fn help_verb_routes_to_verb_help() {
-        // `help <verb>` prints that verb's usage; unknown and
-        // undecodable second words keep the top-level text, and
-        // extra words past the verb are ignored.
+        // Words past the verb are ignored, a word that is no verb is named.
         for verb in ["record", "report", "activity", "top", "doctor"] {
             for flag in [b"help".as_slice(), b"--help", b"-h"] {
                 match dispatch(&os(&[flag, verb.as_bytes()])) {
@@ -276,9 +243,10 @@ mod tests {
             }
         }
         for flag in [b"help".as_slice(), b"--help", b"-h"] {
-            assert!(is_help(&os(&[flag, b"bogus"])));
+            assert!(is_help(&os(&[flag])));
             assert!(is_help(&os(&[flag, b"version"])));
-            assert!(is_help(&os(&[flag, b"\xff"])));
+            assert!(is_unknown(&os(&[flag, b"bogus"])));
+            assert!(is_unknown(&os(&[flag, b"\xff"])));
         }
     }
 
@@ -287,7 +255,7 @@ mod tests {
         // Words after `version`
         // are accepted, never decoded, so even non-UTF-8 bytes
         // print the engine version instead of panicking.
-        for verb in [b"version".as_slice(), b"--version"] {
+        for verb in [b"version".as_slice(), b"--version", b"-V"] {
             assert!(is_version(&os(&[verb])));
             assert!(is_version(&os(&[verb, b"extra", b"--bogus"])));
             assert!(is_version(&os(&[verb, b"\xff"])));

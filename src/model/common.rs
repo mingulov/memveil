@@ -141,14 +141,10 @@ impl MaybeI64 {
 }
 
 /// Parse a canonical-u64 JSON string or null token.
-pub fn parse_maybe_u64(text: Option<&str>) -> Result<MaybeU64, ValidationError> {
-    match text {
-        None => Ok(MaybeU64::absent()),
-        Some(s) => match parse_u64(s) {
-            Ok(v) => Ok(MaybeU64::of(v)),
-            Err(inner) => Err(ValidationError::wrap("u64", &inner)),
-        },
-    }
+pub fn parse_maybe_u64(text: Option<&str>, what: &str) -> Result<MaybeU64, ValidationError> {
+    text.map_or(Ok(MaybeU64::absent()), |text| {
+        parse_u64_field(text, what).map(MaybeU64::of)
+    })
 }
 
 /// Parse a required canonical-u64 JSON string token, relabeled under `what`.
@@ -172,14 +168,14 @@ mod tests {
 
     #[test]
     fn maybe_u64_follows_canonical_u64() {
-        let out = parse_maybe_u64(None).unwrap();
+        let out = parse_maybe_u64(None, "n").unwrap();
         assert!(!out.has);
-        let out = parse_maybe_u64(Some("42")).unwrap();
+        let out = parse_maybe_u64(Some("42"), "n").unwrap();
         assert!(out.has);
         assert_eq!(out.value, 42);
-        let err = parse_maybe_u64(Some("01")).unwrap_err();
-        assert_eq!(err.what, "u64");
-        assert_eq!(err.message, "u64: leading zero");
+        let err = parse_maybe_u64(Some("01"), "n").unwrap_err();
+        assert_eq!(err.what, "n");
+        assert_eq!(err.message, "number: leading zero");
     }
 
     #[test]
@@ -187,6 +183,6 @@ mod tests {
         assert_eq!(parse_u64_field("42", "seq"), Ok(42));
         let err = parse_u64_field("01", "seq").unwrap_err();
         assert_eq!(err.what, "seq");
-        assert_eq!(err.message, "u64: leading zero");
+        assert_eq!(err.message, "number: leading zero");
     }
 }

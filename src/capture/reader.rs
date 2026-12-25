@@ -34,6 +34,7 @@ use crate::model::session::{END_CUT_OFF, END_IN_PROGRESS, Session, parse_session
 use crate::model::validate::checked_add;
 use crate::platform::capturefiles::{RecoveryFiles, file_stat};
 use crate::platform::hash::{Sha256, sha256_hex};
+use crate::say::Refusal;
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;
@@ -61,19 +62,22 @@ pub struct ReadError {
     pub code: u32,
     /// 1-based event line, or 0 for session/stream-level failures.
     pub line_no: usize,
-    /// Human detail; matched only by [`read_remedy`] over the
-    /// fixed open-failure causes below.
+    /// Human detail.
     pub message: String,
+}
+
+impl From<ReadError> for Refusal {
+    fn from(error: ReadError) -> Self {
+        let fix = read_remedy(&error.message).unwrap_or_default();
+        Self::new(error.message, "", fix)
+    }
 }
 
 /// Remedy line for a capture-open failure cause, when one applies.
 ///
-/// Matches the fixed open-failure causes exactly (plus the
-/// member-ownership, member-symlink, and member-unreadable
-/// spellings by suffix): those strings carry no caller bytes,
-/// so the CLI prints both lines unscrubbed. Mid-stream and
-/// parse failures may echo capture bytes and stay single-line.
-pub fn read_remedy(cause: &str) -> Option<&'static str> {
+/// Matches the causes of a failed open; what is wrong in the middle of a
+/// recording has no remedy.
+fn read_remedy(cause: &str) -> Option<&'static str> {
     match cause {
         "capture directory does not exist" => {
             Some("check the path spelling and retry with an existing capture directory")
@@ -1522,7 +1526,7 @@ mod tests {
         let dir = fixture("interior-corrupt");
         let mut r = read_capture(&dir, false, default_limits()).expect("open");
         let err = drain(&mut r).unwrap_err();
-        assert_eq!(err.message, "line 2: expected byte 34 at byte 1");
+        assert_eq!(err.message, "line 2: expected \" at byte 1");
         let dir = fixture("adv-bad-utf8");
         let mut r = read_capture(&dir, false, default_limits()).expect("open");
         let err = drain(&mut r).unwrap_err();

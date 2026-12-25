@@ -21,13 +21,12 @@ use crate::bpf::{SessionError, resolve_copy_offsets, verify_lifecycle_dirs};
 use crate::capture::budget::memory_needed;
 use crate::capture::direct_map::{self, SYMBOLS_MISSING, TraversalInputs, TraversalRefusal};
 use crate::capture::judge::{Evidence, judge_request, with_base};
-use crate::capture::loadcheck::{LoadResult, LoadTarget, load_check, load_code_for};
+use crate::capture::loadcheck::{LoadResult, LoadTarget, load_check};
 use crate::capture::pools::mapping_room;
-use crate::capture::run::{decision_text, parse_requested_caps, program_names};
+use crate::capture::run::{decision_text, parse_requested_caps};
 use crate::cli::options::{self, Misuse, Verb, Words, flag, misuse, text};
 use crate::cli::report::{
-    CliError, EXIT_INTERNAL, EXIT_INVALID, EXIT_OK, EXIT_REFUSAL, invalid_capability_message,
-    sanitize_diagnostic, write_stderr,
+    CliError, EXIT_INVALID, EXIT_OK, EXIT_REFUSAL, invalid_capability_message, stdout_failed,
 };
 use crate::model::exposure::{
     CAP_ATTEMPT_TRACE, CAP_CENSUS, CAP_COPY_ACTUAL, CAP_DMA_PATHS, CAP_EXPOSURE_CONTEXT,
@@ -43,7 +42,6 @@ use crate::platform::evidence::{
     guest_source_unread, platform_cell_for_capability, stated_isolation, undefined_isolation,
     unknown_cell_remedy,
 };
-use crate::platform::hooks::{ATTEMPT, COPY, LIFECYCLE};
 use crate::platform::kernelgate::{BtfFacts, LockdownState, kernel_gate, remedy_for};
 use crate::platform::prechecks::{PreCheck, check_memcg, check_privilege, check_unprivileged_bpf};
 use crate::platform::preflight::collect_preflight;
@@ -54,6 +52,8 @@ use crate::platform::reader::{
 use crate::platform::runtime::object;
 use crate::platform::stdout::write_stdout;
 use crate::render::json::escape_json;
+use crate::render::text::escape_text;
+use crate::say::refuse;
 use std::ffi::{OsStr, OsString};
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
@@ -101,17 +101,6 @@ pub(crate) const VERB: Verb = Verb {
     ),
     words: Words::None,
 };
-
-/// Report one doctor failure on stderr; return EXIT_INVALID.
-fn doctor_failed(detail: &str) -> i64 {
-    match write_stderr(&format!(
-        "memveil doctor: {}\n",
-        sanitize_diagnostic(detail)
-    )) {
-        Ok(()) => EXIT_INVALID,
-        Err(_) => EXIT_INTERNAL,
-    }
-}
 
 /// One judged capability: status, reason, code, evidence.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -689,17 +678,9 @@ pub fn assess_doctor(opts: &DoctorOptions) -> DoctorReport2 {
                 _ => object::COPY,
             }
             .to_vec();
-            let programs = if kind == "attempt" {
-                program_names(&ATTEMPT)
-            } else if kind == "lifecycle" {
-                program_names(&LIFECYCLE)
-            } else {
-                program_names(&COPY)
-            };
             let target = LoadTarget {
                 kind: kind.to_string(),
                 elf,
-                programs,
             };
             target_for_cap[i] = targets.len() as i64;
             targets.push(target);
@@ -739,13 +720,8 @@ pub fn assess_doctor(opts: &DoctorOptions) -> DoctorReport2 {
                 out.caps[i].status = "available".to_string();
             } else if res.state == "failed" {
                 out.caps[i].status = "unavailable".to_string();
-                if res.errno.is_empty() {
-                    out.caps[i].reason = clip_n(&res.detail, 512);
-                } else {
-                    out.caps[i].reason =
-                        clip_n(&format!("load {}: {}", res.errno, res.detail), 512);
-                }
-                out.caps[i].reason_code = load_code_for(&res.errno);
+                out.caps[i].reason = clip_n(&res.detail, 512);
+                out.caps[i].reason_code = res.code.to_string();
                 let rcode = out.caps[i].reason_code.clone();
                 out.caps[i].remedy = clip_n(&remedy_for(&rcode), 512);
                 for line in &res.lines {
@@ -1313,10 +1289,10 @@ pub fn render_doctor_text2(rep: &DoctorReport2) -> String {
     let mut out = format!("memveil doctor ({}, {} evidence)\n", rep.mode, rep.origin);
     out += &format!(
         "kernel: {} {}\n",
-        sanitize_diagnostic(&rep.kernel.release),
-        sanitize_diagnostic(&rep.kernel.arch)
+        escape_text(&rep.kernel.release),
+        escape_text(&rep.kernel.arch)
     );
-    out += &format!("guest: {}", sanitize_diagnostic(rep.guest.tech.word()));
+    out += &format!("guest: {}", escape_text(rep.guest.tech.word()));
     if rep.guest.asserted {
         out += " (user-asserted)";
     }
@@ -1330,7 +1306,7 @@ pub fn render_doctor_text2(rep: &DoctorReport2) -> String {
     {
         out += &format!(
             "note: hypervisor-stated isolation {}; not attested",
-            sanitize_diagnostic(&stated)
+            escape_text(&stated)
         );
         if !guest_source_unread(&rep.guest) {
             out += ", and not shown by this guest's kernel";
@@ -1346,25 +1322,25 @@ pub fn render_doctor_text2(rep: &DoctorReport2) -> String {
             Some(human) => {
                 out += &format!(
                     "  signal: {} ({})\n",
-                    sanitize_diagnostic(signal),
-                    sanitize_diagnostic(&human)
+                    escape_text(signal),
+                    escape_text(&human)
                 );
             }
             None => {
-                out += &format!("  signal: {}\n", sanitize_diagnostic(signal));
+                out += &format!("  signal: {}\n", escape_text(signal));
             }
         }
     }
     if !rep.guest.conflict.is_empty() {
-        out += &format!("  conflict: {}\n", sanitize_diagnostic(&rep.guest.conflict));
+        out += &format!("  conflict: {}\n", escape_text(&rep.guest.conflict));
     }
     out += "capabilities:\n";
     for cap in &rep.caps {
         out += &format!(
             "  {}: {} - {}\n",
-            sanitize_diagnostic(&cap.id),
-            sanitize_diagnostic(&doctor2_status_text(&cap.status)),
-            sanitize_diagnostic(&cap.reason)
+            escape_text(&cap.id),
+            escape_text(&doctor2_status_text(&cap.status)),
+            escape_text(&cap.reason)
         );
     }
     // One remedy block per (reason code, remedy) pair: identical
@@ -1396,31 +1372,31 @@ pub fn render_doctor_text2(rep: &DoctorReport2) -> String {
             if i != 0 {
                 names += ", ";
             }
-            names += &sanitize_diagnostic(id);
+            names += &escape_text(id);
         }
         if code.is_empty() {
-            out += &format!("    fix ({names}): {}\n", sanitize_diagnostic(remedy));
+            out += &format!("    fix ({names}): {}\n", escape_text(remedy));
         } else {
             out += &format!(
                 "    fix [{}] ({names}): {}\n",
-                sanitize_diagnostic(code),
-                sanitize_diagnostic(remedy)
+                escape_text(code),
+                escape_text(remedy)
             );
         }
     }
     for note in &rep.notes {
-        out += &format!("note: {}\n", sanitize_diagnostic(note));
+        out += &format!("note: {}\n", escape_text(note));
     }
     out += &format!("privilege: euid {}", rep.euid);
     if !rep.denied.is_empty() {
         out += ", denied:";
         for denied in &rep.denied {
-            out += &format!(" {}", sanitize_diagnostic(denied));
+            out += &format!(" {}", escape_text(denied));
         }
     }
     out += "\n";
-    out += &format!("verdict: {}\n", sanitize_diagnostic(&rep.verdict));
-    out += &format!("summary: {}\n", sanitize_diagnostic(&rep.summary));
+    out += &format!("verdict: {}\n", escape_text(&rep.verdict));
+    out += &format!("summary: {}\n", escape_text(&rep.summary));
     if let Some(next) = doctor_next_line(rep) {
         out += &next;
     }
@@ -1439,13 +1415,13 @@ pub fn render_doctor_text2(rep: &DoctorReport2) -> String {
 pub fn run_doctor_opts(opts: &DoctorOptions) -> i64 {
     let ask = parse_requested_caps(&opts.capabilities);
     if !ask.ok {
-        return doctor_failed(&invalid_capability_message(&ask.err));
+        return refuse("doctor", invalid_capability_message(&ask.err), EXIT_INVALID);
     }
     if opts.load_check && !opts.root.is_empty() {
-        return doctor_failed("--load-check needs the live host");
+        return refuse("doctor", "--load-check needs the live host", EXIT_INVALID);
     }
     if let Err(e) = open_evidence_reader(&opts.root) {
-        return doctor_failed(&format!("cannot open evidence: {e}"));
+        return refuse("doctor", format!("cannot open evidence: {e}"), EXIT_INVALID);
     }
     let drep = assess_doctor(opts);
     let ready = drep.verdict == "ready" || drep.verdict == "ready-load-unchecked";
@@ -1455,8 +1431,7 @@ pub fn run_doctor_opts(opts: &DoctorOptions) -> i64 {
         render_doctor_text2(&drep)
     };
     if write_stdout(&text).is_err() {
-        let _ = write_stderr("memveil doctor: cannot write stdout\n");
-        return EXIT_INTERNAL;
+        return stdout_failed("doctor");
     }
     if ready { EXIT_OK } else { EXIT_UNAVAILABLE }
 }
@@ -1468,11 +1443,7 @@ fn parse_doctor_args(args: &[OsString]) -> Result<DoctorOptions, Misuse> {
         "unknown option: --json" => misuse(JSON_FLAG_GONE),
         _ => e,
     })?;
-    let as_json = match found.text("--format")? {
-        None | Some("text") => false,
-        Some("json") => true,
-        Some(other) => return Err(refuse(format!("unknown format: {other}"))),
-    };
+    let as_json = found.text("--format")? == Some("json");
     let capabilities = found.text("--capability")?.unwrap_or(CAP_GROUP_IO);
     // Argv validates before the world is probed.
     let ask = parse_requested_caps(capabilities);

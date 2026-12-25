@@ -13,8 +13,8 @@ use crate::capture::dma::{
 };
 use crate::capture::kernel::AyaKernel;
 use crate::capture::lifetimes::{
-    LIFETIMES_NOT_AVAILABLE, LIFETIMES_PEER_TOPOLOGY_NOT_BOUND,
-    LIFETIMES_RUNTIME_TECHNOLOGY_NOT_BOUND, NativeLifetimes, checked_birth_offset,
+    GUEST_NOT_SUPPORTED, GUEST_SIGNS_CONFLICT, LIFETIMES_NOT_AVAILABLE, NativeLifetimes,
+    checked_birth_offset,
 };
 use crate::model::exposure::{
     CAP_ATTEMPT_TRACE, CAP_BOUNCE_CALLERS, CAP_CENSUS, CAP_COPY_ACTUAL, CAP_DMA_PATHS,
@@ -46,6 +46,7 @@ use crate::platform::live_types::{
 use crate::platform::reader::{E_ABSENT, E_DENIED, EvidenceReader, bytes_to_text, read_evidence};
 use crate::platform::trace_offsets::{MAX_FORMAT_BYTES, OffsetProbe, probe_trace_offsets};
 use crate::platform::tracefs::{probe_tracefs, tracefs_translate};
+use crate::say::Refusal;
 use std::cell::OnceCell;
 
 /// What the judge reads. The caller reads the guest and the clock once for
@@ -158,29 +159,10 @@ impl Ready {
     }
 }
 
-/// Why a source does not record.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct Refusal {
-    /// True when the evidence could not be read, else this kernel cannot.
-    pub unknown: bool,
-    pub reason: String,
-    pub code: String,
-    /// What to do; empty when nothing helps.
-    pub fix: String,
-    /// The request that works here; empty when there is none.
-    pub works: String,
-}
-
-impl Refusal {
-    fn new(unknown: bool, reason: String, code: &str, fix: String) -> Self {
-        let code = code.to_string();
-        Self {
-            unknown,
-            reason,
-            code,
-            fix,
-            works: String::new(),
-        }
+fn no(unknown: bool, reason: String, code: &str, fix: impl Into<String>) -> Refusal {
+    Refusal {
+        unknown,
+        ..Refusal::new(reason, code, fix)
     }
 }
 
@@ -321,13 +303,9 @@ fn check_cells(caps: &[String], env: &EnvironmentEvidence) -> Result<(), Refusal
         if caps.iter().any(|asked| asked == cap)
             && platform_cell_for_capability(cap, guest, hyperv).is_none()
         {
-            return Err(Refusal {
-                unknown: false,
-                reason: unknown_cell_reason(cap, guest, hyperv),
-                code: "guest-unknown".to_string(),
-                fix: unknown_cell_remedy(guest, hyperv),
-                works: String::new(),
-            });
+            let reason = unknown_cell_reason(cap, guest, hyperv);
+            let fix = unknown_cell_remedy(guest, hyperv);
+            return Err(Refusal::new(reason, "guest-unknown", fix));
         }
     }
     Ok(())
@@ -351,16 +329,11 @@ fn judge_sources(
             "this kernel runs on {}, the probes read x86_64 only",
             kernel.arch
         );
-        return Err(Refusal::new(false, reason, "", String::new()));
+        return Err(no(false, reason, "", ""));
     }
     let gate = kernel_gate(evidence.reader, &kernel.release, caps);
     if !gate.ok {
-        return Err(Refusal::new(
-            gate.unknown,
-            gate.reason,
-            &gate.code,
-            gate.remedy,
-        ));
+        return Err(no(gate.unknown, gate.reason, &gate.code, gate.remedy));
     }
     let ready = sources
         .iter()
@@ -383,7 +356,7 @@ fn judge_source(source: &Source, evidence: &Evidence) -> Result<Ready, Refusal> 
         };
         let fix = Some(remedy_for(&no.code)).filter(|fix| !fix.is_empty());
         let fix = fix.unwrap_or_else(|| remedy_for(code));
-        Refusal::new(no.unknown, no.reason, code, fix)
+        self::no(no.unknown, no.reason, code, fix)
     })?;
     if source.capability == CAP_OBJECT_LIFETIMES
         && let Some(refusal) = check_guest(evidence.env)
@@ -798,31 +771,21 @@ fn check_guest(env: &EnvironmentEvidence) -> Option<Refusal> {
     );
     if !known || !guest.conflict.is_empty() {
         let found = guest.tech.word();
-        let reason = if known {
-            format!("the signs of the {found} guest contradict each other")
+        let fix = unknown_guest_fix(guest, hyperv);
+        return Some(if known {
+            let reason = format!("the signs of the {found} guest contradict each other");
+            Refusal::new(reason, GUEST_SIGNS_CONFLICT, fix)
         } else {
-            format!("needs an identified AMD SEV or Intel TDX guest (found: {found})")
-        };
-        return Some(Refusal {
-            unknown: false,
-            reason,
-            code: LIFETIMES_RUNTIME_TECHNOLOGY_NOT_BOUND.to_string(),
-            fix: if known || found == "unknown" {
-                unknown_guest_fix(guest, hyperv)
-            } else {
-                "run inside an AMD SEV or Intel TDX guest".to_string()
-            },
-            works: String::new(),
+            let reason = format!("needs an identified AMD SEV or Intel TDX guest (found: {found})");
+            let inside = "run inside an AMD SEV or Intel TDX guest".to_string();
+            let fix = if found == "unknown" { fix } else { inside };
+            Refusal::new(reason, GUEST_NOT_SUPPORTED, fix)
         });
     }
     if !hyperv.conflict.is_empty() {
-        return Some(Refusal {
-            unknown: false,
-            reason: "the signs of Hyper-V contradict each other".to_string(),
-            code: LIFETIMES_PEER_TOPOLOGY_NOT_BOUND.to_string(),
-            fix: hyperv.conflict.clone(),
-            works: String::new(),
-        });
+        let reason = "the signs of Hyper-V contradict each other";
+        let fix = hyperv.conflict.as_str();
+        return Some(Refusal::new(reason, GUEST_SIGNS_CONFLICT, fix));
     }
     // The recording names the platform, and without a name nothing runs.
     if platform_cell_for_capability(CAP_OBJECT_LIFETIMES, guest, hyperv).is_none() {
@@ -834,13 +797,12 @@ fn check_guest(env: &EnvironmentEvidence) -> Option<Refusal> {
                 "allow root to read /sys/bus/vmbus",
             )
         };
-        return Some(Refusal {
-            unknown: true,
-            reason: reason.to_string(),
-            code: "guest-unknown".to_string(),
-            fix: fix.to_string(),
-            works: String::new(),
-        });
+        return Some(no(
+            true,
+            reason.to_string(),
+            "guest-unknown",
+            fix.to_string(),
+        ));
     }
     None
 }
@@ -848,7 +810,7 @@ fn check_guest(env: &EnvironmentEvidence) -> Option<Refusal> {
 /// A shifted clock would give wrong event times.
 fn check_clock(clock: &TimensOut) -> Option<Refusal> {
     let (reason, fix) = timens_problem(clock)?;
-    Some(Refusal::new(!clock.ok, reason, "", fix.to_string()))
+    Some(no(!clock.ok, reason, "", fix.to_string()))
 }
 
 #[cfg(test)]

@@ -290,3 +290,18 @@ fn no_refusal_names_a_release_or_a_removed_command() {
     }
     assert!(bad.is_empty(), "{}", bad.join("\n"));
 }
+
+#[test]
+fn no_text_shows_a_value_in_the_form_of_the_source() {
+    let mut files = Vec::new();
+    sources(
+        Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src")),
+        &mut files,
+    );
+    for path in files {
+        let source = std::fs::read_to_string(&path).expect("source text");
+        for text in literals(&source) {
+            assert!(!text.contains(":?}"), "{}: {text}", path.display());
+        }
+    }
+}

@@ -8,100 +8,51 @@
 //! leading zeros, no zero, overflow refused. Results are integer
 //! nanoseconds.
 
+use super::report::CliError;
+use crate::model::validate::parse_u64;
+
 const NS_PER_S: u64 = 1_000_000_000;
 const NS_PER_M: u64 = 60_000_000_000;
 const NS_PER_H: u64 = 3_600_000_000_000;
 
-/// One duration parse failure.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DurationError {
-    /// Failure detail, including the rejected text.
-    pub message: String,
+/// Parse DURATION to nanoseconds.
+pub fn parse_duration_ns(text: &str) -> Result<u64, CliError> {
+    seconds(text, "10, 10s, 2m or 1h")
 }
 
-impl std::fmt::Display for DurationError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.message)
-    }
-}
-
-impl std::error::Error for DurationError {}
-
-/// Parse DURATION to nanoseconds with refused overflow.
-pub fn parse_duration_ns(text: &str) -> Result<u64, DurationError> {
-    let raw = text.as_bytes();
-    let n = raw.len();
-    if n == 0 || n > 21 {
-        return Err(DurationError {
-            message: format!("bad duration: {text}"),
-        });
-    }
-    let mut mult = NS_PER_S;
-    let mut digits = n;
-    let last = raw[n - 1];
-    if last == b's' || last == b'm' || last == b'h' {
-        digits = n - 1;
-        if last == b'm' {
-            mult = NS_PER_M;
-        } else if last == b'h' {
-            mult = NS_PER_H;
-        }
-    }
-    if digits == 0 || digits > 20 {
-        return Err(DurationError {
-            message: format!("bad duration: {text}"),
-        });
-    }
-    if raw[0] < b'1' || raw[0] > b'9' {
-        return Err(DurationError {
-            message: format!("bad duration: {text}"),
-        });
-    }
-    let mut v: u64 = 0;
-    for &b in &raw[..digits] {
-        if !b.is_ascii_digit() {
-            return Err(DurationError {
-                message: format!("bad duration: {text}"),
-            });
-        }
-        let d = u64::from(b - b'0');
-        if v > (u64::MAX - d) / 10 {
-            return Err(DurationError {
-                message: format!("bad duration: {text}"),
-            });
-        }
-        v = v * 10 + d;
-    }
-    if v > u64::MAX / mult {
-        return Err(DurationError {
-            message: "duration overflows nanoseconds".to_string(),
-        });
-    }
-    Ok(v * mult)
-}
-
-/// Replay-specific precision: whole milliseconds or the existing duration grammar.
-pub(crate) fn parse_duration_ns_with_millis(text: &str) -> Result<u64, DurationError> {
-    let Some(ms) = text.strip_suffix("ms") else {
-        return parse_duration_ns(text);
+fn seconds(text: &str, examples: &str) -> Result<u64, CliError> {
+    let (count, unit) = match text.as_bytes().last() {
+        Some(b's') => (&text[..text.len() - 1], NS_PER_S),
+        Some(b'm') => (&text[..text.len() - 1], NS_PER_M),
+        Some(b'h') => (&text[..text.len() - 1], NS_PER_H),
+        _ => (text, NS_PER_S),
     };
-    let value = crate::model::validate::parse_u64(ms)
-        .ok()
-        .filter(|&value| value != 0)
-        .ok_or_else(|| DurationError {
-            message: format!("bad duration: {text}"),
-        })?;
-    value.checked_mul(1_000_000).ok_or_else(|| DurationError {
-        message: "duration overflows nanoseconds".to_string(),
-    })
+    scaled(text, count, unit, examples)
+}
+
+/// The same, and whole milliseconds.
+pub(crate) fn parse_duration_ns_with_millis(text: &str) -> Result<u64, CliError> {
+    let examples = "500ms, 10, 10s, 2m or 1h";
+    match text.strip_suffix("ms") {
+        Some(count) => scaled(text, count, 1_000_000, examples),
+        None => seconds(text, examples),
+    }
 }
 
 /// Parse DURATION to whole seconds.
-///
-/// The grammar only yields whole-second multiples, so the division is
-/// exact; second counts that fit in nanoseconds always fit in `u64`.
-pub fn parse_duration_s(text: &str) -> Result<u64, DurationError> {
+pub fn parse_duration_s(text: &str) -> Result<u64, CliError> {
     Ok(parse_duration_ns(text)? / NS_PER_S)
+}
+
+fn scaled(text: &str, count: &str, unit: u64, examples: &str) -> Result<u64, CliError> {
+    let count = parse_u64(count).ok().filter(|count| *count != 0);
+    let Some(count) = count else {
+        let message = format!("{text} is no duration; write {examples}");
+        return Err(CliError { message });
+    };
+    count.checked_mul(unit).ok_or_else(|| CliError {
+        message: format!("{text} is too long"),
+    })
 }
 
 #[cfg(test)]
@@ -132,7 +83,10 @@ mod tests {
     fn rejects_empty_zero_and_leading_zeros() {
         for bad in ["", "0", "00", "01", "0s"] {
             let err = parse_duration_ns(bad).expect_err("must reject");
-            assert_eq!(err.message, format!("bad duration: {bad}"));
+            assert_eq!(
+                err.message,
+                format!("{bad} is no duration; write 10, 10s, 2m or 1h")
+            );
         }
     }
 
@@ -152,25 +106,30 @@ mod tests {
             "99999999999999999999999",
         ] {
             let err = parse_duration_ns(bad).expect_err("must reject");
-            assert_eq!(err.message, format!("bad duration: {bad}"));
+            assert_eq!(
+                err.message,
+                format!("{bad} is no duration; write 10, 10s, 2m or 1h")
+            );
         }
     }
 
     #[test]
     fn rejects_digit_overflow() {
-        // Twenty digits that exceed u64 stay a bad duration.
         let err = parse_duration_ns("18446744073709551616").expect_err("2^64 rejects");
-        assert_eq!(err.message, "bad duration: 18446744073709551616");
+        assert_eq!(
+            err.message,
+            "18446744073709551616 is no duration; write 10, 10s, 2m or 1h"
+        );
     }
 
     #[test]
     fn rejects_nanosecond_overflow() {
         // u64max seconds cannot fit in nanoseconds.
         let err = parse_duration_ns("18446744073709551615").expect_err("u64max rejects");
-        assert_eq!(err.message, "duration overflows nanoseconds");
+        assert_eq!(err.message, "18446744073709551615 is too long");
         // One second past the largest representable second count.
         let err = parse_duration_ns("18446744074s").expect_err("overflow rejects");
-        assert_eq!(err.message, "duration overflows nanoseconds");
+        assert_eq!(err.message, "18446744074s is too long");
     }
 
     #[test]
@@ -188,7 +147,7 @@ mod tests {
         assert_eq!(parse_duration_s("10s").expect("seconds parse"), 10);
         assert_eq!(parse_duration_s("2m").expect("minutes parse"), 120);
         assert_eq!(parse_duration_s("1h").expect("hours parse"), 3600);
-        for bad in ["", "0", "10x", "bad duration: nope"] {
+        for bad in ["", "0", "10x", "10ms", "m"] {
             assert!(parse_duration_s(bad).is_err(), "{bad:?} must reject");
         }
         // The largest representable second count survives the round

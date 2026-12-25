@@ -157,9 +157,7 @@ CODE_PATTERNS = (
     r'-[a-z]+(?:-[a-z]+)*|no-bpf-[a-z]+|memcg-headroom'
     r'|verifier-rejected)"',
     r'(?:refusal_code|reason_code|code)\s*[:=]\s*"([a-z_-]+)"',
-    r'const [A-Z_]+(?:NOT_BOUND|NOT_USABLE|FAILED|REFUSED): '
-    r'&str =\s*"([a-z]+(?:_[a-z]+)+)"',
-    r'const [A-Z_]+NOT_AVAILABLE: &str =\s*"([a-z-]+)"',
+    r'const (?:[A-Z_]+NOT_AVAILABLE|GUEST_[A-Z_]+): &str =\s*"([a-z-]+)"',
     # The reason may hold commas and semicolons inside its strings.
     r'\b(?:refuse_scan_code|live_refuse_code)\('
     r'(?:"(?:[^"\\]|\\.)*"|[^";])*?,\s*"([a-z_-]+)",?\s*\)',

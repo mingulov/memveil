@@ -445,8 +445,8 @@ were counted, not traced, and 7.3 was not traced.
 
 Captures are created mode 0600 (session, events) inside a mode
 0700 directory. A capture recorded under `sudo` is handed
-back to the invoking user automatically (failures warn
-once with `cannot restore capture ownership` and the
+back to the invoking user automatically (when that fails,
+`cannot give the recording to the user` is printed and the
 capture stands); a root run outside `sudo` stays
 root-owned and still needs a manual handoff before
 unprivileged replay. Full privilege
@@ -487,8 +487,9 @@ details live in `permissions.md`; surprises go to
   how the recording stopped, and removes its hooks last. A stop that takes more
   than 5 s is recorded as partial (see
   [measurement windows](measurement-windows.md)). The exit is still 0, and
-  `--strict` returns 4 unless the verdict is complete. A failed write to stdout
-  exits 1; a blocked pipe can wait without a time limit.
+  `--strict` returns 4 unless the verdict is complete. When only the lines on
+  stdout are lost, the exit stays that of the recording; a blocked pipe can wait
+  without a time limit.
 
 A finalized capture does not by itself provide complete terminal evidence.
 
