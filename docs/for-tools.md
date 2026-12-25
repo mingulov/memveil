@@ -199,8 +199,8 @@ what a command did that did not end. In the recording that is `end-not-recorded`
 
 [LISA](https://github.com/microsoft/lisa) is the example here. MemVeil needs no adapter: it is
 one static file of about 7 MB, no package, no new start of the machine, and `sudo`. A run takes
-as long as the command, the time of `--after`, and two looks at the page tables, 0.9 seconds
-each in a guest with 4 GiB.
+as long as the command, at most the time of `--after`, and two looks at the page tables, 0.9 seconds
+each in a guest with 4 GiB. `facts.command.values.recorded_after_ns` has the time after the command.
 
 stdout has the screen, or the line of JSON. stderr has what each limit found, and **its last
 line is the reason for the exit code**:

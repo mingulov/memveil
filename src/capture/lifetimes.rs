@@ -55,7 +55,7 @@ pub const CONTROL_LEN: usize = 48;
 /// Expected live geometry: (name, type, key, value, max entries).
 pub const EXPECTED_LT_MAPS: [(&str, u32, u32, u32, u32); 12] = [
     ("mv_lt_control", BPF_MAP_TYPE_ARRAY, 4, 48, 1),
-    ("mv_lt_counts", BPF_MAP_TYPE_ARRAY, 4, 8, 15),
+    ("mv_lt_counts", BPF_MAP_TYPE_ARRAY, 4, 8, 17),
     ("mv_lt_sequence", BPF_MAP_TYPE_PERCPU_ARRAY, 4, 8, 1),
     ("mv_lt_tasks", BPF_MAP_TYPE_HASH, 32, 16, 4096),
     ("mv_lt_ops", BPF_MAP_TYPE_HASH, 32, 48, 4096),
@@ -74,7 +74,7 @@ pub const EXPECTED_LT_MAPS: [(&str, u32, u32, u32, u32); 12] = [
 /// unresolvable, never silently merged.
 pub const LIFETIMES_MAX_RETAINED: usize = 65536;
 /// Native counter count.
-pub const LIFETIMES_NATIVE_COUNTERS: usize = 15;
+pub const LIFETIMES_NATIVE_COUNTERS: usize = 17;
 /// Counter index: unmatched exits.
 pub const LT_CNT_UNMATCHED: usize = 3;
 /// Counter index: emitted records.
@@ -95,6 +95,12 @@ pub const LT_CNT_NESTING_EXHAUSTION: usize = 10;
 pub const LT_CNT_OVERFLOW: usize = 11;
 /// Counter index: currently retained operations.
 pub const LT_CNT_ACTIVE: usize = 12;
+/// Counter index: records of calls that failed or fit no range.
+pub const LT_CNT_QUARANTINED: usize = 14;
+/// Counter index: pages of `LT_CNT_SHARED_PAGES` that came back.
+pub const LT_CNT_RETURNED_PAGES: usize = 15;
+/// Counter index: pages of ranges that were shared since the start.
+pub const LT_CNT_SHARED_PAGES: usize = 16;
 /// Sticky overflow bit: a range-row update took the
 /// generation-overlap fallback. Bits
 /// 0-14 keep their counter-wrap meaning; the existing
@@ -203,8 +209,50 @@ impl std::fmt::Debug for LifetimesPoll {
 pub struct LifetimesCounters {
     /// False when the counters are unreadable.
     pub ok: bool,
-    /// Fifteen native counters in `LT_CNT_*` order.
+    /// The native counters in `LT_CNT_*` order.
     pub values: Vec<u64>,
+}
+
+/// Whether what was shared since the start came back, by the counters alone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum NewMemory {
+    Back,
+    Open,
+    /// A call failed, a record was lost or a counter was not read: for good.
+    Unknown,
+}
+
+impl LifetimesCounters {
+    /// Something that would leave the two sums without a call.
+    fn lost(&self) -> bool {
+        [
+            LT_CNT_RING_DROPS,
+            LT_CNT_OP_EXHAUSTION,
+            LT_CNT_RANGE_EXHAUSTION,
+            LT_CNT_TOKEN_EXHAUSTION,
+            LT_CNT_IDENTITY_FAILURE,
+            LT_CNT_NESTING_EXHAUSTION,
+            LT_CNT_OVERFLOW,
+        ]
+        .iter()
+        .any(|index| self.values[*index] != 0)
+    }
+
+    pub(crate) fn new_memory(&self) -> NewMemory {
+        if !self.ok || self.values.len() != LIFETIMES_NATIVE_COUNTERS {
+            return NewMemory::Unknown;
+        }
+        let of = |index: usize| self.values[index];
+        if self.lost() || of(LT_CNT_UNMATCHED) | of(LT_CNT_QUARANTINED) != 0 {
+            return NewMemory::Unknown;
+        }
+        let shared = of(LT_CNT_SHARED_PAGES);
+        if of(LT_CNT_ACTIVE) == 0 && shared > 0 && shared == of(LT_CNT_RETURNED_PAGES) {
+            NewMemory::Back
+        } else {
+            NewMemory::Open
+        }
+    }
 }
 
 /// Owned lifetimes tracing transport contract.
@@ -1173,14 +1221,7 @@ impl LifetimesCapture {
             self.lose();
             return;
         }
-        let loss = counters.values[LT_CNT_RING_DROPS]
-            | counters.values[LT_CNT_OP_EXHAUSTION]
-            | counters.values[LT_CNT_RANGE_EXHAUSTION]
-            | counters.values[LT_CNT_TOKEN_EXHAUSTION]
-            | counters.values[LT_CNT_IDENTITY_FAILURE]
-            | counters.values[LT_CNT_NESTING_EXHAUSTION]
-            | counters.values[LT_CNT_OVERFLOW];
-        if loss != 0 {
+        if counters.lost() {
             self.lose();
         }
         // An exit without an entry leaves a gap, and nothing was lost.
@@ -1380,7 +1421,7 @@ mod tests {
             }
         }
         assert_eq!(EXPECTED_LT_MAPS.len(), 12);
-        assert_eq!(nonpercpu, 11321644);
+        assert_eq!(nonpercpu, 11321668);
         assert_eq!(percpu_per_cpu, 4664);
         let guard = crate::capture::budget::BudgetLoader::Lifetimes;
         assert_eq!(guard.declared_nonpercpu(), nonpercpu);
@@ -1421,10 +1462,49 @@ mod tests {
             (LT_CNT_OVERFLOW, "MV_LT_OVERFLOW"),
             (LT_CNT_ACTIVE, "MV_LT_ACTIVE"),
             (13, "MV_LT_NEXT_TOKEN"),
-            (14, "MV_LT_QUARANTINED"),
+            (LT_CNT_QUARANTINED, "MV_LT_QUARANTINED"),
+            (LT_CNT_RETURNED_PAGES, "MV_LT_RETURNED_PAGES"),
+            (LT_CNT_SHARED_PAGES, "MV_LT_SHARED_PAGES"),
         ] {
             let pin = format!("{token}: u32 = {index}");
             assert!(probe.contains(&pin), "probe pins {pin}");
+        }
+    }
+
+    #[test]
+    fn all_is_back_only_without_a_doubt() {
+        let with = |set: &[(usize, u64)]| {
+            let mut values = vec![0; LIFETIMES_NATIVE_COUNTERS];
+            for (index, value) in set {
+                values[*index] = *value;
+            }
+            LifetimesCounters { ok: true, values }.new_memory()
+        };
+        let (shared, back) = (LT_CNT_SHARED_PAGES, LT_CNT_RETURNED_PAGES);
+        assert_eq!(with(&[(shared, 8), (back, 8)]), NewMemory::Back);
+        assert_eq!(with(&[(shared, 8), (back, 4)]), NewMemory::Open);
+        // Nothing new: older memory can still come back.
+        assert_eq!(with(&[]), NewMemory::Open);
+        // A call that still runs can share more.
+        let runs = [(shared, 8), (back, 8), (LT_CNT_ACTIVE, 1)];
+        assert_eq!(with(&runs), NewMemory::Open);
+        for doubt in [
+            LT_CNT_UNMATCHED,
+            LT_CNT_RING_DROPS,
+            LT_CNT_OP_EXHAUSTION,
+            LT_CNT_RANGE_EXHAUSTION,
+            LT_CNT_TOKEN_EXHAUSTION,
+            LT_CNT_IDENTITY_FAILURE,
+            LT_CNT_NESTING_EXHAUSTION,
+            LT_CNT_OVERFLOW,
+            LT_CNT_QUARANTINED,
+        ] {
+            let got = with(&[(shared, 8), (back, 8), (doubt, 1)]);
+            assert_eq!(got, NewMemory::Unknown, "{doubt}");
+        }
+        for (ok, values) in [(false, Vec::new()), (true, vec![0; 3])] {
+            let short = LifetimesCounters { ok, values };
+            assert_eq!(short.new_memory(), NewMemory::Unknown);
         }
     }
 

@@ -46,7 +46,8 @@ use super::lifecycle::{
 use super::lifetime_resolver::{CensusWindow, ResolvedLifetimes, ResolverInput, resolve_lifetimes};
 use super::lifetimes::{
     LIFETIMES_SOURCE_ID, LifetimesCapture, LifetimesCloseHealth, LifetimesKernel, NativeLifetimes,
-    build_lifetimes_coverage, build_unavailable_lifetimes_coverage, encode_lifetimes_control,
+    NewMemory, build_lifetimes_coverage, build_unavailable_lifetimes_coverage,
+    encode_lifetimes_control,
 };
 use super::live::WriterSource;
 use super::liveness::{
@@ -143,6 +144,9 @@ pub const CONFIRM_POLLS: i64 = 100;
 pub const STABLE_PAIRS: i64 = 10;
 /// Poll quantum in milliseconds.
 pub const POLL_QUANTUM_MS: i64 = 100;
+/// Between two looks at whether all that was shared is back. A little less than
+/// the quantum, so that each round has one.
+const BACK_LOOK_NS: u64 = 90_000_000;
 /// Settle sleep in milliseconds.
 pub const SETTLE_MS: i64 = 100;
 /// Time between two pool samples at first, in nanoseconds.
@@ -3847,6 +3851,8 @@ impl Collector {
         let mut first_ns = None;
         // After a stop, when the workload was still running.
         let mut stop_by = None;
+        // When the counters of what was shared are read next.
+        let mut back_next_ns = 0;
         // After an admitted frame.
         let mut gated = false;
         loop {
@@ -3881,6 +3887,15 @@ impl Collector {
                         self.latch("signal".to_string());
                         return "closed".to_string();
                     }
+                }
+            }
+            let early = self.workload.as_ref().is_some_and(|own| own.may_end(now));
+            if early && now >= back_next_ns && self.cfg.has_lifetimes {
+                back_next_ns = now.saturating_add(BACK_LOOK_NS);
+                match lifetimes.counters().new_memory() {
+                    NewMemory::Back => deadline = now,
+                    NewMemory::Open => {}
+                    NewMemory::Unknown => back_next_ns = u64::MAX,
                 }
             }
             if now >= deadline {
@@ -10227,6 +10242,111 @@ mod tests {
             self.0.get()
         }
         fn sleep_ms(&mut self, _ms: i64) {}
+    }
+
+    /// How long the recording goes on after a workload that ended at 1 s, in ms,
+    /// when the counters say this at each look, the last of them for good.
+    fn waited_ms(line: &str, looks: &[(bool, u64, u64, u64)]) -> (u64, usize) {
+        use super::super::lifetimes::{
+            FixtureLifetimes, LIFETIMES_NATIVE_COUNTERS, LT_CNT_QUARANTINED, LT_CNT_RETURNED_PAGES,
+            LT_CNT_SHARED_PAGES, LifetimesCounters, LifetimesKernel, LifetimesPoll,
+        };
+        use super::super::workload::WorkloadTracker;
+        use crate::capture::dma::{DMA_NATIVE_COUNTERS, FixtureDma};
+        use crate::platform::outcome::OpOut;
+        use std::io::Write as _;
+        use std::os::fd::AsRawFd;
+        struct Asleep(u64);
+        impl super::ClockSource for Asleep {
+            fn utc_seconds(&mut self) -> u64 {
+                1_798_171_800
+            }
+            fn now(&mut self) -> u64 {
+                self.0
+            }
+            fn sleep_ms(&mut self, ms: i64) {
+                self.0 += ms as u64 * 1_000_000;
+            }
+        }
+        struct Counting<'a>(FixtureLifetimes, &'a [(bool, u64, u64, u64)], usize);
+        impl LifetimesKernel for Counting<'_> {
+            fn prepare(&mut self, control: &[u8]) -> OpOut {
+                self.0.prepare(control)
+            }
+            fn attach(&mut self) -> OpOut {
+                self.0.attach()
+            }
+            fn control(&mut self, block: &[u8]) -> OpOut {
+                self.0.control(block)
+            }
+            fn poll(&mut self, timeout_ms: i64) -> LifetimesPoll {
+                self.0.poll(timeout_ms)
+            }
+            fn counters(&mut self) -> LifetimesCounters {
+                let (ok, shared, back, failed) = self.1[self.2.min(self.1.len() - 1)];
+                self.2 += 1;
+                let mut values = vec![0; LIFETIMES_NATIVE_COUNTERS];
+                values[LT_CNT_SHARED_PAGES] = shared;
+                values[LT_CNT_RETURNED_PAGES] = back;
+                values[LT_CNT_QUARANTINED] = failed;
+                LifetimesCounters { ok, values }
+            }
+            fn close(&mut self) -> OpOut {
+                self.0.close()
+            }
+        }
+        const END: u64 = 1_000_000_000;
+        let (read, mut write) = std::io::pipe().expect("pipe");
+        write.write_all(line.as_bytes()).expect("a line");
+        drop(write);
+        let path = format!("/proc/self/fd/{}", read.as_raw_fd());
+        let mut tracker = WorkloadTracker::open(&path, 5_000_000_000).expect("tracker");
+        tracker.mark_ready(1);
+        let mut cfg = base_config("/tmp/x", 1 << 20);
+        cfg.duration_s = 60;
+        cfg.has_attempt = false;
+        cfg.has_lifetimes = true;
+        cfg.lifetimes_cell = "sev-snp".into();
+        let mut collector = Collector::new(cfg);
+        collector.session_id = "cap-7-8".into();
+        collector.checkpoint_next_ns = u64::MAX;
+        collector.set_workload(Some(tracker));
+        let quiet = FixtureLifetimes::new(Vec::new(), vec![0; LIFETIMES_NATIVE_COUNTERS]);
+        let mut lifetimes = Counting(quiet, looks, 0);
+        assert!(lifetimes.prepare(&[0; 48]).ok && lifetimes.attach().ok);
+        let ended = collector.poll_loop_with(
+            &mut ScriptKernel::new(),
+            &mut lifetimes,
+            &mut FixtureDma::new(Vec::new(), vec![0; DMA_NATIVE_COUNTERS]),
+            &mut Asleep(END),
+            &mut ScriptSignal::new(),
+            &mut ScriptWriter::new(),
+        );
+        assert_eq!(
+            (ended.as_str(), collector.stop_reason.as_str()),
+            ("closed", "duration")
+        );
+        let boundary = collector.workload.as_ref().expect("a workload").boundary();
+        ((boundary.active_end_ns - END) / 1_000_000, lifetimes.2)
+    }
+
+    #[test]
+    fn a_recording_ends_when_all_that_was_shared_is_back() {
+        let line = "complete cap-7-8 900 1000000000 exit 0 until-back\n";
+        let (open, back) = ((true, 8, 0, 0), (true, 8, 8, 0));
+        // Never before 200 ms: a driver can begin late to free.
+        assert_eq!(waited_ms(line, &[back]), (200, 1));
+        assert_eq!(waited_ms(line, &[open, (true, 8, 4, 0), back]), (400, 3));
+        // The time that was asked for is the limit.
+        assert_eq!(waited_ms(line, &[open]).0, 5000);
+        // Nothing new was shared: older memory can still come back.
+        assert_eq!(waited_ms(line, &[(true, 0, 0, 0)]).0, 5000);
+        // A failed call or a counter that was not read decides for good.
+        assert_eq!(waited_ms(line, &[(true, 8, 8, 1), back]), (5000, 1));
+        assert_eq!(waited_ms(line, &[(false, 8, 8, 0), back]), (5000, 1));
+        // Who does not ask for it gets the whole time.
+        let whole = "complete cap-7-8 900 1000000000 exit 0\n";
+        assert_eq!(waited_ms(whole, &[back]), (5000, 0));
     }
 
     /// Answers the ready line with a completion receipt stamped there.

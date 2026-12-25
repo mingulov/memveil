@@ -173,6 +173,11 @@ const MV_LT_ACTIVE: u32 = 12;
 const MV_LT_NEXT_TOKEN: u32 = 13;
 /// Quarantined records emitted.
 const MV_LT_QUARANTINED: u32 = 14;
+/// Pages of ranges that a call shared and that were not live.
+const MV_LT_SHARED_PAGES: u32 = 16;
+/// Pages of such ranges that a call gave back. The host reads it first: a call
+/// in between can then only look like more that is still shared.
+const MV_LT_RETURNED_PAGES: u32 = 15;
 /// Sticky overflow bit: a range-row update took the
 /// generation-overlap fallback (bounded lock acquire
 /// failed, row untouched). Bits 0-14 keep their
@@ -317,7 +322,7 @@ static MV_LT_OPS: HashMap<LtKey, LtOp> = HashMap::with_max_entries(4096, 0);
 static MV_LT_CONTROL: Array<LtControl> = Array::with_max_entries(1, 0);
 
 #[map(name = "mv_lt_counts")]
-static MV_LT_COUNTS: Array<u64> = Array::with_max_entries(15, 0);
+static MV_LT_COUNTS: Array<u64> = Array::with_max_entries(17, 0);
 
 #[map(name = "mv_lt_sequence")]
 static MV_LT_SEQUENCE: PerCpuArray<u64> = PerCpuArray::with_max_entries(1, 0);
@@ -383,6 +388,17 @@ fn mv_count(index: u32) {
     let mut next = 0u64;
     if mv_increment(index, u64::MAX, &mut next) == 0 {
         mv_overflow(index);
+    }
+}
+
+/// Add the pages of one range.
+#[inline(never)]
+fn mv_pages(index: u32, pages: i32) {
+    if pages <= 0 {
+        return;
+    }
+    if let Some(slot) = MV_LT_COUNTS.get_ptr_mut(index) {
+        unsafe { count_fetch_add(slot, pages as u64) };
     }
 }
 
@@ -1014,6 +1030,13 @@ fn mv_transition(work: *mut LtExit) {
         (MV_LT_RELEASED, MV_LT_RELEASED as u32)
     };
     unsafe { mv_range_unlock(row, publish) };
+    // A range that no call shared is older: its return is not counted.
+    let was_live = status == MV_LT_LIVE as u32;
+    if publish == MV_LT_LIVE as u32 && !was_live {
+        mv_pages(MV_LT_SHARED_PAGES, pages);
+    } else if publish == MV_LT_RELEASED as u32 && was_live {
+        mv_pages(MV_LT_RETURNED_PAGES, pages);
+    }
     unsafe {
         (*work).token = token;
         (*work).generation = generation;

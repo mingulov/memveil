@@ -1190,16 +1190,21 @@ GROWN, KEPT = "--fail-if-grown", "--fail-if-kept"
 # The steps of the command, those after it, the change of the total, and for
 # each driver that did something the pages that it shared, gave back, gave back
 # of those from before, and has more. Then the limits, with the pages that each
-# must find: None is not judged.
-DriverCase = namedtuple("DriverCase", "steps late total drivers limits")
+# must find: None is not judged. The steps after it begin `pause` seconds after
+# its end, and --after is `after`. With `waited`, two times in nanoseconds, the
+# recording must end between them after the command.
+DriverCase = namedtuple(
+    "DriverCase", "steps late total drivers limits pause after waited")
 
 
-def driver_case(steps, total, drivers, limits, late=()):
+def driver_case(steps, total, drivers, limits, late=(), pause=0.5, after=1,
+                waited=None):
     names = {"": "", "a": ":" + DRIVER_A, "b": ":" + DRIVER_B,
              "none": ":no_such_module"}
     return DriverCase(steps, late, total, drivers, {
         (option, size + names[name]): pages
-        for (option, size, name), pages in limits.items()})
+        for (option, size, name), pages in limits.items()},
+        pause, after, waited)
 
 
 DRIVER_CASES = {
@@ -1234,7 +1239,15 @@ DRIVER_CASES = {
         [], -8, {DRIVER_A: (0, 8, 8, -8)},
         {(GROWN, "0", ""): -8, (GROWN, "0", "a"): -8, (GROWN, "0", "b"): None,
          (KEPT, "0", "a"): 0},
-        late=[(DRIVER_A, "return 2 0 8")]),
+        late=[(DRIVER_A, "return 2 0 8")], after=2),
+    # New memory comes back two seconds after the command: the recording then
+    # ends, long before the 30 seconds that it may take.
+    "ends-early": driver_case(
+        [(DRIVER_A, "share 5 8")], 0, {DRIVER_A: (8, 8, 0, 0)},
+        {(GROWN, "0", ""): 0, (GROWN, "0", "a"): 0, (GROWN, "0", "b"): None,
+         (KEPT, "0", "a"): 0, (KEPT, "0", ""): 0},
+        late=[(DRIVER_A, "return 5 0 8")], pause=2, after=30,
+        waited=(2_000_000_000, 8_000_000_000)),
 }
 # Nanoseconds after the end of the command.
 LATE_BETWEEN = 200_000_000, 2_000_000_000
@@ -1315,7 +1328,18 @@ def driver_facts(facts, label, case, total):
         "change_pages", "exact")) for fact in facts["by_driver"])
     if got != want:
         fails.append(Failure("shared, %s, by driver" % label, want, got))
-    if not case.late:
+    if case.waited:
+        waited, most, ranges = (fact_value(facts, *key) for key in (
+            ("command", "recorded_after_ns"),
+            ("command", "recorded_after_at_most_ns"),
+            ("given_back_late", "ranges")))
+        least, limit = case.waited
+        if ((most, ranges) != (str(case.after * 10**9), "1")
+                or not waited.isdigit() or not least <= int(waited) <= limit):
+            fails.append(Failure("shared, %s, the end after the command" % label,
+                                 "one range, after %d to %d ns" % case.waited,
+                                 (ranges, waited, most)))
+    if case.waited or not case.late:
         # The last return can fall into the moment in which the command ended:
         # then it is late at most, never for certain.
         late = facts["given_back_late"]

@@ -346,12 +346,12 @@ def measure_drivers(program, modules, out, end):
             for driver, command in part] for part in (case.steps, case.late))
         script = " && sleep 0.2 && ".join(["true", *steps])
         if late:
-            script += " && { (sleep 0.5; %s) > /dev/null 2>&1 & }" % (
-                " && ".join(late))
+            script += " && { (sleep %s; %s) > /dev/null 2>&1 & }" % (
+                case.pause, " && ".join(late))
         capture = "/tmp/numbers/drivers-" + name
         log = os.path.join(out, "drivers-" + name)
         run([program, "shared", "--format", "json", "--after",
-             "2" if late else "1", "--output", capture, "--", "sh", "-c",
+             str(case.after), "--output", capture, "--", "sh", "-c",
              script], log + ".json", end)
         witness("walk")
         ask(program, capture, case.limits, log, end)

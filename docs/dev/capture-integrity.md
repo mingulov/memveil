@@ -94,7 +94,9 @@ recording is finished. A recovered checkpoint has none.
 The boundary records the guest active monotonic clock, pre-publication
 readiness, at most one controller-declared completion interval, the native
 receipt time, the requested follow-up, and the active-loop horizon before
-terminal drain or publication. The horizon is only a temporal ceiling.
+terminal drain or publication. The horizon is only a temporal ceiling. The follow-up of
+`memveil shared` can end before the requested one, when the counters of the probe say that
+all new shared memory is back.
 Missing, rejected, or incomplete completion evidence does not establish a completion
 boundary. Scope, baseline, continuity, terminal quality and state
 evidence still have to qualify independently. The unkeyed commitment does

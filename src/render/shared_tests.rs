@@ -1637,6 +1637,21 @@ fn the_end_of_the_command_stays_on_an_ordinary_machine() {
     let page = text(&screen);
     let lines = "of this VM\nCOMMAND               ended with exit status 3\n\nDISKS ";
     assert!(page.contains(lines), "{page}");
+    let waited = |ns: u64| {
+        let mut screen = show(&machine_on("kvm"));
+        let ended = Fact::known("command", "ended").with("exit-status", 0);
+        let ended = ended.with(WAITED, ns).with(WAIT_AT_MOST, 30 * S);
+        screen.lines.push(ended);
+        line(&text(&screen), "COMMAND").to_string()
+    };
+    let whole = "ended with exit status 0, recorded for 30.0 s more";
+    assert!(waited(30 * S).ends_with(whole), "{}", waited(30 * S));
+    let early = "ended with exit status 0, recorded for 2.36 s more of at most 30.0 s";
+    assert!(
+        waited(2_360_000_000).ends_with(early),
+        "{}",
+        waited(2_360_000_000)
+    );
 }
 
 /// Memory encryption that is there, stated or in doubt.

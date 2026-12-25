@@ -108,7 +108,8 @@ buffers holds new memory.
 - Do not compute the size that you expect from the setting: the driver rounds to pieces of its
   own. The start of the recording is the number to compare with.
 - `--after`: drivers free memory in the background. In the guest above all of it came back
-  within a second.
+  within a second. It is an upper limit: the recording ends when all that was shared is back, so
+  a long time costs nothing after a healthy change that leaves nothing new shared.
 - Many drivers are built into the kernels of cloud images, such as NVMe on AWS and Azure and
   virtio on every Ubuntu kernel. They have no module name: use `vmlinux`, which is all such
   code.

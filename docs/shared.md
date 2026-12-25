@@ -89,7 +89,7 @@ VMPL (privilege level), when the kernel shows it: `AMD SEV-SNP, VMPL 0, kernel .
 | `could not be undone` | Pages whose return was tried and failed, and that did not come back later. `not seen being shared` are those shared before the recording, or never. `none seen` means that no such page was recorded. | |
 | `page tables` | Whether the recorded calls explain how the page tables changed. If not, memory was shared or returned in a way that was not recorded, and the lines above are withheld. `unknown` with `after the last reading` means that the total misses that change. | |
 | `GIVEN BACK LATE` | Memory shared before the command ended and returned after it. The delay lies between the two times; with several ranges it is the longest one. `at least` and a second line stand there when a call ran just as the command ended: see below. Memory that was shared before the recording has its own words and time: [older memory](#late-or-just-at-the-end). | That the command shared it. Any part of the guest can. |
-| `COMMAND` | How the command ended. This is the only line that is not in the capture. | |
+| `COMMAND` | How the command ended, and [how long the recording went on](#options). This is the only line that is not in the capture. | |
 | `CRASH DUMP` | A kernel for the time after a crash is loaded (`armed`). After a crash it writes the memory of this guest out, in plain text unless the target encrypts. Not armed has no line; JSON says `not-armed`. | Where the dump goes. |
 | `CONSOLE` | The kernel's messages go to a console that the host serves (`ttyS`, `hvc`, `ttyAMA`) or over the network (`netcon`). Only in a virtual machine, and only consoles in use. | What was written there. |
 | `HOST DEVICES` | The kinds of devices that the guest has from the host. Each has a driver in the guest that takes data from the host, so fewer kinds are less to attack. Only where memory can be private. | How many there are, and whether a driver is safe. |
@@ -445,8 +445,17 @@ refused before anything starts. The directory above it must exist.
 `--duration DURATION` is the length of a recording without a command: a number of seconds,
 or a number with `s`, `m` or `h`, such as `2m`.
 
-`--after DURATION` is how long to go on after the command ended, from 1 to 300 seconds.
-Memory that comes back later than that is in `still shared`.
+`--after DURATION` is how long to go on at most after the command ended, from 1 to 300 seconds;
+the default is 10. Memory that comes back later than that is in `still shared`. The recording
+ends as soon as all memory is back that was shared while it ran, but not before 200
+milliseconds. The page tables are then read once more as always. The whole time passes when:
+
+- nothing new was shared, because older memory can still come back;
+- a call to share or to give back failed, records were lost or a counter was not read;
+- a driver gave the memory back in other pieces than it was shared.
+
+After an early end nobody waits for older memory that is still to come back. The line `COMMAND`
+says how long the recording went on, such as `recorded for 2.36 s more of at most 30.0 s`.
 
 `--from DIR` shows a recording that is there, also from another machine. It needs no root and
 records nothing, so it takes no `--output`, `--duration`, `--after` or command. The first line
