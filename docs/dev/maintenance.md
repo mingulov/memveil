@@ -52,6 +52,7 @@ The main compiler can move at any time. The rest belongs together:
 | `NOT CHECKED` | A download failed: run the job again. A kernel that is gone from the archive: `tools/kernel-row` with a newer one of the same series |
 | `numbers` | Do not release. A number of the program is wrong on this kernel |
 | `install` | A distribution changed its image or its package tool. The files of the release may still be good: try one by hand |
+| `reproduce`: NOT the same | A build in a clean container gave other bytes than `ci` on the same commit. `tools/reproduce --out FILE PROGRAM` keeps the other one: compare them before the next release. When the build failed, run the job again |
 | `next-compiler` | Nothing now. Do not move the nightly past the last good one |
 | `release`: no green run of `ci` | Run `ci` on `main`, wait for it, then run the failed job of `release` again |
 | `release`: another hash | [RELEASING.md](https://github.com/mingulov/memveil/blob/main/RELEASING.md), operator order, step 3 |

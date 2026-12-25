@@ -1,0 +1,104 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Build the program of the checked out commit again, in a clean container,
+# and compare it with a released one.
+#
+# Usage: tools/reproduce [--out FILE] PROGRAM|SHA256
+#   PROGRAM     a single file of a release, or a program that CI built
+#   SHA256      or only its hash
+#   --out FILE  keep the program that was built here in this new file
+#
+# Check out the tag or the commit of that program first: what is committed
+# is built, no other change. Needs git, and podman or docker; no root with
+# podman. Loads about 1 GB and takes about as long as a build here.
+# Exit: 0 the same bytes, 1 other bytes or no build, 2 wrong use.
+set -euo pipefail
+
+say() { echo "reproduce: $*" >&2; }
+usage() {
+  sed -n '6,9s/^# //p' "$0" >&2
+  exit 2
+}
+
+out=
+if [ "${1:-}" = --out ]; then
+  out=${2:-}
+  [ -n "$out" ] || usage
+  if [ -e "$out" ]; then
+    say "$out exists already"
+    exit 2
+  fi
+  shift 2
+fi
+[ "$#" -eq 1 ] || usage
+if [ -f "$1" ]; then
+  want=$(sha256sum <"$1" | cut -d' ' -f1)
+elif [[ $1 =~ ^[0-9a-fA-F]{64}$ ]]; then
+  want=${1,,}
+else
+  say "no such file, and no SHA-256: $1"
+  usage
+fi
+if command -v podman >/dev/null; then
+  engine=podman
+elif command -v docker >/dev/null; then
+  engine=docker
+else
+  say "podman or docker is needed"
+  exit 2
+fi
+root=$(cd "$(dirname "$0")/.." && pwd)
+commit=$(git -C "$root" rev-parse HEAD)
+if [ -n "$(git -C "$root" status --porcelain --untracked-files=no)" ]; then
+  say "changes that are not committed are left out"
+fi
+
+# The folder of the CI runner. It is the one thing that changes the bytes.
+place=/home/runner/work/memveil/memveil
+
+# All that is written goes to stderr; stdout has only the program. The
+# versions are those that the repository names.
+inside=$(cat <<'INSIDE'
+set -euo pipefail
+exec 3>&1 1>&2
+mkdir -p "$1"
+cd "$1"
+tar -xf -
+export HOME=/home/runner PATH="/home/runner/.cargo/bin:$PATH"
+scripts/install-ci-packages.sh ca-certificates gcc libc6-dev python3 rustup
+rustup set profile minimal
+# The rustup of the distribution installs what the folder asks for when it
+# is used; the command `toolchain install` without a name is newer.
+rustc --version
+(cd crates/ebpf && rustc --version)
+RUSTC=$(rustup which rustc)
+export RUSTC
+linker=$(sed -n 's/^const BPF_LINKER_VERSION.*"\(.*\)";$/\1/p' build.rs)
+test -n "$linker"
+cargo install bpf-linker --version "$linker" --locked
+python3 scripts/package.py --build
+cat target/x86_64-unknown-linux-musl/release/memveil >&3
+INSIDE
+)
+
+work=$(mktemp -d)
+trap 'rm -f -- "$work/memveil"; rmdir -- "$work"' EXIT
+say "building $commit with $engine"
+# The image of the CI runner, without its tools.
+if ! git -C "$root" archive --format=tar HEAD |
+  "$engine" run --rm -i -e CARGO_BUILD_JOBS docker.io/library/ubuntu:26.04 \
+    bash -c "$inside" bash "$place" >"$work/memveil"; then
+  say "the build failed"
+  exit 1
+fi
+got=$(sha256sum <"$work/memveil" | cut -d' ' -f1)
+if [ -n "$out" ]; then
+  (umask 022 && cp -- "$work/memveil" "$out" && chmod +x -- "$out")
+fi
+echo "wanted $want"
+echo "built  $got"
+if [ "$got" != "$want" ]; then
+  say "NOT the same: is $commit the commit of that program?"
+  exit 1
+fi
+echo "the same program"

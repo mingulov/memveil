@@ -21,6 +21,7 @@ In short; the [release notes](docs/release-notes.md#070-in-development) have the
 - Removed: `top`, `compare`, `profile`, `report --policy`, the profile documents, and the sources
   `shared-buffers`, `host-interfaces` and `conversion-journal`.
 - The pages for users are fewer. Those for developers are in `docs/dev` and not in the packages.
+- `tools/reproduce` builds the program of a commit in a container and compares it.
 - Inside: Rust 1.101.0, `nightly-2026-06-25` and `aya` 0.16.0; `scripts/package.py` makes all
   files of a release; `tools/vm-numbers` compares the numbers with test drivers.
 

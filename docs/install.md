@@ -44,6 +44,10 @@ and copy it into the VM. From 0.7.0 on it works without a login: download
 attested too, and only the tag marks a release. The check says nothing about the
 machine that you run the file on.
 
+You need not believe the workflow either: in a clone of the repository
+`git checkout v0.7.0 && tools/reproduce FILE` builds the single file again in a container and
+says whether it has the same bytes. It needs `git`, and `podman` or `docker`.
+
 A build of your own or from a pull request has no release attestation. Check that one with
 its own `SHA256SUMS`. `BUILD.json` in the archive and the packages names the source commit and
 the compilers.
