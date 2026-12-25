@@ -19,7 +19,7 @@ fn live_btf() -> Result<Vec<u8>, SessionError> {
 }
 
 /// Resolve one struct member with its required width, refusing drift.
-fn need_member(
+pub(crate) fn need_member(
     btf: &Btf<'_>,
     owner: &str,
     owner_size: u32,
@@ -41,7 +41,7 @@ fn need_member(
 }
 
 /// Resolve one pointer member with its required pointee struct.
-fn need_pointer(
+pub(crate) fn need_pointer(
     btf: &Btf<'_>,
     owner: &str,
     owner_size: u32,

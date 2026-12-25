@@ -2,12 +2,13 @@
 //! The one-screen answer of `memveil shared`, from a finished capture.
 //! It says nothing that the capture does not hold.
 use crate::analysis::first_run::{
-    AssessmentRow, BY_HOST, BY_NETWORK, BY_PROGRAM, BlockDevice, CIPHER_NOT_READ, NEEDS_ROOT,
-    NULL_CIPHER, SHARED_WITH_HOST, ServedMount, project,
+    AssessmentRow, BY_HOST, BY_NETWORK, BY_PROGRAM, BlockDevice, CHANNELS, CIPHER_NOT_READ,
+    HIDDEN_BUFFERS, HIDDEN_RINGS, IN_THE_LIST, NEEDS_ROOT, NETWORK_BYTES, NULL_CIPHER, RING_BYTES,
+    SHARED_WITH_HOST, ServedMount, project,
 };
 use crate::analysis::shared_total::{
     Encryption, Machine, OTHER_KINDS, both_counts, counts_shared, encryption,
-    hypervisor_states_isolation, machine, on_hyperv, one_answer,
+    hypervisor_states_isolation, isolated_on_hyperv, machine, on_hyperv, one_answer,
 };
 use crate::analysis::sharing::{
     self, DOUBTFUL, DOUBTFUL_UNSEEN, FAILED, FAILED_CALL, FAILED_UNSEEN, SharerGroup,
@@ -20,7 +21,8 @@ use crate::model::session::{HYPERVISOR_ISOLATION, Session, not_counted};
 use crate::model::sharing::{NAMED, SharedRange, Sharing, UNKNOWN, says_why};
 use crate::platform::hooks::LIFETIMES_REFUSED;
 use crate::render::assessment::{
-    kind_code, kind_text, no_kinds_text, no_split_text, size_rounded, size_text, total_text,
+    channels_text, kind_code, kind_text, no_kinds_text, no_split_text, size_rounded, size_text,
+    total_text,
 };
 use crate::render::changes::{NOTE, SHARERS_ID, folded};
 use crate::render::json::{json_head, json_key};
@@ -232,6 +234,9 @@ fn evidence<'a>(session: &'a Session, source: &str) -> Option<&'a str> {
 /// Whether a recording as root would give a total that this one does not, or
 /// show that there is no memory encryption.
 pub(crate) fn root_helps(session: &Session) -> bool {
+    if isolated_on_hyperv(session) {
+        return true;
+    }
     let guest = match session.env_detection.as_str() {
         "kernel_reported" if session.env_mode == "none" => {
             encryption(session) == Some(Encryption::NotKnown)
@@ -274,12 +279,14 @@ fn guest(session: &Session) -> Fact {
             let fact = fact.with("type", &session.env_mode);
             let fact = fact.with("platform", platform);
             // Nobody had one of the others.
-            match counts_shared(session) && session.env_mode != "sev-snp" {
+            let tested = session.env_mode == "sev-snp" && !hyperv;
+            match counts_shared(session) && !tested {
                 true => fact.with("tested", false),
                 false => fact,
             }
         }
         "conflicting" => Fact::unknown("guest", "guest-type-conflicting", guest_words(session)),
+        _ if isolated_on_hyperv(session) => isolated(session),
         _ if encryption(session) == Some(Encryption::On) => {
             Fact::unknown("guest", "guest-type-not-identified", ENCRYPTION_ACTIVE)
         }
@@ -295,10 +302,31 @@ fn guest(session: &Session) -> Fact {
     }
 }
 
+const STATED: &str = "stated-by-the-hypervisor";
+
+/// A guest whose kernel names no type, but its hypervisor does.
+fn isolated(session: &Session) -> Fact {
+    let stated = evidence(session, HYPERVISOR_ISOLATION).unwrap_or_default();
+    let kind = stated.split(' ').next().unwrap_or_default();
+    let platform = match kind {
+        // Kept from the host by the hypervisor alone.
+        "vbs" => "Hyper-V with VBS isolation, memory is not encrypted",
+        "sev-snp" => "AMD SEV-SNP on Hyper-V",
+        "tdx" => "Intel TDX on Hyper-V",
+        _ => "Hyper-V with isolation",
+    };
+    let fact = Fact::known("guest", STATED)
+        .with("type", kind)
+        .with("platform", platform);
+    match kind {
+        "vbs" => fact,
+        _ => fact.with("tested", false),
+    }
+}
+
 fn guest_words(session: &Session) -> &'static str {
-    // Their page tables need not have a mark.
     if on_hyperv(session) || hypervisor_states_isolation(session) {
-        return "not supported on Hyper-V, which includes Azure";
+        return "on Hyper-V, and nothing that can be relied on says how it isolates this guest";
     }
     match session.env_detection.as_str() {
         "conflicting" => "the kernel reports more than one guest type",
@@ -368,8 +396,12 @@ fn places(row: &AssessmentRow) -> Vec<Fact> {
     let place = |id, key, missing: (&str, &str)| {
         let bytes = observation(row, key);
         let pages = bytes.and_then(|n| u64::try_from(n / u128::from(PAGE_BYTES)).ok());
+        let how = match row.reason {
+            IN_THE_LIST => IN_THE_LIST,
+            _ => "counted-in-the-page-tables",
+        };
         match pages {
-            Some(pages) => Fact::known(id, "counted-in-the-page-tables").pages(pages),
+            Some(pages) => Fact::known(id, how).pages(pages),
             None => Fact::unknown(id, missing.0, missing.1),
         }
     };
@@ -381,8 +413,11 @@ fn places(row: &AssessmentRow) -> Vec<Fact> {
             "its size could not be read, so it is not in the total",
         ),
     );
+    // The kernel's list has it, without a name.
+    let image = (!row.listed || image.status == Status::Known).then_some(image);
     if let Some(why) = row.no_split {
-        return vec![Fact::unknown("places", why, no_split_text(why)), image];
+        let why = Fact::unknown("places", why, no_split_text(why));
+        return std::iter::once(why).chain(image).collect();
     }
     let missing = ("not-counted", "it was not counted");
     let pools = (
@@ -392,9 +427,23 @@ fn places(row: &AssessmentRow) -> Vec<Fact> {
     let mut lines = vec![
         place("bounce-pool", "bounce-pool-bytes", missing),
         place("dma-pools", "dma-pool-bytes", pools),
-        image,
-        place("other", "other-bytes", missing),
     ];
+    lines.extend(image);
+    if row.listed {
+        let devices = (
+            "devices-not-read",
+            "it could not be read and is part of other",
+        );
+        lines.push(place("vmbus-network", NETWORK_BYTES, devices));
+        let mut rings = place("vmbus-rings", RING_BYTES, devices);
+        for key in [CHANNELS, HIDDEN_RINGS, HIDDEN_BUFFERS] {
+            if let Some(n) = observation(row, key) {
+                rings = rings.with(key, n);
+            }
+        }
+        lines.push(rings);
+    }
+    lines.push(place("other", "other-bytes", missing));
     let kinds = OTHER_KINDS.into_iter().filter_map(|key| {
         let pages = observation(row, key)? / u128::from(PAGE_BYTES);
         let fact = Fact::known("other-kind", "marked-by-the-kernel").with("kind", kind_code(key));
@@ -814,6 +863,7 @@ pub(crate) fn words(reason: &str, session: &Session) -> String {
         return format!("the kernel counts {kernel} shared pages, the page tables show {tables}");
     }
     let known = match reason {
+        "no-kernel-list" => "this kernel keeps no list of the pages that it shares",
         "no-kernel-count" => "the kernel has no count of shared pages to compare with",
         "platform-not-supported" | "guest-type-not-identified" => guest_words(session),
         "capture-or-metadata-unverified" | "mixed-report-and-session" => {
@@ -894,6 +944,7 @@ pub(crate) fn words(reason: &str, session: &Session) -> String {
         "kernel-image-counted-only-once" => "only one of the totals includes the kernel image",
         "kernel-image-not-counted" => "the size of the kernel image could not be read",
         "dma-pools-not-read" => "the DMA pools could not be read",
+        "vmbus-devices-not-read" => "what the devices of Hyper-V use could not be read",
         "sharer-not-named" => "a caller without a full name can be anyone",
         "reason-not-known" => "the reason is not known",
         other => return other.replace('-', " "),
@@ -1156,7 +1207,9 @@ fn header(page: &mut Page<'_>) {
         ),
     };
     let mut platform = platform.to_string();
-    if let Some(stated) = get("hypervisor-states") {
+    if guest.is_some_and(|f| f.reason == STATED) {
+        platform.push_str(", stated by the hypervisor, not attested");
+    } else if let Some(stated) = get("hypervisor-states") {
         write!(platform, ", hypervisor says {stated}").unwrap();
     }
     if let Some(kernel) = get("kernel") {
@@ -1242,6 +1295,14 @@ fn place_lines(page: &mut Page<'_>) {
     });
     page.fact("kernel-image", "  kernel image", |f| {
         size(f.number("bytes"))
+    });
+    page.fact("vmbus-network", "  network buffers", |f| {
+        size(f.number("bytes")) + ", all data of the Hyper-V network device"
+    });
+    page.fact("vmbus-rings", "  device messages", |f| {
+        let count = |key| f.number(key).unwrap_or(0);
+        let who = channels_text(count(CHANNELS), count(HIDDEN_RINGS));
+        format!("{}, {who}", size(f.number("bytes")))
     });
     page.fact("other", "  other", |f| {
         size(f.number("bytes")) + ", owner not identified"

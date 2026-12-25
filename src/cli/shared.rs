@@ -90,7 +90,7 @@ pub(crate) const VERB: Verb = Verb {
         "\n",
         "Show on one screen what memory of this guest the host can read, what was\n",
         "given back, and what is not known. The total needs root and an AMD SEV\n",
-        "or Intel TDX guest that is not on Hyper-V.\n",
+        "or Intel TDX guest, or one that Hyper-V isolates.\n",
         "\n",
         "  sudo memveil shared                    record for 10 seconds\n",
         "  sudo memveil shared -- ./my-workload   record while a command runs\n",
@@ -1516,11 +1516,12 @@ mod tests {
         ] {
             assert_eq!(root_line(&open(root)).as_deref(), more, "{root}");
         }
-        // Hyper-V states isolation, whether the node can be read or not.
+        // Hyper-V states isolation, whether the node can be read or not. Not
+        // every kernel has the list that the total comes from.
         let mut stated = open("capabilities/hyperv-isolated-snp");
-        assert_eq!(root_line(&stated), None);
+        assert_eq!(root_line(&stated).as_deref(), more);
         stated.denied.push("/dev/sev-guest".into());
-        assert_eq!(root_line(&stated), None);
+        assert_eq!(root_line(&stated).as_deref(), more);
     }
 
     #[test]
@@ -1581,8 +1582,8 @@ mod tests {
             }];
             named(false, &open)
         };
-        assert!(!stated(""));
-        assert!(!stated(GUEST_SOURCE_UNREAD));
+        assert!(stated(""));
+        assert!(stated(GUEST_SOURCE_UNREAD));
     }
 
     #[test]

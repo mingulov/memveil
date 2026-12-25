@@ -56,6 +56,11 @@ fn named_counter(source: &str, units: &str, key: &str) -> bool {
                 | "dma-pool-slots"
                 | "image-shared-slots"
                 | "kernel-shared-slots"
+                | "vmbus-ring-slots"
+                | "vmbus-network-slots"
+                | "vmbus-channels"
+                | "vmbus-hidden-rings"
+                | "vmbus-hidden-buffers"
                 | "shared-free-slots"
                 | "shared-process-slots"
                 | "shared-cache-slots"
@@ -203,6 +208,11 @@ mod tests {
             "image-shared-slots",
             "direct-shared-marked-slots",
             "kernel-shared-slots",
+            "vmbus-ring-slots",
+            "vmbus-network-slots",
+            "vmbus-channels",
+            "vmbus-hidden-rings",
+            "vmbus-hidden-buffers",
         ];
         let names = names
             .into_iter()

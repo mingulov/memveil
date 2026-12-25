@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! First-run view of the checked report.
 use crate::analysis::first_run::{
-    AssessmentRow, BY_HOST, BY_NETWORK, BlockDevice, CIPHER_NOT_READ, NULL_CIPHER,
-    SHARED_WITH_HOST, ServedMount,
+    AssessmentRow, BY_HOST, BY_NETWORK, BlockDevice, CHANNELS, CIPHER_NOT_READ, HIDDEN_RINGS,
+    NETWORK_BYTES, NULL_CIPHER, RING_BYTES, SHARED_WITH_HOST, ServedMount,
 };
 use crate::analysis::shared_total::{OTHER_KINDS, closing_row};
 use crate::analysis::sharing::SharerGroup;
@@ -194,11 +194,14 @@ fn part_lines(row: &AssessmentRow) -> Vec<String> {
         found.map(|(_, bytes)| size_text(*bytes))
     };
     let image = match size("kernel-image-bytes") {
-        Some(size) => format!("kernel image: {size}"),
-        None => "kernel image: not counted, its size could not be read".to_string(),
+        Some(size) => Some(format!("kernel image: {size}")),
+        // The kernel's list has it, without a name.
+        None if row.listed => None,
+        None => Some("kernel image: not counted, its size could not be read".to_string()),
     };
     if let Some(why) = row.no_split {
-        return vec![format!("no split: {why}, {}", no_split_text(why)), image];
+        let why = format!("no split: {why}, {}", no_split_text(why));
+        return std::iter::once(why).chain(image).collect();
     }
     let known = |key| size(key).unwrap_or_else(|| "unknown".to_string());
     let kinds = OTHER_KINDS.iter().filter_map(|key| {
@@ -211,9 +214,25 @@ fn part_lines(row: &AssessmentRow) -> Vec<String> {
             Some(size) => format!("DMA pools: {size}"),
             None => "DMA pools: not measured, part of other".to_string(),
         },
-        image,
-        format!("other: {}, owner not identified", known("other-bytes")),
     ];
+    let network = size(NETWORK_BYTES);
+    lines.extend(network.map(|size| format!("network buffers of Hyper-V: {size}")));
+    let count = |key| row.observations.iter().find(|(k, _)| *k == key);
+    if let (Some(size), Some((_, channels)), Some((_, hidden))) =
+        (size(RING_BYTES), count(CHANNELS), count(HIDDEN_RINGS))
+    {
+        lines.push(format!(
+            "device messages of Hyper-V: {size}, {}",
+            channels_text(*channels, *hidden)
+        ));
+    } else if row.listed {
+        lines.push("devices of Hyper-V: not measured, part of other".to_string());
+    }
+    lines.extend(image);
+    lines.push(format!(
+        "other: {}, owner not identified",
+        known("other-bytes")
+    ));
     lines.extend(kinds);
     if let Some(why) = row.no_kinds
         && size("other-bytes") != Some(size_text(0))
@@ -224,6 +243,19 @@ fn part_lines(row: &AssessmentRow) -> Vec<String> {
         ));
     }
     lines
+}
+
+/// Which of the device channels the host can read.
+pub(crate) fn channels_text(channels: u128, hidden: u128) -> String {
+    let all = match channels {
+        1 => "1 device channel".to_string(),
+        n => format!("{n} device channels"),
+    };
+    match hidden {
+        0 => format!("{all}, readable by the host"),
+        n if n == channels => format!("{all}, none readable by the host"),
+        n => format!("{all}, {n} of them not readable by the host"),
+    }
 }
 
 /// The kind in one of [`OTHER_KINDS`].

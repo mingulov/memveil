@@ -213,7 +213,7 @@ fn advice(why: &str, session: &Session) -> &'static str {
         }
         "no-memory-encryption" | "encryption-not-known" => next_step(why, session),
         "platform-not-supported" => {
-            "Supported only on an AMD SEV or Intel TDX guest that is not on Hyper-V."
+            "Supported on an AMD SEV or Intel TDX guest, and on Hyper-V when it states isolation."
         }
         "page-tables-differ" => {
             "The page tables changed in a way the recorded calls do not explain; see page-table-check."

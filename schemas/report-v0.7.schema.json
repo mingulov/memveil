@@ -582,6 +582,21 @@
                   "image_shared_slots": {
                     "$ref": "#/$defs/u64"
                   },
+                  "vmbus_ring_slots": {
+                    "$ref": "#/$defs/u64"
+                  },
+                  "vmbus_network_slots": {
+                    "$ref": "#/$defs/u64"
+                  },
+                  "vmbus_channels": {
+                    "$ref": "#/$defs/u64"
+                  },
+                  "vmbus_hidden_rings": {
+                    "$ref": "#/$defs/u64"
+                  },
+                  "vmbus_hidden_buffers": {
+                    "$ref": "#/$defs/u64"
+                  },
                   "kernel_shared_slots": {
                     "$ref": "#/$defs/u64"
                   },

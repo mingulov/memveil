@@ -26,6 +26,7 @@
 use super::collector::ClockSource;
 use super::exposure_census::{CensusDelta, Quality, is_blank};
 use super::kcore::{CoreWalk, KcoreProbe};
+use super::opened::{LIST_NOT_READ, Look, NO_LIST, Records};
 use super::page_kinds::{
     KINDS_DIFFER, KINDS_NOT_RECORDED, KINDS_NOT_TWICE, LiveMarks, NO_KINDS, PageKinds, PageSource,
     SharedRuns, page_kinds,
@@ -137,7 +138,7 @@ pub struct TraversalOutcome {
     pub end_ns: u64,
     /// Known places of the shared pages, from the same sweep.
     pub places: SharedPlaces,
-    /// The mark says shared: Intel TDX.
+    /// The mark says shared: Intel TDX, and Hyper-V with a mark.
     pub mark_shared: bool,
     /// The kernel's own count of shared pages, when it has one.
     pub kernel_count: Option<u64>,
@@ -152,18 +153,25 @@ impl TraversalOutcome {
         self.counts.slots_4k.checked_add(two_m)?.checked_add(one_g)
     }
 
-    /// Mapped pages that the host can read, by the mark.
+    /// Mapped pages that the host can read, by the mark and the kernel's count.
     pub fn shared_pages(&self) -> Option<u64> {
-        if self.mark_shared {
-            Some(self.counts.marked)
+        let by_mark = if self.mark_shared {
+            self.counts.marked
+        } else if self.counts.marked == 0 && self.kernel_count.is_some() {
+            // No mark: only the kernel's own list says it.
+            return self.kernel_count;
         } else {
-            self.mapped_pages()?.checked_sub(self.counts.marked)
-        }
+            self.mapped_pages()?.checked_sub(self.counts.marked)?
+        };
+        // Two answers are none.
+        let agrees = self.kernel_count.is_none_or(|count| count == by_mark);
+        agrees.then_some(by_mark)
     }
 
-    /// The mark has a meaning here: no mark at all on AMD is no encryption.
-    pub(crate) fn has_mark(&self) -> bool {
-        self.mark_shared || self.counts.marked > 0
+    /// Something says which pages are shared: the mark, where there is one (no
+    /// mark at all on AMD is no encryption), or the kernel's own count.
+    pub(crate) fn knows_shared(&self) -> bool {
+        self.mark_shared || self.counts.marked > 0 || self.kernel_count.is_some()
     }
 
     /// A refused traversal over an attempt window: no counts and
@@ -319,6 +327,10 @@ pub trait TraversalBackend {
     /// The pool after this one in the kernel's list, within the plan's range.
     fn next_pool(&mut self, _plan: &SweepPlan, _at: PoolAddresses) -> PoolStep {
         PoolStep::Unknown
+    }
+    /// The word at this address of the kernel's memory.
+    fn word(&mut self, _at: u64) -> Option<u64> {
+        None
     }
     /// What the kernel says of the pages from `first` on, in the bits of
     /// `/proc/kpageflags`; false when that cannot be read.
@@ -489,10 +501,13 @@ pub fn build_traversal_sample(outcome: &TraversalOutcome, sample_id: &str) -> Ba
     } else {
         outcome.visited_slots
     };
-    if outcome.complete && outcome.gaps.is_empty() && outcome.has_mark() {
+    if outcome.complete && outcome.gaps.is_empty() && outcome.knows_shared() {
         counts.extend(outcome.places.classes());
-        let count = outcome.kernel_count.filter(|_| outcome.mark_shared);
-        counts.extend(count.map(|pages| (KERNEL_COUNT_CLASS.to_string(), pages)));
+        counts.extend(
+            outcome
+                .kernel_count
+                .map(|pages| (KERNEL_COUNT_CLASS.to_string(), pages)),
+        );
     }
     let bounded = outcome.gaps.iter().any(|gap| gap.reason == "over-budget");
     let graded = if outcome.complete && outcome.gaps.is_empty() {
@@ -1451,6 +1466,28 @@ fn kinds_outside_pool<B: TraversalBackend + ?Sized>(
     page_kinds(total, &runs, &mut live)
 }
 
+/// The same for the pages of the kernel's own list.
+fn opened_kinds<B: TraversalBackend + ?Sized>(
+    total: u64,
+    opened: Look,
+    backend: &mut B,
+    again: &dyn Fn(&mut B) -> Option<Look>,
+) -> PageKinds {
+    struct Live<'a, B: ?Sized> {
+        backend: &'a mut B,
+        again: &'a dyn Fn(&mut B) -> Option<Look>,
+    }
+    impl<B: TraversalBackend + ?Sized> PageSource for Live<'_, B> {
+        fn marks(&mut self, first: u64, out: &mut [u64]) -> bool {
+            self.backend.page_marks(first, out)
+        }
+        fn again(&mut self) -> Option<SharedRuns> {
+            (self.again)(self.backend).map(Look::outside_pools)
+        }
+    }
+    page_kinds(total, &opened.outside_pools(), &mut Live { backend, again })
+}
+
 /// Capture one traversal point: resolve inputs, plan, sweep,
 /// and assemble the record. A sweep that faulted, does not add
 /// up, or outlived the RAM span it was planned for is repeated
@@ -1497,6 +1534,12 @@ pub fn capture_traversal(
     // Bare metal with memory encryption marks its pages too. A guest with plain
     // SEV can have the same cell, and does share.
     let bare_metal = platform_cell == "none" && !inputs.virtual_machine;
+    let records = Records::find(reader, P_KALLSYMS, KALLSYMS_CAP);
+    let mut no_list = records
+        .as_ref()
+        .and_then(|found| found.as_ref().err().copied());
+    let records = records.and_then(Result::ok);
+    let mut opened = None;
     let mut repeated: Vec<String> = Vec::new();
     // Of the last sweep over the memory. The kernel image, whose shared pages do
     // not change, and the kinds are read after it.
@@ -1521,8 +1564,33 @@ pub fn capture_traversal(
             end_ns = clock.now();
             break (plan.clone(), unusable(&plan, "stopped", 0));
         }
+        let pool = plan.pool;
+        let look = |ram: &[(u64, u64)], backend: &mut _| {
+            let word = &mut |at| TraversalBackend::word(backend, at);
+            records.as_ref()?.look(ram, pool, word)
+        };
+        let before = look(&inputs.ram, backend);
+        if before.is_some() {
+            let mark = records.as_ref();
+            let mark = mark.and_then(|own| own.mark(&mut |at| backend.word(at)));
+            // Azure with SEV-SNP or TDX. Otherwise the pages have no mark.
+            if let Some(mask) = mark {
+                plan.at = WalkAddresses {
+                    mask,
+                    mark_shared: true,
+                    count: 0,
+                    ..plan.at
+                };
+            }
+        }
         let dma_before = dma_pool_slots(reader);
         let mut outcome = backend.sweep(&plan, control.stopped);
+        if before.is_some() {
+            opened = look(&inputs.ram, backend).filter(|_| outcome.complete);
+            if opened.is_some() && opened != before {
+                outcome = unusable(&plan, "sharing-changed", outcome.wall_ms);
+            }
+        }
         end_ns = clock.now();
         // The DMA pools only grow: equal means the same during the sweep.
         let dma = dma_before.filter(|slots| dma_pool_slots(reader) == Some(*slots));
@@ -1549,8 +1617,18 @@ pub fn capture_traversal(
         plan.budget = control.budget.saturating_sub(started.elapsed());
         let mut runs = backend.shared_runs();
         let mut pools = Vec::new();
+        opened = opened.filter(|_| outcome.complete);
+        if records.is_some() && opened.is_none() {
+            no_list = Some(LIST_NOT_READ);
+        }
+        if let Some(opened) = &opened {
+            outcome.kernel_count = Some(opened.pages());
+            outcome.places.pool = opened.pool().ok_or(POOL_RANGE_NOT_FOUND);
+            outcome.places.bus = opened.bus;
+        }
         if outcome.complete
             && !bare_metal
+            && opened.is_none()
             && outcome.places.pool == Err(MORE_THAN_ONE_POOL)
             && let Some((mut all, listed, places)) = split_by_list(&plan, backend, control.stopped)
             && read_ram(reader).ok().as_ref() == Some(&inputs.ram)
@@ -1560,11 +1638,22 @@ pub fn capture_traversal(
             end_ns = clock.now();
             plan.budget = control.budget.saturating_sub(started.elapsed());
         }
-        if control.kinds && outcome.complete && outcome.has_mark() && !bare_metal {
-            outcome.places.kinds =
-                kinds_outside_pool(&plan, &outcome, runs, &pools, backend, control.stopped);
+        if control.kinds && outcome.complete && outcome.knows_shared() && !bare_metal {
+            outcome.places.kinds = match (opened.take(), outcome.places.pool) {
+                (Some(_), Err(_)) => Err(KINDS_NOT_RECORDED),
+                (Some(opened), Ok(pool)) => {
+                    let total = opened.pages() - pool.shared;
+                    let again = |backend: &mut _| look(&inputs.ram, backend);
+                    opened_kinds(total, opened, backend, &again)
+                }
+                (None, _) => {
+                    kinds_outside_pool(&plan, &outcome, runs, &pools, backend, control.stopped)
+                }
+            };
         }
+        // The kernel's list has the pages of its image too.
         if let Some(slots) = fixed.image
+            && records.is_none()
             && outcome.complete
         {
             plan.budget = control.budget.saturating_sub(started.elapsed());
@@ -1611,7 +1700,10 @@ pub fn capture_traversal(
     }
     // These lines come first: the rest may be folded.
     let mut lines = Vec::new();
-    let marked = outcome.complete && outcome.gaps.is_empty() && outcome.has_mark();
+    if let Some(why) = no_list.filter(|_| outcome.complete && outcome.gaps.is_empty()) {
+        lines.push(format!("{handle}{NO_LIST}{why}"));
+    }
+    let marked = outcome.complete && outcome.gaps.is_empty() && outcome.knows_shared();
     if marked && bare_metal {
         outcome.places = SharedPlaces::default();
         lines.push(format!(
@@ -1847,6 +1939,21 @@ pub fn step_pool<P: SweepProbe>(plan: &SweepPlan, at: PoolAddresses, probe: &mut
         ),
         _ => PoolStep::Unknown,
     }
+}
+
+/// Read one word of the kernel's memory, see `MV_DM_PEEK`.
+fn peek<P: SweepProbe>(at: u64, probe: &mut P) -> Option<u64> {
+    use memveil_ebpf_common::{DmConfig, MV_DM_LEVELS, MV_DM_MAGIC, MV_DM_PEEK, MV_DM_VERSION};
+    let ask = DmConfig {
+        magic: MV_DM_MAGIC,
+        version: MV_DM_VERSION,
+        levels: MV_DM_LEVELS,
+        start: at,
+        flags: MV_DM_PEEK,
+        ..DmConfig::default()
+    };
+    let read = probe.install(&ask) && probe.run() == Some(1);
+    read.then(|| probe.config()).flatten().map(|cfg| cfg.count)
 }
 
 /// Drive one sweep call by call, with counter snapshot and restore
@@ -2252,6 +2359,30 @@ impl TraversalBackend for NativeTraversal {
         match &self.core {
             Some(core) => step_pool(plan, at, &mut KcoreProbe::new(core, go)),
             None => PoolStep::Unknown,
+        }
+    }
+
+    fn word(&mut self, at: u64) -> Option<u64> {
+        let go = &mut || false;
+        if self.core.is_none() && self.held.is_none() {
+            // The sweep says why a probe did not load.
+            match load_probe() {
+                Ok(bpf) => self.held = Some(bpf),
+                Err(_) => self.core = CoreWalk::open(&[]),
+            }
+        }
+        match (&self.core, self.held.as_mut()) {
+            (Some(core), _) => peek(at, &mut KcoreProbe::new(core, go)),
+            (None, Some(bpf)) => {
+                let started = std::time::Instant::now();
+                let mut probe = AyaProbe {
+                    bpf,
+                    stop: go,
+                    started,
+                };
+                peek(at, &mut probe)
+            }
+            _ => None,
         }
     }
 

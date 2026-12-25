@@ -1058,9 +1058,23 @@ fn conversions_need_an_identified_guest() {
         assert_eq!(no.code, GUEST_NOT_SUPPORTED);
         assert!(
             no.reason
-                .starts_with("needs an identified AMD SEV or Intel TDX guest")
+                .starts_with("needs an AMD SEV or Intel TDX guest, or an isolated one on Hyper-V")
         );
         assert!(!no.fix.is_empty(), "{tech}");
+    }
+    // The statement of Hyper-V is enough where the kernel names no type.
+    let stated = |kind: &str, conflict: &str| {
+        kernel.judge_as(&LIFETIMES, |env: &mut EnvironmentEvidence| {
+            env.guest.tech = GuestType::Unknown;
+            env.guest.conflict = conflict.to_string();
+            env.hyperv.present = "present".to_string();
+            env.hyperv.isolation = kind.to_string();
+            env.hyperv.isolation_stated = true;
+        })
+    };
+    for kind in ["vbs", "sev-snp", "tdx"] {
+        ready(stated(kind, ""));
+        assert_eq!(cannot(stated(kind, "two signs")).code, GUEST_NOT_SUPPORTED);
     }
     // The kernel speaks before the guest, and no other source asks for one.
     let bare = Kernel::new(&Types::full().without("set_memory_decrypted"));

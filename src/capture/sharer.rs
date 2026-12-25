@@ -53,6 +53,18 @@ const SHARED_LAYERS: [&str; 17] = [
     "vzalloc_decrypted",
 ];
 
+/// The bus of Hyper-V shares for its drivers, through these.
+const BUS: &str = "hv_vmbus";
+const BUS_LAYERS: [&str; 7] = [
+    "__vmbus_establish_gpadl",
+    "vmbus_establish_gpadl",
+    "vmbus_establish_gpadl_caller_decrypted",
+    "vmbus_alloc_buffer",
+    "vmbus_connect_ring",
+    "vmbus_open",
+    "__vmbus_open",
+];
+
 /// Names that start-up and exit code of every module has besides its own.
 const NO_FUNCTION: [&str; 2] = ["init_module", "cleanup_module"];
 
@@ -101,6 +113,22 @@ pub(crate) fn name_sharer(frames: &[String]) -> Sharer {
     if frames.is_empty() {
         return unnamed("stack-not-read");
     }
+    // Without a driver behind it, it was the bus.
+    let of_bus = |frame: &&String| {
+        let bus = |(function, module): (&str, Option<&str>)| {
+            module.is_none_or(|module| module == BUS) && BUS_LAYERS.contains(&function)
+        };
+        parse(frame).is_ok_and(bus)
+    };
+    let bus = frames.iter().take_while(of_bus).count();
+    let behind = name_behind(&frames[bus..]);
+    if bus > 0 && behind.function == UNKNOWN && behind.module.is_none() {
+        return name_behind(&frames[..bus]);
+    }
+    behind
+}
+
+fn name_behind(frames: &[String]) -> Sharer {
     let mut out = unnamed("only-shared-layers");
     for (at, frame) in frames.iter().enumerate() {
         let (function, module) = match parse(frame) {

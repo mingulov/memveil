@@ -216,6 +216,136 @@ fn on_tdx_the_total_is_what_the_kernel_counts_too() {
     assert_eq!(why(&tdx(None)), "no-kernel-count");
 }
 
+/// The VBS guest of a real Hyper-V, with what its kernel lists.
+const VBS: [(&str, u64); 10] = [
+    ("kernel-shared-slots", 70_619),
+    ("shared-pool-slots", 65_536),
+    ("pool-slots", 65_536),
+    ("dma-pool-slots", 384),
+    ("vmbus-ring-slots", 344),
+    ("vmbus-network-slots", 4351),
+    ("vmbus-channels", 5),
+    ("vmbus-hidden-rings", 0),
+    ("vmbus-hidden-buffers", 0),
+    ("shared-unmarked-slots", 5083),
+];
+
+/// An isolated guest of Hyper-V with these counts; `marked` pages have the mark
+/// of shared pages, if there is one.
+fn on_hyperv_with(kind: &str, marked: Option<u64>, classes: &[(&str, u64)]) -> Pair {
+    let mark = match marked {
+        Some(marked) => ("direct-shared-marked-slots", marked),
+        None => ("direct-enc-marked-slots", 0),
+    };
+    let (mut rep, mut session) = guest_of("unknown", "hyper-v", |e| {
+        for sample in &mut e.samples {
+            let counts = &mut sample.counts;
+            counts.retain(|(key, _)| key != "direct-enc-marked-slots");
+            let more = classes.iter().chain([&mark]);
+            counts.extend(more.map(|(key, n)| (key.to_string(), *n)));
+            counts.sort();
+        }
+    });
+    session.env_detection = "unverified".into();
+    rep.env.detection = "unverified".into();
+    session.evidence.push(crate::model::session::EvidenceItem {
+        item_type: "provenance".into(),
+        source: "guest.hypervisor_isolation".into(),
+        interpretation: format!("{kind} paravisor=absent (stated by the hypervisor)"),
+    });
+    (rep, session)
+}
+
+fn vbs_but(name: &str, n: Option<u64>) -> Pair {
+    let mut classes = VBS.to_vec();
+    classes.retain(|(key, _)| *key != name);
+    classes.extend(n.map(|n| (name, n)));
+    on_hyperv_with("vbs", None, &classes)
+}
+
+#[test]
+fn on_hyperv_the_total_is_the_kernels_own_list() {
+    let pair = on_hyperv_with("vbs", None, &VBS);
+    let total = shared_total(&pair.0, &pair.1).expect("a total");
+    assert_eq!(total.shared_pages, 70_619);
+    assert_eq!(total.mapped_pages, 1_009_251);
+    assert!(total.listed && !total.mark_shared);
+    let split = Split {
+        pool: 65_536,
+        dma_pools: Some(384),
+        rings: Some(344),
+        network: Some(4351),
+        other: 4,
+        kinds: Ok(vec![("other-unmarked-bytes", 4)]),
+    };
+    assert_eq!(total.split, Ok(split));
+    assert_eq!(
+        part_lines(&pair),
+        [
+            "I/O bounce pool: 256.0 MiB",
+            "DMA pools: 1.5 MiB",
+            "network buffers of Hyper-V: 17.0 MiB",
+            "device messages of Hyper-V: 1.3 MiB, 5 device channels, readable by the host",
+            "other: 16 KiB, owner not identified",
+            "other, kernel: 16 KiB, in use by it or given back a moment ago",
+        ]
+    );
+    let row = &project(&pair.0, &pair.1)[0];
+    assert_eq!(row.reason, "pages-in-the-kernels-list-of-shared-pages");
+    assert!(row.next_check.contains("kernel's own list"), "{row:?}");
+
+    // What the devices use could not be read: it stays in the rest.
+    let pair = vbs_but("vmbus-ring-slots", None);
+    let total = shared_total(&pair.0, &pair.1).expect("a total");
+    assert_eq!(total.split.expect("a split").other, 4 + 344 + 4351);
+    let lines = part_lines(&pair);
+    let line = "devices of Hyper-V: not measured, part of other";
+    assert!(lines.iter().any(|l| l == line), "{lines:?}");
+    // Parts that do not fit.
+    let pair = vbs_but("vmbus-ring-slots", Some(5000));
+    let total = shared_total(&pair.0, &pair.1).expect("a total");
+    assert_eq!(total.split, Err("parts-exceed-total"));
+}
+
+#[test]
+fn on_hyperv_a_mark_must_say_the_same_as_the_list() {
+    for kind in ["sev-snp", "tdx", "unknown"] {
+        let of = |marked| on_hyperv_with(kind, Some(marked), &VBS);
+        let (rep, session) = of(70_619);
+        let total = shared_total(&rep, &session).expect(kind);
+        assert_eq!((total.shared_pages, total.mark_shared), (70_619, true));
+        assert_eq!(why(&of(70_618)), "kernel-count-differs");
+        assert_eq!(why(&of(0)), "kernel-count-differs");
+        assert_eq!(both_counts(&of(70_618).1), Some((70_619, 70_618)));
+    }
+    // The same where the mark says private.
+    let private = |marked| {
+        let (mut rep, mut session) = on_hyperv_with("sev-snp", None, &VBS);
+        for exposure in [&mut rep.exposure, &mut session.exposure] {
+            for sample in &mut exposure.samples {
+                set(sample, "direct-enc-marked-slots", marked);
+            }
+        }
+        (rep, session)
+    };
+    let (rep, session) = private(1_009_251 - 70_619);
+    let total = shared_total(&rep, &session).expect("a total");
+    assert_eq!(total.shared_pages, 70_619);
+    assert_eq!(why(&private(1_009_251)), "kernel-count-differs");
+}
+
+#[test]
+fn on_hyperv_without_the_list_there_is_no_total() {
+    let pair = vbs_but("kernel-shared-slots", None);
+    assert_eq!(why(&pair), "no-kernel-list");
+    let next = next_step("no-kernel-list", &pair.1);
+    assert!(next.contains("This kernel has none"), "{next}");
+    // Signs that contradict each other are no isolation.
+    let (rep, mut session) = on_hyperv_with("vbs", None, &VBS);
+    session.env_detection = "conflicting".into();
+    assert_eq!(why(&(rep, session)), "platform-not-supported");
+}
+
 #[test]
 fn the_rule_of_the_other_mark_gives_no_total() {
     // Read by the wrong rule, private pages would be called shared.
@@ -494,11 +624,11 @@ fn next_step_of_every_other_refusal() {
         next(&(rep, session))
     };
     let known = platform("tdx", "kernel_reported");
-    assert!(known.contains("only on"), "{known}");
+    assert!(known.contains("is supported on"), "{known}");
     assert!(!known.contains("sudo"), "{known}");
     // Marked pages were read as root already.
     let marked = platform("unknown", "unverified");
-    assert!(marked.contains("only on"), "{marked}");
+    assert!(marked.contains("is supported on"), "{marked}");
     let unknown = |(rep, mut session): Pair| {
         session.env_mode = "unknown".into();
         session.env_detection = "unverified".into();
@@ -512,9 +642,8 @@ fn next_step_of_every_other_refusal() {
             set(sample, "direct-enc-marked-slots", 0);
         }
     }));
-    assert!(unmarked.contains("only on"), "{unmarked}");
+    assert!(unmarked.contains("is supported on"), "{unmarked}");
     assert!(!unmarked.contains("sudo"), "{unmarked}");
-    // Root cannot make the kernel show what a paravisor hides.
     let stated = |text: &str| {
         let (rep, mut session) = guest();
         session.env_mode = "unknown".into();
@@ -527,21 +656,12 @@ fn next_step_of_every_other_refusal() {
         next(&(rep, session))
     };
     let isolated = "snp paravisor=present (stated by the hypervisor, not attested)";
+    // The marks alone say nothing on Hyper-V.
     let hypervisor = stated(isolated);
-    assert!(
-        hypervisor.contains("hypervisor states isolation"),
-        "{hypervisor}"
-    );
-    assert!(hypervisor.contains("not attested"), "{hypervisor}");
-    assert!(hypervisor.contains("not supported"), "{hypervisor}");
-    assert!(!hypervisor.contains("sudo"), "{hypervisor}");
-    // Reading more as root may identify the guest, but gives no total.
-    let unread = stated(&format!("{isolated}; some guest evidence unreadable"));
-    assert_eq!(unread, hypervisor);
-    // Without a census nothing says whether SNP runs under Hyper-V.
+    assert!(hypervisor.contains("the kernel's own list"), "{hypervisor}");
     let census = next(&edited(|e| *e = SessionExposure::default()));
     assert!(census.contains("--capability census"), "{census}");
-    assert!(census.contains("not on Hyper-V"), "{census}");
+    assert!(census.contains("isolated guest of Hyper-V"), "{census}");
     let marks = next(&edited(|e| {
         set(&mut e.samples[1], "direct-enc-marked-slots", 0)
     }));
@@ -733,6 +853,8 @@ fn real_guest_split() {
     let split = Split {
         pool: 65_536,
         dma_pools: Some(384),
+        rings: None,
+        network: None,
         other: 42,
         kinds: Err(KINDS_NOT_RECORDED),
     };

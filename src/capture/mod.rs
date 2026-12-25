@@ -25,6 +25,7 @@ pub mod loadcheck;
 pub mod loss_check;
 pub mod mapping_scan;
 pub mod normalize;
+pub mod opened;
 pub mod page_kinds;
 pub(crate) mod page_ledger;
 pub(crate) mod place;
