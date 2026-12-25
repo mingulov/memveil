@@ -102,11 +102,7 @@ pub(crate) fn shortfalls(session: &Session) -> Shortfalls {
             &mut out.others
         };
         if item.source == SECOND_COPY {
-            let why = if item.interpretation.contains("the compiler made a copy") {
-                "the compiler copied a function, and no probe sees the calls of the copy"
-            } else {
-                "--hooks names a function beside the usual one, and no probe sees the usual one"
-            };
+            let why = "the compiler copied a function, and no probe sees the calls of the copy";
             list.push(short(cap, why));
         } else if item.source == NOT_COUNTED && !leaves_no_number(&item.interpretation) {
             let why = item.interpretation.split_once(": ").unwrap_or_default().1;

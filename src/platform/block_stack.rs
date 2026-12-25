@@ -120,7 +120,7 @@ fn has_second_device(mount: &Mount<'_>) -> bool {
     mount.options.split(',').any(named)
 }
 
-/// Whether a journal of ext3 or ext4 can be on another device than this one,
+/// Whether a journal of ext2 to ext4 can be on another device than this one,
 /// and the reason. The kernel lists each journal in use: `sda3-8` is a file in
 /// the filesystem of `sda3`, `sdb1` a device. Which filesystem uses that one it
 /// does not say.
@@ -406,7 +406,7 @@ fn whole_mount(
     }
     if !open
         && protection != Protection::Skipped
-        && matches!(mount.fstype, "ext3" | "ext4")
+        && matches!(mount.fstype, "ext2" | "ext3" | "ext4")
         && let Some(why) = journal_elsewhere(reader, &device)
     {
         return (device, unknown(why));

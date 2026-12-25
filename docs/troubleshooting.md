@@ -143,12 +143,11 @@ the names to try before it, in this order. `record` has the option too.
 - All checks of the kernel stay. A name that the kernel does not have, or with other arguments, is
   passed over. The one that is taken must be traceable, or the source is refused with the reason.
 - **What a function does cannot be checked**, only its form: read the source of your kernel first.
-- Is the usual function still there beside the new name? Its calls would not be seen. For
-  `object-lifetimes`, which `shared` uses, this is refused. Elsewhere the numbers are "at least",
-  and `--strict` does not pass.
-- `doctor` and `report` say which hooks have another name, for example `names from a file:
-  set_memory_decrypted is NEW_NAME here`. In a recording it is `hooks.names` in the evidence.
-  Events keep the usual names.
+- Is the usual function still there beside the new name, in any form? Its calls would not be seen,
+  so the source is refused, or the part of it that has this hook is left out with a reason.
+- `doctor`, `shared` and `report` say which hooks have another name, for example `NAMES OF HOOKS
+  from a file: set_memory_decrypted is NEW_NAME here`. In a recording it is `hooks.names` in the
+  evidence. Events keep the usual names.
 - The file has at most 64 KiB. An unknown hook, a name that is there twice or an empty list is
   refused with exit code 2. The tracepoint of the attempts cannot be renamed.
 

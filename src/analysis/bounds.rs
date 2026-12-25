@@ -241,7 +241,9 @@ pub(crate) fn grown(s: &Sharing, name: &str, readings: Readings) -> Result<Bound
                 None => (mine, maybe) = (false, any),
             }
             if any {
-                out.sure -= i128::from(group.pages - pages);
+                let excess = group.pages - pages;
+                out.sure -= i128::from(excess);
+                others.add(&group.caller, excess);
             }
         }
         if maybe {

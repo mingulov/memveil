@@ -3,6 +3,7 @@
 //! have names of devices: they are counted here and none is kept.
 
 use super::reader::{EvidenceError, EvidenceReader, LineSink, stream_evidence_lines};
+use std::hash::{DefaultHasher, Hash, Hasher};
 
 const LIST: &str = "/sys/kernel/security/ima/ascii_runtime_measurements";
 /// A list grows by some hundred bytes for each measured file.
@@ -13,15 +14,21 @@ const HEAD_MAX: usize = 1024;
 /// What the list says at one time.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Measured {
-    /// Any line of device-mapper, so that the kernel measures it.
-    pub any: bool,
+    /// Stands for the first line: another one means that lines were taken away.
+    pub first: Option<u64>,
     pub loads: u64,
 }
 
 impl LineSink for Measured {
     fn feed(&mut self, line: Vec<u8>) -> String {
-        // PCR, digest of the entry, template, digest of the data, event, data in hex.
-        let mut words = line.split(|b| *b == b' ').skip(2);
+        self.first.get_or_insert_with(|| {
+            let mut hash = DefaultHasher::new();
+            line.hash(&mut hash);
+            hash.finish()
+        });
+        // PCR, digest of the entry, template, digest of the data, event, data in
+        // hex. A PCR of one digit has a space before it.
+        let mut words = line.trim_ascii_start().split(|b| *b == b' ').skip(2);
         if words.next() != Some(b"ima-buf") {
             return String::new();
         }
@@ -30,10 +37,8 @@ impl LineSink for Measured {
             return String::new();
         };
         let text = unhex(data);
-        if event.starts_with(b"dm_") && text.starts_with(b"dm_version=") {
-            self.any = true;
-            self.loads += u64::from(event == b"dm_table_load" && starts_a_table(&text));
-        }
+        let load = event == b"dm_table_load" && text.starts_with(b"dm_version=");
+        self.loads += u64::from(load && starts_a_table(&text));
         String::new()
     }
 }
@@ -69,11 +74,12 @@ pub fn read(reader: &EvidenceReader) -> Result<Measured, EvidenceError> {
     Ok(found)
 }
 
-/// Loads between two readings; `None` when the kernel does not measure them or
-/// the list is not the same one any more.
+/// Loads between two readings. `None` when there is none: nothing in the list
+/// says whether the kernel measures them. Also when lines were taken away.
 pub fn between(start: Measured, end: Measured) -> Option<u64> {
+    let whole = start.first.is_none() || start.first == end.first;
     let loads = end.loads.checked_sub(start.loads)?;
-    end.any.then_some(loads)
+    (whole && loads > 0).then_some(loads)
 }
 
 #[cfg(test)]
@@ -117,22 +123,21 @@ mod tests {
         );
         let resume = line("dm_device_resume", "dm_version=4.50.0;name=x,uuid=;");
         let other = line("dm_table_load", "of somebody else");
-        let is = |any, loads| Measured { any, loads };
-        assert_eq!(count(&file), is(false, 0));
-        assert_eq!(count(&other), is(false, 0));
-        assert_eq!(count(&resume), is(true, 0));
+        let loads = |text: &str| count(text).loads;
+        for none in [&file, &other, &resume] {
+            assert_eq!(loads(none), 0, "{none}");
+        }
         let long = load("one", 0) + &load("one", 5) + &load("one", 10);
-        assert_eq!(
-            count(&(file + &long + &resume + &load("two", 0))),
-            is(true, 2)
-        );
+        assert_eq!(loads(&(file + &long + &resume + &load("two", 0))), 2);
+        // The kernel gives the PCR two places.
+        assert_eq!(loads(&load("one", 0).replacen("10 ", " 8 ", 1)), 1);
         // The kernel puts a backslash before these characters of a name.
-        for (name, target, loads) in [
+        for (name, target, want) in [
             (r"a\;target_index\=0\,b", 3, 0),
             (r"a\;b\\", 0, 1),
             (&r"\;".repeat(127), 0, 1),
         ] {
-            assert_eq!(count(&load(name, target)), is(true, loads), "{name}");
+            assert_eq!(loads(&load(name, target)), want, "{name}");
         }
         for cut in [
             "10",
@@ -140,19 +145,24 @@ mod tests {
             "10 a ima-buf sha256:0 dm_table_load",
             "10 a ima-buf b dm_table_load 6",
         ] {
-            assert_eq!(count(cut), is(false, 0), "{cut}");
+            assert_eq!(loads(cut), 0, "{cut}");
         }
     }
 
     #[test]
-    fn only_a_list_that_grows_gives_a_number() {
-        let of = |any, loads| Measured { any, loads };
-        assert_eq!(between(of(true, 3), of(true, 5)), Some(2));
-        assert_eq!(between(of(true, 3), of(true, 3)), Some(0));
-        // The first device of this guest.
-        assert_eq!(between(of(false, 0), of(true, 1)), Some(1));
-        assert_eq!(between(of(false, 0), of(false, 0)), None);
-        assert_eq!(between(of(true, 3), of(true, 1)), None);
+    fn only_loads_that_came_after_the_same_lines_give_a_number() {
+        let all: Vec<String> = ["a", "b", "c", "d", "e"].map(|name| load(name, 0)).into();
+        let of = |from: usize, to: usize| count(&all[from..to].concat());
+        assert_eq!(between(of(0, 3), of(0, 5)), Some(2));
+        // None seen: the list does not say whether they are measured at all.
+        assert_eq!(between(of(0, 3), of(0, 3)), None);
+        assert_eq!(between(of(0, 0), of(0, 0)), None);
+        // The first line of this guest.
+        assert_eq!(between(of(0, 0), of(0, 1)), Some(1));
+        // The kernel lets root take lines away from the front.
+        assert_eq!(between(of(0, 3), of(1, 2)), None);
+        assert_eq!(between(of(0, 1), of(2, 5)), None);
+        assert_eq!(between(of(0, 1), of(0, 0)), None);
     }
 
     #[test]

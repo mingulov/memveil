@@ -1424,7 +1424,6 @@ mod tests {
         let renamed = [Renamed {
             hook: "dma_map_page_attrs",
             name: "dma_map_new".to_string(),
-            both: true,
         }];
         let both = kernel(&["dma_map_page_attrs", "dma_map_new"]);
         assert_eq!(

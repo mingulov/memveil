@@ -164,9 +164,10 @@ CODE_PATTERNS = (
     r'\brefuse\(\s*(?:format!\()?"(?:[^"\\]|\\.)*"\)?,\s*"([a-z-]+)"',
     r'\bcode: ([a-z-]+)\\n',
 )
-# Matches that are never printed as a refusal: an option, a status and a
-# test value.
-UNUSED_CODES = {"load-check", "available", "no-hook"}
+# Matches that are never printed as a refusal: an option, a status, a test
+# value, and a fact of `shared` with its reason.
+UNUSED_CODES = {"load-check", "available", "no-hook", "hook-names",
+                "hook-names-differ"}
 # `doctor` attaches nothing, starts no recorder and writes no recording.
 NOT_IN_DOCTOR = {"attach-failed", "folder-denied", "folder-missing",
                  "hooks-file-unreadable", "hooks-file-wrong",

@@ -2688,7 +2688,10 @@ fn tables_that_the_kernel_measured_are_counted() {
             ],
         );
         edited(pair, |s| {
-            let measured = |loads| crate::platform::dm_ima::Measured { any: true, loads };
+            let measured = |loads| crate::platform::dm_ima::Measured {
+                first: Some(1),
+                loads,
+            };
             let end = loads.map(|n| (7 * S, measured(4 + n)));
             let sample = block_facts::table_loads(&[Some((6 * S, measured(4))), end]);
             s.exposure.samples.extend(sample);
@@ -2696,9 +2699,10 @@ fn tables_that_the_kernel_measured_are_counted() {
     };
     for (loads, line, number) in [
         (None, "", "null"),
-        (Some(0), "", "\"0\""),
-        (Some(1), "at least 1 change of a disk table", "\"1\""),
-        (Some(3), "at least 3 changes of a disk table", "\"3\""),
+        // The list does not say whether they are measured at all.
+        (Some(0), "", "null"),
+        (Some(1), "at least 1 disk table was loaded", "\"1\""),
+        (Some(3), "at least 3 disk tables were loaded", "\"3\""),
     ] {
         let screen = show(&with(loads));
         assert!(!has_unknown(&screen), "{}", json(&screen));
@@ -2711,6 +2715,26 @@ fn tables_that_the_kernel_measured_are_counted() {
             "{json}"
         );
     }
+}
+
+#[test]
+fn names_of_hooks_from_a_file_are_on_the_screen() {
+    let screen = show(&snp());
+    assert!(screen.lines.iter().all(|f| f.id != "hook-names"));
+    let screen = show(&edited(snp(), |s| {
+        s.evidence.push(crate::model::session::EvidenceItem {
+            item_type: "provenance".to_string(),
+            source: "hooks.names".to_string(),
+            interpretation: "names from a file: old_name is new\u{1b}name here".to_string(),
+        });
+    }));
+    let page = text(&screen);
+    let line = "NAMES OF HOOKS        from a file: old_name is new";
+    assert!(page.contains(line) && !page.contains('\u{1b}'), "{page}");
+    let json = json(&screen);
+    let want = "\"hook_names\":{\"status\":\"known\",\"reason\":\"from-a-file\",\"values\":\
+                {\"names\":\"old_name is new\\u001bname here\"}}";
+    assert!(json.contains(want), "{json}");
 }
 
 /// The closing sweep without these counts.
@@ -3093,6 +3117,7 @@ fn every_reason_of_a_comparison_has_words() {
         "failed-call",
         "reason-not-known",
         "sharer-not-named",
+        "hook-names-differ",
     ]);
     for code in codes {
         let text = words(code, &Session::default());
