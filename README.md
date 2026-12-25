@@ -138,9 +138,9 @@ never as zero.
 
 ## Where it works
 
-Tested on AMD SEV-SNP on AWS, and on Hyper-V with VBS isolation. AMD SEV, SEV-ES, Intel TDX and Azure confidential VMs are counted too, but nobody has tested them on a real guest.
+Tested on AMD SEV-SNP on AWS, and on Hyper-V with VBS isolation. AMD SEV, SEV-ES and Intel TDX are counted too, and Azure confidential VMs from Linux 6.18 on, but nobody has tested them on a real guest.
 
-- **Tested there, with 0.6.0:** Ubuntu 22.04, 24.04 and 26.04, Red Hat Enterprise Linux 9,
+- **Tested on AWS, with 0.6.0:** Ubuntu 22.04, 24.04 and 26.04, Red Hat Enterprise Linux 9,
   AlmaLinux 9 and 10, and Amazon Linux 2023. The total was the same as an
   independent count on each. Every system was tested with 4 GiB of memory, and
   Ubuntu 24.04 also with 128 GiB. 0.6.1 was tested again on Ubuntu 24.04 and

@@ -17,8 +17,8 @@ metadata (Debian control `Maintainer` field;
 currently Denis Mingulov <denis@mingulov.com>). Do
 not file public issues for unpatched disclosures.
 
-An answer can take weeks. A confirmed report gets a fix in a new release, with
-the affected versions in the release notes and your name if you want it there.
+An answer can take weeks. We try to fix a confirmed report in a new release. Its
+release notes then name the affected versions, and you if you want.
 
 ## Scope notes
 

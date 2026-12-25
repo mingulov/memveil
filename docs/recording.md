@@ -162,7 +162,8 @@ was tested on ordinary guests only.
   Before Linux 6.6 a queue that is made while recording counts as an older one. The module
   cannot be unloaded while the recording runs.
 - At most 65,536 records are kept. Past that they are an even sample: numbers from them say
-  `sample: 65536 of N records`. The line `DMA calls:` has the kernel's exact count.
+  `sample: 65536 of N records`. The line `DMA calls:` has the count of the kernel, exact
+  unless it says `at least`: then the kernel skipped a probe.
 - An unmap finds its map by the DMA address, in the kernel; the address is not recorded. When
   the map is not certain there is no number of open mappings.
 - The size of a scatter/gather call is the sum of its list, or `unknown` for more than 2,560
@@ -202,7 +203,8 @@ What a number does not say:
   A device without a PCI address is `unresolved`.
 - Counters of the kernel and recorded events measure the same thing twice. Never add them.
 - The window can begin a little before `ready` and is then longer than the duration. Take the
-  window of the report for a rate.
+  window of the report for a rate. With `census` the reading of the page tables is in the window
+too: then take `attach_ns` to `close_ns` of the evidence.
 - The bytes of a disk request that completed are not DMA bytes.
 
 `terminal: partial` with `stop partial: ...` means that MemVeil could not prove that its last

@@ -417,8 +417,8 @@ Exit codes of all commands:
   5  more than a limit allows
 
 Tested on AMD SEV-SNP on AWS, and on Hyper-V with VBS isolation. AMD SEV,
-SEV-ES, Intel TDX and Azure confidential VMs are counted too, but nobody has
-tested them on a real guest.
+SEV-ES and Intel TDX are counted too, and Azure confidential VMs from Linux
+6.18 on, but nobody has tested them on a real guest.
 MemVeil performs no attestation and cannot observe host reads.
 https://github.com/mingulov/memveil/blob/main/docs/support.md
 "#;
@@ -551,8 +551,8 @@ Exit codes:
   4  with --strict: a source that you asked for is not complete
 
 Tested on AMD SEV-SNP on AWS, and on Hyper-V with VBS isolation. AMD SEV,
-SEV-ES, Intel TDX and Azure confidential VMs are counted too, but nobody has
-tested them on a real guest.
+SEV-ES and Intel TDX are counted too, and Azure confidential VMs from Linux
+6.18 on, but nobody has tested them on a real guest.
 MemVeil performs no attestation and cannot observe host reads.
 https://github.com/mingulov/memveil/blob/main/docs/recording.md
 "#;
@@ -594,8 +594,8 @@ Exit codes:
      --strict also when it is not complete, or something could not be compared
 
 Tested on AMD SEV-SNP on AWS, and on Hyper-V with VBS isolation. AMD SEV,
-SEV-ES, Intel TDX and Azure confidential VMs are counted too, but nobody has
-tested them on a real guest.
+SEV-ES and Intel TDX are counted too, and Azure confidential VMs from Linux
+6.18 on, but nobody has tested them on a real guest.
 MemVeil performs no attestation and cannot observe host reads.
 https://github.com/mingulov/memveil/blob/main/docs/recording.md
 "#;

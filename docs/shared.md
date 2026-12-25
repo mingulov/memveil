@@ -214,7 +214,8 @@ SHARED AT THE END     275.9 MiB of 3.95 GiB mapped RAM (6.8%)
 - With SEV-SNP and TDX, as on Azure, the page tables have a mark for shared pages too. The
   total then appears only when both say the same. This was not tested on Azure. The closing
   reading also compares the two page by page. A line `kernel's list` says how much only one
-  of them has, and there is none when they agree.
+  of them has. There is none when they agree, or when there was no time to compare them; the
+  [JSON](for-tools.md#the-facts-of-memveil-shared) says which.
 - That the guest is isolated is what the hypervisor states. The guest cannot prove it from
   inside. Only attestation can, and MemVeil does not do that.
 - With VBS isolation the hypervisor keeps the host out, not encryption.
