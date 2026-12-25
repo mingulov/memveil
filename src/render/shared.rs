@@ -1302,25 +1302,16 @@ fn sharing_lines(page: &mut Page<'_>) {
 
 const TELL_US: &str = "Please tell us what you see: https://github.com/mingulov/memveil/issues";
 
-fn header(page: &mut Page<'_>) {
-    let guest = page.all("guest").next();
+/// The type of the guest, for the screen and for `doctor`.
+fn platform_words(machine: Machine, guest: Option<&Fact>) -> String {
     let get = |key| guest.and_then(|f| f.get(key));
-    let (title, platform) = match page.machine {
-        Machine::Other => (
-            "Memory this guest shares with the host",
-            get("platform")
-                .or(get("why"))
-                .unwrap_or("guest type not known"),
-        ),
-        Machine::OrdinaryVm => (
-            "Memory this guest shares with the host",
-            "ordinary VM, no memory encryption",
-        ),
-        Machine::NoHypervisor => ("Memory shared with a host", NO_HYPERVISOR),
-        Machine::Ordinary => (
-            "Memory shared with a host",
-            "ordinary machine, no memory encryption",
-        ),
+    let platform = match machine {
+        Machine::Other => get("platform")
+            .or(get("why"))
+            .unwrap_or("guest type not known"),
+        Machine::OrdinaryVm => "ordinary VM, no memory encryption",
+        Machine::NoHypervisor => NO_HYPERVISOR,
+        Machine::Ordinary => "ordinary machine, no memory encryption",
     };
     let mut platform = platform.to_string();
     if guest.is_some_and(|f| f.reason == STATED) {
@@ -1328,6 +1319,22 @@ fn header(page: &mut Page<'_>) {
     } else if let Some(stated) = get("hypervisor-states") {
         write!(platform, ", hypervisor says {stated}").unwrap();
     }
+    platform
+}
+
+/// The same for what a recording would find.
+pub(crate) fn guest_line(session: &Session) -> String {
+    platform_words(machine(session), Some(&guest(session)))
+}
+
+fn header(page: &mut Page<'_>) {
+    let guest = page.all("guest").next();
+    let get = |key| guest.and_then(|f| f.get(key));
+    let title = match page.machine {
+        Machine::Other | Machine::OrdinaryVm => "Memory this guest shares with the host",
+        Machine::NoHypervisor | Machine::Ordinary => "Memory shared with a host",
+    };
+    let mut platform = platform_words(page.machine, guest);
     if let Some(kernel) = get("kernel") {
         write!(platform, ", kernel {kernel}").unwrap();
     }

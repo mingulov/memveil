@@ -66,6 +66,7 @@ code.
 6. Loading and attaching the programs: the message gives the kernel's error,
    with a `code:` line where the error is a known one.
 
-`doctor` reports the same availability passively (exit 3 with
-per-hook reasons) without attaching anything. See
+`doctor` says the same without loading anything. With
+`--capability LIST` it exits 3 when one of these sources cannot
+record. See
 `troubleshooting.md` when a refusal surprises you.

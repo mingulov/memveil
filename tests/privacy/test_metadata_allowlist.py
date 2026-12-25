@@ -73,7 +73,7 @@ ALLOWED_FLAGS = {
 # `shared` reads the same two to start its command as that user,
 # and to open the capture of --since with that user's rights only.
 # PATH: `shared` looks its command up there and names no result;
-# `doctor` looks whether it finds this program there.
+# `doctor` looks whether it finds this program and `sudo` there.
 # MEMVEIL_* is the test-child coordination namespace.
 ALLOWED_ENV = {"PATH", "SUDO_UID", "SUDO_GID"}
 

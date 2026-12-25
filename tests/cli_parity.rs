@@ -406,7 +406,7 @@ fn help_bytes_pinned_rust() {
 
 Investigate memory sharing and I/O in x86-64 Linux guests. Verbs:
   shared        show what memory the host can read, on one screen
-  doctor        check which observations are available (passive by default)
+  doctor        say whether shared works here and what record can take
   record        capture selected guest activity (root for eBPF tracing)
   report        inspect a capture offline
   activity      find bounce and copy bursts, including between pool samples
@@ -427,7 +427,7 @@ https://github.com/mingulov/memveil/blob/main/docs/support.md
 
 Investigate memory sharing and I/O in x86-64 Linux guests. Verbs:
   shared        show what memory the host can read, on one screen
-  doctor        check which observations are available (passive by default)
+  doctor        say whether shared works here and what record can take
   record        capture selected guest activity (root for eBPF tracing)
   report        inspect a capture offline
   activity      find bounce and copy bursts, including between pool samples
@@ -677,26 +677,24 @@ https://github.com/mingulov/memveil/blob/main/docs/support.md
     const DOCTOR_HELP: &str = r#"usage: memveil doctor [--format text|json] [--capability LIST]
        [--load-check]
 
-Ask whether this machine can be measured: the common case is
-memveil doctor (passive, no root needed), which judges every
-requested capability through record admission and prints one
-environment and capability report on stdout.
-Diagnostics go to stderr. Exit 0 when the requested
-capabilities are available, 3 when requested collection
-is unavailable or unknown, 2 on usage or internal errors.
-Passive by default: no BPF load.
-A ready census does not prove its optional direct-map traversal.
+Say whether memveil shared works on this machine, what memveil record can
+take, and what cannot be recorded, with the reason and what helps.
+Loads nothing into the kernel. Root sees more.
+
+Exit 0 when memveil shared works, also in part, and 3 when it cannot.
+With --capability: 0 when all these sources can record, 3 when one cannot.
+2 on usage or internal errors.
 
   --format text|json  text is the default
-  --capability LIST   ids separated by commas, default io
+  --capability LIST   judge only these sources; ids separated by commas
   --load-check        load the objects without attaching them
 
 --load-check tries the attempt, lifecycle and copy objects.
 DMA and object-lifetimes objects stay load-unchecked.
 
 Example:
-  memveil doctor
-  memveil doctor --load-check
+  sudo memveil doctor
+  sudo memveil doctor --capability io --load-check
 "#;
     const VERSION_OUT: &str = concat!("memveil-", env!("CARGO_PKG_VERSION"), "\n");
     let cases: &[(&[&str], &str, i32)] = &[
@@ -954,9 +952,11 @@ fn doctor_text_shape() {
     let out = run(&bin(), &["doctor"]);
     assert!(out.status.code() == Some(0) || out.status.code() == Some(3));
     let stdout = String::from_utf8_lossy(&out.stdout);
-    assert!(stdout.starts_with("memveil doctor (passive, live evidence)\n"));
-    assert!(stdout.contains("verdict: "));
-    assert!(stdout.contains("summary: "));
+    let version = concat!("memveil ", env!("CARGO_PKG_VERSION"), ", 20");
+    assert!(stdout.starts_with(version), "{stdout}");
+    for line in ["\nshared   ", "\nrecord   ", "\nDetails\n"] {
+        assert!(stdout.contains(line), "{line:?} {stdout}");
+    }
     assert!(stdout.ends_with('\n'));
 }
 

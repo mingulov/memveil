@@ -196,8 +196,11 @@ def doctor_codes():
     """The codes that the JSON of `doctor` can have."""
     with open(os.path.join(ROOT, "schemas", "doctor-v0.7.schema.json"),
               encoding="utf-8") as handle:
-        rows = json.load(handle)["properties"]["capabilities"]["items"]
-    return set(rows["properties"]["reason_code"]["enum"])
+        schema = json.load(handle)
+    rows = schema["properties"]["capabilities"]["items"]
+    answer = schema["$defs"]["answer"]["properties"]["reason"]["items"]
+    return {*rows["properties"]["reason_code"]["enum"],
+            *answer["anyOf"][1]["enum"]}
 
 
 def documented_codes():

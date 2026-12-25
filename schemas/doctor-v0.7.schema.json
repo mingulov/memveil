@@ -2,21 +2,22 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://raw.githubusercontent.com/mingulov/memveil/v0.7.0/schemas/doctor-v0.7.schema.json",
   "title": "MemVeil doctor report",
-  "description": "Admission-judged environment and capability report from memveil doctor. Passive runs never load BPF, never change the system, and never claim attachment; load-check runs load without attaching.",
+  "description": "What works on this machine, from memveil doctor. Passive runs never load BPF, never change the system, and never claim attachment; load-check runs load without attaching.",
   "type": "object",
-  "required": ["format", "format_version", "program_version", "mode", "provenance", "kernel", "guest", "capabilities", "privilege", "requested", "prechecks", "load", "notes", "verdict", "summary"],
+  "required": ["format", "format_version", "program_version", "checked_at", "mode", "kernel", "guest", "capabilities", "privilege", "requested", "load", "notes", "verdict"],
   "properties": {
     "format": {"const": "memveil-doctor"},
     "format_version": {"const": "0.7"},
     "program_version": {"type": "string", "minLength": 1, "maxLength": 72},
+    "checked_at": {"type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$"},
     "mode": {"enum": ["passive", "load-check"]},
-    "provenance": {
-      "type": "object",
-      "description": "Evidence origin: live host evidence, or a recorded fixture tree. Fixture runs never render as live.",
-      "required": ["origin"],
-      "properties": {
-        "origin": {"enum": ["live", "fixture"]}
-      }
+    "shared": {
+      "allOf": [{"$ref": "#/$defs/answer"}],
+      "description": "Whether memveil shared works here, for this user. Not there when --capability named sources. Parts: total, callers (who shares), disks; answer where one sentence answers for all memory."
+    },
+    "record": {
+      "allOf": [{"$ref": "#/$defs/answer"}],
+      "description": "What memveil record takes here without --capability, with the sources as parts. Not there when --capability named sources."
     },
     "kernel": {
       "type": "object",
@@ -46,16 +47,16 @@
     },
     "guest": {
       "type": "object",
-      "required": ["tech", "signals", "asserted", "conflict"],
+      "required": ["tech", "platform", "signals", "conflict"],
       "properties": {
         "tech": {"enum": ["none", "sev", "sev-es", "sev-snp", "tdx", "unknown"]},
+        "platform": {"type": "string", "description": "The type of the guest in the words of memveil shared.", "minLength": 1, "maxLength": 512},
         "signals": {
           "type": "array",
           "description": "Evidence records behind the verdict: node states (sev-node/tdx-node:present|absent|denied), cpu-flags:ok:<tokens>|absent|denied|read-error, guest-none:absent-nodes-inference, guest-none:sev-not-excluded (a guest with SEV or SEV-ES but no SNP can look the same), asserted:<tech>, hyperv-isolation:none|vbs|sev-snp|tdx|unknown:<type> and hyperv-paravisor:present|absent (what the hypervisor states in CPUID, not attested), plus info:-prefixed environment context (btf, config-gz, os, boot-config) that never feeds the verdict.",
           "maxItems": 64,
           "items": {"type": "string", "maxLength": 256}
         },
-        "asserted": {"type": "boolean"},
         "conflict": {"type": "string", "maxLength": 512}
       }
     },
@@ -97,19 +98,6 @@
       "maxItems": 16,
       "items": {"type": "string", "minLength": 1, "maxLength": 64}
     },
-    "prechecks": {
-      "type": "array",
-      "maxItems": 16,
-      "items": {
-        "type": "object",
-        "required": ["id", "state", "reason"],
-        "properties": {
-          "id": {"type": "string", "minLength": 1, "maxLength": 64},
-          "state": {"enum": ["pass", "fail", "unknown"]},
-          "reason": {"type": "string", "maxLength": 512}
-        }
-      }
-    },
     "load": {
       "type": "array",
       "description": "One entry per requested object under --load-check; empty in passive mode.",
@@ -130,7 +118,39 @@
       "maxItems": 16,
       "items": {"type": "string", "maxLength": 512}
     },
-    "verdict": {"enum": ["ready", "ready-load-unchecked", "unavailable"]},
-    "summary": {"type": "string", "maxLength": 1024}
+    "verdict": {
+      "description": "About the question that was asked, like the exit code: shared, or all sources of --capability.",
+      "enum": ["ready", "ready-load-unchecked", "unavailable"]
+    }
+  },
+  "$defs": {
+    "answer": {
+      "type": "object",
+      "required": ["status", "reason", "why", "fix", "parts", "missing"],
+      "properties": {
+        "status": {"enum": ["works", "works-in-part", "does-not-work"]},
+        "reason": {
+          "type": "array",
+          "description": "Why something is missing; not-available stands for a reason without a code.",
+          "maxItems": 16,
+          "items": {"anyOf": [
+            {"$ref": "#/properties/capabilities/items/properties/reason_code"},
+            {"enum": ["needs-root", "page-tables-not-readable", "not-available"]}
+          ]}
+        },
+        "why": {"type": "string", "description": "The same in words; empty when nothing is missing."},
+        "fix": {"type": "string", "description": "What helps; empty when nothing is known to."},
+        "parts": {"$ref": "#/$defs/parts"},
+        "missing": {"$ref": "#/$defs/parts"},
+        "answer": {"type": "string", "minLength": 1},
+        "with_io": {"$ref": "#/$defs/parts", "description": "What record --capability io takes besides."}
+      }
+    },
+    "parts": {
+      "type": "array",
+      "maxItems": 16,
+      "uniqueItems": true,
+      "items": {"type": "string", "minLength": 1, "maxLength": 64}
+    }
   }
 }

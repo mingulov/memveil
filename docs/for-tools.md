@@ -59,6 +59,24 @@ jq -r '.facts.disk[] | [.values.device, .reason] | @tsv' shared.json
 A number with `"lower_bound":true` beside it is what is certain; the true one can be
 higher.
 
+## Whether `memveil shared` works here
+
+Ask `doctor` before a long run. It loads nothing into the kernel, and its exit status is
+0 when `shared` works, also in part, and 3 when it cannot:
+
+```sh
+sudo memveil doctor --format json | jq -c '.shared | [.status, .reason, .missing]'
+```
+
+`status` is `works`, `works-in-part` or `does-not-work`. `parts` and `missing` hold
+`total`, `callers` (who shares) and `disks`; on a machine without memory encryption
+`answer` stands for the first two, and its sentence is under `answer`. `reason` has the
+[codes](troubleshooting.md#codes) of what is missing, or `needs-root`,
+`page-tables-not-readable`, or `not-available` for a reason without a code; `why` and
+`fix` say it in words. Ask as the user who will run `shared`. `record` has the same
+form with the sources as parts. With `--capability LIST` both are left out, and the exit
+status is about these sources: 0 when all of them can record, 3 when one cannot.
+
 ## In a test of your own
 
 ```sh

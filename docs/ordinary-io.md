@@ -4,7 +4,7 @@
 This experimental channel describes DMA paths. Start in an
 existing disposable Linux x86-64 guest, not on a production host.
 `doctor` attaches nothing. A kernel version alone does not say that recording
-will work: the live checks decide. If `doctor` reports unavailable, keep the reason and do not interpret a
+will work: the live checks decide. If `doctor` says that a source cannot be recorded, keep the reason and do not interpret a
 missing capture as zero activity.
 
 ## Virtio and SWIOTLB

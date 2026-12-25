@@ -72,7 +72,7 @@ grep 'bounce_attempts = 30' report.txt
 # A verdict, whatever the kernel of this host can do.
 rc=0
 (cd "${program%/*}" && ls > /tmp/before.txt && "$program" doctor > /tmp/doctor.txt 2>&1) || rc=$?
-grep '^verdict: ' doctor.txt || { cat doctor.txt >&2; echo "no verdict, exit $rc" >&2; exit 1; }
+grep '^shared  *[wd]' doctor.txt || { cat doctor.txt >&2; echo "no answer about shared, exit $rc" >&2; exit 1; }
 case $rc in 0|3) ;; *) echo "doctor exit $rc" >&2; exit 1 ;; esac
 test "$(ls "${program%/*}")" = "$(cat before.txt)" || { echo "doctor wrote a file" >&2; exit 1; }
 case $1 in

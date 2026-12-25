@@ -39,6 +39,16 @@ Not released yet.
   [compare two recordings](comparison-context.md#traffic).
 - Each metric of `report --format json` has `at_least`: true when the number is known to be
   too low.
+- **`memveil doctor` answers whether `memveil shared` works here.** The first line has the
+  version, the time, the kernel and the type of the guest. Then come `shared` and `record`
+  with what they can show, each source that cannot be recorded with the reason and what
+  helps, and a next command that works on this machine. The rest is below `Details` in plain
+  words. The exit status is now about `shared`: 0 when it works, also in part, 3 when it
+  cannot. With `--capability LIST` it is about these sources, and 3 when one of them cannot
+  record, also for `io`. The JSON has `shared`, `record` and `checked_at`
+  ([for a program](for-tools.md#whether-memveil-shared-works-here)); `provenance`,
+  `prechecks`, `summary` and `guest.asserted` are gone. It reads each large file of the
+  kernel once, so it is faster.
 - The text report shows 20 lines of each source in the lists of exposure facts, objects and
   samples, and names the command that shows all.
 - The JSON of `shared`, `report`, `activity` and `doctor` begins with `format`,

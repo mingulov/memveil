@@ -74,22 +74,20 @@ Install the file on Debian or Ubuntu:
     dpkg --verify memveil      # empty output, exit 0
 
 
-Then run with zero flags. `doctor` is passive and needs no
-privilege; `shared` and `record` need root for live
+Then run with zero flags. `doctor` loads nothing and says more
+as root; `shared` and `record` need root for live
 collection:
 
 
+    sudo memveil doctor        # what works here
     sudo memveil shared        # what the host can read
-    memveil doctor
     sudo memveil record --output /tmp/cap1 --duration 5
     memveil report --format text /tmp/cap1
 
 
-Expected: `doctor` prints one environment report (exit 0
-ready, 3 unavailable). Without root it usually ends with
-`verdict: unavailable`, because only root can read the
-tracing files. That verdict is about I/O tracing, not about
-`shared`. `record` writes a capture directory;
+Expected: `doctor` says whether `shared` works here (exit 0,
+also when a part is missing; 3 when it cannot), what `record`
+can take, and the next command. `record` writes a capture directory;
 `report` replays it offline. The running
 kernel [is checked](support.md#what-the-running-kernel-decides) first. Where it
 lacks a hook, `record` refuses with exit 3 and the exact cause, leaving

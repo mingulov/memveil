@@ -168,7 +168,7 @@ them on x86-64, without privilege, when the CPU reports a hypervisor and leaf
 not read. KVM can present Hyper-V's signature to its guests; it states no
 isolation, so nothing changes there.
 
-| Signal in `doctor` | Meaning |
+| Signal in the JSON of `doctor` | Meaning |
 | --- | --- |
 | `hyperv-isolation:none` | No isolation stated; the guest is identified as before |
 | `hyperv-isolation:sev-snp`, `:tdx` | SNP or TDX isolation stated |
@@ -180,8 +180,8 @@ isolation, so nothing changes there.
 The hypervisor states this. It is not the guest kernel's own evidence and it is
 not attested, so it never identifies a guest as SNP or TDX:
 
-- A guest that would otherwise be `none` is `guest: unknown`, and `doctor`
-  adds a note with the stated isolation. A capture has environment mode
+- A guest that would otherwise be `none` is `unknown`, and `doctor` names the
+  stated isolation in its first line, as `memveil shared` does. A capture has environment mode
   `unknown`, detection `unverified`, and the report's environment line shows
   `hypervisor-isolation=...` with who stated it.
 - A guest its own kernel identifies keeps its type and is recorded under the
@@ -274,7 +274,7 @@ and has no kprobe fallback.
 
 ## Confidential preflight facts
 
-`memveil doctor` also reports bounded preflight facts when
+Below `Details`, `memveil doctor` also reports bounded preflight facts when
 the host exposes them: lockdown mode, effective
 module-signature enforcement, the module and kexec sysctls,
 hibernation state, kdump image presence, and swap presence
@@ -322,15 +322,14 @@ verdict, and nothing changes a kernel setting.
   with its reason.
 
 Unknown or denied evidence never becomes an
-encrypted/unencrypted assertion. Observed facts ride the
-report's notes as `preflight ...` lines in both text and
-JSON; reports without any observed fact render no
-preflight notes.
+encrypted/unencrypted assertion. Observed facts are `preflight ...`
+notes in the JSON and plain words on the page; reports
+without any observed fact have neither.
 
 ## Limits
 
-- `doctor` can read `ready (load not checked)` while `memcg-headroom` is
-  unknown; only `doctor --load-check` or a recording shows that the programs
+- `doctor` can say that a source works while the room under the memory limit is
+  not known; only `doctor --load-check` or a recording shows that the programs
   fit in the memory limit.
 - Under heavy load MemVeil can lose records. It then says so: the number of
   lost records is exact, a lower bound or unknown, and the verdict is partial,
@@ -351,8 +350,8 @@ preflight notes.
   BTF describes the structures that the programs read. A changed type or
   size, a missing field or another signature refuses, and the message names it.
 - Nothing is stored between runs, so a kernel upgrade needs no extra step.
-- `sudo memveil doctor` shows the result for each source, the reason for a refusal
-  and a fix when there is one. Without root most checks are `unknown`.
+- `sudo memveil doctor` names each source that cannot run, with the reason and a
+  fix when there is one. Without root most checks cannot be made.
 - A recording names the hooks that it used, and says `checked on this running
   kernel`. That does not show that the kernel kept their meaning.
 - A time namespace that offsets the clock, or that cannot be judged, refuses. A
@@ -361,7 +360,8 @@ preflight notes.
   the last line of the refusal is what works: `without copy-actual: --capability
   attempt-trace,mapping-lifecycle`. `--capability io` records each of the four
   ordinary sources that can run. It names the others with the reason, in the
-  terminal and in the recording. `doctor` follows the same rule.
+  terminal and in the recording. `doctor --capability io` asks whether all four can,
+  and exits 3 when one cannot.
 - A part of `dma-paths` can be missing: the virtio queues, scatter-gather maps,
   direct maps, or allocations on a chosen memory node. The source records without it,
   and `record`, `doctor` and the report say what is not counted. A part that this
@@ -441,7 +441,7 @@ were counted, not traced, and 7.3 was not traced.
 
 | Verb   | Needs                                      | Refusal looks like                    |
 |--------|--------------------------------------------|---------------------------------------|
-| doctor | none (passive)                             | exit 3 with per-hook reasons          |
+| doctor | none (passive); root sees more             | exit 3 with the reasons               |
 | report | read access to the capture directory       | exit 2 on invalid input               |
 | top    | replay: read access to the capture directory; live: root like `record` | replay: exit 2 on invalid input; live: exit 3 on refusal |
 | record | root: BPF load plus tracefs                | exit 3 naming the hook/privilege     |
@@ -517,8 +517,9 @@ A finalized capture does not by itself provide complete terminal evidence.
 - `top`: same normal/strict verdict policy as `report`, judged on the final
   summary. Live `top` adds 3 for startup/collection refusal and 1 for runtime
   failures; printed prefixes remain provisional when the run fails.
-- `doctor`: 0 the requested capabilities are available; 3 unavailable or
-  unknown; 2 usage or internal error; 1 stdout write failure.
+- `doctor`: 0 `memveil shared` works here, also in part; 3 it cannot. With
+  `--capability`: 0 all these sources can record; 3 one cannot, or nobody can tell.
+  2 usage or internal error; 1 stdout write failure.
 
 Exit codes never stand alone: every non-zero outcome carries a
 structured reason (stderr diagnostic, JSON field, or both).

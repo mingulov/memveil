@@ -176,7 +176,8 @@ a path can hold a user name.
 
 ## Doctor preflight facts
 
-The `preflight ...` note lines in a doctor report keep the
+The `preflight ...` notes in the JSON of `doctor`, and the
+lines about them below `Details` on its page, keep the
 same bounds. Every fact is a typed word (`enforced`,
 `available`, `loaded`, `present`) or a sanitized label:
 swap sources render as `dev:` or `file:` plus an allowlisted

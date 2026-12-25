@@ -286,11 +286,11 @@ def test_the_install_matrix_reports_every_failure(tmp_path):
 
 
 @pytest.mark.parametrize("report,doctor,want", (
-    ("exit 0", "echo 'verdict: x'; exit 3", "PASS"),
-    ("exit 1", "echo 'verdict: x'; exit 3", "FAIL"),
+    ("exit 0", "echo 'shared   works here'; exit 3", "PASS"),
+    ("exit 1", "echo 'shared   works here'; exit 3", "FAIL"),
     ("exit 0", "exit 3", "FAIL"),
-    ("exit 0", "echo 'verdict: x'; exit 4", "FAIL"),
-    ("exit 0", "echo 'verdict: x'; touch \"${0%/*}/left\"", "FAIL")))
+    ("exit 0", "echo 'shared   works here'; exit 4", "FAIL"),
+    ("exit 0", "echo 'shared   works here'; touch \"${0%/*}/left\"", "FAIL")))
 def test_the_install_matrix_sees_what_the_program_does(
         tmp_path, report, doctor, want):
     """The script of the container, run here with its paths moved."""

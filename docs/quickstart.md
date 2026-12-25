@@ -36,23 +36,22 @@ them offline (step 4).
 digest of the program. The [support page](support.md#what-06x-was-tested-on)
 lists what was tested.
 
-## 2. Inspect the host (unprivileged, passive)
+## 2. Ask what works here
 
-    ./bin/memveil doctor         # exit 0 ready, 3 unavailable, 2 error
+    sudo ./bin/memveil doctor    # exit 0: `shared` works, 3: it cannot
 
-Doctor loads no BPF and changes nothing. It reports the kernel
-release, guest signals, and
-per-capability reasons, plus bounded preflight facts
-(lockdown, signature enforcement, hibernation, kdump, swap
-backing) when the host exposes them; see the
-[support page](support.md) for their meanings and limits.
-Each unavailable capability carries a `fix:` line naming the
-next action (`--format json` renders the same report as JSON).
-`doctor` attaches nothing, so `available` does not promise that
-a recording will work. A `denied
-(privilege)` hook means: re-run under `sudo` for collection, or
-stay unprivileged and replay the shipped example (step 5); step 4
-needs a capture of your own.
+`doctor` loads nothing and changes nothing. The first line names the
+version, the kernel and the type of the guest. Then it says whether
+`memveil shared` works, what `record` takes, each source that cannot
+be recorded with the reason and what helps, and the next command.
+What this rests on is below `Details`: the signs of the guest type,
+lockdown, signature enforcement, hibernation, the crash kernel and
+swap; the [support page](support.md) has their meanings and limits.
+`--format json` prints the same for [a program](for-tools.md#whether-memveil-shared-works-here).
+Because nothing was loaded, the kernel can still refuse a recording;
+`--load-check` tries that for the I/O sources. Without root it says what root
+adds; the shipped example (step 5) needs no root, and step 4 needs a
+capture of your own.
 
 ## 3. Record one capture (privileged, attempt-only)
 

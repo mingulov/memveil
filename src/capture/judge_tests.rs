@@ -306,6 +306,11 @@ pub(crate) fn kernel_like(name: &str) -> TestDir {
     kernel_of(name, &Types::full())
 }
 
+/// The same without one function.
+pub(crate) fn kernel_without(name: &str, function: &str) -> TestDir {
+    kernel_of(name, &Types::full().without(function))
+}
+
 fn kernel_of(name: &str, types: &Types) -> TestDir {
     fn copy(kernel: &Kernel, root: &std::path::Path, dir: &std::path::Path) {
         for entry in std::fs::read_dir(dir).expect("fixture") {

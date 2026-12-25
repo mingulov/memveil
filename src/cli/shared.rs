@@ -32,7 +32,8 @@ use crate::model::sharing::{UNKNOWN, grows_a_pool, plain_module};
 use crate::model::workload::CommandEnd;
 use crate::platform::clock::{MonoClock, utc_seconds};
 use crate::platform::evidence::{
-    detect_environment, platform_cell_for_capability, root_would_identify_snp, stated_isolation,
+    EnvironmentEvidence, detect_environment, platform_cell_for_capability, root_would_identify_snp,
+    stated_isolation,
 };
 use crate::platform::reader::{EvidenceReader, open_evidence_reader};
 use crate::platform::signal::LiveSignalSource;
@@ -276,13 +277,22 @@ fn say(text: &str) {
 
 /// Whether the kernel says that there is no memory encryption, and nothing
 /// contradicts it. The recording finds it out by itself again.
-fn without_encryption(reader: &EvidenceReader) -> bool {
-    let env = detect_environment(reader);
+pub(crate) fn without_encryption(env: &EnvironmentEvidence) -> bool {
     let cell = platform_cell_for_capability("mapping-inventory", &env.guest, &env.hyperv);
     cell == Some("none")
         && detection_for(&env.guest) == "kernel_reported"
         && env_mode_for(&env.guest) == "none"
         && stated_isolation(&env.guest).is_none()
+}
+
+/// The selections that a run tries, in this order. `doctor` asks for the same.
+pub(crate) fn selections(root: bool, plain: bool) -> &'static [&'static str] {
+    match (root, plain) {
+        (true, false) => &SELECTIONS[..],
+        // The first one needs a guest with memory encryption.
+        (true, true) => &SELECTIONS[1..],
+        (false, _) => &SELECTIONS[2..],
+    }
 }
 
 fn is_root() -> bool {
@@ -970,18 +980,13 @@ pub(crate) fn run_shared(args: &[OsString]) -> i64 {
             Err(why) => return refused(why, EXIT_INVALID),
         }
     }
-    let plain = open_evidence_reader("").is_ok_and(|reader| without_encryption(&reader));
+    let plain = open_evidence_reader("")
+        .is_ok_and(|reader| without_encryption(&detect_environment(&reader)));
     if options.duration_s.is_none() {
         options.duration_s = Some(if plain { ONE_LOOK_S } else { DEFAULT_SECONDS });
     }
-    let selections = match (is_root(), plain) {
-        (true, false) => &SELECTIONS[..],
-        // The first one needs a guest with memory encryption.
-        (true, true) => &SELECTIONS[1..],
-        (false, _) => &SELECTIONS[2..],
-    };
     let mut refusals: Vec<String> = Vec::new();
-    for selection in selections {
+    for selection in selections(is_root(), plain) {
         match record(&options, selection, command.as_mut(), &mut signals) {
             Err(why) => return refused(why, EXIT_ERROR),
             Ok(Outcome::NotStarted(why)) => {
@@ -1574,7 +1579,9 @@ mod tests {
     fn only_a_machine_that_is_surely_plain_gets_one_look() {
         let plain = |root: &str| {
             let root = format!("{}/tests/fixtures/{root}", env!("CARGO_MANIFEST_DIR"));
-            without_encryption(&open_evidence_reader(&root).expect("fixture opens"))
+            without_encryption(&detect_environment(
+                &open_evidence_reader(&root).expect("fixture opens"),
+            ))
         };
         for root in ["ordinary-7.0", "hyperv-ordinary-7.0"] {
             assert!(plain(&format!("capabilities/{root}")), "{root}");
