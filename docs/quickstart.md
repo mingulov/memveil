@@ -119,9 +119,7 @@ Report reads local files only: no BPF, no kernel type data, no
 network. Copy the capture directory to another machine (or
 another user) and the same commands reproduce the same report.
 Exit 0 means the report rendered and is valid; completeness
-rides in the `verdict:` header line (`examples/lifecycle-copy` exits
-0 with a partial verdict, because the end of its trace is not proven
-quiet). Exit 4 appears only under `--strict`,
+is in the `verdict:` line. Exit 4 appears only under `--strict`,
 which demands a `complete` verdict; exit 2 is invalid input.
 
 The report says what is missing:

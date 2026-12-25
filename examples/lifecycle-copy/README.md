@@ -3,8 +3,8 @@
 
 A 60-second capture with three channels
 (`attempt-trace,mapping-lifecycle,copy-actual`), recorded live with
-a development build of MemVeil 0.6.1 in a throwaway virtual machine:
-mainline kernel 7.3.11, booted with `swiotlb=force`, and one emulated NVMe
+a development build of MemVeil 0.7.0 in a throwaway virtual machine:
+mainline kernel 7.4.0, booted with `swiotlb=force`, and one emulated NVMe
 disk. The guest ran three bursts of direct disk I/O with pauses between
 them; udev was stopped, because it reads a disk again after each write:
 
@@ -26,14 +26,13 @@ copies.
 
 ## What the capture can and cannot say
 
-- All 168 mappings were released. They lived between 286,400 ns and
-  14,910,928 ns. The pool was sampled once a second. 60 of the 61 samples
-  read 0 bytes in use, and one, in the middle of the first burst, read
-  4,096: nearly every mapping came and went between two samples.
+- All 168 mappings were released. They lived between 190,493 ns and
+  1,548,845 ns. The pool was sampled once a second, and all 61 samples
+  read 0 bytes in use: every mapping came and went between two samples.
 - The peak use of the pool is not measured: this kernel tracks it only
   with a boot option that was not set.
-- The verdict is partial. Detail loss is 0, but MemVeil could not prove
-  that every probe had finished when it detached.
+- The verdict is complete: no record was lost, and MemVeil saw that every
+  probe had finished when it detached.
 - Every copy and every sync names the mapping it belongs to, so
   correlation is `complete_for_scope`: each of the 168 mappings has one
   sync and one copy to the bounce area, and the 100 read mappings also
@@ -62,11 +61,11 @@ From the bundle root (or a source checkout, with
     bin/memveil report --format markdown examples/lifecycle-copy
     bin/memveil activity examples/lifecycle-copy --pool-windows
 
-Expected: exit 0 with a partial verdict, and among the metrics:
+Expected: exit 0 with a complete verdict, and among the metrics:
 
     bounce_attempts = 168
     copy_original_to_bounce_bytes = 688128
     copy_bounce_to_original_bytes = 409600
     completed_lifetime_count = 168
 
-`--strict` returns 4, because the capture is not complete.
+`--strict` returns 0 as well, because the capture is complete.
