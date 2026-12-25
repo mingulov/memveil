@@ -7,7 +7,7 @@ use super::shared_total::{
 };
 use super::sharing;
 use super::sharing::SharerGroup;
-use crate::capture::block_facts;
+use crate::capture::{block_facts, network};
 use crate::model::{
     exposure::{AGGREGATE, BLOCK_SCANNER, BaselineSample, CoverageSource, DETAIL, SOURCE_REASONS},
     report::Report,
@@ -256,6 +256,30 @@ fn swap_delta(input: Sample<'_>) -> AssessmentRow {
         r.outcome = "measured-zero";
     }
     r
+}
+
+/// What passed the host, but never whether a program encrypted it.
+fn network_io(input: Sample<'_>) -> AssessmentRow {
+    let mut r = AssessmentRow::new(
+        "network-io-protection",
+        "outside-kernel-visible-evidence",
+        "exposure-context/network-bytes",
+        "Check that each application encrypts its own connections, for example with TLS.",
+    );
+    if let Ok(pair) = input {
+        with_sample(&mut r, pair.1);
+        for (key, shown) in [
+            (network::RECEIVED, RECEIVED_BYTES),
+            (network::SENT, SENT_BYTES),
+            (network::DEVICES, NETWORK_DEVICES),
+            (network::NOT_COMPARED, DEVICES_NOT_COMPARED),
+        ] {
+            if let Some(n) = count(pair.1, key) {
+                r.add(shown, n);
+            }
+        }
+    }
+    r.unknown("transport-protection-unknown")
 }
 
 fn control(
@@ -544,6 +568,11 @@ pub(crate) const RING_BYTES: &str = "vmbus-ring-bytes";
 pub(crate) const NETWORK_BYTES: &str = "vmbus-network-bytes";
 pub(crate) const CHANNELS: &str = "vmbus-channels";
 pub(crate) const HIDDEN_RINGS: &str = "vmbus-hidden-rings";
+/// What the network devices moved during the recording.
+pub(crate) const RECEIVED_BYTES: &str = "received-bytes";
+pub(crate) const SENT_BYTES: &str = "sent-bytes";
+pub(crate) const NETWORK_DEVICES: &str = "devices";
+pub(crate) const DEVICES_NOT_COMPARED: &str = "devices-not-compared";
 pub(crate) const HIDDEN_BUFFERS: &str = "vmbus-hidden-buffers";
 const PAGE_BYTES: u128 = 4096;
 
@@ -629,9 +658,7 @@ pub(crate) fn project(rep: &Report, session: &Session) -> Vec<AssessmentRow> {
         mapping(inventory, false),
         pool(rep, session),
         block_io(rep, sample(rep, session, "exposure-context", block_facts::SAMPLE_ID)),
-        AssessmentRow::new("network-io-protection", "outside-kernel-visible-evidence", "none",
-            "Check that each application encrypts its own connections, for example with TLS.")
-            .unknown("transport-protection-unknown"),
+        network_io(sample(rep, session, "exposure-context", network::SAMPLE_ID)),
         AssessmentRow::new("host-access", "outside-guest-visible-evidence", "none",
             "No guest-only follow-up can observe a host action that leaves no guest-visible evidence.")
             .unknown("not-observable-from-this-guest-history"),

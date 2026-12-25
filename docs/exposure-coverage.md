@@ -10,7 +10,7 @@ recorded and what stays unknown.
 To ask what your host can read now, run [`memveil shared`](shared.md). You need
 this page when you choose single sources with `record --capability`.
 
-Tested on AMD SEV-SNP on AWS. AMD SEV, SEV-ES and Intel TDX are counted too, but nobody has tested them on a real guest. Hyper-V and Azure confidential VMs get no shared total.
+Tested on AMD SEV-SNP on AWS, and on Hyper-V with VBS isolation. AMD SEV, SEV-ES, Intel TDX and Azure confidential VMs are counted too, but nobody has tested them on a real guest.
 [Support](support.md#what-06x-was-tested-on) lists the kernels.
 
 ## The sources
@@ -103,8 +103,8 @@ environment dumps are never collected; see
 
 Every fact names its catalog source, and the coverage row of the source names the
 platform. No token or number in a fact is a physical address. MemVeil was tested on
-AMD SEV-SNP. TDX and Hyper-V confidential guests have not been tested, so what a
-capability records there is unproven.
+AMD SEV-SNP and on Hyper-V with VBS isolation. TDX and Azure confidential guests have not
+been tested, so what a capability records there is unproven.
 
 ## Fail, partial and not-applicable rules
 
@@ -192,7 +192,26 @@ its count is `direct-shared-marked-slots` in place of
 `direct-enc-marked-slots`, and `kernel-shared-slots` is
 the kernel's own count when it was the same before and
 after the sweep. A count that changed during the sweep
-is a `sharing-changed` gap. On bare metal they
+is a `sharing-changed` gap.
+
+Where Hyper-V states isolation, `kernel-shared-slots` is
+the number of pages in the list that the kernel keeps of
+all memory it opened to the host. It is read before and
+after the sweep, and the shared pages of the pools and the
+kinds of the other pages come from it. A list that is
+missing, empty, or whose links do not fit gives no number,
+and session evidence holds a `no list of shared pages`
+line with the reason. The structures of the bus are read
+too: `vmbus-ring-slots` are the pages of the rings of all
+open channels that the host can read,
+`vmbus-network-slots` the buffers of the network devices,
+`vmbus-channels` the open channels, and
+`vmbus-hidden-rings` and `vmbus-hidden-buffers` those whose
+rings or data the host cannot read. With SEV-SNP or TDX
+there the mark is counted as well, by the rule that the
+kernel states.
+
+On bare metal they
 are not recorded with the mark either: a host with
 memory encryption has it and shares nothing with a
 host, and session evidence says `no shared memory by

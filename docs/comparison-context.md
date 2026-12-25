@@ -54,8 +54,8 @@ CHANGED SINCE LAST
 - A share without a full name can be anyone's. A recording that holds one never
   says who was not seen in it, and no amounts are compared; a `not compared`
   line says so.
-- The shared total needs two finished sweeps on an AMD SEV-SNP guest that is not
-  on Hyper-V. The sharers need two recordings without lost records or full
+- The shared total needs two finished sweeps on a guest where
+  [`memveil shared`](shared.md) shows one. The sharers need two recordings without lost records or full
   tables, with the probes attached throughout. The session itself need not be
   complete.
 - The size of the I/O bounce pool comes from the sweeps. If neither recording has

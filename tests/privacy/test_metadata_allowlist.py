@@ -60,6 +60,10 @@ ALLOWED_FLAGS = {
     "--after",
     # Names an earlier capture directory; the path is opened and never stored.
     "--since",
+    # Shows such a directory again and records nothing.
+    "--from",
+    # Limits for the exit status: a size, and the name of a module to compare.
+    "--fail-if-grown", "--fail-if-kept",
 }
 
 # SUDO_UID/SUDO_GID reviewed 2026-10-11: read once by
@@ -270,7 +274,7 @@ def main():
     self_check_schema_walker()
     audit_recorded_examples()
     schemas = sorted(glob.glob(os.path.join(REPO, "schemas", "*.json")))
-    check("schemas-present", len(schemas) == 4, "%d files" % len(schemas))
+    check("schemas-present", len(schemas) == 5, "%d files" % len(schemas))
     for path in schemas:
         bad = forbidden_props(path)
         check("schema-%s" % os.path.basename(path), not bad,
@@ -301,7 +305,12 @@ def main():
     # stack; gap evidence
     # carries sizes and reasons only: slot numbers are
     # guest frame numbers and never persist, while
-    # kallsyms addresses never persist either). The
+    # kallsyms addresses never persist either). In a guest
+    # that Hyper-V isolates it also gives the program one
+    # word at an address that the program names: links and
+    # numbers of the kernel's list of shared pages, and
+    # sizes and states of its device channels. Of these
+    # only counts of pages and channels are stored. The
     # lifetimes bin reads two u64 (task birth at the
     # host-resolved tabled offset, and the direct map's
     # base) through two checked width readers; the first

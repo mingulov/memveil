@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 # What MemVeil supports (0.6.1)
 
-Tested on AMD SEV-SNP on AWS. AMD SEV, SEV-ES and Intel TDX are counted too, but nobody has tested them on a real guest. Hyper-V and Azure confidential VMs get no shared total.
+Tested on AMD SEV-SNP on AWS, and on Hyper-V with VBS isolation. AMD SEV, SEV-ES, Intel TDX and Azure confidential VMs are counted too, but nobody has tested them on a real guest.
 
 0.6.1 is a full release with the limits on this page. It is not a certificate
 for any machine or kernel.
@@ -26,7 +26,7 @@ for any machine or kernel.
 | 0.6.0 and 0.6.1 | local VM, on every change | mainline kernels | 6.0, 6.12, 7.2 | since 2026-12-21 | the kernel accepts every probe program; nothing is recorded |
 | 0.7.0, development build | local VM, on every change | mainline kernels | 6.0, 6.1, 6.12, 7.2, 7.4 | since 2026-12-24 | the kernel accepts the expected number of probe programs; nothing is recorded |
 | 0.7.0, development build | local VM, on every change | AlmaLinux 9 and 10 | 5.14.0-611.55.1.el9_7, 6.12.0-124.56.5.el10_1 | since 2026-12-24 | the kernel accepts the expected number of probe programs; nothing is recorded |
-| 0.7.0, development build | Hyper-V, VM with VBS isolation | Fedora 44, Secure Boot, SELinux enforcing | 7.3.4-200.fc44 | 2026-12-25 | attempts: each equal to the kernel's own trace, in size and order; all other sources but object lifetimes record |
+| 0.7.0, development build | Hyper-V, VM with VBS isolation | Fedora 44, Secure Boot, SELinux enforcing | 7.3.4-200.fc44 | 2026-12-25 | attempts: each equal to the kernel's own trace, in size and order; the shared total: equal to an independent reader of the kernel's list, page for page; memory that a driver shared and gave back, with the name of the driver; all other sources record |
 | 0.6.1, development build | local VM, on every change | mainline kernels | 6.12, 7.4 | since 2026-12-24 | the numbers of a report equal the kernel's own counters |
 | 0.7.0, development build | local VM made to look like a confidential guest, on every change | mainline kernels | 6.12, 7.4 | since 2026-12-24 | the numbers of `memveil shared` equal the count of a test kernel module |
 | 0.6.1, development build | local VM | mainline kernels | 7.2.6, 7.3.0, 7.3.11, 7.4.0 | 2026-12-24 | attempts, mappings, copies and syncs are recorded: [equal, or declared as lost](#linux-73-and-74) |
@@ -58,8 +58,9 @@ Not tested:
 - AMD SEV and SEV-ES, and Intel TDX. The total was checked with made-up page tables
   only, and the screen says so. On Intel TDX it appears only when the kernel's own
   count is equal.
-- Any confidential VM on Hyper-V, such as those of Azure. The program gives no total
-  there and says why.
+- SEV-SNP and Intel TDX on Hyper-V, such as the confidential VMs of Azure. The total there
+  needs a kernel that lists what it shares (mainline since Linux 6.18), and appears only
+  when the page tables say the same.
 
 ## Trust model
 
@@ -89,14 +90,14 @@ source that was not fully seen reads `partial`.
 | Bounce buffers and copies | `record --capability mapping-lifecycle,copy-actual`, where the running kernel passes the live checks | What the hooks see; see [lifecycle hooks](lifecycle-hooks.md) |
 | Shared and copy counts (`census`) | `record --capability census`: the byte counts of the bounce pool, and a walk of the direct map at the start and the end (needs BPF and a readable kallsyms, or `/proc/kcore`, and 4- or 5-level paging; each part degrades by itself). When the same recording also has `attempt-trace`, `mapping-lifecycle` or `copy-actual`, it adds their counts. Alone it hooks nothing and records no attempts | Point samples: they never prove that something was absent during the recording. Unknown classes are left out, never zero. |
 | Mappable memory (`mapping-inventory`) | `record --capability mapping-inventory`: one record for each MMIO or DAX entry of `/proc/iomem` whose label matches a kernel keyword, and PCI and DAX counts. No hook and no BTF | Labels that match no keyword are out of scope and not counted. A scan never proves that something was absent |
-| Ways out of the guest (`exposure-context`) | `record --capability exposure-context`: swap, dump, hibernation and module settings at the start, once a second and at the end, without hooks and without BTF. One reading at the start also lists mounted filesystems and swap areas with their dm-crypt state, without mount paths | A read that is denied stays unknown. Network channels, NICs and devices have no source and show as gaps. Missed ticks show as gaps |
-| Object lifetimes (experimental) | `record --capability object-lifetimes`: the life of each shared range. Needs a guest identified as AMD SEV, SEV-ES, SEV-SNP or Intel TDX; SEV-SNP and TDX also on Hyper-V. Others refuse | A join that is ambiguous stays unlinked. This was not tested on SEV, SEV-ES, TDX or Hyper-V |
+| Ways out of the guest (`exposure-context`) | `record --capability exposure-context`: swap, dump, hibernation and module settings at the start, once a second and at the end, without hooks and without BTF. One reading at the start also lists mounted filesystems and swap areas with their dm-crypt state, without mount paths | A read that is denied stays unknown. Beside them the bytes that network devices received and sent. Which connection they belong to has no source. Missed ticks show as gaps |
+| Object lifetimes (experimental) | `record --capability object-lifetimes`: the life of each shared range. Needs a guest identified as AMD SEV, SEV-ES, SEV-SNP or Intel TDX, or one that Hyper-V states to be isolated. Others refuse | A join that is ambiguous stays unlinked. This was not tested on SEV, SEV-ES, TDX or Azure |
 | DMA paths (experimental) | `record --capability dma-paths`: one line for each virtio queue seen, and a record for each map and allocation. Where the kernel has `dma_map_phys` and `dma_unmap_phys`, direct driver calls count too. Virtio may be built in or a module that is loaded at the start; else it records without the queues and says so | DMA and virtio functions that the running kernel exports and that have no hook (such as `dma_map_sgtable` and `dma_iova_link`) are named by `doctor` and in the capture, and the source is then `partial`. At most 65,536 records are kept; past that the map and unmap records are an even sample, and every number computed from them says `sample: 65536 of N records` and is a lower bound. Exact totals exist only where the recording has them: the kernel's count of map and allocation results, in the line `DMA calls:`. It is missing when the kernel skipped a probe on a busy guest. A scatter/gather size is the sum of the whole list, up to 2,560 entries, or unknown. Tested on ordinary guests only |
-| Shared memory and who shared it | `memveil shared`, or `record --capability census,object-lifetimes`, on an AMD SEV, SEV-ES, SEV-SNP or Intel TDX guest that is not on Hyper-V. See [what the host can read](shared.md) | The guest's own page tables and calls, not the host's view |
+| Shared memory and who shared it | `memveil shared`, or `record --capability census,object-lifetimes`, on an AMD SEV, SEV-ES, SEV-SNP or Intel TDX guest, or one that Hyper-V isolates. See [what the host can read](shared.md) | The guest's own page tables and calls, not the host's view |
 | Activity over time | `activity`, from a saved capture | `--pool-windows` shows copies between pool samples without saying which device or pool |
 | Summary while recording | `top --output DIR` records like `record` and prints summaries; `top DIR` replays a finished capture | A printed summary is provisional until the run ends |
 | Two observers, or two MemVeil runs | Not tested | |
-| Confidential guests | SEV-SNP: `memveil shared`, tested on the systems [above](#what-06x-was-tested-on). SEV, SEV-ES and TDX: the same, not tested | TDX and Hyper-V: no test on a confidential guest. Tests on saved data prove nothing about hardware |
+| Confidential guests | SEV-SNP: `memveil shared`, tested on the systems [above](#what-06x-was-tested-on). Hyper-V with VBS isolation: the same, tested there too. SEV, SEV-ES, TDX and Azure: the same, not tested | Tests on saved data prove nothing about hardware |
 
 The report fields of these sources are listed in
 [format compatibility](format-compatibility.md).
@@ -192,25 +193,21 @@ What such a guest can record:
 - Attempts, lifecycle and copies, as on any Hyper-V guest.
 - Exposure sources, among them `exposure-context` and `mapping-inventory`, under the
   platform label `hyper-v`; their conditions are the ones of an
-  ordinary guest. Swap page counts are recorded on ordinary guests only. The
-  census reads the page-table encryption mark, which a guest behind a paravisor
-  may not use, so a count of zero marked pages there does not mean shared
-  memory. With an unknown isolation type these sources refuse.
-- Object lifetimes only where the guest is identified as SEV-SNP or TDX. They are
-  then accepted on Hyper-V, but this was not tested on Hyper-V. The conversion
-  functions they watch may do nothing behind a paravisor.
-- MemVeil gives no total of the memory the host can read there; the assessment
-  says `platform-not-supported`.
+  ordinary guest. Swap page counts are recorded on ordinary guests only.
+- Object lifetimes: what was shared and given back, and by which driver.
+- The total of the memory that the host can read, from the list that the guest's
+  kernel keeps of it. Mainline Linux has it since 6.18; without it the assessment says
+  `no-kernel-list`. Where the page tables have a mark too, both must be equal. See
+  [the lines on Hyper-V](shared.md#on-hyper-v).
 
-This was checked on ordinary Hyper-V guests, on one with VBS isolation and no
+This was tested on ordinary Hyper-V guests, on one with VBS isolation and no
 paravisor, and with synthetic CPUID leaves. It has not been run on an Azure
 confidential VM or any other Hyper-V guest with SEV-SNP or TDX.
 
 With VBS isolation the guest's disk traffic goes through the bounce pool, and
 MemVeil records it as in a confidential guest. The Hyper-V network driver has
-shared buffers of its own, which are not in these numbers. The guest kernel tells
-Hyper-V which pages are shared and puts no mark into its page tables, so there
-is nothing to count a total from.
+shared buffers of its own: `memveil shared` shows their size and how many bytes the
+network devices moved, but not each packet.
 
 ## Confidence and device scope
 

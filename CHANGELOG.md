@@ -116,7 +116,11 @@ Recording:
   else DMA calls.
 - One function judges each source on the running kernel, for `record`, `top` and
   `doctor`.
-- `object-lifetimes` accepts identified guests on Hyper-V (not tested there), and
+- The total on Hyper-V comes from `hv_list_enc` of the kernel, walked with offsets from
+  BTF through the probe or `/proc/kcore`; classes `vmbus-*` in the census sample.
+- A `network-bytes` sample of `exposure-context`: sums of `rx_bytes` and `tx_bytes` of
+  the interfaces with a device. No name of an interface is stored.
+- `object-lifetimes` accepts guests that Hyper-V states to be isolated, and
   attempts need the id of the tracepoint.
 - `all` records the sources that can run; a refusal names the request that works.
 - The virtio queues, scatter-gather maps and direct maps of `dma-paths` are parts: a

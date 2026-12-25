@@ -24,6 +24,7 @@ pub mod liveness;
 pub mod loadcheck;
 pub mod loss_check;
 pub mod mapping_scan;
+pub mod network;
 pub mod normalize;
 pub mod opened;
 pub mod page_kinds;

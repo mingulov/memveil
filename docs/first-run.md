@@ -138,9 +138,10 @@ these reasons and no number:
 |---|---|
 | `capture-or-metadata-unverified` | The capture is not finished or its integrity data does not verify. |
 | `no-memory-encryption` | The kernel reports no memory encryption. The next check says what the host can read: all memory of an ordinary VM. |
-| `platform-not-supported` | The guest runs on Hyper-V, or the recording did not identify an AMD SEV or Intel TDX guest. |
+| `platform-not-supported` | The recording did not identify an AMD SEV or Intel TDX guest, and Hyper-V states no isolation. |
+| `no-kernel-list` | A guest on Hyper-V whose kernel keeps no list of the memory it shares (mainline has one since Linux 6.18), or hides it. |
 | `no-kernel-count` | Intel TDX: the kernel has no count of shared pages to compare with (it exists since Linux 6.10), or its symbols are hidden. |
-| `kernel-count-differs` | Intel TDX: the kernel counts another number of shared pages than the page tables show. |
+| `kernel-count-differs` | Intel TDX, and Hyper-V with SEV-SNP or TDX: the kernel counts another number of shared pages than the page tables show. |
 | `encryption-not-known` | The kernel reports no memory encryption, but on this CPU a guest with plain SEV or SEV-ES can look the same, and the page tables were not read. Record with `sudo` and `census`, on a kernel that lists its page-table symbols. A killed recording does not name the CPU; record again. |
 | `census-not-recorded` | The recording did not select `census`. |
 | `sweep-incomplete` | The closing sweep is missing, has gaps, or its counts do not add up. An earlier sweep is never used instead. |
@@ -299,7 +300,8 @@ still sees sizes, positions and timing, and can change blocks unnoticed unless
 the guest also checks integrity. Devices that are not mounted are not listed.
 
 `network-io-protection` is always `unknown`: the kernel cannot see whether an
-application uses TLS.
+application uses TLS. The row has the bytes that the network devices received and sent
+during the recording.
 
 ## Did anything stay shared?
 
@@ -309,8 +311,8 @@ sudo ./bin/memveil shared -- ./my-workload
 
 This records while the command runs and for a while after. The screen then says
 what was shared during the recording and not given back, and what came back
-after the command ended. These lines need root and an AMD SEV-SNP guest that is
-not on Hyper-V. A machine without memory encryption gets one line instead. See
+after the command ended. These lines need root and an AMD SEV or Intel TDX guest, or
+one that Hyper-V isolates. A machine without memory encryption gets one line instead. See
 [what can the host read](shared.md).
 
 A mapping can outlive its original file descriptor. This is a guest resource

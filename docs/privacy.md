@@ -58,6 +58,12 @@ not a confidential-guest signal.
   `image-shared-slots`), and on Intel TDX the kernel's own count. The range of the bounce pool is read and
   used inside the kernel probe; user space gets its size and never
   its place. Kernel addresses go to the probe and nowhere else.
+  In a guest that Hyper-V isolates, the kernel's list of shared pages and the state of its
+  device channels are read the same way: the recording has the number of pages and
+  channels, never which.
+- With `exposure-context`, the sum of the bytes that the network devices received and sent
+  during the recording, and how many devices there are. No name or address of an interface
+  is stored.
 - For the other shared pages, the probe gives their numbers to the program,
   which looks up their marks in `/proc/kpageflags` and forgets the numbers. The
   recording has one count for each kind (`shared-free-slots` and so on). No

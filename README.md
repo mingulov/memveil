@@ -80,7 +80,7 @@ never as zero.
 
 ## Where it works
 
-Tested on AMD SEV-SNP on AWS. AMD SEV, SEV-ES and Intel TDX are counted too, but nobody has tested them on a real guest. Hyper-V and Azure confidential VMs get no shared total.
+Tested on AMD SEV-SNP on AWS, and on Hyper-V with VBS isolation. AMD SEV, SEV-ES, Intel TDX and Azure confidential VMs are counted too, but nobody has tested them on a real guest.
 
 - **Tested there, with 0.6.0:** Ubuntu 22.04, 24.04 and 26.04, Red Hat Enterprise Linux 9,
   AlmaLinux 9 and 10, and Amazon Linux 2023. The total was the same as an
@@ -89,9 +89,12 @@ Tested on AMD SEV-SNP on AWS. AMD SEV, SEV-ES and Intel TDX are counted too, but
   AlmaLinux 9, with the same result.
 - **Not tested on real hardware:** more than 128 GiB, and guests with several
   memory nodes (NUMA).
-- **Not supported yet:** the total on Intel TDX and on Hyper-V, which includes
-  Azure confidential VMs. The program gives no total there, says why, and shows
-  the rest.
+- **On Hyper-V** the total is the list that the guest's kernel keeps of all memory it
+  opened to the host. Mainline Linux has that list since 6.18. Without it there is no
+  total, and the program says so. It was tested on Fedora 44 with VBS isolation, page for
+  page against an independent reader, and not on Azure.
+- **On Intel TDX** the total appears only when the kernel's own count is equal. It
+  was not tested on a real guest.
 - **An ordinary VM** has no memory encryption: the host can read all of it. The
   program says that in one line. On a CPU that is not from Intel this needs root
   and a kernel that lets it read the page tables. Where no hypervisor is

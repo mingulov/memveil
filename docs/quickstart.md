@@ -12,7 +12,7 @@ or mapping lifetimes, select those channels separately. The
 and how to check for unexpected activity.
 
 This guide uses an ordinary x86-64 Linux guest.
-Tested on AMD SEV-SNP on AWS. AMD SEV, SEV-ES and Intel TDX are counted too, but nobody has tested them on a real guest. Hyper-V and Azure confidential VMs get no shared total.
+Tested on AMD SEV-SNP on AWS, and on Hyper-V with VBS isolation. AMD SEV, SEV-ES, Intel TDX and Azure confidential VMs are counted too, but nobody has tested them on a real guest.
 See the [capability table](support.md#capabilities-by-mode) for each source.
 
 The archive below holds one static program: no host libc, compiler

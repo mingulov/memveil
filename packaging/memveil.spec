@@ -21,7 +21,8 @@ copies through SWIOTLB bounce buffers. Record metadata with eBPF,
 replay captures offline.
 
 Start with: sudo memveil shared. It shows what memory the host can
-read. The total needs an AMD SEV-SNP guest that is not on Hyper-V.
+read. The total needs an AMD SEV or Intel TDX guest, or one that
+Hyper-V isolates.
 MemVeil trusts the guest kernel and cannot show what the host read.
 
 %install

@@ -409,7 +409,9 @@ fn block_row_never_turns_a_gap_into_encrypted() {
         row(&rows, "block-io-protection").reason,
         "sample-not-recorded"
     );
-    assert_eq!(row(&rows, "network-io-protection").outcome, "unknown");
+    let network = row(&rows, "network-io-protection");
+    assert_eq!(network.outcome, "unknown");
+    assert_eq!(network.observations, []);
     // Facts missing from the report are counted, not hidden.
     let r = with_block(&[], &[("block-plain", 2)]);
     assert!(r.observations.contains(&("not-named", 2)));
