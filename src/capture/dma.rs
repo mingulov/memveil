@@ -1130,6 +1130,12 @@ impl DmaCapture {
         self.attempts.push(attempt);
     }
 
+    /// Forget the attempts whose lines are not in the file.
+    pub(crate) fn keep_attempts(&mut self, count: usize) {
+        self.attempts.truncate(count);
+        self.attempt_devices.truncate(count);
+    }
+
     /// Ingest one raw ring record: decode, stamp the
     /// capture epoch, and retain, or count the loss.
     pub fn consume(&mut self, raw: &[u8], epoch: u64) -> Consumed {

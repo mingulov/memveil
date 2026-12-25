@@ -151,10 +151,10 @@ before the integrity quality overlay, preserving independent channel facts.
 ## Checkpoint publication and locking
 
 Before readiness, durably publish a zero-or-more-event checkpoint. Publish
-another every 10 seconds of a progressing poll loop. Records reach the file in
+another after 1, 2, 4 and 8 seconds and then every 10 seconds of a progressing poll loop. Records reach the file in
 blocks: at 64 KiB, or 100 ms after the first one. So the file of a killed recorder
 lacks at most its last 100 ms, and what a recovery reads ends at the last checkpoint.
-A block that cannot be written is lost as a whole and counted. A checkpoint is a
+A block that cannot be written is lost as a whole, and its records are counted. A checkpoint is a
 session-shaped snapshot with
 `end_reason="in_progress"`, prefix integrity, a monotonic checkpoint
 generation and partial quality. It does not claim a closed measurement

@@ -2289,6 +2289,8 @@ pub fn decode_dma(buf: &[u8]) -> Result<Dma, DecodeError> {
         MV_DMA_FLAG_NUM_SATURATED
     } else if kind == MV_DMA_OP_MAP || kind == MV_DMA_OP_UNMAP {
         MV_DMA_FLAG_DIRECT | MV_DMA_FLAG_SIZE | MV_DMA_FLAG_LIST
+    } else if kind == MV_DMA_OP_ALLOC {
+        MV_DMA_FLAG_DIRECT
     } else {
         0
     };

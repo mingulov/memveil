@@ -2355,6 +2355,37 @@ fn dma_dropped_attempt_voids_coverage() {
     let _ = std::fs::remove_dir_all(out.parent().unwrap());
 }
 
+#[test]
+fn a_device_filter_that_left_out_attempts_leaves_no_call_direct() {
+    // The DMA calls of all devices are recorded, so a call without an attempt
+    // may be one of those that the filter left out.
+    for (device, path) in [("0000:00:0d.0", "unknown"), ("", "direct")] {
+        let tag = format!("filter-{path}");
+        let dir = std::env::temp_dir().join(format!("memveil-dmcap-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("scratch dir");
+        let frames = match device {
+            "" => Vec::new(),
+            name => vec![attempt_batch(1, 500_000_000, 4096, name)],
+        };
+        let mut kernel = ScriptedKernel { frames, served: 0 };
+        let cfg = CollectorConfig {
+            has_device_filter: true,
+            device_filter: "0000:00:0c.0".to_string(),
+            ..dma_config(dir.join("cap").to_str().unwrap(), true)
+        };
+        let calls = skew_all(vec![op_map(9, 4096, 1, 100, 800_000_000)]);
+        let mut dma = FixtureDma::new_relative(calls, dma_counters(1));
+        let out = run_dma_capture_core(&dir.join("cap"), &mut kernel, cfg, &mut dma);
+        let events = std::fs::read_to_string(out.join("events.ndjson")).expect("events read");
+        assert!(
+            events.contains(&format!("map-to-device-{path}")),
+            "{events}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
 /// One scripted copy frame with unknown effective
 /// length (KNOWN clear, SLOT_READ reason): decodes,
 /// then drops at the copy arm (rejected, continue).

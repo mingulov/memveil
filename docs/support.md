@@ -358,9 +358,10 @@ preflight notes.
   attempt-trace,mapping-lifecycle`. `--capability io` records each of the three
   ordinary sources that can run. It names the others with the reason, in the
   terminal and in the recording. `doctor` follows the same rule.
-- A part of `dma-paths` can be missing: the virtio queues, scatter-gather maps, or
-  direct maps. A part that this kernel does not have is not missing. The source records without it, and `record`, `doctor` and the
-  report say what is not counted. All other hooks are needed: without one of them
+- A part of `dma-paths` can be missing: the virtio queues, scatter-gather maps,
+  direct maps, or allocations on a chosen memory node. The source records without it,
+  and `record`, `doctor` and the report say what is not counted. A part that this
+  kernel does not have is not missing. All other hooks are needed: without one of them
   other numbers would be wrong.
 - The compiler can make a second copy of a function, such as
   `swiotlb_bounce.constprop.0`, and no probe sees its calls. For `object-lifetimes`

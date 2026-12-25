@@ -781,8 +781,12 @@ fn ordinary_observation_lines(rep: &Report) -> Vec<String> {
                 count(releases, "unmap/free observation"),
             ));
         }
+        let with_attempts = rep
+            .caps
+            .iter()
+            .any(|cap| cap.name == "bounce_attempts" && cap.status != "unavailable");
         let bounced = rep.dma_calls.text();
-        if !bounced.is_empty() {
+        if !bounced.is_empty() && with_attempts {
             lines.push(format!("Recorded DMA calls that bounced: {bounced}"));
         }
         // The numbers of a made example can contradict each other.
@@ -1376,6 +1380,11 @@ mod tests {
             has_exposure: true,
             exposure_facts_withheld: 1,
             dma_calls,
+            caps: vec![ReportCap {
+                name: "bounce_attempts".to_string(),
+                status: "complete".to_string(),
+                reason: String::new(),
+            }],
             exposure_facts: vec![
                 fact(dma, "dma-operation", "map-to-device-bounced"),
                 fact(dma, "dma-operation", "alloc-none-direct"),
