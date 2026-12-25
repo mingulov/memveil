@@ -227,7 +227,7 @@ impl ReturnedBefore {
         }
         // Each of the calls gave back a page at least.
         if self.calls > self.pages || (self.calls == 1 && self.first != self.last) {
-            return Err(bad("incoherent returns"));
+            return Err(bad("the number of returns does not fit"));
         }
         if let (Some(first), Some(last)) = (self.first, self.last)
             && (first.0 > first.1 || last.0 > last.1 || first.0 > last.0 || first.1 > last.1)

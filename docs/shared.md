@@ -480,7 +480,7 @@ recording is. Of a command that never started, or still ran when the program gav
 recording says only that its end was not recorded.
 
 `--fail-if-grown SIZE` exits 5 when the total is more than SIZE larger than when this
-recording started, or with `--since` than in that recording.
+recording started, or with `--since` than at the last reading of that recording.
 
 `--fail-if-grown SIZE:MODULE` asks the same of one kernel module, always about this
 recording: what it shared, less what came back. It needs no total. One driver cannot hide
@@ -524,7 +524,14 @@ memveil shared: --fail-if-kept 0:hv_netvsc: over: 18.0 MiB (18870272 bytes) that
 - The return of memory failed, and the numbers with and without it lie on two sides of SIZE.
   Pages from before the recording whose return failed are never certain to count: nobody
   saw that they were shared.
+- Memory was shared or given back while a reading of the page tables ran, or after the
+  last one: a limit on the total then has two possible answers.
+- For `--fail-if-over`, the size of the kernel image could not be read.
 - The command did not end with exit status 0.
+
+What an `ok` relies on stands in brackets at its end. For example: the page tables were
+not compared, older memory came back outside the two readings, a total is without the
+kernel image, a pool grew, or calls were lost.
 
 A limit that is certainly passed is 5, whatever else is unknown. `at least` and `at most`
 stand in a line when only that is certain. Two things are taken as given. A driver gives
@@ -574,7 +581,7 @@ at most five lines.
 | 1 | An error: the command could not be started after all, or the recording could not be read. |
 | 2 | Wrong options, the command does not exist or cannot be executed, or `--since` or `--from` names no usable recording. Nothing was recorded. |
 | 3 | Recording is not possible, or the output exists. |
-| 4 | A limit could not be judged. With `--strict`: at least one line is unknown, or the command failed. With `--since`: the two recordings cannot be compared, for example another guest or RAM size; the new one is good and kept. |
+| 4 | A limit could not be judged. With `--strict`: at least one line is unknown, or the command failed. With `--since`: the two recordings cannot be compared, for example another guest or RAM size; the new one is good and kept. If the new recording itself did not finish, nothing is compared and this needs a limit or `--strict`. |
 | 5 | More than a limit allows: `--fail-if-grown`, `--fail-if-kept`, `--fail-if-stray` or `--fail-if-over`. |
 
 ## The command

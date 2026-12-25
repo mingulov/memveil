@@ -65,6 +65,13 @@ pub(crate) struct SharedTotal {
     pub sample: (u64, u64),
 }
 
+impl SharedTotal {
+    /// Whether the shared pages of the kernel image are in it.
+    pub(crate) fn has_image(&self) -> bool {
+        self.listed || self.image_pages.is_some()
+    }
+}
+
 /// The shared pages of the direct map, by owner.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Split {

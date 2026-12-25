@@ -225,7 +225,7 @@
       "description": "What the options that can fail a test found. Exit status 5 when one is over, else 4 when one is not-judged. Empty without such an option.",
       "items": {
         "type": "object",
-        "required": ["option", "name", "allowed_bytes", "found_bytes", "verdict", "why"],
+        "required": ["option", "name", "allowed_bytes", "found_bytes", "possible_bytes", "verdict", "why"],
         "properties": {
           "option": {
             "type": "string",
@@ -242,12 +242,17 @@
           "found_bytes": {
             "type": ["string", "null"],
             "pattern": "^(0|-?[1-9][0-9]*)$",
-            "description": "What is certain; with a verdict of ok or not-judged more is possible. Negative when less is shared than before."
+            "description": "What is certain. Negative when less is shared than before."
+          },
+          "possible_bytes": {
+            "type": ["string", "null"],
+            "pattern": "^(0|-?[1-9][0-9]*)$",
+            "description": "What is possible: with a verdict of ok it is at most allowed_bytes. Null when nobody can say."
           },
           "verdict": { "enum": ["ok", "over", "not-judged"] },
           "why": {
             "type": ["string", "null"],
-            "description": "Why it is not judged, in words."
+            "description": "Why it is not judged, or what the answer relies on, in words. Null when nothing is to be said."
           }
         }
       }

@@ -25,6 +25,9 @@ const OVER: &str = "--fail-if-over";
 const STRICT: &str = "--strict";
 const COMMAND: &str = "command";
 
+const POOL_GREW: &str = "a pool of the kernel grew and does not count";
+const IMAGE_UNREAD: &str = "the size of the kernel image could not be read";
+
 /// One limit of the caller.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Limit {
@@ -92,38 +95,44 @@ impl Limit {
             name: self.name.clone(),
             allowed: Some(self.bytes),
             found: answer.found,
+            possible: answer.possible,
             verdict: answer.verdict,
+            why: answer.why,
             text: answer.text,
         }
     }
 
     /// Certain numbers decide; between them nobody can tell.
-    fn weigh(&self, bounds: &Bounds, of: What, notes: &[&str]) -> Answer {
+    fn weigh(&self, bounds: &Bounds, of: What, notes: &[String]) -> Answer {
         let bytes = |pages: i128| pages * i128::from(PAGE_BYTES);
         let (sure, possible) = (bytes(bounds.sure), bytes(bounds.possible));
         let limit = i128::from(self.bytes);
-        let whole = sure == possible;
-        let (verdict, text) = if sure > limit {
-            (
-                Verdict::Over,
-                of.words(sure, if whole { "" } else { "at least " }),
-            )
-        } else if possible <= limit {
+        let whole = sure == possible && !bounds.no_image;
+        let why = (!notes.is_empty()).then(|| notes.join("; "));
+        let (verdict, why, text) = if sure > limit {
+            let text = of.words(sure, if whole { "" } else { "at least " });
+            (Verdict::Over, why, text)
+        } else if possible <= limit && !bounds.no_image {
             let mut text = match possible {
                 0 => of.words(0, ""),
                 1.. => of.words(possible, if whole { "" } else { "at most " }),
                 _ => of.words(possible, if whole { "" } else { "at least " }),
             };
-            if !notes.is_empty() {
-                text += &format!(" ({})", notes.join("; "));
+            if let Some(why) = &why {
+                text += &format!(" ({why})");
             }
-            (Verdict::Ok, text)
+            (Verdict::Ok, why, text)
         } else {
-            (Verdict::NotJudged, self.doubts(bounds))
+            let mut doubts = vec![self.doubts(bounds)];
+            doubts.extend_from_slice(notes);
+            let doubts = doubts.join("; ");
+            (Verdict::NotJudged, Some(doubts.clone()), doubts)
         };
         Answer {
             found: Some(sure),
+            possible: (!bounds.no_image).then_some(possible),
             verdict,
+            why,
             text,
         }
     }
@@ -160,11 +169,14 @@ impl Limit {
                 "the return of {old} that was shared before the recording failed"
             ));
         }
-        if bounds.untested > 0 {
-            let old = size(bounds.untested);
+        if bounds.missed > 0 {
+            let missed = size(bounds.missed);
             out.push(format!(
-                "{old} came back outside the two readings of the page tables, so it is not known that it was shared"
+                "{missed} was shared or given back when a reading of the page tables can have missed it"
             ));
+        }
+        if bounds.no_image {
+            out.push(format!("{IMAGE_UNREAD}, so it is not in the total"));
         }
         if bounds.unread > 0 {
             let unread = size(bounds.unread);
@@ -176,17 +188,22 @@ impl Limit {
 
 /// What is said about one limit.
 struct Answer {
-    /// What is certain, in bytes.
+    /// What is certain and what is possible, in bytes.
     found: Option<i128>,
+    possible: Option<i128>,
     verdict: Verdict,
+    why: Option<String>,
     text: String,
 }
 
 fn not_judged(why: impl Into<String>) -> Answer {
+    let text = why.into();
     Answer {
         found: None,
+        possible: None,
         verdict: Verdict::NotJudged,
-        text: why.into(),
+        why: Some(text.clone()),
+        text,
     }
 }
 
@@ -266,14 +283,19 @@ impl Recording<'_> {
             Err(why) => return not_judged(words(why, self.session)),
         };
         if let Some(name) = name.filter(|name| !bounds::was_active(calls, name)) {
-            return not_judged(did_nothing(calls, name));
+            return not_judged(did_nothing(calls, name, bounds.pool_grew));
         }
         let mut notes = Vec::new();
         if calls.crosscheck == "unknown" {
-            notes.push("the page tables were not compared");
+            notes.push("the page tables were not compared".to_string());
+        } else if bounds.untested > 0 {
+            let old = size_text(u128::from(bounds.untested) * u128::from(PAGE_BYTES));
+            notes.push(format!(
+                "{old} came back outside the two readings of the page tables, so nothing shows that it was shared"
+            ));
         }
-        if name.is_none() && bounds.pool_grew {
-            notes.push("a pool of the kernel grew and does not count");
+        if bounds.pool_grew && name.is_none_or(|name| name == BUILT_IN) {
+            notes.push(POOL_GREW.to_string());
         }
         limit.weigh(&bounds, what, &notes)
     }
@@ -286,12 +308,23 @@ impl Recording<'_> {
                 refusal: Some(_), ..
             }) => return not_judged("the two recordings cannot be compared"),
             Some(old) => self.more_than(old.session),
-            None => shared_total(self.rep, self.session)
-                .and_then(|end| Ok(since_start(self.session, &end)?.change_pages))
-                .map_err(|why| words(why, self.session)),
+            None => self.more_than_at_start(),
         };
         match more {
-            Ok(pages) => limit.weigh(&Bounds::exact(pages), What::Grown, &[]),
+            Ok((pages, image)) => {
+                let first = match earlier {
+                    Some(_) => None,
+                    None => sharing::first_reading(self.session),
+                };
+                let (bounds, mut notes) = match self.whole(pages, first) {
+                    Ok(found) => found,
+                    Err(why) => return not_judged(why),
+                };
+                if !image {
+                    notes.push("without the kernel image".to_string());
+                }
+                limit.weigh(&bounds, What::Grown, &notes)
+            }
             Err(why) => {
                 let settled = self
                     .calls
@@ -329,33 +362,81 @@ impl Recording<'_> {
             unread,
             ..Bounds::default()
         };
+        let mut text = text;
+        if unread > 0 && !text.is_empty() {
+            let size = size_text(u128::from(unread) * u128::from(PAGE_BYTES));
+            text.push(format!("not looked at {size}"));
+        }
         limit.weigh(&bounds, What::Stray(&text.join(", ")), &[])
     }
 
     fn total(&self, limit: &Limit) -> Answer {
         match shared_total(self.rep, self.session) {
-            Ok(total) => limit.weigh(&Bounds::exact(total.shared_pages.into()), What::Total, &[]),
+            Ok(total) => {
+                let (mut bounds, notes) = match self.whole(total.shared_pages.into(), None) {
+                    Ok(found) => found,
+                    Err(why) => return not_judged(why),
+                };
+                bounds.no_image = !total.has_image();
+                limit.weigh(&bounds, What::Total, &notes)
+            }
             Err(why) => not_judged(words(why, self.session)),
         }
     }
 
-    fn more_than(&self, old: &Session) -> Result<i128, String> {
+    /// What the page tables say, with the calls that they can have missed.
+    fn whole(
+        &self,
+        pages: i128,
+        first: Option<(u64, u64)>,
+    ) -> Result<(Bounds, Vec<String>), String> {
+        let last = sharing::last_reading(self.session);
+        let (bounds, open) = match self.calls {
+            Ok(calls) => (
+                bounds::whole(pages, calls, first, last),
+                sharing::settled(calls).err(),
+            ),
+            Err(why) => (Bounds::exact(pages), Some(why)),
+        };
+        // This call ran outside the readings, and its size is not known.
+        if let Some(why) = open.filter(|why| *why == "call-at-the-window-edge") {
+            return Err(words(why, self.session));
+        }
+        let notes = open.map(|why| words(why, self.session));
+        Ok((bounds, notes.into_iter().collect()))
+    }
+
+    /// The change in pages, and whether the kernel image is in it.
+    fn more_than_at_start(&self) -> Result<(i128, bool), String> {
+        let end = shared_total(self.rep, self.session);
+        let since = end.and_then(|end| Ok((since_start(self.session, &end)?, end)));
+        let (since, end) = since.map_err(|why| words(why, self.session))?;
+        let image = !since.without_image && end.has_image();
+        Ok((since.change_pages, image))
+    }
+
+    fn more_than(&self, old: &Session) -> Result<(i128, bool), String> {
         let end = shared_total(self.rep, self.session).map_err(|why| words(why, self.session))?;
         let start = total_of(old).map_err(|why| words(why, old))?;
         match differ(&start, &end) {
             Some(why) => Err(words(why, self.session)),
-            None => Ok(i128::from(end.shared_pages) - i128::from(start.shared_pages)),
+            None => {
+                let more = i128::from(end.shared_pages) - i128::from(start.shared_pages);
+                Ok((more, end.has_image()))
+            }
         }
     }
 }
 
 /// A limit on nothing is most often a wrong name, so it is not green.
-fn did_nothing(calls: &Sharing, name: &str) -> String {
+fn did_nothing(calls: &Sharing, name: &str, pool_grew: bool) -> String {
     let built_in = name != BUILT_IN && bounds::was_active(calls, BUILT_IN);
     let hint = if built_in {
-        ". Code that is built into the kernel did: its name here is vmlinux"
+        ". Code that is built into the kernel did: its name here is vmlinux".to_string()
+    } else if name == BUILT_IN && pool_grew {
+        format!("; {POOL_GREW}")
     } else {
-        ""
+        String::new()
     };
     format!("{name} shared nothing and gave nothing back while recording{hint}")
 }
@@ -397,7 +478,9 @@ pub(super) fn judge(
         name: name.map(str::to_string),
         allowed: None,
         found: None,
+        possible: None,
         verdict: Verdict::NotJudged,
+        why: Some(why.to_string()),
         text: why.to_string(),
     };
     let refusal = earlier.and_then(|old| old.refusal);

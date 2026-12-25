@@ -88,7 +88,7 @@ pub(crate) struct SharerGroup {
 }
 
 /// The ranges when they can be relied on.
-pub(super) fn settled(s: &Sharing) -> Result<&[SharedRange], &'static str> {
+pub(crate) fn settled(s: &Sharing) -> Result<&[SharedRange], &'static str> {
     if !s.complete {
         return Err(known(&INCOMPLETE_REASONS, &s.reason));
     }
@@ -115,12 +115,23 @@ pub(super) fn proven(s: &Sharing) -> bool {
 pub(crate) type Readings = Option<(u64, u64)>;
 
 pub(crate) fn readings(session: &Session) -> Readings {
-    let find = |id| {
-        let mut all = session.exposure.samples.iter();
-        all.find(|s| s.source_id == TRAVERSAL_SOURCE_ID && s.sample_id == id)
-    };
-    let first = find(TRAVERSAL_BASELINE_HANDLE)?;
-    Some((first.start_ns, find(TRAVERSAL_CLOSE_HANDLE)?.end_ns))
+    let (first, last) = (first_reading(session)?, last_reading(session)?);
+    Some((first.0, last.1))
+}
+
+/// Begin and end of one reading.
+pub(crate) fn first_reading(session: &Session) -> Option<(u64, u64)> {
+    reading(session, TRAVERSAL_BASELINE_HANDLE)
+}
+
+pub(crate) fn last_reading(session: &Session) -> Option<(u64, u64)> {
+    reading(session, TRAVERSAL_CLOSE_HANDLE)
+}
+
+fn reading(session: &Session, id: &str) -> Option<(u64, u64)> {
+    let mut all = session.exposure.samples.iter();
+    let found = all.find(|s| s.source_id == TRAVERSAL_SOURCE_ID && s.sample_id == id)?;
+    Some((found.start_ns, found.end_ns))
 }
 
 /// Whether the page tables were read before and after each of these returns.
@@ -149,7 +160,7 @@ pub(crate) fn all_doubtful(s: &Sharing) -> u64 {
 }
 
 /// Pages whose return failed: with a share seen, and without one.
-fn failed_returns(s: &Sharing) -> (u64, u64) {
+pub(super) fn failed_returns(s: &Sharing) -> (u64, u64) {
     let seen = s.ranges.iter().map(|r| r.failed_pages).sum();
     (seen, s.failed_unseen_pages)
 }
