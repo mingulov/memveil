@@ -7,11 +7,11 @@ other things that `memveil record` can look at: other shared memory, device
 memory, and settings that let data leave the guest. For each it says what is
 recorded and what stays unknown.
 
-To ask what your host can read now, run [`memveil shared`](shared.md). You need
+To ask what your host can read now, run [`memveil shared`](../shared.md). You need
 this page when you choose single sources with `record --capability`.
 
 Tested on AMD SEV-SNP on AWS, and on Hyper-V with VBS isolation. AMD SEV, SEV-ES, Intel TDX and Azure confidential VMs are counted too, but nobody has tested them on a real guest.
-[Support](support.md#what-06x-was-tested-on) lists the kernels.
+[Support](../support.md#what-06x-was-tested-on) lists the kernels.
 
 ## The sources
 
@@ -23,7 +23,7 @@ Tested on AMD SEV-SNP on AWS, and on Hyper-V with VBS isolation. AMD SEV, SEV-ES
 | `mapping-inventory` | Device memory that is mapped into the guest (MMIO and DAX) |
 | `exposure-context` | Settings for swap, dumps, hibernation and modules |
 
-The [support table](support.md#capabilities-by-mode) says where each one
+The [support table](../support.md#capabilities-by-mode) says where each one
 records, and the tables below which records each one makes.
 
 On an AMD SEV-SNP guest one recording can carry four of them:
@@ -103,7 +103,7 @@ no report says the guest is secure, the host read
 something, or no attack happened. Payloads, keys,
 content hashes, raw addresses, command lines and
 environment dumps are never collected; see
-[privacy](privacy.md).
+[privacy](../privacy.md).
 
 ## Sources and platforms
 

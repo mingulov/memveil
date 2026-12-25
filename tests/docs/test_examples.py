@@ -95,7 +95,7 @@ def check_three_channel():
 
 
 def jq_lines():
-    with open(os.path.join(ROOT, "docs", "observations-quick-tour.md")) as page:
+    with open(os.path.join(ROOT, "docs", "recording.md")) as page:
         return [line.strip() for line in page if "| jq -e '" in line]
 
 

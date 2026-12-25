@@ -1,86 +1,27 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
-# Evolution and support policy
+# Support policy
 
-This policy covers releases from v0.1.0. It states how
-long formats, kernels and packages stay
-supported, how each changes, and how to report a
-vulnerability. Every `vX.Y.Z` named here must exist as
-a git tag (pinned by the docs gate); future releases
-are named without the `v` prefix until they are tagged.
+## What you can expect
 
-## Schema and format windows
+- 0.7.x gets updates of its dependencies and security fixes, in new releases. Only the newest
+  release is supported: there is no older branch with fixes. Dates are not promised.
+- An answer to an issue can take weeks.
+- **MemVeil looks at the running kernel itself.** A new kernel needs no new version to be tried:
+  what cannot be recorded there is named, with the reason. What was really tested is in
+  [support](support.md#what-06x-was-tested-on), and no other kernel is claimed to be.
+- Report a vulnerability [in private](https://github.com/mingulov/memveil/blob/main/SECURITY.md).
 
-All formats have one version, `0.7`. 0.7.x never
-changes the files of a recording: every 0.7.x reads the
-recordings of every other 0.7.x. What a command prints
-as JSON [can get new fields](#what-is-stable-from-070-on).
-The reader has no code for older formats. It refuses them with exit 2 and names
-the program that made the recording. The table in
-[format compatibility](format-compatibility.md) has the
-formats of each release. A version is never reinterpreted,
-and no schema number may be reused.
+An update is the installation of the newer package, and the way back that of the older one. A
+published file is never replaced: a repaired release has a new version.
 
-The exit codes of all commands are in [one table](support.md#exit-codes).
-`complete` is a statement about the sources that were asked for, never about
-others.
+Recordings are your files. MemVeil never deletes, moves or sends them.
 
-Tests refuse recordings of the earlier formats and of a
-later one, and compare the schemas with the reader field
-by field.
+## Formats
 
-## Kernel cadence and the 7.5 watch
-
-The kernel lock gains rows only through matrix
-runs with oracle agreement; the
-[qualification ceiling](support.md#kernel-generations)
-moves from 7.4 to a newer kernel only together
-with its passing row and the accompanying doc
-update. Each minor release re-runs the matrix.
-Between releases, the 7.5 watch is the documented
-probing path: a source check (diff the five hooks
-plus the tracepoint fields against the frozen
-shapes) and a boot check (`doctor` plus `record`
-on the new kernel). Admission without the boot
-check is never a support claim. No calendar
-promises a row: unrun kernels stay unqualified no
-matter their version.
-
-## Package upgrade, rollback, end of life
-
-- Upgrade installs the newer package with the
-  same commands as a fresh install (see
-  [install](install.md)). No other step is needed.
-- Rollback reinstalls the older package; a
-  rerun of a release tag never replaces
-  published files (rollback is a new tag).
-- Only the newest release is supported. A fix
-  comes in a new release; there is no long-term
-  branch.
-
-## Capture retention
-
-Captures are your files: the product never
-deletes, moves, uploads, or phones them home.
-Keep a capture as long as its conclusions
-matter; delete the directory when they no
-longer do.
-
-## Security response
-
-Report vulnerabilities privately through the
-[form on GitHub](https://github.com/mingulov/memveil/security/advisories/new),
-or to the maintainer address recorded in the
-package metadata (Debian control `Maintainer`
-field; currently Denis Mingulov
-<denis@mingulov.com>). Do not file public
-issues for unpatched disclosures. Each report
-gets a private fix with a regression test, a
-release-notes entry crediting the reporter
-unless they decline, and a new release; the
-advisory states affected versions and the
-upgrade path. Response-time promises start
-with the first stable release; until then
-this route is best-effort.
+All formats have one version, `0.7`. 0.7.x never changes the files of a recording: every 0.7.x
+reads the recordings of every other 0.7.x. Older formats are refused with exit 2, and the
+message names the program that made the recording: keep that program as long as the recording.
+[The formats of each release](https://github.com/mingulov/memveil/blob/main/docs/dev/format-compatibility.md).
 
 ## What is stable from 0.7.0 on
 
@@ -101,22 +42,6 @@ say so.
 
 Which sources a kernel allows is no promise: it depends on that kernel.
 [Use from a program](for-tools.md) says how to read the JSON.
-
-| Command | Page |
-| --- | --- |
-| `shared` | [What the host can read](shared.md) |
-| `record` | [The sources and their hooks](lifecycle-hooks.md), [recording selection](recording-selection.md) |
-| `report` | [First run](first-run.md), [compare two recordings](comparison-context.md), [checks](oracles.md) |
-| `doctor` | [Troubleshooting](troubleshooting.md), [support](support.md) |
-| `activity` | [Quick tour](observations-quick-tour.md) |
-
-| Format | Schema | Page |
-| --- | --- | --- |
-| shared | `schemas/shared-v*.schema.json` | [use from a program](for-tools.md) |
-| session | `schemas/session-v*.schema.json` | [format compatibility](format-compatibility.md) |
-| event | `schemas/event-v*.schema.json` | [format compatibility](format-compatibility.md) |
-| report | `schemas/report-v*.schema.json` | [format compatibility](format-compatibility.md), [checks](oracles.md) |
-| doctor | `schemas/doctor-v*.schema.json` | [support](support.md) |
 
 ## Shipped licences
 

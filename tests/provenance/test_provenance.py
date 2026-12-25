@@ -59,7 +59,7 @@ STATIC_INPUTS = [
     "LICENSE",
     "LICENSES/GPL-2.0.txt",
     "LICENSES/GPL-2.0-only.txt", "LICENSES/GPL-2.0-or-later.txt",
-    "docs/quickstart.md", "docs/support.md", "docs/privacy.md",
+    "docs/first-run.md", "docs/support.md", "docs/privacy.md",
     "examples/real-capture/events.ndjson",
     "examples/real-capture/session.json",
     "examples/lifecycle-copy/events.ndjson",

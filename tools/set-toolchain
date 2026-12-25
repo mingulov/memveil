@@ -7,7 +7,7 @@ Usage: tools/set-toolchain [--rust 1.2.3] [--ebpf nightly-YYYY-MM-DD]
 
 Installs the toolchain with rustup if it is missing. For --rust it reads
 from the new toolchain which musl and GCC parts go into the static program,
-and asks GitHub for the commit of its libunwind. docs/maintenance.md says
+and asks GitHub for the commit of its libunwind. docs/dev/maintenance.md says
 when to move which one, and what to test afterwards.
 """
 

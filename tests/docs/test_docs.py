@@ -25,7 +25,7 @@ import sys
 
 ROOT = os.path.dirname(os.path.dirname(
     os.path.dirname(os.path.abspath(__file__))))
-from support.links import dead_links, slug
+from support.links import dead_links, repository_links, slug
 from support.program import PROGRAM
 from support.versions import version_copies, version_forms
 
@@ -222,7 +222,8 @@ def doc_files():
              os.path.join(ROOT, "SECURITY.md"),
              os.path.join(ROOT, "CONTRIBUTING.md"),
              os.path.join(ROOT, "RELEASING.md"),
-             os.path.join(ROOT, "CHANGELOG.md")]
+             os.path.join(ROOT, "CHANGELOG.md"),
+             os.path.join(ROOT, "schemas", "README.md")]
     found += sorted(glob.glob(os.path.join(ROOT, "docs", "**", "*.md"),
                               recursive=True))
     found += sorted(glob.glob(os.path.join(ROOT, "examples", "**",
@@ -319,6 +320,7 @@ def main():
             if term in unsupported:
                 stale.append("%s: unsupported lists %r" % (rel, term))
         bad_links += dead_links(path, ROOT)
+        bad_links += repository_links(path, ROOT)
         # House convention is backticked paths, not inline links:
         # a backticked span naming a Markdown file must resolve
         # beside the doc or at the repo root.

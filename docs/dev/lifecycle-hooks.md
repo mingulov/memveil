@@ -64,7 +64,7 @@ read at each checkpoint and at the end. `session.json` has it as
 `bounce_callers`: device, function, module, attempts and bytes, the most bytes
 first. The function is the first one in the call stack that is not a common
 layer, such as `dma_map_page_attrs`; the
-[reasons for a missing name](first-run.md#what-was-given-back) are those of the shares.
+[reasons for a missing name](../for-tools.md#why-a-name-is-unknown) are those of the shares.
 
 - Alone (`--capability bounce-callers`) it writes no record for each bounce. The
   recording stays small however long it runs, and nothing can be lost because the
@@ -359,9 +359,18 @@ mapping`).
 
 - Scatter/gather: only the calls above are hooked. Whether scatter/gather
   mapping uses them on your kernel is not checked here; `dma-paths` records those
-  operations, see [DMA tracing](ordinary-io.md).
+  operations, see [DMA tracing](../recording.md#dma-calls-and-virtio-queues).
 - Coherent, direct and other DMA that does not use swiotlb.
 - A sync request records no offset, so how much of a mapping it covered is
   unknown.
 - Other architectures, and kernels whose hooks are missing or take other
   arguments (mainline before 6.11): these sources refuse.
+
+## Moved tracepoint fields
+
+The attempt count reads the `swiotlb_bounced` tracepoint. Its field
+`common_type` must be an `unsigned short` at offset 0. The fields `dev_name`,
+`size` and `force` may sit at any offset: MemVeil
+reads it from the running kernel. A field that is missing, has another type or
+size, overlaps another one or ends past the first 128 bytes refuses, with the
+reason.

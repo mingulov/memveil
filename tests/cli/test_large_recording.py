@@ -72,7 +72,7 @@ def test_600000_records_need_no_more_memory_than_the_limit(tmp_path):
     assert memory <= 200000
 
 
-# So many open mappings are followed at once (docs/resource-limits.md).
+# So many open mappings are followed at once (docs/dev/resource-limits.md).
 FOLLOWED = 262144
 
 

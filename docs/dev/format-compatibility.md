@@ -9,7 +9,7 @@ The JSON of `report`, `activity` and `doctor` begins with `format`
 (`memveil-report`, `memveil-activity` or `memveil-doctor`), `format_version` and
 `program_version`; `report` and `activity` then have `recorded_at` and
 `session_id`. In all, integers are strings and keys are snake_case. `activity` has
-no schema; [its keys](observations-quick-tour.md#the-json-of-activity) are listed.
+no schema; [its keys](../for-tools.md#the-json-of-activity) are listed.
 
 **0.7.x never changes the files of a recording. Every 0.7.x reads the recordings of
 every other 0.7.x.** The JSON of `report` and `doctor`, and that of `shared`, can get new
@@ -67,7 +67,7 @@ samples and counts of the whole capture. A counter that was not observed is abse
 and unknown loss is null. The records stay in the recording. `end_reason` says why
 the recording ended, and `loss_ratio_bps` is `null` when the loss is not known.
 
-The [schemas](../schemas/README.md) describe every field.
+The [schemas](../../schemas/README.md) describe every field.
 
 ## Integrity
 

@@ -146,7 +146,7 @@ python3 scripts/package.py --out dist
 tests/package/install_matrix.sh dist
 ```
 
-The [build page](docs/build.md) names the tools. The install matrix needs
+The [build page](docs/dev/build.md) names the tools. The install matrix needs
 `podman` or `docker` and pulls the images it lacks. Give it a second directory
 with the DEB and RPM of the previous release to check the upgrade too. The
 release workflow does not do that: a release must not depend on downloading an

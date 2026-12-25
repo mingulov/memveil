@@ -55,7 +55,7 @@ Analysis and replay must not import collection or live environment readers. No G
 
 ## Formats and user behavior
 
-Keep the BPF wire contract, external schema, and product version independent. Assert fixed-width layouts, alignment, byte order, bounds, and version compatibility. The accepted versions are listed in [format compatibility](docs/format-compatibility.md). Every capture carries integrity metadata; offline readers verify the literal event bytes and refuse a session without them. Sessions, events and reports have the one format `0.7`, and no 0.7.x changes it. There is no compatibility code for older formats: the refusal names the program that made the recording. The writer, reader, and checkpoint and durability requirements live in [capture integrity](docs/capture-integrity.md). Captures use `session.json`, `events.ndjson`, and optional `report.json`. Preserve synthetic provenance on every export.
+Keep the BPF wire contract, external schema, and product version independent. Assert fixed-width layouts, alignment, byte order, bounds, and version compatibility. The accepted versions are listed in [format compatibility](docs/dev/format-compatibility.md). Every capture carries integrity metadata; offline readers verify the literal event bytes and refuse a session without them. Sessions, events and reports have the one format `0.7`, and no 0.7.x changes it. There is no compatibility code for older formats: the refusal names the program that made the recording. The writer, reader, and checkpoint and durability requirements live in [capture integrity](docs/dev/capture-integrity.md). Captures use `session.json`, `events.ndjson`, and optional `report.json`. Preserve synthetic provenance on every export.
 
 Serialize unsigned 64-bit counts, lengths, timestamps, offsets, and sequences as canonical decimal strings; preserve values above 2^53 exactly and reject overflow beyond u64. Keep signed native errors separate. Use checked arithmetic and null plus a reason for unavailable values. Stream bounded input; reject malformed or unsupported data. The reader rejects altered or truncated finalized input in every mode. Recovery uses only a verified checkpoint prefix when no final session exists.
 
@@ -63,7 +63,7 @@ Current rings are 8 MiB for attempts and 32 MiB each for lifecycle and copy; pre
 
 Implement `doctor`, `record`, and offline `report` with text/Markdown/JSON presentation as appropriate. Reports lead with mode, window, quality, and measured scope; unavailable metrics display a reason. Device filters are exact literal names. Keep global conversion evidence separate from device-scoped DMA metrics.
 
-Exit codes: 0 valid finalized capture or successfully rendered valid report, with partial evidence carried in the verdict; 1 runtime/internal failure; 2 invalid usage/input/schema; 3 requested collection unavailable; 4 partial evidence under `--strict`. Recovery of an unfinalized checkpoint returns 4 even without `--strict`; corruption returns 2 in both modes. The supported cases are distinguished in [capture integrity](docs/capture-integrity.md). Optional unrequested capabilities do not force exit 4. Findings are evidence-linked observations, not security verdicts.
+Exit codes: 0 valid finalized capture or successfully rendered valid report, with partial evidence carried in the verdict; 1 runtime/internal failure; 2 invalid usage/input/schema; 3 requested collection unavailable; 4 partial evidence under `--strict`. Recovery of an unfinalized checkpoint returns 4 even without `--strict`; corruption returns 2 in both modes. The supported cases are distinguished in [capture integrity](docs/dev/capture-integrity.md). Optional unrequested capabilities do not force exit 4. Findings are evidence-linked observations, not security verdicts.
 
 ## Privacy and scope
 
@@ -71,7 +71,7 @@ Do not collect or persist payloads, keys, PINs, content hashes, raw addresses, f
 
 ## Build, test, and evidence
 
-Use `cargo build --locked`, `cargo test --workspace --locked`, `python3 -m pytest tests`, and `scripts/package.py` and its actual help. Compiler/dependency pins are in `rust-toolchain.toml`, `Cargo.lock`, `crates/ebpf/`, and `build.rs`; contributor prerequisites and commands are in [build](docs/build.md). Do not invent test commands: `cargo test`, `pytest` and the `tools/vm-*` scripts are the runners.
+Use `cargo build --locked`, `cargo test --workspace --locked`, `python3 -m pytest tests`, and `scripts/package.py` and its actual help. Compiler/dependency pins are in `rust-toolchain.toml`, `Cargo.lock`, `crates/ebpf/`, and `build.rs`; contributor prerequisites and commands are in [build](docs/dev/build.md). Do not invent test commands: `cargo test`, `pytest` and the `tools/vm-*` scripts are the runners.
 
 Choose verification that proves the changed behavior:
 

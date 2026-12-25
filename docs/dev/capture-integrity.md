@@ -144,7 +144,7 @@ source that stopped or a number that is `at least` is. Runtime/internal or outpu
 failures return 1, invalid usage/input/schema returns 2, and explicitly requested
 unavailable collection returns 3. Findings do not change the exit code. The
 checkpoint-recovery exit 4 is unconditional, including normal mode. Invalid finalized
-evidence remains exit 2 in both modes. [One table](support.md#exit-codes) has the codes
+evidence remains exit 2 in both modes. [One table](../support.md#exit-codes) has the codes
 of all commands.
 
 ## Checkpoint publication and locking

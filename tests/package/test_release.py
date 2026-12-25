@@ -224,14 +224,14 @@ def test_users_are_told_to_check_the_tag():
     # A candidate from a branch is attested too: only the tag tells.
     assert "--source-ref $GITHUB_REF" in job("publish")
     found = 0
-    for name in ("README.md", "docs/install.md",
-                 "docs/portable-quickstart.md"):
-        text = (ROOT / name).read_text().replace("\\\n", " ")
+    pages = [ROOT / "README.md", *sorted((ROOT / "docs").rglob("*.md"))]
+    for name in pages:
+        text = name.read_text().replace("\\\n", " ")
         for line in text.splitlines():
             if "gh attestation verify " in line and "--repo" in line:
                 found += 1
                 assert "--source-ref refs/tags/v" in line, (name, line)
-    assert found >= 3
+    assert found >= 2
 
 
 def test_the_candidate_check_looks_at_every_file(tmp_path):

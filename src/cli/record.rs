@@ -123,7 +123,7 @@ pub(crate) const VERB: Verb = Verb {
         ),
     ],
     support: true,
-    page: "lifecycle-hooks.md",
+    page: "recording.md",
     words: Words::None,
 };
 

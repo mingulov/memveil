@@ -11,15 +11,15 @@ memveil shared --from DIR                # show a recording again
 A confidential VM encrypts its memory, but shares some of it with the host on
 purpose: network and disk data, messages to the hypervisor. This command
 records for a while, then prints one screen: how much is shared, what was given
-back, and what is not known. The recording is an ordinary capture in a new
-directory, so every other verb can read it.
+back, and what is not known. The recording is a new directory that
+every other command can read.
 
 The total and the lines about sharing need root and an AMD SEV, SEV-ES, SEV-SNP
 or Intel TDX guest, or one that [Hyper-V isolates](#on-hyper-v). Only SEV-SNP and VBS
 isolation were tested on real guests: on the others the screen says so and asks you to
-tell us what you see. On Intel TDX the total appears only when the kernel's own count of
-shared pages (Linux 6.10 and later) is equal to it. The rest is still shown. A machine
-without memory encryption gets [one line](#without-memory-encryption) instead.
+tell us what you see. On Intel TDX the total appears only when the kernel's own count
+(Linux 6.10 and later) is equal to it. A machine without memory encryption gets
+[one line](#without-memory-encryption) instead.
 
 ## The lines
 
@@ -68,7 +68,7 @@ and commands can be longer. A script reads `--format json`, not this text.
 
 | Line | Says | Does not say |
 |---|---|---|
-| `SHARED AT THE END` | Memory that the guest's own page tables show without the encryption mark, when the recording ended. | Who shared it, or whether the host read it. Memory shared only through another mapping can be missing: see [first run](first-run.md#how-much-memory-is-shared-with-the-host). |
+| `SHARED AT THE END` | Memory that the guest's own page tables show without the encryption mark, when the recording ended. | Who shared it, or whether the host read it. [Some shared memory can be missing](#what-it-cannot-show). |
 | `since the start` | What changed in the total between the start and the end of this recording, and in which of the places below. `no change in total` means that memory moved from one place to another. | Which code did it: see `by driver`. |
 | `I/O bounce pool` | How much of the kernel's copy buffer for devices is shared, used or not, how much was in use at the last reading, and the highest use: `highest since start` where the kernel counts it, else `highest seen` in the readings of this recording, about one a second. Without a total only the part in use is shown. | Every short peak between two readings. |
 | `refused` | Requests for a buffer in the pool that the kernel refused during the recording: [what it can mean](#the-size-of-the-bounce-pool). No line means none, or that this kernel does not let them be counted (Linux 6.0 to 6.5): `bounce_pool_refused` is `unknown` in JSON then. | Which device asked, why the kernel refused, and requests before the recording. |
@@ -115,7 +115,7 @@ SHARED DURING THE RECORDING
   shared the memory from before the recording: there the driver that gives it back stands
   for it.
 - `built into the kernel` is code without a module, and `caller not known` a call whose
-  [name is in doubt](first-run.md#what-was-given-back). `the I/O bounce pool grew` has a
+  [name is in doubt](for-tools.md#why-a-name-is-unknown). `the I/O bounce pool grew` has a
   line of its own: the pool stays for its next user.
 - `not exact: a return failed` stands there when the kernel may have taken back some of
   the pages, and `not exact: 32 KiB not seen being shared` when nobody checked that the
@@ -152,10 +152,10 @@ tries again or reports an error. The pool can be full, or have no free piece tha
 long enough, and then a larger pool helps. It does not help a request above 256 KiB: no
 buffer is longer, whatever the size of the pool.
 
-The kernel counts the highest use since the start only where it was built with
-`CONFIG_DEBUG_FS`; some kernels also need `track_hiwater` in the boot option, such as
-`swiotlb=131072,track_hiwater`. The number in the option counts slots of 2 KiB. It is
-advice: a day without a backup or an update does not show their load.
+The kernel counts the highest use only where it was built with `CONFIG_DEBUG_FS`; some kernels
+also need `track_hiwater` in the boot option, such as `swiotlb=131072,track_hiwater`. The number
+counts slots of 2 KiB. All this is advice: a day without a backup or an update does not show
+their load.
 
 ### What the other pages are
 
@@ -212,6 +212,10 @@ SHARED AT THE END     275.9 MiB of 3.95 GiB mapped RAM (6.8%)
 - That the guest is isolated is what the hypervisor states. The guest cannot prove it from
   inside. Only attestation can, and MemVeil does not do that.
 - With VBS isolation the hypervisor keeps the host out, not encryption.
+- `other` of 16 KiB is usual with VBS isolation: pages for messages between the hypervisor and
+  each processor.
+- The kernel changes its list before it asks the hypervisor. A list that was read twice and
+  equal shows that nothing changed while we read, not that the list is right.
 - When there is no list, or it could not be read, there is no total. What was
   shared during the recording, the pool, the disks and the network are still shown.
 
@@ -235,50 +239,28 @@ NETWORK               3.0 MiB received and 40 KiB sent while recording, by 1
 DEVICE MEMORY         8 ranges listed, outside RAM
 ```
 
-Real hardware has no host, but a VM can hide its hypervisor, and a recording
-cannot tell the two apart. If no hypervisor is reported, the same line says
+If no hypervisor is reported, the answer is `unknown`: real hardware has no host, but a VM can
+hide its hypervisor, and a recording cannot tell the two apart. If the hypervisor could not be
+named, the line says `if this is a virtual machine`. `shared folder` in `NOT DISKS` is a
+filesystem that a host usually serves, such as 9p.
 
-```text
-SHARED WITH THE HOST  unknown: no hypervisor is reported. On real hardware
-                      there is no host; a VM can hide its hypervisor, and then
-                      the host can read all memory that is not encrypted
-```
+`--strict` exits 4 on such a machine, because `--format json` has every line about sharing as
+`unknown` there. `CHANGED SINCE LAST` has one line for the total and the sharers.
 
-`shared folder` in `NOT DISKS` is then a filesystem that a host usually serves,
-such as 9p. Pages that carry the encryption mark say more than the missing name:
-then the screen says that memory encryption is active. If the hypervisor could
-not be named, the line says `if this is a virtual machine`.
-
-This screen needs a kernel that reports no memory encryption, with nothing that
-contradicts it, and no isolation that Hyper-V states. `--format json` still has
-every line about sharing as `unknown` with the sentence above as its `note`, so
-`--strict` exits 4. The reason is `no-memory-encryption`, or `encryption-not-known`
-where no hypervisor is reported and only the page tables could tell.
-`CHANGED SINCE LAST` has one line for the total and the sharers there; JSON keeps
-both.
-
-On a CPU that is not from Intel, a guest with plain SEV or SEV-ES can look the
-same as an ordinary VM, because its kernel shows the `sev` flag only when the
-host passes on a CPU register. The kernel has a status word that says it for
-sure, and root can read that through `/proc/kcore`. Where it cannot be read, the
-page tables decide, if those can be read:
+On a CPU that is not from Intel, a guest with plain SEV or SEV-ES can look like an ordinary
+VM. The kernel has a status word that says it for sure, and root can read that through
+`/proc/kcore`. Where it cannot be read, the page tables decide:
 
 - No page carries the encryption mark: the screen above.
-- Some do: the first line says `memory encryption is active, type not known`, and
-  the lines about sharing are `not supported here yet`.
-- They were not read: the first line says `no sign of memory encryption, not
-  proven on this CPU`, and the lines about sharing are `unknown: it is not known
-  whether memory is encrypted`.
+- Some do: `memory encryption is active, type not known`, and the lines about sharing are
+  `not supported here yet`.
+- They were not read: `no sign of memory encryption, not proven on this CPU`, and the lines
+  about sharing are `unknown`. The same holds when a recorder was killed before it stored the
+  name of the CPU (`the CPU was not recorded`).
 
-A recorder that was killed leaves no name of the CPU. Then the first line says
-`the CPU was not recorded`, unless the page tables were read before.
-
-A kernel that shows the `sev` flag, but no `sev_snp` and no guest device, does not
-say what the guest is: the flag can also mean that this guest may start encrypted
-guests of its own. The type is then not identified. With marked pages the screen
-says that memory encryption is active.
-
-This was tested with made-up recordings, not on a guest with plain SEV.
+The `sev` flag alone does not say what the guest is: it can also mean that this guest may start
+encrypted guests of its own. The type is then not identified. All this was tested with made-up
+recordings, not on a guest with plain SEV.
 
 ### Disks and other storage
 
@@ -294,6 +276,9 @@ DISKS                 3 not encrypted by dm-crypt: the host can read their
 NOT DISKS             1 served by the host: data (virtiofs)
                       1 over the network: data (nfs4), encryption not known
 ```
+
+The disks are looked at when the recording starts and when it ends. A layer that was taken away
+and put back in between is not seen.
 
 - `no dm-crypt`: at least one path to a device has no dm-crypt layer. This
   includes a drive that encrypts itself: the host may be that drive.
@@ -314,12 +299,10 @@ NOT DISKS             1 served by the host: data (virtiofs)
 - `served by a program`: other FUSE filesystems, only as a number.
 - `not named`: a recording keeps up to 64 names of each kind. The numbers count
   all of them.
-- `changed`: the disks at the end are not those of the start. `DISKS` and `NOT
-  DISKS` show the end of the recording, and this line how many there were at the
-  start. The disks are read only at these two times: one that the command mounted
-  and unmounted again is not seen. A change in `NOT DISKS` alone does not give
-  this line. It says `not known` when the start could not be read in full, and
-  `--strict` counts that.
+- `changed`: the disks at the end are not those of the start. `DISKS` and `NOT DISKS` show the
+  end of the recording, and this line how many there were at the start. One that the command
+  mounted and unmounted again is not seen. A change in `NOT DISKS` alone does not give this line.
+  It says `not known` when the start could not be read in full, and `--strict` counts that.
 - `read`: at the end the disks could not be read, so these are the disks of the
   start. `--strict` counts this.
 
@@ -376,7 +359,7 @@ act for somebody else.
 
 `unknown` in place of a name, or `module unknown`, means that the name could not
 be read or is not certain; the reason follows. The memory is counted all the
-same. [First run](first-run.md#what-was-given-back) explains each reason and
+same. [Why a name is unknown](for-tools.md#why-a-name-is-unknown) explains each reason and
 what a name can miss. The text shows the six callers with the most memory and
 sums up the rest; `--format json` has all.
 
@@ -390,40 +373,18 @@ sudo memveil shared --output monday
 sudo memveil shared --output tuesday --since monday
 ```
 
-`--since DIR` compares this recording with an earlier one and adds a block. An
-example, put together from test data:
-
-```text
-CHANGED SINCE LAST
-  platform       same
-  kernel         changed  7.0.0-1019-aws -> 7.0.0-1021-aws
-  configuration  changed  new module: nvme_tcp
-  shared total   changed  +8.0 MiB (257.7 MiB -> 265.7 MiB)
-                          I/O bounce pool: +8.0 MiB
-  sharers        unknown  some calls were lost
-```
-
-**Both recordings must be of one guest.** No machine id is stored, so another
-machine of the same type looks like the same one, and its differences like changes.
-
-- `unknown` and `not compared` mean that this part cannot be compared; the
-  reason follows. In JSON it is also a code. They never mean `same`. `--strict` counts both.
-- A sharer that is `not seen this time` has not ended: a recording sees only
-  what happens while it runs. Compare recordings of similar length and work.
-- The block says what changed, not why, and not whether it is good or bad.
-- Recordings that cannot be compared, for example of another guest or with
-  another RAM size, keep the rest of the screen. The block says why, and the exit
-  code is 4. `memveil report --since` has nothing else to show and ends with 2.
+`--since DIR` compares this recording with an earlier one of the same guest and adds the block
+`CHANGED SINCE LAST`. [Compare before and after an
+update](everyday.md#compare-before-and-after-an-update) shows it and says what each part
+compares. Recordings that cannot be compared, for example of another guest or RAM size, keep
+the rest of the screen; the block says why, and the exit code is 4.
 
 DIR is checked before anything is recorded and before the command starts. Under
 `sudo` it is read with the rights of the user who called `sudo`. That also holds
 in a `sudo -i` shell, where a capture that only root can read is refused: give
 that user access to it, or start with `env -u SUDO_UID -u SUDO_GID memveil
 shared`, and then a command after `--` runs as root too. Nothing of the capture,
-and not its path, is stored in the new recording. `memveil report --since OLD
-NEW` prints the same block for two finished recordings, and [compare two
-recordings](comparison-context.md#what-changed-since-an-earlier-recording) says
-what each part compares.
+and not its path, is stored in the new recording.
 
 ## Unknown and not measured
 
@@ -443,8 +404,15 @@ The common reasons:
   hypervisor states no isolation, or the signs contradict each other.
 - `not supported here yet`: the type of this confidential guest is not one of the
   four above.
-- `the kernel counts 512 shared pages, the page tables show 514`: on Intel TDX both
-  must be equal, else there is no total. Please report it.
+- `the kernel counts 512 shared pages, the page tables show 514`: both must be equal on Intel
+  TDX, and on Hyper-V with SEV-SNP or TDX. Else there is no total. Please report it.
+- `the page tables could not be read in full`: the sentence below it says why. When the kernel
+  does not list the symbols that the total needs, use one with `CONFIG_KALLSYMS_ALL=y`; the fix
+  line of `memveil doctor` names it. Recording again does not help there, nor when the
+  memory of the guest spans more than 16 TiB with its holes, or when reading takes more than 30
+  seconds.
+- `where it is` with a reason: a bounce pool could not be found or read, or the parts together
+  are larger than the total. The total itself holds.
 - `it is not known whether memory is encrypted`: only the page tables tell, and
   they were not read. Usually the recording ran without root, or was killed.
 - `the guest type was not identified`: usually the recording ran without root. A
@@ -457,8 +425,7 @@ The common reasons:
   recording failed. The last line of the screen names the command that reads
   what is left. That command exits 4.
 
-[First run](first-run.md#what-was-given-back) lists all reason codes. `--format
-json` carries them.
+[All reason codes](for-tools.md#why-a-fact-is-unknown) are on the page for programs.
 
 ## Options
 
@@ -472,13 +439,13 @@ or a number with `s`, `m` or `h`, such as `2m`.
 `--after DURATION` is how long to go on after the command ended, from 1 to 300 seconds.
 Memory that comes back later than that is in `still shared`.
 
-`--from DIR` shows a recording that is there, also from another machine. `memveil report
-DIR` prints the same screen for a recording that `memveil shared` made. It needs no
-root, records nothing and changes nothing, so it takes no `--output`, `--duration`,
-`--after` or command. The first line says when it was recorded and for how long. The facts
-are the same as when it was recorded, but for the advice about root and where the
-recording is. Of a command that never started, or still ran when the program gave up, the
-recording says only that its end was not recorded.
+`--from DIR` shows a recording that is there, also from another machine. It needs no root and
+records nothing, so it takes no `--output`, `--duration`, `--after` or command. The first line
+says when it was recorded and for how long. `memveil report DIR` prints the same screen. Of a
+command that never started, or still ran when the program gave up, the recording says only that
+its end was not recorded.
+
+[Which limit for which question](everyday.md#in-ci) is on another page.
 
 `--fail-if-grown SIZE` exits 5 when the total is more than SIZE larger than when this
 recording started, or with `--since` than at the last reading of that recording.
@@ -493,15 +460,13 @@ while recording and not given back. `--fail-if-kept SIZE:MODULE` counts only wha
 kernel module shared. A driver that replaced its buffers does not pass with `0`, because
 the new ones are new memory; `--fail-if-grown` is the limit for it.
 
-`--fail-if-stray SIZE` exits 5 when more than SIZE of the shared memory is of a kind that,
-as a rule, nobody shares on purpose: the kinds with `yes` in the [table of
-kinds](#what-the-other-pages-are). It needs no earlier recording and no change, so it finds
-what a driver leaked before anybody looked. A driver that maps its shared buffer into a
-program is counted as `process memory`: allow its size. Pages that nobody looked at can be
-stray, so a limit that they can pass is not judged.
+`--fail-if-stray SIZE` exits 5 when more than SIZE of the shared memory is of a kind with `yes`
+in the [table of kinds](#what-the-other-pages-are), at the end of the recording. So it finds what
+a driver leaked before anybody looked. A driver that maps its shared buffer into a program is
+counted as `process memory`: allow its size. Pages that nobody looked at can be stray, so a limit
+that they can pass is not judged.
 
-`--fail-if-over SIZE` exits 5 when the total at the end is more than SIZE. It is for those
-who plan the memory of a guest: a large bounce pool shows here.
+`--fail-if-over SIZE` exits 5 when the total at the end is more than SIZE.
 
 SIZE is a number of bytes, or a number with `K`, `M` or `G`: `64M`. `0` allows nothing.
 MODULE can be `vmlinux`: all code that is built into the kernel, as many drivers are in the
@@ -542,48 +507,17 @@ back only pages that are shared; the page tables check this, and `the page table
 compared` stands in the line where they could not. And pages whose return failed are not
 shared again by somebody else.
 
-`--format json` prints the same facts as one line of JSON, each under its id:
-
-```json
-{"format":"memveil-shared","format_version":"0.7","facts":{"shared_at_end":{"status":"known","reason":"...","values":{"shared_bytes":"270180352","shared_pages":"65962"}},"disk":[]},"checks":[],"limits":["..."]}
-```
-
-This one is cut short. [Use MemVeil from a program](for-tools.md) says what is certain
-about it. `status` is `known`, `unknown` or `not_measured`. `reason` is a code. Numbers are
-strings, with exact bytes, 4 KiB pages and nanoseconds. A number with
-`"lower_bound":true` beside it is what is certain; the true one can be higher.
-
-A command writes to the same stream before that line, and what it leaves in the
-background can write after it. The line always starts with
-`{"format":"memveil-shared",`. To have it alone, send the output of the command
-elsewhere, or read the recording again with `--from`:
-
-```sh
-sudo memveil shared --format json -- sh -c './my-workload >my-workload.log 2>&1'
-```
-
-With `--since` there is one fact for each part: `changed_platform`, `changed_kernel`,
-`changed_configuration`, `changed_shared_total` and `changed_sharers`. A `known` one has
-the reason `same` or `changed`. The list `change` has each entry, with the exact values; an
-entry that could not be compared is `unknown`:
-
-```json
-{"status":"known","reason":"module-new","values":{"part":"configuration","name":"nvme_tcp"}}
-```
-
-If the two cannot be compared at all, there is one fact `changed_since_last`
-with the reason instead.
+`--format json` prints the same facts as [one line of JSON](for-tools.md#the-facts-of-memveil-shared).
+The output of the command comes before it.
 
 `--strict` exits 4 when any line is `unknown`, or when the command did not end with exit
 status 0. `not measured` does not count. A line on stderr names each unknown fact and why,
 at most five lines.
 
-The exit codes are in [one table for all commands](support.md#exit-codes). 0 means that the
-screen was printed, never that all is fine: without a limit or `--strict` it is also 0 when
-the command failed, and its exit status is on the screen. With `--since` and a recording
-that cannot be compared, for example of another guest or RAM size, the code is 4, and the
-new recording is good and kept. If the new recording itself did not finish, nothing is
-compared, and the code 4 needs a limit or `--strict`.
+[One table](support.md#exit-codes) has the exit codes. 0 means that the screen was printed,
+never that all is fine: without a limit or `--strict` it is also 0 when the command failed. If
+the new recording itself did not finish, nothing is compared with `--since`, and the code 4 needs
+a limit or `--strict`.
 
 ## The command
 
@@ -610,12 +544,12 @@ set variables like this:
 sudo memveil shared -- env MODE=test ./my-workload
 ```
 
-**Privacy.** The name, arguments and environment of the command are never
-stored, logged or shown. As for every program, other users of the guest can
-see them in the process list while it runs.
+**Privacy.** The name, arguments and environment of the command are never stored, logged or
+shown. Other users of the guest can see them in the process list, as for every program.
 
 **Stop.** Ctrl-C reaches the command and ends the recording. The screen still
-appears, for what was recorded. A command that goes on after five seconds gets
+appears, for what was recorded, and limits are judged. `systemctl stop UNIT` and `kill -INT`
+do the same. A command that goes on after five seconds gets
 SIGTERM. If it goes on after five more, it is left alone and its process number
 is printed. The recording goes on until the command ended. A second Ctrl-C ends it
 at once, and then the recording does not say how the command ended. One more ends the last
@@ -626,26 +560,12 @@ itself is killed with SIGKILL, the recording stops, but the command runs on.
 
 Only the disks need no root, except for the cipher of dm-crypt: without root such
 a disk is `cipher not read`. `DEVICE MEMORY` is `unknown: needs root`, because
-the kernel hides the addresses. Root of a container is not enough for it. On an
-SEV-SNP or Intel TDX guest the screen also says `The shared total needs root: sudo
-memveil shared`. An SEV-SNP guest is not identified without root, but it can be
-seen that `/dev/sev-guest` exists and that only root can read it.
+the kernel hides the addresses. Root of a container is not enough for it.
 
-Where it is not known that root gives a total, but root can show more about the
-guest, it says `Root can show more: sudo memveil shared`: on a guest of unknown
-type or on Hyper-V with isolation, and on an ordinary guest whose CPU is not from Intel,
-which can turn out to be an SEV guest. It says neither where root adds nothing, such as on
-an ordinary guest with an Intel CPU. A guest whose signs about its type contradict each
-other gets neither the line for an ordinary machine nor one of these two
-lines.
-
-In these two cases the JSON has the fact `root` with status `not_measured` and
-one of these reasons:
-
-| Reason | Meaning |
-|---|---|
-| `the-shared-total-needs-root` | The guest is identified as one that can have a total, or `/dev/sev-guest` exists and only root can read it. Root gives the total. |
-| `root-can-show-more` | Root can identify the guest, or read whether pages carry the encryption mark. A total is not promised. |
+The last lines say what root adds: `The shared total needs root: sudo memveil shared`, or `Root
+can show more: sudo memveil shared` where a total is not promised, such as on a guest of
+unknown type. There is no such line where root adds nothing. An SEV-SNP guest is not identified
+without root, but it can be seen that `/dev/sev-guest` exists and that only root can read it.
 
 ## Check the total yourself
 
@@ -678,10 +598,16 @@ known number of pages.
 - What the host did read. Nothing inside a guest can show that.
 - A guest kernel that lies. MemVeil trusts it. This is not attestation.
 - Whether network traffic is encrypted.
-- Memory that the kernel maps as shared with `memremap()`. That makes no call that
-  MemVeil watches, and the total can miss it too.
+- **Memory that was shared below this kernel.** Firmware, a paravisor or an SVSM can share
+  memory before or below it. The total does not have that.
+- Memory shared only through another mapping than the direct map and the kernel image. An
+  example is `memremap()`: it makes no call that MemVeil watches, and the total can miss it too.
+- The page state of the host. MemVeil reads the guest's own page tables. The reading takes some
+  time, and memory shared or taken back while it runs can be missed or counted.
 - What is in the bounce pool. Its slots that are not in use are shared as well,
   and still hold old data until something overwrites them.
+- What was disclosed. Shared does not mean disclosed: often it holds data that is encrypted
+  already.
 
 A [one-line bpftrace script](https://github.com/mingulov/memveil#is-this-more-than-a-bpftrace-script)
 answers a smaller question.

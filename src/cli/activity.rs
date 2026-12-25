@@ -62,7 +62,7 @@ pub(crate) const VERB: Verb = Verb {
         ),
     ],
     support: false,
-    page: "observations-quick-tour.md",
+    page: "recording.md",
     words: Words::Dir,
 };
 
