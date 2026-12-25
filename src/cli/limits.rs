@@ -5,14 +5,14 @@
 use super::options::{Found, Misuse, misuse};
 use super::report::{CliError, EXIT_INCOMPLETE, EXIT_OK, EXIT_OVER};
 use super::sizes::parse_size;
-use crate::analysis::bounds::{self, BUILT_IN, Bounds, Others};
+use crate::analysis::bounds::{self, BUILT_IN, Bounds, FUNCTION, Others};
 use crate::analysis::changes::{differ, since_start};
 use crate::analysis::complete::{Shortfall, lines};
 use crate::analysis::shared_total::{Stray, shared_total, stray, total_of};
 use crate::analysis::sharing;
 use crate::model::report::Report;
 use crate::model::session::Session;
-use crate::model::sharing::{Sharing, UNKNOWN, plain_module};
+use crate::model::sharing::{Sharing, UNKNOWN, plain_function, plain_module};
 use crate::render::shared::{
     BY_DRIVER, Check, PAGE_BYTES, Screen, Status, Verdict, has_unknown, signal_text, words,
 };
@@ -34,7 +34,8 @@ pub(super) struct Limit {
     /// The value as it was typed.
     typed: String,
     bytes: u64,
-    /// The driver that it is about, as the kernel writes it.
+    /// The driver that it is about, as the kernel writes it, or `fn=` and a
+    /// function.
     name: Option<String>,
 }
 
@@ -71,9 +72,14 @@ impl Limit {
         if name.is_some() && [STRAY, OVER].contains(&option) {
             return Err(misuse(format!("{option} takes SIZE, like 64M")));
         }
-        // The kernel names its modules with underscores.
-        let name = name.map(|name| name.replace('-', "_"));
-        if name.as_deref().is_some_and(|name| !plain_module(name)) {
+        let name = match name.map(|name| (name, name.strip_prefix(FUNCTION))) {
+            None => None,
+            Some((_, Some(function))) => Some(function_name(option, function)?),
+            // The kernel names its modules with underscores.
+            Some((module, None)) => Some(module.replace('-', "_")),
+        };
+        let module = name.as_deref().filter(|name| !name.starts_with(FUNCTION));
+        if module.is_some_and(|name| !plain_module(name)) {
             return Err(misuse(format!(
                 "{option} takes SIZE or SIZE:MODULE, like 0:hv_netvsc or 0:vmlinux"
             )));
@@ -143,9 +149,14 @@ impl Limit {
     fn doubts(&self, bounds: &Bounds) -> String {
         let size = |pages: u64| size_text(u128::from(pages) * u128::from(PAGE_BYTES));
         let name = self.name.as_deref().unwrap_or_default();
+        let (name, of_function) = match name.strip_prefix(FUNCTION) {
+            Some(function) => (function, true),
+            None => (name, false),
+        };
         let others = |done: &str, of: &Others| {
             let by = match of.function.as_str() {
                 UNKNOWN => "a caller that is not known".to_string(),
+                function if of_function => format!("another function ({function})"),
                 function => format!("code without a module name ({function})"),
             };
             format!(
@@ -186,6 +197,17 @@ impl Limit {
         }
         out.join("; ")
     }
+}
+
+/// The name as a recording has it: without the suffix of the compiler.
+fn function_name(option: &str, typed: &str) -> Result<String, Misuse> {
+    let name = typed.split('.').next().unwrap_or_default();
+    if !plain_function(typed) || name == UNKNOWN {
+        return Err(misuse(format!(
+            "{option} takes the name of a kernel function after {FUNCTION}, like 0:fn=vring_alloc_queue"
+        )));
+    }
+    Ok(format!("{FUNCTION}{name}"))
 }
 
 /// What is said about one limit.
@@ -418,6 +440,12 @@ impl Recording<'_> {
 
 /// A limit on nothing is most often a wrong name, so it is not green.
 fn did_nothing(calls: &Sharing, name: &str, pool_grew: bool) -> String {
+    if let Some(function) = name.strip_prefix(FUNCTION) {
+        return format!(
+            "{function} is not in this recording: it shared nothing, or the kernel renamed it or \
+             built it into its caller. Only the function in the line called from is recorded"
+        );
+    }
     let built_in = name != BUILT_IN && bounds::was_active(calls, BUILT_IN);
     let hint = if built_in {
         ". Code that is built into the kernel did: its name here is vmlinux".to_string()

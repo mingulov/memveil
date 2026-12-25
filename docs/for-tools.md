@@ -150,9 +150,9 @@ One look at a guest that runs, without a change to test:
 sudo memveil shared --fail-if-stray 0 --fail-if-over 512M
 ```
 
-`--fail-if-grown` and `--fail-if-kept` can be given again for another module. A line on stderr
-says what each limit found. The list `checks` in the JSON, beside `facts`, has the same, in the
-order of the command line:
+`--fail-if-grown` and `--fail-if-kept` can be given again for another module, or with `0:fn=NAME` for a
+kernel function. A line on stderr says what each limit found. The list `checks` in the JSON,
+beside `facts`, has the same, in the order of the command line:
 
 ```sh
 memveil shared --from run --format json --fail-if-grown 0:hv_netvsc | tail -n 1 | jq .checks

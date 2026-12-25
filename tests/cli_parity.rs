@@ -458,9 +458,12 @@ SIZE is in bytes, or with K, M or G: 64M. --fail-if-grown compares with the
 recording of --since, else with the start of this one. --fail-if-kept counts
 what was shared while recording and is still shared. With MODULE both are
 about that kernel module in this recording, and can be given again for another
-one; vmlinux is all code that is built into the kernel. Stray memory is free,
-or in use by programs, files, kernel objects or page tables: as a rule nobody
-shares it on purpose. A line on stderr says what each limit found.
+one; vmlinux is all code that is built into the kernel. In place of MODULE,
+fn=NAME is the kernel function that the line called from shows: the first one
+of the call stack that is no common code. Such names change with the kernel.
+Stray memory is free, or in use by programs, files, kernel objects or page
+tables: as a rule nobody shares it on purpose. A line on stderr says what each
+limit found.
 
 Under sudo the command runs as the user who called sudo, not as root. Its
 name, arguments and environment are never stored or shown, only how it ended.
