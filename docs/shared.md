@@ -288,7 +288,9 @@ NOT DISKS             1 served by the host: data (virtiofs)
 ```
 
 The disks are looked at when the recording starts and when it ends. A layer that was taken away
-and put back in between is not seen.
+and put back in between is not seen, unless the kernel measures the tables of its disks
+(dm-IMA, off by default): then `tables` says how many were loaded while recording. IMA leaves
+out a line that it has already, so the number is `at least`.
 
 - `no dm-crypt`: at least one path to a device has no dm-crypt layer. This
   includes a drive that encrypts itself: the host may be that drive.

@@ -7,6 +7,7 @@ use crate::model::exposure::{
     BLOCK_SCANNER, BaselineSample, ChannelQuality, ExposureFact, LENGTH_NONE, Quality,
 };
 use crate::platform::block_stack::{BlockStack, Consumer, Protection, Served, ServedBy};
+use crate::platform::dm_ima::{self, Measured};
 use std::collections::HashMap;
 use std::mem::{Discriminant, discriminant};
 
@@ -23,6 +24,32 @@ pub const CHANGED: &str = "block-changed";
 pub const START_UNREAD: &str = "block-start-unread";
 /// Count: 1 when the end could not be read, and all here is from the start.
 pub const READ_AT_START: &str = "block-read-at-start";
+
+/// Sample with the tables that the kernel measured while recording. There is
+/// none when it does not measure them or nobody could read its list.
+pub const TABLES_ID: &str = "disk-tables-measured";
+/// Count: tables of device-mapper that were loaded, each once at least.
+pub const TABLE_LOADS: &str = "dm-table-loads";
+
+/// One reading of the kernel's list of measurements and when it was taken.
+pub type Tables = (u64, Measured);
+
+pub fn table_loads([open, close]: &[Option<Tables>; 2]) -> Option<BaselineSample> {
+    let ((start_ns, start), (end_ns, end)) = ((*open)?, (*close)?);
+    let loads = dm_ima::between(start, end)?;
+    Some(BaselineSample {
+        sample_id: TABLES_ID.to_string(),
+        source_id: SOURCE_ID.to_string(),
+        start_ns,
+        end_ns,
+        counts: vec![(TABLE_LOADS.to_string(), loads)],
+        units: "count".to_string(),
+        visited: loads,
+        returned: loads,
+        bounded: false,
+        quality: quality(true),
+    })
+}
 
 /// One reading and when it was taken.
 #[derive(Debug, Clone, PartialEq, Eq)]

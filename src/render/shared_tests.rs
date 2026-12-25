@@ -2676,6 +2676,43 @@ DISKS                 unknown: no mounted disk is visible from here
     assert!(storage(&screen).contains(want), "{screen}");
 }
 
+#[test]
+fn tables_that_the_kernel_measured_are_counted() {
+    let with = |loads: Option<u64>| {
+        let pair = with_storage(
+            &["block-data-crypt-ext4-dm-0"],
+            &[
+                ("block-crypt", 1),
+                ("block-null-cipher", 0),
+                ("block-cipher-unread", 0),
+            ],
+        );
+        edited(pair, |s| {
+            let measured = |loads| crate::platform::dm_ima::Measured { any: true, loads };
+            let end = loads.map(|n| (7 * S, measured(4 + n)));
+            let sample = block_facts::table_loads(&[Some((6 * S, measured(4))), end]);
+            s.exposure.samples.extend(sample);
+        })
+    };
+    for (loads, line, number) in [
+        (None, "", "null"),
+        (Some(0), "", "\"0\""),
+        (Some(1), "at least 1 change of a disk table", "\"1\""),
+        (Some(3), "at least 3 changes of a disk table", "\"3\""),
+    ] {
+        let screen = show(&with(loads));
+        assert!(!has_unknown(&screen), "{}", json(&screen));
+        let text = storage(&text(&screen));
+        assert_eq!(text.contains("  tables  "), !line.is_empty(), "{text}");
+        assert!(text.contains(line), "{text}");
+        let json = json(&screen);
+        assert!(
+            json.contains(&format!("\"table_loads_measured\":{number}")),
+            "{json}"
+        );
+    }
+}
+
 /// The closing sweep without these counts.
 fn without(names: &[&str]) -> Pair {
     edited(snp(), |s| {

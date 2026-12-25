@@ -134,6 +134,8 @@ Not released yet.
 - **`--hooks FILE`** for `shared`, `record` and `doctor` gives other names of kernel functions, for
   a later kernel that renamed one. All checks of the kernel stay, and the recording says which
   names were used. [How](troubleshooting.md#a-kernel-renamed-a-function).
+- **A disk table that was changed and put back** while recording is seen where the kernel measures
+  these tables (dm-IMA): `DISKS` has a line `tables`, and JSON `table_loads_measured`.
 - **Fewer calls are uncertain.** The time of a reading of the page tables is now that of the reads
   alone, without what is prepared for them, so fewer calls fall into it.
 - **Two limits need no earlier recording and no change.** `--fail-if-stray SIZE` ends with 5

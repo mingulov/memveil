@@ -281,17 +281,22 @@ pub(crate) const PLAIN_AT_START: &str = "without-dm-crypt-at-start";
 pub(crate) const NULL_AT_START: &str = "null-cipher-at-start";
 pub(crate) const CRYPT_AT_START: &str = "with-dm-crypt-at-start";
 pub(crate) const OPEN_AT_START: &str = "not-judged-at-start";
+/// Tables of disks that the kernel measured while recording.
+pub(crate) const TABLE_LOADS: &str = "table-loads-measured";
 
 /// Guest-reported storage layers: which mounts and swap areas reach a
 /// device as plain text, and which mounts are on no disk. Never a
 /// verdict on the strength of a cipher or on who holds its key.
-fn block_io(rep: &Report, input: Sample<'_>, start: Sample<'_>) -> Row {
+fn block_io(rep: &Report, input: Sample<'_>, start: Sample<'_>, tables: Sample<'_>) -> Row {
     let mut r = Row::new("block-io-protection");
     let pair = match input {
         Ok(pair) => pair,
         Err(why) => return r.unknown(why),
     };
     with_sample(&mut r, pair.1);
+    if let Ok(Some(loads)) = tables.map(|(_, sample)| count(sample, block_facts::TABLE_LOADS)) {
+        r.add(TABLE_LOADS, loads);
+    }
     let get = |key| count(pair.1, key).unwrap_or(0);
     let (plain, crypt, unknown) = (get("block-plain"), get("block-crypt"), get("block-unknown"));
     let (null, unread) = (get("block-null-cipher"), get("block-cipher-unread"));
@@ -572,6 +577,7 @@ pub(crate) fn project(rep: &Report, session: &Session) -> Vec<Row> {
             rep,
             context(block_facts::SAMPLE_ID),
             context(block_facts::BASELINE_ID),
+            context(block_facts::TABLES_ID),
         ),
         network_io(context(network::SAMPLE_ID)),
     ]
