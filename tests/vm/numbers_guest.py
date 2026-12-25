@@ -612,9 +612,6 @@ def measure_queues(program, out, end):
                  ("addr", "add", "10.0.2.15/24", "dev", card)):
         subprocess.run(["ip", *args], check=True, stdin=subprocess.DEVNULL)
     events = queue_events()
-    for name, (trigger, only) in events.items():
-        (QUEUES / name / "trigger").write_text(trigger + only + "\n")
-        (QUEUES / name / "enable").write_text("1\n")
     log = os.path.join(out, "queues.log")
     with open(log, "w") as sink:
         proc = subprocess.Popen(
@@ -622,11 +619,12 @@ def measure_queues(program, out, end):
              "--duration", "3", "--capability", "attempt-trace,dma-paths"],
             stdin=subprocess.DEVNULL, stdout=sink, stderr=sink)
         if wait_ready(proc, log, end):
-            for name, (trigger, only) in events.items():
-                with open(QUEUES / name / "trigger", "a") as handle:
-                    handle.write(trigger + ":clear" + only + "\n")
             dma = [event for event in DMA_EVENTS if event.exists()]
             (TRACE / "trace").write_text("")
+            # Never cleared: a call at that moment can count for another queue.
+            for name, (trigger, only) in events.items():
+                (QUEUES / name / "trigger").write_text(trigger + only + "\n")
+                (QUEUES / name / "enable").write_text("1\n")
             for event in dma:
                 (event / "enable").write_text("1\n")
             with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
@@ -644,7 +642,14 @@ def measure_queues(program, out, end):
         Path(log + ".exit").write_text(ended(proc, end))
     for event in dma:
         (event / "enable").write_text("0\n")
-    pairs = dma_pairs((TRACE / "trace").read_text()) if dma else None
+    trace = (TRACE / "trace").read_text()
+    # A second witness, for when a number is wrong; without any address.
+    Path(out, "queues-trace.txt").write_text("".join(
+        "%s %s %s.%s %s\n" % (*row, "empty" if got == "0x0" else "")
+        for *row, got in re.findall(
+            r" (\d+\.\d+): (virtqueue_\w+): .*?dev=(\d+) queue=(\d+)"
+            r"(?: got=(\w+))?", trace)))
+    pairs = dma_pairs(trace) if dma else None
     rows = []
     for name in events:
         text = (QUEUES / name / "hist").read_text()
