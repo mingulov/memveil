@@ -373,11 +373,13 @@ class Uncertainty(unittest.TestCase):
         self.assertTrue(any('pre-window' in lim for lim in r['limitations']))
         self.incomplete(r)
 
-    def test_real_example_terminal(self):
+    def test_real_example_is_complete(self):
         path = ROOT / 'examples/lifecycle-copy'
         self.session = json.loads((path / 'session.json').read_text())
         self.events = [json.loads(x) for x in (path / 'events.ndjson').read_text().splitlines()]
-        self.incomplete(self.report())
+        report = self.report()
+        self.assertEqual(report['verdict']['name'], 'complete')
+        self.assertEqual(report['findings'], [])
 
 
 if __name__ == '__main__':

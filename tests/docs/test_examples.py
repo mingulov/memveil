@@ -56,8 +56,8 @@ def check_three_channel():
                 "copy_original_to_bounce_bytes = 688128",
                 "copy_bounce_to_original_bytes = 409600",
                 "completed_lifetime_count = 168",
-                "detail: partial",
-                "terminal: partial",
+                "detail: complete_for_scope",
+                "terminal: complete_for_scope",
                 "correlation: complete_for_scope"):
         check("3ch-text-%s" % row.split(" ")[0].replace(":", ""),
               row in proc.stdout)
@@ -82,12 +82,8 @@ def check_three_channel():
         check("3ch-json-%s" % name, len(got) == 1
               and got[0]["value"] == value,
               json.dumps(got)[:160])
-    check("3ch-json-terminal-partial",
-          doc["quality"]["terminal"]["status"] == "partial")
-    incomplete = [f for f in doc["findings"]
-                  if f["code"] == "CAPTURE_INCOMPLETE"]
-    check("3ch-json-incomplete-finding", len(incomplete) == 1
-          and bool(incomplete[0]["evidence_refs"]))
+    check("3ch-json-verdict", doc["verdict"]["name"] == "complete",
+          json.dumps(doc["verdict"]))
 
     proc = report("markdown", EXAMPLE3)
     check("3ch-markdown-exit", proc.returncode == 0,

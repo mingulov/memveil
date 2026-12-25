@@ -19,35 +19,34 @@ Run both commands from the unpacked bundle.
 ./bin/memveil report examples/lifecycle-copy
 ```
 
-Look for the interval around 26 to 27 seconds. Both pool readings show
-0 bytes in use, and 190 copies lie between them: the pool was busy and
+Look for the interval around 14 to 15 seconds. Both pool readings show
+0 bytes in use, and 200 copies lie between them: the pool was busy and
 empty again before the next sample. These records describe activity
 across the capture. They do not identify a pool or device.
 
 For a machine-readable breakdown, run the following command and look at
-`totals` and the eighth entry in `bins`.
+`totals` and the fifth entry in `bins`.
 
 ```sh
 ./bin/memveil activity examples/lifecycle-copy --bins 16 --format json
 ```
 
-| Measurement | Full capture (60.21 s) | Eighth interval (3.76 s) |
+| Measurement | Full capture (60.00 s) | Fifth interval (3.75 s) |
 | --- | ---: | ---: |
-| Bounce attempts | 168 | 66 |
-| Bytes requested | 688,128 | 270,336 |
-| CPU copies | 268 | 132 |
-| Bytes copied into bounce buffers | 688,128 | 270,336 |
-| Bytes copied back to original buffers | 409,600 | 270,336 |
+| Bounce attempts | 168 | 100 |
+| Bytes requested | 688,128 | 409,600 |
+| CPU copies | 268 | 200 |
+| Bytes copied into bounce buffers | 688,128 | 409,600 |
+| Bytes copied back to original buffers | 409,600 | 409,600 |
 
 `map_level` says what `map_successes` and `map_failures` count: `bounce`
 for bounce-pool allocations, `dma-api` for DMA API calls, or `null` when
 the recording has no mapping result.
 
-The eighth interval holds 66 of the 100 disk reads of 4 KiB. Each read cost two
+The fifth interval holds the 100 disk reads of 4 KiB. Each read cost two
 copies, one in each direction. The CPU copied **1,097,728 bytes** in
 total. Adding both directions measures copying work. It does not tell
-you how many distinct bytes left the guest. The capture is verified but
-has partial coverage; the README in the
+you how many distinct bytes left the guest. The README in the
 recording's directory lists the workload.
 
 ### The JSON of `activity`
