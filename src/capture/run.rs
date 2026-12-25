@@ -32,14 +32,14 @@ use crate::model::exposure::{
     CAP_MAPPING_INVENTORY, CAP_MAPPING_LIFECYCLE, CAP_OBJECT_LIFETIMES, ORDINARY_CAPABILITIES,
     is_ordinary_capability, split_capability_items,
 };
-use crate::model::session::{EvidenceItem, GUEST_SOURCE_UNREAD, HYPERVISOR_ISOLATION};
+use crate::model::session::{EvidenceItem, GUEST_SOURCE_UNREAD, HYPERVISOR_ISOLATION, NOT_COUNTED};
 use crate::model::validate::check_opaque_id;
 use crate::platform::artifact_files::{join_root, restore_capture_ownership};
 use crate::platform::btf::MAX_KERNEL_BTF_BYTES;
 use crate::platform::clock::{MonoClock, check_timens};
 use crate::platform::evidence::{
-    GuestInfo, HypervInfo, detect_environment, guest_source_unread, platform_cell_for_capability,
-    stated_isolation, unknown_cell_reason, unknown_cell_remedy,
+    GuestInfo, detect_environment, guest_source_unread, platform_cell_for_capability,
+    stated_isolation,
 };
 use crate::platform::hash::sha256_hex;
 use crate::platform::kernelgate::remedy_for;
@@ -107,6 +107,8 @@ pub struct CapsOut {
     pub ok: bool,
     /// Requested caps in order.
     pub caps: Vec<String>,
+    /// True for `all`: each of them that can run.
+    pub every: bool,
     /// Parse failure; empty when ok.
     pub err: String,
 }
@@ -129,7 +131,7 @@ pub fn check_device_selection(
 /// Parse requested capabilities in order.
 ///
 /// Empty means attempt-trace alone; the sole item "all"
-/// expands to the three record channels. Unknown ids and
+/// means each of the three record channels that can run. Unknown ids and
 /// empty items refuse, and duplicate names are usage errors.
 /// Requests naming an ordinary capability resolve attempt-trace
 /// implicitly when it is missing: the attempt channel stays the
@@ -139,6 +141,7 @@ pub fn parse_requested_caps(want: &str) -> CapsOut {
     if want == "all" {
         out.caps
             .extend(ORDINARY_CAPABILITIES.iter().map(|cap| cap.to_string()));
+        out.every = true;
         out.ok = true;
         return out;
     }
@@ -408,25 +411,17 @@ fn check_record_budget(max_events_bytes: u64) -> Option<RunResult> {
     if max_events_bytes < MIN_RECORD_BYTES {
         return Some(RunResult {
             exit_code: EXIT_REFUSAL,
-            end_reason: String::new(),
-            outcome: String::new(),
             diagnostic: format!("budget {max_events_bytes} below 131072"),
-            fix: String::new(),
-            code: String::new(),
-            unknown: false,
             trusted: true,
+            ..RunResult::default()
         });
     }
     if max_events_bytes > MAX_RECORD_BYTES {
         return Some(RunResult {
             exit_code: EXIT_REFUSAL,
-            end_reason: String::new(),
-            outcome: String::new(),
             diagnostic: format!("budget {max_events_bytes} above 4294967296"),
-            fix: String::new(),
-            code: String::new(),
-            unknown: false,
             trusted: true,
+            ..RunResult::default()
         });
     }
     None
@@ -443,23 +438,22 @@ fn name_full_disk(out: &mut RunResult) {
 
 /// What an admitted request records with.
 struct Admission {
-    sources: Admitted,
-    /// The requested capabilities in order.
-    selected_caps: String,
+    request: Admitted,
     measured: KernelIdentity,
 }
 
 impl Admission {
     fn has(&self, capability: &str) -> bool {
-        self.sources
+        self.request
+            .sources
             .iter()
             .any(|(source, _)| source.capability == capability)
     }
 }
 
 /// What the recording and `doctor` say about an admitted request.
-pub(crate) fn decision_text(sources: &Admitted) -> &'static str {
-    if sources.is_empty() {
+pub(crate) fn decision_text(request: &Admitted) -> &'static str {
+    if request.sources.is_empty() {
         "nothing attaches, no hook checked"
     } else {
         "checked on this running kernel"
@@ -467,8 +461,9 @@ pub(crate) fn decision_text(sources: &Admitted) -> &'static str {
 }
 
 /// The bytes that describe the tracepoint of the attempts, when they are asked for.
-fn attempt_format(reader: &EvidenceReader, sources: &Admitted) -> Option<Vec<u8>> {
-    let (_, ready) = sources
+fn attempt_format(reader: &EvidenceReader, request: &Admitted) -> Option<Vec<u8>> {
+    let (_, ready) = request
+        .sources
         .iter()
         .find(|(source, _)| source.capability == CAP_ATTEMPT_TRACE)?;
     let site = ready.hooks.first()?;
@@ -488,8 +483,16 @@ fn run_evidence(
     let mut evidence = Vec::new();
     evidence.push(value_item(
         "hooks.check".to_string(),
-        decision_text(&admission.sources).to_string(),
+        decision_text(&admission.request).to_string(),
     ));
+    // The parts of `dma-paths` follow once it is attached.
+    evidence.extend(
+        admission
+            .request
+            .gaps()
+            .into_iter()
+            .filter(|item| item.source != NOT_COUNTED),
+    );
     if no_timens {
         evidence.push(value_item("clock.time_namespace".into(), "absent".into()));
     }
@@ -503,7 +506,7 @@ fn run_evidence(
     ));
     evidence.push(value_item(
         "capabilities.selected".to_string(),
-        admission.selected_caps.clone(),
+        admission.request.caps.join(","),
     ));
     if let Some(check) = loss {
         evidence.extend(attempt_loss_evidence(release, check));
@@ -526,6 +529,7 @@ fn run_evidence(
         }
     }
     let layouts: Vec<String> = admission
+        .request
         .sources
         .iter()
         .flat_map(|(_, ready)| ready.layouts.clone())
@@ -570,30 +574,6 @@ pub(crate) fn stated_isolation_item(guest: &GuestInfo) -> Option<EvidenceItem> {
     ))
 }
 
-/// Map one requested exposure capability to its platform
-/// cell, or refuse when the environment verdict cannot
-/// map. Proven Hyper-V isolation names the `hyper-v`
-/// cell; a proven-absent bus defers to the guest mapping.
-///
-/// Empty string when the capability was not requested.
-/// Each exposure capability maps independently; a mixed
-/// request refuses as a whole on the first unmappable
-/// channel.
-fn exposure_cell(
-    caps: &[String],
-    cap: &str,
-    guest: &GuestInfo,
-    hyperv: &HypervInfo,
-) -> Result<String, String> {
-    if !caps.iter().any(|candidate| candidate == cap) {
-        return Ok(String::new());
-    }
-    match platform_cell_for_capability(cap, guest, hyperv) {
-        Some(cell) => Ok(cell.to_string()),
-        None => Err(unknown_cell_reason(cap, guest, hyperv)),
-    }
-}
-
 /// Platform cell of each exposure channel, empty when not requested.
 struct ExposureCells {
     census: String,
@@ -613,6 +593,7 @@ fn collector_config(
 ) -> CollectorConfig {
     let has = |capability| admission.has(capability);
     let offsets = admission
+        .request
         .sources
         .iter()
         .find_map(|(_, ready)| ready.attempt_offsets());
@@ -676,10 +657,9 @@ fn workload_refusal(reason: &str) -> RunResult {
         end_reason: String::new(),
         outcome: String::new(),
         diagnostic: reason.to_string(),
-        fix: String::new(),
         code: "workload-receipt-unavailable".to_string(),
-        unknown: false,
         trusted: true,
+        ..RunResult::default()
     }
 }
 
@@ -696,10 +676,8 @@ pub fn run_collector_with<W: WriterSource>(
             end_reason: String::new(),
             outcome: String::new(),
             diagnostic: "invalid capability selector".to_string(),
-            fix: String::new(),
-            code: String::new(),
-            unknown: false,
             trusted: true,
+            ..RunResult::default()
         };
     }
     let workload = if let Some(ms) = opts.observe_after_ms {
@@ -729,133 +707,46 @@ pub fn run_collector_with<W: WriterSource>(
                 end_reason: String::new(),
                 outcome: String::new(),
                 diagnostic: format!("cannot open evidence: {e}"),
-                fix: String::new(),
-                code: String::new(),
-                unknown: false,
-                trusted: false,
+                ..RunResult::default()
             };
         }
     };
     let env = detect_environment(&reader);
-    // Exposure coverage names an exact platform cell: refuse
-    // requests the guest verdict cannot map before
-    // attach, or output. Other channels proceed;
-    // a mixed request still refuses as a whole, never
-    // records its wired half alone.
-    let cell_fix = unknown_cell_remedy(&env.guest, &env.hyperv);
-    let census_cell = match exposure_cell(&precheck.caps, CAP_CENSUS, &env.guest, &env.hyperv) {
-        Ok(cell) => cell,
-        Err(diagnostic) => {
-            return RunResult {
-                exit_code: EXIT_REFUSAL,
-                end_reason: String::new(),
-                outcome: String::new(),
-                diagnostic,
-                fix: cell_fix.clone(),
-                code: "guest-unknown".to_string(),
-                unknown: false,
-                trusted: true,
-            };
-        }
-    };
-    let mapping_cell = match exposure_cell(
-        &precheck.caps,
-        CAP_MAPPING_INVENTORY,
-        &env.guest,
-        &env.hyperv,
-    ) {
-        Ok(cell) => cell,
-        Err(diagnostic) => {
-            return RunResult {
-                exit_code: EXIT_REFUSAL,
-                end_reason: String::new(),
-                outcome: String::new(),
-                diagnostic,
-                fix: cell_fix.clone(),
-                code: "guest-unknown".to_string(),
-                unknown: false,
-                trusted: true,
-            };
-        }
-    };
-    let context_cell = match exposure_cell(
-        &precheck.caps,
-        CAP_EXPOSURE_CONTEXT,
-        &env.guest,
-        &env.hyperv,
-    ) {
-        Ok(cell) => cell,
-        Err(diagnostic) => {
-            return RunResult {
-                exit_code: EXIT_REFUSAL,
-                end_reason: String::new(),
-                outcome: String::new(),
-                diagnostic,
-                fix: cell_fix.clone(),
-                code: "guest-unknown".to_string(),
-                unknown: false,
-                trusted: true,
-            };
-        }
-    };
-    let dma_cell = match exposure_cell(&precheck.caps, CAP_DMA_PATHS, &env.guest, &env.hyperv) {
-        Ok(cell) => cell,
-        Err(diagnostic) => {
-            return RunResult {
-                exit_code: EXIT_REFUSAL,
-                end_reason: String::new(),
-                outcome: String::new(),
-                diagnostic,
-                fix: cell_fix.clone(),
-                code: "guest-unknown".to_string(),
-                unknown: false,
-                trusted: true,
-            };
-        }
-    };
-    // The cell resolves without refusing: binding failures keep
-    // precedence (floor/status before runtime), so the runtime
-    // leg below refuses only after the decision clears (i).
-    let lifetimes_cell = exposure_cell(
-        &precheck.caps,
-        CAP_OBJECT_LIFETIMES,
-        &env.guest,
-        &env.hyperv,
-    )
-    .unwrap_or_default();
     let timens = check_timens();
-    let evidence = Evidence {
-        reader: &reader,
-        env: &env,
-        clock: &timens,
-    };
-    let sources = match judge_request(&precheck.caps, &evidence) {
-        Ok(sources) => sources,
+    let evidence = Evidence::new(&reader, &env, &timens);
+    let request = match judge_request(&precheck.caps, precheck.every, &evidence) {
+        Ok(request) => request,
         Err(no) => {
             return RunResult {
                 exit_code: EXIT_REFUSAL,
-                end_reason: String::new(),
-                outcome: String::new(),
                 diagnostic: no.reason,
                 fix: no.fix,
                 code: no.code,
+                works: no.works,
                 unknown: no.unknown,
                 trusted: true,
+                ..RunResult::default()
             };
         }
     };
-    let format = attempt_format(&reader, &sources);
-    let admission = Admission {
-        sources,
-        selected_caps: precheck.caps.join(","),
-        measured: measure_kernel(root, &env.kernel.release, format.as_deref()),
+    writer.gaps(&request.gaps());
+    let format = attempt_format(&reader, &request);
+    // The judge has refused what needs a guest that is not known.
+    let cell = |capability: &str| {
+        let asked = request.caps.iter().any(|cap| cap == capability);
+        let cell = asked.then(|| platform_cell_for_capability(capability, &env.guest, &env.hyperv));
+        cell.flatten().unwrap_or_default().to_string()
     };
     let cells = ExposureCells {
-        census: census_cell,
-        mapping: mapping_cell,
-        context: context_cell,
-        lifetimes: lifetimes_cell,
-        dma: dma_cell,
+        census: cell(CAP_CENSUS),
+        mapping: cell(CAP_MAPPING_INVENTORY),
+        context: cell(CAP_EXPOSURE_CONTEXT),
+        lifetimes: cell(CAP_OBJECT_LIFETIMES),
+        dma: cell(CAP_DMA_PATHS),
+    };
+    let admission = Admission {
+        request,
+        measured: measure_kernel(root, &env.kernel.release, format.as_deref()),
     };
     let mut cfg = collector_config(root, &opts, &admission, cells);
     if let Some(boot_id) = read_boot_id(root) {
@@ -900,7 +791,7 @@ pub fn run_collector_with<W: WriterSource>(
     if want_dma {
         dma.setup_embedded();
     }
-    for (source, ready) in &admission.sources {
+    for (source, ready) in &admission.request.sources {
         ready.hand_over(source, &mut kernel, &mut lifetimes, &mut dma);
     }
     let mut out = if want_lifetimes || want_dma {
@@ -1032,7 +923,9 @@ pub(crate) fn largest_mix_evidence() -> Vec<EvidenceItem> {
     let ready = |source, layouts| {
         let ready = Ready {
             hooks: Vec::new(),
-            optional: Vec::new(),
+            parts: Vec::new(),
+            missing: Vec::new(),
+            copies: Vec::new(),
             offsets: Offsets::None,
             layouts,
             unrecorded: Vec::new(),
@@ -1040,12 +933,15 @@ pub(crate) fn largest_mix_evidence() -> Vec<EvidenceItem> {
         (source, ready)
     };
     let admission = Admission {
-        sources: vec![
-            ready(&crate::platform::hooks::ATTEMPT, layouts),
-            ready(&crate::platform::hooks::LIFECYCLE, Vec::new()),
-            ready(&crate::platform::hooks::COPY, Vec::new()),
-        ],
-        selected_caps: ORDINARY_CAPABILITIES.join(","),
+        request: Admitted {
+            sources: vec![
+                ready(&crate::platform::hooks::ATTEMPT, layouts),
+                ready(&crate::platform::hooks::LIFECYCLE, Vec::new()),
+                ready(&crate::platform::hooks::COPY, Vec::new()),
+            ],
+            caps: ORDINARY_CAPABILITIES.map(str::to_string).to_vec(),
+            left_out: Vec::new(),
+        },
         measured: KernelIdentity::default(),
     };
     let guest = GuestInfo {
@@ -1515,24 +1411,23 @@ mod tests {
         use super::*;
         let kernel = crate::capture::judge::tests::kernel_like("base");
         let reader = open_evidence_reader(kernel.as_str()).expect("reader");
-        let env = detect_environment(&reader);
+        let mut env = detect_environment(&reader);
+        env.guest.tech = "ordinary".to_string();
+        env.hyperv.present = "absent".to_string();
         let clock = crate::platform::clock::TimensOut {
             ok: true,
             offset: false,
             message: String::new(),
         };
-        let evidence = Evidence {
-            reader: &reader,
-            env: &env,
-            clock: &clock,
-        };
+        let evidence = Evidence::new(&reader, &env, &clock);
         for (caps, copies) in [("all", true), ("attempt-trace", false), ("census", false)] {
-            let caps = parse_requested_caps(caps).caps;
-            let sources = judge_request(&caps, &evidence).expect("runs");
-            let format = attempt_format(&reader, &sources);
+            let ask = parse_requested_caps(caps);
+            let caps = &ask.caps;
+            let request = judge_request(caps, ask.every, &evidence).expect("runs");
+            assert_eq!(request.caps, *caps);
+            let format = attempt_format(&reader, &request);
             let admission = Admission {
-                sources,
-                selected_caps: caps.join(","),
+                request,
                 measured: measure_kernel(kernel.as_str(), "7.0.0", format.as_deref()),
             };
             let cells = ExposureCells {
@@ -1568,6 +1463,45 @@ mod tests {
                 assert_eq!(text("hooks.check").as_deref(), Some(want));
             }
         }
+    }
+
+    #[test]
+    fn a_recording_names_the_source_that_all_left_out() {
+        use super::*;
+        let kernel = crate::capture::judge::tests::kernel_like("base");
+        let list = "sys/kernel/tracing/available_filter_functions";
+        let list = kernel.path().join(list);
+        let text = std::fs::read_to_string(&list).expect("list");
+        std::fs::write(&list, text.replace("swiotlb_bounce\n", "\n")).expect("cut");
+        let reader = open_evidence_reader(kernel.as_str()).expect("reader");
+        let env = detect_environment(&reader);
+        let clock = crate::platform::clock::TimensOut {
+            ok: true,
+            offset: false,
+            message: String::new(),
+        };
+        let evidence = Evidence::new(&reader, &env, &clock);
+        let ask = parse_requested_caps("all");
+        let request = judge_request(&ask.caps, ask.every, &evidence).expect("two run");
+        let admission = Admission {
+            request,
+            measured: KernelIdentity::default(),
+        };
+        let items = run_evidence(&admission, "7.0.0", &env.guest, false, None);
+        let text = |source: &str| {
+            let item = items.iter().find(|item| item.source == source);
+            item.map_or("", |item| &item.interpretation)
+        };
+        assert_eq!(
+            text("capabilities.selected"),
+            "attempt-trace,mapping-lifecycle"
+        );
+        let why = "copy-actual: fentry:swiotlb_bounce: function swiotlb_bounce not listed in \
+                   available_filter_functions";
+        assert_eq!(text("capabilities.left_out"), why);
+        let lines = crate::model::session::gap_lines(&items);
+        assert_eq!(lines, [format!("not recorded: {why}")]);
+        assert_eq!(text("cp.object.sha256"), "");
     }
 
     #[test]
@@ -1617,51 +1551,6 @@ mod tests {
             out.diagnostic.contains("platform cell unknown for census"),
             "{}",
             out.diagnostic
-        );
-    }
-
-    #[test]
-    fn exposure_cell_names_hyperv_cell_on_proven_isolation() {
-        // Proven Hyper-V isolation names the hyper-v cell
-        // on every exposure lane (§5.4 census row shape);
-        // a proven-absent bus defers to the guest mapping,
-        // and an unrequested capability maps empty.
-        use crate::model::exposure::CAP_CENSUS;
-        use crate::platform::evidence::{GuestInfo, HypervInfo};
-        let guest = GuestInfo {
-            tech: "snp".to_string(),
-            signals: Vec::new(),
-            asserted: true,
-            conflict: String::new(),
-        };
-        let proven = HypervInfo {
-            present: "present".to_string(),
-            isolation: "snp".to_string(),
-            paravisor: "present".to_string(),
-            asserted: true,
-            isolation_stated: false,
-            conflict: String::new(),
-        };
-        let absent = HypervInfo {
-            present: "absent".to_string(),
-            isolation: "unknown".to_string(),
-            paravisor: "unknown".to_string(),
-            asserted: false,
-            isolation_stated: false,
-            conflict: String::new(),
-        };
-        let caps = vec![CAP_CENSUS.to_string()];
-        assert_eq!(
-            super::exposure_cell(&caps, CAP_CENSUS, &guest, &proven),
-            Ok("hyper-v".to_string())
-        );
-        assert_eq!(
-            super::exposure_cell(&caps, CAP_CENSUS, &guest, &absent),
-            Ok("sev-snp".to_string())
-        );
-        assert_eq!(
-            super::exposure_cell(&[], CAP_CENSUS, &guest, &proven),
-            Ok(String::new())
         );
     }
 
@@ -1837,10 +1726,7 @@ mod tests {
             end_reason: "unknown".to_string(),
             outcome: "refused".to_string(),
             diagnostic,
-            fix: String::new(),
-            code: String::new(),
-            unknown: false,
-            trusted: false,
+            ..RunResult::default()
         };
         // A link failure's blamed object loads fine, so the replay
         // yields no lines; the remedy names the failed link
@@ -1885,10 +1771,7 @@ mod tests {
             end_reason: "unknown".to_string(),
             outcome: "refused".to_string(),
             diagnostic,
-            fix: String::new(),
-            code: String::new(),
-            unknown: false,
-            trusted: false,
+            ..RunResult::default()
         };
         stamp_load_refusal_code(&mut result, false);
         assert_eq!(result.code, "verifier-rejected");
@@ -2101,10 +1984,7 @@ mod tests {
             end_reason: "complete".to_string(),
             outcome: "finalized".to_string(),
             diagnostic: classifiable.clone(),
-            fix: String::new(),
-            code: String::new(),
-            unknown: false,
-            trusted: false,
+            ..RunResult::default()
         };
         stamp_load_refusal_code(&mut done, false);
         assert!(done.code.is_empty());
@@ -2118,8 +1998,7 @@ mod tests {
             diagnostic: classifiable,
             fix: "check the lockdown state".to_string(),
             code: "tracefs-hidden".to_string(),
-            unknown: false,
-            trusted: false,
+            ..RunResult::default()
         };
         stamp_load_refusal_code(&mut coded, false);
         assert_eq!(coded.code, "tracefs-hidden");
@@ -2129,10 +2008,7 @@ mod tests {
             end_reason: "unknown".to_string(),
             outcome: "refused".to_string(),
             diagnostic: "op=4 domain=2 code=-13: poll failed".to_string(),
-            fix: String::new(),
-            code: String::new(),
-            unknown: false,
-            trusted: false,
+            ..RunResult::default()
         };
         stamp_load_refusal_code(&mut other_op, false);
         assert!(other_op.code.is_empty());
@@ -2183,10 +2059,7 @@ mod tests {
             end_reason: "unknown".to_string(),
             outcome: "refused".to_string(),
             diagnostic,
-            fix: String::new(),
-            code: String::new(),
-            unknown: false,
-            trusted: false,
+            ..RunResult::default()
         };
         stamp_load_refusal_code(&mut result, false);
         assert_eq!(result.code, "verifier-rejected");

@@ -94,7 +94,8 @@ pub fn shared_usage() -> String {
         "Exit 0 means the screen was printed, also when the command failed. It\n",
         "never means that all is fine. 1: error, 2: usage, 3: cannot record,\n",
         "4: unknown lines under --strict. With --since and a screen, 2: DIR cannot be\n",
-        "compared, for example another guest or RAM size. See docs/shared.md.\n",
+        "compared, for example another guest or RAM size. See\n",
+        "https://github.com/mingulov/memveil/blob/main/docs/shared.md\n",
         "MemVeil performs no attestation and cannot observe host reads.\n",
     )
     .to_string()

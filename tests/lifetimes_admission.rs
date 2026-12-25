@@ -819,7 +819,7 @@ fn default_selection_follows_the_running_kernel() {
     const LAYOUT: &str = "refused layout-missing: layout: dma_data_direction.DMA_BIDIRECTIONAL absent from kernel BTF";
     const WRAPPER: &str = "refused lifetimes-not-available: fexit:set_memory_decrypted: function set_memory_decrypted not found";
     const FORMAT: &str = "refused : layout: missing field common_type";
-    const VIRTIO: &str = "refused dma-paths-not-available: fexit:vring_create_virtqueue: virtio is a module or not present on this kernel (no vring_create_virtqueue in the kernel's own BTF), so virtio DMA paths are not measured";
+    const NO_DMA: &str = "refused dma-paths-not-available: fexit:dma_map_page_attrs: function dma_map_page_attrs absent from this kernel";
     const NO_BTF: &str = "refused lifetimes-not-available: bad BTF header";
     let guest = packaged_binding_root("selection");
     let fixture = |name: &str| {
@@ -831,7 +831,7 @@ fn default_selection_follows_the_running_kernel() {
         (
             guest.to_str().expect("utf-8").to_string(),
             [
-                MATCH, MATCH, MATCH, MATCH, IDLE, IDLE, IDLE, MATCH, MATCH, VIRTIO,
+                MATCH, MATCH, MATCH, MATCH, IDLE, IDLE, IDLE, MATCH, MATCH, NO_DMA,
             ],
         ),
         (
@@ -840,7 +840,8 @@ fn default_selection_follows_the_running_kernel() {
                 MATCH,
                 LAYOUT,
                 LAYOUT,
-                LAYOUT,
+                // The attempts need no layout, and `all` records them.
+                MATCH,
                 CENSUS,
                 INVENTORY,
                 CONTEXT,

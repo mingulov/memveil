@@ -3,32 +3,43 @@
 //!
 //! The symbol table must hold exactly one copy of each function.
 
-/// A second copy would run without the probe, so one is required.
-pub(crate) fn check_symbol(symbols: &str, function: &str) -> Result<(), String> {
-    let mut copies = 0;
-    for line in symbols.lines() {
-        let mut fields = line.split_whitespace();
-        let (Some(_), Some(kind), Some(name), owner) =
-            (fields.next(), fields.next(), fields.next(), fields.next())
-        else {
+/// Names of the functions in the kernel image. Module symbols name their
+/// owner; the hooks are in the image.
+fn functions_of(symbols: &str) -> impl Iterator<Item = &str> {
+    symbols.lines().filter_map(|line| {
+        let mut fields = line.split_whitespace().skip(1);
+        let (kind, name, owner) = (fields.next()?, fields.next()?, fields.next());
+        (owner.is_none() && matches!(kind, "t" | "T" | "w" | "W")).then_some(name)
+    })
+}
+
+/// Copies that the compiler made of these functions, as (function, copy). A
+/// cold part is none: it is reached only through the function itself.
+pub(crate) fn compiler_copies(symbols: &str, functions: &[&str]) -> Vec<(String, String)> {
+    let mut found: Vec<(String, String)> = Vec::new();
+    for name in functions_of(symbols) {
+        let Some((function, suffix)) = name.split_once('.') else {
             continue;
         };
-        // Module symbols name their owner; the hooks are in the kernel image.
-        if owner.is_some() || !matches!(kind, "t" | "T" | "w" | "W") {
-            continue;
-        }
-        if name == function {
-            copies += 1;
-        } else if let Some(suffix) = name
-            .strip_prefix(function)
-            .and_then(|rest| rest.strip_prefix('.'))
-            // A cold part is reached only through the function itself.
+        if functions.contains(&function)
             && suffix.split('.').next() != Some("cold")
+            && !found.iter().any(|(seen, _)| seen == function)
         {
-            return Err(format!("{function}: the compiler made a copy ({name})"));
+            found.push((function.to_string(), name.to_string()));
         }
     }
-    match copies {
+    found
+}
+
+/// A second copy would run without the probe, so one is required.
+pub(crate) fn check_symbol(symbols: &str, function: &str) -> Result<(), String> {
+    if let Some((_, copy)) = compiler_copies(symbols, &[function]).first() {
+        return Err(format!("{function}: the compiler made a copy ({copy})"));
+    }
+    match functions_of(symbols)
+        .filter(|name| *name == function)
+        .count()
+    {
         1 => Ok(()),
         0 => Err(format!("{function}: not in the kernel symbol table")),
         n => Err(format!("{function}: {n} functions have this name")),

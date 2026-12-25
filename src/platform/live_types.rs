@@ -436,7 +436,7 @@ pub(crate) fn live_kallsyms_split(
         if is_virtio(function) {
             format!(
                 "{hook}: virtio is a module or not present on this kernel (no {function} \
-                 in the kernel's own BTF), so virtio DMA paths are not measured"
+                 in the kernel's own BTF)"
             )
         } else {
             plain
@@ -893,8 +893,7 @@ mod tests {
         // callback pointers, and the trailing name.
         let of = |name: &str| {
             let target = DMA
-                .hooks
-                .iter()
+                .all_hooks()
                 .flat_map(|hook| hook.targets)
                 .find(|target| target.name == name)
                 .expect("in the table");
@@ -976,7 +975,7 @@ mod tests {
         let words = |function: &str| {
             format!(
                 "fentry:x: virtio is a module or not present on this kernel (no {function} \
-                 in the kernel's own BTF), so virtio DMA paths are not measured"
+                 in the kernel's own BTF)"
             )
         };
         let module = "0 t virtqueue_add_sgs\t[virtio_ring]\n";

@@ -414,3 +414,34 @@ fn the_loss_of_a_sample_is_what_it_leaves_out() {
     let dropped = "results=900 direct_phys_results=0 emitted=900 ring_drops=100 not_retained=0";
     assert_eq!(ratio(dropped, 0, 0), share(100, 1000));
 }
+
+/// A part without its hooks, or a function that the compiler copied, leaves
+/// the numbers of its own source too low and no other.
+#[test]
+fn calls_without_a_hook_make_a_lower_bound() {
+    let noted = |fixture, source, text: &str| report(fixture, |s| note(s, source, text));
+    let of_dma = |text: &str| noted(DMA_ONLY, NOT_COUNTED, text);
+    let maps = |rep: &Report| row(rep, "successful_allocations").at_least;
+    let queues = of_dma("dma-paths: virtio queues are not counted: why");
+    assert!(!maps(&queues));
+    for part in ["scatter-gather maps", "direct maps"] {
+        let rep = of_dma(&format!("dma-paths: {part} are not counted: why"));
+        assert!(maps(&rep), "{part}");
+        assert!(row(&rep, "successful_allocations").notes.contains(part));
+    }
+    let copy = |cap: &str, function: &str| {
+        let text = format!("{cap}: the compiler made a copy of {function} ({function}.isra.0)");
+        noted(BOUNCE, SECOND_COPY, &text)
+    };
+    let copies = |rep: &Report| row(rep, "copy_original_to_bounce_bytes").at_least;
+    let open = |rep: &Report| row(rep, "open_mappings").has_value;
+    let rep = copy("copy-actual", "swiotlb_bounce");
+    assert_eq!((maps(&rep), copies(&rep), open(&rep)), (false, true, true));
+    let rep = copy("mapping-lifecycle", "swiotlb_tbl_map_single");
+    assert_eq!((maps(&rep), copies(&rep)), (true, false));
+    let rep = copy("mapping-lifecycle", "swiotlb_release_slots");
+    assert_eq!(
+        (maps(&rep), copies(&rep), open(&rep)),
+        (false, false, false)
+    );
+}

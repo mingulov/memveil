@@ -212,8 +212,9 @@ themselves. See
 
 `record --capability` names what to collect as comma-separated
 ids from the exposure catalog. Without it, `record` selects
-`attempt-trace`; the sole item `all` expands to the three
-ordinary channels and never implies an exposure channel.
+`attempt-trace`; the sole item `all` records each of the three
+ordinary channels that can run, names the others, and never implies an
+exposure channel.
 Splitting is strict, so a spaced item names nothing, and a
 repeated name is refused. The two groups behave differently:
 

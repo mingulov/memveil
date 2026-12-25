@@ -9,9 +9,11 @@ use crate::analysis::attempts::windows_overlap;
 use crate::analysis::mappings::DMA_API_NOTE;
 use crate::capture::dma::DMA_MAX_RETAINED;
 use crate::model::event::Gap;
+use crate::model::exposure::{CAP_COPY_ACTUAL, CAP_DMA_PATHS};
 use crate::model::metric::Metric;
 use crate::model::report::Report;
-use crate::model::session::{Channel, Session};
+use crate::model::session::{Channel, NOT_COUNTED, SECOND_COPY, Session, not_counted};
+use crate::platform::hooks::DMA_QUEUES;
 use crate::render::text::human_seconds;
 
 const DMA: &str = "dma-virtio-paths";
@@ -192,6 +194,39 @@ pub(crate) struct Gaps {
     /// Lost records that belong to no group above.
     lost: Lost,
     dma: Dma,
+    /// Calls that no hook of this kernel counts.
+    unhooked: Unhooked,
+}
+
+/// Why the calls of each kind can be more than what was recorded.
+#[derive(Clone, Debug, Default)]
+struct Unhooked {
+    maps: Option<String>,
+    releases: Option<String>,
+    copies: Option<String>,
+    dma: Option<String>,
+}
+
+impl Unhooked {
+    fn of(session: &Session) -> Self {
+        let mut out = Self::default();
+        let queues = not_counted(CAP_DMA_PATHS, DMA_QUEUES.name, "");
+        let parts = noted(session, NOT_COUNTED).filter(|text| !text.starts_with(&queues));
+        for text in noted(session, SECOND_COPY).chain(parts) {
+            let Some((cap, why)) = text.split_once(": ") else {
+                continue;
+            };
+            let kind = match cap {
+                CAP_DMA_PATHS => &mut out.dma,
+                CAP_COPY_ACTUAL => &mut out.copies,
+                // A release that no probe saw leaves its mapping open.
+                _ if why.contains("unmap") || why.contains("release") => &mut out.releases,
+                _ => &mut out.maps,
+            };
+            kind.get_or_insert_with(|| why.to_string());
+        }
+        out
+    }
 }
 
 fn noted<'a>(session: &'a Session, source: &'a str) -> impl Iterator<Item = &'a str> {
@@ -267,6 +302,7 @@ impl Gaps {
                 exact: loss.exact || !ended,
             },
             dma: Self::dma(session, dma_operations, live),
+            unhooked: Unhooked::of(session),
         }
     }
 
@@ -331,9 +367,13 @@ impl Gaps {
     /// Why the number of successful bounce maps, or of DMA maps, is too low.
     pub fn of_maps(&self, dma: bool) -> Option<String> {
         if dma {
-            return self.of_dma();
+            return join([self.of_dma(), self.unhooked.dma.clone()]);
         }
-        join([self.skipped.maps.words("map"), self.lost_words()])
+        join([
+            self.skipped.maps.words("map"),
+            self.lost_words(),
+            self.unhooked.maps.clone(),
+        ])
     }
 
     fn of_dma(&self) -> Option<String> {
@@ -356,7 +396,11 @@ impl Gaps {
 
     /// Why the number of copies is too low.
     pub fn of_copies(&self) -> Option<String> {
-        join([self.skipped.copies.words("copy"), self.lost_words()])
+        join([
+            self.skipped.copies.words("copy"),
+            self.lost_words(),
+            self.unhooked.copies.clone(),
+        ])
     }
 
     /// Why the number of attempts is too low.
@@ -374,7 +418,11 @@ impl Gaps {
             let releases = if dma {
                 self.of_dma()
             } else {
-                join([self.skipped.releases.words("release"), self.lost_words()])
+                join([
+                    self.skipped.releases.words("release"),
+                    self.lost_words(),
+                    self.unhooked.releases.clone(),
+                ])
             };
             if STATE.contains(&name) {
                 if let Some(why) = releases {
@@ -394,14 +442,22 @@ impl Gaps {
                 "sync_requests" => {
                     mark_low(
                         row,
-                        join([self.skipped.syncs.words("sync"), self.lost_words()]),
+                        join([
+                            self.skipped.syncs.words("sync"),
+                            self.lost_words(),
+                            self.unhooked.copies.clone(),
+                        ]),
                     );
                 }
                 "completed_lifetime_count" => {
                     let why = if dma {
                         maps
                     } else {
-                        join([maps, self.skipped.releases.words("release")])
+                        join([
+                            maps,
+                            self.skipped.releases.words("release"),
+                            self.unhooked.releases.clone(),
+                        ])
                     };
                     mark_low(row, why);
                 }

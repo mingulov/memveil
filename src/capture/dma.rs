@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! DMA producer: outer completions plus virtio queue-use observations.
 //!
-//! The dma tracing transport mirrors the lifetimes one: sixteen
-//! programs over twelve kernel functions, plus an optional group for
-//! kernels that map physical ranges directly, emit MVDM v1 records on
+//! The dma tracing transport mirrors the lifetimes one: the page maps and
+//! coherent allocations, plus the parts for virtio queues, scatter lists and
+//! drivers that map physical ranges directly, emit MVDM v1 records on
 //! the `mv_dma` ring, and this module loads, attaches, polls,
 //! decodes, and closes that source. Queue identity reads through
 //! host-resolved member offsets, like the parts of a scatter-list
@@ -24,7 +24,7 @@ use crate::platform::btf::MAX_KERNEL_BTF_BYTES;
 use crate::platform::btf::{
     MemberNeed, OffsetRefusal, btf_funcs_present, resolve_btf_type, resolve_member,
 };
-use crate::platform::hooks::{self, DMA_UNRECORDED};
+use crate::platform::hooks::{self, DMA_LISTS, DMA_QUEUES, DMA_UNRECORDED, Part};
 use crate::platform::outcome::OpOut;
 use crate::platform::reader::read_host_file;
 use crate::platform::runtime::object;
@@ -47,54 +47,14 @@ const BPF_MAP_TYPE_PERCPU_ARRAY: u32 = 6;
 /// Coverage source id.
 pub const DMA_SOURCE_ID: &str = "dma-virtio-paths";
 
-/// What of the source records. The limited set is not selectable yet.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum DmaScope {
-    #[default]
-    Full,
-    PageCoherent,
-}
+/// A part that this recording does not count, with the reason.
+pub type MissingPart = (&'static Part, String);
 
-impl DmaScope {
-    pub(crate) fn includes_target(self, target: &str) -> bool {
-        self == Self::Full
-            || matches!(
-                target,
-                "dma_map_page_attrs"
-                    | "dma_unmap_page_attrs"
-                    | "dma_alloc_attrs"
-                    | "dma_free_attrs"
-            )
-    }
-
-    fn subject_id(self) -> &'static str {
-        match self {
-            Self::Full => DMA_SUBJECT_ID,
-            Self::PageCoherent => DMA_PAGE_SUBJECT_ID,
-        }
-    }
-
-    /// The sites of the admitted programs.
-    fn attach_specs(self, sites: Vec<AttachSpec>) -> impl Iterator<Item = AttachSpec> {
-        sites
-            .into_iter()
-            .filter(move |spec| self.includes_target(&spec.target_a))
-    }
-
-    fn wants_phys(self) -> bool {
-        self == Self::Full
-    }
-
-    fn includes_record(self, observation: &DmaObservation) -> bool {
-        self == Self::Full
-            || matches!(observation, DmaObservation::Op(completion) if completion.nents == 0)
-    }
-}
 /// Coverage capability id.
 pub const DMA_CAPABILITY: &str = "dma-paths";
 /// Coverage subject id.
 pub const DMA_SUBJECT_ID: &str = "guest-driver-virtio";
-/// Coverage subject id of a recording without queues and lists.
+/// Coverage subject id of a recording without the virtio queues.
 pub const DMA_PAGE_SUBJECT_ID: &str = "guest-driver-dma";
 /// Coverage address namespace.
 pub const DMA_NAMESPACE: &str = "guest_physical";
@@ -232,6 +192,10 @@ pub trait DmaKernel {
     fn attach(&mut self) -> OpOut;
     /// DMA entry points of this kernel that the attached hooks do not record.
     fn unrecorded(&self) -> Vec<String> {
+        Vec::new()
+    }
+    /// The parts that do not record.
+    fn missing(&self) -> Vec<MissingPart> {
         Vec::new()
     }
     /// Write the admission control block with readback.
@@ -490,15 +454,34 @@ const SG_ENTRY: &str = "scatterlist";
 /// Probe offset slots: the members, then the size of one entry.
 pub const DMA_OFFSETS: usize = MEMBER_NEEDS.len() + 1;
 
-/// Resolve the probe offsets from BTF data, or name what is missing.
-/// Each offset passes the shared usability rule
+/// Resolve the offsets of the queue identity from BTF data, or name what is
+/// missing. Each offset passes the shared usability rule
 /// (`mv_dm_offset_usable`: below 4096 and 4-aligned, byte 0 usable).
-pub fn resolve_dma_offsets(data: &[u8]) -> Result<[u64; DMA_OFFSETS], OffsetRefusal> {
-    let refuse = |unknown, what: String| OffsetRefusal::new("dma", unknown, what);
-    let mut out = [0u64; DMA_OFFSETS];
-    for (slot, need) in out.iter_mut().zip(&MEMBER_NEEDS) {
-        *slot = resolve_member(data, "dma", need, mv_dm_offset_usable)?;
+pub fn resolve_queue_offsets(
+    data: &[u8],
+    out: &mut [u64; DMA_OFFSETS],
+) -> Result<(), OffsetRefusal> {
+    resolve_members(data, out, 0..3)
+}
+
+fn resolve_members(
+    data: &[u8],
+    out: &mut [u64; DMA_OFFSETS],
+    slots: std::ops::Range<usize>,
+) -> Result<(), OffsetRefusal> {
+    for slot in slots {
+        out[slot] = resolve_member(data, "dma", &MEMBER_NEEDS[slot], mv_dm_offset_usable)?;
     }
+    Ok(())
+}
+
+/// The same for the two parts and the size of a scatter-list entry.
+pub fn resolve_list_offsets(
+    data: &[u8],
+    out: &mut [u64; DMA_OFFSETS],
+) -> Result<(), OffsetRefusal> {
+    let refuse = |unknown, what: String| OffsetRefusal::new("dma", unknown, what);
+    resolve_members(data, out, 3..5)?;
     let entry = resolve_btf_type(data, SG_ENTRY, "struct");
     if entry.ambiguous {
         return Err(refuse(false, format!("struct {SG_ENTRY} ambiguous")));
@@ -512,19 +495,21 @@ pub fn resolve_dma_offsets(data: &[u8]) -> Result<[u64; DMA_OFFSETS], OffsetRefu
         return Err(refuse(false, format!("struct {SG_ENTRY} size {size}")));
     }
     out[DMA_OFFSETS - 1] = size;
-    Ok(out)
+    Ok(())
 }
 
 /// True when the embedded-style object bytes parse with the
-/// sixteen dma programs, the direct-map group and the nine frozen maps.
+/// programs of the table and the nine frozen maps.
 #[cfg(test)]
 fn check_dma_object_geometry(elf: &[u8]) -> bool {
     let object = match aya_obj::Object::parse(elf) {
         Ok(object) => object,
         Err(_) => return false,
     };
-    let mut specs = dma_attach_specs();
-    specs.extend(hooks::specs(hooks::DMA.optional));
+    let specs: Vec<AttachSpec> = hooks::DMA
+        .all_hooks()
+        .map(|hook| hook.at(hook.first()))
+        .collect();
     if object.programs.len() != specs.len() {
         return false;
     }
@@ -563,14 +548,14 @@ pub struct NativeDma {
     elf: Vec<u8>,
     /// Checked offsets carried from admission preflight.
     pub(crate) preflighted_offsets: Option<[u64; DMA_OFFSETS]>,
-    /// The admitted program set; full is the default.
-    scope: DmaScope,
     /// Entry points left unrecorded, known once attached.
     unrecorded: Vec<String>,
     /// Where the programs attach, in order.
     pub(crate) sites: Vec<AttachSpec>,
-    /// The direct functions; the kernel may still refuse them.
-    pub(crate) optional: Vec<AttachSpec>,
+    /// The parts that this kernel has; it may still refuse one.
+    pub(crate) parts: Vec<(&'static Part, Vec<AttachSpec>)>,
+    /// The parts that do not record, complete once attached.
+    pub(crate) missing: Vec<MissingPart>,
     /// Owned session while open.
     session: Option<NativeSession>,
 }
@@ -581,9 +566,9 @@ impl NativeDma {
         Self {
             elf: Vec::new(),
             preflighted_offsets: None,
-            scope: DmaScope::Full,
             sites: dma_attach_specs(),
-            optional: hooks::specs(hooks::DMA.optional),
+            parts: Vec::new(),
+            missing: Vec::new(),
             unrecorded: Vec::new(),
             session: None,
         }
@@ -595,33 +580,26 @@ impl NativeDma {
     }
 
     /// Carry the admission-preflighted offsets into the
-    /// loader: prepare writes them verbatim instead of
-    /// re-resolving.
+    /// loader: prepare writes them verbatim.
     pub fn set_preflighted_offsets(&mut self, offsets: [u64; DMA_OFFSETS]) {
         self.preflighted_offsets = Some(offsets);
     }
 
     /// Attach where the check of the kernel found the hooks.
-    /// The optional group is empty when this kernel lacks a part of it.
-    pub fn set_sites(&mut self, sites: Vec<AttachSpec>, optional: Vec<AttachSpec>) {
+    pub fn set_sites(
+        &mut self,
+        sites: Vec<AttachSpec>,
+        parts: Vec<(&'static Part, Vec<AttachSpec>)>,
+        missing: Vec<MissingPart>,
+    ) {
         self.sites = sites;
-        self.optional = optional;
+        self.parts = parts;
+        self.missing = missing;
     }
 
     /// Stage the built-in object bytes.
     pub fn setup_embedded(&mut self) {
         self.setup(object::DMA.to_vec());
-    }
-
-    /// Resolve the probe offsets from live
-    /// BTF: the carried preflight values when admission
-    /// set them, else a live re-resolution.
-    fn member_offsets(&self) -> Option<[u64; DMA_OFFSETS]> {
-        if let Some(offsets) = self.preflighted_offsets {
-            return Some(offsets);
-        }
-        let data = read_host_file(VMLINUX_BTF, "btf", MAX_KERNEL_BTF_BYTES).ok()?;
-        resolve_dma_offsets(&data).ok()
     }
 
     /// Detach every live link in reverse order.
@@ -682,16 +660,15 @@ impl DmaKernel for NativeDma {
                 return refused("dma map geometry");
             }
         }
-        if self.scope == DmaScope::Full {
-            let Some(offsets) = self.member_offsets() else {
+        // The slots of a missing part stay zero; none of its probes attaches.
+        let Some(offsets) = self.preflighted_offsets else {
+            return refused("dma offsets unavailable");
+        };
+        for (slot, offset) in offsets.iter().enumerate() {
+            if !write_array_u64(&mut bpf, "mv_dm_offs", slot as u32, *offset)
+                || read_array_u64(&bpf, "mv_dm_offs", slot as u32) != Some(*offset)
+            {
                 return refused("dma offsets unavailable");
-            };
-            for (slot, offset) in offsets.iter().enumerate() {
-                if !write_array_u64(&mut bpf, "mv_dm_offs", slot as u32, *offset)
-                    || read_array_u64(&bpf, "mv_dm_offs", slot as u32) != Some(*offset)
-                {
-                    return refused("dma offsets unavailable");
-                }
             }
         }
         let consumer = match bpf.map("mv_dma") {
@@ -727,8 +704,8 @@ impl DmaKernel for NativeDma {
             Ok(btf) => btf,
             Err(_) => return refused("dma attach failed"),
         };
-        for spec in self.scope.attach_specs(self.sites.clone()) {
-            match attach_spec(&mut session.bpf, &spec, &live_btf) {
+        for spec in &self.sites {
+            match attach_spec(&mut session.bpf, spec, &live_btf) {
                 Some(link) => session.links.push(link),
                 None => {
                     Self::detach_links(session);
@@ -736,33 +713,33 @@ impl DmaKernel for NativeDma {
                 }
             }
         }
-        // The kernel decides, not its version: distributions backport these
-        // functions. A kernel that refuses them keeps the wrappers above.
-        let btf = read_host_file(VMLINUX_BTF, "btf", MAX_KERNEL_BTF_BYTES).unwrap_or_default();
-        let mut phys = self.scope.wants_phys() && !self.optional.is_empty();
-        if phys {
-            let outer = session.links.len();
-            for spec in &self.optional {
-                match attach_spec(&mut session.bpf, spec, &live_btf) {
-                    Some(link) => session.links.push(link),
-                    None => {
-                        phys = false;
-                        break;
-                    }
-                }
+        // The kernel decides, not its version. A part that it refuses comes
+        // off whole, and the rest records.
+        let mut direct = false;
+        for (part, sites) in &self.parts {
+            let before = session.links.len();
+            let attached = sites.iter().all(|spec| {
+                attach_spec(&mut session.bpf, spec, &live_btf)
+                    .map(|link| session.links.push(link))
+                    .is_some()
+            });
+            if attached {
+                direct |= !part.counts.is_empty();
+                continue;
             }
-            if !phys {
-                let partial = session.links.split_off(outer);
-                let kept = std::mem::replace(&mut session.links, partial);
-                let detached = Self::detach_links(session);
-                session.links = kept;
-                if !detached {
-                    Self::detach_links(session);
-                    return refused("dma attach failed");
-                }
+            let partial = session.links.split_off(before);
+            let kept = std::mem::replace(&mut session.links, partial);
+            let detached = Self::detach_links(session);
+            session.links = kept;
+            if !detached {
+                Self::detach_links(session);
+                return refused("dma attach failed");
             }
+            let why = "this kernel refused to load or attach a probe of it".to_string();
+            self.missing.push((*part, why));
         }
-        self.unrecorded = unrecorded_paths(&btf, phys);
+        let btf = read_host_file(VMLINUX_BTF, "btf", MAX_KERNEL_BTF_BYTES).unwrap_or_default();
+        self.unrecorded = unrecorded_paths(&btf, direct);
         OpOut {
             ok: true,
             message: String::new(),
@@ -771,6 +748,10 @@ impl DmaKernel for NativeDma {
 
     fn unrecorded(&self) -> Vec<String> {
         self.unrecorded.clone()
+    }
+
+    fn missing(&self) -> Vec<MissingPart> {
+        self.missing.clone()
     }
 
     fn control(&mut self, value: &[u8]) -> OpOut {
@@ -894,6 +875,8 @@ pub struct FixtureDma {
     relative: bool,
     /// Installed control start.
     base_ns: u64,
+    /// Parts that this kernel does not have.
+    missing: Vec<MissingPart>,
 }
 
 #[cfg(feature = "test-door")]
@@ -906,6 +889,7 @@ impl FixtureDma {
             open: false,
             relative: false,
             base_ns: 0,
+            missing: Vec::new(),
         }
     }
 
@@ -918,7 +902,17 @@ impl FixtureDma {
             open: false,
             relative: true,
             base_ns: 0,
+            missing: Vec::new(),
         }
+    }
+
+    /// The same source without these parts.
+    pub fn without(mut self, parts: &[&'static Part]) -> Self {
+        self.missing = parts
+            .iter()
+            .map(|part| (*part, "why".to_string()))
+            .collect();
+        self
     }
 
     /// Rebase one scripted record onto the installed control.
@@ -952,6 +946,10 @@ impl DmaKernel for FixtureDma {
             ok: self.open,
             message: String::new(),
         }
+    }
+
+    fn missing(&self) -> Vec<MissingPart> {
+        self.missing.clone()
     }
 
     fn control(&mut self, value: &[u8]) -> OpOut {
@@ -1024,7 +1022,6 @@ impl DmaKernel for FixtureDma {
 /// completions with loss evidence.
 #[derive(Debug, Clone, Default)]
 pub struct DmaCapture {
-    scope: DmaScope,
     /// Retained queue events in ring order.
     pub queues: Vec<QueueObservation>,
     /// Retained outer completions in ring order.
@@ -1049,15 +1046,33 @@ pub struct DmaCapture {
     sampler: u64,
     /// Entry points of this kernel that no hook records.
     pub unrecorded: Vec<String>,
+    /// Parts of the source that do not record.
+    pub missing: Vec<MissingPart>,
     /// True once any loss is evidenced.
     pub transport_loss: bool,
 }
 
 impl DmaCapture {
-    pub(crate) fn for_scope(scope: DmaScope) -> Self {
-        Self {
-            scope,
-            ..Self::default()
+    /// True when the virtio queues are counted.
+    pub(crate) fn has_queues(&self) -> bool {
+        self.missing.iter().all(|(part, _)| **part != DMA_QUEUES)
+    }
+
+    /// A record of a part that does not record says nothing.
+    fn includes(&self, observation: &DmaObservation) -> bool {
+        let part = match observation {
+            DmaObservation::Queue(_) => DMA_QUEUES,
+            DmaObservation::Op(completion) if completion.nents != 0 => DMA_LISTS,
+            DmaObservation::Op(_) => return true,
+        };
+        self.missing.iter().all(|(missing, _)| **missing != part)
+    }
+
+    fn subject_id(&self) -> &'static str {
+        if self.has_queues() {
+            DMA_SUBJECT_ID
+        } else {
+            DMA_PAGE_SUBJECT_ID
         }
     }
 
@@ -1085,7 +1100,7 @@ impl DmaCapture {
             return Consumed::Invalid;
         };
         self.drained += 1;
-        if !self.scope.includes_record(&observation) {
+        if !self.includes(&observation) {
             self.invalid_records += 1;
             self.transport_loss = true;
             return Consumed::Invalid;
@@ -1190,7 +1205,6 @@ impl DmaCloseHealth {
 /// Build one `dma-virtio-paths` coverage row over the dma
 /// observation window.
 pub fn build_dma_coverage(
-    scope: DmaScope,
     platform_cell: &str,
     window_start_ns: u64,
     window_end_ns: u64,
@@ -1207,9 +1221,9 @@ pub fn build_dma_coverage(
     // identity and baseline stay complete (each published
     // identity is proved, and no baseline is claimed).
     let lossy = capture.transport_loss || !close.ok();
-    let limited = scope == DmaScope::PageCoherent;
+    let limited = !capture.has_queues();
     // A kernel path without a hook is a gap even when nothing was lost.
-    let gaps = limited || !capture.unrecorded.is_empty();
+    let gaps = !capture.missing.is_empty() || !capture.unrecorded.is_empty();
     let (status, reason) = if lossy {
         ("partial", "quarantined")
     } else if gaps {
@@ -1233,7 +1247,7 @@ pub fn build_dma_coverage(
     CoverageSource {
         source_id: DMA_SOURCE_ID.to_string(),
         capability: DMA_CAPABILITY.to_string(),
-        subject_id: scope.subject_id().to_string(),
+        subject_id: capture.subject_id().to_string(),
         platform_cell: platform_cell.to_string(),
         address_namespace: DMA_NAMESPACE.to_string(),
         phase: DMA_PHASE.to_string(),
@@ -1274,7 +1288,7 @@ pub fn build_dma_coverage(
 /// Build an unavailable `dma-virtio-paths` coverage row: unwritten
 /// facts stay visible as quarantined, never a silent skip.
 pub fn build_unavailable_dma_coverage(
-    scope: DmaScope,
+    capture: &DmaCapture,
     platform_cell: &str,
     window_start_ns: u64,
     window_end_ns: u64,
@@ -1282,7 +1296,7 @@ pub fn build_unavailable_dma_coverage(
     CoverageSource {
         source_id: DMA_SOURCE_ID.to_string(),
         capability: DMA_CAPABILITY.to_string(),
-        subject_id: scope.subject_id().to_string(),
+        subject_id: capture.subject_id().to_string(),
         platform_cell: platform_cell.to_string(),
         address_namespace: DMA_NAMESPACE.to_string(),
         phase: DMA_PHASE.to_string(),
@@ -1385,32 +1399,29 @@ mod tests {
     #[test]
     fn embedded_object_parses_with_frozen_inventory() {
         // Offline loadable-shape proof (no kernel needed):
-        // the embedded object parses, carries the sixteen
-        // frozen programs, the seven optional direct-map
-        // programs and nine frozen maps, and keeps
-        // BTF for the verifier.
+        // the embedded object parses, carries the programs of
+        // the table and nine frozen maps, and keeps BTF for
+        // the verifier.
         let bytes = crate::platform::runtime::object::DMA;
         assert!(check_dma_object_geometry(bytes), "dma geometry gates");
         let object = aya_obj::Object::parse(bytes).expect("object parses");
-        assert_eq!(
-            object.programs.len(),
-            16 + hooks::specs(hooks::DMA.optional).len()
-        );
+        assert_eq!(object.programs.len(), 23);
         assert_eq!(object.maps.len(), EXPECTED_DM_MAPS.len());
         assert!(object.btf.is_some(), "object keeps BTF");
     }
 
     #[test]
-    fn page_coherent_loader_has_six_original_ordered_hooks_and_no_queue_or_sg() {
-        let scope = DmaScope::PageCoherent;
-        let full = DmaScope::Full;
-        assert_eq!(full.attach_specs(dma_attach_specs()).count(), 16);
-        let admitted: Vec<_> = scope
-            .attach_specs(dma_attach_specs())
-            .map(|spec| spec.program)
-            .collect();
+    fn each_group_attaches_its_exits_before_its_entries() {
+        // Exits attach before entries: no entry can strand an operation its
+        // exit never sees. No function counts in two groups; the page marks
+        // of the direct maps count nothing.
+        let names = |hooks: &[hooks::Hook]| -> Vec<&'static str> {
+            let kinds: Vec<AttachKind> = hooks.iter().map(|hook| hook.kind).collect();
+            assert!(kinds.is_sorted_by_key(|kind| *kind != AttachKind::FExit));
+            hooks.iter().map(|hook| hook.program).collect()
+        };
         assert_eq!(
-            admitted,
+            names(hooks::DMA.hooks),
             [
                 "mv_dm_map_page_exit",
                 "mv_dm_alloc_exit",
@@ -1420,39 +1431,23 @@ mod tests {
                 "mv_dm_free",
             ]
         );
-    }
-
-    #[test]
-    fn attach_order_exits_first() {
-        // Exits attach before entries globally: no entry
-        // can strand an operation its exit never sees.
-        let specs = dma_attach_specs();
-        assert_eq!(specs.len(), 16);
-        let programs: Vec<&str> = specs.iter().map(|spec| spec.program.as_str()).collect();
         assert_eq!(
-            programs,
-            vec![
+            names(DMA_QUEUES.hooks),
+            [
                 "mv_dm_create_exit",
-                "mv_dm_map_page_exit",
-                "mv_dm_map_sg_exit",
-                "mv_dm_alloc_exit",
                 "mv_dm_get_buf",
                 "mv_dm_create_enter",
                 "mv_dm_del",
                 "mv_dm_add",
                 "mv_dm_kick",
                 "mv_dm_notify",
-                "mv_dm_map_page_enter",
-                "mv_dm_unmap_page",
-                "mv_dm_map_sg_enter",
-                "mv_dm_unmap_sg",
-                "mv_dm_alloc_enter",
-                "mv_dm_free",
             ]
         );
-        let kinds: Vec<AttachKind> = specs.iter().map(|spec| spec.kind).collect();
-        assert!(kinds.iter().take(5).all(|kind| *kind == AttachKind::FExit));
-        assert!(kinds.iter().skip(5).all(|kind| *kind == AttachKind::FEntry));
+        assert_eq!(
+            names(DMA_LISTS.hooks),
+            ["mv_dm_map_sg_exit", "mv_dm_map_sg_enter", "mv_dm_unmap_sg"]
+        );
+        assert_eq!(hooks::DMA.all_hooks().count(), 23);
     }
 
     /// Minimal BTF: the named functions, each with the prototype of one
@@ -1545,14 +1540,7 @@ mod tests {
     #[test]
     fn an_unrecorded_path_never_reads_as_complete() {
         let row = |capture: &DmaCapture| {
-            build_dma_coverage(
-                DmaScope::Full,
-                "ordinary-linux",
-                1,
-                2,
-                capture,
-                &DmaCloseHealth::clean(),
-            )
+            build_dma_coverage("ordinary-linux", 1, 2, capture, &DmaCloseHealth::clean())
         };
         let mut capture = DmaCapture::default();
         assert_eq!(row(&capture).status, "available");
@@ -1565,6 +1553,24 @@ mod tests {
         assert_eq!(gap.quality[0].status, "partial");
         assert_eq!(gap.quality[1].status, "partial");
         assert_eq!(gap.quality[1].loss, None);
+        // A missing part is one too. Without the queues the row is about the
+        // DMA calls of the drivers alone, and nothing holds for the queues.
+        let missing = |part| DmaCapture {
+            missing: vec![(part, "why".to_string())],
+            ..DmaCapture::default()
+        };
+        let lists = row(&missing(&DMA_LISTS));
+        assert_eq!(lists.status, "partial");
+        assert_eq!(
+            (&*lists.subject_id, &*lists.quality[3].status),
+            (DMA_SUBJECT_ID, "complete_for_scope")
+        );
+        let queues = row(&missing(&DMA_QUEUES));
+        assert_eq!(queues.reason, "channel-not-recorded");
+        assert_eq!(
+            (&*queues.subject_id, &*queues.quality[3].status),
+            (DMA_PAGE_SUBJECT_ID, "unavailable")
+        );
         // Loss stays the stronger statement.
         capture.transport_loss = true;
         assert_eq!(row(&capture).reason, "quarantined");
@@ -1616,7 +1622,7 @@ mod tests {
 
     #[test]
     fn direct_map_group_marks_before_it_observes() {
-        let specs = hooks::specs(hooks::DMA.optional);
+        let specs = hooks::specs(hooks::DMA_DIRECT.hooks);
         let at = |program: &str| {
             specs
                 .iter()
@@ -1632,8 +1638,6 @@ mod tests {
         ] {
             assert!(at(first) < at(then), "{first} before {then}");
         }
-        // The required set stays what the table names.
-        assert_eq!(dma_attach_specs().len(), 16);
     }
 
     #[test]
@@ -1924,14 +1928,19 @@ mod tests {
 
     #[test]
     fn scatter_list_layout_comes_from_the_running_kernel() {
+        let resolve = |btf: &[u8]| {
+            let mut out = [0; DMA_OFFSETS];
+            resolve_queue_offsets(btf, &mut out)?;
+            resolve_list_offsets(btf, &mut out).map(|()| out)
+        };
         for size in [24, 32] {
             assert_eq!(
-                resolve_dma_offsets(&offsets_btf(0, 12, size, "")),
+                resolve(&offsets_btf(0, 12, size, "")),
                 Ok([32, 24, 0, 0, 12, u64::from(size)])
             );
         }
         assert_eq!(
-            resolve_dma_offsets(&offsets_btf(8, 20, 40, "")),
+            resolve(&offsets_btf(8, 20, 40, "")),
             Ok([32, 24, 0, 8, 20, 40])
         );
     }
@@ -1964,7 +1973,11 @@ mod tests {
                 "dma offsets unavailable: scatterlist.length is a bitfield",
             ),
         ] {
-            let refusal = resolve_dma_offsets(&btf).expect_err(reason);
+            // The queues do not need it.
+            let mut out = [0; DMA_OFFSETS];
+            resolve_queue_offsets(&btf, &mut out).expect("queues");
+            assert_eq!(out, [32, 24, 0, 0, 0, 0]);
+            let refusal = resolve_list_offsets(&btf, &mut out).expect_err(reason);
             assert_eq!((refusal.unknown, refusal.reason.as_str()), (false, reason));
         }
     }
@@ -2026,14 +2039,7 @@ mod tests {
     #[test]
     fn coverage_grades_close_and_loss() {
         let capture = DmaCapture::default();
-        let clean = build_dma_coverage(
-            DmaScope::Full,
-            "cell",
-            1,
-            2,
-            &capture,
-            &DmaCloseHealth::clean(),
-        );
+        let clean = build_dma_coverage("cell", 1, 2, &capture, &DmaCloseHealth::clean());
         assert_eq!(clean.status, "available");
         assert_eq!(clean.reason, "none");
         assert_eq!(clean.source_id, "dma-virtio-paths");
@@ -2043,14 +2049,7 @@ mod tests {
             transport_loss: true,
             ..DmaCapture::default()
         };
-        let partial = build_dma_coverage(
-            DmaScope::Full,
-            "cell",
-            1,
-            2,
-            &lossy_capture,
-            &DmaCloseHealth::clean(),
-        );
+        let partial = build_dma_coverage("cell", 1, 2, &lossy_capture, &DmaCloseHealth::clean());
         assert_eq!(partial.status, "partial");
         assert_eq!(partial.reason, "quarantined");
         let failed = DmaCloseHealth {
@@ -2058,9 +2057,9 @@ mod tests {
             drain_ok: false,
             detach_ok: true,
         };
-        let unsettled = build_dma_coverage(DmaScope::Full, "cell", 1, 2, &capture, &failed);
+        let unsettled = build_dma_coverage("cell", 1, 2, &capture, &failed);
         assert_eq!(unsettled.status, "partial");
-        let unavailable = build_unavailable_dma_coverage(DmaScope::Full, "cell", 1, 2);
+        let unavailable = build_unavailable_dma_coverage(&capture, "cell", 1, 2);
         assert_eq!(unavailable.status, "unavailable");
     }
 }

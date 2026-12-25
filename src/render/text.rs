@@ -14,8 +14,9 @@ use crate::capture::lifetime_resolver::{LT_FACT_KIND, LT_FACT_RESTORE, LT_FACT_S
 use crate::model::exposure::{DETAIL, ExposureFact, Quality, WINDOW_CLOCK_DOMAIN};
 use crate::model::metric::Metric;
 use crate::model::report::{Report, Verdict};
-use crate::model::session::Channel;
+use crate::model::session::{Channel, NOT_COUNTED, gap_lines, not_counted};
 use crate::model::validate::format_u64;
+use crate::platform::hooks::{DMA_DIRECT, DMA_LISTS, DMA_QUEUES, Part};
 
 pub fn escape_text(s: &str) -> String {
     let mut out: Vec<u8> = Vec::with_capacity(s.len());
@@ -707,9 +708,18 @@ fn ordinary_observation_lines(rep: &Report) -> Vec<String> {
         .exposure_facts
         .iter()
         .filter(|fact| fact.source_id == DMA);
-    let full = !rep.exposure.sources.iter().any(|row| {
-        row.source_id == DMA && row.subject_id == crate::capture::dma::DMA_PAGE_SUBJECT_ID
-    });
+    // A part without its hooks has no number, not even 0.
+    let missing = |part: &Part| {
+        let start = not_counted(crate::capture::dma::DMA_CAPABILITY, part.name, "");
+        let mut rows = rep.env.evidence.iter();
+        rows.any(|row| row.source == NOT_COUNTED && row.interpretation.starts_with(&start))
+    };
+    let full = !missing(&DMA_QUEUES);
+    let low = if missing(&DMA_LISTS) || missing(&DMA_DIRECT) {
+        "at least "
+    } else {
+        ""
+    };
     let queues = if full {
         rep.exposure
             .objects
@@ -720,12 +730,7 @@ fn ordinary_observation_lines(rep: &Report) -> Vec<String> {
         0
     };
     if saw_source(DMA) || queues > 0 || dma.clone().next().is_some() {
-        let label = if full {
-            "DMA paths"
-        } else {
-            lines.push("DMA scope: page mapping and coherent allocation only; scatter-gather and virtio queue coverage unavailable (not selected)".to_string());
-            "DMA page/coherent"
-        };
+        let label = "DMA paths";
         let mut operations = 0;
         let mut outcomes = [0; 3];
         let mut paths = [0; 3];
@@ -776,16 +781,9 @@ fn ordinary_observation_lines(rep: &Report) -> Vec<String> {
         };
         if operations == 0 && releases == 0 {
             lines.push(format!("{label}: no outer results retained"));
-        } else if !full {
-            lines.push(format!(
-                "{label}: {} ({} successful, {} failed, {} unknown), {}; SWIOTLB association not observed",
-                count(operations, "retained map/alloc result"),
-                outcomes[0], outcomes[1], outcomes[2],
-                count(releases, "unmap/free observation"),
-            ));
         } else {
             lines.push(format!(
-                "{label}: {} ({} successful, {} failed, {} unknown), {}; SWIOTLB association: {}, {} no matched bounce with coverage, {} unknown (not a physical DMA path)",
+                "{label}: {low}{} ({} successful, {} failed, {} unknown), {}; SWIOTLB association: {}, {} no matched bounce with coverage, {} unknown (not a physical DMA path)",
                 count(operations, "retained map/alloc result"),
                 outcomes[0], outcomes[1], outcomes[2],
                 count(releases, "unmap/free observation"),
@@ -795,7 +793,7 @@ fn ordinary_observation_lines(rep: &Report) -> Vec<String> {
         // The numbers of a made example can contradict each other.
         if let Some(all) = rep.dma_results.filter(|all| *all >= operations) {
             lines.push(format!(
-                "DMA calls: {} in the whole recording, counted in the kernel",
+                "DMA calls: {low}{} in the whole recording, counted in the kernel",
                 count(all, "map/alloc result")
             ));
         }
@@ -999,6 +997,7 @@ pub fn summary_lines<E: Fn(&str) -> String>(
     };
     lines.push(format!("summary scope: {scope}"));
     lines.extend(ordinary);
+    lines.extend(gap_lines(&rep.env.evidence).iter().map(|line| esc(line)));
     lines
 }
 
@@ -1411,37 +1410,55 @@ mod tests {
     }
 
     #[test]
-    fn page_coherent_summary_explicitly_withholds_unselected_queue_and_sg_coverage() {
+    fn a_missing_part_is_named_and_has_no_number() {
         use crate::model::exposure::CoverageSource;
+        use crate::model::session::EvidenceItem;
         let source = crate::capture::dma::DMA_SOURCE_ID;
-        let rep = Report {
-            exposure: SessionExposure {
-                sources: vec![CoverageSource {
-                    source_id: source.into(),
-                    subject_id: crate::capture::dma::DMA_PAGE_SUBJECT_ID.into(),
-                    ..CoverageSource::example()
+        let summary = |part: &str| {
+            let mut rep = Report {
+                exposure: SessionExposure {
+                    sources: vec![CoverageSource {
+                        source_id: source.into(),
+                        ..CoverageSource::example()
+                    }],
+                    ..Default::default()
+                },
+                exposure_facts: vec![ExposureFact {
+                    kind: "dma-operation".into(),
+                    direction: "map-to-device-unknown".into(),
+                    ..ExposureFact::example("page-map", source, 1)
                 }],
+                dma_results: Some(7),
                 ..Default::default()
-            },
-            exposure_facts: vec![ExposureFact {
-                kind: "dma-operation".into(),
-                direction: "map-to-device-unknown".into(),
-                ..ExposureFact::example("page-map", source, 1)
-            }],
-            ..Default::default()
+            };
+            rep.env.evidence.push(EvidenceItem {
+                item_type: "provenance".into(),
+                source: NOT_COUNTED.into(),
+                interpretation: not_counted("dma-paths", part, "why"),
+            });
+            summary_lines(&rep, str::to_string, "").join("\n")
         };
-        let out = ordinary_observation_lines(&rep).join("\n");
+        let out = summary("virtio queues");
         assert!(
-            out.contains("scatter-gather and virtio queue coverage unavailable (not selected)"),
+            out.ends_with("dma-paths: virtio queues are not counted: why"),
             "{out}"
         );
+        assert!(!out.contains("no generations or use windows"), "{out}");
         assert!(
-            out.contains("DMA page/coherent: 1 retained map/alloc result (1 successful"),
+            out.contains("DMA paths: 1 retained map/alloc result"),
             "{out}"
         );
-        assert!(!out.contains("virtio queues:"), "{out}");
-        assert!(!out.contains("matched bounce"), "{out}");
-        assert!(out.contains("SWIOTLB association not observed"), "{out}");
+        assert!(out.contains("DMA calls: 7 map/alloc results"), "{out}");
+        for part in ["scatter-gather maps", "direct maps"] {
+            let out = summary(part);
+            assert!(out.contains("virtio queues: no generations"), "{out}");
+            assert!(out.contains("DMA paths: at least 1 retained"), "{out}");
+            assert!(out.contains("DMA calls: at least 7 map/alloc"), "{out}");
+            assert!(
+                out.contains(&format!("{part} are not counted: why")),
+                "{out}"
+            );
+        }
     }
 
     #[test]

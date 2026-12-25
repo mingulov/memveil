@@ -417,7 +417,7 @@ pub struct LivenessVerdict {
     pub lc: String,
     /// Copy channel rollup.
     pub cp: String,
-    /// Maps lack copies that no loss explains: the loss is unknown.
+    /// Calls lack copies that no loss explains: the loss is unknown.
     pub copies_missing: bool,
 }
 
@@ -559,12 +559,8 @@ pub fn evaluate_liveness(
     // guard prove silent hooks, less one for such a call, and any
     // other excess stays unverified with unknown loss.
     let no_copy = tally.all.copies_to == 0;
-    let maps = if no_copy {
-        tally.all.maps_ok
-    } else {
-        win_f.maps_ok
-    };
-    let lhs = sat_sum2(maps, win_f.syncd_to);
+    let causes = if no_copy { &tally.all } else { &win_f };
+    let lhs = sat_sum2(causes.maps_ok, causes.syncd_to);
     let proven = sat_sum2(win_r.maps_ok.saturating_sub(1), win_f.syncd_to);
     let rhs = sat_sum2(tally.all.copies_to, loss.cp_bounce);
     names.push("map->copy");
@@ -617,16 +613,26 @@ pub fn evaluate_liveness(
     // ships skip-sync forced, and the tally excludes
     // skip-sync unmaps, so concealed synths never enter
     // this left-hand side.
-    let lhs = sat_sum2(win_f.unmaps_from, win_f.syncc_from);
+    // As above, without any copy every unmap and sync counts, however
+    // short the run. Its copy follows, so one in flight at the end can
+    // lack it: only those before the guard prove silent hooks.
+    let no_copy = tally.all.copies_from == 0;
+    let causes = if no_copy { &tally.all } else { &win_f };
+    let lhs = sat_sum2(causes.unmaps_from, causes.syncc_from);
+    let proven = sat_sum2(win_f.unmaps_from, win_f.syncc_from);
     let rhs = sat_sum2(tally.all.copies_from, loss.cp_bounce);
     names.push("unmap->copy");
+    let f_empty = f_empty && !no_copy;
     let e3f_active = has_copy && !f_empty && lhs > 0;
     let e3f_known = loss.known_cp && (!has_lifecycle || (loss.known_lc && loss.known_lc_detail));
     let e3f_void = e3f_active && has_lifecycle && e3f_known && loss.lc_unmap > 0;
-    states.push(if e3f_void {
+    let state = judge(has_copy, f_empty, lhs, rhs, e3f_known, sat_f);
+    let unproven = !e3f_void && state == "hooks_silent" && proven <= rhs;
+    let copies_missing = copies_missing || unproven;
+    states.push(if e3f_void || unproven {
         "unverified"
     } else {
-        judge(has_copy, f_empty, lhs, rhs, e3f_known, sat_f)
+        state
     });
     lhs_s.push(lhs);
     rhs_s.push(rhs);
@@ -816,6 +822,37 @@ mod tests {
             assert_eq!(v.equation, "map->copy");
             assert_eq!(v.cp, state);
             assert!(v.copies_missing, "{ms}");
+        }
+    }
+
+    #[test]
+    fn dead_copy_hook_without_maps_is_never_complete_in_a_short_run() {
+        // Only unmaps, or only syncs of one direction, every 10 ms.
+        type Note = fn(&mut LivenessTally, u64);
+        let unmap: Note = |t, at| t.note_unmap(at, 2, false);
+        let from: Note = |t, at| t.note_sync(at, false, 2);
+        let to: Note = |t, at| t.note_sync(at, true, 1);
+        for (note, equation) in [
+            (unmap, "unmap->copy"),
+            (from, "unmap->copy"),
+            (to, "map->copy"),
+        ] {
+            for (ms, state) in [
+                (200, "unverified"),
+                (1_200, "unverified"),
+                (2_500, "hooks_silent"),
+            ] {
+                let start = 1_000_000_000;
+                let mut t = LivenessTally::with_windows(start, start + 1_020_000_000);
+                for i in 0..ms / 10 {
+                    note(&mut t, start + i * 10_000_000);
+                }
+                let end = start + ms * 1_000_000;
+                let v = evaluate_liveness(&t, end, true, true, true, &loss4(0, 0, 0, 0));
+                assert_eq!((&*v.state, &*v.equation), (state, equation), "{ms}");
+                assert_eq!(v.cp, state);
+                assert!(v.copies_missing || state == "hooks_silent", "{ms}");
+            }
         }
     }
 
