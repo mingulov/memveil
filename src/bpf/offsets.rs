@@ -14,27 +14,8 @@ use memveil_ebpf_common::{
     MV_COPY_OFFS_MAGIC, MV_COPY_OFFS_VERSION,
 };
 
-/// Kernel BTF path.
-const KERNEL_BTF: &str = "/sys/kernel/btf/vmlinux";
-
-/// Cap on the BTF bytes read (64 MiB; the live file is about 7 MiB).
-const MAX_BTF_BYTES: u64 = 64 << 20;
-
-/// Read a capped file, refusing oversized input.
-fn read_capped(path: &str, cap: u64, what: &str) -> Result<Vec<u8>, SessionError> {
-    use std::io::Read;
-    let file = std::fs::File::open(path)
-        .map_err(|error| SessionError::Offsets(format!("cannot read {what} at {path}: {error}")))?;
-    let mut take = file.take(cap + 1);
-    let mut bytes = Vec::new();
-    take.read_to_end(&mut bytes)
-        .map_err(|error| SessionError::Offsets(format!("cannot read {what} at {path}: {error}")))?;
-    if bytes.len() as u64 > cap {
-        return Err(SessionError::Offsets(format!(
-            "{what} at {path} exceeds {cap} bytes"
-        )));
-    }
-    Ok(bytes)
+fn live_btf() -> Result<Vec<u8>, SessionError> {
+    super::kernel_btf().map_err(|error| SessionError::Offsets(error.to_string()))
 }
 
 /// Resolve one struct member with its required width, refusing drift.
@@ -282,7 +263,7 @@ pub fn resolve_pool_offsets_from_btf(data: &[u8]) -> Result<PoolOffsets, Session
 
 /// Resolve the copy table from the live kernel BTF.
 pub fn resolve_copy_offsets(memory_encrypted: bool) -> Result<CopyOffsets, SessionError> {
-    let bytes = read_capped(KERNEL_BTF, MAX_BTF_BYTES, "kernel BTF")?;
+    let bytes = live_btf()?;
     resolve_copy_offsets_from_btf(&bytes, memory_encrypted)
 }
 
@@ -311,7 +292,7 @@ pub fn lifecycle_dirs_from_btf(data: &[u8]) -> Result<(u32, u32, u32), SessionEr
 /// Verify the live kernel BTF carries the frozen direction encodings
 /// before the lifecycle probe loads.
 pub fn verify_lifecycle_dirs() -> Result<(), SessionError> {
-    let bytes = read_capped(KERNEL_BTF, MAX_BTF_BYTES, "kernel BTF")?;
+    let bytes = live_btf()?;
     verify_lifecycle_dirs_from_btf(&bytes)
 }
 

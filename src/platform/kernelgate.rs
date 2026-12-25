@@ -8,7 +8,7 @@
 //! evidence is never absence: every probe reports unknown
 //! when the kernel hides the fact.
 
-use super::btf::{MAX_KERNEL_BTF_BYTES, check_btf_health};
+use super::btf::{KERNEL_BTF, MAX_KERNEL_BTF_BYTES, check_btf_health, known_btf};
 use super::live_config::read_live_config_text;
 use super::reader::{
     E_TOO_BIG, EVIDENCE_ABSENT, EVIDENCE_DENIED, EVIDENCE_OK, EvidenceReader, bytes_to_text,
@@ -327,6 +327,9 @@ pub fn remedy_for(code: &str) -> String {
     {
         return "use a kernel built with CONFIG_DEBUG_INFO_BTF=y".to_string();
     }
+    if code == "btf-newer" {
+        return "update MemVeil: this kernel is newer than this program".to_string();
+    }
     if code == "btf-hook-not-in-btf" {
         return "this kernel's BTF does not describe the hook function; use a kernel whose BTF includes it"
             .to_string();
@@ -480,10 +483,10 @@ pub fn kernel_gate(reader: &EvidenceReader, release: &str, caps: &[String]) -> G
     let mut btf_read_ok = false;
     let mut btf_err = String::new();
     if btf_st == EVIDENCE_OK {
-        match read_evidence(reader, "/sys/kernel/btf/vmlinux", MAX_KERNEL_BTF_BYTES) {
+        match read_evidence(reader, KERNEL_BTF, MAX_KERNEL_BTF_BYTES) {
             Ok(btf_bytes) => {
-                let health = check_btf_health(&btf_bytes);
                 facts.bytes = btf_bytes.len() as i64;
+                let health = check_btf_health(&known_btf(btf_bytes));
                 facts.has_bytes = true;
                 btf_read_ok = true;
                 if health.ok {
@@ -928,6 +931,10 @@ mod tests {
             ("btf-too-large", btfbuild),
             ("btf-split", btfbuild),
             ("btf-unreadable", btfbuild),
+            (
+                "btf-newer",
+                "update MemVeil: this kernel is newer than this program",
+            ),
             (
                 "btf-hook-not-in-btf",
                 "this kernel's BTF does not describe the hook function; use a kernel whose BTF includes it",

@@ -19,8 +19,8 @@ use super::sharer::{MORE_FRAMES, from_caller};
 use crate::bpf::attach::{AttachKind, AttachSpec};
 use crate::bpf::maps::{BPF_MAP_TYPE_ARRAY, BPF_MAP_TYPE_HASH, BPF_MAP_TYPE_RINGBUF};
 use crate::bpf::poll::open_consumer;
+use crate::bpf::{kernel_btf, kernel_types};
 use crate::model::exposure::{ChannelQuality, CoverageSource};
-use crate::platform::btf::MAX_KERNEL_BTF_BYTES;
 use crate::platform::btf::resolve_btf_member;
 use crate::platform::hooks::{self, LIFETIMES_REFUSED};
 use crate::platform::live_types::{LiveVerdict, live_refuse, live_unknown};
@@ -55,9 +55,6 @@ pub const LIFETIMES_PEER_TOPOLOGY_NOT_BOUND: &str = "lifetimes_peer_topology_not
 pub const CONTROL_LEN: usize = 48;
 /// Ring poll sleep step while waiting for a record.
 const POLL_STEP: Duration = Duration::from_millis(2);
-/// Live BTF path for the task-birth offset resolution.
-const VMLINUX_BTF: &str = "/sys/kernel/btf/vmlinux";
-
 /// Expected live geometry: (name, type, key, value, max entries).
 pub const EXPECTED_LT_MAPS: [(&str, u32, u32, u32, u32); 12] = [
     ("mv_lt_control", BPF_MAP_TYPE_ARRAY, 4, 48, 1),
@@ -598,7 +595,7 @@ impl NativeLifetimes {
         if let Some(offset) = self.preflighted_offset {
             return Some(offset);
         }
-        let data = read_host_file(VMLINUX_BTF, "btf", MAX_KERNEL_BTF_BYTES).ok()?;
+        let data = kernel_btf().ok()?;
         resolve_birth_offset(&data)
     }
 
@@ -648,7 +645,7 @@ impl LifetimesKernel for NativeLifetimes {
             return refused("object-lifetimes open/load unavailable");
         }
         let mut loader = EbpfLoader::new();
-        let live_btf = Btf::from_sys_fs().ok();
+        let live_btf = kernel_types().ok();
         loader.btf(live_btf.as_ref());
         let mut bpf = match loader.load(&self.elf) {
             Ok(bpf) => bpf,
@@ -704,7 +701,7 @@ impl LifetimesKernel for NativeLifetimes {
         if !session.links.is_empty() {
             return refused("object-lifetimes attach failed");
         }
-        let live_btf = match Btf::from_sys_fs() {
+        let live_btf = match kernel_types() {
             Ok(btf) => btf,
             Err(_) => return refused("object-lifetimes attach failed"),
         };

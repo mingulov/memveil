@@ -20,14 +20,13 @@ use crate::bpf::attach::{AttachKind, AttachSpec};
 use crate::bpf::maps::{BPF_MAP_TYPE_ARRAY, BPF_MAP_TYPE_HASH, BPF_MAP_TYPE_RINGBUF};
 use crate::bpf::module::{self, ModulePrograms, map_data};
 use crate::bpf::poll::open_consumer;
+use crate::bpf::{kernel_btf, kernel_types};
 use crate::model::exposure::{ChannelQuality, CoverageSource};
-use crate::platform::btf::MAX_KERNEL_BTF_BYTES;
 use crate::platform::btf::{
     MemberNeed, OffsetRefusal, btf_funcs_present, resolve_btf_type, resolve_member,
 };
 use crate::platform::hooks::{self, DMA_LISTS, DMA_QUEUES, DMA_UNRECORDED, Part};
 use crate::platform::outcome::OpOut;
-use crate::platform::reader::read_host_file;
 use crate::platform::runtime::object;
 use aya::maps::{Array, MapData, RingBuf};
 use aya::programs::fentry::FEntryLinkId;
@@ -75,9 +74,6 @@ pub(crate) fn unrecorded_paths(btf: &[u8], phys: bool) -> Vec<String> {
         .map(|((name, _), _)| name.to_string())
         .collect()
 }
-
-/// Live BTF path for offset resolution.
-const VMLINUX_BTF: &str = "/sys/kernel/btf/vmlinux";
 
 /// Most observations retained per capture; completions past it are sampled.
 pub const DMA_MAX_RETAINED: usize = 65536;
@@ -688,7 +684,7 @@ impl DmaKernel for NativeDma {
             return refused("dma open/load unavailable");
         }
         let mut loader = EbpfLoader::new();
-        let live_btf = Btf::from_sys_fs().ok();
+        let live_btf = kernel_types().ok();
         loader.btf(live_btf.as_ref());
         let mut bpf = match loader.load(&self.elf) {
             Ok(bpf) => bpf,
@@ -740,7 +736,7 @@ impl DmaKernel for NativeDma {
         if !session.links.is_empty() {
             return refused("dma attach failed");
         }
-        let live_btf = match Btf::from_sys_fs() {
+        let live_btf = match kernel_types() {
             Ok(btf) => btf,
             Err(_) => return refused("dma attach failed"),
         };
@@ -784,7 +780,7 @@ impl DmaKernel for NativeDma {
             }
             self.missing.push((*part, refused_by_kernel(&why)));
         }
-        let btf = read_host_file(VMLINUX_BTF, "btf", MAX_KERNEL_BTF_BYTES).unwrap_or_default();
+        let btf = kernel_btf().unwrap_or_default();
         self.unrecorded = unrecorded_paths(&btf, direct);
         OpOut {
             ok: true,

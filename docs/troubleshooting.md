@@ -60,6 +60,7 @@ BTF, the description of types that the kernel carries:
 | `btf-too-large` | BTF is larger than MemVeil reads | this kernel cannot be used for this source |
 | `btf-truncated` | the BTF data is cut short | use a kernel with complete BTF |
 | `btf-malformed` | the BTF data is broken | use a kernel with complete BTF |
+| `btf-newer` | the BTF data has records that this program does not know, and the kernel does not say how long they are | update MemVeil |
 | `btf-split` | the BTF data needs a base that is not there | use a kernel with complete BTF |
 
 The functions and fields that a source needs. These say that this source cannot

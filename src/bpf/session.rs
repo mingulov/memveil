@@ -8,6 +8,7 @@
 //! dropping a session releases it too.
 
 use super::attach::{AttachKind, AttachSpec, attempt_specs, copy_specs, lifecycle_specs};
+use super::kernel_types;
 use super::maps::{BPF_MAP_TYPE_RINGBUF, MapGeometry, MapSpec, check_maps_loaded};
 use super::offsets::{encode_copy_offsets, validate_copy_offsets};
 use super::poll::{Frame, Stats, decode_frame, open_consumer};
@@ -282,7 +283,7 @@ pub(crate) fn core_precondition(elf: &[u8]) -> CorePrecondition {
     let relocations = aya_obj::Object::parse(elf)
         .map(|object| object.has_btf_relocations())
         .unwrap_or(false);
-    match Btf::from_sys_fs() {
+    match kernel_types() {
         Ok(btf) => CorePrecondition {
             btf: Some(btf),
             relocations,
@@ -1364,7 +1365,7 @@ fn load_one(
         }
         AttachKind::FEntry | AttachKind::FExit => {
             if btf.is_none() {
-                let read = Btf::from_sys_fs().map_err(|error| {
+                let read = kernel_types().map_err(|error| {
                     refusal(
                         format!(
                             "{tag}: kernel BTF unavailable for {}: {error}",

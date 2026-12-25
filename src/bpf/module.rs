@@ -8,6 +8,7 @@
 //! a module, this file can go.
 
 use super::attach::{AttachKind, AttachSpec};
+use super::{kernel_btf, kernel_types};
 use crate::platform::btf::{MAX_KERNEL_BTF_BYTES, join_split_btf};
 use crate::platform::live_types::module_btf_path;
 use crate::platform::reader::read_host_file;
@@ -67,7 +68,7 @@ impl ModulePrograms {
             None => None,
         };
         if object.has_btf_relocations() {
-            object.relocate_btf(&Btf::from_sys_fs()?)?;
+            object.relocate_btf(&kernel_types()?)?;
         }
         let maps = std::mem::take(&mut object.maps);
         let numbers = maps.iter().filter_map(|(name, map)| {
@@ -176,8 +177,10 @@ impl Module {
         if module_fd(name)?.is_none_or(|(now, _)| now != id) {
             return Err(absent());
         }
-        let joined = join_split_btf(&read("/sys/kernel/btf/vmlinux")?, &split)
-            .map_err(|why| failed("read", io::Error::other(why)))?;
+        let kernel =
+            kernel_btf().map_err(|error| failed("read", io::Error::other(error.to_string())))?;
+        let joined =
+            join_split_btf(&kernel, &split).map_err(|why| failed("read", io::Error::other(why)))?;
         Ok(Self {
             name: name.to_string(),
             fd,

@@ -2,10 +2,45 @@
 //! Reader of kernel BTF: whether it is whole, the signatures of functions
 //! and the members of structs. Anything structurally off refuses.
 //!
-//! BTF layout follows `linux/btf.h` (magic 0xeB9F, kind ids 0..19).
+//! BTF layout follows `linux/btf.h` (magic 0xeB9F, kind ids 0..19). Records of
+//! newer kinds go through [`known_btf`] first.
 
 const BTF_MAGIC: i64 = 0xEB9F;
 const BTF_VERSION: i64 = 1;
+/// Where the kernel shows its own type data.
+pub const KERNEL_BTF: &str = "/sys/kernel/btf/vmlinux";
+/// The last kind that the readers here and the loader know.
+const LAST_KNOWN_KIND: i64 = 19;
+/// What follows the 12 bytes of a record of each kind: bytes once, and bytes
+/// for each of its elements. The last three came with Linux 7.4.
+const RECORD_SIZES: [(i64, i64); 23] = [
+    (0, 0),  // void
+    (4, 0),  // int
+    (0, 0),  // pointer
+    (12, 0), // array
+    (0, 12), // struct
+    (0, 12), // union
+    (0, 8),  // enum
+    (0, 0),  // forward
+    (0, 0),  // typedef
+    (0, 0),  // volatile
+    (0, 0),  // const
+    (0, 0),  // restrict
+    (0, 0),  // function
+    (0, 8),  // prototype
+    (4, 0),  // variable
+    (0, 12), // section
+    (0, 0),  // float
+    (4, 0),  // declaration tag
+    (0, 0),  // type tag
+    (0, 12), // enum of 64 bits
+    (4, 4),  // location of a parameter
+    (0, 4),  // locations of a call
+    (0, 12), // section of locations
+];
+/// `const void`, which nothing refers to: it stands for a record of a kind
+/// that nobody here knows.
+const HARMLESS: [u8; 12] = [0, 0, 0, 0, 0, 0, 0, 10, 0, 0, 0, 0];
 /// Kernel BTF read cap: 64 MiB. Canonical home: the evidence
 /// adapter and narrow import this value instead of copying it.
 pub const MAX_KERNEL_BTF_BYTES: usize = 67_108_864;
@@ -141,20 +176,69 @@ fn btf_sections(data: &[u8], base: i64, size: i64) -> Result<Sections, &'static 
     })
 }
 
-/// The split BTF of a module on top of the kernel's own, as one blob. A split
-/// BTF counts its types and its strings on from the end of the other one, so
-/// every number in both stays right.
-pub fn join_split_btf(kernel: &[u8], split: &[u8]) -> Result<Vec<u8>, String> {
-    let parts = [kernel, split];
-    let at = |data: &[u8]| btf_sections(data, 0, data.len() as i64);
-    let sections = [at(kernel)?, at(split)?];
-    let copy = |range: fn(&Sections) -> &std::ops::Range<i64>| -> Vec<u8> {
-        let both = parts.iter().zip(&sections);
-        both.flat_map(|(data, one)| &data[range(one).start as usize..range(one).end as usize])
-            .copied()
-            .collect()
-    };
-    let (types, strings) = (copy(|one| &one.types), copy(|one| &one.strings));
+/// The same type data without records of kinds newer than this program. Each
+/// becomes a harmless one, so the numbers of all other types stay. A kernel
+/// from 7.4 on says itself how long its kinds are. Where nobody says it, and
+/// where the data is broken, nothing changes and the readers refuse it.
+pub fn known_btf(data: Vec<u8>) -> Vec<u8> {
+    replace_unknown(&data).unwrap_or(data)
+}
+
+fn replace_unknown(data: &[u8]) -> Option<Vec<u8>> {
+    let Sections { types, strings } = btf_sections(data, 0, data.len() as i64).ok()?;
+    let layout = kind_layout(data);
+    let mut out = Vec::new();
+    let (mut p, mut copied) = (types.start, types.start);
+    while p < types.end {
+        if p + 12 > types.end {
+            return None;
+        }
+        let (kind, vlen) = kind_and_vlen(u32le(data, p + 4));
+        let own = RECORD_SIZES.get(kind as usize).copied();
+        let known = kind <= LAST_KNOWN_KIND;
+        let said = || layout.get(kind as usize).copied().or(own);
+        let (once, each) = if known { own } else { said() }?;
+        let end = p + 12 + once + each * vlen;
+        if end > types.end {
+            return None;
+        }
+        // The loader reads 16 bits of the number of elements.
+        if !known || vlen > 0xffff {
+            out.extend_from_slice(&data[copied as usize..p as usize]);
+            out.extend_from_slice(&HARMLESS);
+            copied = end;
+        }
+        p = end;
+    }
+    if copied == types.start {
+        return None;
+    }
+    out.extend_from_slice(&data[copied as usize..types.end as usize]);
+    btf_blob(&out, &data[strings.start as usize..strings.end as usize]).ok()
+}
+
+/// What the kernel says about the length of each kind, by its number. Empty
+/// before Linux 7.4.
+fn kind_layout(data: &[u8]) -> Vec<(i64, i64)> {
+    let header = u32le(data, 4);
+    if header < 32 {
+        return Vec::new();
+    }
+    let start = (header + u32le(data, 24)) as usize;
+    let bytes = data.get(start..start + u32le(data, 28) as usize);
+    let (entries, _) = bytes.unwrap_or_default().as_chunks::<4>();
+    let entries = entries.iter();
+    entries
+        .map(|entry| (i64::from(entry[0]), i64::from(entry[1])))
+        .collect()
+}
+
+/// Kernels before 7.4 use fewer bits of both and leave the others at zero.
+fn kind_and_vlen(info: i64) -> (i64, i64) {
+    ((info >> 24) & 0x7f, info & 0xff_ffff)
+}
+
+fn btf_blob(types: &[u8], strings: &[u8]) -> Result<Vec<u8>, String> {
     let mut out = Vec::with_capacity(24 + types.len() + strings.len());
     out.extend_from_slice(&(BTF_MAGIC as u16).to_le_bytes());
     out.extend_from_slice(&[BTF_VERSION as u8, 0]);
@@ -162,8 +246,26 @@ pub fn join_split_btf(kernel: &[u8], split: &[u8]) -> Result<Vec<u8>, String> {
         let word = u32::try_from(word).map_err(|_| "BTF sections out of range")?;
         out.extend_from_slice(&word.to_le_bytes());
     }
-    out.extend(types);
-    out.extend(strings);
+    out.extend_from_slice(types);
+    out.extend_from_slice(strings);
+    Ok(out)
+}
+
+/// The split BTF of a module on top of the kernel's own, as one blob. A split
+/// BTF counts its types and its strings on from the end of the other one, so
+/// every number in both stays right.
+pub fn join_split_btf(kernel: &[u8], split: &[u8]) -> Result<Vec<u8>, String> {
+    let split = known_btf(split.to_vec());
+    let parts = [kernel, &split];
+    let at = |data: &[u8]| btf_sections(data, 0, data.len() as i64);
+    let sections = [at(kernel)?, at(&split)?];
+    let copy = |range: fn(&Sections) -> &std::ops::Range<i64>| -> Vec<u8> {
+        let both = parts.iter().zip(&sections);
+        both.flat_map(|(data, one)| &data[range(one).start as usize..range(one).end as usize])
+            .copied()
+            .collect()
+    };
+    let out = btf_blob(&copy(|one| &one.types), &copy(|one| &one.strings))?;
     let health = check_btf_health(&out);
     if health.ok {
         Ok(out)
@@ -171,6 +273,9 @@ pub fn join_split_btf(kernel: &[u8], split: &[u8]) -> Result<Vec<u8>, String> {
         Err(health.message)
     }
 }
+
+/// Begins the message about a kind that nobody says the length of.
+const UNKNOWN_KIND: &str = "the kernel's type data has records of an unknown kind: ";
 
 /// Walk one BTF blob into indexed type records (1-based ids).
 fn walk_btf(data: &[u8], base: i64, size: i64) -> BtfWalk {
@@ -188,7 +293,7 @@ fn walk_btf(data: &[u8], base: i64, size: i64) -> BtfWalk {
             return refuse_walk("BTF types corrupt");
         }
         let info = u32le(data, p + 4);
-        let kind = (info >> 24) & 31;
+        let (kind, vlen) = kind_and_vlen(info);
         let kflag = (info >> 31) & 1;
         // kind_flag (bit 31) changes interpretation, not
         // record layout: STRUCT/UNION members stay 12
@@ -198,22 +303,11 @@ fn walk_btf(data: &[u8], base: i64, size: i64) -> BtfWalk {
         // fields the flag never relocates, so flagged
         // records stay aligned and accepted; the flag is
         // recorded per type for future consumers.
-        let vlen = info & 65535;
-        let extra: i64 = if kind == 1 || kind == 14 || kind == 17 {
-            4
-        } else if kind == 3 {
-            12
-        } else if kind == 4 || kind == 5 || kind == 15 {
-            vlen * 12
-        } else if kind == 6 || kind == 13 {
-            vlen * 8
-        } else if kind == 19 {
-            vlen * 12
-        } else if matches!(kind, 0 | 2 | 7 | 8 | 9 | 10 | 11 | 12 | 16 | 18) {
-            0
-        } else {
-            return refuse_walk(&format!("unknown BTF kind {kind}"));
-        };
+        if kind > LAST_KNOWN_KIND {
+            return refuse_walk(&format!("{UNKNOWN_KIND}{kind}"));
+        }
+        let (once, each) = RECORD_SIZES[kind as usize];
+        let extra = once + each * vlen;
         if p + 12 + extra > tend {
             return refuse_walk("BTF types corrupt");
         }
@@ -256,8 +350,8 @@ pub fn classify_btf_message(message: &str) -> String {
     if message == "type id out of range" {
         return "btf-malformed".to_string();
     }
-    if message.starts_with("unknown BTF kind ") {
-        return "btf-malformed".to_string();
+    if message.starts_with(UNKNOWN_KIND) {
+        return "btf-newer".to_string();
     }
     String::new()
 }
@@ -1461,8 +1555,8 @@ pub fn resolve_member(
 #[cfg(test)]
 mod tests {
     use super::{
-        check_btf_health, classify_btf_message, join_split_btf, read_btf_func_proto,
-        read_btf_func_sig, resolve_btf_enumerator, resolve_btf_member, resolve_btf_type,
+        check_btf_health, classify_btf_message, join_split_btf, known_btf, read_btf_func_proto,
+        read_btf_func_sig, resolve_btf_enumerator, resolve_btf_member, resolve_btf_type, u32le,
     };
     use crate::platform::test_support::repo_root;
 
@@ -1988,6 +2082,101 @@ mod tests {
         assert_eq!(id.expect("known"), 5);
     }
 
+    /// The kernel's own word on the length of its kinds, put after the header.
+    fn with_layout(data: &[u8], layout: &[(u8, u8)]) -> Vec<u8> {
+        let size = layout.len() as u32 * 4;
+        let mut out = data[..4].to_vec();
+        for word in [32, size] {
+            out.extend(u32::to_le_bytes(word));
+        }
+        out.extend(&data[12..16]);
+        out.extend((u32le(data, 16) as u32 + size).to_le_bytes());
+        out.extend(&data[20..24]);
+        for word in [0, size] {
+            out.extend(word.to_le_bytes());
+        }
+        for (once, each) in layout {
+            out.extend([*once, *each, 0, 0]);
+        }
+        out.extend(&data[24..]);
+        out
+    }
+
+    #[test]
+    fn records_of_newer_kinds_keep_the_numbers_of_all_others() {
+        let int = [1, 1 << 24, 4, 32];
+        let f = |proto| [5, 12 << 24, proto];
+        let before = [int.as_slice(), &[0, 13 << 24, 1], &f(2)].concat();
+        let newer: [&[u32]; 3] = [
+            // A location with two values, the locations of three parameters
+            // and a section with two locations.
+            &[0, 20 << 24 | 2, 8, 9, 7, 7],
+            &[0, 21 << 24 | 3, 0, 1, 2, 3],
+            &[5, 22 << 24 | 2, 0, 1, 2, 3, 4, 5, 6],
+        ];
+        let strings = b"\0int\0f\0g\0";
+        let after = [[7, 12 << 24, 2].as_slice(), &int].concat();
+        let types = [before.as_slice(), &newer.concat(), &after].concat();
+        let raw = blob(&types, strings);
+        assert_eq!(check_btf_health(&raw).code, "btf-newer");
+        assert!(aya::Btf::parse(&raw, aya::Endianness::default()).is_err());
+        let known = known_btf(raw);
+        assert!(check_btf_health(&known).ok);
+        let types = aya::Btf::parse(&known, aya::Endianness::default()).expect("parses");
+        for (name, id) in [("f", 3), ("g", 7)] {
+            assert!(read_btf_func_sig(&known, name).ok);
+            let found = types.id_by_type_name_kind(name, aya_obj::btf::BtfKind::Func);
+            assert_eq!(found.expect(name), id);
+        }
+        assert!(crate::bpf::btf::Btf::parse(&known).is_ok());
+        // Nothing to do: the same bytes.
+        assert_eq!(known_btf(known.clone()), known);
+    }
+
+    #[test]
+    fn the_kernel_says_how_long_a_kind_is_that_nobody_knows() {
+        let strings = b"\0f\0";
+        // Kind 40: 8 bytes, and 4 more for each of two elements.
+        let types = [
+            &[0, 40 << 24 | 2, 0, 1, 2, 3, 4][..],
+            &[1, 12 << 24, 3],
+            &[0, 13 << 24, 0],
+        ];
+        let raw = blob(&types.concat(), strings);
+        let health = check_btf_health(&known_btf(raw.clone()));
+        assert_eq!(health.code, "btf-newer");
+        assert!(health.message.ends_with(": 40"), "{}", health.message);
+        let mut layout = [(0, 0); 41];
+        layout[40] = (8, 4);
+        let known = known_btf(with_layout(&raw, &layout));
+        assert!(check_btf_health(&known).ok);
+        assert!(read_btf_func_sig(&known, "f").ok);
+        // Longer than the data, and a list that ends before this kind.
+        layout[40] = (8, 200);
+        for layout in [&layout[..], &layout[..40]] {
+            let raw = with_layout(&raw, layout);
+            assert_eq!(known_btf(raw.clone()), raw);
+            assert_eq!(check_btf_health(&raw).code, "btf-newer");
+        }
+    }
+
+    #[test]
+    fn more_elements_than_the_loader_can_count_are_no_misreading() {
+        let many = vec![0; (1 << 16) * 3];
+        let types = [
+            &[0, 15 << 24 | 1 << 16, 0][..],
+            &many,
+            &[1, 12 << 24, 3],
+            &[0, 13 << 24, 0],
+        ];
+        let raw = blob(&types.concat(), b"\0f\0");
+        let known = known_btf(raw);
+        let types = aya::Btf::parse(&known, aya::Endianness::default()).expect("parses");
+        let id = types.id_by_type_name_kind("f", aya_obj::btf::BtfKind::Func);
+        assert_eq!(id.expect("known"), 2);
+        assert!(read_btf_func_sig(&known, "f").ok);
+    }
+
     #[test]
     fn a_broken_split_type_data_is_refused() {
         let kernel = blob(&[1, 1 << 24, 4, 32], b"\0int\0");
@@ -2004,7 +2193,7 @@ mod tests {
             (
                 &kernel,
                 &blob(&[5, 31 << 24, 1], b"f\0"),
-                "unknown BTF kind 31",
+                "the kernel's type data has records of an unknown kind: 31",
             ),
         ] {
             let got = join_split_btf(kernel, split).expect_err(want);
