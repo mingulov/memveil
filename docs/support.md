@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 # What MemVeil supports (0.6.1)
 
-Tested on AMD SEV-SNP on AWS. Intel TDX and Hyper-V confidential VMs are not supported for shared totals yet.
+Tested on AMD SEV-SNP on AWS. AMD SEV, SEV-ES and Intel TDX are counted too, but nobody has tested them on a real guest. Hyper-V and Azure confidential VMs get no shared total.
 
 0.6.1 is a full release with the limits on this page. It is not a certificate
 for any machine or kernel.
@@ -55,8 +55,11 @@ Not tested:
 - More than 128 GiB, and several memory nodes (NUMA), on real hardware. Larger
   sizes were checked with made-up page tables only.
 - 5-level page tables on real hardware. They were tested with an emulated CPU.
-- Intel TDX, and any confidential VM on Hyper-V, such as those of Azure. The
-  shared total is not supported there: the program gives none and says why.
+- AMD SEV and SEV-ES, and Intel TDX. The total was checked with made-up page tables
+  only, and the screen says so. On Intel TDX it appears only when the kernel's own
+  count is equal.
+- Any confidential VM on Hyper-V, such as those of Azure. The program gives no total
+  there and says why.
 
 ## Trust model
 
@@ -83,16 +86,16 @@ source that was not fully seen reads `partial`.
 | Bounce attempts and requested bytes | `record`, from the `swiotlb_bounced` tracepoint | An attempt is not a successful DMA and not a copy |
 | Bounce pool size, use and peak | Samples of debugfs at the start, about once a second (at most 4,096; missed ticks are skipped) and at the end. A read that fails is stored as unavailable and does not stop the run | A peak of 0, or below the use, is `untracked`: some kernels track the peak only with `track_hiwater` in the `swiotlb=` boot option. Samples can miss short peaks |
 | Bounce buffers and copies | `record --capability mapping-lifecycle,copy-actual`, where the running kernel passes the live checks | What the hooks see; see [lifecycle hooks](lifecycle-hooks.md) |
-| Shared and copy counts (`census`) | `record --capability census`: the byte counts of the bounce pool, and a walk of the direct map at the start and the end (needs BPF, a readable kallsyms and 4- or 5-level paging; each part degrades by itself). When the same recording also has `attempt-trace`, `mapping-lifecycle` or `copy-actual`, it adds their counts. Alone it hooks nothing and records no attempts | Point samples: they never prove that something was absent during the recording. Unknown classes are left out, never zero. |
+| Shared and copy counts (`census`) | `record --capability census`: the byte counts of the bounce pool, and a walk of the direct map at the start and the end (needs BPF and a readable kallsyms, or `/proc/kcore`, and 4- or 5-level paging; each part degrades by itself). When the same recording also has `attempt-trace`, `mapping-lifecycle` or `copy-actual`, it adds their counts. Alone it hooks nothing and records no attempts | Point samples: they never prove that something was absent during the recording. Unknown classes are left out, never zero. |
 | Mappable memory (`mapping-inventory`) | `record --capability mapping-inventory`: one record for each MMIO or DAX entry of `/proc/iomem` whose label matches a kernel keyword, and PCI and DAX counts. No hook and no BTF | Labels that match no keyword are out of scope and not counted. A scan never proves that something was absent |
 | Ways out of the guest (`exposure-context`) | `record --capability exposure-context`: swap, dump, hibernation and module settings at the start, once a second and at the end, without hooks and without BTF. One reading at the start also lists mounted filesystems and swap areas with their dm-crypt state, without mount paths | A read that is denied stays unknown. Network channels, NICs and devices have no source and show as gaps. Missed ticks show as gaps |
-| Object lifetimes (experimental) | `record --capability object-lifetimes`: the life of each shared range. Needs a guest identified as SEV-SNP or TDX, also on Hyper-V; others refuse | A join that is ambiguous stays unlinked. This was not tested on TDX or on Hyper-V |
+| Object lifetimes (experimental) | `record --capability object-lifetimes`: the life of each shared range. Needs a guest identified as AMD SEV, SEV-ES, SEV-SNP or Intel TDX; SEV-SNP and TDX also on Hyper-V. Others refuse | A join that is ambiguous stays unlinked. This was not tested on SEV, SEV-ES, TDX or Hyper-V |
 | DMA paths (experimental) | `record --capability dma-paths`: one line for each virtio queue seen, and a record for each map and allocation. Where the kernel has `dma_map_phys` and `dma_unmap_phys`, direct driver calls count too. Where virtio is a module, it records without the queues and says so | DMA functions without a hook (such as `dma_map_sgtable` and `dma_iova_link`) are named by `doctor` and in the capture, and the source is then `partial`. At most 65,536 records are kept; past that the map and unmap records are an even sample, and every number computed from them says `sample: 65536 of N records` and is a lower bound. Exact totals exist only where the recording has them: the kernel's count of map and allocation results, in the line `DMA calls:`. It is missing when the kernel skipped a probe on a busy guest. A scatter/gather size is the sum of the whole list, up to 2,560 entries, or unknown. Tested on ordinary guests only |
-| Shared memory and who shared it | `memveil shared`, or `record --capability census,object-lifetimes`, on an SEV-SNP guest that is not on Hyper-V. See [what the host can read](shared.md) | The guest's own page tables and calls, not the host's view |
+| Shared memory and who shared it | `memveil shared`, or `record --capability census,object-lifetimes`, on an AMD SEV, SEV-ES, SEV-SNP or Intel TDX guest that is not on Hyper-V. See [what the host can read](shared.md) | The guest's own page tables and calls, not the host's view |
 | Activity over time | `activity`, from a saved capture | `--pool-windows` shows copies between pool samples without saying which device or pool |
 | Summary while recording | `top --output DIR` records like `record` and prints summaries; `top DIR` replays a finished capture | A printed summary is provisional until the run ends |
 | Two observers, or two MemVeil runs | Not tested | |
-| Confidential guests | SEV-SNP: `memveil shared`, tested on the systems [above](#what-06x-was-tested-on) | TDX and Hyper-V: no test on a confidential guest. Tests on saved data prove nothing about hardware |
+| Confidential guests | SEV-SNP: `memveil shared`, tested on the systems [above](#what-06x-was-tested-on). SEV, SEV-ES and TDX: the same, not tested | TDX and Hyper-V: no test on a confidential guest. Tests on saved data prove nothing about hardware |
 
 The report fields of these sources are listed in
 [format compatibility](format-compatibility.md).
@@ -106,7 +109,11 @@ erasure or reprivatization.
 ## Guest identification
 
 `doctor` and `record` identify the guest from files the running kernel exposes,
-never from its version. An SEV-SNP guest needs `/dev/sev-guest`, readable, plus
+never from its version.
+
+As root, an AMD guest is identified by the kernel's own variable `sev_status`, read
+through `/proc/kcore`: it names SEV, SEV-ES or SEV-SNP and needs no device. When it
+cannot be read, an SEV-SNP guest needs `/dev/sev-guest`, readable, plus
 one of these. Flags that show `sev` without `sev_snp` are the exception: that
 guest is `sev-classic`, whatever the other two say.
 
@@ -126,18 +133,20 @@ Incomplete or contradicting evidence is `unknown`, never a guess:
 - `/dev/sev-guest` with none of the three, or with a `vmpl` file that cannot be
   read or holds something else, unless the flags settle it.
 - The platform device or the `vmpl` file without `/dev/sev-guest`. Usually the
-  `sev-guest` module is not loaded; load it with `sudo modprobe sev-guest`.
+  `sev-guest` module is not loaded; load it with `sudo modprobe sev-guest`, or run
+  as root.
 - The `sev` flag without `sev_snp`, `/dev/sev-guest` or other SNP evidence, when
-  a hypervisor is reported. SEV and SEV-ES guests have no such device, and a host
-  can also offer SEV to a guest that starts encrypted guests. The mapping
+  a hypervisor is reported and `sev_status` was not read. SEV and SEV-ES guests have
+  no such device, and a host can also offer SEV to a guest that starts encrypted
+  guests. The mapping
   inventory, the egress context and the census still record, with the platform
   label `unverified`; sources that need a guest type refuse.
-- SNP evidence together with TDX evidence.
+- SNP evidence together with TDX evidence, or beside a `sev_status` that says less.
 - An evidence file this user cannot read. Run the command as root.
 
 `ordinary` is inferred from the absence of all this evidence. A guest with plain
-SEV or SEV-ES can look the same, so on a CPU that is not from Intel `doctor` adds
-the signal `ordinary:sev-not-excluded`, and [`memveil shared`](shared.md#without-memory-encryption)
+SEV or SEV-ES can look the same without root, so on a CPU that is not from Intel
+`doctor` then adds the signal `ordinary:sev-not-excluded`, and [`memveil shared`](shared.md#without-memory-encryption)
 decides from the encryption mark in the page tables.
 
 A Hyper-V guest whose own kernel shows this SNP evidence is recorded as

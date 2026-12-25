@@ -13,16 +13,20 @@
 //! variables at sweep start (the root is a table symbol address,
 //! used directly), advances `cursor`, accumulates the five class
 //! totals, the shared pages of the I/O bounce pool and the call
-//! count in `mv_dm_counts`, and reports faults
+//! count in `mv_dm_counts`, returns the mark, the type of the guest and
+//! the kernel's own count of shared pages, and reports faults
 //! via `status`/`fail_slot`. Entry returns 0 (call complete, more
 //! remain), 1 (sweep complete), -1 (call faulted; cursor unadvanced,
 //! userspace gaps the range and restores its counter snapshot), or
 //! -2 (config refused, including unreadable base/mask values).
 //! Frame contents are never read; only table-entry words and the
 //! range and list links of the default bounce pool. That range stays
-//! on the stack: userspace gets its size and state only.
-//! Every class counts base pages; the walk rules are `dm_advance` and
-//! `dm_call_step`, which host tests run too.
+//! on the stack: userspace gets its size and state only. The page numbers of
+//! other shared memory go to `mv_dm_runs` when the config asks for them;
+//! userspace looks up what these pages are and forgets the numbers.
+//! Every class counts base pages; the walk rules are `dm_call_open`,
+//! `dm_advance` and `dm_call_step`, which host tests and the walk over
+//! `/proc/kcore` run too.
 #![no_std]
 #![no_main]
 #![feature(core_intrinsics)]
@@ -36,8 +40,8 @@ use aya_ebpf::{
 };
 use core::ffi::c_void;
 use memveil_ebpf_common::{
-    dm_call_end, dm_call_start, dm_call_step, dm_levels_known, dm_pool_see, DmCall, DmConfig,
-    DmEnv, MV_DM_CHUNK_SLOTS, MV_DM_CNT_LEN, MV_DM_CONFIG_LEN, MV_DM_MAGIC, MV_DM_VERSION,
+    dm_call_end, dm_call_open, dm_call_step, DmCall, DmConfig, DmEnv, DmRun, MV_DM_CHUNK_SLOTS,
+    MV_DM_CNT_LEN, MV_DM_CONFIG_LEN, MV_DM_RUNS_LEN,
 };
 
 // The shared wire const must resolve with the expected type; dependency or
@@ -66,6 +70,11 @@ static MV_DM_CONFIG: Array<DmConfig> = Array::with_max_entries(1, 0);
 /// Traversal counters (seven u64 totals).
 #[map(name = "mv_dm_counts")]
 static MV_DM_COUNTS: Array<u64> = Array::with_max_entries(MV_DM_CNT_LEN as u32, 0);
+
+/// Pieces of shared memory outside the bounce pool, for one sweep that asks
+/// for them. The program looks up what the kernel says of these pages.
+#[map(name = "mv_dm_runs")]
+static MV_DM_RUNS: Array<DmRun> = Array::with_max_entries(MV_DM_RUNS_LEN as u32, 0);
 
 /// Assert the config value width the loader geometry check pins.
 const _: usize = MV_DM_CONFIG_LEN;
@@ -99,6 +108,10 @@ impl DmEnv for Maps {
     fn config(&mut self) -> Option<&mut DmConfig> {
         MV_DM_CONFIG.get_ptr_mut(0).map(|cfg| unsafe { &mut *cfg })
     }
+    #[inline(always)]
+    fn piece(&mut self, at: u32) -> Option<&mut DmRun> {
+        MV_DM_RUNS.get_ptr_mut(at).map(|run| unsafe { &mut *run })
+    }
 }
 
 /// One step of [`dm_call_step`]; 1 stops the loop.
@@ -112,44 +125,10 @@ unsafe extern "C" fn walk_one(_index: u32, ctx: *mut c_void) -> u64 {
 /// every input arrives through the config map.
 #[socket_filter]
 pub fn mv_dm_traverse(_ctx: SkBuffContext) -> i64 {
-    let Some(cfg_ptr) = MV_DM_CONFIG.get_ptr_mut(0) else {
-        return -2;
+    let mut call = match dm_call_open(&mut Maps) {
+        Ok(call) => call,
+        Err(code) => return code,
     };
-    let cfg = unsafe { &mut *cfg_ptr };
-    if cfg.magic != MV_DM_MAGIC || cfg.version != MV_DM_VERSION || !dm_levels_known(cfg.levels) {
-        cfg.status = 2;
-        return -2;
-    }
-    if cfg.root == 0 || cfg.base_addr == 0 || cfg.mask_addr == 0 || cfg.start >= cfg.end {
-        cfg.status = 2;
-        return -2;
-    }
-    if cfg.cursor < cfg.start {
-        cfg.status = 2;
-        return -2;
-    }
-    if cfg.cursor >= cfg.end {
-        return 1;
-    }
-    // Dereference the live base/mask values through the probe:
-    // userspace cannot read kernel memory, so the config
-    // carries variable addresses, never values.
-    let base = match read_word(cfg.base_addr) {
-        Some(value) if value != 0 && value & 0xfff == 0 => value,
-        _ => {
-            cfg.status = 2;
-            return -2;
-        }
-    };
-    let mask = match read_word(cfg.mask_addr) {
-        Some(value) => value,
-        None => {
-            cfg.status = 2;
-            return -2;
-        }
-    };
-    let mut call = dm_call_start(cfg, base, mask);
-    call.pool = dm_pool_see(&mut Maps);
     let cb: unsafe extern "C" fn(u32, *mut c_void) -> u64 = walk_one;
     let rc = unsafe {
         bpf_loop(

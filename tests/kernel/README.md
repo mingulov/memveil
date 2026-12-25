@@ -47,8 +47,8 @@ python3 tests/kernel/test_shared_witness.py
 sweep with these counts, and checks that a recording names this module, also
 after it was unloaded.
 
-`tools/vm-numbers` loads it with `pretend=1` in a guest without memory
-encryption and compares `memveil shared` with the ledger.
+`tools/vm-numbers` loads it with `pretend=1` and then with `pretend=2` in a
+guest without memory encryption and compares `memveil shared` with the ledger.
 
 The build asks the kernel tree whether modules can call `cc_mkdec()` and
 falls back to `sme_me_mask`; it does not look at the kernel version.
@@ -59,8 +59,12 @@ guest without memory encryption, and loads only there: the no-execute bit,
 which the direct map has on every page without code, then stands for the
 mark of a private page. `share` maps its pages by 4 KiB entries and takes
 the bit from them, `return` sets it again, and `walk` counts the pages
-without it. The host sees all memory of such a guest in any case; this
-tests how the pages are counted, not how a real mark is set. Parameters are in
+without it. With `pretend=2` it is the other way round, as on Intel TDX: bit 53,
+which neither the processor nor Linux uses, stands for the mark of a shared page.
+The variables `witness_mask`, `witness_status` and `witness_nr_shared` stand for
+`sme_me_mask` or `cc_mask`, `sev_status` and `nr_shared` of the kernel. The host
+sees all memory of such a guest in any case; this tests how the pages are
+counted, not how a real mark is set. Parameters are in
 `/sys/module/memveil_shared_witness/parameters/`. Write one command at a
 time to `command` (root only):
 
@@ -76,10 +80,19 @@ time to `command` (root only):
 - `large ID` shares one 2 MiB block that a single entry maps, and leaves it
   one entry. It comes back only as a whole: `return ID 0 512`.
 - `again ID` shares all pages of an ID once more, while they are shared.
-- `pool ADDRESS` works only with `pretend=1`: it takes the mark from the
+- `open START END` works only with `pretend=1`: it shares the pages of this
+  part of the kernel image, in the mapping of the image alone. It has no line in
+  the ledger; `image` counts them.
+- `miscount` works only with `pretend=2`: it makes `witness_nr_shared` wrong by one.
+- `page NUMBER` works only with `pretend`: it shares the page with this number,
+  whoever has it. The number is not in the ledger.
+- `kinds` works only with `pretend`, once: it shares one page of a slab, the page
+  table that maps the stack of the caller, and a block of 1024 pages that it then
+  frees. The slab page is private again after the module is unloaded.
+- `pool ADDRESS` works only with `pretend`: it shares the
   default bounce pool, in large entries where the pool has them. The
   hexadecimal address is `io_tlb_default_mem` from `/proc/kallsyms`. Only a
-  reboot sets the mark again. Kernels before 6.7 describe the pool in another
+  reboot makes it private again. Kernels before 6.7 describe the pool in another
   way and refuse it.
 - `return ID OFFSET PAGES` makes part of them private again. Every page
   in the range must still be shared.
@@ -91,6 +104,8 @@ walk start_ns=N end_ns=N mapped=N shared=N ram_mapped=N ram_shared=N
 image pages=N shared=N
 share id=N pages=N rc=N start_ns=N end_ns=N
 again id=N pages=N rc=N start_ns=N end_ns=N
+page pages=1
+kinds slab=1 table=1 free=1024
 pool pages=N large=N
 return id=N offset=N pages=N rc=N start_ns=N end_ns=N
 ```

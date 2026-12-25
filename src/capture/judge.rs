@@ -648,11 +648,14 @@ fn check_copies(evidence: &Evidence, functions: &[(String, &str)]) -> Result<(),
     Ok(())
 }
 
-/// Conversions mean something only in an identified SEV-SNP or TDX guest. The
+/// Conversions mean something only in an identified AMD SEV or TDX guest. The
 /// hooked functions are the same on Hyper-V, so its topology does not matter.
 fn check_guest(env: &EnvironmentEvidence) -> Option<Refusal> {
     let (guest, hyperv) = (&env.guest, &env.hyperv);
-    let known = matches!(guest.tech.as_str(), "snp" | "tdx");
+    let known = matches!(
+        guest.tech.as_str(),
+        "sev-classic" | "sev-es" | "snp" | "tdx"
+    );
     if !known || !guest.conflict.is_empty() {
         let found = match guest.tech.as_str() {
             "" => "unknown",
@@ -661,7 +664,7 @@ fn check_guest(env: &EnvironmentEvidence) -> Option<Refusal> {
         let reason = if known {
             format!("the signs of the {found} guest contradict each other")
         } else {
-            format!("needs an identified SEV-SNP or TDX guest (found: {found})")
+            format!("needs an identified AMD SEV or Intel TDX guest (found: {found})")
         };
         return Some(Refusal {
             unknown: false,
@@ -670,7 +673,7 @@ fn check_guest(env: &EnvironmentEvidence) -> Option<Refusal> {
             fix: if known || found == "unknown" {
                 unknown_guest_fix(guest, hyperv)
             } else {
-                "run inside an SEV-SNP or TDX guest".to_string()
+                "run inside an AMD SEV or Intel TDX guest".to_string()
             },
             works: String::new(),
         });

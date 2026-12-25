@@ -3,9 +3,11 @@
 use super::first_run::{count, sealed};
 use super::mappings::PrivatePools;
 use crate::capture::direct_map::{
-    TRAVERSAL_CLOSE_HANDLE, TRAVERSAL_NAMESPACE, TRAVERSAL_PHASE, TRAVERSAL_SCOPE,
-    TRAVERSAL_SOURCE_ID, TRAVERSAL_SUBJECT_ID, TRAVERSAL_UNIT, coverage_for,
+    KERNEL_COUNT_CLASS, TRAVERSAL_CLOSE_HANDLE, TRAVERSAL_NAMESPACE, TRAVERSAL_PHASE,
+    TRAVERSAL_SCOPE, TRAVERSAL_SHARED_CLASS, TRAVERSAL_SOURCE_ID, TRAVERSAL_SUBJECT_ID,
+    TRAVERSAL_UNIT, coverage_for,
 };
+use crate::capture::page_kinds::KIND_CLASSES;
 use crate::capture::shared_places::{
     DMA_POOL_CLASS, IMAGE_CLASS, MORE_THAN_ONE_POOL, POOL_CLASS, POOL_RANGE_NOT_FOUND,
     POOL_SHARED_CLASS,
@@ -23,7 +25,7 @@ const PAGES_PER_1G: u64 = 262_144;
 pub(crate) const NOT_COUNTED: &str = "Read from the guest's own page tables, not the host's page state. Not counted: memory shared only through another mapping, such as the kernel image's decrypted section.";
 
 /// The same when the total holds the image section.
-pub(crate) const NOT_COUNTED_ELSEWHERE: &str = "Read from the guest's own page tables, not the host's page state. The kernel image's decrypted section is counted from its size. Not counted: memory shared only through any other mapping outside the direct map.";
+pub(crate) const NOT_COUNTED_ELSEWHERE: &str = "Read from the guest's own page tables, not the host's page state. The kernel image's decrypted section is counted. Not counted: memory shared only through any other mapping outside the direct map.";
 
 /// No split: the parts do not fit into the total.
 pub(crate) const PARTS_EXCEED_TOTAL: &str = "parts-exceed-total";
@@ -31,18 +33,21 @@ pub(crate) const PARTS_EXCEED_TOTAL: &str = "parts-exceed-total";
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct SharedTotal {
     pub mapped_pages: u64,
-    /// Mapped pages without the encryption mark, and `image_pages`.
+    /// Mapped pages that the host can read, and `image_pages`.
     pub shared_pages: u64,
-    /// Used pages of the kernel image's decrypted section, part of
+    /// The mark of the pages says shared, and the kernel counts as many:
+    /// Intel TDX.
+    pub mark_shared: bool,
+    /// Shared pages of the kernel image's decrypted section, part of
     /// `shared_pages`; `None` when they are not counted.
     pub image_pages: Option<u64>,
-    /// Who the pages without the mark belong to, or why that is not said.
+    /// Who the shared pages belong to, or why that is not said.
     pub split: Result<Split, &'static str>,
     /// State time of the sweep, start and end.
     pub sample: (u64, u64),
 }
 
-/// The mapped pages without the encryption mark, by owner.
+/// The shared pages of the direct map, by owner.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Split {
     pub pool: u64,
@@ -50,7 +55,25 @@ pub(crate) struct Split {
     pub dma_pools: Option<u64>,
     /// No owner identified.
     pub other: u64,
+    /// What `other` is, by the keys of [`OTHER_KINDS`]: only kinds with pages.
+    /// `None` when the kernel did not say.
+    pub kinds: Option<Vec<(&'static str, u64)>>,
 }
+
+/// Keys for the kinds of pages, in the order of [`KIND_CLASSES`].
+pub(crate) const OTHER_KINDS: [&str; KIND_CLASSES.len()] = [
+    "other-free-bytes",
+    "other-process-bytes",
+    "other-file-cache-bytes",
+    "other-slab-bytes",
+    "other-page-table-bytes",
+    "other-reserved-bytes",
+    "other-unmarked-bytes",
+    "other-changed-bytes",
+    "other-unread-bytes",
+];
+const UNMARKED: usize = 6;
+const UNREAD: usize = 8;
 
 /// Last complete closing sweep, or why there is no total.
 pub(crate) fn shared_total(rep: &Report, session: &Session) -> Result<SharedTotal, &'static str> {
@@ -65,7 +88,7 @@ pub(crate) fn shared_total(rep: &Report, session: &Session) -> Result<SharedTota
 
 /// The same for a session whose seal the caller has checked.
 pub(crate) fn total_of(session: &Session) -> Result<SharedTotal, &'static str> {
-    if !identified_snp(session) {
+    if !counts_shared(session) {
         return Err(not_supported(session));
     }
     let exposure = &session.exposure;
@@ -81,38 +104,63 @@ pub(crate) fn total_of(session: &Session) -> Result<SharedTotal, &'static str> {
         return Err("census-not-recorded");
     }
     let sweep = closing_sweep(session).ok_or("sweep-incomplete")?;
-    // No mark at all means the mark was not understood, not that all is shared.
-    if sweep.marked == 0 {
-        return Err("no-encrypted-pages-seen");
+    // The other rule would turn the answer round.
+    if sweep.mark_shared != (session.env_mode == "tdx") {
+        return Err("sweep-incomplete");
     }
-    let unmarked = sweep
-        .mapped
-        .checked_sub(sweep.marked)
-        .ok_or("sweep-incomplete")?;
-    // Its direct-map pages carry the mark: it adds to the rest.
+    let shared = shared_by_mark(&sweep)?;
+    let private = sweep.mapped.checked_sub(shared).ok_or("sweep-incomplete")?;
+    // Its direct-map pages are private: it adds to the rest.
     let image_pages = sweep.image;
     let image = image_pages.unwrap_or(0);
-    if image > sweep.marked {
+    if image > private {
         return Err("sweep-incomplete");
     }
     Ok(SharedTotal {
         mapped_pages: sweep.mapped,
-        shared_pages: unmarked + image,
+        shared_pages: shared + image,
+        mark_shared: sweep.mark_shared,
         image_pages,
-        split: split(&sweep, session, unmarked),
+        split: split(&sweep, session, shared),
         sample: sweep.sample,
     })
 }
 
-/// Split the pages without the mark; every doubt withholds it.
-fn split(sweep: &Sweep, session: &Session, unmarked: u64) -> Result<Split, &'static str> {
+/// Shared pages of the direct map, by the rule of this guest's mark.
+fn shared_by_mark(sweep: &Sweep) -> Result<u64, &'static str> {
+    if sweep.mark_shared {
+        // Nobody has tested this on a real guest: the kernel is the judge.
+        return match sweep.kernel_count {
+            None => Err("no-kernel-count"),
+            Some(count) if count == sweep.marked => Ok(count),
+            Some(_) => Err("kernel-count-differs"),
+        };
+    }
+    // No mark at all means the mark was not understood, not that all is shared.
+    if sweep.marked == 0 {
+        return Err("no-encrypted-pages-seen");
+    }
+    sweep
+        .mapped
+        .checked_sub(sweep.marked)
+        .ok_or("sweep-incomplete")
+}
+
+/// Shared pages as a TDX kernel counts them, and as its page tables show them.
+pub(crate) fn both_counts(session: &Session) -> Option<(u64, u64)> {
+    let sweep = closing_sweep(session).filter(|sweep| sweep.mark_shared)?;
+    Some((sweep.kernel_count?, sweep.marked))
+}
+
+/// Split the shared pages; every doubt withholds it.
+fn split(sweep: &Sweep, session: &Session, shared: u64) -> Result<Split, &'static str> {
     if let Some(why) = recorded_refusal(session) {
         return Err(why);
     }
     let (Some(pool), Some(size)) = sweep.pool else {
         return Err(POOL_RANGE_NOT_FOUND);
     };
-    let other = unmarked
+    let other = shared
         .checked_sub(pool)
         .and_then(|rest| rest.checked_sub(sweep.dma_pools.unwrap_or(0)))
         .filter(|_| pool <= size)
@@ -121,7 +169,22 @@ fn split(sweep: &Sweep, session: &Session, unmarked: u64) -> Result<Split, &'sta
         pool,
         dma_pools: sweep.dma_pools,
         other,
+        kinds: other_kinds(sweep, other),
     })
+}
+
+/// The kinds of pages without those of the DMA pools, which have no mark.
+fn other_kinds(sweep: &Sweep, other: u64) -> Option<Vec<(&'static str, u64)>> {
+    let mut kinds = sweep.kinds;
+    if kinds[UNREAD] > 0 {
+        // Nobody knows on which side the DMA pools are.
+        kinds[UNREAD] += std::mem::take(&mut kinds[UNMARKED]);
+    }
+    let rest = if kinds[UNREAD] > 0 { UNREAD } else { UNMARKED };
+    kinds[rest] = kinds[rest].checked_sub(sweep.dma_pools.unwrap_or(0))?;
+    let sum = kinds.iter().try_fold(0u64, |sum, n| sum.checked_add(*n))?;
+    let named = OTHER_KINDS.into_iter().zip(kinds);
+    (sum == other).then(|| named.filter(|(_, pages)| *pages > 0).collect())
 }
 
 /// Why the recorder left the pool out, from its lines about the closing sweep.
@@ -145,15 +208,18 @@ pub(crate) fn pool_pages(session: &Session) -> Option<u64> {
     }
 }
 
-/// SNP under a Hyper-V paravisor also says `sev_snp`; only the cell tells.
-pub(crate) fn identified_snp(session: &Session) -> bool {
-    session.env_mode == "sev_snp"
-        && session.env_detection == "kernel_reported"
-        && session
-            .exposure
-            .sources
-            .iter()
-            .all(|s| s.platform_cell == "sev-snp")
+/// Whether the pages of this guest say what the host can read. Under a Hyper-V
+/// paravisor the marks have another meaning, and only the cell tells.
+pub(crate) fn counts_shared(session: &Session) -> bool {
+    let cell = match session.env_mode.as_str() {
+        "sev" => "sev",
+        "sev_es" => "sev-es",
+        "sev_snp" => "sev-snp",
+        "tdx" => "tdx-standalone",
+        _ => return false,
+    };
+    let sources = &session.exposure.sources;
+    session.env_detection == "kernel_reported" && sources.iter().all(|s| s.platform_cell == cell)
 }
 
 /// What a recording says about memory encryption where the guest kernel names
@@ -287,7 +353,7 @@ pub(crate) fn one_answer(machine: Machine) -> Option<&'static str> {
     }
 }
 
-/// Why a guest that is not [`identified_snp`] gets no answer about sharing.
+/// Why a guest that is not [`counts_shared`] gets no answer about sharing.
 pub(crate) fn not_supported(session: &Session) -> &'static str {
     match encryption(session) {
         Some(Encryption::Off) if machine(session) != Machine::Other => "no-memory-encryption",
@@ -299,10 +365,16 @@ pub(crate) fn not_supported(session: &Session) -> &'static str {
 struct Sweep {
     mapped: u64,
     marked: u64,
+    /// The mark says shared: Intel TDX.
+    mark_shared: bool,
+    /// The kernel's own count of shared pages.
+    kernel_count: Option<u64>,
     /// Shared and all pages of the bounce pool.
     pool: (Option<u64>, Option<u64>),
     dma_pools: Option<u64>,
     image: Option<u64>,
+    /// Shared pages outside the bounce pool, by [`KIND_CLASSES`].
+    kinds: [u64; KIND_CLASSES.len()],
     sample: (u64, u64),
 }
 
@@ -370,12 +442,20 @@ fn finished(session: &Session, row: &CoverageSource, close: &BaselineSample) -> 
     if mapped.checked_add(unmapped)? != close.returned {
         return None;
     }
+    let private = count(close, "direct-enc-marked-slots");
+    let shared = count(close, TRAVERSAL_SHARED_CLASS);
+    if private.is_some() == shared.is_some() {
+        return None;
+    }
     Some(Sweep {
         mapped,
-        marked: count(close, "direct-enc-marked-slots")?,
+        marked: private.or(shared)?,
+        mark_shared: shared.is_some(),
+        kernel_count: count(close, KERNEL_COUNT_CLASS),
         pool: (count(close, POOL_SHARED_CLASS), count(close, POOL_CLASS)),
         dma_pools: count(close, DMA_POOL_CLASS),
         image: count(close, IMAGE_CLASS),
+        kinds: KIND_CLASSES.map(|class| count(close, class).unwrap_or(0)),
         sample: (close.start_time, close.end_time),
     })
 }
@@ -408,7 +488,7 @@ pub(crate) fn next_step(why: &str, session: &Session) -> &'static str {
             "The guest type was not identified. If the recording ran without root, record again with sudo."
         }
         "platform-not-supported" => {
-            "The total is supported only on an AMD SEV-SNP guest that is not on Hyper-V."
+            "The total is supported only on an AMD SEV or Intel TDX guest that is not on Hyper-V."
         }
         "encryption-not-known" if encryption(session) == Some(Encryption::CpuNotRecorded) => {
             "The recording does not name the CPU. Record again and let the recording finish."
@@ -417,7 +497,13 @@ pub(crate) fn next_step(why: &str, session: &Session) -> &'static str {
             "On this CPU only the page tables show whether memory is encrypted. Reading them needs sudo and a kernel that lists their symbols."
         }
         "census-not-recorded" => {
-            "On an SEV-SNP guest that is not on Hyper-V, record with sudo and --capability census."
+            "On an AMD SEV or Intel TDX guest that is not on Hyper-V, record with sudo and --capability census."
+        }
+        "no-kernel-count" => {
+            "The total of an Intel TDX guest is shown only when the kernel counts the same. This kernel does not list such a count, or hides its symbols."
+        }
+        "kernel-count-differs" => {
+            "The kernel counts another number of shared pages than its page tables show, so neither is shown. Please report it, with this recording's counts from memveil report."
         }
         "no-encrypted-pages-seen" => {
             "No page carries the encryption mark, so the sweep cannot tell shared from private."
@@ -430,9 +516,10 @@ pub(crate) fn next_step(why: &str, session: &Session) -> &'static str {
 /// Why the closing sweep failed, else why a try before it did: the first known
 /// fault in the lines the recorder wrote about it.
 fn sweep_fault(session: &Session) -> Option<&'static str> {
-    const FAULTS: [&str; 4] = [
+    const FAULTS: [&str; 5] = [
         "stopped",
         "memory-changed",
+        "sharing-changed",
         "chunk-read-failed",
         "coverage-mismatch",
     ];
@@ -480,6 +567,12 @@ fn sweep_step(session: &Session) -> &'static str {
             return also_limit!(
                 close.bounded,
                 "Memory was added to or removed from this guest during the sweep. Record again when that is over."
+            );
+        }
+        Some("sharing-changed") => {
+            return also_limit!(
+                close.bounded,
+                "Memory was shared or given back during the sweep. Record again when the guest is less busy."
             );
         }
         Some("chunk-read-failed") => {

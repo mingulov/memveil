@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The block `CHANGED SINCE LAST`: what changed, never whether that is good.
 use crate::analysis::changes::{Change, Changes, PartChange};
-use crate::analysis::shared_total::{Machine, identified_snp, machine};
+use crate::analysis::shared_total::{Machine, counts_shared, machine};
 use crate::model::session::Session;
 use crate::render::{
     escape_text,
@@ -82,7 +82,7 @@ fn pair_words(why: &str, old: &Session, new: &Session) -> String {
         "guest-type-not-identified" => {
             old.env_detection == "kernel_reported" && old.env_mode != "unknown"
         }
-        _ => identified_snp(old),
+        _ => counts_shared(old),
     };
     words(why, if fine { new } else { old })
 }

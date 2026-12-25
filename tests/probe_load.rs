@@ -108,6 +108,10 @@ fn target(section: &str) -> &str {
     section.split_once('/').map_or("", |(_, rest)| rest)
 }
 
+/// Steps after which a program is too close to the million that the kernel
+/// allows: the next compiler or kernel could need more.
+const STEPS: u32 = 500_000;
+
 /// Outcome of one program load.
 enum Outcome {
     Loaded,
@@ -263,7 +267,13 @@ fn every_probe_program_loads_on_this_kernel() {
             match outcome(result) {
                 Outcome::Loaded => {
                     loaded += 1;
-                    println!("{line}: loaded");
+                    let info = bpf.program(name).and_then(|program| program.info().ok());
+                    let steps = info.and_then(|info| info.verified_instruction_count());
+                    let steps = steps.unwrap_or(0);
+                    println!("{line}: loaded, verifier steps {steps}");
+                    if steps > STEPS {
+                        refused.push(format!("{kind} {name}: {steps} verifier steps"));
+                    }
                 }
                 Outcome::Absent(why) => {
                     absent += 1;
@@ -287,7 +297,7 @@ fn every_probe_program_loads_on_this_kernel() {
     assert!(loaded > 0, "no program loaded on {release}");
     assert!(
         refused.is_empty(),
-        "the kernel refused {} probe program(s):\n{}",
+        "the kernel refused {} probe program(s), or nearly:\n{}",
         refused.len(),
         refused.join("\n")
     );

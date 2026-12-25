@@ -13,9 +13,11 @@ records for a while, then prints one screen: how much is shared, what was given
 back, and what is not known. The recording is an ordinary capture in a new
 directory, so every other verb can read it.
 
-The total and the lines about sharing need root and an AMD SEV-SNP guest that
-is not on Hyper-V. On Intel TDX they say `not supported here yet`. A guest behind
-a paravisor, or whose kernel shows only the `sev` flag, says that its type was not
+The total and the lines about sharing need root and an AMD SEV, SEV-ES, SEV-SNP
+or Intel TDX guest that is not on Hyper-V. Only SEV-SNP was tested on real guests:
+on the others the screen says so and asks you to tell us what you see. On Intel TDX
+the total appears only when the kernel's own count of shared pages (Linux 6.10 and
+later) is equal to it. A guest behind a paravisor says that its type was not
 identified. The rest is still shown. A machine without memory encryption gets [one
 line](#without-memory-encryption) instead.
 
@@ -32,6 +34,7 @@ SHARED AT THE END     261.7 MiB of 3.85 GiB mapped RAM (6.6%)
   DMA pools           1.5 MiB, kernel reserve for device buffers
   kernel image        4.0 MiB
   other               168 KiB, owner not identified
+    kernel            168 KiB, in use by it or given back a moment ago
 
 SHARED DURING THE RECORDING
   not given back      8 KiB in 1 range, open for at least 16.9 s
@@ -54,7 +57,7 @@ DEVICE MEMORY         8 ranges listed, outside RAM and not in the total
 | `I/O bounce pool` | How much of the kernel's copy buffer for devices is shared, used or not, and how much was in use at the last reading. Without a total only the part in use is shown. | |
 | `DMA pools` | Shared memory that the kernel keeps ready for device buffers. | |
 | `kernel image` | The part of the kernel's own image that it shares, such as clock data. | |
-| `other` | The rest of the total. | Who owns it. |
+| `other` | The rest of the total, and below it [what these pages are](#what-the-other-pages-are). | Who owns it. |
 | `where it is` | Only when the total cannot be split into these parts: the reason. The total itself still holds. | |
 | `not given back` | Memory shared during the recording and still shared at its end. `at least` stands there when a return failed and nobody can say whether the kernel took those pages back: they are left out and named in `could not be undone`, and `given back` shows no time. | That this is a fault. A driver keeps shared memory while it works. Memory shared before the recording is only in the total. |
 | `given back` | Memory shared during the recording and returned, and the longest time any of it was shared. | That the contents were erased. |
@@ -65,6 +68,33 @@ DEVICE MEMORY         8 ranges listed, outside RAM and not in the total
 | `DISKS` | Mounted filesystems and swap, by what dm-crypt does below them. See [disks and other storage](#disks-and-other-storage). | Whether something above encrypts, such as fscrypt or ZFS, and who holds the key. |
 | `NOT DISKS` | Mounted storage that comes from the host, over the network or from a program. The line is missing when there is none. | Whether a network filesystem encrypts, and where a program keeps its data. |
 | `DEVICE MEMORY` | Address ranges of devices that the guest lists. | Whether anybody reads them. `no range with a known label is listed` does not mean that there is no device memory. |
+
+### What the other pages are
+
+The kernel marks what it uses a page for (`/proc/kpageflags`). MemVeil lists the
+shared pages that are in no pool, reads their marks, lists them again and reads the
+marks again. Only kinds with pages have a line. In JSON each one is a fact `other-kind`:
+
+| Line | The pages are | `kind` in JSON |
+|---|---|---|
+| `free memory` | On the kernel's list of free memory. What the last owner left in them is readable, and so is what the next owner writes. | `free` |
+| `process memory` | Memory of a program. | `process` |
+| `cached files` | File contents, or memory that processes share. | `file-cache` |
+| `kernel objects` | A slab: small objects of the kernel. | `slab` |
+| `page tables` | Page tables. | `page-table` |
+| `reserved` | Set aside at boot, or not usable as memory. | `reserved` |
+| `kernel` | Without a mark. Buffers of drivers look like this, and so does a page that was given back a moment ago. | `unmarked` |
+| `changed` | Of another kind at the second look, or not shared any more. | `changed` |
+| `not known` | Not looked at: MemVeil looks at up to 4096 pieces and 1 GiB. The DMA pools can be among them, so pages without a mark are counted here too. | `unread` |
+
+`kernel` and `reserved` are usual: buffers of drivers, and pages that each processor
+uses to talk to the host. Free memory, process memory or files here mean, as a rule,
+that something gave pages back without making them private first: a fault in a driver.
+Shared page tables or kernel objects are, as a rule, a fault too, and a serious one. To find who
+shared, record while it happens: `called from` names the function.
+
+`what it is` with `unknown` stands there when the kernel has no such file, or when the
+parts do not add up. The total does not depend on it.
 
 ### Without memory encryption
 
@@ -103,8 +133,9 @@ both.
 
 On a CPU that is not from Intel, a guest with plain SEV or SEV-ES can look the
 same as an ordinary VM, because its kernel shows the `sev` flag only when the
-host passes on a CPU register. There the page tables decide. Reading them needs
-root and a kernel that lists their symbols:
+host passes on a CPU register. The kernel has a status word that says it for
+sure, and root can read that through `/proc/kcore`. Where it cannot be read, the
+page tables decide, if those can be read:
 
 - No page carries the encryption mark: the screen above.
 - Some do: the first line says `memory encryption is active, type not known`, and
@@ -254,8 +285,10 @@ command there is no end of a workload that something could be late for.
 
 The common reasons:
 
-- `not supported here yet`: this is another confidential guest than AMD SEV-SNP,
-  or it runs on Hyper-V.
+- `not supported here yet`: this confidential guest runs on Hyper-V, or its type
+  is not one of the four above.
+- `the kernel counts 512 shared pages, the page tables show 514`: on Intel TDX both
+  must be equal, else there is no total. Please report it.
 - `it is not known whether memory is encrypted`: only the page tables tell, and
   they were not read. Usually the recording ran without root, or was killed.
 - `the guest type was not identified`: usually the recording ran without root. A
@@ -367,13 +400,14 @@ itself is killed with SIGKILL, the recording stops, but the command runs on.
 Only the disks need no root, except for the cipher of dm-crypt: without root such
 a disk is `cipher not read`. `DEVICE MEMORY` is `unknown: needs root`, because
 the kernel hides the addresses. Root of a container is not enough for it. On an
-SEV-SNP guest the screen also says `The shared total needs root: sudo memveil
-shared`. The guest type is not identified without root there, but it can be seen
-that `/dev/sev-guest` exists and that only root can read it.
+SEV-SNP or Intel TDX guest the screen also says `The shared total needs root: sudo
+memveil shared`. An SEV-SNP guest is not identified without root, but it can be
+seen that `/dev/sev-guest` exists and that only root can read it.
 
-Where root gives no total, but can show more about the guest, it says
-`Root can show more: sudo memveil shared`: on Intel TDX, on a guest of unknown
-type, and on an ordinary guest whose CPU is not from Intel. It says neither where
+Where it is not known that root gives a total, but root can show more about the
+guest, it says `Root can show more: sudo memveil shared`: on a guest of unknown
+type, and on an ordinary guest whose CPU is not from Intel, which can turn out to be
+an SEV guest. It says neither where
 root adds nothing, such as on an ordinary guest with an Intel CPU, or where
 Hyper-V states isolation. A guest whose signs about its type contradict each
 other gets neither the line for an ordinary machine nor one of these two
@@ -384,8 +418,34 @@ one of these reasons:
 
 | Reason | Meaning |
 |---|---|
-| `the-shared-total-needs-root` | This is an SEV-SNP guest: `/dev/sev-guest` exists and only root can read it, or the guest is already identified. Root gives the total. |
+| `the-shared-total-needs-root` | The guest is identified as one that can have a total, or `/dev/sev-guest` exists and only root can read it. Root gives the total. |
 | `root-can-show-more` | Root can identify the guest, or read whether pages carry the encryption mark. A total is not promised. |
+
+## Check the total yourself
+
+A small Python script counts the same pages without MemVeil. It loads nothing
+into the kernel, needs only Python's standard library, and reads the page tables
+through `/proc/kcore`. It is short enough to read before you run it as root:
+[kcore_walk.py](https://github.com/mingulov/memveil/blob/main/tests/vm/kcore_walk.py).
+
+Run it right after a recording; on Intel TDX with the option `--tdx`:
+
+```console
+$ sudo python3 kcore_walk.py
+mapped=524255 shared=17418
+```
+
+- `shared` is the number of 4 KiB pages in `SHARED AT THE END` without the line
+  `kernel image`: that part is shared through another mapping, which the script
+  does not walk. `mapped` can differ by a few pages, because loading the probe
+  changes some.
+- On Intel TDX `kernel=` is what the kernel counts itself.
+- Memory that the guest shares or returns between the two makes them
+  differ. So does loading a driver. On a quiet guest they are equal.
+- A kernel in lockdown mode `confidentiality` lets nobody read `/proc/kcore`.
+
+Our tests compare the two on every change, in a VM where a test module shares a
+known number of pages.
 
 ## What it cannot show
 

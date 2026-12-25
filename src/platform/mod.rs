@@ -11,6 +11,7 @@ pub mod evidence;
 pub mod gzip;
 pub mod hash;
 pub mod hooks;
+pub(crate) mod kcore;
 pub mod kernelgate;
 pub mod live_config;
 pub mod live_hooks;

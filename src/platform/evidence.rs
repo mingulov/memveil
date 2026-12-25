@@ -49,6 +49,11 @@
 //!   Denied, it affirms nothing: a bare node stays a conflict, and
 //!   without any node the guest is unknown. A guest identified by
 //!   flags or vmpl does not consult it.
+//! - The kernel's own `sev_status`, which only root can read, settles AMD
+//!   guests: it names SEV, SEV-ES or SEV-SNP without any node, and turns the
+//!   lone `sev` flag of a guest without encryption into ordinary. Evidence of
+//!   TDX, or of SEV-SNP where it says less, contradicts it. With vTOM it names
+//!   nothing: a paravisor holds the memory then.
 //! - Denied nodes or cpuinfo mean unknown, and the path lands in
 //!   `denied_paths` so a privilege restriction reads differently
 //!   from an absent kernel feature.
@@ -78,7 +83,7 @@
 use super::btf::MAX_KERNEL_BTF_BYTES;
 use super::reader::{
     EVIDENCE_ABSENT, EVIDENCE_DENIED, EVIDENCE_OK, EvidenceReader, bytes_to_text, cpuid,
-    exists_f_ok, file_state, read_evidence, read_first_cpu,
+    exists_f_ok, file_state, read_evidence, read_first_cpu, sev_status,
 };
 use crate::model::exposure::{UNVERIFIED_CELL, is_platform_independent, may_be_unverified};
 
@@ -130,7 +135,7 @@ pub struct KernelInfo {
 /// Guest-technology verdict.
 ///
 /// `tech` is one of `ordinary`, `snp`, `tdx`,
-/// `sev-classic`, `unknown`. `signals` names every evidence
+/// `sev-classic`, `sev-es`, `unknown`. `signals` names every evidence
 /// source behind the verdict (`info:`-prefixed entries are
 /// environment context, not verdict sources). `asserted` is true
 /// when a fixture-only user assertion contributed.
@@ -151,14 +156,14 @@ impl GuestInfo {
     /// True only for a guest identified, without a conflict, as one whose
     /// memory is encrypted.
     pub fn memory_encrypted(&self) -> bool {
-        self.conflict.is_empty() && matches!(self.tech.as_str(), "snp" | "tdx" | "sev-classic")
+        self.conflict.is_empty()
+            && matches!(self.tech.as_str(), "snp" | "tdx" | "sev-classic" | "sev-es")
     }
 }
 
 /// Admitted platform cell for a guest verdict, if any.
 ///
-/// `ordinary`, `snp`, and `tdx` map to their exact cells;
-/// anything else (`sev-classic`, `unknown`) and any
+/// Each type maps to its exact cell; `unknown` and any
 /// contradicted verdict map to nothing: exposure coverage
 /// names an exact cell or refuses, never a guessed one.
 pub fn platform_cell_for_guest(guest: &GuestInfo) -> Option<&'static str> {
@@ -169,6 +174,8 @@ pub fn platform_cell_for_guest(guest: &GuestInfo) -> Option<&'static str> {
         "ordinary" => Some("ordinary-linux"),
         "snp" => Some("sev-snp"),
         "tdx" => Some("tdx-standalone"),
+        "sev-classic" => Some("sev"),
+        "sev-es" => Some("sev-es"),
         _ => None,
     }
 }
@@ -446,9 +453,11 @@ fn detect_hyperv(
                 signals.push("hyperv:ordinary-hyperv-guest".to_string());
             }
             // E8: sev-classic has no isolation mapping.
-            "sev-classic" => {
-                conflict =
-                    "sev-classic guest technology has no Hyper-V isolation mapping".to_string();
+            "sev-classic" | "sev-es" => {
+                conflict = format!(
+                    "{} guest technology has no Hyper-V isolation mapping",
+                    guest.tech
+                );
             }
             // E9: unknown tech proves presence only, plus the
             // isolation the hypervisor states.
@@ -579,6 +588,24 @@ pub fn platform_cell_for_environment(
     None
 }
 
+/// Signal of a guest that shows nothing and may still have SEV.
+const SEV_NOT_EXCLUDED: &str = "ordinary:sev-not-excluded";
+
+/// Signal of a lone `sev` flag where root could not read `sev_status`.
+const SEV_STATUS_UNREADABLE: &str = "sev-status:unreadable";
+
+/// The type of guest that the kernel's `sev_status` names, by the bits of the
+/// CPU register behind it.
+fn sev_type(status: u64) -> &'static str {
+    match status {
+        s if s & 8 != 0 => "vtom",
+        s if s & 1 == 0 => "none",
+        s if s & 4 != 0 => "snp",
+        s if s & 2 != 0 => "sev-es",
+        _ => "sev-classic",
+    }
+}
+
 /// Signal of a guest whose kernel shows `sev` and nothing else.
 const SEV_FLAG_ALONE: &str = "cc-flags:without-node:sev";
 
@@ -587,6 +614,11 @@ fn has_sev_flag_alone(guest: &GuestInfo) -> bool {
     guest.tech == "unknown"
         && guest.conflict.is_empty()
         && guest.signals.iter().any(|s| s == SEV_FLAG_ALONE)
+}
+
+/// The same, and nobody with the right has asked the kernel yet.
+fn root_can_read_status(guest: &GuestInfo) -> bool {
+    has_sev_flag_alone(guest) && !guest.signals.iter().any(|s| s == SEV_STATUS_UNREADABLE)
 }
 
 /// The unreadable guest device path behind an unknown verdict.
@@ -635,6 +667,9 @@ pub fn platform_cell_for_capability(
 /// How to identify the platform, or `""` when privilege is not
 /// what hides it.
 pub fn unknown_cell_remedy(guest: &GuestInfo, hyperv: &HypervInfo) -> String {
+    if root_can_read_status(guest) && hyperv.conflict.is_empty() {
+        return "rerun with sudo: only root can read which type of AMD guest this is".to_string();
+    }
     denied_guest_node(guest, hyperv).map_or_else(String::new, |node| {
         format!("rerun with sudo: this user cannot read {node}, so the guest type is unverified")
     })
@@ -712,11 +747,12 @@ const SEV_FLAG_WORDS: &str = "the kernel shows cpu flag sev and no guest node";
 /// [`unknown_guest_hint`], or what the kernel shows when root cannot help.
 pub fn unknown_guest_fix(guest: &GuestInfo, hyperv: &HypervInfo) -> String {
     if has_sev_flag_alone(guest)
+        && !root_can_read_status(guest)
         && !guest_source_unread(guest)
         && hyperv.conflict.is_empty()
         && !hyperv.isolation_stated
     {
-        format!("{SEV_FLAG_WORDS}, so this is no identified SEV-SNP or TDX guest")
+        format!("{SEV_FLAG_WORDS}, so the type of this guest is not known")
     } else {
         unknown_guest_hint(&guest_conflict_detail(guest), hyperv)
     }
@@ -1482,6 +1518,9 @@ fn detect_guest(reader: &EvidenceReader, scan: &CpuScan, sev: i32) -> GuestInfo 
             // No contradiction: SEV and SEV-ES guests have no node. No
             // proof either: a host can offer SEV for nested guests.
             signals.push(SEV_FLAG_ALONE.to_string());
+            if reader.euid == 0 {
+                signals.push(SEV_STATUS_UNREADABLE.to_string());
+            }
             if !device_sig.is_empty() {
                 signals.push(device_sig.to_string());
             }
@@ -1497,11 +1536,50 @@ fn detect_guest(reader: &EvidenceReader, scan: &CpuScan, sev: i32) -> GuestInfo 
             signals.push("ordinary:absent-nodes-inference".to_string());
             // The kernel hides the flag when the host hides a register.
             if has_hypervisor && !scan.intel {
-                signals.push("ordinary:sev-not-excluded".to_string());
+                signals.push(SEV_NOT_EXCLUDED.to_string());
             }
         }
     } else if !device_sig.is_empty() {
         signals.push(device_sig.to_string());
+    }
+    // Without a hypervisor there is no guest. Finding the value takes a while,
+    // so not under Intel, which has none, unless something else says AMD.
+    let amd_shown = has_sev || has_snp || vmpl_present || device_present;
+    if has_hypervisor
+        && (!scan.intel || amd_shown)
+        && let Some(status) = sev_status(reader)
+    {
+        let says = sev_type(status);
+        signals.push(format!("sev-status:{says}"));
+        signals.retain(|s| s != SEV_NOT_EXCLUDED && s != SEV_STATUS_UNREADABLE);
+        // A flag alone can come from the host; these come from the kernel.
+        let snp_shown = tech == "snp" || vmpl_present || device_present;
+        let tdx_shown = has_tdx || tdx != EVIDENCE_ABSENT;
+        let isolated = scan.isolation.is_some_and(|stated| stated.isolated);
+        match says {
+            "vtom" => tech = "unknown".to_string(),
+            "none" if snp_shown || sev == EVIDENCE_OK => {
+                conflict = "the kernel shows AMD SEV and its sev_status says none".to_string();
+                tech = "unknown".to_string();
+            }
+            "none" if tdx_shown || isolated => {}
+            "none" => {
+                conflict = String::new();
+                tech = "ordinary".to_string();
+            }
+            _ if tdx_shown => {
+                conflict = format!("sev_status says {says} beside evidence of TDX");
+                tech = "unknown".to_string();
+            }
+            _ if snp_shown && says != "snp" => {
+                conflict = format!("the kernel shows SEV-SNP and its sev_status says {says}");
+                tech = "unknown".to_string();
+            }
+            _ => {
+                conflict = String::new();
+                tech = says.to_string();
+            }
+        }
     }
     let mut used_assertion = false;
     if !asserted.is_empty() {
@@ -1753,7 +1831,14 @@ mod tests {
             platform_cell_for_guest(&guest("tdx", "")),
             Some("tdx-standalone")
         );
-        assert_eq!(platform_cell_for_guest(&guest("sev-classic", "")), None);
+        assert_eq!(
+            platform_cell_for_guest(&guest("sev-classic", "")),
+            Some("sev")
+        );
+        assert_eq!(
+            platform_cell_for_guest(&guest("sev-es", "")),
+            Some("sev-es")
+        );
         assert_eq!(platform_cell_for_guest(&guest("unknown", "")), None);
         assert_eq!(
             platform_cell_for_guest(&guest("ordinary", "snp-vs-tdx")),
@@ -2787,15 +2872,75 @@ mod tests {
                 );
             }
         }
-        // Root would not identify it either.
+        // Root could not read it either.
         assert_eq!(unknown_cell_remedy(&env.guest, &env.hyperv), "");
         assert!(!unknown_guest_fix(&env.guest, &env.hyperv).contains("sudo"));
+        let mut user = r.clone();
+        user.euid = 1000;
+        let user = detect_environment(&user);
+        for hint in [unknown_cell_remedy, unknown_guest_fix] {
+            assert!(hint(&user.guest, &user.hyperv).contains("sudo"));
+        }
         // It can where this user could not read the device.
         let mut unread = env.guest.clone();
         unread.signals.push("sev-device:denied".to_string());
         assert!(unknown_guest_fix(&unread, &env.hyperv).contains("sudo"));
         let reason = unknown_cell_reason("dma-paths", &env.guest, &env.hyperv);
         assert!(reason.contains("cpu flag sev"), "{reason}");
+    }
+
+    #[test]
+    fn the_kernels_own_word_settles_an_amd_guest() {
+        let of = |root: String, status: Option<u64>| {
+            let mut reader = open_evidence_reader(&root).expect("fixture opens");
+            reader.sev_status = status;
+            detect_environment(&reader)
+        };
+        const SEV: u64 = 1;
+        const ES: u64 = 2;
+        const SNP: u64 = 4;
+        const VTOM: u64 = 8;
+        // Nothing shown, and flags alone.
+        for root in ["cc-amd-noflags", "cc-sev-nonode", "cc-flags-nonode"] {
+            for (status, tech, cell) in [
+                (SEV, "sev-classic", "sev"),
+                (SEV | ES, "sev-es", "sev-es"),
+                (SEV | ES | SNP, "snp", "sev-snp"),
+                (SEV | ES | SNP | 1 << 20, "snp", "sev-snp"),
+                (0, "ordinary", "ordinary-linux"),
+            ] {
+                let env = of(gate(root), Some(status));
+                assert_eq!(
+                    (&*env.guest.tech, &*env.guest.conflict),
+                    (tech, ""),
+                    "{root}"
+                );
+                assert!(!has_signal(&env.guest.signals, "ordinary:sev-not-excluded"));
+                let got = platform_cell_for_environment(&env.guest, &env.hyperv);
+                assert_eq!(got, Some(cell), "{root}");
+            }
+        }
+        // An SNP guest without the module that makes its node.
+        let no_node = fx("snp-device-no-node");
+        let guest = of(no_node.clone(), Some(SEV | ES | SNP)).guest;
+        assert_eq!((&*guest.tech, &*guest.conflict), ("snp", ""));
+        // With vTOM the marks belong to a paravisor.
+        for root in ["cc-amd-noflags", "cc-sev-nonode"] {
+            assert_eq!(of(gate(root), Some(VTOM)).guest.tech, "unknown");
+        }
+        let contradicts = |root: String, status: u64| {
+            let guest = of(root.clone(), Some(status)).guest;
+            assert_eq!(guest.tech, "unknown", "{root}");
+            assert!(guest.conflict.contains("sev_status says"), "{root}");
+        };
+        contradicts(gate("cc-snp-vmpl"), 0);
+        contradicts(no_node, SEV | ES);
+        contradicts(gate("cc-snp-vmpl"), SEV);
+        contradicts(gate("cc-snp-vmpl"), SEV | ES);
+        contradicts(gate("cc-snp-vmpl-tdx"), SEV | ES | SNP);
+        // An Intel CPU and a host have none, whatever was read.
+        assert_eq!(of(fx("ordinary-7.0"), Some(SEV)).guest.tech, "ordinary");
+        assert_eq!(of(gate("cc-flags-host"), Some(SEV)).guest.tech, "ordinary");
     }
 
     #[test]

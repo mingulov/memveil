@@ -141,13 +141,44 @@ return id=0 offset=0 pages=3 rc=0 start_ns=400 end_ns=410
 share id=4 pages=5 rc=0 start_ns=500 end_ns=510
 return id=4 offset=0 pages=5 rc=0 start_ns=900 end_ns=920
 walk start_ns=990 end_ns=999 mapped=1004 shared=2058 ram_mapped=990 ram_shared=9
-image pages=5 shared=0
+image pages=5 shared=5
+"""
+TDX_LEDGER = """\
+share id=0 pages=8 rc=0 start_ns=10 end_ns=20
+share id=6 pages=512 rc=0 start_ns=30 end_ns=40
+pool pages=1024 large=512
+walk start_ns=50 end_ns=60 mapped=1000 shared=1544 ram_mapped=990 ram_shared=9
+walk start_ns=70 end_ns=80 mapped=1004 shared=1544 ram_mapped=990 ram_shared=9
 """
 
 
 def _fact(name, /, **values):
     return {"id": name, "status": "known", "reason": "", "values": {
         key.replace("_", "-"): str(value) for key, value in values.items()}}
+
+
+# 1087 pages outside the pool and the DMA pools.
+KINDS_LEDGER = ("pool pages=1024 large=512\n"
+                "kinds slab=1 table=1 free=1024\n" + "page pages=1\n" * 5
+                + "walk start_ns=90 end_ns=95 mapped=1002 shared=2116 "
+                "ram_mapped=1002 ram_shared=2116\n")
+
+
+def _kinds(**change):
+    pages = {"free": 1024, "process": 3, "file-cache": 2, "slab": 1,
+             "page-table": 1, "unmarked": 56}
+    pages.update({k.replace("_", "-"): v for k, v in change.items()})
+    return json.dumps({"facts": [
+        {"id": "other-kind", "status": "known", "reason": "marked-by-the-kernel",
+         "values": {"kind": kind, "pages": str(n)}}
+        for kind, n in pages.items() if n is not None]})
+
+
+def _tdx(**total):
+    """The screen that fits TDX_LEDGER, or one with another total."""
+    known = _fact("shared-at-end", shared_pages=1544)
+    return json.dumps({"facts": [
+        _fact("guest", platform="Intel TDX", tested="no"), {**known, **total}]})
 
 
 def _caller(**changes):
@@ -384,6 +415,18 @@ def run(tmp_path):
         "witnessed.json.exit": "0\n",
         "witnessed.json": json.dumps({"facts": _shared()}),
         "ledger.txt": LEDGER,
+        "kcore.txt": "mapped=1002 shared=2058\n",
+        "kinds.json": _kinds(),
+        "kinds.json.exit": "0\n",
+        "kinds-ledger.txt": KINDS_LEDGER,
+        "kinds-session.json": "{}",
+        "tdx-ledger.txt": TDX_LEDGER,
+        "tdx-kcore.txt": "mapped=1002 shared=1544 kernel=1544\n",
+        "tdx.json": _tdx(),
+        "tdx.json.exit": "0\n",
+        "tdx-miscount.json": _tdx(status="unknown", values={},
+                                  reason="kernel-count-differs"),
+        "tdx-miscount.json.exit": "0\n",
         "nslabs.txt": "2048\n",
         "before.txt": SHARED_SCREEN,
         "before.txt.exit": "0\n",
@@ -999,6 +1042,74 @@ def test_a_module_that_did_not_do_its_part_fails(run, old, new):
     assert old in LEDGER
     (run / "ledger.txt").write_text(LEDGER.replace(old, new))
     assert "sharing module" in nc.check(run)[0].channel
+
+
+@pytest.mark.parametrize("name,line", [
+    ("kcore.txt", "mapped=1002 shared=2057"),
+    ("kcore.txt", "mapped=1020 shared=2058"),
+    ("kcore.txt", "kcore_walk: a table is not in /proc/kcore"),
+    ("tdx-kcore.txt", "mapped=1002 shared=1544 kernel=1545"),
+    ("tdx-kcore.txt", "mapped=1002 shared=1544 kernel=changed"),
+    ("tdx-kcore.txt", "mapped=1002 shared=1544")])
+def test_the_script_without_memveil_must_count_the_same(run, name, line):
+    (run / name).write_text(line + "\n")
+    assert _one(run).channel == "kcore_walk.py"
+
+
+@pytest.mark.parametrize("kind,pages", [
+    ("process", 2), ("process", None), ("file-cache", 3), ("slab", 0),
+    ("page-table", 2), ("free", 400), ("free", None), ("unmarked", 60)])
+def test_a_wrong_kind_fails(run, kind, pages):
+    (run / "kinds.json").write_text(_kinds(**{kind: pages}))
+    assert {f.channel for f in nc.check(run)} - {
+        "shared, other, all kinds"} <= {"shared, other, " + kind}
+    assert nc.check(run)
+
+
+def test_a_block_that_was_used_again_is_no_failure(run):
+    (run / "kinds.json").write_text(_kinds(free=1000, process=3, unmarked=80))
+    assert nc.check(run) == []
+    (run / "kinds.json").write_text(json.dumps({"facts": [
+        {"id": "other-kind", "status": "unknown", "values": {},
+         "reason": "page-kinds-not-read"}]}))
+    assert len(nc.check(run)) == 6
+
+
+def test_the_second_way_to_the_page_tables_is_a_failure(run):
+    (run / "kinds-session.json").write_text(
+        '{"interpretation": "direct-map-census: read through /proc/kcore"}')
+    assert _one(run).channel == "shared, page tables read by"
+
+
+@pytest.mark.parametrize("old,new", [
+    ("kinds slab=1", "kinds slab=0"), ("walk start_ns=90", "gone start_ns=90"),
+    ("page pages=1\npage", "page")])
+def test_the_module_must_share_each_kind(run, old, new):
+    assert old in KINDS_LEDGER
+    (run / "kinds-ledger.txt").write_text(KINDS_LEDGER.replace(old, new, 1))
+    assert _one(run).channel == "sharing module, kinds"
+
+
+def test_as_tdx_the_total_needs_the_count_of_the_kernel(run):
+    (run / "tdx-miscount.json").write_text(_tdx())
+    assert _one(run).channel == "shared, tdx-miscount"
+    (run / "tdx-miscount.json.exit").write_text("3\n")
+    assert nc.check(run)
+
+
+@pytest.mark.parametrize("total", [
+    {"values": {"shared-pages": "1545"}}, {"status": "unknown"}])
+def test_as_tdx_a_wrong_total_fails(run, total):
+    (run / "tdx.json").write_text(_tdx(**total))
+    assert _one(run).channel == "shared, tdx"
+
+
+@pytest.mark.parametrize("old,new", [
+    ("walk start_ns=70", "gone start_ns=70"), ("id=6 pages=512", "id=6 pages=9"),
+    ("pool pages=1024", "pool pages=1023")])
+def test_as_tdx_the_module_must_do_its_part(run, old, new):
+    (run / "tdx-ledger.txt").write_text(TDX_LEDGER.replace(old, new))
+    assert _one(run).channel.startswith("sharing module as TDX")
 
 
 def test_another_shared_screen_fails(run):

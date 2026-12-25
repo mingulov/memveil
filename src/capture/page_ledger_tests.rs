@@ -602,14 +602,14 @@ fn recorded_driver_sequence_agrees() {
 
 #[test]
 fn stored_sweeps_compare_only_when_exact() {
-    let record = |slots_4k, enc_marked, at| TraversalRecord {
+    let record = |slots_4k, marked, at| TraversalRecord {
         outcome: TraversalOutcome {
             counts: ClassCounts {
                 slots_4k,
                 leaves_2m: 2,
                 leaves_1g: 1,
                 unmapped: 10,
-                enc_marked,
+                marked,
             },
             visited_slots: 300_000,
             range_slots: 300_000,
@@ -618,7 +618,7 @@ fn stored_sweeps_compare_only_when_exact() {
             complete: true,
             start_ns: at,
             end_ns: at + 10,
-            places: Default::default(),
+            ..TraversalOutcome::default()
         },
         platform_cell: String::new(),
         evidence_id: String::new(),
@@ -648,9 +648,9 @@ fn stored_sweeps_compare_only_when_exact() {
     };
     edit(&mut stored, |o| o.visited_slots -= 1);
     assert_eq!(why(&stored), Some("sweeps-differ-in-extent"));
-    edit(&mut stored, |o| o.counts.enc_marked = 0);
+    edit(&mut stored, |o| o.counts.marked = 0);
     assert_eq!(why(&stored), Some("no-encrypted-pages-seen"));
-    edit(&mut stored, |o| o.counts.enc_marked = u64::MAX);
+    edit(&mut stored, |o| o.counts.marked = u64::MAX);
     assert_eq!(why(&stored), Some("sweep-incomplete"));
     edit(&mut stored, |o| o.complete = false);
     assert_eq!(why(&stored), Some("sweep-incomplete"));
@@ -754,6 +754,37 @@ fn the_span_is_the_one_of_the_last_sweep() {
         noted.sweep(&plan, &mut || false);
         assert_eq!(noted.span, Some((from, to)));
     }
+}
+
+/// The trait answers for a backend that does not, so nothing else notices a
+/// question that stops here.
+#[test]
+fn every_question_goes_through_to_the_backend() {
+    struct Speaks;
+    impl TraversalBackend for Speaks {
+        fn sweep(&mut self, _: &SweepPlan, _: &mut dyn FnMut() -> bool) -> TraversalOutcome {
+            TraversalOutcome::default()
+        }
+        fn drain_evidence(&mut self) -> Vec<String> {
+            vec!["said".into()]
+        }
+        fn shared_runs(&mut self) -> Option<SharedRuns> {
+            Some(SharedRuns::default())
+        }
+        fn page_marks(&mut self, first: u64, out: &mut [u64]) -> bool {
+            out.fill(first);
+            true
+        }
+        fn core_addresses(&mut self, _: &[(u64, u64)]) -> Option<WalkAddresses> {
+            Some(WalkAddresses::default())
+        }
+    }
+    let mut noted = SpanNoted::new(Speaks);
+    let mut marks = [0; 2];
+    assert_eq!(noted.drain_evidence(), ["said"]);
+    assert!(noted.shared_runs().is_some());
+    assert!(noted.page_marks(7, &mut marks) && marks == [7; 2]);
+    assert!(noted.core_addresses(&[]).is_some());
 }
 
 #[test]

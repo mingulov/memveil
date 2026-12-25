@@ -1917,7 +1917,7 @@ mod tests {
                 leaves_2m: 2,
                 leaves_1g: 0,
                 unmapped: 5,
-                enc_marked: 0,
+                marked: 0,
             },
             visited_slots: 1039,
             range_slots: 1039,
@@ -1926,7 +1926,7 @@ mod tests {
             complete: true,
             start_ns: 100,
             end_ns: 3_000_100,
-            places: Default::default(),
+            ..TraversalOutcome::default()
         };
         let coverage = crate::capture::direct_map::build_traversal_coverage(
             &outcome,

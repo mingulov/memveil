@@ -66,8 +66,8 @@ Exit 0 means the descriptive report rendered. On a partial capture,
 
 ## How much memory is shared with the host?
 
-On an AMD SEV-SNP guest, record the page tables and read the first row. This
-source needs root:
+On an AMD SEV, SEV-ES, SEV-SNP or Intel TDX guest, record the page tables and read
+the first row. This source needs root:
 
 ```sh
 sudo "$MV" record --capability census --duration 3 --output "$work/census"
@@ -80,11 +80,14 @@ shared-with-host: observed [guest-page-tables.end-of-recording] 257.7 MiB of 3.8
   DMA pools: 1.5 MiB
   kernel image: 20 KiB
   other: 168 KiB, owner not identified
+  other, kernel: 168 KiB, in use by it or given back a moment ago
 ```
 
-The total is the memory mapped in the kernel's direct map without the
-encryption mark, counted by the sweep that closes the recording, plus the
-decrypted section of the kernel image. JSON carries the exact `shared-bytes`
+The total is the memory mapped in the kernel's direct map that the mark in the
+page tables says the host can read, counted by the sweep that closes the recording,
+plus the decrypted section of the kernel image. On AMD the mark means private and
+shared pages lack it; on Intel TDX it means shared, and the number is shown only when
+the kernel counts the same. JSON carries the exact `shared-bytes`
 and `mapped-bytes`. The sweep takes some time, so memory shared or taken back
 while it runs can be missed or counted. The row does not say whether sharing is
 a fault, or whether the host read it.
@@ -98,15 +101,16 @@ The lines below the total say where that memory is:
   the kernel reports their size in debugfs. When debugfs is not mounted or
   kernel lockdown hides it, the line says `not measured` and these pages are in
   `other`.
-- `kernel image`: the used part of the image's decrypted section, counted
-  from its size: the distance between its symbols. These pages are shared in the
-  kernel image mapping and look private in the direct map, so they add to the
-  sweep's count. When the symbols are missing or hidden, the line says
+- `kernel image`: the shared pages of the image's decrypted section, counted by a
+  second short sweep over the mapping of the kernel image. They look private in the
+  direct map, so they add to the first count. When the symbols are missing or hidden, the line says
   `not counted` and the total does not hold them.
-- `other`: what is left. The evidence does not say who shared it.
+- `other`: what is left. The evidence does not say who shared it, but the kernel's
+  marks say [what the pages are](shared.md#what-the-other-pages-are).
 
 JSON carries them as `bounce-pool-bytes`, `dma-pool-bytes`,
-`kernel-image-bytes` and `other-bytes`. A part that was not measured is absent,
+`kernel-image-bytes` and `other-bytes`, and the kinds of the last one as
+`other-free-bytes`, `other-process-bytes` and so on. A part that was not measured is absent,
 never zero.
 
 When a part cannot be trusted, a `no split` line, `no_split` in JSON, gives the
@@ -134,7 +138,9 @@ these reasons and no number:
 |---|---|
 | `capture-or-metadata-unverified` | The capture is not finished or its integrity data does not verify. |
 | `no-memory-encryption` | The kernel reports no memory encryption. The next check says what the host can read: all memory of an ordinary VM. |
-| `platform-not-supported` | The recording did not identify an SEV-SNP guest. TDX, Hyper-V and unidentified guests are not supported here yet. |
+| `platform-not-supported` | The guest runs on Hyper-V, or the recording did not identify an AMD SEV or Intel TDX guest. |
+| `no-kernel-count` | Intel TDX: the kernel has no count of shared pages to compare with (it exists since Linux 6.10), or its symbols are hidden. |
+| `kernel-count-differs` | Intel TDX: the kernel counts another number of shared pages than the page tables show. |
 | `encryption-not-known` | The kernel reports no memory encryption, but on this CPU a guest with plain SEV or SEV-ES can look the same, and the page tables were not read. Record with `sudo` and `census`, on a kernel that lists its page-table symbols. A killed recording does not name the CPU; record again. |
 | `census-not-recorded` | The recording did not select `census`. |
 | `sweep-incomplete` | The closing sweep is missing, has gaps, or its counts do not add up. An earlier sweep is never used instead. |
@@ -150,14 +156,15 @@ the limits of the sweep. The next check in the row tells these cases apart:
 
 - The physical memory of the guest spans more than 16 TiB including holes, or
   30 seconds were not enough to read its page tables.
-- The kernel does not list the page-table symbols.
-- The kernel hides its memory map or symbol addresses. The recorder needs root
-  with `CAP_SYS_ADMIN` and `CAP_SYSLOG`, and `kernel.kptr_restrict` must not
-  be 2.
+- The kernel does not list the page-table symbols, or hides them
+  (`kernel.kptr_restrict` is 2), and `/proc/kcore` cannot be read either. On Intel
+  TDX the symbols are needed.
+- The kernel hides its memory map. The recorder needs root with `CAP_SYS_ADMIN` and
+  `CAP_SYSLOG`.
 
 ## What was given back?
 
-A recording with `object-lifetimes` on an AMD SEV-SNP guest adds four rows about
+A recording with `object-lifetimes` on such a guest adds four rows about
 the calls that share memory with the host and take it back. Record `census` too,
 so that the calls can be compared with the page tables:
 

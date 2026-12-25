@@ -946,6 +946,8 @@
         "platform_cell": {
           "enum": [
             "ordinary-linux",
+            "sev",
+            "sev-es",
             "sev-snp",
             "tdx-standalone",
             "hyper-v",

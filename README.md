@@ -80,7 +80,7 @@ never as zero.
 
 ## Where it works
 
-Tested on AMD SEV-SNP on AWS. Intel TDX and Hyper-V confidential VMs are not supported for shared totals yet.
+Tested on AMD SEV-SNP on AWS. AMD SEV, SEV-ES and Intel TDX are counted too, but nobody has tested them on a real guest. Hyper-V and Azure confidential VMs get no shared total.
 
 - **Tested there, with 0.6.0:** Ubuntu 22.04, 24.04 and 26.04, Red Hat Enterprise Linux 9,
   AlmaLinux 9 and 10, and Amazon Linux 2023. The total was the same as an

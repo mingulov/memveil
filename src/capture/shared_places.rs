@@ -6,6 +6,7 @@
 //! inside it; only addresses of kernel variables go in, only page counts
 //! come out. Each part that could not be measured is absent, never zero.
 
+use super::page_kinds::KIND_CLASSES;
 use crate::bpf::offsets::resolve_pool_offsets_from_btf;
 use crate::platform::reader::{EvidenceReader, read_evidence};
 
@@ -26,7 +27,7 @@ pub const POOL_SHARED_CLASS: &str = "shared-pool-slots";
 pub const POOL_CLASS: &str = "pool-slots";
 /// Sample class: pages of the DMA pools, all of them shared.
 pub const DMA_POOL_CLASS: &str = "dma-pool-slots";
-/// Sample class: used pages of the kernel image's decrypted section.
+/// Sample class: shared pages of the kernel image's decrypted section.
 pub const IMAGE_CLASS: &str = "image-shared-slots";
 
 /// No split: the kernel uses more than one bounce pool.
@@ -57,8 +58,10 @@ pub struct SharedPlaces {
     pub pool: Result<PoolPages, &'static str>,
     /// Pages of the DMA pools, when they were read.
     pub dma_pool_slots: Option<u64>,
-    /// Pages of the kernel image's decrypted section, when known.
+    /// Shared pages of the kernel image's decrypted section, when they were read.
     pub image_slots: Option<u64>,
+    /// Kinds of the shared pages outside the bounce pool, when they were read.
+    pub kinds: Option<[u64; KIND_CLASSES.len()]>,
 }
 
 impl Default for SharedPlaces {
@@ -68,6 +71,7 @@ impl Default for SharedPlaces {
             pool: Err(POOL_RANGE_NOT_FOUND),
             dma_pool_slots: None,
             image_slots: None,
+            kinds: None,
         }
     }
 }
@@ -76,6 +80,10 @@ impl SharedPlaces {
     /// The measured parts as sample classes.
     pub fn classes(&self) -> Vec<(String, u64)> {
         let pool = self.pool.ok();
+        let kinds = KIND_CLASSES.iter().zip(self.kinds.unwrap_or_default());
+        // A kind that is missing beside the others has no page.
+        let kinds = kinds.filter(|(_, slots)| *slots > 0);
+        let kinds = kinds.map(|(name, slots)| (name.to_string(), slots));
         [
             (POOL_SHARED_CLASS, pool.map(|pool| pool.shared)),
             (POOL_CLASS, pool.map(|pool| pool.slots)),
@@ -84,6 +92,7 @@ impl SharedPlaces {
         ]
         .into_iter()
         .filter_map(|(name, slots)| Some((name.to_string(), slots?)))
+        .chain(kinds)
         .collect()
     }
 }
@@ -115,27 +124,27 @@ impl std::fmt::Debug for PoolAddresses {
 pub(super) struct FixedPlaces {
     /// Where the pool is described, or why that is not known.
     pub pool: Result<PoolAddresses, &'static str>,
-    /// Used pages of the kernel image's decrypted section.
-    pub image_slots: Option<u64>,
+    /// Pages of the kernel image's decrypted section, counted from the start
+    /// of the image's mapping: first and end.
+    pub image: Option<(u64, u64)>,
 }
 
 /// Find the pool's variables and the image section.
 pub(super) fn fixed_places(reader: &EvidenceReader, symbols: &PlaceSymbols) -> FixedPlaces {
-    let [pool, start, unused, end] = symbols.found;
+    let [pool, start, end] = symbols.found;
     FixedPlaces {
         pool: match pool {
             None | Some(0) => Err(NO_POOL_SYMBOL),
             Some(at) => pool_addresses(reader, at).ok_or(NO_POOL_LAYOUT),
         },
-        image_slots: image_slots(start, unused, end),
+        image: image_section(start, end),
     }
 }
 
 /// Symbols of the default pool and of the image section.
-const PLACE_SYMBOLS: [&str; 4] = [
+const PLACE_SYMBOLS: [&str; 3] = [
     "io_tlb_default_mem",
     "__start_bss_decrypted",
-    "__start_bss_decrypted_unused",
     "__end_bss_decrypted",
 ];
 
@@ -201,16 +210,13 @@ fn pool_addresses(reader: &EvidenceReader, at: u64) -> Option<PoolAddresses> {
     })
 }
 
-/// Pages from the start of the section to its unused part, which the kernel
-/// gives back at boot, or to its end when it has no such part.
-fn image_slots(start: Option<u64>, unused: Option<u64>, end: Option<u64>) -> Option<u64> {
-    let (start, end) = (start?, end?);
-    let stop = unused.unwrap_or(end);
-    if start == 0 || stop < start || stop > end {
-        return None;
-    }
-    let bytes = stop - start;
-    bytes.is_multiple_of(PAGE).then_some(bytes / PAGE)
+/// The section in pages of the image's mapping. The kernel makes the part that
+/// it does not use private again at boot; the walk sees which.
+fn image_section(start: Option<u64>, end: Option<u64>) -> Option<(u64, u64)> {
+    let from = |at: u64| at.checked_sub(memveil_ebpf_common::MV_DM_IMAGE_BASE);
+    let (start, end) = (from(start?)?, from(end?)?);
+    let whole = start.is_multiple_of(PAGE) && end.is_multiple_of(PAGE);
+    (whole && start < end).then_some((start / PAGE, end / PAGE))
 }
 
 /// Pages of the three DMA pools together; `None` unless all were read.

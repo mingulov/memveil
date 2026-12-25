@@ -54,7 +54,7 @@ pub const LIFETIMES_PHASE: &str = "observed";
 
 /// Refusal code: this kernel lacks a hook or a field.
 pub const LIFETIMES_NOT_AVAILABLE: &str = "lifetimes-not-available";
-/// Refusal code: no identified SEV-SNP or TDX guest.
+/// Refusal code: no identified AMD SEV or TDX guest.
 pub const LIFETIMES_RUNTIME_TECHNOLOGY_NOT_BOUND: &str = "lifetimes_runtime_technology_not_bound";
 /// Refusal code: the signs of Hyper-V contradict each other.
 pub const LIFETIMES_PEER_TOPOLOGY_NOT_BOUND: &str = "lifetimes_peer_topology_not_bound";

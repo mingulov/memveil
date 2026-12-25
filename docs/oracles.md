@@ -14,6 +14,9 @@ A passing check proves only what its row says. All of them run in CI, except
 | Records that could not be stored are declared as lost | the kernel's count of all of them | `tools/vm-numbers` |
 | A recording stopped in the middle of traffic is whole; a killed one gives only what was saved | the same | `tools/vm-numbers` |
 | Memory shared with the host, who shared it and what was given back | the ledger of a module that shares its own pages | `tools/vm-numbers`, `tools/vm-sweep --witness` |
+| What the other shared pages are | pages of a process, of a file, of a slab, a page table and a free block that the test shares itself | `tools/vm-numbers` |
+| The same total by the rule of Intel TDX, and no total when the kernel counts another number | the same module and its count | `tools/vm-numbers` |
+| The page tables are read right | a [Python script](shared.md#check-the-total-yourself) that reads them through `/proc/kcore` | `tools/vm-numbers` |
 | `record` refuses where it cannot work, and says why; `doctor` says the same | a guest that takes these things away | `tools/vm-numbers` |
 | No BPF program, map or link stays after a recording that was stopped, killed or ran out of disk space | the kernel's list of them | `tools/vm-numbers` |
 | Every probe loads, on kernels from Linux 5.14 to 7.4 | the kernel's verifier | `tools/vm-probe-load` |
@@ -28,8 +31,8 @@ A passing check proves only what its row says. All of them run in CI, except
 ## What no check shows
 
 - A real confidential guest: no CI machine is one. The number check makes an
-  ordinary guest look like one, which tests how pages are counted and not how a
-  processor marks them. What was tested on real guests is in
+  ordinary guest look like one of AMD and like one of Intel, which tests how pages
+  are counted and not how a processor marks them. What was tested on real guests is in
   [support](support.md#what-06x-was-tested-on).
 - What a recording costs the workload. See [performance](performance.md).
 - That a recording survives a power cut. A recording has a SHA-256 seal, so one

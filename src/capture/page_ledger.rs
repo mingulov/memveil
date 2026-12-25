@@ -4,8 +4,11 @@
 //! Page numbers live here only. No type in this file prints them, and what
 //! [`PageLedger::finish`] returns holds counts and times.
 
-use super::direct_map::{DirectMapStored, SweepPlan, TraversalBackend, TraversalOutcome};
+use super::direct_map::{
+    DirectMapStored, SweepPlan, TraversalBackend, TraversalOutcome, WalkAddresses,
+};
 use super::lifetime_resolver::{LT_DIR_SHARE, LifetimeObservation};
+use super::page_kinds::SharedRuns;
 use super::sharer::Sharers;
 use crate::model::sharing::{COMPARED, COMPLETE, MAX_SHARED_RANGES, SharedRange, Sharing};
 use std::cmp::Reverse;
@@ -48,24 +51,16 @@ pub(crate) struct Sweeps {
     pub gained: i64,
 }
 
-/// Mapped pages without the encryption mark.
+/// Mapped pages that the host can read.
 fn shared_pages(sweep: &TraversalOutcome) -> Result<u64, &'static str> {
     const WHY: &str = "sweep-incomplete";
     if !sweep.complete || !sweep.gaps.is_empty() {
         return Err(WHY);
     }
-    let counts = &sweep.counts;
-    if counts.enc_marked == 0 {
+    if !sweep.has_mark() {
         return Err("no-encrypted-pages-seen");
     }
-    let mapped = counts
-        .leaves_2m
-        .checked_mul(512)
-        .zip(counts.leaves_1g.checked_mul(262_144))
-        .and_then(|(a, b)| a.checked_add(b))
-        .and_then(|huge| huge.checked_add(counts.slots_4k))
-        .ok_or(WHY)?;
-    mapped.checked_sub(counts.enc_marked).ok_or(WHY)
+    sweep.shared_pages().ok_or(WHY)
 }
 
 impl Sweeps {
@@ -111,8 +106,23 @@ impl<B> SpanNoted<B> {
 
 impl<B: TraversalBackend> TraversalBackend for SpanNoted<B> {
     fn sweep(&mut self, plan: &SweepPlan, stopped: &mut dyn FnMut() -> bool) -> TraversalOutcome {
-        self.span = Some((plan.start_slot, plan.end_slot));
+        // Not the short one over the kernel image.
+        if plan.at.image == 0 {
+            self.span = Some((plan.start_slot, plan.end_slot));
+        }
         self.inner.sweep(plan, stopped)
+    }
+
+    fn shared_runs(&mut self) -> Option<SharedRuns> {
+        self.inner.shared_runs()
+    }
+
+    fn page_marks(&mut self, first: u64, out: &mut [u64]) -> bool {
+        self.inner.page_marks(first, out)
+    }
+
+    fn core_addresses(&mut self, ram: &[(u64, u64)]) -> Option<WalkAddresses> {
+        self.inner.core_addresses(ram)
     }
 
     fn drain_evidence(&mut self) -> Vec<String> {

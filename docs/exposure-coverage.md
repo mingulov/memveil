@@ -10,7 +10,7 @@ recorded and what stays unknown.
 To ask what your host can read now, run [`memveil shared`](shared.md). You need
 this page when you choose single sources with `record --capability`.
 
-Tested on AMD SEV-SNP on AWS. Intel TDX and Hyper-V confidential VMs are not supported for shared totals yet.
+Tested on AMD SEV-SNP on AWS. AMD SEV, SEV-ES and Intel TDX are counted too, but nobody has tested them on a real guest. Hyper-V and Azure confidential VMs get no shared total.
 [Support](support.md#what-06x-was-tested-on) lists the kernels.
 
 ## The sources
@@ -159,24 +159,41 @@ included. Limits:
   (`coverage-mismatch`, `memory-changed`). Such a
   sweep has no counts.
 
+The probe reads the tables. When the kernel does not
+take the probe, or does not list the symbols it needs,
+the same walk reads `/proc/kcore`, and session evidence
+says `read through /proc/kcore`.
+
 A complete sweep that saw the encryption mark also
 records, when it can measure them,
 `shared-pool-slots` and `pool-slots` (the default
 bounce pool, its shared and all pages),
 `dma-pool-slots` (the size of the DMA pools in
 debugfs, the same before and after the sweep) and
-`image-shared-slots` (the used part of the kernel
-image's decrypted section, which the sweep itself
-does not see). The probe finds the pool through
+`image-shared-slots` (the shared pages of the kernel
+image's decrypted section, from a second short sweep
+over the mapping of the image). The probe finds the pool through
 kernel BTF, checks its range against its slot count
 at the start and end of every call, and cuts large
 entries at the pool's ends. With more than one pool
 in the kernel's list, or a range that does not hold,
 there are no pool counts, and session evidence holds a
 `no split` or `bounce pool not found` line with the
-reason. Without any page with the mark, as on TDX and
-on ordinary guests, none of the four is recorded: no
-mark does not mean shared there. On bare metal they
+reason. The other shared pages are counted by the marks
+in `/proc/kpageflags`, read twice with a second sweep in
+between: `shared-free-slots`, `shared-process-slots`,
+`shared-cache-slots`, `shared-slab-slots`,
+`shared-table-slots`, `shared-reserved-slots`,
+`shared-unmarked-slots`, `shared-changed-slots` and
+`shared-unread-slots`. Only those with pages are there; the
+pages of the DMA pools have no mark. Without any page with
+the encryption mark, as on ordinary guests, none of these is
+recorded: no mark does not mean shared there. On Intel TDX the mark means shared:
+its count is `direct-shared-marked-slots` in place of
+`direct-enc-marked-slots`, and `kernel-shared-slots` is
+the kernel's own count when it was the same before and
+after the sweep. A count that changed during the sweep
+is a `sharing-changed` gap. On bare metal they
 are not recorded with the mark either: a host with
 memory encryption has it and shares nothing with a
 host, and session evidence says `no shared memory by

@@ -12,7 +12,7 @@
 /// The support sentence as a literal, for `concat!` help texts.
 macro_rules! support_line {
     () => {
-        "Tested on AMD SEV-SNP on AWS. Intel TDX and Hyper-V confidential VMs are not supported for shared totals yet."
+        "Tested on AMD SEV-SNP on AWS. AMD SEV, SEV-ES and Intel TDX are counted too, but nobody has tested them on a real guest. Hyper-V and Azure confidential VMs get no shared total."
     };
 }
 
