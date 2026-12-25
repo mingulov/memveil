@@ -1266,9 +1266,10 @@ mod tests {
                 why: None,
                 text: "x".into(),
             };
-            let mut out = Screen::default();
-            out.checks = verdicts.iter().map(check).collect();
-            out
+            Screen {
+                checks: verdicts.iter().map(check).collect(),
+                ..Screen::default()
+            }
         };
         let cut = Some("the recording did not finish cleanly");
         assert_eq!(end(&screen(&[]), Ok(()), None), EXIT_OK);
