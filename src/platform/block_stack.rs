@@ -25,6 +25,7 @@ const MOUNTS_CAP: usize = 4 << 20;
 const UEVENT_CAP: usize = 4096;
 const MAX_BTRFS_ENTRIES: usize = 256;
 const MAX_JOURNALS: usize = 4096;
+const MAX_DISKS: usize = 4096;
 
 /// What the stack below one consumer shows.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -287,18 +288,65 @@ fn protection(reader: &EvidenceReader, tables: &dyn TableSource, name: &str) -> 
     }
 }
 
-/// What the blocks of the disk with this number (`MAJ:MIN`) pass. A loop device
-/// hands them to its file as they are.
-pub(crate) fn below_disk(
-    reader: &EvidenceReader,
-    tables: &dyn TableSource,
-    number: &str,
-) -> Protection {
-    match device_name(reader, number) {
-        Ok(name) if is_loop(name.as_bytes()) => Protection::Plain,
-        Ok(name) => protection(reader, tables, &name),
-        Err(why) => why,
+/// One disk: the kernel's own count of it, which no later disk gets, and what
+/// its blocks pass.
+type Disk = (String, Protection);
+
+/// The disks of one moment, by their numbers (`MAJ:MIN`).
+#[derive(Debug, Default)]
+pub(crate) struct Disks(BTreeMap<String, Disk>);
+
+impl Disks {
+    pub(crate) fn now(reader: &EvidenceReader, tables: &dyn TableSource) -> Self {
+        let names = list_preflight_dir(reader, "/sys/block", MAX_DISKS).unwrap_or_default();
+        let doubtful = doubtful_disks(reader, tables);
+        let disk = |name: &String| {
+            let path = format!("/sys/block/{name}/uevent");
+            let raw = read_evidence(reader, &path, UEVENT_CAP).ok()?;
+            let raw = bytes_to_text(&raw);
+            let get = |key| raw.lines().find_map(|line| line.strip_prefix(key));
+            let number = format!("{}:{}", get("MAJOR=")?, get("MINOR=")?);
+            let below = if is_loop(name.as_bytes()) {
+                unknown("loop-file")
+            } else {
+                protection(reader, tables, name)
+            };
+            // A plain disk stays one, whatever else is written there.
+            let below = match (&below, &doubtful) {
+                (Protection::Crypt, None) => unknown("mounts-unread"),
+                (Protection::Crypt, Some(all)) if all.contains(name) => unknown("second_device"),
+                _ => below,
+            };
+            Some((number, (get("DISKSEQ=")?.to_string(), below)))
+        };
+        Self(names.iter().filter_map(disk).collect())
     }
+
+    /// What the blocks of this disk passed at both moments. The number of a
+    /// disk that is gone can be given to another one.
+    pub(crate) fn kept(&self, later: &Self, number: &str) -> Protection {
+        match (self.0.get(number), later.0.get(number)) {
+            (Some(before), Some(after)) if before == after => after.1.clone(),
+            _ => unknown("not-the-same-disk"),
+        }
+    }
+}
+
+/// Disks with a mount that can write to another disk too. `None` when the
+/// mounts could not be read.
+fn doubtful_disks(reader: &EvidenceReader, tables: &dyn TableSource) -> Option<Vec<String>> {
+    let stack = read_block_stack(reader, tables);
+    let doubtful = |consumer: &&Consumer| match consumer.protection {
+        Protection::Unknown(_) => true,
+        _ => consumer.role != "swap" && !names_its_disks(&consumer.fstype),
+    };
+    let disk = |consumer: &Consumer| match resolve_child(reader, &consumer.device) {
+        // `/sys/block/sda` or `/sys/block/sda/sda3`.
+        ChildNode::Node { path, .. } => path.split('/').nth(3).map(str::to_string),
+        _ => None,
+    };
+    let all = stack.consumers.iter().filter(doubtful).filter_map(disk);
+    (stack.tables_unread == 0).then(|| all.collect())
 }
 
 /// Compressed memory, unless a device stands behind it.

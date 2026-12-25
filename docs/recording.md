@@ -208,18 +208,24 @@ sudo memveil record --output ./waits --duration 10m --capability writeback-delay
 `memveil report ./waits` then has one line for each kind of disk: how many writes there were, half of them after
 at most so many seconds, 9 of 10 after at most so many, and the longest.
 
-- **It is about files that the kernel wrote out by itself or for `sync`.** What a program
-  writes out itself, with `fsync`, `O_SYNC` or `O_DIRECT`, is not counted. So databases are
-  missing, and their data can be on the disk at once.
+- **It is about the kernel's writeback threads and `sync`.** Other ways to the disk are not
+  counted, and data can be there at once:
+  - what a program writes out itself, with `fsync`, `msync`, `sync_file_range`, `O_SYNC` or
+    `O_DIRECT`. So databases are missing;
+  - what a file system writes out early: ext4 when a file replaces another by a rename or was
+    cut to zero, and data that goes through its journal;
+  - pages that the kernel writes out because memory is short.
 - A write is one file going to the disk once. A large file, or one that is written all the
-  time, can count several times, and each time its wait begins again. A filesystem's own
-  tables can count as a file.
-- The time is that of the oldest data in the write. It is rounded up, by at most an eighth and
-  one tick of the kernel.
-- `encrypted by dm-crypt` and `not encrypted` are said of the disk as it is at the end of the
-  recording. What has no disk of its own there, such as btrfs, NFS and FUSE, or a disk that is
-  gone, is `not known`. A loop device counts as not encrypted, and the file behind it counts
-  again on its own disk.
+  time, can count several times. A filesystem's own tables can count as a file.
+- The time is since the kernel's own mark of the first change of the file. The kernel sets this
+  mark again when it puts a file back in its queue, so **data can have waited longer than the
+  report says**. The report rounds up: by at most an eighth, one tick of the kernel, and the
+  last digit that it shows.
+- `encrypted by dm-crypt` and `not encrypted` are said only of a disk that was there at the
+  start and at the end, with the same layers below it. These are `not known`: a disk that came
+  or went during the recording, a loop device, btrfs, NFS and FUSE, and an encrypted disk with
+  a mount that uses or can use a second disk. A mount that came and went during the recording is
+  not seen.
 - The recording has the sums of each kind of disk. No name of a file, a device or a program is
   in it. There is room for 256 devices; writes to further ones are in `not known`, and the
   recording is then not complete.

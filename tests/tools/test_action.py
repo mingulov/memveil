@@ -94,7 +94,8 @@ def test_a_download_that_fails_a_check_is_not_started(tmp_path, wrong):
 @pytest.mark.parametrize('wrong', [
     {'VERSION': ''}, {'VERSION': '0.7.0/../x'}, {'VERSION': 'latest'},
     {'VERSION': '0.6.1'}, {'VERSION': '0.7.0\nx'}, {'COMMAND': ''},
-    {'OUTPUT': ''}, {'OUTPUT': '/'}, {'OUTPUT': '-x'}, {'OUTPUT': 'a\nb=c'},
+    {'OUTPUT': ''}, {'OUTPUT': '/'}, {'OUTPUT': '//'},
+    {'OUTPUT': '-x'}, {'OUTPUT': 'a\nb=c'},
     {'LIMITS': '--strict -- rm'}, {'LIMITS': '--from x'},
     {'LIMITS': '--output=x'},
 ])

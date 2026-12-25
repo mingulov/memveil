@@ -3,7 +3,7 @@
 //!
 //! `mv_writeback` runs at `writeback:writeback_single_inode` and counts each
 //! write of a file with at least one page, in classes of the time since the
-//! first write that it has. One row for each backing device, whose name is a
+//! kernel's mark of its first change. One row for each backing device, whose name is a
 //! disk's number. No record leaves the kernel, and nothing of the file is read.
 #![no_std]
 #![no_main]
@@ -38,7 +38,6 @@ type Name = [u64; MV_WB_NAME_BYTES / 8];
 /// The writes to one backing device.
 #[repr(C)]
 struct Row {
-    pages: u64,
     /// The longest wait, in ticks.
     longest: u64,
     classes: [u64; MV_WB_CLASSES],
@@ -46,7 +45,7 @@ struct Row {
 
 const _: () = assert!(core::mem::size_of::<Row>() == MV_WB_ROW_BYTES);
 
-/// Where the name, the first write and the pages are in the record.
+/// Where the name, the mark of the first change and the written part are in the record.
 #[map(name = "mv_wb_offsets")]
 static MV_WB_AT: Array<[u64; MV_WB_OFFSETS]> = Array::with_max_entries(1, 0);
 
@@ -67,12 +66,9 @@ const TRIES: usize = 16;
 
 /// Count one write; false when others changed the row all the time.
 #[inline(always)]
-fn count(row: *mut Row, waited: u64, pages: u64) -> bool {
-    let class = core::hint::black_box(mv_wb_class(waited));
-    if class >= MV_WB_CLASSES {
-        return false;
-    }
-    // Safety: `row` is a value of a map, and `class` is below its length.
+fn count(row: *mut Row, waited: u64) -> bool {
+    let class = mv_wb_class(waited) as u64;
+    // Safety: `row` is a value of a map, and `at` is checked against its length.
     unsafe {
         let longest = &raw mut (*row).longest;
         let mut kept = false;
@@ -86,8 +82,14 @@ fn count(row: *mut Row, waited: u64, pages: u64) -> bool {
         if !kept {
             return false;
         }
-        count_fetch_add(&raw mut (*row).pages, pages);
-        count_fetch_add((&raw mut (*row).classes as *mut u64).add(class), 1);
+        // Checked here in bytes, as it is used: older verifiers forget a limit
+        // from before the loop and the shift.
+        let at = core::hint::black_box(class * 8);
+        if at > (MV_WB_CLASSES as u64 - 1) * 8 {
+            return false;
+        }
+        let classes = &raw mut (*row).classes as *mut u8;
+        count_fetch_add(classes.add(at as usize) as *mut u64, 1);
     }
     true
 }
@@ -111,14 +113,10 @@ fn row_of(name: &Name) -> Option<*mut Row> {
 #[inline(always)]
 fn counted(ctx: &TracePointContext) -> Option<()> {
     let at = MV_WB_AT.get(0)?;
-    let pages = bound_ctx_off(at[2] as u32, MV_FIXED_MAX - 8)?;
-    let pages = unsafe { ctx.read_at::<u64>(pages) }.ok()?;
-    if pages == 0 {
+    // Not a size: some kernels count a large folio as one page.
+    let wrote = bound_ctx_off(at[2] as u32, MV_FIXED_MAX - 8)?;
+    if unsafe { ctx.read_at::<u64>(wrote) }.ok()? == 0 {
         return Some(());
-    }
-    // The kernel took more out of its budget than it had put in.
-    if pages > i64::MAX as u64 {
-        return None;
     }
     let since = bound_ctx_off(at[1] as u32, MV_FIXED_MAX - 8)?;
     let since = unsafe { ctx.read_at::<u64>(since) }.ok()?;
@@ -133,7 +131,7 @@ fn counted(ctx: &TracePointContext) -> Option<()> {
     if got <= 0 {
         return None;
     }
-    count(row_of(&name)?, waited, pages).then_some(())
+    count(row_of(&name)?, waited).then_some(())
 }
 
 #[tracepoint(name = "writeback_single_inode", category = "writeback")]

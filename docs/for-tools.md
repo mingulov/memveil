@@ -354,14 +354,14 @@ on Azure**; [what to expect there](support.md#azure).
 
 With the experimental source [`writeback-delay`](recording.md#how-long-files-wait-for-a-disk)
 `memveil report --format json` has a sample of it in `observations.samples`. Its `note` says
-which writes it is about: files that the kernel wrote out by itself or for `sync`, not what a
-program writes out itself with `fsync`, `O_SYNC` or `O_DIRECT`. So databases are missing.
+which writes it is about: those of the kernel's writeback threads and of `sync`, not what a
+program writes out itself, for example with `fsync`. So databases are missing.
 
 | Key in `counts` | Meaning |
 | --- | --- |
-| `encrypted_...`, `not_encrypted_...`, `not_known_...` | The kind of disk: encrypted by dm-crypt, not encrypted, no disk or not known |
-| `..._writes`, `..._pages` | Writes of files and their pages |
-| `..._half_at_most_ms`, `..._nine_tenths_at_most_ms`, `..._longest_at_most_ms` | Half of the writes, 9 of 10 and all came after at most so many milliseconds. Missing without a write, and when the length of a tick of the kernel is not known |
+| `encrypted_...`, `not_encrypted_...`, `not_known_...` | The kind of disk: encrypted by dm-crypt, not encrypted, no disk or [not known](recording.md#how-long-files-wait-for-a-disk) |
+| `..._writes` | Writes of files |
+| `..._half_at_most_ms`, `..._nine_tenths_at_most_ms`, `..._longest_at_most_ms` | Half of the writes, 9 of 10 and all came at most so many milliseconds after the kernel's mark of the first change. The data can have waited longer: the kernel sets the mark again at times. Missing without a write, and when the length of a tick of the kernel is not known |
 | `writes_past_table` | Writes in `not_known` because the table of 256 devices was full |
 | `writes_not_counted` | Writes that are in no other count. Missing when the kernel does not say how many: then each count is a lower bound |
 

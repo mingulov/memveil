@@ -2,7 +2,7 @@
 //! The scale of the waits, the kinds of disk, and the probe on a real kernel.
 
 use super::*;
-use crate::platform::dm_table::{Layer, tables};
+use crate::platform::dm_table::{Layer, TableSource, tables};
 use crate::platform::reader::open_evidence_reader;
 use crate::platform::test_support::TestDir;
 use crate::platform::trace_offsets::probe_writeback_offsets;
@@ -13,7 +13,6 @@ const WINDOW: (u64, u64) = (1_000, 9_000);
 fn waits(ticks: &[u64]) -> Waits {
     let mut out = Waits::default();
     for wait in ticks {
-        out.pages += 2;
         out.longest = out.longest.max(*wait);
         out.classes[mv_wb_class(*wait)] += 1;
     }
@@ -58,12 +57,11 @@ fn a_tick_has_the_length_that_the_kernel_states() {
 #[test]
 fn a_row_of_the_kernel_is_read_as_it_was_written() {
     let mut raw = [0u8; MV_WB_ROW_BYTES];
-    raw[0..8].copy_from_slice(&512u64.to_le_bytes());
-    raw[8..16].copy_from_slice(&750u64.to_le_bytes());
-    let at = 16 + 8 * mv_wb_class(750);
+    raw[0..8].copy_from_slice(&750u64.to_le_bytes());
+    let at = 8 + 8 * mv_wb_class(750);
     raw[at..at + 8].copy_from_slice(&1u64.to_le_bytes());
     let got = Waits::decode(&raw);
-    assert_eq!((got.pages, got.longest, got.writes()), (512, 750, 1));
+    assert_eq!((got.longest, got.writes()), (750, 1));
     assert_eq!(got.at_most(5), Some(750));
     assert_eq!(got.classes.len(), MV_WB_CLASSES);
 }
@@ -81,7 +79,8 @@ impl TableSource for Crypt {
     }
 }
 
-fn guest() -> TestDir {
+/// A guest with these disks, each with its number and the kernel's count of it.
+fn guest(disks: &[(&str, &str, u32)], mounts: &str) -> TestDir {
     let dir = TestDir::create("memveil-writeback").expect("mkdtemp");
     let put = |path: String, text: &str| {
         let path = dir.path().join(path);
@@ -92,18 +91,19 @@ fn guest() -> TestDir {
         "meta.txt".to_string(),
         "arch=x86_64\nrelease=7.0.0\neuid=0\n",
     );
-    for (number, name) in [
-        ("8:0", "sda"),
-        ("7:0", "loop0"),
-        ("1:0", "ram0"),
-        ("253:0", "dm-0"),
-        ("253:1", "dm-1"),
-        ("253:2", "dm-2"),
-    ] {
-        put(
-            format!("sys/dev/block/{number}/uevent"),
-            &format!("DEVNAME={name}\n"),
-        );
+    let root = "1 0 0:1 / / rw - rootfs rootfs rw\n";
+    put(
+        "proc/self/mountinfo".to_string(),
+        &format!("{root}{mounts}"),
+    );
+    for (name, number, seq) in disks {
+        let (major, minor) = number.split_once(':').expect("a number");
+        let mut event = format!("MAJOR={major}\nMINOR={minor}\nDEVNAME={name}\n");
+        if *seq > 0 {
+            event += &format!("DISKSEQ={seq}\n");
+        }
+        put(format!("sys/dev/block/{number}/uevent"), &event);
+        put(format!("sys/block/{name}/uevent"), &event);
         put(format!("sys/block/{name}/dev"), &format!("{number}\n"));
         std::fs::create_dir_all(dir.path().join(format!("sys/block/{name}/slaves")))
             .expect("slaves");
@@ -118,19 +118,35 @@ fn guest() -> TestDir {
     dir
 }
 
-#[test]
-fn a_name_is_the_disk_that_has_this_number_now() {
-    let dir = guest();
+const DISKS: [(&str, &str, u32); 7] = [
+    ("sda", "8:0", 1),
+    ("loop0", "7:0", 2),
+    ("ram0", "1:0", 3),
+    ("dm-0", "253:0", 4),
+    ("dm-1", "253:1", 5),
+    ("dm-2", "253:2", 6),
+    ("sdz", "65:144", 0),
+];
+
+fn disks(dir: &TestDir) -> Disks {
     let reader = open_evidence_reader(dir.as_str()).expect("opens");
-    let of = |name: &[u8]| kind_of(&reader, &Crypt, name);
+    Disks::now(&reader, &Crypt)
+}
+
+#[test]
+fn a_name_is_the_disk_that_has_this_number() {
+    let all = disks(&guest(&DISKS, ""));
+    let of = |name: &[u8]| kind_of(&all, &all, name);
     assert_eq!(of(b"8:0"), NOT_ENCRYPTED);
     assert_eq!(of(b"253:0"), ENCRYPTED);
     // It writes plain text.
     assert_eq!(of(b"253:1"), NOT_ENCRYPTED);
     // Its cipher could not be read.
     assert_eq!(of(b"253:2"), NOT_KNOWN);
-    // The file behind it has a row of its own.
-    assert_eq!(of(b"7:0"), NOT_ENCRYPTED);
+    // Its file can be on any disk, and has a row of its own there.
+    assert_eq!(of(b"7:0"), NOT_KNOWN);
+    // Nothing tells this disk from the next one with its number.
+    assert_eq!(of(b"65:144"), NOT_KNOWN);
     for other in [
         &b"1:0"[..],
         b"8:16",
@@ -149,6 +165,39 @@ fn a_name_is_the_disk_that_has_this_number_now() {
     }
 }
 
+#[test]
+fn a_disk_that_came_or_went_is_not_known() {
+    let was = disks(&guest(&DISKS, ""));
+    // Another disk got the number of `dm-0`; `sda` is the same.
+    let is = disks(&guest(&[("sda", "8:0", 1), ("dm-0", "253:0", 9)], ""));
+    let of = |a: &Disks, b: &Disks, name: &[u8]| kind_of(a, b, name);
+    assert_eq!(of(&was, &is, b"253:0"), NOT_KNOWN);
+    assert_eq!(of(&was, &is, b"8:0"), NOT_ENCRYPTED);
+    // Gone, or not there before.
+    assert_eq!(of(&was, &is, b"253:1"), NOT_KNOWN);
+    assert_eq!(of(&is, &was, b"253:1"), NOT_KNOWN);
+}
+
+#[test]
+fn a_file_system_that_can_write_elsewhere_is_not_called_encrypted() {
+    let mount =
+        |fs: &str, options: &str| format!("2 1 253:0 / /data rw - {fs} /dev/dm-0 {options}\n");
+    for (mounts, want) in [
+        (mount("xfs", "rw,noquota"), ENCRYPTED),
+        (mount("ext4", "rw"), ENCRYPTED),
+        (mount("xfs", "rw,rtdev=/dev/sda1,noquota"), NOT_KNOWN),
+        (mount("ext4", "rw,journal_path=/dev/sda1"), NOT_KNOWN),
+        // It does not name all its disks.
+        (mount("f2fs", "rw"), NOT_KNOWN),
+        ("no table\n".to_string(), NOT_KNOWN),
+    ] {
+        let all = disks(&guest(&DISKS, &mounts));
+        assert_eq!(kind_of(&all, &all, b"253:0"), want, "{mounts}");
+        // The host reads this one, whatever is on it.
+        assert_eq!(kind_of(&all, &all, b"8:0"), NOT_ENCRYPTED);
+    }
+}
+
 fn kinds(name: &[u8]) -> &'static str {
     match name {
         b"253:0" | b"253:1" => ENCRYPTED,
@@ -157,8 +206,8 @@ fn kinds(name: &[u8]) -> &'static str {
     }
 }
 
-fn shown(sample: &BaselineSample, kind: &str) -> [Option<u64>; 5] {
-    [WRITES, PAGES, HALF, NINE_TENTHS, LONGEST].map(|what| count(sample, kind, what))
+fn shown(sample: &BaselineSample, kind: &str) -> [Option<u64>; 4] {
+    [WRITES, HALF, NINE_TENTHS, LONGEST].map(|what| count(sample, kind, what))
 }
 
 #[test]
@@ -175,11 +224,11 @@ fn only_the_sums_of_each_kind_leave_the_probe() {
     };
     let got = sample(&table, kinds, Some(0), WINDOW);
     got.validate().expect("a sample");
-    assert_eq!(shown(&got, ENCRYPTED), [2, 4, 2, 4, 4].map(Some));
+    assert_eq!(shown(&got, ENCRYPTED), [2, 2, 4, 4].map(Some));
     // No write has no time, not one of zero.
-    let none = [Some(0), Some(0), None, None, None];
+    let none = [Some(0), None, None, None];
     assert_eq!(shown(&got, NOT_ENCRYPTED), none);
-    assert_eq!(shown(&got, NOT_KNOWN), [1, 2, 6, 6, 6].map(Some));
+    assert_eq!(shown(&got, NOT_KNOWN), [1, 6, 6, 6].map(Some));
     assert_eq!((got.visited, got.returned, got.bounded), (3, 2, false));
     assert_eq!((got.start_ns, got.end_ns), (1_000, 8_999));
     assert!(got.counts.iter().all(|(name, _)| names(name)), "{got:?}");
@@ -195,10 +244,7 @@ fn a_full_table_and_an_unknown_tick_are_said() {
         hz: None,
     };
     let got = sample(&table, kinds, Some(3), WINDOW);
-    assert_eq!(
-        shown(&got, NOT_ENCRYPTED),
-        [Some(1), Some(2), None, None, None]
-    );
+    assert_eq!(shown(&got, NOT_ENCRYPTED), [Some(1), None, None, None]);
     assert_eq!(count(&got, NOT_KNOWN, WRITES), Some(2));
     let of = |name: &str| got.counts.iter().find(|(key, _)| key == name).map(|c| c.1);
     assert_eq!((of(PAST_TABLE), of(NOT_COUNTED)), (Some(2), Some(3)));
@@ -282,13 +328,18 @@ fn live_writes_of_a_file_wait_until_sync() {
     let (after, hz) = own(&mut probe);
     let hz = hz.expect("the length of a tick");
     assert_eq!(after.writes() - before.writes(), 1, "{before:?} {after:?}");
-    assert_eq!(after.pages - before.pages, 512);
     let waited = at_most_ms(after.longest, hz);
     assert!((2000..8000).contains(&waited), "{waited} ms");
 
     let reader = open_evidence_reader("").expect("the guest");
-    let now = tables(&reader);
-    assert_eq!(kind_of(&reader, &*now, number.as_bytes()), NOT_ENCRYPTED);
+    let now = Disks::now(&reader, &*tables(&reader));
+    assert_eq!(kind_of(&now, &now, number.as_bytes()), NOT_KNOWN);
+    // Its number, and that of each real disk, is one that the kernel gives.
+    assert_eq!(
+        now.kept(&now, &number),
+        Protection::Unknown("loop-file".into())
+    );
     run(&["umount", disk]);
-    run(&["umount", memory]);
+    // The kernel gives the image back a moment later.
+    run(&["umount", "-l", memory]);
 }

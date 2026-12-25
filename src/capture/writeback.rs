@@ -13,10 +13,8 @@ use super::kernel::prog_info;
 use crate::bpf::{KernelNo, link};
 use crate::model::exposure::{BaselineSample, CAP_WRITEBACK_DELAY, CoverageSource};
 use crate::model::session::{Session, SessionExposure};
-use crate::platform::block_stack::{Protection, below_disk};
-use crate::platform::dm_table::TableSource;
+use crate::platform::block_stack::{Disks, Protection};
 use crate::platform::hooks;
-use crate::platform::reader::EvidenceReader;
 use crate::platform::runtime::object;
 
 /// The one sample of the source.
@@ -29,7 +27,6 @@ pub const KINDS: [&str; 3] = [ENCRYPTED, NOT_ENCRYPTED, NOT_KNOWN];
 /// Their ends. The times are there only when there was a write, and when it is
 /// known how long a tick of the kernel is.
 pub const WRITES: &str = "writes";
-pub const PAGES: &str = "pages";
 pub const HALF: &str = "half-at-most-ms";
 pub const NINE_TENTHS: &str = "nine-tenths-at-most-ms";
 pub const LONGEST: &str = "longest-at-most-ms";
@@ -39,13 +36,15 @@ pub const PAST_TABLE: &str = "writes-past-table";
 pub const NOT_COUNTED: &str = "writes-not-counted";
 
 /// What the numbers are about, for every place that shows them.
-pub const SCOPE: &str = "files that the kernel wrote out by itself or for sync; what a \
-    program writes out itself (fsync, O_SYNC, O_DIRECT) is not counted, so databases are missing";
+pub const SCOPE: &str = "writes by the kernel's writeback threads and by sync, with the time \
+    since the kernel's mark of the first change; it sets this mark again at times, so data can \
+    have waited longer. Not counted: what a program writes out itself (fsync, msync, O_SYNC, \
+    O_DIRECT), so databases are missing, and what a file system writes out early, as ext4 after \
+    a rename";
 
 /// Writes and waits of one backing device, in ticks.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Waits {
-    pub pages: u64,
     pub longest: u64,
     /// Writes of each class.
     pub classes: Vec<u64>,
@@ -54,7 +53,6 @@ pub struct Waits {
 impl Default for Waits {
     fn default() -> Self {
         Self {
-            pages: 0,
             longest: 0,
             classes: vec![0; MV_WB_CLASSES],
         }
@@ -71,14 +69,12 @@ impl Waits {
             .map(u64::from_le_bytes);
         let mut next = || words.next().unwrap_or(0);
         Self {
-            pages: next(),
             longest: next(),
             classes: words.collect(),
         }
     }
 
     fn add(&mut self, other: &Self) {
-        self.pages = self.pages.saturating_add(other.pages);
         self.longest = self.longest.max(other.longest);
         for (sum, more) in self.classes.iter_mut().zip(&other.classes) {
             *sum = sum.saturating_add(*more);
@@ -259,6 +255,8 @@ pub(crate) struct WritebackWatch {
     /// The kernel says how many writes it did not show the probe.
     pub(crate) counts_misses: bool,
     refused: Option<KernelNo>,
+    /// The disks from before the gate opened.
+    disks: Option<Disks>,
 }
 
 impl WritebackWatch {
@@ -278,6 +276,10 @@ impl WritebackWatch {
                 None
             }
         }
+    }
+
+    pub(crate) fn set_disks(&mut self, disks: Option<Disks>) {
+        self.disks = disks;
     }
 
     pub(crate) fn start(&mut self, offsets: [u64; MV_WB_OFFSETS]) -> Result<(), String> {
@@ -306,16 +308,17 @@ impl WritebackWatch {
         self.probe.is_some()
     }
 
-    /// The sums for the recording, with the disks as they are now.
+    /// The sums for the recording; `now` are the disks of this moment.
     pub(crate) fn section(
         &mut self,
-        disks: Option<(&EvidenceReader, &dyn TableSource)>,
+        now: Option<Disks>,
         cell: &str,
         window: (u64, u64),
     ) -> Option<(CoverageSource, BaselineSample)> {
         let table = self.with(|probe| probe.read())?;
         let missed = self.counts_misses.then_some(table.missed);
-        let kind = |name: &[u8]| disks.map_or(NOT_KNOWN, |(r, tables)| kind_of(r, tables, name));
+        let disks = self.disks.as_ref().zip(now.as_ref());
+        let kind = |name: &[u8]| disks.map_or(NOT_KNOWN, |(was, is)| kind_of(was, is, name));
         let sample = sample(&table, kind, missed, window);
         let complete = missed == Some(0);
         let mut quality = quality(complete);
@@ -346,7 +349,7 @@ pub(crate) fn names(key: &str) -> bool {
         let what = key
             .strip_prefix(kind)
             .and_then(|rest| rest.strip_prefix('-'));
-        what.is_some_and(|what| [WRITES, PAGES, HALF, NINE_TENTHS, LONGEST].contains(&what))
+        what.is_some_and(|what| [WRITES, HALF, NINE_TENTHS, LONGEST].contains(&what))
     };
     KINDS.into_iter().any(of_kind) || [PAST_TABLE, NOT_COUNTED].contains(&key)
 }
@@ -371,13 +374,13 @@ pub(crate) fn count(sample: &BaselineSample, kind: &str, what: &str) -> Option<u
     counts.find(|(key, _)| *key == name).map(|(_, n)| *n)
 }
 
-/// The kind of disk behind a name. One that is gone, or that is no disk's
-/// number, is not known.
-fn kind_of(reader: &EvidenceReader, tables: &dyn TableSource, name: &[u8]) -> &'static str {
+/// The kind of disk behind a name. One that came, went or changed, or that is
+/// no disk's number, is not known.
+fn kind_of(was: &Disks, is: &Disks, name: &[u8]) -> &'static str {
     let Ok(number) = std::str::from_utf8(name) else {
         return NOT_KNOWN;
     };
-    match below_disk(reader, tables, number) {
+    match was.kept(is, number) {
         Protection::Crypt => ENCRYPTED,
         Protection::Plain | Protection::NullCipher => NOT_ENCRYPTED,
         Protection::CryptUnread | Protection::Unknown(_) | Protection::Skipped => NOT_KNOWN,
@@ -407,7 +410,6 @@ fn sample(
     for (kind, sum) in &sums {
         let mut put = |what: &str, n| counts.push((format!("{kind}-{what}"), n));
         put(WRITES, sum.writes());
-        put(PAGES, sum.pages);
         let longest = (sum.writes() > 0).then_some(sum.longest);
         for (what, ticks) in [
             (HALF, sum.at_most(5)),

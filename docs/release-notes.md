@@ -43,9 +43,9 @@ Not released yet.
 - **How long written files wait in memory before they go to a disk**: the new experimental
   source [`writeback-delay`](recording.md#how-long-files-wait-for-a-disk) of `record`. The
   report says for disks with dm-crypt and without it how many writes there were, and after how
-  many seconds at most half of them, 9 of 10 and the longest came. It is about files that the
-  kernel wrote out by itself or for `sync`; what a program writes out itself, as databases
-  do with `fsync`, is not counted.
+  many seconds at most half of them, 9 of 10 and the longest came. It is about the kernel's
+  writeback threads and `sync`; what a program writes out itself, as databases do with
+  `fsync`, is not counted.
 - **`DISKS` is the state at the end, as the screen says.** `memveil shared -- COMMAND`
   showed the mounts from before the command: a script that mounted a plain disk ended with
   `no mounted disk is visible from here`. The disks are now read again at the end. When

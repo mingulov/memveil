@@ -514,7 +514,7 @@
               },
               "note": {
                 "type": "string",
-                "maxLength": 256,
+                "maxLength": 512,
                 "description": "In a sample of writeback-delay: which writes the counts are about."
               },
               "start_ns": {
@@ -725,9 +725,6 @@
                   "encrypted_writes": {
                     "$ref": "#/$defs/u64"
                   },
-                  "encrypted_pages": {
-                    "$ref": "#/$defs/u64"
-                  },
                   "encrypted_half_at_most_ms": {
                     "$ref": "#/$defs/u64"
                   },
@@ -740,9 +737,6 @@
                   "not_encrypted_writes": {
                     "$ref": "#/$defs/u64"
                   },
-                  "not_encrypted_pages": {
-                    "$ref": "#/$defs/u64"
-                  },
                   "not_encrypted_half_at_most_ms": {
                     "$ref": "#/$defs/u64"
                   },
@@ -753,9 +747,6 @@
                     "$ref": "#/$defs/u64"
                   },
                   "not_known_writes": {
-                    "$ref": "#/$defs/u64"
-                  },
-                  "not_known_pages": {
                     "$ref": "#/$defs/u64"
                   },
                   "not_known_half_at_most_ms": {

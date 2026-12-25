@@ -1842,9 +1842,9 @@ pub const MV_WB_NAME_BYTES: usize = 32;
 pub const MV_WB_DISKS: u32 = 256;
 /// Classes of the time that written data waited, in ticks of the kernel.
 pub const MV_WB_CLASSES: usize = 240;
-/// One row: pages, the longest wait, the writes of each class.
-pub const MV_WB_ROW_BYTES: usize = 8 * (2 + MV_WB_CLASSES);
-/// Offsets of the name, of the first write and of the pages.
+/// One row: the longest wait, the writes of each class.
+pub const MV_WB_ROW_BYTES: usize = 8 * (1 + MV_WB_CLASSES);
+/// Offsets of the name, of the mark of the first change and of the written part.
 pub const MV_WB_OFFSETS: usize = 3;
 
 /// The class of a wait: exact below 16 ticks, then 8 steps for each doubling.
