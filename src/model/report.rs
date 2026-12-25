@@ -489,13 +489,16 @@ pub fn apply_integrity(rep: &mut Report, verified: bool, bytes: u64, events: u64
     demote_integrity(rep, "Capture integrity unverified; ");
 }
 
+/// The integrity of a recording that was cut off.
+pub const CHECKPOINT_PREFIX: &str = "checkpoint_prefix";
+
 /// Keep open-window uncertainty alongside verified prefix arithmetic.
 pub fn apply_checkpoint(rep: &mut Report, bytes: u64, events: u64, suffix: u64) {
     demote_integrity(
         rep,
         "Checkpoint prefix only; measurement window remains open; ",
     );
-    rep.integrity_status = "checkpoint_prefix".to_string();
+    rep.integrity_status = CHECKPOINT_PREFIX.to_string();
     rep.verified_bytes = bytes;
     rep.verified_events = events;
     rep.unverified_bytes = suffix;

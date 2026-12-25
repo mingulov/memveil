@@ -165,7 +165,7 @@ pub(crate) fn cipher_was_read(sample: &BaselineSample) -> bool {
             .all(|key| count(sample, key).is_some())
 }
 
-type Sample<'a> = Result<(&'a CoverageSource, &'a BaselineSample), &'static str>;
+pub(super) type Sample<'a> = Result<(&'a CoverageSource, &'a BaselineSample), &'static str>;
 
 fn with_sample(row: &mut Row, sample: &BaselineSample) {
     row.time_ns = Some((sample.start_ns, sample.end_ns));
@@ -177,7 +177,7 @@ pub(crate) const READ_PAGES: &str = "read-pages";
 pub(crate) const NO_SWAP_AREA: &str = "no-swap-area";
 
 /// Pages that went to swap and came back, and whether an area was listed.
-fn swap(input: Sample<'_>) -> Row {
+pub(super) fn swap(input: Sample<'_>) -> Row {
     let mut r = Row::new("swap");
     let (source, b) = match input {
         Ok(pair) => pair,

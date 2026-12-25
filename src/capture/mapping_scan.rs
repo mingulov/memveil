@@ -485,6 +485,8 @@ pub fn scan(inputs: &MappingInputs) -> MappingScan {
     let mut refused: u64 = 0;
     let mut bounded = false;
     let mut residual = "none";
+    // What was refused or lost says more than what this kernel does not have.
+    let open = |why: &str| matches!(why, "none" | "no-safe-source");
     let mut entries: Vec<MappingEntry> = Vec::new();
 
     let mut iomem_clean = false;
@@ -524,7 +526,7 @@ pub fn scan(inputs: &MappingInputs) -> MappingScan {
             visited = visited.saturating_add(names.len() as u64);
         }
         SourceRead::Denied => {
-            if residual == "none" {
+            if open(residual) {
                 residual = "access-denied";
             }
         }
@@ -534,7 +536,7 @@ pub fn scan(inputs: &MappingInputs) -> MappingScan {
             }
         }
         SourceRead::Failed => {
-            if residual == "none" {
+            if open(residual) {
                 residual = "quarantined";
             }
         }
@@ -546,7 +548,7 @@ pub fn scan(inputs: &MappingInputs) -> MappingScan {
         SourceRead::Capped => {
             bounded = true;
             visited = visited.saturating_add(BUS_LIST_CAP as u64 + 1);
-            if residual == "none" {
+            if open(residual) {
                 residual = "quarantined";
             }
         }
@@ -569,28 +571,28 @@ pub fn scan(inputs: &MappingInputs) -> MappingScan {
             dax_known = pci_clean;
         }
         SourceRead::Denied => {
-            if residual == "none" {
+            if open(residual) {
                 residual = "access-denied";
             }
         }
         SourceRead::Failed => {
-            if residual == "none" {
+            if open(residual) {
                 residual = "quarantined";
             }
         }
         SourceRead::Capped => {
             bounded = true;
             visited = visited.saturating_add(BUS_LIST_CAP as u64 + 1);
-            if residual == "none" {
+            if open(residual) {
                 residual = "quarantined";
             }
         }
     }
     // An available row always carries measured zero loss.
-    if refused > 0 && residual == "none" {
+    if refused > 0 && open(residual) {
         residual = "quarantined";
     }
-    if bounded && residual == "none" {
+    if bounded && open(residual) {
         residual = "quarantined";
     }
     let status = if residual == "none" {

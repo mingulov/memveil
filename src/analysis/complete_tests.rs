@@ -5,7 +5,7 @@ use super::{lines, recorded};
 use crate::analysis::engine::Analyzer;
 use crate::model::callers::{BounceCaller, BounceCallers};
 use crate::model::event::Event;
-use crate::model::exposure::{BaselineSample, ChannelQuality, CoverageSource, DETAIL};
+use crate::model::exposure::{AGGREGATE, BaselineSample, ChannelQuality, CoverageSource, DETAIL};
 use crate::model::report::{Report, verdict_for_session};
 use crate::model::session::{EvidenceItem, RecordedSource, Session};
 use crate::model::sharing::Sharing;
@@ -124,8 +124,27 @@ fn healthy(sources: &[&str]) -> Session {
                 rows.push(row(name, "partial", "no-safe-source"));
                 rows.last_mut().expect("a row").quality[DETAIL].loss = Some(0);
                 // Each look comes a little late, so a second had none.
-                let gap = [("gap-swap-0-from", 7), ("gap-swap-0-to", 9)];
-                out.exposure.samples.push(sample(name, &gap));
+                let read = [
+                    ("swap-empty-ticks", 4),
+                    ("usable-facts", 12),
+                    ("gap-swap-0-from", 7),
+                    ("gap-swap-0-to", 9),
+                ];
+                let mut read = sample(name, &read);
+                read.sample_id = "context-resample-count".to_string();
+                read.quality[AGGREGATE].loss = Some(0);
+                rows.last_mut().expect("a row").quality[AGGREGATE].loss = Some(0);
+                let mut disks = sample(name, &[("block-plain", 3), ("block-tables-unread", 0)]);
+                disks.sample_id = "block-stack-count".to_string();
+                let mut network = sample(name, &[("network-devices", 1)]);
+                network.sample_id = "network-bytes".to_string();
+                out.exposure.samples.extend([read, disks, network]);
+            }
+            "mapping-inventory" => {
+                rows.push(row(name, "available", "none"));
+                out.exposure
+                    .samples
+                    .push(sample(name, &[("mmio-entries", 0)]));
             }
             "dma-paths" => {
                 rows.push(row(name, "partial", "channel-not-recorded"));
@@ -208,6 +227,16 @@ fn a_healthy_recording_of_each_source_is_complete() {
     for sources in EACH {
         assert_eq!(missing(&healthy(sources)), [""; 0], "{sources:?}");
     }
+}
+
+#[test]
+fn what_is_written_at_the_end_did_not_fail_to_fit_in_a_checkpoint() {
+    let mut session = healthy(&["object-lifetimes"]);
+    let list = note("exposure.objects_left_out", "written at the end");
+    session.evidence.push(list);
+    session.end_reason = "in_progress".to_string();
+    let why = ["the recording: it was cut off, and this is its last checkpoint"];
+    assert_eq!(missing(&session), why);
 }
 
 #[test]
@@ -314,7 +343,10 @@ fn copies_without_mappings_say_what_is_missing() {
 fn a_filter_that_matched_nothing_is_not_complete() {
     for source in ["attempt-trace", "bounce-callers"] {
         let why = after(source, |session| session.has_filter_device = true);
-        assert_eq!(why, "no device matched the filter, so nothing was counted");
+        assert_eq!(
+            why,
+            "no device matched the filter, so no attempt was counted"
+        );
     }
     let mut session = healthy(&["attempt-trace"]);
     (session.has_filter_device, session.filter_matched) = (true, true);
@@ -344,10 +376,17 @@ fn each_other_source_has_its_own_losses() {
     let totals = |text: &'static str| {
         move |session: &mut Session| session.evidence[0].interpretation = text.to_string()
     };
-    let context = |counts: &'static [(&'static str, u64)]| {
+    // The settings, the disks and the network devices, in this order.
+    let context = |at: usize, key: &'static str, n: u64| {
         move |session: &mut Session| {
-            let more = sample("exposure-context", counts);
-            session.exposure.samples.push(more);
+            let counts = &mut session.exposure.samples[at].counts;
+            counts.retain(|(name, _)| name != key);
+            counts.push((key.to_string(), n));
+        }
+    };
+    let without = |at: usize| {
+        move |session: &mut Session| {
+            session.exposure.samples.remove(at);
         }
     };
     type Change = Box<dyn Fn(&mut Session)>;
@@ -414,13 +453,71 @@ fn each_other_source_has_its_own_losses() {
         ),
         (
             "exposure-context",
-            Box::new(context(&[("gap-dump-1-from", 3), ("gap-dump-1-to", 6)])),
+            Box::new(|s: &mut Session| {
+                let gap = [("gap-dump-1-from", 3), ("gap-dump-1-to", 6)];
+                let gap = gap.map(|(key, n)| (key.to_string(), n));
+                s.exposure.samples[0].counts.extend(gap);
+            }),
             "for more than two seconds",
         ),
         (
             "exposure-context",
-            Box::new(context(&[("network-devices-not-compared", 1)])),
+            Box::new(context(0, "denied-facts", 1)),
+            "the kernel refused to show a setting",
+        ),
+        (
+            "exposure-context",
+            Box::new(context(0, "missing-swap-ticks", 1)),
+            "it is not known how much went to swap",
+        ),
+        (
+            "exposure-context",
+            Box::new(without(0)),
+            "the settings of the kernel were not read",
+        ),
+        (
+            "exposure-context",
+            Box::new(context(1, "block-tables-unread", 1)),
+            "a list of disks could not",
+        ),
+        (
+            "exposure-context",
+            Box::new(context(1, "block-not-listed", 1)),
+            "a list of disks could not",
+        ),
+        (
+            "exposure-context",
+            Box::new(context(1, "block-cipher-unread", 1)),
+            "the cipher of a disk",
+        ),
+        (
+            "exposure-context",
+            Box::new(context(1, "block-unknown", 1)),
+            "it is not known what is below",
+        ),
+        (
+            "exposure-context",
+            Box::new(without(1)),
+            "the disks were not read",
+        ),
+        (
+            "exposure-context",
+            Box::new(context(2, "network-devices-not-compared", 1)),
             "a network device came",
+        ),
+        (
+            "exposure-context",
+            Box::new(without(2)),
+            "the network devices were not read",
+        ),
+        (
+            "mapping-inventory",
+            Box::new(|s: &mut Session| {
+                let row = &mut s.exposure.sources[0];
+                (row.status, row.reason) = ("partial".into(), "no-safe-source".into());
+                s.exposure.samples[0].counts.clear();
+            }),
+            "the list of device memory",
         ),
         (
             "dma-paths",
@@ -469,6 +566,11 @@ fn each_other_source_has_its_own_losses() {
                 (sharing.complete, sharing.reason) = (false, "table-full".to_string());
             }),
             "more ranges or calls than",
+        ),
+        (
+            "object-lifetimes",
+            Box::new(says("exposure.objects_left_out", "too large")),
+            "the list of shared objects",
         ),
         (
             "bounce-callers",

@@ -14,8 +14,8 @@ use super::preflight::{
     resolve_branch, resolve_child, resolve_mapper, walk_node,
 };
 use super::reader::{
-    E_DENIED, EvidenceReader, bytes_to_text, list_preflight_dir, preflight_device_segment,
-    read_evidence,
+    E_ABSENT, E_DENIED, EvidenceReader, bytes_to_text, list_preflight_dir,
+    preflight_device_segment, read_evidence,
 };
 use std::collections::BTreeMap;
 
@@ -422,9 +422,11 @@ pub fn read_block_stack(reader: &EvidenceReader, tables: &dyn TableSource) -> Bl
             protection,
         });
     }
-    let swaps = read_evidence(reader, "/proc/swaps", SWAPS_CAP)
-        .ok()
-        .and_then(|raw| parse_swaps(&raw));
+    let swaps = match read_evidence(reader, "/proc/swaps", SWAPS_CAP) {
+        // A kernel without swap has no such list.
+        Err(why) if why.code == E_ABSENT => Some((Vec::new(), false)),
+        read => read.ok().and_then(|raw| parse_swaps(&raw)),
+    };
     let Some((swaps, truncated)) = swaps else {
         out.tables_unread += 1;
         return out;
@@ -1023,6 +1025,16 @@ mod tests {
         assert_eq!(stack.tables_unread, 1);
         g.denied = "denied=/proc/swaps\n".to_string();
         assert_eq!(g.read().tables_unread, 1);
+    }
+
+    #[test]
+    fn a_kernel_without_swap_has_an_empty_list() {
+        let g = Guest::new();
+        g.read();
+        std::fs::remove_file(g.dir.path().join("proc/swaps")).expect("removed");
+        let reader = open_evidence_reader(g.dir.as_str()).expect("opens");
+        let stack = read_block_stack(&reader, &g.tables);
+        assert_eq!((stack.consumers.len(), stack.tables_unread), (0, 0));
     }
 
     #[test]

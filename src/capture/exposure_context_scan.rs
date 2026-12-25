@@ -41,6 +41,10 @@ pub const SOURCE_ID: &str = "exposure-context";
 pub const NATIVE_OBSERVED: i64 = 0;
 /// Native result of a denied read.
 const NATIVE_DENIED: i64 = -13;
+/// Readings that the kernel refused; the count is there when there are some.
+pub const DENIED_FACTS: &str = "denied-facts";
+/// The sample with the counts of the settings.
+pub const SETTINGS: &str = "context-resample-count";
 /// Resample cadence in nanoseconds: one tick per second.
 pub const RESAMPLE_INTERVAL_NS: u64 = 1_000_000_000;
 /// Ticks per resample interval: ticks count whole elapsed
@@ -56,8 +60,9 @@ pub const MAX_CONTEXT_SAMPLES: usize = 4096;
 /// Fixed counters on the context resample count sample
 /// beside gap boundaries: four per-control fact counts,
 /// usable facts, gap intervals, gap ticks, plus up to
-/// four per-control missing-source counters, empty swap reads, and swap page counters.
-pub const CONTEXT_FIXED_COUNTERS: usize = 12 + swap_activity::MAX_SAMPLE_COUNTS;
+/// four per-control missing-source counters, empty swap reads, refused reads,
+/// and swap page counters.
+pub const CONTEXT_FIXED_COUNTERS: usize = 13 + swap_activity::MAX_SAMPLE_COUNTS;
 /// Most gap spans the resample may persist: every span
 /// needs its from/to boundary counters within the
 /// session replay bound, so the collector stops bounded
@@ -233,6 +238,8 @@ pub struct ContextScan {
     /// and so do observed singletons whose mode stays
     /// unknown.
     pub usable: u64,
+    /// Facts that say only that the kernel refused the read.
+    pub denied: u64,
     /// Explicit gap spans across the resample series.
     pub gap_intervals: u64,
     /// Resample ticks with no observation across those spans.
@@ -920,6 +927,7 @@ pub fn scan_ticks(records: &[TickRecord], outer_bounded: bool) -> Result<Context
     let mut bounded = outer_bounded;
     let mut facts = Vec::new();
     let mut usable: u64 = 0;
+    let mut denied: u64 = 0;
     let mut counts = (0u64, 0u64, 0u64, 0u64);
     let mut swap_empty_ticks = 0u64;
     let mut missing_counts = [0u64; 4];
@@ -947,6 +955,7 @@ pub fn scan_ticks(records: &[TickRecord], outer_bounded: bool) -> Result<Context
                 _ => counts.3 += 1,
             }
             usable += u64::from(is_usable(sample));
+            denied += u64::from(sample.native == NATIVE_DENIED);
             facts.push(sample_fact(sample, record.ts_ns));
         }
     }
@@ -980,6 +989,7 @@ pub fn scan_ticks(records: &[TickRecord], outer_bounded: bool) -> Result<Context
     let actual_fixed = 7
         + swap_activity.counters().count()
         + usize::from(swap_empty_ticks > 0)
+        + usize::from(denied > 0)
         + missing_counts.iter().filter(|count| **count > 0).count();
     let replay_gaps = (MAX_SAMPLE_COUNTS - actual_fixed) / 2;
     if gaps.len() > replay_gaps {
@@ -1006,6 +1016,7 @@ pub fn scan_ticks(records: &[TickRecord], outer_bounded: bool) -> Result<Context
         swap_activity,
         missing_counts,
         usable,
+        denied,
         gap_intervals,
         gap_ticks,
         gaps,
@@ -1080,6 +1091,9 @@ pub fn build_coverage(scan: &ContextScan, ctx: &CoverageCtx) -> (CoverageSource,
     if scan.swap_empty_ticks > 0 {
         counts.push(("swap-empty-ticks".to_string(), scan.swap_empty_ticks));
     }
+    if scan.denied > 0 {
+        counts.push((DENIED_FACTS.to_string(), scan.denied));
+    }
     for (index, control) in LIVE_CONTROLS.iter().enumerate() {
         if scan.missing_counts[index] > 0 {
             counts.push((
@@ -1100,7 +1114,7 @@ pub fn build_coverage(scan: &ContextScan, ctx: &CoverageCtx) -> (CoverageSource,
         }
     }
     let sample = BaselineSample {
-        sample_id: "context-resample-count".to_string(),
+        sample_id: SETTINGS.to_string(),
         source_id: SOURCE_ID.to_string(),
         start_ns: ctx.start_ns,
         end_ns: ctx.end_ns,
