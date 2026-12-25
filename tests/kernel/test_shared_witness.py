@@ -51,7 +51,9 @@ typedef u64 resource_size_t;
 #define PFN_UP(x) (((x) + PAGE_SIZE - 1) >> PAGE_SHIFT)
 #define PFN_DOWN(x) ((x) >> PAGE_SHIFT)
 #define PAGE_OFFSET 0xffff888000000000UL
-#define __va(x) ((void *)((unsigned long)(x) + PAGE_OFFSET))
+/* Page 77 is not in the direct map of the fake: it is a block. */
+static void *lent_page(void);
+#define __va(x) ((unsigned long)(x) == 77 * PAGE_SIZE ? lent_page() : (void *)((unsigned long)(x) + PAGE_OFFSET))
 #ifndef __START_KERNEL_map
 #define __START_KERNEL_map 0xffffffff80000000UL
 #endif
@@ -266,14 +268,14 @@ static int set_memory_uc(unsigned long a, int n) {
         assert(n == 1); ++pool_splits; pool_split[((a - PAGE_OFFSET) >> 12) / 512] = 1; return 0;
     }
     unsigned at; struct block *b = find(a, &at);
-    assert(!at && (unsigned)n == b->pages && !decs);
+    assert(!at && (n == 1 || (unsigned)n == b->pages) && !decs);
     if (fail_uc) return -ENOMEM;
     b->uc = 1; b->split = !stay_large; return 0;
 }
 static int set_memory_wb(unsigned long a, int n) {
     if (a >= PAGE_OFFSET) return 0;
     unsigned at; struct block *b = find(a, &at);
-    assert(!at && (unsigned)n == b->pages && b->uc); b->uc = 0; return 0;
+    assert(!at && (n == 1 || (unsigned)n == b->pages) && b->uc); b->uc = 0; return 0;
 }
 /* Pages of all blocks whose entry lacks the no-execute bit. */
 static int unmarked(void) {
@@ -286,6 +288,42 @@ static int exposed(void) {
     for (i = 0; i < nblocks; ++i) for (j = 0; j < blocks[i].pages; ++j) n += !!blocks[i].exposed[j];
     return n;
 }
+/* Whose pages are shared by "page" and "kinds": blocks like the others. */
+static struct { char *mem; int freed; } lent[3];
+static void *lend(int i, unsigned pages) {
+    lent[i].mem = alloc_pages_exact(pages * PAGE_SIZE, __GFP_ZERO | __GFP_NOWARN);
+    return lent[i].mem;
+}
+static void *lent_page(void) { return lend(0, 1); }
+static bool pfn_valid(unsigned long n) { return n == 77; }
+/* The first block is the shared one; it must go back before the others. */
+static int covers;
+static unsigned long __get_free_pages(int g, unsigned o) {
+    if (lent[0].mem) return ++covers == 3 ? 0 : 1000 + covers;
+    return (unsigned long)lend(0, 1U << o);
+}
+static void free_pages(unsigned long a, unsigned o) {
+    if (a == (unsigned long)lent[0].mem) ++lent[0].freed;
+    else { assert(lent[0].freed == 1); covers -= a ? a - 1000 <= 64 : 1; }
+}
+static void *kmalloc(size_t n, int g) { assert(n == PAGE_SIZE); return lend(1, 1); }
+static void kfree(const void *p) { assert(!p || p == lent[1].mem); if (p) ++lent[1].freed; }
+typedef int pgd_t, p4d_t, pud_t, pmd_t;
+static struct mm { unsigned long start_stack; } stack_mm = { 5 };
+static struct { struct mm *mm; } me = { &stack_mm }, *current = &me;
+static int no_table, some = 1;
+#define pgd_offset(m, a) (assert((a) == 5), &some)
+#define p4d_offset(p, a) (p)
+#define pud_offset(p, a) (p)
+#define pmd_offset(p, a) (p)
+#define pgd_none(x) (!(x))
+#define p4d_none(x) (!(x))
+#define pud_none(x) (!(x))
+#define pmd_none(x) (no_table)
+#define pud_leaf(x) 0
+#define pmd_leaf(x) 0
+#define pmd_page(x) (x)
+#define page_address(x) ((void)(x), lent[2].mem ? lent[2].mem : lend(2, 1))
 static int cmd(const char *s);
 static void show(void);
 '''
@@ -374,7 +412,7 @@ class SourceRules(unittest.TestCase):
         # Every use of the ledger macro was looked at, not only some.
         self.assertEqual(len(re.findall(r'\bwitness_log\b', self.code)) - 1,
                          sum(name == 'witness_log' for name, _ in print_calls(self.code)))
-        self.assertEqual(8, sum(name == 'witness_log' for name, _ in print_calls(self.code)))
+        self.assertEqual(10, sum(name == 'witness_log' for name, _ in print_calls(self.code)))
         self.assertNotRegex(self.code, r'\b(dump_stack|print_hex_dump|trace_printk)\b')
 
     def test_a_printed_pointer_is_noticed(self):
@@ -619,32 +657,67 @@ class Walks(Harness):
 
 
 class Pretends(Harness):
-    """pretend=1: the no-execute bit stands for the mark of encryption."""
+    """pretend: a bit of the page tables stands for the mark of encryption."""
 
     def test_never_on_a_guest_with_encryption(self):
         for mode, code in ((0, '0'), (1, '-EINVAL'), (2, '-EINVAL')):
-            self.run_ok(f'arm = true; pretend = true; cc_mode = {mode}; assert(witness_init() == {code});')
+            self.run_ok(f'arm = true; pretend = 1; cc_mode = {mode}; assert(witness_init() == {code});')
 
     def test_the_mark_follows_the_calls(self):
         for defines in ((), ('WITNESS_HAVE_CC_MKDEC',)):
-            self.run_ok('''arm = true; pretend = true; cc_mode = 0; assert(!witness_init());
+            self.run_ok('''arm = true; pretend = 1; cc_mode = 0; assert(!witness_init());
                 assert(!cmd("share 0 4")); assert(unmarked() == 4 && !blocks[0].uc);
                 assert(!cmd("return 0 1 2")); assert(unmarked() == 2 && exposed() == 2);
                 assert(!(blocks[0].pte[0].pte & _PAGE_NX) && (blocks[0].pte[1].pte & _PAGE_NX));
                 witness_exit(); assert(!unmarked() && !exposed());''', defines=defines)
 
+    def test_as_intel_tdx_the_mark_says_shared_and_is_counted(self):
+        for defines in ((), ('WITNESS_HAVE_CC_MKDEC',)):
+            out = self.run_ok('''arm = true; pretend = 2; cc_mode = 0; assert(!witness_init());
+                unsigned long base = PAGE_OFFSET >> 12, mark = 1UL << 53;
+                assert(!cmd("share 0 4")); assert(witness_nr_shared == 4);
+                assert((blocks[0].pte[3].pte & mark) && (blocks[0].pte[3].pte & _PAGE_NX));
+                assert(!cmd("return 0 1 2")); assert(witness_nr_shared == 2);
+                assert((blocks[0].pte[0].pte & mark) && !(blocks[0].pte[1].pte & mark));
+                assert(!cmd("miscount")); assert(witness_nr_shared == 3);
+                segs[0] = (struct seg){base, base + 3, 1, 1 | mark}; nsegs = 2;
+                segs[1] = (struct seg){base + 3, base + 8, 1, 1};
+                nram = 1; ram[0] = (struct resource){0, 0x7fff};
+                assert(!cmd("walk")); show();''', defines=defines)
+            self.assertIn(' mapped=8 shared=3 ', out)
+        self.run_ok('arm = true; pretend = 3; cc_mode = 0; assert(witness_init() == -EINVAL);')
+        self.run_ok('arm = true; pretend = 1; cc_mode = 0; assert(!witness_init()); assert(cmd("miscount") == -EINVAL);')
+
+    def test_a_page_of_anybody(self):
+        out = self.run_ok('''arm = true; pretend = 1; cc_mode = 0; assert(!witness_init());
+            assert(!cmd("page 77")); assert(unmarked() == 1 && !decs);
+            assert(cmd("page 78") == -EINVAL); pretend = 0; assert(cmd("page 77") == -EINVAL); show();''')
+        self.assertEqual(out, 'page pages=1\n')
+
+    def test_a_page_of_each_kind(self):
+        out = self.run_ok('''arm = true; pretend = 1; cc_mode = 0; assert(!witness_init());
+            assert(!cmd("kinds")); assert(unmarked() == 1026 && !decs);
+            assert(lent[0].freed == 1 && !lent[1].freed && !covers); assert(cmd("kinds") == -EINVAL);
+            witness_exit(); assert(unmarked() == 1025 && lent[1].freed == 1); show();''')
+        self.assertEqual(out, 'kinds slab=1 table=1 free=1024\n')
+        for fault, code in (('no_table', '-EIO'), ('fail_uc', '-ENOMEM'), ('stay_large', '-EIO')):
+            self.run_ok(f'''arm = true; pretend = 1; cc_mode = 0; {fault} = 1; assert(!witness_init());
+                assert(cmd("kinds") == {code}); assert(!unmarked() && lent[0].freed == lent[1].freed);
+                assert(!witness_slab);''')
+        self.run_ok('arm = true; cc_mode = 0; assert(!witness_init()); assert(cmd("kinds") == -EINVAL);')
+
     def test_a_failed_call_leaves_the_mark(self):
-        self.run_ok('''arm = true; pretend = true; cc_mode = 0; dec_rc = -EIO; assert(!witness_init());
+        self.run_ok('''arm = true; pretend = 1; cc_mode = 0; dec_rc = -EIO; assert(!witness_init());
             assert(cmd("share 0 4") == -EIO); assert(!unmarked());''')
 
     def test_large_entries_share_nothing(self):
         for fault, code in (('fail_uc', '-ENOMEM'), ('stay_large', '-EIO')):
-            self.run_ok(f'''arm = true; pretend = true; cc_mode = 0; {fault} = 1; assert(!witness_init());
+            self.run_ok(f'''arm = true; pretend = 1; cc_mode = 0; {fault} = 1; assert(!witness_init());
                 assert(cmd("share 0 4") == {code}); assert(!decs && frees == 4);
                 {fault} = 0; assert(!cmd("share 0 4")); assert(unmarked() == 4);''')
 
     def test_a_large_share_is_one_entry_and_comes_back_whole(self):
-        out = self.run_ok('''arm = true; pretend = true; cc_mode = 0; small_blocks = 2; assert(!witness_init());
+        out = self.run_ok('''arm = true; pretend = 1; cc_mode = 0; small_blocks = 2; assert(!witness_init());
             assert(!cmd("large 0")); assert(nblocks == 3 && frees == 1024);
             assert(!blocks[2].split && unmarked() == 512 && exposed() == 512);
             assert(blocks[2].pte[1].pte & _PAGE_NX);
@@ -653,11 +726,11 @@ class Pretends(Harness):
             assert(!cmd("return 0 0 512")); assert(!unmarked() && !exposed() && frees == 1536);
             assert(!cmd("large 1")); witness_exit(); assert(!unmarked() && !exposed()); show();''')
         self.assertTrue(out.startswith('share id=0 pages=512 rc=0 '))
-        self.run_ok('''arm = true; pretend = true; cc_mode = 0; small_blocks = 500; assert(!witness_init());
+        self.run_ok('''arm = true; pretend = 1; cc_mode = 0; small_blocks = 500; assert(!witness_init());
             assert(cmd("large 0") == -ENOMEM); assert(!decs && frees == nblocks * 512);''')
 
     def test_the_pool_keeps_its_large_entries(self):
-        body = '''arm = true; pretend = true; cc_mode = 0; assert(!witness_init());
+        body = '''arm = true; pretend = 1; cc_mode = 0; assert(!witness_init());
             unsigned long i, n = 0; char text[64];
             io_tlb.defpool.start = %d * PAGE_SIZE; io_tlb.defpool.end = %d * PAGE_SIZE; %s
             snprintf(text, sizeof(text), "pool %%lx", (unsigned long)&io_tlb);
@@ -670,12 +743,12 @@ class Pretends(Harness):
         self.assertEqual(self.run_ok(body % (500, 1540, '', 0), defines=have),
                          '1040 2\npool pages=1040 large=1024\n')
         self.assertEqual('', self.run_ok(body % (500, 1540, 'fail_uc = 1;', -12), defines=have))
-        self.assertEqual('', self.run_ok(body % (0, 512, 'pretend = false;', -22), defines=have))
+        self.assertEqual('', self.run_ok(body % (0, 512, 'pretend = 0;', -22), defines=have))
         self.assertEqual('', self.run_ok(body % (0, 512, '', -95)))
 
     def test_the_walk_counts_pages_without_the_bit(self):
         for defines in ((), ('WITNESS_HAVE_CC_MKDEC',)):
-            out = self.run_ok('''unsigned long base = PAGE_OFFSET >> 12; arm = true; pretend = true; cc_mode = 0;
+            out = self.run_ok('''unsigned long base = PAGE_OFFSET >> 12; arm = true; pretend = 1; cc_mode = 0;
                 segs[0] = (struct seg){base, base + 3, 1, 1}; nsegs = 2;
                 segs[1] = (struct seg){base + 3, base + 8, 1, 1 | _PAGE_NX};
                 nram = 1; ram[0] = (struct resource){0, 0x7fff};

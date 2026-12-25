@@ -144,9 +144,11 @@ fn zero_marked_is_unknown_not_all_shared() {
 }
 
 #[test]
-fn non_snp_guest_withholds_the_total() {
+fn a_guest_without_known_marks_withholds_the_total() {
     for (mode, detection, cell) in [
-        ("tdx", "kernel_reported", "tdx-standalone"),
+        // The cell of another type.
+        ("tdx", "kernel_reported", "sev-snp"),
+        ("sev", "kernel_reported", "sev-es"),
         // SNP under a Hyper-V paravisor: the mark has another meaning (vTOM).
         ("sev_snp", "kernel_reported", "hyper-v"),
         ("tdx", "kernel_reported", "hyper-v"),
@@ -174,8 +176,75 @@ fn non_snp_guest_withholds_the_total() {
     }
     // Without a census the platform still answers first.
     let (rep, mut session) = edited(|e| *e = SessionExposure::default());
-    session.env_mode = "tdx".into();
+    session.env_mode = "unknown".into();
+    session.env_detection = "unverified".into();
     assert_eq!(why(&(rep, session)), "platform-not-supported");
+}
+
+/// The same recording from a guest of another type.
+fn guest_of(mode: &str, cell: &str, edit: impl Fn(&mut SessionExposure)) -> Pair {
+    let (mut rep, mut session) = edited(|e| {
+        for row in &mut e.sources {
+            row.platform_cell = cell.into();
+        }
+        edit(e);
+    });
+    session.env_mode = mode.into();
+    rep.env.mode = mode.into();
+    (rep, session)
+}
+
+#[test]
+fn plain_sev_guests_have_the_same_total() {
+    let (rep, session) = guest();
+    let snp = shared_total(&rep, &session).expect("a total");
+    for (mode, cell) in [("sev", "sev"), ("sev_es", "sev-es")] {
+        let (rep, session) = guest_of(mode, cell, |_| {});
+        assert_eq!(shared_total(&rep, &session).expect(mode), snp);
+    }
+}
+
+/// A TDX guest: 65,962 pages have the mark, and the kernel counts this many.
+fn tdx(kernel: Option<u64>) -> Pair {
+    guest_of("tdx", "tdx-standalone", |e| {
+        for sample in &mut e.samples {
+            sample
+                .counts
+                .retain(|(key, _)| key != "direct-enc-marked-slots");
+            let mark = ("direct-shared-marked-slots".to_string(), 65_962);
+            sample.counts.push(mark);
+            let count = kernel.map(|n| ("kernel-shared-slots".to_string(), n));
+            sample.counts.extend(count);
+            sample.counts.sort();
+        }
+    })
+}
+
+#[test]
+fn on_tdx_the_total_is_what_the_kernel_counts_too() {
+    let (rep, session) = tdx(Some(65_962));
+    let total = shared_total(&rep, &session).expect("a total");
+    assert_eq!((total.shared_pages, total.mark_shared), (65_962, true));
+    assert_eq!(total.mapped_pages, 1_009_251);
+    assert_eq!(why(&tdx(Some(65_961))), "kernel-count-differs");
+    assert_eq!(why(&tdx(None)), "no-kernel-count");
+}
+
+#[test]
+fn the_rule_of_the_other_mark_gives_no_total() {
+    // Read by the wrong rule, private pages would be called shared.
+    assert_eq!(
+        why(&guest_of("tdx", "tdx-standalone", |_| {})),
+        "sweep-incomplete"
+    );
+    let (mut rep, mut session) = tdx(Some(65_962));
+    for exposure in [&mut rep.exposure, &mut session.exposure] {
+        for row in &mut exposure.sources {
+            row.platform_cell = "sev-snp".into();
+        }
+    }
+    session.env_mode = "sev_snp".into();
+    assert_eq!(why(&(rep, session)), "sweep-incomplete");
 }
 
 #[test]
@@ -516,7 +585,7 @@ impl TraversalBackend for Eager {
         TraversalOutcome {
             counts: ClassCounts {
                 slots_4k: span,
-                enc_marked: span - 1,
+                marked: span - 1,
                 ..ClassCounts::default()
             },
             visited_slots: span,
@@ -526,7 +595,7 @@ impl TraversalBackend for Eager {
             complete: true,
             start_ns: 0,
             end_ns: 0,
-            places: Default::default(),
+            ..TraversalOutcome::default()
         }
     }
 }
@@ -689,6 +758,7 @@ fn real_guest_split() {
         pool: 65_536,
         dma_pools: Some(384),
         other: 42,
+        kinds: None,
     };
     assert_eq!(total.split, Ok(split.clone()));
 
@@ -730,6 +800,53 @@ fn real_guest_split() {
     // The total no longer leaves the section out, so the text must not say so.
     assert!(!row.next_check.contains("such as the kernel image"));
     assert!(row.next_check.contains("not the host's page state"));
+}
+
+/// The lines of the real guest with these kinds of pages.
+fn kinds(more: &[(&str, u64)]) -> Vec<String> {
+    let mut classes = REAL.to_vec();
+    classes.extend(more);
+    let lines = part_lines(&placed(&classes));
+    lines[4..].to_vec()
+}
+
+#[test]
+fn the_rest_is_named_by_kind_without_the_dma_pools() {
+    // 426 pages outside the bounce pool, 384 of them in the DMA pools.
+    assert_eq!(
+        kinds(&[("shared-unmarked-slots", 426)]),
+        ["other, kernel: 168 KiB, in use by it or given back a moment ago"]
+    );
+    assert_eq!(
+        kinds(&[
+            ("shared-free-slots", 1),
+            ("shared-process-slots", 2),
+            ("shared-unmarked-slots", 420),
+            ("shared-changed-slots", 3),
+        ]),
+        [
+            "other, free memory: 4 KiB, the host can read what is left in it",
+            "other, process memory: 8 KiB, the host can read it",
+            "other, kernel: 144 KiB, in use by it or given back a moment ago",
+            "other, changed: 12 KiB while it was looked at",
+        ]
+    );
+    // Not all was looked at: the DMA pools can be on either side.
+    assert_eq!(
+        kinds(&[
+            ("shared-slab-slots", 1),
+            ("shared-unmarked-slots", 25),
+            ("shared-unread-slots", 400),
+        ]),
+        [
+            "other, kernel objects: 4 KiB, the host can read them",
+            "other, not known: 164 KiB, too many pieces to look at",
+        ]
+    );
+    // Kinds that do not add up are not shown, and the total stands.
+    let none: [&str; 0] = [];
+    assert_eq!(kinds(&[("shared-unmarked-slots", 425)]), none);
+    assert_eq!(kinds(&[("shared-free-slots", 426)]), none);
 }
 
 #[test]

@@ -19,6 +19,17 @@ Not released yet.
 - The archive also has the man pages and the shell completions. The packages keep
   examples and schemas in `/usr/share/memveil/examples` and
   `/usr/share/memveil/schemas`, beside `docs`, with every schema.
+- `memveil shared` gives the total on AMD SEV and SEV-ES guests, and on Intel TDX when
+  the kernel's own count (Linux 6.10 and later) is equal to it. **Nobody has tested
+  this on a real guest of these types**: the screen says so. Please tell us what you see.
+- Root needs neither `/dev/sev-guest` nor the `sev-guest` module any more: the type of
+  an AMD guest comes from the kernel's own status word.
+- The total works with `kernel.kptr_restrict=2`, and where the kernel does not take
+  the probe: the same walk then reads `/proc/kcore`.
+- `memveil shared` says [what the pages of `other` are](shared.md#what-the-other-pages-are):
+  free memory, memory of processes, files, or in use by the kernel. Free memory that is
+  still shared is a fault that the total alone does not show.
+- `kernel image` counts the pages that are really shared, not the size of the section.
 - `memveil.spdx.json` has an address for each crate (`pkg:cargo/NAME@VERSION`) that
   scanners understand, and names the compiler and the linker of the kernel programs.
 - The running kernel alone decides what can be recorded. `record`, `top` and

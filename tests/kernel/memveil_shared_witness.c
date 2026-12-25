@@ -33,6 +33,8 @@
 #define WITNESS_LARGE_PAGES 512U
 #define WITNESS_LARGE_TRIES 64U
 #define WITNESS_POOL_SPLITS 4U
+#define WITNESS_FREE_ORDER 10U
+#define WITNESS_COVER 64U
 
 /* The longest line of each command; its size is the room it needs. */
 #define WITNESS_U64 "18446744073709551615"
@@ -44,18 +46,25 @@
 #define WITNESS_SHARE_LINE "share id=15 pages=1024 rc=-2147483648 " \
 	WITNESS_TIMES "\n"
 #define WITNESS_POOL_LINE "pool pages=1073741824 large=1073741824\n"
+#define WITNESS_PAGE_LINE "page pages=1\n"
+#define WITNESS_KINDS_LINE "kinds slab=1 table=1 free=1024\n"
 #define WITNESS_RETURN_LINE "return id=15 offset=1023 pages=1024 " \
 	"rc=-2147483648 " WITNESS_TIMES "\n"
 
 static bool arm;
 static bool leave;
-static bool pretend;
+static unsigned int pretend;
 module_param(arm, bool, 0444);
 module_param(leave, bool, 0444);
-module_param(pretend, bool, 0444);
+module_param(pretend, uint, 0444);
 MODULE_PARM_DESC(arm, "Must be true to load (disposable guests only)");
 MODULE_PARM_DESC(leave, "Keep shared pages shared, and never free them, on unload");
-MODULE_PARM_DESC(pretend, "Without memory encryption: a no-execute bit stands for the mark");
+MODULE_PARM_DESC(pretend, "Without memory encryption: 1 AMD, the no-execute bit is the mark of private pages; 2 Intel TDX, an unused bit is the mark of shared pages");
+
+#define WITNESS_AMD 1U
+#define WITNESS_TDX 2U
+/* The hardware ignores this bit of an entry, and Linux does not use it. */
+#define WITNESS_TDX_BIT 53
 
 struct witness_slot {
 	void *mem;
@@ -105,11 +114,23 @@ static bool witness_full(size_t room)
 	(witness_used += scnprintf(witness_ledger + witness_used, \
 				   PAGE_SIZE - witness_used, __VA_ARGS__))
 
-/* pretend=1: the bit that stands for the encryption mark. Its address is what
+/* pretend: the bit that stands for the encryption mark. Its address is what
  * a reader of the page tables needs, so it is a variable. The direct map sets
  * no-execute on every page that is not code.
  */
 static u64 witness_mask;
+/* pretend: what the kernel of such a guest says itself. On AMD its status word,
+ * here SEV, SEV-ES and SEV-SNP; on Intel TDX its count of shared pages.
+ */
+static u64 witness_status;
+static u64 witness_nr_shared;
+static void *witness_slab;
+static unsigned long witness_cover[WITNESS_COVER];
+
+static bool witness_mark_is_shared(u64 value)
+{
+	return !!(value & witness_mask) == (pretend == WITNESS_TDX);
+}
 
 #ifdef WITNESS_HAVE_CC_MKDEC
 static bool witness_can_tell(void)
@@ -124,7 +145,7 @@ static bool witness_can_tell(void)
 static bool witness_is_shared(u64 value)
 {
 	if (pretend)
-		return !(value & witness_mask);
+		return witness_mark_is_shared(value);
 	return cc_mkdec(value) == value;
 }
 #else
@@ -138,7 +159,7 @@ static bool witness_can_tell(void)
 static bool witness_is_shared(u64 value)
 {
 	if (pretend)
-		return !(value & witness_mask);
+		return witness_mark_is_shared(value);
 	return !(value & sme_me_mask);
 }
 #endif
@@ -317,7 +338,7 @@ static int witness_image(unsigned long start, unsigned long end)
 	return 0;
 }
 
-/* pretend=1: map each page by an entry of its own. */
+/* pretend: map each page by an entry of its own. */
 static int witness_split(void *mem, unsigned int pages)
 {
 	unsigned long addr = (unsigned long)mem;
@@ -337,7 +358,20 @@ static int witness_split(void *mem, unsigned int pages)
 	return rc;
 }
 
-/* pretend=1: do to the mark what a guest with encryption does in the call. */
+/* pretend: change the mark in one entry that maps this many pages. */
+static void witness_mark_entry(pte_t *pte, unsigned long pages, bool private)
+{
+	bool tdx = pretend == WITNESS_TDX;
+	int bit = tdx ? WITNESS_TDX_BIT : _PAGE_BIT_NX;
+
+	if (private != tdx)
+		set_bit(bit, (unsigned long *)pte);
+	else
+		clear_bit(bit, (unsigned long *)pte);
+	witness_nr_shared += private ? -pages : pages;
+}
+
+/* pretend: do to the mark what a guest with encryption does in the call. */
 static void witness_mark(void *mem, unsigned int pages, bool private)
 {
 	unsigned int i, level;
@@ -347,11 +381,117 @@ static void witness_mark(void *mem, unsigned int pages, bool private)
 		pte_t *pte = lookup_address((unsigned long)mem + i * PAGE_SIZE,
 					    &level);
 
-		if (private)
-			set_bit(_PAGE_BIT_NX, (unsigned long *)pte);
-		else
-			clear_bit(_PAGE_BIT_NX, (unsigned long *)pte);
+		witness_mark_entry(pte, page_level_size(level) / PAGE_SIZE,
+				   private);
 	}
+}
+
+/* pretend=1: share these pages in the mapping of the kernel image, as the
+ * start of a guest with encryption does with one of its sections.
+ */
+static int witness_open(unsigned long start, unsigned long end)
+{
+	unsigned int pages;
+	int rc;
+
+	if (pretend != WITNESS_AMD || start >= end ||
+	    start < __START_KERNEL_map ||
+	    end > __START_KERNEL_map + KERNEL_IMAGE_SIZE)
+		return -EINVAL;
+	start &= PAGE_MASK;
+	pages = (PAGE_ALIGN(end) - start) >> PAGE_SHIFT;
+	if (pages > WITNESS_MAX_PAGES)
+		return -EINVAL;
+	rc = witness_split((void *)start, pages);
+	if (!rc)
+		witness_mark((void *)start, pages, false);
+	return rc;
+}
+
+/* pretend: share one page, whoever has it. Only a reboot takes it back. */
+static int witness_page(unsigned int pfn)
+{
+	void *mem = __va((u64)pfn << PAGE_SHIFT);
+	int rc;
+
+	if (!pretend || !pfn_valid(pfn))
+		return -EINVAL;
+	if (witness_full(sizeof(WITNESS_PAGE_LINE)))
+		return -ENOSPC;
+	rc = witness_split(mem, 1);
+	if (rc)
+		return rc;
+	witness_mark(mem, 1, false);
+	witness_log("page pages=1\n");
+	return 0;
+}
+
+/* The page table that maps the stack of the caller. */
+static void *witness_table(void)
+{
+	unsigned long addr = current->mm->start_stack;
+	pgd_t *pgd = pgd_offset(current->mm, addr);
+	p4d_t *p4d;
+	pud_t *pud;
+	pmd_t *pmd;
+
+	if (pgd_none(*pgd))
+		return NULL;
+	p4d = p4d_offset(pgd, addr);
+	if (p4d_none(*p4d))
+		return NULL;
+	pud = pud_offset(p4d, addr);
+	if (pud_none(*pud) || pud_leaf(*pud))
+		return NULL;
+	pmd = pmd_offset(pud, addr);
+	if (pmd_none(*pmd) || pmd_leaf(*pmd))
+		return NULL;
+	return page_address(pmd_page(*pmd));
+}
+
+/* pretend: share a page of a slab, a page table, and a block that is free
+ * from then on. A block of this order goes back to the free lists at once. The
+ * kernel gives out first what came back last, so more blocks go on top.
+ */
+static int witness_kinds(void)
+{
+	unsigned long block;
+	unsigned int i;
+	void *table;
+	int rc = -ENOMEM;
+
+	if (!pretend || witness_slab)
+		return -EINVAL;
+	if (witness_full(sizeof(WITNESS_KINDS_LINE)))
+		return -ENOSPC;
+	table = witness_table();
+	if (!table)
+		return -EIO;
+	block = __get_free_pages(GFP_KERNEL | __GFP_NOWARN, WITNESS_FREE_ORDER);
+	witness_slab = kmalloc(PAGE_SIZE, GFP_KERNEL);
+	/* Then no entry maps more than the block. */
+	if (block && witness_slab)
+		rc = witness_split((void *)block, 1);
+	if (!rc)
+		rc = witness_split(witness_slab, 1);
+	if (!rc)
+		rc = witness_split(table, 1);
+	if (!rc) {
+		witness_mark((void *)block, 1U << WITNESS_FREE_ORDER, false);
+		witness_mark(witness_slab, 1, false);
+		witness_mark(table, 1, false);
+		witness_log("kinds slab=1 table=1 free=1024\n");
+	} else {
+		kfree(witness_slab);
+		witness_slab = NULL;
+	}
+	for (i = 0; i < WITNESS_COVER; i++)
+		witness_cover[i] = __get_free_pages(GFP_KERNEL | __GFP_NOWARN,
+						    WITNESS_FREE_ORDER);
+	free_pages(block, WITNESS_FREE_ORDER);
+	for (i = 0; i < WITNESS_COVER; i++)
+		free_pages(witness_cover[i], WITNESS_FREE_ORDER);
+	return rc;
 }
 
 /* A block that one 2 MiB entry maps, or NULL. */
@@ -465,9 +605,9 @@ static int witness_again(unsigned int id)
 	return rc;
 }
 
-/* pretend=1: take the mark from the default bounce pool, whose description
+/* pretend: share the default bounce pool, whose description
  * is at that address. Large entries stay, but for those at its two ends.
- * Only a reboot sets the mark again.
+ * Only a reboot takes it back.
  */
 static int witness_pool(unsigned long at)
 {
@@ -501,7 +641,7 @@ static int witness_pool(unsigned long at)
 				return rc;
 			continue;
 		}
-		clear_bit(_PAGE_BIT_NX, (unsigned long *)pte);
+		witness_mark_entry(pte, size >> PAGE_SHIFT, false);
 		pages += size >> PAGE_SHIFT;
 		if (level != PG_LEVEL_4K)
 			large += size >> PAGE_SHIFT;
@@ -585,10 +725,19 @@ static int witness_run(int argc, char **argv)
 
 	if (argc == 1 && !strcmp(argv[0], "walk"))
 		return witness_walk();
-	if (argc == 3 && !strcmp(argv[0], "image")) {
+	if (argc == 1 && !strcmp(argv[0], "kinds"))
+		return witness_kinds();
+	if (argc == 3 &&
+	    (!strcmp(argv[0], "image") || !strcmp(argv[0], "open"))) {
 		if (kstrtoul(argv[1], 16, &start) || kstrtoul(argv[2], 16, &end))
 			return -EINVAL;
-		return witness_image(start, end);
+		return argv[0][0] == 'o' ? witness_open(start, end) :
+					   witness_image(start, end);
+	}
+	/* A kernel whose count is wrong by one. */
+	if (argc == 1 && !strcmp(argv[0], "miscount")) {
+		witness_nr_shared++;
+		return pretend == WITNESS_TDX ? 0 : -EINVAL;
 	}
 	if (argc == 2 && !strcmp(argv[0], "pool"))
 		return kstrtoul(argv[1], 16, &start) ? -EINVAL :
@@ -598,6 +747,8 @@ static int witness_run(int argc, char **argv)
 	for (i = 1; i < argc; i++)
 		if (kstrtouint(argv[i], 10, &n[i - 1]))
 			return -EINVAL;
+	if (argc == 2 && !strcmp(argv[0], "page"))
+		return witness_page(n[0]);
 	if (argc == 2 && !strcmp(argv[0], "large"))
 		return witness_share(n[0], WITNESS_LARGE_PAGES, true);
 	if (argc == 2 && !strcmp(argv[0], "again"))
@@ -651,9 +802,13 @@ static int __init witness_init(void)
 	if (!arm)
 		return -EPERM;
 	/* Never where the kernel has a mark of its own. */
-	if (pretend && cc_platform_has(CC_ATTR_MEM_ENCRYPT))
+	if (pretend > WITNESS_TDX ||
+	    (pretend && cc_platform_has(CC_ATTR_MEM_ENCRYPT)))
 		return -EINVAL;
-	WRITE_ONCE(witness_mask, _PAGE_NX);
+	WRITE_ONCE(witness_mask, pretend == WITNESS_TDX ?
+				 1ULL << WITNESS_TDX_BIT : _PAGE_NX);
+	WRITE_ONCE(witness_status, 7);
+	WRITE_ONCE(witness_nr_shared, 0);
 	mutex_lock(&witness_lock);
 	witness_ready = true;
 	mutex_unlock(&witness_lock);
@@ -678,6 +833,9 @@ static void __exit witness_exit(void)
 		}
 		leaked += witness_release(slot);
 	}
+	if (witness_slab)
+		witness_mark(witness_slab, 1, true);
+	kfree(witness_slab);
 	mutex_unlock(&witness_lock);
 	if (leaked)
 		pr_warn("memveil_shared_witness: %u pages not returned, never freed\n",

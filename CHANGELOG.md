@@ -23,6 +23,15 @@ Recording:
 - The help of `shared` links its page on the web.
 - The memory check of `doctor` counts the maps of the built-in programs.
 
+The shared total:
+
+- AMD SEV and SEV-ES guests, and Intel TDX guests where the kernel's own count is
+  equal. The platform labels `sev` and `sev-es` are new.
+- The type of an AMD guest is read from the kernel's `sev_status`, as root.
+- `/proc/kcore` is the second way to the page tables, with the same walk.
+- The kernel image's decrypted section is walked in its own mapping.
+- The pages of `other` are counted by kind, from `/proc/kpageflags`.
+
 Files of a release:
 
 - `memveil.attestation.json` shows who built a file, without a login.

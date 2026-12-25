@@ -68,6 +68,7 @@ fn sweep(id: &str, from: u64, to: u64) -> (CoverageSource, BaselineSample) {
         ("pool-slots", 65_536),
         ("dma-pool-slots", 384),
         ("image-shared-slots", 1024),
+        ("shared-unmarked-slots", 426),
     ];
     let sample = sample(&row, id, (from, to), &counts);
     (row, sample)
@@ -382,6 +383,7 @@ SHARED AT THE END     261.7 MiB of 3.85 GiB mapped RAM (6.6%)
   DMA pools           1.5 MiB, kernel reserve for device buffers
   kernel image        4.0 MiB
   other               168 KiB, owner not identified
+    kernel            168 KiB, in use by it or given back a moment ago
 
 SHARED DURING THE RECORDING
   not given back      8 KiB in 1 range, open for at least 16.9 s
@@ -444,6 +446,66 @@ fn non_snp_guest_withholds_the_total() {
         value(fact(&screen, "guest"), "platform"),
         "AMD SEV-SNP on Hyper-V"
     );
+}
+
+/// The same recording from a guest of another type. On TDX the kernel counts
+/// `kernel` pages.
+fn guest_of(mode: &str, cell: &str, kernel: Option<u64>) -> Pair {
+    edited(snp(), |s| {
+        s.env_mode = mode.into();
+        for source in &mut s.exposure.sources {
+            source.platform_cell = cell.into();
+        }
+        let Some(kernel) = kernel else { return };
+        for sample in &mut s.exposure.samples {
+            let marks = |(key, _): &mut (String, u64)| key == "direct-enc-marked-slots";
+            if sample.counts.extract_if(.., marks).count() > 0 {
+                let new = [
+                    ("direct-shared-marked-slots", 65_962),
+                    ("kernel-shared-slots", kernel),
+                ];
+                let new = new.map(|(key, n)| (key.to_string(), n));
+                sample.counts.extend(new);
+                sample.counts.sort();
+            }
+        }
+    })
+}
+
+#[test]
+fn a_type_that_nobody_tested_says_so() {
+    let ask = "Please tell us what you see: https://github.com/mingulov/memveil/issues\n";
+    for (mode, cell, kernel, name) in [
+        ("sev", "sev", None, "AMD SEV"),
+        ("sev_es", "sev-es", None, "AMD SEV-ES"),
+        ("tdx", "tdx-standalone", Some(65_962), "Intel TDX"),
+    ] {
+        let screen = show(&guest_of(mode, cell, kernel));
+        let total = fact(&screen, "shared-at-end");
+        assert_eq!(total.status, Status::Known, "{name}: {total:?}");
+        assert_eq!(value(fact(&screen, "guest"), "tested"), "no");
+        let page = text(&screen);
+        let line = format!("Not tested on a real {name} guest. {ask}");
+        assert!(page.contains(&line), "{page}");
+        assert_eq!(fact(&screen, "page-table-check").status, Status::Known);
+    }
+    assert!(!text(&show(&snp())).contains("Not tested"));
+    let hyperv = show(&guest_of("tdx", "hyper-v", Some(65_962)));
+    assert_eq!(fact(&hyperv, "shared-at-end").status, Status::Unknown);
+    assert!(!text(&hyperv).contains("Not tested"));
+}
+
+#[test]
+fn tdx_counts_that_differ_are_both_named() {
+    let screen = show(&guest_of("tdx", "tdx-standalone", Some(512)));
+    assert_eq!(
+        fact(&screen, "shared-at-end").reason,
+        "kernel-count-differs"
+    );
+    let page = text(&screen);
+    let line = line(&page, "SHARED AT THE END");
+    let both = "the kernel counts 512 shared pages, the page tables show 65962";
+    assert!(line.ends_with(both), "{line}");
 }
 
 const LEFT_OUT: [&str; 6] = [
@@ -1593,6 +1655,67 @@ fn a_place_that_was_not_read_is_unknown() {
     );
     assert_eq!(fact(&screen, "dma-pools").status, Status::Unknown);
     assert_eq!(value(fact(&screen, "other"), "pages"), "426");
+}
+
+#[test]
+fn the_kinds_of_other_are_facts_of_their_own() {
+    let kinds = |screen: &Screen| -> Vec<(String, String)> {
+        let facts = screen.lines.iter().filter(|f| f.id == "other-kind");
+        let named = |f: &Fact, key| f.get(key).unwrap_or("-").to_string();
+        facts
+            .map(|f| (named(f, "kind"), named(f, "pages")))
+            .collect()
+    };
+    let screen = show(&edited(snp(), |s| {
+        for sample in &mut s.exposure.samples {
+            for (name, n) in &mut sample.counts {
+                if name == "shared-unmarked-slots" {
+                    *n -= 3;
+                }
+            }
+            if sample.source_id == "direct-map-census" {
+                sample.counts.push(("shared-free-slots".into(), 1));
+                sample.counts.push(("shared-cache-slots".into(), 2));
+            }
+        }
+    }));
+    let want = [("free", "1"), ("file-cache", "2"), ("unmarked", "39")];
+    assert_eq!(kinds(&screen), want.map(|(k, n)| (k.into(), n.into())));
+    let page = text(&screen);
+    let at = page.find("  other  ").unwrap();
+    let lines: Vec<_> = page[at..].lines().take(4).collect();
+    assert_eq!(
+        lines,
+        [
+            "  other               168 KiB, owner not identified",
+            "    free memory       4 KiB, the host can read what is left in it",
+            "    cached files      8 KiB, or memory that processes share: the host can read it",
+            "    kernel            156 KiB, in use by it or given back a moment ago",
+        ]
+    );
+    // Nothing left over needs no word, with marks or without.
+    let none_left = |marks: u64| {
+        show(&edited(snp(), |s| {
+            for (name, n) in s.exposure.samples.iter_mut().flat_map(|s| &mut s.counts) {
+                match &name[..] {
+                    "dma-pool-slots" => *n = 426,
+                    "shared-unmarked-slots" => *n = marks,
+                    _ => {}
+                }
+            }
+        }))
+    };
+    for marks in [426, 0] {
+        assert_eq!(kinds(&none_left(marks)), [], "{marks}");
+    }
+    // Without marks nobody knows.
+    let blind = show(&without(&["shared-unmarked-slots"]));
+    assert_eq!(kinds(&blind), [("-".into(), "-".into())]);
+    assert!(has_unknown(&blind));
+    assert_eq!(
+        line(&text(&blind), "what it is"),
+        "    what it is        unknown: the kernel did not say what these pages are"
+    );
 }
 
 #[test]

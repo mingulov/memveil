@@ -112,7 +112,7 @@ fn live_sweep_is_complete_and_matches_the_witness() {
             "vm-sweep: levels={levels} mapped={mapped} 2m={} 1g={} marked={} unmapped={} wall_ms={} witness={before:?}..{after:?} {notes:?}",
             at.counts.leaves_2m,
             at.counts.leaves_1g,
-            at.counts.enc_marked,
+            at.counts.marked,
             at.counts.unmapped,
             at.wall_ms,
         );
@@ -124,14 +124,14 @@ fn live_sweep_is_complete_and_matches_the_witness() {
                 assert_eq!(pool.slots, kernel);
                 // Without encryption every page of the pool counts as shared.
                 assert!(pool.shared <= pool.slots);
-                assert!(at.counts.enc_marked > 0 || pool.shared == pool.slots);
+                assert!(at.counts.marked > 0 || pool.shared == pool.slots);
             }
             (Err(why), Some(1..)) => assert_eq!(why, "more-than-one-pool"),
             (_, None) if pool_asked => panic!("the kernel's pool counter is unreadable"),
             _ => {}
         }
         if let (Some(before), Some(after)) = (before, after) {
-            let swept = (mapped, Some(mapped - at.counts.enc_marked));
+            let swept = (mapped, Some(mapped - at.counts.marked));
             assert!(near(before, swept, after), "sweep and walks disagree");
             equal += u32::from(mapped == after.0 && (after.1.is_none() || swept.1 == after.1));
         }
@@ -142,6 +142,47 @@ fn live_sweep_is_complete_and_matches_the_witness() {
     }
 }
 
+/// Mapped and shared pages of one complete sweep, and how it was read.
+fn sweep_now(backend: &mut NativeTraversal) -> (Pages, bool) {
+    let (record, notes) = capture_traversal(
+        &open_evidence_reader("").expect("live reader"),
+        backend,
+        "live",
+        "live",
+        &mut Uptime(std::time::Instant::now()),
+        &mut SweepControl {
+            budget: TRAVERSAL_BUDGET,
+            stopped: &mut || false,
+        },
+    );
+    let at = record.outcome;
+    assert!(at.complete, "{notes:?}");
+    let mapped = at.mapped_pages().expect("mapped");
+    let shared = mapped - at.counts.marked;
+    let by_file = notes.iter().any(|note| note.contains("/proc/kcore"));
+    println!(
+        "vm-sweep: by_file={by_file} mapped={mapped} {:?}",
+        at.counts
+    );
+    ((mapped, Some(shared)), by_file)
+}
+
+#[test]
+#[ignore = "needs root in a throwaway VM"]
+fn live_without_the_symbols_the_file_gives_the_same_counts() {
+    const HIDE: &str = "/proc/sys/kernel/kptr_restrict";
+    let was = std::fs::read_to_string(HIDE).expect("kptr_restrict");
+    let mut backend = NativeTraversal::new();
+    let before = sweep_now(&mut backend);
+    // Now even root sees every symbol at address 0.
+    std::fs::write(HIDE, "2").expect("symbols hidden");
+    let hidden = sweep_now(&mut backend);
+    std::fs::write(HIDE, was.trim()).expect("symbols back");
+    let after = sweep_now(&mut backend);
+    assert_eq!((before.1, hidden.1, after.1), (false, true, false));
+    assert!(near(before.0, hidden.0, after.0));
+}
+
 #[test]
 #[ignore = "needs root in a throwaway VM"]
 fn live_sweep_of_wrong_tables_is_never_complete() {
@@ -149,9 +190,8 @@ fn live_sweep_of_wrong_tables_is_never_complete() {
     let inputs = resolve_inputs(&reader).expect("inputs resolve");
     let sweep = |root: u64, levels: u16| {
         let mut plan = plan_traversal(inputs.ram_min_slot, inputs.ram_max_slot).expect("plan");
-        plan.root = root;
-        plan.base = inputs.base;
-        plan.mask = inputs.mask;
+        plan.at = inputs.at;
+        plan.at.root = root;
         plan.levels = levels;
         let got = NativeTraversal::new().sweep(&plan, &mut || false);
         assert!(!got.complete);
@@ -160,7 +200,7 @@ fn live_sweep_of_wrong_tables_is_never_complete() {
     // No kernel maps its first page: every read of the table faults.
     assert_eq!(sweep(0x1000, inputs.levels), "chunk-read-failed");
     // One level too many or too few finds no page of the direct map.
-    sweep(inputs.root, 9 - inputs.levels);
+    sweep(inputs.at.root, 9 - inputs.levels);
 }
 
 #[test]
@@ -174,7 +214,7 @@ fn live_calls_carry_pages_of_the_direct_map() {
     kernel.setup_embedded();
     let control = |admit| encode_lifetimes_control(1, 1, 0, admit, admit);
     assert!(kernel.prepare(&control(false)).ok);
-    kernel.set_base_symbol(inputs.base);
+    kernel.set_base_symbol(inputs.at.base);
     assert!(kernel.attach().ok && kernel.control(&control(true)).ok);
     for command in ["share 1 4", "return 1 0 2", "return 1 2 2"] {
         std::fs::write(format!("{WITNESS}/command"), command).expect(command);

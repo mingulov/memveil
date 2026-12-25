@@ -4,7 +4,7 @@ use crate::analysis::first_run::{
     AssessmentRow, BY_HOST, BY_NETWORK, BlockDevice, CIPHER_NOT_READ, NULL_CIPHER,
     SHARED_WITH_HOST, ServedMount,
 };
-use crate::analysis::shared_total::closing_row;
+use crate::analysis::shared_total::{OTHER_KINDS, closing_row};
 use crate::analysis::sharing::SharerGroup;
 use crate::capture::direct_map::TRAVERSAL_SOURCE_ID;
 use crate::model::exposure::{CoverageSource, DETAIL, SOURCE_CAPABILITIES, TERMINAL};
@@ -187,7 +187,11 @@ fn part_lines(row: &AssessmentRow) -> Vec<String> {
         return vec![format!("no split: {why}, {}", no_split_text(why)), image];
     }
     let known = |key| size(key).unwrap_or_else(|| "unknown".to_string());
-    vec![
+    let kinds = OTHER_KINDS.iter().filter_map(|key| {
+        let [name, about] = kind_text(kind_code(key));
+        Some(format!("other, {name}: {}{about}", size(key)?))
+    });
+    let mut lines = vec![
         format!("I/O bounce pool: {}", known("bounce-pool-bytes")),
         match size("dma-pool-bytes") {
             Some(size) => format!("DMA pools: {size}"),
@@ -195,7 +199,32 @@ fn part_lines(row: &AssessmentRow) -> Vec<String> {
         },
         image,
         format!("other: {}, owner not identified", known("other-bytes")),
-    ]
+    ];
+    lines.extend(kinds);
+    lines
+}
+
+/// The kind in one of [`OTHER_KINDS`].
+pub(crate) fn kind_code(key: &str) -> &str {
+    key.trim_start_matches("other-").trim_end_matches("-bytes")
+}
+
+/// A name for one kind of pages, and what follows its size.
+pub(crate) fn kind_text(kind: &str) -> [&'static str; 2] {
+    match kind {
+        "free" => ["free memory", ", the host can read what is left in it"],
+        "process" => ["process memory", ", the host can read it"],
+        "file-cache" => [
+            "cached files",
+            ", or memory that processes share: the host can read it",
+        ],
+        "slab" => ["kernel objects", ", the host can read them"],
+        "page-table" => ["page tables", ", the host can read them"],
+        "reserved" => ["reserved", ", set aside by the kernel at boot"],
+        "unmarked" => ["kernel", ", in use by it or given back a moment ago"],
+        "changed" => ["changed", " while it was looked at"],
+        _ => ["not known", ", too many pieces to look at"],
+    }
 }
 
 fn workload_json(boundary: Option<&WorkloadBoundary>) -> String {

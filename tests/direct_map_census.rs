@@ -17,7 +17,7 @@ fn counts(v4k: u64, v2m: u64, v1g: u64, unmapped: u64, enc: u64) -> ClassCounts 
         leaves_2m: v2m,
         leaves_1g: v1g,
         unmapped,
-        enc_marked: enc,
+        marked: enc,
     }
 }
 
@@ -31,7 +31,7 @@ fn outcome_at(counts: ClassCounts, start: u64, end: u64) -> TraversalOutcome {
         complete: true,
         start_ns: start,
         end_ns: end,
-        places: Default::default(),
+        ..TraversalOutcome::default()
     }
 }
 
@@ -268,7 +268,7 @@ fn synthetic_directmap_pair_reconciles_exact() {
             leaves_2m: 0,
             leaves_1g: 0,
             unmapped: 0,
-            enc_marked: 0,
+            marked: 0,
         };
         for (name, value) in &sample.counts {
             match name.as_str() {
@@ -276,7 +276,7 @@ fn synthetic_directmap_pair_reconciles_exact() {
                 "direct-2m-leaves" => counts.leaves_2m = *value,
                 "direct-1g-leaves" => counts.leaves_1g = *value,
                 "direct-unmapped-slots" => counts.unmapped = *value,
-                "direct-enc-marked-slots" => counts.enc_marked = *value,
+                "direct-enc-marked-slots" => counts.marked = *value,
                 _ => panic!("unexpected class {name}"),
             }
         }
@@ -289,7 +289,7 @@ fn synthetic_directmap_pair_reconciles_exact() {
             complete: true,
             start_ns: sample.start_time,
             end_ns: sample.end_time,
-            places: Default::default(),
+            ..TraversalOutcome::default()
         }
     };
     let deltas = reconcile_traversals(&outcome(baseline), &outcome(close), "ev-a", "ev-b");
@@ -846,6 +846,11 @@ impl<F: FnMut(u64, &mut TraversalOutcome)> TraversalBackend for Scripted<F> {
         let mut outcome = outcome_at(counts(span, 0, 0, 0, 0), 0, 0);
         outcome.visited_slots = span;
         outcome.range_slots = span;
+        if plan.at.image != 0 {
+            // The kernel made the rest of the section private again.
+            outcome.counts.marked = span - 5;
+            return outcome;
+        }
         self.sweeps += 1;
         (self.edit)(self.sweeps, &mut outcome);
         outcome
@@ -897,7 +902,7 @@ fn kallsyms_stops_after_the_last_needed_symbol() {
     // The symbols come first; what follows is longer than any read cap.
     let guest = placed_guest("long-kallsyms");
     let list = std::fs::read_to_string(guest.0.join("proc/kallsyms")).expect("list");
-    let pool = "ffffffff9e000000 d io_tlb_default_mem\n";
+    let pool = "ffffffff9d300000 D sev_status\nffffffff9e000000 d io_tlb_default_mem\n";
     guest.write("proc/kallsyms", &format!("{list}{pool}"));
     std::fs::OpenOptions::new()
         .write(true)
@@ -905,9 +910,12 @@ fn kallsyms_stops_after_the_last_needed_symbol() {
         .and_then(|file| file.set_len(1 << 30))
         .expect("sparse tail");
     let inputs = memveil::capture::direct_map::resolve_inputs(&guest.reader()).expect("resolves");
-    assert_eq!(inputs.root, 0xffff_ffff_9a01_b000);
-    assert_eq!(inputs.base, 0xffff_ffff_9c23_4000);
-    assert_eq!(inputs.mask, 0xffff_ffff_9d34_5000);
+    assert_eq!(inputs.at.root, 0xffff_ffff_9a01_b000);
+    assert_eq!(inputs.at.base, 0xffff_ffff_9c23_4000);
+    assert_eq!(inputs.at.mask, 0xffff_ffff_9d34_5000);
+    // A list that was read to the cap would cost the places.
+    let record = guest.capture(&mut whole_span());
+    assert_eq!(record.outcome.places.image_slots, Some(5));
 }
 
 #[test]
@@ -982,18 +990,25 @@ fn memory_added_during_the_sweep_is_not_missed() {
 
 use memveil::capture::direct_map::{
     CounterRestore, SweepControl, SweepProbe, TRAVERSAL_BUDGET, TRAVERSAL_COMBINED_BUDGET,
-    TraversalRecord, drive_sweep,
+    TraversalRecord, WalkAddresses, drive_sweep,
 };
 use memveil_ebpf_common::{
-    DmConfig, DmEnv, DmLevel, DmStep, DmWalk, MV_DM_CHUNK_SLOTS, MV_DM_CNT_1G, MV_DM_CNT_2M,
+    DmConfig, DmEnv, DmLevel, DmRun, DmStep, DmWalk, MV_DM_CHUNK_SLOTS, MV_DM_CNT_1G, MV_DM_CNT_2M,
     MV_DM_CNT_4K, MV_DM_CNT_CALLS, MV_DM_CNT_ENC, MV_DM_CNT_LEN, MV_DM_CNT_UNMAPPED,
-    MV_DM_ENTRY_TRIES, dm_advance, dm_call_end, dm_call_start, dm_call_step, dm_pool_see, dm_step,
+    MV_DM_ENTRY_TRIES, MV_DM_RUNS_LEN, dm_advance, dm_call_end, dm_call_open, dm_call_step,
+    dm_step,
 };
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 const MARK: u64 = 1 << 51;
+/// Where the tables' kernel keeps its base and its mark.
+const BASE_AT: u64 = 0xffff_ffff_9c23_4000;
+const MASK_AT: u64 = 0xffff_ffff_9c23_4008;
+const PHYS_AT: u64 = 0xffff_ffff_9c23_4010;
+/// The kernel's own count of shared pages, on a page of the tables.
+const COUNT: u64 = 8 * 511;
 const TABLE: u64 = 0x63;
 const LARGE: u64 = 0x80;
 const PAGES_2M: u64 = 512;
@@ -1025,12 +1040,7 @@ impl Tables {
         } + (slide << 30);
         let root = 0xffff_ffff_9a01_b000;
         Self {
-            walk: DmWalk {
-                root,
-                base,
-                mask: MARK,
-                levels,
-            },
+            walk: DmWalk::direct(root, base, MARK, levels),
             pages: HashSet::from([root]),
             words: HashMap::new(),
             next: 0x2000_0000_0000,
@@ -1039,7 +1049,7 @@ impl Tables {
 
     /// Address of the entry for `slot` at `level`; tables above are made.
     fn at(&mut self, slot: u64, level: DmLevel) -> u64 {
-        let vaddr = self.walk.base + slot * 4096;
+        let vaddr = self.walk.place + slot * 4096;
         let mut table = self.walk.root;
         for (here, shift) in LEVELS {
             if here == DmLevel::Pgd && self.walk.levels == 4 {
@@ -1066,7 +1076,8 @@ impl Tables {
         let at = self.at(slot, level);
         let large = if level == DmLevel::Pte { 0 } else { LARGE };
         let mark = if marked { MARK } else { 0 };
-        self.words.insert(at, (slot * 4096) | TABLE | large | mark);
+        let address = slot * 4096 + self.walk.offset;
+        self.words.insert(at, address | TABLE | large | mark);
     }
 
     fn read(&self, addr: u64) -> Option<u64> {
@@ -1287,6 +1298,8 @@ struct FakeProbe {
     faults: Cell<(u64, u32)>,
     /// Kernel words that change during the call that starts at this time.
     later: (Duration, Vec<(u64, u64)>),
+    /// The list of shared pages.
+    runs: Vec<DmRun>,
 }
 
 impl FakeProbe {
@@ -1301,11 +1314,29 @@ impl FakeProbe {
             stop_at: Duration::MAX,
             faults: Cell::new((0, 0)),
             later: (Duration::MAX, Vec::new()),
+            runs: vec![DmRun::default(); MV_DM_RUNS_LEN],
+        }
+    }
+
+    /// A plan over these tables, as the inputs of a capture make it.
+    fn plan(&self, start: u64, end: u64) -> SweepPlan {
+        let mut plan = plan_traversal(start, end).expect("plan");
+        plan.levels = self.tables.walk.levels;
+        plan.at = self.addresses();
+        plan
+    }
+
+    fn addresses(&self) -> WalkAddresses {
+        WalkAddresses {
+            root: self.tables.walk.root,
+            base: BASE_AT,
+            mask: MASK_AT,
+            ..WalkAddresses::default()
         }
     }
 
     fn sweep(&mut self, start: u64, end: u64) -> TraversalOutcome {
-        let plan = plan_traversal(start, end).expect("plan");
+        let plan = self.plan(start, end);
         drive_sweep(&plan, self, &mut |_| {}).expect("sweep runs")
     }
 }
@@ -1330,10 +1361,10 @@ impl SweepProbe for FakeProbe {
     }
     fn run(&mut self) -> Option<u32> {
         self.now += self.tick;
-        let walk = self.tables.walk;
-        let mut call = dm_call_start(self.cfg.as_mut()?, walk.base, walk.mask);
-        call.walk = walk;
-        call.pool = dm_pool_see(self);
+        let mut call = match dm_call_open(self) {
+            Ok(call) => call,
+            Err(code) => return Some(code as u32),
+        };
         for _ in 0..self.steps {
             if dm_call_step(&mut call, self) {
                 break;
@@ -1343,6 +1374,13 @@ impl SweepProbe for FakeProbe {
             self.tables.words.extend(self.later.1.drain(..));
         }
         Some(dm_call_end(&call, true, self) as u32)
+    }
+    fn runs(&mut self) -> Option<SharedRuns> {
+        let listed = self.cfg?.listed as usize;
+        Some(SharedRuns {
+            runs: self.runs[..listed.min(MV_DM_RUNS_LEN)].to_vec(),
+            more: listed > MV_DM_RUNS_LEN,
+        })
     }
     fn elapsed(&mut self) -> Duration {
         self.now
@@ -1360,13 +1398,21 @@ impl DmEnv for FakeProbe {
             self.faults.set((at, left - 1));
             return None;
         }
-        self.tables.read(addr)
+        match addr {
+            BASE_AT => Some(self.tables.walk.base),
+            MASK_AT => Some(self.tables.walk.mask),
+            PHYS_AT => Some(self.tables.walk.offset),
+            _ => self.tables.read(addr),
+        }
     }
     fn add(&mut self, idx: usize, n: u64) {
         self.totals[idx] += n;
     }
     fn config(&mut self) -> Option<&mut DmConfig> {
         self.cfg.as_mut()
+    }
+    fn piece(&mut self, at: u32) -> Option<&mut DmRun> {
+        self.runs.get_mut(at as usize)
     }
 }
 
@@ -1384,6 +1430,90 @@ fn a_16_tib_guest_adds_up() {
     // One page more is one page not swept.
     let plan = plan_traversal(1, end + 2).expect("plan");
     assert!(plan.capped);
+}
+
+/// A TDX guest: pages with the mark are shared, and the kernel counts them.
+fn tdx_guest(levels: u16) -> (FakeProbe, SweepPlan) {
+    let mut tables = Tables::new(levels, 3);
+    for slot in 0..PAGES_2M {
+        tables.map(slot, DmLevel::Pte, slot % 100 == 0);
+    }
+    tables.map(PAGES_2M, DmLevel::Pmd, true);
+    tables.map(2 * PAGES_2M, DmLevel::Pmd, false);
+    let count = tables.walk.root + COUNT;
+    tables.words.insert(count, 6 + PAGES_2M);
+    let probe = FakeProbe::new(tables);
+    let mut plan = probe.plan(0, 3 * PAGES_2M);
+    plan.at.mark_shared = true;
+    plan.at.count = count;
+    (probe, plan)
+}
+
+#[test]
+fn on_tdx_the_mark_says_shared_and_the_kernel_counts_too() {
+    for levels in [4, 5] {
+        let (mut probe, plan) = tdx_guest(levels);
+        let got = drive_sweep(&plan, &mut probe, &mut |_| {}).expect("sweep runs");
+        assert!(got.complete);
+        assert_eq!(got.counts, counts(PAGES_2M, 2, 0, 0, 6 + PAGES_2M));
+        assert_eq!(got.shared_pages(), Some(6 + PAGES_2M));
+        assert_eq!(got.kernel_count, Some(6 + PAGES_2M));
+        let sample = build_traversal_sample(&got, "x");
+        let has = |name: &str| sample.counts.iter().find(|(key, _)| key == name);
+        assert_eq!(has("direct-shared-marked-slots").unwrap().1, 518);
+        assert_eq!(has("kernel-shared-slots").unwrap().1, 518);
+        // The name of the other rule would turn the answer round.
+        assert_eq!(has("direct-enc-marked-slots"), None);
+        sample.validate().expect("sample validates");
+    }
+}
+
+#[test]
+fn a_count_that_moves_or_a_strange_mark_gives_no_answer() {
+    // Another page was shared while the sweep ran.
+    let (mut probe, plan) = tdx_guest(4);
+    probe.steps = 100;
+    probe.tick = Duration::from_millis(1);
+    probe.later = (Duration::from_millis(2), vec![(plan.at.count, 519)]);
+    let got = drive_sweep(&plan, &mut probe, &mut |_| {}).expect("sweep runs");
+    assert!(!got.complete);
+    assert_eq!(got.gaps[0].reason, "sharing-changed");
+    assert_eq!(got.kernel_count, None);
+    // A count that cannot be read is no count.
+    let (mut probe, mut plan) = tdx_guest(4);
+    plan.at.count = 0x1000;
+    let got = drive_sweep(&plan, &mut probe, &mut |_| {}).expect("sweep runs");
+    assert!(got.complete);
+    assert_eq!(got.kernel_count, None);
+    // The mark is one bit, above every address.
+    for mask in [0, MARK | 1 << 50, 1 << 44] {
+        let (mut probe, plan) = tdx_guest(4);
+        probe.tables.walk.mask = mask;
+        let got = drive_sweep(&plan, &mut probe, &mut |_| {});
+        assert!(got.map_or(true, |got| !got.complete), "{mask:x}");
+    }
+}
+
+#[test]
+fn the_kernel_image_is_walked_in_its_own_mapping() {
+    // Its first 5 pages are shared; the rest was made private again.
+    let mut tables = Tables::new(4, 7);
+    tables.walk.place = 0xffff_ffff_8000_0000;
+    tables.walk.offset = 0x1_2a00_0000;
+    let from = 0x1f200;
+    for slot in from..from + PAGES_2M {
+        tables.map(slot, DmLevel::Pte, slot >= from + 5);
+    }
+    let mut probe = FakeProbe::new(tables);
+    let mut plan = probe.plan(from, from + PAGES_2M);
+    plan.at.image = PHYS_AT;
+    let got = drive_sweep(&plan, &mut probe, &mut |_| {}).expect("sweep runs");
+    assert!(got.complete, "{:?}", got.gaps);
+    assert_eq!(got.shared_pages(), Some(5));
+    // Entries that lie elsewhere are not this mapping.
+    probe.tables.walk.offset += PAGES_2M * 4096;
+    let got = drive_sweep(&plan, &mut probe, &mut |_| {}).expect("sweep runs");
+    assert!(!got.complete);
 }
 
 #[test]
@@ -1580,40 +1710,20 @@ fn an_entry_is_tried_sixteen_times() {
 fn tries_start_again_at_every_page() {
     // Each page faults 15 times: far more than 16 in one call.
     let (mut probe, _) = small_guest();
-    probe.cfg = Some(DmConfig {
-        magic: 0,
-        version: 0,
-        levels: 4,
-        root: 0,
-        base_addr: 0,
-        mask_addr: 0,
-        start: 0,
-        end: 3 * PAGES_2M,
-        cursor: 0,
-        fail_slot: 0,
-        status: 0,
-        tries: 0,
-        pool_start_addr: 0,
-        pool_end_addr: 0,
-        pool_slabs_addr: 0,
-        pool_list_addr: 0,
-        pool_node_addr: 0,
-        pool_slots: 0,
-        pool_state: 0,
-        reserved: 0,
-    });
-    let walk = probe.tables.walk;
-    let mut call = dm_call_start(probe.cfg.as_mut().unwrap(), walk.base, walk.mask);
-    call.walk = walk;
+    let plan = probe.plan(0, 3 * PAGES_2M);
+    probe.stop_at = Duration::ZERO;
+    let stopped = drive_sweep(&plan, &mut probe, &mut |_| {}).expect("sweep runs");
+    assert_eq!(stopped.visited_slots, 0);
+    let mut call = dm_call_open(&mut probe).unwrap_or_else(|code| panic!("no call: {code}"));
     for slot in 0..20 {
         let at = probe.tables.at(slot, DmLevel::Pte);
         probe.faults.set((at, MV_DM_ENTRY_TRIES - 1));
         for _ in 0..MV_DM_ENTRY_TRIES {
-            assert_eq!(call.slot, slot);
+            assert_eq!(probe.cfg.map(|cfg| cfg.cursor), Some(slot));
             assert!(!dm_call_step(&mut call, &mut probe), "page {slot}");
         }
     }
-    assert_eq!(call.slot, 20);
+    assert_eq!(probe.cfg.map(|cfg| cfg.cursor), Some(20));
 }
 
 #[test]
@@ -1719,7 +1829,9 @@ impl TraversalBackend for Broken {
             probe.tables.pages.remove(&(pte & !0xfff));
         }
         let notes = &mut self.notes;
-        drive_sweep(plan, &mut probe, &mut |note| notes.push(note)).expect("sweep runs")
+        let mut plan = plan.clone();
+        plan.at = probe.addresses();
+        drive_sweep(&plan, &mut probe, &mut |note| notes.push(note)).expect("sweep runs")
     }
     fn drain_evidence(&mut self) -> Vec<String> {
         std::mem::take(&mut self.notes)
@@ -1753,6 +1865,7 @@ fn nothing_recorded_tells_where_a_sweep_failed() {
     }
 }
 
+use memveil::capture::page_kinds::SharedRuns;
 use memveil::capture::shared_places::{PoolAddresses, PoolPages, SharedPlaces};
 
 const POOL_AT: u64 = 0xffff_ffff_9e00_0000;
@@ -1791,12 +1904,12 @@ fn pooled(from: u64, to: u64) -> FakeProbe {
 }
 
 fn sweep_with_pool(probe: &mut FakeProbe, pool: Option<PoolAddresses>) -> TraversalOutcome {
-    let mut plan = plan_traversal(1, PAGES_1G).expect("plan");
+    let mut plan = probe.plan(1, PAGES_1G);
     plan.pool = pool;
     let got = drive_sweep(&plan, probe, &mut |_| {}).expect("sweep runs");
     // Whatever the pool is, the total stands.
     assert!(got.complete);
-    assert_eq!(got.counts.enc_marked, 412 + PAGES_2M);
+    assert_eq!(got.counts.marked, 412 + PAGES_2M);
     got
 }
 
@@ -1835,7 +1948,7 @@ fn pool_is_counted_inside_its_own_range() {
 fn a_pool_inside_a_1g_leaf_is_cut_at_both_ends() {
     let mut probe = pooled(1000, 70_000);
     probe.tables.map(0, DmLevel::Pud, false);
-    let mut plan = plan_traversal(1, PAGES_1G).expect("plan");
+    let mut plan = probe.plan(1, PAGES_1G);
     plan.pool = Some(POOL);
     let got = drive_sweep(&plan, &mut probe, &mut |_| {}).expect("sweep runs");
     let want = PoolPages {
@@ -1843,6 +1956,76 @@ fn a_pool_inside_a_1g_leaf_is_cut_at_both_ends() {
         slots: 69_000,
     };
     assert_eq!(got.places.pool, Ok(want));
+}
+
+/// The shared pages outside the pool, as the sweep lists them.
+fn listed(probe: &mut FakeProbe, plan: &SweepPlan) -> Vec<(u64, u64)> {
+    let got = drive_sweep(plan, probe, &mut |_| {}).expect("sweep runs");
+    let list = probe.runs().expect("listed");
+    assert!(!list.more);
+    let pages: u64 = list.runs.iter().map(|run| run.to - run.from).sum();
+    let pool = got.places.pool.map_or(0, |pool| pool.shared);
+    assert_eq!(Some(pages + pool), got.shared_pages());
+    list.runs.iter().map(|run| (run.from, run.to)).collect()
+}
+
+#[test]
+fn shared_pages_outside_the_pool_are_listed_in_pieces() {
+    // Leaves of 2 MiB without the mark, all of them for one piece.
+    let mut probe = pooled(1000, 70_000);
+    let mut plan = probe.plan(0, PAGES_1G);
+    plan.pool = Some(POOL);
+    drive_sweep(&plan, &mut probe, &mut |_| {}).expect("sweep runs");
+    assert_eq!(probe.cfg.map(|cfg| cfg.listed), Some(0), "nobody asked");
+    plan.list = true;
+    for steps in [MV_DM_CHUNK_SLOTS, 100_000] {
+        probe.steps = steps;
+        let pieces = [(0, 612), (70_000, PAGES_1G)];
+        assert_eq!(listed(&mut probe, &plan), pieces);
+    }
+    plan.pool = None;
+    let pieces = [(0, 612), (1024, 1536), (2048, PAGES_1G)];
+    assert_eq!(listed(&mut probe, &plan), pieces);
+    // One leaf over the whole pool is cut at both ends of it.
+    probe.tables.map(0, DmLevel::Pud, false);
+    plan.pool = Some(POOL);
+    let pieces = [(0, 1000), (70_000, PAGES_1G)];
+    assert_eq!(listed(&mut probe, &plan), pieces);
+}
+
+#[test]
+fn single_shared_pages_are_listed_until_the_list_is_full() {
+    // Two shared pages, five private ones, and so on.
+    let shared = |slot: u64| slot % 7 < 2;
+    let blocks = MV_DM_RUNS_LEN as u64 * 7 / PAGES_2M + 1;
+    let mut tables = Tables::new(4, 3);
+    for slot in 0..blocks * PAGES_2M {
+        tables.map(slot, DmLevel::Pte, !shared(slot));
+    }
+    let mut probe = FakeProbe::new(tables);
+    let mut plan = probe.plan(0, 700);
+    plan.list = true;
+    let want: Vec<_> = (0..100).map(|n| (n * 7, n * 7 + 2)).collect();
+    // A call can end in the middle of a piece, and an entry can be in doubt.
+    for steps in [20, 64, MV_DM_CHUNK_SLOTS] {
+        for (slot, faults) in [(0, 0), (71, 1), (71, MV_DM_ENTRY_TRIES - 1), (72, 2)] {
+            probe.steps = steps;
+            let at = probe.tables.at(slot, DmLevel::Pte);
+            probe.faults.set((at, faults));
+            assert_eq!(listed(&mut probe, &plan), want, "{steps} {slot} {faults}");
+            assert_eq!(probe.faults.get().1, 0);
+        }
+    }
+    // Where the mark says shared, the other pages are listed.
+    plan.at.mark_shared = true;
+    let pieces = listed(&mut probe, &plan);
+    assert_eq!(pieces.first(), Some(&(2, 7)));
+    // More pieces than places.
+    let mut plan = probe.plan(0, blocks * PAGES_2M);
+    plan.list = true;
+    drive_sweep(&plan, &mut probe, &mut |_| {}).expect("sweep runs");
+    let list = probe.runs().expect("listed");
+    assert_eq!((list.runs.len(), list.more), (MV_DM_RUNS_LEN, true));
 }
 
 #[test]
@@ -1922,15 +2105,16 @@ fn a_pool_range_that_does_not_hold_is_not_found() {
 #[test]
 fn no_debug_output_shows_an_address() {
     let mut plan = plan_traversal(0x1234, 0x5678).expect("plan");
-    (plan.root, plan.base, plan.mask) = (0xffff_ffff_9a01_b000, 0xffff_ffff_9c23_4000, 7_777_777);
+    (plan.at.root, plan.at.base, plan.at.mask) =
+        (0xffff_ffff_9a01_b000, 0xffff_ffff_9c23_4000, 7_777_777);
     plan.pool = Some(POOL);
     let text = format!("{plan:?} {POOL:?} {:?}", SharedPlaces::default());
     for hidden in [
         plan.start_slot,
         plan.end_slot,
-        plan.root,
-        plan.base,
-        plan.mask,
+        plan.at.root,
+        plan.at.base,
+        plan.at.mask,
         POOL.start,
     ] {
         assert!(!text.contains(&hidden.to_string()), "{text}");
@@ -1948,8 +2132,8 @@ fn placed_guest(name: &str) -> Guest {
             "524288\n",
         );
     }
-    let image = "ffffffff9f200000 B __start_bss_decrypted\n\
-        ffffffff9f205000 B __start_bss_decrypted_unused\n\
+    let image = "ffffffff9d234000 D phys_base\n\
+        ffffffff9f200000 B __start_bss_decrypted\n\
         ffffffff9f400000 B __end_bss_decrypted\n";
     guest.write("proc/kallsyms", &format!("{SYMBOLS}{image}"));
     guest
@@ -1975,7 +2159,7 @@ fn capture_pool(
     guest.capture(&mut Scripted {
         sweeps: 0,
         edit: |_, outcome: &mut TraversalOutcome| {
-            outcome.counts.enc_marked = marked;
+            outcome.counts.marked = marked;
             outcome.places.pool = pool;
         },
     })
@@ -2002,7 +2186,7 @@ fn a_bare_metal_host_shares_no_place_with_a_host() {
     let mut scripted = Scripted {
         sweeps: 0,
         edit: |_, outcome: &mut TraversalOutcome| {
-            outcome.counts.enc_marked = 1;
+            outcome.counts.marked = 1;
             outcome.places.pool = Ok(ONE_POOL);
         },
     };
@@ -2090,12 +2274,12 @@ fn pool_btf() -> Vec<u8> {
 #[test]
 fn a_symbol_list_cut_short_costs_only_the_places() {
     let guest = Guest::new("cut-kallsyms", SMALL_RAM, "pse");
-    // Without the unused part the section would count in full.
-    let image = "ffffffff9f200000 B __start_bss_decrypted\n\
+    let image = "ffffffff9d234000 D phys_base\n\
+        ffffffff9f200000 B __start_bss_decrypted\n\
         ffffffff9f400000 B __end_bss_decrypted\n";
     guest.write("proc/kallsyms", &format!("{SYMBOLS}{image}"));
     let image_slots = || guest.capture(&mut whole_span()).outcome.places.image_slots;
-    assert_eq!(image_slots(), Some(512));
+    assert_eq!(image_slots(), Some(5));
     std::fs::OpenOptions::new()
         .write(true)
         .open(guest.0.join("proc/kallsyms"))
@@ -2128,13 +2312,87 @@ fn an_incomplete_sweep_records_no_place() {
     let record = guest.capture(&mut Scripted {
         sweeps: 0,
         edit: |_, outcome: &mut TraversalOutcome| {
-            outcome.counts.enc_marked = 1;
+            outcome.counts.marked = 1;
             outcome.places.pool = Ok(ONE_POOL);
             fail_with(outcome, "over-budget");
         },
     });
     assert_eq!(record.outcome.places, SharedPlaces::default());
     assert!(classes(&record).is_empty());
+}
+
+/// The guest of [`pooled`], whose kernel says what its pages are.
+#[derive(Default)]
+struct Marked {
+    /// Sweeps so far, and which of them is cut short.
+    sweeps: u32,
+    cut: u32,
+    runs: Option<SharedRuns>,
+}
+
+impl TraversalBackend for Marked {
+    fn sweep(&mut self, plan: &SweepPlan, _: &mut dyn FnMut() -> bool) -> TraversalOutcome {
+        if plan.at.image != 0 {
+            return TraversalOutcome::default();
+        }
+        self.sweeps += 1;
+        let mut probe = pooled(1024, PAGES_1G - 512);
+        probe.tick = Duration::from_millis(1);
+        if self.sweeps == self.cut {
+            probe.steps = 1;
+            probe.stop_at = Duration::from_millis(1);
+        }
+        let mut own = probe.plan(plan.start_slot, plan.end_slot.min(PAGES_1G));
+        own.pool = Some(POOL);
+        own.list = plan.list;
+        let got = drive_sweep(&own, &mut probe, &mut |_| {}).expect("sweep runs");
+        self.runs = probe.runs().filter(|_| plan.list);
+        got
+    }
+    fn shared_runs(&mut self) -> Option<SharedRuns> {
+        self.runs.take()
+    }
+    fn page_marks(&mut self, first: u64, out: &mut [u64]) -> bool {
+        for (page, mark) in (first..).zip(out) {
+            // One free page, one of a process.
+            *mark = match page {
+                40 => 1 << 10,
+                41 => 1 << 12,
+                _ => 0,
+            };
+        }
+        true
+    }
+}
+
+#[test]
+fn the_shared_pages_outside_the_pool_have_a_kind() {
+    let guest = placed_guest("kinds");
+    let kinds = |backend: &mut Marked| {
+        let all = classes(&guest.capture(backend));
+        assert_eq!(all[0].0, "shared-pool-slots");
+        let name = |(name, _): &(String, u64)| name.starts_with("shared-") && name != &all[0].0;
+        all.iter()
+            .filter(|class| name(class))
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    let mut backend = Marked::default();
+    let got = kinds(&mut backend);
+    let got: Vec<_> = got.iter().map(|(name, n)| (name.as_str(), *n)).collect();
+    let want = [
+        ("shared-free-slots", 1),
+        ("shared-process-slots", 1),
+        ("shared-unmarked-slots", 1121),
+    ];
+    assert_eq!(got, want);
+    assert_eq!(backend.sweeps, 2);
+    // Without the second list nobody knows, and the pool still stands.
+    let mut backend = Marked {
+        cut: 2,
+        ..Marked::default()
+    };
+    assert_eq!(kinds(&mut backend), []);
 }
 
 /// Its first sweep counts a fully shared pool, then meets an unreadable
@@ -2144,6 +2402,9 @@ struct FaultsOnce(Vec<TraversalOutcome>);
 
 impl TraversalBackend for FaultsOnce {
     fn sweep(&mut self, plan: &SweepPlan, _: &mut dyn FnMut() -> bool) -> TraversalOutcome {
+        if plan.at.image != 0 {
+            return TraversalOutcome::default();
+        }
         let mut probe = pooled(256, 1280);
         probe.steps = 200;
         if self.0.is_empty() {
@@ -2154,6 +2415,7 @@ impl TraversalBackend for FaultsOnce {
             probe.tables.words.insert(pmd, 0x3000_0000_0000 | TABLE);
         }
         let mut plan = plan.clone();
+        plan.at = probe.addresses();
         plan.pool = Some(POOL);
         let got = drive_sweep(&plan, &mut probe, &mut |_| {}).expect("sweep runs");
         self.0.push(got.clone());

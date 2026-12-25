@@ -5,7 +5,6 @@ use crate::platform::{reader::open_evidence_reader, test_support::TestDir};
 const SYMBOLS: &str = "ffffffff9a01b000 t init_top_pgt\n\
     ffffffff9e000000 d io_tlb_default_mem\n\
     ffffffff9f200000 B __start_bss_decrypted\n\
-    ffffffff9f205000 B __start_bss_decrypted_unused\n\
     ffffffff9f400000 B __end_bss_decrypted\n";
 
 struct Guest(TestDir);
@@ -44,36 +43,32 @@ impl Guest {
     }
 }
 
-#[test]
-fn image_pages_end_where_the_unused_part_starts() {
-    assert_eq!(Guest::new(SYMBOLS).fixed().image_slots, Some(5));
-    // An older kernel gives nothing back.
-    let old = SYMBOLS.replace("ffffffff9f205000 B __start_bss_decrypted_unused\n", "");
-    assert_eq!(Guest::new(&old).fixed().image_slots, Some(512));
-}
+/// The section of [`SYMBOLS`], in pages of the image's mapping.
+const IMAGE: (u64, u64) = (0x1f200, 0x1f400);
 
 #[test]
-fn missing_or_hidden_image_symbols_give_no_count() {
+fn the_image_section_needs_both_of_its_symbols() {
+    assert_eq!(Guest::new(SYMBOLS).fixed().image, Some(IMAGE));
     for (from, to) in [
         ("B __start_bss_decrypted\n", "B other\n"),
         ("ffffffff9f200000", "0000000000000000"),
-        // Hidden is not absent: the end would count what was given back.
-        ("ffffffff9f205000", "0000000000000000"),
-        // Out of order, or not whole pages.
-        ("ffffffff9f205000", "ffffffff9f100000"),
-        ("ffffffff9f205000", "ffffffff9f205800"),
-        ("ffffffff9f205000", "ffffffff9f405000"),
+        ("ffffffff9f400000", "0000000000000000"),
+        // Out of order, empty, not whole pages, or below the image.
+        ("ffffffff9f400000", "ffffffff9f100000"),
+        ("ffffffff9f400000", "ffffffff9f200000"),
+        ("ffffffff9f400000", "ffffffff9f400800"),
+        ("ffffffff9f200000", "ffff88809f200000"),
     ] {
         let guest = Guest::new(&SYMBOLS.replace(from, to));
-        assert_eq!(guest.fixed().image_slots, None, "{from} {to}");
+        assert_eq!(guest.fixed().image, None, "{from} {to}");
     }
     // A module's symbol is not the kernel's.
     let module = SYMBOLS.replace("__start_bss_decrypted\n", "__start_bss_decrypted\t[mod]\n");
-    assert_eq!(Guest::new(&module).fixed().image_slots, None);
+    assert_eq!(Guest::new(&module).fixed().image, None);
     // Neither is one that was not read.
     let nothing = FixedPlaces {
         pool: Err(NO_POOL_SYMBOL),
-        image_slots: None,
+        image: None,
     };
     assert_eq!(Guest::new("").fixed(), nothing);
 }
@@ -83,7 +78,7 @@ fn the_pool_is_found_only_with_symbol_and_layout() {
     let guest = Guest::new(SYMBOLS);
     // No BTF, no pool; the image does not need it.
     assert_eq!(guest.fixed().pool, Err(NO_POOL_LAYOUT));
-    assert_eq!(guest.fixed().image_slots, Some(5));
+    assert_eq!(guest.fixed().image, Some(IMAGE));
     guest.write(
         "sys/kernel/btf/vmlinux",
         crate::bpf::offsets::tests::listed_pool_image(),
@@ -139,6 +134,7 @@ fn only_measured_places_become_classes() {
         }),
         dma_pool_slots: Some(384),
         image_slots: Some(5),
+        kinds: Some([1, 0, 0, 0, 0, 0, 9, 0, 2]),
     };
     let named = |classes: Vec<(String, u64)>| {
         classes
@@ -152,11 +148,15 @@ fn only_measured_places_become_classes() {
             "shared-pool-slots=32768",
             "pool-slots=65536",
             "dma-pool-slots=384",
-            "image-shared-slots=5"
+            "image-shared-slots=5",
+            "shared-free-slots=1",
+            "shared-unmarked-slots=9",
+            "shared-unread-slots=2"
         ]
     );
     let no_pool = SharedPlaces {
         pool: Err(MORE_THAN_ONE_POOL),
+        kinds: None,
         ..all
     };
     assert_eq!(

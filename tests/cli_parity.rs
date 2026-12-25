@@ -420,7 +420,7 @@ Start: sudo memveil shared, or with a command: sudo memveil shared -- COMMAND
 More: memveil doctor → sudo memveil record --output /tmp/cap1 --duration 10 → memveil report /tmp/cap1
 Run 'memveil <verb> --help' for verb options.
 
-Tested on AMD SEV-SNP on AWS. Intel TDX and Hyper-V confidential VMs are not supported for shared totals yet.
+Tested on AMD SEV-SNP on AWS. AMD SEV, SEV-ES and Intel TDX are counted too, but nobody has tested them on a real guest. Hyper-V and Azure confidential VMs get no shared total.
 MemVeil performs no attestation and cannot observe host reads.
 SWIOTLB attempts and executed copies are separate measurements.
 Unmapping does not imply erasure. Exit 0 can include partial
@@ -441,7 +441,7 @@ Start: sudo memveil shared, or with a command: sudo memveil shared -- COMMAND
 More: memveil doctor → sudo memveil record --output /tmp/cap1 --duration 10 → memveil report /tmp/cap1
 Run 'memveil <verb> --help' for verb options.
 
-Tested on AMD SEV-SNP on AWS. Intel TDX and Hyper-V confidential VMs are not supported for shared totals yet.
+Tested on AMD SEV-SNP on AWS. AMD SEV, SEV-ES and Intel TDX are counted too, but nobody has tested them on a real guest. Hyper-V and Azure confidential VMs get no shared total.
 MemVeil performs no attestation and cannot observe host reads.
 SWIOTLB attempts and executed copies are separate measurements.
 Unmapping does not imply erasure. Exit 0 can include partial
@@ -453,8 +453,8 @@ https://github.com/mingulov/memveil/blob/main/docs/support.md
        [--since DIR] [--format text|json] [--strict] [-- COMMAND [ARG...]]
 
 Show on one screen what memory of this guest the host can read, what was
-given back, and what is not known. The total needs root and, for now, an
-AMD SEV-SNP guest that is not on Hyper-V.
+given back, and what is not known. The total needs root and an AMD SEV
+or Intel TDX guest that is not on Hyper-V.
 
   sudo memveil shared                    record for 10 seconds
   sudo memveil shared -- ./my-workload   record while a command runs
@@ -530,7 +530,7 @@ verdict), 4 under --strict unless the verdict is
 complete, 3 when the run cannot start, 2 on
 usage errors, 1 on error or unfinalizable output.
 
-Tested on AMD SEV-SNP on AWS. Intel TDX and Hyper-V confidential VMs are not supported for shared totals yet.
+Tested on AMD SEV-SNP on AWS. AMD SEV, SEV-ES and Intel TDX are counted too, but nobody has tested them on a real guest. Hyper-V and Azure confidential VMs get no shared total.
 MemVeil performs no attestation and cannot observe host reads.
 SWIOTLB attempts and executed copies are separate measurements.
 Unmapping does not imply erasure. Exit 0 can include partial
@@ -581,7 +581,7 @@ verdict field), 4 under --strict unless the verdict is
 complete, and 4 for checkpoint recovery. Invalid input or
 usage exits 2; corrupt final captures are never recovered.
 
-Tested on AMD SEV-SNP on AWS. Intel TDX and Hyper-V confidential VMs are not supported for shared totals yet.
+Tested on AMD SEV-SNP on AWS. AMD SEV, SEV-ES and Intel TDX are counted too, but nobody has tested them on a real guest. Hyper-V and Azure confidential VMs get no shared total.
 MemVeil performs no attestation and cannot observe host reads.
 SWIOTLB attempts and executed copies are separate measurements.
 Unmapping does not imply erasure. Exit 0 can include partial
@@ -665,7 +665,7 @@ verdict field), 4 under --strict unless the verdict is
 complete, 2 for invalid input or usage. Live mode
 adds 3 for unavailable collection and 1 for errors.
 
-Tested on AMD SEV-SNP on AWS. Intel TDX and Hyper-V confidential VMs are not supported for shared totals yet.
+Tested on AMD SEV-SNP on AWS. AMD SEV, SEV-ES and Intel TDX are counted too, but nobody has tested them on a real guest. Hyper-V and Azure confidential VMs get no shared total.
 MemVeil performs no attestation and cannot observe host reads.
 SWIOTLB attempts and executed copies are separate measurements.
 Unmapping does not imply erasure. Exit 0 can include partial

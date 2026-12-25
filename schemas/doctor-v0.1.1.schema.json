@@ -52,7 +52,7 @@
       "required": ["tech", "signals", "asserted", "conflict"],
       "additionalProperties": false,
       "properties": {
-        "tech": {"enum": ["ordinary", "snp", "tdx", "sev-classic", "unknown"]},
+        "tech": {"enum": ["ordinary", "snp", "tdx", "sev-classic", "sev-es", "unknown"]},
         "signals": {
           "type": "array",
           "description": "Evidence records behind the verdict: node states (sev-node/tdx-node:present|absent|denied), cpu-flags:ok:<tokens>|absent|denied|read-error, ordinary:absent-nodes-inference, ordinary:sev-not-excluded (a guest with SEV or SEV-ES but no SNP can look the same), asserted:<tech>, hyperv-isolation:none|vbs|snp|tdx|unknown:<type> and hyperv-paravisor:present|absent (what the hypervisor states in CPUID, not attested), plus info:-prefixed environment context (btf, config-gz, os, boot-config) that never feeds the verdict.",

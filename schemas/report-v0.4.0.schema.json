@@ -586,6 +586,9 @@
                   "direct-enc-marked-slots": {
                     "$ref": "#/$defs/u64"
                   },
+                  "direct-shared-marked-slots": {
+                    "$ref": "#/$defs/u64"
+                  },
                   "direct-unmapped-slots": {
                     "$ref": "#/$defs/u64"
                   },
@@ -605,6 +608,9 @@
                     "$ref": "#/$defs/u64"
                   },
                   "image-shared-slots": {
+                    "$ref": "#/$defs/u64"
+                  },
+                  "kernel-shared-slots": {
                     "$ref": "#/$defs/u64"
                   },
                   "maps-observed": {
@@ -643,7 +649,34 @@
                   "pool-used-bytes": {
                     "$ref": "#/$defs/u64"
                   },
+                  "shared-cache-slots": {
+                    "$ref": "#/$defs/u64"
+                  },
+                  "shared-changed-slots": {
+                    "$ref": "#/$defs/u64"
+                  },
+                  "shared-free-slots": {
+                    "$ref": "#/$defs/u64"
+                  },
                   "shared-pool-slots": {
+                    "$ref": "#/$defs/u64"
+                  },
+                  "shared-process-slots": {
+                    "$ref": "#/$defs/u64"
+                  },
+                  "shared-reserved-slots": {
+                    "$ref": "#/$defs/u64"
+                  },
+                  "shared-slab-slots": {
+                    "$ref": "#/$defs/u64"
+                  },
+                  "shared-table-slots": {
+                    "$ref": "#/$defs/u64"
+                  },
+                  "shared-unmarked-slots": {
+                    "$ref": "#/$defs/u64"
+                  },
+                  "shared-unread-slots": {
                     "$ref": "#/$defs/u64"
                   },
                   "swap-facts": {

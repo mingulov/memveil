@@ -565,13 +565,18 @@ fn shared_with_host(rep: &Report, session: &Session) -> AssessmentRow {
         ("kernel-image-bytes", total.image_pages),
         ("other-bytes", split.map(|split| split.other).ok()),
     ]);
+    let kinds = split.ok().and_then(|split| split.kinds.clone());
+    let kinds = kinds.unwrap_or_default().into_iter();
+    parts.extend(kinds.map(|(key, pages)| (key, Some(pages))));
     r.observations = parts
         .into_iter()
         .filter_map(|(key, pages)| Some((key, u128::from(pages?) * PAGE_BYTES)))
         .collect();
     r.no_split = total.split.err();
     r.time_ns = Some(total.sample);
-    r.observed(if total.image_pages.is_some() {
+    r.observed(if total.mark_shared {
+        "mapped-pages-with-shared-mark-as-the-kernel-counts"
+    } else if total.image_pages.is_some() {
         "mapped-pages-without-encryption-mark-and-kernel-image-section"
     } else {
         "mapped-pages-without-encryption-mark"

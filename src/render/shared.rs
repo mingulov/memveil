@@ -6,7 +6,8 @@ use crate::analysis::first_run::{
     NULL_CIPHER, SHARED_WITH_HOST, ServedMount, project,
 };
 use crate::analysis::shared_total::{
-    Encryption, Machine, encryption, hypervisor_states_isolation, machine, on_hyperv, one_answer,
+    Encryption, Machine, OTHER_KINDS, both_counts, counts_shared, encryption,
+    hypervisor_states_isolation, machine, on_hyperv, one_answer,
 };
 use crate::analysis::sharing::{
     self, DOUBTFUL, DOUBTFUL_UNSEEN, FAILED, FAILED_CALL, FAILED_UNSEEN, SharerGroup,
@@ -14,7 +15,9 @@ use crate::analysis::sharing::{
 use crate::model::report::Report;
 use crate::model::session::{HYPERVISOR_ISOLATION, Session};
 use crate::model::sharing::{NAMED, SharedRange, Sharing, UNKNOWN};
-use crate::render::assessment::{no_split_text, size_rounded, size_text, total_text};
+use crate::render::assessment::{
+    kind_code, kind_text, no_split_text, size_rounded, size_text, total_text,
+};
 use crate::render::changes::{NOTE, SHARERS_ID};
 use crate::render::{escape_json, escape_text};
 use std::fmt::Write as _;
@@ -180,7 +183,7 @@ pub(crate) fn root_helps(session: &Session) -> bool {
         "kernel_reported" if session.env_mode == "none" => {
             encryption(session) == Some(Encryption::NotKnown)
         }
-        "kernel_reported" => session.env_mode == "sev_snp",
+        "kernel_reported" => session.env_mode != "unknown",
         "unverified" => {
             !hypervisor_states_isolation(session) && encryption(session) != Some(Encryption::On)
         }
@@ -193,7 +196,8 @@ fn guest(session: &Session) -> Fact {
     let hyperv = on_hyperv(session);
     let platform = match session.env_mode.as_str() {
         "sev_snp" => "AMD SEV-SNP",
-        "sev" | "sev_es" => "AMD SEV without SNP",
+        "sev" => "AMD SEV",
+        "sev_es" => "AMD SEV-ES",
         "tdx" => "Intel TDX",
         "none" if machine(session) == Machine::NoHypervisor => NO_HYPERVISOR,
         "none" => match encryption(session) {
@@ -213,7 +217,13 @@ fn guest(session: &Session) -> Fact {
     };
     let fact = match session.env_detection.as_str() {
         "kernel_reported" if session.env_mode != "unknown" => {
-            Fact::known("guest", "reported-by-the-guest-kernel").with("platform", platform)
+            let fact = Fact::known("guest", "reported-by-the-guest-kernel");
+            let fact = fact.with("platform", platform);
+            // Nobody had one of the others.
+            match counts_shared(session) && session.env_mode != "sev_snp" {
+                true => fact.with("tested", "no"),
+                false => fact,
+            }
         }
         "conflicting" => Fact::unknown("guest", "guest-type-conflicting", guest_words(session)),
         _ if encryption(session) == Some(Encryption::On) => {
@@ -321,12 +331,24 @@ fn places(row: &AssessmentRow) -> Vec<Fact> {
         "pools-not-read",
         "they could not be read and are part of other",
     );
-    vec![
+    let mut lines = vec![
         place("bounce-pool", "bounce-pool-bytes", missing),
         place("dma-pools", "dma-pool-bytes", pools),
         image,
         place("other", "other-bytes", missing),
-    ]
+    ];
+    let kinds = OTHER_KINDS.into_iter().filter_map(|key| {
+        let pages = observation(row, key)? / u128::from(PAGE_BYTES);
+        let fact = Fact::known("other-kind", "marked-by-the-kernel").with("kind", kind_code(key));
+        Some(fact.pages(u64::try_from(pages).ok()?))
+    });
+    lines.extend(kinds);
+    let last = lines.last().map(|fact| fact.id);
+    if last == Some("other") && observation(row, "other-bytes") != Some(0) {
+        let why = "the kernel did not say what these pages are";
+        lines.push(Fact::unknown("other-kind", "page-kinds-not-read", why));
+    }
+    lines
 }
 
 /// What was shared while recording, what came back, and whether the page
@@ -639,7 +661,13 @@ fn not_disks(row: &AssessmentRow) -> Vec<Fact> {
 
 /// A reason code in plain words.
 pub(crate) fn words(reason: &str, session: &Session) -> String {
+    if reason == "kernel-count-differs"
+        && let Some((kernel, tables)) = both_counts(session)
+    {
+        return format!("the kernel counts {kernel} shared pages, the page tables show {tables}");
+    }
     let known = match reason {
+        "no-kernel-count" => "the kernel has no count of shared pages to compare with",
         "platform-not-supported" | "guest-type-not-identified" => guest_words(session),
         "capture-or-metadata-unverified" | "mixed-report-and-session" => {
             "the recording did not finish cleanly"
@@ -896,6 +924,8 @@ fn sharing_lines(page: &mut Page<'_>) {
     }
 }
 
+const TELL_US: &str = "Please tell us what you see: https://github.com/mingulov/memveil/issues";
+
 fn header(page: &mut Page<'_>) {
     let guest = page.all("guest").next();
     let get = |key| guest.and_then(|f| f.get(key));
@@ -927,6 +957,11 @@ fn header(page: &mut Page<'_>) {
     if page.machine == Machine::Other {
         page.out
             .push_str("State at the end of the recording, as the guest kernel sees it.\n");
+    }
+    if get("tested") == Some("no") {
+        let platform = get("platform").unwrap_or_default();
+        let line = format!("Not tested on a real {platform} guest. {TELL_US}");
+        writeln!(page.out, "{}", escape_text(&line)).unwrap();
     }
     for fact in page.all("root") {
         let what = match fact.reason.as_str() {
@@ -971,6 +1006,15 @@ fn place_lines(page: &mut Page<'_>) {
     page.fact("other", "  other", |f| {
         size(f.number("bytes")) + ", owner not identified"
     });
+    let kinds: Vec<&Fact> = page.all("other-kind").collect();
+    for fact in kinds {
+        if let Some(kind) = fact.get("kind") {
+            let [name, about] = kind_text(kind);
+            page.line(&format!("    {name}"), &(fact.size() + about));
+        } else {
+            page.fact("other-kind", "    what it is", |_| String::new());
+        }
+    }
 }
 
 fn call_lines(page: &mut Page<'_>) {

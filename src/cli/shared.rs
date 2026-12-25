@@ -71,8 +71,8 @@ pub fn shared_usage() -> String {
         "       [--since DIR] [--format text|json] [--strict] [-- COMMAND [ARG...]]\n",
         "\n",
         "Show on one screen what memory of this guest the host can read, what was\n",
-        "given back, and what is not known. The total needs root and, for now, an\n",
-        "AMD SEV-SNP guest that is not on Hyper-V.\n",
+        "given back, and what is not known. The total needs root and an AMD SEV\n",
+        "or Intel TDX guest that is not on Hyper-V.\n",
         "\n",
         "  sudo memveil shared                    record for 10 seconds\n",
         "  sudo memveil shared -- ./my-workload   record while a command runs\n",
@@ -782,7 +782,8 @@ impl User {
 fn add_run(screen: &mut Screen, command: Option<Fact>, user: User, session: &Session) {
     let root = user == User::Root;
     if !root && root_helps(session) {
-        let why = if session.env_mode == "sev_snp" || user == User::OnSnp {
+        let identified = !matches!(session.env_mode.as_str(), "none" | "unknown");
+        let why = if identified || user == User::OnSnp {
             "the-shared-total-needs-root"
         } else {
             "root-can-show-more"
@@ -1127,7 +1128,8 @@ mod tests {
         let mut open = known("unknown", "unverified");
         assert!(named(false, &open));
         for mode in ["tdx", "sev", "sev_es"] {
-            assert!(!named(false, &known(mode, "kernel_reported")), "{mode}");
+            assert!(named(false, &known(mode, "kernel_reported")), "{mode}");
+            assert!(!named(true, &known(mode, "kernel_reported")), "{mode}");
         }
         // Only root reads the page tables, and they show the marks. A killed
         // recorder leaves no facts, so the CPU can be one without SEV.

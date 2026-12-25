@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! What the guest took back of the memory it shared, from a sealed capture.
 use super::first_run::{AssessmentRow, sealed, source};
-use super::shared_total::{identified_snp, next_step, not_supported};
+use super::shared_total::{counts_shared, next_step, not_supported};
 use crate::model::{
     report::Report,
     session::Session,
@@ -195,7 +195,7 @@ pub(crate) fn section<'a>(rep: &Report, session: &'a Session) -> Result<&'a Shar
     {
         return Err("capture-or-metadata-unverified");
     }
-    if !identified_snp(session) {
+    if !counts_shared(session) {
         return Err(not_supported(session));
     }
     source(rep, SOURCE)?;
@@ -220,7 +220,7 @@ fn advice(why: &str, session: &Session) -> &'static str {
         }
         "no-memory-encryption" | "encryption-not-known" => next_step(why, session),
         "platform-not-supported" => {
-            "Supported only on an AMD SEV-SNP guest that is not on Hyper-V."
+            "Supported only on an AMD SEV or Intel TDX guest that is not on Hyper-V."
         }
         "page-tables-differ" => {
             "The page tables changed in a way the recorded calls do not explain; see page-table-check."

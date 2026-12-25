@@ -12,17 +12,20 @@ More recordings follow: one of mappings made before it and of one that
 fails, one with a mapping that stays and with copies that the kernel cuts
 short, one of `top`, one that is stopped and one that is killed in the middle
 of traffic, one that gets more traffic than it can store, eight that end in
-each way to see what stays in the kernel, and one in a guest that looks
-like one with memory encryption while a module shares and returns pages:
-see pretend_encryption(). Last come the reasons to refuse.
+each way to see what stays in the kernel, and some in a guest that looks
+like one with memory encryption, first of AMD and then of Intel, while a
+module shares and returns pages: see pretend_encryption(). Last come the
+reasons to refuse.
 """
 
 import ctypes
 import json
+import mmap
 import os
 import re
 import shutil
 import signal
+import struct
 import subprocess
 import sys
 import time
@@ -110,6 +113,10 @@ def peak_memory(pid):
     return int(found[1]) if found else None
 
 
+# Files of the kernel that show something else now.
+SHOWN = []
+
+
 def load(module, *params):
     name = Path(module).stem
     for args in (["insmod", module, *params], ["rmmod", name]):
@@ -121,35 +128,56 @@ def load(module, *params):
                 or "exit %d" % proc.returncode))
 
 
+def show_files_again():
+    """Undo replace_file() and forget the devices."""
+    for path in SHOWN:
+        subprocess.run(["umount", path], check=True)
+    SHOWN.clear()
+    for _, device, _ in KINDS.values():
+        Path(device).unlink(missing_ok=True)
+
+
 def replace_file(path, text):
     """Show the text in the place of a file of the kernel."""
     copy = Path("/tmp", Path(path).name + ".shown")
     copy.write_text(text)
     subprocess.run(["mount", "--bind", str(copy), path], check=True)
+    SHOWN.append(path)
 
 
-def pretend_encryption():
+# For each kind of guest: its CPU flags, its device, and which variable of the
+# module stands for which one of the kernel.
+KINDS = {
+    1: ("sev sev_es sev_snp", "/dev/sev-guest",
+        {"sme_me_mask": "witness_mask", "sev_status": "witness_status"}),
+    2: ("tdx_guest", "/dev/tdx_guest",
+        {"cc_mask": "witness_mask", "nr_shared": "witness_nr_shared"}),
+}
+
+
+def pretend_encryption(kind):
     """Make this guest look like one with memory encryption.
 
     The program then answers as on such a guest, and nothing in it knows
-    better: a CPU flag and a device say what the guest is, and the variable
-    with the mark is one of the module, which holds the no-execute bit. The
-    module takes that bit from pages that it shares and sets it again.
+    better: a CPU flag and a device say what the guest is, and the variables
+    with the mark, and with what the kernel says itself, are those of the
+    module. The module changes the mark of the pages that it shares.
     """
+    flags, device, variables = KINDS[kind]
     cpu = Path("/proc/cpuinfo").read_text().split("\n")
     replace_file("/proc/cpuinfo", "\n".join(
-        line + " sev sev_es sev_snp" if line.startswith("flags") else line
+        line + " " + flags if line.startswith("flags") else line
         for line in cpu))
     symbols = Path("/proc/kallsyms").read_text().split("\n")
-    mask = [line.split()[0] for line in symbols
-            if line.endswith("[%s]" % WITNESS)
-            and line.split()[2] == "witness_mask"]
-    if len(mask) != 1:
-        raise RuntimeError("the kernel does not list witness_mask")
-    replace_file("/proc/kallsyms", "\n".join(
-        "%s d sme_me_mask" % mask[0] if line.endswith(" sme_me_mask")
-        else line for line in symbols))
-    Path("/dev/sev-guest").touch()
+    ours = {line.split()[2]: line.split()[0] for line in symbols
+            if line.endswith("[%s]" % WITNESS)}
+    shown = []
+    for line in symbols:
+        fields = line.split()
+        name = variables.get(fields[2]) if len(fields) == 3 else None
+        shown.append("%s d %s" % (ours[name], fields[2]) if name else line)
+    replace_file("/proc/kallsyms", "\n".join(shown))
+    Path(device).touch()
     # Such a guest shares these pools. Here a few pages of the module stand
     # for them: the program takes the size from these files.
     for pool in Path("/sys/kernel/debug/dma_pools").glob("pool_size_*"):
@@ -179,14 +207,59 @@ def witness(command):
     (WITNESS_FILES / "command").write_text(command)
 
 
+def kcore_walk(log, *options):
+    """Count the shared pages without memveil and without the module."""
+    script = Path(__file__).with_name("kcore_walk.py")
+    with open(log, "w") as sink:
+        subprocess.run([sys.executable, str(script), *options],
+                       stdin=subprocess.DEVNULL, stdout=sink, stderr=sink)
+
+
+def page_numbers(area, count):
+    """The numbers of the first pages of an area of this process."""
+    start = ctypes.addressof(ctypes.c_char.from_buffer(area))
+    with open("/proc/self/pagemap", "rb") as pages:
+        pages.seek(start // 4096 * 8)
+        entries = struct.unpack("%dQ" % count, pages.read(8 * count))
+    return [entry & (1 << 55) - 1 for entry in entries]
+
+
+def measure_kinds(program, out, end):
+    """Record while pages are shared whose owner is known.
+
+    Three pages of this process, two of a file, one of a slab, one page table,
+    and a block of 1024 pages that is free.
+    """
+    witness("kinds")
+    process = mmap.mmap(-1, 3 * 4096, flags=mmap.MAP_PRIVATE)
+    process.write(b"x" * 3 * 4096)
+    kept = Path("/tmp/numbers/kept-file")
+    kept.write_bytes(b"x" * 2 * 4096)
+    with open(kept, "r+b") as handle:
+        file = mmap.mmap(handle.fileno(), 2 * 4096)
+    # The pages must be there and stay where they are.
+    if ctypes.CDLL(None, use_errno=True).mlockall(1):
+        raise OSError(ctypes.get_errno(), "mlockall")
+    for page in page_numbers(process, 3) + page_numbers(file, 2):
+        witness("page %d" % page)
+    run([program, "shared", "--format", "json", "--duration", "1", "--output",
+         "/tmp/numbers/kinds"], os.path.join(out, "kinds.json"), end)
+    witness("walk")
+    shutil.copy(WITNESS_FILES / "ledger", os.path.join(out, "kinds-ledger.txt"))
+    if Path("/tmp/numbers/kinds/session.json").exists():
+        shutil.copy("/tmp/numbers/kinds/session.json",
+                    os.path.join(out, "kinds-session.json"))
+
+
 def measure_shared(program, module, out, end):
     """Record `memveil shared` while the module shares known pages."""
     subprocess.run(["insmod", module, "arm=1", "pretend=1"],
                    stdin=subprocess.DEVNULL, check=True)
     section = image_section()
     pool = "pool " + kernel_symbols()["io_tlb_default_mem"]
-    pretend_encryption()
-    for command in ("walk", *BEFORE, pool):
+    pretend_encryption(1)
+    opened = ["open %s %s" % section] if section else []
+    for command in ("walk", *BEFORE, pool, *opened):
         witness(command)
     run([program, "shared", "--duration", "1", "--output",
          "/tmp/numbers/before"], os.path.join(out, "before.txt"), end)
@@ -208,6 +281,33 @@ def measure_shared(program, module, out, end):
     if section:
         witness("image %s %s" % section)
     shutil.copy(WITNESS_FILES / "ledger", os.path.join(out, "ledger.txt"))
+    kcore_walk(os.path.join(out, "kcore.txt"), "--mark", "%x" % (1 << 63))
+    measure_kinds(program, out, end)
+    show_files_again()
+    subprocess.run(["rmmod", WITNESS], stdin=subprocess.DEVNULL, check=True)
+
+
+def measure_tdx(program, module, out, end):
+    """Record as a guest with Intel TDX, whose kernel counts too.
+
+    First with the right count, then with one that is wrong by one page.
+    """
+    subprocess.run(["insmod", module, "arm=1", "pretend=2"],
+                   stdin=subprocess.DEVNULL, check=True)
+    pool = "pool " + kernel_symbols()["io_tlb_default_mem"]
+    pretend_encryption(2)
+    for command in (*BEFORE, pool, "walk"):
+        witness(command)
+    for name in ("tdx", "tdx-miscount"):
+        run([program, "shared", "--format", "json", "--duration", "1",
+             "--output", "/tmp/numbers/" + name],
+            os.path.join(out, name + ".json"), end)
+        if name == "tdx":
+            witness("walk")
+            kcore_walk(os.path.join(out, "tdx-kcore.txt"), "--tdx")
+            witness("miscount")
+    shutil.copy(WITNESS_FILES / "ledger", os.path.join(out, "tdx-ledger.txt"))
+    show_files_again()
 
 
 def measure_overload(program, module, out, end):
@@ -666,6 +766,8 @@ def measure(argv):
     step("cycles done")
     measure_shared(program, os.path.join(modules, WITNESS + ".ko"), out, end)
     step("sharing done")
+    measure_tdx(program, os.path.join(modules, WITNESS + ".ko"), out, end)
+    step("tdx done")
     refusals(program, out, end)
     step("refusals done")
     # A killed recording may have left none.

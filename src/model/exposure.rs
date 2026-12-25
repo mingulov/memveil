@@ -157,7 +157,14 @@ pub const EXPOSURE_SOURCES: [&str; 6] = [
     "egress-controls",
 ];
 /// Exact platform cells.
-pub const PLATFORM_CELLS: [&str; 4] = ["ordinary-linux", "sev-snp", "tdx-standalone", "hyper-v"];
+pub const PLATFORM_CELLS: [&str; 6] = [
+    "ordinary-linux",
+    "sev",
+    "sev-es",
+    "sev-snp",
+    "tdx-standalone",
+    "hyper-v",
+];
 /// Coverage recorded without an identified platform: the guest device
 /// node exists but this user cannot read it, or the kernel shows only the
 /// `sev` flag. Not a platform cell.

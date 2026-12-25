@@ -55,9 +55,16 @@ not a confidential-guest signal.
 - With `census`, page counts of the direct-map sweep: mapped and
   encryption-marked pages, and where shared pages are
   (`shared-pool-slots`, `pool-slots`, `dma-pool-slots`,
-  `image-shared-slots`). The range of the bounce pool is read and
+  `image-shared-slots`), and on Intel TDX the kernel's own count. The range of the bounce pool is read and
   used inside the kernel probe; user space gets its size and never
   its place. Kernel addresses go to the probe and nowhere else.
+- For the other shared pages, the probe gives their numbers to the program,
+  which looks up their marks in `/proc/kpageflags` and forgets the numbers. The
+  recording has one count for each kind (`shared-free-slots` and so on). No
+  contents are read, and no number of a page is in a file or a message.
+- When the probe cannot be used, page-table entries and a few variables of the
+  kernel are read through `/proc/kcore`, 8 bytes at a time. Nothing else of that
+  file is read, and only the counts are kept.
 - Quality per channel (detail, aggregate, correlation,
   baseline, terminal) with loss counts and reasons.
 - Provenance: identity hashes of the admission inputs (BPF

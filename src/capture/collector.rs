@@ -801,6 +801,9 @@ pub fn env_mode_for(guest: &GuestInfo) -> String {
     if guest.tech == "sev-classic" {
         return "sev".to_string();
     }
+    if guest.tech == "sev-es" {
+        return "sev_es".to_string();
+    }
     if guest.tech == "ordinary" {
         return "none".to_string();
     }
@@ -1956,7 +1959,7 @@ impl Collector {
             .and_then(|reader| direct_map::resolve_inputs(&reader).ok());
         if let Some(inputs) = inputs {
             self.ram_slots = Some((inputs.ram_min_slot, inputs.ram_max_slot));
-            lifetimes.set_base_symbol(inputs.base);
+            lifetimes.set_base_symbol(inputs.at.base);
         }
     }
 
@@ -11892,14 +11895,14 @@ mod tests {
         c.lifetimes_counts = vec![0; crate::capture::lifetimes::LIFETIMES_NATIVE_COUNTERS];
         c.lifetimes_base = Some(BASE);
         c.swept = [Some((0, 1000)); 2];
-        let sweep = |enc_marked, at: u64, handle: &str| TraversalRecord {
+        let sweep = |marked, at: u64, handle: &str| TraversalRecord {
             outcome: TraversalOutcome {
                 counts: ClassCounts {
                     slots_4k: 1000,
                     leaves_2m: 0,
                     leaves_1g: 0,
                     unmapped: 0,
-                    enc_marked,
+                    marked,
                 },
                 visited_slots: 1000,
                 range_slots: 1000,
@@ -11908,7 +11911,7 @@ mod tests {
                 complete: true,
                 start_ns: at,
                 end_ns: at + 100,
-                places: Default::default(),
+                ..TraversalOutcome::default()
             },
             platform_cell: "sev-snp".to_string(),
             evidence_id: handle.to_string(),
@@ -13510,7 +13513,7 @@ mod tests {
                         leaves_2m: 2,
                         leaves_1g: 0,
                         unmapped: 5,
-                        enc_marked: 0,
+                        marked: 0,
                     },
                     visited_slots: 1039,
                     range_slots: 1039,
@@ -13519,7 +13522,7 @@ mod tests {
                     complete: true,
                     start_ns: 100,
                     end_ns: 3_000_100,
-                    places: Default::default(),
+                    ..TraversalOutcome::default()
                 },
                 platform_cell: "ordinary-linux".to_string(),
                 evidence_id: TRAVERSAL_BASELINE_HANDLE.to_string(),
@@ -13611,7 +13614,7 @@ mod tests {
                         leaves_2m: 2,
                         leaves_1g: 0,
                         unmapped: 5,
-                        enc_marked: 0,
+                        marked: 0,
                     },
                     visited_slots: 1039,
                     range_slots: 1039,
@@ -13620,7 +13623,7 @@ mod tests {
                     complete: true,
                     start_ns: 100,
                     end_ns: 3_000_100,
-                    places: Default::default(),
+                    ..TraversalOutcome::default()
                 },
                 platform_cell: "ordinary-linux".to_string(),
                 evidence_id: TRAVERSAL_BASELINE_HANDLE.to_string(),
@@ -14060,7 +14063,7 @@ mod tests {
                         leaves_2m: 0,
                         leaves_1g: 0,
                         unmapped: 0,
-                        enc_marked: 0,
+                        marked: 0,
                     },
                     visited_slots: 1_048_576,
                     range_slots: 1_310_720,
@@ -14069,7 +14072,7 @@ mod tests {
                     complete: false,
                     start_ns: 100,
                     end_ns: 40_000_100,
-                    places: Default::default(),
+                    ..TraversalOutcome::default()
                 },
                 platform_cell: "ordinary-linux".to_string(),
                 evidence_id: handle.to_string(),

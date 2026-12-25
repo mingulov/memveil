@@ -757,7 +757,8 @@ LEDGER = re.compile(r"^(share|return) id=(\d+) (?:offset=\d+ )?pages=(\d+) "
 AGAIN = re.compile(r"^again id=(\d+) pages=\d+ rc=0 ", re.M)
 WALK = re.compile(r"^walk .* mapped=(\d+) shared=(\d+) .*$", re.M)
 POOL = re.compile(r"^pool pages=(\d+) large=(\d+)$", re.M)
-IMAGE = re.compile(r"^image pages=(\d+) shared=0$", re.M)
+IMAGE = re.compile(r"^image pages=(\d+) shared=\1$", re.M)
+KCORE = re.compile(r"^mapped=(\d+) shared=(\d+)(?: kernel=(\d+))?$")
 # A block of this many pages has one entry in the page tables.
 LARGE = 512
 # The functions of the module that share, by the size of the share.
@@ -900,7 +901,92 @@ def sharing(out):
         ("SHARED AT THE END", before + image),
         ("I/O bounce pool", pool), ("DMA pools", DMA_POOL_PAGES),
         ("kernel image", image), ("other", before - pool - DMA_POOL_PAGES)))
+    fails += by_kcore(read(out, "kcore.txt"), mapped, shared, None)
     return fails + held(calls, ranges, value)
+
+
+def by_kcore(line, mapped, shared, kernel):
+    """Failures of the script that reads /proc/kcore."""
+    found = KCORE.match(line.strip())
+    got = [int(n) if n else None for n in found.groups()] if found else line
+    if (found and got[1:] == [shared, kernel]
+            and abs(got[0] - mapped) <= MAPPED_NEAR):
+        return []
+    return [Failure("kcore_walk.py", (mapped, shared, kernel), got)]
+
+
+# The pages that numbers_guest.py shares, by what they are.
+OWNED = {"process": 3, "file-cache": 2, "slab": 1, "page-table": 1}
+FREED = 1024
+
+
+def kinds(out):
+    """Failures of what `memveil shared` says the pages of `other` are."""
+    code = read(out, "kinds.json.exit").strip()
+    if code != "0":
+        raise Missing("shared", "exit 0 of kinds.json", code)
+    ledger = read(out, "kinds-ledger.txt")
+    walks, pool = WALK.findall(ledger), POOL.search(ledger)
+    if ("kinds slab=1 table=1 free=%d\n" % FREED not in ledger
+            or ledger.count("page pages=1\n") != 5 or not pool
+            or ledger.rstrip().split("\n")[-1].split()[0] != "walk"):
+        raise Missing("sharing module, kinds", "every page shared, and a walk",
+                      "not all")
+    other = int(walks[-1][1]) - int(pool[1]) - DMA_POOL_PAGES
+    facts = read_json(out, "kinds.json")["facts"]
+    got = {fact["values"].get("kind", fact["reason"]):
+           int(fact["values"].get("pages", 0))
+           for fact in facts if fact["id"] == "other-kind"}
+    fails = []
+    for kind, want in OWNED.items():
+        if got.get(kind) != want:
+            fails.append(Failure("shared, other, " + kind, want, got))
+    # The kernel can have taken some of the block for something else.
+    if not FREED // 2 <= got.get("free", 0) <= FREED:
+        fails.append(Failure("shared, other, free", FREED, got))
+    if sum(got.values()) != other or "unread" in got:
+        fails.append(Failure("shared, other, all kinds", other, got))
+    # The numbers are right by the second way too, which hides a broken probe.
+    if "read through /proc/kcore" in read(out, "kinds-session.json"):
+        fails.append(Failure("shared, page tables read by", "the probe",
+                             "/proc/kcore"))
+    return fails
+
+
+def as_tdx(out):
+    """Failures of `memveil shared` as on Intel TDX: there the mark says
+    shared, and the total stands only when the kernel counts the same."""
+    for name in ("tdx.json", "tdx-miscount.json"):
+        code = read(out, name + ".exit").strip()
+        if code != "0":
+            raise Missing("shared", "exit 0 of " + name, code)
+    ledger = read(out, "tdx-ledger.txt")
+    walks, pool = WALK.findall(ledger), POOL.search(ledger)
+    calls = calls_of(ledger)
+    if len(walks) != 2 or not pool or not calls:
+        raise Missing("sharing module as TDX", "two walks", "not all")
+    pool = int(pool[1])
+    mapped, shared = map(int, walks[1])
+    fails = []
+    if shared != pool + sum(pages for _, _, pages, *_ in calls):
+        fails.append(Failure("sharing module as TDX, pages with the mark",
+                             "the pool and all shares", shared))
+    totals = {}
+    for name in ("tdx", "tdx-miscount"):
+        facts = {fact["id"]: fact
+                 for fact in read_json(out, name + ".json")["facts"]}
+        total = facts["shared-at-end"]
+        totals[name] = (facts["guest"]["values"].get("platform"),
+                        facts["guest"]["values"].get("tested"),
+                        total["status"], total["values"].get("shared-pages"),
+                        total["reason"] if total["status"] != "known" else "")
+    want = {"tdx": ("Intel TDX", "no", "known", str(shared), ""),
+            "tdx-miscount": ("Intel TDX", "no", "unknown", None,
+                             "kernel-count-differs")}
+    for name in want:
+        if totals[name] != want[name]:
+            fails.append(Failure("shared, " + name, want[name], totals[name]))
+    return fails + by_kcore(read(out, "tdx-kcore.txt"), mapped, shared, shared)
 
 
 def changed(changes, before, after, other):
@@ -948,7 +1034,8 @@ def held(calls, ranges, value):
 
 
 # All but the first recording, which alone may be worth another run.
-PARTS = (overload, edges, kept, watched, ends, cycles, sharing, refused)
+PARTS = (overload, edges, kept, watched, ends, cycles, sharing, kinds,
+         as_tdx, refused)
 
 
 def kernel_skips(out):

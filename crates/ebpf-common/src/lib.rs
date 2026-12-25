@@ -886,13 +886,13 @@ pub fn bound_ctx_off(off: u32, cap: u32) -> Option<usize> {
 /// Traversal config magic (`"MDM1"`).
 pub const MV_DM_MAGIC: u32 = 0x314D_444D;
 /// Traversal config version.
-pub const MV_DM_VERSION: u16 = 2;
+pub const MV_DM_VERSION: u16 = 3;
 /// Traversal page-table levels of 4-level paging.
 pub const MV_DM_LEVELS: u16 = 4;
 /// Traversal page-table levels of 5-level paging.
 pub const MV_DM_LEVELS_5: u16 = 5;
 /// Traversal config length in bytes.
-pub const MV_DM_CONFIG_LEN: usize = 128;
+pub const MV_DM_CONFIG_LEN: usize = 184;
 /// Present bit number (`_PAGE_BIT_PRESENT`).
 pub const MV_DM_PRESENT_BIT: u32 = 0;
 /// Page-size bit number (`_PAGE_BIT_PSE`).
@@ -944,17 +944,33 @@ pub const MV_DM_POOL_ONE: u32 = 1;
 pub const MV_DM_POOL_MANY: u32 = 2;
 /// Pool state: no range that can be trusted.
 pub const MV_DM_POOL_UNKNOWN: u32 = 3;
+/// Count state: nothing looked yet.
+pub const MV_DM_COUNT_UNSEEN: u32 = 0;
+/// Count state: the kernel's count, the same at every look.
+pub const MV_DM_COUNT_SAME: u32 = 1;
+/// Count state: it changed between two looks.
+pub const MV_DM_COUNT_CHANGED: u32 = 2;
+/// Count state: a look could not read it.
+pub const MV_DM_COUNT_UNKNOWN: u32 = 3;
+/// Flag: the mark says shared (Intel TDX). Without it the mark says private.
+pub const MV_DM_MARK_SHARED: u32 = 1;
+/// [`DmConfig::flags`]: list the shared pages outside the bounce pool.
+pub const MV_DM_LIST: u32 = 2;
+/// Pieces of shared memory that the probe can list.
+pub const MV_DM_RUNS_LEN: usize = 4096;
+/// Where the kernel maps its own image (`__START_KERNEL_map`).
+pub const MV_DM_IMAGE_BASE: u64 = 0xffff_ffff_8000_0000;
 /// Pool slot size as a shift (`IO_TLB_SHIFT`).
 pub const MV_DM_POOL_SLAB_SHIFT: u32 = 11;
 
-/// Traversal config block: exactly 128 bytes, little-endian.
+/// Traversal config block: exactly 184 bytes, little-endian.
 /// Userspace installs symbol addresses plus start/end before the
 /// first call; the probe dereferences the base/mask variables
 /// at sweep start (userspace cannot read kernel memory),
 /// advances `cursor`, reports `status`, and names `fail_slot`
 /// on faults. All fields are naturally aligned.
 #[repr(C)]
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default)]
 pub struct DmConfig {
     /// Magic, must equal [`MV_DM_MAGIC`].
     pub magic: u32,
@@ -968,8 +984,8 @@ pub struct DmConfig {
     /// `page_offset_base` variable address; the probe reads
     /// the direct-map base value through it.
     pub base_addr: u64,
-    /// `sme_me_mask` variable address; the probe reads the
-    /// encryption mask value through it.
+    /// Address of the variable with the mark: `sme_me_mask`, or `cc_mask`
+    /// with [`MV_DM_MARK_SHARED`].
     pub mask_addr: u64,
     /// First slot to sweep, inclusive.
     pub start: u64,
@@ -997,8 +1013,26 @@ pub struct DmConfig {
     pub pool_slots: u64,
     /// `MV_DM_POOL_*` over all looks (probe-written).
     pub pool_state: u32,
-    /// Zero.
-    pub reserved: u32,
+    /// [`MV_DM_MARK_SHARED`] and [`MV_DM_LIST`], or 0.
+    pub flags: u32,
+    /// `phys_base` variable address: slots count from the start of the
+    /// kernel image's mapping. 0: from the start of the direct map.
+    pub image_addr: u64,
+    /// `sev_status` variable address, or 0.
+    pub guest_addr: u64,
+    /// Address of the kernel's own count of shared pages, or 0.
+    pub count_addr: u64,
+    /// The mark (probe-written).
+    pub mark: u64,
+    /// The value of `sev_status`, 0 when it was not read (probe-written).
+    pub guest: u64,
+    /// The kernel's own count (probe-written).
+    pub count: u64,
+    /// `MV_DM_COUNT_*` over all looks (probe-written).
+    pub count_state: u32,
+    /// Pieces of shared memory seen (probe-written). Only the first
+    /// [`MV_DM_RUNS_LEN`] are kept.
+    pub listed: u32,
 }
 
 impl DmConfig {
@@ -1090,12 +1124,31 @@ pub fn dm_step(slot: u64, level: DmLevel) -> u64 {
 pub struct DmWalk {
     /// Address of the top table.
     pub root: u64,
-    /// Direct-map base value.
+    /// Direct-map base value; tables are read through it.
     pub base: u64,
+    /// Virtual address of slot 0: `base`, or the start of the image mapping.
+    pub place: u64,
+    /// Physical address of slot 0.
+    pub offset: u64,
     /// Encryption mask value.
     pub mask: u64,
     /// Page-table levels.
     pub levels: u16,
+}
+
+impl DmWalk {
+    /// A walk of the direct map.
+    #[inline(always)]
+    pub fn direct(root: u64, base: u64, mask: u64, levels: u16) -> Self {
+        Self {
+            root,
+            base,
+            place: base,
+            offset: 0,
+            mask,
+            levels,
+        }
+    }
 }
 
 /// Pages decided by one entry.
@@ -1133,7 +1186,7 @@ pub fn dm_advance<R: Fn(u64) -> Option<u64>>(
     end: u64,
     read: R,
 ) -> Option<DmStep> {
-    let vaddr = dm_vaddr(walk.base, slot);
+    let vaddr = dm_vaddr(walk.place, slot);
     // Lowest first: a parent that still holds proves its table was in use.
     let same = |at: u64, entry: u64| match read(at) {
         Some(now) => (now ^ entry) & DM_STABLE == 0,
@@ -1201,9 +1254,9 @@ pub fn dm_advance<R: Fn(u64) -> Option<u64>>(
     if !dm_present(leaf) {
         return Some(dm_take(walk, slot, end, level, None));
     }
-    // The direct map maps page n at base + n; anything else is not its entry.
+    // Both mappings are linear; anything else is not their entry.
     let into = dm_span(level) - dm_step(vaddr >> 12, level);
-    let first = slot.wrapping_sub(into) << 12;
+    let first = (slot.wrapping_sub(into) << 12).wrapping_add(walk.offset);
     let address = MV_DM_FRAME_MASK & !walk.mask & !((dm_span(level) << 12) - 1);
     if ((leaf & address) ^ first) & DM_PLACE_BITS != 0 {
         return None;
@@ -1214,7 +1267,7 @@ pub fn dm_advance<R: Fn(u64) -> Option<u64>>(
 /// The pages of one settled entry from `slot` to its end or to `end`.
 #[inline(always)]
 fn dm_take(walk: &DmWalk, slot: u64, end: u64, level: DmLevel, leaf: Option<u64>) -> DmStep {
-    let step = dm_step(dm_vaddr(walk.base, slot) >> 12, level);
+    let step = dm_step(dm_vaddr(walk.place, slot) >> 12, level);
     let left = end - slot;
     let pages = if step < left { step } else { left };
     let class = match leaf {
@@ -1239,23 +1292,38 @@ pub trait DmEnv {
     fn read(&self, addr: u64) -> Option<u64>;
     /// Add to one counter.
     fn add(&mut self, idx: usize, n: u64);
-    /// The config block. It holds the count of doubtful reads: on the stack
-    /// the verifier would follow each value.
+    /// The config block. It holds the place of the walk and the count of
+    /// doubtful reads: on the stack the verifier would follow each value.
     fn config(&mut self) -> Option<&mut DmConfig>;
+    /// The place for one piece of shared memory; `None` after the last one.
+    fn piece(&mut self, at: u32) -> Option<&mut DmRun>;
 }
 
-/// State of one probe call; each step moves `slot`.
+/// Shared pages without a gap: the first one and the end. No `Debug`: it holds
+/// page numbers.
+#[repr(C)]
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub struct DmRun {
+    /// First page.
+    pub from: u64,
+    /// End page, exclusive.
+    pub to: u64,
+}
+
+/// State of one probe call; each step moves the cursor of the config.
 pub struct DmCall {
-    /// Next slot to classify.
-    pub slot: u64,
     /// Sweep end slot, exclusive.
     pub end: u64,
     /// Table values of this call.
     pub walk: DmWalk,
-    /// The entry for `slot` was given up.
+    /// The entry at the cursor was given up.
     pub failed: bool,
     /// The I/O bounce pool as seen at the start of the call.
     pub pool: DmPool,
+    /// Pages with the mark are the shared ones.
+    pub mark_shared: bool,
+    /// List the shared pages outside the pool.
+    pub list: bool,
 }
 
 /// One look at the I/O bounce pool. No `Debug`: it holds page numbers.
@@ -1357,38 +1425,109 @@ fn dm_pool_part(pool: &DmPool, slot: u64, pages: u64) -> u64 {
     to.saturating_sub(from)
 }
 
-/// Start one call at the cursor.
+/// Look at the kernel's own count of shared pages, when it has one.
 #[inline(always)]
-pub fn dm_call_start(cfg: &mut DmConfig, base: u64, mask: u64) -> DmCall {
+fn dm_count_see<E: DmEnv>(env: &mut E) {
+    let Some(at) = env.config().map(|cfg| cfg.count_addr) else {
+        return;
+    };
+    if at == 0 {
+        return;
+    }
+    let now = env.read(at);
+    let Some(cfg) = env.config() else {
+        return;
+    };
+    match now {
+        None => cfg.count_state = MV_DM_COUNT_UNKNOWN,
+        Some(now) if cfg.count_state == MV_DM_COUNT_UNSEEN => {
+            cfg.count = now;
+            cfg.count_state = MV_DM_COUNT_SAME;
+        }
+        Some(now) if cfg.count_state == MV_DM_COUNT_SAME && now != cfg.count => {
+            cfg.count_state = MV_DM_COUNT_CHANGED;
+        }
+        Some(_) => {}
+    }
+}
+
+/// Begin one call at the cursor: check the config, read the table values and
+/// look at the pool. `Err` is what the call returns at once: 1 at the end of
+/// the sweep, -2 for a config or a table value that is refused.
+#[inline(always)]
+pub fn dm_call_open<E: DmEnv>(env: &mut E) -> Result<DmCall, i64> {
+    let Some(cfg) = env.config() else {
+        return Err(-2);
+    };
+    cfg.status = 2;
+    if cfg.magic != MV_DM_MAGIC || cfg.version != MV_DM_VERSION || !dm_levels_known(cfg.levels) {
+        return Err(-2);
+    }
+    let (root, levels) = (cfg.root, cfg.levels);
+    let (base_at, mask_at, image_at, guest_at) =
+        (cfg.base_addr, cfg.mask_addr, cfg.image_addr, cfg.guest_addr);
+    let (slot, end, flags) = (cfg.cursor, cfg.end, cfg.flags);
+    if root == 0 || base_at == 0 || mask_at == 0 || cfg.start >= end || slot < cfg.start {
+        return Err(-2);
+    }
+    if slot >= end {
+        cfg.status = 0;
+        return Err(1);
+    }
+    let (Some(base), Some(mask)) = (env.read(base_at), env.read(mask_at)) else {
+        return Err(-2);
+    };
+    if base == 0 || base & 0xfff != 0 {
+        return Err(-2);
+    }
+    let mut walk = DmWalk::direct(root, base, mask, levels);
+    if image_at != 0 {
+        let Some(offset) = env.read(image_at) else {
+            return Err(-2);
+        };
+        walk.place = MV_DM_IMAGE_BASE;
+        walk.offset = offset;
+    }
+    let guest = if guest_at == 0 {
+        0
+    } else {
+        env.read(guest_at).unwrap_or(0)
+    };
+    let Some(cfg) = env.config() else {
+        return Err(-2);
+    };
     cfg.status = 0;
     cfg.fail_slot = u64::MAX;
     cfg.tries = 0;
-    DmCall {
-        slot: cfg.cursor,
-        end: cfg.end,
-        walk: DmWalk {
-            root: cfg.root,
-            base,
-            mask,
-            levels: cfg.levels,
-        },
+    cfg.mark = mask;
+    cfg.guest = guest;
+    dm_count_see(env);
+    Ok(DmCall {
+        end,
+        walk,
         failed: false,
-        pool: DmPool::none(MV_DM_POOL_UNSEEN),
-    }
+        pool: dm_pool_see(env),
+        mark_shared: flags & MV_DM_MARK_SHARED != 0,
+        list: flags & MV_DM_LIST != 0,
+    })
 }
 
 /// Take one entry; true stops the call: at the end, or at an entry that
 /// settled nothing [`MV_DM_ENTRY_TRIES`] times.
 #[inline(always)]
 pub fn dm_call_step<E: DmEnv>(call: &mut DmCall, env: &mut E) -> bool {
-    if call.slot >= call.end {
+    let Some(slot) = env.config().map(|cfg| cfg.cursor) else {
+        call.failed = true;
+        return true;
+    };
+    if slot >= call.end {
         return true;
     }
-    let Some(step) = dm_advance(&call.walk, call.slot, call.end, |addr| env.read(addr)) else {
+    let Some(step) = dm_advance(&call.walk, slot, call.end, |addr| env.read(addr)) else {
         call.failed = match env.config() {
             Some(cfg) => {
-                if cfg.fail_slot != call.slot {
-                    cfg.fail_slot = call.slot;
+                if cfg.fail_slot != slot {
+                    cfg.fail_slot = slot;
                     cfg.tries = 0;
                 }
                 cfg.tries += 1;
@@ -1401,15 +1540,47 @@ pub fn dm_call_step<E: DmEnv>(call: &mut DmCall, env: &mut E) -> bool {
     env.add(step.class, step.pages);
     if step.marked {
         env.add(MV_DM_CNT_ENC, step.pages);
-    } else if step.class != MV_DM_CNT_UNMAPPED {
-        // One entry can cover pages on both sides of an end of the pool.
-        env.add(
-            MV_DM_CNT_POOL,
-            dm_pool_part(&call.pool, call.slot, step.pages),
-        );
     }
-    call.slot += step.pages;
+    if step.class != MV_DM_CNT_UNMAPPED && step.marked == call.mark_shared {
+        // One entry can cover pages on both sides of an end of the pool.
+        env.add(MV_DM_CNT_POOL, dm_pool_part(&call.pool, slot, step.pages));
+        if call.list {
+            let to = slot + step.pages;
+            // Without a pool both of its ends are 0. `clamp` could panic, and a
+            // probe with such a call does not load.
+            dm_list(slot, call.pool.from.min(to), env);
+            dm_list(call.pool.to.max(slot), to, env);
+        }
+    }
+    if let Some(cfg) = env.config() {
+        cfg.cursor = slot + step.pages;
+    }
     false
+}
+
+/// Add these pages to the last piece, or begin another one. The pieces stay in
+/// the list: on the stack the verifier would follow each value.
+#[inline(always)]
+fn dm_list<E: DmEnv>(from: u64, to: u64, env: &mut E) {
+    if from >= to {
+        return;
+    }
+    let Some(count) = env.config().map(|cfg| cfg.listed) else {
+        return;
+    };
+    if let Some(last) = env.piece(count.wrapping_sub(1))
+        && last.to == from
+    {
+        last.to = to;
+        return;
+    }
+    if let Some(next) = env.piece(count) {
+        *next = DmRun { from, to };
+    }
+    // Counted when the list is full, too.
+    if let Some(cfg) = env.config() {
+        cfg.listed = count.saturating_add(1);
+    }
 }
 
 /// End one call; `ran` is false when its loop did not run. Returns 0 when more
@@ -1418,21 +1589,22 @@ pub fn dm_call_step<E: DmEnv>(call: &mut DmCall, env: &mut E) -> bool {
 #[inline(always)]
 pub fn dm_call_end<E: DmEnv>(call: &DmCall, ran: bool, env: &mut E) -> i64 {
     let pool = dm_pool_see(env);
+    dm_count_see(env);
     let Some(cfg) = env.config() else {
         return -1;
     };
     if !ran || call.failed {
         cfg.status = 1;
-        cfg.fail_slot = call.slot;
+        cfg.fail_slot = cfg.cursor;
         return -1;
     }
+    let done = cfg.cursor >= call.end;
     // Counted in another range than the kernel has now.
     if pool.state == MV_DM_POOL_ONE && (pool.from != call.pool.from || pool.to != call.pool.to) {
         cfg.pool_state = MV_DM_POOL_UNKNOWN;
     }
-    cfg.cursor = call.slot;
     env.add(MV_DM_CNT_CALLS, 1);
-    (call.slot >= call.end) as i64
+    done as i64
 }
 
 /// Encode one config block to wire bytes.
@@ -1457,7 +1629,15 @@ pub fn encode_dm_config(cfg: &DmConfig) -> [u8; MV_DM_CONFIG_LEN] {
     out[104..112].copy_from_slice(&cfg.pool_node_addr.to_le_bytes());
     out[112..120].copy_from_slice(&cfg.pool_slots.to_le_bytes());
     out[120..124].copy_from_slice(&cfg.pool_state.to_le_bytes());
-    out[124..128].copy_from_slice(&cfg.reserved.to_le_bytes());
+    out[124..128].copy_from_slice(&cfg.flags.to_le_bytes());
+    out[128..136].copy_from_slice(&cfg.image_addr.to_le_bytes());
+    out[136..144].copy_from_slice(&cfg.guest_addr.to_le_bytes());
+    out[144..152].copy_from_slice(&cfg.count_addr.to_le_bytes());
+    out[152..160].copy_from_slice(&cfg.mark.to_le_bytes());
+    out[160..168].copy_from_slice(&cfg.guest.to_le_bytes());
+    out[168..176].copy_from_slice(&cfg.count.to_le_bytes());
+    out[176..180].copy_from_slice(&cfg.count_state.to_le_bytes());
+    out[180..184].copy_from_slice(&cfg.listed.to_le_bytes());
     out
 }
 
@@ -1502,7 +1682,15 @@ pub fn decode_dm_config(raw: &[u8]) -> Option<DmConfig> {
         pool_node_addr: word(104),
         pool_slots: word(112),
         pool_state: quad(120),
-        reserved: quad(124),
+        flags: quad(124),
+        image_addr: word(128),
+        guest_addr: word(136),
+        count_addr: word(144),
+        mark: word(152),
+        guest: word(160),
+        count: word(168),
+        count_state: quad(176),
+        listed: quad(180),
     };
     if cfg.magic != MV_DM_MAGIC || cfg.version != MV_DM_VERSION || !dm_levels_known(cfg.levels) {
         return None;
@@ -3116,7 +3304,7 @@ mod tests {
 
     #[test]
     fn dm_config_size_and_offsets() {
-        assert_eq!(core::mem::size_of::<DmConfig>(), 128);
+        assert_eq!(core::mem::size_of::<DmConfig>(), 184);
         assert_eq!(core::mem::offset_of!(DmConfig, magic), 0);
         assert_eq!(core::mem::offset_of!(DmConfig, version), 4);
         assert_eq!(core::mem::offset_of!(DmConfig, levels), 6);
@@ -3136,7 +3324,15 @@ mod tests {
         assert_eq!(core::mem::offset_of!(DmConfig, pool_node_addr), 104);
         assert_eq!(core::mem::offset_of!(DmConfig, pool_slots), 112);
         assert_eq!(core::mem::offset_of!(DmConfig, pool_state), 120);
-        assert_eq!(core::mem::offset_of!(DmConfig, reserved), 124);
+        assert_eq!(core::mem::offset_of!(DmConfig, flags), 124);
+        assert_eq!(core::mem::offset_of!(DmConfig, image_addr), 128);
+        assert_eq!(core::mem::offset_of!(DmConfig, guest_addr), 136);
+        assert_eq!(core::mem::offset_of!(DmConfig, count_addr), 144);
+        assert_eq!(core::mem::offset_of!(DmConfig, mark), 152);
+        assert_eq!(core::mem::offset_of!(DmConfig, guest), 160);
+        assert_eq!(core::mem::offset_of!(DmConfig, count), 168);
+        assert_eq!(core::mem::offset_of!(DmConfig, count_state), 176);
+        assert_eq!(core::mem::offset_of!(DmConfig, listed), 180);
     }
 
     #[test]
@@ -3161,7 +3357,15 @@ mod tests {
             pool_node_addr: 5,
             pool_slots: 6,
             pool_state: 7,
-            reserved: 0,
+            flags: MV_DM_MARK_SHARED,
+            image_addr: 8,
+            guest_addr: 9,
+            count_addr: 10,
+            mark: 11,
+            guest: 12,
+            count: 13,
+            count_state: 14,
+            listed: 7,
         };
         let raw = encode_dm_config(&cfg);
         assert_eq!(raw.len(), MV_DM_CONFIG_LEN);
@@ -3180,7 +3384,14 @@ mod tests {
         );
         assert_eq!((back.pool_list_addr, back.pool_node_addr), (4, 5));
         assert_eq!((back.pool_slots, back.pool_state), (6, 7));
-        assert!(decode_dm_config(&raw[..127]).is_none());
+        assert_eq!(back.flags, MV_DM_MARK_SHARED);
+        assert_eq!(
+            (back.image_addr, back.guest_addr, back.count_addr),
+            (8, 9, 10)
+        );
+        assert_eq!((back.mark, back.guest), (11, 12));
+        assert_eq!((back.count, back.count_state), (13, 14));
+        assert!(decode_dm_config(&raw[..MV_DM_CONFIG_LEN - 1]).is_none());
         let mut bad = raw;
         bad[0] ^= 0xff;
         assert!(decode_dm_config(&bad).is_none());

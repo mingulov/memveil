@@ -4,7 +4,8 @@
 
 Boots one kernel image with virtme-ng and runs the root-only tests
 tests/direct_map_live.rs there: every sweep must be complete, a sweep of
-wrong tables must not be. With --witness the counts of 3 of 5 sweeps must
+wrong tables must not be, and with the kernel's symbols hidden the walk
+through /proc/kcore must count the same. With --witness the counts of 3 of 5 sweeps must
 equal the walk of memveil_shared_witness.ko, built for that kernel, and
 the others must be within a few pages of it, and shares and returns of
 the module must be recorded with their pages and name the module, loaded
@@ -99,7 +100,7 @@ def main(argv):
     pools = [line for line in proc.stdout.splitlines()
              if "vm-sweep: places=" in line and "pool: Ok(" in line]
     sharers = "vm-sweep: 3 shares named the module" in proc.stdout
-    ok = (proc.returncode == 0 and "test result: ok. 3 passed" in proc.stdout
+    ok = (proc.returncode == 0 and "test result: ok. 4 passed" in proc.stdout
           and named == sharers == bool(args.witness)
           and lines
           and all("levels=%d " % levels in line for line in lines)

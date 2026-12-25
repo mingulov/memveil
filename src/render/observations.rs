@@ -49,11 +49,22 @@ fn named_counter(source: &str, units: &str, key: &str) -> bool {
                 | "direct-2m-leaves"
                 | "direct-4k-slots"
                 | "direct-enc-marked-slots"
+                | "direct-shared-marked-slots"
                 | "direct-unmapped-slots"
                 | "shared-pool-slots"
                 | "pool-slots"
                 | "dma-pool-slots"
                 | "image-shared-slots"
+                | "kernel-shared-slots"
+                | "shared-free-slots"
+                | "shared-process-slots"
+                | "shared-cache-slots"
+                | "shared-slab-slots"
+                | "shared-table-slots"
+                | "shared-reserved-slots"
+                | "shared-unmarked-slots"
+                | "shared-changed-slots"
+                | "shared-unread-slots"
         ) | (
             "mapping-inventory-scan",
             "count",
@@ -190,11 +201,16 @@ mod tests {
             "pool-slots",
             "dma-pool-slots",
             "image-shared-slots",
+            "direct-shared-marked-slots",
+            "kernel-shared-slots",
         ];
+        let names = names
+            .into_iter()
+            .chain(crate::capture::page_kinds::KIND_CLASSES);
         rep.exposure.samples.push(BaselineSample {
             source_id: "direct-map-census".into(),
             units: "count".into(),
-            counts: names.map(|name| (name.to_string(), 7)).to_vec(),
+            counts: names.clone().map(|name| (name.to_string(), 7)).collect(),
             ..BaselineSample::example()
         });
         let json = render(&rep);

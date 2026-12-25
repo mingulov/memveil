@@ -826,7 +826,7 @@ fn conversions_need_an_identified_guest() {
         })
     };
     let absent = ["absent", "unknown", ""];
-    for tech in ["snp", "tdx"] {
+    for tech in ["sev-classic", "sev-es", "snp", "tdx"] {
         ready(judged(tech, "", absent));
         ready(judged(tech, "", ["unknown", "unknown", ""]));
         let no = cannot(judged(tech, "two signs", absent));
@@ -837,12 +837,12 @@ fn conversions_need_an_identified_guest() {
             assert_eq!(no.fix, "two signs");
         }
     }
-    for tech in ["ordinary", "sev-classic", "unknown", ""] {
+    for tech in ["ordinary", "unknown", ""] {
         let no = cannot(judged(tech, "", absent));
         assert_eq!(no.code, LIFETIMES_RUNTIME_TECHNOLOGY_NOT_BOUND);
         assert!(
             no.reason
-                .starts_with("needs an identified SEV-SNP or TDX guest")
+                .starts_with("needs an identified AMD SEV or Intel TDX guest")
         );
         assert!(!no.fix.is_empty(), "{tech}");
     }

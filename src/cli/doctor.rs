@@ -19,6 +19,7 @@
 use crate::bpf::maps::{expected_maps, map_bytes, shared_identity_maps};
 use crate::bpf::{Channel, SessionError, resolve_copy_offsets, verify_lifecycle_dirs};
 
+use crate::capture::direct_map::{self, SYMBOLS_MISSING, TraversalInputs, TraversalRefusal};
 use crate::capture::judge::{Evidence, judge_request, with_base};
 use crate::capture::loadcheck::{LoadResult, LoadTarget, load_check, load_code_for};
 use crate::capture::run::{
@@ -489,17 +490,29 @@ fn traversal_readiness_lines(reader: &EvidenceReader, lockdown_mode: &str) -> Ve
             "traversal refused under lockdown=confidentiality: BPF is blocked".to_string(),
         ];
     }
-    match crate::capture::direct_map::resolve_inputs(reader) {
-        Ok(inputs) => vec![format!(
-            "traversal ready: iomem span, {}-level paging, and page-table symbols resolvable",
-            inputs.levels
-        )],
+    vec![traversal_line(&direct_map::resolve_inputs_here(reader))]
+}
+
+fn traversal_line(found: &Result<TraversalInputs, TraversalRefusal>) -> String {
+    match found {
+        Ok(inputs) => {
+            let start = if inputs.at.kcore {
+                "the start of the page tables in /proc/kcore"
+            } else {
+                "page-table symbols"
+            };
+            let levels = inputs.levels;
+            format!("traversal ready: iomem span, {levels}-level paging, and {start} resolvable")
+        }
         Err(refusal) => {
-            let specific = refusal
-                .detail
-                .strip_prefix("direct-map-census: ")
-                .unwrap_or(&refusal.detail);
-            vec![format!("traversal {}: {specific}", refusal.reason)]
+            let detail = refusal.detail.as_str();
+            let specific = detail.strip_prefix("direct-map-census: ").unwrap_or(detail);
+            let fix = if specific == SYMBOLS_MISSING {
+                "; a kernel built with CONFIG_KALLSYMS_ALL=y lists them"
+            } else {
+                ""
+            };
+            format!("traversal {}: {specific}{fix}", refusal.reason)
         }
     }
 }
@@ -1109,6 +1122,17 @@ fn translate_signal(code: &str) -> Option<String> {
         (
             "ordinary:sev-not-excluded",
             "a guest with SEV or SEV-ES but no SNP can look the same",
+        ),
+        (
+            "sev-status:none",
+            "the kernel uses no AMD memory encryption",
+        ),
+        ("sev-status:sev-classic", "the kernel runs under AMD SEV"),
+        ("sev-status:sev-es", "the kernel runs under AMD SEV-ES"),
+        ("sev-status:snp", "the kernel runs under AMD SEV-SNP"),
+        (
+            "sev-status:vtom",
+            "the kernel leaves memory encryption to a paravisor",
         ),
         ("vmbus-bus:present", "VMBus device present"),
         ("vmbus-bus:absent", "VMBus device absent"),
@@ -2729,6 +2753,38 @@ mod tests {
         assert_eq!(rep.caps.len(), 1);
         assert_eq!(rep.caps[0].id, "census");
         assert_eq!(rep.caps[0].status, "available-load-unchecked");
+    }
+
+    #[test]
+    fn the_walk_is_ready_through_kcore_too_and_a_missing_symbol_names_the_option() {
+        use super::{TraversalRefusal, traversal_line};
+        use crate::capture::direct_map::{resolve_inputs, tests::guest_without};
+        use crate::platform::reader::open_evidence_reader;
+        let line = |name: &str| {
+            let guest = guest_without(name);
+            traversal_line(&resolve_inputs(
+                &open_evidence_reader(guest.as_str()).unwrap(),
+            ))
+        };
+        assert!(line("").ends_with(" and page-table symbols resolvable"));
+        assert_eq!(
+            line("sme_me_mask"),
+            "traversal no-safe-source: page-table symbols missing; \
+             a kernel built with CONFIG_KALLSYMS_ALL=y lists them"
+        );
+        let guest = guest_without("");
+        let mut inputs =
+            resolve_inputs(&open_evidence_reader(guest.as_str()).unwrap()).expect("resolves");
+        inputs.at.kcore = true;
+        assert!(traversal_line(&Ok(inputs)).contains(" in /proc/kcore resolvable"));
+        let hidden = TraversalRefusal {
+            reason: "access-denied",
+            detail: "direct-map-census: iomem ranges hidden".to_string(),
+        };
+        assert_eq!(
+            traversal_line(&Err(hidden)),
+            "traversal access-denied: iomem ranges hidden"
+        );
     }
 
     #[test]

@@ -12,6 +12,7 @@
 //! <fixture>/meta.txt                    key=value inventory header
 //!                                       (arch/release/euid required)
 //! <fixture>/cpuid.txt                   CPUID leaves, when stated
+//! <fixture>/sev_status.txt              the kernel's `sev_status`, when read
 //! <fixture>/sys/kernel/tracing/...     evidence trees as found
 //! <fixture>/sys/kernel/mm/...          SEV nodes, when present
 //! <fixture>/sys/devices/virtual/...    TDX node, when present
@@ -119,6 +120,8 @@ pub struct EvidenceReader {
     pub asserted_hyperv_topology: String,
     /// Fixture-only CPUID leaves as `(leaf, [eax, ebx, ecx, edx])`.
     pub cpuid: Vec<(u32, [u32; 4])>,
+    /// Fixture-only value of the kernel's `sev_status`.
+    pub sev_status: Option<u64>,
 }
 
 /// Copy text into a fresh NUL-terminated byte buffer.
@@ -432,6 +435,7 @@ fn parse_meta(text: &str) -> Result<EvidenceReader, EvidenceError> {
         asserted_guest_tech: asserted,
         asserted_hyperv_topology: asserted_topology,
         cpuid: Vec::new(),
+        sev_status: None,
     })
 }
 
@@ -822,6 +826,7 @@ pub fn open_evidence_reader(root: &str) -> Result<EvidenceReader, EvidenceError>
             asserted_guest_tech: String::new(),
             asserted_hyperv_topology: String::new(),
             cpuid: Vec::new(),
+            sev_status: None,
         });
     }
     let raw = match read_bounded_contained(root, "/meta.txt", "meta.txt", CHUNK_BYTES) {
@@ -844,7 +849,30 @@ pub fn open_evidence_reader(root: &str) -> Result<EvidenceReader, EvidenceError>
         Err(e) if e.code == E_ABSENT => {}
         Err(e) => return Err(EvidenceError::new(E_META_BAD, e.to_string())),
     }
+    match read_bounded_contained(root, "/sev_status.txt", "sev_status.txt", CHUNK_BYTES) {
+        Ok(raw) => reader.sev_status = Some(parse_sev_status(&bytes_to_text(&raw))?),
+        Err(e) if e.code == E_ABSENT => {}
+        Err(e) => return Err(EvidenceError::new(E_META_BAD, e.to_string())),
+    }
     Ok(reader)
+}
+
+/// Parse a fixture's `sev_status.txt`: one hexadecimal number.
+fn parse_sev_status(text: &str) -> Result<u64, EvidenceError> {
+    text.strip_suffix('\n')
+        .and_then(|value| u64::from_str_radix(value, 16).ok())
+        .ok_or_else(|| EvidenceError::new(E_META_BAD, "sev_status.txt malformed".to_string()))
+}
+
+/// The guest kernel's `sev_status`: which AMD memory encryption it uses.
+/// `None` without root. A fixture answers from `sev_status.txt` only.
+pub fn sev_status(reader: &EvidenceReader) -> Option<u64> {
+    // Set at boot, and finding it reads the whole list of symbols.
+    static LIVE: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
+    if reader.root.is_empty() {
+        return *LIVE.get_or_init(|| super::kcore::live_variable("sev_status"));
+    }
+    reader.sev_status
 }
 
 /// Parse a fixture's `cpuid.txt`.
@@ -1472,6 +1500,20 @@ mod tests {
         let mut arm = r.clone();
         arm.arch = "aarch64".to_string();
         assert_eq!(cpuid(&arm, 0x4000_0000), None);
+    }
+
+    #[test]
+    fn a_fixture_says_its_own_sev_status() {
+        assert_eq!(parse_sev_status("1f\n"), Ok(31));
+        for bad in ["", "7", "\n", "0x7\n", "7\n7\n", "10000000000000000\n"] {
+            assert_eq!(
+                parse_sev_status(bad).unwrap_err().code,
+                E_META_BAD,
+                "{bad:?}"
+            );
+        }
+        let reader = open_evidence_reader(&fx("ordinary-7.0")).expect("opens");
+        assert_eq!(sev_status(&reader), None);
     }
 
     #[test]

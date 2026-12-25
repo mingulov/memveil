@@ -14,7 +14,9 @@ bounce buffer; one that is stopped while its reader does not read, and
 one that is killed, both in the middle of traffic. Eight more end by a
 stop, a kill or a full disk and must leave no BPF program or map. Then the
 guest looks like an SEV-SNP guest, a module shares pages, and `memveil
-shared` must give the module's numbers. At the end the guest takes away
+shared` must give the module's numbers, as must a script that reads the page
+tables through /proc/kcore. The same follows as an Intel TDX guest, where a
+count of the kernel that is wrong by one page must take the total away. At the end the guest takes away
 what a recording needs: `record` must refuse, and `doctor` must name the
 same reason, with --load-check and mostly also without. Rows come from
 tests/vm/kernels.lock.json and need pinned header packages there. Needs
