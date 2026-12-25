@@ -11,8 +11,8 @@ exact; one with a mapping older than itself and a mapping that fails; one
 with copies that the kernel cuts short and a mapping that is open at its
 end; one of `memveil top`, which must also give the kernel's numbers of the
 bounce buffer; one of a real virtio network card and disk, where each use of
-a queue counts once; one while six programs read that disk, where the kernel
-skips probes and each mapping must still count; one that is stopped while its reader does not read, and
+a queue counts once; one while six programs read an NVMe disk, where the
+kernel skips probes and what is missing must be known; one that is stopped while its reader does not read, and
 one that is killed, both in the middle of traffic. Eight more end by a
 stop, a kill or a full disk and must leave no BPF program or map. Then the
 guest looks like an SEV-SNP guest, a module shares pages, and `memveil
@@ -58,7 +58,9 @@ PROGRAM = ROOT / "target/x86_64-unknown-linux-musl/release/memveil"
 VIRTIO = ",iommu_platform=on,disable-legacy=on"
 DEVICES = ("-netdev user,id=n0 -device virtio-net-pci,netdev=n0" + VIRTIO
            + " -drive file=%s,if=none,id=b0,format=raw,cache=unsafe"
-           " -device virtio-blk-pci,drive=b0" + VIRTIO)
+           " -device virtio-blk-pci,drive=b0" + VIRTIO
+           + " -drive file=%s,if=none,id=b1,format=raw,cache=unsafe"
+           " -device nvme,serial=busy,drive=b1")
 MODULES = ("memveil_dma_oracle", "memveil_sg_oracle",
            "memveil_shared_witness")
 # Seconds of the recording, of all that the guest half does, and of the
@@ -115,10 +117,11 @@ def boot(vng, kernel, program, modules, out, kvm):
     cmd = [vng, "-r", kernel, "--disable-microvm", "--memory", "2G",
            "--cpus", "2", "--user", "root", "--append", "swiotlb=force",
            "--rwdir=/tmp/export=%s" % out]
-    disk = Path(out, "disk.img")
-    with open(disk, "wb") as handle:
-        handle.truncate(32 << 20)
-    cmd += ["--qemu-opts=" + DEVICES % disk]
+    disks = Path(out, "disk.img"), Path(out, "nvme.img")
+    for disk, size in zip(disks, (1 << 20, 32 << 20)):
+        with open(disk, "wb") as handle:
+            handle.truncate(size)
+    cmd += ["--qemu-opts=" + DEVICES % disks]
     cmd += [] if kvm else ["--disable-kvm"]
     cmd += ["--", "python3 %s %s %s /tmp/export %d %d" % (
         ROOT / "tests/vm/numbers_guest.py", program, modules, WINDOW[kvm],

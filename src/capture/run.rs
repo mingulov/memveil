@@ -362,7 +362,9 @@ pub fn render_provenance(source: &str, v: &LiveValue) -> EvidenceItem {
 /// Give a refusal for lack of space its code and its advice.
 fn name_full_disk(out: &mut RunResult) {
     let full = [super::writer::NO_SPACE, "(os error 28)", "(os error 122)"];
-    if out.code.is_empty() && full.iter().any(|text| out.diagnostic.contains(text)) {
+    // A program that the kernel refuses can have the same number.
+    let load = parse_load_refusal(&out.diagnostic).is_some();
+    if out.code.is_empty() && !load && full.iter().any(|text| out.diagnostic.contains(text)) {
         out.code = "no-space".to_string();
         out.fix =
             "make room there, or name a directory on another file system with --output".to_string();

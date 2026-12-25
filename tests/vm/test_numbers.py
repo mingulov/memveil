@@ -404,12 +404,18 @@ RIGHT = _lines(_slots() + _calls())
 def _busy(skipped, again, saved, failed="0"):
     """Two files of a recording under load that lost some mappings."""
     lost = skipped + again - saved
-    noted = {"mv_map_result_misses": skipped, "deferred": again,
-             "recovered": saved}
+    noted = {"lifecycle.mv_map_result_misses": skipped,
+             "lifecycle.deferred": again, "lifecycle.recovered": saved,
+             "copy.mv_bounce_misses": 7, "copy.deferred": 2,
+             "copy.recovered": 6}
+    kinds = {"map_result": str(HITS - lost),
+             "copy": str(2 * HITS - 3)}
     return {
-        "busy-session.json": json.dumps({"environment": {"evidence": [
-            {"type": "provenance", "source": "lifecycle." + name,
-             "interpretation": str(n)} for name, n in noted.items()]}}),
+        "busy-session.json": json.dumps({
+            "capture": {"integrity": {"kinds": kinds}},
+            "environment": {"evidence": [
+                {"type": "provenance", "source": name,
+                 "interpretation": str(n)} for name, n in noted.items()]}}),
         "busy.json": json.dumps({"metrics": [
             _row("bounce_attempts", str(HITS)),
             _row("requested_bounce_bytes", str(SIZE)),
@@ -649,8 +655,8 @@ def test_a_channel_that_was_not_recorded_has_no_number(run):
 @pytest.mark.parametrize("counts,failed,wrong", [
     ((9, 0, 0), None, []), ((9, 0, 0), "0", ["busy, failed_allocations"]),
     ((3, 0, 3), None, ["busy, failed_allocations"]),
-    ((21, 0, 0), None, ["busy, lost mappings"]),
-    ((0, 0, 2), None, ["busy, lost mappings"])])
+    ((100, 0, 0), None, ["busy, saved by the second program, lifecycle"]),
+    ((100, 0, 1), None, [])])
 def test_a_busy_recording_accounts_for_each_mapping(run, counts, failed, wrong):
     for name, text in _busy(*counts, failed).items():
         (run / name).write_text(text)
@@ -664,6 +670,14 @@ def test_a_wrong_number_of_a_busy_recording_fails(run, name):
     next(m for m in doc["metrics"] if m["name"] == name)["value"] = "71"
     (run / "busy.json").write_text(json.dumps(doc))
     assert _one(run).channel == "busy, " + name
+
+
+@pytest.mark.parametrize("kind", ["map_result", "copy"])
+def test_a_missing_record_of_a_busy_recording_fails(run, kind):
+    doc = json.loads((run / "busy-session.json").read_text())
+    doc["capture"]["integrity"]["kinds"][kind] = "71"
+    (run / "busy-session.json").write_text(json.dumps(doc))
+    assert _one(run).channel == "busy, %s events" % kind
 
 
 def test_a_wrong_number_of_what_is_open_fails(run):

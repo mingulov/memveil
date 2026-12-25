@@ -608,13 +608,12 @@ def measure_queues(program, out, end):
 
 
 def measure_busy(program, out, end):
-    """Read the disk with six programs at once.
+    """Read an NVMe disk with six programs at once.
 
-    They take the CPU from each other inside our probes, and then the kernel
-    skips a probe for all others on that CPU.
+    Its interrupts take the CPU from a program inside our probe, and then the
+    kernel skips that probe for all others on that CPU.
     """
-    disk = next(Path("/sys/bus/virtio/drivers/virtio_blk").glob(
-        "virtio*/block/*")).name
+    disk = next(Path("/sys/block").glob("nvme*n1")).name
     log = os.path.join(out, "busy.log")
     capture = "/tmp/numbers/busy"
     with open(log, "w") as sink:

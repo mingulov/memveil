@@ -2,6 +2,7 @@
 //! The place of a recording: checked before anything is loaded, because a
 //! start takes seconds. The writer checks again when it creates the directory.
 
+use crate::platform::prechecks;
 use std::ffi::CString;
 use std::io::ErrorKind;
 use std::os::unix::ffi::OsStrExt;
@@ -131,8 +132,11 @@ fn free_bytes(path: &Path) -> Option<u64> {
     if unsafe { libc::statvfs(name.as_ptr(), &mut found) } != 0 || found.f_blocks == 0 {
         return None;
     }
+    // The blocks kept for root are not for the root of a container.
+    let first_space =
+        std::fs::read(prechecks::P_UID_MAP).map_or(true, |map| prechecks::is_init_uidmap(&map));
     // SAFETY: pure id query.
-    let root = unsafe { libc::geteuid() } == 0;
+    let root = unsafe { libc::geteuid() } == 0 && first_space;
     let blocks = if root { found.f_bfree } else { found.f_bavail };
     Some(blocks.saturating_mul(found.f_frsize))
 }

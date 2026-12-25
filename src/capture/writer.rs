@@ -445,7 +445,6 @@ fn sys_unlinkat(dir_fd: i32, name: *const u8, flags: i32, _tag: &'static str) ->
 #[derive(Debug)]
 pub struct EventWriter {
     dir_path: String,
-    parent_path: String,
     base_name: String,
     parent_fd: i32,
     dir_fd: i32,
@@ -582,7 +581,6 @@ impl EventWriter {
         };
         Ok(Self {
             dir_path: dir_path.to_string(),
-            parent_path,
             base_name,
             parent_fd,
             dir_fd,
@@ -1161,7 +1159,7 @@ impl EventWriter {
             self.close_all();
             return Ok(FinalOutcome {
                 status: "present_unsynced".to_string(),
-                message: format!("parent fsync: {}: {}", self.parent_path, words(no)),
+                message: format!("parent fsync: {}", words(no)),
             });
         }
         let session_ok = self
@@ -1217,6 +1215,10 @@ impl EventWriter {
         if !name_matches(self.parent_fd, &self.base_name, &self.dir_ids) {
             self.close_all();
             return "output dir replaced or missing; left in place".to_string();
+        }
+        // A network share keeps a file that is open under another name.
+        for fd in [&mut self.reserve_fd, &mut self.stage_fd, &mut self.ev_fd] {
+            close_quiet(std::mem::replace(fd, -1));
         }
         let mut leftovers = String::new();
         if let Some(ids) = self.reserve_ids

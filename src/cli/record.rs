@@ -199,7 +199,7 @@ pub fn run_record_with(root: &str, opts: RecordOptions) -> i64 {
     let mut writer = LiveWriter::new();
     let output = opts.output.clone();
     let result = run_collector_with(root, opts, &mut writer);
-    if result.outcome == "finalized" {
+    if result.outcome == "finalized" || result.outcome == "error" {
         // A published capture lands root-owned under sudo;
         // hand it to the invoking user. Warn-only: the
         // capture stands whatever ownership repair does.

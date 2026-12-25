@@ -97,8 +97,8 @@ What was asked for:
 | `object-lifetimes-not-available` | object lifetimes are not recorded here: this kernel lacks a hook or a field | read the reason |
 | `dma-paths-not-available` | DMA paths are not recorded here: this kernel lacks a hook for page maps or coherent allocations. Virtio that is not loaded does not refuse, see [Virtio and SWIOTLB](ordinary-io.md#virtio-and-swiotlb) | read the reason |
 | `workload-receipt-unavailable` | `--observe-after-ms` cannot be used here | pass the end signal on a stdin pipe |
-| `no-space` | the file system of the output has less than 18 MiB free | make room, or name a directory on another file system |
-| `memcg-headroom` | a memory limit (`memory.max` of a cgroup) leaves less than the recording needs; files in the cache count as free | raise the limit that the reason names |
+| `no-space` | the file system of the output has less than 18 MiB free, or it became full during the recording: then the exit code is 1 and what was recorded before is saved | make room, or name a directory on another file system |
+| `memcg-headroom` | a memory limit (`memory.max` of a cgroup) leaves less than the recording needs; cached files count as free | raise the limit that the reason names |
 | `output-not-private` | a new directory there would belong to another user or could be read by others: FAT, exFAT, a shared folder, NFS with `root_squash` | name a directory on a local disk |
 | `recorder-killed` | `shared`: the recording process was killed, mostly for lack of memory | raise `memory.max` of the cgroup, or free memory |
 | `output-exists` | the directory of `--output` already exists | name a new one |
