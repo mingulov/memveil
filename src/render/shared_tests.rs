@@ -892,7 +892,7 @@ fn no_balance_where_the_calls_cannot_be_relied_on() {
         s.complete = false;
         s.reason = "records-lost".into();
     }));
-    let [driver, kept] = ["by-driver", "not-given-back"].map(|id| fact(&screen, id));
+    let [driver, kept] = ["by-driver", "still-shared"].map(|id| fact(&screen, id));
     assert_eq!(driver.status, Status::Unknown);
     assert_eq!(driver.reason, kept.reason);
     let page = text(&screen);
@@ -934,7 +934,7 @@ fn non_snp_guest_withholds_the_total() {
     );
     // The text has one answer instead; the facts stay as they are.
     for id in [
-        "not-given-back",
+        "still-shared",
         "given-back",
         "failed-returns",
         "page-table-check",
@@ -1418,7 +1418,7 @@ fn without_the_marks_only_intel_is_called_ordinary() {
         assert_eq!(screen.machine, Machine::Other);
         let first = "Memory this guest shares with the host\nno sign of memory encryption, not proven on this CPU, kernel 7.0.0-1021-aws\n";
         assert!(page.starts_with(first), "{page}");
-        for id in ["shared-at-end", "not-given-back", "given-back-late"] {
+        for id in ["shared-at-end", "still-shared", "given-back-late"] {
             assert_eq!(fact(&screen, id).reason, "encryption-not-known", "{id}");
         }
         let why = "SHARED AT THE END     unknown: it is not known whether memory is encrypted\n";
@@ -1704,7 +1704,7 @@ fn unknown_line_names_its_reason() {
             s.reason = reason.into();
         }));
         for id in [
-            "not-given-back",
+            "still-shared",
             "given-back",
             "failed-returns",
             "given-back-late",
@@ -1712,7 +1712,7 @@ fn unknown_line_names_its_reason() {
             let fact = fact(&screen, id);
             assert_eq!((fact.status, &fact.reason[..]), (Status::Unknown, reason));
         }
-        let why = value(fact(&screen, "not-given-back"), "why").to_string();
+        let why = value(fact(&screen, "still-shared"), "why").to_string();
         assert_ne!(why, reason.replace('-', " "), "no words for {reason}");
         assert!(line(&text(&screen), "still shared").contains(&format!("unknown: {why}")));
     }
@@ -1746,7 +1746,7 @@ fn a_difference_withholds_the_ranges_and_gives_the_number() {
         s.crosscheck = "differs".into();
         s.crosscheck_pages = Some(-4);
     }));
-    assert_eq!(fact(&screen, "not-given-back").status, Status::Unknown);
+    assert_eq!(fact(&screen, "still-shared").status, Status::Unknown);
     let check = fact(&screen, "page-table-check");
     assert_eq!(check.status, Status::Known);
     assert_eq!(value(check, "pages-fewer-shared-than-the-calls-say"), "4");
@@ -1787,7 +1787,7 @@ fn a_failed_return_is_shown_or_withheld() {
         "{withheld}"
     );
     // So the rest is what is still shared at least, for its callers too.
-    let kept = fact(&screen, "not-given-back");
+    let kept = fact(&screen, "still-shared");
     assert_eq!(
         (value(kept, "pages"), value(kept, "lower-bound")),
         ("1", "true")
@@ -1877,7 +1877,7 @@ fn a_failed_return_of_memory_shared_before_is_shown() {
         "unknown for 8 KiB: a call failed and may have changed some pages; not seen being shared"
     );
     // What was seen being shared is not in doubt.
-    let kept = fact(&screen, "not-given-back");
+    let kept = fact(&screen, "still-shared");
     assert!(kept.values.iter().all(|(key, _)| *key != "lower-bound"));
     assert_eq!(tail(&show(0, 0, true)), "none seen");
 }
@@ -2951,7 +2951,7 @@ fn json_and_text_carry_the_same_facts() {
         let total = total.split_once('}').unwrap().0;
         assert_eq!(total.contains("\"shared_bytes\""), counted("shared-at-end"));
         assert_eq!(text.contains("mapped RAM"), counted("shared-at-end"));
-        assert_eq!(text.contains("open for"), counted("not-given-back"));
+        assert_eq!(text.contains("open for"), counted("still-shared"));
     }
 }
 

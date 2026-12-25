@@ -704,7 +704,7 @@ fn sharers(old: &Session, new: &Session) -> PartChange {
             let text = format!("still shared by {}: {text}", name(key));
             let mut values = values(key);
             values.extend(sizes(before, *after));
-            part.add("not-given-back", text, values);
+            part.add("still-shared", text, values);
         }
     }
     part.verdict()

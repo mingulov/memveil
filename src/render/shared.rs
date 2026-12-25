@@ -720,8 +720,8 @@ fn calls(rep: &Report, session: &Session) -> Vec<Fact> {
         _ => out.push(withheld(BY_DRIVER, &kept, session)),
     }
     if let (true, Some(s), Some(end)) = (answered(&kept), recorded, end) {
-        let open = sharing::not_given_back(s).unwrap_or_default();
-        let mut fact = Fact::known("not-given-back", kept.reason).with("ranges", open.len());
+        let open = sharing::still_shared(s).unwrap_or_default();
+        let mut fact = Fact::known("still-shared", kept.reason).with("ranges", open.len());
         fact = fact
             .pages(open.iter().map(|r| sharing::kept_pages(s, r)).sum())
             .lower_bound(doubt);
@@ -732,7 +732,7 @@ fn calls(rep: &Report, session: &Session) -> Vec<Fact> {
         out.push(fact);
         out.extend(callers(s).into_iter().map(|fact| fact.lower_bound(doubt)));
     } else {
-        out.push(withheld("not-given-back", &kept, session));
+        out.push(withheld("still-shared", &kept, session));
     }
 
     if let (true, Some(s)) = (answered(&back), recorded) {
@@ -1713,7 +1713,7 @@ fn driver_lines(page: &mut Page<'_>) {
 
 fn call_lines(page: &mut Page<'_>) {
     driver_lines(page);
-    page.fact("not-given-back", "  still shared", |f| {
+    page.fact("still-shared", "  still shared", |f| {
         let ranges = f.number("ranges").unwrap_or(0);
         if ranges == 0 {
             return if f.reason == "nothing-shared-while-recording" {

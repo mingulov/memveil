@@ -489,7 +489,7 @@ pub(super) fn judge(
         let unknown = screen.lines.iter().filter(|f| f.status == Status::Unknown);
         // What another entry says too.
         let told = |id| match id {
-            BY_DRIVER => unknown.clone().any(|f| f.id == "not-given-back"),
+            BY_DRIVER => unknown.clone().any(|f| f.id == "still-shared"),
             COMMAND => true,
             "changed-since-last" => refusal.is_some(),
             _ => false,

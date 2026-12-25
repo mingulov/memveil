@@ -319,25 +319,25 @@ fn gaps_and_differences_withhold_every_range() {
         range(4, 1, (100, 110), Some((600, 640))),
         range(2, 2, (120, 130), Some((600, 640))),
     ]);
-    let kept = not_given_back(&good).expect("complete");
+    let kept = still_shared(&good).expect("complete");
     assert_eq!(kept.len(), 1);
     assert_eq!(kept[0].range_id, "r-1");
     for reason in INCOMPLETE_REASONS {
         let mut s = good.clone();
         s.complete = false;
         s.reason = reason.into();
-        assert_eq!(not_given_back(&s), Err(reason));
+        assert_eq!(still_shared(&s), Err(reason));
         assert_eq!(late(&s, &ended()), Err(reason));
     }
     let mut s = good.clone();
     s.crosscheck = "differs".into();
     s.crosscheck_pages = Some(-1);
-    assert_eq!(not_given_back(&s), Err("page-tables-differ"));
+    assert_eq!(still_shared(&s), Err("page-tables-differ"));
     // Not compared is no contradiction: the calls stand alone.
     s.crosscheck = "unknown".into();
     s.crosscheck_reason = "sweep-missing".into();
     s.crosscheck_pages = None;
-    assert_eq!(not_given_back(&s).map(|r| r.len()), Ok(1));
+    assert_eq!(still_shared(&s).map(|r| r.len()), Ok(1));
 }
 
 fn pair(sharing: Option<Sharing>) -> (Report, Session) {
@@ -386,7 +386,7 @@ fn answers((rep, session): &(Report, Session)) -> Vec<Answer> {
     assert_eq!(
         rows.each_ref().map(|r| r.question),
         [
-            "not-given-back",
+            "still-shared",
             "given-back",
             "given-back-late",
             "page-table-check"
