@@ -574,7 +574,7 @@ mod tests {
                 .expect("defined");
             &text[start..]
         };
-        let new = section(include_str!("../../schemas/session-v0.3.2.schema.json"));
+        let new = section(include_str!("../../schemas/session-v0.7.schema.json"));
         let list = |key: &str, first: &str, rest: &[&str]| {
             let words: Vec<_> = std::iter::once(&first)
                 .chain(rest)

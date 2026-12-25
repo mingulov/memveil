@@ -37,7 +37,7 @@ def check(output, before, after, duration):
     capture = session["capture"]
     integrity = report["integrity"]
     session_id = session["session_id"]
-    if (capture["mode"] != "live" or capture["finalized"] is not True
+    if (capture["finalized"] is not True
             or session["synthetic"] is not False or report["synthetic"] is not False
             or not isinstance(session_id, str) or not session_id or report["session_id"] != session_id
             or integrity["status"] != "verified" or integrity["commitment"] != "verified"):

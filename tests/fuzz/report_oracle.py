@@ -4,7 +4,6 @@ import copy
 import hashlib
 import json
 from pathlib import Path
-import re
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -12,335 +11,143 @@ from support import recording
 from support.recording import require
 
 
-CAP_ORDER = ('bounce_attempts', 'mapping_lifecycle', 'copy_bytes',
-             'sync_requests', 'conversion_results', 'pool_stats')
+ANY, SORTED = object(), object()
+SPAN = {'start_ns': ANY, 'end_ns': ANY}
+LOSS = {'status': ANY, 'loss_count': ANY}
+LOSSES = dict.fromkeys(('detail', 'aggregate', 'identity', 'baseline', 'terminal'), LOSS)
+CHANNEL = dict.fromkeys(('status', 'loss_count', 'scope', 'reason', 'evidence_refs'), ANY)
+CAPABILITY = dict.fromkeys(('status', 'reason', 'hooks'), ANY)
+CALL = {'entry_ns': ANY, 'exit_ns': ANY}
+KINDS = ('bounce_attempt', 'map_result', 'unmap', 'copy', 'sync_request',
+         'pool_sample', 'gap', 'counter_snapshot', 'exposure_fact')
+
+# The members of session.json in the order in which a recorder writes them.
+WRITTEN = {
+    'schema_version': ANY, 'session_id': ANY, 'boot_id': ANY, 'synthetic': ANY,
+    'product': {'name': ANY, 'version': ANY},
+    'recorded_at': ANY,
+    'sources': [{'name': ANY, 'requested': ANY, 'ran': ANY}],
+    'environment': {'mode': ANY, 'detection': ANY, 'evidence': [
+        {'type': ANY, 'source': ANY, 'interpretation': ANY}]},
+    'capture': {
+        'window': {**SPAN, 'baseline_start_ns': ANY},
+        'filters': {'device': ANY, 'matched': ANY},
+        'finalized': ANY, 'requested_duration_ns': ANY, 'end_reason': ANY,
+        'checkpoint_generation': ANY,
+        'integrity': {
+            'events_bytes': ANY, 'line_count': ANY, 'first_seq': ANY,
+            'last_seq': ANY, 'events_sha256': ANY,
+            'kinds': dict.fromkeys(KINDS, ANY)}},
+    'workload_boundary': {
+        'readiness_ns': ANY, 'active_end_ns': ANY, 'requested_follow_up_ns': ANY,
+        'rejected': ANY, 'receipt': {
+            'completion_earliest_ns': ANY, 'completion_latest_ns': ANY,
+            'received_ns': ANY}},
+    'device_catalog': {'devices': [{'device_id': ANY, 'name': ANY}]},
+    'capabilities': dict.fromkeys(('bounce_attempts', 'mapping_lifecycle', 'copy_bytes',
+                                   'sync_requests', 'pool_stats'), CAPABILITY),
+    'quality': {
+        'detail': CHANNEL, 'aggregate': CHANNEL,
+        'correlation': {**CHANNEL, 'relations': dict.fromkeys((
+            'mapping_release', 'copy_attribution', 'sync_attribution'), CHANNEL)},
+        'terminal': CHANNEL},
+    'stop': dict.fromkeys((
+        'checkpoint_failures', 'outcome', 'reason', 'budget_ms', 'elapsed_ms',
+        'admission_closed', 'quiescence_observed', 'drained_records',
+        'drain_completed', 'busy_at_drain', 'counters_valid', 'open_mappings'), ANY),
+    'verdict': {'name': ANY, 'loss_ratio_bps': ANY, 'delivered': ANY},
+    'exposure': {
+        'sources': [{
+            'source_id': ANY, 'capability': ANY, 'subject_id': ANY,
+            'platform_cell': ANY, 'address_namespace': ANY, 'phase': ANY,
+            'status': ANY, 'reason': ANY, 'window': SPAN, 'quality': LOSSES}],
+        'objects': [{
+            'object_token': ANY, 'generation': ANY, 'object_class': ANY,
+            'origin_source': ANY, 'lifecycle_status': ANY, 'state': ANY,
+            'state_evidence': ANY,
+            'uncertainty': {'loss_unknown': ANY, 'events_missed': ANY}}],
+        'baseline_samples': [{
+            'sample_id': ANY, 'source_id': ANY, 'start_time': ANY, 'end_time': ANY,
+            'scope': ANY, 'counts': SORTED, 'units': ANY, 'visited': ANY,
+            'returned': ANY, 'bounded': ANY, 'quality': LOSSES}],
+        'sharing': {
+            'complete': ANY, 'reason': ANY, 'ranges': [{
+                'range_id': ANY, 'pages': ANY, 'returned_pages': ANY,
+                'failed_pages': ANY, 'opened': CALL, 'last_return': CALL,
+                'sharer': dict.fromkeys(('function', 'module',
+                                         'module_loaded_at_end', 'reason'), ANY)}],
+            'shared_pages': ANY, 'returned_pages': ANY, 'returned_unseen_pages': ANY,
+            'failed_unseen_pages': ANY, 'crosscheck': ANY, 'crosscheck_reason': ANY,
+            'crosscheck_pages': ANY},
+        'guest_facts': {
+            'cpu_family': ANY, 'hypervisor': ANY, 'ram_class_gib': ANY,
+            'options': dict.fromkeys(('swiotlb', 'mem_encrypt', 'iommu',
+                                      'kexec_load_disabled'), ANY),
+            'modules': ANY, 'device_types': ANY, 'consoles': ANY, 'crash_dump': ANY}},
+}
 
 
-def canon_str(value):
-    return json.dumps(value, ensure_ascii=False)
+def in_order(value, shape, where='session'):
+    if value is None or shape is ANY:
+        return value
+    if shape is SORTED:
+        return dict(sorted(value.items()))
+    if isinstance(shape, list):
+        return [in_order(one, shape[0], where + '[]') for one in value]
+    unknown = set(value) - set(shape)
+    require(not unknown, 'commitment order of %s %s' % (where, sorted(unknown)))
+    return {key: in_order(value[key], shape[key], where + '.' + key)
+            for key in shape if key in value}
 
 
-def canon_u64(value):
-    return '"%d"' % int(value)
+def as_written(session):
+    """The bytes of session.json as a recorder writes them, without the commitment.
 
-
-QUALITY_ORDER = ('detail', 'aggregate', 'identity', 'baseline', 'terminal')
-
-
-def canon_quality(quality):
-    parts = []
-    for channel in QUALITY_ORDER:
-        entry = quality[channel]
-        loss = entry.get('loss_count')
-        loss = 'null' if loss is None else canon_u64(loss)
-        parts.append('{"status":%s,"loss":%s}'
-                     % (canon_str(entry['status']), loss))
-    return '[%s]' % ','.join(parts)
-
-
-def canon_source(source):
-    # The id goes when the example recordings are made again.
-    old = ('"profile_id":%s,' % canon_str(source['profile_id'])
-           if 'profile_id' in source else '')
-    return ('{"source_id":%s,"capability":%s,%s'
-            '"subject_id":%s,"platform_cell":%s,'
-            '"address_namespace":%s,"phase":%s,"status":%s,'
-            '"reason":%s,"window_start_ns":%s,"window_end_ns":%s,'
-            '"quality":%s}'
-            % (canon_str(source['source_id']),
-               canon_str(source['capability']),
-               old,
-               canon_str(source['subject_id']),
-               canon_str(source['platform_cell']),
-               canon_str(source['address_namespace']),
-               canon_str(source['phase']),
-               canon_str(source['status']),
-               canon_str(source['reason']),
-               canon_u64(source['window']['start_ns']),
-               canon_u64(source['window']['end_ns']),
-               canon_quality(source['quality'])))
-
-
-def canon_sample(sample):
-    counts = ','.join('[%s,%s]' % (canon_str(name), canon_u64(value))
-                      for name, value in sample['counts'].items())
-    return ('{"sample_id":%s,"source_id":%s,"start_time":%s,'
-            '"end_time":%s,"scope":%s,"counts":[%s],"units":%s,'
-            '"visited":%s,"returned":%s,"bounded":%s,'
-            '"atomicity":%s,"quality":%s}'
-            % (canon_str(sample['sample_id']),
-               canon_str(sample['source_id']),
-               canon_u64(sample['start_time']),
-               canon_u64(sample['end_time']),
-               canon_str(sample['scope']),
-               counts,
-               canon_str(sample['units']),
-               canon_u64(sample['visited']),
-               canon_u64(sample['returned']),
-               'true' if sample['bounded'] else 'false',
-               canon_str(sample['atomicity']),
-               canon_quality(sample['quality'])))
-
-
-def canon_fields(value, order, write=lambda key, item: canon_opt_str(item)):
-    require(set(value) == {*order}, 'sealed member set')
-    return '{%s}' % ','.join('"%s":%s' % (key, write(key, value[key]))
-                             for key in order)
-
-
-def canon_shared_range(shared):
-    def write(key, item):
-        if key in ('opened', 'last_return') and item is not None:
-            return canon_fields(item, ('entry_ns', 'exit_ns'),
-                                lambda _, time: canon_u64(time))
-        if key == 'sharer' and item is not None:
-            return canon_fields(item, ('function', 'module',
-                                       'module_loaded_at_end', 'reason'))
-        return canon_opt_str(item)
-    return canon_fields(shared, ('range_id', 'pages', 'returned_pages',
-                                 'failed_pages', 'opened', 'last_return',
-                                 'sharer'), write)
-
-
-def canon_sharing(sharing):
-    def write(key, item):
-        if key == 'complete':
-            return 'true' if item else 'false'
-        if key == 'ranges':
-            return '[%s]' % ','.join(canon_shared_range(one) for one in item)
-        return canon_opt_str(item)
-    return canon_fields(sharing, ('complete', 'reason', 'ranges',
-                                  'shared_pages', 'returned_pages',
-                                  'returned_unseen_pages',
-                                  'failed_unseen_pages', 'crosscheck',
-                                  'crosscheck_reason', 'crosscheck_pages'),
-                        write)
-
-
-def canon_guest_facts(facts):
-    def write(key, item):
-        if key == 'options' and item is not None:
-            return canon_fields(item, ('swiotlb', 'mem_encrypt', 'iommu',
-                                       'kexec_load_disabled'))
-        if key in ('modules', 'device_types', 'consoles') and item is not None:
-            return '[%s]' % ','.join(canon_str(name) for name in item)
-        return canon_opt_str(item)
-    return canon_fields(facts, ('cpu_family', 'hypervisor', 'ram_class_gib',
-                                'options', 'modules', 'device_types',
-                                'consoles', 'crash_dump'), write)
-
-
-def canon_opt_u64(value):
-    return 'null' if value is None else canon_u64(value)
-
-
-def canon_opt_str(value):
-    return 'null' if value is None else canon_str(value)
-
-
-def canon_object(object):
-    boundary = object.get('expected_boundary')
-    if boundary is None:
-        sealed_boundary = 'null'
+    One line in a fixed order. What an authored file may leave out is there:
+    empty evidence_refs, a source flag that is false. A filter of null is left out.
+    """
+    session = copy.deepcopy(session)
+    session['capture'].pop('commitment', None)
+    for source in session['sources']:
+        source.setdefault('requested', False)
+        source.setdefault('ran', False)
+    quality = session['quality']
+    for channel in (*quality.values(), *quality['correlation']['relations'].values()):
+        channel.setdefault('evidence_refs', [])
+    filters = session['capture']['filters']
+    if filters.get('device') is not None:
+        filters.pop('matched', None)
     else:
-        sealed_boundary = ('{"boundary_type":%s,"reference":%s}'
-                           % (canon_str(boundary['boundary_type']),
-                              canon_str(boundary['reference'])))
-    evidence = ','.join(canon_str(handle)
-                        for handle in object['state_evidence'])
-    uncertainty = object['uncertainty']
-    return ('{"object_token":%s,"generation":%s,"object_class":%s,'
-            '"namespace":%s,"origin_source":%s,"lifecycle_status":%s,'
-            '"state":%s,"state_evidence":[%s],"expected_boundary":%s,'
-            '"uncertainty":{"alias_unknown":%s,"reuse_unknown":%s,'
-            '"loss_unknown":%s,"events_missed":%s}}'
-            % (canon_str(object['object_token']),
-               canon_u64(object['generation']),
-               canon_str(object['object_class']),
-               canon_str(object['namespace']),
-               canon_str(object['origin_source']),
-               canon_str(object['lifecycle_status']),
-               canon_str(object['state']),
-               evidence,
-               sealed_boundary,
-               'true' if uncertainty['alias_unknown'] else 'false',
-               'true' if uncertainty['reuse_unknown'] else 'false',
-               'true' if uncertainty['loss_unknown'] else 'false',
-               'true' if uncertainty['events_missed'] else 'false'))
+        filters.pop('device', None)
+    return json.dumps(in_order(session, WRITTEN), ensure_ascii=False,
+                      separators=(',', ':')).encode()
 
 
-def canon_channel(channel):
-    refs = ','.join(canon_str(ref) for ref in channel.get('evidence_refs', []))
-    return ('{"status":%s,"loss_count":%s,"scope":%s,"reason":%s,'
-            '"evidence_refs":[%s]}'
-            % (canon_str(channel['status']),
-               canon_opt_u64(channel.get('loss_count')),
-               canon_str(channel['scope']),
-               canon_str(channel['reason']),
-               refs))
-
-
-def canonical_commitment_v3(session):
-    """Recompute the version-3 commitment bytes independently.
-
-    Fixed key order, no whitespace, integers as quoted
-    canonical decimals: finalization, terminal settlement,
-    the session terminal channel, full coverage rows, samples, and
-    objects (explicit empty arrays when absent), the sharing
-    and guest facts blocks (left out when absent), an
-    explicit null where older versions had a block, window
-    bounds, the event digest, the session detail channel,
-    the baseline cut (explicit null when absent), the
-    session id, and the schema version the encoder wrote.
-    """
-    capture = session['capture']
-    exposure = session.get('exposure') or {}
-    # The ids go when the example recordings are made again.
-    ids = [session['capabilities'][name].get('profile_id') for name in CAP_ORDER]
-    caps = ''
-    if any(ids) or any('profile_id' in source
-                       for source in exposure.get('sources', [])):
-        caps = '"caps":[%s],' % ','.join('null' if one is None else canon_str(one)
-                                         for one in ids)
-    sources = ','.join(canon_source(source)
-                       for source in exposure.get('sources', []))
-    samples = ','.join(canon_sample(sample)
-                       for sample in exposure.get('baseline_samples', []))
-    objects = ','.join(canon_object(object)
-                       for object in exposure.get('objects', []))
-    blocks = ''.join(',"%s":%s' % (name, write(exposure[name]))
-                     for name, write in (('sharing', canon_sharing),
-                                         ('guest_facts', canon_guest_facts))
-                     if name in exposure)
-    events = capture['integrity']['events_sha256'] if 'integrity' in capture else ''
-    stop = session['stop']
-    terminal = canon_channel(session['quality']['terminal'])
-    return ('{"v":"3","finalized":%s,'
-            '"stop":{"outcome":%s,"admission_closed":%s,'
-            '"quiescence_observed":%s},"terminal":%s,'
-            '%s"sources":[%s],"samples":[%s],'
-            '"objects":[%s]%s,"journal":null,'
-            '"window":[%s,%s],"events":%s,"detail":%s,"baseline":%s,'
-            '"session_id":%s,"schema_version":%s}'
-            % ('true' if capture['finalized'] else 'false',
-               canon_str(stop['outcome']),
-               'true' if stop['admission_closed'] else 'false',
-               'true' if stop['quiescence_observed'] else 'false',
-               terminal,
-               caps, sources, samples,
-               objects, blocks,
-               canon_u64(capture['window']['start_ns']),
-               canon_u64(capture['window']['end_ns']),
-               canon_str(events),
-               canon_channel(session['quality']['detail']),
-               canon_opt_u64(capture['window'].get('baseline_start_ns')),
-               canon_str(session['session_id']),
-               canon_str(session['schema_version'])))
-
-
-def canonical_commitment_v4(session):
-    """Independently project the v4 evidence model to its ordered JSON table.
-
-    The legacy table stays unchanged. Decimal strings are used in timestamps,
-    not Python floating-point values; this oracle checks marker shape before
-    serialization. It does not certify continuous source coverage.
-    """
-    capture = session['capture']
-    boundary = session['workload_boundary']
-    require(session['schema_version'] == '0.3.4' and capture['finalized'] is True
-            and 'integrity' in capture, 'workload finalized v4 capture')
-    require(type(session['synthetic']) is bool
-            and capture['mode'] in ('live', 'synthetic')
-            and session['synthetic'] == (capture['mode'] == 'synthetic'), 'workload provenance')
-
-    label_fields = {'version': '1', 'clock': 'guest_monotonic_active', 'supplier': 'local-controller'}
-    time_fields = ('readiness_ns', 'active_end_ns', 'requested_follow_up_ns')
-    require(set(boundary) == set(label_fields) | set(time_fields) | {'rejected', 'receipt'},
-            'workload field set')
-    require(all(boundary[key] == expected for key, expected in label_fields.items()),
-            'workload labels')
-    require(type(boundary['rejected']) is bool, 'workload rejection flag')
-
-    def unsigned(value):
-        require(isinstance(value, str) and re.fullmatch(r'0|[1-9][0-9]{0,19}', value)
-                and int(value) <= 2**64 - 1, 'workload canonical unsigned integer')
-        return int(value)
-
-    ready, active, requested = (unsigned(boundary[key]) for key in time_fields)
-    floor = unsigned(capture['window']['start_ns'])
-    end = unsigned(capture['window']['end_ns'])
-    require(0 < ready and floor <= ready <= active < end and 0 < requested <= 300_000_000_000,
-            'workload horizon')
+def workload_order(session):
+    """The marks of a workload are in order and inside the window."""
+    boundary = session.get('workload_boundary')
+    if boundary is None:
+        return
+    window = session['capture']['window']
+    require(session['capture']['finalized'], 'workload of an open recording')
+    ready, active, asked = (int(boundary[key]) for key in (
+        'readiness_ns', 'active_end_ns', 'requested_follow_up_ns'))
+    require(0 < ready and int(window['start_ns']) <= ready <= active < int(window['end_ns'])
+            and 0 < asked <= 300_000_000_000, 'workload horizon')
     receipt = boundary['receipt']
     if receipt is not None:
-        receipt_keys = ('completion_earliest_ns', 'completion_latest_ns', 'received_ns')
-        require(not boundary['rejected'] and set(receipt) == set(receipt_keys), 'workload receipt shape')
-        earliest, latest, received = (unsigned(receipt[key]) for key in receipt_keys)
-        require(ready <= earliest <= latest <= received <= active, 'workload receipt interval')
-        receipt = {key: receipt[key] for key in receipt_keys}
-
-    normalized = copy.deepcopy(session)
-    for channel in normalized['quality'].values():
-        channel.setdefault('evidence_refs', [])
-        for relation in channel.get('relations', {}).values():
-            relation.setdefault('evidence_refs', [])
-    for sample in normalized.get('exposure', {}).get('baseline_samples', []):
-        sample['counts'] = dict(sorted(sample['counts'].items()))
-    table = json.loads(canonical_commitment_v3(normalized))
-    table['v'] = '4'
-    filters = capture['filters']
-    device = filters.get('device')
-    quality = normalized['quality']
-
-    def capability(name):
-        cap = session['capabilities'][name]
-        return {key: cap[key] for key in ('status', 'reason', 'hooks')
-                if cap.get(key) is not None}
-
-    correlation = json.loads(canon_channel(quality['correlation']))
-    relations = quality['correlation']['relations']
-    correlation['relations'] = {name: json.loads(canon_channel(relations[name]))
-                                for name in ('mapping_release', 'copy_attribution', 'sync_attribution')}
-    table.update(
-        mode=capture['mode'],
-        synthetic=session['synthetic'],
-        end_reason=capture.get('end_reason'),
-        environment=[session['environment'][key] for key in ('mode', 'detection')],
-        version=session['product']['version'],
-        filter=[device is not None or 'matched' in filters,
-                device is not None or filters.get('matched', False), device or ''],
-        conversion_results=capability('conversion_results'),
-        baseline_complete=session['baseline']['complete'],
-        baseline_quality=json.loads(canon_channel(quality['baseline'])),
-        aggregate_quality=json.loads(canon_channel(quality['aggregate'])),
-        correlation_quality=correlation,
-        workload_boundary={**label_fields, **{key: boundary[key] for key in time_fields},
-                           'rejected': boundary['rejected'], 'receipt': receipt},
-    )
-    if 'copy_capability_binding' in capture:
-        require(capture['copy_capability_binding'] == '1', 'workload unknown copy capability binding')
-        table['copy_capability_binding'] = capability('copy_bytes')
-    return json.dumps(table, ensure_ascii=False, separators=(',', ':'))
+        first, last, received = (int(receipt[key]) for key in (
+            'completion_earliest_ns', 'completion_latest_ns', 'received_ns'))
+        require(not boundary['rejected'] and ready <= first <= last <= received <= active,
+                'workload receipt')
 
 
 def commitment_status(session):
-    """Independently verify the session commitment, if any."""
-    sealed = session.get('capture', {}).get('commitment')
-    marked = session.get('schema_version') == '0.3.4'
-    require(marked == ('workload_boundary' in session)
-            == (isinstance(sealed, dict) and sealed.get('version') == '4'),
-            'workload commitment version')
-    require(marked or 'copy_capability_binding' not in session.get('capture', {}),
-            'copy capability binding requires workload v4')
+    """The commitment is the SHA-256 of everything else in the session."""
+    sealed = session['capture'].get('commitment')
     require(sealed is not None, 'commitment presence')
-    require(sealed.get('version') in ('3', '4'), 'commitment version')
-    require(sealed.get('algorithm') == 'sha256', 'commitment algorithm')
-    if marked:
-        canonical = canonical_commitment_v4(session)
-    else:
-        canonical = canonical_commitment_v3(session)
-    digest = hashlib.sha256(canonical.encode('utf-8')).hexdigest()
-    require(digest == sealed.get('sealed_sha256'), 'commitment digest')
+    require(hashlib.sha256(as_written(session)).hexdigest() == sealed,
+            'commitment digest')
     return 'verified'
 
 
@@ -393,6 +200,7 @@ def accepted_report(path, out, code, *, strict=False, allow_partial=False):
     checkpoint = not (path / 'session.json').exists()
     if not checkpoint:
         session, counts = recording.read_capture(path)
+        workload_order(session)
         recording.compare(doc, session, counts)
         source_quality(session, (path / 'events.ndjson').read_bytes(), doc)
         require(doc['integrity']['commitment'] == commitment_status(session),

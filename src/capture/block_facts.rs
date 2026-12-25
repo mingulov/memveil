@@ -2,7 +2,7 @@
 //! The block stack reading as facts and one count sample of the
 //! `egress-controls` source. Mount paths are never carried.
 
-use crate::analysis::exposure_context::{NATIVE_OBSERVED, SOURCE_ID};
+use crate::capture::exposure_context_scan::{NATIVE_OBSERVED, SOURCE_ID};
 use crate::model::exposure::{
     BLOCK_SCANNER, BaselineSample, ChannelQuality, ExposureFact, Quality,
 };

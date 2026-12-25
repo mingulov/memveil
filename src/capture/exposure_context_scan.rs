@@ -1,10 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Live egress-controls resamples: allowlisted files to reader text.
+//! Live egress-controls resamples: allowlisted files to facts.
 //!
-//! The producer is pure over read outcomes: it classifies
+//! The scan is pure over read outcomes: it classifies
 //! swap, dump, hibernation, and module state once per
-//! resample tick and builds the fixture-shaped snapshot
-//! the reviewed reader validates. Raw content never
+//! resample tick and builds one fact for each sample. Raw content never
 //! leaves this module: swap sources reduce to backing
 //! shapes plus grammatical basenames, sysfs words reduce
 //! to closed modes, and dropped rows count as loss.
@@ -28,9 +27,6 @@
 //! row grades partial with the design-gap residual, and
 //! their absence is documented, never a zeroed claim.
 
-use crate::analysis::exposure_context::{
-    Context, ContextFact, FIXTURE_FORMAT, SOURCE_ID, project_fact, read_context,
-};
 use crate::capture::mapping_scan::{CoverageCtx, SourceRead};
 use crate::capture::swap_activity;
 use crate::model::exposure::{
@@ -39,19 +35,23 @@ use crate::model::exposure::{
 use crate::model::session::MAX_SAMPLE_COUNTS;
 use crate::platform::reader::{E_ABSENT, E_DENIED, EvidenceReader, read_evidence};
 
+/// Source id of the control samples and of the block stack.
+pub const SOURCE_ID: &str = "egress-controls";
+/// Native result of a control that was read.
+pub const NATIVE_OBSERVED: i64 = 0;
+/// Native result of a denied read.
+const NATIVE_DENIED: i64 = -13;
 /// Resample cadence in nanoseconds: one tick per second.
 pub const RESAMPLE_INTERVAL_NS: u64 = 1_000_000_000;
 /// Ticks per resample interval: ticks count whole elapsed
-/// seconds, so the reader flags every missed second.
+/// seconds, so every missed second is a gap.
 pub const INTERVAL_TICKS: u64 = 1;
 /// Swap rows classified per tick; extras hold out bounded.
 pub const MAX_SWAP_ENTRIES: usize = 64;
 /// Samples per tick: three singleton controls plus the
 /// swap row cap.
 pub const MAX_TICK_SAMPLES: usize = 67;
-/// Samples held per capture: equal to the reader's
-/// whole-read bound, so a capped collection can never
-/// build a snapshot the reader refuses.
+/// Samples held per capture.
 pub const MAX_CONTEXT_SAMPLES: usize = 4096;
 /// Fixed counters on the context resample count sample
 /// beside gap boundaries: four per-control fact counts,
@@ -126,8 +126,7 @@ pub struct BuiltSample {
     pub tick: u64,
     /// Control this sample reports.
     pub control: &'static str,
-    /// Native result: 0 observed, -13 denied, -22
-    /// unsupported.
+    /// Native result: 0 observed, -13 denied.
     pub native: i64,
     /// Detail entries in catalog key order.
     pub detail: Vec<(String, String)>,
@@ -205,7 +204,7 @@ impl ResampleGap {
     }
 }
 
-/// One resample collection: parsed context plus accounting.
+/// One resample collection: facts plus accounting.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ContextScan {
     /// Candidate records attempted across all ticks.
@@ -230,7 +229,7 @@ pub struct ContextScan {
     /// Number of ticks with an absent source for each live control.
     pub missing_counts: [u64; 4],
     /// Facts with an observed (usable) control value;
-    /// denied and unsupported facts observe unknowns,
+    /// denied facts observe unknowns,
     /// and so do observed singletons whose mode stays
     /// unknown.
     pub usable: u64,
@@ -241,19 +240,13 @@ pub struct ContextScan {
     /// Authoritative gaps: one span per live control
     /// per break, with boundaries.
     pub gaps: Vec<ResampleGap>,
-    /// Parsed context: facts plus the reader's own
-    /// fact-span view; authoritative gaps above derive from scheduled
-    /// ticks and per-control read outcomes instead.
-    pub context: Context,
-    /// Tick to monotonic stamp, in record order.
-    pub tick_ts: Vec<(u64, u64)>,
+    /// One fact for each sample, in record order.
+    pub facts: Vec<ExposureFact>,
 }
 
 /// Token grammar for carried names: a leading lowercase
 /// letter, then lowercase letters, digits, hyphens, and
-/// underscores, bounded length. Duplicated from the
-/// reader (which stays the authority and refuses anything
-/// this check would miss); the producer sanitizes by
+/// underscores, bounded length. The scan sanitizes by
 /// omission so a hostile label drops its name, never its
 /// sample.
 fn is_token(text: &str) -> bool {
@@ -270,8 +263,7 @@ fn is_token(text: &str) -> bool {
 
 /// Address shapes that never become names even inside a
 /// grammatical token: `0x…`/`0X…` hex runs, `%p`
-/// handles, and `pfn =` markers. Duplicated from the
-/// reader, which stays the authority.
+/// handles, and `pfn =` markers.
 fn is_address_like(text: &str) -> bool {
     let bytes = text.as_bytes();
     if bytes.windows(3).any(|window| {
@@ -393,7 +385,7 @@ fn emit(out: &mut TickOutcome, tick: u64, ordinal: &mut u64, control: &'static s
                 sample_id: format!("{control}-{tick}-{ordinal}"),
                 tick,
                 control,
-                native: -13,
+                native: NATIVE_DENIED,
                 detail: Vec::new(),
             });
             *ordinal += 1;
@@ -603,7 +595,7 @@ fn swap_backing(source: &str) -> &'static str {
 /// emits an empty-inventory point; it is not an inferred no-swap state.
 /// Denied controls emit denied samples, absent
 /// facilities emit unsupported samples, and failed or
-/// malformed reads skip their control so the reader
+/// malformed reads skip their control so the scan
 /// spans an explicit interval gap. Samples emit in
 /// control order (swap rows, dump, hibernation,
 /// module) with per-tick ordinals.
@@ -809,81 +801,11 @@ pub fn read_inputs(reader: &EvidenceReader) -> ContextInputs {
     }
 }
 
-fn escape_json(text: &str) -> String {
-    let mut out = String::with_capacity(text.len() + 2);
-    for ch in text.chars() {
-        match ch {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            other => out.push(other),
-        }
-    }
-    out
-}
-
-/// Render recorded ticks as the fixture-shaped snapshot
-/// the reader validates: format marker, provenance,
-/// capture, source, clock domain, unit resample
-/// interval, and samples in record order. Only the
-/// capture id varies (escaped; session ids are
-/// token-shaped); every emitted value is otherwise
-/// fixed-vocabulary or an ordinal.
-fn render_snapshot(records: &[TickRecord], capture_id: &str) -> String {
-    let mut out = String::new();
-    out.push_str("{\"format\":\"");
-    out.push_str(FIXTURE_FORMAT);
-    out.push_str("\",\"provenance\":\"Live egress resample; samples classified per tick, never interpolated.\",\"capture_id\":\"");
-    out.push_str(&escape_json(capture_id));
-    out.push_str("\",\"source_id\":\"");
-    out.push_str(SOURCE_ID);
-    out.push_str("\",\"clock_domain\":\"");
-    out.push_str(crate::analysis::exposure_context::WINDOW_CLOCK_DOMAIN);
-    out.push_str("\",\"resample\":{\"interval_ticks\":");
-    out.push_str(&INTERVAL_TICKS.to_string());
-    out.push_str("},\"samples\":[");
-    let mut first_sample = true;
-    for record in records {
-        for sample in &record.samples {
-            if !first_sample {
-                out.push(',');
-            }
-            first_sample = false;
-            out.push_str("{\"sample_id\":\"");
-            out.push_str(&escape_json(&sample.sample_id));
-            out.push_str("\",\"tick\":");
-            out.push_str(&sample.tick.to_string());
-            out.push_str(",\"control\":\"");
-            out.push_str(sample.control);
-            out.push_str("\",\"native_result\":");
-            out.push_str(&sample.native.to_string());
-            out.push_str(",\"detail\":{");
-            let mut first_detail = true;
-            for (key, value) in &sample.detail {
-                if !first_detail {
-                    out.push(',');
-                }
-                first_detail = false;
-                out.push('"');
-                out.push_str(&escape_json(key));
-                out.push_str("\":\"");
-                out.push_str(&escape_json(value));
-                out.push('"');
-            }
-            out.push_str("}}");
-        }
-    }
-    out.push_str("]}");
-    out
-}
-
 /// Derive authoritative resample gaps from scheduled
 /// ticks plus per-control read outcomes.
 ///
 /// A tick covers a control when the tick sampled it
-/// (observed, denied, and unsupported samples all observe, including a
+/// (observed and denied samples both observe, including a
 /// successful empty swap table). Skipped ticks and ticks the schedule
 /// never fired cover nothing. Each live control keeps
 /// its own covered series: consecutive covered ticks
@@ -919,49 +841,86 @@ pub fn derive_gaps(records: &[TickRecord]) -> Vec<ResampleGap> {
     gaps
 }
 
-/// True when a fact observes a usable control value
-/// for the mint tally: denied and unsupported facts
-/// observe unknowns, and so does an observed singleton
-/// whose mode stays unknown (an armed image with no
-/// lock read, a future hibernation method, a
-/// half-observed module control). Observed swap facts
-/// always carry a decided backing and path state, so
-/// they count. A positively empty inventory alone is not a pre-existing
-/// usable-control witness for the mint gate. Unknown controls never count.
-fn fact_is_usable(fact: &ContextFact) -> bool {
-    if fact.status != "observed" {
-        return false;
-    }
-    match fact.control.as_str() {
-        "swap" => !fact.swap_inventory_empty,
-        "dump" | "hibernation" | "module" | "nic" | "device" => {
-            !matches!(fact.mode.as_deref(), None | Some("unknown"))
+/// The value of one detail key, or `unknown`.
+fn detail<'a>(sample: &'a BuiltSample, key: &str) -> &'a str {
+    let found = sample.detail.iter().find(|(name, _)| name == key);
+    found.map_or("unknown", |(_, value)| value)
+}
+
+/// True for a successful read of an empty swap table.
+fn is_empty_swap(sample: &BuiltSample) -> bool {
+    sample.control == "swap" && detail(sample, "inventory") == "empty"
+}
+
+/// True when a sample has a usable control value for the mint
+/// tally. A denied read and an unknown mode are not one, and an
+/// empty swap table alone is not one either.
+fn is_usable(sample: &BuiltSample) -> bool {
+    sample.native == NATIVE_OBSERVED
+        && match sample.control {
+            "swap" => !is_empty_swap(sample),
+            _ => detail(sample, "mode") != "unknown",
         }
-        "channel" => !matches!(fact.channel.as_deref(), None | Some("unknown")),
-        _ => false,
+}
+
+/// The persistable fact of one sample.
+///
+/// The kind carries the control and its detail in a fixed order,
+/// with `unknown` in every empty slot (a denied read has only
+/// those). The second slot of swap is its encryption: no source
+/// says it, so it is always `unknown`, whatever the name suggests.
+/// A fact is a point in time, never a claim over a span. The
+/// operation names the tick, so samples of one tick stay together.
+fn sample_fact(sample: &BuiltSample, ts_ns: u64) -> ExposureFact {
+    let empty_swap = is_empty_swap(sample);
+    let kind = match sample.control {
+        "swap" if empty_swap => "swap-inventory-empty".to_string(),
+        "swap" => format!(
+            "swap-{}-unknown-{}-{}",
+            detail(sample, "backing"),
+            detail(sample, "path_state"),
+            detail(sample, "name"),
+        ),
+        control => format!("{control}-{}", detail(sample, "mode")),
+    };
+    ExposureFact {
+        evidence_id: sample.sample_id.clone(),
+        source_id: SOURCE_ID.to_string(),
+        operation_id: format!("egress-sample-{}", sample.tick),
+        kind,
+        direction: "none".to_string(),
+        length_bytes: Some(0),
+        native_result: Some(sample.native),
+        caller_class: "egress-scanner".to_string(),
+        peer_class: "none-observed".to_string(),
+        observed_start: ts_ns,
+        observed_end: ts_ns,
+        semantics: if empty_swap { "inventory" } else { "state" }.to_string(),
+        quality: std::array::from_fn(|_| context_channel("complete_for_scope", Some(0))),
+        ..Default::default()
     }
 }
 
-/// Run one resample collection over recorded ticks plus
-/// the capture id for the snapshot envelope.
+/// Run one resample collection over recorded ticks.
 ///
-/// The built snapshot always parses: every emitted
-/// value is fixed-vocabulary or an ordinal, and only
-/// the capture id varies (escaped; session ids are
-/// token-shaped). A read error fails the collection
-/// closed instead of panicking the record path.
+/// A repeated tick is refused: its samples would share their ids.
+/// So are more gaps than a recording can hold.
 /// Accounting is saturating: tick counts ride real
 /// elapsed time and cannot overflow, but a hostile
 /// caller slice still must not trap.
-pub fn scan_ticks(
-    records: &[TickRecord],
-    capture_id: &str,
-    outer_bounded: bool,
-) -> Result<ContextScan, String> {
+pub fn scan_ticks(records: &[TickRecord], outer_bounded: bool) -> Result<ContextScan, String> {
+    let mut ticks: Vec<u64> = records.iter().map(|record| record.tick).collect();
+    ticks.sort_unstable();
+    if let Some(pair) = ticks.windows(2).find(|pair| pair[0] == pair[1]) {
+        return Err(format!("tick {} is recorded twice", pair[0]));
+    }
     let mut visited: u64 = 0;
     let mut refused: u64 = 0;
     let mut bounded = outer_bounded;
-    let mut tick_ts = Vec::with_capacity(records.len());
+    let mut facts = Vec::new();
+    let mut usable: u64 = 0;
+    let mut counts = (0u64, 0u64, 0u64, 0u64);
+    let mut swap_empty_ticks = 0u64;
     let mut missing_counts = [0u64; 4];
     for record in records {
         for (index, control) in LIVE_CONTROLS.iter().enumerate() {
@@ -978,35 +937,28 @@ pub fn scan_ticks(
             .saturating_add(record.skipped)
             .saturating_add(record.dropped);
         bounded |= record.bounded;
-        tick_ts.push((record.tick, record.ts_ns));
-    }
-    let text = render_snapshot(records, capture_id);
-    let context = read_context(&text).map_err(|err| err.to_string())?;
-    refused = refused.saturating_add(context.refused_samples as u64);
-    let mut counts = (0u64, 0u64, 0u64, 0u64);
-    let mut swap_empty_ticks = 0u64;
-    for fact in &context.facts {
-        match fact.control.as_str() {
-            "swap" if fact.swap_inventory_empty => swap_empty_ticks += 1,
-            "swap" => counts.0 += 1,
-            "dump" => counts.1 += 1,
-            "hibernation" => counts.2 += 1,
-            "module" => counts.3 += 1,
-            _ => {}
+        for sample in &record.samples {
+            match sample.control {
+                "swap" if is_empty_swap(sample) => swap_empty_ticks += 1,
+                "swap" => counts.0 += 1,
+                "dump" => counts.1 += 1,
+                "hibernation" => counts.2 += 1,
+                _ => counts.3 += 1,
+            }
+            usable += u64::from(is_usable(sample));
+            facts.push(sample_fact(sample, record.ts_ns));
         }
     }
     // Three controls have no live source, so the row
     // never reads available: clean scans carry the
-    // design-gap residual, and any skipped, dropped, or
-    // refused record quarantines.
+    // design-gap residual, and any skipped or dropped
+    // record quarantines.
     let residual = if refused > 0 {
         "quarantined"
     } else {
         "no-safe-source"
     };
-    // Gap accounting persists on the count sample (the
-    // authoritative vector below, never the reader's
-    // fact spans): per-control spans plus the missed
+    // Gap accounting persists on the count sample: per-control spans plus the missed
     // ticks inside them. Missed, skipped-interior, and
     // cap-stopped ticks all span this way; a skipped
     // tail with no following covered tick counts in
@@ -1041,14 +993,9 @@ pub fn scan_ticks(
     for gap in &gaps {
         gap_ticks = gap_ticks.saturating_add(gap.missed());
     }
-    let usable = context
-        .facts
-        .iter()
-        .filter(|fact| fact_is_usable(fact))
-        .count() as u64;
     Ok(ContextScan {
         visited,
-        returned: context.facts.len() as u64,
+        returned: facts.len() as u64,
         refused,
         bounded,
         status: "partial",
@@ -1061,30 +1008,8 @@ pub fn scan_ticks(
         gap_intervals,
         gap_ticks,
         gaps,
-        context,
-        tick_ts,
+        facts,
     })
-}
-
-/// Project context facts to exposure facts, keying
-/// stamps by tick.
-///
-/// Each fact's tick keys exactly one monotonic read stamp. Missing and
-/// ambiguous ticks refuse instead of silently attaching a different interval.
-pub fn project_facts(scan: &ContextScan) -> Result<Vec<ExposureFact>, String> {
-    let mut stamps = scan.tick_ts.clone();
-    stamps.sort_unstable_by_key(|(tick, _)| *tick);
-    if let Some(pair) = stamps.windows(2).find(|p| p[0].0 == p[1].0) {
-        return Err(format!("ambiguous tick stamp at {}", pair[0].0));
-    }
-    let mut facts = Vec::with_capacity(scan.context.facts.len());
-    for entry in &scan.context.facts {
-        let i = stamps
-            .binary_search_by_key(&entry.tick, |(tick, _)| *tick)
-            .map_err(|_| format!("tick {} has no recorded stamp", entry.tick))?;
-        facts.push(project_fact(entry, stamps[i].1));
-    }
-    Ok(facts)
 }
 
 fn context_channel(status: &str, loss: Option<u64>) -> ChannelQuality {
@@ -1111,7 +1036,7 @@ fn context_channel(status: &str, loss: Option<u64>) -> ChannelQuality {
 /// replay locates each interval and its affected
 /// control from the session alone. The usable count
 /// carries the observed (usable) facts for the mint
-/// gate; denied, unsupported, and unknown-mode facts
+/// gate; denied and unknown-mode facts
 /// observe unknowns. The terminal still copies the
 /// session terminal, never better than proved.
 pub fn build_coverage(scan: &ContextScan, ctx: &CoverageCtx) -> (CoverageSource, BaselineSample) {
@@ -1194,7 +1119,7 @@ pub fn build_coverage(scan: &ContextScan, ctx: &CoverageCtx) -> (CoverageSource,
 }
 
 /// Build the coverage row plus count sample when the
-/// resample itself failed (no parsed context).
+/// resample itself failed or its facts were not written.
 ///
 /// Mirrors the mapping unavailable row: unknown classes
 /// are omitted from counts (never zeroed), detail and
@@ -1249,10 +1174,10 @@ pub fn build_unavailable_coverage(
 }
 
 /// Stored close-time resample: the scan plus its read
-/// span, projected facts, and emission state.
+/// span and emission state.
 ///
 /// A `None` scan means the resample itself failed
-/// (reader or snapshot refused, or no tick observed);
+/// (no tick observed, a repeated tick or too many gaps);
 /// emission state gates assembly so failed or unwritten
 /// scans never claim persisted evidence.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1263,13 +1188,9 @@ pub struct ContextStored {
     pub start_ns: u64,
     /// Read span end.
     pub end_ns: u64,
-    /// Projected facts in emission order.
-    pub facts: Vec<ExposureFact>,
     /// True once the facts persisted (vacuously when empty).
     pub emitted: bool,
     /// Failure residual when `scan` is `None`
-    /// (quarantined: the self-built snapshot, the tick
-    /// projection, or the tick series broke); mirrors
-    /// the scan residual otherwise.
+    /// (quarantined); mirrors the scan residual otherwise.
     pub residual: String,
 }

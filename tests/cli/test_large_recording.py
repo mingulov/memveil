@@ -134,8 +134,7 @@ def test_a_large_session_file_is_refused_unread(tmp_path):
 def test_more_devices_than_rows_are_counted_in_a_note(tmp_path, devices):
     session = json.loads(json.dumps(SESSION))
     session["device_catalog"]["devices"] = [
-        {"device_id": "dev-%d" % i, "name": "testdev%d" % i,
-         "driver": "synthetic-test", "identity_status": "resolved"}
+        {"device_id": "dev-%d" % i, "name": "testdev%d" % i}
         for i in range(devices)]
     write(tmp_path / "many", devices, lambda event, number: event[
         "data"].update(device_id="dev-%d" % number), session)

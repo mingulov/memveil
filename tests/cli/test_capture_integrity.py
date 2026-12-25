@@ -126,7 +126,7 @@ class IntegrityTests(unittest.TestCase):
                         self.assertEqual(proc.returncode, wanted, proc.stderr)
                         if fmt == 'json':
                             doc = json.loads(proc.stdout)
-                            self.assertEqual(doc['schema_version'], '0.1.4')
+                            self.assertEqual(doc['schema_version'], '0.7')
                             self.assertEqual(doc['integrity'], {
                                 'status': 'verified', 'verified_bytes': str(len(raw)),
                                 'verified_events': sealed['line_count'],
@@ -173,39 +173,36 @@ class IntegrityTests(unittest.TestCase):
                         self.assertEqual(proc.stdout, '')
                         self.assertIn(why, proc.stderr)
 
-    def test_session_without_a_required_key_refuses_in_every_version(self):
-        # One recording per accepted version, and the two kinds of checkpoint.
-        captures = {
-            '0.1.7': (FIXTURES / 'sealed-complete', FIXTURES / 'open-checkpoint'),
-            '0.3.2': (ROOT / 'tests/fixtures/ordinary-dma-synthetic',),
-            '0.3.4': (ROOT / 'tests/fixtures/copy-recordings/baseline',),
-        }
-        keys = (('quality', 'correlation', 'relations'), ('stop', 'checkpoint_failures'))
-        for version, sources in captures.items():
-            for source in sources:
-                name = 'session.json' if (source / 'session.json').exists() else 'checkpoint.json'
-                original = json.loads((source / name).read_text())
-                self.assertEqual(original['schema_version'], version)
-                for key in keys:
-                    doc = copy.deepcopy(original)
-                    inner = doc
-                    for part in key[:-1]:
-                        inner = inner[part]
-                    del inner[key[-1]]
-                    why = (f"{name}: {'.'.join(key)} is missing: "
-                           'the file was changed, or MemVeil did not write it')
-                    with tempfile.TemporaryDirectory(prefix='memveil-missing-') as tmp:
-                        path = Path(tmp)
-                        shutil.copy(source / 'events.ndjson', path)
-                        (path / name).write_text(json.dumps(doc))
-                        for verb, *flags in (('report', '--allow-partial'), ('top', '--allow-partial'),
-                                             ('report', '--strict', '--allow-partial')):
-                            with self.subTest(source=source.name, key=key, verb=verb, flags=flags):
-                                proc = subprocess.run([str(BIN), verb, *flags, str(path)],
-                                                      text=True, capture_output=True)
-                                self.assertEqual(proc.returncode, 2, proc.stderr)
-                                self.assertEqual(proc.stdout, '')
-                                self.assertIn(why, proc.stderr)
+    def test_session_without_a_required_key_refuses_in_every_mode(self):
+        # Finished ones, one with a workload, and a checkpoint.
+        sources = (FIXTURES / 'sealed-complete', FIXTURES / 'open-checkpoint',
+                   ROOT / 'tests/fixtures/ordinary-dma-synthetic',
+                   ROOT / 'tests/fixtures/copy-recordings/baseline')
+        keys = (('quality', 'correlation', 'relations'), ('stop', 'checkpoint_failures'),
+                ('recorded_at',), ('sources',), ('capture', 'end_reason'))
+        for source in sources:
+            name = 'session.json' if (source / 'session.json').exists() else 'checkpoint.json'
+            original = json.loads((source / name).read_text())
+            for key in keys:
+                doc = copy.deepcopy(original)
+                inner = doc
+                for part in key[:-1]:
+                    inner = inner[part]
+                del inner[key[-1]]
+                why = (f"{name}: {'.'.join(key)} is missing: "
+                       'the file was changed, or MemVeil did not write it')
+                with tempfile.TemporaryDirectory(prefix='memveil-missing-') as tmp:
+                    path = Path(tmp)
+                    shutil.copy(source / 'events.ndjson', path)
+                    (path / name).write_text(json.dumps(doc))
+                    for verb, *flags in (('report', '--allow-partial'), ('top', '--allow-partial'),
+                                         ('report', '--strict', '--allow-partial')):
+                        with self.subTest(source=source.name, key=key, verb=verb, flags=flags):
+                            proc = subprocess.run([str(BIN), verb, *flags, str(path)],
+                                                  text=True, capture_output=True)
+                            self.assertEqual(proc.returncode, 2, proc.stderr)
+                            self.assertEqual(proc.stdout, '')
+                            self.assertIn(why, proc.stderr)
 
     def test_mutations_refuse_in_every_mode(self):
         source = FIXTURES / 'sealed-complete'
@@ -298,19 +295,27 @@ class IntegrityTests(unittest.TestCase):
             path = Path(tmp)
             shutil.copy(FIXTURES / 'sealed-complete/events.ndjson', path)
             doc = json.loads((FIXTURES / 'sealed-complete/session.json').read_text())
-            earlier = 'recorded by an earlier MemVeil, record it again'
-            for version in ('0.99.0', '0.1.1', '0.1.2', '0.1.3', '0.1.4', '0.1.5', '0.1.6', '0.3.0', '0.3.1'):
-                why = 'unsupported version' if version == '0.99.0' else earlier
-                if version == '0.1.6':
-                    why += ' or read it with MemVeil 0.6.0'
+            ours = subprocess.run([str(BIN), '--version'], text=True,
+                                  capture_output=True).stdout.strip()
+            made = 'made by %s, this is ' + ours + ': read it with that version'
+            for version, maker in (
+                    ('0.99.0', 'memveil-99.0.0'), ('0.8', 'memveil-0.8.0'), ('0.7.0', None),
+                    ('0.1.1', None), ('0.1.2', None), ('0.1.3', None), ('0.1.4', None),
+                    ('0.1.5', None), ('0.1.6', 'memveil-0.6.0'), ('0.1.7', 'memveil-0.6.1'),
+                    ('0.2.0', 'memveil-0.2.0'), ('0.3.0', None), ('0.3.1', None),
+                    ('0.3.4', 'memveil-0.6.1')):
+                why = made % maker if maker else 'not a recording that %s can read' % ours
+                if version in ('0.99.0', '0.8'):
+                    why += ' or a newer one'
                 doc['schema_version'] = version
+                doc['product']['version'] = maker or '0.1.0'
                 (path / 'session.json').write_text(json.dumps(doc))
                 for flags in ((), ('--strict',), ('--allow-partial',)):
                     with self.subTest(version=version, flags=flags):
                         proc = report(path, *flags)
                         self.assertEqual(proc.returncode, 2)
                         self.assertEqual(proc.stdout, '')
-                        self.assertIn(why, proc.stderr)
+                        self.assertIn(': session.json: ' + why + '\n', proc.stderr)
 
     def test_report_integrity_oracle_rejects_false_claims(self):
         path = FIXTURES / 'complete-stop'

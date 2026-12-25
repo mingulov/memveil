@@ -1,231 +1,142 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
-# External schema notes
+# Schemas of the file formats
 
-**Observation reports (0.4.0).** When ordinary report JSON carries exposure
-evidence, it uses [report-v0.4.0.schema.json](report-v0.4.0.schema.json).
-The capture-wide `observations` block reports source windows and five
-independent quality channels, measured baseline/close sample values,
-and counts of retained facts and object generations. A present `"0"` is
-measured zero; an absent counter is not zero. Unknown loss stays null.
-Ranges are monotonic within each session, not a cross-run wall clock.
-Device filtering does not narrow capture-wide measurements. The original
-records remain in the capture. Source labels are visible;
-raw object tokens and offsets are not exported by this summary.
-Ordinary reports without exposure use 0.1.4.
-
-These are self-contained JSON Schema Draft 2020-12 **producer contracts**;
-validation never fetches references from the network. The product implements
-only the exact reader versions listed in [format compatibility](../docs/format-compatibility.md).
-Schema availability alone does not imply a shipping event source or a runtime
-reader. Families version independently of the product and BPF wire version.
-
-| Family | Current output | Also accepted |
+| File | Describes | Version |
 | --- | --- | --- |
-| Session | 0.1.7 (0.3.2 exposure; 0.3.4 workload boundary) | None |
-| Event | 0.1.2 (0.3.0 exposure) | None |
-| Report | 0.1.4 (ordinary), 0.4.0 (observation summaries) | None (output only) |
-| Doctor | 0.1.1 | None (output only) |
+| [session-v0.7.schema.json](session-v0.7.schema.json) | `session.json`, and `checkpoint.json` of a recording that goes on | 0.7 |
+| [event-v0.7.schema.json](event-v0.7.schema.json) | One line of `events.ndjson` | 0.7 |
+| [report-v0.7.schema.json](report-v0.7.schema.json) | `memveil report --format json` | 0.7 |
+| [doctor-v0.1.1.schema.json](doctor-v0.1.1.schema.json) | `memveil doctor --json` | 0.1.1 |
 
-Never reuse a schema number. Every session carries the integrity record and
-the metadata commitment described in
-[capture integrity](../docs/capture-integrity.md). Session 0.3.4 covers explicitly requested
-workload boundaries and requires a version-4 metadata commitment; it does not
-change event records.
-Session 0.3.2 and
-event 0.3.0 carry the exposure records in
-[exposure coverage](../docs/exposure-coverage.md): readers accept
-them and exposure captures emit them. Report 0.4.0 carries the observation summary. Raw records are not duplicated by either version.
-The exposure block's optional `sharing` section holds page counts and times of
-memory shared and returned, and names of the kernel function and module that
-shared it, never a page number, address or offset.
-Its optional `guest_facts` section holds what [a comparison of two
-recordings](../docs/comparison-context.md) needs and no other field has, never
-the kernel command line, a serial number or a machine id.
+The recording has one version for its three files, and there is one kind of
+recording: `exposure` and `workload_boundary` in the session and `observations`
+in the report are there when the recording has something for them. No 0.7.x
+changes these formats. [Format compatibility](../docs/format-compatibility.md)
+says which release wrote and reads what.
+
+The files are JSON Schema Draft 2020-12. Each one is complete: a validator needs
+no other file and no network. MemVeil itself needs no schema; its reader has the
+same rules in the program, and a test changes every field and asks both.
+MemVeil does not read reports.
 
 ## Files and integer representation
 
-A capture directory contains `session.json`, `events.ndjson`, and optionally
-`report.json`. Validate each line of the event stream separately. Every
-record has a session ID and schema version. The session and report carry an
-explicit `synthetic` flag, which must survive every reporting/export path.
-Event records inherit that flag from their session; a detached event is not
-a complete capture.
+A recording is a directory with `session.json` and `events.ndjson`. Validate each
+line of the events separately. Every line has the session ID and the version.
+The session and the report have the flag `synthetic`: true for made-up data. It
+must stay in every export. A line has no such flag: it counts as its session, and
+a line without its session is not a recording.
 
-All counts, byte lengths, offsets, monotonic nanoseconds and sequence values
-use canonical unsigned 64-bit **decimal strings**. No signs, leading zeros,
-fractions, scientific notation or JSON-number substitutions are allowed. The
-maximum is `18446744073709551615`; JSON Schema checks the representation and
-the application must also check the range. Ordinary bounded identifiers such
-as CPU/PID numbers, signed API result codes and schema ABI versions are not
-this numeric class.
+Counts, byte lengths, offsets, monotonic nanoseconds and sequence numbers are
+unsigned 64-bit **decimal strings**, without a sign, leading zeros, a fraction or
+an exponent. The largest is `18446744073709551615`: the schema checks the form,
+the reader also the range. `crosscheck_pages` is such a string and can have a minus
+sign. `native_result` of an exposure fact is a plain JSON integer, with a sign.
 
-Intermediate sums and interval arithmetic must be checked before conversion
-to external fields. Overflow makes a dependent metric unavailable or
-terminates that calculation with an explicit diagnostic; it must never wrap,
-saturate silently or pass through floating point. Metrics use integral base
-units.
+Check sums and intervals before you write them to a field. An overflow makes the
+number unavailable. It never wraps and never goes through floating point.
 
-A non-integral mean is rounded down to the nearest base unit, with
-`aggregation = mean` and the completed `sample_count` retained. Quantiles
-use the nearest-rank definition, rank `ceil(p*n)` after ordering valid
-completed samples; computed without overflowing `p*n`. Any histogram
-approximation must be labeled `measurement = estimated`, identify its
-resolution, and retain the completed sample count. Do not manufacture
-precision from a histogram.
+Conventions of the numbers in a report:
 
-The lifetime histogram uses 65 integer-nanosecond buckets:
-bucket 0 contains 0; bucket `b` from 1 through 64 contains
-`[2^(b-1), 2^b-1]`. Find the bucket containing nearest rank `ceil(p*n)` and
-report its upper edge. Exact mean/count/min/max remain separate metrics.
+- A mean is rounded down to a whole unit; `sample_count` has the number of
+  completed samples.
+- A quantile is the value with the rank `ceil(p*n)` among the ordered completed
+  samples.
+- A quantile from a histogram has `measurement = estimated` and its notes state
+  the resolution. The lifetime histogram has 65 buckets of whole nanoseconds:
+  bucket 0 holds 0, bucket `b` from 1 to 64 holds `[2^(b-1), 2^b-1]`. The report
+  gives the upper edge of the bucket. Count, mean, minimum and maximum are exact.
 
 ## Source, environment and quality
 
-`source` identifies the exact hook, backend plus
-measurement and correlation strength. `correlation = direct` is direct
-within the recorded semantic model, not proof of host access, application
-origin, or attestation. A normalized `map_result.return_code = null` is
-valid when the underlying allocator returns a buffer identity/failure
-sentinel rather than an errno. Do not serialize that address as an error
-code. Conversion wrappers with an observable integer status should preserve
-it. `copy` means actual executed CPU bytes and therefore requires
-`source.measurement = observed`; estimated or derived copy records are
-invalid, even when mixed with observed copies. Other event kinds keep
-their measurement options.
+`source` of a line names the hook or reader, the backend and `correlation`:
+`direct` or `unpaired`, with nothing in between. `direct` holds within the
+recorded model. It is not proof of host access, of the origin or of an
+attestation. `backend` is free text (`tracepoint`, `tracing`, `synthetic`).
 
-A capability's `verified` status describes tested **product support**, not
-platform security assurance. For live probe-based observations it requires
-hooks that fit the running kernel and a successful runtime attachment; synthetic fixtures can
-describe a fictional successful state only when explicitly marked synthetic.
-Unavailable and disabled capabilities remain visible rather than disappearing
-from the manifest.
+Every line is an observation: a recording holds no estimates. A `copy` line is a
+copy that the CPU did.
 
-Quality channels are independent: `detail`, `aggregate`, `correlation`,
-`baseline`, and `terminal`. Their `loss_count` is null when unobservable,
-zero only when measured as zero. The correlation channel carries an
-aggregate rollup and a `relations` object that splits it into the
-`mapping_release`, `copy_attribution`, and `sync_attribution` classes. Every
-session has both, and counts its checkpoint failures in
-`stop.checkpoint_failures`. The device catalog
-preserves resolvable device labels and driver information behind session-local
-IDs. Reports copy that catalog; each metric has `dimensions.device_id` and
-`dimensions.pool_id` for machine-readable grouping. Null dimensions mean the
-metric's explicitly described global/non-device scope. Unresolved devices
-retain their token and an explicit identity status.
+`sources` of the session names every source that was asked for (`requested`) or
+that ran (`ran`). How well a source ran is in its capability or its coverage row.
 
-`complete_for_scope` is always relative to the named supported paths and
-capture filters. A metric with null value must use measurement
-`unavailable`; its coverage and notes explain whether the cause is absent
-support, incomplete data or inapplicability. No metric may use a numeric
-zero to encode an unknown value.
+A capability is `partial` or `unavailable`, with a reason and its hooks. `partial`
+is about what the probes can see on this kernel, not about the safety of the
+guest. An unavailable capability stays visible.
+
+The session has four quality channels: `detail`, `aggregate`, `correlation` and
+`terminal`. A report also has `baseline`, and so do the rows of the exposure
+sources, with `identity` in place of `correlation`. `loss_count` is null when the
+loss is not known, and `"0"` only when it was measured. `correlation` also has
+`relations` with one channel each for `mapping_release`, `copy_attribution` and
+`sync_attribution`.
+
+The device catalog gives the name of each device ID of the session. The report
+copies it, and each metric names its device and pool in `dimensions`. Null there
+means that the metric is not about one device or pool.
+
+`complete_for_scope` is about the named paths and filters only. A metric without a
+value has `measurement = unavailable`, and its coverage and notes say why. An
+unknown value is never 0.
 
 ## Event meanings
 
 | Kind | What its data represents |
 |---|---|
-| `bounce_attempt` | A covered request reaching the bounce-attempt source, not an allocation result |
-| `map_result` | An internal bounce-allocation result, with a generation-specific mapping ID on success |
-| `unmap` | A covered release boundary; unmatched identity may remain null |
-| `copy` | An observed actual CPU bounce copy; direction is separate from the DMA request direction |
-| `sync_request` | A synchronization request, not a substitute for the copy that might follow |
-| `pool_sample` | Contemporaneous values for one explicitly identified allocator scope |
-| `gap` | A known detail, aggregate, or correlation-quality failure; count can be unknown |
-| `counter_snapshot` | A cumulative independent counter reading, with stable identity, reset epoch, device and scope |
+| `bounce_attempt` | A request that reached the bounce source, not the result of an allocation |
+| `map_result` | The result of a bounce allocation, with a mapping ID when it succeeded |
+| `unmap` | A release; the mapping can stay null when it is not known |
+| `copy` | A bounce copy that the CPU did; its direction is not the direction of the DMA request |
+| `sync_request` | A request to synchronize, not the copy that may follow |
+| `pool_sample` | Values of one bounce pool at one time; a missing value has a reason |
+| `gap` | A known fault of one quality channel; the count can be unknown |
+| `counter_snapshot` | One reading of a counter that only grows, in `count` or `bytes` |
+| `exposure_fact` | One record of an exposure source: see [exposure coverage](../docs/exposure-coverage.md) |
 
-Counter snapshots are authoritative only for their explicitly supported
-source. Compute a delta between compatible readings within the same epoch; a
-reset, absent baseline or unavailable reading prevents a full-window claim.
-A counter delta and detailed events describing the same activity are
-alternative measurements, not values to add. This lets an offline report
-preserve a valid aggregate even when the separate detailed-event channel
-lost records.
+Subtract two readings of the same counter to get a change. Without a reading at the
+start, or when the counter went down, there is no number for the whole window. A
+counter and the detailed lines of the same activity are two measurements of one
+thing: do not add them.
 
-`operation_id` can identify work before a `mapping_id` exists. A copy inside
-allocation may therefore reference the allocation operation with
-`mapping_id = null`; correlate it when the result arrives. A failed
-allocation must not acquire a successful mapping ID. Never manufacture
-mappings or success from attempt events.
+`operation_id` can name work before a `mapping_id` exists. A copy inside an
+allocation then has the operation and `mapping_id = null`; join them when the
+result arrives. A failed allocation gets no mapping ID, and an attempt alone is
+never a mapping.
 
-A `copy` has two optional true-only data markers,
-`pool_private` and `offset_past_allocation`: each is either
-present-and-true or absent, and an explicit false is refused.
-`pool_private` says the allocator toggle saw a private pool, written
-since 0.6.1 only in a guest identified as one with encrypted memory;
-absent means not proven private, never proven shared.
-`offset_past_allocation` proves the hook offset ran past the
-allocation end so the full size copied unchecked. Reports
-split these markers into their own rows only when observed.
+A `copy` can have two marks, `pool_private` and `offset_past_allocation`. Each is
+true or absent; false is refused. `pool_private` says that the pool was private. It
+is written only in a guest that was identified as one with encrypted memory; absent
+means not proven, never shared. `offset_past_allocation` says that the offset was
+past the end of the allocation, so the whole size was copied. A report has rows for
+these marks only when they were seen.
 
-## Cross-record checks
+## Checks that a schema cannot do
 
-Schemas alone cannot validate the whole state machine. Readers must also
-check: session consistency; increasing normalized sequence IDs; referenced
-mapping generations; duplicate successful IDs; release pairing;
-operation/result relationships; interval identity and overflow;
-status/return-code consistency; source authority; capture filters; synthetic
-provenance; and metric/finding references. Preserve legitimate nested
-copies that precede their allocation result.
+The reader also checks:
 
-Timestamps need not be strictly ordered across unrelated CPUs. Preserve
-documented source ordering and direct correlation rather than sorting
-timestamps and assuming causality. For finalized captures, timestamps use
-the same monotonic epoch and lie in the half-open declared observation
-window `[start_ns, end_ns)`; wall-clock creation time is metadata, not an
-ordering source. The window's optional `baseline_start_ns` vouches the
-start-cut read that predates readiness: `counter_snapshot` records are
-admissible from the baseline, every other record from `start_ns`.
+- that all lines have the session ID, and sequence numbers without a hole;
+- the digests, counts and kinds of [capture integrity](../docs/capture-integrity.md);
+- that a coverage row and an evidence ID are there once, that a source has one
+  epoch, and that each fact lies in a coverage row of its source;
+- mapping IDs: one successful result for each, and no second release;
+- that times lie in the window `[start_ns, end_ns)`. Counter readings may start at
+  `baseline_start_ns`, the reading before the recording was ready.
+
+Lines of different CPUs need not be ordered by time. Use the sequence and the IDs,
+not a sort by time. `recorded_at` is the time of day at the start; it orders
+nothing.
 
 ## Size and depth bounds
 
-Enforce bounds before unbounded parsing. An NDJSON event line is limited to
-64 KiB (65536 bytes) including its newline; a session or report JSON file is
-limited to 16 MiB (16777216 bytes); JSON nesting is limited to depth 64. A
-truncated final line is refused; there is no guessed JSON repair.
+A line has at most 64 KiB (65536 bytes) with its newline, a session at most 16 MiB
+(16777216 bytes), and JSON is at most 64 levels deep. A cut last line is refused;
+nothing is repaired. An integer is written as one: `1.0` is refused, and so is a key
+that is there twice.
 
-## Enforcement split
+`tests/support/recording.py` checks a recording and its report with these files,
+then counts events, attempts and bytes again.
 
-Strict schema validation is for producers and CI. Three layers share the
-work, and each is tested separately:
+## Ends of a recording
 
-1. These schema files state the contract in standard Draft 2020-12 for any
-   compliant validator and for human review.
-2. `tests/support/recording.py` checks a recording and its report with these
-   files, then counts events, attempts and bytes again.
-3. The product reader (Rust) strictly parses and cross-validates untrusted
-   captures at runtime; its bounds and rejection behavior have their own
-   tests.
-
-Canonical-form strictness beyond JSON Schema: the checks above additionally
-require canonical JSON number forms for integer fields (a value such as
-`1.0` is rejected even though Draft 2020-12 classifies it as an integer),
-reject duplicate object keys, require the report's environment and
-device catalog to equal the session's, and require synthetic flags to
-agree with the capture mode. These rules keep every reader's
-interpretation identical.
-
-### Workload session 0.3.4
-
-Validate [session 0.3.4](session-v0.3.4.schema.json) using a Draft 2020-12
-validator with the sibling schema files registered locally; its references
-do not need a network. `memveil report` checks that the events and the
-metadata are the sealed ones; it needs neither Python nor a schema validator.
-Neither check says that every source gave evidence or that the workload
-succeeded.
-
-## Choices these schemas make
-
-An incompatible change to one of these needs a new schema version:
-
-- `source.backend` is a bounded free string (examples: `tracepoint`,
-  `tracing`, `synthetic`) rather than a closed enum, so new backends do
-  not break the major version.
-- `source.correlation` is `direct` or `unpaired`, with nothing in between.
-- `pool_sample.unit` is `bytes` or `unknown`; unknown units disable ratio
-  rules. Wider unit vocabularies need a minor version with reader rules.
-- `capture.end_reason` is `duration`, `size_limit`, `signal`, `error`,
-  `unknown` or, in a checkpoint, `checkpoint`; null means the capture was not
-  finalized with a recorded reason.
-- Report `aggregation` is nullable for metrics (such as unavailable ones)
-  where no aggregation applies.
-- Mean/quantile/histogram conventions above are part of this contract:
-  floor means, nearest-rank quantiles, and the 65-bucket estimated
-  histogram with stated resolution and sample count.
+`capture.end_reason` is `duration`, `size_limit`, `signal` or `error`, and
+`in_progress` in a checkpoint. A report of a recovered checkpoint says `cut_off`.

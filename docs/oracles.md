@@ -43,6 +43,6 @@ A passing check proves only what its row says. All of them run in CI, except
 `memveil report --format json DIR` checks the seal and the form, and reports the
 integrity. For a check without MemVeil, use any validator for JSON Schema
 2020-12 with the schema that each record names in `schema_version`, for example
-`schemas/session-v0.3.2.schema.json`. In a source checkout
+`schemas/session-v0.7.schema.json`. In a source checkout
 `tests/support/recording.py` does this and counts again; it needs the Python
 package `jsonschema`. A valid form is not a proof that the numbers are right.

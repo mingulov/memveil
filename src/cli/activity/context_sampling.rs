@@ -2,7 +2,7 @@
 //! Native ordinary context sampler coverage. Counts describe retained point
 //! measurements, never state duration, swap activity, or per-bin I/O totals.
 use crate::analysis::activity::Activity;
-use crate::analysis::exposure_context::{MAX_SAMPLES, SOURCE_ID};
+use crate::capture::exposure_context_scan::{MAX_CONTEXT_SAMPLES, SOURCE_ID};
 use crate::model::{
     event::Event,
     exposure::{BLOCK_SCANNER, CoverageSource, DETAIL},
@@ -92,7 +92,7 @@ impl Sampling {
             self.unplaced += 1;
             return;
         };
-        let at_limit = self.seen.len() >= MAX_SAMPLES;
+        let at_limit = self.seen.len() >= MAX_CONTEXT_SAMPLES;
         match self.seen.entry((f.epoch, id)) {
             std::collections::btree_map::Entry::Vacant(slot) if !at_limit => {
                 slot.insert(Tick {
@@ -420,7 +420,7 @@ mod tests {
         dup.observe(&ev(0, 105));
         assert_eq!(dup.finish(&a).reason, Some("ambiguous-source-window"));
         let mut s = Sampling::new(&[row()]).unwrap();
-        for i in 0..=MAX_SAMPLES {
+        for i in 0..=MAX_CONTEXT_SAMPLES {
             s.observe(&ev(i as u64, 100));
         }
         let s = s.finish(&a);

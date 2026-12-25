@@ -194,7 +194,7 @@ mod tests {
 
     #[test]
     fn places_of_shared_memory_are_named_and_in_the_schema() {
-        let schema = include_str!("../../schemas/report-v0.4.0.schema.json");
+        let schema = include_str!("../../schemas/report-v0.7.schema.json");
         let mut rep = Report::default();
         let names = [
             "shared-pool-slots",

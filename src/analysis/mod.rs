@@ -10,8 +10,6 @@ pub(crate) mod changes;
 pub mod copy_replay;
 pub mod diagnostics;
 pub mod engine;
-pub mod exposure_context;
-pub mod exposure_mappings;
 pub(crate) mod exposure_timeline;
 pub(crate) mod first_run;
 pub(crate) mod gaps;

@@ -1,10 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Mapping-inventory producer: read outcomes to inventory.
 
-use memveil::analysis::exposure_mappings::{DaxStatus, Inventory, MappingFact};
 use memveil::capture::mapping_scan::{
-    CoverageCtx, IomemList, MappingInputs, MappingScan, SourceRead, build_coverage,
-    build_unavailable_coverage, project_fact, project_facts, read_inputs, scan,
+    CoverageCtx, IomemList, MappingInputs, SourceRead, build_coverage, build_unavailable_coverage,
+    project_facts, read_inputs, scan,
 };
 use memveil::platform::reader::open_evidence_reader;
 
@@ -38,8 +37,7 @@ const RAM_ONLY: &str = "00001000-00002000 : System RAM\n";
 
 #[test]
 fn scan_classifies_counts_and_refuses() {
-    let shot = scan(&inputs(SourceRead::Present(IomemList::of(IOMEM))), "cap-1")
-        .expect("clean scan parses");
+    let shot = scan(&inputs(SourceRead::Present(IomemList::of(IOMEM))));
     assert_eq!(shot.status, "partial");
     assert_eq!(shot.residual, "quarantined");
     // Six lines scanned; the garbage line refuses (loss);
@@ -49,29 +47,17 @@ fn scan_classifies_counts_and_refuses() {
     assert_eq!(shot.refused, 1);
     assert!(!shot.bounded);
     assert_eq!(shot.counts, (2, 1, 2, 0));
-    let kinds: Vec<&str> = shot
-        .inventory
-        .facts
-        .iter()
-        .map(|fact| fact.mapping_class.as_str())
-        .collect();
+    let kinds: Vec<&str> = shot.entries.iter().map(|entry| entry.class).collect();
     assert_eq!(kinds, vec!["mmio", "mmio", "dax"]);
     // Zero-size regions withhold their extent; sized ones
     // carry present.
-    let configs: Vec<&str> = shot
-        .inventory
-        .facts
-        .iter()
-        .map(|fact| fact.configuration.as_str())
-        .collect();
-    assert_eq!(configs, vec!["present", "denied", "present"]);
-    assert_eq!(shot.inventory.dax.presence, "absent");
-    assert_eq!(shot.inventory.dax.support, "unknown");
+    let withheld: Vec<bool> = shot.entries.iter().map(|entry| entry.withheld).collect();
+    assert_eq!(withheld, [false, true, false]);
 }
 
 #[test]
 fn scan_denied_iomem_stays_partial() {
-    let shot = scan(&inputs(SourceRead::Denied), "cap-1").expect("parses");
+    let shot = scan(&inputs(SourceRead::Denied));
     assert_eq!(shot.status, "partial");
     assert_eq!(shot.residual, "access-denied");
     assert_eq!(shot.returned, 0);
@@ -80,7 +66,7 @@ fn scan_denied_iomem_stays_partial() {
 
 #[test]
 fn no_label_is_a_count_only_when_the_addresses_were_readable() {
-    let of = |text: &str| scan(&inputs(SourceRead::Present(IomemList::of(text))), "cap-1").unwrap();
+    let of = |text: &str| scan(&inputs(SourceRead::Present(IomemList::of(text))));
     let shot = of(RAM_ONLY);
     assert_eq!((shot.status, shot.residual), ("available", "none"));
     assert!(shot.iomem_read);
@@ -102,7 +88,7 @@ fn scan_absent_expected_source_is_no_safe_source() {
         pci_devices: SourceRead::Present(vec![]),
         dax_devices: SourceRead::Absent,
     };
-    let shot = scan(&missing, "cap-1").expect("parses");
+    let shot = scan(&missing);
     assert_eq!(shot.status, "partial");
     assert_eq!(shot.residual, "no-safe-source");
     let no_pci = MappingInputs {
@@ -110,14 +96,14 @@ fn scan_absent_expected_source_is_no_safe_source() {
         pci_devices: SourceRead::Absent,
         dax_devices: SourceRead::Absent,
     };
-    let shot = scan(&no_pci, "cap-1").expect("parses");
+    let shot = scan(&no_pci);
     assert_eq!(shot.status, "partial");
     assert_eq!(shot.residual, "no-safe-source");
 }
 
 #[test]
 fn scan_failed_source_quarantines() {
-    let shot = scan(&inputs(SourceRead::Failed), "cap-1").expect("parses");
+    let shot = scan(&inputs(SourceRead::Failed));
     assert_eq!(shot.status, "partial");
     assert_eq!(shot.residual, "quarantined");
 }
@@ -125,27 +111,21 @@ fn scan_failed_source_quarantines() {
 #[test]
 fn scan_absent_dax_is_complete_negative() {
     // No registered DAX bus devices does not establish whether the kernel supports DAX.
-    let shot = scan(
-        &inputs(SourceRead::Present(IomemList::of(RAM_ONLY))),
-        "cap-1",
-    )
-    .expect("parses");
+    let shot = scan(&inputs(SourceRead::Present(IomemList::of(RAM_ONLY))));
     assert_eq!(shot.status, "available");
     assert_eq!(shot.residual, "none");
-    assert_eq!(shot.inventory.dax.presence, "absent");
-    assert_eq!(shot.inventory.dax.support, "unknown");
 }
 
 #[test]
-fn scan_empty_dax_bus_does_not_infer_unsupported() {
+fn scan_empty_dax_bus_is_a_known_zero() {
     let empty = MappingInputs {
         iomem: SourceRead::Present(IomemList::of(RAM_ONLY)),
         pci_devices: SourceRead::Present(vec![]),
         dax_devices: SourceRead::Present(vec![]),
     };
-    let shot = scan(&empty, "cap-1").expect("parses");
-    assert_eq!(shot.inventory.dax.presence, "absent");
-    assert_eq!(shot.inventory.dax.support, "unknown");
+    let shot = scan(&empty);
+    assert!(shot.dax_known);
+    assert_eq!(shot.counts.3, 0);
 }
 
 #[test]
@@ -155,11 +135,9 @@ fn scan_denied_dax_is_unknown() {
         pci_devices: SourceRead::Present(vec![]),
         dax_devices: SourceRead::Denied,
     };
-    let shot = scan(&denied, "cap-1").expect("parses");
+    let shot = scan(&denied);
     assert_eq!(shot.status, "partial");
     assert_eq!(shot.residual, "access-denied");
-    assert_eq!(shot.inventory.dax.presence, "unknown");
-    assert_eq!(shot.inventory.dax.support, "unknown");
 }
 
 #[test]
@@ -169,11 +147,9 @@ fn scan_present_dax_devices_count() {
         pci_devices: SourceRead::Present(vec![]),
         dax_devices: SourceRead::Present(vec!["dax0.0".to_string()]),
     };
-    let shot = scan(&present, "cap-1").expect("parses");
+    let shot = scan(&present);
     assert_eq!(shot.status, "available");
     assert_eq!(shot.counts, (0, 0, 0, 1));
-    assert_eq!(shot.inventory.dax.presence, "present");
-    assert_eq!(shot.inventory.dax.support, "supported");
 }
 
 #[test]
@@ -201,7 +177,7 @@ fn a_whole_dax_listing_is_partial_evidence_even_without_other_inventory_sources(
             pci_devices: SourceRead::Absent,
             dax_devices: dax,
         };
-        let shot = scan(&inputs, "synthetic-dax-bus").expect("scan");
+        let shot = scan(&inputs);
         let (coverage, sample) = build_coverage(&shot, &ctx);
         assert_eq!(
             coverage.status,
@@ -226,7 +202,7 @@ fn a_whole_dax_listing_is_partial_evidence_even_without_other_inventory_sources(
             "{inputs:?}"
         );
         assert_eq!(coverage.quality[4].status, "partial");
-        assert!(project_facts(&shot, 100, 200).expect("projects").is_empty());
+        assert!(project_facts(&shot, 100, 200).is_empty());
         coverage.validate().expect("coverage validates");
         sample.validate().expect("sample validates");
     }
@@ -234,9 +210,9 @@ fn a_whole_dax_listing_is_partial_evidence_even_without_other_inventory_sources(
 
 #[test]
 fn project_fact_maps_inventory_to_evidence() {
-    let shot = scan(&inputs(SourceRead::Present(IomemList::of(IOMEM))), "cap-1").expect("parses");
-    assert_eq!(shot.sizes.len(), shot.inventory.facts.len());
-    let fact = project_fact(&shot.inventory.facts[0], shot.sizes[0], 100, 200);
+    let shot = scan(&inputs(SourceRead::Present(IomemList::of(IOMEM))));
+    let facts = project_facts(&shot, 100, 200);
+    let fact = &facts[0];
     fact.validate().expect("projected fact validates");
     assert_eq!(fact.evidence_id, "iomem-0001");
     assert_eq!(fact.source_id, "mapping-inventory-scan");
@@ -247,7 +223,7 @@ fn project_fact_maps_inventory_to_evidence() {
     assert_eq!(fact.length_bytes, Some(0x1001));
     assert_eq!(fact.offset, 0);
     assert_eq!((fact.observed_start, fact.observed_end), (100, 200));
-    let denied = project_fact(&shot.inventory.facts[1], shot.sizes[1], 100, 200);
+    let denied = &facts[1];
     denied.validate().expect("denied fact validates");
     assert_eq!(denied.native_result, Some(-13));
     assert_eq!(denied.length_bytes, Some(0));
@@ -260,16 +236,11 @@ fn scan_degenerate_span_reads_present() {
     // the all-zero span withholds with denied.
     let text = "00003000-00003000 : PCI Bus 0000:00\n\
          00000000-00000000 : 0000:00:02.0\n";
-    let shot = scan(&inputs(SourceRead::Present(IomemList::of(text))), "cap-1").expect("scans");
-    assert_eq!(shot.sizes, vec![1, 0]);
-    let configs: Vec<&str> = shot
-        .inventory
-        .facts
-        .iter()
-        .map(|fact| fact.configuration.as_str())
-        .collect();
-    assert_eq!(configs, vec!["present", "denied"]);
-    let facts = project_facts(&shot, 100, 200).expect("projects");
+    let shot = scan(&inputs(SourceRead::Present(IomemList::of(text))));
+    assert_eq!([shot.entries[0].size, shot.entries[1].size], [1, 0]);
+    let withheld: Vec<bool> = shot.entries.iter().map(|entry| entry.withheld).collect();
+    assert_eq!(withheld, [false, true]);
+    let facts = project_facts(&shot, 100, 200);
     assert_eq!(facts[0].length_bytes, Some(1));
     assert_eq!(facts[0].native_result, Some(0));
     assert_eq!(facts[1].length_bytes, Some(0));
@@ -289,7 +260,7 @@ fn read_inputs_full_fixture() {
         SourceRead::Present(names) => assert_eq!(names, &vec!["dax0.0".to_string()]),
         other => panic!("dax: {other:?}"),
     }
-    let shot = scan(&inputs, "cap-1").expect("scans");
+    let shot = scan(&inputs);
     assert_eq!(shot.status, "available");
     assert_eq!(shot.counts, (2, 1, 2, 1));
 }
@@ -308,7 +279,7 @@ fn read_inputs_absent_and_denied() {
 fn build_coverage_pins_row_and_sample() {
     let reader = open_evidence_reader(&mapping_fixture("full")).expect("open");
     let inputs = read_inputs(&reader);
-    let shot = scan(&inputs, "cap-1").expect("scans");
+    let shot = scan(&inputs);
     let ctx = CoverageCtx {
         cell: "ordinary-linux".to_string(),
         start_ns: 100,
@@ -347,9 +318,9 @@ fn extent_counts_separate_positive_redacted_and_unqualified_inventory() {
         "00000000-00000000 : persistent memory\n",
         "00003000-00003000 : MMIO synthetic\n",
     ))));
-    let mut shot = scan(&input, "cap-1").expect("bounded synthetic fixture");
+    let mut shot = scan(&input);
     // Generic unsupported is not the scanner's zero-bounds redaction marker.
-    shot.inventory.facts[4].configuration = "unsupported".to_string();
+    shot.entries[4].withheld = true;
     let ctx = CoverageCtx {
         cell: "ordinary-linux".into(),
         start_ns: 100,
@@ -374,7 +345,7 @@ fn extent_counts_separate_positive_redacted_and_unqualified_inventory() {
             sample.counts
         );
     }
-    let projected = project_facts(&shot, 100, 200).expect("ordinary facts project");
+    let projected = project_facts(&shot, 100, 200);
     assert_eq!(
         projected[0].length_bytes,
         Some(1),
@@ -387,8 +358,7 @@ fn extent_counts_separate_positive_redacted_and_unqualified_inventory() {
     );
 
     for source in [SourceRead::Denied, SourceRead::Absent, SourceRead::Failed] {
-        let shot = scan(&inputs(source), "cap-1")
-            .expect("unknown source should still report bus inventory");
+        let shot = scan(&inputs(source));
         let (row, sample) = build_coverage(&shot, &ctx);
         assert_eq!(row.status, "partial");
         assert!(
@@ -412,12 +382,10 @@ fn scan_absent_dax_without_sysfs_stays_unknown() {
         pci_devices: SourceRead::Absent,
         dax_devices: SourceRead::Absent,
     };
-    let shot = scan(&blind, "cap-1").expect("scans");
+    let shot = scan(&blind);
     assert_eq!(shot.status, "partial");
     assert_eq!(shot.residual, "no-safe-source");
     assert!(!shot.dax_known);
-    assert_eq!(shot.inventory.dax.presence, "unknown");
-    assert_eq!(shot.inventory.dax.support, "unknown");
     let ctx = CoverageCtx {
         cell: "ordinary-linux".to_string(),
         start_ns: 100,
@@ -457,7 +425,7 @@ fn scan_capped_listing_marks_bounded() {
         pci_devices: SourceRead::Capped,
         dax_devices: SourceRead::Absent,
     };
-    let shot = scan(&capped, "cap-1").expect("scans");
+    let shot = scan(&capped);
     assert!(shot.bounded);
     assert_eq!(shot.status, "partial");
     assert_eq!(shot.residual, "quarantined");
@@ -506,14 +474,12 @@ fn scan_capped_dax_listing_marks_bounded() {
         pci_devices: SourceRead::Present(vec![]),
         dax_devices: SourceRead::Capped,
     };
-    let shot = scan(&capped, "cap-1").expect("scans");
+    let shot = scan(&capped);
     assert!(shot.bounded);
     assert_eq!(shot.status, "partial");
     assert_eq!(shot.residual, "quarantined");
     assert_eq!(shot.visited, 4098);
     assert!(!shot.dax_known);
-    assert_eq!(shot.inventory.dax.presence, "unknown");
-    assert_eq!(shot.inventory.dax.support, "unknown");
 }
 
 #[test]
@@ -527,7 +493,7 @@ fn build_coverage_omits_unread_classes() {
         pci_devices: SourceRead::Present(vec!["0000:00:00.0".to_string()]),
         dax_devices: SourceRead::Absent,
     };
-    let shot = scan(&denied, "cap-1").expect("scans");
+    let shot = scan(&denied);
     assert_eq!(shot.status, "partial");
     assert_eq!(shot.residual, "access-denied");
     let ctx = CoverageCtx {
@@ -553,26 +519,14 @@ fn build_coverage_omits_unread_classes() {
 }
 
 #[test]
-fn scan_refuses_hostile_capture_id() {
-    // The snapshot envelope carries the capture id
-    // through the reader's token grammar: a hostile id
-    // fails the scan closed instead of polluting facts.
-    let result = scan(
-        &inputs(SourceRead::Present(IomemList::of(RAM_ONLY))),
-        "CAPS OR SPACES",
-    );
-    assert!(result.is_err());
-}
-
-#[test]
 fn project_facts_keys_sizes_by_ordinal() {
     // The full fixture scans three entries; the middle
     // one is a redacted extent (size zero, native
     // denied) while its neighbors carry sizes.
     let reader = open_evidence_reader(&mapping_fixture("full")).expect("open");
     let inputs = read_inputs(&reader);
-    let shot = scan(&inputs, "cap-1").expect("scans");
-    let facts = project_facts(&shot, 100, 200).expect("projects");
+    let shot = scan(&inputs);
+    let facts = project_facts(&shot, 100, 200);
     assert_eq!(facts.len(), 3);
     assert_eq!(facts[0].evidence_id, "iomem-0001");
     assert_eq!(facts[0].length_bytes, Some(0x1001));
@@ -585,71 +539,6 @@ fn project_facts_keys_sizes_by_ordinal() {
     for fact in &facts {
         fact.validate().expect("fact validates");
         assert_eq!((fact.observed_start, fact.observed_end), (100, 200));
-    }
-}
-
-fn ordinal_scan(ids: &[&str], sizes: Vec<u64>) -> MappingScan {
-    let facts = ids
-        .iter()
-        .map(|id| MappingFact {
-            evidence_id: format!("cap-1:{id}"),
-            mapping_class: "mmio".to_string(),
-            peer_class: "device".to_string(),
-            trust_boundary: "guest-physical".to_string(),
-            configuration: "present".to_string(),
-        })
-        .collect();
-    MappingScan {
-        visited: ids.len() as u64,
-        returned: ids.len() as u64,
-        refused: 0,
-        bounded: false,
-        status: "available",
-        residual: "none",
-        counts: (ids.len() as u64, 0, 0, 0),
-        iomem_read: true,
-        pci_read: true,
-        dax_known: true,
-        inventory: Inventory {
-            capture_id: "cap-1".to_string(),
-            source_id: "mapping-inventory-scan".to_string(),
-            facts,
-            dax: DaxStatus {
-                presence: "absent".to_string(),
-                support: "unsupported".to_string(),
-                access_claim: None,
-            },
-            refused_entries: 0,
-        },
-        sizes,
-    }
-}
-
-#[test]
-fn project_facts_survives_interleaved_refusal() {
-    // The reader dropped iomem-0002: positions no
-    // longer align, but ordinals still key each fact
-    // to its own extent.
-    let shot = ordinal_scan(&["iomem-0001", "iomem-0003"], vec![0x1000, 0x2000, 0x3000]);
-    let facts = project_facts(&shot, 100, 200).expect("projects");
-    assert_eq!(facts.len(), 2);
-    assert_eq!(facts[0].length_bytes, Some(0x1000));
-    assert_eq!(facts[1].length_bytes, Some(0x3000));
-}
-
-#[test]
-fn project_facts_rejects_broken_ids() {
-    // Any break in the ordinal keying fails the whole
-    // projection closed: no fact ships with a guessed
-    // or neighbor extent.
-    for ids in [
-        vec!["iomem-0001", "bogus"],
-        vec!["iomem-0001", "iomem-0000"],
-        vec!["iomem-0001", "iomem-0009"],
-        vec!["naked-id"],
-    ] {
-        let shot = ordinal_scan(&ids, vec![0x1000, 0x2000]);
-        assert!(project_facts(&shot, 100, 200).is_err(), "{ids:?}");
     }
 }
 

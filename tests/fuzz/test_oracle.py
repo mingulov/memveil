@@ -14,7 +14,7 @@ import unittest
 ROOT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(ROOT / 'tests/fuzz'), str(ROOT / 'tests')]
 import run
-from report_oracle import canonical_commitment_v4, commitment_status
+from report_oracle import as_written, commitment_status, workload_order
 from support import recording
 from support.program import PROGRAM as BIN
 from support.seal import commit
@@ -25,23 +25,19 @@ def authored_workload_boundary():
     template = ROOT / 'tests/fixtures/reader/sealed-empty' / 'session.json'
     session = json.loads(template.read_text())
     assert session['synthetic']
-    session.update(schema_version='0.3.4', session_id='synthetic-workload-oracle-v4')
+    session['session_id'] = 'synthetic-workload-oracle'
     start = 2**53 + 1
     capture = session['capture']
     capture['window'] = {'start_ns': str(start), 'end_ns': str(start + 80_000_001)}
     capture['filters'] = {'matched': False}
-    session['baseline'] = {'complete': True}
     session['workload_boundary'] = {
-        'version': '1', 'clock': 'guest_monotonic_active', 'supplier': 'local-controller',
         'readiness_ns': str(start), 'active_end_ns': str(start + 80_000_000),
         'requested_follow_up_ns': '10000000', 'rejected': False,
         'receipt': {'completion_earliest_ns': str(start + 9_000_000),
                     'completion_latest_ns': str(start + 10_000_000),
                     'received_ns': str(start + 10_001_000)},
     }
-    capture['commitment'] = {'version': '4', 'algorithm': 'sha256'}
-    canonical = canonical_commitment_v4(session).encode('utf-8')
-    capture['commitment']['sealed_sha256'] = hashlib.sha256(canonical).hexdigest()
+    capture['commitment'] = hashlib.sha256(as_written(session)).hexdigest()
     return session
 
 
@@ -97,52 +93,57 @@ class OracleTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, 'commitment digest'):
                     commitment_status(tamper)
 
-    def test_v4_oracle_binds_workload_evidence_without_promoting_synthetic(self):
-        session = authored_workload_boundary()
-        operative = canonical_commitment_v4(session)
-        self.assertIn('"readiness_ns":"9007199254740993"', operative)
-        self.assertEqual(commitment_status(session), 'verified')
+    def test_the_commitment_is_the_digest_of_the_literal_file(self):
+        """A file as a recorder writes it needs no table of the oracle."""
+        for name in ('census-denied-040-synthetic', 'context-030-synthetic',
+                     'context-timeline-synthetic'):
+            with self.subTest(name=name):
+                raw = (ROOT / 'tests/fixtures/reader' / name / 'session.json').read_bytes()
+                session = json.loads(raw)
+                sealed = session['capture']['commitment']
+                bare = raw.rstrip(b'\n').replace(b',"commitment":"%s"' % sealed.encode(), b'', 1)
+                self.assertEqual(hashlib.sha256(bare).hexdigest(), sealed)
+                self.assertEqual(as_written(session), bare)
 
+    def test_the_commitment_covers_every_part_of_a_session(self):
+        session = authored_workload_boundary()
+        self.assertIn(b'"readiness_ns":"9007199254740993"', as_written(session))
+        self.assertEqual(commitment_status(session), 'verified')
         for mutate in (
             lambda s: s['workload_boundary']['receipt'].update(received_ns='9007199264741994'),
-            lambda s: s['baseline'].update(complete=False),
-            lambda s: s['quality']['baseline'].update(reason='other baseline reason'),
-            lambda s: s['capabilities']['conversion_results'].update(hooks=['other-hook']),
+            lambda s: s['quality']['terminal'].update(reason='other terminal reason'),
+            lambda s: s['capabilities']['pool_stats'].update(hooks=['other-hook']),
+            lambda s: s['capabilities']['copy_bytes'].update(hooks=['other-hook']),
             lambda s: s['capture']['filters'].update(matched=True),
-            lambda s: (s.update(synthetic=False), s['capture'].update(mode='live')),
+            lambda s: s['capture'].update(end_reason='signal'),
+            lambda s: s['stop'].update(open_mappings='7'),
+            lambda s: s['sources'][0].update(ran=not s['sources'][0].get('ran', False)),
+            lambda s: s.update(recorded_at='2026-01-01T00:00:00Z'),
+            lambda s: s.update(synthetic=False),
         ):
             tamper = copy.deepcopy(session)
             mutate(tamper)
             with self.assertRaisesRegex(ValueError, 'commitment digest'):
                 commitment_status(tamper)
 
+    def test_a_workload_out_of_order_is_rejected(self):
+        session = authored_workload_boundary()
+        recording.valid('session', session)
+        workload_order(session)
         invalid = copy.deepcopy(session)
         invalid['workload_boundary']['receipt']['completion_earliest_ns'] = '09'
-        with self.assertRaisesRegex(ValueError, 'workload canonical'):
-            canonical_commitment_v4(invalid)
+        with self.assertRaises(ValueError):
+            recording.valid('session', invalid)
         invalid = copy.deepcopy(session)
         invalid['workload_boundary']['active_end_ns'] = invalid['capture']['window']['end_ns']
         with self.assertRaisesRegex(ValueError, 'workload horizon'):
-            canonical_commitment_v4(invalid)
+            workload_order(invalid)
+        invalid = copy.deepcopy(session)
+        invalid['workload_boundary']['receipt']['received_ns'] = invalid['capture']['window']['end_ns']
+        with self.assertRaisesRegex(ValueError, 'workload receipt'):
+            workload_order(invalid)
 
-    def test_v4_copy_capability_binding_is_optional_and_exact(self):
-        session = authored_workload_boundary()
-        unbound = canonical_commitment_v4(session)
-        session['capabilities']['copy_bytes'].update(
-            status='verified', reason='synthetic executed-copy source',
-            hooks=['fentry:swiotlb_bounce'])
-        self.assertEqual(canonical_commitment_v4(session), unbound)
-        self.assertEqual(commitment_status(session), 'verified')
-        session['capture']['copy_capability_binding'] = '1'
-        bound = canonical_commitment_v4(session)
-        self.assertNotEqual(bound, unbound)
-        session['capture']['commitment']['sealed_sha256'] = hashlib.sha256(bound.encode()).hexdigest()
-        self.assertEqual(commitment_status(session), 'verified')
-        session['capabilities']['copy_bytes']['hooks'].append('other-hook')
-        with self.assertRaisesRegex(ValueError, 'commitment digest'):
-            commitment_status(session)
-
-    def test_v4_native_replay_matches_independently_minted_pretty_session(self):
+    def test_native_replay_matches_independently_minted_pretty_session(self):
         session = authored_workload_boundary()
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp)
@@ -162,14 +163,6 @@ class OracleTests(unittest.TestCase):
                                   capture_output=True, check=False)
             self.assertEqual(proc.returncode, 2, proc.stderr)
             self.assertIn(b'commitment mismatch', proc.stderr)
-
-
-    def test_the_schema_knows_the_clock_of_a_workload(self):
-        session = authored_workload_boundary()
-        recording.valid('session', session)
-        session['workload_boundary']['clock'] = 'guest_boottime'
-        with self.assertRaises(ValueError):
-            recording.valid('session', session)
 
     def test_source_quality_cannot_erase_loss_or_invent_coverage(self):
         cases = [

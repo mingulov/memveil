@@ -1,28 +1,31 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "report-v0.4.0.schema.json",
-  "title": "MemVeil report with capture-wide observation summaries",
-  "description": "Machine-readable, scoped measurements, retained fact and object counts, and quality. Coverage does not establish absence beyond its window or assurance of protection. Raw detail remains in the session and event files. Historical report schemas remain immutable.",
+  "$id": "https://raw.githubusercontent.com/mingulov/memveil/v0.7.0/schemas/report-v0.7.schema.json",
+  "title": "MemVeil report",
+  "description": "Measurements with their scope, counts of facts and objects, and quality. Coverage says nothing beyond its window and is no assurance of protection. The records themselves are in the recording.",
   "type": "object",
   "required": [
     "schema_version",
     "session_id",
     "synthetic",
     "engine_version",
+    "recorded_at",
+    "recorded_by",
+    "end_reason",
     "environment",
     "device_catalog",
+    "capabilities",
     "quality",
     "verdict",
     "metrics",
     "findings",
     "limitations",
-    "integrity",
-    "observations"
+    "integrity"
   ],
   "additionalProperties": false,
   "properties": {
     "schema_version": {
-      "const": "0.4.0"
+      "const": "0.7"
     },
     "session_id": {
       "$ref": "#/$defs/opaque_id",
@@ -32,10 +35,26 @@
       "type": "boolean",
       "description": "Must equal the analyzed session synthetic flag; provenance survives every export."
     },
+    "recorded_at": {
+      "type": "string",
+      "pattern": "^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]Z$",
+      "description": "Time of day at the start of the recording: UTC, whole seconds."
+    },
+    "recorded_by": {
+      "type": "string",
+      "pattern": "^memveil ",
+      "maxLength": 72,
+      "description": "The program and the version that recorded."
+    },
     "end_reason": {
-      "type": ["string", "null"],
-      "enum": ["checkpoint", "duration", "size_limit", "signal", "error", "unknown", null],
-      "description": "Why the recording ended. Null when it was not recorded."
+      "enum": [
+        "cut_off",
+        "duration",
+        "size_limit",
+        "signal",
+        "error"
+      ],
+      "description": "Why the recording ended; cut_off when it never did and was recovered."
     },
     "engine_version": {
       "type": "string",
@@ -69,17 +88,6 @@
             "conflicting"
           ]
         },
-        "asserted_mode": {
-          "enum": [
-            "none",
-            "sev",
-            "sev_es",
-            "sev_snp",
-            "tdx",
-            "unknown",
-            null
-          ]
-        },
         "evidence": {
           "type": "array",
           "maxItems": 64,
@@ -99,7 +107,6 @@
         "mapping_lifecycle",
         "copy_bytes",
         "sync_requests",
-        "conversion_results",
         "pool_stats"
       ],
       "additionalProperties": false,
@@ -114,9 +121,6 @@
           "$ref": "#/$defs/capability"
         },
         "sync_requests": {
-          "$ref": "#/$defs/capability"
-        },
-        "conversion_results": {
           "$ref": "#/$defs/capability"
         },
         "pool_stats": {
@@ -218,15 +222,15 @@
           "confidence": {
             "enum": [
               "high",
-              "medium",
-              "proxy"
+              "medium"
             ],
-            "description": "Evidence class behind the interpretation, independent of loss and coverage. high: directly observed, no platform interpretation. medium: interpreted through a layout or signature checked on the running kernel. proxy: an ordinary-guest stand-in for an exposure question; never a calibrated probability."
+            "description": "high: directly observed. medium: read through a layout or signature checked on the running kernel. Independent of loss and coverage."
           },
           "aggregation": {
             "enum": [
               "counter",
               "gauge",
+              "sum",
               "mean",
               "p50",
               "p95",
@@ -333,7 +337,6 @@
               "CAPTURE_INCOMPLETE",
               "PROBE_UNAVAILABLE",
               "UNPAIRED_LIFECYCLE",
-              "CONVERSION_FAILED",
               "POOL_PRESSURE",
               "LONG_LIVED_ALLOCATION",
               "LONG_LIVED_NOT_EVALUATED"
@@ -388,7 +391,8 @@
       "required": [
         "status",
         "verified_bytes",
-        "verified_events"
+        "verified_events",
+        "commitment"
       ],
       "properties": {
         "status": {
@@ -496,9 +500,7 @@
                 "enum": [
                   "available",
                   "partial",
-                  "unavailable",
-                  "disabled",
-                  "not_applicable"
+                  "unavailable"
                 ]
               },
               "reason": {
@@ -533,7 +535,6 @@
               "visited",
               "returned",
               "bounded",
-              "atomicity",
               "quality"
             ],
             "properties": {
@@ -572,6 +573,15 @@
                     "$ref": "#/$defs/u64"
                   },
                   "dax-entries": {
+                    "$ref": "#/$defs/u64"
+                  },
+                  "dax-extents-measured": {
+                    "$ref": "#/$defs/u64"
+                  },
+                  "dax-extents-redacted": {
+                    "$ref": "#/$defs/u64"
+                  },
+                  "dax-extents-unqualified": {
                     "$ref": "#/$defs/u64"
                   },
                   "direct-1g-leaves": {
@@ -631,6 +641,15 @@
                   "mmio-entries": {
                     "$ref": "#/$defs/u64"
                   },
+                  "mmio-extents-measured": {
+                    "$ref": "#/$defs/u64"
+                  },
+                  "mmio-extents-redacted": {
+                    "$ref": "#/$defs/u64"
+                  },
+                  "mmio-extents-unqualified": {
+                    "$ref": "#/$defs/u64"
+                  },
                   "module-facts": {
                     "$ref": "#/$defs/u64"
                   },
@@ -679,7 +698,28 @@
                   "shared-unread-slots": {
                     "$ref": "#/$defs/u64"
                   },
+                  "swap-counter-censored-pairs": {
+                    "$ref": "#/$defs/u64"
+                  },
+                  "swap-counter-pairs": {
+                    "$ref": "#/$defs/u64"
+                  },
+                  "swap-counter-reads": {
+                    "$ref": "#/$defs/u64"
+                  },
+                  "swap-counter-reset-pairs": {
+                    "$ref": "#/$defs/u64"
+                  },
+                  "swap-empty-ticks": {
+                    "$ref": "#/$defs/u64"
+                  },
                   "swap-facts": {
+                    "$ref": "#/$defs/u64"
+                  },
+                  "swap-pages-in": {
+                    "$ref": "#/$defs/u64"
+                  },
+                  "swap-pages-out": {
                     "$ref": "#/$defs/u64"
                   },
                   "unmaps-observed": {
@@ -701,10 +741,6 @@
               },
               "bounded": {
                 "type": "boolean"
-              },
-              "atomicity": {
-                "type": "string",
-                "maxLength": 256
               },
               "quality": {
                 "$ref": "#/$defs/exposure_quality"
@@ -776,19 +812,18 @@
         "withheld_facts": {
           "$ref": "#/$defs/u64"
         }
-      }
+      },
+      "description": "Absent when the recording has no exposure sources."
     }
   },
   "$defs": {
     "u64": {
       "type": "string",
       "pattern": "^(0|[1-9][0-9]{0,19})$",
-      "description": "Canonical unsigned 64-bit decimal string. The application must also check range 0..18446744073709551615."
+      "description": "Unsigned 64-bit decimal string: no sign, leading zeros, fraction or exponent. The reader also checks the range 0..18446744073709551615."
     },
     "opaque_id": {
       "type": "string",
-      "minLength": 1,
-      "maxLength": 128,
       "pattern": "^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$",
       "not": {
         "pattern": "\n"
@@ -833,8 +868,7 @@
             "type": "object",
             "required": [
               "device_id",
-              "name",
-              "identity_status"
+              "name"
             ],
             "additionalProperties": false,
             "properties": {
@@ -844,21 +878,6 @@
               "name": {
                 "type": "string",
                 "maxLength": 256
-              },
-              "driver": {
-                "type": [
-                  "string",
-                  "null"
-                ],
-                "minLength": 1,
-                "maxLength": 128
-              },
-              "identity_status": {
-                "enum": [
-                  "resolved",
-                  "unresolved",
-                  "exhausted"
-                ]
               }
             }
           }
@@ -872,14 +891,12 @@
         "reason"
       ],
       "additionalProperties": false,
-      "description": "Echoed session capability claim.",
+      "description": "As in the session, without the hooks.",
       "properties": {
         "status": {
           "enum": [
-            "verified",
             "partial",
-            "unavailable",
-            "disabled"
+            "unavailable"
           ]
         },
         "reason": {
@@ -944,7 +961,8 @@
         "status",
         "loss_count",
         "scope",
-        "reason"
+        "reason",
+        "relations"
       ],
       "additionalProperties": false,
       "description": "Correlation quality: the aggregate rollup and its breakdown into relation classes.",
@@ -994,7 +1012,7 @@
             "sync_attribution"
           ],
           "additionalProperties": false,
-          "description": "Per-class correlation evidence. All three classes are required when present.",
+          "description": "Correlation of each class.",
           "properties": {
             "mapping_release": {
               "$ref": "#/$defs/channel"
@@ -1027,7 +1045,10 @@
           ]
         },
         "loss_ratio_bps": {
-          "type": ["string", "null"],
+          "type": [
+            "string",
+            "null"
+          ],
           "pattern": "^(0|[1-9][0-9]{0,3}|10000)$",
           "description": "Canonical basis-points decimal string 0..10000: no sign, leading zeros, fraction, or exponent. Null when no loss is known and more can be hidden. The number is truncated, so 0 can stand for a small loss: see quality.detail.loss_count."
         },

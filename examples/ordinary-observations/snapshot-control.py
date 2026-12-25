@@ -84,7 +84,7 @@ def confirm(session, report, ready, phases, duration, listening=0):
     integrity = report["integrity"]
     start, end = (ns(capture["window"][key]) for key in ("start_ns", "end_ns"))
     require(session["session_id"] == report["session_id"] == ready[0]
-            and 0 < ready[1] <= start < end and capture["mode"] == "live"
+            and 0 < ready[1] <= start < end
             and capture["end_reason"] == "duration" and capture["finalized"] is True
             and session["synthetic"] is False and report["synthetic"] is False
             and integrity["status"] == integrity["commitment"] == "verified",
@@ -99,8 +99,7 @@ def confirm(session, report, ready, phases, duration, listening=0):
     require(start <= low <= high < end and low == ns(printed["start_ns"])
             and high == ns(printed["end_ns"])
             and sample["scope"] == printed["scope"] == "guest-view"
-            and sample["units"] == printed["units"] == "count"
-            and sample["atomicity"] == printed["atomicity"] == "interval",
+            and sample["units"] == printed["units"] == "count",
             "mapping snapshot is not the literal retained interval")
     source = unique([row for row in output["sources"] if row["source_id"] == SOURCE
                      and ns(row["start_ns"]) <= low <= high <= ns(row["end_ns"])

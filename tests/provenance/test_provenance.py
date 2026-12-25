@@ -175,110 +175,19 @@ def spdx_of(path):
     return found
 
 
-# Schema families: filename prefix, current-version lock key,
-# retained-versions lock key. The session family uses the bare
-# schema_version key. A family without a retained key ships only
-# its current contract.
-SCHEMA_FAMILIES = (
-    ("event-v", "event_schema_version", "event_retained_versions"),
-    ("doctor-v", "doctor_schema_version",
-     "doctor_retained_versions"),
-    ("report-v", "report_schema_version",
-     "report_retained_versions"),
-    ("session-v", "schema_version", "schema_retained_versions"),
-)
-
-# Shipped schema pins (cutover: carried verbatim from the retired
-# toolchain lock's product contracts; product, schema, and
-# toolchain versions stay independent by policy, not by format).
-# The CLI emits different report contracts depending on capture scope:
-# ordinary, or with exposure observations.
-# New exposure observations use the current 0.4.0 contract.
-CONDITIONAL_REPORT_SCHEMAS = {"report": ["0.1.4"]}
-
-# Current pins the newest emitted version; retained pins every other
-# accepted version, including 0.1.7 and 0.1.2, the ordinary format.
-SCHEMA_CONTRACTS = {
-    "schema_version": "0.3.4",
-    "event_schema_version": "0.3.0",
-    "event_retained_versions": ["0.1.2"],
-    "doctor_schema_version": "0.1.1",
-    "doctor_retained_versions": [],
-    "report_schema_version": "0.4.0",
-    "report_retained_versions": [],
-    "schema_retained_versions": ["0.3.2", "0.1.7"],
+# One schema for each format: no older one ships.
+SCHEMA_FILES = {
+    "doctor-v0.1.1.schema.json",
+    "event-v0.7.schema.json",
+    "report-v0.7.schema.json",
+    "session-v0.7.schema.json",
 }
 
 
-def schema_file_status(basenames, contracts):
-    """(bad, missing, inconsistent) for schema files against the pins.
-
-    bad: files matching no pinned (current, retained
-    or conditionally emitted) version for their own family, including unknown
-    families. missing: pinned current, retained or
-    conditionally emitted versions with no file. inconsistent: retained
-    or conditionally emitted pins that are malformed or repeat an
-    already pinned version.
-    """
-    current = contracts["schema_version"]
+def schema_file_status(basenames):
+    """(files that no format has, formats without their file)."""
     present = set(basenames)
-    bad = []
-    missing = []
-    inconsistent = []
-    pinned_by_prefix = {}
-    for prefix, cur_key, ret_key in SCHEMA_FAMILIES:
-        pinned = {"%s" % contracts.get(cur_key, current)}
-        raw = contracts.get(ret_key, [])
-        if not isinstance(raw, list):
-            inconsistent.append("%s: not a list" % ret_key)
-            raw = []
-        for entry in raw:
-            if not isinstance(entry, str) or not entry:
-                inconsistent.append(
-                    "%s: %r not a version" % (ret_key, entry))
-            elif entry in pinned:
-                inconsistent.append(
-                    "%s: %s repeats a pin" % (ret_key, entry))
-            else:
-                pinned.add(entry)
-        pinned_by_prefix[prefix] = pinned
-    for label, table in (("CONDITIONAL_REPORT_SCHEMAS", CONDITIONAL_REPORT_SCHEMAS),):
-        for family, versions in sorted(table.items()):
-            prefix = "%s-v" % family
-            pinned = pinned_by_prefix.setdefault(prefix, set())
-            if not isinstance(versions, list):
-                inconsistent.append(
-                    "%s[%s]: not a list" % (label, family))
-                continue
-            for entry in versions:
-                if not isinstance(entry, str) or not entry:
-                    inconsistent.append(
-                        "%s[%s]: %r not a version"
-                        % (label, family, entry))
-                elif entry in pinned:
-                    inconsistent.append(
-                        "%s[%s]: %s repeats a pin"
-                        % (label, family, entry))
-                else:
-                    pinned.add(entry)
-    for prefix, pinned in sorted(pinned_by_prefix.items()):
-        for version in sorted(pinned):
-            name = "%s%s.schema.json" % (prefix, version)
-            if name not in present:
-                missing.append(name)
-    for base in basenames:
-        match = None
-        for prefix in pinned_by_prefix:
-            if base.startswith(prefix):
-                match = prefix
-                break
-        if match is None:
-            bad.append(base)
-        elif (not base.endswith(".schema.json")
-              or base[len(match):-len(".schema.json")]
-              not in pinned_by_prefix[match]):
-            bad.append(base)
-    return sorted(bad), sorted(missing), sorted(inconsistent)
+    return sorted(present - SCHEMA_FILES), sorted(SCHEMA_FILES - present)
 
 
 def piped_shell_in_workflow(text):
@@ -495,7 +404,6 @@ def workflow_faults(text, has_jobs=True):
 
 def run_selftest():
     """Exercise the schema-file rule against the pins and tree."""
-    contracts = SCHEMA_CONTRACTS
     real = sorted(os.path.basename(path) for path in glob.glob(
         os.path.join(ROOT, "schemas", "*.json")))
     results = []
@@ -578,56 +486,16 @@ def run_selftest():
               text != good and len(workflow_faults(text)) == 1,
               repr(workflow_faults(text)))
     check("workflow-without-jobs-fails", bool(workflow_faults("on: push\n")))
-    bad, missing, inconsistent = schema_file_status(real, contracts)
-    check("known-set-passes",
-          not bad and not missing and not inconsistent,
-          "; ".join(bad + missing + inconsistent))
-    bad, _, _ = schema_file_status(
-        real + ["session-v9.9.9.schema.json"], contracts)
-    check("stray-unpinned-fails", bad == ["session-v9.9.9.schema.json"],
-          "; ".join(bad))
-    bad, _, _ = schema_file_status(
-        real + ["event-v0.1.0.schema.json"], contracts)
-    check("unpinned-version-other-family-fails",
-          bad == ["event-v0.1.0.schema.json"], "; ".join(bad))
-    bad, _, _ = schema_file_status(
-        real + ["audit-v0.1.1.schema.json"], contracts)
-    check("unknown-family-fails", bad == ["audit-v0.1.1.schema.json"],
-          "; ".join(bad))
-    dropped = "session-v%s.schema.json" % contracts["schema_version"]
-    _, missing, _ = schema_file_status(
-        [base for base in real if base != dropped], contracts)
-    check("missing-current-fails", missing == [dropped],
-          "; ".join(missing))
-    retained = contracts["schema_retained_versions"]
-    check("pins-have-retained-fixture", bool(retained), repr(retained))
-    if retained:
-        dropped = "session-v%s.schema.json" % retained[0]
-        _, missing, _ = schema_file_status(
-            [base for base in real if base != dropped], contracts)
-        check("missing-retained-fails", missing == [dropped],
-              "; ".join(missing))
-    repeat = dict(contracts)
-    repeat["schema_retained_versions"] = [contracts["schema_version"]]
-    _, _, inconsistent = schema_file_status(real, repeat)
-    check("retained-repeats-current-fails", len(inconsistent) == 1,
-          "; ".join(inconsistent))
-    malformed = dict(contracts)
-    malformed["report_retained_versions"] = "0.1.0"
-    _, _, inconsistent = schema_file_status(real, malformed)
-    check("retained-malformed-fails", len(inconsistent) == 1,
-          "; ".join(inconsistent))
-    bad, _, _ = schema_file_status(
-        real + ["doctor-v9.9.9.schema.json"], contracts)
-    check("unpinned-version-fails",
-          bad == ["doctor-v9.9.9.schema.json"], "; ".join(bad))
-    for version in [contracts["report_schema_version"], *CONDITIONAL_REPORT_SCHEMAS["report"]]:
-        dropped = f"report-v{version}.schema.json"
-        _, missing, _ = schema_file_status([name for name in real if name != dropped], contracts)
-        check(f"missing-emitted-report-{version}-fails", missing == [dropped], "; ".join(missing))
-    repeat = dict(contracts, report_schema_version="0.1.4")
-    _, _, inconsistent = schema_file_status(real, repeat)
-    check("conditional-report-repeats-current-fails", len(inconsistent) == 1, "; ".join(inconsistent))
+    check("known-set-passes", schema_file_status(real) == ([], []),
+          repr(schema_file_status(real)))
+    for stray in ("session-v9.9.9.schema.json", "event-v0.3.0.schema.json",
+                  "audit-v0.1.1.schema.json", "session-v0.7.json"):
+        check("stray-%s-fails" % stray,
+              schema_file_status([*real, stray]) == ([stray], []), stray)
+    for dropped in sorted(SCHEMA_FILES):
+        rest = [name for name in real if name != dropped]
+        check("missing-%s-fails" % dropped,
+              schema_file_status(rest) == ([], [dropped]), dropped)
     return results
 
 
@@ -764,15 +632,12 @@ def main(argv):
           "todo" not in lowered and "tbd" not in lowered
           and "xxx" not in lowered)
 
-    contracts = SCHEMA_CONTRACTS
     schemas = sorted(glob.glob(os.path.join(ROOT, "schemas", "*.json")))
     check("schemas-present", len(schemas) >= 4, str(len(schemas)))
-    bad, missing, inconsistent = schema_file_status(
-        [os.path.basename(path) for path in schemas], contracts)
+    bad, missing = schema_file_status(
+        [os.path.basename(path) for path in schemas])
     check("schemas-versioned", not bad, "; ".join(bad[:5]))
     check("schemas-pinned-present", not missing, "; ".join(missing[:5]))
-    check("schemas-retained-consistent", not inconsistent,
-          "; ".join(inconsistent[:5]))
 
     missing = [rel for rel in STATIC_INPUTS
                if not os.path.isfile(os.path.join(ROOT, rel))]

@@ -413,7 +413,7 @@ mod tests {
             let start = text.find("\"guest_facts\": {\n      \"type\"").unwrap();
             &text[start..start + text[start..].find("\n    \"sharing\"").unwrap()]
         };
-        let new = section(include_str!("../../schemas/session-v0.3.2.schema.json"));
+        let new = section(include_str!("../../schemas/session-v0.7.schema.json"));
         for word in HYPERVISORS.into_iter().chain(OPTIONS) {
             assert!(new.contains(&format!("\"{word}\"")), "{word}");
         }

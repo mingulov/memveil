@@ -1,8 +1,8 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "event-v0.3.0.schema.json",
-  "title": "MemVeil exposure event",
-  "description": "One normalized event line in events.ndjson. Version 0.3.0 keeps the 0.1.2 envelope and the ten legacy kinds with unchanged data shapes, adds the exposure_fact kind carrying one ExposureFact record, and carries no execution-context block: facts name their catalog source and caller class instead.",
+  "$id": "https://raw.githubusercontent.com/mingulov/memveil/v0.7.0/schemas/event-v0.7.schema.json",
+  "title": "MemVeil recording: one line of events.ndjson",
+  "description": "One measured event. The kind says which form data has. Unknown fields and kinds are refused.",
   "type": "object",
   "required": [
     "schema_version",
@@ -16,7 +16,7 @@
   "additionalProperties": false,
   "properties": {
     "schema_version": {
-      "const": "0.3.0"
+      "const": "0.7"
     },
     "session_id": {
       "$ref": "#/$defs/opaque_id",
@@ -49,7 +49,6 @@
       "required": [
         "hook",
         "backend",
-        "measurement",
         "correlation"
       ],
       "additionalProperties": false,
@@ -58,20 +57,13 @@
           "type": "string",
           "minLength": 1,
           "maxLength": 256,
-          "description": "Exact hook identity, e.g. 'swiotlb:swiotlb_bounced'."
+          "description": "The hook or the reader, e.g. swiotlb:swiotlb_bounced or fentry:swiotlb_bounce."
         },
         "backend": {
           "type": "string",
           "minLength": 1,
           "maxLength": 64,
           "description": "Observation backend, e.g. 'tracepoint', 'tracing', 'synthetic'."
-        },
-        "measurement": {
-          "enum": [
-            "observed",
-            "derived",
-            "estimated"
-          ]
         },
         "correlation": {
           "enum": [
@@ -142,7 +134,6 @@
               "operation_id",
               "success",
               "mapping_id",
-              "return_code",
               "mapped_bytes",
               "wire_generation",
               "wire_identity"
@@ -165,13 +156,6 @@
                   }
                 ],
                 "description": "Generation-specific mapping ID on success; null on failure and on explicit unassigned identity."
-              },
-              "return_code": {
-                "type": [
-                  "integer",
-                  "null"
-                ],
-                "description": "Signed native result. Null is valid when the allocator returns an identity/failure sentinel instead of an errno."
               },
               "mapped_bytes": {
                 "anyOf": [
@@ -197,7 +181,7 @@
                     "type": "null"
                   }
                 ],
-                "description": "Opaque MVLC v2 mapping generation; null for non-wire records."
+                "description": "Generation of the mapping; null for records without one."
               },
               "wire_identity": {
                 "anyOf": [
@@ -211,7 +195,7 @@
                     "type": "null"
                   }
                 ],
-                "description": "Wire identity status; null for non-wire records and failed maps."
+                "description": "Whether the mapping was known; null for records without a generation and failed maps."
               }
             },
             "allOf": [
@@ -426,7 +410,7 @@
                     "type": "null"
                   }
                 ],
-                "description": "Opaque MVLC v2 mapping generation; null for non-wire records."
+                "description": "Generation of the mapping; null for records without one."
               },
               "wire_identity": {
                 "anyOf": [
@@ -440,7 +424,7 @@
                     "type": "null"
                   }
                 ],
-                "description": "Wire identity status; null for non-wire records."
+                "description": "Whether the mapping was known; null for records without a generation."
               }
             },
             "allOf": [
@@ -511,14 +495,6 @@
       },
       "then": {
         "properties": {
-          "source": {
-            "properties": {
-              "measurement": {
-                "const": "observed"
-              }
-            },
-            "description": "Executed copies require observed measurement; estimates and derivations are not copy records."
-          },
           "data": {
             "type": "object",
             "required": [
@@ -676,8 +652,7 @@
             "required": [
               "pool_id",
               "used_bytes",
-              "capacity_bytes",
-              "unit"
+              "capacity_bytes"
             ],
             "additionalProperties": false,
             "properties": {
@@ -704,20 +679,12 @@
                   }
                 ]
               },
-              "unit": {
-                "enum": [
-                  "bytes",
-                  "unknown"
-                ],
-                "description": "Byte unit proof. 'unknown' disables ratio rules such as pool pressure."
-              },
-              "allocator": {
-                "$ref": "#/$defs/opaque_id",
-                "description": "Allocator scope identity, e.g. 'swiotlb' for the default SWIOTLB pool. Optional; absent on older samples."
-              },
               "unit_bytes": {
                 "$ref": "#/$defs/u64",
-                "description": "Verified slot size in bytes used for the slot-to-byte conversion. Must be positive when present."
+                "description": "Verified slot size in bytes used for the slot-to-byte conversion. Must be positive when present.",
+                "not": {
+                  "const": "0"
+                }
               },
               "refused_requests": {
                 "$ref": "#/$defs/u64",
@@ -821,8 +788,6 @@
             "type": "object",
             "required": [
               "counter_id",
-              "epoch",
-              "scope",
               "value",
               "unit"
             ],
@@ -834,26 +799,6 @@
                 "maxLength": 128,
                 "description": "Stable counter identity, e.g. 'swiotlb.bounce_attempts'."
               },
-              "epoch": {
-                "$ref": "#/$defs/u64",
-                "description": "Reset epoch. A delta requires two compatible readings within one epoch."
-              },
-              "scope": {
-                "type": "object",
-                "additionalProperties": false,
-                "properties": {
-                  "device_id": {
-                    "anyOf": [
-                      {
-                        "$ref": "#/$defs/opaque_id"
-                      },
-                      {
-                        "type": "null"
-                      }
-                    ]
-                  }
-                }
-              },
               "value": {
                 "$ref": "#/$defs/u64"
               },
@@ -863,7 +808,7 @@
                 "maxLength": 32
               }
             },
-            "description": "A cumulative independent counter reading. A delta and detailed events are alternative measurements, never added together."
+            "description": "One reading of a counter of all devices. Its growth and the events are two measurements of one thing: never add them."
           }
         }
       }
@@ -893,7 +838,6 @@
               "native_result",
               "caller_class",
               "peer_class",
-              "clock_domain",
               "observed_interval",
               "semantics",
               "quality"
@@ -920,39 +864,17 @@
               "operation_id": {
                 "$ref": "#/$defs/opaque_id"
               },
-              "parent_operation_id": {
-                "anyOf": [
-                  {
-                    "$ref": "#/$defs/opaque_id"
-                  },
-                  {
-                    "type": "null"
-                  }
-                ]
-              },
-              "parent_operation_id_reason": {
-                "$ref": "#/$defs/opaque_id"
-              },
               "kind": {
                 "$ref": "#/$defs/opaque_id",
-                "description": "Deferred kind label; unknown kinds refuse once the vocabulary freezes."
+                "description": "What was seen."
               },
               "direction": {
                 "$ref": "#/$defs/opaque_id",
-                "description": "Deferred direction label; CPU-copy direction stays a separate dimension."
+                "description": "Direction of the request, not of a CPU copy."
               },
               "object_token": {
-                "anyOf": [
-                  {
-                    "$ref": "#/$defs/opaque_id"
-                  },
-                  {
-                    "type": "null"
-                  }
-                ]
-              },
-              "object_token_reason": {
-                "$ref": "#/$defs/opaque_id"
+                "$ref": "#/$defs/opaque_id",
+                "description": "Name of the object within the recording; absent when it is not known."
               },
               "generation": {
                 "$ref": "#/$defs/u64"
@@ -969,7 +891,7 @@
                     "type": "null"
                   }
                 ],
-                "description": "Always present; null with reason when unknown."
+                "description": "Null with a reason when it is unknown."
               },
               "length_bytes_reason": {
                 "$ref": "#/$defs/opaque_id"
@@ -985,31 +907,16 @@
                     "type": "null"
                   }
                 ],
-                "description": "Always present; null with reason when unobservable."
-              },
-              "native_result_reason": {
-                "$ref": "#/$defs/opaque_id"
+                "description": "Result of the call; null when it was not seen."
               },
               "caller_class": {
                 "$ref": "#/$defs/opaque_id",
-                "description": "Deferred caller class; never a raw address."
+                "description": "Kind of the caller, never an address."
               },
               "peer_class": {
                 "enum": [
                   "none-observed",
-                  "host-device",
-                  "device-or-subsystem",
-                  "device",
-                  "host-hypervisor",
-                  "host-tdx-module",
-                  "host-or-paravisor"
-                ]
-              },
-              "clock_domain": {
-                "enum": [
-                  "guest_monotonic_active",
-                  "guest_boottime_elapsed",
-                  "external_trusted_interval"
+                  "device"
                 ]
               },
               "observed_interval": {
@@ -1049,120 +956,6 @@
               {
                 "if": {
                   "required": [
-                    "parent_operation_id"
-                  ],
-                  "properties": {
-                    "parent_operation_id": {
-                      "type": "null"
-                    }
-                  }
-                },
-                "then": {
-                  "required": [
-                    "parent_operation_id_reason"
-                  ]
-                }
-              },
-              {
-                "if": {
-                  "required": [
-                    "parent_operation_id_reason"
-                  ],
-                  "properties": {
-                    "parent_operation_id_reason": {
-                      "type": "string"
-                    }
-                  }
-                },
-                "then": {
-                  "required": [
-                    "parent_operation_id"
-                  ],
-                  "properties": {
-                    "parent_operation_id": {
-                      "type": "null"
-                    }
-                  }
-                }
-              },
-              {
-                "if": {
-                  "required": [
-                    "object_token"
-                  ],
-                  "properties": {
-                    "object_token": {
-                      "type": "null"
-                    }
-                  }
-                },
-                "then": {
-                  "required": [
-                    "object_token_reason"
-                  ]
-                }
-              },
-              {
-                "if": {
-                  "required": [
-                    "object_token_reason"
-                  ],
-                  "properties": {
-                    "object_token_reason": {
-                      "type": "string"
-                    }
-                  }
-                },
-                "then": {
-                  "required": [
-                    "object_token"
-                  ],
-                  "properties": {
-                    "object_token": {
-                      "type": "null"
-                    }
-                  }
-                }
-              },
-              {
-                "if": {
-                  "required": [
-                    "native_result"
-                  ],
-                  "properties": {
-                    "native_result": {
-                      "type": "null"
-                    }
-                  }
-                },
-                "then": {
-                  "required": [
-                    "native_result_reason"
-                  ]
-                }
-              },
-              {
-                "if": {
-                  "required": [
-                    "native_result_reason"
-                  ],
-                  "properties": {
-                    "native_result_reason": {
-                      "type": "string"
-                    }
-                  }
-                },
-                "then": {
-                  "properties": {
-                    "native_result": {
-                      "type": "null"
-                    }
-                  }
-                }
-              },
-              {
-                "if": {
-                  "required": [
                     "length_bytes_reason"
                   ]
                 },
@@ -1182,6 +975,14 @@
                 }
               }
             ]
+          },
+          "source": {
+            "properties": {
+              "hook": {
+                "pattern": "^[a-z][a-z0-9_-]*:(?![0-9A-Fa-f]{8,}$)[A-Za-z_][A-Za-z0-9_.]{0,127}$",
+                "description": "The scan, e.g. dma:paths, or the kind of hook and its function, e.g. fexit:dma_map_page_attrs."
+              }
+            }
           }
         }
       }
@@ -1191,12 +992,10 @@
     "u64": {
       "type": "string",
       "pattern": "^(0|[1-9][0-9]{0,19})$",
-      "description": "Canonical unsigned 64-bit decimal string. The application must also check range 0..18446744073709551615."
+      "description": "Unsigned 64-bit decimal string: no sign, leading zeros, fraction or exponent. The reader also checks the range 0..18446744073709551615."
     },
     "opaque_id": {
       "type": "string",
-      "minLength": 1,
-      "maxLength": 128,
       "pattern": "^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$",
       "not": {
         "pattern": "\n"

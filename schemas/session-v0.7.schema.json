@@ -1,27 +1,28 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "session-v0.3.2.schema.json",
-  "title": "MemVeil capture session with exposure records",
-  "description": "Capture session with required committed-byte SHA-256 integrity plus the recorded exposure record section. The integrity kinds table carries the ten legacy event kinds plus the exposure_fact extension key; a pure legacy stream keeps the ten-key table. Legacy schemas remain immutable.",
+  "$id": "https://raw.githubusercontent.com/mingulov/memveil/v0.7.0/schemas/session-v0.7.schema.json",
+  "title": "MemVeil recording: session.json",
+  "description": "What was recorded, from which sources, how well, and the seals over both files. A section that does not apply is absent. Unknown fields are refused.",
   "type": "object",
   "required": [
     "schema_version",
     "session_id",
     "synthetic",
     "product",
+    "recorded_at",
+    "sources",
     "environment",
     "capture",
     "device_catalog",
-    "baseline",
     "capabilities",
     "quality",
-    "stop",
-    "exposure"
+    "stop"
   ],
   "additionalProperties": false,
   "properties": {
     "schema_version": {
-      "const": "0.3.2"
+      "const": "0.7",
+      "description": "The version of the format, not of the program."
     },
     "session_id": {
       "$ref": "#/$defs/opaque_id"
@@ -48,15 +49,66 @@
         "version": {
           "type": "string",
           "minLength": 1,
-          "maxLength": 64
-        },
-        "build": {
-          "type": [
-            "string",
-            "null"
-          ],
-          "maxLength": 128
+          "maxLength": 64,
+          "description": "The version that recorded."
         }
+      }
+    },
+    "recorded_at": {
+      "type": "string",
+      "pattern": "^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]Z$",
+      "description": "Time of day at the start: UTC, whole seconds."
+    },
+    "sources": {
+      "type": "array",
+      "maxItems": 8,
+      "description": "Every source that was asked for or that ran, each once, in the order of this list of names.",
+      "items": {
+        "type": "object",
+        "required": [
+          "name",
+          "requested",
+          "ran"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "enum": [
+              "attempt-trace",
+              "mapping-lifecycle",
+              "copy-actual",
+              "object-lifetimes",
+              "dma-paths",
+              "census",
+              "mapping-inventory",
+              "exposure-context"
+            ]
+          },
+          "requested": {
+            "type": "boolean",
+            "description": "The user asked for it."
+          },
+          "ran": {
+            "type": "boolean",
+            "description": "It took part. How well is in its coverage and quality."
+          }
+        },
+        "anyOf": [
+          {
+            "properties": {
+              "requested": {
+                "const": true
+              }
+            }
+          },
+          {
+            "properties": {
+              "ran": {
+                "const": true
+              }
+            }
+          }
+        ]
       }
     },
     "environment": {
@@ -86,18 +138,6 @@
             "conflicting"
           ]
         },
-        "asserted_mode": {
-          "enum": [
-            "none",
-            "sev",
-            "sev_es",
-            "sev_snp",
-            "tdx",
-            "unknown",
-            null
-          ],
-          "description": "User-supplied hint only; never verification."
-        },
         "evidence": {
           "type": "array",
           "maxItems": 64,
@@ -110,21 +150,15 @@
     "capture": {
       "type": "object",
       "required": [
-        "mode",
         "window",
         "filters",
         "finalized",
+        "end_reason",
         "integrity",
         "commitment"
       ],
       "additionalProperties": false,
       "properties": {
-        "mode": {
-          "enum": [
-            "live",
-            "synthetic"
-          ]
-        },
         "window": {
           "type": "object",
           "required": [
@@ -157,6 +191,28 @@
               "minLength": 1,
               "maxLength": 256,
               "description": "Literal exact device selector, or null for no filter."
+            },
+            "matched": {
+              "type": "boolean",
+              "description": "Whether the asked device was found. Without a device: the name that was asked for is not kept."
+            }
+          },
+          "if": {
+            "required": [
+              "device",
+              "matched"
+            ],
+            "properties": {
+              "matched": {
+                "const": false
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "device": {
+                "type": "null"
+              }
             }
           }
         },
@@ -164,21 +220,23 @@
           "type": "boolean",
           "description": "True once session/window/health finalization ran. A finalized capture may still hold incomplete evidence."
         },
+        "requested_duration_ns": {
+          "$ref": "#/$defs/u64",
+          "description": "The duration that was asked for. Absent when none was."
+        },
         "end_reason": {
           "enum": [
-            "checkpoint",
+            "in_progress",
             "duration",
             "size_limit",
             "signal",
-            "error",
-            "unknown",
-            null
-          ]
+            "error"
+          ],
+          "description": "Why the recording ended; in_progress in a checkpoint of one that goes on."
         },
         "integrity": {
           "type": "object",
           "required": [
-            "algorithm",
             "events_bytes",
             "line_count",
             "first_seq",
@@ -188,9 +246,6 @@
           ],
           "additionalProperties": false,
           "properties": {
-            "algorithm": {
-              "const": "sha256"
-            },
             "events_bytes": {
               "$ref": "#/$defs/u64"
             },
@@ -229,10 +284,10 @@
                 "unmap",
                 "copy",
                 "sync_request",
-                "transition_result",
                 "pool_sample",
                 "gap",
-                "counter_snapshot"
+                "counter_snapshot",
+                "exposure_fact"
               ],
               "additionalProperties": false,
               "properties": {
@@ -251,9 +306,6 @@
                 "sync_request": {
                   "$ref": "#/$defs/u64"
                 },
-                "transition_result": {
-                  "$ref": "#/$defs/u64"
-                },
                 "pool_sample": {
                   "$ref": "#/$defs/u64"
                 },
@@ -268,28 +320,34 @@
                 }
               }
             }
+          },
+          "description": "The seal of events.ndjson: its bytes, lines, SHA-256 and the lines of each kind, zeros included.",
+          "if": {
+            "properties": {
+              "first_seq": {
+                "type": "null"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "last_seq": {
+                "type": "null"
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "last_seq": {
+                "$ref": "#/$defs/u64"
+              }
+            }
           }
         },
         "commitment": {
-          "type": "object",
-          "required": [
-            "version",
-            "algorithm",
-            "sealed_sha256"
-          ],
-          "additionalProperties": false,
-          "properties": {
-            "version": {
-              "const": "3"
-            },
-            "algorithm": {
-              "const": "sha256"
-            },
-            "sealed_sha256": {
-              "type": "string",
-              "pattern": "^[0-9a-f]{64}$"
-            }
-          }
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$",
+          "description": "The seal of this file: SHA-256 of the session as the recorder writes it, without this field."
         },
         "checkpoint_generation": {
           "$ref": "#/$defs/u64",
@@ -304,39 +362,26 @@
             ]
           },
           "then": {
-            "required": [
-              "end_reason"
-            ],
             "properties": {
               "finalized": {
                 "const": false
               },
               "end_reason": {
-                "const": "checkpoint"
+                "const": "in_progress"
               },
               "checkpoint_generation": {
-                "allOf": [
-                  {
-                    "$ref": "#/$defs/u64"
-                  },
-                  {
-                    "not": {
-                      "const": "0"
-                    }
-                  }
-                ]
+                "not": {
+                  "const": "0"
+                }
               }
             }
           }
         },
         {
           "if": {
-            "required": [
-              "end_reason"
-            ],
             "properties": {
               "end_reason": {
-                "const": "checkpoint"
+                "const": "in_progress"
               }
             }
           },
@@ -351,19 +396,6 @@
     "device_catalog": {
       "$ref": "#/$defs/device_catalog"
     },
-    "baseline": {
-      "type": "object",
-      "required": [
-        "complete"
-      ],
-      "additionalProperties": false,
-      "properties": {
-        "complete": {
-          "type": "boolean",
-          "description": "Whether pre-existing state needed for totals was captured. False keeps stateful totals unavailable."
-        }
-      }
-    },
     "capabilities": {
       "type": "object",
       "required": [
@@ -371,7 +403,6 @@
         "mapping_lifecycle",
         "copy_bytes",
         "sync_requests",
-        "conversion_results",
         "pool_stats"
       ],
       "additionalProperties": false,
@@ -388,9 +419,6 @@
         "sync_requests": {
           "$ref": "#/$defs/capability"
         },
-        "conversion_results": {
-          "$ref": "#/$defs/capability"
-        },
         "pool_stats": {
           "$ref": "#/$defs/capability"
         }
@@ -402,7 +430,6 @@
         "detail",
         "aggregate",
         "correlation",
-        "baseline",
         "terminal"
       ],
       "additionalProperties": false,
@@ -416,9 +443,6 @@
         "correlation": {
           "$ref": "#/$defs/correlation_channel"
         },
-        "baseline": {
-          "$ref": "#/$defs/channel"
-        },
         "terminal": {
           "$ref": "#/$defs/channel"
         }
@@ -430,6 +454,76 @@
     },
     "verdict": {
       "$ref": "#/$defs/verdict"
+    },
+    "workload_boundary": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "readiness_ns",
+        "active_end_ns",
+        "requested_follow_up_ns",
+        "rejected",
+        "receipt"
+      ],
+      "properties": {
+        "readiness_ns": {
+          "$ref": "#/$defs/u64"
+        },
+        "active_end_ns": {
+          "$ref": "#/$defs/u64"
+        },
+        "requested_follow_up_ns": {
+          "$ref": "#/$defs/u64"
+        },
+        "rejected": {
+          "type": "boolean"
+        },
+        "receipt": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "completion_earliest_ns",
+                "completion_latest_ns",
+                "received_ns"
+              ],
+              "properties": {
+                "completion_earliest_ns": {
+                  "$ref": "#/$defs/u64"
+                },
+                "completion_latest_ns": {
+                  "$ref": "#/$defs/u64"
+                },
+                "received_ns": {
+                  "$ref": "#/$defs/u64"
+                }
+              }
+            }
+          ]
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "rejected": {
+                "const": true
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "receipt": {
+                "type": "null"
+              }
+            }
+          }
+        }
+      ]
     },
     "exposure": {
       "type": "object",
@@ -472,18 +566,65 @@
       }
     }
   },
+  "allOf": [
+    {
+      "if": {
+        "required": [
+          "workload_boundary"
+        ]
+      },
+      "then": {
+        "properties": {
+          "capture": {
+            "properties": {
+              "finalized": {
+                "const": true
+              }
+            }
+          }
+        }
+      },
+      "description": "Only a finished recording has a workload boundary."
+    },
+    {
+      "if": {
+        "properties": {
+          "capture": {
+            "properties": {
+              "integrity": {
+                "properties": {
+                  "kinds": {
+                    "properties": {
+                      "exposure_fact": {
+                        "not": {
+                          "const": "0"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "exposure"
+        ]
+      },
+      "description": "Exposure facts need their coverage."
+    }
+  ],
   "$defs": {
     "u64": {
       "type": "string",
       "pattern": "^(0|[1-9][0-9]{0,19})$",
-      "description": "Canonical unsigned 64-bit decimal string: no sign, leading zeros, fraction, or exponent. The application must also check range 0..18446744073709551615."
+      "description": "Unsigned 64-bit decimal string: no sign, leading zeros, fraction or exponent. The reader also checks the range 0..18446744073709551615."
     },
     "opaque_id": {
       "type": "string",
-      "minLength": 1,
-      "maxLength": 128,
       "pattern": "^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$",
-      "description": "Session-local opaque identifier. Carries no address identity across namespaces.",
       "not": {
         "pattern": "\n"
       }
@@ -527,8 +668,7 @@
             "type": "object",
             "required": [
               "device_id",
-              "name",
-              "identity_status"
+              "name"
             ],
             "additionalProperties": false,
             "properties": {
@@ -539,21 +679,6 @@
                 "type": "string",
                 "maxLength": 256,
                 "description": "Bounded observed label; metadata, not a unique hardware serial number."
-              },
-              "driver": {
-                "type": [
-                  "string",
-                  "null"
-                ],
-                "minLength": 1,
-                "maxLength": 128
-              },
-              "identity_status": {
-                "enum": [
-                  "resolved",
-                  "unresolved",
-                  "exhausted"
-                ]
               }
             }
           }
@@ -572,10 +697,8 @@
       "properties": {
         "status": {
           "enum": [
-            "verified",
             "partial",
-            "unavailable",
-            "disabled"
+            "unavailable"
           ]
         },
         "reason": {
@@ -726,6 +849,7 @@
         "admission_closed",
         "quiescence_observed",
         "drained_records",
+        "drain_completed",
         "busy_at_drain",
         "counters_valid",
         "open_mappings",
@@ -795,7 +919,7 @@
         },
         "drain_completed": {
           "type": "boolean",
-          "description": "True when the close-out drain ran. Optional; absent on pre-0.1.3 documents."
+          "description": "True when the last read of the buffers ended."
         },
         "busy_at_drain": {
           "type": "boolean"
@@ -939,8 +1063,7 @@
             "guest-kernel-allocator",
             "guest-driver-virtio",
             "guest-driver-dma",
-            "guest-configuration",
-            "capture-evidence"
+            "guest-configuration"
           ]
         },
         "platform_cell": {
@@ -952,11 +1075,11 @@
             "tdx-standalone",
             "hyper-v",
             "unverified"
-          ]
+          ],
+          "description": "The type of the guest. unverified: it could not be read; only for sources that do not depend on it."
         },
         "address_namespace": {
           "enum": [
-            "guest_virtual",
             "guest_physical",
             "session_token",
             "not_applicable"
@@ -964,7 +1087,6 @@
         },
         "phase": {
           "enum": [
-            "boot",
             "pre_attach",
             "observed"
           ]
@@ -973,9 +1095,7 @@
           "enum": [
             "available",
             "partial",
-            "unavailable",
-            "not_applicable",
-            "disabled"
+            "unavailable"
           ]
         },
         "reason": {
@@ -983,10 +1103,8 @@
           "enum": [
             "none",
             "channel-not-recorded",
-            "adapter-unimplemented",
             "no-safe-source",
             "access-denied",
-            "hook-absent",
             "quarantined"
           ]
         },
@@ -1009,7 +1127,120 @@
         "quality": {
           "$ref": "#/$defs/exposure_quality"
         }
-      }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "capability": {
+                "const": "census"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "source_id": {
+                "enum": [
+                  "sharing-census",
+                  "direct-map-census"
+                ]
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "capability": {
+                "const": "object-lifetimes"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "source_id": {
+                "enum": [
+                  "object-lineage"
+                ]
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "capability": {
+                "const": "dma-paths"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "source_id": {
+                "enum": [
+                  "dma-virtio-paths"
+                ]
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "capability": {
+                "const": "mapping-inventory"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "source_id": {
+                "enum": [
+                  "mapping-inventory-scan"
+                ]
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "capability": {
+                "const": "exposure-context"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "source_id": {
+                "enum": [
+                  "egress-controls"
+                ]
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "platform_cell": {
+                "const": "unverified"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "capability": {
+                "enum": [
+                  "census",
+                  "mapping-inventory",
+                  "exposure-context"
+                ]
+              }
+            }
+          }
+        }
+      ]
     },
     "exposure_object": {
       "type": "object",
@@ -1017,7 +1248,6 @@
         "object_token",
         "generation",
         "object_class",
-        "namespace",
         "origin_source",
         "lifecycle_status",
         "state",
@@ -1025,7 +1255,7 @@
         "uncertainty"
       ],
       "additionalProperties": false,
-      "description": "One qualified exposure object lifetime. Absent expected_boundary means no obligation applies; it is never null.",
+      "description": "One lifetime of a shared object.",
       "properties": {
         "object_token": {
           "$ref": "#/$defs/opaque_id"
@@ -1037,14 +1267,6 @@
           "enum": [
             "queue",
             "mapping"
-          ]
-        },
-        "namespace": {
-          "enum": [
-            "guest_virtual",
-            "guest_physical",
-            "session_token",
-            "not_applicable"
           ]
         },
         "origin_source": {
@@ -1068,7 +1290,7 @@
         },
         "state": {
           "$ref": "#/$defs/opaque_id",
-          "description": "Deferred object-state label; semantic admission freezes with the adapter."
+          "description": "What the recording saw last of the object."
         },
         "state_evidence": {
           "type": "array",
@@ -1077,40 +1299,14 @@
             "$ref": "#/$defs/opaque_id"
           }
         },
-        "expected_boundary": {
-          "type": "object",
-          "required": [
-            "boundary_type",
-            "reference"
-          ],
-          "additionalProperties": false,
-          "properties": {
-            "boundary_type": {
-              "enum": [
-                "revert_boundary"
-              ]
-            },
-            "reference": {
-              "$ref": "#/$defs/opaque_id"
-            }
-          }
-        },
         "uncertainty": {
           "type": "object",
           "required": [
-            "alias_unknown",
-            "reuse_unknown",
             "loss_unknown",
             "events_missed"
           ],
           "additionalProperties": false,
           "properties": {
-            "alias_unknown": {
-              "type": "boolean"
-            },
-            "reuse_unknown": {
-              "type": "boolean"
-            },
             "loss_unknown": {
               "type": "boolean"
             },
@@ -1134,11 +1330,10 @@
         "visited",
         "returned",
         "bounded",
-        "atomicity",
         "quality"
       ],
       "additionalProperties": false,
-      "description": "One bounded baseline inventory sample. Samples are interval-valued, never atomic graphs by totals alone.",
+      "description": "One bounded count. It has a start and an end; it is not a snapshot of one moment.",
       "properties": {
         "sample_id": {
           "$ref": "#/$defs/opaque_id"
@@ -1161,24 +1356,23 @@
         },
         "scope": {
           "$ref": "#/$defs/opaque_id",
-          "description": "Deferred scan scope; admission freezes with the adapter."
+          "description": "What was counted."
         },
         "counts": {
           "type": "object",
           "maxProperties": 4096,
           "propertyNames": {
-            "pattern": "^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$"
+            "$ref": "#/$defs/opaque_id"
           },
           "additionalProperties": {
             "$ref": "#/$defs/u64"
           },
-          "description": "Observed counts keyed by deferred counter name. Canonical order sorts by counter name."
+          "description": "Counts by name, sorted by name."
         },
         "units": {
           "enum": [
             "bytes",
-            "count",
-            "unknown"
+            "count"
           ]
         },
         "visited": {
@@ -1189,12 +1383,6 @@
         },
         "bounded": {
           "type": "boolean"
-        },
-        "atomicity": {
-          "enum": [
-            "interval",
-            "unknown"
-          ]
         },
         "quality": {
           "$ref": "#/$defs/exposure_quality"
@@ -1455,7 +1643,96 @@
           "pattern": "^(0|-?[1-9][0-9]{0,18})$",
           "description": "Pages the page tables gained in shared memory beyond the calls; negative when they lost more; null when unknown."
         }
-      }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "complete": {
+                "const": true
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "reason": {
+                "const": "complete"
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "reason": {
+                "not": {
+                  "const": "complete"
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "crosscheck": {
+                "const": "agrees"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "crosscheck_reason": {
+                "const": "compared"
+              },
+              "crosscheck_pages": {
+                "const": "0"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "crosscheck": {
+                "const": "differs"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "crosscheck_reason": {
+                "const": "compared"
+              },
+              "crosscheck_pages": {
+                "type": "string",
+                "not": {
+                  "const": "0"
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "crosscheck": {
+                "const": "unknown"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "crosscheck_reason": {
+                "not": {
+                  "const": "compared"
+                }
+              },
+              "crosscheck_pages": {
+                "type": "null"
+              }
+            }
+          }
+        }
+      ]
     },
     "shared_range": {
       "type": "object",
@@ -1476,7 +1753,10 @@
         },
         "pages": {
           "$ref": "#/$defs/u64",
-          "description": "Pages this call newly shared."
+          "description": "Pages this call newly shared.",
+          "not": {
+            "const": "0"
+          }
         },
         "returned_pages": {
           "$ref": "#/$defs/u64"
@@ -1535,7 +1815,32 @@
             }
           ]
         }
-      }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "returned_pages": {
+                "const": "0"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "last_return": {
+                "type": "null"
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "last_return": {
+                "type": "object"
+              }
+            }
+          }
+        }
+      ]
     },
     "sharer": {
       "type": "object",
@@ -1587,7 +1892,43 @@
             "module-function-not-known"
           ]
         }
-      }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "reason": {
+                "const": "named"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "function": {
+                "not": {
+                  "const": "unknown"
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "module": {
+                "type": "null"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "module_loaded_at_end": {
+                "type": "null"
+              }
+            }
+          }
+        }
+      ]
     }
   }
 }

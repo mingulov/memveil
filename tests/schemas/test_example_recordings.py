@@ -22,7 +22,7 @@ def test_the_recorded_examples_are_found():
 
 @pytest.mark.parametrize("name", RECORDINGS)
 def test_example_recording_is_valid(name):
-    session, counts = recording.read_capture(ROOT / name, old=True)
+    session, counts = recording.read_capture(ROOT / name)
     done = subprocess.run([PROGRAM, "report", "--format", "json", ROOT / name],
                           capture_output=True, timeout=120)
     assert done.returncode == 0, done.stderr
