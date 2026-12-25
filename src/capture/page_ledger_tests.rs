@@ -540,12 +540,10 @@ fn failed_calls_do_not_count() {
     let out = swept(&calls, 0);
     assert!(out.complete);
     assert_eq!(verdict(&out), ("unknown", "failed-call", None));
-    // Nor for a share after them; one before them is in both.
-    for (at, want) in [
-        (110, ("agrees", "compared", Some(0))),
-        (5200, ("unknown", "failed-call", None)),
-    ] {
-        assert_eq!(verdict(&swept(&[failed(share(8, 4, at))], 0)), want);
+    // Nor for a share outside them.
+    for at in [110, 5200] {
+        let out = swept(&[failed(share(8, 4, at))], 0);
+        assert_eq!(verdict(&out), ("unknown", "failed-call", None));
     }
     // The sweeps cannot vouch for a return outside them.
     for (opened, back, gained) in [(110, 150, 0), (400, 5200, 4)] {

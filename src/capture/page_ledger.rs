@@ -577,9 +577,8 @@ impl Comparison {
             self.after += change;
         }
         if call.exit < sweeps.opening.0 || call.entry > sweeps.closing.1 {
-            // Before or after both sweeps: they do not show what it did. A
-            // share before both is in both.
-            if !call.ok && (!call.share || call.entry > sweeps.closing.1) {
+            // Before or after both sweeps: they do not show what it did.
+            if !call.ok {
                 self.sweeps = Err("failed-call");
             }
             return;
