@@ -24,6 +24,7 @@ Disks:
 - Limits are in `src/cli/limits.rs` and judge the recording, not the screen.
   `analysis::bounds` has what is certain and what is possible. JSON: `checks`.
 - `--fail-if-stray` and `--fail-if-over`: `shared_total::stray` has the kinds.
+- `tools/vm-numbers` checks the numbers of two test drivers and the exit code of each limit.
 
 Reports:
 

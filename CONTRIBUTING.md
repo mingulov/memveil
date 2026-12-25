@@ -93,6 +93,11 @@ module's own count (`pretend=1` in
 covers shares in 4 KiB and in 2 MiB entries, the
 bounce pool, two callers, a second share of the same
 pages, `--since` and the sizes on the text screen.
+Two copies of that module are two drivers: one that
+changes its buffers and is healthy, one that forgets
+some, and one whose leak the other driver hides in the
+total. What `shared` says of each, and the exit code of
+each limit (`--fail-if-...`), must be right.
 Of `shared` it does not cover:
 
 - the mark that a real processor and hypervisor set
@@ -102,8 +107,9 @@ Of `shared` it does not cover:
 - a failed share or return, and lost calls
 - the lines about calls on the text screen
 - the marks of the kernel image, and its bounds
-- the times: how late a page came back, how long one is
-  open at least, how long was watched
+- the times: how long a page is open at least, how long
+  was watched, and how late one came back, except that
+  one return is checked to a quarter of a second
 - the bytes of the pool in use
 - the return of a 2 MiB block
 - `--since` for anything but a total that grew

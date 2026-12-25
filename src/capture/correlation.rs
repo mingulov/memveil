@@ -2346,4 +2346,49 @@ mod tests {
         assert!(full.aggregate.reason.contains("copy_attribution"));
         assert!(full.aggregate.reason.contains("sync_attribution"));
     }
+
+    #[test]
+    fn the_relations_roll_up_to_the_worst_one_and_its_cause() {
+        let complete = Channel {
+            status: "complete_for_scope".to_string(),
+            has_loss_count: true,
+            loss_count: 0,
+            scope: String::new(),
+            reason: String::new(),
+            evidence_refs: Vec::new(),
+        };
+        let partial = Channel {
+            status: "partial".to_string(),
+            ..complete.clone()
+        };
+        assert_eq!(
+            rollup_correlation_status(&complete, &complete, &complete),
+            "complete_for_scope"
+        );
+        assert_eq!(
+            rollup_correlation_status(&partial, &complete, &complete),
+            "partial"
+        );
+        assert_eq!(
+            rollup_correlation_reason(&complete, &complete, &complete, &[], &[], &[]),
+            "all lifecycle events paired"
+        );
+        assert_eq!(
+            bound_cause_reason(
+                &[String::from("CODE_X first example")],
+                &[String::from("CODE_X")]
+            ),
+            "CODE_X first example"
+        );
+        let rolled = rollup_correlation(
+            &partial,
+            &complete,
+            &complete,
+            &[String::from("CODE_X first example")],
+            &[],
+            &[],
+        );
+        assert_eq!(rolled.status, "partial");
+        assert!(rolled.reason.contains("mapping_release partial"));
+    }
 }

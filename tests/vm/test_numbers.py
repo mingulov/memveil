@@ -167,11 +167,12 @@ def _fact(name, /, **values):
 
 def _doc(facts):
     """The JSON of the screen: facts by id, and those that repeat as lists."""
-    doc = {name: [] for name in ("called_from", "change", "other_kind")}
+    lists = ("called_from", "change", "other_kind", "by_driver")
+    doc = {name: [] for name in lists}
     for fact in facts:
         fact = dict(fact)
         name = fact.pop("id")
-        if name in ("called_from", "change", "other_kind"):
+        if name in lists:
             doc[name].append(fact)
         else:
             doc[name] = fact
@@ -193,6 +194,113 @@ def _kinds(**change):
         {"id": "other_kind", "status": "known", "reason": "marked-by-the-kernel",
          "values": {"kind": kind, "pages": str(n)}}
         for kind, n in pages.items() if n is not None])
+
+
+def _limit(files, name, number, option, value, code, pages):
+    """The answer about one limit; pages is None when it is not judged."""
+    size, _, driver = value.partition(":")
+    found = None if pages is None else str(pages * 4096)
+    files["%s-limit-%d.json.exit" % (name, number)] = "%d\n" % code
+    files["%s-limit-%d.json" % (name, number)] = json.dumps({"checks": [{
+        "option": option, "name": driver or None,
+        "allowed_bytes": "32768" if size == "32K" else size,
+        "found_bytes": found, "possible_bytes": found,
+        "verdict": {0: "ok", 4: "not-judged", 5: "over"}[code],
+        "why": "it did nothing" if pages is None else None}]})
+
+
+def _kinds_limits(stray=1031):
+    """2116 pages are shared in all, and 1031 of them by mistake."""
+    files = {}
+    for number, (option, pages, less, code) in enumerate((
+            ("--fail-if-stray", stray, 1, 5), ("--fail-if-stray", stray, 0, 0),
+            ("--fail-if-over", 2116, 1, 5), ("--fail-if-over", 2116, 0, 0))):
+        _limit(files, "kinds", number, option, str(pages * 4096 - less), code,
+               pages)
+    return files
+
+
+# Pages without the mark at the start, 8 of each driver among them.
+DRIVER_BASE = 2074
+# For each case: the change of the total, what the drivers did (shared, given
+# back, of that from before, change), and the limits with exit code and pages.
+DRIVER_TABLE = {
+    "healthy": (0, {"a": (12, 12, 8, 0)}, [
+        ("grown", "0", "", 0, 0), ("grown", "0", "a", 0, 0),
+        ("grown", "0", "b", 4, None), ("kept", "0", "a", 5, 8),
+        ("kept", "0", "", 5, 8)]),
+    "leak": (8, {"a": (12, 4, 0, 8)}, [
+        ("grown", "0", "", 5, 8), ("grown", "0", "a", 5, 8),
+        ("grown", "0", "b", 4, None), ("kept", "0", "a", 5, 8),
+        ("grown", "32K", "a", 0, 8)]),
+    "masked": (0, {"a": (12, 4, 0, 8), "b": (0, 8, 8, -8)}, [
+        ("grown", "0", "", 0, 0), ("grown", "0", "a", 5, 8),
+        ("grown", "0", "b", 0, -8), ("kept", "0", "a", 5, 8)]),
+    "nothing": (0, {}, [
+        ("grown", "0", "", 0, 0), ("grown", "0", "a", 4, None),
+        ("grown", "0", "b", 4, None), ("kept", "0", "a", 4, None),
+        ("kept", "0", "none", 4, None), ("kept", "0", "", 0, 0)]),
+    "late": (-8, {"a": (0, 8, 8, -8)}, [
+        ("grown", "0", "", 0, -8), ("grown", "0", "a", 0, -8),
+        ("grown", "0", "b", 4, None), ("kept", "0", "a", 0, 0)]),
+}
+DRIVER_CALLS = {
+    "a": [("share", 0, 8, 50), ("share", 1, 4, 110), ("return", 0, 8, 120),
+          ("share", 2, 8, 130), ("return", 1, 4, 140),
+          ("share", 1, 4, 210), ("share", 3, 8, 220), ("return", 1, 4, 230),
+          ("share", 1, 4, 310), ("share", 4, 8, 320), ("return", 1, 4, 330),
+          ("return", 2, 8, 510)],
+    "b": [("share", 0, 8, 60), ("return", 0, 8, 340)],
+}
+
+
+def _driver_facts(name):
+    total, did, _ = DRIVER_TABLE[name]
+    before = DRIVER_BASE + 5 + sum(
+        row[0] for row in list(DRIVER_TABLE.values())[
+            :list(DRIVER_TABLE).index(name)])
+    late = {"old_pages_at_most": 0}
+    if name == "late":
+        late = {"old_pages_at_least": 8, "old_pages_at_most": 8,
+                "old_longest_delay_at_least_ns": 498000000,
+                "old_longest_delay_at_most_ns": 509000000}
+    return [
+        _fact("shared_at_end", shared_pages=before + total),
+        _fact("shared_at_start", shared_pages=before, change_pages=total),
+        _fact("page_table_check", pages_more_shared_than_the_calls_say=0),
+        _fact("command", exit_status=0), _fact("given_back_late", **late),
+        *[_fact("by_driver", module="memveil_driver_" + driver,
+                shared_pages=shared, given_back_pages=back,
+                given_back_old_pages=old, change_pages=change, exact=True)
+          for driver, (shared, back, old, change) in did.items()]]
+
+
+def _drivers():
+    """The files of the two drivers when every number is right."""
+    walk = ("walk start_ns=%d end_ns=%d mapped=1000 shared=%d "
+            "ram_mapped=990 ram_shared=9\n")
+    # The first three walks are those of the module's own part.
+    text = "".join(walk % (n, n, 9) for n in (1, 2, 3)) + "image pages=5 shared=5\n"
+    shared = DRIVER_BASE
+    text += walk % (100, 101, shared)
+    files = {}
+    names = {"": "", "a": ":memveil_driver_a", "b": ":memveil_driver_b",
+             "none": ":no_such_module"}
+    for at, (name, (total, _, limits)) in enumerate(DRIVER_TABLE.items(), 2):
+        shared += total
+        text += walk % (at * 100, at * 100 + 1, shared)
+        files["drivers-%s.json" % name] = _doc(_driver_facts(name))
+        files["drivers-%s.json.exit" % name] = "0\n"
+        for number, (option, size, driver, code, pages) in enumerate(limits):
+            _limit(files, "drivers-" + name, number, "--fail-if-" + option,
+                   size + names[driver], code, pages)
+    files["drivers-memveil_shared_witness.txt"] = text
+    for driver, calls in DRIVER_CALLS.items():
+        files["drivers-memveil_driver_%s.txt" % driver] = "".join(
+            "%s id=%d %spages=%d rc=0 start_ns=%d end_ns=%d\n" % (
+                kind, ident, "offset=0 " if kind == "return" else "", pages,
+                at, at + 1) for kind, ident, pages, at in calls)
+    return files
 
 
 def _tdx(failed=0, **total):
@@ -537,6 +645,7 @@ def run(tmp_path):
         "kinds.json.exit": "0\n",
         "kinds-ledger.txt": KINDS_LEDGER,
         "kinds-session.json": "{}",
+        **_kinds_limits(), **_drivers(),
         "tdx-ledger.txt": TDX_LEDGER,
         "tdx-kcore.txt": "mapped=1002 shared=1544 kernel=1544\n",
         "tdx.json": _tdx(),
@@ -1198,6 +1307,124 @@ def test_a_wrong_refusal_fails(run, reason, file, text):
     assert _one(run).channel == "refused, " + reason
 
 
+def _write(run, files):
+    for name, text in files.items():
+        (run / name).write_text(text)
+
+
+def _answers():
+    """Each answer about a limit, and what its failure must name."""
+    out = [("kinds-limit-%d.json" % n, "shared, kinds, --fail-if-" + limit)
+           for n, limit in enumerate(("stray 4222975", "stray 4222976",
+                                      "over 8667135", "over 8667136"))]
+    for case, (_, _, limits) in DRIVER_TABLE.items():
+        out += [("drivers-%s-limit-%d.json" % (case, n),
+                 "shared, drivers-%s, --fail-if-%s %s" % (case, option, size))
+                for n, (option, size, *_) in enumerate(limits)]
+    return out
+
+
+@pytest.mark.parametrize("file,channel", _answers())
+def test_each_answer_of_a_limit_is_compared(run, file, channel):
+    good, code = (run / file).read_text(), (run / (file + ".exit")).read_text()
+    for wrong in {"0", "4", "5", "2"} - {code.strip()}:
+        (run / (file + ".exit")).write_text(wrong + "\n")
+        assert _one(run).channel.startswith(channel)
+    (run / (file + ".exit")).write_text(code)
+    for key, value in (("option", "--fail-if-other"), ("name", "other"),
+                       ("allowed_bytes", "7"), ("found_bytes", "7"),
+                       ("possible_bytes", "7"), ("verdict", "other")):
+        doc = json.loads(good)
+        doc["checks"][0][key] = value
+        (run / file).write_text(json.dumps(doc))
+        assert _one(run).channel.startswith(channel)
+    doc = json.loads(good)
+    doc["checks"][0]["why"] = None if doc["checks"][0]["why"] else "a doubt"
+    (run / file).write_text(json.dumps(doc))
+    assert _one(run).channel.startswith(channel)
+    for checks in ([], json.loads(good)["checks"] * 2):
+        (run / file).write_text(json.dumps({"checks": checks}))
+        assert _one(run).channel.startswith(channel)
+    (run / file).unlink()
+    assert _one(run).expected == "file " + file
+
+
+@pytest.mark.parametrize("name", DRIVER_TABLE)
+def test_each_number_of_the_drivers_is_compared(run, name):
+    file = run / ("drivers-%s.json" % name)
+    for at, fact in enumerate(_driver_facts(name)):
+        if fact["id"] == "given_back_late" and name != "late":
+            continue
+        for key in fact["values"]:
+            facts = _driver_facts(name)
+            facts[at]["values"][key] = False if key == "exact" else "71"
+            file.write_text(_doc(facts))
+            assert _one(run).channel.startswith("shared, drivers-" + name)
+        facts = _driver_facts(name)
+        del facts[at]
+        file.write_text(_doc(facts))
+        assert nc.check(run)
+        facts = _driver_facts(name)
+        facts[at].update(status="unknown", reason="why")
+        if fact["id"] != "by_driver":
+            file.write_text(_doc(facts))
+            assert nc.check(run)
+    file.write_text(_doc(_driver_facts(name) + [_fact(
+        "by_driver", module="other", shared_pages=1, given_back_pages=0,
+        given_back_old_pages=0, change_pages=1, exact=True)]))
+    assert _one(run).channel == "shared, drivers-%s, by driver" % name
+    file.with_name(file.name + ".exit").write_text("1\n")
+    assert _one(run).expected == "exit 0 of drivers-%s.json" % name
+
+
+@pytest.mark.parametrize("key,value", [
+    ("old_longest_delay_at_least_ns", 399999999),
+    ("old_longest_delay_at_least_ns", 509000001),
+    ("old_longest_delay_at_most_ns", 900000001)])
+def test_a_wrong_delay_of_old_memory_fails(run, key, value):
+    facts = _driver_facts("late")
+    next(f for f in facts if f["id"] == "given_back_late")["values"][
+        key] = str(value)
+    (run / "drivers-late.json").write_text(_doc(facts))
+    assert _one(run).channel == "shared, drivers-late, given back late"
+
+
+@pytest.mark.parametrize("name,old,new,channel", [
+    # A call that failed, that did less, and one that is missing.
+    ("driver_a", "pages=8 rc=0 start_ns=220", "pages=8 rc=-5 start_ns=220",
+     "test drivers"),
+    ("driver_a", "pages=8 rc=0 start_ns=220", "pages=7 rc=0 start_ns=220",
+     "test drivers, leak"),
+    ("driver_b", "return id=0", "gone id=0", "test drivers, masked"),
+    ("driver_a", "return id=2", "gone id=2", "test drivers, late"),
+    # The command ended before the case did.
+    ("shared_witness", "walk start_ns=600", "gone start_ns=600",
+     "test drivers")])
+def test_the_drivers_must_do_each_step(run, name, old, new, channel):
+    file = run / ("drivers-memveil_%s.txt" % name)
+    text = file.read_text()
+    assert text.count(old) == 1
+    file.write_text(text.replace(old, new))
+    assert _one(run).channel == channel
+
+
+def test_pages_that_nobody_counted_fail(run):
+    """Something else in the guest shares a page at the end of a case."""
+    file = run / "drivers-memveil_shared_witness.txt"
+    file.write_text(file.read_text().replace("shared=2082", "shared=2083", 1))
+    assert "test drivers, leak" in {f.channel for f in nc.check(run)}
+
+
+def test_the_cases_of_the_guest_are_those_of_the_table():
+    names = {"memveil_driver_a": "a", "memveil_driver_b": "b"}
+    assert list(nc.DRIVER_CASES) == list(DRIVER_TABLE)
+    for name, case in nc.DRIVER_CASES.items():
+        total, did, limits = DRIVER_TABLE[name]
+        assert case.total == total
+        assert {names[d]: c for d, c in case.drivers.items()} == did
+        assert list(case.limits.values()) == [row[4] for row in limits]
+
+
 def _facts(run, facts):
     (run / "witnessed.json").write_text(_doc(facts))
 
@@ -1286,6 +1513,10 @@ def test_the_script_without_memveil_must_count_the_same(run, name, line):
     ("page-table", 2), ("free", 400), ("free", None), ("unmarked", 60)])
 def test_a_wrong_kind_fails(run, kind, pages):
     (run / "kinds.json").write_text(_kinds(**{kind: pages}))
+    right = {"process": 3, "file-cache": 2, "slab": 1, "page-table": 1,
+             "free": 1024}
+    _write(run, _kinds_limits(1031 + (
+        (pages or 0) - right[kind] if kind in right else 0)))
     assert {f.channel for f in nc.check(run)} - {
         "shared, other, all kinds"} <= {"shared, other, " + kind}
     assert nc.check(run)
@@ -1293,11 +1524,13 @@ def test_a_wrong_kind_fails(run, kind, pages):
 
 def test_a_block_that_was_used_again_is_no_failure(run):
     (run / "kinds.json").write_text(_kinds(free=1000, process=3, unmarked=80))
+    _write(run, _kinds_limits(1007))
     assert nc.check(run) == []
     (run / "kinds.json").write_text(_doc([
         {"id": "other_kind", "status": "unknown", "values": {},
          "reason": "no-page-marks"}]))
-    assert len(nc.check(run)) == 6
+    assert len([f for f in nc.check(run)
+                if f.channel.startswith("shared, other")]) == 6
 
 
 def test_the_second_way_to_the_page_tables_is_a_failure(run):
@@ -1485,6 +1718,44 @@ def test_a_failed_module_load_says_why(tmp_path, monkeypatch):
         ng.main(["", "", str(tmp_path), ""])
     assert (tmp_path / "failed.txt").read_text() == (
         "insmod of memveil_dma_oracle: Invalid module format\n")
+
+
+def test_the_drivers_are_built_like_the_module(tmp_path):
+    vn.copy_modules(tmp_path)
+    rules = (tmp_path / "Makefile").read_text()
+    source = (tmp_path / "memveil_shared_witness.c").read_bytes()
+    flags = re.findall(r"^CFLAGS_memveil_shared_witness\.o (.*)$", rules, re.M)
+    assert len(flags) == 2
+    for name in nc.DRIVERS:
+        assert (tmp_path / (name + ".c")).read_bytes() == source
+        assert " %s.o" % name in rules.splitlines()[0]
+        assert re.findall(r"^CFLAGS_%s\.o (.*)$" % name, rules, re.M) == flags
+
+
+def test_the_guest_asks_each_limit_of_each_case(tmp_path, monkeypatch):
+    """The guest half with stand-ins for the modules and the program."""
+    import numbers_guest as ng
+    runs = []
+    monkeypatch.setattr(ng, "run", lambda args, log, end: runs.append(
+        (args, Path(log).name)))
+    monkeypatch.setattr(ng.subprocess, "run", lambda *args, **kwargs: None)
+    monkeypatch.setattr(ng, "witness", lambda command: None)
+    monkeypatch.setattr(ng, "driver_files", lambda name: tmp_path / name)
+    for name in (nc.WITNESS, *nc.DRIVERS):
+        (tmp_path / name).mkdir()
+        (tmp_path / name / "ledger").write_text(name)
+    ng.measure_drivers("memveil", "/modules", tmp_path, 0)
+    asked = {log for _, log in runs}
+    assert asked == {name[:-5] for name in _drivers()
+                     if name.endswith(".json.exit")}
+    for driver in nc.DRIVERS:
+        assert (tmp_path / driver / "command").read_text() == "share 0 8"
+    scripts = {log: args[-1] for args, log in runs if "-c" in args}
+    for case, letters in (("healthy", "aaaa"), ("leak", "aaa"),
+                          ("masked", "aaab"), ("nothing", ""), ("late", "a")):
+        assert re.findall("memveil_driver_(.)", scripts[
+            "drivers-%s.json" % case]) == list(letters)
+    assert scripts["drivers-late.json"].endswith(" > /dev/null 2>&1 & }")
 
 
 def test_the_checked_rows_have_pinned_headers():

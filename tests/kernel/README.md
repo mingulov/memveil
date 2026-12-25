@@ -50,6 +50,8 @@ after it was unloaded.
 
 `tools/vm-numbers` loads it with `pretend=1` and then with `pretend=2` in a
 guest without memory encryption and compares `memveil shared` with the ledger.
+It also builds two copies with other names, `memveil_driver_a` and
+`memveil_driver_b`: two drivers that share and return pages of their own.
 
 The build asks the kernel tree whether modules can call `cc_mkdec()` and
 falls back to `sme_me_mask`; it does not look at the kernel version.
