@@ -124,6 +124,33 @@ esac
 '''
 
 
+@pytest.mark.parametrize("ref, results, opens", [
+    ("refs/heads/main", ["success", "failure"], True),
+    ("refs/heads/main", ["cancelled", "success"], True),
+    ("refs/heads/main", ["success", "success"], False),
+    # Somebody tries the workflow on a branch.
+    ("refs/heads/work", ["failure", "failure"], False),
+    ("refs/tags/main", ["failure", "failure"], False),
+])
+def test_only_a_red_week_of_main_opens_an_issue(ref, results, opens):
+    loader = SourceFileLoader(
+        "provenance", str(ROOT / "tests/provenance/test_provenance.py"))
+    reader = importlib.util.module_from_spec(
+        importlib.util.spec_from_loader(loader.name, loader))
+    loader.exec_module(reader)
+    text = (ROOT / ".github/workflows/weekly.yml").read_text()
+    job = reader.workflow_jobs(text)["report"]
+    rule = job["if"].strip().removeprefix("${{").removesuffix("}}")
+    for old, new in (("!cancelled()", "True"), ("github.ref", "ref"),
+                     ("needs.*.result", "results"),
+                     ("&&", " and "), ("||", " or ")):
+        assert old in rule
+        rule = rule.replace(old, new)
+    names = {"ref": ref, "results": results,
+             "contains": lambda values, one: one in values}
+    assert eval(" ".join(rule.split()), {"__builtins__": {}}, names) is opens
+
+
 @pytest.mark.parametrize("jobs, issues, said", [
     # The first red run, the next one, and one after the issue was closed.
     ("- install", "[]", ["create --title The weekly check is red"]),

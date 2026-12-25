@@ -8,7 +8,8 @@ For the person who keeps MemVeil alive without changing its code.
 1. Look for an issue "The weekly check is red". The workflow `weekly` tests
    `main` every Monday against new advisories, new kernels and today's
    distributions. GitHub stops it after 60 days without a commit: start it by
-   hand under *Actions*, then it goes on.
+   hand under *Actions*, then it goes on. A run by hand on a branch tries all of it and
+   opens nothing.
 2. Merge the pull requests of Dependabot that are green.
 3. `tools/kernel-row --newest` names the newest kernel. If the tests do not
    have it: `tools/kernel-row v7.5 --numbers`, and a pull request.
