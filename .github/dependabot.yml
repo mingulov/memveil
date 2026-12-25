@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # One pull request a month for each folder. The aya crates, bpf-linker and
-# the compilers belong together and wait for a person: docs/maintenance.md.
+# the compilers belong together and wait for a person: docs/dev/maintenance.md.
 version: 2
 updates:
   - package-ecosystem: github-actions

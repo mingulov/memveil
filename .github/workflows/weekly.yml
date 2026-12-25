@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # What can break without a change here: advisories, download servers,
 # distribution images, new kernels. A red run opens an issue, because
-# nobody looks at a scheduled run. docs/maintenance.md says what to do.
+# nobody looks at a scheduled run. docs/dev/maintenance.md says what to do.
 # GitHub stops the schedule after 60 days without activity.
 name: weekly
 

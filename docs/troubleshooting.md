@@ -3,7 +3,7 @@
 
 Start with `sudo memveil doctor`: it says whether `memveil shared` works
 here, what cannot be recorded, why and what helps, and loads nothing. A `record` refusal names
-the first check that failed (see `permissions.md`); fix that one
+the first check that failed (see [the order](permissions.md#refusals)); fix that one
 before looking for a later problem.
 
 ## `record` refuses
@@ -55,7 +55,7 @@ Only `doctor` says these, about `shared` and `record`:
 |---|---|---|
 | `needs-root` | what is missing can be read by root only | run as root |
 | `page-tables-not-readable` | `shared` cannot count the total; the message says what is hidden or missing | follow the message; a missing symbol needs a kernel with `CONFIG_KALLSYMS_ALL=y` |
-| `no-kernel-list`, `no-kernel-count` | `shared` cannot count the total: it takes it from the kernel, on Hyper-V from a list and on Intel TDX beside a count, and this kernel has none or hides it ([both](first-run.md)) | update the kernel |
+| `no-kernel-list`, `no-kernel-count` | `shared` cannot count the total: it takes it from the kernel, on Hyper-V from a list and on Intel TDX beside a count, and this kernel has none or hides it ([both](for-tools.md#why-there-is-no-total)) | update the kernel |
 | `not-available` | a reason that has no code of its own | read the message |
 
 BTF, the description of types that the kernel carries:
@@ -105,10 +105,10 @@ What was asked for:
 | Code | Meaning | What to do |
 |---|---|---|
 | `guest-unknown` | the type of this guest could not be told | read the reason beside it |
-| `guest-not-supported` | object lifetimes need an identified AMD SEV or Intel TDX guest | drop the source |
+| `guest-not-supported` | object lifetimes need an identified AMD SEV or Intel TDX guest, or one that Hyper-V isolates | drop the source |
 | `guest-signs-conflict` | the signs of the guest type contradict each other | read the reason; drop the source |
 | `object-lifetimes-not-available` | object lifetimes are not recorded here: this kernel lacks a hook or a field | read the reason |
-| `dma-paths-not-available` | DMA paths are not recorded here: this kernel lacks a hook for page maps or coherent allocations. Virtio that is not loaded does not refuse, see [Virtio and SWIOTLB](ordinary-io.md#virtio-and-swiotlb) | read the reason |
+| `dma-paths-not-available` | DMA paths are not recorded here: this kernel lacks a hook for page maps or coherent allocations. Virtio that is not loaded does not refuse, see [DMA calls](recording.md#dma-calls-and-virtio-queues) | read the reason |
 | `workload-receipt-unavailable` | `--observe-after-ms` cannot be used here | pass the end signal on a stdin pipe |
 | `no-space` | the file system of the output has less than 18 MiB free, or it became full during the recording: then the exit code is 1 and what was recorded before is saved | make room, or name a directory on another file system |
 | `memcg-headroom` | a memory limit (`memory.max` of a cgroup) leaves less than the recording needs; cached files count as free | raise the limit that the reason names |
@@ -140,7 +140,7 @@ What was asked for:
 - `no final session`: the recording was stopped before it
   could finish. `report --allow-partial` then shows the part
   up to the last checkpoint, and exits 4 (see
-  [capture integrity](capture-integrity.md)). The calls and
+  [capture integrity](https://github.com/mingulov/memveil/blob/main/docs/dev/capture-integrity.md)). The calls and
   queues of `dma-paths` and what `mapping-inventory` and
   `exposure-context` find are written only at the end, so they
   are not in it; the report says so.

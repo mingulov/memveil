@@ -5,13 +5,19 @@
 
 Not released yet.
 
+- **The pages are fewer and shorter.** [Start here](README.md). New: [everyday use](everyday.md)
+  with CI, a change of a driver, a timer, a container, an update and the removal, and
+  [record I/O](recording.md) for `record`, `report` and `activity`. They took the place of the
+  two quickstarts, the quick tour, and the pages about ordinary I/O, measurement windows,
+  recording selection and comparison. The pages for developers are in
+  [docs/dev](https://github.com/mingulov/memveil/tree/main/docs/dev) and no longer in the packages.
 - A user who is not root but has the needed capabilities (`CAP_BPF`,
   `CAP_PERFMON`, `CAP_DAC_READ_SEARCH`, `CAP_SYSLOG`) is no longer refused with
   `tracefs-denied`.
 - **Recordings and JSON reports have one format, `0.7`.** 0.7.x never changes the
   files of a recording: every 0.7.x reads the recordings of every other 0.7.x. The JSON
   that a command prints can get new fields. Recordings of 0.6.1 and earlier are
-  not read; [format compatibility](format-compatibility.md) has the formats of each
+  not read; [format compatibility](https://github.com/mingulov/memveil/blob/main/docs/dev/format-compatibility.md) has the formats of each
   release. The five [schemas](../schemas/README.md) have an address in `$id` and need
   no other file.
 - **A source and a guest type have one word each**, the same in the options, the
@@ -26,7 +32,7 @@ Not released yet.
   `--format markdown` are the report as before.
 - **A recording says which code causes the bounces**: the kernel function, its module and
   the device, with attempts and bytes. The new source
-  [`bounce-callers`](lifecycle-hooks.md#callers) counts them in the kernel. It runs by
+  [`bounce-callers`](https://github.com/mingulov/memveil/blob/main/docs/dev/lifecycle-hooks.md#callers) counts them in the kernel. It runs by
   default beside `attempt-trace`. Alone it writes nothing for each bounce, so a recording
   of days stays small.
 - **`DISKS` is the state at the end, as the screen says.** `memveil shared -- COMMAND`
@@ -42,7 +48,7 @@ Not released yet.
   that it saw, and the report begins with the same.
 - **`memveil report --since OLD NEW` compares the traffic**: attempts, mappings, copies and
   DMA calls, as totals and per second, and the ten devices that changed most. See
-  [compare two recordings](comparison-context.md#traffic).
+  [compare two recordings](recording.md#compare-two-recordings).
 - Each metric of `report --format json` has `at_least`: true when the number is known to be
   too low.
 - **`memveil doctor` answers whether `memveil shared` works here.** The first line has the
@@ -378,7 +384,7 @@ The names of metrics, such as `bounce_attempts`, did not change.
 | --- | --- |
 | `--profile` of `record` and `doctor` | Nothing: the running kernel decides. `memveil doctor` says for each source what fits. A kernel whose hooks differ needs a changed program |
 | `--profiles-dir` of `record` and `doctor` | Nothing: the hooks are fixed in the program |
-| The profile documents (the directory `profiles`, `linux-x86_64-7.0-reference` and the others, the exposure catalog), the schema `profile-v0.1.3` and the page about them | [What the running kernel decides](support.md#what-the-running-kernel-decides) and the [lifecycle hooks](lifecycle-hooks.md#signatures) |
+| The profile documents (the directory `profiles`, `linux-x86_64-7.0-reference` and the others, the exposure catalog), the schema `profile-v0.1.3` and the page about them | [What the running kernel decides](support.md#what-the-running-kernel-decides) and the [lifecycle hooks](https://github.com/mingulov/memveil/blob/main/docs/dev/lifecycle-hooks.md#signatures) |
 | The profile `linux-x86-64-dma-page-coherent` | Nothing: `dma-paths` does it by itself. Without virtio in the kernel or in a loaded module it records without the virtio queues |
 | `profile` in the JSON of `doctor`, its lines `profile`, `profile-source` and `profile-sha256`, the status `unsupported` and the code `profile` | `capabilities` has the status, the reason and the code of each source |
 | The codes `lifetimes_profile_not_admitted` and `dma_profile_not_admitted` | `lifetimes-not-available` and `dma-paths-not-available` |
@@ -416,21 +422,21 @@ The names of metrics, such as `bounce_attempts`, did not change.
 | `observations.scope` of a report, `subject_id` and `address_namespace` of its `observations.sources` | Nothing: the scope had one value, the others follow from `source_id` |
 | Session 0.2.0 and 0.3.3, event 0.2.0, report 0.2.0 | Format `0.7`, like every recording |
 | The code `mixed-envelope-unsupported` | Nothing: only the conversion journal and `host-interfaces` could not record with other sources |
-| The scripts in `examples/ordinary-storage-io/` | `memveil shared -- COMMAND`, or `record` and a [read with `dd iflag=direct`](ordinary-io.md#virtio-and-swiotlb) |
-| The targets for replay rate and recording overhead in [performance](performance.md) | Nothing: no job measured them. A report of 600,000 attempts in at most 60 seconds and 256 MiB is still tested |
-| `report --policy`, policy files of versions 0.2.0 and 0.3.0, their schemas and page, `examples/policies/`, and `policy_results` in the JSON report | `memveil report --format json` with `jq -e`: [a limit on the JSON report](observations-quick-tour.md#set-a-limit-on-the-json-report) |
+| The scripts in `examples/ordinary-storage-io/` | `memveil shared -- COMMAND`, or `record` and a [read with `dd iflag=direct`](recording.md#dma-calls-and-virtio-queues) |
+| The targets for replay rate and recording overhead in [performance](https://github.com/mingulov/memveil/blob/main/docs/dev/performance.md) | Nothing: no job measured them. A report of 600,000 attempts in at most 60 seconds and 256 MiB is still tested |
+| `report --policy`, policy files of versions 0.2.0 and 0.3.0, their schemas and page, `examples/policies/`, and `policy_results` in the JSON report | `memveil report --format json` with `jq -e`: [a limit on the JSON report](recording.md#set-a-limit-on-the-json-report) |
 | Exit status 5 (a proved policy violation) | The exit status of `jq -e`. `memveil` exits with 0, 1, 2, 3 or 4 |
 | Report 0.3.0 and its schema | Report `0.7` |
 | `report --format conversion-timing` | [`memveil shared`](shared.md) says how much was returned and how long it was open. Nothing replaces the duration of each call |
 | `report --format virtio-hook-mix`, and its counts in `exposure.baseline_samples` | Nothing: a report still says how many calls each queue had and in which interval |
 | `report --format source-quality` and `--source`, `--source-profile`, `--require-channels` | `observations.sources` in `report --format json` has the quality of each source |
-| `compare`, with the roles, workload names and epochs that it asked for | `memveil report --since OLD NEW` [says what changed](comparison-context.md), and `shared --since OLD` records and says it. For one number, two JSON reports and `jq` |
+| `compare`, with the roles, workload names and epochs that it asked for | `memveil report --since OLD NEW` [says what changed](everyday.md#compare-before-and-after-an-update), and `shared --since OLD` records and says it. For one number, two JSON reports and `jq` |
 | `profile save` and `profile compare`, stored references, and the declared context (`--context`, `--vary`, `--completed-bytes`, `--input-class`) | Keep the directory of the earlier recording and give it to `--since`. Write your settings down yourself |
 | `report --assessment`, and its JSON with `kind` `first-run-assessment` | `memveil report DIR` for a recording of `memveil shared`, and `memveil shared --from DIR` for any other: the same questions as one screen, with `--format json` too. The bytes copied each way are in `memveil report --format json` (`copy_original_to_bounce_bytes`, `copy_bounce_to_original_bytes`). What it said about the crash-dump and hibernation settings and about DAX is in the samples of that JSON (`observations`) |
 | `--long-lived-after` of `report`, the findings `LONG_LIVED_ALLOCATION` and `LONG_LIVED_NOT_EVALUATED`, and the rows `mapping_lifetime_threshold_ns`, `mapping_lifetime_observed_births`, `mapping_lifetime_at_least_lower_count`, `mapping_lifetime_at_least_upper_count`, `mapping_lifetime_unresolved_count` and `mapping_extent_time_qualified_pairs` | The rows `oldest_open_mapping_age_ns` and `open_mappings` of every report with mappings. On a confidential guest `memveil shared` says what was not given back and who shared it |
 | `--max-line-bytes` and `--max-session-bytes` of `report` | Nothing: a lower limit could only make a good recording unreadable. The limits themselves stay: 65536 bytes for a line, 16777216 for `session.json` |
 | `top` | `record`, then `memveil report DIR`, or `memveil activity DIR` for when it was busy. Nothing replaces the numbers while a recording runs. `memveil shared` says what the host can read |
-| The page about behavior profiles | [Compare two recordings](comparison-context.md) |
+| The page about behavior profiles | [Compare two recordings](everyday.md#compare-before-and-after-an-update) |
 | The kernel programs as files: `bpf/` in the archive, `/usr/lib/memveil/` in the packages | Nothing: `memveil` always used the copy inside it |
 | `MANIFEST.json` and the licence directories `licenses/` | `BUILD.json`, and one file with every licence text: `THIRD-PARTY-LICENSES.txt` |
 | The made-up examples `ordinary-dma-synthetic`, `observations-compare` and `copy-profile-050` | `examples/real-capture` and `examples/lifecycle-copy`, recorded on a kernel |
@@ -506,7 +512,7 @@ holds.
 - **0.6.0 may refuse any recording of 0.6.1,** for example with `commitment
   mismatch`, or because it does not know a value. Read them with 0.6.1.
 - A recording without its integrity data is refused with exit 2 and a message
-  that names what is missing. See [format compatibility](format-compatibility.md).
+  that names what is missing. See [format compatibility](https://github.com/mingulov/memveil/blob/main/docs/dev/format-compatibility.md).
 
 ### Removed
 
@@ -562,7 +568,7 @@ are no longer written.
 - Linux 7.3 and 7.4 in local VMs, with a development build of 0.6.1. Attempts,
   unmaps, copies and syncs were the same as an independent count. In these runs at
   most 0.2% of the mapping records were missing, and exactly that number was
-  reported as lost. See [the runs](support.md#linux-73-and-74).
+  reported as lost. See [the runs](https://github.com/mingulov/memveil/blob/main/docs/dev/oracles.md#linux-73-and-74).
 - Every change is now checked on two kernels: the numbers of a report must equal
   the kernel's own counters.
 - 0.6.1 was tested on AWS SEV-SNP, on Ubuntu 24.04 and on AlmaLinux 9 with FIPS mode
@@ -590,7 +596,7 @@ not new in the program:
   bounced requests a second. With a slower disk it can be far less. The report says
   what was lost.
 - In a container with a tight memory limit, the kernel can end the recording, or
-  another program there because of it. Leave [enough memory](support.md#resource-defaults) free.
+  another program there because of it. Leave [enough memory](recording.md#how-large-how-much-memory-how-fast) free.
 - A recording cannot be written to NFS. Use a local directory for `--output`.
 
 ### Inside
@@ -645,7 +651,7 @@ This is a full release with the limits named below, not a certificate.
   0.5.0 to read them, or record again. A recording made by 0.5.0 itself can be
   read, but it lacks most of what `--since` compares. 0.5.0 cannot read
   recordings of 0.6.0 that hold the new parts. See
-  [format compatibility](format-compatibility.md).
+  [format compatibility](https://github.com/mingulov/memveil/blob/main/docs/dev/format-compatibility.md).
 - **Profiles of your own must be made again.** Profile formats 0.1.1 and 0.1.2 are
   refused. `bind-profile` of 0.5.0 and older wrote 0.1.1 for most profiles. Run
   `bind-profile` again, then `qualify`. Run `qualify` again after this upgrade in
@@ -749,7 +755,7 @@ only to attempts. Where a marked capture includes qualified DMA-BUF pairs,
 assessment can report a final release after completion. This evidence
 concerns references and cannot establish page state.
 
-Declare [experiment context](comparison-context.md) for live profile
+Declare [experiment context](everyday.md#compare-before-and-after-an-update) for live profile
 comparisons. Missing or contradictory labels and mixed synthetic/live
 inputs withhold numerical changes. The separate `profile residence` view reports coverage-qualified byte-time,
 completed episode durations, repeated acquisition and open lower bounds.
@@ -929,7 +935,7 @@ counts, kinds and contiguous sequences. Report 0.1.4 exposes verified
 bytes/events. Finalized corruption returns 2 with or without partial mode.
 Legacy input remains readable with unverified arithmetic and no complete
 channels; normal mode returns 0 and strict mode returns 4. This source change
-does not qualify older packaged artifacts. See [capture integrity](capture-integrity.md).
+does not qualify older packaged artifacts. See [capture integrity](https://github.com/mingulov/memveil/blob/main/docs/dev/capture-integrity.md).
 
 New captures allocate a synced 17 MiB finalization reserve and publish a durable
 empty checkpoint before readiness, then checkpoint every 10 seconds or 1,000
@@ -1026,11 +1032,11 @@ Earlier development receipts and CI successes apply to their recorded
 revisions, binaries, BPF objects and environments. They are historical
 evidence, not a final re-gate of every later candidate. Laboratory lifecycle,
 copy and oracle lanes compare decoded probe records or synthetic translated
-reports; see [oracles](oracles.md). Shipping lifecycle/copy qualification
+reports; see [oracles](https://github.com/mingulov/memveil/blob/main/docs/dev/oracles.md). Shipping lifecycle/copy qualification
 comes from the shipped-record VM gates on the admitted profile, not from
 these laboratory comparisons. Historical replay/performance and coexistence
 experiments likewise do not establish current-candidate live overhead or
-pairing support; see [performance](performance.md).
+pairing support; see [performance](https://github.com/mingulov/memveil/blob/main/docs/dev/performance.md).
 
 For a candidate, retain exact source and dependency revisions, source/runtime
 archive hashes, manifest verification, observed toolchain, binary/BPF/profile
@@ -1101,7 +1107,7 @@ Do not silently rewrite a profile hash to make them admitted.
   384, and 1152 across 0.1.0 runs); the product reports
   them open with the kernel-left-open note and the
   oracle agrees on every channel. This is a
-  [known kernel issue](kernel-issues.md), not capture
+  [known kernel issue](https://github.com/mingulov/memveil/blob/main/docs/dev/kernel-issues.md), not capture
   loss. 6.18.0 was not re-run in T5.
 - The aggregate attempt claim covers the attempt
   hook's attached interval, stated in the aggregate
@@ -1149,8 +1155,8 @@ partial evidence; `--strict` returns 4 unless complete. Current legacy tail
 recovery follows that rule, while unfinalized checkpoint recovery
 always returns 4. Corrupt finalized integrity input returns 2 even
 with the partial flag. Full current and planned reader rules live in
-[format compatibility](format-compatibility.md) and the
-[integrity exit table](capture-integrity.md#reader-and-report-behavior).
+[format compatibility](https://github.com/mingulov/memveil/blob/main/docs/dev/format-compatibility.md) and the
+[integrity exit table](https://github.com/mingulov/memveil/blob/main/docs/dev/capture-integrity.md#reader-and-report-behavior).
 Captures replay offline without the recording host or native bridge. Current
 legacy data has no integrity verification; arithmetic is not authenticity.
 

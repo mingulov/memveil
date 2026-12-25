@@ -35,7 +35,7 @@ PAGE = "https://github.com/mingulov/memveil"
 
 # Files of the repository: where they are in the archive and in the packages.
 # Both keep docs, examples and schemas side by side, so links between pages
-# work in both. None: not there.
+# work in both. None: not there. docs/dev is for who changes MemVeil: not there.
 SHARE, DOC = "usr/share/memveil", "usr/share/doc/memveil"
 TREES = (
     ("docs", "docs", SHARE + "/docs"),
@@ -211,8 +211,14 @@ def tracked(source):
         item for item in path.rglob("*") if item.is_file())
 
 
+def packaged(source):
+    """The files of a tree that users get."""
+    return [path for path in tracked(source)
+            if not path.is_relative_to(ROOT / "docs/dev")]
+
+
 def guide(text):
-    """The page docs/portable-quickstart.md, moved to the top directory."""
+    """The page docs/first-run.md, moved to the top directory."""
     def moved(match):
         path, mark, anchor = match[1].partition("#")
         return "](%s%s%s)" % (posixpath.normpath("docs/" + path), mark, anchor)
@@ -223,7 +229,7 @@ def guide(text):
 def stage(archive, system, program, made):
     """Fill the tree of the archive and the one of the packages."""
     for source, in_archive, in_system in TREES:
-        for path in tracked(source):
+        for path in packaged(source):
             rel = path.relative_to(ROOT / source)
             for tree, place in ((archive, in_archive), (system, in_system)):
                 if place:
@@ -234,7 +240,7 @@ def stage(archive, system, program, made):
     install(made / "licences", system / DOC / "THIRD-PARTY-LICENSES.txt")
     install(made / "build", archive / "BUILD.json")
     install(made / "build", system / DOC / "BUILD.json")
-    text = (ROOT / "docs/portable-quickstart.md").read_text()
+    text = (ROOT / "docs/first-run.md").read_text()
     (archive / "QUICKSTART.md").write_text(guide(text))
     for page in sorted((made / "man").iterdir()):
         install(page, archive / "man" / page.name)

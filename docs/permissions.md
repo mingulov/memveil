@@ -1,28 +1,27 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
-# Permissions and privilege separation
+# Permissions
 
-Offline analysis needs only read access to a capture. On ordinary
-Linux guests, `mapping-inventory` and `exposure-context` can also run
-without root, and `census` runs with what this user may read, which is
-often nothing: `doctor --capability census` says so in a note. Missing permissions can limit the information available
-from individual sources. See [requirements](support.md#requirements).
-
-## Per-verb requirements
-
-| Verb | Needs | Touches |
+| Command | Needs | Without root |
 |---|---|---|
-| `doctor` | none by default | passive checks. The optional `--load-check` tries loading selected BPF objects without attaching. |
-| `activity` | read access to input captures | offline analysis of saved records |
-| `report` | read access to the capture directory | reads `session.json` + `events.ndjson` |
-| `record` | root for BPF tracing. Selected snapshots can run without root | creates the capture directory and reads the selected sources |
+| `shared` | root for the total and for who shared | The disks, and what root would add. Some lines are `unknown` |
+| `shared --from`, `report`, `activity` | Read access to the recording | Everything |
+| `record` | root for eBPF tracing | `mapping-inventory`, `exposure-context` and a part of `census` |
+| `doctor` | Nothing | Less detail. It attaches nothing; only `--load-check` loads the programs |
 
-`record` loads only the BPF programs inside the binary. No option and no file
-names another program, hook or kernel structure.
+- Root means root of the machine: root of a container or of a user namespace cannot load the
+  programs ([in a container](everyday.md#in-a-container)).
+- `shared -- COMMAND` runs the command as the user who called `sudo`, and that user cannot
+  become root again. [More about the command](shared.md#the-command).
+- A user with `CAP_BPF`, `CAP_PERFMON`, `CAP_DAC_READ_SEARCH` and `CAP_SYSLOG` is not refused
+  for lack of root, but no setup with capabilities only was tested.
+- Only the BPF programs inside the binary are loaded. No option and no file names another
+  program, hook or kernel structure, and `sudo` needs no setup.
+- MemVeil makes no network connection, runs no daemon and changes no setting.
 
 ## Capture ownership and file modes
 
-Captures are created mode `0700` (directory) with mode `0600`
-files (`session.json`, `events.ndjson`). A capture recorded
+Recordings are created mode `0700` (directory) with mode `0600`
+files (`session.json`, `events.ndjson`). A recording made
 under `sudo` is handed back to the invoking user
 automatically (`cannot give the recording to the user`
 means that this failed); only a root run outside
@@ -30,17 +29,14 @@ means that this failed); only a root run outside
 unprivileged replay:
 
     sudo tar -C /tmp -c cap1 | tar -C ~ -x
-    ./bin/memveil report --format text ~/cap1
+    memveil report ~/cap1
+
+Under `sudo`, MemVeil reads a recording with the rights of the user who called it. One that
+only root can read is refused then: in a root shell use `env -u SUDO_UID -u SUDO_GID memveil
+report DIR`.
 
 `record` never follows an existing output path: the output
 directory must not exist, and a refused run creates nothing.
-
-## Running under sudo
-
-The programs and the loader are inside the binary, so plain `sudo` works without
-any environment setup:
-
-    sudo ./bin/memveil record --output /tmp/cap1
 
 ## Refusals
 
@@ -59,11 +55,12 @@ code.
    (a tracepoint field is missing or has another type or size; a field that only
    moved is read at its new place), a function that is missing, cannot be traced
    or takes other arguments.
-4. For `object-lifetimes`, the guest: it must be identified as SEV-SNP or TDX.
+4. For `object-lifetimes`, the guest: it must be identified as AMD SEV, SEV-ES, SEV-SNP or Intel TDX,
+   or Hyper-V must state that it isolates it.
 5. The clock: a time namespace that shifts it, or that cannot be judged.
 6. Loading and attaching the programs: the message gives the kernel's error,
    with a `code:` line where the error is a known one.
 
 `doctor` says the same without loading anything. With
 `--capability LIST` it exits 3 when `record` refuses this list. See
-`troubleshooting.md` when a refusal surprises you.
+[troubleshooting](troubleshooting.md) when a refusal surprises you.

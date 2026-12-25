@@ -4,8 +4,9 @@
 ## Supported versions
 
 Only the newest [release](https://github.com/mingulov/memveil/releases)
-is supported. A fix comes in a new release, not in
-an older one (see [policy](docs/policy.md)).
+is supported. 0.7.x gets updates of its dependencies and security fixes, each in
+a new release, not in an older one (see [policy](docs/policy.md)). Dates are not
+promised.
 
 ## Reporting a vulnerability
 
@@ -16,13 +17,8 @@ metadata (Debian control `Maintainer` field;
 currently Denis Mingulov <denis@mingulov.com>). Do
 not file public issues for unpatched disclosures.
 
-Each report gets a private fix with a regression
-test, a release-notes entry crediting the reporter
-unless they decline, and a new release; the
-advisory states affected versions and the upgrade
-path. Response-time promises start with the first
-stable release; until then this route is
-best-effort.
+An answer can take weeks. A confirmed report gets a fix in a new release, with
+the affected versions in the release notes and your name if you want it there.
 
 ## Scope notes
 

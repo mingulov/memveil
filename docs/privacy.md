@@ -169,7 +169,7 @@ matched an observed PCI-scope device name; an unmatched
 selector, or a matched non-PCI one, keeps no literal (the
 session records `matched` with no `device` key), since
 either is arbitrary text outside the admittable scope
-(see [recording selection](recording-selection.md)).
+(see [recording selection](https://github.com/mingulov/memveil/blob/main/docs/dev/recording-selection.md)).
 Verifier tails keep this promise by construction: kernel
 address patterns (`0x` + 8-16 hex digits, bare `ffff` +
 12 hex) are redacted to `0xADDR` before the tail is capped
@@ -195,36 +195,12 @@ resolved topology, never that any bytes are plaintext.
 
 ## Handling notes
 
-- Capture files are mode 0600 in a mode 0700 directory.
-- The worked example (`examples/real-capture`) was reviewed
-  field by field before inclusion; it contains a disposable
-  VM boot id and nothing linkable to any real host.
-- Report output inherits these bounds: it renders capture
-  bytes and adds engine version plus computed counts only.
+- Files are mode 0600 in a mode 0700 directory.
+- A report has the same bounds: it prints what the recording holds, computed numbers and its
+  own version.
 - MemVeil makes no network connections and runs no daemon;
   copying a capture directory is the only export path.
 - Captures contain no secrets, but do contain a per-boot
   identifier and kernel/hardware fingerprints; treat a
   capture like a `dmesg`: fine to share deliberately,
   not anonymous.
-
-## How this is tested
-
-- `privacy-canary` fixture: control bytes, terminal
-  sequences, and markdown-active punctuation in device names
-  replay neutralized in every format; an event
-  with an `observer_context` block is refused; opaque
-  identities refuse hostile punctuation at parse.
-- A device-name test: address-shaped, path-shaped,
-  overlong and interface-style names get distinct
-  `d00000N` ids with `unresolved` labels; the canary bytes
-  appear in neither capture file nor any replayed report.
-- A metadata allowlist test checks the schemas (no
-  payload, key, address, command line or environment property), the
-  probes (every place where each file reads kernel memory is listed;
-  no user-memory or debug helpers), and fixed lists of the environment
-  variables the program reads and of its options.
-- Offline replay is byte-identical under a scrubbed
-  environment, and a syscall audit proves no network, BPF,
-  BTF, tracefs, or checkout access.
-- No test reads the kernel maps of a live recording.

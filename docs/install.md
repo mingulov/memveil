@@ -1,34 +1,19 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
-# Install MemVeil from a .deb or .rpm
+# All downloads
 
-The `.deb` is for Debian and Ubuntu, the `.rpm` for Fedora and Enterprise
-Linux 9 or newer. Both hold the same static program as every other download. It
-needs no libc and no other package, so one file installs on old and new
-distributions. To install nothing, run the [one-file
-download](portable-quickstart.md#one-file) or the
-[archive](portable-quickstart.md#the-bundle).
+Every download holds the same static program for 64-bit x86. It needs no libc, no other
+package and no network. No account is needed to download it.
 
-Both packages put the same files in the same places, and need no options or
-environment variables afterwards.
-
-| Path | Contents |
-|---|---|
-| `/usr/bin/memveil` | The CLI, one static program |
-| `/usr/share/memveil/` | `docs`, `examples` and `schemas` |
-| `/usr/share/doc/memveil/` | Licences, and `BUILD.json` with the commit and the compilers |
-| `/usr/share/man/man1/` | `memveil.1` plus one page per verb |
-| completions dirs | Static bash and zsh completions |
-
-No maintainer scripts run at install, no setuid bits or file
-capabilities ship, and no collection runs until you invoke
-it. The packages depend on no other package. A capability that
-needs a newer kernel or more privilege says so when you run it;
-it never blocks the install.
+| File | For | Also has |
+|---|---|---|
+| `memveil-0.6.1-linux-x86_64-musl` | Any distribution, nothing to install | Nothing: the probes are inside |
+| `memveil-0.6.1-linux-x86_64-musl.tar.gz` | The same | Pages, examples, schemas, man pages, completions, licences |
+| `memveil_0.6.1-1_amd64.deb` | Debian, Ubuntu | The same |
+| `memveil-0.6.1-1.x86_64.rpm` | Fedora, Enterprise Linux 9 or newer | The same |
 
 ## Download and check
 
-No account is needed. Set `file` to the package that you want. The RPM is
-`memveil-0.6.1-1.x86_64.rpm`:
+Set `file` to the name that you want:
 
 ```sh
 file=memveil_0.6.1-1_amd64.deb
@@ -41,11 +26,6 @@ sha256sum -c --ignore-missing SHA256SUMS
 It must print `OK`. If it prints `FAILED`, delete the file and download it again.
 `sha256sum` finds a broken download. It does not find a changed release, because
 the list comes from the same place.
-
-The packages have no signature. `apt install ./FILE` and `dnf install ./FILE`
-take them as they are. `rpm -i` of Fedora 45 refuses them, and so does `dnf` on
-a system with `localpkg_gpgcheck=1`: use the [one-file
-download](portable-quickstart.md#one-file) there.
 
 ### Who built it
 
@@ -64,72 +44,57 @@ and copy it into the VM. From 0.7.0 on it works without a login: download
 attested too, and only the tag marks a release. The check says nothing about the
 machine that you run the file on.
 
-## .deb: install, use, uninstall
+A build of your own or from a pull request has no release attestation. Check that one with
+its own `SHA256SUMS`. `BUILD.json` in the archive and the packages names the source commit and
+the compilers.
 
-Install the file on Debian or Ubuntu:
+## One file
 
+```sh
+chmod +x "$file"
+sudo "./$file" shared
+```
 
-    sudo apt install ./memveil_0.6.1-1_amd64.deb
-    dpkg -s memveil            # Status: install ok installed
-    dpkg --verify memveil      # empty output, exit 0
+## Archive
 
+```sh
+version=0.6.1
+tar -xzf "memveil-${version}-linux-x86_64-musl.tar.gz"
+cd "memveil-${version}-linux-x86_64-musl"
+sudo ./bin/memveil shared
+```
 
-Then run with zero flags. `doctor` loads nothing and says more
-as root; `shared` and `record` need root for live
-collection:
+The directory has the name of the single file, so do not unpack the archive beside that one.
 
+## .deb and .rpm
 
-    sudo memveil doctor        # what works here
-    sudo memveil shared        # what the host can read
-    sudo memveil record --output /tmp/cap1 --duration 5
-    memveil report --format text /tmp/cap1
+```sh
+sudo apt install ./memveil_0.6.1-1_amd64.deb
+```
 
+```sh
+sudo dnf install ./memveil-0.6.1-1*.x86_64.rpm
+```
 
-Expected: `doctor` says whether `shared` works here (exit 0,
-also when a part is missing; 3 when it cannot), what `record`
-can take, and the next command. `record` writes a capture directory;
-`report` replays it offline. The running
-kernel [is checked](support.md#what-the-running-kernel-decides) first. Where it
-lacks a hook, `record` refuses with exit 3 and the exact cause, leaving
-no capture directory.
+| Path | Contents |
+|---|---|
+| `/usr/bin/memveil` | The program |
+| `/usr/share/memveil/` | `docs`, `examples` and `schemas` |
+| `/usr/share/doc/memveil/` | Licences, and `BUILD.json` with the commit and the compilers |
+| `/usr/share/man/man1/` | `memveil.1` and one page for each command |
+| completions dirs | Bash and zsh completions |
 
-Uninstall and confirm nothing remains:
+The packages depend on nothing. They run no script when they are installed, have no setuid
+bits or file capabilities, and start nothing. `dpkg --verify memveil` and `rpm -V memveil`
+print nothing when all files are as they were.
 
+- The packages have no signature. `apt install ./FILE` and `dnf install ./FILE`
+  take them as they are. `rpm -i` of Fedora 45 refuses them, and so does `dnf` on
+  a system with `localpkg_gpgcheck=1`: use the single file there.
+- In a VM without a network `dnf` stops because it cannot read its repositories. The package
+  needs nothing from them: add `--disablerepo='*'`.
+- Container images of Fedora and AlmaLinux leave out man pages and licences
+  (`tsflags=nodocs`). `--setopt=tsflags=` brings them.
 
-    sudo dpkg -r memveil
-    dpkg -s memveil            # not installed, exit 1
-    ls /usr/share/memveil      # absent
-
-
-## .rpm: install, use, uninstall
-
-On Fedora, AlmaLinux and other Enterprise Linux systems,
-install the file with `sudo dnf install ./FILE.rpm`:
-
-
-    sudo dnf install ./memveil-0.6.1-1*.x86_64.rpm
-    rpm -q memveil            # memveil-0.6.1-1...
-    rpm -V memveil            # empty output, exit 0
-
-
-In a VM without a network, `dnf` stops because it cannot
-read its repositories. The package needs nothing from them:
-
-
-    sudo dnf install --disablerepo='*' ./memveil-0.6.1-1*.x86_64.rpm
-
-
-Use exactly like the `.deb` (same layout, same zero-flag
-verbs): `memveil doctor`, `memveil record --output`, and offline
-`memveil report --format`. Uninstall and confirm:
-
-
-    sudo dnf remove memveil
-    rpm -q memveil            # package memveil is not installed
-    ls /usr/share/memveil      # absent
-
-
-Fedora and AlmaLinux container images set `tsflags=nodocs`, which skips
-the man pages and license texts at install; real Fedora
-installs ship them. Pass `--setopt=tsflags=` to `dnf
-install` in a container to get them.
+To update, install the newer file with the same command. To go back, install the older one.
+[Remove everything](everyday.md#remove-everything) says how to get rid of it.

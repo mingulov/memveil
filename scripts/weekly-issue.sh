@@ -24,7 +24,7 @@ gh api --paginate "repos/$GH_REPO/actions/runs/$GITHUB_RUN_ID/jobs" --jq \
   echo
   cat failed
   echo
-  echo 'What to do: docs/maintenance.md'
+  echo 'What to do: docs/dev/maintenance.md'
 } > body
 
 # About the next compiler once is enough, even when it is closed.

@@ -110,11 +110,7 @@ fn support_text_is_one_sentence() {
     };
     let surfaces = [
         ("docs/support.md", doc("docs/support.md")),
-        (
-            "docs/exposure-coverage.md",
-            doc("docs/exposure-coverage.md"),
-        ),
-        ("docs/quickstart.md", doc("docs/quickstart.md")),
+        ("docs/first-run.md", doc("docs/first-run.md")),
         ("README.md", doc("README.md")),
         ("--help", usage.clone()),
         ("record --help", help(&["record", "--help"])),

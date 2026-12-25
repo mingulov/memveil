@@ -12,7 +12,7 @@
 The recording has one version for its three files, and there is one kind of
 recording: `exposure` and `workload_boundary` in the session and `observations`
 in the report are there when the recording has something for them. No 0.7.x
-changes the files of a recording. [Format compatibility](../docs/format-compatibility.md)
+changes the files of a recording. [Format compatibility](https://github.com/mingulov/memveil/blob/main/docs/dev/format-compatibility.md)
 says which release wrote and reads what.
 
 The schemas of the three outputs, report, doctor and shared, allow fields that they do
@@ -96,7 +96,7 @@ unknown value is never 0.
 | `pool_sample` | Values of one bounce pool at one time; a missing value has a reason |
 | `gap` | A known fault of one quality channel; the count can be unknown |
 | `counter_snapshot` | One reading of a counter that only grows, in `count` or `bytes` |
-| `exposure_fact` | One record of an exposure source: see [exposure coverage](../docs/exposure-coverage.md) |
+| `exposure_fact` | One record of an exposure source: see [exposure coverage](https://github.com/mingulov/memveil/blob/main/docs/dev/exposure-coverage.md) |
 
 Subtract two readings of the same counter to get a change. Without a reading at the
 start, or when the counter went down, there is no number for the whole window. A
@@ -120,7 +120,7 @@ these marks only when they were seen.
 The reader also checks:
 
 - that all lines have the session ID, and sequence numbers without a hole;
-- the digests, counts and kinds of [capture integrity](../docs/capture-integrity.md);
+- the digests, counts and kinds of [capture integrity](https://github.com/mingulov/memveil/blob/main/docs/dev/capture-integrity.md);
 - that a coverage row and an evidence ID are there once, that a source has one
   epoch, and that each fact lies in a coverage row of its source;
 - mapping IDs: one successful result for each, and no second release;

@@ -547,7 +547,7 @@ Tested on AMD SEV-SNP on AWS, and on Hyper-V with VBS isolation. AMD SEV,
 SEV-ES, Intel TDX and Azure confidential VMs are counted too, but nobody has
 tested them on a real guest.
 MemVeil performs no attestation and cannot observe host reads.
-https://github.com/mingulov/memveil/blob/main/docs/lifecycle-hooks.md
+https://github.com/mingulov/memveil/blob/main/docs/recording.md
 "#;
     const REPORT_HELP: &str = r#"usage: memveil report [--format text|json|markdown] [--metrics] [--strict]
        [--allow-partial] [--max-events-bytes N] DIR
@@ -590,7 +590,7 @@ Tested on AMD SEV-SNP on AWS, and on Hyper-V with VBS isolation. AMD SEV,
 SEV-ES, Intel TDX and Azure confidential VMs are counted too, but nobody has
 tested them on a real guest.
 MemVeil performs no attestation and cannot observe host reads.
-https://github.com/mingulov/memveil/blob/main/docs/first-run.md
+https://github.com/mingulov/memveil/blob/main/docs/recording.md
 "#;
     const DOCTOR_HELP: &str = r#"usage: memveil doctor [--capability LIST] [--load-check]
        [--format text|json]
@@ -649,7 +649,7 @@ Exit codes:
      --allow-partial read what is left
 
 MemVeil performs no attestation and cannot observe host reads.
-https://github.com/mingulov/memveil/blob/main/docs/observations-quick-tour.md
+https://github.com/mingulov/memveil/blob/main/docs/recording.md
 "#;
     const VERSION_OUT: &str = concat!("memveil-", env!("CARGO_PKG_VERSION"), "\n");
     let cases: &[(&[&str], &str, i32)] = &[

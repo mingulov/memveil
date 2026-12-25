@@ -167,7 +167,7 @@ pub(crate) const VERB: Verb = Verb {
         ),
     ],
     support: true,
-    page: "first-run.md",
+    page: "recording.md",
     words: Words::Dir,
 };
 

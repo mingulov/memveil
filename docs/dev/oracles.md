@@ -17,7 +17,7 @@ A passing check proves only what its row says. All of them run in CI, except
 | What each driver shared and gave back, and the exit codes of the limits (`--fail-if-grown` and the others) | two test drivers that share a known number of pages, and their ledgers | `tools/vm-numbers` |
 | What the other shared pages are | pages of a process, of a file, of a slab, a page table and a free block that the test shares itself | `tools/vm-numbers` |
 | The same total by the rule of Intel TDX, and no total when the kernel counts another number | the same module and its count | `tools/vm-numbers` |
-| The page tables are read right | a [Python script](shared.md#check-the-total-yourself) that reads them through `/proc/kcore` | `tools/vm-numbers` |
+| The page tables are read right | a [Python script](../shared.md#check-the-total-yourself) that reads them through `/proc/kcore` | `tools/vm-numbers` |
 | `record` refuses where it cannot work, and says why; `doctor` says the same | a guest that takes these things away | `tools/vm-numbers` |
 | No BPF program, map or link stays after a recording that was stopped, killed or ran out of disk space | the kernel's list of them | `tools/vm-numbers` |
 | Every probe loads, on kernels from Linux 5.14 to 7.4 | the kernel's verifier | `tools/vm-probe-load` |
@@ -34,7 +34,7 @@ A passing check proves only what its row says. All of them run in CI, except
 - A real confidential guest: no CI machine is one. The number check makes an
   ordinary guest look like one of AMD and like one of Intel, which tests how pages
   are counted and not how a processor marks them. What was tested on real guests is in
-  [support](support.md#what-06x-was-tested-on).
+  [support](../support.md#what-06x-was-tested-on).
 - What a recording costs the workload. See [performance](performance.md).
 - That a recording survives a power cut. A recording has a SHA-256 seal, so one
   that is not whole is refused.
@@ -47,3 +47,50 @@ integrity. For a check without MemVeil, use any validator for JSON Schema
 in a report `format_version`), for example `schemas/session-v0.7.schema.json`. In a source checkout
 `tests/support/recording.py` does this and counts again; it needs the Python
 package `jsonschema`. A valid form is not a proof that the numbers are right.
+
+## Linux 7.3 and 7.4
+
+Tested on 2026-12-24 with a development build of 0.6.1, in a local VM with the
+bounce pool forced on. An independent `bpftrace` program counted the same calls;
+in every run the bytes agreed with the disk's own counters. The kernels are
+mainline builds from https://kernel.ubuntu.com/mainline/.
+
+| Kernel | Runs passed | Attempts, unmaps, copies, syncs | Mapping records missing |
+| --- | --- | --- | --- |
+| 7.2.6, for comparison | 1 of 1 | all equal | 116 of 66944 |
+| 7.3.0 | 1 of 1 | all equal | 48 of 60608 |
+| 7.3.11 | 1 of 1 | all equal | 13 of 41280 |
+| 7.4.0 | 3 of 3 | all equal | 34 of 89408, 150 of 93120, 22 of 28096 |
+
+In each run the number of missing records was exactly the declared loss and the
+kernel's own count of skipped calls. Each run also had a short recording under
+overload: it lost records and said so.
+
+Why the kernel skips the probe: a BPF program of this kind runs only once at a
+time on a CPU. When the scheduler interrupts a task in the middle of the program,
+other tasks on that CPU can make the same call before the first one goes on; the
+kernel then skips the program for them and counts it. This was traced under heavy
+load on 7.2.6 and 7.4: for every skipped call another task stood in this program,
+or in the kernel's code around it, on the same CPU. The skipped calls in the table
+were counted, not traced, and 7.3 was not traced.
+
+## How privacy is tested
+
+- `privacy-canary` fixture: control bytes, terminal
+  sequences, and markdown-active punctuation in device names
+  replay neutralized in every format; an event
+  with an `observer_context` block is refused; opaque
+  identities refuse hostile punctuation at parse.
+- A device-name test: address-shaped, path-shaped,
+  overlong and interface-style names get distinct
+  `d00000N` ids with `unresolved` labels; the canary bytes
+  appear in neither capture file nor any replayed report.
+- A metadata allowlist test checks the schemas (no
+  payload, key, address, command line or environment property), the
+  probes (every place where each file reads kernel memory is listed;
+  no user-memory or debug helpers), and fixed lists of the environment
+  variables the program reads and of its options.
+- Offline replay is byte-identical under a scrubbed
+  environment, and a syscall audit proves no network, BPF,
+  BTF, tracefs, or checkout access.
+- No test reads the kernel maps of a live recording.

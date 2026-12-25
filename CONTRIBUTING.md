@@ -8,9 +8,9 @@ The history is 150 MB, the files are 10 MB:
 when they are needed.
 
 Pinned compilers and some system tools; see
-[build](docs/build.md). To update a compiler, a
+[build](docs/dev/build.md). To update a compiler, a
 crate or a test kernel, and when CI is red without
-a change: [maintenance](docs/maintenance.md).
+a change: [maintenance](docs/dev/maintenance.md).
 
 ## Build and test
 
@@ -36,7 +36,7 @@ The Python tests start
 `strace` and a C compiler. The ones under
 `tests/package` need the static program and the packaging
 tools. A test that cannot run fails: no test is
-skipped. See [build](docs/build.md) for the tools and
+skipped. See [build](docs/dev/build.md) for the tools and
 why `RUSTC` is pinned.
 
 A probe change also needs the verifier:

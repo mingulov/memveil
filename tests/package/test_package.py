@@ -129,7 +129,8 @@ def test_the_archive_and_both_packages_hold_the_same(made):
             assert rpm[tools.SHARE + "/" + name] == value, name
     repository = {str(path.relative_to(ROOT)): sha(path)
                   for part in ("docs", "examples", "schemas")
-                  for path in tools.tracked(part)}
+                  for path in tools.tracked(part)
+                  if not str(path.relative_to(ROOT)).startswith("docs/dev/")}
     assert {name: value[1] for name, value in archive.items()
             if name.split("/")[0] in ("docs", "examples", "schemas")} \
         == repository
