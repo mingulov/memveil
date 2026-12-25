@@ -12445,7 +12445,10 @@ mod tests {
                 .iter()
                 .all(|s| s.sample_id != "disk-tables-measured")
         );
-        let list = |loads| crate::platform::dm_ima::Measured { any: true, loads };
+        let list = |loads| crate::platform::dm_ima::Measured {
+            first: Some(1),
+            loads,
+        };
         collector.context_tables =
             [(1_000_000_000, 4), (4_000_000_000, 7)].map(|(ts, loads)| Some((ts, list(loads))));
         let session = collector.assemble().expect("assemble");

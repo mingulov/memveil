@@ -599,6 +599,9 @@ fn calls_without_a_hook_make_a_lower_bound() {
         ("dma_unmap_page_attrs", false, false),
         ("dma_free_attrs", false, false),
         ("virtqueue_kick", false, true),
+        // The names of a user do not decide.
+        ("virtqueue_x, in place of dma_map_phys,", true, true),
+        ("dma_unmap_x, in place of virtqueue_kick,", false, true),
     ] {
         // Without the release that has no map in this recording.
         let rep = report_of(

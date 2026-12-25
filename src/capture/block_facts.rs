@@ -26,7 +26,7 @@ pub const START_UNREAD: &str = "block-start-unread";
 pub const READ_AT_START: &str = "block-read-at-start";
 
 /// Sample with the tables that the kernel measured while recording. There is
-/// none when it does not measure them or nobody could read its list.
+/// none without such a table, or when nobody could read the kernel's list.
 pub const TABLES_ID: &str = "disk-tables-measured";
 /// Count: tables of device-mapper that were loaded, each once at least.
 pub const TABLE_LOADS: &str = "dm-table-loads";

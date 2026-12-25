@@ -419,6 +419,12 @@ fn another_driver_with_a_function_of_this_name_hides_nothing() {
     let can = "not judged: 8 KiB was given back by a function of the same name: it can belong \
                to init_ring";
     judged(&[(a(), 2, 0, 0)], &[(init(None), 2, 0)], 4, can);
+    // The part that can belong to the other one is named too.
+    let can = can.replace("8 KiB", "4 KiB");
+    let shared = [(a(), 2, 0, 0), (init(None), 1, 0, 0)];
+    judged(&shared, &[(a(), 3, 0)], 4, &can);
+    let can = can.replace("4 KiB", "8 KiB");
+    judged(&shared, &[(init(None), 3, 0)], 4, &can);
 }
 
 /// A function that only gives back was named by mistake.

@@ -457,6 +457,21 @@ fn a_sharer_without_a_full_name_hides_who_is_missing_or_new() {
 }
 
 #[test]
+fn other_names_of_hooks_are_said_beside_the_sharers() {
+    let mut named = guest();
+    named.evidence.push(crate::model::session::EvidenceItem {
+        item_type: "provenance".into(),
+        source: "hooks.names".into(),
+        interpretation: "names from a file: a is b here".into(),
+    });
+    let sharers = |a, b| changes(a, b).unwrap().sharers;
+    assert_eq!(sharers(&named, &named), Same);
+    for (a, b) in [(&named, &guest()), (&guest(), &named)] {
+        assert_eq!(sharers(a, b), Unknown("hook-names-differ"));
+    }
+}
+
+#[test]
 fn only_the_side_with_every_name_says_who_was_not_seen() {
     let gap = "not compared: sharers without a full name (sharer-not-named)";
     let ena = || sharer("ena_setup", Some("ena"));

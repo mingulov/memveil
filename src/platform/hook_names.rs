@@ -31,6 +31,11 @@ impl HookNames {
             .map_or(&[], |(_, names)| names)
     }
 
+    /// The functions of the table that the file has names for.
+    pub(crate) fn hooks(&self) -> impl Iterator<Item = &'static str> + '_ {
+        self.0.iter().map(|(hook, _)| *hook)
+    }
+
     pub(crate) fn is_empty(&self) -> bool {
         self.0.is_empty()
     }

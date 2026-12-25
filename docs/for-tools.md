@@ -65,9 +65,12 @@ higher.
 privilege level of an AMD SEV-SNP guest, `"0"` to `"3"`. It is null when the kernel does not
 show it, and on every other guest.
 
-`disks` has `table_loads_measured`: how often a disk table was loaded while recording, at least,
-as the kernel measured it with dm-IMA. It is null when the kernel does not measure tables, which
-is the default, or when its list could not be read.
+`disks` has `table_loads_measured`: how many disk tables were loaded while recording, at least,
+as the kernel measured it with dm-IMA. It is null when the kernel's list has no new one or could
+not be read. **Null does not say that none was loaded**: by default the kernel measures none.
+
+`hook_names` is there only when `--hooks` was given: which kernel functions a file named in place
+of the usual ones.
 
 On Hyper-V `list_and_page_tables` compares the kernel's list of shared pages with the marks in
 the page tables, page by page: `both_pages`, `only_list_pages` and `only_tables_pages`. All three

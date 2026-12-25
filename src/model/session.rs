@@ -96,6 +96,8 @@ pub const NOT_COUNTED: &str = "hooks.not_counted";
 pub const SECOND_COPY: &str = "hooks.second_copy";
 /// Source of the item about `--hooks`: which hooks attach to another name.
 pub const HOOK_NAMES: &str = "hooks.names";
+/// How that item begins.
+pub const FROM_A_FILE: &str = "names from a file: ";
 /// Sources of the items that say what is not in the files: a capability of a
 /// recording that was cut off, and the list of shared objects.
 pub const SAVED_AT_END: &str = "sources.saved_at_end";

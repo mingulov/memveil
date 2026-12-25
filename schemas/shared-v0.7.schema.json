@@ -116,6 +116,9 @@
         "command": {
           "$ref": "#/$defs/fact"
         },
+        "hook_names": {
+          "$ref": "#/$defs/fact"
+        },
         "crash_dump": {
           "$ref": "#/$defs/fact"
         },
@@ -338,8 +341,8 @@
             },
             "table_loads_measured": {
               "type": ["string", "null"],
-              "pattern": "^(0|[1-9][0-9]*)$",
-              "description": "Tables of device-mapper that the kernel measured (dm-IMA) between the start and the end of the recording, at least. Null when it does not measure them or its list could not be read."
+              "pattern": "^[1-9][0-9]*$",
+              "description": "Tables of device-mapper that were loaded between the start and the end of the recording, at least, as the kernel measured (dm-IMA). Null when its list has no new one, which does not say that none was loaded, or could not be read."
             },
             "read_at_the_start": {
               "const": true,

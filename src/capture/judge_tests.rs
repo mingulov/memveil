@@ -581,6 +581,9 @@ fn a_renamed_function_is_hooked_under_the_name_of_the_file() {
     assert!(at.contains(&("mv_lt_enc_exit", "set_memory_encrypted")));
     let want = "names from a file: set_memory_decrypted is memory_share here";
     assert_eq!(said(&got, file), want);
+    let more = r#"{"set_memory_decrypted": ["memory_share"], "dma_map_phys": ["x"]}"#;
+    let unused = format!("{want}; not used: dma_map_phys");
+    assert_eq!(said(&got, more), unused);
     assert!(got.gaps().is_empty(), "{:?}", got.gaps());
     assert_eq!(got.hook_names(&HookNames::default()), None);
 
@@ -628,22 +631,40 @@ fn a_file_cannot_hide_a_function_that_this_kernel_has() {
     let want = "names from a file: none is used here";
     assert_eq!(said(&got, file), want);
 
+    // Also when it cannot be traced, or only a copy of it is left.
+    let share = SHARE.replace("set_memory_decrypted", "memory_share");
+    let types = Types::full()
+        .without("set_memory_decrypted")
+        .with("memory_share", &share);
+    let named = r#"{"set_memory_decrypted": ["memory_share"]}"#;
+    for form in ["set_memory_decrypted", "set_memory_decrypted.constprop.0"] {
+        let kernel = Kernel::new(&types);
+        assert!(judge_named(&kernel, &LIFETIMES, named).is_ok());
+        kernel.add("proc/kallsyms", &format!("0 t {form}\n"));
+        let no = judge_named(&kernel, &LIFETIMES, named).expect_err("refused");
+        let want = format!("this kernel has {form} too");
+        assert!(no.reason.contains(&want), "{}", no.reason);
+    }
+    let kernel = Kernel::new(&types);
+    kernel.remove("proc/kallsyms");
+    let no = judge_named(&kernel, &LIFETIMES, named).expect_err("refused");
+    assert!(no.unknown && no.reason.contains("/proc/kallsyms"), "{no:?}");
+
     let unmap = DMA_UNMAP.replace("dma_unmap_page_attrs", "dma_map_other");
     let kernel = Kernel::new(&Types::full().with("dma_map_other", &unmap));
     let file = r#"{"dma_unmap_page_attrs": ["dma_map_other"]}"#;
-    let got = judge_named(&kernel, &DMA, file).expect("runs");
-    let gaps = got.gaps();
-    assert_eq!((gaps.len(), gaps[0].source.as_str()), (1, SECOND_COPY));
-    assert!(
-        gaps[0]
-            .interpretation
-            .contains("this kernel has dma_unmap_page_attrs too")
-    );
-    // The numbers that miss calls are found by the name in the table.
+    let no = judge_named(&kernel, &DMA, file).expect_err("refused");
+    let want = "this kernel has dma_unmap_page_attrs too";
+    assert!(no.reason.contains(want), "{}", no.reason);
+
+    // A copy of the new one is named with the function of the table.
+    let types = Types::full().without("dma_unmap_page_attrs");
+    let kernel = Kernel::new(&types.with("dma_map_other", &unmap));
     kernel.add("proc/kallsyms", "0 t dma_map_other.part.0\n");
     let gaps = judge_named(&kernel, &DMA, file).expect("runs").gaps();
+    assert_eq!((gaps.len(), gaps[0].source.as_str()), (1, SECOND_COPY));
     let copy = "a copy of dma_map_other, in place of dma_unmap_page_attrs, (dma_map_other.part.0)";
-    assert!(gaps[1].interpretation.contains(copy), "{gaps:?}");
+    assert!(gaps[0].interpretation.contains(copy), "{gaps:?}");
 }
 
 const DMA_UNMAP: &str = "void dma_unmap_page_attrs(struct device *dev, dma_addr_t addr, size_t size, enum dma_data_direction dir, unsigned long attrs)";

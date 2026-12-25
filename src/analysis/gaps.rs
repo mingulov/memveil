@@ -234,15 +234,18 @@ impl Unhooked {
             let Some((cap, why)) = text.split_once(": ") else {
                 continue;
             };
+            // A name of `--hooks` says nothing: the function of the table does.
+            let of = why.split_once(", in place of ");
+            let of = of.map_or(why, |(_, rest)| rest.split(',').next().unwrap_or(rest));
             let kind = match cap {
-                CAP_DMA_PATHS if why.contains("virtqueue") => continue,
-                CAP_DMA_PATHS if why.contains("dma_unmap") || why.contains("dma_free") => {
+                CAP_DMA_PATHS if of.contains("virtqueue") => continue,
+                CAP_DMA_PATHS if of.contains("dma_unmap") || of.contains("dma_free") => {
                     &mut out.dma_releases
                 }
                 CAP_DMA_PATHS => &mut out.dma_maps,
                 CAP_COPY_ACTUAL => &mut out.copies,
                 // A release that no probe saw leaves its mapping open.
-                _ if why.contains("unmap") || why.contains("release") => &mut out.releases,
+                _ if of.contains("unmap") || of.contains("release") => &mut out.releases,
                 _ => &mut out.maps,
             };
             kind.get_or_insert_with(|| why.to_string());

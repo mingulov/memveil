@@ -22,7 +22,8 @@ use crate::model::exposure::{
 };
 use crate::model::guest::GuestType;
 use crate::model::session::{
-    EvidenceItem, HOOK_NAMES, LEFT_OUT, NOT_COUNTED, SECOND_COPY, clip_gap, not_counted,
+    EvidenceItem, FROM_A_FILE, HOOK_NAMES, LEFT_OUT, NOT_COUNTED, SECOND_COPY, clip_gap,
+    not_counted,
 };
 use crate::platform::btf::{BtfFunctions, classify_btf_message, read_btf_func_proto};
 use crate::platform::clock::{TimensOut, timens_problem};
@@ -38,7 +39,7 @@ use crate::platform::kernelgate::{
     GateFacts, MAX_FILTER_FUNCS_BYTES, filter_line, judge_gate, read_ftrace_enabled,
     read_ftrace_text, read_gate, remedy_for,
 };
-use crate::platform::live_hooks::{check_symbols, compiler_copies};
+use crate::platform::live_hooks::{any_form, check_symbols, compiler_copies};
 use crate::platform::live_types::{
     CANNOT_RUN, LiveVerdict, MAX_KALLSYMS_BYTES, frozen_sig_matches, live_kallsyms_split,
     live_refuse, live_refuse_code, live_unknown, live_unknown_code, read_live_btf, read_module_btf,
@@ -138,8 +139,6 @@ pub(crate) type PartSites = (&'static Part, Vec<AttachSpec>);
 pub(crate) struct Renamed {
     pub hook: &'static str,
     pub name: String,
-    /// The kernel can trace the name of the table too: its calls are not seen.
-    pub both: bool,
 }
 
 /// What the loader and the recording take over.
@@ -252,13 +251,6 @@ impl Admitted {
             for (part, reason) in &ready.missing {
                 gaps.push(not_counted_item(cap, part, reason));
             }
-            for Renamed { hook, name, .. } in ready.renamed.iter().filter(|r| r.both) {
-                let text = format!(
-                    "{cap}: --hooks gives {name} for {hook}, and this kernel has {hook} too, \
-                     which no probe sees: its numbers are \"at least\""
-                );
-                gaps.push(item(SECOND_COPY, text));
-            }
             for (function, copy) in &ready.copies {
                 // The reports know a function by its name in the table.
                 let mut renamed = ready.renamed.iter();
@@ -279,19 +271,24 @@ impl Admitted {
         if names.is_empty() {
             return None;
         }
+        let renamed = || self.sources.iter().flat_map(|(_, ready)| &ready.renamed);
         let mut used: Vec<String> = Vec::new();
-        for renamed in self.sources.iter().flat_map(|(_, ready)| &ready.renamed) {
+        for renamed in renamed() {
             let text = format!("{} is {} here", renamed.hook, renamed.name);
             if !used.contains(&text) {
                 used.push(text);
             }
         }
-        let used = if used.is_empty() {
-            "none is used here".to_string()
-        } else {
-            used.join(", ")
+        let unused: Vec<&str> = names
+            .hooks()
+            .filter(|hook| renamed().all(|renamed| renamed.hook != *hook))
+            .collect();
+        let text = match (&used[..], &unused[..]) {
+            ([], _) => "none is used here".to_string(),
+            (used, []) => used.join(", "),
+            (used, unused) => format!("{}; not used: {}", used.join(", "), unused.join(", ")),
         };
-        Some(gap_item(HOOK_NAMES, format!("names from a file: {used}")))
+        Some(gap_item(HOOK_NAMES, format!("{FROM_A_FILE}{text}")))
     }
 }
 
@@ -489,6 +486,7 @@ fn check_kernel(source: &Source, evidence: &Evidence) -> Result<Ready, LiveVerdi
     if !source.hooks.iter().all(traces) {
         traced = evidence.traced()?;
         check_traced(traced, &ready.hooks)?;
+        check_replaced(evidence, source.hooks, &ready.hooks)?;
     }
     let mut offsets = [0; DMA_OFFSETS];
     for part in source.parts {
@@ -502,7 +500,7 @@ fn check_kernel(source: &Source, evidence: &Evidence) -> Result<Ready, LiveVerdi
             Err(no) => ready.missing.push((part, no.reason)),
         }
     }
-    ready.renamed = renamed(source, &ready, traced);
+    ready.renamed = renamed(source, &ready);
     let functions: Vec<(&str, Option<&str>)> = ready
         .hooks
         .iter()
@@ -521,15 +519,6 @@ fn check_kernel(source: &Source, evidence: &Evidence) -> Result<Ready, LiveVerdi
         }
         CAP_OBJECT_LIFETIMES => {
             check_copies(evidence, &functions[..ready.hooks.len()])?;
-            let needed = |r: &&Renamed| source.hooks.iter().any(|h| h.first().name == r.hook);
-            if let Some(r) = ready.renamed.iter().filter(needed).find(|r| r.both) {
-                let (hook, name) = (r.hook, &r.name);
-                // Like a second copy: memory would be converted unseen.
-                return Err(live_refuse(format!(
-                    "object-lifetimes hooks not usable: --hooks gives {name} for {hook}, but \
-                     this kernel has {hook} too, and no probe would see its calls"
-                )));
-            }
             ready.offsets = Offsets::Birth(checked_birth_offset(&btf.data)?);
         }
         CAP_DMA_PATHS => {
@@ -586,6 +575,7 @@ fn check_part(
         }
     }
     check_traced(traced, &sites)?;
+    check_replaced(evidence, part.hooks, &sites)?;
     let read = if *part == DMA_QUEUES || *part == DMA_NEW_QUEUES {
         // The module knows the types of the kernel too.
         let types = modules.first().map_or(btf, |(_, types)| types);
@@ -765,7 +755,7 @@ fn names_of<'a>(hook: &'a Hook, names: &'a HookNames) -> impl Iterator<Item = &'
 }
 
 /// The hooks whose place has a name that is not in the table.
-fn renamed(source: &Source, ready: &Ready, traced: &str) -> Vec<Renamed> {
+fn renamed(source: &Source, ready: &Ready) -> Vec<Renamed> {
     let mut out: Vec<Renamed> = Vec::new();
     let parts = ready.parts.iter().flat_map(|(_, sites)| sites);
     for site in ready.hooks.iter().chain(parts) {
@@ -773,22 +763,48 @@ fn renamed(source: &Source, ready: &Ready, traced: &str) -> Vec<Renamed> {
         let Some(hook) = hooks.find(|hook| hook.program == site.program) else {
             continue;
         };
-        let known = |target: &Target| target.name == site.target_a;
-        if site.kind == AttachKind::Tracepoint
-            || hook.targets.iter().any(known)
-            || out.iter().any(|seen| seen.name == site.target_a)
-        {
-            continue;
+        if from_the_file(hook, site) && out.iter().all(|seen| seen.name != site.target_a) {
+            out.push(Renamed {
+                hook: hook.first().name,
+                name: site.target_a.clone(),
+            });
         }
-        let own = hook.first().name;
-        let mut lines = traced.split('\n').map(filter_line);
-        out.push(Renamed {
-            hook: own,
-            name: site.target_a.clone(),
-            both: lines.any(|(function, _)| function == own),
-        });
     }
     out
+}
+
+fn from_the_file(hook: &Hook, site: &AttachSpec) -> bool {
+    let mut known = hook.targets.iter();
+    site.kind != AttachKind::Tracepoint && known.all(|target| target.name != site.target_a)
+}
+
+/// A name of `--hooks` stands in for a function that is gone. When the kernel
+/// still has that one in any form, its calls would be missed.
+fn check_replaced(
+    evidence: &Evidence,
+    hooks: &[Hook],
+    sites: &[AttachSpec],
+) -> Result<(), LiveVerdict> {
+    for (hook, site) in hooks.iter().zip(sites) {
+        if !from_the_file(hook, site) {
+            continue;
+        }
+        let (own, name) = (hook.first().name, &site.target_a);
+        let given = format!("--hooks gives {name} for {own}");
+        let symbols = evidence.symbols().ok_or_else(|| {
+            live_unknown(format!(
+                "{given}, and nobody can tell whether this kernel has {own} too: its symbol \
+                 table is not readable (/proc/kallsyms)"
+            ))
+        })?;
+        let mut usual = hook.targets.iter();
+        if let Some(found) = usual.find_map(|target| any_form(symbols, target.name)) {
+            return Err(live_refuse(format!(
+                "{given}, but this kernel has {found} too, and no probe would see its calls"
+            )));
+        }
+    }
+    Ok(())
 }
 
 /// Where the kernel describes one tracepoint.

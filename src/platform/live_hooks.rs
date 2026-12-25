@@ -40,6 +40,13 @@ pub(crate) fn compiler_copies(
     found
 }
 
+/// This function, or a copy that the compiler made of it, anywhere. A cold
+/// part comes with the function.
+pub(crate) fn any_form<'a>(symbols: &'a str, function: &str) -> Option<&'a str> {
+    let mut names = functions_of(symbols).map(|(name, _)| name);
+    names.find(|name| name.split('.').next() == Some(function))
+}
+
 /// The functions that the kernel and its loaded modules offer to modules.
 pub(crate) fn exported(symbols: &str) -> impl Iterator<Item = &str> {
     symbols.split('\n').filter_map(|line| {
@@ -82,6 +89,20 @@ mod tests {
     #[test]
     fn one_symbol_with_a_cold_part_passes() {
         assert_eq!(check_symbols(ONE, &["set_memory_decrypted"]), Ok(()));
+    }
+
+    #[test]
+    fn a_function_is_found_in_any_form() {
+        let find = |text: &str| any_form(text, "dma_map").map(str::to_string);
+        for (text, found) in [
+            ("0 T dma_map\n", Some("dma_map")),
+            ("0 t dma_map.constprop.0\n", Some("dma_map.constprop.0")),
+            ("0 t dma_map\t[driver]\n", Some("dma_map")),
+            ("0 T dma_map_sg\n0 T __dma_map\n0 r dma_map\n", None),
+            ("", None),
+        ] {
+            assert_eq!(find(text).as_deref(), found, "{text}");
+        }
     }
 
     #[test]

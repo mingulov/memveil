@@ -10,7 +10,7 @@ use crate::capture::pools::POOL_SWIOTLB_POOL_ID;
 use crate::model::{
     event::Event,
     fingerprint::{Config, Fingerprint, GuestFacts, Kernel, NOT_SET, Platform},
-    session::{HYPERVISOR_ISOLATION, Session},
+    session::{HOOK_NAMES, HYPERVISOR_ISOLATION, Session},
     sharing::{NAMED, UNKNOWN},
 };
 use crate::render::words::size_text;
@@ -686,6 +686,9 @@ fn sharers(old: &Session, new: &Session) -> PartChange {
         out
     };
     let mut part = Part::default();
+    if evidence(old, HOOK_NAMES) != evidence(new, HOOK_NAMES) {
+        part.gap("calls of functions named by --hooks", "hook-names-differ");
+    }
     let absent = |seen: &Seen, key: &_| !seen.unnamed && !seen.named.contains_key(key);
     for key in b.named.keys().filter(|key| absent(&a, key)) {
         let text = format!("sharer not seen last time: {}", name(key));

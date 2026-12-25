@@ -24,7 +24,7 @@ use crate::model::common::recorded_line;
 use crate::model::exposure::CAP_OBJECT_LIFETIMES;
 use crate::model::fingerprint::{HYPERVISORS, NOT_ARMED, NOT_SET};
 use crate::model::report::Report;
-use crate::model::session::{HYPERVISOR_ISOLATION, Session, not_counted};
+use crate::model::session::{FROM_A_FILE, HOOK_NAMES, HYPERVISOR_ISOLATION, Session, not_counted};
 use crate::model::sharing::{NAMED, ReturnedBefore, SharedRange, Sharing, UNKNOWN, says_why};
 use crate::platform::hooks::LIFETIMES_REFUSED;
 use crate::render::changes::{NOTE, SHARERS_ID, folded};
@@ -252,6 +252,7 @@ pub(crate) fn screen(rep: &Report, session: &Session) -> Screen {
         lines.extend(pool_size(row, session));
     }
     lines.extend(calls(rep, session));
+    lines.extend(hook_names(session));
     lines.extend(crash_dump(session));
     lines.extend(console(session));
     lines.extend(host_devices(session));
@@ -748,6 +749,15 @@ fn pool_option(slots: u128, now: &str) -> String {
     words.fold(format!("swiotlb={slots}"), |option, word| {
         option + "," + word
     })
+}
+
+/// The kernel functions that a file of the user named in place of the usual ones.
+fn hook_names(session: &Session) -> Option<Fact> {
+    let mut all = session.evidence.iter();
+    let item = all.find(|item| item.source == HOOK_NAMES)?;
+    let names = item.interpretation.strip_prefix(FROM_A_FILE);
+    let names = names.unwrap_or(&item.interpretation);
+    Some(Fact::known("hook-names", "from-a-file").with("names", names))
 }
 
 /// Whether a crash writes this guest's memory out.
@@ -1337,6 +1347,7 @@ pub(crate) fn words(reason: &str, session: &Session) -> String {
         "dma-pools-not-read" => "the DMA pools could not be read",
         "vmbus-devices-not-read" => "what the devices of Hyper-V use could not be read",
         "sharer-not-named" => "a caller without a full name can be anyone",
+        "hook-names-differ" => "one recording has other names of kernel functions, from a file",
         "reason-not-known" => "the reason is not known",
         other => return other.replace('-', " "),
     };
@@ -1537,6 +1548,10 @@ fn page_text(screen: &Screen, width: usize) -> String {
         how + &waited_text(f)
     });
     page.gap();
+    page.fact("hook-names", "NAMES OF HOOKS", |f| {
+        let names = f.get("names").unwrap_or_default();
+        format!("from a file: {names}. Nobody checked that these functions do the same.")
+    });
     // Not armed needs no line.
     if page.all("crash-dump").any(|f| f.reason != NOT_ARMED) {
         page.fact("crash-dump", "CRASH DUMP", |_| {
@@ -2152,9 +2167,9 @@ fn disk_lines(page: &mut Page<'_>) {
     match sums.and_then(|f| f.number(TABLE_LOADS)).unwrap_or(0) {
         0 => {}
         n => {
-            let what = if n == 1 { "change" } else { "changes" };
+            let what = if n == 1 { "table was" } else { "tables were" };
             let text =
-                format!("the kernel measured at least {n} {what} of a disk table while recording");
+                format!("at least {n} disk {what} loaded while recording, as the kernel measured");
             page.line("  tables", &text);
         }
     }
