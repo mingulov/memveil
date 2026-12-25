@@ -586,6 +586,105 @@ fn a_change_after_the_last_sweep_is_not_agreed_on() {
     assert_eq!(verdict(&swept(&[share(8, 4, 5200)], 2)).2, Some(2));
 }
 
+/// What a limit counts for certain and at most: the numbers of an independent
+/// model that ran random histories.
+#[test]
+fn bounds_of_small_histories() {
+    use crate::analysis::bounds::{Bounds, grown, kept};
+    const K: u64 = MV_LT_STACK_KEY | 3;
+    let frames = |name: &str| vec![name.to_string()];
+    // Calls: shared or given back, worked, first page, pages, caller.
+    type Step = (bool, bool, u64, i32, u64);
+    let bounds = |tables: bool, steps: &[Step]| {
+        let calls: Vec<_> = (steps.iter().zip(10..))
+            .map(|(&(shared, worked, slot, pages, stack), at)| {
+                let obs = by(call(shared, dm(slot), pages, at * 100, at * 100 + 5), stack);
+                if worked { obs } else { failed(obs) }
+            })
+            .collect();
+        let mut kernel = FixtureLifetimes::new(Vec::new(), Vec::new()).with_stacks(Some(vec![
+            (A, frames("f_a [a]")),
+            (B, frames("f_b [b]")),
+            (K, frames("f_k")),
+        ]));
+        let sharers = Sharers::read(&mut kernel, &calls, || Some(Vec::new()));
+        let gained = |(shared, worked, _, pages, _): &Step| match (shared, worked) {
+            (_, false) => 0,
+            (true, _) => i64::from(*pages),
+            _ => -i64::from(*pages),
+        };
+        let mut ledger = ledger(&calls).with_sharers(sharers);
+        if tables {
+            ledger = ledger.with_sweeps(Ok(Sweeps {
+                opening: (200, 300),
+                closing: (5000, 5100),
+                slots: SLOTS,
+                gained: steps.iter().map(gained).sum(),
+            }));
+        }
+        let out = settle(ledger);
+        let pair = |b: Result<Bounds, _>| b.map(|b| (b.sure, b.possible)).unwrap();
+        let names = [None, Some("a"), Some("b"), Some("vmlinux")];
+        (
+            names.map(|name| pair(kept(&out, name))),
+            ["a", "b", "vmlinux"].map(|name| pair(grown(&out, name, Some((200, 5100))))),
+        )
+    };
+    let new = |slot, pages, by| (true, true, slot, pages, by);
+    let back = |slot, pages, by| (false, true, slot, pages, by);
+    let refused = |slot, pages, by| (false, false, slot, pages, by);
+    let zero = (0, 0);
+    let (all, both) = ((8, 8), (2, 4));
+    #[rustfmt::skip]
+    let cases = [
+        ("there and back", true, vec![new(0, 8, A), back(100, 8, A)],
+            [all, all, zero, zero], [zero; 3]),
+        ("leak", true, vec![new(0, 8, A)], [all, all, zero, zero], [all, zero, zero]),
+        ("hidden by another driver", true, vec![new(0, 8, A), back(100, 8, B)],
+            [all, all, zero, zero], [all, (-8, -8), zero]),
+        ("a failed return and old pages", true,
+            vec![new(0, 4, A), refused(0, 2, A), back(100, 2, B)],
+            [both, both, zero, zero], [both, (-2, 0), zero]),
+        ("failed, tables agree", true, vec![new(0, 4, A), refused(0, 2, A)],
+            [(4, 4), (4, 4), zero, zero], [(4, 4), zero, zero]),
+        ("failed, no tables", false, vec![new(0, 4, A), refused(0, 2, A)],
+            [both, both, zero, zero], [both, zero, zero]),
+        ("old pages failed", true, vec![refused(100, 2, A)],
+            [(0, 2), (0, 2), zero, zero], [zero; 3]),
+        ("built-in shared", true, vec![new(0, 4, K), new(10, 2, A)],
+            [(6, 6), (2, 6), (0, 4), (4, 4)], [(2, 6), (0, 4), (4, 4)]),
+        ("built-in gave back", true, vec![new(0, 8, A), back(100, 8, K)],
+            [all, all, zero, zero], [(0, 8), (-8, 0), (-8, -8)]),
+        ("caller not known", true, vec![new(0, 4, 0), back(100, 2, A)],
+            [(4, 4), (0, 4), (0, 4), (0, 4)], [(-2, 2), (0, 4), (0, 4)]),
+    ];
+    for (name, tables, steps, kept, grown) in cases {
+        assert_eq!(bounds(tables, &steps), (kept, grown), "{name}");
+    }
+    // Before the first reading nobody can tell that the old pages were shared.
+    let early = settle(
+        ledger(&[give(100, 4, 150), share(0, 4, 400)]).with_sweeps(Ok(Sweeps {
+            opening: (200, 300),
+            closing: (5000, 5100),
+            slots: SLOTS,
+            gained: 4,
+        })),
+    );
+    let mut early = early;
+    for caller in [
+        &mut early.returned_before[0].caller,
+        &mut early.ranges[0].sharer,
+    ] {
+        caller.module = Some("a".into());
+    }
+    let of = |readings| {
+        let of = grown(&early, "a", readings).unwrap();
+        (of.sure, of.possible, of.untested)
+    };
+    assert_eq!(of(Some((200, 5100))), (0, 4, 4));
+    assert_eq!(of(Some((100, 5100))), (0, 0, 0));
+}
+
 /// The page tables agree each time, but they test only what lies between them.
 #[test]
 fn a_return_outside_the_readings_is_not_proven_by_them() {

@@ -1,0 +1,641 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+use super::*;
+use crate::analysis::changes::tests::guest;
+use crate::cli::options;
+use crate::cli::shared::VERB;
+use crate::model::sharing::{NAMED, ReturnedBefore, SharedRange, Sharer};
+use crate::render::shared::Fact;
+use std::ffi::OsString;
+
+fn limits(list: &[&str]) -> Result<Limits, String> {
+    let list: Vec<OsString> = list.iter().map(OsString::from).collect();
+    let found = options::parse(&VERB, &list).map_err(|e| e.message)?;
+    Limits::read(&found).map_err(|e| e.message)
+}
+
+fn by(function: &str, module: Option<&str>) -> Sharer {
+    Sharer {
+        function: function.into(),
+        module: module.map(str::to_string),
+        module_loaded_at_end: module.map(|_| true),
+        reason: NAMED.into(),
+    }
+}
+
+/// The guest with these shares: caller, pages, pages given back and pages
+/// whose return failed; and with these returns of older memory: caller, pages
+/// and failed pages. The page tables agree and were read at both ends.
+fn recording(shares: &[(Sharer, u64, u64, u64)], old: &[(Sharer, u64, u64)]) -> Session {
+    let mut out = guest();
+    let (mut first, mut row) = (
+        out.exposure.samples[0].clone(),
+        out.exposure.sources[0].clone(),
+    );
+    first.sample_id = "direct-map-baseline".into();
+    (first.start_ns, first.end_ns) = (10, 18);
+    (row.window_start_ns, row.window_end_ns) = (10, 18);
+    out.exposure.samples.push(first);
+    out.exposure.sources.push(row);
+    let sharing = out.exposure.sharing.as_mut().unwrap();
+    let ranges = shares.iter().zip(1..);
+    sharing.ranges = ranges
+        .map(|((sharer, pages, back, failed), id)| SharedRange {
+            range_id: format!("r-{id}"),
+            pages: *pages,
+            returned_pages: *back,
+            failed_pages: *failed,
+            opened: (20, 21),
+            last_return: (*back > 0).then_some((30, 31)),
+            sharer: sharer.clone(),
+        })
+        .collect();
+    let groups = old.iter().map(|(caller, pages, failed)| {
+        let came = *pages > 0;
+        ReturnedBefore {
+            caller: caller.clone(),
+            calls: came.into(),
+            pages: *pages,
+            failed_pages: *failed,
+            first: came.then_some((40, 41)),
+            last: came.then_some((40, 41)),
+        }
+    });
+    sharing.returned_before = groups.collect();
+    sharing.shared_pages = shares.iter().map(|s| s.1).sum();
+    sharing.returned_pages = shares.iter().map(|s| s.2).sum();
+    sharing.returned_unseen_pages = old.iter().map(|o| o.1).sum();
+    sharing.failed_unseen_pages = old.iter().map(|o| o.2).sum();
+    sharing.validate().expect("coherent");
+    let more = i128::from(sharing.shared_pages)
+        - i128::from(sharing.returned_pages + sharing.returned_unseen_pages);
+    grow(&mut out, more);
+    out
+}
+
+/// More pages are shared at the end.
+fn grow(session: &mut Session, pages: i128) {
+    for (key, n) in &mut session.exposure.samples[0].counts {
+        if key == "direct-enc-marked-slots" {
+            *n = (i128::from(*n) - pages) as u64;
+        }
+    }
+}
+
+fn uncompared(mut session: Session) -> Session {
+    let sharing = session.exposure.sharing.as_mut().unwrap();
+    sharing.crosscheck = "unknown".into();
+    sharing.crosscheck_reason = "sweep-missing".into();
+    sharing.crosscheck_pages = None;
+    session
+}
+
+/// The report of a sealed recording.
+fn sealed(session: &Session) -> Report {
+    Report {
+        session_id: session.session_id.clone(),
+        window_start_ns: session.window_start_ns,
+        window_end_ns: session.window_end_ns,
+        integrity_status: "verified".into(),
+        exposure: session.exposure.clone(),
+        has_exposure: true,
+        ..Report::default()
+    }
+}
+
+fn found(session: &Session, list: &[&str], old: Option<&Session>, lines: &[Fact]) -> Vec<Check> {
+    let screen = Screen {
+        lines: lines.to_vec(),
+        ..Screen::default()
+    };
+    let earlier = old.map(|session| Earlier {
+        session,
+        refusal: None,
+    });
+    let strict = list.contains(&"--strict");
+    let whole = (&sealed(session), session);
+    judge(&limits(list).unwrap(), strict, &screen, whole, earlier)
+}
+
+/// The exit code and the last line on stderr.
+fn say(session: &Session, list: &[&str]) -> (i64, String) {
+    let checks = found(session, list, None, &[]);
+    let last = report(&checks).pop().unwrap_or_default();
+    (exit_code(&checks), last)
+}
+
+const G: &str = "--fail-if-grown";
+const K: &str = "--fail-if-kept";
+
+/// Each case: option, value, exit code and what the last line says.
+fn expect(session: &Session, cases: &[(&str, &str, i64, &str)]) {
+    for (option, value, code, words) in cases {
+        let want = (*code, format!("{option} {value}: {words}"));
+        assert_eq!(say(session, &[option, value]), want);
+    }
+}
+
+const NOTHING: &str = "ok: nothing more is shared";
+const NONE_KEPT: &str = "ok: nothing that was shared while recording is still shared";
+
+#[test]
+fn a_limit_is_a_size_and_perhaps_a_driver() {
+    let both = limits(&[G, "64M", K, "4K:nvme-core"]).unwrap();
+    let grown = Limit {
+        typed: "64M".into(),
+        bytes: 64 << 20,
+        name: None,
+    };
+    // A module has one name in the kernel, however it is written.
+    let kept = Limit {
+        typed: "4K:nvme-core".into(),
+        bytes: 4096,
+        name: Some("nvme_core".into()),
+    };
+    assert_eq!((both.grown, both.kept), (Some(grown), Some(kept)));
+    for (list, want) in [
+        ([K, "much"], "--fail-if-kept: much is no size"),
+        ([K, "0:"], "like 0:hv_netvsc or 0:vmlinux"),
+        (
+            [G, "0:a b"],
+            "--fail-if-grown takes SIZE or SIZE:MODULE, like",
+        ),
+    ] {
+        let message = limits(&list).unwrap_err();
+        assert!(message.contains(want), "{message}");
+    }
+}
+
+#[test]
+fn two_drivers_are_judged_one_by_one() {
+    let (a, b) = (
+        || by("a_alloc", Some("driver_a")),
+        || by("b_free", Some("driver_b")),
+    );
+    let idle =
+        |name| format!("not judged: {name} shared nothing and gave nothing back while recording");
+    let (no_a, no_b, no_c) = (idle("driver_a"), idle("driver_b"), idle("no_such_module"));
+    let still = "over: 32 KiB (32768 bytes) that was shared while recording is still shared";
+    let more = "over: 32 KiB (32768 bytes) more is shared";
+    let healthy = recording(&[(a(), 4, 4, 0), (a(), 8, 0, 0)], &[(a(), 8, 0)]);
+    expect(
+        &healthy,
+        &[
+            (G, "0", 0, NOTHING),
+            (G, "0:driver_a", 0, NOTHING),
+            (G, "0:driver-a", 0, NOTHING),
+            (G, "0:driver_b", 4, &no_b),
+            (K, "0:driver_a", 5, still),
+            (K, "0", 5, still),
+        ],
+    );
+    let leak = recording(&[(a(), 4, 4, 0), (a(), 8, 0, 0)], &[]);
+    expect(
+        &leak,
+        &[
+            (G, "0", 5, more),
+            (G, "0:driver_a", 5, more),
+            (G, "0:driver_b", 4, &no_b),
+            (K, "0:driver_a", 5, still),
+            (
+                G,
+                "32K:driver_a",
+                0,
+                "ok: 32 KiB (32768 bytes) more is shared",
+            ),
+            (G, "32767:driver_a", 5, more),
+        ],
+    );
+    let masked = recording(&[(a(), 4, 4, 0), (a(), 8, 0, 0)], &[(b(), 8, 0)]);
+    let less = "ok: 32 KiB (32768 bytes) less is shared";
+    expect(
+        &masked,
+        &[
+            (G, "0", 0, NOTHING),
+            (G, "0:driver_a", 5, more),
+            (G, "0:driver_b", 0, less),
+            (K, "0:driver_a", 5, still),
+            (K, "0:driver_b", 0, NONE_KEPT),
+        ],
+    );
+    let nothing = recording(&[], &[]);
+    expect(
+        &nothing,
+        &[
+            (G, "0", 0, NOTHING),
+            (G, "0:driver_a", 4, &no_a),
+            (K, "0:driver_a", 4, &no_a),
+            (K, "0:no_such_module", 4, &no_c),
+            (K, "0", 0, NONE_KEPT),
+        ],
+    );
+    let late = recording(&[], &[(a(), 8, 0)]);
+    expect(
+        &late,
+        &[
+            (G, "0", 0, less),
+            (G, "0:driver_a", 0, less),
+            (K, "0:driver_a", 0, NONE_KEPT),
+        ],
+    );
+}
+
+#[test]
+fn code_without_a_module_can_be_of_any_driver() {
+    let nvme = || by("nvme_probe", Some("nvme"));
+    let hint = "not judged: nvme shared nothing and gave nothing back while recording. \
+                Code that is built into the kernel did: its name here is vmlinux";
+    let built_in = recording(&[(by("nvme_alloc_queue", None), 1, 0, 0)], &[]);
+    let still = "over: 4 KiB (4096 bytes) that was shared while recording is still shared";
+    expect(
+        &built_in,
+        &[
+            (K, "0:nvme", 4, hint),
+            (G, "0:nvme", 4, hint),
+            (K, "0:vmlinux", 5, still),
+        ],
+    );
+    let both = recording(
+        &[(nvme(), 1, 1, 0), (by("dma_direct_alloc", None), 2, 0, 0)],
+        &[],
+    );
+    let can = "not judged: 8 KiB was shared by code without a module name \
+               (dma_direct_alloc): it can belong to nvme";
+    let most = "ok: at most 8 KiB (8192 bytes) more is shared";
+    expect(
+        &both,
+        &[
+            (K, "4K:nvme", 4, can),
+            (G, "0:nvme", 4, can),
+            (G, "8K:nvme", 0, most),
+        ],
+    );
+    // The old memory can have been of it, then less of it is shared.
+    let back = recording(&[(nvme(), 2, 0, 0)], &[(by("dma_direct_free", None), 2, 0)]);
+    let can = "not judged: 8 KiB was given back by code without a module name \
+               (dma_direct_free): it can belong to nvme";
+    expect(&back, &[(G, "0:nvme", 4, can)]);
+    let unnamed = recording(
+        &[
+            (nvme(), 1, 0, 0),
+            (Sharer::unnamed("stack-not-read"), 1, 0, 0),
+        ],
+        &[],
+    );
+    let can = "not judged: 4 KiB was shared by a caller that is not known: it can belong to nvme";
+    let two = "over: 8 KiB (8192 bytes) that was shared while recording is still shared";
+    let least = "over: at least 4 KiB (4096 bytes) that was shared while recording is still shared";
+    expect(
+        &unnamed,
+        &[
+            (K, "4K:nvme", 4, can),
+            (K, "4095:nvme", 5, least),
+            (K, "0", 5, two),
+        ],
+    );
+}
+
+/// The start-up code of a module has no name, but the module has.
+#[test]
+fn a_module_counts_also_without_the_name_of_its_function() {
+    let start = Sharer {
+        module: Some("nvme".into()),
+        ..Sharer::unnamed("name-not-plain")
+    };
+    let session = recording(&[(start, 1, 0, 0)], &[]);
+    let still = "over: 4 KiB (4096 bytes) that was shared while recording is still shared";
+    expect(&session, &[(K, "0:nvme", 5, still), (K, "0", 5, still)]);
+}
+
+#[test]
+fn a_failed_return_is_possible_and_not_sure() {
+    let a = || by("a_alloc", Some("a"));
+    // Pages of `a` whose return failed, while old ones of `b` came back.
+    let mixed = recording(&[(a(), 4, 0, 2)], &[(by("b_free", Some("b")), 2, 0)]);
+    let failed = "not judged: the return of 8 KiB failed";
+    let least = "over: at least 8 KiB (8192 bytes)";
+    let (kept, grown) = (
+        format!("{least} that was shared while recording is still shared"),
+        format!("{least} more is shared"),
+    );
+    let most = "ok: at most 16 KiB (16384 bytes) that was shared while recording is still shared";
+    expect(
+        &mixed,
+        &[
+            (K, "4K", 5, &kept),
+            (K, "8K", 4, failed),
+            (K, "16K", 0, most),
+            (G, "0:a", 5, &grown),
+            (G, "0:b", 0, NOTHING),
+        ],
+    );
+    // Old pages: nobody saw them being shared, and the page tables agree.
+    let old = "not judged: the return of 8 KiB that was shared before the recording failed";
+    let session = recording(&[], &[(a(), 0, 2)]);
+    expect(&session, &[(K, "0", 4, old), (K, "0:a", 4, old)]);
+    // A driver cannot hide in what the page tables did not test.
+    let mut early = recording(&[(a(), 2, 0, 0)], &[(a(), 2, 0)]);
+    let sharing = early.exposure.sharing.as_mut().unwrap();
+    let group = &mut sharing.returned_before[0];
+    (group.first, group.last) = (Some((5, 6)), Some((5, 6)));
+    let why = "not judged: 8 KiB came back outside the two readings of the page tables, \
+               so it is not known that it was shared";
+    expect(&early, &[(G, "0:a", 4, why)]);
+}
+
+#[test]
+fn what_was_not_compared_or_left_out_is_said() {
+    let a = || by("a_alloc", Some("a"));
+    let session = uncompared(recording(&[(a(), 2, 0, 0)], &[(a(), 2, 0)]));
+    let note = format!("{NOTHING} (the page tables were not compared)");
+    expect(&session, &[(G, "0:a", 0, &note)]);
+    let pool = recording(&[(by("swiotlb_dyn_alloc", None), 1024, 0, 0)], &[]);
+    let note = format!("{NONE_KEPT} (a pool of the kernel grew and does not count)");
+    expect(&pool, &[(K, "0", 0, &note)]);
+}
+
+#[test]
+fn a_total_that_nobody_knows_is_not_judged() {
+    let a = || by("a_alloc", Some("a"));
+    let mut session = recording(&[(a(), 1, 1, 0)], &[]);
+    session
+        .exposure
+        .samples
+        .retain(|s| s.sample_id != "direct-map-baseline");
+    let why = "not judged: the page tables were not read twice; a limit for one driver \
+               works here: --fail-if-grown 0:MODULE";
+    expect(&session, &[(G, "0", 4, why)]);
+    // The calls are the only source, and some are lost.
+    let mut lost = recording(&[(a(), 1, 1, 0)], &[]);
+    let sharing = lost.exposure.sharing.as_mut().unwrap();
+    (sharing.complete, sharing.reason) = (false, "records-lost".into());
+    (sharing.crosscheck, sharing.crosscheck_reason) = ("unknown".into(), "records-lost".into());
+    sharing.crosscheck_pages = None;
+    let why = "not judged: some calls were lost";
+    expect(
+        &lost,
+        &[(G, "0:a", 4, why), (K, "0:a", 4, why), (K, "0", 4, why)],
+    );
+    // An ordinary machine has no such memory.
+    let mut plain = recording(&[(a(), 1, 1, 0)], &[]);
+    plain.env_mode = "none".into();
+    for (option, value) in [(G, "0"), (G, "0:a"), (K, "0"), (K, "0:a")] {
+        let (code, text) = say(&plain, &[option, value]);
+        assert_eq!(code, EXIT_INCOMPLETE);
+        assert!(!text.contains("works here"), "{text}");
+    }
+    // Neither has a recording that nobody proved.
+    let session = recording(&[(a(), 1, 1, 0)], &[]);
+    let limits = limits(&[G, "0", K, "0"]).unwrap();
+    let whole = (&Report::default(), &session);
+    let checks = judge(&limits, false, &Screen::default(), whole, None);
+    let why = "the recording did not finish cleanly";
+    assert!(checks.iter().all(|c| c.text == why), "{checks:?}");
+    assert_eq!(exit_code(&checks), EXIT_INCOMPLETE);
+}
+
+#[test]
+fn growth_since_another_recording_is_exact() {
+    let old = guest();
+    let mut new = guest();
+    grow(&mut new, 5);
+    let judged = |limit: &str, old: &Session, new: &Session| {
+        let checks = found(new, &[G, limit], Some(old), &[]);
+        (exit_code(&checks), checks[0].text.clone())
+    };
+    let more = "20 KiB (20480 bytes) more is shared".to_string();
+    assert_eq!(judged("20480", &old, &new), (EXIT_OK, more.clone()));
+    assert_eq!(judged("20479", &old, &new), (EXIT_OVER, more));
+    let less = "20 KiB (20480 bytes) less is shared".to_string();
+    assert_eq!(judged("0", &new, &old), (EXIT_OK, less));
+    // Without one of the totals nobody can tell.
+    new.exposure.samples.clear();
+    new.exposure.sources.remove(0);
+    for (old, new) in [(&old, &new), (&new, &old)] {
+        let (code, text) = judged("0", old, new);
+        assert_eq!(code, EXIT_INCOMPLETE);
+        assert!(
+            text.starts_with("the page tables were not read; "),
+            "{text}"
+        );
+    }
+    // A limit for one driver never asks the other recording.
+    let checks = found(&old, &[G, "0:ena"], Some(&new), &[]);
+    assert_eq!(exit_code(&checks), EXIT_OK, "{checks:?}");
+}
+
+#[test]
+fn recordings_that_cannot_be_compared_are_a_reason_of_their_own() {
+    let session = recording(&[(by("a_alloc", Some("a")), 1, 0, 0)], &[]);
+    let earlier = Some(Earlier {
+        session: &session,
+        refusal: Some("the guests differ"),
+    });
+    let judged = |list: &[&str]| {
+        let whole = (&sealed(&session), &session);
+        let screen = Screen::default();
+        let checks = judge(&limits(list).unwrap(), false, &screen, whole, earlier);
+        (exit_code(&checks), report(&checks))
+    };
+    let since = "--since: not compared: the guests differ".to_string();
+    assert_eq!(judged(&[]), (EXIT_INCOMPLETE, vec![since.clone()]));
+    let (code, lines) = judged(&[G, "0"]);
+    let grown = "--fail-if-grown 0: not judged: the two recordings cannot be compared".to_string();
+    assert_eq!((code, lines), (EXIT_INCOMPLETE, vec![grown, since.clone()]));
+    // A passed limit on this recording stays certain.
+    let (code, lines) = judged(&[K, "0"]);
+    assert_eq!((code, &lines[0]), (EXIT_OVER, &since));
+}
+
+fn ended(status: &str) -> Fact {
+    Fact::known("command", "ended").with("exit-status", status)
+}
+
+#[test]
+fn a_failed_command_is_not_judged_and_a_passed_limit_comes_first() {
+    let one = recording(&[(by("nvme_probe", Some("nvme")), 1, 0, 0)], &[]);
+    let none = recording(&[], &[]);
+    let judged = |session: &Session, list: &[&str], command: Fact| {
+        let checks = found(session, list, None, &[command]);
+        (exit_code(&checks), report(&checks))
+    };
+    assert_eq!(judged(&none, &[K, "0"], ended("0")).0, EXIT_OK);
+    assert_eq!(judged(&one, &[K, "0"], ended("0")).0, EXIT_OVER);
+    let failed = "not judged: the command ended with exit status 7".to_string();
+    for list in [&[K, "0"][..], &["--strict"]] {
+        let (code, lines) = judged(&none, list, ended("7"));
+        assert_eq!((code, lines.last()), (EXIT_INCOMPLETE, Some(&failed)));
+    }
+    // What is over is last, also with a limit that holds.
+    let (code, lines) = judged(&one, &[G, "4K", K, "0"], ended("7"));
+    assert_eq!((code, lines.len(), &lines[1]), (EXIT_OVER, 3, &failed));
+    assert!(lines[0].starts_with("--fail-if-grown 4K: ok: "));
+    assert!(lines[2].starts_with("--fail-if-kept 0: over: "));
+    let killed = Fact::known("command", "ended-by-a-signal")
+        .with("signal", 9)
+        .with("signal-name", "SIGKILL");
+    let (_, lines) = judged(&none, &[K, "0"], killed);
+    let want = "not judged: the command ended by signal 9 (SIGKILL)";
+    assert_eq!(lines.last().unwrap(), want);
+    // Without a limit a failed command is only a line on the screen.
+    assert_eq!(judged(&none, &[], ended("7")), (EXIT_OK, Vec::new()));
+}
+
+#[test]
+fn strict_names_each_unknown_line() {
+    let session = recording(&[], &[]);
+    let unknown = |id| Fact::unknown(id, "records-lost", "some calls were lost");
+    let ids = [
+        BY_DRIVER,
+        "not-given-back",
+        "given-back",
+        "failed-returns",
+        "given-back-late",
+        "page-table-check",
+        "swap",
+    ];
+    let line = |name: &str| format!("not complete: {name}: some calls were lost");
+    let judged = |ids: &[&'static str], list: &[&str]| {
+        let lines: Vec<Fact> = ids.iter().map(|id| unknown(id)).collect();
+        let checks = found(&session, list, None, &lines);
+        (exit_code(&checks), report(&checks))
+    };
+    // The callers have no unknown line on the screen.
+    let (code, lines) = judged(&ids[..3], &["--strict"]);
+    assert_eq!(code, EXIT_INCOMPLETE);
+    assert_eq!(lines, [line("not_given_back"), line("given_back")]);
+    // But they never pass without a word.
+    let (code, lines) = judged(&ids[..1], &["--strict"]);
+    assert_eq!((code, lines), (EXIT_INCOMPLETE, vec![line("by_driver")]));
+    let (_, lines) = judged(&ids, &["--strict"]);
+    assert_eq!(lines.len(), 5);
+    assert_eq!(lines[4], "not complete: and 2 more");
+    assert_eq!(judged(&ids, &[]), (EXIT_OK, Vec::new()));
+}
+
+#[test]
+fn json_has_each_answer() {
+    let session = recording(
+        &[(by("a_alloc", Some("driver_a")), 2, 0, 0)],
+        &[(by("b_free", Some("driver_b")), 1, 0)],
+    );
+    let json = |list: &[&str], lines: &[Fact]| {
+        let screen = Screen {
+            checks: found(&session, list, None, lines),
+            ..Screen::default()
+        };
+        let line = crate::render::shared::json(&screen);
+        let checks = line.split_once("\"checks\":").unwrap().1;
+        checks.split_once(",\"limits\":").unwrap().0.to_string()
+    };
+    assert_eq!(json(&[], &[ended("7")]), "[]");
+    assert_eq!(
+        json(&[G, "0:driver-b", K, "4K"], &[ended("0")]),
+        r#"[{"option":"--fail-if-grown","name":"driver_b","allowed_bytes":"0","found_bytes":"-4096","verdict":"ok","why":null},{"option":"--fail-if-kept","name":null,"allowed_bytes":"4096","found_bytes":"8192","verdict":"over","why":null}]"#
+    );
+    assert_eq!(
+        json(
+            &["--strict"],
+            &[Fact::unknown("swap", "x", "not read"), ended("7")]
+        ),
+        r#"[{"option":"--strict","name":"swap","allowed_bytes":null,"found_bytes":null,"verdict":"not-judged","why":"not read"},{"option":"command","name":null,"allowed_bytes":null,"found_bytes":null,"verdict":"not-judged","why":"the command ended with exit status 7"}]"#
+    );
+}
+
+/// The guest with these shared pages outside the pools, by class. The kernel
+/// image adds 2 and the pools 75.
+fn others(classes: &[(&str, u64)]) -> Session {
+    let mut out = recording(&[], &[]);
+    let other: u64 = classes.iter().map(|(_, n)| n).sum();
+    for (key, n) in &mut out.exposure.samples[0].counts {
+        match key.as_str() {
+            "direct-4k-slots" => *n = 10_000,
+            "direct-enc-marked-slots" => *n = 10_000 - 75 - other,
+            _ => {}
+        }
+    }
+    let close = &mut out.exposure.samples[0];
+    (close.visited, close.returned) = (10_000, 10_000);
+    let named = classes.iter().filter(|(key, _)| !key.is_empty());
+    let mut named: Vec<(&str, u64)> = named.copied().collect();
+    if !named.is_empty() {
+        // The looks see the DMA pools too, which have no mark.
+        let at = |class| named.iter().position(|(key, _)| *key == class);
+        match at("shared-unread-slots").or(at("shared-unmarked-slots")) {
+            Some(at) => named[at].1 += 5,
+            None => named.push(("shared-unmarked-slots", 5)),
+        }
+    }
+    let named = named.iter().map(|(key, n)| (key.to_string(), *n));
+    close.counts.extend(named);
+    close.counts.sort();
+    out
+}
+
+const STRAY_KINDS: [(&str, u64); 5] = [
+    ("shared-free-slots", 1024),
+    ("shared-process-slots", 3),
+    ("shared-cache-slots", 2),
+    ("shared-slab-slots", 1),
+    ("shared-table-slots", 1),
+];
+
+#[test]
+fn memory_that_nobody_shares_on_purpose_is_stray() {
+    let session = others(&STRAY_KINDS);
+    let all = "4.0 MiB (4222976 bytes) is shared and free or in use by programs: free memory \
+               4.0 MiB, process memory 12 KiB, cached files 8 KiB, kernel objects 4 KiB, page \
+               tables 4 KiB";
+    let (over, ok) = (format!("over: {all}"), format!("ok: {all}"));
+    expect(
+        &session,
+        &[(STRAY, "4222975", 5, &over), (STRAY, "4222976", 0, &ok)],
+    );
+    // Buffers of drivers, reserved memory and pages that were just given back.
+    let none = "ok: nothing that is free or in use by programs is shared";
+    let usual = [
+        ("shared-unmarked-slots", 7),
+        ("shared-reserved-slots", 2),
+        ("shared-changed-slots", 5),
+    ];
+    expect(&others(&usual), &[(STRAY, "0", 0, none)]);
+    // Nobody looked at some of them.
+    let blind = others(&[("shared-free-slots", 1), ("shared-unread-slots", 2)]);
+    let free = "4 KiB (4096 bytes) is shared and free or in use by programs: free memory 4 KiB";
+    let least = format!("over: at least {free}");
+    let why = "not judged: nobody looked at what 8 KiB more is used for";
+    let most = "ok: at most 12 KiB (12288 bytes) is shared and free or in use by programs: \
+                free memory 4 KiB";
+    expect(
+        &blind,
+        &[
+            (STRAY, "0", 5, &least),
+            (STRAY, "8K", 4, why),
+            (STRAY, "12K", 0, most),
+        ],
+    );
+    // The kinds are not known, which matters only when there are such pages.
+    assert_eq!(say(&others(&[("", 5)]), &[STRAY, "0"]).0, EXIT_INCOMPLETE);
+    expect(&others(&[]), &[(STRAY, "0", 0, none)]);
+}
+
+#[test]
+fn the_whole_total_has_a_limit() {
+    // 75 of the pools, 5 others and 2 of the kernel image.
+    let session = others(&[("", 5)]);
+    let all = "328 KiB (335872 bytes) is shared";
+    let (over, ok) = (format!("over: {all}"), format!("ok: {all}"));
+    expect(
+        &session,
+        &[(OVER, "335871", 5, &over), (OVER, "335872", 0, &ok)],
+    );
+    let mut session = session;
+    session.exposure.samples.clear();
+    session.exposure.sources.truncate(2);
+    session.exposure.sources.remove(0);
+    let why = "not judged: the page tables were not read";
+    expect(&session, &[(OVER, "1G", 4, why), (STRAY, "1G", 4, why)]);
+    for option in [STRAY, OVER] {
+        let message = limits(&[option, "0:nvme"]).unwrap_err();
+        assert_eq!(message, format!("{option} takes SIZE, like 64M"));
+    }
+}

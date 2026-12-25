@@ -401,8 +401,18 @@ fn answers((rep, session): &(Report, Session)) -> Vec<Answer> {
 fn rows_state_pages_and_never_a_fault() {
     let mut first = range(4, 1, (100, 110), Some((600, 640)));
     first.failed_pages = 2;
-    let s = sharing(vec![first, range(2, 2, (120, 130), Some((300, 310)))]);
-    let got = answers(&pair(Some(s)));
+    let all = vec![first, range(2, 2, (120, 130), Some((300, 310)))];
+    // Old pages that came back can hide what the failed return did.
+    let hidden = answers(&pair(Some(sharing(all.clone()))));
+    assert_eq!(
+        hidden[0].2,
+        [
+            ("ranges-at-least", 1),
+            ("pages-at-least", 1),
+            ("pages-with-a-failed-return-state-not-known", 2)
+        ]
+    );
+    let got = answers(&pair(Some(with_old(sharing(all), Vec::new()))));
     assert_eq!(
         got[0],
         (
@@ -421,7 +431,7 @@ fn rows_state_pages_and_never_a_fault() {
         [
             ("shared-pages", 6),
             ("returned-pages", 3),
-            ("returned-pages-without-a-share-seen", 3)
+            ("returned-pages-without-a-share-seen", 0)
         ]
     );
     assert_eq!(
@@ -515,7 +525,7 @@ fn a_failed_return_is_not_called_kept() {
     assert_eq!(got[0], ("unknown", "failed-call", vec![]));
     assert_eq!(got[1].0, "observed");
     // Both sides agree: the return changed nothing.
-    let got = answers(&pair(Some(sharing(vec![tried]))));
+    let got = answers(&pair(Some(with_old(sharing(vec![tried]), Vec::new()))));
     assert_eq!(
         got[0].2,
         [

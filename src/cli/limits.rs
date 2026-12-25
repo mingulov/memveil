@@ -1,0 +1,484 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! The limits of `memveil shared`: what holds, what is passed, and what nobody
+//! can tell. They judge the recording, not the lines of the screen.
+
+use super::options::{Found, Misuse, misuse};
+use super::report::{CliError, EXIT_INCOMPLETE, EXIT_OK, EXIT_OVER};
+use super::sizes::parse_size;
+use crate::analysis::bounds::{self, BUILT_IN, Bounds, Others};
+use crate::analysis::changes::{differ, since_start};
+use crate::analysis::complete::{Shortfall, lines};
+use crate::analysis::shared_total::{Stray, shared_total, stray, total_of};
+use crate::analysis::sharing;
+use crate::model::report::Report;
+use crate::model::session::Session;
+use crate::model::sharing::{Sharing, UNKNOWN, plain_module};
+use crate::render::shared::{
+    BY_DRIVER, Check, PAGE_BYTES, Screen, Status, Verdict, has_unknown, signal_text, words,
+};
+use crate::render::words::{kind_code, kind_text, no_kinds_text, no_split_text, size_text};
+
+const GROWN: &str = "--fail-if-grown";
+const KEPT: &str = "--fail-if-kept";
+const STRAY: &str = "--fail-if-stray";
+const OVER: &str = "--fail-if-over";
+const STRICT: &str = "--strict";
+const COMMAND: &str = "command";
+
+/// One limit of the caller.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Limit {
+    /// The value as it was typed.
+    typed: String,
+    bytes: u64,
+    /// The driver that it is about, as the kernel writes it.
+    name: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(super) struct Limits {
+    grown: Option<Limit>,
+    kept: Option<Limit>,
+    stray: Option<Limit>,
+    over: Option<Limit>,
+}
+
+impl Limits {
+    pub(super) fn read(found: &Found<'_>) -> Result<Self, Misuse> {
+        let limit = |option| {
+            let text = found.text(option)?;
+            text.map(|text| Limit::read(option, text)).transpose()
+        };
+        Ok(Self {
+            grown: limit(GROWN)?,
+            kept: limit(KEPT)?,
+            stray: limit(STRAY)?,
+            over: limit(OVER)?,
+        })
+    }
+}
+
+impl Limit {
+    fn read(option: &str, typed: &str) -> Result<Self, Misuse> {
+        let (size, name) = match typed.split_once(':') {
+            Some((size, name)) => (size, Some(name)),
+            None => (typed, None),
+        };
+        // These are about all of the guest.
+        if name.is_some() && [STRAY, OVER].contains(&option) {
+            return Err(misuse(format!("{option} takes SIZE, like 64M")));
+        }
+        // The kernel names its modules with underscores.
+        let name = name.map(|name| name.replace('-', "_"));
+        if name.as_deref().is_some_and(|name| !plain_module(name)) {
+            return Err(misuse(format!(
+                "{option} takes SIZE or SIZE:MODULE, like 0:hv_netvsc or 0:vmlinux"
+            )));
+        }
+        let bytes = parse_size(size).map_err(|e| CliError {
+            message: format!("{option}: {}", e.message),
+        })?;
+        Ok(Self {
+            typed: typed.to_string(),
+            bytes,
+            name,
+        })
+    }
+
+    fn check(&self, option: &'static str, answer: Answer) -> Check {
+        Check {
+            option,
+            typed: self.typed.clone(),
+            name: self.name.clone(),
+            allowed: Some(self.bytes),
+            found: answer.found,
+            verdict: answer.verdict,
+            text: answer.text,
+        }
+    }
+
+    /// Certain numbers decide; between them nobody can tell.
+    fn weigh(&self, bounds: &Bounds, of: What, notes: &[&str]) -> Answer {
+        let bytes = |pages: i128| pages * i128::from(PAGE_BYTES);
+        let (sure, possible) = (bytes(bounds.sure), bytes(bounds.possible));
+        let limit = i128::from(self.bytes);
+        let whole = sure == possible;
+        let (verdict, text) = if sure > limit {
+            (
+                Verdict::Over,
+                of.words(sure, if whole { "" } else { "at least " }),
+            )
+        } else if possible <= limit {
+            let mut text = match possible {
+                0 => of.words(0, ""),
+                1.. => of.words(possible, if whole { "" } else { "at most " }),
+                _ => of.words(possible, if whole { "" } else { "at least " }),
+            };
+            if !notes.is_empty() {
+                text += &format!(" ({})", notes.join("; "));
+            }
+            (Verdict::Ok, text)
+        } else {
+            (Verdict::NotJudged, self.doubts(bounds))
+        };
+        Answer {
+            found: Some(sure),
+            verdict,
+            text,
+        }
+    }
+
+    /// Why the certain number and the possible one differ.
+    fn doubts(&self, bounds: &Bounds) -> String {
+        let size = |pages: u64| size_text(u128::from(pages) * u128::from(PAGE_BYTES));
+        let name = self.name.as_deref().unwrap_or_default();
+        let others = |done: &str, of: &Others| {
+            let by = match of.function.as_str() {
+                UNKNOWN => "a caller that is not known".to_string(),
+                function => format!("code without a module name ({function})"),
+            };
+            format!(
+                "{} was {done} by {by}: it can belong to {name}",
+                size(of.pages)
+            )
+        };
+        let mut out = Vec::new();
+        out.extend(
+            bounds
+                .shared_by_others
+                .as_ref()
+                .map(|of| others("shared", of)),
+        );
+        let back = bounds.returned_by_others.as_ref();
+        out.extend(back.map(|of| others("given back", of)));
+        if bounds.failed > 0 {
+            out.push(format!("the return of {} failed", size(bounds.failed)));
+        }
+        if bounds.failed_old > 0 {
+            let old = size(bounds.failed_old);
+            out.push(format!(
+                "the return of {old} that was shared before the recording failed"
+            ));
+        }
+        if bounds.untested > 0 {
+            let old = size(bounds.untested);
+            out.push(format!(
+                "{old} came back outside the two readings of the page tables, so it is not known that it was shared"
+            ));
+        }
+        if bounds.unread > 0 {
+            let unread = size(bounds.unread);
+            out.push(format!("nobody looked at what {unread} more is used for"));
+        }
+        out.join("; ")
+    }
+}
+
+/// What is said about one limit.
+struct Answer {
+    /// What is certain, in bytes.
+    found: Option<i128>,
+    verdict: Verdict,
+    text: String,
+}
+
+fn not_judged(why: impl Into<String>) -> Answer {
+    Answer {
+        found: None,
+        verdict: Verdict::NotJudged,
+        text: why.into(),
+    }
+}
+
+/// What a limit counts.
+#[derive(Clone, Copy)]
+enum What<'a> {
+    Grown,
+    Kept,
+    /// With the kinds in words.
+    Stray(&'a str),
+    Total,
+}
+
+impl What<'_> {
+    fn words(self, bytes: i128, how: &str) -> String {
+        let size = exact(bytes.unsigned_abs());
+        match (self, bytes) {
+            (Self::Grown, 0) => "nothing more is shared".to_string(),
+            (Self::Grown, 1..) => format!("{how}{size} more is shared"),
+            (Self::Grown, _) => format!("{how}{size} less is shared"),
+            (Self::Kept, 0) => {
+                "nothing that was shared while recording is still shared".to_string()
+            }
+            (Self::Kept, _) => {
+                format!("{how}{size} that was shared while recording is still shared")
+            }
+            (Self::Stray(_), 0) => {
+                "nothing that is free or in use by programs is shared".to_string()
+            }
+            (Self::Stray(kinds), _) => {
+                let kinds = if kinds.is_empty() {
+                    String::new()
+                } else {
+                    format!(": {kinds}")
+                };
+                format!("{how}{size} is shared and free or in use by programs{kinds}")
+            }
+            (Self::Total, _) => format!("{how}{size} is shared"),
+        }
+    }
+}
+
+/// Two sizes can look equal when they are rounded.
+fn exact(bytes: u128) -> String {
+    format!("{} ({bytes} bytes)", size_text(bytes))
+}
+
+/// The recording of `--since`, and why the two cannot be compared.
+#[derive(Clone, Copy)]
+pub(super) struct Earlier<'a> {
+    pub session: &'a Session,
+    pub refusal: Option<&'a str>,
+}
+
+/// The finished recording and its calls, withheld as on the screen.
+struct Recording<'a> {
+    rep: &'a Report,
+    session: &'a Session,
+    calls: Result<&'a Sharing, &'static str>,
+}
+
+impl Recording<'_> {
+    /// A limit on the calls: of one driver, or of everybody.
+    fn of_calls(&self, limit: &Limit, what: What) -> Answer {
+        let name = limit.name.as_deref();
+        let bounds = self.calls.and_then(|calls| {
+            let bounds = match (what, name) {
+                (What::Grown, Some(name)) => {
+                    bounds::grown(calls, name, sharing::readings(self.session))
+                }
+                _ => bounds::kept(calls, name),
+            };
+            Ok((calls, bounds?))
+        });
+        let (calls, bounds) = match bounds {
+            Ok(found) => found,
+            Err(why) => return not_judged(words(why, self.session)),
+        };
+        if let Some(name) = name.filter(|name| !bounds::was_active(calls, name)) {
+            return not_judged(did_nothing(calls, name));
+        }
+        let mut notes = Vec::new();
+        if calls.crosscheck == "unknown" {
+            notes.push("the page tables were not compared");
+        }
+        if name.is_none() && bounds.pool_grew {
+            notes.push("a pool of the kernel grew and does not count");
+        }
+        limit.weigh(&bounds, what, &notes)
+    }
+
+    /// The total at the end against an earlier one: that of `--since`, or that
+    /// at the start of this recording.
+    fn of_total(&self, limit: &Limit, earlier: Option<Earlier>) -> Answer {
+        let more = match earlier {
+            Some(Earlier {
+                refusal: Some(_), ..
+            }) => return not_judged("the two recordings cannot be compared"),
+            Some(old) => self.more_than(old.session),
+            None => shared_total(self.rep, self.session)
+                .and_then(|end| Ok(since_start(self.session, &end)?.change_pages))
+                .map_err(|why| words(why, self.session)),
+        };
+        match more {
+            Ok(pages) => limit.weigh(&Bounds::exact(pages), What::Grown, &[]),
+            Err(why) => {
+                let settled = self
+                    .calls
+                    .is_ok_and(|calls| bounds::kept(calls, None).is_ok());
+                let hint = if settled {
+                    "; a limit for one driver works here: --fail-if-grown 0:MODULE"
+                } else {
+                    ""
+                };
+                not_judged(why + hint)
+            }
+        }
+    }
+
+    /// Shared memory that is free or in use by something that does not share.
+    fn stray(&self, limit: &Limit) -> Answer {
+        let total = match shared_total(self.rep, self.session) {
+            Ok(total) => total,
+            Err(why) => return not_judged(words(why, self.session)),
+        };
+        let Stray { kinds, unread } = match total.split.as_ref().map(stray) {
+            Err(why) => return not_judged(no_split_text(why)),
+            Ok(Err(why)) => return not_judged(no_kinds_text(why)),
+            Ok(Ok(found)) => found,
+        };
+        let sure: u64 = kinds.iter().map(|(_, pages)| pages).sum();
+        let text = kinds.iter().map(|(kind, pages)| {
+            let size = size_text(u128::from(*pages) * u128::from(PAGE_BYTES));
+            format!("{} {size}", kind_text(kind_code(kind))[0])
+        });
+        let text: Vec<String> = text.collect();
+        let bounds = Bounds {
+            sure: sure.into(),
+            possible: i128::from(sure) + i128::from(unread),
+            unread,
+            ..Bounds::default()
+        };
+        limit.weigh(&bounds, What::Stray(&text.join(", ")), &[])
+    }
+
+    fn total(&self, limit: &Limit) -> Answer {
+        match shared_total(self.rep, self.session) {
+            Ok(total) => limit.weigh(&Bounds::exact(total.shared_pages.into()), What::Total, &[]),
+            Err(why) => not_judged(words(why, self.session)),
+        }
+    }
+
+    fn more_than(&self, old: &Session) -> Result<i128, String> {
+        let end = shared_total(self.rep, self.session).map_err(|why| words(why, self.session))?;
+        let start = total_of(old).map_err(|why| words(why, old))?;
+        match differ(&start, &end) {
+            Some(why) => Err(words(why, self.session)),
+            None => Ok(i128::from(end.shared_pages) - i128::from(start.shared_pages)),
+        }
+    }
+}
+
+/// A limit on nothing is most often a wrong name, so it is not green.
+fn did_nothing(calls: &Sharing, name: &str) -> String {
+    let built_in = name != BUILT_IN && bounds::was_active(calls, BUILT_IN);
+    let hint = if built_in {
+        ". Code that is built into the kernel did: its name here is vmlinux"
+    } else {
+        ""
+    };
+    format!("{name} shared nothing and gave nothing back while recording{hint}")
+}
+
+/// Judge what the caller asked for, in the order of the options.
+pub(super) fn judge(
+    limits: &Limits,
+    strict: bool,
+    screen: &Screen,
+    (rep, session): (&Report, &Session),
+    earlier: Option<Earlier>,
+) -> Vec<Check> {
+    let recording = Recording {
+        rep,
+        session,
+        calls: sharing::section(rep, session),
+    };
+    let mut out = Vec::new();
+    if let Some(limit) = &limits.grown {
+        let answer = match limit.name {
+            Some(_) => recording.of_calls(limit, What::Grown),
+            None => recording.of_total(limit, earlier),
+        };
+        out.push(limit.check(GROWN, answer));
+    }
+    if let Some(limit) = &limits.kept {
+        out.push(limit.check(KEPT, recording.of_calls(limit, What::Kept)));
+    }
+    if let Some(limit) = &limits.stray {
+        out.push(limit.check(STRAY, recording.stray(limit)));
+    }
+    if let Some(limit) = &limits.over {
+        out.push(limit.check(OVER, recording.total(limit)));
+    }
+    let asked = strict || !out.is_empty();
+    let reason = |option, name: Option<&str>, why: &str| Check {
+        option,
+        typed: String::new(),
+        name: name.map(str::to_string),
+        allowed: None,
+        found: None,
+        verdict: Verdict::NotJudged,
+        text: why.to_string(),
+    };
+    let refusal = earlier.and_then(|old| old.refusal);
+    if let Some(why) = refusal {
+        out.push(reason("--since", None, &format!("not compared: {why}")));
+    }
+    let ended = screen.lines.iter().find(|f| f.id == COMMAND);
+    let failed = ended.and_then(|command| match command.get("exit-status") {
+        Some("0") => None,
+        Some(status) => Some(format!("the command ended with exit status {status}")),
+        None if command.get("signal").is_some() => Some(format!(
+            "the command ended by signal {}",
+            signal_text(command)
+        )),
+        None => Some("nobody can say how the command ended".to_string()),
+    });
+    if strict && has_unknown(screen) {
+        let unknown = screen.lines.iter().filter(|f| f.status == Status::Unknown);
+        // What another entry says too.
+        let told = |id| match id {
+            BY_DRIVER => unknown.clone().any(|f| f.id == "not-given-back"),
+            COMMAND => true,
+            "changed-since-last" => refusal.is_some(),
+            _ => false,
+        };
+        for fact in unknown.clone().filter(|f| !told(f.id)) {
+            let why = fact.get("why").unwrap_or(&fact.reason);
+            let new = reason(STRICT, Some(&fact.id.replace('-', "_")), why);
+            if !out.contains(&new) {
+                out.push(new);
+            }
+        }
+    }
+    if let Some(why) = failed.filter(|_| asked) {
+        out.push(reason(COMMAND, None, &why));
+    }
+    out
+}
+
+/// One line for each answer. The reason for the exit code is the last one: a
+/// log ends with it.
+pub(super) fn report(checks: &[Check]) -> Vec<String> {
+    let of = |verdict| {
+        let mut all = Vec::new();
+        for check in checks.iter().filter(|c| c.verdict == verdict) {
+            let (option, typed, text) = (check.option, &check.typed, &check.text);
+            match option {
+                STRICT => {}
+                COMMAND => all.push(format!("not judged: {text}")),
+                _ if typed.is_empty() => all.push(format!("{option}: {text}")),
+                _ => all.push(format!("{option} {typed}: {}: {text}", verdict.words())),
+            }
+        }
+        all
+    };
+    let unknown = checks.iter().filter(|c| c.option == STRICT);
+    let unknown: Vec<Shortfall> = unknown
+        .map(|check| Shortfall {
+            source: check.name.clone().unwrap_or_default(),
+            why: check.text.clone(),
+        })
+        .collect();
+    let mut open = of(Verdict::NotJudged);
+    // Before the end of the command, which comes last.
+    let at = open.len() - usize::from(checks.iter().any(|c| c.option == COMMAND));
+    open.splice(at..at, lines(&unknown));
+    [of(Verdict::Ok), open, of(Verdict::Over)].concat()
+}
+
+/// A passed limit is certain, so it comes before what nobody can tell.
+pub(super) fn exit_code(checks: &[Check]) -> i64 {
+    let any = |verdict| checks.iter().any(|check| check.verdict == verdict);
+    if any(Verdict::Over) {
+        EXIT_OVER
+    } else if any(Verdict::NotJudged) {
+        EXIT_INCOMPLETE
+    } else {
+        EXIT_OK
+    }
+}
+
+#[cfg(test)]
+#[path = "limits_tests.rs"]
+mod tests;

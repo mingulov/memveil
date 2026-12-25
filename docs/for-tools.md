@@ -109,7 +109,38 @@ sudo memveil shared --output after --since before --fail-if-grown 8M --fail-if-k
 ```
 
 Exit status 5 means that more memory is shared than you allow, 4 that nobody can tell,
-also because the command itself failed. [All exit codes](shared.md#options).
+also because the command itself failed or the module of a limit did nothing.
+[All exit codes](shared.md#options).
+
+A test of one driver needs no earlier recording. This one passes when the driver shares no
+more after the change than before it:
+
+```sh
+sudo memveil shared --fail-if-grown 0:hv_netvsc -- sh -c 'ethtool -G eth0 rx 4096; ethtool -G eth0 rx 9362'
+```
+
+One look at a guest that runs, without a change to test:
+
+```sh
+sudo memveil shared --fail-if-stray 0 --fail-if-over 512M
+```
+
+A line on stderr says what each limit found. The list `checks` in the JSON, beside `facts`,
+has the same:
+
+```sh
+memveil shared --from run --format json --fail-if-grown 0:hv_netvsc | tail -n 1 | jq .checks
+```
+
+```json
+[{"option":"--fail-if-grown","name":"hv_netvsc","allowed_bytes":"0","found_bytes":"0","verdict":"ok","why":null}]
+```
+
+`verdict` is `ok`, `over` or `not-judged`, and `why` says in words why nobody can tell.
+`found_bytes` is what is certain, with a minus sign when less is shared, and null when
+nothing is. An entry can also have the `option` `--strict`, with the unknown fact as
+`name`, `--since` when the two recordings cannot be compared, or `command` when it failed.
+Without such a reason and without a limit the list is empty.
 
 `--since` works between two machines of the same type that run the same image: it asks
 for the same kind of guest and the same size of RAM, not for the same machine. Keep the

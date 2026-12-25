@@ -107,7 +107,7 @@ pub(super) fn settled(s: &Sharing) -> Result<&[SharedRange], &'static str> {
 /// proof, but not where a failed return that took pages away and a return of
 /// pages that were not shared can hide each other. A second share of shared
 /// pages can hide such a return too, and nothing in the recording shows that.
-fn proven(s: &Sharing) -> bool {
+pub(super) fn proven(s: &Sharing) -> bool {
     s.crosscheck == "agrees" && (s.returned_unseen_pages == 0 || failed_returns(s) == (0, 0))
 }
 
@@ -125,7 +125,7 @@ pub(crate) fn readings(session: &Session) -> Readings {
 
 /// Whether the page tables were read before and after each of these returns.
 /// What they do not span, they cannot confirm.
-fn tested(group: &ReturnedBefore, readings: Readings) -> bool {
+pub(super) fn tested(group: &ReturnedBefore, readings: Readings) -> bool {
     let (Some((first, _)), Some((_, last))) = (group.first, group.last) else {
         // Nothing came back.
         return true;
@@ -133,14 +133,10 @@ fn tested(group: &ReturnedBefore, readings: Readings) -> bool {
     readings.is_some_and(|(from, to)| from <= first && last <= to)
 }
 
-/// Pages of a range whose return failed, when no comparison says that the
-/// failed call changed nothing.
+/// Pages of a range whose return failed, when nothing proves that the failed
+/// call changed nothing.
 fn doubtful(s: &Sharing, range: &SharedRange) -> u64 {
-    if s.crosscheck == "agrees" {
-        0
-    } else {
-        range.failed_pages
-    }
+    if proven(s) { 0 } else { range.failed_pages }
 }
 
 /// Pages of a range known to be still shared.
@@ -340,7 +336,7 @@ pub(crate) fn late(s: &Sharing, boundary: &WorkloadBoundary) -> Result<Late, &'s
         return Err("shared-while-the-workload-ended");
     }
     // It may have given back some of them, and nobody knows when.
-    if s.failed_unseen_pages > 0 && s.crosscheck != "agrees" {
+    if s.failed_unseen_pages > 0 && !proven(s) {
         return Err(FAILED_CALL);
     }
     for group in &s.returned_before {
@@ -451,9 +447,8 @@ pub(crate) fn rows(rep: &Report, session: &Session) -> [Row; 4] {
             pages => not_given_back.add(DOUBTFUL, pages),
         }
         if unseen > 0 {
-            let agrees = s.crosscheck == "agrees";
             not_given_back.add(
-                if agrees {
+                if proven(s) {
                     FAILED_UNSEEN
                 } else {
                     DOUBTFUL_UNSEEN
@@ -496,7 +491,7 @@ pub(crate) fn rows(rep: &Report, session: &Session) -> [Row; 4] {
         } else if s.returned_pages == 0
             && s.returned_unseen_pages == 0
             // A failed return can have taken back some pages.
-            && (s.failed_unseen_pages == 0 || s.crosscheck == "agrees")
+            && (s.failed_unseen_pages == 0 || proven(s))
         {
             given_back.outcome = "measured-zero";
         }

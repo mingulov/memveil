@@ -94,8 +94,39 @@ pub(crate) const OTHER_KINDS: [&str; KIND_CLASSES.len()] = [
     "other-changed-bytes",
     "other-unread-bytes",
 ];
+/// The first of them have no reason to be shared: free memory, programs, files,
+/// kernel objects and page tables.
+const STRAY: usize = 5;
 const UNMARKED: usize = 6;
 const UNREAD: usize = 8;
+
+/// Shared pages that nobody shares on purpose.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Stray {
+    /// By kind, as in [`Split`].
+    pub kinds: Vec<(&'static str, u64)>,
+    /// Pages that were not looked at and can be some too.
+    pub unread: u64,
+}
+
+/// A page that changed while it was looked at does not count: it was only just
+/// given back.
+pub(crate) fn stray(split: &Split) -> Result<Stray, &'static str> {
+    let kinds = match &split.kinds {
+        Ok(kinds) => kinds,
+        Err(_) if split.other == 0 => return Ok(Stray::default()),
+        Err(why) => return Err(why),
+    };
+    let of = |wanted: &[&str]| {
+        let kinds = kinds.iter().copied();
+        kinds.filter(|(kind, _)| wanted.contains(kind)).collect()
+    };
+    let unread: Vec<_> = of(&[OTHER_KINDS[UNREAD]]);
+    Ok(Stray {
+        kinds: of(&OTHER_KINDS[..STRAY]),
+        unread: unread.iter().map(|(_, pages)| pages).sum(),
+    })
+}
 
 /// Last complete closing sweep, or why there is no total.
 pub(crate) fn shared_total(rep: &Report, session: &Session) -> Result<SharedTotal, &'static str> {

@@ -445,8 +445,10 @@ kernel fingerprints. See
 https://github.com/mingulov/memveil/blob/main/docs/support.md
 "#;
     const SHARED_HELP: &str = r#"usage: memveil shared [--output DIR] [--duration SECONDS] [--after SECONDS]
-       [--since DIR] [--fail-if-grown SIZE] [--fail-if-kept SIZE[:MODULE]]
-       [--format text|json] [--strict] [-- COMMAND [ARG...]]
+       [--since DIR] [--fail-if-grown SIZE[:MODULE]]
+       [--fail-if-kept SIZE[:MODULE]] [--fail-if-stray SIZE]
+       [--fail-if-over SIZE] [--format text|json] [--strict]
+       [-- COMMAND [ARG...]]
        memveil shared --from DIR [--since DIR] ...
 
 Show on one screen what memory of this guest the host can read, what was
@@ -456,22 +458,29 @@ or Intel TDX guest, or one that Hyper-V isolates.
   sudo memveil shared                    record for 10 seconds
   sudo memveil shared -- ./my-workload   record while a command runs
 
-  --output DIR                  new directory for the recording
-  --duration SECONDS            how long to record without a command
-  --after SECONDS               how long to record after the command ended
-  --from DIR                    show this recording again, record nothing
-  --since DIR                   also say what changed since this recording
-  --fail-if-grown SIZE          exit 5 when the total grew by more than that
-  --fail-if-kept SIZE[:MODULE]  exit 5 when more new memory is still shared
-  --format text|json            json: the same facts as one JSON line
-  --strict                      exit 4 when something asked for is unknown
+  --output DIR                   new directory for the recording
+  --duration SECONDS             how long to record without a command
+  --after SECONDS                how long to record after the command ended
+  --from DIR                     show this recording again, record nothing
+  --since DIR                    also say what changed since this recording
+  --fail-if-grown SIZE[:MODULE]  exit 5 when more is shared than before
+  --fail-if-kept SIZE[:MODULE]   exit 5 when more new memory is still shared
+  --fail-if-stray SIZE           exit 5 when more stray memory is shared
+  --fail-if-over SIZE            exit 5 when more than that is shared
+  --format text|json             json: the same facts as one JSON line
+  --strict                       exit 4 when something asked for is unknown
 
 The default of --output is ./memveil-shared-YYYYMMDD-HHMMSS, in UTC. The
 default of --duration is 10, or 1 without memory encryption, where nothing
 changes. --after shows what comes back late: 1 to 300, default 10. The
 recording of --since must be of the same guest. The JSON has exact numbers.
-SIZE is in bytes, or with K, M or G: 64M. --fail-if-kept counts what was
-shared while recording, with MODULE only what that kernel module shared.
+SIZE is in bytes, or with K, M or G: 64M. --fail-if-grown compares with
+the recording of --since, else with the start of this one. --fail-if-kept
+counts what was shared while recording and is still shared. With MODULE
+both are about that kernel module in this recording; vmlinux is all code
+that is built into the kernel. Stray memory is free, or in use by programs,
+files, kernel objects or page tables: as a rule nobody shares it on
+purpose. A line on stderr says what each limit found.
 
 Under sudo the command runs as the user who called sudo, not as root.
 Its name, arguments and environment are never stored or shown, only how
@@ -479,9 +488,9 @@ it ended. Ctrl-C ends the recording and still prints the screen.
 
 Exit 0 means the screen was printed, also when the command failed. It
 never means that all is fine. 1: error, 2: usage, 3: cannot record,
-4: unknown lines under --strict, or a limit that could not be judged,
-5: more than a limit allows. With --since and a screen, 2: DIR cannot be
-compared, for example another guest or RAM size. See
+4: a limit that could not be judged, unknown lines or a failed command
+under --strict, or a recording of --since that cannot be compared, for
+example of another guest, 5: more than a limit allows. See
 https://github.com/mingulov/memveil/blob/main/docs/shared.md
 MemVeil performs no attestation and cannot observe host reads.
 "#;
