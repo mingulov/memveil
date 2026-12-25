@@ -634,6 +634,14 @@ mod tests {
         g.node("252:2", "dm-2", Some("CRYPT-NEW-aa"), &["sda"]);
         g.node("252:3", "dm-3", Some("my-volume"), &["sda"]);
         g.node("252:4", "dm-4", Some("LVM-aa"), &["sda"]);
+        g.node("252:5", "dm-5", Some("part12-mpath-aa"), &["sda"]);
+        g.node("252:6", "dm-6", Some("partner-disk"), &["sda"]);
+        g.node("252:7", "dm-7", Some("part-1"), &["sda"]);
+        g.node("252:8", "dm-8", Some("part1"), &["sda"]);
+        g.mount("252:5", "/e", "ext4", "/dev/mapper/e");
+        g.mount("252:6", "/f", "ext4", "/dev/mapper/f");
+        g.mount("252:7", "/g", "ext4", "/dev/mapper/g");
+        g.mount("252:8", "/h", "ext4", "/dev/mapper/h");
         g.mount("252:3", "/c", "ext4", "/dev/mapper/c");
         g.mount("252:4", "/d", "ext4", "/dev/mapper/d");
         g.mount("252:0", "/", "erofs", "/dev/mapper/root");
@@ -648,6 +656,10 @@ mod tests {
                 // Somebody made it by hand: it can be a crypt target.
                 row("data", "dm-3", "unknown_mapper_type"),
                 row("data", "dm-4", "plain"),
+                row("data", "dm-5", "plain"),
+                row("data", "dm-6", "unknown_mapper_type"),
+                row("data", "dm-7", "unknown_mapper_type"),
+                row("data", "dm-8", "unknown_mapper_type"),
             ]
         );
     }

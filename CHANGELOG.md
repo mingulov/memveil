@@ -63,6 +63,8 @@ Command line:
 
 Recording:
 
+- A device-mapper UUID is one of kpartx only as `part`, a number and `-`; any other name
+  that begins with `part` is `unknown_mapper_type`.
 - The check for tracefs uses the rights that the program has, not those of the
   real user: capabilities without root are enough.
 - The two scans of the guest (mappings, and swap, dump, hibernation and modules)
