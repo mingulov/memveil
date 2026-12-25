@@ -105,9 +105,10 @@ jobs:
 
   report:
     needs: [ci, kernels, next-compiler, install]
-    # A job that ran out of time counts as cancelled.
+    # A run by hand on a branch tries all of it and opens nothing. A job that
+    # ran out of time counts as cancelled.
     if: >-
-      ${{ !cancelled() && (contains(needs.*.result, 'failure')
+      ${{ !cancelled() && github.ref == 'refs/heads/main' && (contains(needs.*.result, 'failure')
       || contains(needs.*.result, 'cancelled')) }}
     runs-on: ubuntu-26.04
     timeout-minutes: 5
