@@ -5,6 +5,7 @@
 sudo memveil shared                      # record for 10 seconds (an ordinary machine: 1)
 sudo memveil shared -- ./my-workload     # record while a command runs
 sudo memveil shared --since DIR          # and say what changed since DIR
+memveil shared --from DIR                # show a recording again
 ```
 
 A confidential VM encrypts its memory, but shares some of it with the host on
@@ -62,7 +63,7 @@ and commands can be longer. A script reads `--format json`, not this text.
 |---|---|---|
 | `SHARED AT THE END` | Memory that the guest's own page tables show without the encryption mark, when the recording ended. | Who shared it, or whether the host read it. Memory shared only through another mapping can be missing: see [first run](first-run.md#how-much-memory-is-shared-with-the-host). |
 | `I/O bounce pool` | How much of the kernel's copy buffer for devices is shared, used or not, how much was in use at the last reading, and the highest use: `highest since start` where the kernel counts it, else `highest seen` in the readings of this recording, about one a second. Without a total only the part in use is shown. | Every short peak between two readings. |
-| `refused` | Requests for a buffer in the pool that the kernel refused during the recording: [what it can mean](#the-size-of-the-bounce-pool). No line means none, or that this kernel does not let them be counted (Linux 6.0 to 6.5): `bounce-pool-refused` is `unknown` in JSON then. | Which device asked, why the kernel refused, and requests before the recording. |
+| `refused` | Requests for a buffer in the pool that the kernel refused during the recording: [what it can mean](#the-size-of-the-bounce-pool). No line means none, or that this kernel does not let them be counted (Linux 6.0 to 6.5): `bounce_pool_refused` is `unknown` in JSON then. | Which device asked, why the kernel refused, and requests before the recording. |
 | `its size` | [Advice](#the-size-of-the-bounce-pool), only when the use of the pool speaks clearly. | |
 | `DMA pools` | Shared memory that the kernel keeps ready for device buffers. | |
 | `kernel image` | The part of the kernel's own image that it shares, such as clock data. | |
@@ -299,8 +300,8 @@ CHANGED SINCE LAST
   sharers        unknown  some calls were lost
 ```
 
-**Both recordings must be of this guest.** No machine id is stored, so another
-machine of the same type looks like this one, and its differences like changes.
+**Both recordings must be of one guest.** No machine id is stored, so another
+machine of the same type looks like the same one, and its differences like changes.
 
 - `unknown` and `not compared` mean that this part cannot be compared; the
   reason follows. In JSON it is also a code. They never mean `same`. `--strict` counts both.
@@ -329,8 +330,8 @@ command there is no end of a workload that something could be late for.
 
 The common reasons:
 
-- `Hyper-V and Azure guests are not supported: nobody has tested them`: there the
-  hypervisor's rules say which mark means shared. The rest of the screen holds.
+- `not supported on Hyper-V, which includes Azure`: the page tables there need not have a
+  mark for shared pages. The rest of the screen holds.
 - `not supported here yet`: the type of this confidential guest is not one of the
   four above.
 - `the kernel counts 512 shared pages, the page tables show 514`: on Intel TDX both
@@ -361,37 +362,54 @@ refused before anything starts. The directory above it must exist.
 `--after SECONDS` is how long to go on after the command ended, from 1 to 300.
 Memory that comes back later than that is in `not given back`.
 
-`--format json` prints the same facts as one line of JSON:
+`--from DIR` shows a recording that is there, also from another machine. It needs no
+root, records nothing and changes nothing, so it takes no `--output`, `--duration`,
+`--after` or command. The first line says when it was recorded and for how long. The facts
+are the same as when it was recorded, but for the advice about root and where the
+recording is.
+
+`--fail-if-grown SIZE` exits 5 when the total is more than SIZE larger than in the
+recording of `--since`.
+
+`--fail-if-kept SIZE` exits 5 when more than SIZE was shared while recording and is not
+given back. `--fail-if-kept SIZE:MODULE` counts only what that kernel module shared. A
+pool of the kernel that grew does not count: it stays for its next user. SIZE is a number
+of bytes, or a number with `K`, `M` or `G`: `64M`. `0` allows nothing.
+
+When a limit cannot be judged, the exit code is 4 and a line on stderr says why: the total
+is unknown, a caller has no name, or the command did not end with exit status 0. A limit
+that is certainly passed is 5, whatever else is unknown.
+
+`--format json` prints the same facts as one line of JSON, each under its id:
 
 ```json
-{"screen_version":"1","facts":[{"id":"shared-at-end","status":"known","reason":"...","values":{"shared-bytes":"270180352","shared-pages":"65962"}}],"limits":["..."]}
+{"format":"memveil-shared","format_version":"0.7","facts":{"shared_at_end":{"status":"known","reason":"...","values":{"shared_bytes":"270180352","shared_pages":"65962"}},"disk":[]},"limits":["..."]}
 ```
 
-`status` is `known`, `unknown` or `not_measured`. `reason` is a code. All values
-are strings, with exact bytes, 4 KiB pages and nanoseconds. A number with
-`"lower-bound":"true"` beside it is what is certain; the true one can be higher.
+This one is cut short. [Use MemVeil from a program](for-tools.md) says what is certain
+about it. `status` is `known`, `unknown` or `not_measured`. `reason` is a code. Numbers are
+strings, with exact bytes, 4 KiB pages and nanoseconds. A number with
+`"lower_bound":true` beside it is what is certain; the true one can be higher.
 
 A command writes to the same stream before that line, and what it leaves in the
 background can write after it. The line always starts with
-`{"screen_version":`. To have it alone, send the output of the command
-elsewhere:
+`{"format":"memveil-shared",`. To have it alone, send the output of the command
+elsewhere, or read the recording again with `--from`:
 
 ```sh
 sudo memveil shared --format json -- sh -c './my-workload >my-workload.log 2>&1'
 ```
 
-With `--since` there is one fact for each part: `changed-platform`,
-`changed-kernel`, `changed-configuration`, `changed-shared-total` and
-`changed-sharers`. A `known` one has the reason `same` or `changed`. Behind it
-comes one fact `change` for each entry, with the exact values; an entry that
-could not be compared is `unknown`:
+With `--since` there is one fact for each part: `changed_platform`, `changed_kernel`,
+`changed_configuration`, `changed_shared_total` and `changed_sharers`. A `known` one has
+the reason `same` or `changed`. The list `change` has each entry, with the exact values; an
+entry that could not be compared is `unknown`:
 
 ```json
-{"id":"changed-configuration","status":"known","reason":"changed","values":{}}
-{"id":"change","status":"known","reason":"module-new","values":{"part":"configuration","name":"nvme_tcp"}}
+{"status":"known","reason":"module-new","values":{"part":"configuration","name":"nvme_tcp"}}
 ```
 
-If the two cannot be compared at all, there is one fact `changed-since-last`
+If the two cannot be compared at all, there is one fact `changed_since_last`
 with the reason instead.
 
 `--strict` exits 4 when any line is `unknown`. `not measured` does not count.
@@ -400,10 +418,11 @@ with the reason instead.
 |---|---|
 | 0 | The screen was printed. This never means that all is fine. It is also 0 when the command failed; its exit status is on the screen. |
 | 1 | An error: the command could not be started after all, or the recording could not be read. |
-| 2 | Wrong options, the command does not exist or cannot be executed, or `--since` names no usable recording. Nothing was recorded. |
+| 2 | Wrong options, the command does not exist or cannot be executed, or `--since` or `--from` names no usable recording. Nothing was recorded. |
 | 2, with a screen | The recording of `--since` cannot be compared, for example another guest or RAM size. The new recording is good and kept. |
 | 3 | Recording is not possible, or the output exists. |
-| 4 | With `--strict`: at least one line is unknown. |
+| 4 | With `--strict`: at least one line is unknown. With `--fail-if-grown` or `--fail-if-kept`: it could not be judged. |
+| 5 | More than `--fail-if-grown` or `--fail-if-kept` allows. |
 
 ## The command
 

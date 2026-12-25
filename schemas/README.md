@@ -7,6 +7,7 @@
 | [event-v0.7.schema.json](event-v0.7.schema.json) | One line of `events.ndjson` | 0.7 |
 | [report-v0.7.schema.json](report-v0.7.schema.json) | `memveil report --format json` | 0.7 |
 | [doctor-v0.7.schema.json](doctor-v0.7.schema.json) | `memveil doctor --format json` | 0.7 |
+| [shared-v0.7.schema.json](shared-v0.7.schema.json) | `memveil shared --format json` | 0.7 |
 
 The recording has one version for its three files, and there is one kind of
 recording: `exposure` and `workload_boundary` in the session and `observations`
@@ -14,8 +15,8 @@ in the report are there when the recording has something for them. No 0.7.x
 changes these formats. [Format compatibility](../docs/format-compatibility.md)
 says which release wrote and reads what.
 
-The schemas of the two outputs, report and doctor, allow fields that they do not
-name, so a reader of the output must do the same. The schemas of a recording
+The schemas of the three outputs, report, doctor and shared, allow fields that they do
+not name, so [a reader of the output](../docs/for-tools.md) must do the same. The schemas of a recording
 allow no unknown field.
 
 The files are JSON Schema Draft 2020-12. Each one is complete: a validator needs

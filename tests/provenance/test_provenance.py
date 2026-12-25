@@ -181,6 +181,7 @@ SCHEMA_FILES = {
     "event-v0.7.schema.json",
     "report-v0.7.schema.json",
     "session-v0.7.schema.json",
+    "shared-v0.7.schema.json",
 }
 
 

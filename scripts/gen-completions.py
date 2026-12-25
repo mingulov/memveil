@@ -29,7 +29,8 @@ FROZEN_VERBS = ("shared", "record", "report", "activity",
                 "top", "doctor", "help", "version")
 FROZEN_TOP_FLAGS = ("--help", "--version", "-h")
 FROZEN_FLAGS = {
-    "shared": ("--after", "--duration", "--format", "--help", "--output",
+    "shared": ("--after", "--duration", "--fail-if-grown", "--fail-if-kept",
+               "--format", "--from", "--help", "--output",
                "--since", "--strict", "-h"),
     "record": ("--capability",
                "--device", "--duration", "--help",
@@ -75,7 +76,10 @@ _ZSH_DESC = {
     "--compare-at": "compare file order and event time at this replay cut",
     "--device": "device rows to show",
     "--duration": "capture seconds",
+    "--fail-if-grown": "exit 5 when the total grew by more",
+    "--fail-if-kept": "exit 5 when more was not given back",
     "--format": "output format",
+    "--from": "recording to show again",
     "--full": "full report per refresh",
     "--help": "show help",
     "--interval": "refresh interval",

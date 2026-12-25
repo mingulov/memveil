@@ -47,6 +47,7 @@ fn capture() -> Session {
                 completion_earliest_ns: 20,
                 completion_latest_ns: 30,
                 received_ns: 31,
+                ended: None,
             }),
         }),
         ..Session::default()

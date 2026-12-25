@@ -35,6 +35,7 @@ pub use crate::capture::collector::EXIT_ERROR as EXIT_INTERNAL;
 pub use crate::capture::collector::EXIT_INVALID;
 /// Clean exit: a valid finalized report was rendered.
 pub use crate::capture::collector::EXIT_OK;
+pub use crate::capture::collector::EXIT_OVER;
 /// Checkpoint recovery, or incomplete evidence under --strict.
 pub use crate::capture::collector::EXIT_PARTIAL as EXIT_INCOMPLETE;
 /// Refusal: collection, qualification, or minting cannot start.

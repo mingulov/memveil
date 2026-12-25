@@ -11,7 +11,7 @@ Not released yet.
 - **Recordings and JSON reports have one format, `0.7`.** 0.7.x never changes it: every
   0.7.x reads the recordings of every other 0.7.x. Recordings of 0.6.1 and earlier are
   not read; [format compatibility](format-compatibility.md) has the formats of each
-  release. The four [schemas](../schemas/README.md) have an address in `$id` and need
+  release. The five [schemas](../schemas/README.md) have an address in `$id` and need
   no other file.
 - **A source and a guest type have one word each**, the same in the options, the
   recording, the reports, `doctor` and the messages. The word of a source is its
@@ -23,10 +23,22 @@ Not released yet.
   [`bounce-callers`](lifecycle-hooks.md#callers) counts them in the kernel. It runs by
   default beside `attempt-trace`. Alone it writes nothing for each bounce, so a recording
   of days stays small.
-- The JSON of `report`, `activity` and `doctor` begins with `format`,
-  `format_version` and `program_version`. `doctor --json` is now
-  `doctor --format json`. In all, integers are strings and keys are snake_case.
-  The schemas of `report` and `doctor` allow fields that they do not name.
+- The JSON of `shared`, `report`, `activity` and `doctor` begins with `format`,
+  `format_version` and `program_version`, and that of a recording says when it was made and
+  for how long. `doctor --json` is now `doctor --format json`. In all, integers are strings
+  and keys are snake_case. [Use MemVeil from a program](for-tools.md) says what a script can
+  rely on.
+- **The JSON of `memveil shared` has its final form.** Each fact is under its id:
+  `.facts.shared_at_end.values.shared_bytes`. Facts of which there can be several, such as
+  `disk`, are always lists. `screen_version` is gone, and there is a schema. On a machine
+  without memory encryption the facts about sharing are `known` with the reason
+  `no-memory-encryption`; before, they were `unknown` and `--strict` ended with 4. The type
+  of the guest is a code, `.facts.guest.values.type`.
+- **`memveil shared --from DIR` shows a recording again**, without root, also on another
+  machine. A recording now has the exit status or the signal of the command.
+- **`memveil shared` can fail a test.** `--fail-if-grown SIZE` ends with status 5 when the
+  total grew by more since the recording of `--since`, and `--fail-if-kept SIZE[:MODULE]`
+  when more was shared and not given back. When nobody can tell, the status is 4.
 - No control character of a recording, and no mark that turns text around, reaches the
   terminal: the text outputs show U+FFFD in their place, the JSON outputs an
   escape such as `\u202e`. Before, U+0080 to U+009F and the marks for text direction

@@ -144,18 +144,23 @@ pub(crate) fn json_key(name: &str) -> String {
     escape_json(&name.replace('-', "_"))
 }
 
-/// The head of the JSON of a recording, up to and with `session_id`.
+/// The head of the JSON of a recording, the same for all formats.
 pub(crate) fn json_head(
     format: &str,
     recorded_at: &str,
     session_id: &str,
-) -> [(&'static str, String); 5] {
+    window: (u64, u64),
+) -> [(&'static str, String); 6] {
     [
         ("format", escape_json(format)),
         ("format_version", escape_json(FORMAT_VERSION)),
         ("program_version", escape_json(crate::PRODUCT_VERSION)),
         ("recorded_at", text_or_null(recorded_at)),
         ("session_id", escape_json(session_id)),
+        (
+            "duration_ns",
+            format!("\"{}\"", window.1.saturating_sub(window.0)),
+        ),
     ]
 }
 
@@ -195,7 +200,9 @@ pub fn render_json(rep: &Report, device_filter: &str) -> String {
     let filt = resolve_device_filter(&rep.devices, device_filter);
     let observations = rep.has_exposure || !rep.exposure_facts.is_empty();
     let mut out = String::from("{\n");
-    for (key, value) in json_head("memveil-report", &rep.recorded_at, &rep.session_id) {
+    let window = (rep.window_start_ns, rep.window_end_ns);
+    let head = json_head("memveil-report", &rep.recorded_at, &rep.session_id, window);
+    for (key, value) in head {
         out.push_str(&format!("  \"{key}\": {value},\n"));
     }
     out.push_str(&format!(

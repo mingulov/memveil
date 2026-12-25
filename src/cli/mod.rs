@@ -14,6 +14,7 @@ pub mod record;
 pub mod report;
 pub mod shared;
 pub(crate) mod since;
+mod sizes;
 pub mod top;
 
 pub mod activity;

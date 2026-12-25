@@ -2,15 +2,25 @@
 //! Opt-in completion evidence on the guest's active monotonic clock.
 //!
 //! The local controller supplies bounds, not a proof of workload identity,
-//! success, page state or source coverage. The recorder stamps readiness,
+//! page state or source coverage. The recorder stamps readiness,
 //! receipt and the last active cut, before terminal drain or close scans.
 
-use super::scan::{Scanner, expect_colon, object_is_empty, object_next, parse_u64_field};
+use super::common::MaybeU64;
+use super::scan::{
+    Scanner, expect_colon, object_is_empty, object_next, parse_nullable_u64, parse_u64_field,
+};
 use super::validate::ValidationError;
 
 /// Maximum requested follow-up, in guest-clock nanoseconds.
 pub const MAX_FOLLOW_UP_NS: u64 = 300_000_000_000;
 const FIELD: &str = "workload_boundary";
+
+/// How the command ended, as the controller saw it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CommandEnd {
+    Status(u8),
+    Signal(u8),
+}
 
 /// Completion interval declared by the local controller, with native receipt time.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -21,6 +31,8 @@ pub struct WorkloadReceipt {
     pub completion_latest_ns: u64,
     /// Guest recorder time when the complete one-shot input was received.
     pub received_ns: u64,
+    /// `None` when the controller did not say it.
+    pub ended: Option<CommandEnd>,
 }
 
 /// Committed workload boundary and maximum active follow-up.
@@ -84,13 +96,15 @@ fn parse_receipt(scan: &mut Scanner<'_>) -> Result<Option<WorkloadReceipt>, Vali
         scan.parse_null(FIELD)?;
         return Ok(None);
     }
-    const KEYS: [&str; 3] = [
+    const KEYS: [&str; 5] = [
         "completion_earliest_ns",
         "completion_latest_ns",
         "received_ns",
+        "exit_status",
+        "signal",
     ];
     scan.begin_object(FIELD)?;
-    let mut fields = [None; KEYS.len()];
+    let mut fields = [const { None }; KEYS.len()];
     if !object_is_empty(scan, FIELD)? {
         loop {
             scan.skip_ws();
@@ -103,7 +117,10 @@ fn parse_receipt(scan: &mut Scanner<'_>) -> Result<Option<WorkloadReceipt>, Vali
             if fields[index].is_some() {
                 return Err(ValidationError::new(FIELD, "duplicate receipt field"));
             }
-            fields[index] = Some(parse_u64_field(scan, FIELD)?);
+            fields[index] = Some(match index {
+                0..3 => MaybeU64::of(parse_u64_field(scan, FIELD)?),
+                _ => parse_nullable_u64(scan, FIELD)?,
+            });
             if !object_next(scan, FIELD)? {
                 break;
             }
@@ -111,17 +128,30 @@ fn parse_receipt(scan: &mut Scanner<'_>) -> Result<Option<WorkloadReceipt>, Vali
     }
     scan.end_object(FIELD)?;
     let [
-        Some(completion_earliest_ns),
-        Some(completion_latest_ns),
-        Some(received_ns),
+        Some(earliest),
+        Some(latest),
+        Some(received),
+        Some(status),
+        Some(signal),
     ] = fields
     else {
         return Err(ValidationError::new(FIELD, "missing receipt field"));
     };
+    let byte = |n: MaybeU64| u8::try_from(n.value).ok();
+    let ended = match (status.has, signal.has) {
+        (false, false) => Some(None),
+        (true, false) => byte(status).map(|n| Some(CommandEnd::Status(n))),
+        (false, true) => byte(signal)
+            .filter(|n| *n > 0)
+            .map(|n| Some(CommandEnd::Signal(n))),
+        (true, true) => None,
+    };
+    let ended = ended.ok_or_else(|| ValidationError::new(FIELD, "invalid end of the command"))?;
     Ok(Some(WorkloadReceipt {
-        completion_earliest_ns,
-        completion_latest_ns,
-        received_ns,
+        completion_earliest_ns: earliest.value,
+        completion_latest_ns: latest.value,
+        received_ns: received.value,
+        ended,
     }))
 }
 

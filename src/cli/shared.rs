@@ -7,23 +7,28 @@
 use crate::analysis::changes::{PoolSize, changes};
 use crate::analysis::engine::Analyzer;
 use crate::analysis::first_run::sealed;
+use crate::analysis::shared_total::total_of;
 use crate::capture::child::{
     Child, End, Recorder, keep_ends_of_children, spawn_as_caller, with_access_of_caller,
 };
 use crate::capture::collector::{detection_for, env_mode_for};
 use crate::capture::place::check_output;
-use crate::capture::reader::{default_limits, read_capture};
+use crate::capture::reader::{CaptureReader, default_limits, read_capture, read_capture_os};
 use crate::capture::run::SHARED_CAPS;
 use crate::cli::durations::parse_duration_s;
-use crate::cli::options::{self, Misuse, Verb, Words, flag, misuse, path, text as value};
+use crate::cli::options::{self, Found, Misuse, Verb, Words, flag, misuse, path, text as value};
 use crate::cli::record::{SAVED_IN, saved_in};
 use crate::cli::report::{
-    CliError, EXIT_ERROR, EXIT_INCOMPLETE, EXIT_INVALID, EXIT_OK, EXIT_REFUSAL, stdout_failed,
+    CliError, EXIT_ERROR, EXIT_INCOMPLETE, EXIT_INVALID, EXIT_OK, EXIT_OVER, EXIT_REFUSAL,
+    stdout_failed,
 };
 use crate::cli::since::{self, Loaded};
+use crate::cli::sizes::parse_size;
 use crate::model::common::utc_text;
 use crate::model::report::{Report, apply_checkpoint, apply_integrity};
 use crate::model::session::Session;
+use crate::model::sharing::{grows_a_pool, plain_module};
+use crate::model::workload::CommandEnd;
 use crate::platform::clock::{MonoClock, utc_seconds};
 use crate::platform::evidence::{
     detect_environment, platform_cell_for_capability, root_would_identify_snp, stated_isolation,
@@ -31,10 +36,11 @@ use crate::platform::evidence::{
 use crate::platform::reader::{EvidenceReader, open_evidence_reader};
 use crate::platform::signal::LiveSignalSource;
 use crate::platform::stdout::write_stdout;
+use crate::render::assessment::size_text;
 use crate::render::changes::{block, facts, no_block, no_facts, refusal};
 use crate::render::shared::{
-    Fact, Screen, Status, cipher_needs_root, has_unknown, json, needs_root_outside, root_helps,
-    screen, text, words,
+    Fact, PAGE_BYTES, Screen, Status, cipher_needs_root, has_unknown, json, needs_root_outside,
+    root_helps, screen, text, words,
 };
 use crate::say::{Refusal, note, refuse};
 use std::ffi::{OsStr, OsString};
@@ -78,7 +84,9 @@ pub(crate) const VERB: Verb = Verb {
     name: "shared",
     before: concat!(
         "usage: memveil shared [--output DIR] [--duration SECONDS] [--after SECONDS]\n",
-        "       [--since DIR] [--format text|json] [--strict] [-- COMMAND [ARG...]]\n",
+        "       [--since DIR] [--fail-if-grown SIZE] [--fail-if-kept SIZE[:MODULE]]\n",
+        "       [--format text|json] [--strict] [-- COMMAND [ARG...]]\n",
+        "       memveil shared --from DIR [--since DIR] ...\n",
         "\n",
         "Show on one screen what memory of this guest the host can read, what was\n",
         "given back, and what is not known. The total needs root and an AMD SEV\n",
@@ -99,26 +107,36 @@ pub(crate) const VERB: Verb = Verb {
             "SECONDS",
             "how long to record after the command ended",
         ),
+        path("--from", "DIR", "show this recording again, record nothing"),
         path(
             "--since",
             "DIR",
-            "also say what changed since the recording in DIR",
+            "also say what changed since this recording",
+        ),
+        value(
+            "--fail-if-grown",
+            "SIZE",
+            "exit 5 when the total grew by more than that",
+        ),
+        value(
+            "--fail-if-kept",
+            "SIZE[:MODULE]",
+            "exit 5 when more was shared and not given back",
         ),
         value(
             "--format",
             "text|json",
             "json: the same facts as one JSON line",
         ),
-        flag(
-            "--strict",
-            "exit 4 when a line that was asked for is unknown",
-        ),
+        flag("--strict", "exit 4 when something asked for is unknown"),
     ],
     after: concat!(
         "The default of --output is ./memveil-shared-YYYYMMDD-HHMMSS, in UTC. The\n",
         "default of --duration is 10, or 1 without memory encryption, where nothing\n",
         "changes. --after shows what comes back late: 1 to 300, default 10. The\n",
-        "recording of --since must be of this guest. The JSON has exact numbers.\n",
+        "recording of --since must be of the same guest. The JSON has exact numbers.\n",
+        "SIZE is in bytes, or with K, M or G: 64M. --fail-if-kept counts what was\n",
+        "shared while recording, with MODULE only what that kernel module shared.\n",
         "\n",
         "Under sudo the command runs as the user who called sudo, not as root.\n",
         "Its name, arguments and environment are never stored or shown, only how\n",
@@ -126,7 +144,8 @@ pub(crate) const VERB: Verb = Verb {
         "\n",
         "Exit 0 means the screen was printed, also when the command failed. It\n",
         "never means that all is fine. 1: error, 2: usage, 3: cannot record,\n",
-        "4: unknown lines under --strict. With --since and a screen, 2: DIR cannot be\n",
+        "4: unknown lines under --strict, or a limit that could not be judged,\n",
+        "5: more than a limit allows. With --since and a screen, 2: DIR cannot be\n",
         "compared, for example another guest or RAM size. See\n",
         "https://github.com/mingulov/memveil/blob/main/docs/shared.md\n",
         "MemVeil performs no attestation and cannot observe host reads.\n",
@@ -140,12 +159,23 @@ struct Options {
     output: String,
     /// An earlier recording.
     since: Option<OsString>,
+    /// The recording to show in place of a new one.
+    from: Option<OsString>,
+    limits: Limits,
     /// `None`: the default for this machine.
     duration_s: Option<u64>,
     after_s: u64,
     json: bool,
     strict: bool,
     command: Vec<OsString>,
+}
+
+/// What the caller allows, in bytes.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct Limits {
+    grown: Option<u64>,
+    /// And the module that it is about.
+    kept: Option<(u64, Option<String>)>,
 }
 
 fn wrong(message: impl Into<String>) -> Misuse {
@@ -166,6 +196,17 @@ fn parse(args: &[OsString]) -> Result<Options, Misuse> {
     };
     let (duration_s, after_s) = (seconds("--duration")?, seconds("--after")?);
     let json = found.text("--format")? == Some("json");
+    let limits = limits(&found)?;
+    if found.path("--from").is_some() {
+        let others = ["--output", "--duration", "--after"];
+        let other = others.into_iter().find(|name| found.has(name));
+        let other = other.or(found.command.map(|_| "a command"));
+        if let Some(other) = other {
+            return Err(wrong(format!(
+                "--from shows a recording that is there: {other} is only for a new one"
+            )));
+        }
+    }
     if after_s > Some(MAX_AFTER_S) {
         return Err(wrong(format!("--after is at most {MAX_AFTER_S} seconds")));
     }
@@ -182,12 +223,42 @@ fn parse(args: &[OsString]) -> Result<Options, Misuse> {
     Ok(Options {
         output: found.text("--output")?.unwrap_or_default().to_string(),
         since: found.path("--since").map(OsStr::to_owned),
+        from: found.path("--from").map(OsStr::to_owned),
+        limits,
         duration_s,
         after_s: after_s.unwrap_or(DEFAULT_SECONDS),
         json,
         strict: found.has("--strict"),
         command: found.command.unwrap_or_default().to_vec(),
     })
+}
+
+fn limits(found: &Found<'_>) -> Result<Limits, Misuse> {
+    let size = |name, text| parse_size(text).map_err(|e| wrong(format!("{name}: {}", e.message)));
+    let mut out = Limits::default();
+    const GROWN: &str = "--fail-if-grown";
+    if let Some(text) = found.text(GROWN)? {
+        if !found.has("--since") {
+            return Err(misuse("--fail-if-grown needs --since DIR to compare with"));
+        }
+        out.grown = Some(size(GROWN, text)?);
+    }
+    const KEPT: &str = "--fail-if-kept";
+    if let Some(text) = found.text(KEPT)? {
+        let (text, module) = match text.split_once(':') {
+            Some((text, module)) => (text, Some(module)),
+            None => (text, None),
+        };
+        // The kernel names its modules with underscores.
+        let module = module.map(|name| name.replace('-', "_"));
+        if module.as_deref().is_some_and(|name| !plain_module(name)) {
+            return Err(misuse(
+                "--fail-if-kept takes SIZE or SIZE:MODULE, like 0:nvme",
+            ));
+        }
+        out.kept = Some((size(KEPT, text)?, module));
+    }
+    Ok(out)
 }
 
 /// `YYYYMMDD-HHMMSS` in UTC.
@@ -362,8 +433,13 @@ impl Run<'_> {
         if let Some(end) = command.try_wait() {
             self.ended = Some(end);
             let after = self.clock.now();
+            let how = match end {
+                End::Exited(status) => format!(" exit {status}"),
+                End::Signaled(signal) => format!(" signal {signal}"),
+                End::Lost => String::new(),
+            };
             let line = format!(
-                "complete {} {} {after}\n",
+                "complete {} {} {after}{how}\n",
                 self.session_id, self.seen_running
             );
             if let Some(mut pipe) = self.recorder.receipt.take() {
@@ -409,10 +485,8 @@ impl Run<'_> {
             say(line);
         }
         let command = self.command.is_some().then(|| match self.ended {
-            Some(End::Exited(code)) => Fact::known("command", "ended").with("exit-status", code),
-            Some(End::Signaled(signal)) => {
-                Fact::known("command", "ended-by-a-signal").with("signal", signal_name(signal))
-            }
+            Some(End::Exited(status)) => ended(CommandEnd::Status(status as u8)),
+            Some(End::Signaled(signal)) => ended(CommandEnd::Signal(signal as u8)),
             Some(End::Lost) => Fact::unknown(
                 "command",
                 "status-not-known",
@@ -509,10 +583,14 @@ fn record(
 /// Read the finished capture. Another user can own the directory above it,
 /// so it counts only when it is the recording of this run.
 fn read_back(output: &str, session_id: &str) -> Result<(Report, Loaded), Refusal> {
-    let mut reader = read_capture(output, true, default_limits())?;
+    let reader = read_capture(output, true, default_limits())?;
     if reader.session.session_id != session_id {
         return Err("another recording is at the output now".into());
     }
+    analyzed(reader)
+}
+
+fn analyzed(mut reader: CaptureReader) -> Result<(Report, Loaded), Refusal> {
     let mut analyzer = Analyzer::with_lifetime_threshold(reader.session.clone(), None);
     let mut pool = PoolSize::default();
     while reader.has_more()? {
@@ -580,12 +658,217 @@ fn all_refused(refusals: &[String]) -> Vec<String> {
     lines
 }
 
+/// What the recording says about the end of its command.
+fn command_of(session: &Session) -> Option<Fact> {
+    let boundary = session.workload_boundary.as_ref()?;
+    let why = "the recording does not say how it ended";
+    Some(match boundary.receipt.map(|receipt| receipt.ended) {
+        Some(Some(end)) => ended(end),
+        _ => Fact::unknown("command", "end-not-recorded", why),
+    })
+}
+
+fn ended(end: CommandEnd) -> Fact {
+    match end {
+        CommandEnd::Status(status) => Fact::known("command", "ended").with("exit-status", status),
+        CommandEnd::Signal(signal) => {
+            Fact::known("command", "ended-by-a-signal").with("signal", signal_name(signal.into()))
+        }
+    }
+}
+
+/// Show a finished recording once more. Loads and writes nothing.
+fn show_again(options: &Options, dir: &OsStr) -> i64 {
+    let earlier = match earlier(options.since.as_deref()) {
+        Ok(earlier) => earlier,
+        Err(why) => {
+            return refused(why.after("cannot read the earlier capture: "), EXIT_INVALID);
+        }
+    };
+    let read = |who| {
+        let reader = read_capture_os(dir, false, default_limits())
+            .map_err(|e| since::not_whole(e, "memveil report --allow-partial shows what is left"));
+        let read =
+            reader
+                .and_then(analyzed)
+                .and_then(|(rep, loaded)| match sealed(&rep, &loaded.0) {
+                    true => Ok((rep, loaded)),
+                    false => Err("the recording is not finished".into()),
+                });
+        read.map_err(|why| closed_to(who, dir).unwrap_or(why))
+    };
+    let (rep, loaded) = match with_access_of_caller(read) {
+        Ok(Ok(read)) => read,
+        Ok(Err(why)) => return refused(why.after("cannot read the recording: "), EXIT_INVALID),
+        Err(why) => return refused(why, EXIT_INVALID),
+    };
+    let mut screen = screen(&rep, &loaded.0);
+    screen.past = true;
+    screen.lines.extend(command_of(&loaded.0));
+    let comparable = match &earlier {
+        Some(old) => add_since(&mut screen, old, &loaded, true),
+        None => true,
+    };
+    let judged = judge(&screen, options, earlier.as_ref(), &loaded.0);
+    let body = if options.json {
+        json(&screen)
+    } else {
+        text(&screen)
+    };
+    if write_stdout(&body).is_err() {
+        return stdout_failed("shared");
+    }
+    judged.say();
+    judged.exit_code(exit_code(&screen, comparable, options.strict))
+}
+
+/// What the limits of the caller say, each in words.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Judged {
+    over: Vec<String>,
+    /// What nobody can tell.
+    open: Vec<String>,
+}
+
+impl Judged {
+    fn say(&self) {
+        for text in self.over.iter().chain(&self.open) {
+            say(text);
+        }
+    }
+
+    /// Recordings that cannot be compared come first, then a passed limit.
+    fn exit_code(&self, screen: i64) -> i64 {
+        if screen == EXIT_INVALID {
+            screen
+        } else if !self.over.is_empty() {
+            EXIT_OVER
+        } else if !self.open.is_empty() {
+            EXIT_INCOMPLETE
+        } else {
+            screen
+        }
+    }
+}
+
+fn judge(screen: &Screen, options: &Options, old: Option<&Loaded>, new: &Session) -> Judged {
+    let mut out = Judged::default();
+    let limits = &options.limits;
+    if let (Some(limit), Some((old, _))) = (limits.grown, old) {
+        match (total_of(old), total_of(new)) {
+            (Ok(a), Ok(b)) if a.image_pages.is_some() == b.image_pages.is_some() => {
+                let more = b.shared_pages.saturating_sub(a.shared_pages);
+                let more = u128::from(more) * u128::from(PAGE_BYTES);
+                if more > limit.into() {
+                    let more = exact(more);
+                    out.over.push(format!(
+                        "the shared total grew by {more}, --fail-if-grown allows {limit} bytes"
+                    ));
+                }
+            }
+            (Err(why), _) => out.open.push(open("--fail-if-grown", why, old)),
+            (_, Err(why)) => out.open.push(open("--fail-if-grown", why, new)),
+            _ => out.open.push(open(
+                "--fail-if-grown",
+                "kernel-image-counted-only-once",
+                new,
+            )),
+        }
+    }
+    if let Some((limit, module)) = &limits.kept {
+        match kept(screen, *limit, module.as_deref()) {
+            Kept::Within => {}
+            Kept::Over(bytes) => {
+                let by = module
+                    .as_ref()
+                    .map(|name| format!(" by {name}"))
+                    .unwrap_or_default();
+                let bytes = exact(bytes);
+                out.over.push(format!(
+                    "{bytes} shared{by} was not given back, --fail-if-kept allows {limit} bytes"
+                ));
+            }
+            Kept::Open(why) => out.open.push(format!("--fail-if-kept not judged: {why}")),
+        }
+    }
+    let command = screen.lines.iter().find(|f| f.id == "command");
+    if let Some(command) = command.filter(|_| *limits != Limits::default()) {
+        let how = match (command.get("exit-status"), command.get("signal")) {
+            (Some("0"), _) => return out,
+            (Some(status), _) => format!("the command ended with exit status {status}"),
+            (_, Some(signal)) => format!("the command ended by signal {signal}"),
+            _ => "nobody can say how the command ended".to_string(),
+        };
+        out.open.push(format!("not judged: {how}"));
+    }
+    out
+}
+
+/// Two sizes can look equal when they are rounded.
+fn exact(bytes: u128) -> String {
+    format!("{} ({bytes} bytes)", size_text(bytes))
+}
+
+fn open(option: &str, why: &str, session: &Session) -> String {
+    format!("{option} not judged: {}", words(why, session))
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Kept {
+    Within,
+    Over(u128),
+    Open(String),
+}
+
+/// What was shared while recording and is still shared. A pool that grew stays
+/// for its next user and does not count.
+fn kept(screen: &Screen, limit: u64, module: Option<&str>) -> Kept {
+    let limit = u128::from(limit);
+    let Some(fact) = screen.lines.iter().find(|f| f.id == "not-given-back") else {
+        return Kept::Open("the calls were not recorded".to_string());
+    };
+    if fact.status != Status::Known || fact.number("bytes").is_none() {
+        let why = fact
+            .get("why")
+            .or(fact.get("answer"))
+            .unwrap_or(&fact.reason);
+        return Kept::Open(why.to_string());
+    }
+    let (mut sure, mut maybe) = (0, 0);
+    for group in screen.lines.iter().filter(|f| f.id == "called-from") {
+        let bytes = group.number("bytes").unwrap_or(0);
+        let function = group.get("function").unwrap_or_default();
+        if grows_a_pool(function) {
+            continue;
+        }
+        match module {
+            None => sure += bytes,
+            Some(name) if group.get("module") == Some(name) => sure += bytes,
+            // It has no full name, so it can be of any module.
+            Some(_) if group.status != Status::Known => maybe += bytes,
+            Some(_) => {}
+        }
+    }
+    if sure > limit {
+        Kept::Over(sure)
+    } else if fact.is_lower_bound() {
+        Kept::Open("a call failed, so more can still be shared".to_string())
+    } else if sure + maybe > limit {
+        Kept::Open(format!("{} has no known caller", size_text(maybe)))
+    } else {
+        Kept::Within
+    }
+}
+
 /// Run the shared verb; return the process exit code.
 pub(crate) fn run_shared(args: &[OsString]) -> i64 {
     let mut options = match options::read(&VERB, args, parse) {
         Ok(options) => options,
         Err(code) => return code,
     };
+    if let Some(dir) = options.from.take() {
+        return show_again(&options, &dir);
+    }
     if options.output.is_empty() {
         options.output = format!("./memveil-shared-{}", stamp(utc_seconds()));
     }
@@ -750,15 +1033,18 @@ fn earlier(dir: Option<&OsStr>) -> Result<Option<Loaded>, Refusal> {
             Ok(loaded) => return Ok(Some(loaded)),
             Err(why) => why,
         };
-        match caller {
-            Some(who) if is_denied(dir) => Err(Refusal::new(
-                format!("{who}, who called sudo, cannot open it"),
-                "",
-                "give that user access to it, or in a root shell use: env -u SUDO_UID -u SUDO_GID memveil shared, and then a command after -- runs as root too",
-            )),
-            _ => Err(why),
-        }
+        Err(closed_to(caller, dir).unwrap_or(why))
     })?
+}
+
+/// What to say when the user who called `sudo` may not read what root may.
+fn closed_to(caller: Option<String>, dir: &OsStr) -> Option<Refusal> {
+    let who = caller.filter(|_| is_denied(dir))?;
+    Some(Refusal::new(
+        format!("{who}, who called sudo, cannot open it"),
+        "",
+        "give that user access to it, or in a root shell use: env -u SUDO_UID -u SUDO_GID memveil shared, and then a command after -- runs as root too",
+    ))
 }
 
 /// Add what changed. Returns whether the two can be compared, or true when
@@ -821,11 +1107,13 @@ fn show(options: &Options, ran: Ran, earlier: Option<&Loaded>) -> i64 {
     } else {
         text(&screen)
     };
+    let judged = judge(&screen, options, earlier, session);
     if write_stdout(&format!("{gap}{body}")).is_err() {
         say(&saved_in(&options.output));
         return stdout_failed("shared");
     }
-    exit_code(&screen, comparable, options.strict)
+    judged.say();
+    judged.exit_code(exit_code(&screen, comparable, options.strict))
 }
 
 #[cfg(test)]
@@ -854,6 +1142,194 @@ mod tests {
         let with = parse(&words(&["--after", "300", "--", "x", "--strict", "--"])).unwrap();
         assert_eq!(with.command, words(&["x", "--strict", "--"]));
         assert!(!with.strict && with.after_s == 300);
+    }
+
+    #[test]
+    fn a_limit_needs_a_size_and_what_it_compares_with() {
+        let limits = |list: &[&str]| parse(&words(list)).map(|o| o.limits);
+        let both = ["--since", "d", "--fail-if-grown=64M", "--fail-if-kept", "0"];
+        let want = Limits {
+            grown: Some(64 << 20),
+            kept: Some((0, None)),
+        };
+        assert_eq!(limits(&both).unwrap(), want);
+        // A module has one name in the kernel, however it is written.
+        let kept = limits(&["--fail-if-kept", "4K:nvme-core"]).unwrap().kept;
+        assert_eq!(kept, Some((4096, Some("nvme_core".to_string()))));
+        for (list, want) in [
+            (&["--fail-if-grown", "1M"][..], "needs --since DIR"),
+            (
+                &["--fail-if-kept", "much"],
+                "--fail-if-kept: much is no size",
+            ),
+            (&["--fail-if-kept", "0:"], "SIZE:MODULE"),
+            (&["--fail-if-kept", "0:a b"], "SIZE:MODULE"),
+        ] {
+            let message = limits(list).unwrap_err().message;
+            assert!(message.contains(want), "{message}");
+        }
+    }
+
+    #[test]
+    fn an_old_recording_takes_nothing_of_a_new_one() {
+        let from = parse(&words(&["--from", "d", "--strict", "--since", "e"])).unwrap();
+        assert_eq!(from.from.as_deref(), Some(OsStr::new("d")));
+        for more in [
+            &["--output", "x"][..],
+            &["--duration", "5"],
+            &["--after", "5", "--", "true"],
+            &["--", "true"],
+        ] {
+            let list = [&["--from", "d"], more].concat();
+            let message = parse(&words(&list)).unwrap_err().message;
+            assert!(message.contains("only for a new one"), "{message}");
+        }
+    }
+
+    fn limited(grown: Option<u64>, kept: Option<(u64, Option<&str>)>) -> Options {
+        let mut options = parse(&[]).unwrap();
+        let kept = kept.map(|(size, module)| (size, module.map(str::to_string)));
+        options.limits = Limits { grown, kept };
+        options
+    }
+
+    #[test]
+    fn a_total_that_grew_is_judged_by_its_exact_size() {
+        let mut new = guest();
+        // Five pages lost the mark.
+        for (key, n) in &mut new.exposure.samples[0].counts {
+            if key == "direct-enc-marked-slots" {
+                *n -= 5;
+            }
+        }
+        let old = (guest(), None);
+        let judged = |limit, old: &Loaded, new: &Session| {
+            judge(
+                &Screen::default(),
+                &limited(Some(limit), None),
+                Some(old),
+                new,
+            )
+        };
+        assert_eq!(judged(5 * 4096, &old, &new), Judged::default());
+        let over = judged(5 * 4096 - 1, &old, &new);
+        assert!(
+            over.over[0].contains("grew by 20 KiB (20480 bytes)"),
+            "{over:?}"
+        );
+        assert_eq!(over.exit_code(EXIT_OK), EXIT_OVER);
+        // It became smaller.
+        assert_eq!(judged(0, &(new.clone(), None), &guest()), Judged::default());
+        // Without one of the totals nobody can tell.
+        new.exposure.samples.clear();
+        new.exposure.sources.clear();
+        for (old, new) in [(&old, &new), (&(new.clone(), None), &old.0)] {
+            let open = judged(0, old, new);
+            assert!(
+                open.open[0].starts_with("--fail-if-grown not judged: "),
+                "{open:?}"
+            );
+            assert_eq!(open.exit_code(EXIT_OK), EXIT_INCOMPLETE);
+        }
+    }
+
+    /// A screen with callers: function, module, bytes.
+    fn sharers(callers: &[(&str, Option<&str>, u64)]) -> Screen {
+        let mut lines = vec![Fact::known("not-given-back", "x").with("bytes", 1)];
+        for (function, module, bytes) in callers {
+            let fact = match *function {
+                "unknown" => Fact::unknown("called-from", "stack-not-read", "x"),
+                _ => Fact::known("called-from", "named"),
+            };
+            let fact = fact.with("function", function).with("bytes", bytes);
+            lines.push(match module {
+                Some(module) => fact.with("module", module),
+                None => fact,
+            });
+        }
+        Screen {
+            lines,
+            ..Screen::default()
+        }
+    }
+
+    #[test]
+    fn what_was_kept_is_judged_by_module() {
+        let screen = sharers(&[
+            ("snp_msg_alloc", Some("sev_guest"), 8192),
+            ("nvme_probe", Some("nvme"), 4096),
+            ("swiotlb_dyn_alloc", None, 4 << 20),
+        ]);
+        for (limit, module, want) in [
+            // The pool that grew does not count.
+            (12288, None, Kept::Within),
+            (12287, None, Kept::Over(12288)),
+            (4096, Some("nvme"), Kept::Within),
+            (0, Some("nvme"), Kept::Over(4096)),
+            (0, Some("other"), Kept::Within),
+        ] {
+            assert_eq!(kept(&screen, limit, module), want, "{limit} {module:?}");
+        }
+        // Who has no name can be of any module, and still counts in all.
+        let screen = sharers(&[("nvme_probe", Some("nvme"), 4096), ("unknown", None, 4096)]);
+        assert_eq!(kept(&screen, 4096, None), Kept::Over(8192));
+        assert_eq!(kept(&screen, 0, Some("nvme")), Kept::Over(4096));
+        assert_eq!(kept(&screen, 8192, Some("nvme")), Kept::Within);
+        let open = Kept::Open("4 KiB has no known caller".to_string());
+        assert_eq!(kept(&screen, 4096, Some("nvme")), open);
+        // A number that is only certain to be too small.
+        let mut least = sharers(&[("nvme_probe", Some("nvme"), 4096)]);
+        least.lines[0] = least.lines[0].clone().with("lower-bound", true);
+        assert_eq!(kept(&least, 0, None), Kept::Over(4096));
+        assert!(matches!(kept(&least, 4096, None), Kept::Open(_)));
+        // Nothing recorded, and a machine where the host reads everything.
+        let mut none = sharers(&[]);
+        none.lines[0] = Fact::unknown("not-given-back", "records-lost", "some calls were lost");
+        let lost = Kept::Open("some calls were lost".to_string());
+        assert_eq!(kept(&none, 0, None), lost);
+        none.lines[0] = Fact::known("not-given-back", "no-memory-encryption").with("answer", "all");
+        assert_eq!(kept(&none, 0, None), Kept::Open("all".to_string()));
+    }
+
+    #[test]
+    fn a_failed_command_is_not_judged_and_a_passed_limit_comes_first() {
+        let options = limited(None, Some((0, None)));
+        let judged = |callers: &[_], command: Fact| {
+            let mut screen = sharers(callers);
+            screen.lines.push(command);
+            judge(&screen, &options, None, &guest())
+        };
+        let nvme = ("nvme_probe", Some("nvme"), 4096);
+        let (fine, failed) = (ended(CommandEnd::Status(0)), ended(CommandEnd::Status(7)));
+        assert_eq!(judged(&[], fine.clone()).exit_code(EXIT_OK), EXIT_OK);
+        assert_eq!(judged(&[nvme], fine).exit_code(EXIT_OK), EXIT_OVER);
+        let open = judged(&[], failed.clone());
+        assert_eq!(
+            open.open,
+            ["not judged: the command ended with exit status 7"]
+        );
+        assert_eq!(open.exit_code(EXIT_OK), EXIT_INCOMPLETE);
+        assert_eq!(
+            judged(&[nvme], failed).exit_code(EXIT_INCOMPLETE),
+            EXIT_OVER
+        );
+        let killed = judged(&[], ended(CommandEnd::Signal(9)));
+        assert_eq!(
+            killed.open,
+            ["not judged: the command ended by signal 9 (SIGKILL)"]
+        );
+        // Two recordings that cannot be compared: nothing else matters.
+        assert_eq!(
+            judged(&[nvme], ended(CommandEnd::Signal(9))).exit_code(EXIT_INVALID),
+            EXIT_INVALID
+        );
+        // Without a limit a failed command is only a line on the screen.
+        let mut screen = sharers(&[]);
+        screen.lines.push(ended(CommandEnd::Status(7)));
+        assert_eq!(
+            judge(&screen, &limited(None, None), None, &guest()),
+            Judged::default()
+        );
     }
 
     #[test]
@@ -1230,8 +1706,9 @@ mod tests {
         assert_eq!((plain, strict), (EXIT_OK, EXIT_OK));
         let line = json(&screen);
         for want in [
-            r#"{"id":"changed-configuration","status":"known","reason":"changed","values":{}},{"id":"change","status":"known","reason":"module-new","values":{"part":"configuration","name":"nvme_tcp"}}"#,
-            r#"{"id":"changed-shared-total","status":"known","reason":"changed","values":{}},{"id":"change","status":"known","reason":"shared-total","values":{"part":"shared-total","from-bytes":"335872","to-bytes":"356352"}},{"id":"change","status":"known","reason":"shared-in-place","values":{"part":"shared-total","place":"other","from-bytes":"20480","to-bytes":"40960"}}"#,
+            r#""changed_configuration":{"status":"known","reason":"changed","values":{}}"#,
+            r#""changed_shared_total":{"status":"known","reason":"changed","values":{}}"#,
+            r#""change":[{"status":"known","reason":"module-new","values":{"part":"configuration","name":"nvme_tcp"}},{"status":"known","reason":"shared-total","values":{"part":"shared-total","from_bytes":"335872","to_bytes":"356352"}},{"status":"known","reason":"shared-in-place","values":{"part":"shared-total","place":"other","from_bytes":"20480","to_bytes":"40960"}}]"#,
         ] {
             assert!(line.contains(want), "{line}");
         }
@@ -1239,7 +1716,7 @@ mod tests {
         new.exposure.guest_facts.as_mut().unwrap().options.clear();
         let (screen, plain, strict) = since(&guest(), &new, true);
         assert_eq!((plain, strict), (EXIT_OK, EXIT_INCOMPLETE));
-        let want = r#"{"id":"change","status":"unknown","reason":"kernel-options-not-read","values":{"why":"the kernel options are missing from one or both recordings","part":"configuration","not-compared":"kernel options"}}"#;
+        let want = r#"{"status":"unknown","reason":"kernel-options-not-read","values":{"why":"the kernel options are missing from one or both recordings","part":"configuration","not_compared":"kernel options"}}"#;
         assert!(json(&screen).contains(want), "{}", json(&screen));
     }
 
@@ -1249,7 +1726,7 @@ mod tests {
         old.exposure.guest_facts = None;
         let (screen, plain, strict) = since(&old, &guest(), true);
         assert_eq!((plain, strict), (EXIT_OK, EXIT_INCOMPLETE));
-        let want = r#"{"id":"changed-platform","status":"unknown","reason":"cpu-family-not-recorded","values":{"why":"the CPU family is missing from one or both recordings"}}"#;
+        let want = r#""changed_platform":{"status":"unknown","reason":"cpu-family-not-recorded","values":{"why":"the CPU family is missing from one or both recordings"}}"#;
         assert!(json(&screen).contains(want), "{}", json(&screen));
     }
 
@@ -1282,7 +1759,7 @@ mod tests {
         let block = screen.since.clone().unwrap();
         assert!(block.contains("  sharers        unknown  some calls were lost\n"));
         assert!(!block.contains("records-lost"), "{block}");
-        let want = r#"{"id":"changed-sharers","status":"unknown","reason":"records-lost","values":{"why":"some calls were lost"}}"#;
+        let want = r#""changed_sharers":{"status":"unknown","reason":"records-lost","values":{"why":"some calls were lost"}}"#;
         assert!(json(&screen).contains(want), "{}", json(&screen));
         assert!(!block.contains("modules-not-read"), "{block}");
     }

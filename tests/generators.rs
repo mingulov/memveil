@@ -33,7 +33,10 @@ const FROZEN_FLAGS: [(&str, &[&str]); 6] = [
         &[
             "--after",
             "--duration",
+            "--fail-if-grown",
+            "--fail-if-kept",
             "--format",
+            "--from",
             "--help",
             "--output",
             "--since",

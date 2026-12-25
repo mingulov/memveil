@@ -117,6 +117,7 @@ fn boundary() -> WorkloadBoundary {
             completion_earliest_ns: 24_990_000_000,
             completion_latest_ns: 25 * S,
             received_ns: 25 * S,
+            ended: None,
         }),
     }
 }
@@ -646,7 +647,7 @@ fn a_function_that_says_why_is_explained() {
 fn non_snp_guest_withholds_the_total() {
     let screen = show(&ordinary());
     let total = fact(&screen, "shared-at-end");
-    assert_eq!(total.status, Status::Unknown);
+    assert_eq!(total.status, Status::Known);
     assert_eq!(total.reason, "no-memory-encryption");
     assert!(
         total
@@ -670,7 +671,7 @@ fn non_snp_guest_withholds_the_total() {
     );
     // What does not need SNP is still there.
     assert_eq!(fact(&screen, "disks").status, Status::Known);
-    assert!(has_unknown(&screen));
+    assert!(!has_unknown(&screen));
     // A Hyper-V guest also says SNP; only the cell tells.
     let hyperv = edited(snp(), |s| {
         for source in &mut s.exposure.sources {
@@ -720,7 +721,7 @@ fn a_type_that_nobody_tested_says_so() {
         let screen = show(&guest_of(mode, cell, kernel));
         let total = fact(&screen, "shared-at-end");
         assert_eq!(total.status, Status::Known, "{name}: {total:?}");
-        assert_eq!(value(fact(&screen, "guest"), "tested"), "no");
+        assert_eq!(value(fact(&screen, "guest"), "tested"), "false");
         let page = text(&screen);
         let line = format!("Not tested on a real {name} guest. {ask}");
         assert!(page.contains(&line), "{page}");
@@ -731,7 +732,7 @@ fn a_type_that_nobody_tested_says_so() {
     assert_eq!(fact(&hyperv, "shared-at-end").status, Status::Unknown);
     let page = text(&hyperv);
     assert!(!page.contains("Not tested"));
-    let why = "Hyper-V and Azure guests are not supported: nobody has tested them";
+    let why = "not supported on Hyper-V, which includes Azure";
     assert!(line(&page, "SHARED AT THE END").ends_with(why), "{page}");
 }
 
@@ -784,7 +785,7 @@ It trusts the guest kernel. It is not attestation and not a verdict.
         }
         // The facts and --strict do not depend on the hypervisor, only the
         // sentence does.
-        assert!(has_unknown(&screen));
+        assert!(!has_unknown(&screen));
         let other = show(&edited(ordinary(), |s| {
             s.exposure.guest_facts = Some(quiet_facts());
         }));
@@ -837,9 +838,9 @@ It trusts the guest kernel. It is not attestation and not a verdict.
     }
     assert!(has_unknown(&screen));
     let line = json(&screen);
-    assert!(line.contains(r#""served-by-the-host":"1""#), "{line}");
+    assert!(line.contains(r#""served_by_the_host":"1""#), "{line}");
     assert!(
-        line.contains(r#""id":"shared-at-end","status":"unknown""#),
+        line.contains(r#""shared_at_end":{"status":"unknown""#),
         "{line}"
     );
 }
@@ -1094,8 +1095,8 @@ fn a_missing_hypervisor_is_never_good_news() {
                 self::line(&page, "SHARED WITH"),
                 format!("SHARED WITH THE HOST  {answer}")
             );
-            let note = value(fact(&screen, "shared-at-end"), "note");
-            assert_eq!(note, answer, "{what}");
+            let why = value(fact(&screen, "shared-at-end"), "why");
+            assert_eq!(Some(why), answer.strip_prefix("unknown: "), "{what}");
         }
     }
     // Without root the page tables were not read, and they could tell.
@@ -1323,10 +1324,10 @@ fn a_failed_return_is_shown_or_withheld() {
         line(&text, "given back").ends_with("at least 20 KiB"),
         "{text}"
     );
-    assert!(!json(&screen).contains("held-at-most-ns"));
+    assert!(!json(&screen).contains("held_at_most_ns"));
     // Settled numbers carry no such field.
-    assert!(!json(&failed("agrees")).contains("lower-bound"));
-    assert!(!json(&show(&snp())).contains("lower-bound"));
+    assert!(!json(&failed("agrees")).contains("lower_bound"));
+    assert!(!json(&show(&snp())).contains("lower_bound"));
 }
 
 #[test]
@@ -1514,7 +1515,13 @@ fn a_late_range_shows_beside_one_that_is_not_certain() {
         ("returned-pages-in-ranges-shared-as-the-workload-ended", "2"),
     ] {
         assert_eq!(value(fact, key), want, "{key}");
-        assert!(json(&screen).contains(&format!("\"{key}\":\"{want}\"")));
+        let key = json_key(key);
+        let want = if want == "true" {
+            want.to_string()
+        } else {
+            format!("\"{want}\"")
+        };
+        assert!(json(&screen).contains(&format!("{key}:{want}")), "{key}");
     }
     // Only the last return of a range is timed: its other pages may have
     // come back before the end.
@@ -1654,10 +1661,10 @@ NOT DISKS             1 served by the host: data (virtiofs)
     );
     let json = json(&screen);
     for part in [
-        r#""id":"disk","status":"known","reason":"null-cipher""#,
-        r#""id":"disk","status":"unknown","reason":"cipher-not-read""#,
-        r#""id":"not-disks","status":"known""#,
-        r#""served-by-the-host":"1","over-the-network":"1","served-by-a-program":"2""#,
+        r#"{"status":"known","reason":"null-cipher""#,
+        r#"{"status":"unknown","reason":"cipher-not-read""#,
+        r#""not_disks":{"status":"known""#,
+        r#""served_by_the_host":"1","over_the_network":"1","served_by_a_program":"2""#,
     ] {
         assert!(json.contains(part), "{part}: {json}");
     }
@@ -1734,7 +1741,7 @@ NOT DISKS             70 over the network: data (nfs4), data (nfs4), data (nfs4)
   not named           6 of these are only counted
 "
     );
-    assert!(json(&screen).contains(r#""over-the-network":"70""#));
+    assert!(json(&screen).contains(r#""over_the_network":"70""#));
     assert_eq!(value(fact(&screen, "not-named"), "entries"), "6");
     // Without disks the reason is that there are none.
     let screen = read_back(BlockStack {
@@ -1776,7 +1783,7 @@ fn more_disks_than_names_are_counted_by_state() {
         page.contains("  not named           3 of these are only counted\n"),
         "{page}"
     );
-    assert!(json(&screen).contains(r#""without-dm-crypt":"67""#));
+    assert!(json(&screen).contains(r#""without_dm_crypt":"67""#));
     // Every state keeps its names, so a late unknown one is not hidden.
     for late in [
         Protection::CryptUnread,
@@ -1813,7 +1820,7 @@ fn a_disk_with_a_second_device_says_so() {
     });
     assert!(has_unknown(&alone));
     assert_eq!(storage(&text(&alone)), format!("{first}{words}"));
-    assert!(json(&alone).contains(r#""id":"disk","status":"unknown","reason":"second-device""#));
+    assert!(json(&alone).contains(r#"{"status":"unknown","reason":"second-device""#));
     // Another reason has its own line.
     consumers.extend(volumes(1, Protection::Unknown("denied".into())));
     let page = storage(&text(&read_back(BlockStack {
@@ -2099,7 +2106,10 @@ fn the_text_names_six_callers_and_json_all() {
         page.contains("and 3 more callers, 12 KiB in 3 ranges (--format json lists all)"),
         "{page}"
     );
-    assert_eq!(json(&screen).matches("\"id\":\"called-from\"").count(), 9);
+    let json = json(&screen);
+    let (_, callers) = json.split_once("\"called_from\":[").expect("a list");
+    let (callers, _) = callers.split_once(']').expect("its end");
+    assert_eq!(callers.matches("\"status\":").count(), 9);
 }
 
 #[test]
@@ -2124,30 +2134,48 @@ fn json_and_text_carry_the_same_facts() {
         // An ordinary machine gets one answer for the facts about sharing.
         let one_answer = text.contains("SHARED WITH THE HOST");
         assert_eq!(json.lines().count(), 1);
-        let head = "{\"screen_version\":\"1\",\"facts\":[";
+        let head = "{\"format\":\"memveil-shared\",\"format_version\":\"0.7\",";
         assert!(json.starts_with(head) && json.ends_with("]}\n"), "{json}");
+        // Only a list can have an id twice, and a list is there when empty.
+        for (at, fact) in screen.lines.iter().enumerate() {
+            let twice = screen.lines[..at].iter().any(|f| f.id == fact.id);
+            assert!(!twice || REPEATED.contains(&fact.id), "{fact:?}");
+        }
+        for id in REPEATED {
+            assert!(
+                json.contains(&format!("{}:[", json_key(id))),
+                "{id}: {json}"
+            );
+        }
         for fact in &screen.lines {
             let status = match fact.status {
                 Status::Known => "known",
                 Status::Unknown => "unknown",
                 Status::NotMeasured => "not_measured",
             };
+            let list = REPEATED.contains(&fact.id);
+            let name = if list {
+                String::new()
+            } else {
+                json_key(fact.id) + ":"
+            };
             let start = format!(
-                "{{\"id\":\"{}\",\"status\":\"{status}\",\"reason\":\"{}\",\"values\":{{",
-                fact.id, fact.reason
+                "{name}{{\"status\":\"{status}\",\"reason\":\"{}\",\"values\":{{",
+                fact.reason
             );
             assert!(json.contains(&start), "{start}: {json}");
-            let sharing = ["no-memory-encryption", "encryption-not-known"];
-            let left_out = one_answer && sharing.contains(&&*fact.reason);
-            if fact.status == Status::Unknown && !left_out {
+            let answered = fact.values.iter().any(|(key, _)| *key == "answer");
+            assert!(!answered || one_answer, "{fact:?}");
+            if fact.status == Status::Unknown {
                 assert!(text.contains(value(fact, "why")), "{fact:?}: {text}");
             }
         }
         // No number for a line that is withheld.
         let unknown = |id| fact(&screen, id).status == Status::Unknown;
-        assert_eq!(json.contains("\"shared-bytes\""), !unknown("shared-at-end"));
-        assert_eq!(text.contains("mapped RAM"), !unknown("shared-at-end"));
-        assert_eq!(text.contains("open for"), !unknown("not-given-back"));
+        let counted = |id| !unknown(id) && !one_answer;
+        assert_eq!(json.contains("\"shared_bytes\""), counted("shared-at-end"));
+        assert_eq!(text.contains("mapped RAM"), counted("shared-at-end"));
+        assert_eq!(text.contains("open for"), counted("not-given-back"));
     }
 }
 

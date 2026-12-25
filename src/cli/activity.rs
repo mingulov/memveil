@@ -174,7 +174,9 @@ impl<'a> View<'a> {
         };
         let overlaps = a.detail_gap_overlap();
         let mut out = String::from("{");
-        for (key, value) in json_head("memveil-activity", &s.recorded_at, &s.session_id) {
+        let window = (s.window_start_ns, s.window_end_ns);
+        let head = json_head("memveil-activity", &s.recorded_at, &s.session_id, window);
+        for (key, value) in head {
             write!(out, "\"{key}\":{value},").unwrap();
         }
         write!(

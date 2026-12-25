@@ -51,6 +51,10 @@ Formats:
 - The reader refuses a session that does not agree with itself: a capability of a source
   that did not run, a `platform_cell` that is not the guest type, and an object whose
   class its source cannot have.
+- The JSON of `memveil shared` is `memveil-shared` 0.7: facts are an object by id, and it
+  has a schema, `shared-v0.7.schema.json`. All JSON of a recording has `duration_ns`.
+- `workload_boundary.receipt` has `exit_status` and `signal`, both null when nobody said
+  them. The line on stdin of `--observe-after-ms` can end in ` exit N` or ` signal N`.
 - All times end in `_ns`. A lifetime call without a seen entry has `start_ns: null`.
 - A mapping scan that could not run says `visited: 0`; it was 4.
 - A session has its time of day, its sources, the duration that was set and always

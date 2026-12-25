@@ -1,0 +1,259 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/mingulov/memveil/v0.7.0/schemas/shared-v0.7.schema.json",
+  "title": "MemVeil shared memory screen",
+  "description": "The facts of `memveil shared --format json`, one line. More facts and more values can come in any release: ignore what you do not know. Numbers are decimal strings, exact and in the unit that the name ends with.",
+  "type": "object",
+  "required": [
+    "format",
+    "format_version",
+    "program_version",
+    "recorded_at",
+    "session_id",
+    "duration_ns",
+    "facts",
+    "limits"
+  ],
+  "properties": {
+    "format": {
+      "const": "memveil-shared"
+    },
+    "format_version": {
+      "const": "0.7"
+    },
+    "program_version": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 72
+    },
+    "recorded_at": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$",
+      "description": "UTC"
+    },
+    "session_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "duration_ns": {
+      "type": "string",
+      "pattern": "^(0|[1-9][0-9]*)$"
+    },
+    "facts": {
+      "type": "object",
+      "description": "Each fact under its id. A fact of which there can be several is a list, also when it is empty.",
+      "required": [
+        "guest",
+        "shared_at_end",
+        "disk",
+        "not_disk",
+        "not_named",
+        "other_kind",
+        "called_from",
+        "change"
+      ],
+      "properties": {
+        "guest": {
+          "$ref": "#/$defs/fact"
+        },
+        "shared_at_end": {
+          "$ref": "#/$defs/fact"
+        },
+        "places": {
+          "$ref": "#/$defs/fact"
+        },
+        "bounce_pool_in_use": {
+          "$ref": "#/$defs/fact"
+        },
+        "bounce_pool_refused": {
+          "$ref": "#/$defs/fact"
+        },
+        "bounce_pool_size": {
+          "$ref": "#/$defs/fact"
+        },
+        "not_given_back": {
+          "$ref": "#/$defs/fact"
+        },
+        "given_back": {
+          "$ref": "#/$defs/fact"
+        },
+        "failed_returns": {
+          "$ref": "#/$defs/fact"
+        },
+        "page_table_check": {
+          "$ref": "#/$defs/fact"
+        },
+        "given_back_late": {
+          "$ref": "#/$defs/fact"
+        },
+        "command": {
+          "$ref": "#/$defs/fact"
+        },
+        "crash_dump": {
+          "$ref": "#/$defs/fact"
+        },
+        "console": {
+          "$ref": "#/$defs/fact"
+        },
+        "disks": {
+          "$ref": "#/$defs/fact"
+        },
+        "disks_not_listed": {
+          "$ref": "#/$defs/fact"
+        },
+        "not_disks": {
+          "$ref": "#/$defs/fact"
+        },
+        "device_memory": {
+          "$ref": "#/$defs/fact"
+        },
+        "changed_platform": {
+          "$ref": "#/$defs/fact"
+        },
+        "changed_kernel": {
+          "$ref": "#/$defs/fact"
+        },
+        "changed_configuration": {
+          "$ref": "#/$defs/fact"
+        },
+        "changed_shared_total": {
+          "$ref": "#/$defs/fact"
+        },
+        "changed_sharers": {
+          "$ref": "#/$defs/fact"
+        },
+        "changed_since_last": {
+          "$ref": "#/$defs/fact"
+        },
+        "root": {
+          "$ref": "#/$defs/fact"
+        },
+        "saved_in": {
+          "$ref": "#/$defs/fact"
+        },
+        "disk": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/fact"
+          }
+        },
+        "not_disk": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/fact"
+          }
+        },
+        "not_named": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/fact"
+          }
+        },
+        "other_kind": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/fact"
+          }
+        },
+        "called_from": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/fact"
+          }
+        },
+        "change": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/fact"
+          }
+        }
+      }
+    },
+    "limits": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "What the facts do not show, in sentences."
+    }
+  },
+  "$defs": {
+    "fact": {
+      "type": "object",
+      "required": [
+        "status",
+        "reason",
+        "values"
+      ],
+      "properties": {
+        "status": {
+          "enum": [
+            "known",
+            "unknown",
+            "not_measured"
+          ]
+        },
+        "reason": {
+          "type": "string",
+          "description": "A code in words with hyphens."
+        },
+        "values": {
+          "type": "object",
+          "properties": {
+            "lower_bound": {
+              "const": true,
+              "description": "The number is what is certain; the true one can be higher."
+            },
+            "tested": {
+              "type": "boolean"
+            },
+            "module_loaded_at_end": {
+              "type": "boolean"
+            },
+            "bytes": {
+              "type": "string",
+              "pattern": "^(0|[1-9][0-9]*)$"
+            },
+            "pages": {
+              "type": "string",
+              "pattern": "^(0|[1-9][0-9]*)$"
+            },
+            "ranges": {
+              "type": "string",
+              "pattern": "^(0|[1-9][0-9]*)$"
+            },
+            "shared_bytes": {
+              "type": "string",
+              "pattern": "^(0|[1-9][0-9]*)$"
+            },
+            "shared_pages": {
+              "type": "string",
+              "pattern": "^(0|[1-9][0-9]*)$"
+            },
+            "mapped_bytes": {
+              "type": "string",
+              "pattern": "^(0|[1-9][0-9]*)$"
+            },
+            "mapped_pages": {
+              "type": "string",
+              "pattern": "^(0|[1-9][0-9]*)$"
+            },
+            "exit_status": {
+              "type": "string",
+              "pattern": "^(0|[1-9][0-9]*)$"
+            }
+          },
+          "additionalProperties": {
+            "type": [
+              "string",
+              "boolean"
+            ]
+          }
+        }
+      }
+    }
+  }
+}

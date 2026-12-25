@@ -35,7 +35,8 @@ def authored_workload_boundary():
         'requested_follow_up_ns': '10000000', 'rejected': False,
         'receipt': {'completion_earliest_ns': str(start + 9_000_000),
                     'completion_latest_ns': str(start + 10_000_000),
-                    'received_ns': str(start + 10_001_000)},
+                    'received_ns': str(start + 10_001_000),
+                    'exit_status': '0', 'signal': None},
     }
     capture['commitment'] = hashlib.sha256(as_written(session)).hexdigest()
     return session

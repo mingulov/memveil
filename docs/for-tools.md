@@ -1,0 +1,88 @@
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+# Use MemVeil from a program
+
+Four commands print JSON with `--format json`:
+
+| Command | `format` | Form |
+|---|---|---|
+| `memveil shared` | `memveil-shared` | one line |
+| `memveil report` | `memveil-report` | several lines |
+| `memveil activity` | `memveil-activity` | one line |
+| `memveil doctor` | `memveil-doctor` | several lines |
+
+The [schemas](../schemas/README.md) of `shared`, `report` and `doctor` describe
+their fields.
+
+## What you can rely on
+
+- Every document begins with `format`, `format_version` and `program_version`. The
+  first three also have `recorded_at` (UTC), `session_id` and `duration_ns`.
+- `format_version` is `0.7` in every 0.7.x. **Ignore fields, facts and reasons that you
+  do not know**: a release can add some. It does not remove or rename any.
+- Keys are written with `_`. Codes, such as a `reason`, are written with `-`.
+- Numbers of bytes, pages and nanoseconds are strings with decimal digits: they can be
+  larger than what a JSON reader keeps exactly. The name ends with the unit.
+- What is not known is never a zero. It has the status `unknown` and a `reason`, or is
+  `null`.
+- The text on the screen is for people and can change in any release. Do not parse it.
+
+## The facts of `memveil shared`
+
+```sh
+sudo memveil shared --format json | jq -r .facts.shared_at_end.values.shared_bytes
+```
+
+Every fact is under its id, with a `status`, a `reason` and its `values`:
+
+```json
+{"status":"known","reason":"counted-in-the-page-tables","values":{"shared_bytes":"274415616","shared_pages":"66996"}}
+```
+
+Look at the `status` first: only a `known` fact has numbers. Two reasons are special:
+
+- `no-memory-encryption`: an ordinary machine. The facts about sharing are `known`
+  without a number, because its host can read everything.
+- `no-host-reported`: the CPU names no hypervisor. On real hardware there is no host,
+  but a virtual machine can hide it, so these facts are `unknown`.
+
+These are lists, also when they are empty, because there can be several: `disk`,
+`not_disk`, `not_named`, `other_kind`, `called_from`, `change`.
+
+```sh
+jq -r '.facts.disk[] | [.values.device, .reason] | @tsv' shared.json
+```
+
+A number with `"lower_bound":true` beside it is what is certain; the true one can be
+higher.
+
+## In a test of your own
+
+```sh
+sudo memveil shared --output before -- ./my-workload
+sudo memveil shared --output after --since before --fail-if-grown 8M --fail-if-kept 0 -- ./my-workload
+```
+
+Exit status 5 means that more memory is shared than you allow, 4 that nobody can tell,
+also because the command itself failed. [All exit codes](shared.md#options).
+
+`--since` works between two machines of the same type that run the same image: it asks
+for the same kind of guest and the same size of RAM, not for the same machine. Keep the
+recording of a good run and compare every new build with it.
+
+`memveil shared` ends with 0 also when the command failed. To pass the exit status of the
+command on:
+
+```sh
+sudo memveil shared --format json --output run -- ./my-workload >run.txt
+exit "$(tail -n 1 run.txt | jq -r '.facts.command.values.exit_status // "1"')"
+```
+
+The command writes to the same stream before the line of JSON, so that line is the last
+one. A command that leaves something running in the background can write after it. To read
+the facts later, from a file without other output, ask the recording:
+
+```sh
+memveil shared --from run --format json
+```
+
+It gives the same facts, needs no root when the files are yours, and changes nothing.
