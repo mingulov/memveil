@@ -298,14 +298,19 @@ impl Admitted {
             .hooks()
             .filter(|hook| renamed().all(|renamed| renamed.hook != *hook))
             .collect();
-        let text = match (&used[..], &unused[..]) {
-            ([], _) => NONE_USED.to_string(),
-            (used, []) => used.join(", "),
-            (used, unused) => {
-                format!("{}{NOT_USED}{}", used.join(", "), unused.join(", "))
-            }
-        };
-        Some(gap_item(HOOK_NAMES, format!("{FROM_A_FILE}{text}")))
+        let mut text = format!("{FROM_A_FILE}{NONE_USED}");
+        if !used.is_empty() {
+            text = format!("{FROM_A_FILE}{}", used.join(", "));
+        }
+        if !unused.is_empty() {
+            text += &format!("{NOT_USED}{}", unused.join(", "));
+        }
+        // Whole names, also in a text that is too long.
+        if clip_gap(text.clone()) != text {
+            text = clip_gap(text);
+            text.truncate(text.rfind(", ").unwrap_or(text.len()));
+        }
+        Some(gap_item(HOOK_NAMES, text))
     }
 }
 

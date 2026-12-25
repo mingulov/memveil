@@ -2730,8 +2730,14 @@ fn names_of_hooks_from_a_file_are_on_the_screen() {
             });
         }))
     };
-    let page = text(&with("none is used here"));
-    assert!(page.contains("from a file: none is used here\n"), "{page}");
+    let screen = with("none is used here; not used: dma_map_phys, virtqueue_kick");
+    let want = "\"values\":{\"used\":[],\"not_used\":[\"dma_map_phys\",\"virtqueue_kick\"]}";
+    assert!(json(&screen).contains(want), "{}", json(&screen));
+    let page = text(&screen);
+    assert!(
+        page.contains("from a file: none is used here; not used:"),
+        "{page}"
+    );
     let screen = with("old_name is new\u{1b}name here");
     let page = text(&screen);
     let line = "NAMES OF HOOKS        from a file: old_name is new";

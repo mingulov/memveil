@@ -272,7 +272,7 @@ def _driver_facts(name):
     if name == "ends-early":
         late["ranges"] = 1
         command.update(recorded_after_ns=2110000000,
-                       recorded_after_at_most_ns=30000000000)
+                       after_limit_ns=30000000000)
     return [
         _fact("shared_at_end", shared_pages=before + total),
         _fact("shared_at_start", shared_pages=before, change_pages=total),
@@ -422,7 +422,7 @@ def _doctor(name, verdict, codes):
         files["doctor-%s-%s.json" % (name, way)] = json.dumps({
             "verdict": "ready-load-unchecked" if ready and way == "passive"
                        else verdict,
-            "capabilities": [{"name": source, "reason_code": code}
+            "capabilities": [{"name": source, "reason": code}
                              for source, code in zip(nc.SOURCES, said)]})
         files["doctor-%s-%s.json.exit" % (name, way)] = (
             "0\n" if ready else "3\n")
@@ -1522,7 +1522,7 @@ def test_a_wrong_answer_of_doctor_fails(run, name, way):
     code.write_text("3\n" if name in nc.REASONS else "0\n")
     path.write_text(json.dumps({**right, "verdict": "other"}))
     assert _one(run).channel == "doctor, %s, %s" % (name, way)
-    right["capabilities"][2]["reason_code"] = "other"
+    right["capabilities"][2]["reason"] = "other"
     path.write_text(json.dumps(right))
     assert _one(run).channel == "doctor, %s, %s" % (name, way)
 

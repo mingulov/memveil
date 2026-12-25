@@ -2113,7 +2113,7 @@ mod tests {
         opts.hooks = HookNames::parse(file.as_bytes()).expect("a file");
         // The type data has the usual name only, so that one is taken.
         let notes = assess_doctor(&opts).notes;
-        let want = "names from a file: none is used here";
+        let want = "names from a file: none is used here; not used: dma_free_attrs";
         assert_eq!(
             notes.iter().filter(|note| *note == want).count(),
             1,

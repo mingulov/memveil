@@ -996,7 +996,7 @@ def asked(out, name, verdict, code, codes):
     fails = []
     for way in ways(name):
         doc = read_json(out, "doctor-%s-%s.json" % (name, way))
-        found = {c["name"]: c["reason_code"] for c in doc["capabilities"]}
+        found = {c["name"]: c["reason"] for c in doc["capabilities"]}
         want = dict(zip(SOURCES, codes))
         said = verdict
         if way == "passive":
@@ -1450,7 +1450,7 @@ def driver_facts(facts, label, case, total):
     if case.waited:
         waited, most, ranges = (fact_value(facts, *key) for key in (
             ("command", "recorded_after_ns"),
-            ("command", "recorded_after_at_most_ns"),
+            ("command", "after_limit_ns"),
             ("given_back_late", "ranges")))
         least, limit = case.waited
         if ((most, ranges) != (str(case.after * 10**9), "1")

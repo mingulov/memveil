@@ -651,7 +651,7 @@ fn a_file_cannot_hide_a_function_that_this_kernel_has() {
     // A name that does not fit leaves the usual one.
     let file = r#"{"set_memory_decrypted": ["gone"]}"#;
     let got = judge_named(&kernel, &LIFETIMES, file).expect("runs");
-    let want = "names from a file: none is used here";
+    let want = "names from a file: none is used here; not used: set_memory_decrypted";
     assert_eq!(said(&got, file), want);
 
     // Also when it cannot be traced, or only a copy of it is left.
