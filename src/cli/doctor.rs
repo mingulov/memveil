@@ -53,7 +53,7 @@ use crate::platform::reader::{
 use crate::platform::runtime::object;
 use crate::platform::stdout::write_stdout;
 use crate::render::json::escape_json;
-use crate::render::shared::{guest_line, root_helps};
+use crate::render::shared::{guest_line, root_helps, words};
 use crate::say::{Refusal, refuse};
 use std::ffi::{OsStr, OsString};
 use std::os::unix::fs::MetadataExt;
@@ -78,7 +78,7 @@ pub(crate) const VERB: Verb = Verb {
         "Loads nothing into the kernel. Root sees more.\n",
         "\n",
         "Exit 0 when memveil shared works, also in part, and 3 when it cannot.\n",
-        "With --capability: 0 when all these sources can record, 3 when one cannot.\n",
+        "With --capability: 0 when `record` runs with this list, 3 when it refuses.\n",
         "2 on usage or internal errors.\n",
     ),
     options: &[
@@ -173,16 +173,27 @@ pub struct Answer {
 
 impl Answer {
     fn lacks(&mut self, parts: &[&str], no: &Refusal) {
+        self.lacks_for(parts, no.code, &no.reason, &no.fix);
+    }
+
+    fn lacks_for(&mut self, parts: &[&str], code: &str, reason: &str, fix: &str) {
         self.missing
             .extend(parts.iter().map(|part| part.to_string()));
-        let mut code = "not-available";
-        if !no.code.is_empty() {
-            code = no.code;
-        }
-        if !self.reason.iter().any(|known| known == code) {
+        let why = say_why(code, reason);
+        let fix = say_fix(code, reason, fix);
+        let code = if code.is_empty() {
+            "not-available"
+        } else {
+            code
+        };
+        let known = self.reason.iter().zip(&self.why);
+        if !known
+            .into_iter()
+            .any(|known| known == (&code.to_string(), &why))
+        {
             self.reason.push(code.to_string());
-            self.why.push(say_why(no.code, &no.reason));
-            self.fix.push(say_fix(no.code, &no.reason, &no.fix));
+            self.why.push(why);
+            self.fix.push(fix);
         }
     }
 
@@ -409,10 +420,11 @@ const NO_PAGE_TABLES: &str = "census without root: what this user cannot read, l
 
 /// True when a failed pre-check demotes an admitted row.
 ///
-/// Passive only: under `--load-check` the load itself decides, so the
-/// row stays admitted into the load phase.
-pub fn precheck_demotes(fail_code: &str, loading: bool) -> bool {
-    !fail_code.is_empty() && !loading
+/// Under `--load-check` the load itself decides, for a source that has an
+/// object to load.
+pub fn precheck_demotes(fail_code: &str, cap: &str, loading: bool) -> bool {
+    let tried = loading && !load_kind(cap).is_empty();
+    !fail_code.is_empty() && !only_reads(cap) && !tried
 }
 
 /// One load entry: attempted result, or skipped.
@@ -588,7 +600,15 @@ impl Judge<'_> {
             return Some(no.clone());
         }
         match self.tables.as_ref()? {
-            Ok(_) => None,
+            Ok(inputs) => {
+                let evidence = self.evidence;
+                let code = direct_map::no_total_here(evidence.reader, evidence.symbols(), inputs)?;
+                Some(Refusal::new(
+                    words(code, self.seen),
+                    code,
+                    "update the kernel",
+                ))
+            }
             Err(no) => {
                 let why = no.detail.trim_start_matches("census.direct-map: ");
                 let fix = if self.evidence.gate().lockdown.mode == "confidentiality" {
@@ -679,13 +699,15 @@ impl Judge<'_> {
     /// What `record` takes here, by the rows and as one request.
     fn record(&self, rows: &[DoctorCap]) -> Answer {
         let mut out = Answer::default();
-        let refusal = |row: &DoctorCap| Refusal {
-            reason: row.reason.clone(),
-            fix: row.remedy.clone(),
-            ..Refusal::default()
-        };
         if let Err(no) = self.admit(&parse_requested_caps("")) {
             out.lacks(&[CAP_ATTEMPT_TRACE, CAP_BOUNCE_CALLERS], &no);
+            return out.settle();
+        }
+        let attempts = rows.iter().find(|row| row.id == CAP_ATTEMPT_TRACE);
+        if let Some(row) = attempts.filter(|row| !row.runs()) {
+            // It did not load: `record` leaves out only the callers.
+            let parts = [CAP_ATTEMPT_TRACE, CAP_BOUNCE_CALLERS];
+            out.lacks_for(&parts, &row.reason_code, &row.reason, &row.remedy);
             return out.settle();
         }
         let io = self.admit(&parse_requested_caps(CAP_GROUP_IO)).is_ok();
@@ -694,11 +716,7 @@ impl Judge<'_> {
             if row.runs() && usual {
                 out.parts.push(row.id.clone());
             } else if usual {
-                out.lacks(&[&row.id], &refusal(row));
-                // A row can have a code of a failed load.
-                if let (Some(code), false) = (out.reason.last_mut(), row.reason_code.is_empty()) {
-                    code.clone_from(&row.reason_code);
-                }
+                out.lacks_for(&[&row.id], &row.reason_code, &row.reason, &row.remedy);
             } else if io && row.runs() && ORDINARY_CAPABILITIES.contains(&&*row.id) {
                 out.with_io.push(row.id.clone());
             }
@@ -787,7 +805,7 @@ pub fn assess_doctor(opts: &DoctorOptions) -> DoctorReport2 {
         }
     }
     let wants_tables = about_shared || ask.caps.iter().any(|cap| cap == CAP_CENSUS);
-    let no_bpf = precheck_demotes(privc.code, false)
+    let no_bpf = (!privc.code.is_empty())
         .then(|| Refusal::new(privc.reason.clone(), privc.code, remedy_for(privc.code)));
     let blocked = out.lockdown.mode == "confidentiality";
     let tables = (wants_tables && no_bpf.is_none()).then(|| {
@@ -860,9 +878,8 @@ pub fn assess_doctor(opts: &DoctorOptions) -> DoctorReport2 {
                 512,
             ));
         }
-        // Under --load-check the load itself decides.
         match &judge.no_bpf {
-            Some(no) if !only_reads(cap) && precheck_demotes(no.code, loading) => {
+            Some(no) if precheck_demotes(no.code, cap, loading) => {
                 entry.status = "unavailable".to_string();
                 entry.reason = clip_n(&no.reason, 512);
                 entry.reason_code = no.code.to_string();
@@ -968,19 +985,34 @@ pub fn assess_doctor(opts: &DoctorOptions) -> DoctorReport2 {
         out.shared = Some(shared);
         admitted.extend(request);
     } else {
-        let whole = judge.admit(&ask);
+        // The rows know which source needs the right to load, or has loaded.
+        let whole = if loading {
+            admit(&ask, &evidence)
+        } else {
+            judge.admit(&ask)
+        };
         // Under --load-check a row that has an object must have loaded it.
         let as_wanted = |cap: &DoctorCap| {
             let loads = loading && !load_kind(&cap.id).is_empty();
             cap.runs() && (!loads || cap.status == "available")
         };
-        let failed = out.caps.iter().find(|cap| !as_wanted(cap));
-        let ok = whole.is_ok() || (loading && failed.is_none());
+        // `io` is each of the four that can run, as `record` takes it.
+        let left_out = |cap: &DoctorCap| {
+            let on = whole.as_ref().ok().map(|request| &request.caps);
+            ask.every && on.is_some_and(|on| !on.contains(&cap.id))
+        };
+        let mut wanted = out.caps.iter().filter(|cap| !left_out(cap));
+        let failed = wanted.find(|cap| !as_wanted(cap));
+        let ok = whole.is_ok();
         out.verdict = doctor_verdict_name(ok, failed.is_none(), loading, &ask.caps).to_string();
         out.summary = match (&whole, failed) {
             (_, Some(cap)) => clip_n(&format!("unavailable: {}", cap.reason), 1024),
             (Err(no), None) if !ok => clip_n(&format!("unavailable: {}", no.reason), 1024),
-            _ => format!("{} available", ask.caps.join(", ")),
+            _ => {
+                let on = out.caps.iter().filter(|cap| !left_out(cap));
+                let on: Vec<&str> = on.map(|cap| &*cap.id).collect();
+                format!("{} available", on.join(", "))
+            }
         };
         if let (Err(no), None, false) = (&whole, failed, ok) {
             // Each alone could: only the memory for all of them is missing.
@@ -1027,7 +1059,12 @@ pub fn assess_doctor(opts: &DoctorOptions) -> DoctorReport2 {
     if live && timens.ok && !timens.message.is_empty() && out.notes.len() < 16 {
         out.notes.push(timens.message.clone());
     }
-    out.next = next_command(&out, runs, shared_works);
+    let list = if ask.every {
+        CAP_GROUP_IO.to_string()
+    } else {
+        ask.asked.join(",")
+    };
+    out.next = next_command(&out, &list, runs, shared_works);
     out
 }
 
@@ -1334,8 +1371,14 @@ fn pasteable(path: &str) -> bool {
 /// The next command: one that works here, or nothing.
 ///
 /// A command for root begins with `sudo`, except for a root that has none, as
-/// in a container.
-fn next_command(rep: &DoctorReport2, runs: impl Fn(&DoctorCap) -> bool, shared: bool) -> String {
+/// in a container. `asked` is the list of the user: `io` has a rule that its four
+/// names have not.
+fn next_command(
+    rep: &DoctorReport2,
+    asked: &str,
+    runs: impl Fn(&DoctorCap) -> bool,
+    shared: bool,
+) -> String {
     let program = if rep.program.is_empty() {
         "memveil"
     } else {
@@ -1352,6 +1395,7 @@ fn next_command(rep: &DoctorReport2, runs: impl Fn(&DoctorCap) -> bool, shared: 
         .collect();
     if rep.shared.is_none() && !on.is_empty() {
         let list = on.join(",");
+        let list = if asked == CAP_GROUP_IO { asked } else { &list };
         return format!("{sudo}{program} record --output DIR --capability {list}");
     }
     let hidden = |cap: &DoctorCap| {
@@ -1359,8 +1403,7 @@ fn next_command(rep: &DoctorReport2, runs: impl Fn(&DoctorCap) -> bool, shared: 
         cap.status == "unknown" || by_right.contains(&&*cap.reason_code)
     };
     if rep.shared.is_none() && rep.euid != 0 && rep.caps.iter().any(hidden) {
-        let list = rep.requested.join(",");
-        return format!("sudo {program} doctor --capability {list}");
+        return format!("sudo {program} doctor --capability {asked}");
     }
     if shared {
         return format!("{sudo}{program} shared");
@@ -1890,10 +1933,16 @@ mod tests {
 
     #[test]
     fn precheck_demotes_passive_only() {
-        assert!(precheck_demotes("no-bpf-privilege", false));
-        assert!(!precheck_demotes("no-bpf-privilege", true));
-        assert!(!precheck_demotes("", false));
-        assert!(!precheck_demotes("", true));
+        let no = "no-bpf-privilege";
+        for loading in [false, true] {
+            // Nothing is loaded for them, or nothing that `--load-check` tries.
+            assert!(!precheck_demotes(no, "census", loading));
+            assert!(precheck_demotes(no, "bounce-callers", loading));
+            assert!(precheck_demotes(no, "dma-paths", loading));
+            assert!(!precheck_demotes("", "attempt-trace", loading));
+        }
+        assert!(precheck_demotes(no, "attempt-trace", false));
+        assert!(!precheck_demotes(no, "attempt-trace", true));
     }
 
     #[test]
@@ -1936,14 +1985,15 @@ mod tests {
         std::fs::write(&list, text.replace("swiotlb_bounce\n", "\n")).expect("cut");
         let judged = |caps: &str| assess_doctor(&doctor2_opts(kernel.as_str().to_string(), caps));
 
-        // `record --capability io` goes on without it; the question was all four.
+        // `record --capability io` goes on without it.
         let all = judged("io");
-        assert_eq!(all.verdict, "unavailable");
+        assert_eq!(all.verdict, "ready-load-unchecked");
+        let on = "attempt-trace, mapping-lifecycle, bounce-callers available";
+        assert_eq!(all.summary, on);
         assert_eq!(all.caps[2].status, "unavailable");
         assert!(all.caps[2].reason.contains("swiotlb_bounce"));
-        let on = "attempt-trace,mapping-lifecycle,bounce-callers";
-        let works = format!("record --output DIR --capability {on}");
-        assert!(all.next.ends_with(&works), "{}", all.next);
+        let works = "record --output DIR --capability io";
+        assert!(all.next.ends_with(works), "{}", all.next);
 
         let named = "attempt-trace,mapping-lifecycle,copy-actual";
         let drep = judged(named);

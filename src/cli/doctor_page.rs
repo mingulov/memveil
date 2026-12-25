@@ -53,7 +53,23 @@ pub(crate) fn say_why(code: &str, reason: &str) -> String {
             return format!("{NO_TRACE}{name}");
         }
     }
+    // The types of the kernel are for the one who repairs this program.
+    let said = said.split_once(LIVE_TYPES).map_or(said, |(said, _)| said);
     said.to_string()
+}
+
+/// Between a refusal and the declaration that this kernel has.
+const LIVE_TYPES: &str = " (live: ";
+
+/// The declarations that a refusal is about.
+fn live_types(rep: &DoctorReport2) -> impl Iterator<Item = String> {
+    let refused = rep.caps.iter().filter(|cap| !cap.runs());
+    refused.filter_map(|cap| {
+        let (before, live) = cap.reason.split_once(LIVE_TYPES)?;
+        let hook = before.split_once(": ")?.0;
+        let live = live.strip_suffix(')').unwrap_or(live);
+        Some(format!("{}: {hook} is {live} here", cap.id))
+    })
 }
 
 const NO_FUNCTION: &str = "this kernel has no ";
@@ -133,8 +149,12 @@ fn answer_lines(name: &str, answer: &Answer, root: bool) -> String {
         let missing = parts(&answer.missing);
         out += &more(&format!("missing: {missing}: {}", answer.why.join("; ")));
     }
+    let mut said: Vec<&String> = Vec::new();
     for fix in answer.fix.iter().filter(|fix| !fix.is_empty()) {
-        out += &more(&format!("what helps: {fix}"));
+        if !said.contains(&fix) {
+            out += &more(&format!("what helps: {fix}"));
+            said.push(fix);
+        }
     }
     if !answer.with_io.is_empty() {
         out += &more(&format!(
@@ -274,7 +294,7 @@ fn details(rep: &DoctorReport2) -> Vec<String> {
     out.push(format!("Type data of the kernel (BTF): {btf}"));
     out.push(format!("Kernel lockdown: {}", rep.lockdown.mode));
     if !rep.page_tables.is_empty() {
-        out.push(format!("Page tables, for the total: {}", rep.page_tables));
+        out.push(format!("Page tables of the kernel: {}", rep.page_tables));
     }
     for check in rep.prechecks.iter().filter(|check| check.state == "fail") {
         let what = say_why(check.code, &check.reason);
@@ -289,6 +309,7 @@ fn details(rep: &DoctorReport2) -> Vec<String> {
             out.push(format!("{}: {line}", cap.id));
         }
     }
+    out.extend(live_types(rep));
     let notes = rep
         .notes
         .iter()
@@ -501,6 +522,8 @@ fn translate_signal(code: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    use super::{live_types, say_why};
+    use crate::cli::doctor::{DoctorCap, DoctorReport2};
     #[test]
     fn known_signals_have_words() {
         let cases: &[(&str, &str)] = &[
@@ -579,6 +602,26 @@ mod tests {
             );
         }
         assert_eq!(super::translate_signal("future:code"), None);
+    }
+
+    #[test]
+    fn the_types_of_a_kernel_stand_in_the_details() {
+        let live = "void (struct device *dev, size_t size)";
+        let why = "this kernel's function takes other arguments";
+        let cap = DoctorCap {
+            id: "copy-actual".to_string(),
+            status: "unavailable".to_string(),
+            reason: format!("fentry:swiotlb_bounce: {why} (live: {live})"),
+            reason_code: "signature-mismatch".to_string(),
+            ..DoctorCap::default()
+        };
+        assert_eq!(say_why(&cap.reason_code, &cap.reason), why);
+        let rep = DoctorReport2 {
+            caps: vec![cap],
+            ..DoctorReport2::default()
+        };
+        let want = format!("copy-actual: fentry:swiotlb_bounce is {live} here");
+        assert_eq!(live_types(&rep).collect::<Vec<_>>(), [want]);
     }
 
     #[test]

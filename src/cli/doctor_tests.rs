@@ -2,7 +2,7 @@
 //! The page, the exit code and the JSON on machines that differ in one thing.
 
 use super::*;
-use crate::capture::judge::tests::{kernel_like, kernel_without};
+use crate::capture::judge::tests::{kernel_like, kernel_with_list, kernel_without};
 use crate::platform::test_support::{TestDir, capabilities_fixture, gate_fixture, repo_root};
 
 const EVENTS: &str = "sys/kernel/tracing/events";
@@ -49,6 +49,12 @@ impl Guest {
         let path = self.at(file);
         std::fs::create_dir_all(path.parent().expect("parent")).expect("directory");
         std::fs::write(path, data).expect("file");
+    }
+
+    fn symbol(self, line: &str) -> Self {
+        let list = std::fs::read_to_string(self.at("proc/kallsyms")).expect("list");
+        self.put("proc/kallsyms", format!("{list}{line}\n"));
+        self
     }
 
     fn user(self, id: u32, denied: &str) -> Self {
@@ -280,7 +286,9 @@ fn a_cpu_that_hides_plain_sev_needs_the_page_tables() {
 
 #[test]
 fn vbs_isolation_is_named_as_shared_names_it() {
-    let guest = Guest::new(kernel_like("base"), "hyperv-isolated-vbs");
+    let guest = Guest::new(kernel_with_list("base"), "hyperv-isolated-vbs")
+        .symbol("ffffffff9c234010 D cc_mask")
+        .symbol("ffffffff9c234018 d hv_list_enc");
     let rep = guest.report();
     agrees(&guest, &rep);
     let name = "Hyper-V with VBS isolation, memory is not encrypted, stated by the \
@@ -291,6 +299,79 @@ fn vbs_isolation_is_named_as_shared_names_it() {
         [TOTAL, CALLERS, DISKS]
     );
     assert!(page(&rep).contains("  VBS isolation is not memory encryption.\n"));
+}
+
+/// The page tables alone are not enough there, and `shared` says so too.
+#[test]
+fn a_kernel_without_its_own_list_or_count_leaves_out_the_total() {
+    let old = |model: &str| Guest::new(kernel_like("base"), model);
+    let tdx = || old("tdx-7.0").symbol("ffffffff9c234010 D cc_mask");
+    for (guest, code) in [
+        (old("hyperv-isolated-vbs"), "no-kernel-list"),
+        // Its name is there, and its type is not known.
+        (
+            old("hyperv-isolated-vbs")
+                .symbol("ffffffff9c234010 D cc_mask")
+                .symbol("ffffffff9c234018 d hv_list_enc"),
+            "no-kernel-list",
+        ),
+        (tdx(), "no-kernel-count"),
+    ] {
+        let rep = guest.report();
+        agrees(&guest, &rep);
+        let shared = rep.shared.as_ref().expect("answer");
+        assert_eq!(shared.status, IN_PART);
+        assert_eq!(shared.parts, [CALLERS, DISKS]);
+        assert_eq!(
+            (&shared.missing[..], &shared.reason[..]),
+            (&[TOTAL.into()][..], &[code.into()][..])
+        );
+        let text = answers(&rep);
+        assert!(text.contains("what helps: update the kernel\n"), "{text}");
+    }
+    let rep = tdx().symbol("ffffffff9c234020 b nr_shared").report();
+    assert_eq!(rep.shared.expect("answer").parts, [TOTAL, CALLERS, DISKS]);
+}
+
+/// `record` leaves out the callers where they cannot run, and nothing else.
+#[test]
+fn attempts_that_do_not_load_stop_record() {
+    let guest = snp("base");
+    let reader = open_evidence_reader(guest.0.as_str()).expect("opens");
+    let env = detect_environment(&reader);
+    let clock = TimensOut {
+        ok: true,
+        offset: false,
+        message: String::new(),
+    };
+    let judge = Judge {
+        evidence: &Evidence::new(&reader, &env, &clock),
+        seen: &guest_seen(&reader, &env),
+        no_bpf: None,
+        tables: None,
+    };
+    let mut rows = guest.report().caps;
+    assert_eq!(judge.record(&rows).status, WORKS);
+    let fails = |row: &mut DoctorCap, code: &str| {
+        row.status = "unavailable".to_string();
+        row.reason_code = code.to_string();
+        row.reason = "the kernel refused it".to_string();
+    };
+    let at = |rows: &[DoctorCap], id| rows.iter().position(|row| row.id == id).expect("row");
+    let callers = at(&rows, CAP_BOUNCE_CALLERS);
+    fails(&mut rows[callers], "layout-missing");
+    let out = judge.record(&rows);
+    assert_eq!(
+        (out.status, &out.reason[..]),
+        (IN_PART, &["layout-missing".to_string()][..])
+    );
+    let attempts = at(&rows, CAP_ATTEMPT_TRACE);
+    fails(&mut rows[attempts], "verifier-rejected");
+    let out = judge.record(&rows);
+    assert_eq!(
+        (out.status, &out.reason[..]),
+        (NOT, &["verifier-rejected".to_string()][..])
+    );
 }
 
 #[test]
@@ -328,11 +409,12 @@ fn a_kernel_without_one_function_names_it_and_the_rest_works() {
     );
     let next = "Next: memveil record --output DIR --capability attempt-trace\n";
     assert!(text.ends_with(next), "{text}");
-    assert_eq!(guest.asked("io").verdict, "unavailable");
-    assert_eq!(
-        guest.asked("attempt-trace,census").verdict,
-        "ready-load-unchecked"
-    );
+    // `record` goes on without it for `io`, not for a list of names.
+    for list in ["io", "attempt-trace,census"] {
+        assert_eq!(guest.asked(list).verdict, "ready-load-unchecked", "{list}");
+    }
+    let list = "attempt-trace,copy-actual";
+    assert_eq!(guest.asked(list).verdict, "unavailable");
 }
 
 #[test]
@@ -395,9 +477,9 @@ fn signs_that_contradict_each_other_stop_shared() {
     // Then only the example is left, where there is one.
     rep.example = "/opt/memveil/examples/real-capture".to_string();
     let example = " report /opt/memveil/examples/real-capture";
-    assert!(next_command(&rep, DoctorCap::runs, false).ends_with(example));
+    assert!(next_command(&rep, "", DoctorCap::runs, false).ends_with(example));
     rep.example.clear();
-    assert_eq!(next_command(&rep, DoctorCap::runs, false), "");
+    assert_eq!(next_command(&rep, "", DoctorCap::runs, false), "");
 }
 
 #[test]
@@ -413,6 +495,9 @@ fn sources_with_one_reason_stand_together() {
     // A user is told how to find out more, and root is not sent in a circle.
     let named = guest.asked("attempt-trace");
     assert_eq!(named.next, "memveil doctor --capability attempt-trace");
+    // Its four names have another rule.
+    let next = guest.asked("io").next;
+    assert_eq!(next, "memveil doctor --capability io");
 }
 
 #[test]

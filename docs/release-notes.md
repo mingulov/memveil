@@ -45,8 +45,8 @@ Not released yet.
   with what they can show, each source that cannot be recorded with the reason and what
   helps, and a next command that works on this machine. The rest is below `Details` in plain
   words. The exit status is now about `shared`: 0 when it works, also in part, 3 when it
-  cannot. With `--capability LIST` it is about these sources, and 3 when one of them cannot
-  record, also for `io`. The JSON has `shared`, `record` and `checked_at`
+  cannot. With `--capability LIST` it is 3 when `record` refuses this list; `io` is
+  each of the four sources that can run. The JSON has `shared`, `record` and `checked_at`
   ([for a program](for-tools.md#whether-memveil-shared-works-here)); `provenance`,
   `prechecks`, `summary` and `guest.asserted` are gone. It reads each large file of the
   kernel once, so it is faster.

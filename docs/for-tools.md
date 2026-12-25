@@ -72,10 +72,11 @@ sudo memveil doctor --format json | jq -c '.shared | [.status, .reason, .missing
 `total`, `callers` (who shares) and `disks`; on a machine without memory encryption
 `answer` stands for the first two, and its sentence is under `answer`. `reason` has the
 [codes](troubleshooting.md#codes) of what is missing, or `needs-root`,
-`page-tables-not-readable`, or `not-available` for a reason without a code; `why` and
+`page-tables-not-readable`, `no-kernel-list` or `no-kernel-count`
+([these two](first-run.md)), or `not-available` for a reason without a code; `why` and
 `fix` say it in words. Ask as the user who will run `shared`. `record` has the same
 form with the sources as parts. With `--capability LIST` both are left out, and the exit
-status is about these sources: 0 when all of them can record, 3 when one cannot.
+status is about these sources: 0 when `record` with this list runs, 3 when it refuses.
 
 ## In a test of your own
 
