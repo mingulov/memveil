@@ -222,6 +222,7 @@ fn network_io(input: Sample<'_>) -> Row {
             (network::SENT, SENT_BYTES),
             (network::DEVICES, NETWORK_DEVICES),
             (network::NOT_COMPARED, DEVICES_NOT_COMPARED),
+            (network::STARTED_AGAIN, DEVICES_STARTED_AGAIN),
         ] {
             if let Some(n) = count(pair.1, key) {
                 r.add(shown, n);
@@ -460,6 +461,7 @@ pub(crate) const RECEIVED_BYTES: &str = "received-bytes";
 pub(crate) const SENT_BYTES: &str = "sent-bytes";
 pub(crate) const NETWORK_DEVICES: &str = "devices";
 pub(crate) const DEVICES_NOT_COMPARED: &str = "devices-not-compared";
+pub(crate) const DEVICES_STARTED_AGAIN: &str = "devices-started-again";
 pub(crate) const HIDDEN_BUFFERS: &str = "vmbus-hidden-buffers";
 const PAGE_BYTES: u128 = 4096;
 

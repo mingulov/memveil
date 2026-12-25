@@ -71,7 +71,7 @@ and commands can be longer. A script reads `--format json`, not this text.
 | `DMA pools` | Shared memory that the kernel keeps ready for device buffers. | |
 | `kernel image` | The part of the kernel's own image that it shares, such as clock data. | |
 | `network buffers` | Only [on Hyper-V](#on-hyper-v): the receive buffer and the send buffer of its network device. Large packets go through the I/O bounce pool instead. | What was in them, and which connection was encrypted. |
-| `device messages` | Only [on Hyper-V](#on-hyper-v): the rings through which the guest and the host exchange requests, with the number of device channels in use, and how many of them the host cannot read. | |
+| `device messages` | Only [on Hyper-V](#on-hyper-v): the rings through which the guest and the host exchange requests, with the number of device channels in use, and of how many of them the host cannot read the messages or the data. | |
 | `other` | The rest of the total, and below it [what these pages are](#what-the-other-pages-are). | Who owns it. |
 | `where it is` | Only when the total cannot be split into these parts: the reason. The total itself still holds. | |
 | `not given back` | Memory shared during the recording and still shared at its end. `at least` stands there when a return failed and nobody can say whether the kernel took those pages back: they are left out and named in `could not be undone`, and `given back` shows no time. | That this is a fault. A driver keeps shared memory while it works. Memory shared before the recording is only in the total. |
@@ -86,7 +86,7 @@ and commands can be longer. A script reads `--format json`, not this text.
 | `DISKS` | Mounted filesystems and swap, by what dm-crypt does below them. See [disks and other storage](#disks-and-other-storage). | Whether something above encrypts, such as fscrypt or ZFS, and who holds the key. |
 | `NOT DISKS` | Mounted storage that comes from the host, over the network or from a program. The line is missing when there is none. | Whether a network filesystem encrypts, and where a program keeps its data. |
 | `SWAP` | How much the kernel wrote to swap and read back during the recording, and that the host can read it when a swap area has no real dm-crypt below. The line is there when a swap area is in use or pages moved, or when nobody can tell. JSON always has the fact `swap`: `area` is `in-use` or `none`. | What was written, and what was in swap before the recording. |
-| `NETWORK` | Bytes that the network devices received and sent during the recording, as they count them: all of it passed the host. Bridges, tunnels and the ends of containers are not counted, their data is in these numbers when it leaves the guest. | Whether a program encrypted it, for example with TLS. |
+| `NETWORK` | Bytes that the network devices received and sent during the recording, as they count them: all of it passed the host. Bridges, tunnels and the ends of containers are not counted, their data is in these numbers when it leaves the guest. `at least` stands there when a device came or went, or when a driver set its counters back, as `ethtool -G` does on Hyper-V. | Whether a program encrypted it, for example with TLS. |
 | `DEVICE MEMORY` | Address ranges of devices that the guest lists. | Whether anybody reads them. `no range with a known label is listed` does not mean that there is no device memory. |
 
 ### The size of the bounce pool
@@ -96,9 +96,11 @@ network card fails or waits.
 
 - `more than 80% was in use`: make it larger. The advice is twice the size or a little
   more: the kernel takes powers of two.
-- `less than 25% was ever in use`: a smaller pool shares less memory. MemVeil says so
-  only when the kernel counted the highest use, the guest has run for more than a day
-  and the pool is larger than 128 MiB. The advice leaves four times that use, and at
+- `less than 25% is the highest use that the kernel has counted`: a smaller pool shares
+  less memory. MemVeil says so only when the kernel counts the highest use, the guest has
+  run for more than a day and the pool is larger than 128 MiB. Root can set the highest
+  use back, and the kernel does not say when; `days_since_start` in JSON is the time since
+  the start of the guest. The advice leaves four times that use, and at
   least 128 MiB: 64 MiB is the kernel's default, and a guest with memory encryption takes
   that option as none.
 

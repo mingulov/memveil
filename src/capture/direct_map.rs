@@ -32,8 +32,8 @@ use super::page_kinds::{
     SharedRuns, page_kinds,
 };
 use super::shared_places::{
-    MORE_THAN_ONE_POOL, NO_POOL_RANGE, POOL_RANGE_NOT_FOUND, PlaceSymbols, PoolAddresses,
-    PoolPages, SharedPlaces, dma_pool_slots, fixed_places,
+    MORE_THAN_ONE_POOL, NO_POOL_RANGE, POOL_DIFFERS, POOL_RANGE_NOT_FOUND, PlaceSymbols,
+    PoolAddresses, PoolPages, SharedPlaces, dma_pool_slots, fixed_places,
 };
 use crate::bpf::KernelNo;
 use crate::model::exposure::{BaselineSample, ChannelQuality, CoverageSource, UNITS};
@@ -1640,7 +1640,14 @@ pub fn capture_traversal(
         }
         if let Some(opened) = &opened {
             outcome.kernel_count = Some(opened.pages());
-            outcome.places.pool = opened.pool().ok_or(POOL_RANGE_NOT_FOUND);
+            let marked = outcome.mark_shared || outcome.counts.marked > 0;
+            let by_mark = outcome.places.pool.ok().filter(|_| marked);
+            let pool = opened.pool().ok_or(POOL_RANGE_NOT_FOUND);
+            // Equal totals can hide that the two put pages in other places.
+            let agree = by_mark.is_none_or(|by_mark| {
+                pool.is_err() || pool.is_ok_and(|pool| pool.shared == by_mark.shared)
+            });
+            outcome.places.pool = if agree { pool } else { Err(POOL_DIFFERS) };
             outcome.places.bus = opened.bus;
         }
         if outcome.complete
@@ -1733,7 +1740,9 @@ pub fn capture_traversal(
                 let why = why.filter(|why| *why != KINDS_NOT_RECORDED);
                 why.map(|why| format!("{handle}{NO_KINDS}{why}"))
             }
-            Err(MORE_THAN_ONE_POOL) => Some(format!("{handle}: no split: {MORE_THAN_ONE_POOL}")),
+            Err(why @ (MORE_THAN_ONE_POOL | POOL_DIFFERS)) => {
+                Some(format!("{handle}: no split: {why}"))
+            }
             Err(_) => {
                 let why = fixed.pool.err().unwrap_or(NO_POOL_RANGE);
                 Some(format!("{handle}: bounce pool not found: {why}"))

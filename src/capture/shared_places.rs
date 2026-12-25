@@ -32,6 +32,8 @@ pub const IMAGE_CLASS: &str = "image-shared-slots";
 
 /// No split: the kernel uses more than one bounce pool.
 pub const MORE_THAN_ONE_POOL: &str = "more-than-one-pool";
+/// No split: the kernel's list and its page tables give the pool other pages.
+pub const POOL_DIFFERS: &str = "pool-differs";
 /// No split: the pool or its range could not be read.
 pub const POOL_RANGE_NOT_FOUND: &str = "pool-range-not-found";
 

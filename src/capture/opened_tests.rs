@@ -737,3 +737,53 @@ fn a_mark_that_cannot_be_read_leaves_no_total() {
     assert_eq!(record.outcome.kernel_count, None);
     assert_eq!(record.gap_evidence, [NOT_USED]);
 }
+
+/// [`Live`], whose page tables put these shared pages into the pool.
+struct MarksInPool(Live, u64);
+
+impl TraversalBackend for MarksInPool {
+    fn sweep(&mut self, plan: &SweepPlan, stop: &mut dyn FnMut() -> bool) -> TraversalOutcome {
+        let mut out = self.0.sweep(plan, stop);
+        out.places.pool = Ok(PoolPages {
+            shared: self.1,
+            slots: 128,
+        });
+        out
+    }
+    fn word(&mut self, at: u64) -> Option<u64> {
+        self.0.word(at)
+    }
+    fn page_marks(&mut self, first: u64, out: &mut [u64]) -> bool {
+        self.0.page_marks(first, out)
+    }
+}
+
+/// 300 shared pages by the list and by the marks: the parts can still differ.
+#[test]
+fn a_pool_that_the_marks_and_the_list_give_other_pages_is_no_split() {
+    for (by_mark, marked, same) in [(128, 300, false), (0, 300, true), (128, 0, true)] {
+        let mut memory = memory();
+        // Without a mark, as with VBS, the page tables say nothing.
+        memory.put(MARK, 8, if marked > 0 { 1 << 46 } else { 0 });
+        memory.opened(&[(0x900, 40), (0x2400, 128), (0x800, 130), (0x5000, 2)]);
+        let mut live = MarksInPool(Live::new(memory), by_mark);
+        live.0.marked = marked;
+        let (_dir, reader) = guest(SYMBOLS);
+        let mut control = SweepControl {
+            budget: TRAVERSAL_BUDGET,
+            stopped: &mut || false,
+            kinds: true,
+        };
+        let clock = &mut ScriptClock::new();
+        let record = capture_traversal(&reader, &mut live, "hyper-v", "x", clock, &mut control).0;
+        assert_eq!(record.outcome.shared_pages(), Some(300));
+        let pool = record.outcome.places.pool.map(|pool| pool.shared);
+        if same {
+            assert_eq!(pool, Ok(0));
+            assert!(record.gap_evidence.is_empty(), "{:?}", record.gap_evidence);
+        } else {
+            assert_eq!(pool, Err("pool-differs"));
+            assert_eq!(record.gap_evidence, ["x: no split: pool-differs"]);
+        }
+    }
+}

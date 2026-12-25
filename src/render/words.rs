@@ -44,6 +44,9 @@ pub(crate) fn no_split_text(why: &str) -> &'static str {
         "more-than-one-pool" => {
             "the kernel uses more than one I/O bounce pool, and they could not all be counted"
         }
+        "pool-differs" => {
+            "the kernel's list and its page tables disagree about the I/O bounce pool"
+        }
         "parts-exceed-total" => "the parts do not fit into the total",
         _ => "the I/O bounce pool could not be located",
     }
@@ -59,16 +62,23 @@ pub(crate) fn no_kinds_text(why: &str) -> &'static str {
     }
 }
 
-/// Which of the device channels the host can read.
-pub(crate) fn channels_text(channels: u128, hidden: u128) -> String {
+/// Of how many device channels the host can read the messages, and the data.
+pub(crate) fn channels_text(channels: u128, rings: u128, data: Option<u128>) -> String {
     let all = match channels {
         1 => "1 device channel".to_string(),
         n => format!("{n} device channels"),
     };
-    match hidden {
-        0 => format!("{all}, readable by the host"),
-        n if n == channels => format!("{all}, none readable by the host"),
-        n => format!("{all}, {n} of them not readable by the host"),
+    match (rings, data) {
+        (0, Some(0)) => format!("{all}, readable by the host"),
+        (0, None) => {
+            format!("{all}, the host can read their messages, their data: not known")
+        }
+        (_, Some(data)) => format!(
+            "{all}, the host cannot read the messages of {rings} and the data of {data} of them"
+        ),
+        (_, None) => format!(
+            "{all}, the host cannot read the messages of {rings} of them, their data: not known"
+        ),
     }
 }
 

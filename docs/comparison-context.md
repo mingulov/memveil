@@ -39,9 +39,9 @@ Sharing: memveil shared --from NEW --since OLD
 
 | Part | Compared |
 | --- | --- |
-| platform | confidential mode, CPU family, hypervisor, RAM in whole GiB |
+| platform | type of the confidential guest, on Hyper-V also with or without a paravisor, CPU family, hypervisor, RAM in whole GiB |
 | kernel | release, build id, hash of the kernel configuration |
-| configuration | size of the I/O bounce pool, `swiotlb`, `mem_encrypt`, `iommu`, `kexec_load_disabled`, loaded modules, kinds of PCI and virtio devices |
+| configuration | size of the I/O bounce pool, number of device channels of Hyper-V, `swiotlb`, `mem_encrypt`, `iommu`, `kexec_load_disabled`, loaded modules, kinds of PCI and virtio devices |
 | shared total | memory shared with the host at the end, and where it is |
 | sharers | kernel function and module of each share, and how much they did not give back |
 
@@ -94,13 +94,15 @@ A program reads [two JSON reports](for-tools.md#compare-two-recordings) instead.
 - The size of the I/O bounce pool comes from the sweeps. If neither recording has
   it there, it comes from their pool samples, when all samples of a recording
   agree. A sweep is never compared with samples.
+- On Hyper-V the total comes from the kernel's list of shared pages, elsewhere from the
+  page tables. A total from one is never compared with a total from the other.
 - When the total was read but not where it is, or not the kernel image, that is a
   gap: pages can move between places without changing the total.
 - Not compared: boot id, times, and numbers of calls or events. A device of a
   kind that was there before is not a change.
 - A recording without any exposure source stores no such facts, so its platform
   and configuration are `unknown`. The kernel fields are not covered by the metadata
-  seal; the other parts are, except the confidential mode in a capture without a
+  seal; the other parts are, except the type of the guest in a capture without a
   workload boundary.
 
 The text says what changed, not whether that is good or bad. What a capture

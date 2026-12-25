@@ -114,6 +114,7 @@ reason and only the total and the kernel image are shown:
 |---|---|
 | `more-than-one-pool` | The kernel uses more than one bounce pool: it adds some when the first is full. MemVeil counts up to 64, each by itself, but here one could not be read, one was added meanwhile, or the time was up. |
 | `pool-range-not-found` | There is no default bounce pool, or the kernel's description of it could not be read or does not add up. The session evidence has a `bounce pool not found` line that says which. |
+| `pool-differs` | The kernel's list and its page tables count the same total, but another part of it in the bounce pool. Only where both exist. |
 | `parts-exceed-total` | The parts together are larger than the memory the sweep found shared. |
 
 The total does not cover everything the host can read:

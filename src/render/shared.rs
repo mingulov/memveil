@@ -3,9 +3,9 @@
 //! It says nothing that the capture does not hold.
 use crate::analysis::first_run::{
     BY_HOST, BY_NETWORK, BY_PROGRAM, BlockDevice, CHANNELS, CIPHER_NOT_READ, DEVICES_NOT_COMPARED,
-    HIDDEN_BUFFERS, HIDDEN_RINGS, IN_THE_LIST, NEEDS_ROOT, NETWORK_BYTES, NETWORK_DEVICES,
-    NULL_CIPHER, READ_PAGES, RECEIVED_BYTES, RING_BYTES, Row, SENT_BYTES, SHARED_WITH_HOST,
-    SWAP_LISTED, ServedMount, WRITTEN_PAGES, project,
+    DEVICES_STARTED_AGAIN, HIDDEN_BUFFERS, HIDDEN_RINGS, IN_THE_LIST, NEEDS_ROOT, NETWORK_BYTES,
+    NETWORK_DEVICES, NULL_CIPHER, READ_PAGES, RECEIVED_BYTES, RING_BYTES, Row, SENT_BYTES,
+    SHARED_WITH_HOST, SWAP_LISTED, ServedMount, WRITTEN_PAGES, project,
 };
 use crate::analysis::shared_total::{
     Encryption, Machine, OTHER_KINDS, both_counts, counts_shared, encryption,
@@ -849,21 +849,24 @@ fn network(row: &Row) -> Fact {
     };
     let devices = count(NETWORK_DEVICES).unwrap_or(0);
     let open = count(DEVICES_NOT_COMPARED).unwrap_or(0);
+    let again = count(DEVICES_STARTED_AGAIN).unwrap_or(0);
     let reason = match (devices, open) {
         (0, 0) => "no-network-device",
         (0, _) => {
             let why = "every network device came, went or could not be read while recording";
             return Fact::unknown(ID, "no-network-device-compared", why);
         }
+        (_, 0) if again > 0 => "counters-started-again",
         (_, 0) => "counted-by-the-network-devices",
         _ => "not-every-network-device",
     };
     Fact::known(ID, reason)
-        .lower_bound(open > 0)
+        .lower_bound(open + again > 0)
         .with(RECEIVED_BYTES, received)
         .with(SENT_BYTES, sent)
         .with(NETWORK_DEVICES, devices)
         .with(DEVICES_NOT_COMPARED, open)
+        .with(DEVICES_STARTED_AGAIN, again)
 }
 
 fn disks(row: &Row, session: &Session) -> Vec<Fact> {
@@ -1011,7 +1014,7 @@ pub(crate) fn words(reason: &str, session: &Session) -> String {
         "ambiguous-source" => "the calls were recorded more than once",
         "not-recorded-throughout" => "the calls were not recorded all the time",
         "name-not-plain" => name_words(reason),
-        "more-than-one-pool" | "parts-exceed-total" | "pool-range-not-found" => {
+        "more-than-one-pool" | "pool-differs" | "parts-exceed-total" | "pool-range-not-found" => {
             no_split_text(reason)
         }
         // Two recordings.
@@ -1039,6 +1042,9 @@ pub(crate) fn words(reason: &str, session: &Session) -> String {
             "the state of the crash dump is missing from one or both recordings"
         }
         "kernel-option-not-known" => "its value could not be read or is not one that is kept",
+        "total-from-another-source" => {
+            "one total is from the kernel's list, the other from the page tables"
+        }
         "kernel-image-counted-only-once" => "only one of the totals includes the kernel image",
         "kernel-image-not-counted" => "the size of the kernel image could not be read",
         "dma-pools-not-read" => "the DMA pools could not be read",
@@ -1401,14 +1407,14 @@ fn place_lines(page: &mut Page<'_>) {
             Some(option) => format!("{option} at boot makes it {better}"),
             None => format!("make it {better} with the boot option swiotlb="),
         };
-        let days = plural(f.number("days-since-start").unwrap_or(0), "day");
         match &f.reason[..] {
             "nearly-full" => format!(
                 "more than 80% was in use. When it is full, requests of disks and \
                  network cards fail or wait. Advice: {advice}"
             ),
             _ => format!(
-                "less than 25% was ever in use in {days}. Advice: {advice}, and less is shared"
+                "less than 25% is the highest use that the kernel has counted; root can have \
+                 set this back. Advice: {advice}, and less is shared"
             ),
         }
     });
@@ -1424,7 +1430,11 @@ fn place_lines(page: &mut Page<'_>) {
     });
     page.fact("vmbus-rings", "  device messages", |f| {
         let count = |key| f.number(key).unwrap_or(0);
-        let who = channels_text(count(CHANNELS), count(HIDDEN_RINGS));
+        let who = channels_text(
+            count(CHANNELS),
+            count(HIDDEN_RINGS),
+            f.number(HIDDEN_BUFFERS),
+        );
         format!("{}, {who}", size(f.number("bytes")))
     });
     page.fact("other", "  other", |f| {
@@ -1784,18 +1794,21 @@ fn network_line(page: &mut Page<'_>) {
         let count = |key| f.number(key).unwrap_or(0);
         let open = count(DEVICES_NOT_COMPARED);
         let devices = plural(count(NETWORK_DEVICES), "device");
-        let (least, more) = match open {
-            0 => ("", String::new()),
-            n => (
-                "at least ",
-                format!(", {n} more came, went or could not be read"),
-            ),
+        let again = count(DEVICES_STARTED_AGAIN);
+        let least = if open + again > 0 { "at least " } else { "" };
+        let mut more = match again {
+            0 => String::new(),
+            n if n == count(NETWORK_DEVICES) => " whose counters started again".to_string(),
+            n => format!(", the counters of {n} started again"),
         };
+        if open > 0 {
+            more += &format!(", {open} more came, went or could not be read");
+        }
         if f.reason == "no-network-device" {
             return "no network device is visible here".to_string();
         }
         format!(
-            "{least}{} received and {} sent while recording, by {devices}{more}: {host_reads} \
+            "{least}{} received and {least}{} sent while recording, by {devices}{more}: {host_reads} \
              what programs do not encrypt",
             size(f.number(RECEIVED_BYTES)),
             size(f.number(SENT_BYTES))

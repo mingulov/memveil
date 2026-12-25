@@ -14,8 +14,8 @@ use crate::capture::page_kinds::{
     KIND_CLASSES, KINDS_DIFFER, KINDS_NO_MARKS, KINDS_NOT_RECORDED, KINDS_NOT_TWICE, NO_KINDS,
 };
 use crate::capture::shared_places::{
-    DMA_POOL_CLASS, IMAGE_CLASS, MORE_THAN_ONE_POOL, POOL_CLASS, POOL_RANGE_NOT_FOUND,
-    POOL_SHARED_CLASS,
+    DMA_POOL_CLASS, IMAGE_CLASS, MORE_THAN_ONE_POOL, POOL_CLASS, POOL_DIFFERS,
+    POOL_RANGE_NOT_FOUND, POOL_SHARED_CLASS,
 };
 use crate::model::guest::GuestType;
 use crate::model::{
@@ -34,7 +34,7 @@ pub(crate) const NOT_COUNTED: &str = "Read from the guest's own page tables, not
 pub(crate) const NOT_COUNTED_ELSEWHERE: &str = "Read from the guest's own page tables, not the host's page state. The kernel image's decrypted section is counted. Not counted: memory shared only through any other mapping outside the direct map.";
 
 /// The same when the kernel keeps a list of the shared pages.
-pub(crate) const FROM_THE_LIST: &str = "Read from the guest kernel's own list of the pages that it opened to the host, not the host's page state. The list has the pages of every mapping.";
+pub(crate) const FROM_THE_LIST: &str = "Read from the guest kernel's own list of the pages that it opened to the host, not the host's page state. It has the pages that Linux opened itself, under every address. A page that a paravisor opened before Linux started is not in it.";
 
 /// No total: this kernel has no list of the shared pages.
 const NO_KERNEL_LIST: &str = "no-kernel-list";
@@ -266,7 +266,8 @@ fn line_after<'a>(session: &'a Session, words: &str) -> Option<&'a str> {
 /// Why the recorder left the pool out.
 fn recorded_refusal(session: &Session) -> Option<&'static str> {
     let why = line_after(session, ": no split: ");
-    (why == Some(MORE_THAN_ONE_POOL)).then_some(MORE_THAN_ONE_POOL)
+    let known = [MORE_THAN_ONE_POOL, POOL_DIFFERS];
+    known.into_iter().find(|known| why == Some(known))
 }
 
 /// Only the words that the recorder has.
@@ -282,6 +283,11 @@ pub(crate) fn pool_pages(session: &Session) -> Option<u64> {
         Some(_) => None,
         None => closing_sweep(session)?.pool.1,
     }
+}
+
+/// Open channels of the devices of Hyper-V at the end of the recording.
+pub(crate) fn channels(session: &Session) -> Option<u64> {
+    Some(closing_sweep(session)?.bus?.channels)
 }
 
 /// Whether the hypervisor, always Hyper-V, states isolation and nothing

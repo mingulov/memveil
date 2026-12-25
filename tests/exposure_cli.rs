@@ -420,7 +420,7 @@ fn report_since_refuses_what_it_cannot_compare() {
         (vec![since, bare, old], COMMITMENT_MISSING),
         (
             vec![since, old, other.as_os_str()],
-            "different confidential modes",
+            "different confidential types",
         ),
     ] {
         let (code, text, err) = run_since(&words);

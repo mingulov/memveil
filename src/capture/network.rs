@@ -17,8 +17,10 @@ pub const RECEIVED: &str = "network-received-bytes";
 pub const SENT: &str = "network-sent-bytes";
 /// Devices whose bytes are in the sums.
 pub const DEVICES: &str = "network-devices";
-/// Devices that came, went, started again or could not be read.
+/// Devices that came, went or could not be read.
 pub const NOT_COMPARED: &str = "network-devices-not-compared";
+/// Devices in the sums whose counters started again, so that these are too low.
+pub const STARTED_AGAIN: &str = "network-devices-started-again";
 
 const INTERFACES: &str = "/sys/class/net";
 const MAX_INTERFACES: usize = 4096;
@@ -62,19 +64,17 @@ pub fn read(reader: &EvidenceReader, ts_ns: u64) -> Option<Reading> {
 
 /// What the devices moved between two readings.
 pub fn sample(open: &Reading, close: &Reading) -> BaselineSample {
-    let (mut sums, mut devices) = ([0u64; 2], 0);
+    let (mut sums, mut devices, mut again) = ([0u64; 2], 0, 0);
     for (name, now) in &close.devices {
         let before = open.devices.get(name).copied().flatten();
         let same = before.zip(*now).filter(|(before, now)| before.0 == now.0);
-        let moved = same.and_then(|((_, before), (_, now))| {
-            Some([
-                now[0].checked_sub(before[0])?,
-                now[1].checked_sub(before[1])?,
-            ])
-        });
-        if let Some(moved) = moved {
-            sums = [0, 1].map(|i| sums[i].saturating_add(moved[i]));
+        if let Some(((_, before), (_, now))) = same {
+            // A driver sets them back to 0, for example with new buffers: what
+            // they count since then did pass.
+            let moved = [0, 1].map(|i| now[i].checked_sub(before[i]));
+            sums = [0, 1].map(|i| sums[i].saturating_add(moved[i].unwrap_or(now[i])));
             devices += 1;
+            again += u64::from(moved.contains(&None));
         }
     }
     let gone = open
@@ -92,6 +92,7 @@ pub fn sample(open: &Reading, close: &Reading) -> BaselineSample {
             (SENT, sums[1]),
             (DEVICES, devices),
             (NOT_COMPARED, all - devices),
+            (STARTED_AGAIN, again),
         ]
         .map(|(name, n)| (name.to_string(), n))
         .to_vec(),
@@ -99,7 +100,7 @@ pub fn sample(open: &Reading, close: &Reading) -> BaselineSample {
         visited: all,
         returned: devices,
         bounded: false,
-        quality: quality(all == devices),
+        quality: quality(all == devices && again == 0),
     }
 }
 
@@ -137,14 +138,14 @@ mod tests {
         )
     }
 
-    /// Received, sent, devices, not compared.
-    fn counts(open: &Reading, close: &Reading) -> [u64; 4] {
+    /// Received, sent, devices, not compared, started again.
+    fn counts(open: &Reading, close: &Reading) -> [u64; 5] {
         let sample = sample(open, close);
         let counts: Vec<u64> = sample.counts.iter().map(|(_, n)| *n).collect();
         assert_eq!(sample.visited - sample.returned, counts[3]);
         let whole = sample.quality[0].status == "complete_for_scope";
-        assert_eq!(whole, counts[3] == 0);
-        counts.try_into().expect("four")
+        assert_eq!(whole, counts[3..] == [0, 0]);
+        counts.try_into().expect("five")
     }
 
     #[test]
@@ -166,12 +167,12 @@ mod tests {
             device(&dir, name, &[], ["1\n", "1\n"]);
         }
         let open = at(&dir, 1).expect("a list");
-        assert_eq!(counts(&open, &open), [0, 0, 3, 0]);
+        assert_eq!(counts(&open, &open), [0, 0, 3, 0, 0]);
         device(&dir, "eth0", &["device"], ["1500\n", "60\n"]);
         device(&dir, "eth2", &["device"], ["6\n", "8\n"]);
         device(&dir, "lo", &[], ["100\n", "100\n"]);
         let close = at(&dir, 9).expect("a list");
-        assert_eq!(counts(&open, &close), [501, 13, 3, 0]);
+        assert_eq!(counts(&open, &close), [501, 13, 3, 0, 0]);
         let sample = sample(&open, &close);
         assert_eq!((sample.start_ns, sample.end_ns), (1, 9));
         assert!(!format!("{sample:?}").contains("eth"), "no name is stored");
@@ -188,13 +189,13 @@ mod tests {
         let open = at(&dir, 1).expect("a list");
         fs::remove_dir_all(dir.path().join("sys/class/net/goes")).expect("removed");
         device(&dir, "stays", &["device"], ["30", "11"]);
-        // Received less than before: it is another one, or it was reset.
+        // Received less than before: its counter was set back.
         device(&dir, "again", &["device"], ["9", "20"]);
         device(&dir, "comes", &["device"], ["99", "99"]);
         // Another one with the old name.
         device(&dir, "other", &["device"], ["99", "99"]);
         fs::write(dir.path().join("sys/class/net/other/ifindex"), "3\n").expect("a number");
         let close = at(&dir, 2).expect("a list");
-        assert_eq!(counts(&open, &close), [20, 1, 1, 5]);
+        assert_eq!(counts(&open, &close), [29, 11, 2, 4, 1]);
     }
 }

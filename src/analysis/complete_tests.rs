@@ -507,6 +507,11 @@ fn each_other_source_has_its_own_losses() {
         ),
         (
             "exposure-context",
+            Box::new(context(2, "network-devices-started-again", 1)),
+            "the counters of a network device",
+        ),
+        (
+            "exposure-context",
             Box::new(without(2)),
             "the network devices were not read",
         ),

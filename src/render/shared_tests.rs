@@ -172,6 +172,7 @@ fn snp() -> Pair {
         ("network-sent-bytes", 40_960),
         ("network-devices", 1),
         ("network-devices-not-compared", 0),
+        ("network-devices-started-again", 0),
     ];
     let network = sample(&context, network::SAMPLE_ID, (6 * S, 37 * S), &counts);
     let counts = [("swap-facts", 0), ("swap-empty-ticks", 32)];
@@ -548,8 +549,10 @@ fn advice_about_the_pool_only_when_its_use_speaks_clearly() {
     let page = text(&show(&pool_of(1, 1024, Some(20), 3, "not-set")));
     let pool = "I/O bounce pool     256.0 MiB: in use 1.0 MiB, highest since start 20.0 MiB\n";
     assert!(page.contains(pool), "{page}");
-    let size = "    its size          less than 25% was ever in use in 3 days. Advice: \
-        swiotlb=65536 at boot makes it 128.0 MiB, and less is shared\n";
+    let page = page.split_whitespace().collect::<Vec<_>>().join(" ");
+    let size = "its size less than 25% is the highest use that the kernel has counted; \
+        root can have set this back. Advice: \
+        swiotlb=65536 at boot makes it 128.0 MiB, and less is shared";
     assert!(page.contains(size), "{page}");
     let page = text(&show(&pool_of(60, 64, None, 0, "not-set")));
     assert!(page.contains("more than 80% was in use"), "{page}");
@@ -833,15 +836,48 @@ fn an_isolated_guest_of_hyperv_has_its_own_places() {
         let line = format!("Not tested on a real {name} guest.");
         assert!(page.contains(&line), "{page}");
     }
-    let mut hidden = VBS;
-    hidden[7].1 = 5;
-    let page = text(&show(&listed("vbs", &hidden)));
-    let all = "5 device channels, none readable by the host";
-    assert!(page.contains(all), "{page}");
-    hidden[7].1 = 2;
-    let page = text(&show(&listed("vbs", &hidden)));
-    let some = "5 device channels, 2 of them not readable by the";
-    assert!(page.contains(some), "{page}");
+    let page = |counts: &[(&str, u64)]| {
+        let page = text(&show(&listed("vbs", counts)));
+        page.split_whitespace().collect::<Vec<_>>().join(" ")
+    };
+    for (rings, data, want) in [
+        (
+            5,
+            5,
+            "the host cannot read the messages of 5 and the data of 5 of them",
+        ),
+        (
+            3,
+            0,
+            "the host cannot read the messages of 3 and the data of 0 of them",
+        ),
+        (
+            0,
+            1,
+            "the host cannot read the messages of 0 and the data of 1 of them",
+        ),
+    ] {
+        let mut hidden = VBS;
+        for (key, n) in [
+            ("vmbus-hidden-rings", rings),
+            ("vmbus-hidden-buffers", data),
+        ] {
+            let at = hidden.iter().position(|row| row.0 == key);
+            hidden[at.expect("a row")].1 = n;
+        }
+        let page = page(&hidden);
+        let want = format!("5 device channels, {want}");
+        assert!(page.contains(&want), "{want}\n{page}");
+    }
+    let mut hidden: Vec<_> = VBS.to_vec();
+    hidden.retain(|row| !row.0.starts_with("vmbus-hidden"));
+    hidden.push(("vmbus-hidden-rings", 3));
+    let want = "the messages of 3 of them, their data: not known";
+    assert!(page(&hidden).contains(want), "{}", page(&hidden));
+    hidden.pop();
+    hidden.push(("vmbus-hidden-rings", 0));
+    let want = "the host can read their messages, their data: not known";
+    assert!(page(&hidden).contains(want), "{}", page(&hidden));
 
     // Without a look at the devices, and without the list.
     let screen = show(&listed("vbs", &VBS[..5]));
@@ -856,7 +892,7 @@ fn an_isolated_guest_of_hyperv_has_its_own_places() {
 
 #[test]
 fn network_bytes_and_host_devices_have_a_line() {
-    let guest = |counts: Option<[u64; 4]>, types: &[&str], hypervisor: &str| {
+    let guest = |counts: Option<[u64; 5]>, types: &[&str], hypervisor: &str| {
         show(&edited(snp(), |s| {
             let samples = &mut s.exposure.samples;
             let at = samples
@@ -877,7 +913,7 @@ fn network_bytes_and_host_devices_have_a_line() {
         }))
     };
     let kinds = ["virtio-block", "virtio-network"];
-    let screen = guest(Some([5 << 20, 2048, 1, 0]), &kinds, "kvm");
+    let screen = guest(Some([5 << 20, 2048, 1, 0, 0]), &kinds, "kvm");
     let network = fact(&screen, "network");
     assert_eq!(network.reason, "counted-by-the-network-devices");
     assert_eq!(value(network, "received-bytes"), "5242880");
@@ -888,19 +924,28 @@ fn network_bytes_and_host_devices_have_a_line() {
     ] {
         assert!(page.contains(want), "{want}\n{page}");
     }
-    let screen = guest(Some([0, 0, 1, 2]), &kinds, "kvm");
+    let screen = guest(Some([0, 0, 1, 2, 0]), &kinds, "kvm");
     let network = fact(&screen, "network");
     assert_eq!(network.reason, "not-every-network-device");
     assert!(network.is_lower_bound());
     let page = text(&screen);
-    let least = "at least 0 KiB received and 0 KiB sent while recording, by 1 device, 2 more came,";
+    let least = "at least 0 KiB received and at least 0 KiB sent while recording, by 1 device, 2";
+    assert!(page.contains(least), "{page}");
+    // New buffers of a driver, as with `ethtool -G`.
+    let screen = guest(Some([12 << 10, 4 << 10, 1, 0, 1]), &kinds, "Microsoft Hv");
+    let network = fact(&screen, "network");
+    assert_eq!(network.reason, "counters-started-again");
+    assert!(network.is_lower_bound() && network.status == Status::Known);
+    let page = text(&screen);
+    let page = page.split_whitespace().collect::<Vec<_>>().join(" ");
+    let least = "at least 12 KiB received and at least 4 KiB sent while recording, by 1 device whose counters started again:";
     assert!(page.contains(least), "{page}");
     // Nothing was compared: no number.
-    let screen = guest(Some([0, 0, 0, 1]), &kinds, "kvm");
+    let screen = guest(Some([0, 0, 0, 1, 0]), &kinds, "kvm");
     let network = fact(&screen, "network");
     assert_eq!(network.status, Status::Unknown);
     assert_eq!(network.get("received-bytes"), None);
-    let page = text(&guest(Some([0; 4]), &kinds, "kvm"));
+    let page = text(&guest(Some([0; 5]), &kinds, "kvm"));
     assert!(page.contains("no network device is visible here"), "{page}");
     // Not read is not zero.
     let screen = guest(None, &[], "kvm");
@@ -908,7 +953,7 @@ fn network_bytes_and_host_devices_have_a_line() {
         assert_eq!(fact(&screen, id).status, Status::Unknown);
     }
     // Real devices are nobody's gift.
-    let screen = guest(Some([0, 0, 1, 0]), &kinds, "none");
+    let screen = guest(Some([0, 0, 1, 0, 0]), &kinds, "none");
     assert!(screen.lines.iter().all(|f| f.id != "host-devices"));
 }
 
@@ -2524,9 +2569,11 @@ fn every_reason_of_a_comparison_has_words() {
         "census-not-recorded",
         "sweep-incomplete",
         "no-encrypted-pages-seen",
+        "total-from-another-source",
         "kernel-image-counted-only-once",
         "kernel-image-not-counted",
         "more-than-one-pool",
+        "pool-differs",
         "parts-exceed-total",
         "pool-range-not-found",
         "dma-pools-not-read",
