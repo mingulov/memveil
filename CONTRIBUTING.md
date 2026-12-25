@@ -45,8 +45,10 @@ virtme-ng and loads every probe program in each,
 as root inside the guest. It needs vng, QEMU and
 `/dev/kvm`, so a container that has them works too,
 and for the AlmaLinux kernels `el9` and `el10` also
-a static busybox, `rpm2cpio` and `cpio`.
-CI runs it on 5.14 (EL9), 6.0, 6.1, 6.12, 6.12 (EL10),
+a static busybox, `rpm2cpio` and `cpio`, for `debian12`
+`dpkg-deb` in place of `rpm2cpio`. In `debian12` virtio is
+a module, so its queue programs load and attach there.
+CI runs it on 5.14 (EL9), 6.0, 6.1, 6.1 (Debian 12), 6.12, 6.12 (EL10),
 7.2 and 7.4, and on the
 runner's own kernel. A parse-only test cannot see
 what the verifier refuses. Each row of

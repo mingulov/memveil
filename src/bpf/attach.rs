@@ -31,6 +31,8 @@ pub struct AttachSpec {
     pub target_a: String,
     /// Tracepoint event name; empty for tracing attaches.
     pub target_b: String,
+    /// The loaded module that has the function; none for the kernel image.
+    pub module: Option<String>,
 }
 
 impl AttachSpec {
@@ -41,6 +43,7 @@ impl AttachSpec {
             kind,
             target_a: target_a.to_owned(),
             target_b: target_b.to_owned(),
+            module: None,
         }
     }
 }

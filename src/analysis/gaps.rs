@@ -13,7 +13,7 @@ use crate::model::exposure::{CAP_COPY_ACTUAL, CAP_DMA_PATHS};
 use crate::model::metric::Metric;
 use crate::model::report::Report;
 use crate::model::session::{Channel, NOT_COUNTED, SECOND_COPY, Session, not_counted};
-use crate::platform::hooks::DMA_QUEUES;
+use crate::platform::hooks::{DMA_NEW_QUEUES, DMA_QUEUES};
 use crate::render::text::human_seconds;
 
 const DMA: &str = "dma-virtio-paths";
@@ -210,8 +210,10 @@ struct Unhooked {
 impl Unhooked {
     fn of(session: &Session) -> Self {
         let mut out = Self::default();
-        let queues = not_counted(CAP_DMA_PATHS, DMA_QUEUES.name, "");
-        let parts = noted(session, NOT_COUNTED).filter(|text| !text.starts_with(&queues));
+        // The queues do not count towards the numbers of the calls.
+        let queues = [DMA_QUEUES, DMA_NEW_QUEUES].map(|p| not_counted(CAP_DMA_PATHS, p.name, ""));
+        let parts = noted(session, NOT_COUNTED)
+            .filter(|text| !queues.iter().any(|start| text.starts_with(start)));
         for text in noted(session, SECOND_COPY).chain(parts) {
             let Some((cap, why)) = text.split_once(": ") else {
                 continue;

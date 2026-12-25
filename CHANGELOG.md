@@ -18,6 +18,8 @@ Recording:
 - `all` records the sources that can run; a refusal names the request that works.
 - The virtio queues, scatter-gather maps and direct maps of `dma-paths` are parts: a
   missing one is named and the rest records.
+- The queue programs of `dma-paths` attach to the loaded module that has the virtio
+  functions, with its own type data. `tools/vm-probe-load` proves it on Debian 12.
 - A second copy of a traced function is named, and its numbers are lower bounds.
 - Without any copy record all unmaps and syncs count for the check of silent hooks.
 - The help of `shared` links its page on the web.

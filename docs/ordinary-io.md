@@ -9,10 +9,14 @@ missing capture as zero activity.
 
 ## Virtio and SWIOTLB
 
-The virtio queues are recorded only where virtio is built into the kernel. Where it
-is a module, `dma-paths` records the maps and allocations without the queues. Then
-`record`, `doctor` and the report say `virtio queues are not counted`, with the
-reason. In the same way it goes on without scatter-gather maps, or without the
+The virtio queues are recorded where virtio is built into the kernel, and where its
+module `virtio_ring` is loaded when the recording starts (Debian 12 has it as a
+module). A module that is loaded later is not seen. Without the queues `dma-paths`
+records the maps and allocations, and `record`, `doctor` and the report say
+`virtio queues are not counted`, with the reason. Linux before 6.6 cannot trace the
+function that makes a queue: there they say `new virtio queues are not counted`, and a
+queue made while recording counts as one that was there before. While the recording runs, the
+module cannot be unloaded. In the same way it goes on without scatter-gather maps, or without the
 maps that drivers make through `dma_map_phys` (`direct maps`): the number of DMA
 calls is then `at least`.
 

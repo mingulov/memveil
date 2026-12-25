@@ -10,6 +10,7 @@
 pub mod attach;
 pub mod btf;
 pub mod maps;
+pub mod module;
 pub mod offsets;
 pub mod poll;
 pub mod session;

@@ -44,8 +44,12 @@ Not released yet.
   `without copy-actual: --capability attempt-trace,mapping-lifecycle`. `doctor` says
   `ready` or `unavailable` by the same rule.
 - `dma-paths` records without its virtio queues, its scatter-gather maps or its direct
-  maps when this kernel lacks a function for them, for example where virtio is a
-  module. `record`, `doctor` and the report then say what is not counted.
+  maps when this kernel lacks a function for them. `record`, `doctor` and the report
+  then say what is not counted.
+- The virtio queues are also recorded where virtio is a kernel module, as in Debian 12.
+  The module must be loaded when the recording starts.
+  Linux before 6.6 cannot trace the function that makes a queue: there a queue made
+  while recording counts as one that was there before.
 - When the compiler made a second copy of a traced function, `doctor` and the report
   name it, and the numbers of that source say `at least`. `object-lifetimes` refuses,
   as before.
@@ -61,7 +65,7 @@ Not released yet.
 | `--profile` of `record`, `top` and `doctor` | Nothing: the running kernel decides. `memveil doctor` says for each source what fits. A kernel whose hooks differ needs a changed program |
 | `--profiles-dir` of `record`, `top` and `doctor` | Nothing: the hooks are fixed in the program |
 | The profile documents (the directory `profiles`, `linux-x86_64-7.0-reference` and the others, the exposure catalog), the schema `profile-v0.1.3` and the page about them | [What the running kernel decides](support.md#what-the-running-kernel-decides) and the [lifecycle hooks](lifecycle-hooks.md#signatures) |
-| The profile `linux-x86-64-dma-page-coherent` | Nothing: `dma-paths` does it by itself. Where virtio is a module it records without the virtio queues |
+| The profile `linux-x86-64-dma-page-coherent` | Nothing: `dma-paths` does it by itself. Without virtio in the kernel or in a loaded module it records without the virtio queues |
 | `profile` in the JSON of `doctor`, its lines `profile`, `profile-source` and `profile-sha256`, the status `unsupported` and the code `profile` | `capabilities` has the status, the reason and the code of each source |
 | The codes `lifetimes_profile_not_admitted` and `dma_profile_not_admitted` | `lifetimes-not-available` and `dma-paths-not-available` |
 | `profile_id` and `grade` (`validated`, `candidate`, `partial`) in recordings and reports, and `profile.decision` in the evidence | `hooks` of each capability, and `hooks.check` in the evidence |

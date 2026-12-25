@@ -100,13 +100,18 @@ fn refuse_walk(message: &str) -> BtfWalk {
     out
 }
 
-/// Walk one BTF blob into indexed type records (1-based ids).
-fn walk_btf(data: &[u8], base: i64, size: i64) -> BtfWalk {
+/// Where the types and the strings of one BTF blob are.
+struct Sections {
+    types: std::ops::Range<i64>,
+    strings: std::ops::Range<i64>,
+}
+
+fn btf_sections(data: &[u8], base: i64, size: i64) -> Result<Sections, &'static str> {
     if size < 24 {
-        return refuse_walk("BTF too small");
+        return Err("BTF too small");
     }
     if u16le(data, base) != BTF_MAGIC || i64::from(data[(base + 2) as usize]) != BTF_VERSION {
-        return refuse_walk("bad BTF header");
+        return Err("bad BTF header");
     }
     let hdr_len = u32le(data, base + 4);
     let type_off = u32le(data, base + 8);
@@ -114,26 +119,70 @@ fn walk_btf(data: &[u8], base: i64, size: i64) -> BtfWalk {
     let str_off = u32le(data, base + 16);
     let str_len = u32le(data, base + 20);
     if hdr_len < 24 || hdr_len > size {
-        return refuse_walk("bad BTF header");
+        return Err("bad BTF header");
     }
     if type_off < 0 || type_len < 0 || type_off > size - hdr_len {
-        return refuse_walk("BTF sections out of range");
+        return Err("BTF sections out of range");
     }
     if type_len > size - hdr_len - type_off {
-        return refuse_walk("BTF sections out of range");
+        return Err("BTF sections out of range");
     }
     if str_off < 0 || str_len < 0 || str_off > size - hdr_len {
-        return refuse_walk("BTF sections out of range");
+        return Err("BTF sections out of range");
     }
     if str_len > size - hdr_len - str_off {
-        return refuse_walk("BTF sections out of range");
+        return Err("BTF sections out of range");
     }
-    let tbase = base + hdr_len + type_off;
-    let tend = tbase + type_len;
+    let types = base + hdr_len + type_off;
+    let strings = base + hdr_len + str_off;
+    Ok(Sections {
+        types: types..types + type_len,
+        strings: strings..strings + str_len,
+    })
+}
+
+/// The split BTF of a module on top of the kernel's own, as one blob. A split
+/// BTF counts its types and its strings on from the end of the other one, so
+/// every number in both stays right.
+pub fn join_split_btf(kernel: &[u8], split: &[u8]) -> Result<Vec<u8>, String> {
+    let parts = [kernel, split];
+    let at = |data: &[u8]| btf_sections(data, 0, data.len() as i64);
+    let sections = [at(kernel)?, at(split)?];
+    let copy = |range: fn(&Sections) -> &std::ops::Range<i64>| -> Vec<u8> {
+        let both = parts.iter().zip(&sections);
+        both.flat_map(|(data, one)| &data[range(one).start as usize..range(one).end as usize])
+            .copied()
+            .collect()
+    };
+    let (types, strings) = (copy(|one| &one.types), copy(|one| &one.strings));
+    let mut out = Vec::with_capacity(24 + types.len() + strings.len());
+    out.extend_from_slice(&(BTF_MAGIC as u16).to_le_bytes());
+    out.extend_from_slice(&[BTF_VERSION as u8, 0]);
+    for word in [24, 0, types.len(), types.len(), strings.len()] {
+        let word = u32::try_from(word).map_err(|_| "BTF sections out of range")?;
+        out.extend_from_slice(&word.to_le_bytes());
+    }
+    out.extend(types);
+    out.extend(strings);
+    let health = check_btf_health(&out);
+    if health.ok {
+        Ok(out)
+    } else {
+        Err(health.message)
+    }
+}
+
+/// Walk one BTF blob into indexed type records (1-based ids).
+fn walk_btf(data: &[u8], base: i64, size: i64) -> BtfWalk {
+    let Sections { types, strings } = match btf_sections(data, base, size) {
+        Ok(sections) => sections,
+        Err(message) => return refuse_walk(message),
+    };
+    let tend = types.end;
     let mut out = BtfWalk::new();
-    out.str_base = base + hdr_len + str_off;
-    out.str_end = out.str_base + str_len;
-    let mut p = tbase;
+    out.str_base = strings.start;
+    out.str_end = strings.end;
+    let mut p = types.start;
     while p < tend {
         if p + 12 > tend {
             return refuse_walk("BTF types corrupt");
@@ -1412,8 +1461,8 @@ pub fn resolve_member(
 #[cfg(test)]
 mod tests {
     use super::{
-        check_btf_health, classify_btf_message, read_btf_func_proto, read_btf_func_sig,
-        resolve_btf_enumerator, resolve_btf_member, resolve_btf_type,
+        check_btf_health, classify_btf_message, join_split_btf, read_btf_func_proto,
+        read_btf_func_sig, resolve_btf_enumerator, resolve_btf_member, resolve_btf_type,
     };
     use crate::platform::test_support::repo_root;
 
@@ -1863,15 +1912,7 @@ mod tests {
             // STRUCT t with one member: name, type 1, bit offset.
             types.extend([1, 4 << 24 | 1, 8, 3, 1, at]);
         }
-        let types: Vec<u8> = types.iter().flat_map(|word| word.to_le_bytes()).collect();
-        let strings = b"\0t\0m\0int\0";
-        let mut blob = vec![0x9F, 0xEB, 1, 0];
-        for word in [24, 0, types.len(), types.len(), strings.len()] {
-            blob.extend_from_slice(&(word as u32).to_le_bytes());
-        }
-        blob.extend(types);
-        blob.extend_from_slice(strings);
-        blob
+        blob(&types, b"\0t\0m\0int\0")
     }
 
     #[test]
@@ -1894,5 +1935,80 @@ mod tests {
         let raw = resolve_btf_member(&two_structs([0, 32]), "t", "m");
         assert!(raw.ambiguous && !raw.ok);
         assert_eq!(raw.message, "struct t: 2 definitions disagree on m");
+    }
+
+    fn blob(types: &[u32], strings: &[u8]) -> Vec<u8> {
+        let types: Vec<u8> = types.iter().flat_map(|word| word.to_le_bytes()).collect();
+        let mut blob = vec![0x9F, 0xEB, 1, 0];
+        for word in [24, 0, types.len(), types.len(), strings.len()] {
+            blob.extend_from_slice(&(word as u32).to_le_bytes());
+        }
+        blob.extend(types);
+        blob.extend_from_slice(strings);
+        blob
+    }
+
+    #[test]
+    fn the_split_type_data_of_a_module_is_read_on_top_of_the_kernel() {
+        // Kernel: 1 = int, 2 = struct t { int m at bit 32; }. Strings: 9 bytes.
+        let kernel = blob(
+            &[5, 1 << 24, 4, 32, 1, 4 << 24 | 1, 8, 3, 1, 32],
+            b"\0t\0m\0int\0",
+        );
+        // Module: 3 = struct t *, 4 = int (t), 5 = function f, 6 = struct own
+        // { int m at bit 64; }. Its names start after those of the kernel.
+        let (f, own) = (9, 11);
+        let split = blob(
+            &[
+                [0, 2 << 24, 2].as_slice(),
+                &[0, 13 << 24 | 1, 1, 3, 3],
+                &[f, 12 << 24, 4],
+                &[own, 4 << 24 | 1, 12, 3, 1, 64],
+            ]
+            .concat(),
+            b"f\0own\0",
+        );
+        assert_eq!(check_btf_health(&split).code, "btf-split");
+        let joined = join_split_btf(&kernel, &split).expect("one blob");
+        let sig = read_btf_func_sig(&joined, "f");
+        assert_eq!(
+            (sig.ret.as_str(), sig.params),
+            ("int", vec!["struct t *".to_string()])
+        );
+        assert_eq!(resolve_btf_member(&joined, "t", "m").bit_offset, 32);
+        assert_eq!(resolve_btf_member(&joined, "own", "m").bit_offset, 64);
+        // The kernel alone does not know the function, and its data is as before.
+        assert_eq!(
+            read_btf_func_sig(&kernel, "f").message,
+            "function f not found"
+        );
+        // The loader counts the types in the same way.
+        let types = aya::Btf::parse(&joined, aya::Endianness::default()).expect("parses");
+        let id = types.id_by_type_name_kind("f", aya_obj::btf::BtfKind::Func);
+        assert_eq!(id.expect("known"), 5);
+    }
+
+    #[test]
+    fn a_broken_split_type_data_is_refused() {
+        let kernel = blob(&[1, 1 << 24, 4, 32], b"\0int\0");
+        let split = blob(&[5, 12 << 24, 1], b"f\0");
+        assert!(join_split_btf(&kernel, &split).is_ok());
+        for (kernel, split, want) in [
+            (&kernel[..], &split[..10], "BTF too small"),
+            (
+                &kernel,
+                &split[..split.len() - 1],
+                "BTF sections out of range",
+            ),
+            (&split, &split, "split BTF needs base"),
+            (
+                &kernel,
+                &blob(&[5, 31 << 24, 1], b"f\0"),
+                "unknown BTF kind 31",
+            ),
+        ] {
+            let got = join_split_btf(kernel, split).expect_err(want);
+            assert!(got.starts_with(want), "{got}");
+        }
     }
 }

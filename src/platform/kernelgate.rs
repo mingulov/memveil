@@ -25,23 +25,11 @@ const FTRACE_TEXT_KEEP: usize = 64;
 const LOCKDOWN_CAP: usize = 4096;
 const CMDLINE_CAP: usize = 65_536;
 
-/// The line up to its first space, or the whole line.
-fn first_token(line: &str) -> String {
-    let b = line.as_bytes();
-    for i in 0..b.len() {
-        if b[i] == 0x20 {
-            return std::str::from_utf8(&b[0..i]).unwrap_or("").to_string();
-        }
-    }
-    line.to_string()
-}
-
-/// True when the line's first token equals the function.
-///
-/// Module suffixes ("fn [mod]") still count; dotted
-/// clones ("fn.isra.0") and longer names never do.
-pub fn filter_line_counts(line: &str, function: &str) -> bool {
-    first_token(line) == function
+/// The function of one line, and the loaded module that has it ("fn [mod]").
+pub fn filter_line(line: &str) -> (&str, Option<&str>) {
+    let (function, rest) = line.split_once(' ').unwrap_or((line, ""));
+    let module = rest.trim().strip_prefix('[');
+    (function, module.and_then(|name| name.strip_suffix(']')))
 }
 
 /// One ftrace_enabled read: 1, 0, absent, denied, malformed.
@@ -661,7 +649,7 @@ pub fn kernel_gate(reader: &EvidenceReader, release: &str, caps: &[String]) -> G
 #[cfg(test)]
 mod tests {
     use super::{
-        GateVerdict, LockdownState, filter_line_counts, kernel_gate, read_ftrace_enabled,
+        GateVerdict, LockdownState, filter_line, kernel_gate, read_ftrace_enabled,
         read_ftrace_text, read_lockdown, remedy_for,
     };
     use crate::platform::reader::open_evidence_reader;
@@ -698,26 +686,17 @@ mod tests {
     }
 
     #[test]
-    fn filter_line_counts_shapes() {
-        // Module suffixes ("fn [mod]") still count; dotted
-        // clones ("fn.isra.0") and longer names never do.
-        assert!(filter_line_counts(
-            "swiotlb_tbl_map_single",
-            "swiotlb_tbl_map_single"
-        ));
-        assert!(filter_line_counts(
-            "swiotlb_tbl_map_single [swiotlb]",
-            "swiotlb_tbl_map_single"
-        ));
-        assert!(!filter_line_counts(
-            "swiotlb_tbl_map_single.isra.0",
-            "swiotlb_tbl_map_single"
-        ));
-        assert!(!filter_line_counts(
-            "swiotlb_tbl_map_single_extra",
-            "swiotlb_tbl_map_single"
-        ));
-        assert!(!filter_line_counts("", "swiotlb_tbl_map_single"));
+    fn filter_line_shapes() {
+        // Another copy ("fn.isra.0") and a longer name are other functions.
+        for (line, want) in [
+            ("swiotlb_bounce", ("swiotlb_bounce", None)),
+            ("vring_x [virtio_ring]", ("vring_x", Some("virtio_ring"))),
+            ("swiotlb_bounce.isra.0", ("swiotlb_bounce.isra.0", None)),
+            ("swiotlb_bounce_extra", ("swiotlb_bounce_extra", None)),
+            ("", ("", None)),
+        ] {
+            assert_eq!(filter_line(line), want);
+        }
     }
 
     #[test]

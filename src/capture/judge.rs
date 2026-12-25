@@ -30,15 +30,17 @@ use crate::platform::evidence::{
     EnvironmentEvidence, platform_cell_for_capability, unknown_cell_reason, unknown_cell_remedy,
     unknown_guest_fix,
 };
-use crate::platform::hooks::{DMA_LISTS, DMA_QUEUES, Hook, Part, SOURCES, Source, Target};
+use crate::platform::hooks::{
+    DMA_LISTS, DMA_NEW_QUEUES, DMA_QUEUES, Hook, Part, SOURCES, Source, Target,
+};
 use crate::platform::kernelgate::{
-    MAX_FILTER_FUNCS_BYTES, filter_line_counts, kernel_gate, read_ftrace_enabled, read_ftrace_text,
+    MAX_FILTER_FUNCS_BYTES, filter_line, kernel_gate, read_ftrace_enabled, read_ftrace_text,
     remedy_for,
 };
 use crate::platform::live_hooks::{check_symbol, compiler_copies};
 use crate::platform::live_types::{
     CANNOT_RUN, LiveVerdict, MAX_KALLSYMS_BYTES, frozen_sig_matches, live_kallsyms_split,
-    live_refuse, live_refuse_code, live_unknown, live_unknown_code, read_live_btf,
+    live_refuse, live_refuse_code, live_unknown, live_unknown_code, read_live_btf, read_module_btf,
     sig_width_refusal, verify_core_layouts,
 };
 use crate::platform::reader::{E_ABSENT, E_DENIED, EvidenceReader, bytes_to_text, read_evidence};
@@ -379,15 +381,13 @@ fn check_kernel(source: &Source, evidence: &Evidence) -> Result<Ready, LiveVerdi
             return Err(read);
         }
     }
-    let mut functions: Vec<(String, &str)> = Vec::new();
     for hook in source.hooks {
         if traces(hook) {
             let target = hook.first();
             ready.offsets = Offsets::Attempt(check_tracepoint(reader, target.name)?);
             ready.hooks.push(hook.at(target));
         } else {
-            let target = find_function(reader, &btf, hook)?;
-            functions.push((label(hook, target), target.name));
+            let target = find_function(&btf, hook)?.ok_or_else(|| absent(reader, hook))?;
             ready.hooks.push(hook.at(target));
         }
     }
@@ -396,19 +396,29 @@ fn check_kernel(source: &Source, evidence: &Evidence) -> Result<Ready, LiveVerdi
         return Err(read);
     }
     let mut traced = String::new();
-    if !functions.is_empty() {
+    if !source.hooks.iter().all(traces) {
         traced = read_traced(reader)?;
-        check_traced(&traced, &functions)?;
+        check_traced(&traced, &ready.hooks)?;
     }
     let mut offsets = [0; DMA_OFFSETS];
     for part in source.parts {
-        let sites = check_part(part, evidence, &btf, &traced, &mut offsets, &mut functions);
+        if part.is_pointless(&ready.missing) {
+            continue;
+        }
+        let sites = check_part(part, evidence, &btf, &traced, &mut offsets);
         match sites {
             Ok(sites) => ready.parts.push((part, sites)),
             Err(_) if nothing_to_count(part, &btf) => {}
             Err(no) => ready.missing.push((part, no.reason)),
         }
     }
+    let functions: Vec<(&str, Option<&str>)> = ready
+        .hooks
+        .iter()
+        .chain(ready.parts.iter().flat_map(|(_, sites)| sites))
+        .filter(|site| site.kind != AttachKind::Tracepoint)
+        .map(|site| (site.target_a.as_str(), site.module.as_deref()))
+        .collect();
     match source.capability {
         CAP_OBJECT_LIFETIMES => {
             check_copies(evidence, &functions)?;
@@ -424,31 +434,43 @@ fn check_kernel(source: &Source, evidence: &Evidence) -> Result<Ready, LiveVerdi
     if source.capability != CAP_OBJECT_LIFETIMES
         && let Some(symbols) = evidence.symbols()
     {
-        let names: Vec<&str> = functions.iter().map(|(_, name)| *name).collect();
-        ready.copies = compiler_copies(symbols, &names);
+        ready.copies = compiler_copies(symbols, &functions);
     }
     Ok(ready)
 }
 
 /// The sites of one part, with the offsets that only its probes read.
-fn check_part<'a>(
+fn check_part(
     part: &'static Part,
     evidence: &Evidence,
     btf: &[u8],
     traced: &str,
     offsets: &mut [u64; DMA_OFFSETS],
-    functions: &mut Vec<(String, &'a str)>,
 ) -> Result<Vec<AttachSpec>, LiveVerdict> {
-    let mut found: Vec<(String, &'a str)> = Vec::new();
+    let mut modules: Vec<(String, Vec<u8>)> = Vec::new();
     let mut sites = Vec::new();
     for hook in part.hooks {
-        let target = find_function(evidence.reader, btf, hook)?;
-        found.push((label(hook, target), target.name));
-        sites.push(hook.at(target));
+        if let Some(target) = find_function(btf, hook)? {
+            sites.push(hook.at(target));
+        } else if part.in_module
+            && let Some(module) = module_of(traced, hook)?
+        {
+            sites.push(find_in_module(
+                evidence.reader,
+                btf,
+                &mut modules,
+                hook,
+                module,
+            )?);
+        } else {
+            return Err(absent(evidence.reader, hook));
+        }
     }
-    check_traced(traced, &found)?;
-    let read = if *part == DMA_QUEUES {
-        resolve_queue_offsets(btf, offsets)
+    check_traced(traced, &sites)?;
+    let read = if *part == DMA_QUEUES || *part == DMA_NEW_QUEUES {
+        // The module knows the types of the kernel too.
+        let types = modules.first().map_or(btf, |(_, types)| types);
+        resolve_queue_offsets(types, offsets)
     } else if *part == DMA_LISTS {
         resolve_list_offsets(btf, offsets)
     } else {
@@ -459,8 +481,58 @@ fn check_part<'a>(
         reason: no.reason,
         ..LiveVerdict::default()
     })?;
-    functions.extend(found);
     Ok(sites)
+}
+
+/// The loaded module that has the hook's function, if the image has none of
+/// that name. The kernel lists a module's functions with its name.
+fn module_of<'a>(traced: &'a str, hook: &Hook) -> Result<Option<&'a str>, LiveVerdict> {
+    for target in hook.targets {
+        let lines = traced.split('\n').map(filter_line);
+        let places: Vec<Option<&str>> = lines
+            .filter(|(function, _)| *function == target.name)
+            .map(|(_, module)| module)
+            .collect();
+        match places[..] {
+            [] => {}
+            [module] => return Ok(module),
+            _ if places.contains(&None) => return Ok(None),
+            _ => {
+                let name = label(hook.kind, target.name);
+                return Err(ambiguous(&name, target.name, places.len()));
+            }
+        }
+    }
+    Ok(None)
+}
+
+/// The site of one hook in a loaded module. `modules` keeps the type data of
+/// those that were read.
+fn find_in_module(
+    reader: &EvidenceReader,
+    btf: &[u8],
+    modules: &mut Vec<(String, Vec<u8>)>,
+    hook: &Hook,
+    module: &str,
+) -> Result<AttachSpec, LiveVerdict> {
+    let known = modules.iter().position(|(name, _)| name == module);
+    let at = match known {
+        Some(at) => at,
+        None => {
+            modules.push((module.to_string(), read_module_btf(reader, btf, module)?));
+            modules.len() - 1
+        }
+    };
+    let target = find_function(&modules[at].1, hook)?.ok_or_else(|| {
+        let name = hook.first().name;
+        live_refuse(format!(
+            "{}: function {name} is not in the type data of the module {module}",
+            label(hook.kind, name)
+        ))
+    })?;
+    let mut site = hook.at(target);
+    site.module = Some(module.to_string());
+    Ok(site)
 }
 
 /// True when this kernel is known to have none of the functions whose calls
@@ -471,24 +543,20 @@ fn nothing_to_count(part: &Part, btf: &[u8]) -> bool {
 }
 
 /// How messages name a hook.
-fn label(hook: &Hook, target: &Target) -> String {
-    match hook.kind {
-        AttachKind::FEntry => format!("fentry:{}", target.name),
-        AttachKind::FExit => format!("fexit:{}", target.name),
-        AttachKind::Tracepoint => target.name.to_string(),
+fn label(kind: AttachKind, function: &str) -> String {
+    match kind {
+        AttachKind::FEntry => format!("fentry:{function}"),
+        AttachKind::FExit => format!("fexit:{function}"),
+        AttachKind::Tracepoint => function.to_string(),
     }
 }
 
-/// The first of the hook's functions that this kernel declares as the probe
-/// reads it. Else the refusal of one that exists, or of the preferred one.
-fn find_function(
-    reader: &EvidenceReader,
-    btf: &[u8],
-    hook: &Hook,
-) -> Result<&'static Target, LiveVerdict> {
+/// The first of the hook's functions that this type data declares as the
+/// probe reads it. Else the refusal of one that exists, or none.
+fn find_function(btf: &[u8], hook: &Hook) -> Result<Option<&'static Target>, LiveVerdict> {
     let mut other_shape = None;
     for target in hook.targets {
-        let name = label(hook, target);
+        let name = label(hook.kind, target.name);
         let live = read_btf_func_sig(btf, target.name);
         if !live.ok {
             let code = classify_btf_message(&live.message);
@@ -513,7 +581,7 @@ fn find_function(
             .iter()
             .any(|known| frozen_sig_matches(&live, known, target.name))
         {
-            return Ok(target);
+            return Ok(Some(target));
         }
         let shape = read_btf_func_proto(btf, target.name);
         let shape = if shape.ok {
@@ -529,10 +597,13 @@ fn find_function(
             "signature-mismatch",
         ));
     }
-    Err(other_shape.unwrap_or_else(|| {
-        let target = hook.first();
-        live_kallsyms_split(reader, &label(hook, target), target.name)
-    }))
+    other_shape.map_or(Ok(None), Err)
+}
+
+/// Why no type data has a function of the hook.
+fn absent(reader: &EvidenceReader, hook: &Hook) -> LiveVerdict {
+    let name = hook.first().name;
+    live_kallsyms_split(reader, &label(hook.kind, name), name)
 }
 
 /// Where the kernel describes one tracepoint.
@@ -612,12 +683,24 @@ fn read_traced(reader: &EvidenceReader) -> Result<String, LiveVerdict> {
     Ok(bytes_to_text(&raw))
 }
 
-/// The kernel can trace exactly one function of each name.
-fn check_traced(text: &str, functions: &[(String, &str)]) -> Result<(), LiveVerdict> {
-    for (name, function) in functions {
+/// Two functions of one name: the probe would see one of them.
+fn ambiguous(name: &str, function: &str, count: usize) -> LiveVerdict {
+    live_refuse_code(
+        format!("{name}: hook {function} ambiguous ({count} {TRACED} lines)"),
+        "hook-ambiguous",
+    )
+}
+
+/// The kernel can trace exactly one function of each name, in the image or in
+/// the module where the hook goes.
+fn check_traced(text: &str, sites: &[AttachSpec]) -> Result<(), LiveVerdict> {
+    for site in sites {
+        let function = site.target_a.as_str();
+        let name = label(site.kind, function);
+        let wanted = (function, site.module.as_deref());
         let count = text
             .split('\n')
-            .filter(|line| filter_line_counts(line, function))
+            .filter(|line| filter_line(line) == wanted)
             .count();
         if count == 0 {
             return Err(live_refuse(format!(
@@ -625,24 +708,24 @@ fn check_traced(text: &str, functions: &[(String, &str)]) -> Result<(), LiveVerd
             )));
         }
         if count > 1 {
-            return Err(live_refuse_code(
-                format!("{name}: hook {function} ambiguous ({count} {TRACED} lines)"),
-                "hook-ambiguous",
-            ));
+            return Err(ambiguous(&name, function, count));
         }
     }
     Ok(())
 }
 
 /// A second copy of a function would convert memory unseen.
-fn check_copies(evidence: &Evidence, functions: &[(String, &str)]) -> Result<(), LiveVerdict> {
+fn check_copies(
+    evidence: &Evidence,
+    functions: &[(&str, Option<&str>)],
+) -> Result<(), LiveVerdict> {
     let words = |reason: String| format!("lifetimes hooks not usable: {reason}");
     let symbols = evidence.symbols().ok_or_else(|| {
         live_unknown(words(
             "the kernel symbol table is not readable (/proc/kallsyms)".to_string(),
         ))
     })?;
-    for (_, function) in functions {
+    for (function, _) in functions {
         check_symbol(symbols, function).map_err(|reason| live_refuse(words(reason)))?;
     }
     Ok(())

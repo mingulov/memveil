@@ -5,9 +5,11 @@
 //!
 //! Needs root and kernel BTF, so it is ignored by default; run it with
 //! `--ignored` in a throwaway VM or CI runner. It prints one
-//! `probe-load:` line per program. A program whose attach target is not
-//! in this kernel's BTF is `absent`, not a failure: the product refuses
-//! that hook by its live checks. A refused program whose target this
+//! `probe-load:` line per program. A program at the entry or exit of a
+//! function is attached too; one that this kernel loads but cannot attach is
+//! `detached`: the product then leaves its part out. A program of the virtio
+//! queues whose function is in a loaded module goes there. Any other one whose attach target is not in this kernel's BTF is `absent`, not a
+//! failure: the product refuses that hook by its live checks. A refused program whose target this
 //! kernel declares with other arguments than every signature the product
 //! knows is `differs`: the live checks refuse that hook too. Any other
 //! refusal fails the test: the live checks would admit the hook, and
@@ -16,11 +18,13 @@
 use aya::programs::{FEntry, FExit, Iter, KProbe, ProgramError, SocketFilter, TracePoint};
 use aya::{Btf, EbpfLoader};
 use aya_obj::{Object, ProgramSection};
-use memveil::bpf::attach::AttachKind;
+use memveil::bpf::attach::{AttachKind, AttachSpec};
+use memveil::bpf::module::{self, ModulePrograms};
 use memveil::platform::btf::read_btf_func_sig;
 use memveil::platform::hooks::{ATTEMPT, COPY, DMA, LIFECYCLE, LIFETIMES};
 use memveil::platform::live_types::frozen_sig_matches;
 use memveil::platform::runtime::object;
+use std::os::fd::AsRawFd;
 
 /// Every embedded object kind.
 const KINDS: [&str; 7] = [
@@ -115,6 +119,7 @@ const STEPS: u32 = 500_000;
 /// Outcome of one program load.
 enum Outcome {
     Loaded,
+    Detached(String),
     Absent(String),
     Refused(String),
 }
@@ -197,11 +202,56 @@ fn declared_differently(btf: &[u8], function: &str) -> bool {
             .any(|sig| frozen_sig_matches(&live, sig, function))
 }
 
+/// The site of a queue program in the loaded module that has its function.
+fn module_site(symbols: &str, program: &str) -> Option<AttachSpec> {
+    let mut hooks = DMA.parts.iter().filter(|part| part.in_module);
+    let hook = hooks.find_map(|part| part.hooks.iter().find(|h| h.program == program))?;
+    let mut site = hook.at(hook.first());
+    let module = symbols.lines().find_map(|line| {
+        let (symbol, module) = line.split_once("\t[")?;
+        let name = symbol.rsplit(' ').next()?;
+        (name == site.target_a).then(|| module.trim_end_matches(']'))
+    })?;
+    site.module = Some(module.to_string());
+    Some(site)
+}
+
+/// Load and attach one program there; the steps of the verifier.
+fn load_in_module(
+    programs: &mut Option<ModulePrograms>,
+    bpf: &aya::Ebpf,
+    site: &AttachSpec,
+) -> Result<u32, ProgramError> {
+    let programs = programs
+        .get_or_insert_with(|| ModulePrograms::new(built_in("dma"), bpf).expect("object prepares"));
+    let program = programs.load(site)?;
+    let info = std::fs::read_to_string(format!("/proc/self/fdinfo/{}", program.as_raw_fd()));
+    let info = info.expect("fdinfo of the program");
+    let steps = info.lines().find_map(|l| l.strip_prefix("verified_insns:"));
+    let _link = module::attach(&program)?;
+    Ok(steps.map_or(0, |text| text.trim().parse().expect("a number")))
+}
+
+#[test]
+fn a_queue_program_finds_its_module() {
+    let symbols = "0 T virtqueue_kick_prepare\t[other]\n0 t virtqueue_kick\t[virtio_ring]\n";
+    let site = module_site(symbols, "mv_dm_kick").expect("found");
+    assert_eq!(site.module.as_deref(), Some("virtio_ring"));
+    assert_eq!(module_site("0 T virtqueue_kick\n", "mv_dm_kick"), None);
+    assert_eq!(module_site(symbols, "mv_dm_free"), None);
+}
+
+/// The call that attaches a program to a function.
+const ATTACH: &str = "bpf_raw_tracepoint_open";
+
 /// Classify a load result: a target missing from kernel BTF is absent.
 fn outcome(result: Result<(), ProgramError>) -> Outcome {
     match result {
         Ok(()) => Outcome::Loaded,
         Err(ProgramError::Btf(error)) => Outcome::Absent(error.to_string()),
+        Err(ProgramError::SyscallError(error)) if error.call == ATTACH => {
+            Outcome::Detached(error.io_error.to_string())
+        }
         Err(error) => Outcome::Refused(refusal_text(&error)),
     }
 }
@@ -216,8 +266,9 @@ fn every_probe_program_loads_on_this_kernel() {
     let release = release.trim();
     println!("probe-load: kernel {release}");
     let raw_btf = std::fs::read("/sys/kernel/btf/vmlinux").expect("kernel BTF bytes");
+    let symbols = std::fs::read_to_string("/proc/kallsyms").expect("symbols");
     let mut refused = Vec::new();
-    let (mut loaded, mut absent, mut differs) = (0usize, 0usize, 0usize);
+    let (mut loaded, mut detached, mut absent, mut differs) = (0usize, 0usize, 0usize, 0usize);
     for kind in KINDS {
         let bytes = built_in(kind);
         let object = Object::parse(bytes).expect("object parses");
@@ -232,6 +283,7 @@ fn every_probe_program_loads_on_this_kernel() {
                 continue;
             }
         };
+        let mut in_module = None;
         let mut names: Vec<&String> = object.programs.keys().collect();
         names.sort_unstable();
         assert!(!names.is_empty(), "{kind} object has no programs");
@@ -244,12 +296,16 @@ fn every_probe_program_loads_on_this_kernel() {
             let fn_name = target(section);
             let raw = bpf.program_mut(name).expect("program in loaded object");
             let result = match program.section {
-                ProgramSection::FEntry { .. } => {
-                    <&mut FEntry>::try_from(raw).map(|prog| prog.load(fn_name, &btf))
-                }
-                ProgramSection::FExit { .. } => {
-                    <&mut FExit>::try_from(raw).map(|prog| prog.load(fn_name, &btf))
-                }
+                ProgramSection::FEntry { .. } => <&mut FEntry>::try_from(raw).map(|prog| {
+                    prog.load(fn_name, &btf)?;
+                    let link = prog.attach()?;
+                    prog.detach(link)
+                }),
+                ProgramSection::FExit { .. } => <&mut FExit>::try_from(raw).map(|prog| {
+                    prog.load(fn_name, &btf)?;
+                    let link = prog.attach()?;
+                    prog.detach(link)
+                }),
                 ProgramSection::Iter { .. } => {
                     <&mut Iter>::try_from(raw).map(|prog| prog.load(fn_name, &btf))
                 }
@@ -264,16 +320,29 @@ fn every_probe_program_loads_on_this_kernel() {
             }
             .unwrap_or_else(|error| panic!("{kind} {name}: wrong program type: {error}"));
             let line = format!("probe-load: {kind} {name} {section}");
-            match outcome(result) {
+            let mut result = outcome(result);
+            let info = bpf.program(name).and_then(|program| program.info().ok());
+            let steps = info.and_then(|info| info.verified_instruction_count());
+            let mut steps = steps.unwrap_or(0);
+            let mut place = String::new();
+            if matches!(result, Outcome::Absent(_))
+                && let Some(site) = module_site(&symbols, name)
+            {
+                let done = load_in_module(&mut in_module, &bpf, &site);
+                result = outcome(done.map(|count| steps = count));
+                place = format!(", attached in {}", site.module.unwrap_or_default());
+            }
+            match result {
                 Outcome::Loaded => {
                     loaded += 1;
-                    let info = bpf.program(name).and_then(|program| program.info().ok());
-                    let steps = info.and_then(|info| info.verified_instruction_count());
-                    let steps = steps.unwrap_or(0);
-                    println!("{line}: loaded, verifier steps {steps}");
+                    println!("{line}: loaded, verifier steps {steps}{place}");
                     if steps > STEPS {
                         refused.push(format!("{kind} {name}: {steps} verifier steps"));
                     }
+                }
+                Outcome::Detached(why) => {
+                    detached += 1;
+                    println!("{line}: detached (this kernel cannot attach it): {why}");
                 }
                 Outcome::Absent(why) => {
                     absent += 1;
@@ -291,7 +360,8 @@ fn every_probe_program_loads_on_this_kernel() {
         }
     }
     println!(
-        "probe-load: total loaded {loaded} absent {absent} differs {differs} refused {}",
+        "probe-load: total loaded {loaded} detached {detached} absent {absent} differs {differs} \
+         refused {}",
         refused.len()
     );
     assert!(loaded > 0, "no program loaded on {release}");

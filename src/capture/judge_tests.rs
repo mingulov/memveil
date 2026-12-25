@@ -93,10 +93,28 @@ impl Types {
     }
 
     fn bytes(&self) -> Vec<u8> {
-        let mut out = Writer {
-            strings: vec![0],
-            words: Vec::new(),
-            ids: Vec::new(),
+        self.write(None).blob()
+    }
+
+    /// The type data of a module on top of a kernel's.
+    fn split(&self, kernel: &Types) -> Vec<u8> {
+        self.write(Some(kernel.write(None))).blob()
+    }
+
+    fn write(&self, kernel: Option<Writer>) -> Writer {
+        let mut out = match kernel {
+            Some(kernel) => Writer {
+                before: kernel.strings.len(),
+                strings: Vec::new(),
+                words: Vec::new(),
+                ids: kernel.ids,
+            },
+            None => Writer {
+                before: 0,
+                strings: vec![0],
+                words: Vec::new(),
+                ids: Vec::new(),
+            },
         };
         for (name, ret, params) in &self.functions {
             let types: Vec<u32> = params.iter().map(|p| out.id(self, p)).collect();
@@ -112,20 +130,13 @@ impl Types {
         for (owner, ..) in &self.fields {
             out.id(self, &format!("struct {owner}"));
         }
-        let type_len = (out.words.len() * 4) as u32;
-        let mut raw = vec![0x9F, 0xEB, 1, 0];
-        for word in [24, 0, type_len, type_len, out.strings.len() as u32] {
-            raw.extend(u32::to_le_bytes(word));
-        }
-        for word in &out.words {
-            raw.extend(word.to_le_bytes());
-        }
-        raw.extend(&out.strings);
-        raw
+        out
     }
 }
 
 struct Writer {
+    /// Bytes of the strings that these ones follow.
+    before: usize,
     strings: Vec<u8>,
     words: Vec<u32>,
     /// The text of each type, in the order of its id from 1.
@@ -133,8 +144,21 @@ struct Writer {
 }
 
 impl Writer {
+    fn blob(&self) -> Vec<u8> {
+        let type_len = (self.words.len() * 4) as u32;
+        let mut raw = vec![0x9F, 0xEB, 1, 0];
+        for word in [24, 0, type_len, type_len, self.strings.len() as u32] {
+            raw.extend(u32::to_le_bytes(word));
+        }
+        for word in &self.words {
+            raw.extend(word.to_le_bytes());
+        }
+        raw.extend(&self.strings);
+        raw
+    }
+
     fn name(&mut self, text: &str) -> u32 {
-        let at = self.strings.len() as u32;
+        let at = (self.before + self.strings.len()) as u32;
         self.strings.extend(text.as_bytes());
         self.strings.push(0);
         at
@@ -396,7 +420,10 @@ fn each_hook_needs_its_function_as_the_probe_reads_it() {
             };
             let gone = Kernel::new(&Types::full().without(name));
             let no = cannot(gone.judge(&alone));
-            assert!(no.reason.starts_with(&label(hook, hook.first())), "{no:?}");
+            assert!(
+                no.reason.starts_with(&label(hook.kind, hook.first().name)),
+                "{no:?}"
+            );
             let types = Types::full().with(name, &format!("void {name}(unsigned int other)"));
             let no = cannot(Kernel::new(&types).judge(&alone));
             assert!(no.reason.contains("takes other arguments"), "{no:?}");
@@ -727,7 +754,9 @@ fn a_missing_part_does_not_stop_its_source() {
                 let got = ready(kernel.judge(&DMA));
                 let (there, missing) = parts(&got);
                 assert_eq!(missing, [part.name], "{name}");
-                assert_eq!(there.len(), DMA.parts.len() - 1);
+                // One that only adds to it goes with it.
+                let with = DMA.parts.iter().filter(|p| p.adds_to == Some(part.name));
+                assert_eq!(there.len(), DMA.parts.len() - 1 - with.count());
                 assert_eq!(got.hooks.len(), DMA.hooks.len());
                 assert!(got.missing[0].1.contains(why), "{:?}", got.missing);
             }
@@ -746,13 +775,136 @@ fn a_missing_part_does_not_stop_its_source() {
     }
 }
 
+const RING: &str = "sys/kernel/btf/virtio_ring";
+
+/// A kernel whose virtio is in modules: virtqueue_notify in one, the rest in
+/// another one, with the layouts of the queues.
+fn kernel_with_virtio_modules() -> Kernel {
+    let virtio = |name: &str| name.contains("virtqueue");
+    let queue = |owner: &str| matches!(owner, "virtqueue" | "virtio_device");
+    let mut types = Types::full();
+    types.functions.retain(|f| !virtio(&f.0));
+    types.fields.retain(|f| !queue(f.0));
+    let kernel = Kernel::new(&types);
+    for (module, notify) in [("virtio_ring", false), ("virtio_other", true)] {
+        let mut own = Types::full();
+        own.functions
+            .retain(|f| virtio(&f.0) && (f.0 == "virtqueue_notify") == notify);
+        own.fields.retain(|f| queue(f.0));
+        kernel.put(&format!("sys/kernel/btf/{module}"), own.split(&types));
+        for (name, ..) in &own.functions {
+            kernel.add(FILTER, &format!("{name} [{module}]\n"));
+            kernel.add("proc/kallsyms", &format!("0 t {name}\t[{module}]\n"));
+        }
+    }
+    kernel
+}
+
 #[test]
-fn virtio_as_a_module_leaves_the_queues_out() {
+fn queues_of_a_loaded_module_are_hooked_there() {
+    let kernel = kernel_with_virtio_modules();
+    kernel.add(
+        "proc/kallsyms",
+        "0 t virtqueue_kick.part.0\t[virtio_ring]\n",
+    );
+    let got = ready(kernel.judge(&DMA));
+    assert!(got.missing.is_empty(), "{:?}", got.missing);
+    let (part, sites) = &got.parts[0];
+    assert_eq!(part.name, "virtio queues");
+    assert_eq!(sites.len(), part.hooks.len());
+    for site in sites {
+        let want = match site.target_a.as_str() {
+            "virtqueue_notify" => "virtio_other",
+            _ => "virtio_ring",
+        };
+        assert_eq!(site.module.as_deref(), Some(want), "{site:?}");
+    }
+    // The layouts are only in the module: 256, 192 and 0 bits.
+    let Offsets::Dma(offsets) = got.offsets else {
+        panic!("{:?}", got.offsets);
+    };
+    assert_eq!(offsets[..3], [32, 24, 0]);
+    let copy = ("virtqueue_kick", "virtqueue_kick.part.0");
+    assert_eq!(got.copies, [(copy.0.to_string(), copy.1.to_string())]);
+    // Everything else stays in the kernel image.
+    let others = got.hooks.iter().chain(&got.parts[1].1);
+    assert!(others.into_iter().all(|site| site.module.is_none()));
+}
+
+#[test]
+fn the_kernel_image_comes_before_a_module() {
+    let kernel = Kernel::new(&Types::full());
+    kernel.add(
+        FILTER,
+        "virtqueue_kick [other]\ndma_map_page_attrs [other]\n",
+    );
+    let got = ready(kernel.judge(&DMA));
+    assert!(got.missing.is_empty(), "{:?}", got.missing);
+    assert!(got.parts[0].1.iter().all(|site| site.module.is_none()));
+    // Also when only its type data lacks the function.
+    let kernel = Kernel::new(&Types::full().without("virtqueue_kick"));
+    kernel.add(FILTER, "virtqueue_kick\nvirtqueue_kick [other]\n");
+    kernel.add("proc/kallsyms", "0 T virtqueue_kick\n");
+    let got = ready(kernel.judge(&DMA));
+    assert!(
+        got.missing[0].1.contains("present but not in BTF"),
+        "{got:?}"
+    );
+    // Only the queues can be in a module: this is another function.
+    let kernel = Kernel::new(&Types::full().without("dma_map_sg_attrs"));
+    kernel.add(FILTER, "dma_map_sg_attrs [other]\n");
+    assert_eq!(parts(&ready(kernel.judge(&DMA))).1, ["scatter-gather maps"]);
+}
+
+#[test]
+fn a_virtio_module_that_cannot_be_hooked_leaves_the_queues_out() {
+    let hook = "fexit:virtqueue_get_buf: ";
+    let change = |edit: &dyn Fn(&Kernel)| {
+        let kernel = kernel_with_virtio_modules();
+        edit(&kernel);
+        let got = ready(kernel.judge(&DMA));
+        assert_eq!(parts(&got).1, ["virtio queues"]);
+        got.missing[0].1.clone()
+    };
+    let other = Types::full();
+    assert_eq!(
+        change(&|kernel| kernel.remove(RING)),
+        "the module virtio_ring has no type data (/sys/kernel/btf/virtio_ring)"
+    );
+    assert_eq!(
+        change(&|kernel| kernel.put(RING, &other.bytes()[..40])),
+        "the type data of the module virtio_ring: BTF sections out of range"
+    );
+    assert_eq!(
+        change(&|kernel| kernel.add(FILTER, "virtqueue_get_buf [second]\n")),
+        format!("{hook}hook virtqueue_get_buf ambiguous (2 available_filter_functions lines)")
+    );
+    assert_eq!(
+        change(&|kernel| {
+            let from = kernel.dir.path().join("sys/kernel/btf/virtio_other");
+            kernel.put(RING, std::fs::read(from).expect("module"));
+        }),
+        format!(
+            "{hook}function virtqueue_get_buf is not in the type data of the module \
+             virtio_ring"
+        )
+    );
+}
+
+#[test]
+fn queues_count_without_the_hooks_of_their_creation() {
+    let kernel = Kernel::new(&Types::full().without("vring_create_virtqueue"));
+    let got = ready(kernel.judge(&DMA));
+    let (there, missing) = parts(&got);
+    assert_eq!(missing, ["new virtio queues"]);
+    assert!(there.contains(&"virtio queues"));
+}
+
+#[test]
+fn virtio_that_is_not_loaded_leaves_the_queues_out() {
     let mut types = Types::full();
     types.functions.retain(|f| !f.0.contains("virtqueue"));
     let kernel = Kernel::new(&types);
-    let table = "0 T dma_map_page_attrs\n0 t virtqueue_kick\t[virtio_ring]\n";
-    kernel.put("proc/kallsyms", table);
     let got = ready(kernel.judge(&DMA));
     assert_eq!(parts(&got).1, ["virtio queues"]);
     let gaps = Admitted {
@@ -764,9 +916,9 @@ fn virtio_as_a_module_leaves_the_queues_out() {
         .into_iter()
         .map(|g| (g.source, g.interpretation))
         .collect();
-    let want = "dma-paths: virtio queues are not counted: fexit:vring_create_virtqueue: virtio is \
-                a module or not present on this kernel (no vring_create_virtqueue in the kernel's \
-                own BTF)";
+    let want = "dma-paths: virtio queues are not counted: fexit:virtqueue_get_buf: virtio is \
+                not in the kernel image, and its module virtio_ring was not loaded at the start \
+                (no virtqueue_get_buf)";
     assert_eq!(gaps, [(NOT_COUNTED.to_string(), want.to_string())]);
 }
 
@@ -781,7 +933,10 @@ fn direct_maps_are_missing_only_where_the_kernel_has_them() {
     let got = ready(Kernel::new(&older).judge(&DMA));
     assert_eq!(
         parts(&got),
-        (vec!["virtio queues", "scatter-gather maps"], vec![])
+        (
+            vec!["virtio queues", "scatter-gather maps", "new virtio queues"],
+            vec![]
+        )
     );
     assert!(got.unrecorded.is_empty(), "{:?}", got.unrecorded);
     let got = ready(Kernel::new(&Types::full()).judge(&DMA));
