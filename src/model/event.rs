@@ -12,15 +12,13 @@
 //! first sight and parsed after the kind is known. JSON integers are
 //! accepted within the int64 domain.
 
-use super::exposure::{ChannelQuality, ExposureFact};
+use super::exposure::{ChannelQuality, ExposureFact, FactNumbers};
 use super::scan::{
     Scanner, expect_colon, object_is_empty, object_next, parse_id_field, parse_nullable_id,
     parse_nullable_int, parse_nullable_u64, parse_u64_field,
 };
 use super::sharing::plain_function;
-use super::validate::{
-    FORMAT_VERSION, OTHER_FORMAT, ValidationError, check_bounded_text, checked_add,
-};
+use super::validate::{FORMAT_VERSION, OTHER_FORMAT, ValidationError, check_bounded_text};
 
 /// One bounce-attempt observation.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -42,6 +40,9 @@ pub struct MapResult {
     pub operation_id: String,
     /// True when the call established a mapping.
     pub success: bool,
+    /// True for a record that pairs by mapping generation alone.
+    /// Capture-internal; never serialized.
+    pub wire: bool,
     /// True when a mapping token was reported.
     pub has_mapping_id: bool,
     /// The mapping token; empty unless `has_mapping_id`.
@@ -52,14 +53,14 @@ pub struct MapResult {
     pub mapped_bytes: u64,
     /// Why the length of a successful map is unknown; empty otherwise.
     pub mapped_bytes_reason: String,
-    /// True when a wire generation was reported.
-    pub has_wire_generation: bool,
-    /// The wire generation; zero unless `has_wire_generation`.
-    pub wire_generation: u64,
-    /// True when a wire identity was reported.
-    pub has_wire_identity: bool,
-    /// The wire identity; empty unless `has_wire_identity`.
-    pub wire_identity: String,
+    /// True when a generation was reported.
+    pub has_generation: bool,
+    /// The generation, from 1; zero unless `has_generation`.
+    pub generation: u64,
+    /// True when a identity was reported.
+    pub has_identity: bool,
+    /// The identity; empty unless `has_identity`.
+    pub identity: String,
 }
 
 /// One mapping release.
@@ -69,14 +70,14 @@ pub struct Unmap {
     pub has_mapping_id: bool,
     /// The mapping token; empty unless `has_mapping_id`.
     pub mapping_id: String,
-    /// True when a wire generation was reported.
-    pub has_wire_generation: bool,
-    /// The wire generation; zero unless `has_wire_generation`.
-    pub wire_generation: u64,
-    /// True when a wire identity was reported.
-    pub has_wire_identity: bool,
-    /// The wire identity; empty unless `has_wire_identity`.
-    pub wire_identity: String,
+    /// True when a generation was reported.
+    pub has_generation: bool,
+    /// The generation, from 1; zero unless `has_generation`.
+    pub generation: u64,
+    /// True when a identity was reported.
+    pub has_identity: bool,
+    /// The identity; empty unless `has_identity`.
+    pub identity: String,
 }
 
 /// One executed bounce copy.
@@ -110,10 +111,6 @@ pub struct SyncRequest {
     pub has_mapping_id: bool,
     /// The mapping token; empty unless `has_mapping_id`.
     pub mapping_id: String,
-    /// True when the offset is known.
-    pub has_offset: bool,
-    /// The sync offset; zero unless `has_offset`.
-    pub offset: u64,
     /// The sync length in bytes.
     pub length: u64,
     /// True for a record from the copy wire: it pairs by mapping
@@ -160,8 +157,6 @@ impl PoolSample {
 /// One producer-attested loss window.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Gap {
-    /// Quality channel enum.
-    pub channel: String,
     /// True when a lost count was reported.
     pub has_lost_count: bool,
     /// Lost records; zero unless `has_lost_count`.
@@ -250,18 +245,34 @@ fn check_kind(value: &str) -> Result<(), ValidationError> {
     Err(ValidationError::new("kind", "unknown event kind"))
 }
 
-fn check_wire_identity_map(value: &str) -> Result<(), ValidationError> {
+fn check_identity_map(value: &str) -> Result<(), ValidationError> {
     if value == "known" || value == "unassigned" {
         return Ok(());
     }
-    Err(ValidationError::new("map_result.wire_identity", "bad enum"))
+    Err(ValidationError::new("map_result.identity", "bad enum"))
 }
 
-fn check_wire_identity_unmap(value: &str) -> Result<(), ValidationError> {
+/// The mapping ID of a known mapping names its generation.
+fn check_generation_token(
+    what: &str,
+    known: bool,
+    mapping: &str,
+    generation: u64,
+) -> Result<(), ValidationError> {
+    if known && !mapping.is_empty() && mapping != format!("gen-{generation}") {
+        return Err(ValidationError::new(
+            what,
+            "mapping_id names another generation",
+        ));
+    }
+    Ok(())
+}
+
+fn check_identity_unmap(value: &str) -> Result<(), ValidationError> {
     if value == "known" || value == "miss" {
         return Ok(());
     }
-    Err(ValidationError::new("unmap.wire_identity", "bad enum"))
+    Err(ValidationError::new("unmap.identity", "bad enum"))
 }
 
 /// `dma-paths:operations` or `fexit:dma_map_page_attrs`: a kind, and a name without an address.
@@ -378,25 +389,28 @@ fn parse_map_result(scan: &mut Scanner, out: &mut Event) -> Result<(), Validatio
                 }
                 out.map_result.mapped_bytes_reason =
                     parse_id_field(scan, "map_result.mapped_bytes_reason")?;
-            } else if key == "wire_generation" {
+            } else if key == "generation" {
                 if has_wgen {
-                    return Err(ValidationError::new("wire_generation", "duplicate"));
+                    return Err(ValidationError::new("generation", "duplicate"));
                 }
                 let m = parse_nullable_u64(scan, "map_result")?;
                 if m.has {
-                    out.map_result.wire_generation = m.value;
-                    out.map_result.has_wire_generation = true;
+                    if m.value == 0 {
+                        return Err(ValidationError::new("generation", "zero"));
+                    }
+                    out.map_result.generation = m.value;
+                    out.map_result.has_generation = true;
                 }
                 has_wgen = true;
-            } else if key == "wire_identity" {
+            } else if key == "identity" {
                 if has_wid {
-                    return Err(ValidationError::new("wire_identity", "duplicate"));
+                    return Err(ValidationError::new("identity", "duplicate"));
                 }
-                let m = parse_nullable_id(scan, "map_result.wire_identity")?;
+                let m = parse_nullable_id(scan, "map_result.identity")?;
                 if m.has {
-                    check_wire_identity_map(&m.value)?;
-                    out.map_result.wire_identity = m.value;
-                    out.map_result.has_wire_identity = true;
+                    check_identity_map(&m.value)?;
+                    out.map_result.identity = m.value;
+                    out.map_result.has_identity = true;
                 }
                 has_wid = true;
             } else {
@@ -411,26 +425,27 @@ fn parse_map_result(scan: &mut Scanner, out: &mut Event) -> Result<(), Validatio
     if !has_op || !has_success || !has_mapping || !has_bytes || !has_wgen || !has_wid {
         return Err(ValidationError::new("map_result", "missing field"));
     }
-    let seen_gen = out.map_result.has_wire_generation;
-    let seen_ident = out.map_result.has_wire_identity;
-    if seen_gen != seen_ident
-        && (out.map_result.success || seen_ident || out.map_result.wire_generation != 0)
-    {
+    let known = out.map_result.identity == "known";
+    if out.map_result.has_generation != known {
         return Err(ValidationError::new(
             "map_result",
-            "wire generation/identity mismatch",
+            "generation/identity mismatch",
         ));
     }
+    check_generation_token(
+        "map_result",
+        known,
+        &out.map_result.mapping_id,
+        out.map_result.generation,
+    )?;
     if out.map_result.success {
-        if !out.map_result.has_mapping_id
-            && !(seen_gen && seen_ident && out.map_result.wire_identity == "unassigned")
-        {
+        if !out.map_result.has_mapping_id && out.map_result.identity != "unassigned" {
             return Err(ValidationError::new(
                 "map_result",
                 "success lacks mapping_id",
             ));
         }
-        if out.map_result.has_mapping_id && out.map_result.wire_identity == "unassigned" {
+        if out.map_result.has_mapping_id && out.map_result.identity == "unassigned" {
             return Err(ValidationError::new(
                 "map_result",
                 "unassigned identity carries mapping_id",
@@ -461,10 +476,10 @@ fn parse_map_result(scan: &mut Scanner, out: &mut Event) -> Result<(), Validatio
                 "failure carries mapped_bytes",
             ));
         }
-        if seen_ident {
+        if out.map_result.has_identity {
             return Err(ValidationError::new(
                 "map_result",
-                "failure carries wire_identity",
+                "failure carries identity",
             ));
         }
     }
@@ -491,25 +506,28 @@ fn parse_unmap(scan: &mut Scanner, out: &mut Event) -> Result<(), ValidationErro
                     out.unmap.has_mapping_id = true;
                 }
                 has_mapping = true;
-            } else if key == "wire_generation" {
+            } else if key == "generation" {
                 if has_wgen {
-                    return Err(ValidationError::new("wire_generation", "duplicate"));
+                    return Err(ValidationError::new("generation", "duplicate"));
                 }
                 let m = parse_nullable_u64(scan, "unmap")?;
                 if m.has {
-                    out.unmap.wire_generation = m.value;
-                    out.unmap.has_wire_generation = true;
+                    if m.value == 0 {
+                        return Err(ValidationError::new("generation", "zero"));
+                    }
+                    out.unmap.generation = m.value;
+                    out.unmap.has_generation = true;
                 }
                 has_wgen = true;
-            } else if key == "wire_identity" {
+            } else if key == "identity" {
                 if has_wid {
-                    return Err(ValidationError::new("wire_identity", "duplicate"));
+                    return Err(ValidationError::new("identity", "duplicate"));
                 }
-                let m = parse_nullable_id(scan, "unmap.wire_identity")?;
+                let m = parse_nullable_id(scan, "unmap.identity")?;
                 if m.has {
-                    check_wire_identity_unmap(&m.value)?;
-                    out.unmap.wire_identity = m.value;
-                    out.unmap.has_wire_identity = true;
+                    check_identity_unmap(&m.value)?;
+                    out.unmap.identity = m.value;
+                    out.unmap.has_identity = true;
                 }
                 has_wid = true;
             } else {
@@ -524,16 +542,19 @@ fn parse_unmap(scan: &mut Scanner, out: &mut Event) -> Result<(), ValidationErro
     if !has_mapping || !has_wgen || !has_wid {
         return Err(ValidationError::new("unmap", "missing field"));
     }
-    let seen_gen = out.unmap.has_wire_generation;
-    let seen_ident = out.unmap.has_wire_identity;
-    if seen_gen != seen_ident {
+    let known = out.unmap.identity == "known";
+    if out.unmap.has_generation != known {
         return Err(ValidationError::new(
             "unmap",
-            "wire generation/identity mismatch",
+            "generation/identity mismatch",
         ));
     }
-    if !out.unmap.has_mapping_id && !(seen_gen && seen_ident && out.unmap.wire_identity == "miss") {
+    check_generation_token("unmap", known, &out.unmap.mapping_id, out.unmap.generation)?;
+    if !out.unmap.has_mapping_id && out.unmap.identity != "miss" {
         return Err(ValidationError::new("unmap", "unmap lacks mapping_id"));
+    }
+    if out.unmap.has_mapping_id && out.unmap.identity == "miss" {
+        return Err(ValidationError::new("unmap", "miss carries mapping_id"));
     }
     Ok(())
 }
@@ -625,10 +646,7 @@ fn parse_sync(scan: &mut Scanner, out: &mut Event) -> Result<(), ValidationError
     scan.begin_object("sync_request")?;
     let mut has_op = false;
     let mut has_mapping = false;
-    let mut has_known_key = false;
-    let mut has_offset_key = false;
     let mut has_length = false;
-    let mut offset_saw_value = false;
     if !object_is_empty(scan, "sync_request")? {
         loop {
             scan.skip_ws();
@@ -650,23 +668,6 @@ fn parse_sync(scan: &mut Scanner, out: &mut Event) -> Result<(), ValidationError
                     out.sync.has_mapping_id = true;
                 }
                 has_mapping = true;
-            } else if key == "offset_known" {
-                if has_known_key {
-                    return Err(ValidationError::new("offset_known", "duplicate"));
-                }
-                scan.skip_ws();
-                out.sync.has_offset = scan.parse_bool("sync_request")?;
-                has_known_key = true;
-            } else if key == "offset" {
-                if has_offset_key {
-                    return Err(ValidationError::new("offset", "duplicate"));
-                }
-                let m = parse_nullable_u64(scan, "sync_request")?;
-                if m.has {
-                    out.sync.offset = m.value;
-                    offset_saw_value = true;
-                }
-                has_offset_key = true;
             } else if key == "length" {
                 if has_length {
                     return Err(ValidationError::new("length", "duplicate"));
@@ -682,20 +683,8 @@ fn parse_sync(scan: &mut Scanner, out: &mut Event) -> Result<(), ValidationError
         }
     }
     scan.end_object("sync_request")?;
-    if !has_op || !has_mapping || !has_known_key || !has_offset_key || !has_length {
+    if !has_op || !has_mapping || !has_length {
         return Err(ValidationError::new("sync_request", "missing field"));
-    }
-    if out.sync.has_offset != offset_saw_value {
-        return Err(ValidationError::new(
-            "sync_request",
-            "offset/known mismatch",
-        ));
-    }
-    if !out.sync.has_offset {
-        out.sync.offset = 0;
-    }
-    if out.sync.has_offset && checked_add(out.sync.offset, out.sync.length).is_err() {
-        return Err(ValidationError::new("sync_request", "span overflows"));
     }
     Ok(())
 }
@@ -792,7 +781,6 @@ fn parse_pool(scan: &mut Scanner, out: &mut Event) -> Result<(), ValidationError
 
 fn parse_gap(scan: &mut Scanner, out: &mut Event) -> Result<(), ValidationError> {
     scan.begin_object("gap")?;
-    let mut has_channel = false;
     let mut has_lost = false;
     let mut has_reason = false;
     let mut has_start = false;
@@ -802,22 +790,7 @@ fn parse_gap(scan: &mut Scanner, out: &mut Event) -> Result<(), ValidationError>
             scan.skip_ws();
             let key = scan.parse_string("gap")?;
             expect_colon(scan, "gap")?;
-            if key == "channel" {
-                if has_channel {
-                    return Err(ValidationError::new("channel", "duplicate"));
-                }
-                let v = scan.parse_string("gap")?;
-                if v != "detail"
-                    && v != "aggregate"
-                    && v != "correlation"
-                    && v != "baseline"
-                    && v != "terminal"
-                {
-                    return Err(ValidationError::new("gap.channel", "bad enum"));
-                }
-                out.gap.channel = v;
-                has_channel = true;
-            } else if key == "lost_count" {
+            if key == "lost_count" {
                 if has_lost {
                     return Err(ValidationError::new("lost_count", "duplicate"));
                 }
@@ -856,7 +829,7 @@ fn parse_gap(scan: &mut Scanner, out: &mut Event) -> Result<(), ValidationError>
         }
     }
     scan.end_object("gap")?;
-    if !has_channel || !has_lost || !has_reason || !has_start || !has_end {
+    if !has_lost || !has_reason || !has_start || !has_end {
         return Err(ValidationError::new("gap", "missing field"));
     }
     Ok(())
@@ -1004,32 +977,30 @@ pub(crate) fn parse_fact_channel(
     Ok(ChannelQuality { status, loss })
 }
 
-/// Parse one closed observed-interval object: all three bounds required.
-pub(crate) fn parse_fact_interval(scan: &mut Scanner) -> Result<(u64, u64, u64), ValidationError> {
+/// Parse one closed observed-interval object: both bounds required,
+/// a start that was not seen is null.
+pub(crate) fn parse_fact_interval(
+    scan: &mut Scanner,
+) -> Result<(Option<u64>, u64), ValidationError> {
     scan.begin_object("fact.observed_interval")?;
-    let mut start: Option<u64> = None;
+    let mut start: Option<Option<u64>> = None;
     let mut end: Option<u64> = None;
-    let mut uncertainty: Option<u64> = None;
     if !object_is_empty(scan, "fact.observed_interval")? {
         loop {
             scan.skip_ws();
             let ikey = scan.parse_string("fact.observed_interval")?;
             expect_colon(scan, "fact.observed_interval")?;
-            if ikey == "start" {
+            if ikey == "start_ns" {
                 if start.is_some() {
-                    return Err(ValidationError::new("start", "duplicate"));
+                    return Err(ValidationError::new("start_ns", "duplicate"));
                 }
-                start = Some(parse_u64_field(scan, "fact.observed_interval")?);
-            } else if ikey == "end" {
+                let from = parse_nullable_u64(scan, "fact.observed_interval")?;
+                start = Some(from.has.then_some(from.value));
+            } else if ikey == "end_ns" {
                 if end.is_some() {
-                    return Err(ValidationError::new("end", "duplicate"));
+                    return Err(ValidationError::new("end_ns", "duplicate"));
                 }
                 end = Some(parse_u64_field(scan, "fact.observed_interval")?);
-            } else if ikey == "uncertainty" {
-                if uncertainty.is_some() {
-                    return Err(ValidationError::new("uncertainty", "duplicate"));
-                }
-                uncertainty = Some(parse_u64_field(scan, "fact.observed_interval")?);
             } else {
                 return Err(scan.unknown_field("fact.observed_interval"));
             }
@@ -1039,8 +1010,8 @@ pub(crate) fn parse_fact_interval(scan: &mut Scanner) -> Result<(u64, u64, u64),
         }
     }
     scan.end_object("fact.observed_interval")?;
-    match (start, end, uncertainty) {
-        (Some(from), Some(to), Some(spread)) => Ok((from, to, spread)),
+    match (start, end) {
+        (Some(from), Some(to)) => Ok((from, to)),
         _ => Err(ValidationError::new(
             "fact.observed_interval",
             "missing field",
@@ -1102,8 +1073,10 @@ pub(crate) fn parse_fact_quality(
 fn parse_exposure_fact(scan: &mut Scanner, out: &mut Event) -> Result<(), ValidationError> {
     scan.begin_object("exposure_fact")?;
     let mut fact = ExposureFact::default();
-    // The first 15 are required.
-    let mut has = [false; 17];
+    // The first 14 are required.
+    let mut has = [false; 21];
+    let (mut entries, mut uses) = (0, 0);
+    let (mut device_index, mut queue_index, mut queue_size) = (0, 0, None);
     if !object_is_empty(scan, "exposure_fact")? {
         loop {
             scan.skip_ws();
@@ -1117,16 +1090,20 @@ fn parse_exposure_fact(scan: &mut Scanner, out: &mut Event) -> Result<(), Valida
                 "kind" => 4,
                 "direction" => 5,
                 "generation" => 6,
-                "offset" => 7,
-                "length_bytes" => 8,
-                "native_result" => 9,
-                "caller_class" => 10,
-                "peer_class" => 11,
-                "observed_interval" => 12,
-                "semantics" => 13,
-                "quality" => 14,
-                "object_token" => 15,
-                "length_bytes_reason" => 16,
+                "length_bytes" => 7,
+                "native_result" => 8,
+                "caller_class" => 9,
+                "peer_class" => 10,
+                "observed_interval" => 11,
+                "semantics" => 12,
+                "quality" => 13,
+                "object_token" => 14,
+                "length_bytes_reason" => 15,
+                "entries" => 16,
+                "device_index" => 17,
+                "queue_index" => 18,
+                "queue_size" => 19,
+                "uses" => 20,
                 _ => return Err(scan.unknown_field("exposure_fact")),
             };
             if has[slot] {
@@ -1141,31 +1118,37 @@ fn parse_exposure_fact(scan: &mut Scanner, out: &mut Event) -> Result<(), Valida
                 4 => fact.kind = parse_id_field(scan, "fact.kind")?,
                 5 => fact.direction = parse_id_field(scan, "fact.direction")?,
                 6 => fact.generation = parse_u64_field(scan, "fact.generation")?,
-                7 => fact.offset = parse_u64_field(scan, "fact.offset")?,
-                8 => {
+                7 => {
                     let m = parse_nullable_u64(scan, "fact.length_bytes")?;
                     fact.length_bytes = m.has.then_some(m.value);
                 }
-                9 => {
+                8 => {
                     let m = parse_nullable_int(scan, "fact.native_result")?;
                     if m.has {
                         fact.native_result = Some(m.value);
                     }
                 }
-                10 => fact.caller_class = parse_id_field(scan, "fact.caller_class")?,
-                11 => fact.peer_class = scan.parse_string("fact.peer_class")?,
-                12 => {
-                    let (from, to, spread) = parse_fact_interval(scan)?;
+                9 => fact.caller_class = parse_id_field(scan, "fact.caller_class")?,
+                10 => fact.peer_class = scan.parse_string("fact.peer_class")?,
+                11 => {
+                    let (from, to) = parse_fact_interval(scan)?;
                     fact.observed_start = from;
                     fact.observed_end = to;
-                    fact.observed_uncertainty = spread;
                 }
-                13 => fact.semantics = scan.parse_string("fact.semantics")?,
-                14 => fact.quality = parse_fact_quality(scan)?,
-                15 => fact.object_token = Some(parse_id_field(scan, "fact.object_token")?),
-                _ => {
+                12 => fact.semantics = scan.parse_string("fact.semantics")?,
+                13 => fact.quality = parse_fact_quality(scan)?,
+                14 => fact.object_token = Some(parse_id_field(scan, "fact.object_token")?),
+                15 => {
                     fact.length_bytes_reason = parse_id_field(scan, "fact.length_bytes_reason")?;
                 }
+                16 => entries = parse_u64_field(scan, "fact.entries")?,
+                17 => device_index = parse_u64_field(scan, "fact.device_index")?,
+                18 => queue_index = parse_u64_field(scan, "fact.queue_index")?,
+                19 => {
+                    let m = parse_nullable_u64(scan, "fact.queue_size")?;
+                    queue_size = m.has.then_some(m.value);
+                }
+                _ => uses = parse_u64_field(scan, "fact.uses")?,
             }
             if !object_next(scan, "exposure_fact")? {
                 break;
@@ -1173,9 +1156,20 @@ fn parse_exposure_fact(scan: &mut Scanner, out: &mut Event) -> Result<(), Valida
         }
     }
     scan.end_object("exposure_fact")?;
-    if has[..15].iter().any(|seen| !seen) {
+    if has[..14].iter().any(|seen| !seen) {
         return Err(ValidationError::new("exposure_fact", "missing field"));
     }
+    fact.numbers = match [has[16], has[17], has[18], has[19], has[20]] {
+        [false, false, false, false, false] => FactNumbers::None,
+        [true, false, false, false, false] => FactNumbers::Entries(entries),
+        [false, true, true, true, false] => FactNumbers::Queue {
+            device_index,
+            queue_index,
+            queue_size,
+        },
+        [false, false, false, false, true] => FactNumbers::Uses(uses),
+        _ => return Err(ValidationError::new("numbers", "wrong for this kind")),
+    };
     fact.validate()
         .map_err(|err| ValidationError::new(err.what, err.message))?;
     out.fact = fact;
@@ -1348,7 +1342,7 @@ mod tests {
     }
 
     /// Small valid data, for tests of the envelope.
-    const UNMAP: &str = r#"{"mapping_id": "m", "wire_generation": null, "wire_identity": null}"#;
+    const UNMAP: &str = r#"{"mapping_id": "m", "generation": null, "identity": null}"#;
 
     fn doc(kind: &str, data: &str) -> String {
         format!(
@@ -1383,8 +1377,8 @@ mod tests {
         assert_eq!(second.map_result.mapping_id, "m-9");
         assert!(second.map_result.has_mapped_bytes);
         assert_eq!(second.map_result.mapped_bytes, 4096);
-        assert!(!second.map_result.has_wire_generation);
-        assert!(!second.map_result.has_wire_identity);
+        assert!(!second.map_result.has_generation);
+        assert!(!second.map_result.has_identity);
         let third = parse(lines[2]).unwrap();
         assert_eq!(third.seq, 2);
         assert_eq!(third.kind, "copy");
@@ -1473,7 +1467,7 @@ mod tests {
         assert_eq!(fact.native_result, Some(0));
         assert_eq!(fact.caller_class, "inventory-scanner");
         assert_eq!(fact.peer_class, "device");
-        assert_eq!(fact.observed_start, 2000000000);
+        assert_eq!(fact.observed_start, Some(2000000000));
         assert_eq!(fact.observed_end, 2000000050);
         assert_eq!(fact.semantics, "inventory");
         assert_eq!(fact.quality[0].status, "complete_for_scope");
@@ -1485,8 +1479,47 @@ mod tests {
     }
 
     #[test]
+    fn a_number_is_only_on_its_kind_of_fact() {
+        let events = include_str!("../../tests/fixtures/ordinary-dma-synthetic/events.ndjson");
+        let find = |kind: &str| events.lines().find(|line| line.contains(kind)).expect(kind);
+        let made = find("\"queue-transition\"");
+        let used = find("\"queue-use-window\"");
+        let mapped = find("\"map-to-device-bounced\"");
+        let entries = |n: &str| {
+            mapped.replacen(
+                "\"native_result\"",
+                &format!("\"entries\":\"{n}\",\"native_result\""),
+                1,
+            )
+        };
+        assert_eq!(
+            parse(&entries("3")).expect("a list").fact.numbers,
+            FactNumbers::Entries(3)
+        );
+        for bad in [
+            entries("0"),
+            entries("3").replace("map-to-device", "alloc-to-device"),
+            made.replace("\"queue_index\":\"0\",", ""),
+            made.replace("queue-transition", "queue-other"),
+            used.replace("\"uses\":\"3\"", "\"uses\":\"0\""),
+            used.replace("\"uses\":\"3\"", "\"entries\":\"3\""),
+        ] {
+            assert_eq!(err_of(&bad).1, "wrong for this kind", "{bad}");
+        }
+        let sized = "\"length_bytes\":\"3\"";
+        let bad = used.replace(
+            "\"length_bytes\":null,\"length_bytes_reason\":\"no-length\"",
+            sized,
+        );
+        assert_eq!(err_of(&bad).1, "a queue has none");
+    }
+
+    #[test]
     fn an_unknown_length_needs_a_reason() {
-        let line = lines_of(MAPPING_030)[1].to_string();
+        let line = lines_of(MAPPING_030)[1].replace(
+            "\"length_bytes\": null, \"length_bytes_reason\": \"withheld\"",
+            "\"length_bytes\":\"4096\"",
+        );
         let at = line.find("\"length_bytes\"").expect("length field");
         let end = at + line[at..].find(',').expect("next field");
         let with = |text: &str| format!("{}{text}{}", &line[..at], &line[end..]);
@@ -1507,6 +1540,8 @@ mod tests {
                 ("length_bytes".to_string(), "reason shape".to_string())
             );
         }
+        let other = with("\"length_bytes\":null,\"length_bytes_reason\":\"no-such-word\"");
+        assert_eq!(err_of(&other).0, "length_bytes_reason");
     }
 
     #[test]
@@ -1516,8 +1551,8 @@ mod tests {
                 "{{\"schema_version\":\"0.7\",\"session_id\":\"s\",\"seq\":\"1\",\"ts_ns\":\"5\",\
                  \"kind\":\"map_result\",\"source\":{{\"hook\":\"h\",\"backend\":\"b\",\
                  \"correlation\":\"direct\"}},\"data\":{{\"operation_id\":\"o\",\
-                 \"success\":true,\"mapping_id\":\"m\",{bytes},\
-                 \"wire_generation\":\"3\",\"wire_identity\":\"known\"}}}}"
+                 \"success\":true,\"mapping_id\":\"gen-3\",{bytes},\
+                 \"generation\":\"3\",\"identity\":\"known\"}}}}"
             )
         };
         let unknown = "\"mapped_bytes\":null,\"mapped_bytes_reason\":\"scatter-list-too-long\"";
@@ -1568,7 +1603,7 @@ mod tests {
             "\"backend\": \"b\", ",
             "\"correlation\": \"direct\"}, \"observer_context\": ",
             "{\"comm\": \"x\", \"relation\": \"execution_context_only\"}, ",
-            "\"data\": {\"mapping_id\": \"m\", \"wire_generation\": null, \"wire_identity\": null}}"
+            "\"data\": {\"mapping_id\": \"m\", \"generation\": null, \"identity\": null}}"
         );
         let err = parse_event(line.as_bytes()).unwrap_err();
         assert_eq!(
@@ -1631,7 +1666,7 @@ mod tests {
     #[test]
     fn key_order_is_free() {
         // Data before kind exercises the deferred span.
-        let line = "{\"data\": {\"mapping_id\": \"m\", \"wire_generation\": null, \"wire_identity\": null}, \"source\": {\"hook\": \"h\", \"backend\": \"b\", \
+        let line = "{\"data\": {\"mapping_id\": \"m\", \"generation\": null, \"identity\": null}, \"source\": {\"hook\": \"h\", \"backend\": \"b\", \
              \"correlation\": \"direct\"}, \
              \"kind\": \"unmap\", \"ts_ns\": \"50\", \"seq\": \"7\", \
              \"session_id\": \"s1\", \"schema_version\": \"0.7\"}";
@@ -1753,16 +1788,16 @@ mod tests {
     #[test]
     fn map_wire_rules_match() {
         let map = |data: &str| doc("map_result", data);
-        // Success with unassigned wire identity needs no mapping token.
+        // Success with unassigned identity needs no mapping token.
         let event = parse(&map(
-            r#"{"operation_id": "op", "success": true, "mapping_id": null, "mapped_bytes": "5", "wire_generation": "3", "wire_identity": "unassigned"}"#,
+            r#"{"operation_id": "op", "success": true, "mapping_id": null, "mapped_bytes": "5", "generation": null, "identity": "unassigned"}"#,
         ))
         .unwrap();
         assert!(!event.map_result.has_mapping_id);
-        assert_eq!(event.map_result.wire_generation, 3);
+        assert!(!event.map_result.has_generation);
         assert_eq!(
             err_of(&map(
-                r#"{"operation_id": "op", "success": true, "mapping_id": null, "mapped_bytes": "5", "wire_generation": null, "wire_identity": null}"#,
+                r#"{"operation_id": "op", "success": true, "mapping_id": null, "mapped_bytes": "5", "generation": null, "identity": null}"#,
             )),
             (
                 "map_result".to_string(),
@@ -1771,7 +1806,7 @@ mod tests {
         );
         assert_eq!(
             err_of(&map(
-                r#"{"operation_id": "op", "success": true, "mapping_id": "m", "mapped_bytes": null, "wire_generation": null, "wire_identity": null}"#,
+                r#"{"operation_id": "op", "success": true, "mapping_id": "m", "mapped_bytes": null, "generation": null, "identity": null}"#,
             )),
             (
                 "map_result".to_string(),
@@ -1780,7 +1815,7 @@ mod tests {
         );
         assert_eq!(
             err_of(&map(
-                r#"{"operation_id": "op", "success": false, "mapping_id": "m", "mapped_bytes": null, "wire_generation": null, "wire_identity": null}"#,
+                r#"{"operation_id": "op", "success": false, "mapping_id": "m", "mapped_bytes": null, "generation": null, "identity": null}"#,
             )),
             (
                 "map_result".to_string(),
@@ -1789,7 +1824,7 @@ mod tests {
         );
         assert_eq!(
             err_of(&map(
-                r#"{"operation_id": "op", "success": false, "mapping_id": null, "mapped_bytes": "5", "wire_generation": null, "wire_identity": null}"#,
+                r#"{"operation_id": "op", "success": false, "mapping_id": null, "mapped_bytes": "5", "generation": null, "identity": null}"#,
             )),
             (
                 "map_result".to_string(),
@@ -1798,37 +1833,43 @@ mod tests {
         );
         assert_eq!(
             err_of(&map(
-                r#"{"operation_id": "op", "success": false, "mapping_id": null, "mapped_bytes": null, "wire_generation": "2", "wire_identity": "known"}"#,
+                r#"{"operation_id": "op", "success": false, "mapping_id": null, "mapped_bytes": null, "generation": null, "identity": "unassigned"}"#,
             )),
             (
                 "map_result".to_string(),
-                "failure carries wire_identity".to_string()
+                "failure carries identity".to_string()
             )
         );
         assert_eq!(
             err_of(&map(
-                r#"{"operation_id": "op", "success": false, "mapping_id": null, "mapped_bytes": null, "wire_generation": "5", "wire_identity": null}"#,
+                r#"{"operation_id": "op", "success": false, "mapping_id": null, "mapped_bytes": null, "generation": "5", "identity": null}"#,
             )),
             (
                 "map_result".to_string(),
-                "wire generation/identity mismatch".to_string()
+                "generation/identity mismatch".to_string()
             )
         );
-        // A zero generation with null identity on failure is accepted.
-        assert!(
-            parse(&map(
-                r#"{"operation_id": "op", "success": false, "mapping_id": null, "mapped_bytes": null, "wire_generation": "0", "wire_identity": null}"#,
-            ))
-            .is_ok()
+        // A mapping without a generation says null, never zero.
+        assert_eq!(
+            err_of(&map(
+                r#"{"operation_id": "op", "success": false, "mapping_id": null, "mapped_bytes": null, "generation": "0", "identity": null}"#,
+            )),
+            ("generation".to_string(), "zero".to_string())
         );
         assert_eq!(
             err_of(&map(
-                r#"{"operation_id": "op", "success": false, "mapping_id": null, "mapped_bytes": null, "wire_generation": null, "wire_identity": "miss"}"#,
+                r#"{"operation_id": "op", "success": true, "mapping_id": "gen-8", "mapped_bytes": "5", "generation": "7", "identity": "known"}"#,
             )),
             (
-                "map_result.wire_identity".to_string(),
-                "bad enum".to_string()
+                "map_result".to_string(),
+                "mapping_id names another generation".to_string()
             )
+        );
+        assert_eq!(
+            err_of(&map(
+                r#"{"operation_id": "op", "success": false, "mapping_id": null, "mapped_bytes": null, "generation": null, "identity": "miss"}"#,
+            )),
+            ("map_result.identity".to_string(), "bad enum".to_string())
         );
     }
 
@@ -1837,77 +1878,70 @@ mod tests {
         let unmap = |data: &str| doc("unmap", data);
         assert!(
             parse(&unmap(
-                r#"{"mapping_id": "m", "wire_generation": null, "wire_identity": null}"#
+                r#"{"mapping_id": "m", "generation": null, "identity": null}"#
             ))
             .is_ok()
         );
+        assert_eq!(
+            err_of(&unmap(
+                r#"{"mapping_id": null, "generation": "0", "identity": "miss"}"#
+            )),
+            ("generation".to_string(), "zero".to_string())
+        );
+        assert_eq!(
+            err_of(&unmap(
+                r#"{"mapping_id": "m", "generation": null, "identity": "miss"}"#
+            )),
+            ("unmap".to_string(), "miss carries mapping_id".to_string())
+        );
         let event = parse(&unmap(
-            r#"{"mapping_id": null, "wire_generation": "4", "wire_identity": "miss"}"#,
+            r#"{"mapping_id": null, "generation": null, "identity": "miss"}"#,
         ))
         .unwrap();
         assert!(!event.unmap.has_mapping_id);
         assert_eq!(
             err_of(&unmap(
-                r#"{"mapping_id": null, "wire_generation": null, "wire_identity": null}"#
+                r#"{"mapping_id": null, "generation": null, "identity": null}"#
             )),
             ("unmap".to_string(), "unmap lacks mapping_id".to_string())
         );
         assert_eq!(
             err_of(&unmap(
-                r#"{"mapping_id": null, "wire_generation": "2", "wire_identity": null}"#
+                r#"{"mapping_id": null, "generation": "2", "identity": null}"#
             )),
             (
                 "unmap".to_string(),
-                "wire generation/identity mismatch".to_string()
+                "generation/identity mismatch".to_string()
             )
         );
         assert_eq!(
             err_of(&unmap(
-                r#"{"mapping_id": null, "wire_generation": "2", "wire_identity": "known"}"#
+                r#"{"mapping_id": null, "generation": "2", "identity": "known"}"#
             )),
             ("unmap".to_string(), "unmap lacks mapping_id".to_string())
         );
         assert_eq!(
             err_of(&unmap(
-                r#"{"mapping_id": null, "wire_generation": null, "wire_identity": "bogus"}"#
+                r#"{"mapping_id": null, "generation": null, "identity": "bogus"}"#
             )),
-            ("unmap.wire_identity".to_string(), "bad enum".to_string())
+            ("unmap.identity".to_string(), "bad enum".to_string())
         );
     }
 
     #[test]
-    fn sync_offset_known_pairing_is_checked() {
+    fn sync_request_has_no_offset() {
         let sync = |data: &str| doc("sync_request", data);
         let event = parse(&sync(
-            r#"{"operation_id": "op", "mapping_id": "m", "offset_known": false, "offset": null, "length": "8"}"#,
+            r#"{"operation_id": "op", "mapping_id": "m", "length": "8"}"#,
         ))
         .unwrap();
-        assert!(!event.sync.has_offset);
-        assert_eq!(event.sync.offset, 0);
-        assert_eq!(
-            err_of(&sync(
-                r#"{"operation_id": "op", "mapping_id": null, "offset_known": true, "offset": null, "length": "8"}"#,
-            )),
-            (
-                "sync_request".to_string(),
-                "offset/known mismatch".to_string()
-            )
-        );
-        assert_eq!(
-            err_of(&sync(
-                r#"{"operation_id": "op", "mapping_id": null, "offset_known": false, "offset": "4", "length": "8"}"#,
-            )),
-            (
-                "sync_request".to_string(),
-                "offset/known mismatch".to_string()
-            )
-        );
-        assert_eq!(
-            err_of(&sync(
-                r#"{"operation_id": "op", "mapping_id": null, "offset_known": true, "offset": "18446744073709551615", "length": "1"}"#,
-            )),
-            ("sync_request".to_string(), "span overflows".to_string())
-        );
+        assert_eq!(event.sync.length, 8);
+        for key in ["offset", "offset_known"] {
+            let more = format!(
+                r#"{{"operation_id": "op", "mapping_id": "m", "{key}": null, "length": "8"}}"#
+            );
+            assert!(parse(&sync(&more)).is_err(), "{key}");
+        }
     }
 
     #[test]
@@ -1927,14 +1961,6 @@ mod tests {
         assert_eq!(
             err_of(&pool),
             ("pool.reason".to_string(), "bad enum".to_string())
-        );
-        let gap = doc(
-            "gap",
-            r#"{"channel": "side", "lost_count": null, "reason": "r", "window_start_ns": "1", "window_end_ns": "2"}"#,
-        );
-        assert_eq!(
-            err_of(&gap),
-            ("gap.channel".to_string(), "bad enum".to_string())
         );
         let base = doc("unmap", UNMAP);
         assert_eq!(
@@ -1989,17 +2015,16 @@ mod tests {
         );
         let gap = doc(
             "gap",
-            r#"{"channel": "detail", "lost_count": "2", "reason": "ring full", "window_start_ns": "1", "window_end_ns": "2"}"#,
+            r#"{"lost_count": "2", "reason": "ring full", "window_start_ns": "1", "window_end_ns": "2"}"#,
         );
         let event = parse(&gap).unwrap();
-        assert_eq!(event.gap.channel, "detail");
         assert!(event.gap.has_lost_count);
         assert_eq!(event.gap.lost_count, 2);
         assert_eq!(event.gap.reason, "ring full");
         assert_eq!(
             err_of(&doc(
                 "gap",
-                r#"{"channel": "detail", "lost_count": null, "reason": "", "window_start_ns": "1", "window_end_ns": "2"}"#,
+                r#"{"lost_count": null, "reason": "", "window_start_ns": "1", "window_end_ns": "2"}"#,
             )),
             ("gap.reason".to_string(), "too short".to_string())
         );

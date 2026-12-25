@@ -4,7 +4,7 @@
 
 use crate::capture::exposure_context_scan::{NATIVE_OBSERVED, SOURCE_ID};
 use crate::model::exposure::{
-    BLOCK_SCANNER, BaselineSample, ChannelQuality, ExposureFact, Quality,
+    BLOCK_SCANNER, BaselineSample, ChannelQuality, ExposureFact, LENGTH_NONE, Quality,
 };
 use crate::platform::block_stack::{BlockStack, Consumer, Protection, Served, ServedBy};
 use std::collections::HashMap;
@@ -88,15 +88,13 @@ impl BlockReading {
             kind,
             direction: "none".to_string(),
             generation: 0,
-            offset: 0,
-            length_bytes: Some(0),
-            length_bytes_reason: String::new(),
+            length_bytes: None,
+            length_bytes_reason: LENGTH_NONE.to_string(),
             native_result: Some(NATIVE_OBSERVED),
             caller_class: BLOCK_SCANNER.to_string(),
             peer_class: "none-observed".to_string(),
-            observed_start: self.ts_ns,
+            observed_start: Some(self.ts_ns),
             observed_end: self.ts_ns,
-            observed_uncertainty: 0,
             semantics: "state".to_string(),
             quality: quality(true),
             ..ExposureFact::default()
@@ -134,8 +132,8 @@ impl BlockReading {
         BaselineSample {
             sample_id: SAMPLE_ID.to_string(),
             source_id: SOURCE_ID.to_string(),
-            start_time: self.ts_ns,
-            end_time: self.ts_ns,
+            start_ns: self.ts_ns,
+            end_ns: self.ts_ns,
             scope: "guest-view".to_string(),
             counts: counts.map(|(k, n)| (k.to_string(), n)).to_vec(),
             units: "count".to_string(),

@@ -5,7 +5,7 @@
  "synthetic": true,
  "product": {
   "name": "memveil",
-  "version": "memveil-0.6.1-dev"
+  "version": "0.6.1-dev"
  },
   "recorded_at": "2026-12-25T04:10:00Z",
   "sources": [
@@ -27,14 +27,13 @@
   },
     "requested_duration_ns": "8000000000",
   "filters": {},
-  "finalized": true,
   "end_reason": "duration",
   "integrity": {
-   "events_bytes": "19448",
+   "events_bytes": "18820",
    "line_count": "51",
    "first_seq": "0",
    "last_seq": "50",
-   "events_sha256": "16b4031e24a84690e13458f5ea32a4e427989d3c9ae10d47f2b5d3e3bb36bb28",
+   "events_sha256": "f2d1649836bc2f109af112d78085b6d13912bcbf94b65dda6511c4dae32eec1c",
    "kinds": {
     "bounce_attempt": "6",
     "map_result": "9",
@@ -47,7 +46,7 @@
     "exposure_fact": "6"
    }
   },
-  "commitment": "880ccdb71c06574d8acb6faa6246a23fbbc62cf2fee162c7682e92f00f527c56"
+  "commitment": "76bfb0a4d8b9b7402b0de8ef84470dd1ed0abefa7fd0fa751ac37c10a5b583b2"
  },
  "device_catalog": {
   "devices": [
@@ -185,11 +184,9 @@
   "sources": [
    {
     "source_id": "dma-paths",
-    "capability": "dma-paths",
     "subject_id": "guest-driver-virtio",
     "platform_cell": "none",
     "address_namespace": "guest_physical",
-    "phase": "observed",
     "status": "partial",
     "reason": "channel-not-recorded",
     "window": {

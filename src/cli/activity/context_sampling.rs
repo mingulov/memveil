@@ -28,10 +28,8 @@ impl Sampling {
         let row = rows.next()?.clone();
         let reason = if rows.next().is_some() {
             Some("ambiguous-source-window")
-        } else if row.capability != "exposure-context"
-            || row.subject_id != "guest-configuration"
+        } else if row.subject_id != "guest-configuration"
             || row.platform_cell != "none"
-            || row.phase != "observed"
             || row.address_namespace != "not_applicable"
             || !matches!(row.status.as_str(), "available" | "partial")
             || row.window_start_ns >= row.window_end_ns
@@ -73,9 +71,8 @@ impl Sampling {
             && f.peer_class == "none-observed"
             && f.direction == "none"
             && f.native_result == Some(0)
-            && f.observed_start == f.observed_end
-            && f.observed_uncertainty == 0
-            && (self.row.window_start_ns..self.row.window_end_ns).contains(&f.observed_start)
+            && f.observed_start == Some(f.observed_end)
+            && (self.row.window_start_ns..self.row.window_end_ns).contains(&f.observed_end)
             && f.quality[DETAIL].status == "complete_for_scope"
             && f.quality[DETAIL].loss == Some(0)
             && match f.semantics.as_str() {
@@ -96,14 +93,14 @@ impl Sampling {
         match self.seen.entry((f.epoch, id)) {
             std::collections::btree_map::Entry::Vacant(slot) if !at_limit => {
                 slot.insert(Tick {
-                    stamp: Some(f.observed_start),
+                    stamp: f.observed_start,
                     records: 1,
                 });
             }
             std::collections::btree_map::Entry::Occupied(mut slot) => {
                 let t = slot.get_mut();
                 t.records += 1;
-                if t.stamp != Some(f.observed_start) {
+                if t.stamp != f.observed_start {
                     t.stamp = None;
                 }
             }
@@ -277,13 +274,11 @@ impl Summary {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::exposure::{ExposureFact, example_quality};
+    use crate::model::exposure::{ExposureFact, LENGTH_NONE, example_quality};
     fn row() -> CoverageSource {
         CoverageSource {
             source_id: SOURCE_ID.into(),
-            capability: "exposure-context".into(),
             subject_id: "guest-configuration".into(),
-            phase: "observed".into(),
             address_namespace: "not_applicable".into(),
             status: "partial".into(),
             window_start_ns: 100,
@@ -306,9 +301,10 @@ mod tests {
                 caller_class: "exposure-context-scanner".into(),
                 peer_class: "none-observed".into(),
                 direction: "none".into(),
-                length_bytes: Some(0),
+                length_bytes: None,
+                length_bytes_reason: LENGTH_NONE.to_string(),
                 native_result: Some(0),
-                observed_start: time,
+                observed_start: Some(time),
                 observed_end: time,
                 quality: example_quality(),
                 ..Default::default()
@@ -392,7 +388,7 @@ mod tests {
             match flag {
                 1 => e.source_correlation = "heuristic".into(),
                 2 => e.fact.native_result = Some(-1),
-                3 => e.fact.observed_uncertainty = 1,
+                3 => e.fact.observed_end += 1,
                 4 => e.fact.kind = "other-unknown".into(),
                 5 => e.source_backend = "other".into(),
                 6 => e.fact.operation_id = "exposure-context-sample-01".into(),

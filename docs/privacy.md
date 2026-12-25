@@ -33,7 +33,7 @@ not a confidential-guest signal.
 
 ## Persisted per capture
 
-- Session id, window bounds, end reason, finalized flag.
+- Session id, window bounds, end reason.
 - The time of day at the start (`recorded_at`, UTC, whole seconds), the version of
   MemVeil, the sources that were asked for and that ran, and the duration that was set.
 - Boot identity (`boot_id`) when the capture is tied to one

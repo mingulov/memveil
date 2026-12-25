@@ -303,7 +303,7 @@ fn classify_zero_swap_rows_persists_positive_empty_inventory_only_on_success() {
     assert_eq!(empty[0].semantics, "inventory");
     assert_eq!(empty[0].native_result, Some(0));
     assert_eq!(empty[0].operation_id, "exposure-context-sample-3");
-    assert_eq!(empty[0].observed_start, 3_000_001_000);
+    assert_eq!(empty[0].observed_start, Some(3_000_001_000));
     let (_, sample) = build_coverage(&scan, &coverage_ctx());
     assert!(sample.counts.contains(&("swap-empty-ticks".into(), 1)));
     assert!(sample.counts.contains(&("missing-swap-ticks".into(), 1)));
@@ -850,16 +850,17 @@ fn scan_clean_ticks_build_exact_facts() {
     assert_eq!(facts[0].direction, "none");
     assert_eq!(facts[0].semantics, "state");
     assert_eq!(facts[0].native_result, Some(0));
-    assert_eq!(facts[0].length_bytes, Some(0));
+    assert_eq!(facts[0].length_bytes, None);
+    assert_eq!(facts[0].length_bytes_reason, "no-length");
     assert_eq!(
         (facts[0].observed_start, facts[0].observed_end),
-        (5000, 5000)
+        (Some(5000), 5000)
     );
     assert_eq!(facts[0].operation_id, "exposure-context-sample-0");
     assert_eq!(facts[4].evidence_id, "swap-1-0");
     assert_eq!(
         (facts[4].observed_start, facts[4].observed_end),
-        (1_000_005_000, 1_000_005_000)
+        (Some(1_000_005_000), 1_000_005_000)
     );
     assert_eq!(facts[4].operation_id, "exposure-context-sample-1");
 }
@@ -960,7 +961,7 @@ fn scan_denied_tick_stays_unknown_without_loss() {
     for fact in facts {
         fact.validate().expect("denied fact validates");
         assert_eq!(fact.native_result, Some(-13));
-        assert_eq!((fact.observed_start, fact.observed_end), (9000, 9000));
+        assert_eq!((fact.observed_start, fact.observed_end), (Some(9000), 9000));
     }
 }
 
@@ -1045,11 +1046,10 @@ fn build_coverage_pins_row_and_sample() {
     coverage.validate().expect("coverage validates");
     sample.validate().expect("sample validates");
     assert_eq!(coverage.source_id, "exposure-context");
-    assert_eq!(coverage.capability, "exposure-context");
+    assert_eq!(coverage.capability(), "exposure-context");
     assert_eq!(coverage.subject_id, "guest-configuration");
     assert_eq!(coverage.platform_cell, "none");
     assert_eq!(coverage.address_namespace, "not_applicable");
-    assert_eq!(coverage.phase, "observed");
     assert_eq!(coverage.status, "partial");
     assert_eq!(coverage.reason, "no-safe-source");
     assert_eq!(
@@ -1120,7 +1120,7 @@ fn build_unavailable_coverage_omits_unknown_counts() {
     coverage.validate().expect("coverage validates");
     sample.validate().expect("sample validates");
     assert_eq!(coverage.source_id, "exposure-context");
-    assert_eq!(coverage.capability, "exposure-context");
+    assert_eq!(coverage.capability(), "exposure-context");
     assert_eq!(coverage.status, "unavailable");
     assert_eq!(coverage.reason, "quarantined");
     assert!(sample.counts.is_empty());
@@ -1187,7 +1187,6 @@ fn base_session() -> Session {
         env_detection: "unverified".to_string(),
         window_start_ns: 10,
         window_end_ns: 20,
-        finalized: true,
         ..Session::default()
     };
     s.cap_attempt_trace.status = "partial".to_string();

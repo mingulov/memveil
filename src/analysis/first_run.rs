@@ -107,7 +107,7 @@ pub(crate) fn sealed(rep: &Report, session: &Session) -> bool {
     matched(rep, session)
         && rep.integrity_status == "verified"
         && rep.commitment_status == "verified"
-        && session.finalized
+        && session.finalized()
 }
 
 pub(super) fn source<'a>(rep: &'a Report, id: &str) -> Result<&'a CoverageSource, &'static str> {
@@ -152,14 +152,13 @@ fn sample<'a>(
     } else {
         ("guest-kernel-memory-management", "guest_physical")
     };
-    if source.phase != "observed"
-        || source.subject_id != subject
+    if source.subject_id != subject
         || source.address_namespace != namespace
         || sample.units != "count"
         || sample.scope != "guest-view"
-        || sample.start_time < source.window_start_ns.max(rep.window_start_ns)
-        || sample.end_time >= source.window_end_ns.min(rep.window_end_ns)
-        || sample.start_time > sample.end_time
+        || sample.start_ns < source.window_start_ns.max(rep.window_start_ns)
+        || sample.end_ns >= source.window_end_ns.min(rep.window_end_ns)
+        || sample.start_ns > sample.end_ns
     {
         return Err("sample-scope-unverified");
     }
@@ -189,7 +188,7 @@ pub(crate) fn cipher_was_read(sample: &BaselineSample) -> bool {
 type Sample<'a> = Result<(&'a CoverageSource, &'a BaselineSample), &'static str>;
 
 fn with_sample(row: &mut AssessmentRow, sample: &BaselineSample) {
-    row.time_ns = Some((sample.start_time, sample.end_time));
+    row.time_ns = Some((sample.start_ns, sample.end_ns));
 }
 
 fn swap_inventory(input: Sample<'_>) -> AssessmentRow {
@@ -253,7 +252,7 @@ fn swap_delta(input: Sample<'_>) -> AssessmentRow {
     ) else {
         return r.unknown("no-comparable-counter-pairs");
     };
-    if n == 0 || n >= reads || b.start_time == b.end_time {
+    if n == 0 || n >= reads || b.start_ns == b.end_ns {
         return r.unknown("no-comparable-counter-pairs");
     }
     r.add("swap-pages-in", page_in);

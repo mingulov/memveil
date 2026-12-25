@@ -75,7 +75,7 @@ fn an_earlier_recording_names_its_program() {
 #[test]
 fn a_later_recording_names_its_program_and_the_field() {
     let edits = [
-        (VERSION, "\"version\": \"memveil-0.7.99\""),
+        (VERSION, "\"version\": \"0.7.99\""),
         ("\"sample_id\":", "\"colour\":"),
     ];
     let why = made_by("memveil-0.7.99", " or a newer one");

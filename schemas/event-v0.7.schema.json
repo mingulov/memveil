@@ -135,8 +135,8 @@
               "success",
               "mapping_id",
               "mapped_bytes",
-              "wire_generation",
-              "wire_identity"
+              "generation",
+              "identity"
             ],
             "additionalProperties": false,
             "properties": {
@@ -172,18 +172,18 @@
                 "$ref": "#/$defs/opaque_id",
                 "description": "Why the length of a successful map is unknown."
               },
-              "wire_generation": {
+              "generation": {
                 "anyOf": [
                   {
-                    "$ref": "#/$defs/u64"
+                    "$ref": "#/$defs/positive"
                   },
                   {
                     "type": "null"
                   }
                 ],
-                "description": "Generation of the mapping; null for records without one."
+                "description": "Generation of the mapping, the number in its mapping ID; null unless identity is known."
               },
-              "wire_identity": {
+              "identity": {
                 "anyOf": [
                   {
                     "enum": [
@@ -195,7 +195,7 @@
                     "type": "null"
                   }
                 ],
-                "description": "Whether the mapping was known; null for records without a generation and failed maps."
+                "description": "Whether the generation of the mapping was seen; null for a failed map and for one that is paired by its operation."
               }
             },
             "allOf": [
@@ -211,7 +211,7 @@
                   ],
                   "not": {
                     "properties": {
-                      "wire_identity": {
+                      "identity": {
                         "const": "unassigned"
                       }
                     }
@@ -236,13 +236,13 @@
                     "success": {
                       "const": true
                     },
-                    "wire_identity": {
+                    "identity": {
                       "const": "unassigned"
                     }
                   },
                   "required": [
                     "success",
-                    "wire_identity"
+                    "identity"
                   ]
                 },
                 "then": {
@@ -273,60 +273,12 @@
                     "mapped_bytes": {
                       "type": "null"
                     },
-                    "wire_identity": {
+                    "identity": {
                       "type": "null"
                     }
                   }
                 },
                 "description": "A failed allocation never acquires a mapping."
-              },
-              {
-                "if": {
-                  "properties": {
-                    "wire_generation": {
-                      "type": "null"
-                    }
-                  }
-                },
-                "then": {
-                  "properties": {
-                    "wire_identity": {
-                      "type": "null"
-                    }
-                  }
-                },
-                "description": "A null generation implies null identity."
-              },
-              {
-                "if": {
-                  "properties": {
-                    "wire_identity": {
-                      "type": "null"
-                    }
-                  }
-                },
-                "then": {
-                  "anyOf": [
-                    {
-                      "properties": {
-                        "wire_generation": {
-                          "type": "null"
-                        }
-                      }
-                    },
-                    {
-                      "properties": {
-                        "success": {
-                          "const": false
-                        },
-                        "wire_generation": {
-                          "const": "0"
-                        }
-                      }
-                    }
-                  ]
-                },
-                "description": "Null identity means a non-wire record or a failed wire map with generation zero."
               },
               {
                 "if": {
@@ -364,6 +316,33 @@
                   }
                 },
                 "description": "A success of unknown length says why; nothing else carries a reason."
+              },
+              {
+                "if": {
+                  "properties": {
+                    "identity": {
+                      "const": "known"
+                    }
+                  }
+                },
+                "then": {
+                  "properties": {
+                    "generation": {
+                      "$ref": "#/$defs/positive"
+                    },
+                    "mapping_id": {
+                      "$ref": "#/$defs/opaque_id"
+                    }
+                  }
+                },
+                "else": {
+                  "properties": {
+                    "generation": {
+                      "type": "null"
+                    }
+                  }
+                },
+                "description": "A known mapping has a generation, nothing else has one."
               }
             ],
             "description": "An internal bounce-allocation result."
@@ -385,8 +364,8 @@
             "type": "object",
             "required": [
               "mapping_id",
-              "wire_generation",
-              "wire_identity"
+              "generation",
+              "identity"
             ],
             "additionalProperties": false,
             "properties": {
@@ -401,18 +380,18 @@
                 ],
                 "description": "Released mapping; null on explicit missed identity."
               },
-              "wire_generation": {
+              "generation": {
                 "anyOf": [
                   {
-                    "$ref": "#/$defs/u64"
+                    "$ref": "#/$defs/positive"
                   },
                   {
                     "type": "null"
                   }
                 ],
-                "description": "Generation of the mapping; null for records without one."
+                "description": "Generation of the mapping, the number in its mapping ID; null unless identity is known."
               },
-              "wire_identity": {
+              "identity": {
                 "anyOf": [
                   {
                     "enum": [
@@ -424,44 +403,10 @@
                     "type": "null"
                   }
                 ],
-                "description": "Whether the mapping was known; null for records without a generation."
+                "description": "Whether the mapping was found; null for a release that carries no generation."
               }
             },
             "allOf": [
-              {
-                "if": {
-                  "properties": {
-                    "wire_generation": {
-                      "type": "null"
-                    }
-                  }
-                },
-                "then": {
-                  "properties": {
-                    "wire_identity": {
-                      "type": "null"
-                    }
-                  }
-                },
-                "description": "A null generation implies null identity."
-              },
-              {
-                "if": {
-                  "properties": {
-                    "wire_identity": {
-                      "type": "null"
-                    }
-                  }
-                },
-                "then": {
-                  "properties": {
-                    "wire_generation": {
-                      "type": "null"
-                    }
-                  }
-                },
-                "description": "Null identity on unmap means a non-wire record."
-              },
               {
                 "if": {
                   "properties": {
@@ -472,12 +417,56 @@
                 },
                 "then": {
                   "properties": {
-                    "wire_identity": {
+                    "identity": {
                       "const": "miss"
                     }
                   }
                 },
                 "description": "A null mapping on unmap requires explicit missed identity."
+              },
+              {
+                "if": {
+                  "properties": {
+                    "identity": {
+                      "const": "known"
+                    }
+                  }
+                },
+                "then": {
+                  "properties": {
+                    "generation": {
+                      "$ref": "#/$defs/positive"
+                    },
+                    "mapping_id": {
+                      "$ref": "#/$defs/opaque_id"
+                    }
+                  }
+                },
+                "else": {
+                  "properties": {
+                    "generation": {
+                      "type": "null"
+                    }
+                  }
+                },
+                "description": "A known mapping has a generation, nothing else has one."
+              },
+              {
+                "if": {
+                  "properties": {
+                    "identity": {
+                      "const": "miss"
+                    }
+                  }
+                },
+                "then": {
+                  "properties": {
+                    "mapping_id": {
+                      "type": "null"
+                    }
+                  }
+                },
+                "description": "A missed release names no mapping."
               }
             ],
             "description": "A covered release boundary. Not erasure or reprivatization."
@@ -558,8 +547,6 @@
             "required": [
               "operation_id",
               "mapping_id",
-              "offset_known",
-              "offset",
               "length"
             ],
             "additionalProperties": false,
@@ -577,61 +564,10 @@
                   }
                 ]
               },
-              "offset_known": {
-                "type": "boolean",
-                "description": "False when the sync offset was not observed; the wire never observes it."
-              },
-              "offset": {
-                "anyOf": [
-                  {
-                    "$ref": "#/$defs/u64"
-                  },
-                  {
-                    "type": "null"
-                  }
-                ],
-                "description": "Sync offset when observed; null exactly when offset_known is false."
-              },
               "length": {
                 "$ref": "#/$defs/u64"
               }
             },
-            "allOf": [
-              {
-                "if": {
-                  "properties": {
-                    "offset_known": {
-                      "const": true
-                    }
-                  }
-                },
-                "then": {
-                  "properties": {
-                    "offset": {
-                      "$ref": "#/$defs/u64"
-                    }
-                  }
-                },
-                "description": "A known offset carries a value."
-              },
-              {
-                "if": {
-                  "properties": {
-                    "offset_known": {
-                      "const": false
-                    }
-                  }
-                },
-                "then": {
-                  "properties": {
-                    "offset": {
-                      "type": "null"
-                    }
-                  }
-                },
-                "description": "An unknown offset carries null, never a placeholder."
-              }
-            ],
             "description": "A synchronization request. Not a substitute for the copy that might follow."
           }
         }
@@ -729,7 +665,6 @@
           "data": {
             "type": "object",
             "required": [
-              "channel",
               "lost_count",
               "reason",
               "window_start_ns",
@@ -737,15 +672,6 @@
             ],
             "additionalProperties": false,
             "properties": {
-              "channel": {
-                "enum": [
-                  "detail",
-                  "aggregate",
-                  "correlation",
-                  "baseline",
-                  "terminal"
-                ]
-              },
               "lost_count": {
                 "anyOf": [
                   {
@@ -769,7 +695,7 @@
                 "$ref": "#/$defs/u64"
               }
             },
-            "description": "A known detail, aggregate, or correlation-quality failure."
+            "description": "Records of this file that are known to be lost, or may be."
           }
         }
       }
@@ -833,7 +759,6 @@
               "kind",
               "direction",
               "generation",
-              "offset",
               "length_bytes",
               "native_result",
               "caller_class",
@@ -879,9 +804,6 @@
               "generation": {
                 "$ref": "#/$defs/u64"
               },
-              "offset": {
-                "$ref": "#/$defs/u64"
-              },
               "length_bytes": {
                 "anyOf": [
                   {
@@ -894,7 +816,14 @@
                 "description": "Null with a reason when it is unknown."
               },
               "length_bytes_reason": {
-                "$ref": "#/$defs/opaque_id"
+                "enum": [
+                  "scatter-list-too-long",
+                  "scatter-list-ended-early",
+                  "scatter-list-unreadable",
+                  "withheld",
+                  "no-length"
+                ],
+                "description": "Why there is no length. withheld: the kernel did not show it; no-length: the thing has none."
               },
               "native_result": {
                 "anyOf": [
@@ -922,26 +851,30 @@
               "observed_interval": {
                 "type": "object",
                 "required": [
-                  "start",
-                  "end",
-                  "uncertainty"
+                  "start_ns",
+                  "end_ns"
                 ],
                 "additionalProperties": false,
+                "description": "When it was seen, on the clock of the window. The time of a reading lies between the two.",
                 "properties": {
-                  "start": {
-                    "$ref": "#/$defs/u64"
+                  "start_ns": {
+                    "anyOf": [
+                      {
+                        "$ref": "#/$defs/positive"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "description": "Null when the entry of a call was not seen; only object-lifetimes records such a call."
                   },
-                  "end": {
-                    "$ref": "#/$defs/u64"
-                  },
-                  "uncertainty": {
-                    "$ref": "#/$defs/u64"
+                  "end_ns": {
+                    "$ref": "#/$defs/positive"
                   }
                 }
               },
               "semantics": {
                 "enum": [
-                  "request",
                   "result",
                   "inventory",
                   "lifecycle",
@@ -950,6 +883,33 @@
               },
               "quality": {
                 "$ref": "#/$defs/exposure_quality"
+              },
+              "entries": {
+                "$ref": "#/$defs/positive",
+                "description": "Entries of the scatter list that a map call made or an unmap call was given; absent when there are none."
+              },
+              "device_index": {
+                "$ref": "#/$defs/u64",
+                "description": "Number of the virtio device of a queue."
+              },
+              "queue_index": {
+                "$ref": "#/$defs/u64",
+                "description": "Number of the queue in its device."
+              },
+              "queue_size": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/u64"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Descriptors of the queue; null when its creation was not seen or the number is too large."
+              },
+              "uses": {
+                "$ref": "#/$defs/positive",
+                "description": "Calls that used the queue in the interval."
               }
             },
             "allOf": [
@@ -970,6 +930,141 @@
                   "properties": {
                     "length_bytes": {
                       "$ref": "#/$defs/u64"
+                    }
+                  }
+                }
+              },
+              {
+                "if": {
+                  "required": [
+                    "kind",
+                    "direction"
+                  ],
+                  "properties": {
+                    "kind": {
+                      "const": "dma-operation"
+                    },
+                    "direction": {
+                      "pattern": "^(un)?map-"
+                    }
+                  }
+                },
+                "else": {
+                  "not": {
+                    "required": [
+                      "entries"
+                    ]
+                  }
+                }
+              },
+              {
+                "if": {
+                  "required": [
+                    "kind"
+                  ],
+                  "properties": {
+                    "kind": {
+                      "const": "queue-transition"
+                    }
+                  }
+                },
+                "then": {
+                  "required": [
+                    "device_index",
+                    "queue_index",
+                    "queue_size"
+                  ]
+                },
+                "else": {
+                  "not": {
+                    "anyOf": [
+                      {
+                        "required": [
+                          "device_index"
+                        ]
+                      },
+                      {
+                        "required": [
+                          "queue_index"
+                        ]
+                      },
+                      {
+                        "required": [
+                          "queue_size"
+                        ]
+                      }
+                    ]
+                  }
+                }
+              },
+              {
+                "if": {
+                  "required": [
+                    "kind"
+                  ],
+                  "properties": {
+                    "kind": {
+                      "const": "queue-use-window"
+                    }
+                  }
+                },
+                "then": {
+                  "required": [
+                    "uses"
+                  ]
+                },
+                "else": {
+                  "not": {
+                    "required": [
+                      "uses"
+                    ]
+                  }
+                }
+              },
+              {
+                "if": {
+                  "required": [
+                    "kind"
+                  ],
+                  "properties": {
+                    "kind": {
+                      "enum": [
+                        "queue-transition",
+                        "queue-use-window"
+                      ]
+                    }
+                  }
+                },
+                "then": {
+                  "required": [
+                    "length_bytes_reason"
+                  ],
+                  "properties": {
+                    "length_bytes_reason": {
+                      "const": "no-length"
+                    }
+                  }
+                }
+              },
+              {
+                "if": {
+                  "required": [
+                    "source_id"
+                  ],
+                  "properties": {
+                    "source_id": {
+                      "const": "object-lifetimes"
+                    }
+                  }
+                },
+                "else": {
+                  "properties": {
+                    "observed_interval": {
+                      "properties": {
+                        "start_ns": {
+                          "$ref": "#/$defs/positive"
+                        }
+                      }
                     }
                   }
                 }
@@ -1057,6 +1152,11 @@
           "$ref": "#/$defs/exposure_quality_channel"
         }
       }
+    },
+    "positive": {
+      "type": "string",
+      "pattern": "^[1-9][0-9]{0,19}$",
+      "description": "Like u64, but never 0."
     }
   }
 }

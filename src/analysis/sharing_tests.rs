@@ -263,7 +263,6 @@ fn pair(sharing: Option<Sharing>) -> (Report, Session) {
     let exposure = SessionExposure {
         sources: vec![CoverageSource {
             source_id: SOURCE.into(),
-            capability: "object-lifetimes".into(),
             platform_cell: "sev-snp".into(),
             status: "available".into(),
             window_start_ns: 5,
@@ -276,7 +275,6 @@ fn pair(sharing: Option<Sharing>) -> (Report, Session) {
     let session = Session {
         session_id: "fixture".into(),
         synthetic: true,
-        finalized: true,
         window_start_ns: 1,
         window_end_ns: 1000,
         env_mode: "sev-snp".into(),
@@ -513,7 +511,9 @@ fn unproved_captures_and_other_guests_withhold_everything() {
         ("capture-or-metadata-unverified", |r, _| {
             r.commitment_status = "mismatch".into()
         }),
-        ("capture-or-metadata-unverified", |_, s| s.finalized = false),
+        ("capture-or-metadata-unverified", |_, s| {
+            s.end_reason = "in_progress".into()
+        }),
         ("capture-or-metadata-unverified", |_, s| {
             s.exposure.sharing.as_mut().unwrap().returned_unseen_pages = 4
         }),
@@ -710,7 +710,7 @@ fn names_are_untrusted_text() {
 fn calls_that_were_not_recorded_name_the_check() {
     let (mut rep, mut session) = pair(Some(sharing(Vec::new())));
     for sources in [&mut rep.exposure.sources, &mut session.exposure.sources] {
-        sources.retain(|s| s.capability != "object-lifetimes");
+        sources.retain(|s| s.capability() != "object-lifetimes");
     }
     for row in rows(&rep, &session) {
         assert_eq!(row.reason, "source-not-recorded");

@@ -32,7 +32,7 @@ WRITTEN = {
     'capture': {
         'window': {**SPAN, 'baseline_start_ns': ANY},
         'filters': {'device': ANY, 'matched': ANY},
-        'finalized': ANY, 'requested_duration_ns': ANY, 'end_reason': ANY,
+        'requested_duration_ns': ANY, 'end_reason': ANY,
         'checkpoint_generation': ANY,
         'integrity': {
             'events_bytes': ANY, 'line_count': ANY, 'first_seq': ANY,
@@ -58,8 +58,8 @@ WRITTEN = {
     'verdict': {'name': ANY, 'loss_ratio_bps': ANY, 'delivered': ANY},
     'exposure': {
         'sources': [{
-            'source_id': ANY, 'capability': ANY, 'subject_id': ANY,
-            'platform_cell': ANY, 'address_namespace': ANY, 'phase': ANY,
+            'source_id': ANY, 'subject_id': ANY,
+            'platform_cell': ANY, 'address_namespace': ANY,
             'status': ANY, 'reason': ANY, 'window': SPAN, 'quality': LOSSES}],
         'objects': [{
             'object_token': ANY, 'generation': ANY, 'object_class': ANY,
@@ -67,7 +67,7 @@ WRITTEN = {
             'state_evidence': ANY,
             'uncertainty': {'loss_unknown': ANY, 'events_missed': ANY}}],
         'baseline_samples': [{
-            'sample_id': ANY, 'source_id': ANY, 'start_time': ANY, 'end_time': ANY,
+            'sample_id': ANY, 'source_id': ANY, 'start_ns': ANY, 'end_ns': ANY,
             'scope': ANY, 'counts': SORTED, 'units': ANY, 'visited': ANY,
             'returned': ANY, 'bounded': ANY, 'quality': LOSSES}],
         'sharing': {
@@ -129,7 +129,7 @@ def workload_order(session):
     if boundary is None:
         return
     window = session['capture']['window']
-    require(session['capture']['finalized'], 'workload of an open recording')
+    require(session['capture']['end_reason'] != 'in_progress', 'workload of an open recording')
     ready, active, asked = (int(boundary[key]) for key in (
         'readiness_ns', 'active_end_ns', 'requested_follow_up_ns'))
     require(0 < ready and int(window['start_ns']) <= ready <= active < int(window['end_ns'])
@@ -160,14 +160,14 @@ def source_quality(session, raw, doc, *, checkpoint=False):
     zero loss by themselves. This checks these measurement invariants without
     claiming to recompute lifecycle/region metrics or every counter status.
     """
-    gaps = {'detail': [], 'aggregate': []}
+    gaps = {'detail': [], 'aggregate': []}  # A gap record is always of the detail.
     snapshots = 0
     for line in raw.splitlines():
         event = json.loads(line)
         if event['kind'] == 'counter_snapshot':
             snapshots += 1
-        elif event['kind'] == 'gap' and event['data']['channel'] in gaps:
-            gaps[event['data']['channel']].append(event['data'])
+        elif event['kind'] == 'gap':
+            gaps['detail'].append(event['data'])
     for name, observed in gaps.items():
         producer = session['quality'][name]
         expected = producer['loss_count']
@@ -185,7 +185,7 @@ def source_quality(session, raw, doc, *, checkpoint=False):
             expected = None
         require(doc['quality'][name]['loss_count'] == expected,
                 name + ': loss count differs from source evidence')
-    if not snapshots and not gaps['aggregate']:
+    if not snapshots:
         status = session['quality']['aggregate']['status']
         if status == 'complete_for_scope' and checkpoint:
             status = 'partial'
@@ -210,7 +210,6 @@ def accepted_report(path, out, code, *, strict=False, allow_partial=False):
         session = recording.parse((path / 'checkpoint.json').read_bytes())
         recording.valid('session', session)
         capture = session['capture']
-        require(capture['finalized'] is False, 'checkpoint finalized')
         require(capture['end_reason'] == 'in_progress', 'checkpoint reason')
         require(int(capture['checkpoint_generation']) > 0, 'checkpoint generation')
         sealed = capture['integrity']

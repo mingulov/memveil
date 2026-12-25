@@ -6,9 +6,9 @@
 
 use memveil::capture::direct_map::{
     ClassCounts, SweepPlan, TRAVERSAL_CLASSES, TRAVERSAL_MAX_SLOTS, TRAVERSAL_NAMESPACE,
-    TRAVERSAL_PHASE, TRAVERSAL_SCOPE, TRAVERSAL_SOURCE_ID, TRAVERSAL_SUBJECT_ID, TRAVERSAL_UNIT,
-    TraversalBackend, TraversalGap, TraversalOutcome, build_traversal_coverage,
-    build_traversal_sample, plan_traversal, reconcile_traversals,
+    TRAVERSAL_SCOPE, TRAVERSAL_SOURCE_ID, TRAVERSAL_SUBJECT_ID, TRAVERSAL_UNIT, TraversalBackend,
+    TraversalGap, TraversalOutcome, build_traversal_coverage, build_traversal_sample,
+    plan_traversal, reconcile_traversals,
 };
 
 fn counts(v4k: u64, v2m: u64, v1g: u64, unmapped: u64, enc: u64) -> ClassCounts {
@@ -41,7 +41,6 @@ fn wire_ids_match_catalog_reservation() {
     // direct-map traversal producer; the implementer does not
     // re-choose them. Distinct from the pool sweep source.
     assert_eq!(TRAVERSAL_SOURCE_ID, "census.direct-map");
-    assert_eq!(TRAVERSAL_PHASE, "observed");
     assert_eq!(TRAVERSAL_SUBJECT_ID, "guest-direct-map");
     assert_eq!(TRAVERSAL_NAMESPACE, "guest_physical");
     assert_eq!(TRAVERSAL_SCOPE, "guest-view");
@@ -142,7 +141,6 @@ fn late_attach_baseline_covers_interval_with_gaps() {
     });
     let coverage = build_traversal_coverage(&partial, "none", "ev-1");
     assert_eq!(coverage.source_id, "census.direct-map");
-    assert_eq!(coverage.phase, "observed");
     assert_eq!(coverage.status, "partial");
     assert_eq!(coverage.reason, "quarantined");
     assert_eq!(coverage.window_start_ns, 1_000);
@@ -287,8 +285,8 @@ fn synthetic_directmap_pair_reconciles_exact() {
             gaps: Vec::new(),
             wall_ms: 0,
             complete: true,
-            start_ns: sample.start_time,
-            end_ns: sample.end_time,
+            start_ns: sample.start_ns,
+            end_ns: sample.end_ns,
             ..TraversalOutcome::default()
         }
     };
@@ -406,11 +404,9 @@ fn report_pair_exposure() -> memveil::model::session::SessionExposure {
     use memveil::model::exposure::{BaselineSample, CoverageSource};
     let mut baseline_cov = CoverageSource::example();
     baseline_cov.source_id = "census.direct-map".to_string();
-    baseline_cov.capability = "census".to_string();
     baseline_cov.subject_id = "guest-direct-map".to_string();
     baseline_cov.platform_cell = "none".to_string();
     baseline_cov.address_namespace = "guest_physical".to_string();
-    baseline_cov.phase = "observed".to_string();
     baseline_cov.status = "available".to_string();
     baseline_cov.reason = "none".to_string();
     baseline_cov.window_start_ns = 1_000;
@@ -421,8 +417,8 @@ fn report_pair_exposure() -> memveil::model::session::SessionExposure {
     let mut baseline_sample = BaselineSample::example();
     baseline_sample.sample_id = "direct-map-baseline".to_string();
     baseline_sample.source_id = "census.direct-map".to_string();
-    baseline_sample.start_time = 1_000;
-    baseline_sample.end_time = 2_000;
+    baseline_sample.start_ns = 1_000;
+    baseline_sample.end_ns = 2_000;
     baseline_sample.scope = "guest-view".to_string();
     baseline_sample.counts = vec![
         ("direct-4k-slots".to_string(), 100),
@@ -436,8 +432,8 @@ fn report_pair_exposure() -> memveil::model::session::SessionExposure {
     baseline_sample.returned = 1_000;
     let mut close_sample = baseline_sample.clone();
     close_sample.sample_id = "direct-map-close".to_string();
-    close_sample.start_time = 3_000;
-    close_sample.end_time = 4_000;
+    close_sample.start_ns = 3_000;
+    close_sample.end_ns = 4_000;
     memveil::model::session::SessionExposure {
         sources: vec![baseline_cov, close_cov],
         objects: Vec::new(),
@@ -739,8 +735,8 @@ fn join_keys_present_on_rows() {
     assert_eq!(coverage.window_end_ns, 2_000);
     let sample = build_traversal_sample(&at, "ev-9");
     assert_eq!(sample.source_id, "census.direct-map");
-    assert_eq!(sample.start_time, 1_000);
-    assert_eq!(sample.end_time, 2_000);
+    assert_eq!(sample.start_ns, 1_000);
+    assert_eq!(sample.end_ns, 2_000);
     let mut classes: Vec<&str> = sample
         .counts
         .iter()

@@ -137,7 +137,7 @@ impl PoolWindows {
         let outcome = match ev.kind.as_str() {
             "pool_sample" => self.sample(ev),
             "copy" => self.copy(ev),
-            "gap" if ev.gap.channel == "detail" => self.gap(ev),
+            "gap" => self.gap(ev),
             _ => Ok(()),
         };
         if let Err(reason) = outcome {
@@ -332,7 +332,6 @@ mod tests {
             ts_ns: 50,
             kind: "gap".into(),
             gap: Gap {
-                channel: "detail".into(),
                 has_lost_count: lost.is_some(),
                 lost_count: lost.unwrap_or_default(),
                 window_start_ns: start,

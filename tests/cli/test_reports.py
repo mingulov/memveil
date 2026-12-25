@@ -63,11 +63,7 @@ reader/counters-single 1 0 0 4
 reader/detail-gap 3 2 5120 4
 reader/empty-events 0 0 0 4
 reader/unavailable-detail 0 0 0 4
-reader/f8-terminal-gap 4 3 9216 4
-reader/f8-aggregate-gap 4 3 9216 4
 reader/f8-detail-producer-loss 3 3 9216 4
-reader/f8-baseline-gap 4 3 9216 4
-reader/f8-correlation-gap 4 3 9216 4
 reader/f9-mismatch 5 3 9216 4
 reader/f9-agree 5 3 9216 4
 reader/f9-inconclusive-scope 5 3 9216 4
@@ -105,7 +101,7 @@ badkind compat-major overflow open-checkpoint valid-no-newline no-such
 f2-unknown-device f2-duplicate-op
 f2-duplicate-mapping f2-early-unmap f2-unknown-copy f2-unknown-sync
 f2-double-unmap f2-dangling-unmap-denied
-f3-sum-overflow f3-span-sync f3-span-transition f3-baseline
+f3-sum-overflow f3-span-transition f3-baseline
 """
 
 

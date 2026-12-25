@@ -23,7 +23,7 @@ pub(crate) fn load(dir: &OsStr) -> Result<Loaded, String> {
     while reader.has_more().map_err(|e| e.message)? {
         pool.add(&reader.next_event().map_err(|e| e.message)?);
     }
-    let whole = reader.session.finalized && !reader.partial && !reader.checkpoint_prefix;
+    let whole = reader.session.finalized() && !reader.partial && !reader.checkpoint_prefix;
     if !whole || !reader.integrity_verified {
         return Err("the recording is not finished".into());
     }

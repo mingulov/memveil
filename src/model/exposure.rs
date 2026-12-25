@@ -38,9 +38,7 @@ pub const TERMINAL: usize = 4;
 pub const CHANNELS: [&str; 5] = ["detail", "aggregate", "identity", "baseline", "terminal"];
 
 /// Frozen fact semantics.
-pub const SEMANTICS: [&str; 5] = ["request", "result", "inventory", "lifecycle", "state"];
-/// Frozen observation phases.
-pub const PHASES: [&str; 2] = ["pre_attach", "observed"];
+pub const SEMANTICS: [&str; 4] = ["result", "inventory", "lifecycle", "state"];
 /// Frozen source statuses.
 pub const SOURCE_STATUSES: [&str; 3] = ["available", "partial", "unavailable"];
 /// Frozen address namespaces.
@@ -361,16 +359,12 @@ pub fn validate_quality(quality: &Quality, field: &str) -> Result<(), ExposureEr
 pub struct CoverageSource {
     /// Catalog source entry this record describes.
     pub source_id: String,
-    /// Owning capability identifier.
-    pub capability: String,
     /// Frozen subject class.
     pub subject_id: String,
     /// Exact admitted platform cell.
     pub platform_cell: String,
     /// Namespace of every address-like field from this source.
     pub address_namespace: String,
-    /// Observation phase.
-    pub phase: String,
     /// Source status.
     pub status: String,
     /// Source reason code, required even when available.
@@ -388,17 +382,20 @@ impl CoverageSource {
     pub fn example() -> Self {
         Self {
             source_id: "census.sharing".to_string(),
-            capability: "census".to_string(),
             subject_id: "guest-direct-map".to_string(),
             platform_cell: "none".to_string(),
             address_namespace: "guest_physical".to_string(),
-            phase: "pre_attach".to_string(),
             status: "unavailable".to_string(),
             reason: "no-safe-source".to_string(),
             window_start_ns: 1_000_000_000,
             window_end_ns: 2_000_000_000,
             quality: unavailable_quality(),
         }
+    }
+
+    /// The capability that the source belongs to.
+    pub fn capability(&self) -> &'static str {
+        source_capability(&self.source_id).unwrap_or("")
     }
 
     /// True when the guest type was unreadable at collection.
@@ -409,16 +406,12 @@ impl CoverageSource {
     /// Check every field against the frozen catalog lists.
     pub fn validate(&self) -> Result<(), ExposureError> {
         check_closed("source_id", &self.source_id, &EXPOSURE_SOURCES)?;
-        check_closed("capability", &self.capability, &PLANNED_CAPABILITIES)?;
-        if source_capability(&self.source_id) != Some(self.capability.as_str()) {
-            return Err(ExposureError::new("capability", "source mismatch"));
-        }
         check_closed("subject_id", &self.subject_id, &SUBJECT_CLASSES)?;
         if !self.is_unverified() {
             if GuestType::parse(&self.platform_cell).is_none() {
                 return Err(ExposureError::new("platform_cell", "bad enum"));
             }
-        } else if !may_be_unverified(&self.capability) {
+        } else if !may_be_unverified(self.capability()) {
             return Err(ExposureError::new(
                 "platform_cell",
                 "capability needs an identified platform",
@@ -429,7 +422,6 @@ impl CoverageSource {
             &self.address_namespace,
             &ADDRESS_NAMESPACES,
         )?;
-        check_closed("phase", &self.phase, &PHASES)?;
         check_closed("status", &self.status, &SOURCE_STATUSES)?;
         check_closed("reason", &self.reason, &SOURCE_REASONS)?;
         if self.window_start_ns > self.window_end_ns {
@@ -437,6 +429,47 @@ impl CoverageSource {
         }
         validate_quality(&self.quality, "quality")
     }
+}
+
+/// The length of a scatter list is unknown: longer than the probe reads.
+pub const LENGTH_TOO_LONG: &str = "scatter-list-too-long";
+/// It ended before the stated number of entries.
+pub const LENGTH_ENDED: &str = "scatter-list-ended-early";
+/// Part of it could not be read.
+pub const LENGTH_UNREAD: &str = "scatter-list-unreadable";
+/// The kernel did not show it.
+pub const LENGTH_WITHHELD: &str = "withheld";
+/// The thing has no length.
+pub const LENGTH_NONE: &str = "no-length";
+/// Why a fact has no length.
+pub const LENGTH_REASONS: [&str; 5] = [
+    LENGTH_TOO_LONG,
+    LENGTH_ENDED,
+    LENGTH_UNREAD,
+    LENGTH_WITHHELD,
+    LENGTH_NONE,
+];
+
+/// The numbers that only one kind of fact has.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum FactNumbers {
+    /// This kind has none, or a DMA call had no scatter list.
+    #[default]
+    None,
+    /// Entries of the scatter list that a map call made or an unmap call
+    /// was given.
+    Entries(u64),
+    /// A queue that was created or retired.
+    Queue {
+        /// Number of the virtio device.
+        device_index: u64,
+        /// Number of the queue in its device.
+        queue_index: u64,
+        /// Descriptors; `None` when its creation was not seen.
+        queue_size: Option<u64>,
+    },
+    /// Calls that used the queue in the window.
+    Uses(u64),
 }
 
 /// One persisted exposure evidence record.
@@ -458,21 +491,22 @@ pub struct ExposureFact {
     pub object_token: Option<String>,
     /// Token generation; reuse starts a new lineage.
     pub generation: u64,
-    /// Byte offset in the source namespace.
-    pub offset: u64,
     /// Requested length, or `None` when unknown; effective length stays
     /// separate.
     pub length_bytes: Option<u64>,
     /// Typed reason, required exactly when the length is null.
     pub length_bytes_reason: String,
+    /// The numbers of its kind.
+    pub numbers: FactNumbers,
     /// Signed native result, or `None` when unobservable.
     pub native_result: Option<i64>,
     /// Deferred caller class; never a raw address.
     pub caller_class: String,
     /// Frozen peer class.
     pub peer_class: String,
-    /// Observed interval start on the monotonic clock of the window.
-    pub observed_start: u64,
+    /// Observed interval start on the monotonic clock of the window;
+    /// `None` when the entry of a lifetime call was not seen.
+    pub observed_start: Option<u64>,
     /// Observed interval end on the same clock.
     ///
     /// Containment checks both recorded endpoints against the
@@ -481,8 +515,6 @@ pub struct ExposureFact {
     /// window; a span may touch the window start but never reach
     /// its end.
     pub observed_end: u64,
-    /// Interval uncertainty in nanoseconds.
-    pub observed_uncertainty: u64,
     /// Record semantics class.
     pub semantics: String,
     /// Per-record quality; loss stays visible.
@@ -502,15 +534,14 @@ impl ExposureFact {
             direction: "egress".to_string(),
             object_token: Some("tok-1".to_string()),
             generation: 1,
-            offset: 0,
             length_bytes: Some(4096),
             length_bytes_reason: String::new(),
+            numbers: FactNumbers::None,
             native_result: Some(0),
             caller_class: "allocator".to_string(),
             peer_class: "none-observed".to_string(),
-            observed_start: 1_000_000_000,
+            observed_start: Some(1_000_000_000),
             observed_end: 1_000_000_100,
-            observed_uncertainty: 50,
             semantics: "inventory".to_string(),
             quality: example_quality(),
         }
@@ -530,15 +561,49 @@ impl ExposureFact {
             return Err(ExposureError::new("length_bytes", "reason shape"));
         }
         if !self.length_bytes_reason.is_empty() {
-            check_id("length_bytes_reason", &self.length_bytes_reason)?;
+            check_closed(
+                "length_bytes_reason",
+                &self.length_bytes_reason,
+                &LENGTH_REASONS,
+            )?;
         }
+        self.check_numbers()?;
         check_id("caller_class", &self.caller_class)?;
         check_closed("peer_class", &self.peer_class, &PEER_CLASSES)?;
-        if self.observed_start > self.observed_end {
-            return Err(ExposureError::new("observed_interval", "start past end"));
+        if self.observed_start == Some(0) || self.observed_end == 0 {
+            return Err(ExposureError::new("observed_interval", "time of zero"));
+        }
+        match self.observed_start {
+            None if self.source_id != "object-lifetimes" => {
+                return Err(ExposureError::new("observed_interval", "no start"));
+            }
+            Some(start) if start > self.observed_end => {
+                return Err(ExposureError::new("observed_interval", "start past end"));
+            }
+            _ => {}
         }
         check_closed("semantics", &self.semantics, &SEMANTICS)?;
         validate_quality(&self.quality, "quality")
+    }
+
+    /// Each number is only on its kind of fact, and a queue has no length.
+    fn check_numbers(&self) -> Result<(), ExposureError> {
+        let listed = self.kind == "dma-operation"
+            && (self.direction.starts_with("map-") || self.direction.starts_with("unmap-"));
+        let queue = matches!(self.kind.as_str(), "queue-transition" | "queue-use-window");
+        let fits = match &self.numbers {
+            FactNumbers::None => !queue,
+            FactNumbers::Entries(entries) => listed && *entries > 0,
+            FactNumbers::Queue { .. } => self.kind == "queue-transition",
+            FactNumbers::Uses(uses) => self.kind == "queue-use-window" && *uses > 0,
+        };
+        if !fits {
+            return Err(ExposureError::new("numbers", "wrong for this kind"));
+        }
+        if queue && self.length_bytes_reason != LENGTH_NONE {
+            return Err(ExposureError::new("length_bytes", "a queue has none"));
+        }
+        Ok(())
     }
 }
 
@@ -616,9 +681,9 @@ pub struct BaselineSample {
     /// Catalog source entry.
     pub source_id: String,
     /// Sample start in the stated clock domain.
-    pub start_time: u64,
+    pub start_ns: u64,
     /// Sample end; samples are interval-valued.
-    pub end_time: u64,
+    pub end_ns: u64,
     /// Deferred scan scope.
     pub scope: String,
     /// Observed counts keyed by deferred counter name.
@@ -636,22 +701,13 @@ pub struct BaselineSample {
 }
 
 impl BaselineSample {
-    /// Whether this count is a peak that cannot be one: a kernel that does
-    /// not track it shows 0, and 0.6.0 recorded that.
-    pub fn is_untracked_peak(&self, name: &str, value: u64) -> bool {
-        let used = self.counts.iter().find(|(key, _)| key == "pool-used-bytes");
-        self.source_id == "census.sharing"
-            && name == "pool-hiwater-bytes"
-            && (value == 0 || used.is_some_and(|(_, used)| value < *used))
-    }
-
     /// A valid census sample with one counter.
     pub fn example() -> Self {
         Self {
             sample_id: "sample-1".to_string(),
             source_id: "census.sharing".to_string(),
-            start_time: 1_000_000_000,
-            end_time: 1_000_500_000,
+            start_ns: 1_000_000_000,
+            end_ns: 1_000_500_000,
             scope: "direct-map".to_string(),
             counts: vec![("shared-pages".to_string(), 12)],
             units: "bytes".to_string(),
@@ -666,7 +722,7 @@ impl BaselineSample {
     pub fn validate(&self) -> Result<(), ExposureError> {
         check_id("sample_id", &self.sample_id)?;
         check_closed("source_id", &self.source_id, &EXPOSURE_SOURCES)?;
-        if self.start_time > self.end_time {
+        if self.start_ns > self.end_ns {
             return Err(ExposureError::new("sample_interval", "start past end"));
         }
         check_id("scope", &self.scope)?;
@@ -794,13 +850,10 @@ mod tests {
             assert_eq!(source_capability(source), Some(capability));
             let mut owned = CoverageSource::example();
             owned.source_id = source.to_string();
-            owned.capability = capability.to_string();
+            assert_eq!(owned.capability(), capability);
             owned.validate().unwrap();
         }
         assert_eq!(source_capability("unknown-source"), None);
-        let mut mixed = CoverageSource::example();
-        mixed.capability = "dma-paths".to_string();
-        assert!(mixed.validate().is_err());
     }
 
     #[test]
@@ -822,15 +875,22 @@ mod tests {
         source.window_end_ns = 1;
         assert!(source.validate().is_err());
         let mut fact = ExposureFact::example("ev-1", "census.sharing", 7);
-        fact.observed_start = 2;
+        // Only a lifetime call can have an entry that was not seen.
+        fact.observed_start = None;
+        assert_eq!(fact.validate().unwrap_err().message, "no start");
+        fact.source_id = "object-lifetimes".to_string();
+        fact.validate().expect("an unseen entry");
+        fact.observed_start = Some(0);
+        assert_eq!(fact.validate().unwrap_err().message, "time of zero");
+        fact.observed_start = Some(2);
         fact.observed_end = 1;
         assert!(fact.validate().is_err());
         let mut sample = BaselineSample::example();
-        sample.start_time = 2;
-        sample.end_time = 1;
+        sample.start_ns = 2;
+        sample.end_ns = 1;
         assert!(sample.validate().is_err());
-        sample.start_time = 1;
-        sample.end_time = 1;
+        sample.start_ns = 1;
+        sample.end_ns = 1;
         sample.returned = 2;
         sample.visited = 1;
         assert!(sample.validate().is_err());

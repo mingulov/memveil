@@ -7,7 +7,7 @@
 - synthetic: yes
 - recorded  2026-12-25 04:10:00 UTC by memveil 0.2.0
 - engine: memveil-0.7.0-dev
-- integrity: verified (verified bytes=2258, events=3); literal capture bytes match SHA-256; no authenticity claim; commitment=verified
+- integrity: verified (verified bytes=2272, events=3); literal capture bytes match SHA-256; no authenticity claim; commitment=verified
 - verdict: complete (loss 0.00%, 1 delivered)
 - window: [1000000000,4000000000)
 - duration: 3.000000000 s (3000000000 ns)
@@ -59,8 +59,8 @@
 
 | evidence | source | kind | semantics | peer | result | window |
 | --- | --- | --- | --- | --- | --- | --- |
-| iomem-0001 | mapping-inventory | mmio-entry | inventory | device | 0 | [2000000000,2000000050) |
-| dax-dev-0001 | mapping-inventory | dax-entry | inventory | device | -22 | [2000000000,2000000050) |
+| iomem-0001 | mapping-inventory | mmio-entry | inventory | device | 0 size=unknown (withheld) | [2000000000,2000000050) |
+| dax-dev-0001 | mapping-inventory | dax-entry | inventory | device | -22 size=unknown (withheld) | [2000000000,2000000050) |
 
 ## Metrics
 

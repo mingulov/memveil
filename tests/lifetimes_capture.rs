@@ -732,7 +732,7 @@ fn unmatched_exit_preserves_quarantine_through_replay() {
         .find(|line| line.contains("lt-7-1-1"))
         .expect("restore fact persists");
     assert!(
-        restore.contains(r#""observed_interval":{"start":"0""#),
+        restore.contains(r#""observed_interval":{"start_ns":null,"#),
         "unknown entry boundary persists: {restore}"
     );
     assert!(
@@ -1777,7 +1777,7 @@ fn mixed_capture_persists_nonidle_legacy_events_through_mixed_replay() {
         .iter()
         .find(|source| source.source_id == "object-lifetimes")
         .expect("life coverage persists");
-    assert_eq!(source.capability, "object-lifetimes");
+    assert_eq!(source.capability(), "object-lifetimes");
     let lifetime = rows
         .iter()
         .find(|event| event.has_fact && event.fact.source_id == "object-lifetimes")

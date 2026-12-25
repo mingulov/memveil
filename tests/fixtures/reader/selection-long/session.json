@@ -24,7 +24,6 @@
     "filters": {
       "device": "longsel-zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz"
     },
-    "finalized": true,
     "end_reason": "duration",
     "integrity": {
       "events_bytes": "592",
@@ -44,7 +43,7 @@
         "exposure_fact": "0"
       }
     },
-    "commitment": "884acbaeed466231d911a3a75c0f2da5783843d84be8e8e51adfc8f6e79c18a7"
+    "commitment": "bea13151ee585488e969a25532c1763cbc9abc0826301ac0f0c8df433ae0493d"
   },
   "device_catalog": {
     "devices": []
@@ -136,6 +135,6 @@
     "drain_completed": true,
     "busy_at_drain": false,
     "counters_valid": false,
-    "open_mappings": "0"
+    "open_mappings": null
   }
 }

@@ -21,7 +21,7 @@
 //! listings past the entry cap mark bounded.
 
 use crate::model::exposure::{
-    BaselineSample, ChannelQuality, CoverageSource, ExposureFact, Quality,
+    BaselineSample, ChannelQuality, CoverageSource, ExposureFact, LENGTH_WITHHELD, Quality,
 };
 use crate::platform::reader::{
     E_ABSENT, E_DENIED, E_TOO_BIG, EvidenceReader, IOMEM_STREAM_CAP, LineSink, list_preflight_dir,
@@ -228,8 +228,7 @@ impl LineSink for IomemList {
 
 /// The persistable fact of entry `ordinal`, counted from 1.
 ///
-/// Records are unpositioned by convention (offset 0); length
-/// carries the region size, 0 with the denied native result
+/// The length is the region size, unknown with the denied native result
 /// where the extent was withheld.
 fn project_fact(entry: &MappingEntry, ordinal: usize, start: u64, end: u64) -> ExposureFact {
     let channel = ChannelQuality {
@@ -244,9 +243,8 @@ fn project_fact(entry: &MappingEntry, ordinal: usize, start: u64, end: u64) -> E
         kind: format!("{}-entry", entry.class),
         direction: "none".to_string(),
         generation: 0,
-        offset: 0,
-        length_bytes: Some(entry.size),
-        length_bytes_reason: String::new(),
+        length_bytes: (!entry.withheld).then_some(entry.size),
+        length_bytes_reason: if entry.withheld { LENGTH_WITHHELD } else { "" }.to_string(),
         native_result: Some(if entry.withheld {
             NATIVE_DENIED
         } else {
@@ -254,9 +252,8 @@ fn project_fact(entry: &MappingEntry, ordinal: usize, start: u64, end: u64) -> E
         }),
         caller_class: "inventory-scanner".to_string(),
         peer_class: "device".to_string(),
-        observed_start: start,
+        observed_start: Some(start),
         observed_end: end,
-        observed_uncertainty: 0,
         semantics: "inventory".to_string(),
         quality: [
             channel.clone(),
@@ -344,11 +341,9 @@ pub fn build_coverage(scan: &MappingScan, ctx: &CoverageCtx) -> (CoverageSource,
     ];
     let coverage = CoverageSource {
         source_id: "mapping-inventory".to_string(),
-        capability: "mapping-inventory".to_string(),
         subject_id: "guest-kernel-memory-management".to_string(),
         platform_cell: ctx.cell.clone(),
         address_namespace: "guest_physical".to_string(),
-        phase: "observed".to_string(),
         status: scan.status.to_string(),
         reason: scan.residual.to_string(),
         window_start_ns: ctx.start_ns,
@@ -385,8 +380,8 @@ pub fn build_coverage(scan: &MappingScan, ctx: &CoverageCtx) -> (CoverageSource,
     let sample = BaselineSample {
         sample_id: "mapping-sweep-count".to_string(),
         source_id: "mapping-inventory".to_string(),
-        start_time: ctx.start_ns,
-        end_time: ctx.end_ns,
+        start_ns: ctx.start_ns,
+        end_ns: ctx.end_ns,
         scope: "guest-view".to_string(),
         counts,
         units: "count".to_string(),
@@ -429,8 +424,7 @@ pub fn project_facts(scan: &MappingScan, start: u64, end: u64) -> Vec<ExposureFa
 /// are omitted from counts (never zeroed), detail and
 /// aggregate grade partial with unmeasured loss, and
 /// the terminal still copies the session terminal.
-/// `visited` names the four count classes the scan
-/// would have filled; `returned` is zero.
+/// Nothing was visited and nothing returned.
 pub fn build_unavailable_coverage(
     residual: &str,
     ctx: &CoverageCtx,
@@ -444,11 +438,9 @@ pub fn build_unavailable_coverage(
     ];
     let coverage = CoverageSource {
         source_id: "mapping-inventory".to_string(),
-        capability: "mapping-inventory".to_string(),
         subject_id: "guest-kernel-memory-management".to_string(),
         platform_cell: ctx.cell.clone(),
         address_namespace: "guest_physical".to_string(),
-        phase: "observed".to_string(),
         status: "unavailable".to_string(),
         reason: residual.to_string(),
         window_start_ns: ctx.start_ns,
@@ -458,14 +450,12 @@ pub fn build_unavailable_coverage(
     let sample = BaselineSample {
         sample_id: "mapping-sweep-count".to_string(),
         source_id: "mapping-inventory".to_string(),
-        start_time: ctx.start_ns,
-        end_time: ctx.end_ns,
+        start_ns: ctx.start_ns,
+        end_ns: ctx.end_ns,
         scope: "guest-view".to_string(),
         counts: Vec::new(),
         units: "count".to_string(),
-        // mmio-entries, dax-entries, pci-devices,
-        // dax-devices: the taxonomy the scan fills.
-        visited: 4,
+        visited: 0,
         returned: 0,
         bounded: false,
         quality,

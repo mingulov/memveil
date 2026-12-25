@@ -3,9 +3,9 @@
 use super::first_run::{count, sealed};
 use super::mappings::PrivatePools;
 use crate::capture::direct_map::{
-    KERNEL_COUNT_CLASS, TRAVERSAL_CLOSE_HANDLE, TRAVERSAL_NAMESPACE, TRAVERSAL_PHASE,
-    TRAVERSAL_SCOPE, TRAVERSAL_SHARED_CLASS, TRAVERSAL_SOURCE_ID, TRAVERSAL_SUBJECT_ID,
-    TRAVERSAL_UNIT, coverage_for,
+    KERNEL_COUNT_CLASS, TRAVERSAL_CLOSE_HANDLE, TRAVERSAL_NAMESPACE, TRAVERSAL_SCOPE,
+    TRAVERSAL_SHARED_CLASS, TRAVERSAL_SOURCE_ID, TRAVERSAL_SUBJECT_ID, TRAVERSAL_UNIT,
+    coverage_for,
 };
 use crate::capture::page_kinds::{
     KIND_CLASSES, KINDS_DIFFER, KINDS_NO_MARKS, KINDS_NOT_RECORDED, KINDS_NOT_TWICE, NO_KINDS,
@@ -417,10 +417,10 @@ pub(crate) fn closing_row(
     };
     let close = samples().find(|s| s.sample_id == TRAVERSAL_CLOSE_HANDLE)?;
     let row = coverage_for(exposure, close)?;
-    let before = |from: u64, to: u64| from < close.start_time && to <= close.start_time;
+    let before = |from: u64, to: u64| from < close.start_ns && to <= close.start_ns;
     let last = samples()
         .filter(|s| !std::ptr::eq(*s, close))
-        .all(|s| before(s.start_time, s.end_time))
+        .all(|s| before(s.start_ns, s.end_ns))
         && exposure
             .sources
             .iter()
@@ -436,16 +436,14 @@ fn closing_sweep(session: &Session) -> Option<Sweep> {
 }
 
 fn finished(session: &Session, row: &CoverageSource, close: &BaselineSample) -> Option<Sweep> {
-    let inside =
-        close.start_time >= session.window_start_ns && close.end_time <= session.window_end_ns;
+    let inside = close.start_ns >= session.window_start_ns && close.end_ns <= session.window_end_ns;
     let complete = row.status == "available"
         && row.reason == "none"
         && whole(&row.quality)
         && whole(&close.quality)
         && !close.bounded
         && close.returned == close.visited;
-    let expected = row.phase == TRAVERSAL_PHASE
-        && row.subject_id == TRAVERSAL_SUBJECT_ID
+    let expected = row.subject_id == TRAVERSAL_SUBJECT_ID
         && row.address_namespace == TRAVERSAL_NAMESPACE
         && close.scope == TRAVERSAL_SCOPE
         && close.units == TRAVERSAL_UNIT;
@@ -474,7 +472,7 @@ fn finished(session: &Session, row: &CoverageSource, close: &BaselineSample) -> 
         dma_pools: count(close, DMA_POOL_CLASS),
         image: count(close, IMAGE_CLASS),
         kinds: KIND_CLASSES.map(|class| count(close, class).unwrap_or(0)),
-        sample: (close.start_time, close.end_time),
+        sample: (close.start_ns, close.end_ns),
     })
 }
 

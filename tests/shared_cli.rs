@@ -598,7 +598,7 @@ fn interrupt_finishes_and_prints() {
             "{text}"
         );
         let session = std::fs::read_to_string(at.join("cap/session.json")).unwrap();
-        assert!(session.contains("\"finalized\":true"), "{session}");
+        assert!(session.contains("\"end_reason\":\"signal\""), "{session}");
     }
 }
 

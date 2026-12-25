@@ -317,11 +317,10 @@ fn optional_sources_json(out: &mut String, session: &Session) {
             write!(
                 out,
                 concat!(
-                    ",\"platform_cell\":{},\"phase\":{},\"reason\":{},\"declared_window_ns\":{},",
+                    ",\"platform_cell\":{},\"reason\":{},\"declared_window_ns\":{},",
                     "\"detail\":{},\"terminal\":{}"
                 ),
                 q(&s.platform_cell),
-                q(&s.phase),
                 q(&s.reason),
                 bounds(Some((s.window_start_ns, s.window_end_ns))),
                 q(&s.quality[DETAIL].status),
@@ -339,7 +338,7 @@ pub(crate) fn render(
     rows: &[AssessmentRow],
     json: bool,
 ) -> String {
-    let provenance = if rep.integrity_status != "verified" || !session.finalized {
+    let provenance = if rep.integrity_status != "verified" || !session.finalized() {
         "unverified"
     } else if rep.commitment_status == "verified" {
         "committed-declaration"

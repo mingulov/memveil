@@ -24,7 +24,7 @@ use memveil::capture::dma_ledger::{
     link_attempts_bounded, resolve_dma_operations, resolve_dma_queues,
 };
 use memveil::model::event::Event;
-use memveil::model::exposure::ExposureFact;
+use memveil::model::exposure::{ExposureFact, FactNumbers};
 
 fn link_attempts(completions: &[OpCompletion], attempts: &[BounceAttempt]) -> Vec<Option<usize>> {
     link_attempts_bounded(completions, attempts, DMA_JOIN_MAX_PAIRS).links
@@ -281,10 +281,11 @@ fn dma_direct_op_pairs_without_attempt() {
     ev.map_result.mapping_id = "gen-1".to_string();
     ev.map_result.has_mapped_bytes = true;
     ev.map_result.mapped_bytes = 4096;
-    ev.map_result.has_wire_generation = true;
-    ev.map_result.wire_generation = 1;
-    ev.map_result.has_wire_identity = true;
-    ev.map_result.wire_identity = "known".to_string();
+    ev.map_result.wire = true;
+    ev.map_result.has_generation = true;
+    ev.map_result.generation = 1;
+    ev.map_result.has_identity = true;
+    ev.map_result.identity = "known".to_string();
     let out = registry.normalize(ev, "ring").expect("direct normalizes");
     assert!(paired(&out));
     assert_eq!(registry.active_count(), 1);
@@ -405,7 +406,7 @@ fn dma_silent_device_never_private() {
     let fact = &out.facts[0];
     assert_eq!(fact.kind, DM_FACT_QUEUE_USE_WINDOW);
     assert_eq!(fact.direction, "uses-unknown");
-    assert_eq!(fact.length_bytes, Some(4));
+    assert_eq!(fact.numbers, FactNumbers::Uses(4));
     assert_eq!(fact.peer_class, "device");
     assert_eq!(fact.native_result, None);
     fact.validate().expect("use-window fact validates");
@@ -440,9 +441,48 @@ fn dma_queue_create_use_retire_lifecycle() {
     );
     assert_eq!(out.facts[0].direction, "create");
     assert_eq!(out.facts[1].direction, "retire");
+    for fact in &out.facts[..2] {
+        let queue = FactNumbers::Queue {
+            device_index: 0,
+            queue_index: 1,
+            queue_size: Some(256),
+        };
+        assert_eq!(fact.numbers, queue);
+    }
     for fact in &out.facts {
         fact.validate().expect("queue fact validates");
     }
+}
+
+#[test]
+fn a_queue_size_that_was_not_seen_is_null() {
+    let retired = queue(5, 1, DM_QUEUE_RETIRE, 0, 300, 300, 0);
+    let too_large = QueueObservation {
+        num: u16::MAX,
+        num_saturated: true,
+        ..queue(6, 1, DM_QUEUE_CREATE, 0, 310, 320, 1)
+    };
+    let out = resolve_dma_queues(&queue_input(vec![retired, too_large]));
+    assert_eq!(out.facts.len(), 2);
+    for fact in &out.facts {
+        fact.validate().expect("queue fact validates");
+        let FactNumbers::Queue { queue_size, .. } = fact.numbers else {
+            panic!("{fact:?}");
+        };
+        assert_eq!(queue_size, None);
+    }
+}
+
+#[test]
+fn only_a_call_with_a_scatter_list_has_entries() {
+    let page = op(9, DM_OP_MAP, 4096, 100, 150, 0, 0);
+    let list = OpCompletion {
+        nents: 3,
+        ..op(9, DM_OP_UNMAP, 4096, 200, 200, 0, 1)
+    };
+    let out = resolve_dma_operations(&op_input(vec![page, list], Vec::new()));
+    let numbers: Vec<_> = out.facts.iter().map(|fact| fact.numbers.clone()).collect();
+    assert_eq!(numbers, [FactNumbers::None, FactNumbers::Entries(3)]);
 }
 
 #[test]
@@ -522,9 +562,9 @@ fn dma_unlinked_use_never_mints() {
         .facts
         .iter()
         .filter(of_first)
-        .map(|f| f.length_bytes)
+        .map(|f| f.numbers.clone())
         .collect();
-    assert_eq!(uses, [Some(1)]);
+    assert_eq!(uses, [FactNumbers::Uses(1)]);
     // A queue made again without a hook on its creation: the
     // probe gives the use the next generation.
     let input = queue_input(vec![

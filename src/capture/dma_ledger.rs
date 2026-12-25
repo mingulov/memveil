@@ -36,7 +36,8 @@
 
 use crate::capture::correlation::{CorrelationError, CorrelationRegistry};
 use crate::model::exposure::{
-    ChannelQuality, ExposureFact, ExposureObject, Quality, Uncertainty, example_quality,
+    ChannelQuality, ExposureFact, ExposureObject, FactNumbers, LENGTH_ENDED, LENGTH_NONE,
+    LENGTH_TOO_LONG, LENGTH_UNREAD, Quality, Uncertainty, example_quality,
 };
 use std::collections::BTreeMap;
 
@@ -136,11 +137,11 @@ pub fn admit_dma_hooks(registry: &mut CorrelationRegistry) -> Result<(), Correla
 /// Bytes of one operation, or why they are unknown.
 pub type OpSize = Result<u64, &'static str>;
 /// The scatter list was longer than the probe reads.
-pub const DM_SIZE_TOO_LONG: &str = "scatter-list-too-long";
+pub const DM_SIZE_TOO_LONG: &str = LENGTH_TOO_LONG;
 /// The scatter list ended before the stated number of entries.
-pub const DM_SIZE_ENDED: &str = "scatter-list-ended-early";
+pub const DM_SIZE_ENDED: &str = LENGTH_ENDED;
 /// Part of the scatter list could not be read.
-pub const DM_SIZE_UNREAD: &str = "scatter-list-unreadable";
+pub const DM_SIZE_UNREAD: &str = LENGTH_UNREAD;
 
 /// One normalized outer op completion.
 #[derive(Debug, Clone)]
@@ -657,19 +658,17 @@ pub fn resolve_dma_operations(input: &OpInput) -> ResolvedOperations {
             direction: format!("{op}-{dir}-{path}"),
             object_token: None,
             generation: 0,
-            offset: if completion.kind == DM_OP_MAP || completion.kind == DM_OP_UNMAP {
-                u64::from(completion.nents)
-            } else {
-                0
+            numbers: match completion.nents {
+                0 => FactNumbers::None,
+                entries => FactNumbers::Entries(u64::from(entries)),
             },
             length_bytes: completion.size_bytes.ok(),
             length_bytes_reason: completion.size_bytes.err().unwrap_or_default().to_string(),
             native_result: Some(i64::from(completion.result)),
             caller_class: DM_CALLER_UNOBSERVED.to_string(),
             peer_class: if shared { "device" } else { "none-observed" }.to_string(),
-            observed_start: completion.entry_ns,
+            observed_start: Some(completion.entry_ns),
             observed_end: completion.exit_ns,
-            observed_uncertainty: completion.exit_ns.saturating_sub(completion.entry_ns),
             semantics: "result".to_string(),
             quality: fact_quality(loss, input.close_ok),
         });
@@ -694,7 +693,8 @@ pub fn resolve_dma_operations(input: &OpInput) -> ResolvedOperations {
 struct LineAccum {
     vdev_index: u32,
     queue_index: u16,
-    num: u16,
+    /// `None` when no creation was seen, or it named too many to count.
+    num: Option<u16>,
     num_saturated: bool,
     created: bool,
     create_failed: bool,
@@ -758,7 +758,7 @@ pub fn resolve_dma_queues(input: &QueueInput) -> ResolvedQueues {
         let line = lines.entry(key).or_insert_with(|| LineAccum {
             vdev_index: obs.vdev_index,
             queue_index: obs.queue_index,
-            num: 0,
+            num: None,
             num_saturated: false,
             created: false,
             create_failed: false,
@@ -772,7 +772,7 @@ pub fn resolve_dma_queues(input: &QueueInput) -> ResolvedQueues {
         match obs.kind {
             DM_QUEUE_CREATE => {
                 line.created = true;
-                line.num = obs.num;
+                line.num = (!obs.num_saturated).then_some(obs.num);
                 line.num_saturated = obs.num_saturated;
                 if obs.result != 0 {
                     line.create_failed = true;
@@ -832,9 +832,7 @@ pub fn resolve_dma_queues(input: &QueueInput) -> ResolvedQueues {
             evidence.push(evidence_id.clone());
             let mut quality = fact_quality(input.transport_loss, input.close_ok);
             if line.num_saturated {
-                // Saturation degrades identity precision:
-                // the persisted num is the saturated
-                // spelling, never the true count.
+                // The size is unknown, so the identity is less precise.
                 quality[2] = ChannelQuality {
                     status: "partial".to_string(),
                     loss: None,
@@ -849,15 +847,18 @@ pub fn resolve_dma_queues(input: &QueueInput) -> ResolvedQueues {
                 direction: direction.to_string(),
                 object_token: Some(object_token.clone()),
                 generation: *generation,
-                offset: (u64::from(line.vdev_index) << 32) | u64::from(line.queue_index),
-                length_bytes: Some(u64::from(line.num)),
-                length_bytes_reason: String::new(),
+                numbers: FactNumbers::Queue {
+                    device_index: u64::from(line.vdev_index),
+                    queue_index: u64::from(line.queue_index),
+                    queue_size: line.num.map(u64::from),
+                },
+                length_bytes: None,
+                length_bytes_reason: LENGTH_NONE.to_string(),
                 native_result: Some(i64::from(obs.result)),
                 caller_class: DM_CALLER_UNOBSERVED.to_string(),
                 peer_class: "none-observed".to_string(),
-                observed_start: obs.entry_ns,
+                observed_start: Some(obs.entry_ns),
                 observed_end: obs.exit_ns,
-                observed_uncertainty: obs.exit_ns.saturating_sub(obs.entry_ns),
                 semantics: "lifecycle".to_string(),
                 quality,
             });
@@ -874,15 +875,14 @@ pub fn resolve_dma_queues(input: &QueueInput) -> ResolvedQueues {
                 direction: "uses-unknown".to_string(),
                 object_token: Some(object_token.clone()),
                 generation: *generation,
-                offset: 0,
-                length_bytes: Some(uses),
-                length_bytes_reason: String::new(),
+                numbers: FactNumbers::Uses(uses),
+                length_bytes: None,
+                length_bytes_reason: LENGTH_NONE.to_string(),
                 native_result: None,
                 caller_class: DM_CALLER_UNOBSERVED.to_string(),
                 peer_class: "device".to_string(),
-                observed_start: line.use_start_ns,
+                observed_start: Some(line.use_start_ns),
                 observed_end: line.use_end_ns,
-                observed_uncertainty: line.use_end_ns.saturating_sub(line.use_start_ns),
                 semantics: "state".to_string(),
                 quality: fact_quality(input.transport_loss, input.close_ok),
             });

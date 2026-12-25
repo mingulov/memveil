@@ -12,6 +12,7 @@ use crate::capture::lifetimes::{FixtureLifetimes, LIFETIMES_NATIVE_COUNTERS};
 use crate::capture::live::LiveWriter;
 use crate::capture::reader::{default_limits, read_capture};
 use crate::model::event::Event;
+use crate::model::exposure::FactNumbers;
 use crate::model::session::{EvidenceItem, Session};
 use crate::platform::test_support::TestDir;
 use memveil_ebpf_common::{
@@ -157,7 +158,7 @@ fn sealed(path: &Path) -> (Session, Vec<Event>) {
         default_limits(),
     )
     .expect("read sealed fixture");
-    assert!(capture.session.synthetic && capture.session.finalized);
+    assert!(capture.session.synthetic && capture.session.finalized());
     assert!(
         capture
             .session
@@ -251,7 +252,7 @@ fn native_virtio_retained_extrema_do_not_encode_interior_hook_times() {
         let open = source.window_start_ns;
         assert_eq!(
             (
-                window.fact.observed_start - open,
+                window.fact.observed_start.unwrap() - open,
                 window.fact.observed_end - open
             ),
             expected
@@ -308,7 +309,7 @@ fn native_virtio_positive_partial_source_channels() {
             .filter(|ev| ev.has_fact && ev.fact.kind == DM_FACT_QUEUE_USE_WINDOW)
             .collect();
         assert_eq!(saved.len(), 1);
-        assert_eq!(saved[0].fact.length_bytes, Some(2));
+        assert_eq!(saved[0].fact.numbers, FactNumbers::Uses(2));
     }
 }
 
@@ -442,7 +443,7 @@ fn the_dma_fixture_is_what_the_recorder_writes() {
         .iter()
         .find(|e| e.kind == "exposure_fact" && e.fact.kind == "queue-use-window")
         .expect("one active generation");
-    assert_eq!(uses.fact.length_bytes, Some(3));
+    assert_eq!(uses.fact.numbers, FactNumbers::Uses(3));
     let expected = [
         ("map-to-device-bounced", 1),
         ("map-from-device-direct", 1),

@@ -65,7 +65,8 @@ An open DMA mapping does not delay the end. `stop.open_mappings` in
 `session.json` is the number of successful map records minus the unmap records,
 not below zero. It counts bounce allocations when their channel ran, else DMA
 calls, never both. It is a balance of records, not an inventory: an unmap
-without its map can hide a mapping that is still open. The report's own
+without its map can hide a mapping that is still open. It is `null` when neither
+source ran, or when it is not known that no detail record was lost. The report's own
 `open_mappings` row has no value when records may be missing, which is normal
 for a live recording.
 

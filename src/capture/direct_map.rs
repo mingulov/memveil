@@ -46,14 +46,10 @@ use memveil_ebpf_common::DmRun;
 
 /// Catalog source this producer observes (a reserved wire id).
 pub const TRAVERSAL_SOURCE_ID: &str = "census.direct-map";
-/// Owning capability of the traversal.
-pub const TRAVERSAL_CAPABILITY: &str = "census";
 /// Subject class of the traversal.
 pub const TRAVERSAL_SUBJECT_ID: &str = "guest-direct-map";
 /// Address namespace of traversal observations.
 pub const TRAVERSAL_NAMESPACE: &str = "guest_physical";
-/// Capture phase of the traversal (a reserved phase id).
-pub const TRAVERSAL_PHASE: &str = "observed";
 /// Deferred scan scope of traversal samples.
 pub const TRAVERSAL_SCOPE: &str = "guest-view";
 /// Traversal count unit (the admitted census count unit).
@@ -449,11 +445,9 @@ pub fn build_traversal_coverage(
     };
     CoverageSource {
         source_id: TRAVERSAL_SOURCE_ID.to_string(),
-        capability: TRAVERSAL_CAPABILITY.to_string(),
         subject_id: TRAVERSAL_SUBJECT_ID.to_string(),
         platform_cell: platform_cell.to_string(),
         address_namespace: TRAVERSAL_NAMESPACE.to_string(),
-        phase: TRAVERSAL_PHASE.to_string(),
         status: status.to_string(),
         reason: reason.to_string(),
         window_start_ns: outcome.start_ns,
@@ -516,8 +510,8 @@ pub fn build_traversal_sample(outcome: &TraversalOutcome, sample_id: &str) -> Ba
     BaselineSample {
         sample_id: sample_id.to_string(),
         source_id: TRAVERSAL_SOURCE_ID.to_string(),
-        start_time: outcome.start_ns,
-        end_time: outcome.end_ns,
+        start_ns: outcome.start_ns,
+        end_ns: outcome.end_ns,
         scope: TRAVERSAL_SCOPE.to_string(),
         counts,
         units: TRAVERSAL_UNIT.to_string(),
@@ -636,8 +630,8 @@ pub(crate) fn coverage_for<'a>(
 ) -> Option<&'a CoverageSource> {
     exposure.sources.iter().find(|coverage| {
         coverage.source_id == TRAVERSAL_SOURCE_ID
-            && coverage.window_start_ns == sample.start_time
-            && coverage.window_end_ns == sample.end_time
+            && coverage.window_start_ns == sample.start_ns
+            && coverage.window_end_ns == sample.end_ns
     })
 }
 
@@ -686,8 +680,8 @@ fn outcome_from_sample(
         gaps,
         wall_ms: 0,
         complete,
-        start_ns: sample.start_time,
-        end_ns: sample.end_time,
+        start_ns: sample.start_ns,
+        end_ns: sample.end_ns,
         places: SharedPlaces::default(),
         mark_shared: shared.is_some(),
         kernel_count: class_of(KERNEL_COUNT_CLASS),

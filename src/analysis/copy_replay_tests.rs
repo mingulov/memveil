@@ -24,7 +24,6 @@ fn capture() -> Session {
         session_id: "controlled-copy".into(),
         window_start_ns: 1,
         window_end_ns: 101,
-        finalized: true,
         cap_copy_actual: Capability {
             status: "partial".into(),
             hooks: vec![COPY_HOOK.into(), HOOK_BOUNCE_EXIT.into()],
@@ -132,13 +131,12 @@ fn every_row_of_the_capture_window_is_counted() {
 
 #[test]
 fn explicit_detail_gap_unqualifies_without_dropping_facts() {
-    let mut g = Event {
+    let g = Event {
         kind: "gap".into(),
         session_id: "controlled-copy".into(),
         ts_ns: 19,
         ..Event::default()
     };
-    g.gap.channel = "detail".into();
     let out = replay(&capture(), OK, &[copy(12, "original_to_bounce", 1024), g]);
     assert_eq!(out.capture.retained.unwrap().original_to_bounce_bytes, 1024);
     assert_eq!(out.capture.refusal, Some(CopyRefusal::CoverageIncomplete));

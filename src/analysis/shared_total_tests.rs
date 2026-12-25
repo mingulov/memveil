@@ -19,11 +19,9 @@ type Edit = fn(&mut SessionExposure);
 fn sweep(id: &str, from: u64, to: u64) -> (CoverageSource, BaselineSample) {
     let mut row = CoverageSource {
         source_id: "census.direct-map".into(),
-        capability: "census".into(),
         subject_id: "guest-direct-map".into(),
         platform_cell: "sev-snp".into(),
         address_namespace: "guest_physical".into(),
-        phase: "observed".into(),
         status: "available".into(),
         reason: "none".into(),
         window_start_ns: from,
@@ -37,8 +35,8 @@ fn sweep(id: &str, from: u64, to: u64) -> (CoverageSource, BaselineSample) {
     let sample = BaselineSample {
         sample_id: id.into(),
         source_id: "census.direct-map".into(),
-        start_time: from,
-        end_time: to,
+        start_ns: from,
+        end_ns: to,
         scope: "guest-view".into(),
         counts: [
             ("direct-1g-leaves", 0),
@@ -69,7 +67,6 @@ fn guest() -> Pair {
     let session = Session {
         session_id: "fixture".into(),
         synthetic: true,
-        finalized: true,
         window_start_ns: 1,
         window_end_ns: 100,
         env_mode: "sev-snp".into(),
@@ -296,11 +293,11 @@ fn partial_close_sweep_withholds() {
         ("other scope", |e| e.samples[1].scope = "direct-map".into()),
         ("other units", |e| e.samples[1].units = "bytes".into()),
         ("closing sweep is not the last", |e| {
-            e.samples[0].start_time = 95;
-            e.samples[0].end_time = 99;
+            e.samples[0].start_ns = 95;
+            e.samples[0].end_ns = 99;
         }),
         ("outside the recording", |e| {
-            e.samples[1].end_time = 101;
+            e.samples[1].end_ns = 101;
             e.sources[1].window_end_ns = 101;
         }),
     ];
@@ -324,7 +321,7 @@ fn unsealed_capture_withholds() {
     let edits: [fn(&mut Report, &mut Session); 5] = [
         |r, _| r.integrity_status = "unverified".into(),
         |r, _| r.commitment_status = String::new(),
-        |_, s| s.finalized = false,
+        |_, s| s.end_reason = "in_progress".into(),
         |r, _| r.session_id = "other".into(),
         |r, _| set(&mut r.exposure.samples[1], "direct-enc-marked-slots", 1),
     ];

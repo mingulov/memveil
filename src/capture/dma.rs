@@ -60,8 +60,6 @@ pub const DMA_SUBJECT_ID: &str = "guest-driver-virtio";
 pub const DMA_PAGE_SUBJECT_ID: &str = "guest-driver-dma";
 /// Coverage address namespace.
 pub const DMA_NAMESPACE: &str = "guest_physical";
-/// Coverage phase.
-pub const DMA_PHASE: &str = "observed";
 
 /// Admission refusal: a needed hook or layout is not there.
 pub const DMA_NOT_AVAILABLE: &str = "dma-paths-not-available";
@@ -1300,11 +1298,9 @@ pub fn build_dma_coverage(
     let settled_loss = if close.ok() { Some(0) } else { None };
     CoverageSource {
         source_id: DMA_SOURCE_ID.to_string(),
-        capability: DMA_CAPABILITY.to_string(),
         subject_id: capture.subject_id().to_string(),
         platform_cell: platform_cell.to_string(),
         address_namespace: DMA_NAMESPACE.to_string(),
-        phase: DMA_PHASE.to_string(),
         status: status.to_string(),
         reason: reason.to_string(),
         window_start_ns,
@@ -1349,11 +1345,9 @@ pub fn build_unavailable_dma_coverage(
 ) -> CoverageSource {
     CoverageSource {
         source_id: DMA_SOURCE_ID.to_string(),
-        capability: DMA_CAPABILITY.to_string(),
         subject_id: capture.subject_id().to_string(),
         platform_cell: platform_cell.to_string(),
         address_namespace: DMA_NAMESPACE.to_string(),
-        phase: DMA_PHASE.to_string(),
         status: "unavailable".to_string(),
         reason: "quarantined".to_string(),
         window_start_ns,
@@ -2108,7 +2102,7 @@ mod tests {
         assert_eq!(clean.status, "available");
         assert_eq!(clean.reason, "none");
         assert_eq!(clean.source_id, "dma-paths");
-        assert_eq!(clean.capability, "dma-paths");
+        assert_eq!(clean.capability(), "dma-paths");
         assert_eq!(clean.subject_id, "guest-driver-virtio");
         let lossy_capture = DmaCapture {
             transport_loss: true,

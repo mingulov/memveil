@@ -123,7 +123,7 @@ fn exposure_markdown(rep: &Report) -> String {
         out.push_str("| ");
         out.push_str(&source.source_id);
         out.push_str(" | ");
-        out.push_str(&source.capability);
+        out.push_str(source.capability());
         out.push_str(" | ");
         out.push_str(&source.status);
         out.push_str(" | ");
@@ -172,10 +172,6 @@ fn exposure_markdown(rep: &Report) -> String {
                 }
                 out.push_str(&escape_text(name));
                 out.push('=');
-                if sample.is_untracked_peak(name, *value) {
-                    out.push_str("untracked");
-                    continue;
-                }
                 out.push_str(&format_u64(*value));
             }
         }

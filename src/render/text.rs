@@ -12,7 +12,9 @@ use super::filter::resolve_device_filter;
 use crate::analysis::gaps::dma_maps_unseen;
 use crate::capture::lifetime_resolver::{LT_FACT_KIND, LT_FACT_RESTORE, LT_FACT_SHARE};
 use crate::model::common::recorded_line;
-use crate::model::exposure::{CAP_ATTEMPT_TRACE, DETAIL, ExposureFact, Quality};
+use crate::model::exposure::{
+    CAP_ATTEMPT_TRACE, DETAIL, ExposureFact, FactNumbers, LENGTH_NONE, Quality,
+};
 use crate::model::metric::Metric;
 use crate::model::report::{Report, Verdict};
 use crate::model::session::{Channel, NOT_COUNTED, gap_lines, not_counted};
@@ -110,24 +112,24 @@ fn mapping_read_offsets(rep: &Report) -> Option<(u64, u64)> {
                 "mmio-entries" | "dax-entries" | "pci-devices" | "dax-devices"
             )
         })
-        || sample.start_time < rep.window_start_ns
-        || sample.start_time > sample.end_time
-        || sample.end_time > rep.window_end_ns
+        || sample.start_ns < rep.window_start_ns
+        || sample.start_ns > sample.end_ns
+        || sample.end_ns > rep.window_end_ns
     {
         return None;
     }
     let mut sources = rep.exposure.sources.iter().filter(|source| {
         source.source_id == SOURCE
-            && source.window_start_ns <= sample.start_time
-            && sample.end_time <= source.window_end_ns
-            && (sample.start_time < source.window_end_ns
+            && source.window_start_ns <= sample.start_ns
+            && sample.end_ns <= source.window_end_ns
+            && (sample.start_ns < source.window_end_ns
                 || source.window_start_ns == source.window_end_ns)
     });
     let source = sources.next()?;
     (sources.next().is_none() && matches!(source.status.as_str(), "available" | "partial"))
         .then_some((
-            sample.start_time - rep.window_start_ns,
-            sample.end_time - rep.window_start_ns,
+            sample.start_ns - rep.window_start_ns,
+            sample.end_ns - rep.window_start_ns,
         ))
 }
 
@@ -153,7 +155,7 @@ fn exposure_text(rep: &Report) -> String {
         out.push_str("  ");
         out.push_str(&escape_text(&source.source_id));
         out.push('/');
-        out.push_str(&escape_text(&source.capability));
+        out.push_str(source.capability());
         out.push_str(": ");
         out.push_str(&escape_text(&source.status));
         out.push_str(" [");
@@ -204,10 +206,6 @@ fn exposure_text(rep: &Report) -> String {
                 }
                 out.push_str(&escape_text(name));
                 out.push('=');
-                if sample.is_untracked_peak(name, *value) {
-                    out.push_str("untracked");
-                    continue;
-                }
                 out.push_str(&format_u64(*value));
             }
         }
@@ -279,9 +277,18 @@ pub(super) fn exposure_operation_marker(fact: &ExposureFact) -> &'static str {
     lifetime_callback_marker(fact).unwrap_or("")
 }
 
-/// An unknown size is named with its reason; no row shows a known one.
+/// Calls of a queue use window.
+fn uses(fact: &ExposureFact) -> Option<u64> {
+    match fact.numbers {
+        FactNumbers::Uses(uses) => Some(uses),
+        _ => None,
+    }
+}
+
+/// An unknown size is named with its reason; no row shows a known one, or
+/// says that a thing without a length has none.
 pub(super) fn push_unknown_size(out: &mut String, fact: &ExposureFact) {
-    if fact.length_bytes.is_none() {
+    if fact.length_bytes.is_none() && fact.length_bytes_reason != LENGTH_NONE {
         out.push_str(" size=unknown (");
         out.push_str(&escape_text(&fact.length_bytes_reason));
         out.push(')');
@@ -289,23 +296,17 @@ pub(super) fn push_unknown_size(out: &mut String, fact: &ExposureFact) {
 }
 
 pub(super) fn push_exposure_fact_window(out: &mut String, fact: &ExposureFact) {
-    // The lifetime writer uses zero for an unmatched entry and encodes
-    // uncertainty as end minus start. Keep its known return, not [0,end).
-    if lifetime_callback_marker(fact).is_some()
-        && fact.observed_start == 0
-        && fact.observed_end != 0
-        && fact.observed_uncertainty == fact.observed_end
-    {
+    let Some(start) = fact.observed_start else {
         out.push_str("entry unknown; return at ");
         out.push_str(&format_u64(fact.observed_end));
         out.push_str(" ns");
-    } else {
-        out.push('[');
-        out.push_str(&format_u64(fact.observed_start));
-        out.push(',');
-        out.push_str(&format_u64(fact.observed_end));
-        out.push(')');
-    }
+        return;
+    };
+    out.push('[');
+    out.push_str(&format_u64(start));
+    out.push(',');
+    out.push_str(&format_u64(fact.observed_end));
+    out.push(')');
 }
 
 /// Exposure-fact rows, or "" when none were reduced.
@@ -642,9 +643,7 @@ fn virtio_queue_scope_lines(rep: &Report, source: &str, total: u64) -> Vec<Strin
         });
         if let Some(scope) = scope {
             scope.windows += 1;
-            scope.calls = scope
-                .calls
-                .and_then(|total| total.checked_add(fact.length_bytes?));
+            scope.calls = scope.calls.and_then(|total| total.checked_add(uses(fact)?));
             scope.partial |= !proved(&fact.quality[0]) || !proved(&fact.quality[4]);
         } else {
             unrepresented += 1;
@@ -762,7 +761,7 @@ fn ordinary_observation_lines(rep: &Report) -> Vec<String> {
                 }
                 ("queue-use-window", "uses-unknown") if full => {
                     use_windows += 1;
-                    calls = calls.and_then(|total| total.checked_add(fact.length_bytes?));
+                    calls = calls.and_then(|total| total.checked_add(uses(fact)?));
                 }
                 _ => {}
             }
@@ -1050,7 +1049,7 @@ pub fn render_compact(rep: &Report) -> String {
             parts.push(format!(
                 "{}/{} {}",
                 escape_text(&source.source_id),
-                escape_text(&source.capability),
+                source.capability(),
                 escape_text(&source.status)
             ));
         }
@@ -1354,7 +1353,6 @@ mod tests {
                 kind: kind.to_string(),
                 direction: direction.to_string(),
                 length_bytes: Some(4096),
-                offset: 42424242,
                 ..ExposureFact::example("e-1", source, 1)
             }
         }
@@ -1371,7 +1369,7 @@ mod tests {
                 },
                 fact(dma, "dma-operation", "free-none-unknown"),
                 ExposureFact {
-                    length_bytes: Some(17),
+                    numbers: FactNumbers::Uses(17),
                     ..fact(dma, "queue-use-window", "uses-unknown")
                 },
                 fact(dma, "queue-transition", "create"),
@@ -1477,7 +1475,6 @@ mod tests {
             exposure: SessionExposure {
                 sources: vec![CoverageSource {
                     source_id: source.to_string(),
-                    capability: "dma-paths".to_string(),
                     status: "unavailable".to_string(),
                     ..CoverageSource::example()
                 }],
@@ -1495,7 +1492,7 @@ mod tests {
         let use_fact = ExposureFact {
             kind: "queue-use-window".to_string(),
             direction: "uses-unknown".to_string(),
-            length_bytes: Some(u64::MAX),
+            numbers: FactNumbers::Uses(u64::MAX),
             ..ExposureFact::example("e-2", source, 1)
         };
         let overflow = Report {
@@ -1529,8 +1526,8 @@ mod tests {
         fact.semantics = "state".to_string();
         fact.object_token = Some(token.to_string());
         fact.generation = generation;
-        fact.length_bytes = Some(calls);
-        fact.offset = 69729341;
+        fact.numbers = FactNumbers::Uses(calls);
+        fact.length_bytes = Some(69729341);
         fact
     }
 
@@ -1639,7 +1636,6 @@ mod tests {
         assert!(row(&rep).contains("scope completeness unproven"));
         rep.exposure.sources.push(CoverageSource {
             source_id: "dma-paths".to_string(),
-            capability: "dma-paths".to_string(),
             status: "available".to_string(),
             reason: "none".to_string(),
             quality: example_quality(),
@@ -1673,9 +1669,7 @@ mod tests {
         };
         rep.exposure.sources.push(CoverageSource {
             source_id: "mapping-inventory".into(),
-            capability: "mapping-inventory".into(),
             subject_id: "guest-kernel-memory-management".into(),
-            phase: "observed".into(),
             status: "partial".into(),
             reason: "no-safe-source".into(),
             window_start_ns: 950,
@@ -1686,8 +1680,8 @@ mod tests {
         rep.exposure.samples.push(BaselineSample {
             sample_id: "mapping-sweep-count".into(),
             source_id: "mapping-inventory".into(),
-            start_time: 950,
-            end_time: 985,
+            start_ns: 950,
+            end_ns: 985,
             scope: "guest-view".into(),
             counts: vec![("dax-devices".into(), 0)],
             units: "count".into(),
@@ -1727,7 +1721,7 @@ mod tests {
                 "sample-ambiguous" => rep.exposure.samples.push(rep.exposure.samples[0].clone()),
                 "outside-source" => rep.exposure.sources[0].window_end_ns = 980,
                 "outside-capture" => rep.window_end_ns = 980,
-                "reverse" => rep.exposure.samples[0].end_time = 930,
+                "reverse" => rep.exposure.samples[0].end_ns = 930,
                 "empty-counts" => rep.exposure.samples[0].counts.clear(),
                 "unavailable" => rep.exposure.sources[0].status = "unavailable".into(),
                 _ => unreachable!(),
@@ -1908,7 +1902,7 @@ mod tests {
         let rep = analyze_fixture("tests/fixtures/reader/mapping-030");
         assert_eq!(
             render_compact(&rep),
-            "verdict: complete (loss 0.00%, 1 delivered)\nintegrity: verified (verified bytes=2258, events=3); literal capture bytes match SHA-256; no authenticity claim; commitment=verified\nattempts: 1  requested bytes: 4096\ndetail: complete_for_scope, loss 0\nterminal: complete_for_scope\nfindings: none\nexposure: mapping-inventory/mapping-inventory available, mapping-sweep-count 2/4, 2 facts\n"
+            "verdict: complete (loss 0.00%, 1 delivered)\nintegrity: verified (verified bytes=2272, events=3); literal capture bytes match SHA-256; no authenticity claim; commitment=verified\nattempts: 1  requested bytes: 4096\ndetail: complete_for_scope, loss 0\nterminal: complete_for_scope\nfindings: none\nexposure: mapping-inventory/mapping-inventory available, mapping-sweep-count 2/4, 2 facts\n"
         );
     }
 
@@ -2007,7 +2001,8 @@ mod tests {
             kind: "mmio-entry".to_string(),
             semantics: "inventory".to_string(),
             peer_class: "device".to_string(),
-            length_bytes: Some(0),
+            length_bytes: None,
+            length_bytes_reason: "withheld".to_string(),
             ..Default::default()
         };
         let rep = crate::model::report::Report {
@@ -2027,7 +2022,7 @@ mod tests {
         let rep = analyze_fixture("tests/fixtures/reader/detail-gap");
         assert_eq!(
             render_compact(&rep),
-            "verdict: partial_unknown_loss (loss at least 50.00%, 2 delivered)\nintegrity: verified (verified bytes=981, events=3); literal capture bytes match SHA-256; no authenticity claim; commitment=verified\nattempts: at least 2  requested bytes: at least 5120\ndetail: partial, loss 2\nterminal: complete_for_scope\nfindings: 1: CAPTURE_INCOMPLETE(warning)\n"
+            "verdict: partial_unknown_loss (loss at least 50.00%, 2 delivered)\nintegrity: verified (verified bytes=960, events=3); literal capture bytes match SHA-256; no authenticity claim; commitment=verified\nattempts: at least 2  requested bytes: at least 5120\ndetail: partial, loss 2\nterminal: complete_for_scope\nfindings: 1: CAPTURE_INCOMPLETE(warning)\n"
         );
     }
 
