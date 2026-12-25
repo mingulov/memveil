@@ -1920,7 +1920,7 @@
               "type": "null"
             }
           ],
-          "description": "Entry and exit of the call that ended first; null without pages."
+          "description": "Entry and exit of the call that began first; null without pages."
         },
         "last": {
           "anyOf": [

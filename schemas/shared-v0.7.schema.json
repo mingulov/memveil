@@ -252,6 +252,10 @@
               "const": true,
               "description": "The disks at the end are not those of the start; the counts that end in _at_start are of the start."
             },
+            "start_not_read_in_full": {
+              "const": true,
+              "description": "A part of the disks of the start could not be read, so nobody knows whether they changed."
+            },
             "read_at_the_start": {
               "const": true,
               "description": "The end could not be read. These are the disks of the start."

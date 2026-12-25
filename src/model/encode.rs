@@ -1723,7 +1723,7 @@ mod tests {
                 s.failed_unseen_pages = 3;
                 s.returned_before[0].failed_pages = 3;
             },
-            |s| s.returned_before[0].calls = 2,
+            |s| s.returned_before[0].calls = 3,
             |s| s.returned_before[0].caller = Sharer::unnamed("stack-not-kept"),
             |s| s.returned_before[0].first = Some((1299, 1400)),
             |s| s.returned_before[0].last = Some((1300, 1401)),

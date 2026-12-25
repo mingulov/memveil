@@ -19,6 +19,8 @@ pub const SAMPLE_ID: &str = "block-stack-count";
 pub const BASELINE_ID: &str = "block-stack-count-baseline";
 /// Count: 1 when the disks at the end are not those of the start.
 pub const CHANGED: &str = "block-changed";
+/// Count: 1 when a part of the start was not read, so that is not known.
+pub const START_UNREAD: &str = "block-start-unread";
 /// Count: 1 when the end could not be read, and all here is from the start.
 pub const READ_AT_START: &str = "block-read-at-start";
 
@@ -111,8 +113,13 @@ impl BlockReadings {
         if !closed {
             shown.counts.push((READ_AT_START.to_string(), 1));
         } else if let Some(open) = &self.open {
-            let changed = open.stack.consumers != reading.stack.consumers;
-            shown.counts.push((CHANGED.to_string(), u64::from(changed)));
+            let differ = disks(open) != disks(reading);
+            let missing = |r: &BlockReading| [r.stack.tables_unread, r.stack.not_listed];
+            // The same view twice is no news.
+            let unread = missing(open) != [0; 2] && (differ || missing(open) != missing(reading));
+            let changed = differ && !unread;
+            shown.counts.push((CHANGED.to_string(), changed.into()));
+            shown.counts.push((START_UNREAD.to_string(), unread.into()));
             // Nobody finds names of the start here.
             out.push(BaselineSample {
                 sample_id: BASELINE_ID.to_string(),
@@ -122,6 +129,13 @@ impl BlockReadings {
         out.push(shown);
         out
     }
+}
+
+/// The disks in an order that a new number of a device does not change.
+fn disks(reading: &BlockReading) -> Vec<String> {
+    let mut all: Vec<_> = reading.stack.consumers.iter().map(kind).collect();
+    all.sort_unstable();
+    all
 }
 
 impl BlockReading {
@@ -283,6 +297,41 @@ mod tests {
         );
         got.stack.tables_unread = 1;
         assert_eq!(got.sample().quality[0].status, "partial");
+    }
+
+    /// The counts "changed" and "start not read" of these two readings.
+    #[test]
+    fn only_other_disks_are_a_change() {
+        let one = |device: &str| Consumer {
+            role: "data",
+            fstype: "ext4".to_string(),
+            device: device.to_string(),
+            protection: Protection::Plain,
+        };
+        let said = |open: BlockReading, close: BlockReading| {
+            let both = BlockReadings {
+                open: Some(open),
+                close: Some(close),
+            };
+            let shown = both.samples().pop().expect("shown");
+            let get = |key| shown.counts.iter().find(|c| c.0 == key).map(|c| c.1);
+            (get(CHANGED), get(START_UNREAD))
+        };
+        let partly = |disks: Vec<Consumer>| {
+            let mut out = reading(disks);
+            out.stack.tables_unread = 1;
+            out
+        };
+        let (a, b) = (|| one("sda1"), || one("sdb1"));
+        let same = (Some(0), Some(0));
+        assert_eq!(said(reading(vec![a(), b()]), reading(vec![b(), a()])), same);
+        let changed = said(reading(vec![a()]), reading(vec![b()]));
+        assert_eq!(changed, (Some(1), Some(0)));
+        // One list is never readable here, as in some containers.
+        assert_eq!(said(partly(vec![a()]), partly(vec![a()])), same);
+        let unknown = (Some(0), Some(1));
+        assert_eq!(said(partly(vec![a()]), partly(vec![b()])), unknown);
+        assert_eq!(said(partly(vec![a()]), reading(vec![a()])), unknown);
     }
 
     #[test]

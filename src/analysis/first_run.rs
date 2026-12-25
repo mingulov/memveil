@@ -275,8 +275,10 @@ fn served_mount(kind: &str) -> Option<ServedMount> {
 pub(crate) const READ_AT_START: &str = "read-at-the-start";
 /// The disks at the end are not those of the start.
 pub(crate) const CHANGED: &str = "changed-while-recording";
-/// Disks of the start whose data goes to them as plain text.
-pub(crate) const PLAIN_AT_START: &str = "without-encryption-at-start";
+/// A part of the start was not read, so a change is not known.
+pub(crate) const START_UNREAD: &str = "start-not-read-in-full";
+pub(crate) const PLAIN_AT_START: &str = "without-dm-crypt-at-start";
+pub(crate) const NULL_AT_START: &str = "null-cipher-at-start";
 pub(crate) const CRYPT_AT_START: &str = "with-dm-crypt-at-start";
 pub(crate) const OPEN_AT_START: &str = "not-judged-at-start";
 
@@ -321,6 +323,8 @@ fn block_io(rep: &Report, input: Sample<'_>, start: Sample<'_>) -> Row {
     }
     if get(block_facts::READ_AT_START) > 0 {
         r.add(READ_AT_START, 1);
+    } else if get(block_facts::START_UNREAD) > 0 {
+        r.add(START_UNREAD, 1);
     } else if get(block_facts::CHANGED) > 0
         && let Ok((_, start)) = start
     {
@@ -329,10 +333,8 @@ fn block_io(rep: &Report, input: Sample<'_>, start: Sample<'_>) -> Row {
             counts.sum()
         };
         r.add(CHANGED, 1);
-        r.add(
-            PLAIN_AT_START,
-            at_start(&["block-plain", "block-null-cipher"]),
-        );
+        r.add(PLAIN_AT_START, at_start(&["block-plain"]));
+        r.add(NULL_AT_START, at_start(&["block-null-cipher"]));
         r.add(CRYPT_AT_START, at_start(&["block-crypt"]));
         let open = at_start(&["block-cipher-unread", "block-unknown"]);
         r.add(OPEN_AT_START, open);

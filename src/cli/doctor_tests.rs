@@ -417,6 +417,42 @@ fn a_kernel_without_one_function_names_it_and_the_rest_works() {
     assert_eq!(guest.asked(list).verdict, "unavailable");
 }
 
+/// Room for each source alone is not room for all of them.
+#[test]
+fn the_next_command_is_one_that_record_takes() {
+    let kernel = kernel_without("base", "__swiotlb_sync_single_for_device");
+    let guest = Guest::new(kernel, "snp-7.0");
+    let group = "sys/fs/cgroup/small";
+    guest.put("proc/self/cgroup", "0::/small\n");
+    guest.put(&format!("{group}/memory.current"), "0\n");
+    guest.put(
+        &format!("{group}/memory.stat"),
+        "inactive_file 0\nactive_file 0\n",
+    );
+    let mut seen = std::collections::BTreeSet::new();
+    for room in (10..200).step_by(5) {
+        guest.put(&format!("{group}/memory.max"), format!("{}\n", room << 20));
+        for asked in ["io", "attempt-trace,mapping-lifecycle,copy-actual"] {
+            let rep = guest.asked(asked);
+            let next = rep.next.split_once("record --output DIR --capability ");
+            if let Some((_, list)) = next {
+                let works = guest.asked(list);
+                assert_eq!(works.verdict, "ready-load-unchecked", "{room}: {list}");
+            }
+            let on = rep.caps.iter().filter(|cap| cap.runs()).count();
+            seen.insert((
+                asked == "io",
+                on,
+                next.is_some(),
+                rep.verdict == "unavailable",
+            ));
+        }
+    }
+    // Among them: some could run alone, and not together.
+    assert!(seen.contains(&(true, 2, false, true)), "{seen:?}");
+    assert!(seen.contains(&(true, 3, true, false)), "{seen:?}");
+}
+
 #[test]
 fn tracefs_that_is_not_mounted_leaves_the_total() {
     let guest = snp("tracefs-unmounted");
@@ -477,9 +513,9 @@ fn signs_that_contradict_each_other_stop_shared() {
     // Then only the example is left, where there is one.
     rep.example = "/opt/memveil/examples/real-capture".to_string();
     let example = " report /opt/memveil/examples/real-capture";
-    assert!(next_command(&rep, "", DoctorCap::runs, false).ends_with(example));
+    assert!(next_command(&rep, "", "", false).ends_with(example));
     rep.example.clear();
-    assert_eq!(next_command(&rep, "", DoctorCap::runs, false), "");
+    assert_eq!(next_command(&rep, "", "", false), "");
 }
 
 #[test]

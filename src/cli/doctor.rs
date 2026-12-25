@@ -1059,12 +1059,29 @@ pub fn assess_doctor(opts: &DoctorOptions) -> DoctorReport2 {
     if live && timens.ok && !timens.message.is_empty() && out.notes.len() < 16 {
         out.notes.push(timens.message.clone());
     }
-    let list = if ask.every {
+    let asked = if ask.every {
         CAP_GROUP_IO.to_string()
     } else {
         ask.asked.join(",")
     };
-    out.next = next_command(&out, &list, runs, shared_works);
+    let on: Vec<&str> = out
+        .caps
+        .iter()
+        .filter(|c| runs(c))
+        .map(|c| &*c.id)
+        .collect();
+    let on = on.join(",");
+    let records = if about_shared || on.is_empty() {
+        String::new()
+    } else if ask.every && out.verdict != "unavailable" {
+        asked.clone()
+    } else if judge.admit(&parse_requested_caps(&on)).is_ok() {
+        on
+    } else {
+        // Each alone could.
+        String::new()
+    };
+    out.next = next_command(&out, &asked, &records, shared_works);
     out
 }
 
@@ -1371,14 +1388,9 @@ fn pasteable(path: &str) -> bool {
 /// The next command: one that works here, or nothing.
 ///
 /// A command for root begins with `sudo`, except for a root that has none, as
-/// in a container. `asked` is the list of the user: `io` has a rule that its four
-/// names have not.
-fn next_command(
-    rep: &DoctorReport2,
-    asked: &str,
-    runs: impl Fn(&DoctorCap) -> bool,
-    shared: bool,
-) -> String {
+/// in a container. `asked` is the list of the user, and `records` what of it
+/// `record` takes: `io` has a rule that its four names have not.
+fn next_command(rep: &DoctorReport2, asked: &str, records: &str, shared: bool) -> String {
     let program = if rep.program.is_empty() {
         "memveil"
     } else {
@@ -1387,16 +1399,8 @@ fn next_command(
     let path = std::env::var_os("PATH").unwrap_or_default();
     let sudo = std::env::split_paths(&path).any(|dir| dir.join("sudo").is_file());
     let sudo = if rep.euid != 0 || sudo { "sudo " } else { "" };
-    let on: Vec<&str> = rep
-        .caps
-        .iter()
-        .filter(|c| runs(c))
-        .map(|c| &*c.id)
-        .collect();
-    if rep.shared.is_none() && !on.is_empty() {
-        let list = on.join(",");
-        let list = if asked == CAP_GROUP_IO { asked } else { &list };
-        return format!("{sudo}{program} record --output DIR --capability {list}");
+    if !records.is_empty() {
+        return format!("{sudo}{program} record --output DIR --capability {records}");
     }
     let hidden = |cap: &DoctorCap| {
         let by_right = ["no-bpf-privilege", "tracefs-denied", "btf-denied"];

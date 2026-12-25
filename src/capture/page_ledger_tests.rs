@@ -250,6 +250,14 @@ fn old_pages_are_grouped_by_who_gave_them_back() {
     ];
     assert_eq!(groups, want);
     assert_eq!(out.returned_before[0].caller.module.as_deref(), Some("m"));
+    // The call that began first can end after others.
+    let (_, groups) = returners(&[
+        back(0, 8, 90, 200, A),
+        back(20, 4, 110, 120, A),
+        back(30, 2, 210, 220, A),
+    ]);
+    let ends = (Some((90, 200)), Some((210, 220)));
+    assert_eq!(groups, [("f_a".to_string(), 3, 14, 0, ends.0, ends.1)]);
     // Pages of a range that was seen are not old, and pages count once.
     let (out, groups) = returners(&[
         by(share(8, 2, 400), B),
