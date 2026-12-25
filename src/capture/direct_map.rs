@@ -2287,7 +2287,7 @@ fn write_config(bpf: &mut aya::Ebpf, cfg: &memveil_ebpf_common::DmConfig) -> boo
     else {
         return false;
     };
-    config.set(0, encode_dm_config(cfg), 0).is_ok()
+    config.set(0, &encode_dm_config(cfg), 0).is_ok()
 }
 
 /// Run one chunk through the traversal program; the `u32` return

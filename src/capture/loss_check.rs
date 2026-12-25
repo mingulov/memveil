@@ -155,7 +155,7 @@ pub fn observe() -> Result<Observation, String> {
             Array::try_from(ebpf.map_mut("MV_LOSS_STATE").ok_or("no state map")?)
                 .map_err(|e| format!("state map: {e}"))?;
         state
-            .set(0, tid as u64, 0)
+            .set(0, &(tid as u64), 0)
             .map_err(|e| format!("state write: {e}"))?;
     }
     // An ignored signal to this thread runs the trigger.

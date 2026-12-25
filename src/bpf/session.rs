@@ -495,7 +495,9 @@ impl Session {
             check_maps_loaded(self.channel, &declared)?;
         }
         let mut loader = EbpfLoader::new();
-        loader.btf(pre.btf.as_ref());
+        if let Some(types) = &pre.btf {
+            loader.btf(types);
+        }
         loader.map_max_entries(MAPPING_TABLE, self.mapping_room);
         if let Some(dir) = &self.pin_dir {
             for name in SHARED_IDENTITY_MAPS {
@@ -793,22 +795,22 @@ impl Session {
             8 => {
                 let mut array = Array::<_, u64>::try_from(map).map_err(fail)?;
                 let word = u64::from_le_bytes(value.try_into().map_err(|_| bad_len())?);
-                array.set(key, word, 0).map_err(fail)
+                array.set(key, &word, 0).map_err(fail)
             }
             16 => {
                 let mut array = Array::<_, [u8; 16]>::try_from(map).map_err(fail)?;
                 let fixed: [u8; 16] = value.try_into().map_err(|_| bad_len())?;
-                array.set(key, fixed, 0).map_err(fail)
+                array.set(key, &fixed, 0).map_err(fail)
             }
             24 => {
                 let mut array = Array::<_, [u8; 24]>::try_from(map).map_err(fail)?;
                 let fixed: [u8; 24] = value.try_into().map_err(|_| bad_len())?;
-                array.set(key, fixed, 0).map_err(fail)
+                array.set(key, &fixed, 0).map_err(fail)
             }
             112 => {
                 let mut array = Array::<_, [u8; 112]>::try_from(map).map_err(fail)?;
                 let fixed: [u8; 112] = value.try_into().map_err(|_| bad_len())?;
-                array.set(key, fixed, 0).map_err(fail)
+                array.set(key, &fixed, 0).map_err(fail)
             }
             _ => Err(SessionError::Map(format!(
                 "map `{name}` value size {} unsupported",

@@ -1,5 +1,5 @@
 [toolchain]
-channel = "1.100.0"
+channel = "1.101.0"
 components = ["clippy", "rustfmt"]
 # Of the released program. The notices of a package name what it links.
 targets = ["x86_64-unknown-linux-musl"]

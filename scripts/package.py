@@ -48,14 +48,14 @@ TREES = (
 
 # The Rust version that the next list and packaging/runtime are about. All
 # are written by tools/set-toolchain.
-RUST_WITH_RUNTIME_NOTICES = "1.100.0"
+RUST_WITH_RUNTIME_NOTICES = "1.101.0"
 # What the target links into the program besides the crates.
 STATIC_RUNTIME = (
     {"name": "rust-std", "version": RUST_WITH_RUNTIME_NOTICES,
      "license": "MIT OR Apache-2.0"},
     {"name": "musl", "version": "1.2.5", "license": "MIT"},
     {"name": "llvm-libunwind",
-     "version": "0a5579eb649d3634a9c30ac873300cc2944fa070",
+     "version": "92e03afdfa564c44fe05fac9cc43180df9a9859d",
      "license": "Apache-2.0 WITH LLVM-exception"},
     {"name": "gcc-startup-objects", "version": "9.4.0",
      "license": "GPL-3.0-or-later WITH GCC-exception-3.1"},

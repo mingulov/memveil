@@ -3,16 +3,16 @@ name = "memveil-ebpf"
 version = "0.0.0"
 # edition 2021: the probes use `gen` as an identifier (reserved in 2024).
 edition = "2021"
-rust-version = "1.97"
+rust-version = "1.98"
 license = "GPL-2.0-only"
 publish = false
 
 [dependencies]
-# aya-build (currently 0.2.0) reaches the BPF link only through Cargo.lock,
+# aya-build (currently 0.2.1) reaches the BPF link only through Cargo.lock,
 # transitively via aya-ebpf: no manifest pins it. A new aya-build can
 # change generated bindings or the link: after `cargo update`, review the
 # lockfile diff, rebuild every channel object and run tools/vm-probe-load.
-aya-ebpf = "=0.2.1"
+aya-ebpf = "=0.3.0"
 memveil-ebpf-common = { version = "0.0.0", path = "../ebpf-common", default-features = false }
 
 [features]

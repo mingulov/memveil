@@ -109,13 +109,13 @@ jobs:
         if: needs.tested.outputs.same != 'true'
         run: scripts/install-ci-packages.sh python3-jsonschema zsh
       - uses: ./.github/actions/rust
-      - name: Install cargo-deny 0.21.0
+      - name: Install cargo-deny 0.22.3
         run: |
           curl -fsSL --retry 5 --retry-all-errors --connect-timeout 30 --max-time 300 -o /tmp/deny.tar.gz \
-            https://github.com/EmbarkStudios/cargo-deny/releases/download/0.21.0/cargo-deny-0.21.0-x86_64-unknown-linux-musl.tar.gz
-          echo "a2170b854ff697e79e39c4c538981c9c1bdd803addbae6719a4cb66b4585a903  /tmp/deny.tar.gz" | sha256sum --check -
+            https://github.com/EmbarkStudios/cargo-deny/releases/download/0.22.3/cargo-deny-0.22.3-x86_64-unknown-linux-musl.tar.gz
+          echo "f035cdae94653ba549241b4ef9e442b35649e9f7f5c1ee462381571763a9ff8c  /tmp/deny.tar.gz" | sha256sum --check -
           tar -xzf /tmp/deny.tar.gz -C ~/.cargo/bin --strip-components=1 \
-            cargo-deny-0.21.0-x86_64-unknown-linux-musl/cargo-deny
+            cargo-deny-0.22.3-x86_64-unknown-linux-musl/cargo-deny
           cargo-deny --version
       - name: Check bans, licenses and sources of every lock file
         if: needs.tested.outputs.same != 'true'

@@ -369,7 +369,7 @@ fn write_array_u64(bpf: &mut Ebpf, name: &str, key: u32, value: u64) -> bool {
     let Ok(mut array) = Array::<_, u64>::try_from(map) else {
         return false;
     };
-    array.set(key, value, 0).is_ok()
+    array.set(key, &value, 0).is_ok()
 }
 
 fn write_array_bytes<const N: usize>(bpf: &mut Ebpf, name: &str, key: u32, value: [u8; N]) -> bool {
@@ -379,7 +379,7 @@ fn write_array_bytes<const N: usize>(bpf: &mut Ebpf, name: &str, key: u32, value
     let Ok(mut array) = Array::<_, [u8; N]>::try_from(map) else {
         return false;
     };
-    array.set(key, value, 0).is_ok()
+    array.set(key, &value, 0).is_ok()
 }
 
 /// One owned native lifetimes session.
@@ -604,7 +604,9 @@ impl LifetimesKernel for NativeLifetimes {
         }
         let mut loader = EbpfLoader::new();
         let live_btf = kernel_types().ok();
-        loader.btf(live_btf.as_ref());
+        if let Some(types) = &live_btf {
+            loader.btf(types);
+        }
         let mut bpf = match loader.load(&self.elf) {
             Ok(bpf) => bpf,
             Err(error) => {

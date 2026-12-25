@@ -85,7 +85,7 @@ impl CallerSource for NativeCallers {
         let map = bpf.map_mut("mv_offsets");
         let map = map.ok_or_else(|| KernelNo::plain("no map"))?;
         Array::<_, [u8; 24]>::try_from(map)
-            .and_then(|mut map| map.set(0, offsets, 0))
+            .and_then(|mut map| map.set(0, &offsets, 0))
             .map_err(|e| format!("offsets: {e}"))?;
         // The hook goes with the object.
         link::attach(bpf, spec)?;
@@ -98,7 +98,7 @@ impl CallerSource for NativeCallers {
         }
         let map = self.loaded()?.map_mut("mv_gate").ok_or("no map")?;
         Array::<_, u64>::try_from(map)
-            .and_then(|mut map| map.set(0, u64::from(open), 0))
+            .and_then(|mut map| map.set(0, &u64::from(open), 0))
             .map_err(|e| format!("gate: {e}"))?;
         if !open {
             // The kernel goes on to count behind a closed gate.

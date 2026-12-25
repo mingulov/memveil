@@ -24,7 +24,6 @@ use aya_ebpf::{
     programs::{FEntryContext, FExitContext},
     EbpfContext as _,
 };
-use core::ffi::c_void;
 use memveil_ebpf_common::{
     CopyOffsets, MV_CNT_EMITTED, MV_COPY_OFFS_ATTRIBUTE, MV_CP_IDENT_IN_MAP, MV_CP_IDENT_IN_UNMAP,
     MV_CP_IDENT_KNOWN, MV_CP_IDENT_MISS, MV_CP_IDENT_NONE, MV_CP_OFF_GEN, MV_CP_OFF_IDENT,
@@ -160,7 +159,7 @@ fn identity(kind: u16, wdir: u16, dev: u64, tlb_addr: u64) -> (u16, u64) {
         }
         let held = PremapVal {
             gen,
-            pid: unsafe { bpf_get_current_pid_tgid() },
+            pid: bpf_get_current_pid_tgid(),
         };
         if MV_PREMAP.insert(&key, &held, BPF_ANY as u64).is_ok() {
             return (MV_CP_IDENT_IN_MAP, gen);

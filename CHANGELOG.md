@@ -3,6 +3,13 @@
 
 ## Unreleased
 
+Dependencies:
+
+- Rust 1.101.0, `nightly-2026-06-25` for the kernel programs, `aya` 0.16.0, `aya-obj`
+  0.6.0, `aya-ebpf` 0.3.0, `crc32fast` 1.5.6, `miniz_oxide` 0.9.1, `cargo-deny` 0.22.3.
+  `aya` keeps its probes of kernel features to itself now: `src/bpf/module.rs` offers the
+  type data of a program whole and, when refused, without the newer kinds.
+
 Disks:
 
 - `exposure-context` reads the disks at the start and at the end. The names and the counts

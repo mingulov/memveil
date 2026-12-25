@@ -329,7 +329,7 @@ fn mv_emit_lc(kind: u16, flags: u16, dir: u64, size: u64, gen: u64) -> bool {
 #[inline(always)]
 fn mv_claim_gen(key: &GenKey, gen: u64) -> bool {
     for _ in 0..2 {
-        match MV_GEN_TABLE.insert(key, gen, BPF_NOEXIST as u64) {
+        match MV_GEN_TABLE.insert(key, &gen, BPF_NOEXIST as u64) {
             Ok(()) => return true,
             Err(E2BIG) => {
                 fallback::count(&MV_MAP_FB, TABLE_FULL, FB_FLAG_WRAP);
@@ -343,7 +343,7 @@ fn mv_claim_gen(key: &GenKey, gen: u64) -> bool {
         if unsafe { *slot } != 0 {
             return false;
         }
-        if MV_GEN_TABLE.insert(key, gen, BPF_EXIST as u64).is_ok() {
+        if MV_GEN_TABLE.insert(key, &gen, BPF_EXIST as u64).is_ok() {
             return true;
         }
     }
@@ -459,7 +459,7 @@ fn record_map(ctx: &FExitContext, ret: u64) {
         wdir = resolved;
     }
     // Full pid_tgid: threads of one process map distinctly.
-    let me = unsafe { bpf_get_current_pid_tgid() };
+    let me = bpf_get_current_pid_tgid();
     let pkey = PendKey {
         dev,
         paddr,
@@ -477,7 +477,7 @@ fn record_map(ctx: &FExitContext, ret: u64) {
                     pid: me,
                     filled: INNER_FAILED,
                 };
-                let _ = MV_LC_PENDING.insert(&pkey, failed, BPF_EXIST as u64);
+                let _ = MV_LC_PENDING.insert(&pkey, &failed, BPF_EXIST as u64);
             }
         }
         mv_emit_lc(MV_LC_KIND_MAP, 0, u64::from(wdir), mapping_size, 0);
@@ -517,7 +517,7 @@ fn record_map(ctx: &FExitContext, ret: u64) {
                 pid: me,
                 filled: 1,
             };
-            let _ = MV_LC_PENDING.insert(&pkey, filled, BPF_EXIST as u64);
+            let _ = MV_LC_PENDING.insert(&pkey, &filled, BPF_EXIST as u64);
         }
     }
     // A lost map record cleans only its own generation: a key another owner
@@ -527,9 +527,9 @@ fn record_map(ctx: &FExitContext, ret: u64) {
     // outer may synthesize for this inner.
     if !mv_emit_lc(MV_LC_KIND_MAP, flags, u64::from(wdir), mapping_size, gen) {
         if gen != 0 {
-            if let Some(slot) = MV_GEN_TABLE.get_ptr_mut(key) {
+            if let Some(slot) = MV_GEN_TABLE.get_ptr_mut(&key) {
                 if unsafe { count_cas(slot, gen, 0) } == gen {
-                    let _ = MV_GEN_TABLE.remove(key);
+                    let _ = MV_GEN_TABLE.remove(&key);
                 }
             }
         }
@@ -573,7 +573,7 @@ fn try_mv_unmap(ctx: &FEntryContext) {
     }
     let key = GenKey { dev, tlb: tlb_addr };
     let mut gen = 0;
-    if let Some(slot) = MV_GEN_TABLE.get_ptr_mut(key) {
+    if let Some(slot) = MV_GEN_TABLE.get_ptr_mut(&key) {
         let current = unsafe { *slot };
         if current != 0 {
             gen = current;
@@ -585,7 +585,7 @@ fn try_mv_unmap(ctx: &FEntryContext) {
                 // Owned: the copy inside this call finds the generation here until release.
                 let _ = MV_UNMAPPING.insert(&key, &gen, BPF_ANY as u64);
                 // A failed delete leaves a functional tombstone the next map reclaims.
-                let _ = MV_GEN_TABLE.remove(key);
+                let _ = MV_GEN_TABLE.remove(&key);
             }
         } else {
             flags |= MV_LC_FLAG_GEN_MISS;
@@ -629,7 +629,7 @@ fn try_mv_release(ctx: &FEntryContext) {
     // The slot is free: its unmap copy is done and no map is in flight on it.
     let _ = MV_UNMAPPING.remove(&key);
     let _ = MV_PREMAP.remove(&key);
-    if let Some(slot) = MV_GEN_TABLE.get_ptr_mut(key) {
+    if let Some(slot) = MV_GEN_TABLE.get_ptr_mut(&key) {
         let current = unsafe { *slot };
         if current != 0 && unsafe { count_cas(slot, current, 0) } == current {
             // Won the retire: record the proof the outer fexit
@@ -694,7 +694,7 @@ fn try_mv_map_enter(ctx: &FEntryContext) {
     let armed = PendVal {
         tlb: 0,
         gen: 0,
-        pid: unsafe { bpf_get_current_pid_tgid() },
+        pid: bpf_get_current_pid_tgid(),
         filled: 0,
     };
     // BPF_ANY: arming overwrites whatever a dead or displaced
@@ -703,7 +703,7 @@ fn try_mv_map_enter(ctx: &FEntryContext) {
     // (No flag exists for insert failure that would not void the
     // capture, and a missed arming only costs synthesis under
     // pathological concurrency — never a wrong record.)
-    let _ = MV_LC_PENDING.insert(&pkey, armed, BPF_ANY as u64);
+    let _ = MV_LC_PENDING.insert(&pkey, &armed, BPF_ANY as u64);
 }
 
 /// fexit on `swiotlb_map`: synthesize the cleanup unmap the fail path
@@ -753,7 +753,7 @@ fn try_mv_map_outer(ctx: &FExitContext) {
     let paddr: u64 = ctx.arg(1);
     let mapping_size: u64 = ctx.arg(2);
     let dir: i32 = ctx.arg(3);
-    let me = unsafe { bpf_get_current_pid_tgid() };
+    let me = bpf_get_current_pid_tgid();
     let pkey = PendKey {
         dev,
         paddr,
