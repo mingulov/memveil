@@ -29,8 +29,9 @@
 
 use crate::capture::live::{AppendOut, CreateOut, FinalOut, GroupOut, LiveWriter, WriterSource};
 use crate::model::event::{Event, parse_event};
+use crate::model::exposure::CAP_MAPPING_LIFECYCLE;
 use crate::model::report::Report;
-use crate::model::session::Session;
+use crate::model::session::{Capability, EvidenceItem, LEFT_OUT, Session};
 use crate::platform::reader::{LineSink, stream_host_lines};
 
 /// One live refresh consumer: report plus event-time horizon.
@@ -396,6 +397,19 @@ impl<S: RefreshSink, A: LiveAnalyzer> TeeWriter<S, A> {
 }
 
 impl<S: RefreshSink, A: LiveAnalyzer> WriterSource for TeeWriter<S, A> {
+    fn gaps(&mut self, gaps: &[EvidenceItem]) {
+        self.inner.gaps(gaps);
+        // The refreshes say it as the recording will.
+        let left_out = format!("{CAP_MAPPING_LIFECYCLE}: ");
+        let left_out = |item: &EvidenceItem| {
+            item.source == LEFT_OUT && item.interpretation.starts_with(&left_out)
+        };
+        if gaps.iter().any(left_out) {
+            self.template.cap_mapping_lifecycle = Capability::default();
+        }
+        self.template.evidence.extend_from_slice(gaps);
+    }
+
     fn create(&mut self, path: &str, budget: u64) -> CreateOut {
         let out = self.inner.create(path, budget);
         if out.ok {
@@ -787,6 +801,24 @@ mod tests {
 
     fn raw_line(text: &str) -> Vec<u8> {
         [text.as_bytes(), b"\n"].concat()
+    }
+
+    #[test]
+    fn a_source_that_is_left_out_is_none_of_the_refreshes() {
+        let mut template = tee_template();
+        template.cap_mapping_lifecycle.status = "partial".to_string();
+        let gap = |cap: &str| crate::model::session::EvidenceItem {
+            item_type: "provenance".to_string(),
+            source: crate::model::session::LEFT_OUT.to_string(),
+            interpretation: format!("{cap}: why"),
+        };
+        let tmp = scratch();
+        let mut tee = tee_with(template, 50, tmp.path().join("obs.ndjson"));
+        tee.gaps(&[gap("copy-actual")]);
+        assert_eq!(tee.template.cap_mapping_lifecycle.status, "partial");
+        tee.gaps(&[gap("mapping-lifecycle")]);
+        assert_ne!(tee.template.cap_mapping_lifecycle.status, "partial");
+        assert_eq!(tee.template.evidence.len(), 2);
     }
 
     #[test]

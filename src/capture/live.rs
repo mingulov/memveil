@@ -7,6 +7,8 @@
 //! report misuse). Calls before create report misuse too.
 
 use crate::capture::writer::{EventWriter, WriteError, residual_text};
+use crate::model::session::{EvidenceItem, gap_lines};
+use std::io::Write;
 
 /// One writer-create outcome (`kind` valid when not ok).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -52,6 +54,8 @@ pub struct FinalOut {
 
 /// Capture file surface behind scriptable outcomes.
 pub trait WriterSource {
+    /// What an admitted request will not count, before anything is created.
+    fn gaps(&mut self, _gaps: &[EvidenceItem]) {}
     /// Create the capture at `path` with an events budget in bytes.
     fn create(&mut self, path: &str, budget: u64) -> CreateOut;
     /// Append one attempt line.
@@ -116,6 +120,13 @@ impl LiveWriter {
 }
 
 impl WriterSource for LiveWriter {
+    fn gaps(&mut self, gaps: &[EvidenceItem]) {
+        for line in gap_lines(gaps) {
+            // The recording says it too.
+            let _ = writeln!(std::io::stderr(), "memveil record: {line}");
+        }
+    }
+
     fn create(&mut self, path: &str, budget: u64) -> CreateOut {
         if self.writer.is_some() {
             return CreateOut {

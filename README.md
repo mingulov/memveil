@@ -224,8 +224,8 @@ sudo memveil record --output ./io-capture --duration 10 \
 
 `mapping-lifecycle` (how long a buffer was mapped) and `copy-actual` (what the
 kernel really copied) need kernel functions that the mainline kernel has since
-6.11. Some distributions have them in older kernels too. When `record` refuses
-and names one of the two, leave both out: `--capability attempt-trace`.
+6.11. Some distributions have them in older kernels too. `--capability all` records
+those of the three that can run and names the others.
 
 Start your workload when `ready` appears. Then read the recording:
 

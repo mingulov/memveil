@@ -4,7 +4,7 @@
 
 use super::script::{
     ScriptClock, ScriptKernel, ScriptSignal, attempt_payload, batch_poll, cuts, snap_ok, stats_ok,
-    timeout_poll,
+    timeout_poll, zeros,
 };
 use super::{Collector, CollectorConfig};
 use crate::capture::dma::{DM_CNT_EMITTED, DMA_NATIVE_COUNTERS, FixtureDma};
@@ -432,9 +432,10 @@ fn native_virtio_hook_mix_discriminates_equal_retained_totals() {
 }
 
 #[test]
-fn page_coherent_dma_captures_page_and_alloc_without_unselected_records() {
-    use crate::capture::dma::{DMA_SOURCE_ID, DmaScope};
+fn page_maps_and_allocations_record_without_queues_and_lists() {
+    use crate::capture::dma::DMA_SOURCE_ID;
     use crate::model::exposure::{AGGREGATE, BASELINE, DETAIL};
+    use crate::platform::hooks::{DMA_LISTS, DMA_QUEUES};
 
     let scratch = TestDir::create("memveil-page-coherent").expect("scratch");
     let base_path = Path::new(scratch.as_str());
@@ -480,12 +481,11 @@ fn page_coherent_dma_captures_page_and_alloc_without_unselected_records() {
                 has_attempt: false,
                 has_dma: true,
                 dma_cell: "ordinary-linux".into(),
-                dma_scope: DmaScope::PageCoherent,
                 ..configuration(&output)
             },
             2_000 * MS,
             &mut ScriptKernel::new(),
-            &mut FixtureDma::new_relative(rows, counts),
+            &mut FixtureDma::new_relative(rows, counts).without(&[&DMA_QUEUES, &DMA_LISTS]),
         );
         let (session, events) = sealed(&output);
         let source = &session.exposure.sources[0];
@@ -511,11 +511,17 @@ fn page_coherent_dma_captures_page_and_alloc_without_unselected_records() {
         assert_eq!(source.quality[DETAIL].status, "partial");
         assert_eq!(source.quality[AGGREGATE].loss, None);
         assert_eq!(source.quality[BASELINE].status, "unavailable");
-        assert!(
-            session
-                .evidence
-                .iter()
-                .any(|item| item.source == "dma-virtio-paths.observation_scope")
+        let named = session.evidence.iter();
+        let named: Vec<&str> = named
+            .filter(|item| item.source == "hooks.not_counted")
+            .map(|item| item.interpretation.as_str())
+            .collect();
+        assert_eq!(
+            named,
+            [
+                "dma-paths: virtio queues are not counted: why",
+                "dma-paths: scatter-gather maps are not counted: why",
+            ]
         );
         let facts: Vec<_> = events
             .iter()
@@ -584,4 +590,55 @@ fn the_dma_fixture_is_what_the_recorder_writes() {
     let fresh_events = fs::read_to_string(generated.join("events.ndjson")).unwrap();
     let saved_events = fs::read_to_string(checked.join("events.ndjson")).unwrap();
     assert_eq!(fresh_events, saved_events);
+}
+
+/// Every pair of these sources, beside the attempts, writes one recording that
+/// reads back with a coverage row for each.
+#[test]
+fn any_two_sources_record_together() {
+    let scratch = TestDir::create("memveil-pairs").expect("scratch");
+    type Pick = fn(&mut CollectorConfig);
+    let sources: [(&str, Pick); 4] = [
+        ("mapping-inventory-scan", |cfg| {
+            cfg.mapping_cell = "sev-snp".into()
+        }),
+        ("egress-controls", |cfg| cfg.context_cell = "sev-snp".into()),
+        ("object-lineage", |cfg| {
+            cfg.has_lifetimes = true;
+            cfg.lifetimes_cell = "sev-snp".into();
+        }),
+        ("dma-virtio-paths", |cfg| {
+            cfg.has_dma = true;
+            cfg.dma_cell = "sev-snp".into();
+        }),
+    ];
+    for (i, (first, pick)) in sources.iter().enumerate() {
+        for (j, (second, also)) in sources.iter().enumerate().skip(i + 1) {
+            let output = Path::new(scratch.as_str()).join(format!("{i}-{j}"));
+            let mut cfg = configuration(&output);
+            // No facts of this machine.
+            cfg.mapping_root = scratch.as_str().into();
+            cfg.context_root = scratch.as_str().into();
+            cfg.has_ring_bytes = true;
+            cfg.ring_bytes = 8 * 1024 * 1024;
+            let mut kernel = ScriptKernel::new();
+            kernel.add_poll(timeout_poll(), 5_000);
+            zeros(&mut kernel, 50, 50);
+            pick(&mut cfg);
+            also(&mut cfg);
+            record(
+                cfg,
+                2_000 * MS,
+                &mut kernel,
+                &mut FixtureDma::new(Vec::new(), vec![0; DMA_NATIVE_COUNTERS]),
+            );
+            let (session, _) = sealed(&output);
+            let rows = session.exposure.sources.iter();
+            let mut rows: Vec<&str> = rows.map(|row| row.source_id.as_str()).collect();
+            rows.sort_unstable();
+            let mut want = [*first, *second];
+            want.sort_unstable();
+            assert_eq!(rows, want, "{i} {j}");
+        }
+    }
 }

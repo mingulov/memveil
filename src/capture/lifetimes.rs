@@ -120,7 +120,7 @@ pub fn lifetimes_attach_specs() -> Vec<AttachSpec> {
 
 /// The optional program that names the caller of a share.
 fn name_spec() -> AttachSpec {
-    let hook = &hooks::LIFETIMES.optional[0];
+    let hook = &hooks::LIFETIMES.parts[0].hooks[0];
     hook.at(hook.first())
 }
 

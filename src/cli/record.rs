@@ -60,8 +60,10 @@ pub fn record_usage() -> String {
         "list without spaces (default: attempt-trace).\n",
         "Only mapping-lifecycle and copy-actual imply attempt-trace.\n",
         "Snapshot channels do not add attempt tracing.\n",
-        "A source whose hooks do not fit this kernel refuses the run\n",
-        "and is named; memveil doctor shows all of them. census,\n",
+        "A source whose hooks do not fit this kernel refuses the run,\n",
+        "and the last line says what works; memveil doctor shows all.\n",
+        "all records each of attempt-trace, mapping-lifecycle and\n",
+        "copy-actual that can run, and names the others. census,\n",
         "mapping-inventory and exposure-context attach no hook.\n",
         "\n",
         "--device NAME keeps only the bounce attempts whose\n",
@@ -324,7 +326,11 @@ pub fn run_record_with(root: &str, opts: RecordOptions) -> i64 {
         }
     }
     if result.exit_code == EXIT_ERROR || result.exit_code == EXIT_REFUSAL {
-        let lines = refusal_stderr_lines("record", &result.diagnostic, &result.code, &result.fix);
+        let mut lines =
+            refusal_stderr_lines("record", &result.diagnostic, &result.code, &result.fix);
+        if !result.works.is_empty() {
+            lines.push(format!("memveil record: {}\n", result.works));
+        }
         // lines[0] is the diagnostic; only it can embed
         // caller paths, so only it honors the scrub flag.
         for (i, line) in lines.iter().enumerate() {

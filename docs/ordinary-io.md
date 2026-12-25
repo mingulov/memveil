@@ -9,8 +9,12 @@ missing capture as zero activity.
 
 ## Virtio and SWIOTLB
 
-`dma-paths` needs virtio built into the kernel. Where virtio is a module, it
-refuses and says so.
+The virtio queues are recorded only where virtio is built into the kernel. Where it
+is a module, `dma-paths` records the maps and allocations without the queues. Then
+`record`, `doctor` and the report say `virtio queues are not counted`, with the
+reason. In the same way it goes on without scatter-gather maps, or without the
+maps that drivers make through `dma_map_phys` (`direct maps`): the number of DMA
+calls is then `at least`.
 
 To learn whether a command moves its data through memory that the host can
 read, [`memveil shared -- COMMAND`](shared.md) is the short way. This section is for the

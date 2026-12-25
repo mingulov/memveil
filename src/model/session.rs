@@ -105,6 +105,33 @@ pub struct EvidenceItem {
     pub interpretation: String,
 }
 
+/// Sources of the items that say what the numbers leave out: a capability, a
+/// part of one, and calls of a copied function.
+pub const LEFT_OUT: &str = "capabilities.left_out";
+pub const NOT_COUNTED: &str = "hooks.not_counted";
+pub const SECOND_COPY: &str = "hooks.second_copy";
+
+/// The words for a part of a source that is not recorded.
+pub fn not_counted(capability: &str, part: &str, reason: &str) -> String {
+    format!("{capability}: {part} are not counted: {reason}")
+}
+
+/// Keep the words of a gap within the bound of an item.
+pub fn clip_gap(mut text: String) -> String {
+    text.truncate(text.floor_char_boundary(1000));
+    text
+}
+
+/// What the numbers of a recording leave out, one line for each gap.
+pub fn gap_lines(evidence: &[EvidenceItem]) -> Vec<String> {
+    let line = |item: &EvidenceItem| match item.source.as_str() {
+        LEFT_OUT => Some(format!("not recorded: {}", item.interpretation)),
+        NOT_COUNTED | SECOND_COPY => Some(item.interpretation.clone()),
+        _ => None,
+    };
+    evidence.iter().filter_map(line).collect()
+}
+
 /// One catalogued device.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct DeviceEntry {

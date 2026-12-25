@@ -73,7 +73,7 @@ use crate::model::fingerprint::GuestFacts;
 use crate::model::report::{LIFECYCLE_LOWER_BOUND_LABEL, verdict_for_session};
 use crate::model::session::{
     Capability, Channel, DeviceEntry, EvidenceItem, MAX_BASELINE_SAMPLES, MAX_EVIDENCE_ITEMS,
-    Session,
+    NOT_COUNTED, Session, clip_gap, not_counted,
 };
 use crate::model::sharing::Sharing;
 use crate::model::validate::format_u64;
@@ -92,7 +92,7 @@ const UNENDED_REASON: &str = "channel-not-recorded";
 /// The evidence line beside that reason.
 const UNENDED_SCAN: &str = "the scan had not ended when this checkpoint was written";
 /// Why a copy loss has no count, when another rule is named already.
-const COPIES_MISSING_LABEL: &str = "; copies missing, loss unknown (map->copy)";
+const COPIES_MISSING_LABEL: &str = "; copies missing, loss unknown";
 
 /// Clean finalized exit.
 pub const EXIT_OK: i64 = 0;
@@ -486,8 +486,6 @@ pub struct CollectorConfig {
     /// cell: prepare, attach, poll, and assembly run if
     /// and only if it is set.
     pub dma_cell: String,
-    /// Which part of the dma source records.
-    pub dma_scope: super::dma::DmaScope,
 }
 
 impl Default for CollectorConfig {
@@ -534,14 +532,13 @@ impl Default for CollectorConfig {
             has_lifetimes: false,
             lifetimes_cell: String::new(),
             has_dma: false,
-            dma_scope: super::dma::DmaScope::default(),
             dma_cell: String::new(),
         }
     }
 }
 
 /// One collector run: exit code + session routing.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RunResult {
     /// Process exit code.
     pub exit_code: i64,
@@ -555,6 +552,8 @@ pub struct RunResult {
     pub fix: String,
     /// Machine reason code.
     pub code: String,
+    /// The request that works in place of a refused one; else empty.
+    pub works: String,
     /// True when the refusal is uncertainty.
     pub unknown: bool,
     /// True when the failure is trusted evidence.
@@ -1148,7 +1147,6 @@ impl Collector {
 
     /// Construct a collector over an admitted configuration.
     pub fn new(cfg: CollectorConfig) -> Self {
-        let dma_scope = cfg.dma_scope;
         Self {
             cfg,
             stop_reason: String::new(),
@@ -1305,7 +1303,7 @@ impl Collector {
             lifetimes_done: false,
             lifetimes_resolved: None,
             lifetimes_emit_failed: false,
-            dma_data: DmaCapture::for_scope(dma_scope),
+            dma_data: DmaCapture::default(),
             dma_counts: Vec::new(),
             dma_close: DmaCloseHealth::clean(),
             dma_done: false,
@@ -3051,10 +3049,7 @@ impl Collector {
                 end_reason: "unknown".to_string(),
                 outcome: "refusal-rollback-failed".to_string(),
                 diagnostic: diag,
-                fix: String::new(),
-                code: String::new(),
-                unknown: false,
-                trusted: false,
+                ..RunResult::default()
             };
         }
         // The aggregate-budget refusal carries its frozen
@@ -3069,10 +3064,8 @@ impl Collector {
             end_reason: "unknown".to_string(),
             outcome: "refused".to_string(),
             diagnostic: reason,
-            fix: String::new(),
             code,
-            unknown: false,
-            trusted: false,
+            ..RunResult::default()
         }
     }
 
@@ -3338,7 +3331,7 @@ impl Collector {
     }
 
     fn startup_dma_prepare(&mut self, dma: &mut dyn DmaKernel) -> Result<(), String> {
-        self.dma_data = DmaCapture::for_scope(self.cfg.dma_scope);
+        self.dma_data = DmaCapture::default();
         let epoch = self.start_ns.max(1);
         let prepared = dma.prepare(&encode_dma_control(epoch, 0, 0, false, false));
         if !prepared.ok {
@@ -3445,6 +3438,7 @@ impl Collector {
             return "dma attach failed".to_string();
         }
         self.dma_data.unrecorded = dma.unrecorded();
+        self.dma_data.missing = dma.missing();
         // Admission opens before the opening sweep and closes after the
         // closing one: a call neither sees would look like a difference.
         let lifetimes_on = self.cfg.has_lifetimes && !self.cfg.lifetimes_cell.is_empty();
@@ -6313,10 +6307,7 @@ impl Collector {
             end_reason: "error".to_string(),
             outcome: "unfinalizable".to_string(),
             diagnostic: self.diagnostic("local accounting unusable; events kept, no session"),
-            fix: String::new(),
-            code: String::new(),
-            unknown: false,
-            trusted: false,
+            ..RunResult::default()
         }
     }
 
@@ -6406,10 +6397,7 @@ impl Collector {
                     end_reason: reason,
                     outcome: "error".to_string(),
                     diagnostic: self.diagnostic(&done.note),
-                    fix: String::new(),
-                    code: String::new(),
-                    unknown: false,
-                    trusted: false,
+                    ..RunResult::default()
                 };
             }
             let code = self.final_exit_code(&assembled);
@@ -6418,10 +6406,7 @@ impl Collector {
                 end_reason: reason,
                 outcome: "finalized".to_string(),
                 diagnostic: self.diagnostic(""),
-                fix: String::new(),
-                code: String::new(),
-                unknown: false,
-                trusted: false,
+                ..RunResult::default()
             };
         }
         if done.status == "present_unsynced" {
@@ -6430,10 +6415,7 @@ impl Collector {
                 end_reason: reason,
                 outcome: "present_unsynced".to_string(),
                 diagnostic: self.diagnostic(&done.note),
-                fix: String::new(),
-                code: String::new(),
-                unknown: false,
-                trusted: false,
+                ..RunResult::default()
             };
         }
         if done.status == "misuse" {
@@ -6442,10 +6424,7 @@ impl Collector {
                 end_reason: reason,
                 outcome: "unfinalizable".to_string(),
                 diagnostic: self.diagnostic("finalize after close"),
-                fix: String::new(),
-                code: String::new(),
-                unknown: false,
-                trusted: false,
+                ..RunResult::default()
             };
         }
         RunResult {
@@ -6453,10 +6432,7 @@ impl Collector {
             end_reason: reason,
             outcome: "unfinalized".to_string(),
             diagnostic: self.diagnostic(&done.note),
-            fix: String::new(),
-            code: String::new(),
-            unknown: false,
-            trusted: false,
+            ..RunResult::default()
         }
     }
 
@@ -7841,12 +7817,9 @@ impl Collector {
             && self.end_ns >= self.attach_ns
             && (self.cfg.has_dma || self.dma_done)
         {
-            if self.cfg.dma_scope == super::dma::DmaScope::PageCoherent {
-                Self::provenance(
-                    &mut out,
-                    "dma-virtio-paths.observation_scope",
-                    "page map/unmap and coherent alloc/free only; scatter-gather and virtio queue coverage not selected",
-                );
+            for (part, reason) in &self.dma_data.missing {
+                let line = not_counted(super::dma::DMA_CAPABILITY, part.name, reason);
+                Self::provenance(&mut out, NOT_COUNTED, &clip_gap(line));
             }
             if !self.dma_data.unrecorded.is_empty() {
                 Self::provenance(
@@ -7874,7 +7847,7 @@ impl Collector {
             }
             if self.dma_emit_failed {
                 let coverage = build_unavailable_dma_coverage(
-                    self.cfg.dma_scope,
+                    &self.dma_data,
                     &self.cfg.dma_cell,
                     self.attach_ns,
                     self.end_ns,
@@ -7895,7 +7868,6 @@ impl Collector {
                 // session: stamped control transitions while
                 // they exist, session frame only before.
                 let coverage = build_dma_coverage(
-                    self.cfg.dma_scope,
                     &self.cfg.dma_cell,
                     self.dma_window_start(),
                     self.dma_window_end(self.end_ns),
@@ -7959,7 +7931,7 @@ impl Collector {
         if !self.assembling_checkpoint
             && self.dma_done
             && !self.dma_emit_failed
-            && self.cfg.dma_scope == super::dma::DmaScope::Full
+            && self.dma_data.has_queues()
             && out.exposure.samples.len() < MAX_BASELINE_SAMPLES
             && let Some(queues) = &self.dma_queues_resolved
             && let Some(source) = out
@@ -19093,7 +19065,7 @@ mod tests {
         assert_eq!(c.exit_code, 0);
         for want in [
             "; hooks silent: attempt->map (20 > 10)",
-            "; copies missing, loss unknown (map->copy)",
+            "; copies missing, loss unknown",
             "\"detail\":{\"status\":\"partial\",\"loss_count\":null,",
         ] {
             assert!(c.session.contains(want), "{want}: {}", c.session);

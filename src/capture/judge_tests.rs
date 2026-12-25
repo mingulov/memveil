@@ -48,7 +48,7 @@ impl Types {
             size_t_bits: 64,
         };
         for source in SOURCES {
-            for hook in source.hooks.iter().chain(source.optional) {
+            for hook in source.all_hooks() {
                 let target = hook.first();
                 let seen = out.functions.iter().any(|(name, ..)| name == target.name);
                 if !seen && let Some(signature) = target.signatures.first() {
@@ -311,14 +311,7 @@ fn judge_root(
     env.hyperv.present = "absent".to_string();
     env.hyperv.conflict.clear();
     edit(&mut env);
-    judge(
-        source,
-        &Evidence {
-            reader: &reader,
-            env: &env,
-            clock,
-        },
-    )
+    judge(source, &Evidence::new(&reader, &env, clock))
 }
 
 fn fixture(root: &str, source: &Source) -> Verdict {
@@ -346,7 +339,7 @@ fn hooks_only(source: &Source) -> Source {
     Source {
         capability: source.capability,
         hooks: source.hooks,
-        optional: source.optional,
+        parts: source.parts,
         layouts: &[],
     }
 }
@@ -360,7 +353,7 @@ fn one_hook(program: &'static str, kind: AttachKind, targets: &'static [Target])
             kind,
             targets,
         }])),
-        optional: &[],
+        parts: &[],
         layouts: &[],
     }
 }
@@ -371,7 +364,12 @@ fn a_kernel_with_everything_runs_every_source() {
     for source in SOURCES {
         let got = ready(kernel.judge(source));
         assert_eq!(got.hooks, crate::platform::hooks::specs(source.hooks));
-        assert_eq!(got.optional, crate::platform::hooks::specs(source.optional));
+        let parts = source.parts.iter();
+        let parts: Vec<_> = parts
+            .map(|part| (part, crate::platform::hooks::specs(part.hooks)))
+            .collect();
+        assert_eq!(got.parts, parts);
+        assert!(got.missing.is_empty() && got.copies.is_empty(), "{got:?}");
         assert_eq!(got.layouts.len(), source.layouts.len());
         match source.capability {
             CAP_OBJECT_LIFETIMES => assert_eq!(got.offsets, Offsets::Birth(400)),
@@ -393,7 +391,7 @@ fn each_hook_needs_its_function_as_the_probe_reads_it() {
             let alone = Source {
                 capability: source.capability,
                 hooks: std::slice::from_ref(hook),
-                optional: &[],
+                parts: &[],
                 layouts: &[],
             };
             let gone = Kernel::new(&Types::full().without(name));
@@ -688,19 +686,11 @@ fn a_copy_of_a_conversion_function_refuses() {
 
 #[test]
 fn the_offsets_must_be_there_and_usable() {
-    for (owner, member, source) in [
-        ("task_struct", "start_boottime", &LIFETIMES),
-        ("virtqueue", "vdev", &DMA),
-        ("scatterlist", "length", &DMA),
-    ] {
-        let mut types = Types::full();
-        types.fields.retain(|f| (f.0, f.1) != (owner, member));
-        let no = cannot(Kernel::new(&types).judge(source));
-        assert!(no.reason.contains("offsets unavailable"), "{no:?}");
-        assert!(no.reason.contains(member), "{no:?}");
-    }
     let mut types = Types::full();
     types.fields.retain(|f| f.0 != "task_struct");
+    let no = cannot(Kernel::new(&types).judge(&LIFETIMES));
+    assert!(no.reason.contains("offsets unavailable"), "{no:?}");
+    assert!(no.reason.contains("start_boottime"), "{no:?}");
     types
         .fields
         .push(("task_struct", "start_boottime", "unsigned long", 0));
@@ -708,18 +698,119 @@ fn the_offsets_must_be_there_and_usable() {
     assert!(no.reason.ends_with("start_boottime unusable"), "{no:?}");
 }
 
+/// The names of the parts that record, and of those that do not.
+fn parts(got: &Ready) -> (Vec<&str>, Vec<&str>) {
+    let there = got.parts.iter().map(|(part, _)| part.name).collect();
+    let missing = got.missing.iter().map(|(part, _)| part.name).collect();
+    (there, missing)
+}
+
 #[test]
-fn a_missing_optional_hook_drops_its_group_only() {
-    let types = Types::full().without("dma_unmap_phys");
-    let got = ready(Kernel::new(&types).judge(&DMA));
-    assert!(got.optional.is_empty());
-    assert_eq!(got.hooks.len(), DMA.hooks.len());
+fn a_missing_part_does_not_stop_its_source() {
+    for part in DMA.parts {
+        let own = part.hooks.iter().map(|hook| hook.first().name);
+        // The marks of the direct maps sit on functions that the source needs.
+        let needed = |name: &str| DMA.hooks.iter().any(|hook| hook.first().name == name);
+        let mut own: Vec<&str> = own.filter(|name| !needed(name)).collect();
+        own.dedup();
+        for name in own {
+            let other = Types::full().with(name, &format!("void {name}(unsigned int other)"));
+            let unlisted = Kernel::new(&Types::full());
+            let list = std::fs::read_to_string(unlisted.dir.path().join(FILTER)).expect("list");
+            let list: Vec<&str> = list.lines().filter(|line| *line != name).collect();
+            unlisted.put(FILTER, list.join("\n") + "\n");
+            for (kernel, why) in [
+                (Kernel::new(&Types::full().without(name)), name),
+                (Kernel::new(&other), "takes other arguments"),
+                (unlisted, "not listed in"),
+            ] {
+                let got = ready(kernel.judge(&DMA));
+                let (there, missing) = parts(&got);
+                assert_eq!(missing, [part.name], "{name}");
+                assert_eq!(there.len(), DMA.parts.len() - 1);
+                assert_eq!(got.hooks.len(), DMA.hooks.len());
+                assert!(got.missing[0].1.contains(why), "{:?}", got.missing);
+            }
+        }
+    }
+    // So do the offsets that only its probes read.
+    for (owner, member, part) in [
+        ("virtqueue", "vdev", "virtio queues"),
+        ("scatterlist", "length", "scatter-gather maps"),
+    ] {
+        let mut types = Types::full();
+        types.fields.retain(|f| (f.0, f.1) != (owner, member));
+        let got = ready(Kernel::new(&types).judge(&DMA));
+        assert_eq!(parts(&got).1, [part]);
+        assert!(got.missing[0].1.contains(member), "{:?}", got.missing);
+    }
+}
+
+#[test]
+fn virtio_as_a_module_leaves_the_queues_out() {
+    let mut types = Types::full();
+    types.functions.retain(|f| !f.0.contains("virtqueue"));
+    let kernel = Kernel::new(&types);
+    let table = "0 T dma_map_page_attrs\n0 t virtqueue_kick\t[virtio_ring]\n";
+    kernel.put("proc/kallsyms", table);
+    let got = ready(kernel.judge(&DMA));
+    assert_eq!(parts(&got).1, ["virtio queues"]);
+    let gaps = Admitted {
+        sources: vec![(&DMA, got)],
+        ..Admitted::default()
+    };
+    let gaps: Vec<_> = gaps
+        .gaps()
+        .into_iter()
+        .map(|g| (g.source, g.interpretation))
+        .collect();
+    let want = "dma-paths: virtio queues are not counted: fexit:vring_create_virtqueue: virtio is \
+                a module or not present on this kernel (no vring_create_virtqueue in the kernel's \
+                own BTF)";
+    assert_eq!(gaps, [(NOT_COUNTED.to_string(), want.to_string())]);
+}
+
+#[test]
+fn direct_maps_are_missing_only_where_the_kernel_has_them() {
+    let got = ready(Kernel::new(&Types::full().without("dma_unmap_phys")).judge(&DMA));
+    assert_eq!(parts(&got).1, ["direct maps"]);
     assert_eq!(got.unrecorded, ["dma_map_phys"]);
-    // Another signature drops it too: the probe would read wrong arguments.
-    let types = Types::full().with("dma_unmap_phys", "int dma_unmap_phys(int)");
-    assert!(ready(Kernel::new(&types).judge(&DMA)).optional.is_empty());
+    let older = Types::full()
+        .without("dma_unmap_phys")
+        .without("dma_map_phys");
+    let got = ready(Kernel::new(&older).judge(&DMA));
+    assert_eq!(
+        parts(&got),
+        (vec!["virtio queues", "scatter-gather maps"], vec![])
+    );
+    assert!(got.unrecorded.is_empty(), "{:?}", got.unrecorded);
     let got = ready(Kernel::new(&Types::full()).judge(&DMA));
     assert!(got.unrecorded.is_empty(), "{:?}", got.unrecorded);
+}
+
+#[test]
+fn a_copy_of_another_function_is_only_named() {
+    let kernel = Kernel::new(&Types::full());
+    kernel.add(
+        "proc/kallsyms",
+        "0 t dma_buf_detach.part.0\n0 t swiotlb_bounce.cold\n0 t swiotlb_map.isra.0\t[other]\n",
+    );
+    for source in [&LIFECYCLE, &COPY, &DMA, &LIFETIMES] {
+        assert!(ready(kernel.judge(source)).copies.is_empty());
+    }
+    kernel.add(
+        "proc/kallsyms",
+        "0 t swiotlb_bounce.constprop.0\n0 t dma_map_sg_attrs.part.0\n",
+    );
+    let copies = |source| ready(kernel.judge(source)).copies;
+    assert!(copies(&LIFECYCLE).is_empty());
+    let pair = |function: &str, copy: &str| (function.to_string(), copy.to_string());
+    let bounce = pair("swiotlb_bounce", "swiotlb_bounce.constprop.0");
+    assert_eq!(copies(&COPY), [bounce]);
+    assert_eq!(
+        copies(&DMA),
+        [pair("dma_map_sg_attrs", "dma_map_sg_attrs.part.0")]
+    );
 }
 
 #[test]
@@ -800,17 +891,59 @@ fn request(
     let mut env = detect_environment(&reader);
     env.kernel.arch = "x86_64".to_string();
     env.guest.tech = "ordinary".to_string();
-    let evidence = Evidence {
-        reader: &reader,
-        env: &env,
-        clock,
-    };
+    env.hyperv.present = "absent".to_string();
+    let evidence = Evidence::new(&reader, &env, clock);
+    let every = caps == ["all"];
+    let caps = if every { &ALL[..] } else { caps };
     let caps: Vec<String> = caps.iter().map(|cap| cap.to_string()).collect();
-    let admitted = judge_request(&caps, &evidence)?;
+    let admitted = judge_request(&caps, every, &evidence)?;
+    // Whatever is left out is named.
+    assert_eq!(admitted.gaps().len(), caps.len() - admitted.caps.len());
     Ok(admitted
+        .sources
         .iter()
         .map(|(source, _)| source.capability)
         .collect())
+}
+
+const ALL: [&str; 3] = ["attempt-trace", "mapping-lifecycle", "copy-actual"];
+
+#[test]
+fn all_records_what_can_run_and_names_the_rest() {
+    let fine = clock(true, false);
+    let kernel = Kernel::new(&Types::full().without("swiotlb_bounce"));
+    let got = request(&kernel, &["all"], &fine).expect("two run");
+    assert_eq!(got, ALL[..2]);
+    // Asked for by name it refuses, and the refusal says what works.
+    let no = request(&kernel, &ALL, &fine).expect_err("named");
+    assert!(no.reason.contains("swiotlb_bounce"), "{no:?}");
+    assert_eq!(
+        no.works,
+        "without copy-actual: --capability attempt-trace,mapping-lifecycle"
+    );
+    let no = request(&kernel, &["copy-actual"], &fine).expect_err("alone");
+    assert_eq!(no.works, "");
+    // Nothing runs with a wrong clock, and nothing without the attempts.
+    let no = request(&kernel, &["all"], &clock(true, true)).expect_err("clock");
+    assert_eq!(no.works, "");
+    kernel.remove(&format!("{SITE}/id"));
+    let no = request(&kernel, &["all"], &fine).expect_err("no attempts");
+    assert_eq!(no.works, "");
+    let caps = ["attempt-trace", "mapping-lifecycle", "dma-paths"];
+    let no = request(&kernel, &caps, &fine).expect_err("no attempts");
+    let want = "without attempt-trace,mapping-lifecycle: --capability dma-paths";
+    assert_eq!(no.works, want);
+}
+
+#[test]
+fn attempts_need_no_type_data_beside_sources_that_do() {
+    let kernel = Kernel::new(&Types::full());
+    kernel.remove(VMLINUX);
+    let fine = clock(true, false);
+    assert_eq!(
+        request(&kernel, &["all"], &fine).expect("one runs"),
+        ALL[..1]
+    );
 }
 
 #[test]
@@ -871,7 +1004,9 @@ fn the_loaders_attach_where_the_judge_found_the_hooks() {
     for source in SOURCES {
         let ready = Ready {
             hooks: site(source.capability),
-            optional: site("optional"),
+            parts: vec![(&DMA.parts[0], site("part"))],
+            missing: vec![(&DMA.parts[1], "why".to_string())],
+            copies: Vec::new(),
             offsets: match source.capability {
                 CAP_OBJECT_LIFETIMES => Offsets::Birth(8),
                 CAP_DMA_PATHS => Offsets::Dma([4; DMA_OFFSETS]),
@@ -889,6 +1024,7 @@ fn the_loaders_attach_where_the_judge_found_the_hooks() {
     assert_eq!(lifetimes.sites, site(CAP_OBJECT_LIFETIMES));
     assert_eq!(lifetimes.preflighted_offset, Some(8));
     assert_eq!(dma.sites, site(CAP_DMA_PATHS));
-    assert_eq!(dma.optional, site("optional"));
+    assert_eq!(dma.parts, [(&DMA.parts[0], site("part"))]);
+    assert_eq!(dma.missing, [(&DMA.parts[1], "why".to_string())]);
     assert_eq!(dma.preflighted_offsets, Some([4; DMA_OFFSETS]));
 }

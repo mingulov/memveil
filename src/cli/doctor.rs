@@ -19,7 +19,7 @@
 use crate::bpf::maps::{expected_maps, map_bytes, shared_identity_maps};
 use crate::bpf::{Channel, SessionError, resolve_copy_offsets, verify_lifecycle_dirs};
 
-use crate::capture::judge::{Evidence, judge_request};
+use crate::capture::judge::{Evidence, judge_request, with_base};
 use crate::capture::loadcheck::{LoadResult, LoadTarget, load_check, load_code_for};
 use crate::capture::run::{
     attempt_program_names, copy_program_names, decision_text, lifecycle_program_names,
@@ -31,14 +31,14 @@ use crate::cli::report::{
 };
 use crate::model::exposure::{
     CAP_ATTEMPT_TRACE, CAP_CENSUS, CAP_COPY_ACTUAL, CAP_DMA_PATHS, CAP_EXPOSURE_CONTEXT,
-    CAP_MAPPING_INVENTORY, CAP_MAPPING_LIFECYCLE, CAP_OBJECT_LIFETIMES, UNVERIFIED_CELL,
-    is_planned_capability,
+    CAP_MAPPING_INVENTORY, CAP_MAPPING_LIFECYCLE, UNVERIFIED_CELL, is_planned_capability,
 };
+use crate::model::session::LEFT_OUT;
 use crate::platform::clock::{TimensOut, check_timens, timens_problem};
 use crate::platform::evidence::{
     EnvironmentEvidence, GuestInfo, KernelInfo, PreflightFacts, detect_environment,
     guest_source_unread, platform_cell_for_capability, stated_isolation, undefined_isolation,
-    unknown_cell_reason, unknown_cell_remedy,
+    unknown_cell_remedy,
 };
 use crate::platform::kernelgate::{BtfFacts, LockdownState, kernel_gate, remedy_for};
 use crate::platform::prechecks::{PreCheck, check_memcg, check_privilege, check_unprivileged_bpf};
@@ -195,6 +195,10 @@ pub struct DoctorReport2 {
     pub summary: String,
     /// True when the clock of this process refuses recording.
     pub clock_refused: bool,
+    /// The request that works in place of the refused one; else empty.
+    pub works: String,
+    /// Requested ids that a recording leaves out, for the reason in their row.
+    pub left_out: Vec<String>,
     /// `passive` or `load-check`.
     pub mode: String,
     /// Kernel gate BTF facts.
@@ -235,6 +239,8 @@ impl Default for DoctorReport2 {
             verdict: "unavailable".to_string(),
             summary: String::new(),
             clock_refused: false,
+            works: String::new(),
+            left_out: Vec::new(),
             mode: "passive".to_string(),
             btf: BtfFacts {
                 state: String::new(),
@@ -580,43 +586,16 @@ pub fn assess_doctor(opts: &DoctorOptions) -> DoctorReport2 {
             message: String::new(),
         }
     };
-    let evidence = Evidence {
-        reader: &reader,
-        env: &env,
-        clock: &timens,
-    };
+    let evidence = Evidence::new(&reader, &env, &timens);
     // The verdict judges the requested set as one record admission;
     // per-capability rows are display only.
-    let whole = judge_request(&ask.caps, &evidence);
-    // Record asks for the platform first, in this order.
-    let no_cell = [
-        CAP_CENSUS,
-        CAP_MAPPING_INVENTORY,
-        CAP_EXPOSURE_CONTEXT,
-        CAP_DMA_PATHS,
-    ]
-    .into_iter()
-    .find(|cap| wants(cap) && platform_cell_for_capability(cap, &env.guest, &env.hyperv).is_none());
+    let whole = judge_request(&ask.caps, ask.every, &evidence);
     for cap in &ask.caps {
         let mut entry = DoctorCap {
             id: cap.clone(),
             ..DoctorCap::default()
         };
-        // Shipped rows need an exact platform cell, like
-        // the record path: unmapped verdicts refuse the row
-        // instead of claiming a cell. The two-axis mapping
-        // judges every planned capability, so a Hyper-V
-        // verdict maps while an unknown one still refuses.
         let cell = platform_cell_for_capability(cap, &env.guest, &env.hyperv);
-        // The judge speaks about the guest that lifetimes need.
-        if is_planned_capability(cap) && cell.is_none() && cap != CAP_OBJECT_LIFETIMES {
-            entry.status = "unavailable".to_string();
-            entry.reason = unknown_cell_reason(cap, &env.guest, &env.hyperv);
-            entry.reason_code = "guest-unknown".to_string();
-            entry.remedy = unknown_cell_remedy(&env.guest, &env.hyperv);
-            out.caps.push(entry);
-            continue;
-        }
         if is_planned_capability(cap) && cell == Some(UNVERIFIED_CELL) {
             let mut said = "guest type unverified; usable without it".to_string();
             let remedy = unknown_cell_remedy(&env.guest, &env.hyperv);
@@ -625,12 +604,8 @@ pub fn assess_doctor(opts: &DoctorOptions) -> DoctorReport2 {
             }
             entry.evidence.push(said);
         }
-        // A channel beside the attempts is never recorded without them.
-        let mut want = vec![cap.clone()];
-        if matches!(cap.as_str(), CAP_MAPPING_LIFECYCLE | CAP_COPY_ACTUAL) {
-            want.insert(0, CAP_ATTEMPT_TRACE.to_string());
-        }
-        let admitted = match judge_request(&want, &evidence) {
+        // Judged alone: the rest of the request says nothing about it.
+        let admitted = match judge_request(&with_base(cap), false, &evidence) {
             Ok(admitted) => admitted,
             Err(no) => {
                 let status = if no.unknown { "unknown" } else { "unavailable" };
@@ -643,6 +618,7 @@ pub fn assess_doctor(opts: &DoctorOptions) -> DoctorReport2 {
             }
         };
         if let Some((_, ready)) = admitted
+            .sources
             .iter()
             .find(|(source, _)| source.capability == CAP_DMA_PATHS)
             && !ready.unrecorded.is_empty()
@@ -779,9 +755,24 @@ pub fn assess_doctor(opts: &DoctorOptions) -> DoctorReport2 {
             out.load.push(res);
         }
     }
+    // Record goes on without these, so they do not decide.
+    out.left_out = whole.as_ref().map_or_else(
+        |_| Vec::new(),
+        |request| {
+            request
+                .left_out
+                .iter()
+                .map(|(cap, _)| cap.clone())
+                .collect()
+        },
+    );
     let mut all_ok = true;
     let mut first_refusal = String::new();
-    for cap in &out.caps {
+    for cap in out
+        .caps
+        .iter()
+        .filter(|cap| !out.left_out.contains(&cap.id))
+    {
         // Rows with nothing to load (hookless exposure)
         // satisfy --load-check at load-unchecked: no
         // load can prove more, and demanding
@@ -797,18 +788,20 @@ pub fn assess_doctor(opts: &DoctorOptions) -> DoctorReport2 {
             }
         }
     }
-    let names = out.requested.join(", ");
-    out.verdict = doctor_verdict_name(whole.is_ok(), all_ok, loading, &ask.caps).to_string();
-    if let Some(cap) = no_cell {
-        let reason = unknown_cell_reason(cap, &env.guest, &env.hyperv);
-        out.summary = clip_n(&format!("unavailable: {reason}"), 1024);
-    } else if let Err(no) = &whole {
+    let recorded = whole.as_ref().map_or(&ask.caps, |request| &request.caps);
+    let mut names = format!("{} available", recorded.join(", "));
+    if !out.left_out.is_empty() {
+        names += &format!("; not recorded: {}", out.left_out.join(", "));
+    }
+    out.verdict = doctor_verdict_name(whole.is_ok(), all_ok, loading, recorded).to_string();
+    if let Err(no) = &whole {
         out.summary = clip_n(&format!("unavailable: {}", no.reason), 1024);
+        out.works = no.works.clone();
         out.clock_refused = timens_problem(&timens).is_some_and(|(reason, _)| reason == no.reason);
     } else if out.verdict == "ready" {
-        out.summary = format!("ready: {names} available");
+        out.summary = format!("ready: {names}");
     } else if all_ok {
-        out.summary = format!("ready (load not checked): {names} available");
+        out.summary = format!("ready (load not checked): {names}");
     } else {
         out.summary = clip_n(&format!("unavailable: {first_refusal}"), 1024);
     }
@@ -824,6 +817,15 @@ pub fn assess_doctor(opts: &DoctorOptions) -> DoctorReport2 {
     }
     if unp.state == "pass" {
         out.notes.push(unp.reason.clone());
+    }
+    if let Ok(request) = &whole {
+        // The rows of the ones left out say why.
+        let gaps = request.gaps().into_iter();
+        out.notes.extend(
+            gaps.filter(|item| item.source != LEFT_OUT)
+                .map(|item| clip_n(&item.interpretation, 512))
+                .take(8),
+        );
     }
     // At most 4 existing notes precede 7 fact notes, 6 branch
     // notes, and 1 truncation note: 18, two over the schema cap of 16.
@@ -1242,10 +1244,19 @@ fn pasteable(path: &str) -> bool {
 /// evidence, does not: sudo overcomes it. Ready reports carry no next step.
 /// The example is named only where it exists: a program downloaded alone
 /// has none. A refused clock has no next step: `shared` would refuse for
-/// it too.
+/// it too. Where only a part of the request can run, that part comes first.
 fn doctor_next_line(rep: &DoctorReport2) -> Option<String> {
     if rep.verdict != "unavailable" || rep.clock_refused {
         return None;
+    }
+    let program = if rep.program.is_empty() {
+        "memveil"
+    } else {
+        &rep.program
+    };
+    if let Some(at) = rep.works.find("--capability ") {
+        let what = &rep.works[at..];
+        return Some(format!("next: sudo {program} record --output DIR {what}\n"));
     }
     let replay = if rep.example.is_empty() {
         "next: memveil report DIR, with a capture from a system that can record\n".to_string()
@@ -1259,7 +1270,11 @@ fn doctor_next_line(rep: &DoctorReport2) -> Option<String> {
     // codes; only the privilege demotion and the unprivileged
     // unknown are failures the suggested sudo command can get
     // past.
-    let blocked = rep.caps.iter().any(|cap| {
+    let mut asked = rep
+        .caps
+        .iter()
+        .filter(|cap| !rep.left_out.contains(&cap.id));
+    let blocked = asked.any(|cap| {
         if cap.status == "unavailable" {
             return cap.reason_code != "no-bpf-privilege";
         }
@@ -1268,11 +1283,6 @@ fn doctor_next_line(rep: &DoctorReport2) -> Option<String> {
     if blocked {
         return Some(replay);
     }
-    let program = if rep.program.is_empty() {
-        "memveil"
-    } else {
-        &rep.program
-    };
     Some(format!("next: sudo {program} shared\n"))
 }
 
@@ -2543,6 +2553,84 @@ mod tests {
             let row = drep.caps.last().expect("row");
             assert_eq!((&row.reason, &row.remedy), (&out.diagnostic, &out.fix));
         }
+    }
+
+    /// Two of three sources can record: for `all` that is enough, and by name
+    /// the report ends with the command that works.
+    #[test]
+    fn doctor_follows_the_rule_of_record_when_one_source_cannot_run() {
+        use crate::capture::run::{RecordOptions, run_collector_with};
+        let kernel = kernel_like("base");
+        let list = "sys/kernel/tracing/available_filter_functions";
+        let list = kernel.path().join(list);
+        let text = std::fs::read_to_string(&list).expect("list");
+        std::fs::write(&list, text.replace("swiotlb_bounce\n", "\n")).expect("cut");
+        let judged = |caps: &str| assess_doctor(&doctor2_opts(kernel.as_str().to_string(), caps));
+
+        let all = judged("all");
+        assert_eq!(all.verdict, "ready-load-unchecked");
+        let text = render_doctor_text2(&all);
+        assert!(
+            text.ends_with(
+                "summary: ready (load not checked): attempt-trace, mapping-lifecycle available; \
+                 not recorded: copy-actual\n"
+            ),
+            "{text}"
+        );
+        assert_eq!(all.caps[2].status, "unavailable");
+        assert!(all.caps[2].reason.contains("swiotlb_bounce"));
+
+        let named = "attempt-trace,mapping-lifecycle,copy-actual";
+        let drep = judged(named);
+        assert_eq!(drep.verdict, "unavailable");
+        let text = render_doctor_text2(&drep);
+        let next = text.lines().last().unwrap_or_default();
+        assert!(next.starts_with("next: sudo "), "{next}");
+        let works = "record --output DIR --capability attempt-trace,mapping-lifecycle";
+        assert!(next.ends_with(works), "{next}");
+        let opts = RecordOptions {
+            output: "unused".to_string(),
+            capabilities: named.to_string(),
+            ..Default::default()
+        };
+        let mut writer = crate::capture::live::LiveWriter::new();
+        let out = run_collector_with(kernel.as_str(), opts, &mut writer);
+        assert_eq!(out.exit_code, crate::cli::report::EXIT_REFUSAL);
+        assert_eq!(
+            out.works,
+            "without copy-actual: --capability attempt-trace,mapping-lifecycle"
+        );
+    }
+
+    #[test]
+    fn a_missing_part_and_a_copied_function_are_notes() {
+        let kernel = kernel_like("base");
+        let list = "sys/kernel/tracing/available_filter_functions";
+        let list = kernel.path().join(list);
+        let text = std::fs::read_to_string(&list).expect("list");
+        std::fs::write(&list, text.replace("virtqueue_kick\n", "\n")).expect("cut");
+        let symbols = kernel.path().join("proc/kallsyms");
+        let text = std::fs::read_to_string(&symbols).expect("symbols");
+        std::fs::write(&symbols, text + "0 t dma_free_attrs.isra.0\n").expect("copy");
+        let ordinary = fx("ordinary-7.0-notracing");
+        std::fs::create_dir_all(kernel.path().join("etc")).expect("etc");
+        for path in ["meta.txt", "proc/cpuinfo", "etc/os-release"] {
+            std::fs::copy(format!("{ordinary}/{path}"), kernel.path().join(path)).expect(path);
+        }
+        let drep = assess_doctor(&doctor2_opts(kernel.as_str().to_string(), "dma-paths"));
+        for want in [
+            "dma-paths: virtio queues are not counted: fentry:virtqueue_kick: function \
+             virtqueue_kick not listed in available_filter_functions",
+            "dma-paths: the compiler made a copy of dma_free_attrs (dma_free_attrs.isra.0) that \
+             no probe sees: its numbers are \"at least\"",
+        ] {
+            assert!(
+                drep.notes.iter().any(|note| note == want),
+                "{:?}",
+                drep.notes
+            );
+        }
+        assert_eq!(drep.verdict, "ready-load-unchecked");
     }
 
     #[test]

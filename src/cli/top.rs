@@ -1397,7 +1397,10 @@ pub fn run_top_live(opts: &TopOptions) -> i64 {
         }
     }
     if result.exit_code == EXIT_ERROR || result.exit_code == EXIT_REFUSAL {
-        let lines = refusal_stderr_lines("top", &result.diagnostic, &result.code, &result.fix);
+        let mut lines = refusal_stderr_lines("top", &result.diagnostic, &result.code, &result.fix);
+        if !result.works.is_empty() {
+            lines.push(format!("memveil top: {}\n", result.works));
+        }
         // lines[0] is the diagnostic; only it can embed caller
         // paths, so only it honors the scrub flag.
         for (i, line) in lines.iter().enumerate() {

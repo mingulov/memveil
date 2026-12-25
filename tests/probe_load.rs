@@ -133,9 +133,7 @@ fn the_table_names_every_program_of_its_objects() {
             .map(|(name, program)| (name.clone(), sections[program.section_index].clone()))
             .collect();
         let mut table: Vec<(String, String)> = source
-            .hooks
-            .iter()
-            .chain(source.optional)
+            .all_hooks()
             .map(|hook| {
                 let section = match hook.kind {
                     AttachKind::Tracepoint => {
@@ -181,7 +179,7 @@ fn refusal_text(error: &ProgramError) -> String {
 fn declared_differently(btf: &[u8], function: &str) -> bool {
     let Some(hook) = [&ATTEMPT, &LIFECYCLE, &COPY, &LIFETIMES, &DMA]
         .into_iter()
-        .flat_map(|source| source.hooks.iter().chain(source.optional))
+        .flat_map(|source| source.all_hooks())
         .find(|hook| hook.targets.iter().any(|t| t.name == function))
     else {
         return false;

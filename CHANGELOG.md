@@ -15,6 +15,12 @@ Recording:
   `doctor`.
 - `object-lifetimes` accepts identified guests on Hyper-V (not tested there), and
   attempts need the id of the tracepoint.
+- `all` records the sources that can run; a refusal names the request that works.
+- The virtio queues, scatter-gather maps and direct maps of `dma-paths` are parts: a
+  missing one is named and the rest records.
+- A second copy of a traced function is named, and its numbers are lower bounds.
+- Without any copy record all unmaps and syncs count for the check of silent hooks.
+- The help of `shared` links its page on the web.
 - The memory check of `doctor` counts the maps of the built-in programs.
 
 Files of a release:

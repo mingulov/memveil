@@ -476,7 +476,8 @@ it ended. Ctrl-C ends the recording and still prints the screen.
 Exit 0 means the screen was printed, also when the command failed. It
 never means that all is fine. 1: error, 2: usage, 3: cannot record,
 4: unknown lines under --strict. With --since and a screen, 2: DIR cannot be
-compared, for example another guest or RAM size. See docs/shared.md.
+compared, for example another guest or RAM size. See
+https://github.com/mingulov/memveil/blob/main/docs/shared.md
 MemVeil performs no attestation and cannot observe host reads.
 "#;
     const RECORD_HELP: &str = r#"usage: memveil record --output DIR
@@ -503,8 +504,10 @@ type data before anything attaches. Diagnostics go to stderr.
 list without spaces (default: attempt-trace).
 Only mapping-lifecycle and copy-actual imply attempt-trace.
 Snapshot channels do not add attempt tracing.
-A source whose hooks do not fit this kernel refuses the run
-and is named; memveil doctor shows all of them. census,
+A source whose hooks do not fit this kernel refuses the run,
+and the last line says what works; memveil doctor shows all.
+all records each of attempt-trace, mapping-lifecycle and
+copy-actual that can run, and names the others. census,
 mapping-inventory and exposure-context attach no hook.
 
 --device NAME keeps only the bounce attempts whose

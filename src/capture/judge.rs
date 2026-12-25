@@ -7,7 +7,8 @@
 use crate::bpf::Channel;
 use crate::bpf::attach::{AttachKind, AttachSpec};
 use crate::capture::dma::{
-    DMA_NOT_AVAILABLE, DMA_OFFSETS, NativeDma, resolve_dma_offsets, unrecorded_paths,
+    DMA_NOT_AVAILABLE, DMA_OFFSETS, NativeDma, resolve_list_offsets, resolve_queue_offsets,
+    unrecorded_paths,
 };
 use crate::capture::kernel::AyaKernel;
 use crate::capture::lifetimes::{
@@ -15,17 +16,26 @@ use crate::capture::lifetimes::{
     LIFETIMES_RUNTIME_TECHNOLOGY_NOT_BOUND, NativeLifetimes, checked_birth_offset,
 };
 use crate::model::exposure::{
-    CAP_ATTEMPT_TRACE, CAP_COPY_ACTUAL, CAP_DMA_PATHS, CAP_MAPPING_LIFECYCLE, CAP_OBJECT_LIFETIMES,
+    CAP_ATTEMPT_TRACE, CAP_CENSUS, CAP_COPY_ACTUAL, CAP_DMA_PATHS, CAP_EXPOSURE_CONTEXT,
+    CAP_MAPPING_INVENTORY, CAP_MAPPING_LIFECYCLE, CAP_OBJECT_LIFETIMES,
 };
-use crate::platform::btf::{classify_btf_message, read_btf_func_proto, read_btf_func_sig};
+use crate::model::session::{
+    EvidenceItem, LEFT_OUT, NOT_COUNTED, SECOND_COPY, clip_gap, not_counted,
+};
+use crate::platform::btf::{
+    btf_funcs_present, classify_btf_message, read_btf_func_proto, read_btf_func_sig,
+};
 use crate::platform::clock::{TimensOut, timens_problem};
-use crate::platform::evidence::{EnvironmentEvidence, unknown_guest_fix};
-use crate::platform::hooks::{Hook, SOURCES, Source, Target};
+use crate::platform::evidence::{
+    EnvironmentEvidence, platform_cell_for_capability, unknown_cell_reason, unknown_cell_remedy,
+    unknown_guest_fix,
+};
+use crate::platform::hooks::{DMA_LISTS, DMA_QUEUES, Hook, Part, SOURCES, Source, Target};
 use crate::platform::kernelgate::{
     MAX_FILTER_FUNCS_BYTES, filter_line_counts, kernel_gate, read_ftrace_enabled, read_ftrace_text,
     remedy_for,
 };
-use crate::platform::live_hooks::check_symbol;
+use crate::platform::live_hooks::{check_symbol, compiler_copies};
 use crate::platform::live_types::{
     CANNOT_RUN, LiveVerdict, MAX_KALLSYMS_BYTES, frozen_sig_matches, live_kallsyms_split,
     live_refuse, live_refuse_code, live_unknown, live_unknown_code, read_live_btf,
@@ -34,13 +44,37 @@ use crate::platform::live_types::{
 use crate::platform::reader::{E_ABSENT, E_DENIED, EvidenceReader, bytes_to_text, read_evidence};
 use crate::platform::trace_offsets::{MAX_FORMAT_BYTES, OffsetProbe, probe_trace_offsets};
 use crate::platform::tracefs::{probe_tracefs, tracefs_translate};
+use std::cell::OnceCell;
 
 /// What the judge reads. The caller reads the guest and the clock once for
-/// all sources.
+/// all sources, and the judge the symbol table once.
 pub(crate) struct Evidence<'a> {
     pub reader: &'a EvidenceReader,
     pub env: &'a EnvironmentEvidence,
     pub clock: &'a TimensOut,
+    symbols: OnceCell<Option<String>>,
+}
+
+impl<'a> Evidence<'a> {
+    pub(crate) fn new(
+        reader: &'a EvidenceReader,
+        env: &'a EnvironmentEvidence,
+        clock: &'a TimensOut,
+    ) -> Self {
+        Self {
+            reader,
+            env,
+            clock,
+            symbols: OnceCell::new(),
+        }
+    }
+
+    /// The kernel symbol table, or `None` when it cannot be read.
+    fn symbols(&self) -> Option<&str> {
+        let read = || read_evidence(self.reader, "/proc/kallsyms", MAX_KALLSYMS_BYTES).ok();
+        let text = || Some(String::from_utf8_lossy(&read()?).into_owned());
+        self.symbols.get_or_init(text).as_deref()
+    }
 }
 
 /// Offsets found on the running kernel, for the loader.
@@ -52,13 +86,19 @@ pub(crate) enum Offsets {
     Dma([u64; DMA_OFFSETS]),
 }
 
+/// A part of a source that attaches, and where.
+pub(crate) type PartSites = (&'static Part, Vec<AttachSpec>);
+
 /// What the loader and the recording take over.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Ready {
     /// The attach sites, with the names that this kernel has.
     pub hooks: Vec<AttachSpec>,
-    /// The optional group; empty when this kernel lacks a part of it.
-    pub optional: Vec<AttachSpec>,
+    pub parts: Vec<PartSites>,
+    /// The parts that this kernel cannot give, each with the reason.
+    pub missing: Vec<(&'static Part, String)>,
+    /// Hooked functions of which the compiler made a copy that no probe sees.
+    pub copies: Vec<(String, String)>,
     pub offsets: Offsets,
     /// One line for each checked type or member.
     pub layouts: Vec<String>,
@@ -81,7 +121,7 @@ impl Ready {
             CAP_MAPPING_LIFECYCLE => kernel.set_sites(Channel::Lifecycle, sites),
             CAP_COPY_ACTUAL => kernel.set_sites(Channel::Copy, sites),
             CAP_OBJECT_LIFETIMES => lifetimes.set_sites(sites),
-            _ => dma.set_sites(sites, self.optional.clone()),
+            _ => dma.set_sites(sites, self.parts.clone(), self.missing.clone()),
         }
         match self.offsets {
             Offsets::Birth(offset) => lifetimes.set_preflighted_offset(offset),
@@ -109,6 +149,8 @@ pub(crate) struct Refusal {
     pub code: String,
     /// What to do; empty when nothing helps.
     pub fix: String,
+    /// The request that works here; empty when there is none.
+    pub works: String,
 }
 
 impl Refusal {
@@ -119,22 +161,144 @@ impl Refusal {
             reason,
             code,
             fix,
+            works: String::new(),
         }
     }
 }
 
-/// An admitted request: what each source of it hands over.
-pub(crate) type Admitted = Vec<(&'static Source, Ready)>;
+/// An admitted request.
+#[derive(Debug, Default)]
+pub(crate) struct Admitted {
+    /// What each source hands over.
+    pub sources: Vec<(&'static Source, Ready)>,
+    /// The capabilities that record, in order.
+    pub caps: Vec<String>,
+    /// The others, only where the request was for every one that can run.
+    pub left_out: Vec<(String, Refusal)>,
+}
+
+impl Admitted {
+    /// What the numbers leave out, for the recording, its report and `doctor`.
+    pub(crate) fn gaps(&self) -> Vec<EvidenceItem> {
+        let item = |source: &str, text: String| EvidenceItem {
+            item_type: "provenance".to_string(),
+            source: source.to_string(),
+            interpretation: clip_gap(text),
+        };
+        let left = self.left_out.iter();
+        let mut gaps: Vec<EvidenceItem> = left
+            .map(|(cap, no)| item(LEFT_OUT, format!("{cap}: {}", no.reason)))
+            .collect();
+        for (source, ready) in &self.sources {
+            let cap = source.capability;
+            for (part, reason) in &ready.missing {
+                gaps.push(item(NOT_COUNTED, not_counted(cap, part.name, reason)));
+            }
+            for (function, copy) in &ready.copies {
+                let text = format!(
+                    "{cap}: the compiler made a copy of {function} ({copy}) that no probe \
+                     sees: its numbers are \"at least\""
+                );
+                gaps.push(item(SECOND_COPY, text));
+            }
+        }
+        gaps
+    }
+}
 
 /// Judge one request as a whole. A capability without a source attaches
-/// nothing: only the kernel gate and the clock speak about it.
-pub(crate) fn judge_request(caps: &[String], evidence: &Evidence) -> Result<Admitted, Refusal> {
+/// nothing: only the guest, the kernel gate and the clock speak about it.
+///
+/// With `every` the request is for each source that can run, and the others
+/// are named. Else one that cannot run refuses the request, and the refusal
+/// names the request that works.
+pub(crate) fn judge_request(
+    caps: &[String],
+    every: bool,
+    evidence: &Evidence,
+) -> Result<Admitted, Refusal> {
+    let mut whole = match judge_caps(caps, evidence) {
+        Ok(sources) => {
+            return Ok(Admitted {
+                sources,
+                caps: caps.to_vec(),
+                left_out: Vec::new(),
+            });
+        }
+        Err(no) => no,
+    };
+    if caps.len() == 1 {
+        return Err(whole);
+    }
+    let mut out = Admitted::default();
+    for cap in caps {
+        match judge_caps(&with_base(cap), evidence) {
+            Ok(_) => out.caps.push(cap.clone()),
+            Err(no) => out.left_out.push((cap.clone(), no)),
+        }
+    }
+    if out.caps.is_empty() || out.left_out.is_empty() {
+        return Err(whole);
+    }
+    if every {
+        out.sources = judge_caps(&out.caps, evidence)?;
+        return Ok(out);
+    }
+    let left: Vec<&str> = out.left_out.iter().map(|(cap, _)| cap.as_str()).collect();
+    whole.works = format!(
+        "without {}: --capability {}",
+        left.join(","),
+        out.caps.join(",")
+    );
+    Err(whole)
+}
+
+/// One capability as it is recorded: bounce maps and copies never without
+/// the attempts.
+pub(crate) fn with_base(cap: &str) -> Vec<String> {
+    let mut caps = vec![cap.to_string()];
+    if matches!(cap, CAP_MAPPING_LIFECYCLE | CAP_COPY_ACTUAL) {
+        caps.insert(0, CAP_ATTEMPT_TRACE.to_string());
+    }
+    caps
+}
+
+fn judge_caps(
+    caps: &[String],
+    evidence: &Evidence,
+) -> Result<Vec<(&'static Source, Ready)>, Refusal> {
+    check_cells(caps, evidence.env)?;
     let sources: Vec<&'static Source> = SOURCES
         .into_iter()
         .filter(|source| caps.iter().any(|cap| cap == source.capability))
         .collect();
     let ready = judge_sources(&sources, caps, evidence)?;
     Ok(sources.into_iter().zip(ready).collect())
+}
+
+/// These name the platform in their coverage, so the guest must be known. The
+/// guest that conversions need is judged after their hooks.
+fn check_cells(caps: &[String], env: &EnvironmentEvidence) -> Result<(), Refusal> {
+    let (guest, hyperv) = (&env.guest, &env.hyperv);
+    for cap in [
+        CAP_CENSUS,
+        CAP_MAPPING_INVENTORY,
+        CAP_EXPOSURE_CONTEXT,
+        CAP_DMA_PATHS,
+    ] {
+        if caps.iter().any(|asked| asked == cap)
+            && platform_cell_for_capability(cap, guest, hyperv).is_none()
+        {
+            return Err(Refusal {
+                unknown: false,
+                reason: unknown_cell_reason(cap, guest, hyperv),
+                code: "guest-unknown".to_string(),
+                fix: unknown_cell_remedy(guest, hyperv),
+                works: String::new(),
+            });
+        }
+    }
+    Ok(())
 }
 
 /// Judge one source, in the order in which a recording meets the obstacles.
@@ -178,7 +342,7 @@ fn judge_sources(
 
 /// The kernel and the guest, for one source.
 fn judge_source(source: &Source, evidence: &Evidence) -> Result<Ready, Refusal> {
-    let ready = check_kernel(source, evidence.reader).map_err(|no| {
+    let ready = check_kernel(source, evidence).map_err(|no| {
         // These two sources have one code for everything the kernel lacks.
         let code = match source.capability {
             CAP_OBJECT_LIFETIMES => LIFETIMES_NOT_AVAILABLE,
@@ -196,10 +360,13 @@ fn judge_source(source: &Source, evidence: &Evidence) -> Result<Ready, Refusal> 
 }
 
 /// Everything that the kernel's own files say about the source.
-fn check_kernel(source: &Source, reader: &EvidenceReader) -> Result<Ready, LiveVerdict> {
+fn check_kernel(source: &Source, evidence: &Evidence) -> Result<Ready, LiveVerdict> {
+    let reader = evidence.reader;
     let mut ready = Ready {
         hooks: Vec::new(),
-        optional: Vec::new(),
+        parts: Vec::new(),
+        missing: Vec::new(),
+        copies: Vec::new(),
         offsets: Offsets::None,
         layouts: Vec::new(),
         unrecorded: Vec::new(),
@@ -228,36 +395,79 @@ fn check_kernel(source: &Source, reader: &EvidenceReader) -> Result<Ready, LiveV
     if !read.ok {
         return Err(read);
     }
+    let mut traced = String::new();
     if !functions.is_empty() {
-        check_ftrace(reader, &functions)?;
+        traced = read_traced(reader)?;
+        check_traced(&traced, &functions)?;
     }
-    // All of the optional group or nothing.
-    let group: Option<Vec<AttachSpec>> = source
-        .optional
-        .iter()
-        .map(|hook| {
-            find_function(reader, &btf, hook)
-                .ok()
-                .map(|target| hook.at(target))
-        })
-        .collect();
-    ready.optional = group.unwrap_or_default();
+    let mut offsets = [0; DMA_OFFSETS];
+    for part in source.parts {
+        let sites = check_part(part, evidence, &btf, &traced, &mut offsets, &mut functions);
+        match sites {
+            Ok(sites) => ready.parts.push((part, sites)),
+            Err(_) if nothing_to_count(part, &btf) => {}
+            Err(no) => ready.missing.push((part, no.reason)),
+        }
+    }
     match source.capability {
         CAP_OBJECT_LIFETIMES => {
-            check_copies(reader, &functions)?;
+            check_copies(evidence, &functions)?;
             ready.offsets = Offsets::Birth(checked_birth_offset(&btf)?);
         }
         CAP_DMA_PATHS => {
-            ready.offsets = Offsets::Dma(resolve_dma_offsets(&btf).map_err(|no| LiveVerdict {
-                unknown: no.unknown,
-                reason: no.reason,
-                ..LiveVerdict::default()
-            })?);
-            ready.unrecorded = unrecorded_paths(&btf, !ready.optional.is_empty());
+            ready.offsets = Offsets::Dma(offsets);
+            let direct = ready.parts.iter().any(|(part, _)| !part.counts.is_empty());
+            ready.unrecorded = unrecorded_paths(&btf, direct);
         }
         _ => {}
     }
+    if source.capability != CAP_OBJECT_LIFETIMES
+        && let Some(symbols) = evidence.symbols()
+    {
+        let names: Vec<&str> = functions.iter().map(|(_, name)| *name).collect();
+        ready.copies = compiler_copies(symbols, &names);
+    }
     Ok(ready)
+}
+
+/// The sites of one part, with the offsets that only its probes read.
+fn check_part<'a>(
+    part: &'static Part,
+    evidence: &Evidence,
+    btf: &[u8],
+    traced: &str,
+    offsets: &mut [u64; DMA_OFFSETS],
+    functions: &mut Vec<(String, &'a str)>,
+) -> Result<Vec<AttachSpec>, LiveVerdict> {
+    let mut found: Vec<(String, &'a str)> = Vec::new();
+    let mut sites = Vec::new();
+    for hook in part.hooks {
+        let target = find_function(evidence.reader, btf, hook)?;
+        found.push((label(hook, target), target.name));
+        sites.push(hook.at(target));
+    }
+    check_traced(traced, &found)?;
+    let read = if *part == DMA_QUEUES {
+        resolve_queue_offsets(btf, offsets)
+    } else if *part == DMA_LISTS {
+        resolve_list_offsets(btf, offsets)
+    } else {
+        Ok(())
+    };
+    read.map_err(|no| LiveVerdict {
+        unknown: no.unknown,
+        reason: no.reason,
+        ..LiveVerdict::default()
+    })?;
+    functions.extend(found);
+    Ok(sites)
+}
+
+/// True when this kernel is known to have none of the functions whose calls
+/// the part would count.
+fn nothing_to_count(part: &Part, btf: &[u8]) -> bool {
+    !part.counts.is_empty()
+        && btf_funcs_present(btf, part.counts).is_some_and(|there| !there.contains(&true))
 }
 
 /// How messages name a hook.
@@ -363,9 +573,10 @@ fn check_tracepoint(reader: &EvidenceReader, site: &str) -> Result<OffsetProbe, 
     Ok(probe)
 }
 
-/// Function tracing is on, and the kernel can trace exactly one function of
-/// each name.
-fn check_ftrace(reader: &EvidenceReader, functions: &[(String, &str)]) -> Result<(), LiveVerdict> {
+const TRACED: &str = "available_filter_functions";
+
+/// Function tracing is on: the functions that the kernel can trace.
+fn read_traced(reader: &EvidenceReader) -> Result<String, LiveVerdict> {
     match read_ftrace_enabled(reader).value.as_str() {
         "0" => {
             return Err(live_refuse_code(
@@ -388,7 +599,7 @@ fn check_ftrace(reader: &EvidenceReader, functions: &[(String, &str)]) -> Result
         }
         _ => {}
     }
-    let list = "available_filter_functions";
+    let list = TRACED;
     let path = tracefs_translate(
         &probe_tracefs(reader),
         &format!("/sys/kernel/tracing/{list}"),
@@ -398,7 +609,11 @@ fn check_ftrace(reader: &EvidenceReader, functions: &[(String, &str)]) -> Result
         E_DENIED => live_unknown(format!("{list} denied (privilege)")),
         _ => live_unknown(format!("{list} unreadable: {e}")),
     })?;
-    let text = bytes_to_text(&raw);
+    Ok(bytes_to_text(&raw))
+}
+
+/// The kernel can trace exactly one function of each name.
+fn check_traced(text: &str, functions: &[(String, &str)]) -> Result<(), LiveVerdict> {
     for (name, function) in functions {
         let count = text
             .split('\n')
@@ -406,12 +621,12 @@ fn check_ftrace(reader: &EvidenceReader, functions: &[(String, &str)]) -> Result
             .count();
         if count == 0 {
             return Err(live_refuse(format!(
-                "{name}: function {function} not listed in {list}"
+                "{name}: function {function} not listed in {TRACED}"
             )));
         }
         if count > 1 {
             return Err(live_refuse_code(
-                format!("{name}: hook {function} ambiguous ({count} {list} lines)"),
+                format!("{name}: hook {function} ambiguous ({count} {TRACED} lines)"),
                 "hook-ambiguous",
             ));
         }
@@ -420,16 +635,15 @@ fn check_ftrace(reader: &EvidenceReader, functions: &[(String, &str)]) -> Result
 }
 
 /// A second copy of a function would convert memory unseen.
-fn check_copies(reader: &EvidenceReader, functions: &[(String, &str)]) -> Result<(), LiveVerdict> {
+fn check_copies(evidence: &Evidence, functions: &[(String, &str)]) -> Result<(), LiveVerdict> {
     let words = |reason: String| format!("lifetimes hooks not usable: {reason}");
-    let raw = read_evidence(reader, "/proc/kallsyms", MAX_KALLSYMS_BYTES).map_err(|_| {
+    let symbols = evidence.symbols().ok_or_else(|| {
         live_unknown(words(
             "the kernel symbol table is not readable (/proc/kallsyms)".to_string(),
         ))
     })?;
-    let symbols = String::from_utf8_lossy(&raw);
     for (_, function) in functions {
-        check_symbol(&symbols, function).map_err(|reason| live_refuse(words(reason)))?;
+        check_symbol(symbols, function).map_err(|reason| live_refuse(words(reason)))?;
     }
     Ok(())
 }
@@ -458,6 +672,7 @@ fn check_guest(env: &EnvironmentEvidence) -> Option<Refusal> {
             } else {
                 "run inside an SEV-SNP or TDX guest".to_string()
             },
+            works: String::new(),
         });
     }
     if hyperv.conflict.is_empty() {
@@ -468,6 +683,7 @@ fn check_guest(env: &EnvironmentEvidence) -> Option<Refusal> {
         reason: "the signs of Hyper-V contradict each other".to_string(),
         code: LIFETIMES_PEER_TOPOLOGY_NOT_BOUND.to_string(),
         fix: hyperv.conflict.clone(),
+        works: String::new(),
     })
 }
 

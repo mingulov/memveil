@@ -48,7 +48,7 @@ exit, the entry and exit of `swiotlb_map`, the unmap entry and the release entry
 `mapping-inventory` and `exposure-context` attach no hook.
 
 A source that cannot be used refuses the whole recording with exit 3 and names
-the hook and the reason. `memveil doctor` shows the reason for each source. A
+the hook and the reason; `--capability all` goes on with the others. `memveil doctor` shows the reason for each source. A
 requested source is never recorded without its checks.
 
 ## Signatures
@@ -302,7 +302,8 @@ counters that say how much was lost cannot be read, the check is left open. A
 rule with nothing to check is `not exercised`. A failed rule means silent hooks:
 the detail becomes partial and its loss number is removed. The capability row
 then says `; liveness hooks silent`, or `; liveness verified` when the rules
-held. An unexercised rule changes nothing.
+held. An unexercised rule changes nothing. In a recording too short to prove
+silent hooks, calls without any copy leave the check open and the loss unknown.
 
 The programs attach in the order copy, lifecycle, attempt and detach in the
 reverse order. Attaching can take most of a second on a busy machine, so no

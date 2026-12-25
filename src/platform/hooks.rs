@@ -11,7 +11,7 @@ use crate::model::exposure::{
 };
 
 /// One kernel function, or one tracepoint as `system:event`.
-#[derive(Debug)]
+#[derive(Debug, PartialEq, Eq)]
 pub struct Target {
     pub name: &'static str,
     /// The signatures that the probe can read; none for a tracepoint.
@@ -19,7 +19,7 @@ pub struct Target {
 }
 
 /// One program and the place where it attaches.
-#[derive(Debug)]
+#[derive(Debug, PartialEq, Eq)]
 pub struct Hook {
     pub program: &'static str,
     pub kind: AttachKind,
@@ -38,7 +38,7 @@ pub enum Item {
 }
 
 /// One kernel type or member that a probe reads.
-#[derive(Debug)]
+#[derive(Debug, PartialEq, Eq)]
 pub struct Layout {
     pub owner: &'static str,
     pub item: Item,
@@ -48,18 +48,39 @@ pub struct Layout {
     pub optional: bool,
 }
 
+/// Hooks that attach together or not at all; the source records without them.
+/// No number that the source still gives may be wrong without them.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Part {
+    /// What is not counted without it, in the plural.
+    pub name: &'static str,
+    pub hooks: &'static [Hook],
+    /// A kernel with none of these functions has nothing that this part
+    /// would count, so the part is not missing there.
+    pub counts: &'static [&'static str],
+}
+
 /// One source: a capability with its hooks in attach order.
 #[derive(Debug)]
 pub struct Source {
     pub capability: &'static str,
+    /// Without one of these the source does not record.
     pub hooks: &'static [Hook],
-    /// Attached together or not at all; the source records without them too.
-    pub optional: &'static [Hook],
+    pub parts: &'static [Part],
     pub layouts: &'static [Layout],
 }
 
 /// Every source that attaches a hook, in the order in which a request meets them.
 pub const SOURCES: [&Source; 5] = [&ATTEMPT, &LIFETIMES, &DMA, &LIFECYCLE, &COPY];
+
+impl Source {
+    /// Every hook, those of the parts last.
+    #[cfg(any(test, feature = "test-door"))]
+    pub fn all_hooks(&self) -> impl Iterator<Item = &'static Hook> {
+        let parts = self.parts.iter().flat_map(|part| part.hooks);
+        self.hooks.iter().chain(parts)
+    }
+}
 
 impl Hook {
     /// The preferred place.
@@ -80,7 +101,7 @@ pub fn specs(hooks: &[Hook]) -> Vec<AttachSpec> {
 }
 
 /// DMA entry points that no hook of the source records. The first three are
-/// recorded where the optional hooks run: `dma_map_resource` ends in
+/// recorded where the direct maps are: `dma_map_resource` ends in
 /// `dma_map_phys`.
 pub const DMA_UNRECORDED: [(&str, bool); 7] = [
     ("dma_map_phys", true),
@@ -275,7 +296,7 @@ pub static ATTEMPT: Source = Source {
         kind: AttachKind::Tracepoint,
         targets: &BOUNCED,
     }],
-    optional: &[],
+    parts: &[],
     layouts: &[],
 };
 
@@ -289,7 +310,7 @@ pub static LIFECYCLE: Source = Source {
         entry("mv_unmap", &SWIOTLB_TBL_UNMAP_SINGLE),
         entry("mv_release", &SWIOTLB_RELEASE_SLOTS),
     ],
-    optional: &[],
+    parts: &[],
     layouts: &[
         direction("DMA_BIDIRECTIONAL"),
         direction("DMA_FROM_DEVICE"),
@@ -307,7 +328,7 @@ pub static COPY: Source = Source {
         entry("mv_sync_device", &SWIOTLB_SYNC_SINGLE_FOR_DEVICE),
         entry("mv_sync_cpu", &SWIOTLB_SYNC_SINGLE_FOR_CPU),
     ],
-    optional: &[],
+    parts: &[],
     layouts: &[
         direction("DMA_BIDIRECTIONAL"),
         direction("DMA_FROM_DEVICE"),
@@ -333,7 +354,7 @@ pub static COPY: Source = Source {
 };
 
 /// Conversions of memory. Exits come before entries, so no entry can strand
-/// an operation its exit never sees. The optional program names the caller.
+/// an operation its exit never sees. The part names the caller.
 pub static LIFETIMES: Source = Source {
     capability: CAP_OBJECT_LIFETIMES,
     hooks: &[
@@ -342,34 +363,45 @@ pub static LIFETIMES: Source = Source {
         entry("mv_lt_dec_enter", &SET_MEMORY_DECRYPTED),
         entry("mv_lt_enc_enter", &SET_MEMORY_ENCRYPTED),
     ],
-    optional: &[entry("mv_lt_dec_name", &SET_MEMORY_DECRYPTED)],
+    parts: &[Part {
+        name: "callers",
+        hooks: &[entry("mv_lt_dec_name", &SET_MEMORY_DECRYPTED)],
+        counts: &[],
+    }],
     layouts: &[],
 };
 
-/// DMA maps and virtio queues, exits before entries. The optional hooks are
-/// for kernels whose drivers map physical ranges directly; the page marks come
-/// before the inner hooks, so a nested call is never seen unmarked.
-pub static DMA: Source = Source {
-    capability: CAP_DMA_PATHS,
+/// The virtio queues: which there are and how often each one is used.
+pub const DMA_QUEUES: Part = Part {
+    name: "virtio queues",
     hooks: &[
         exit("mv_dm_create_exit", &VRING_CREATE_VIRTQUEUE),
-        exit("mv_dm_map_page_exit", &DMA_MAP_PAGE_ATTRS),
-        exit("mv_dm_map_sg_exit", &DMA_MAP_SG_ATTRS),
-        exit("mv_dm_alloc_exit", &DMA_ALLOC_ATTRS),
         exit("mv_dm_get_buf", &VIRTQUEUE_GET_BUF),
         entry("mv_dm_create_enter", &VRING_CREATE_VIRTQUEUE),
         entry("mv_dm_del", &VRING_DEL_VIRTQUEUE),
         entry("mv_dm_add", &VIRTQUEUE_ADD_SGS),
         entry("mv_dm_kick", &VIRTQUEUE_KICK),
         entry("mv_dm_notify", &VIRTQUEUE_NOTIFY),
-        entry("mv_dm_map_page_enter", &DMA_MAP_PAGE_ATTRS),
-        entry("mv_dm_unmap_page", &DMA_UNMAP_PAGE_ATTRS),
+    ],
+    counts: &[],
+};
+
+/// Maps of whole scatter lists.
+pub const DMA_LISTS: Part = Part {
+    name: "scatter-gather maps",
+    hooks: &[
+        exit("mv_dm_map_sg_exit", &DMA_MAP_SG_ATTRS),
         entry("mv_dm_map_sg_enter", &DMA_MAP_SG_ATTRS),
         entry("mv_dm_unmap_sg", &DMA_UNMAP_SG_ATTRS),
-        entry("mv_dm_alloc_enter", &DMA_ALLOC_ATTRS),
-        entry("mv_dm_free", &DMA_FREE_ATTRS),
     ],
-    optional: &[
+    counts: &[],
+};
+
+/// Drivers that map physical ranges themselves. The page marks come before
+/// the inner hooks, so a nested call is never seen unmarked.
+pub const DMA_DIRECT: Part = Part {
+    name: "direct maps",
+    hooks: &[
         exit("mv_dm_page_clear", &DMA_MAP_PAGE_ATTRS),
         exit("mv_dm_unpage_clear", &DMA_UNMAP_PAGE_ATTRS),
         entry("mv_dm_page_mark", &DMA_MAP_PAGE_ATTRS),
@@ -378,6 +410,21 @@ pub static DMA: Source = Source {
         entry("mv_dm_map_phys_enter", &DMA_MAP_PHYS),
         entry("mv_dm_unmap_phys", &DMA_UNMAP_PHYS),
     ],
+    counts: &["dma_map_phys", "dma_unmap_phys"],
+};
+
+/// DMA maps and allocations, exits before entries in each group.
+pub static DMA: Source = Source {
+    capability: CAP_DMA_PATHS,
+    hooks: &[
+        exit("mv_dm_map_page_exit", &DMA_MAP_PAGE_ATTRS),
+        exit("mv_dm_alloc_exit", &DMA_ALLOC_ATTRS),
+        entry("mv_dm_map_page_enter", &DMA_MAP_PAGE_ATTRS),
+        entry("mv_dm_unmap_page", &DMA_UNMAP_PAGE_ATTRS),
+        entry("mv_dm_alloc_enter", &DMA_ALLOC_ATTRS),
+        entry("mv_dm_free", &DMA_FREE_ATTRS),
+    ],
+    parts: &[DMA_QUEUES, DMA_LISTS, DMA_DIRECT],
     layouts: &[],
 };
 
@@ -390,7 +437,7 @@ mod tests {
     #[test]
     fn every_signature_can_be_read() {
         for source in [&LIFECYCLE, &COPY, &LIFETIMES, &DMA] {
-            for hook in source.hooks.iter().chain(source.optional) {
+            for hook in source.all_hooks() {
                 for target in hook.targets {
                     assert!(!target.signatures.is_empty(), "{}", target.name);
                     for text in target.signatures {

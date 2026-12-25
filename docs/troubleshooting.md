@@ -94,7 +94,7 @@ What was asked for:
 |---|---|---|
 | `guest-unknown` | the type of this guest could not be told | read the reason beside it |
 | `lifetimes-not-available` | object lifetimes are not recorded here: this kernel lacks a hook or a field | read the reason |
-| `dma-paths-not-available` | DMA paths are not recorded here: this kernel lacks a hook or a field, mostly because virtio is a module | read the reason |
+| `dma-paths-not-available` | DMA paths are not recorded here: this kernel lacks a hook for page maps or coherent allocations. Virtio as a module does not refuse, see [Virtio and SWIOTLB](ordinary-io.md#virtio-and-swiotlb) | read the reason |
 | `workload-receipt-unavailable` | `--observe-after-ms` cannot be used here | pass the end signal on a stdin pipe |
 | `no-space` | the file system of the output is full | make room, or name a directory on another file system |
 | `recorder-killed` | `shared`: the recording process was killed, mostly for lack of memory | raise `memory.max` of the cgroup, or free memory |
@@ -150,8 +150,8 @@ Object lifetimes print these names as the reason, usually with a `fix:` line:
   probes and that tracing is not off (`kernel.ftrace_enabled=0`
   silences the attempt channel), then record again. If it stays,
   these hooks do not fire together on this kernel.
-- `copies missing, loss unknown (map->copy)` after another rule:
-  mappings lack copies too, and nothing explains them. So the
+- `copies missing, loss unknown` after another rule:
+  calls lack copies too, and nothing explains them. So the
   number of lost records is not known.
 - `copy liveness unverified: lifecycle not captured` in
   detail quality: copies were recorded without mappings, so
