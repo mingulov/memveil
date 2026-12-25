@@ -17,11 +17,12 @@
 //! presentation stay in the commands.
 
 use super::budget::memory_needed;
+use super::callers::NativeCallers;
 use super::collector::{
     Collector, CollectorConfig, EXIT_INVALID, EXIT_REFUSAL, KernelSource, RunResult,
 };
 use super::dma::{DmaKernel, NativeDma};
-use super::judge::{Admitted, Evidence, judge_request, tracepoint_file};
+use super::judge::{Admitted, Evidence, judge_request, tracepoint_file, with_base};
 use super::kernel::AyaKernel;
 use super::lifetimes::{LifetimesKernel, NativeLifetimes};
 use super::live::WriterSource;
@@ -32,9 +33,9 @@ use crate::bpf::Channel;
 use crate::bpf::maps::ring_bytes;
 use crate::cli::report::CliError;
 use crate::model::exposure::{
-    CAP_ATTEMPT_TRACE, CAP_CENSUS, CAP_COPY_ACTUAL, CAP_DMA_PATHS, CAP_EXPOSURE_CONTEXT,
-    CAP_GROUP_IO, CAP_MAPPING_INVENTORY, CAP_MAPPING_LIFECYCLE, CAP_OBJECT_LIFETIMES,
-    ORDINARY_CAPABILITIES, is_ordinary_capability, split_capability_items,
+    CAP_ATTEMPT_TRACE, CAP_BOUNCE_CALLERS, CAP_CENSUS, CAP_COPY_ACTUAL, CAP_DMA_PATHS,
+    CAP_EXPOSURE_CONTEXT, CAP_GROUP_IO, CAP_MAPPING_INVENTORY, CAP_MAPPING_LIFECYCLE,
+    CAP_OBJECT_LIFETIMES, ORDINARY_CAPABILITIES, is_ordinary_capability, split_capability_items,
 };
 use crate::model::session::{
     EvidenceItem, GUEST_SOURCE_UNREAD, HYPERVISOR_ISOLATION, NOT_COUNTED, clip_gap,
@@ -135,12 +136,11 @@ pub fn check_device_selection(caps: &[String], device: bool) -> Result<(), CliEr
 
 /// Parse requested capabilities in order.
 ///
-/// Empty means attempt-trace alone; the sole item "io"
-/// means each of the three record channels that can run. Unknown ids and
-/// empty items refuse, and duplicate names are usage errors.
-/// Requests naming an ordinary capability resolve attempt-trace
-/// implicitly when it is missing: the attempt channel stays the
-/// mandatory base channel without refusing wellformed lists.
+/// Empty means the attempts and, where it can run, the count of their
+/// callers; the sole item "io" means each of the four record channels that can
+/// run. Unknown ids and empty items refuse, and duplicate names are usage
+/// errors. Mappings and copies bring attempt-trace with them when it is not
+/// named.
 pub fn parse_requested_caps(want: &str) -> CapsOut {
     let mut out = CapsOut::default();
     if want == CAP_GROUP_IO {
@@ -154,6 +154,8 @@ pub fn parse_requested_caps(want: &str) -> CapsOut {
     let mut items = Vec::new();
     if want.is_empty() {
         items.push(CAP_ATTEMPT_TRACE.to_string());
+        items.push(CAP_BOUNCE_CALLERS.to_string());
+        out.every = true;
     } else {
         match split_capability_items(want) {
             Ok(parsed) => items = parsed,
@@ -164,7 +166,7 @@ pub fn parse_requested_caps(want: &str) -> CapsOut {
             Err(err) => {
                 out.err = format!("unknown capability: {}", err.item);
                 if err.item == "all" {
-                    out.err += " (use io for attempt-trace, mapping-lifecycle and copy-actual)";
+                    out.err += " (use io for all sources of the I/O bounce pool)";
                 }
                 return out;
             }
@@ -180,20 +182,10 @@ pub fn parse_requested_caps(want: &str) -> CapsOut {
         out.caps.push(item.clone());
     }
     out.asked = out.caps.clone();
-    let mut has_attempt = false;
-    let mut has_ordinary = false;
-    for cap in &out.caps {
-        if cap == CAP_ATTEMPT_TRACE {
-            has_attempt = true;
-        }
-        if is_ordinary_capability(cap) {
-            has_ordinary = true;
-        }
-    }
-    if has_ordinary && !has_attempt {
-        let mut caps = vec![CAP_ATTEMPT_TRACE.to_string()];
-        caps.extend(out.caps.iter().cloned());
-        out.caps = caps;
+    let needs_attempts = |cap: &String| with_base(cap).len() > 1;
+    let has_attempt = out.caps.iter().any(|cap| cap == CAP_ATTEMPT_TRACE);
+    if !has_attempt && out.caps.iter().any(needs_attempts) {
+        out.caps.insert(0, CAP_ATTEMPT_TRACE.to_string());
     }
     out.ok = true;
     out
@@ -400,7 +392,7 @@ fn attempt_format(reader: &EvidenceReader, request: &Admitted) -> Option<Vec<u8>
     let (_, ready) = request
         .sources
         .iter()
-        .find(|(source, _)| source.capability == CAP_ATTEMPT_TRACE)?;
+        .find(|(_, ready)| ready.attempt_offsets().is_some())?;
     let site = ready.hooks.first()?;
     let name = format!("{}:{}", site.target_a, site.target_b);
     let path = tracepoint_file(reader, &name, "format");
@@ -575,6 +567,8 @@ fn collector_config(
         // The same root again: never facts of another guest.
         guest_facts_root: Some(root.to_string()),
         has_attempt: has(CAP_ATTEMPT_TRACE),
+        has_callers: has(CAP_BOUNCE_CALLERS),
+        callers_needed: !parse_requested_caps(&opts.capabilities).every,
         has_lifetimes: has(CAP_OBJECT_LIFETIMES),
         lifetimes_cell: cells.lifetimes,
         has_dma: has(CAP_DMA_PATHS),
@@ -735,7 +729,7 @@ pub fn run_collector_with<W: WriterSource>(
         cfg.boot_id = boot_id;
     }
     cfg.guest = env.guest.clone();
-    let loss = cfg.has_attempt.then(check_live);
+    let loss = (cfg.has_attempt || cfg.has_callers).then(check_live);
     if let Some(check) = &loss {
         cfg.attempt_loss_lower_bound = check.lower_bound();
         cfg.attempt_loss_reason = check.reason();
@@ -763,8 +757,12 @@ pub fn run_collector_with<W: WriterSource>(
     let mut signal = LiveSignalSource::new();
     let want_lifetimes = cfg.has_lifetimes;
     let want_dma = cfg.has_dma;
+    let want_callers = cfg.has_callers;
     let mut collector = Collector::new(cfg);
     collector.set_workload(workload);
+    if want_callers {
+        collector.set_callers(Box::new(NativeCallers::default()));
+    }
     let mut lifetimes = NativeLifetimes::new();
     if want_lifetimes {
         lifetimes.setup_embedded();
@@ -1055,8 +1053,9 @@ mod tests {
     fn a_source_that_the_program_adds_was_not_asked_for() {
         let asked = |want: &str| parse_requested_caps(want).asked;
         assert_eq!(asked("copy-actual"), ["copy-actual"]);
-        assert_eq!(asked(""), ["attempt-trace"]);
-        assert_eq!(asked("io").len(), 3);
+        assert_eq!(asked(""), ["attempt-trace", "bounce-callers"]);
+        assert_eq!(asked("bounce-callers"), ["bounce-callers"]);
+        assert_eq!(asked("io").len(), 4);
         assert_eq!(asked("copy-actual,census"), ["copy-actual", "census"]);
     }
 
@@ -1064,10 +1063,14 @@ mod tests {
     fn caps_parse_matrix() {
         let empty = parse_requested_caps("");
         assert!(empty.ok);
-        assert_eq!(empty.caps, vec!["attempt-trace".to_string()]);
+        assert_eq!(empty.caps, ["attempt-trace", "bounce-callers"]);
+        // The callers alone are a recording too.
+        let callers = parse_requested_caps("bounce-callers");
+        assert!(callers.ok && !callers.every);
+        assert_eq!(callers.caps, ["bounce-callers"]);
         let all = parse_requested_caps("io");
         assert!(all.ok);
-        assert_eq!(all.caps.len(), 3);
+        assert_eq!(all.caps.len(), 4);
         assert_eq!(all.caps[1], "mapping-lifecycle");
         assert_eq!(all.caps[2], "copy-actual");
         let dup = parse_requested_caps("attempt-trace,copy-actual,attempt-trace");
@@ -1548,7 +1551,7 @@ mod tests {
         };
         assert_eq!(
             text("capabilities.selected"),
-            "attempt-trace,mapping-lifecycle"
+            "attempt-trace,mapping-lifecycle,bounce-callers"
         );
         let why = "copy-actual: fentry:swiotlb_bounce: function swiotlb_bounce not listed in \
                    available_filter_functions";

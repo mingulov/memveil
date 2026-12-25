@@ -48,7 +48,7 @@ const BPF_LINKER_VERSION: &str = "0.10.4";
 
 /// (channel, `DEP_MEMVEIL_EBPF_<CH>_PATH` suffix): one BPF object per
 /// channel.
-const CHANNELS: [(&str, &str); 7] = [
+const CHANNELS: [(&str, &str); 8] = [
     ("attempt", "ATTEMPT"),
     ("lifecycle", "LIFECYCLE"),
     ("copy", "COPY"),
@@ -56,6 +56,7 @@ const CHANNELS: [(&str, &str); 7] = [
     ("lifetimes", "LIFETIMES"),
     ("dma", "DMA"),
     ("loss-check", "LOSS_CHECK"),
+    ("callers", "CALLERS"),
 ];
 
 /// Read the `channel = "..."` value from a `rust-toolchain.toml`. Minimal

@@ -629,7 +629,7 @@ fn callers(s: &Sharing) -> Vec<Fact> {
 }
 
 /// Why a caller has no name, in words.
-fn name_words(reason: &str) -> &'static str {
+pub(super) fn name_words(reason: &str) -> &'static str {
     match reason {
         "names-refused-by-the-kernel" => "this kernel lets nobody read call stacks here",
         "stack-not-read" => "the call stack could not be read",

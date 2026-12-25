@@ -133,7 +133,7 @@ with fewer new pages than its call named overlaps an earlier
 one, and shares whose last return has the same time were
 returned by one call, so they lie within its page count.
 
-To name who shared memory, a probe takes the addresses of up to
+To name who shared memory, or who asked for a bounce buffer, a probe takes the addresses of up to
 17 callers inside the kernel, and the kernel turns 16 of them into
 text. Some kernels leave out the direct caller, so the probe also
 reads three words of its own kernel stack and the five bytes of the

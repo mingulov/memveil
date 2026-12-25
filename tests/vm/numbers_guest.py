@@ -619,7 +619,8 @@ def measure_busy(program, out, end):
     with open(log, "w") as sink:
         proc = subprocess.Popen(
             [program, "record", "--output", capture, "--duration", "120",
-             "--capability", "mapping-lifecycle,copy-actual"],
+             "--capability",
+             "mapping-lifecycle,copy-actual,bounce-callers"],
             stdin=subprocess.DEVNULL, stdout=sink, stderr=sink)
         if wait_ready(proc, log, end):
             event, trigger = HISTS["attempts"]

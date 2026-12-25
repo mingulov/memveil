@@ -9,8 +9,8 @@
 use crate::bpf::Channel;
 use crate::bpf::maps::{MAPPING_ROOM, expected_maps, map_bytes, shared_identity_maps};
 use crate::model::exposure::{
-    CAP_ATTEMPT_TRACE, CAP_CENSUS, CAP_COPY_ACTUAL, CAP_DMA_PATHS, CAP_MAPPING_LIFECYCLE,
-    CAP_OBJECT_LIFETIMES,
+    CAP_ATTEMPT_TRACE, CAP_BOUNCE_CALLERS, CAP_CENSUS, CAP_COPY_ACTUAL, CAP_DMA_PATHS,
+    CAP_MAPPING_LIFECYCLE, CAP_OBJECT_LIFETIMES,
 };
 
 /// 1 GiB aggregate ceiling in bytes.
@@ -44,6 +44,7 @@ pub fn memory_needed(caps: &[String], mappings: u32) -> u64 {
         maps += i64::from(mappings - MAPPING_ROOM.start()) * MAPPING_ENTRY_BYTES;
     }
     let others = [
+        (CAP_BOUNCE_CALLERS, BudgetLoader::Callers),
         (CAP_OBJECT_LIFETIMES, BudgetLoader::Lifetimes),
         (CAP_DMA_PATHS, BudgetLoader::Dma),
         (CAP_CENSUS, BudgetLoader::DirectMap),
@@ -61,6 +62,8 @@ pub fn memory_needed(caps: &[String], mappings: u32) -> u64 {
 pub enum BudgetLoader {
     /// Attempt/lifecycle/copy session maps.
     Ordinary,
+    /// The table of the bounce callers.
+    Callers,
     /// Object-lifetimes maps.
     Lifetimes,
     /// Dma-paths maps.
@@ -74,6 +77,7 @@ impl BudgetLoader {
     pub fn id(self) -> &'static str {
         match self {
             BudgetLoader::Ordinary => "ordinary",
+            BudgetLoader::Callers => "callers",
             BudgetLoader::Lifetimes => "lifetimes",
             BudgetLoader::Dma => "dma",
             BudgetLoader::DirectMap => "direct-map",
@@ -84,6 +88,7 @@ impl BudgetLoader {
     pub fn declared_nonpercpu(self) -> u64 {
         match self {
             BudgetLoader::Ordinary => 76505448,
+            BudgetLoader::Callers => 2195536,
             BudgetLoader::Lifetimes => 11321640,
             BudgetLoader::Dma => 10256752,
             BudgetLoader::DirectMap => 82176,
@@ -94,6 +99,7 @@ impl BudgetLoader {
     pub fn declared_percpu(self) -> u64 {
         match self {
             BudgetLoader::Ordinary => 0,
+            BudgetLoader::Callers => 2264,
             BudgetLoader::Lifetimes => 2336,
             BudgetLoader::Dma => 8,
             BudgetLoader::DirectMap => 0,
@@ -104,6 +110,7 @@ impl BudgetLoader {
     pub fn parse(id: &str) -> Option<BudgetLoader> {
         match id {
             "ordinary" => Some(BudgetLoader::Ordinary),
+            "callers" => Some(BudgetLoader::Callers),
             "lifetimes" => Some(BudgetLoader::Lifetimes),
             "dma" => Some(BudgetLoader::Dma),
             "direct-map" => Some(BudgetLoader::DirectMap),
@@ -113,8 +120,9 @@ impl BudgetLoader {
 }
 
 /// Canonical loader order.
-pub const LOADER_ORDER: [BudgetLoader; 4] = [
+pub const LOADER_ORDER: [BudgetLoader; 5] = [
     BudgetLoader::Ordinary,
+    BudgetLoader::Callers,
     BudgetLoader::Lifetimes,
     BudgetLoader::Dma,
     BudgetLoader::DirectMap,
@@ -234,6 +242,12 @@ mod tests {
         assert_eq!(BudgetLoader::Dma.declared_nonpercpu(), 10256752);
         assert_eq!(BudgetLoader::DirectMap.declared_nonpercpu(), 82176);
         assert_eq!(BudgetLoader::Lifetimes.declared_percpu(), 2336);
+        // Offsets, gate, rows and the calls without one; then the row being made.
+        let row = memveil_ebpf_common::MV_BC_ROW_BYTES as u64;
+        let rows = memveil_ebpf_common::MV_BC_CALLERS as u64 * (8 + row);
+        let callers = BudgetLoader::Callers;
+        assert_eq!(callers.declared_nonpercpu(), 28 + 12 + rows + 36 + 4);
+        assert_eq!(callers.declared_percpu(), 16 * 8 + row);
         assert_eq!(BudgetLoader::Dma.declared_percpu(), 8);
         assert_eq!(BUDGET_CEILING_BYTES, 1073741824);
     }
@@ -244,17 +258,9 @@ mod tests {
         assert!(verdict.fit);
         assert_eq!(
             verdict.total,
-            ORDINARY + 11321640 + 10256752 + 82176 + (8 + 2336) * 4096
+            ORDINARY + 2195536 + 11321640 + 10256752 + 82176 + (8 + 2336 + 2264) * 4096
         );
-        assert_eq!(
-            verdict.loaders,
-            vec![
-                BudgetLoader::Ordinary,
-                BudgetLoader::Lifetimes,
-                BudgetLoader::Dma,
-                BudgetLoader::DirectMap,
-            ]
-        );
+        assert_eq!(verdict.loaders, LOADER_ORDER);
     }
 
     #[test]

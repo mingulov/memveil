@@ -141,6 +141,52 @@ pub(crate) fn name_sharer(frames: &[String]) -> Sharer {
     out
 }
 
+/// Layers between a driver and its bounce buffer, in whatever module, and the
+/// frames of the trace event itself.
+const BOUNCE_LAYERS: [&str; 18] = [
+    "perf_trace_",
+    "__traceiter_",
+    "swiotlb_",
+    "dma_",
+    "__dma_",
+    "iommu_dma_",
+    "virtqueue_",
+    "__virtqueue_",
+    "vring_",
+    "blk_dma_",
+    "blk_rq_",
+    "__blk_rq_",
+    "scsi_dma_map",
+    "usb_hcd_",
+    "page_pool_",
+    "__page_pool_",
+    "bpf_prog_",
+    "bpf_trampoline_",
+];
+
+/// Name the code that asked for a bounce buffer: the first frame that is no
+/// layer. `frames`: kernel text per frame, innermost first.
+pub(crate) fn name_caller(frames: &[String]) -> Sharer {
+    for frame in frames {
+        let (function, module) = match parse(frame) {
+            Ok(names) => names,
+            Err(why) => return unnamed(why),
+        };
+        if !BOUNCE_LAYERS
+            .iter()
+            .any(|layer| function.starts_with(layer))
+        {
+            return Sharer {
+                function: function.to_string(),
+                module: module.map(str::to_string),
+                module_loaded_at_end: None,
+                reason: NAMED.to_string(),
+            };
+        }
+    }
+    unnamed("only-shared-layers")
+}
+
 /// Whether `module` is in the text of `/proc/modules`. `None` when the text
 /// does not say.
 pub(crate) fn is_loaded(modules: &[u8], module: &str) -> Option<bool> {

@@ -15,8 +15,9 @@ silently evicted, and no refusal corrupts unrelated state.
 | Pending operations | 65,536 | `pending table exhausted`; event unpaired |
 | Resolved operations | 16,384 | oldest history cycles; `resolved-operation history exceeded`, quality partial |
 | Mappings that `report`, `activity` and `top` follow at one time | 262,144 | `active table exhausted`; a further one counts in the totals, and the rows about open mappings have no value |
-| Open bounce mappings that the probes remember | as many as the pool has slots, 32,768 to 1,048,576; about 80 bytes each | a further one is counted, its end is not known; `lifecycle.without_id` |
+| Open bounce mappings that the probes remember | as many as the pool has slots, 32,768 to 1,048,576; about 80 bytes each | a further one is counted, its end is not known; `mapping-lifecycle.without_id` |
 | Live mappings that the probes of `dma-paths` remember | 32,768 made while recording | the release of a further one is unpaired |
+| Pairs of device and call stack that `bounce-callers` counts | 1,024 | a further one is counted in one row without a device and with the function `unknown` |
 | Nested copies per operation | 8 | `nesting budget exceeded`; event unpaired |
 | Calls that one shared object names in `session.json` | the newest 4,096 | none: every call is in `events.ndjson` |
 | Shared objects in `session.json` | as many as fit into 16 MiB, about 50,000 | the list is left out and the report says so; every call is in `events.ndjson` |

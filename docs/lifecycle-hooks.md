@@ -30,10 +30,13 @@ mappings that `mv_map_result` missed; they are not separate sources (see
 [Recursion fallback](#recursion-fallback)).
 
 The attempt tracepoint `swiotlb:swiotlb_bounced` is the only source of attempts.
+A second program on it, `mv_bounce_caller`, counts them by the code that asked
+for the bounce buffer (`bounce-callers`, see [Callers](#callers)).
 
 ## Choosing the sources
 
-Attempts are recorded by default and when the list names `attempt-trace`,
+Without a list `record` takes `attempt-trace`, and `bounce-callers` where it can
+run. Attempts are also recorded when the list names `attempt-trace`,
 `mapping-lifecycle`, `copy-actual` or `io`. A list of only other sources
 records none. Mappings and copies are recorded only when asked for:
 
@@ -42,8 +45,8 @@ sudo memveil record --output DIR \
     --capability attempt-trace,mapping-lifecycle,copy-actual
 ```
 
-`--capability` takes a comma-separated list without spaces (the default is
-`attempt-trace`, which `mapping-lifecycle` and `copy-actual` include).
+`--capability` takes a comma-separated list without spaces; `mapping-lifecycle`
+and `copy-actual` include `attempt-trace`.
 The hooks that each source needs are fixed: `mapping-lifecycle` needs the map
 exit, the entry and exit of `swiotlb_map`, the unmap entry and the release entry;
 `copy-actual` needs the two sync entries and the bounce entry. `census`,
@@ -52,6 +55,27 @@ exit, the entry and exit of `swiotlb_map`, the unmap entry and the release entry
 A source that cannot be used refuses the whole recording with exit 3 and names
 the hook and the reason; `--capability io` goes on with the others. `memveil
 doctor` shows the reason for each source. A requested source is never recorded without its checks.
+
+## Callers
+
+`bounce-callers` answers which code causes the bounces. For each one the kernel
+adds to a table of counts and bytes, by device and by call stack. The table is
+read at each checkpoint and at the end. `session.json` has it as
+`bounce_callers`: device, function, module, attempts and bytes, the most bytes
+first. The function is the first one in the call stack that is not a common
+layer, such as `dma_map_page_attrs`; the
+[reasons for a missing name](first-run.md#what-was-given-back) are those of the shares.
+
+- Alone (`--capability bounce-callers`) it writes no record for each bounce. The
+  recording stays small however long it runs, and nothing can be lost because the
+  recorder is slow. It has no times: it says how much, not when.
+- The table has room for 1,024 pairs of device and call stack. What comes later is
+  counted in one row, with the function `unknown` and no device.
+- `missed_calls` is the number of bounces that the kernel hid from the program:
+  it skips a program that is already running on the same processor. Where the
+  kernel does not say how many, it is `null`.
+- Beside `attempt-trace` it starts a moment earlier and stops a moment later, so
+  its sums can be a few attempts higher.
 
 ## Signatures
 
@@ -220,13 +244,13 @@ records: in interrupt context on an idle CPU, with a full internal table, or wit
 an id. The loss reads unknown when the counters cannot be read or changed after the
 last reading.
 
-The persisted counter names are `copy-actual.mv_bounce_misses`,
-`copy-actual.mv_bounce_exit_misses`, `copy-actual.mv_sync_device_misses`,
-`copy-actual.mv_sync_cpu_misses`, `mapping-lifecycle.mv_map_result_misses`,
-`mapping-lifecycle.mv_map_again_misses`,
-`mapping-lifecycle.mv_map_enter_misses`, `mapping-lifecycle.mv_map_outer_misses`,
-`mapping-lifecycle.mv_unmap_misses`, `mapping-lifecycle.mv_release_misses`, `copy-actual.deferred`,
-`copy-actual.recovered`, `mapping-lifecycle.deferred` and `mapping-lifecycle.recovered`. Misses count from the start: the counters are read right before
+The recording keeps these counters: `mv_bounce_misses`, `mv_bounce_exit_misses`,
+`mv_sync_device_misses`, `mv_sync_cpu_misses`, `deferred` and `recovered` of
+`copy-actual`, and `mv_map_result_misses`, `mv_map_enter_misses`,
+`mv_map_outer_misses`, `mv_unmap_misses`, `mv_release_misses`, `deferred`,
+`recovered` and `without_id` of `mapping-lifecycle`; each is named
+`SOURCE.COUNTER`. What `mv_map_again` missed is in `deferred`.
+Misses count from the start: the counters are read right before
 the first program starts recording and subtracted at the end. A miss between the
 two is counted as loss. If the first reading fails, the misses are unknown. One
 limit: a copy that is running at the start, whose entry was skipped before that

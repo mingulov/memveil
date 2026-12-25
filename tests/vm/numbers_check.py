@@ -682,7 +682,7 @@ def queues(out):
         event = json.loads(line)
         data = event["data"]
         if data.get("kind") == "queue-use-window":
-            recorded.append(int(data["length_bytes"]))
+            recorded.append(int(data["uses"]))
         elif event["kind"] in ("map_result", "unmap"):
             release = event["kind"] == "unmap"
             pairs[release] += 1
@@ -749,18 +749,18 @@ def busy(out):
     noted = {e["source"]: e["interpretation"]
              for e in session["environment"]["evidence"]}
     fails, both = [], {}
-    for kind, first in (("lifecycle", "mv_map_result_misses"),
-                        ("copy", "mv_bounce_misses")):
+    for kind, first in (("mapping-lifecycle", "mv_map_result_misses"),
+                        ("copy-actual", "mv_bounce_misses")):
         skipped, again, saved = (int(noted["%s.%s" % (kind, name)])
                                  for name in (first, "deferred", "recovered"))
         both[kind] = skipped + again - saved
         if skipped >= 100 and not saved:
             fails.append(Failure("busy, saved by the second program, " + kind,
                                  "some of %d" % skipped, 0))
-    lost = both["lifecycle"]
+    lost = both["mapping-lifecycle"]
     stored = session["capture"]["integrity"]["kinds"]
     for kind, want in (("map_result", hits - lost),
-                       ("copy", copies - both["copy"])):
+                       ("copy", copies - both["copy-actual"])):
         if stored[kind] != str(want):
             fails.append(Failure("busy, %s events" % kind, want, stored[kind]))
     rows = read_json(out, "busy.json")["metrics"]
@@ -771,6 +771,24 @@ def busy(out):
         "failed_allocations": None if lost else 0}, "busy, ")
     if not lost:
         fails += row_failures(rows, {"mapped_bytes_total": size}, "busy, ")
+    return fails + callers(read_json(out, "busy.json"), hits, size)
+
+
+def callers(report, hits, size):
+    """Failures of the table of who asked for the bounce buffers."""
+    table = report["bounce_callers"]
+    if not table or table["missed_calls"] is None:
+        raise Missing("busy", "a table of callers with its missed calls",
+                      table)
+    rows, missed = table["rows"], int(table["missed_calls"])
+    fails = []
+    total = [sum(int(row[key]) for row in rows) for key in ("attempts", "bytes")]
+    if total[0] + missed != hits or (not missed and total[1] != size):
+        fails.append(Failure("busy, attempts and bytes of all callers",
+                             (hits - missed, size), tuple(total)))
+    nameless = sorted({row["reason"] for row in rows} - {"named"})
+    if nameless:
+        fails.append(Failure("busy, callers without a name", "none", nameless))
     return fails
 
 

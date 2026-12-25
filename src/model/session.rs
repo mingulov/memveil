@@ -15,6 +15,7 @@
 
 use std::collections::HashSet;
 
+use super::callers::BounceCallers;
 use super::common::check_utc;
 use super::exposure::{
     BaselineSample, ChannelQuality, CoverageSource, ExposureObject, Quality, Uncertainty,
@@ -350,6 +351,8 @@ pub struct Session {
     pub verdict_loss_bps: i64,
     /// Verdict delivered records.
     pub verdict_delivered: u64,
+    /// Which code asked for bounce buffers; `None` when nobody counted it.
+    pub bounce_callers: Option<BounceCallers>,
     /// True when an exposure block was reported.
     pub has_exposure: bool,
     /// Exposure coverage, objects, and samples.
@@ -2300,6 +2303,11 @@ fn parse_known_session(data: &[u8]) -> Result<Session, ValidationError> {
                     return Err(ValidationError::new("workload_boundary", "duplicate"));
                 }
                 out.workload_boundary = Some(parse_workload_boundary(&mut scan)?);
+            } else if key == "bounce_callers" {
+                if out.bounce_callers.is_some() {
+                    return Err(ValidationError::new("bounce_callers", "duplicate"));
+                }
+                out.bounce_callers = Some(BounceCallers::parse(&mut scan)?);
             } else if key == "exposure" {
                 if out.has_exposure {
                     return Err(ValidationError::new("exposure", "duplicate"));
@@ -2355,6 +2363,9 @@ fn parse_known_session(data: &[u8]) -> Result<Session, ValidationError> {
             "stop.checkpoint_failures",
             KEY_MISSING,
         ));
+    }
+    if let Some(callers) = &out.bounce_callers {
+        callers.fits(&out.sources, &out.devices)?;
     }
     if let Some(boundary) = &out.workload_boundary {
         if !out.finalized() {
@@ -3248,12 +3259,12 @@ mod tests {
         s.requested_duration_ns = Some(7_000_000_000);
         s.sources = vec![
             RecordedSource {
-                name: "dma-paths".into(),
+                name: "copy-actual".into(),
                 requested: false,
                 ran: true,
             },
             RecordedSource {
-                name: "copy-actual".into(),
+                name: "dma-paths".into(),
                 requested: true,
                 ran: false,
             },
@@ -3265,7 +3276,7 @@ mod tests {
             r#","recorded_at":"2026-12-25T04:10:00Z""#,
             r#","requested_duration_ns":"7000000000""#,
         );
-        let list = r#","sources":[{"name":"dma-paths","requested":false,"ran":true},{"name":"copy-actual","requested":true,"ran":false}]"#;
+        let list = r#","sources":[{"name":"copy-actual","requested":false,"ran":true},{"name":"dma-paths","requested":true,"ran":false}]"#;
         let end = r#","end_reason":"duration""#;
         let without = |part: &str| {
             assert_eq!(text.matches(part).count(), 1, "{part}");
@@ -3279,11 +3290,11 @@ mod tests {
         assert_eq!(open.requested_duration_ns, None);
 
         for bad in [
-            r#"[{"name":"copy-actual","requested":true,"ran":true},{"name":"dma-paths","requested":true,"ran":true}]"#,
-            r#"[{"name":"dma-paths","requested":true,"ran":true},{"name":"dma-paths","requested":true,"ran":true}]"#,
+            r#"[{"name":"dma-paths","requested":true,"ran":true},{"name":"copy-actual","requested":true,"ran":true}]"#,
+            r#"[{"name":"copy-actual","requested":true,"ran":true},{"name":"copy-actual","requested":true,"ran":true}]"#,
             r#"[{"name":"other","requested":true,"ran":true}]"#,
-            r#"[{"name":"dma-paths","requested":false,"ran":false}]"#,
-            r#"[{"name":"dma-paths","requested":true}]"#,
+            r#"[{"name":"copy-actual","requested":false,"ran":false}]"#,
+            r#"[{"name":"copy-actual","requested":true}]"#,
         ] {
             let bad = text.replace(list, &format!(",\"sources\":{bad}"));
             assert_eq!(err_of(&bad).0, "sources", "{bad}");

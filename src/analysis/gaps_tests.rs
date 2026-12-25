@@ -174,7 +174,11 @@ fn each_probe_marks_its_own_rows() {
     assert_eq!(rows("mapping-lifecycle.mv_map_outer_misses", "5"), with(4));
     let maps = rows("mapping-lifecycle.mv_map_result_misses", "5");
     assert_eq!(rows("mapping-lifecycle.deferred", "5"), maps);
-    assert_eq!(rows("mapping-lifecycle.recovered", "5"), maps, "they disagree");
+    assert_eq!(
+        rows("mapping-lifecycle.recovered", "5"),
+        maps,
+        "they disagree"
+    );
     assert_eq!(rows("mapping-lifecycle.mv_unmap_misses", "5"), with(5));
 }
 

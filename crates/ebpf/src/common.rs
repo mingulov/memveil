@@ -133,6 +133,29 @@ pub fn mv_thread() -> u32 {
     }
 }
 
+/// Validate a `__data_loc` pair against a dynamic-data floor, the name cap,
+/// the read cap, and the available context length. Check order is part of the
+/// contract: length faults precede extent faults.
+#[inline(always)]
+pub fn mv_loc_ok(off: u32, dlen: u32, ctx_len: u32, floor: u32) -> bool {
+    if dlen == 0 {
+        return false;
+    }
+    if dlen > memveil_ebpf_common::MV_NAME_MAX as u32 + 1 {
+        return false;
+    }
+    if off < floor {
+        return false;
+    }
+    if off + dlen > memveil_ebpf_common::MV_CTX_READ_CAP as u32 {
+        return false;
+    }
+    if off + dlen > ctx_len {
+        return false;
+    }
+    true
+}
+
 /// Live argument count of the traced kernel function for fentry/fexit
 /// signature-drift checks. Returns the helper value verbatim; callers
 /// compare it against the expected argc and take the unknown-with-reason

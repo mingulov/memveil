@@ -271,47 +271,49 @@ impl Sharer {
 
 /// Read one object: `each` reads the value of the key with that index.
 /// Every key exactly once.
-fn parse_object(
+pub(crate) fn parse_object(
     scan: &mut Scanner,
+    field: &'static str,
     keys: &[&str],
     mut each: impl FnMut(&mut Scanner, usize) -> Result<(), ValidationError>,
 ) -> Result<(), ValidationError> {
     scan.skip_ws();
-    scan.begin_object(FIELD)?;
+    scan.begin_object(field)?;
     let mut seen = vec![false; keys.len()];
-    if !object_is_empty(scan, FIELD)? {
+    if !object_is_empty(scan, field)? {
         loop {
             scan.skip_ws();
-            let key = scan.parse_string(FIELD)?;
-            expect_colon(scan, FIELD)?;
+            let key = scan.parse_string(field)?;
+            expect_colon(scan, field)?;
             let index = keys
                 .iter()
                 .position(|k| *k == key)
-                .ok_or_else(|| scan.unknown_field(FIELD))?;
+                .ok_or_else(|| scan.unknown_field(field))?;
             if std::mem::replace(&mut seen[index], true) {
-                return Err(bad("duplicate field"));
+                return Err(ValidationError::new(field, "duplicate field"));
             }
             scan.skip_ws();
             each(scan, index)?;
-            if !object_next(scan, FIELD)? {
+            if !object_next(scan, field)? {
                 break;
             }
         }
     }
-    scan.end_object(FIELD)?;
+    scan.end_object(field)?;
     if seen.contains(&false) {
-        return Err(bad("missing field"));
+        return Err(ValidationError::new(field, "missing field"));
     }
     Ok(())
 }
 
 /// Read null as `None`, anything else with `read`.
-fn parse_optional<T>(
+pub(crate) fn parse_optional<T>(
     scan: &mut Scanner,
+    field: &'static str,
     read: impl FnOnce(&mut Scanner) -> Result<T, ValidationError>,
 ) -> Result<Option<T>, ValidationError> {
-    if scan.peek(FIELD)? == b'n' {
-        scan.parse_null(FIELD)?;
+    if scan.peek(field)? == b'n' {
+        scan.parse_null(field)?;
         return Ok(None);
     }
     read(scan).map(Some)
@@ -319,10 +321,12 @@ fn parse_optional<T>(
 
 fn parse_interval(scan: &mut Scanner) -> Result<(u64, u64), ValidationError> {
     let mut out = (0, 0);
-    parse_object(scan, &["entry_ns", "exit_ns"], |scan, index| {
+    parse_object(scan, FIELD, &["entry_ns", "exit_ns"], |scan, index| {
         if index == 1 {
             out.1 = parse_u64_field(scan, FIELD)?;
-        } else if let Some(entry) = parse_optional(scan, |scan| parse_u64_field(scan, FIELD))? {
+        } else if let Some(entry) =
+            parse_optional(scan, FIELD, |scan| parse_u64_field(scan, FIELD))?
+        {
             if entry == 0 {
                 return Err(bad("unknown entry is null"));
             }
@@ -345,18 +349,21 @@ fn parse_signed(scan: &mut Scanner) -> Result<i64, ValidationError> {
 fn parse_sharer(scan: &mut Scanner) -> Result<Sharer, ValidationError> {
     let mut out = Sharer::unnamed("");
     let keys = ["function", "module", "module_loaded_at_end", "reason"];
-    parse_object(scan, &keys, |scan, index| {
+    parse_object(scan, FIELD, &keys, |scan, index| {
         match index {
             0 => {
-                if let Some(name) = parse_optional(scan, |scan| scan.parse_string(FIELD))? {
+                if let Some(name) = parse_optional(scan, FIELD, |scan| scan.parse_string(FIELD))? {
                     if name == UNKNOWN {
                         return Err(bad("unknown function is null"));
                     }
                     out.function = name;
                 }
             }
-            1 => out.module = parse_optional(scan, |scan| scan.parse_string(FIELD))?,
-            2 => out.module_loaded_at_end = parse_optional(scan, |scan| scan.parse_bool(FIELD))?,
+            1 => out.module = parse_optional(scan, FIELD, |scan| scan.parse_string(FIELD))?,
+            2 => {
+                out.module_loaded_at_end =
+                    parse_optional(scan, FIELD, |scan| scan.parse_bool(FIELD))?
+            }
             _ => out.reason = scan.parse_string(FIELD)?,
         }
         Ok(())
@@ -383,14 +390,14 @@ fn parse_range(scan: &mut Scanner) -> Result<SharedRange, ValidationError> {
         "last_return",
         "sharer",
     ];
-    parse_object(scan, &keys, |scan, index| {
+    parse_object(scan, FIELD, &keys, |scan, index| {
         match index {
             0 => out.range_id = scan.parse_string(FIELD)?,
             1 => out.pages = parse_u64_field(scan, FIELD)?,
             2 => out.returned_pages = parse_u64_field(scan, FIELD)?,
             3 => out.failed_pages = parse_u64_field(scan, FIELD)?,
             4 => out.opened = parse_interval(scan)?,
-            5 => out.last_return = parse_optional(scan, parse_interval)?,
+            5 => out.last_return = parse_optional(scan, FIELD, parse_interval)?,
             _ => out.sharer = parse_sharer(scan)?,
         }
         Ok(())
@@ -424,7 +431,7 @@ pub(crate) fn parse_sharing(scan: &mut Scanner) -> Result<Sharing, ValidationErr
         "crosscheck_reason",
         "crosscheck_pages",
     ];
-    parse_object(scan, &keys, |scan, index| {
+    parse_object(scan, FIELD, &keys, |scan, index| {
         match index {
             0 => out.complete = scan.parse_bool(FIELD)?,
             1 => out.reason = scan.parse_string(FIELD)?,
@@ -449,7 +456,7 @@ pub(crate) fn parse_sharing(scan: &mut Scanner) -> Result<Sharing, ValidationErr
             6 => out.failed_unseen_pages = parse_u64_field(scan, FIELD)?,
             7 => out.crosscheck = scan.parse_string(FIELD)?,
             8 => out.crosscheck_reason = scan.parse_string(FIELD)?,
-            _ => out.crosscheck_pages = parse_optional(scan, parse_signed)?,
+            _ => out.crosscheck_pages = parse_optional(scan, FIELD, parse_signed)?,
         }
         Ok(())
     })?;

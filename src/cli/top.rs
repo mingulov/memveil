@@ -1714,7 +1714,7 @@ mod tests {
             assert_eq!(
                 err.message,
                 "unknown capability: bogus; valid capabilities: attempt-trace, \
-                 mapping-lifecycle, copy-actual, census, object-lifetimes, dma-paths, mapping-inventory, exposure-context, io"
+                 mapping-lifecycle, copy-actual, bounce-callers, census, object-lifetimes, dma-paths, mapping-inventory, exposure-context, io"
             );
         }
     }

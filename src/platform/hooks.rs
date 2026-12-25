@@ -7,8 +7,8 @@
 
 use crate::bpf::attach::{AttachKind, AttachSpec};
 use crate::model::exposure::{
-    CAP_ATTEMPT_TRACE, CAP_COPY_ACTUAL, CAP_DMA_PATHS, CAP_MAPPING_LIFECYCLE, CAP_OBJECT_LIFETIMES,
-    PLANNED_CAPABILITIES,
+    CAP_ATTEMPT_TRACE, CAP_BOUNCE_CALLERS, CAP_COPY_ACTUAL, CAP_DMA_PATHS, CAP_MAPPING_LIFECYCLE,
+    CAP_OBJECT_LIFETIMES, ORDINARY_CAPABILITIES, PLANNED_CAPABILITIES,
 };
 
 /// One kernel function, or one tracepoint as `system:event`.
@@ -85,14 +85,13 @@ pub struct Source {
 }
 
 /// Every source that attaches a hook, in the order in which a request meets them.
-pub const SOURCES: [&Source; 5] = [&ATTEMPT, &LIFETIMES, &DMA, &LIFECYCLE, &COPY];
+pub const SOURCES: [&Source; 6] = [&ATTEMPT, &CALLERS, &LIFETIMES, &DMA, &LIFECYCLE, &COPY];
 
-/// Every source by name: those with hooks in the order of the table, then the others.
+/// Every source by name, in the order of the help and of a recording.
 pub fn source_names() -> impl Iterator<Item = &'static str> {
-    let hooked = |name: &str| SOURCES.iter().any(|source| source.capability == name);
-    let others = PLANNED_CAPABILITIES.into_iter();
-    let others = others.filter(move |name| !hooked(name));
-    SOURCES.iter().map(|source| source.capability).chain(others)
+    ORDINARY_CAPABILITIES
+        .into_iter()
+        .chain(PLANNED_CAPABILITIES)
 }
 
 impl Source {
@@ -378,6 +377,18 @@ pub static ATTEMPT: Source = Source {
     capability: CAP_ATTEMPT_TRACE,
     hooks: &[Hook {
         program: "mv_swiotlb_attempt",
+        kind: AttachKind::Tracepoint,
+        targets: &BOUNCED,
+    }],
+    parts: &[],
+    layouts: &[],
+};
+
+/// Which code asks for bounce buffers.
+pub static CALLERS: Source = Source {
+    capability: CAP_BOUNCE_CALLERS,
+    hooks: &[Hook {
+        program: "mv_bounce_caller",
         kind: AttachKind::Tracepoint,
         targets: &BOUNCED,
     }],

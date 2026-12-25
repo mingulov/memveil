@@ -49,7 +49,7 @@ use aya_ebpf::{
     bindings::BPF_NOEXIST,
     helpers::{
         bpf_ktime_get_ns, bpf_probe_read_kernel,
-        generated::{bpf_get_current_task, bpf_get_stack, bpf_snprintf},
+        generated::{bpf_get_current_task, bpf_get_stack},
     },
     macros::{fentry, fexit, map},
     maps::{Array, HashMap, PerCpuArray, RingBuf},
@@ -61,12 +61,15 @@ use aya_ebpf::{
 // Helpers used only by other channels are dead in this bin by design.
 #[allow(dead_code)]
 mod common;
+#[path = "../frames.rs"]
+mod frames;
 
 use crate::common::{
     count_cas, count_fetch_add, count_or, direct_caller, func_arg_cnt, slot_load, slot_store,
 };
+use crate::frames::{print_frame, FRAME_WORDS};
 use memveil_ebpf_common::{
-    mv_lt_birth_offset_usable, MV_LT_FRAME_BYTES, MV_LT_STACK_BYTES, MV_LT_STACK_FAILED,
+    mv_lt_birth_offset_usable, MV_LT_STACK_BYTES, MV_LT_STACK_FAILED,
     MV_LT_STACK_FRAMES, MV_LT_STACK_KEY, MV_LT_STACK_NONE, MV_LT_STACK_UNKEPT,
 };
 
@@ -259,7 +262,6 @@ struct LtRange {
 }
 
 /// Words of text per frame.
-const MV_LT_FRAME_WORDS: usize = MV_LT_FRAME_BYTES / 8;
 
 /// One call stack as the kernel prints it, innermost frame first.
 #[repr(C)]
@@ -267,9 +269,9 @@ struct LtStack {
     /// Frames the kernel gave; one above the text means that it goes on.
     count: u64,
     /// NUL-terminated text per frame, zero-filled.
-    text: [[u64; MV_LT_FRAME_WORDS]; MV_LT_STACK_FRAMES],
+    text: [[u64; FRAME_WORDS]; MV_LT_STACK_FRAMES],
     /// Text of the direct caller; empty when it is not known.
-    caller: [u64; MV_LT_FRAME_WORDS],
+    caller: [u64; FRAME_WORDS],
 }
 
 const _: () = assert!(core::mem::size_of::<LtStack>() == MV_LT_STACK_BYTES);
@@ -330,11 +332,6 @@ static MV_LT_STACKS: HashMap<u64, LtStack> = HashMap::with_max_entries(1024, 0);
 
 #[map(name = "mv_lt_scratch")]
 static MV_LT_SCRATCH: PerCpuArray<LtScratch> = PerCpuArray::with_max_entries(1, 0);
-
-/// Prints one address as a symbol and its module, without offset.
-#[link_section = ".rodata"]
-#[no_mangle]
-static MV_LT_SYMBOL: [u8; 4] = *b"%ps\0";
 
 /// Slot 0: host-resolved `task_struct.start_boottime` byte offset.
 /// Slot 1: address of `page_offset_base`, zero when unknown.
@@ -819,38 +816,6 @@ fn mv_retained_share(start_page: u64, pages: i32) -> Option<*mut LtOp> {
     same.then_some(op)
 }
 
-/// Print one frame, or leave it empty, and mix its text into `hash`.
-///
-/// # Safety
-///
-/// `frame` and `text` must point into the scratch map value: one address,
-/// and `MV_LT_FRAME_WORDS` words.
-#[inline(always)]
-unsafe fn mv_print_frame(frame: *mut u64, text: *mut u64, given: bool, mut hash: u64) -> u64 {
-    for word in 0..MV_LT_FRAME_WORDS {
-        unsafe { slot_store(text.add(word), 0) };
-    }
-    if given {
-        // A return address can be the start of the next function.
-        let address = unsafe { slot_load(frame) };
-        unsafe { slot_store(frame, address.wrapping_sub(1)) };
-        let _ = unsafe {
-            bpf_snprintf(
-                text as *mut _,
-                MV_LT_FRAME_BYTES as u32,
-                MV_LT_SYMBOL.as_ptr() as *const _,
-                frame,
-                8,
-            )
-        };
-    }
-    for word in 0..MV_LT_FRAME_WORDS {
-        hash = (hash ^ unsafe { slot_load(text.add(word)) }).wrapping_mul(0x9E37_79B9_7F4A_7C15);
-        hash ^= hash >> 32;
-    }
-    hash
-}
-
 /// Print the current stack and keep it; its key, or why there is none.
 #[inline(always)]
 fn mv_stack(ctx: &FEntryContext) -> u64 {
@@ -876,16 +841,16 @@ fn mv_stack(ctx: &FEntryContext) -> u64 {
     for at in 0..MV_LT_STACK_FRAMES {
         // Safety: `at` is below the length of both arrays.
         hash = unsafe {
-            mv_print_frame(
+            print_frame(
                 frames.add(at),
-                text.add(at * MV_LT_FRAME_WORDS),
+                text.add(at * FRAME_WORDS),
                 (at as u64) < count,
                 hash,
             )
         };
     }
     let last = unsafe { core::ptr::addr_of_mut!((*stack).caller) as *mut u64 };
-    hash = unsafe { mv_print_frame(caller, last, known != 0, hash) };
+    hash = unsafe { print_frame(caller, last, known != 0, hash) };
     let key = hash | MV_LT_STACK_KEY;
     if MV_LT_STACKS.get_ptr(&key).is_some() {
         return key;

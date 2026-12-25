@@ -3,6 +3,7 @@
 
 pub mod block_facts;
 pub mod budget;
+pub(crate) mod callers;
 pub(crate) mod child;
 pub mod collector;
 pub mod correlation;

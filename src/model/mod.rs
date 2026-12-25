@@ -2,6 +2,7 @@
 //! Data model: pure scalar types, validators, document parsing,
 //! and canonical encoding.
 
+pub mod callers;
 pub mod common;
 pub mod encode;
 pub mod event;

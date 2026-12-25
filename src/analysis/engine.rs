@@ -431,6 +431,7 @@ impl Analyzer {
         gaps.mark(&mut rep.metrics);
         rep.dma_sample = gaps.dma_sample();
         rep.dma_calls = self.dma_calls;
+        rep.bounce_callers = self.session.bounce_callers.clone();
         if strict {
             rep.dma_results = dma_results(&self.session);
             note_recording(&self.session, &mut rep);

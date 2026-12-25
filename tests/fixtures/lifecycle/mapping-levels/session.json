@@ -10,9 +10,9 @@
   "recorded_at": "2026-12-25T04:10:00Z",
   "sources": [
     {"name": "attempt-trace", "requested": true, "ran": true},
-    {"name": "dma-paths", "requested": true, "ran": true},
     {"name": "mapping-lifecycle", "requested": true, "ran": true},
-    {"name": "copy-actual", "requested": true, "ran": true}
+    {"name": "copy-actual", "requested": true, "ran": true},
+    {"name": "dma-paths", "requested": true, "ran": true}
   ],
  "environment": {
   "mode": "none",
@@ -46,7 +46,7 @@
     "exposure_fact": "6"
    }
   },
-  "commitment": "8ba6527f63e00e8df29ea1d4b9daf8ad89955587d821a83ccd5c5578c35510ca"
+  "commitment": "f974728fe62f014324eb8eba45ed711037107333f4d6ea7d8b4a9ae904431a8b"
  },
  "device_catalog": {
   "devices": [

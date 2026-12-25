@@ -17,8 +17,8 @@ use crate::capture::lifetimes::{
     LIFETIMES_RUNTIME_TECHNOLOGY_NOT_BOUND, NativeLifetimes, checked_birth_offset,
 };
 use crate::model::exposure::{
-    CAP_ATTEMPT_TRACE, CAP_CENSUS, CAP_COPY_ACTUAL, CAP_DMA_PATHS, CAP_EXPOSURE_CONTEXT,
-    CAP_MAPPING_INVENTORY, CAP_MAPPING_LIFECYCLE, CAP_OBJECT_LIFETIMES,
+    CAP_ATTEMPT_TRACE, CAP_BOUNCE_CALLERS, CAP_CENSUS, CAP_COPY_ACTUAL, CAP_DMA_PATHS,
+    CAP_EXPOSURE_CONTEXT, CAP_MAPPING_INVENTORY, CAP_MAPPING_LIFECYCLE, CAP_OBJECT_LIFETIMES,
 };
 use crate::model::guest::GuestType;
 use crate::model::session::{
@@ -128,6 +128,8 @@ impl Ready {
         let sites = self.hooks.clone();
         match source.capability {
             CAP_ATTEMPT_TRACE => kernel.set_sites(Channel::Attempt, sites),
+            // One tracepoint, which needs no other name anywhere.
+            CAP_BOUNCE_CALLERS => {}
             CAP_MAPPING_LIFECYCLE => kernel.set_sites(Channel::Lifecycle, sites),
             CAP_COPY_ACTUAL => kernel.set_sites(Channel::Copy, sites),
             CAP_OBJECT_LIFETIMES => {
@@ -190,6 +192,11 @@ fn gap_item(source: &str, text: String) -> EvidenceItem {
     }
 }
 
+/// A source that does not record.
+pub(crate) fn left_out_item(capability: &str, reason: &str) -> EvidenceItem {
+    gap_item(LEFT_OUT, format!("{capability}: {reason}"))
+}
+
 /// A part of a source that does not record.
 pub(crate) fn not_counted_item(capability: &str, part: &Part, reason: &str) -> EvidenceItem {
     gap_item(NOT_COUNTED, not_counted(capability, part.name, reason))
@@ -212,7 +219,7 @@ impl Admitted {
         let item = gap_item;
         let left = self.left_out.iter();
         let mut gaps: Vec<EvidenceItem> = left
-            .map(|(cap, no)| item(LEFT_OUT, format!("{cap}: {}", no.reason)))
+            .map(|(cap, no)| left_out_item(cap, &no.reason))
             .collect();
         for (source, ready) in &self.sources {
             let cap = source.capability;

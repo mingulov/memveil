@@ -1546,7 +1546,7 @@ mod tests {
         );
         assert_eq!(drep.euid, 1001);
         assert!(drep.denied.is_empty());
-        assert_eq!(drep.caps.len(), 3);
+        assert_eq!(drep.caps.len(), 4);
     }
 
     #[test]
@@ -1608,13 +1608,16 @@ mod tests {
             " \"remedy\": \"\", \"reason_code\": \"\", \"evidence\": []},",
             " {\"name\": \"copy-actual\", \"status\": \"unavailable\",",
             " \"reason\": \"layout: missing field common_type\",",
+            " \"remedy\": \"\", \"reason_code\": \"\", \"evidence\": []},",
+            " {\"name\": \"bounce-callers\", \"status\": \"unavailable\",",
+            " \"reason\": \"layout: missing field common_type\",",
             " \"remedy\": \"\", \"reason_code\": \"\", \"evidence\": []}],\n",
             "  \"privilege\": {\n",
             "    \"euid\": \"1001\",\n",
             "    \"denied_paths\": []\n",
             "  },\n",
             "  \"requested\": [\"attempt-trace\", \"mapping-lifecycle\",",
-            " \"copy-actual\"],\n",
+            " \"copy-actual\", \"bounce-callers\"],\n",
             "  \"prechecks\": [{\"id\": \"privilege\", \"state\": \"unknown\",",
             " \"reason\": \"CapEff unreadable: absent\"},",
             " {\"id\": \"memcg\", \"state\": \"unknown\",",
@@ -1642,7 +1645,7 @@ mod tests {
         assert_eq!(blocks, 1, "{text}");
         assert!(
             text.contains(&format!(
-                "    fix [tracefs-not-mounted] (attempt-trace, mapping-lifecycle, copy-actual): {remedy}\n"
+                "    fix [tracefs-not-mounted] (attempt-trace, mapping-lifecycle, copy-actual, bounce-callers): {remedy}\n"
             )),
             "{text}"
         );
@@ -2306,13 +2309,18 @@ mod tests {
         let kernel = kernel_like("base");
         let opts = doctor2_opts(kernel.as_str().to_string(), "io");
         let drep = assess_doctor(&opts);
-        assert_eq!(drep.caps.len(), 3);
+        assert_eq!(drep.caps.len(), 4);
         for cap in &drep.caps {
             assert_eq!(cap.status, "available-load-unchecked");
         }
         assert_eq!(
             drep.requested,
-            vec!["attempt-trace", "mapping-lifecycle", "copy-actual"]
+            vec![
+                "attempt-trace",
+                "mapping-lifecycle",
+                "copy-actual",
+                "bounce-callers"
+            ]
         );
         assert!(drep.load.is_empty());
         let js = render_doctor_json2(&drep);
@@ -2468,7 +2476,8 @@ mod tests {
         let text = render_doctor_text2(&all);
         assert!(
             text.ends_with(
-                "summary: ready (load not checked): attempt-trace, mapping-lifecycle available; \
+                "summary: ready (load not checked): attempt-trace, mapping-lifecycle, \
+                 bounce-callers available; \
                  not recorded: copy-actual\n"
             ),
             "{text}"
@@ -2549,7 +2558,7 @@ mod tests {
             assess_doctor(&opts)
         };
         let drep = like("caps-none");
-        assert_eq!(drep.caps.len(), 3);
+        assert_eq!(drep.caps.len(), 4);
         for cap in &drep.caps {
             assert_eq!(cap.status, "unavailable");
             assert_eq!(cap.reason_code, "no-bpf-privilege");
@@ -2559,13 +2568,13 @@ mod tests {
         let next = text.lines().last().unwrap_or_default();
         assert!(next.starts_with("next: sudo ") && next.ends_with(" shared"));
         let mdrep = like("memcg-v1");
-        assert_eq!(mdrep.caps.len(), 3);
+        assert_eq!(mdrep.caps.len(), 4);
         for cap in &mdrep.caps {
             assert_eq!(cap.status, "available-load-unchecked");
             assert!(cap.evidence.iter().any(|e| e.starts_with("memcg: unknown")));
         }
         let sdrep = like("memcg-small");
-        assert_eq!(sdrep.caps.len(), 3);
+        assert_eq!(sdrep.caps.len(), 4);
         for cap in &sdrep.caps {
             assert_eq!(cap.status, "available-load-unchecked");
             assert!(cap.evidence.iter().any(|e| e.starts_with("memcg: unknown")));

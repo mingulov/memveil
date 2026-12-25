@@ -27,7 +27,7 @@ use memveil::platform::runtime::object;
 use std::os::fd::AsRawFd;
 
 /// Every embedded object kind.
-const KINDS: [&str; 7] = [
+const KINDS: [&str; 8] = [
     "attempt",
     "lifecycle",
     "copy",
@@ -35,6 +35,7 @@ const KINDS: [&str; 7] = [
     "lifetimes",
     "dma",
     "loss-check",
+    "callers",
 ];
 
 /// The built-in object of one kind.
@@ -47,6 +48,7 @@ fn built_in(kind: &str) -> &'static [u8] {
         "lifetimes" => object::LIFETIMES,
         "dma" => object::DMA,
         "loss-check" => object::LOSS_CHECK,
+        "callers" => object::CALLERS,
         _ => panic!("unknown kind {kind}"),
     }
 }
