@@ -22,6 +22,9 @@ Not released yet.
   `format_version` and `program_version`. `doctor --json` is now
   `doctor --format json`. In both, integers are strings and keys are snake_case.
   Their schemas allow fields that they do not name.
+- No control character of a recording, and no mark that turns text around, reaches the
+  terminal: the text outputs show U+FFFD in their place, the JSON outputs `\uXXXX`.
+  Before, U+0080 to U+009F and the marks for text direction went through.
 
 For scripts that read the output of 0.6.1:
 

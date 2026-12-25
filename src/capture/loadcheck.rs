@@ -25,6 +25,7 @@ use crate::bpf::session::{
 use crate::bpf::{AttachSpec, Session};
 use crate::platform::hooks::{ATTEMPT, COPY, LIFECYCLE, specs};
 use crate::platform::reader::bytes_to_text;
+use crate::render::escape_text;
 use aya::programs::ProgramError;
 use aya::{BtfError, EbpfLoader, VerifierLogLevel};
 
@@ -275,21 +276,6 @@ pub fn parse_load_refusal(diagnostic: &str) -> Option<LoadRefusal> {
     }
 }
 
-/// Escape one line: backslash n/t/r, U+FFFD for C0/DEL.
-fn escape_line(s: &str) -> String {
-    let mut out: Vec<u8> = Vec::new();
-    for b in s.as_bytes() {
-        match b {
-            0x0A => out.extend_from_slice(b"\\n"),
-            0x09 => out.extend_from_slice(b"\\t"),
-            0x0D => out.extend_from_slice(b"\\r"),
-            b if *b < 0x20 || *b == 0x7F => out.extend_from_slice(&[0xEF, 0xBF, 0xBD]),
-            _ => out.push(*b),
-        }
-    }
-    String::from_utf8(out.clone()).unwrap_or_else(|_| bytes_to_text(&out))
-}
-
 /// Clip one line to cap bytes at a UTF-8 edge.
 fn clip_line(s: &str, cap: usize) -> String {
     let b = s.as_bytes();
@@ -365,7 +351,7 @@ fn redact_pointers(s: &str) -> String {
 /// Escape, redact addresses, then cap one line at 256 bytes.
 fn clean_verifier_line(raw: &[u8]) -> String {
     clip_line(
-        &redact_pointers(&escape_line(&bytes_to_text(raw))),
+        &redact_pointers(&escape_text(&bytes_to_text(raw))),
         TAIL_LINE_CAP,
     )
 }
@@ -377,7 +363,7 @@ fn clean_verifier_line(raw: &[u8]) -> String {
 /// the same treatment as a tail line — never the full
 /// Display.
 pub(crate) fn clean_cause_line(text: &str) -> String {
-    clip_line(&redact_pointers(&escape_line(text)), TAIL_LINE_CAP)
+    clip_line(&redact_pointers(&escape_text(text)), TAIL_LINE_CAP)
 }
 
 /// Last 4 non-empty verifier lines, redacted, capped.

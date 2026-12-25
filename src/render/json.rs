@@ -3,47 +3,39 @@
 //!
 //! Every string passes through [`escape_json`], which emits the quoted JSON
 //! literal with short escapes for quote, backslash, and common controls
-//! and `\u00XX` for the rest; valid multibyte UTF-8 passes through raw.
+//! and `\uXXXX` for the other harmful characters; the rest passes through raw.
 //! Numbers stay canonical decimal strings; absent optionals stay absent
 //! while explicit nulls echo as null, so the
 //! report matches the session exactly; evidence_refs are omitted when
 //! empty.
 
 use super::filter::resolve_device_filter;
+use super::text::is_harmful;
 use crate::model::report::Report;
 use crate::model::session::Channel;
 use crate::model::validate::FORMAT_VERSION;
 use crate::model::validate::format_u64;
 
-fn hex_nibble(v: u8) -> u8 {
-    if v < 10 { b'0' + v } else { b'a' + v - 10 }
-}
-
 /// Render `s` as one quoted JSON string literal.
 pub fn escape_json(s: &str) -> String {
-    let mut out: Vec<u8> = Vec::with_capacity(s.len() + 2);
-    out.push(b'"');
-    for &b in s.as_bytes() {
-        match b {
-            b'"' => out.extend_from_slice(b"\\\""),
-            b'\\' => out.extend_from_slice(b"\\\\"),
-            0x0A => out.extend_from_slice(b"\\n"),
-            0x09 => out.extend_from_slice(b"\\t"),
-            0x0D => out.extend_from_slice(b"\\r"),
-            0x08 => out.extend_from_slice(b"\\b"),
-            0x0C => out.extend_from_slice(b"\\f"),
-            _ if b < 0x20 || b == 0x7F => {
-                out.extend_from_slice(b"\\u00");
-                out.push(hex_nibble(b >> 4));
-                out.push(hex_nibble(b & 15));
-            }
-            _ => out.push(b),
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('"');
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\t' => out.push_str("\\t"),
+            '\r' => out.push_str("\\r"),
+            '\u{8}' => out.push_str("\\b"),
+            '\u{c}' => out.push_str("\\f"),
+            // All of them are below U+10000: one group of four digits.
+            c if is_harmful(c) => out.push_str(&format!("\\u{:04x}", u32::from(c))),
+            c => out.push(c),
         }
     }
-    out.push(b'"');
-    // Only ASCII bytes are replaced, and only by valid UTF-8, so a
-    // valid UTF-8 input stays valid UTF-8.
-    String::from_utf8(out).expect("escape_json output is UTF-8")
+    out.push('"');
+    out
 }
 
 fn channel_json(label: &str, ch: &Channel, level: usize) -> String {
@@ -447,6 +439,7 @@ mod tests {
         assert_eq!(escape_json("\u{c}"), "\"\\f\"");
         assert_eq!(escape_json("\u{1}"), "\"\\u0001\"");
         assert_eq!(escape_json("\u{7f}"), "\"\\u007f\"");
+        assert_eq!(escape_json("\u{9b}\u{202e}"), "\"\\u009b\\u202e\"");
         assert_eq!(escape_json("d\u{e9}e"), "\"d\u{e9}e\"");
     }
 

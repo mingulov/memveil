@@ -4,9 +4,8 @@
 //! Every echoed value passes through [`escape_text`], so control bytes in
 //! metadata (device names, drivers, reasons) can neither break the
 //! line layout nor smuggle terminal sequences: newline, tab, and return
-//! become literal backslash sequences, other C0 bytes and DEL become
-//! U+FFFD, and printable text including multibyte characters passes
-//! through untouched.
+//! become literal backslash sequences, every other character of
+//! [`is_harmful`] becomes U+FFFD, and the rest passes through untouched.
 
 use super::context::{hypervisor_isolation, measured_duration, recorded_value};
 use super::filter::resolve_device_filter;
@@ -20,22 +19,26 @@ use crate::model::session::{Channel, NOT_COUNTED, gap_lines, not_counted};
 use crate::model::validate::format_u64;
 use crate::platform::hooks::{DMA_QUEUES, Part};
 
+/// Whether a terminal or a viewer can obey this character, or turn or break
+/// the text around it. Every output asks here.
+pub(crate) fn is_harmful(c: char) -> bool {
+    c.is_control()
+        || matches!(c, '\u{200e}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+}
+
+/// Text of a recording, harmless on one line.
 pub fn escape_text(s: &str) -> String {
-    let mut out: Vec<u8> = Vec::with_capacity(s.len());
-    for &b in s.as_bytes() {
-        match b {
-            0x0A => out.extend_from_slice(b"\\n"),
-            0x09 => out.extend_from_slice(b"\\t"),
-            0x0D => out.extend_from_slice(b"\\r"),
-            _ if b < 0x20 || b == 0x7F => {
-                out.extend_from_slice("\u{fffd}".as_bytes());
-            }
-            _ => out.push(b),
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '\n' => out.push_str("\\n"),
+            '\t' => out.push_str("\\t"),
+            '\r' => out.push_str("\\r"),
+            c if is_harmful(c) => out.push('\u{fffd}'),
+            c => out.push(c),
         }
     }
-    // Only ASCII bytes are replaced, and only by valid UTF-8, so a
-    // valid UTF-8 input stays valid UTF-8.
-    String::from_utf8(out).expect("escape_text output is UTF-8")
+    out
 }
 
 fn dims_text(has_device: bool, device: &str, has_pool: bool, pool: &str) -> String {
@@ -1293,6 +1296,21 @@ mod tests {
         let input = "a\n\t\r\u{1b}b\u{1}c\u{7f}d\u{e9}e";
         let want = format!("a\\n\\t\\r{fffd}b{fffd}c{fffd}d\u{e9}e");
         assert_eq!(escape_text(input), want);
+    }
+
+    #[test]
+    fn the_harmful_characters_are_exactly_these() {
+        let ranges = [
+            0x00..=0x1f,
+            0x7f..=0x9f,
+            0x200e..=0x200f,
+            0x2028..=0x202e,
+            0x2066..=0x2069,
+        ];
+        for c in '\0'..=char::MAX {
+            let want = ranges.iter().any(|range| range.contains(&u32::from(c)));
+            assert_eq!(super::is_harmful(c), want, "{:x}", u32::from(c));
+        }
     }
 
     #[test]

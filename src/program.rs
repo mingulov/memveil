@@ -191,7 +191,7 @@ pub fn main() -> ExitCode {
             ExitCode::from(EXIT_INVALID as u8)
         }
         Dispatch::UnknownCommand { name } => {
-            let name = name.replace(char::is_control, "\u{fffd}");
+            let name = crate::render::escape_text(&name);
             // The name can be a path of the user: not the trusted writer.
             let _ = write_stderr(&format!("memveil: unknown command: {name}\n"));
             let _ = write_stderr_trusted(&top_usage());

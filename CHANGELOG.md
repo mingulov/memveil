@@ -29,6 +29,11 @@ Formats:
   an end reason. A repeated coverage row or evidence id, a second epoch of a source
   and a fact without coverage are refused. `report` and `activity` show when and by what it was recorded.
 
+Text of a recording:
+
+- One function names the characters that no output may show as they are, for text,
+  markdown, JSON and stderr. A test puts each into each text field of six recordings.
+
 Recording:
 
 - The check for tracefs uses the rights that the program has, not those of the

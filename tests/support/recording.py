@@ -69,8 +69,6 @@ def valid(family, doc):
     """The shipped schema of this version accepts the document."""
     key = "format_version" if family in ("report", "doctor") else "schema_version"
     version = doc.get(key)
-    if family == "doctor" and version == "0.7":
-        version = "0.1.1"  # the file of doctor is named after its first format
     name = "%s-v%s.schema.json" % (family, version)
     require(name in VALIDATORS, "no schema " + name)
     fault = next(VALIDATORS[name].iter_errors(doc), None)

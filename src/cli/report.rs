@@ -23,7 +23,7 @@ use crate::model::exposure::{CAP_GROUP_IO, ORDINARY_CAPABILITIES, PLANNED_CAPABI
 use crate::model::report::{Report, apply_checkpoint, apply_commitment, apply_integrity};
 use crate::platform::stdout::write_stdout;
 use crate::render::render::render;
-use crate::render::text::escape_text;
+use crate::render::text::{escape_text, is_harmful};
 use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::OsStrExt;
 
@@ -201,33 +201,15 @@ pub fn report_usage() -> String {
 
 /// Escape one untrusted fragment for a single-line diagnostic.
 ///
-/// Newlines, tabs, and returns become literal backslash sequences
-/// and other C0 bytes and DEL become U+FFFD, so hostile capture or
-/// argument bytes can neither split log lines nor smuggle terminal
-/// sequences into stderr. Printable text passes through untouched.
+/// Hostile capture or argument bytes can neither split log lines nor
+/// smuggle terminal sequences into stderr.
 pub fn sanitize_diagnostic(frag: &str) -> String {
     escape_text(frag)
 }
 
-/// Strip control bytes from stderr text, keeping newlines.
-///
-/// Backstop for fixed multi-line diagnostics such as usage: C0
-/// bytes other than newline and DEL become U+FFFD while newlines
-/// survive, so the layout of trusted text is preserved.
+/// The same for text of more than one line, such as usage: newlines stay.
 pub fn neutralize_controls(text: &str) -> String {
-    let raw = text.as_bytes();
-    let mut out = Vec::with_capacity(raw.len());
-    for &b in raw {
-        if b == 0x0a {
-            out.push(b);
-        } else if b < 0x20 || b == 0x7f {
-            out.extend_from_slice(&[0xef, 0xbf, 0xbd]);
-        } else {
-            out.push(b);
-        }
-    }
-    // Only ASCII bytes are rewritten, so UTF-8 validity survives.
-    String::from_utf8(out).expect("ascii-only rewrite keeps UTF-8 valid")
+    text.replace(|c| c != '\n' && is_harmful(c), "\u{fffd}")
 }
 
 fn is_scrub_sep(b: u8) -> bool {
