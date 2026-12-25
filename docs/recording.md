@@ -1,7 +1,8 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 # Record I/O and read the numbers
 
-`memveil shared` says what the host can read. This page is for the next question: how does
+`memveil shared` says what the host can read. It does not count copies; `memveil record
+--capability io` does. This page is for the next question: how does
 this guest move its data through the bounce pool, how much, for which device, and which
 kernel code asks for it?
 
