@@ -10,7 +10,8 @@ fails is named in failed.txt.
 
 More recordings follow: one of mappings made before it and of one that
 fails, one with a mapping that stays and with copies that the kernel cuts
-short, one of `top`, one that is stopped and one that is killed in the middle
+short, one of `top`, one of the queues of a real virtio network card
+and disk, one that is stopped and one that is killed in the middle
 of traffic, one that gets more traffic than it can store, eight that end in
 each way to see what stays in the kernel, and some in a guest that looks
 like one with memory encryption, first of AMD and then of Intel, while a
@@ -25,6 +26,7 @@ import os
 import re
 import shutil
 import signal
+import socket
 import struct
 import subprocess
 import sys
@@ -62,6 +64,18 @@ DURING = ("share 1 4", "return 1 0 2", "share 2 1", "again 2", "large 5",
           "share 3 16", "return 3 0 16", "return 0 0 3", "share 4 5")
 # After the end of the command that ran the lines above.
 LATE = ("return 4 0 5",)
+
+
+# What drivers call to work with a virtio queue. A get that returns nothing is
+# not counted.
+QUEUE_CALLS = ("virtqueue_add_sgs", "virtqueue_add_outbuf",
+               "virtqueue_add_inbuf", "virtqueue_add_inbuf_ctx",
+               "virtqueue_add_outbuf_premapped",
+               "virtqueue_add_inbuf_premapped",
+               "virtqueue_add_inbuf_cache_clean", "virtqueue_kick",
+               "virtqueue_kick_prepare", "virtqueue_notify")
+QUEUE_GETS = ("virtqueue_get_buf", "virtqueue_get_buf_ctx")
+QUEUES = TRACE / "events/memveil_queues"
 
 
 def ended(proc, end):
@@ -480,6 +494,92 @@ def measure_top(program, module, keeper, out, end):
         os.path.join(out, "top-report.txt"), end)
 
 
+def queue_events():
+    """Let the kernel count each call by device and queue; the triggers."""
+    known = (TRACE / "available_filter_functions").read_text().split("\n")
+    found = {}
+    for name in QUEUE_CALLS + QUEUE_GETS:
+        if name not in known:
+            continue
+        gets = name in QUEUE_GETS
+        shape = "f:%s/%s %s%s dev=%s->vdev->index:u32 queue=%s->index:u32%s\n"
+        # The first argument has either name.
+        for vq in ("_vq", "vq"):
+            line = shape % (QUEUES.name, name, name, "%return" if gets else "",
+                            vq, vq, " got=$retval" if gets else "")
+            try:
+                # Mode "a" of open() seeks, which this file refuses.
+                handle = os.open(TRACE / "dynamic_events",
+                                 os.O_WRONLY | os.O_APPEND)
+                with os.fdopen(handle, "wb", 0) as sink:
+                    sink.write(line.encode())
+                break
+            except OSError:
+                continue
+        else:
+            raise RuntimeError("no event for " + name)
+        found[name] = ("hist:keys=dev,queue", " if got != 0" if gets else "")
+    return found
+
+
+def measure_queues(program, out, end):
+    """Send packets and read a disk through real virtio devices.
+
+    Both devices go through the DMA API, as in a confidential guest.
+    """
+    device = {}
+    for kind, driver in (("net", "virtio_net"), ("block", "virtio_blk")):
+        found = Path("/sys/bus/virtio/drivers", driver).glob("virtio*/%s/*" %
+                                                             kind)
+        device[kind] = next(found)
+    card = device["net"].name
+    Path("/proc/sys/net/ipv6/conf", card, "disable_ipv6").write_text("1\n")
+    for args in (("link", "set", card, "up"),
+                 ("addr", "add", "10.0.2.15/24", "dev", card)):
+        subprocess.run(["ip", *args], check=True, stdin=subprocess.DEVNULL)
+    events = queue_events()
+    for name, (trigger, only) in events.items():
+        (QUEUES / name / "trigger").write_text(trigger + only + "\n")
+        (QUEUES / name / "enable").write_text("1\n")
+    log = os.path.join(out, "queues.log")
+    with open(log, "w") as sink:
+        proc = subprocess.Popen(
+            [program, "record", "--output", "/tmp/numbers/queues",
+             "--duration", "3", "--capability", "dma-paths"],
+            stdin=subprocess.DEVNULL, stdout=sink, stderr=sink)
+        if wait_ready(proc, log, end):
+            for name, (trigger, only) in events.items():
+                with open(QUEUES / name / "trigger", "a") as handle:
+                    handle.write(trigger + ":clear" + only + "\n")
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+                for _ in range(30):
+                    sock.sendto(bytes(1000), ("10.0.2.2", 9))
+                    time.sleep(0.01)
+            disk = os.open("/dev/" + device["block"].name,
+                           os.O_RDONLY | os.O_DIRECT)
+            with mmap.mmap(-1, 4096) as page:
+                for at in range(100):
+                    os.preadv(disk, [page], at * 4096)
+            os.close(disk)
+            # The console calls virtqueue_kick, the other two do not.
+            os.write(1, b"queues\n")
+        Path(log + ".exit").write_text(ended(proc, end))
+    rows = []
+    for name in events:
+        text = (QUEUES / name / "hist").read_text()
+        rows += [[name, *map(int, row)] for row in re.findall(
+            r"\{ dev: +(\d+), queue: +(\d+) \} hitcount: +(\d+)", text)]
+        (QUEUES / name / "enable").write_text("0\n")
+    numbers = {kind: int(re.search(r"/virtio(\d+)/", str(path.resolve()))[1])
+               for kind, path in device.items()}
+    Path(out, "queues.json").write_text(json.dumps(
+        {"devices": numbers, "calls": rows}))
+    subprocess.run(["ip", "link", "set", card, "down"], check=True,
+                   stdin=subprocess.DEVNULL)
+    shutil.copy("/tmp/numbers/queues/events.ndjson",
+                os.path.join(out, "queues-events.ndjson"))
+
+
 def measure_stop(program, module, out, end, kill):
     """End a recording while records arrive, with a signal or by a kill.
 
@@ -785,6 +885,8 @@ def measure(argv):
     measure_top(program, os.path.join(modules, "memveil_sg_oracle.ko"),
                 os.path.join(modules, "memveil_dma_oracle.ko"), out, end)
     step("top done")
+    measure_queues(program, out, end)
+    step("queues done")
     for kill in (False, True):
         measure_stop(program, os.path.join(modules, "memveil_sg_oracle.ko"),
                      out, end, kill)

@@ -40,6 +40,14 @@ pub(crate) fn compiler_copies(
     found
 }
 
+/// The functions that the kernel and its loaded modules offer to modules.
+pub(crate) fn exported(symbols: &str) -> impl Iterator<Item = &str> {
+    symbols.split('\n').filter_map(|line| {
+        let name = line.split_ascii_whitespace().nth(2)?;
+        name.strip_prefix("__ksymtab_")
+    })
+}
+
 /// A second copy would run without the probe, so one is required.
 pub(crate) fn check_symbol(symbols: &str, function: &str) -> Result<(), String> {
     if let Some((_, copy)) = compiler_copies(symbols, &[(function, None)]).first() {

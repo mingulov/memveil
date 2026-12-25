@@ -24,9 +24,7 @@ use crate::model::guest::GuestType;
 use crate::model::session::{
     EvidenceItem, LEFT_OUT, NOT_COUNTED, SECOND_COPY, clip_gap, not_counted,
 };
-use crate::platform::btf::{
-    btf_funcs_present, classify_btf_message, read_btf_func_proto, read_btf_func_sig,
-};
+use crate::platform::btf::{BtfFunctions, classify_btf_message, read_btf_func_proto};
 use crate::platform::clock::{TimensOut, timens_problem};
 use crate::platform::evidence::{
     EnvironmentEvidence, platform_cell_for_capability, unknown_cell_reason, unknown_cell_remedy,
@@ -51,12 +49,13 @@ use crate::platform::tracefs::{probe_tracefs, tracefs_translate};
 use std::cell::OnceCell;
 
 /// What the judge reads. The caller reads the guest and the clock once for
-/// all sources, and the judge the symbol table once.
+/// all sources, and the judge the symbols and the types of the kernel once.
 pub(crate) struct Evidence<'a> {
     pub reader: &'a EvidenceReader,
     pub env: &'a EnvironmentEvidence,
     pub clock: &'a TimensOut,
     symbols: OnceCell<Option<String>>,
+    types: OnceCell<Result<BtfFunctions, LiveVerdict>>,
 }
 
 impl<'a> Evidence<'a> {
@@ -70,6 +69,7 @@ impl<'a> Evidence<'a> {
             env,
             clock,
             symbols: OnceCell::new(),
+            types: OnceCell::new(),
         }
     }
 
@@ -78,6 +78,12 @@ impl<'a> Evidence<'a> {
         let read = || read_evidence(self.reader, "/proc/kallsyms", MAX_KALLSYMS_BYTES).ok();
         let text = || Some(String::from_utf8_lossy(&read()?).into_owned());
         self.symbols.get_or_init(text).as_deref()
+    }
+
+    /// The type data of the kernel, or why it cannot be used.
+    fn types(&self) -> Result<&BtfFunctions, LiveVerdict> {
+        let read = || read_live_btf(self.reader).map(BtfFunctions::new);
+        self.types.get_or_init(read).as_ref().map_err(Clone::clone)
     }
 }
 
@@ -128,7 +134,10 @@ impl Ready {
                 let parts = self.parts.iter().flat_map(|(_, sites)| sites.clone());
                 lifetimes.set_sites(sites, parts.collect(), self.missing.clone());
             }
-            _ => dma.set_sites(sites, self.parts.clone(), self.missing.clone()),
+            _ => {
+                dma.set_sites(sites, self.parts.clone(), self.missing.clone());
+                dma.set_unrecorded(self.unrecorded.clone());
+            }
         }
         match self.offsets {
             Offsets::Birth(offset) => lifetimes.set_preflighted_offset(offset),
@@ -390,24 +399,20 @@ fn check_kernel(source: &Source, evidence: &Evidence) -> Result<Ready, LiveVerdi
         unrecorded: Vec::new(),
     };
     let traces = |hook: &Hook| hook.kind == AttachKind::Tracepoint;
-    let mut btf = Vec::new();
-    if !source.layouts.is_empty() || !source.hooks.iter().all(traces) {
-        let read = read_live_btf(reader, &mut btf);
-        if !read.ok {
-            return Err(read);
-        }
-    }
+    let none = BtfFunctions::new(Vec::new());
+    let needed = !source.layouts.is_empty() || !source.hooks.iter().all(traces);
+    let btf = if needed { evidence.types()? } else { &none };
     for hook in source.hooks {
         if traces(hook) {
             let target = hook.first();
             ready.offsets = Offsets::Attempt(check_tracepoint(reader, target.name)?);
             ready.hooks.push(hook.at(target));
         } else {
-            let target = find_function(&btf, hook)?.ok_or_else(|| absent(reader, hook))?;
+            let target = find_function(btf, hook)?.ok_or_else(|| absent(reader, hook))?;
             ready.hooks.push(hook.at(target));
         }
     }
-    let read = verify_core_layouts(&btf, source.layouts, &mut ready.layouts);
+    let read = verify_core_layouts(&btf.data, source.layouts, &mut ready.layouts);
     if !read.ok {
         return Err(read);
     }
@@ -421,10 +426,10 @@ fn check_kernel(source: &Source, evidence: &Evidence) -> Result<Ready, LiveVerdi
         if part.is_pointless(&ready.missing) {
             continue;
         }
-        let sites = check_part(part, evidence, &btf, &traced, &mut offsets);
+        let sites = check_part(part, evidence, btf, &traced, &mut offsets);
         match sites {
             Ok(sites) => ready.parts.push((part, sites)),
-            Err(_) if nothing_to_count(part, &btf) => {}
+            Err(_) if nothing_to_count(part, btf, &traced) => {}
             Err(no) => ready.missing.push((part, no.reason)),
         }
     }
@@ -438,20 +443,19 @@ fn check_kernel(source: &Source, evidence: &Evidence) -> Result<Ready, LiveVerdi
     match source.capability {
         // What the loader reads again: its refusal must not come later.
         CAP_MAPPING_LIFECYCLE if !source.layouts.is_empty() => {
-            verify_lifecycle_dirs_from_btf(&btf).map_err(not_as_read)?;
+            verify_lifecycle_dirs_from_btf(&btf.data).map_err(not_as_read)?;
         }
         CAP_COPY_ACTUAL if !source.layouts.is_empty() => {
-            resolve_copy_offsets_from_btf(&btf, evidence.env.guest.memory_encrypted())
+            resolve_copy_offsets_from_btf(&btf.data, evidence.env.guest.memory_encrypted())
                 .map_err(not_as_read)?;
         }
         CAP_OBJECT_LIFETIMES => {
             check_copies(evidence, &functions[..ready.hooks.len()])?;
-            ready.offsets = Offsets::Birth(checked_birth_offset(&btf)?);
+            ready.offsets = Offsets::Birth(checked_birth_offset(&btf.data)?);
         }
         CAP_DMA_PATHS => {
             ready.offsets = Offsets::Dma(offsets);
-            let direct = ready.parts.iter().any(|(part, _)| !part.counts.is_empty());
-            ready.unrecorded = unrecorded_paths(&btf, direct);
+            ready.unrecorded = unrecorded_paths(evidence.symbols());
         }
         _ => {}
     }
@@ -483,11 +487,11 @@ fn not_as_read(why: SessionError) -> LiveVerdict {
 fn check_part(
     part: &'static Part,
     evidence: &Evidence,
-    btf: &[u8],
+    btf: &BtfFunctions,
     traced: &str,
     offsets: &mut [u64; DMA_OFFSETS],
 ) -> Result<Vec<AttachSpec>, LiveVerdict> {
-    let mut modules: Vec<(String, Vec<u8>)> = Vec::new();
+    let mut modules: Vec<(String, BtfFunctions)> = Vec::new();
     let mut sites = Vec::new();
     for hook in part.hooks {
         if let Some(target) = find_function(btf, hook)? {
@@ -510,9 +514,9 @@ fn check_part(
     let read = if *part == DMA_QUEUES || *part == DMA_NEW_QUEUES {
         // The module knows the types of the kernel too.
         let types = modules.first().map_or(btf, |(_, types)| types);
-        resolve_queue_offsets(types, offsets)
+        resolve_queue_offsets(&types.data, offsets)
     } else if *part == DMA_LISTS {
-        resolve_list_offsets(btf, offsets)
+        resolve_list_offsets(&btf.data, offsets)
     } else {
         Ok(())
     };
@@ -550,8 +554,8 @@ fn module_of<'a>(traced: &'a str, hook: &Hook) -> Result<Option<&'a str>, LiveVe
 /// those that were read.
 fn find_in_module(
     reader: &EvidenceReader,
-    btf: &[u8],
-    modules: &mut Vec<(String, Vec<u8>)>,
+    btf: &BtfFunctions,
+    modules: &mut Vec<(String, BtfFunctions)>,
     hook: &Hook,
     module: &str,
 ) -> Result<AttachSpec, LiveVerdict> {
@@ -559,7 +563,8 @@ fn find_in_module(
     let at = match known {
         Some(at) => at,
         None => {
-            modules.push((module.to_string(), read_module_btf(reader, btf, module)?));
+            let types = read_module_btf(reader, &btf.data, module)?;
+            modules.push((module.to_string(), BtfFunctions::new(types)));
             modules.len() - 1
         }
     };
@@ -577,13 +582,18 @@ fn find_in_module(
 
 /// True when this kernel is known to have none of the functions whose calls
 /// the part would count.
-fn nothing_to_count(part: &Part, btf: &[u8]) -> bool {
+fn nothing_to_count(part: &Part, btf: &BtfFunctions, traced: &str) -> bool {
+    let in_module = || {
+        let mut names = traced.split('\n').map(|line| filter_line(line).0);
+        names.any(|name| part.counts.contains(&name))
+    };
     !part.counts.is_empty()
-        && btf_funcs_present(btf, part.counts).is_some_and(|there| !there.contains(&true))
+        && btf.has_any(part.counts) == Some(false)
+        && !(part.in_module && in_module())
 }
 
 /// How messages name a hook.
-fn label(kind: AttachKind, function: &str) -> String {
+pub(crate) fn label(kind: AttachKind, function: &str) -> String {
     match kind {
         AttachKind::FEntry => format!("fentry:{function}"),
         AttachKind::FExit => format!("fexit:{function}"),
@@ -593,11 +603,11 @@ fn label(kind: AttachKind, function: &str) -> String {
 
 /// The first of the hook's functions that this type data declares as the
 /// probe reads it. Else the refusal of one that exists, or none.
-fn find_function(btf: &[u8], hook: &Hook) -> Result<Option<&'static Target>, LiveVerdict> {
+fn find_function(btf: &BtfFunctions, hook: &Hook) -> Result<Option<&'static Target>, LiveVerdict> {
     let mut other_shape = None;
     for target in hook.targets {
         let name = label(hook.kind, target.name);
-        let live = read_btf_func_sig(btf, target.name);
+        let live = btf.signature(target.name);
         if !live.ok {
             let code = classify_btf_message(&live.message);
             if !code.is_empty() {
@@ -623,7 +633,7 @@ fn find_function(btf: &[u8], hook: &Hook) -> Result<Option<&'static Target>, Liv
         {
             return Ok(Some(target));
         }
-        let shape = read_btf_func_proto(btf, target.name);
+        let shape = read_btf_func_proto(&btf.data, target.name);
         let shape = if shape.ok {
             format!(" (live: {})", shape.canonical)
         } else {

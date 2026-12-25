@@ -2,10 +2,13 @@
 //! MemVeil dma BPF object: outer DMA + virtio queue-use producer plus its maps,
 //! built for bpfel-unknown-none.
 //!
-//! Sixteen hooks in two families. The queue family observes persistent virtio
+//! Two families of hooks. The queue family observes persistent virtio
 //! queue identity over `vring_create_virtqueue` (fentry/fexit pair),
-//! `vring_del_virtqueue`, `virtqueue_add_sgs`, `virtqueue_get_buf` (fexit-only),
-//! `virtqueue_kick`, and `virtqueue_notify`: each `(vdev_index, queue_index)`
+//! `vring_del_virtqueue`, and every exported function that adds a buffer,
+//! gets one back, kicks or notifies. `virtqueue_kick` contains a kick and
+//! perhaps a notification, `virtqueue_get_buf` one `virtqueue_get_buf_ctx`: a
+//! mark on the task makes each call count once, also where the compiler
+//! copied the inner function into the outer one. Each `(vdev_index, queue_index)`
 //! pair owns one opaque token, the first observed create mints generation 1,
 //! and every create-after-retire (or create-after-suspect) mints the next
 //! generation on the same token. So does a use after a retire: Linux before 6.6
@@ -33,7 +36,7 @@
 //! (task identity stays a transient map key), NO_DEVICE_NAMES (devices are
 //! opaque in-probe tokens that never cross the ring).
 //!
-//! Verifier shape: the sixteen hooks are thin stubs over BPF subprograms
+//! Verifier shape: the hooks are thin stubs over BPF subprograms
 //! (`#[inline(never)]`), mirroring the lifetimes object: counting, key
 //! build, poisoning, entry retain, and the exit transition each verify once
 //! under their own budget. Subprogram boundaries carry scalars and borrowed
@@ -212,6 +215,12 @@ const _: () = assert!(MV_DM_PHYS_EXITS + 1 == 20);
 const MV_DM_MARK_MAP: u32 = 0x100;
 /// Operation-table key class: a page unmap in progress on this task.
 const MV_DM_MARK_UNMAP: u32 = 0x200;
+/// Mark class of an allocation call.
+const MV_DM_MARK_ALLOC: u32 = 0x400;
+/// Mark class of `virtqueue_get_buf`.
+const MV_DM_MARK_GET: u32 = 0x800;
+/// Mark class of `virtqueue_kick`.
+const MV_DM_MARK_KICK: u32 = 0x1000;
 /// Sticky overflow bit: a queue-row update took the
 /// generation-overlap fallback (bounded lock acquire
 /// failed, row untouched). Bits 0-14 keep their
@@ -245,6 +254,8 @@ const MV_DM_ARGC_SINGLE: i64 = 1;
 const MV_DM_ARGC_SIX: i64 = 6;
 /// Get-buf argc.
 const MV_DM_ARGC_TWO: i64 = 2;
+/// Argument count of `virtqueue_get_buf_ctx`.
+const MV_DM_ARGC_THREE: i64 = 3;
 /// Unmap/alloc/free/sg argc.
 const MV_DM_ARGC_FIVE: i64 = 5;
 
@@ -2030,7 +2041,7 @@ fn mv_mark_exit(class: u32, hi: u64, size: u64, dir: u16) {
 
 /// 1 when this inner map entry belongs to a marked page map.
 #[inline(never)]
-fn mv_nested_enter(dev: u64, size: u64, dir: u16) -> u64 {
+fn mv_nested_enter(class: u32, dev: u64, size: u64, dir: u16) -> u64 {
     let mut key = DmKey {
         task: 0,
         epoch: 0,
@@ -2038,7 +2049,7 @@ fn mv_nested_enter(dev: u64, size: u64, dir: u16) -> u64 {
         reserved: 0,
         reserved_hi: 0,
     };
-    if mv_mark_key(MV_DM_MARK_MAP, dev, size, dir, &mut key) == 0 {
+    if mv_mark_key(class, dev, size, dir, &mut key) == 0 {
         return 0;
     }
     if let Some(mark) = MV_DM_OPS.get_ptr_mut(&key) {
@@ -2055,7 +2066,7 @@ fn mv_nested_enter(dev: u64, size: u64, dir: u16) -> u64 {
 
 /// 1 when this inner map exit belongs to a marked page map.
 #[inline(never)]
-fn mv_nested_exit(dev: u64, size: u64, dir: u16) -> u64 {
+fn mv_nested_exit(class: u32, dev: u64, size: u64, dir: u16) -> u64 {
     let mut key = DmKey {
         task: 0,
         epoch: 0,
@@ -2063,7 +2074,7 @@ fn mv_nested_exit(dev: u64, size: u64, dir: u16) -> u64 {
         reserved: 0,
         reserved_hi: 0,
     };
-    if mv_mark_key(MV_DM_MARK_MAP, dev, size, dir, &mut key) == 0 {
+    if mv_mark_key(class, dev, size, dir, &mut key) == 0 {
         return 0;
     }
     if let Some(mark) = MV_DM_OPS.get_ptr_mut(&key) {
@@ -2075,10 +2086,11 @@ fn mv_nested_exit(dev: u64, size: u64, dir: u16) -> u64 {
     0
 }
 
-/// 1 when this inner unmap belongs to a marked page unmap. A live DMA address
-/// is unique per device, so the address alone identifies the page call.
+/// 1 when this inner call belongs to a marked outer one. A live DMA address is
+/// unique per device, so the address alone identifies a page unmap; one driver
+/// thread at a time works on a queue.
 #[inline(never)]
-fn mv_nested_unmap(addr: u64, size: u64, dir: u16) -> u64 {
+fn mv_marked(class: u32, hi: u64, size: u64, dir: u16) -> u64 {
     let mut key = DmKey {
         task: 0,
         epoch: 0,
@@ -2086,7 +2098,7 @@ fn mv_nested_unmap(addr: u64, size: u64, dir: u16) -> u64 {
         reserved: 0,
         reserved_hi: 0,
     };
-    if mv_mark_key(MV_DM_MARK_UNMAP, addr, size, dir, &mut key) == 0 {
+    if mv_mark_key(class, hi, size, dir, &mut key) == 0 {
         return 0;
     }
     MV_DM_OPS.get_ptr_mut(&key).is_some() as u64
@@ -2141,27 +2153,63 @@ pub fn mv_dm_del(ctx: FEntryContext) -> i32 {
     0
 }
 
-/// fentry on `virtqueue_add_sgs`: observe one queue add.
-#[fentry(function = "virtqueue_add_sgs")]
-pub fn mv_dm_add(ctx: FEntryContext) -> i32 {
-    if unsafe { func_arg_cnt(ctx.as_ptr()) } != MV_DM_ARGC_SIX {
+/// One queue add of a function with `argc` arguments, the queue first.
+#[inline(always)]
+fn mv_add(ctx: &FEntryContext, argc: i64) -> i32 {
+    if unsafe { func_arg_cnt(ctx.as_ptr()) } != argc {
         mv_count(MV_DM_IDENTITY_FAILURE);
         return 0;
     }
-    let vq: u64 = ctx.arg(0);
-    mv_use(MV_DM_USE_ADD, vq);
+    mv_use(MV_DM_USE_ADD, ctx.arg(0));
     0
 }
 
-/// fexit on `virtqueue_get_buf`: observe one queue completion.
-/// NULL returns are filtered and counted, never emitted.
-#[fexit(function = "virtqueue_get_buf")]
-pub fn mv_dm_get_buf(ctx: FExitContext) -> i32 {
-    if unsafe { func_arg_cnt(ctx.as_ptr()) } != MV_DM_ARGC_TWO {
-        mv_count(MV_DM_IDENTITY_FAILURE);
-        return 0;
-    }
-    let vq: u64 = ctx.arg(0);
+/// fentry on `virtqueue_add_sgs`: observe one queue add.
+#[fentry(function = "virtqueue_add_sgs")]
+pub fn mv_dm_add(ctx: FEntryContext) -> i32 {
+    mv_add(&ctx, MV_DM_ARGC_SIX)
+}
+
+/// fentry on `virtqueue_add_outbuf`: observe one queue add.
+#[fentry(function = "virtqueue_add_outbuf")]
+pub fn mv_dm_add_out(ctx: FEntryContext) -> i32 {
+    mv_add(&ctx, MV_DM_ARGC_FIVE)
+}
+
+/// fentry on `virtqueue_add_inbuf`: observe one queue add.
+#[fentry(function = "virtqueue_add_inbuf")]
+pub fn mv_dm_add_in(ctx: FEntryContext) -> i32 {
+    mv_add(&ctx, MV_DM_ARGC_FIVE)
+}
+
+/// fentry on `virtqueue_add_inbuf_ctx`: observe one queue add.
+#[fentry(function = "virtqueue_add_inbuf_ctx")]
+pub fn mv_dm_add_in_ctx(ctx: FEntryContext) -> i32 {
+    mv_add(&ctx, MV_DM_ARGC_SIX)
+}
+
+/// fentry on `virtqueue_add_outbuf_premapped`: observe one queue add.
+#[fentry(function = "virtqueue_add_outbuf_premapped")]
+pub fn mv_dm_add_out_mapped(ctx: FEntryContext) -> i32 {
+    mv_add(&ctx, MV_DM_ARGC_FIVE)
+}
+
+/// fentry on `virtqueue_add_inbuf_premapped`: observe one queue add.
+#[fentry(function = "virtqueue_add_inbuf_premapped")]
+pub fn mv_dm_add_in_mapped(ctx: FEntryContext) -> i32 {
+    mv_add(&ctx, MV_DM_ARGC_SIX)
+}
+
+/// fentry on `virtqueue_add_inbuf_cache_clean`: observe one queue add.
+#[fentry(function = "virtqueue_add_inbuf_cache_clean")]
+pub fn mv_dm_add_in_clean(ctx: FEntryContext) -> i32 {
+    mv_add(&ctx, MV_DM_ARGC_FIVE)
+}
+
+/// One finished get of the queue in the first argument. NULL returns are
+/// filtered and counted, never emitted.
+#[inline(always)]
+fn mv_got(ctx: &FExitContext) -> i32 {
     let ret: u64 = match ctx.ret() {
         Ok(value) => value,
         Err(_) => {
@@ -2174,11 +2222,48 @@ pub fn mv_dm_get_buf(ctx: FExitContext) -> i32 {
         mv_count(MV_DM_NULL_COMPLETION);
         return 0;
     }
-    mv_use(MV_DM_USE_COMPLETE, vq);
+    mv_use(MV_DM_USE_COMPLETE, ctx.arg(0));
     0
 }
 
-/// fentry on `virtqueue_kick`: observe one queue kick.
+/// fentry on `virtqueue_get_buf`: mark the call for the inner hook.
+#[fentry(function = "virtqueue_get_buf")]
+pub fn mv_dm_get_buf_mark(ctx: FEntryContext) -> i32 {
+    if unsafe { func_arg_cnt(ctx.as_ptr()) } != MV_DM_ARGC_TWO {
+        mv_count(MV_DM_IDENTITY_FAILURE);
+        return 0;
+    }
+    mv_mark_enter(MV_DM_MARK_GET, ctx.arg(0), 0, 0);
+    0
+}
+
+/// fexit on `virtqueue_get_buf`: clear the mark, observe one queue completion.
+#[fexit(function = "virtqueue_get_buf")]
+pub fn mv_dm_get_buf(ctx: FExitContext) -> i32 {
+    if unsafe { func_arg_cnt(ctx.as_ptr()) } != MV_DM_ARGC_TWO {
+        mv_count(MV_DM_IDENTITY_FAILURE);
+        return 0;
+    }
+    mv_mark_exit(MV_DM_MARK_GET, ctx.arg(0), 0, 0);
+    mv_got(&ctx)
+}
+
+/// fexit on `virtqueue_get_buf_ctx`: observe one queue completion of a driver
+/// that calls it itself.
+#[fexit(function = "virtqueue_get_buf_ctx")]
+pub fn mv_dm_get_buf_ctx(ctx: FExitContext) -> i32 {
+    if unsafe { func_arg_cnt(ctx.as_ptr()) } != MV_DM_ARGC_THREE {
+        mv_count(MV_DM_IDENTITY_FAILURE);
+        return 0;
+    }
+    if mv_marked(MV_DM_MARK_GET, ctx.arg(0), 0, 0) != 0 {
+        return 0;
+    }
+    mv_got(&ctx)
+}
+
+/// fentry on `virtqueue_kick`: observe one queue kick and mark the call. The
+/// notification that it may send belongs to it.
 #[fentry(function = "virtqueue_kick")]
 pub fn mv_dm_kick(ctx: FEntryContext) -> i32 {
     if unsafe { func_arg_cnt(ctx.as_ptr()) } != MV_DM_ARGC_SINGLE {
@@ -2186,20 +2271,47 @@ pub fn mv_dm_kick(ctx: FEntryContext) -> i32 {
         return 0;
     }
     let vq: u64 = ctx.arg(0);
+    mv_mark_enter(MV_DM_MARK_KICK, vq, 0, 0);
     mv_use(MV_DM_USE_KICK, vq);
     0
 }
 
-/// fentry on `virtqueue_notify`: observe one queue notify.
-#[fentry(function = "virtqueue_notify")]
-pub fn mv_dm_notify(ctx: FEntryContext) -> i32 {
+/// fexit on `virtqueue_kick`: clear the mark.
+#[fexit(function = "virtqueue_kick")]
+pub fn mv_dm_kick_clear(ctx: FExitContext) -> i32 {
+    if unsafe { func_arg_cnt(ctx.as_ptr()) } != MV_DM_ARGC_SINGLE {
+        mv_count(MV_DM_IDENTITY_FAILURE);
+        return 0;
+    }
+    mv_mark_exit(MV_DM_MARK_KICK, ctx.arg(0), 0, 0);
+    0
+}
+
+/// One call that a driver made itself, not `virtqueue_kick` for it.
+#[inline(always)]
+fn mv_own_kick(ctx: &FEntryContext, site: u16) -> i32 {
     if unsafe { func_arg_cnt(ctx.as_ptr()) } != MV_DM_ARGC_SINGLE {
         mv_count(MV_DM_IDENTITY_FAILURE);
         return 0;
     }
     let vq: u64 = ctx.arg(0);
-    mv_use(MV_DM_USE_NOTIFY, vq);
+    if mv_marked(MV_DM_MARK_KICK, vq, 0, 0) == 0 {
+        mv_use(site, vq);
+    }
     0
+}
+
+/// fentry on `virtqueue_kick_prepare`: observe one queue kick of a driver that
+/// notifies in a second step.
+#[fentry(function = "virtqueue_kick_prepare")]
+pub fn mv_dm_kick_prepare(ctx: FEntryContext) -> i32 {
+    mv_own_kick(&ctx, MV_DM_USE_KICK)
+}
+
+/// fentry on `virtqueue_notify`: observe that second step.
+#[fentry(function = "virtqueue_notify")]
+pub fn mv_dm_notify(ctx: FEntryContext) -> i32 {
+    mv_own_kick(&ctx, MV_DM_USE_NOTIFY)
 }
 
 /// fentry on `dma_map_page_attrs`: retain one outer page-map operation.
@@ -2318,7 +2430,7 @@ pub fn mv_dm_map_phys_enter(ctx: FEntryContext) -> i32 {
     let dev: u64 = ctx.arg(0);
     let size: u64 = ctx.arg(2);
     let dir: u16 = ctx.arg(3);
-    if mv_nested_enter(dev, size, dir) == 0 {
+    if mv_nested_enter(MV_DM_MARK_MAP, dev, size, dir) == 0 {
         mv_enter_op(MV_DM_OP_MAP | MV_DM_KIND_DIRECT, dev, size, dir);
     }
     0
@@ -2334,7 +2446,7 @@ pub fn mv_dm_map_phys_exit(ctx: FExitContext) -> i32 {
     let dev: u64 = ctx.arg(0);
     let size: u64 = ctx.arg(2);
     let dir: u16 = ctx.arg(3);
-    if mv_nested_exit(dev, size, dir) != 0 {
+    if mv_nested_exit(MV_DM_MARK_MAP, dev, size, dir) != 0 {
         return 0;
     }
     let ret: u64 = match ctx.ret() {
@@ -2364,7 +2476,7 @@ pub fn mv_dm_unmap_phys(ctx: FEntryContext) -> i32 {
     let addr: u64 = ctx.arg(1);
     let size: u64 = ctx.arg(2);
     let dir: u16 = ctx.arg(3);
-    if mv_nested_unmap(addr, size, dir) == 0 {
+    if mv_marked(MV_DM_MARK_UNMAP, addr, size, dir) == 0 {
         mv_release_op(MV_DM_OP_UNMAP | MV_DM_KIND_DIRECT, dev, size, dir, 0);
     }
     0
@@ -2450,7 +2562,12 @@ pub fn mv_dm_alloc_exit(ctx: FExitContext) -> i32 {
         mv_count(MV_DM_IDENTITY_FAILURE);
         return 0;
     }
-    let size: u64 = ctx.arg(1);
+    mv_allocated(&ctx, ctx.arg(1))
+}
+
+/// Match and emit one finished allocation.
+#[inline(always)]
+fn mv_allocated(ctx: &FExitContext, size: u64) -> i32 {
     let ret: u64 = match ctx.ret() {
         Ok(value) => value,
         Err(_) => {
@@ -2462,6 +2579,59 @@ pub fn mv_dm_alloc_exit(ctx: FExitContext) -> i32 {
     };
     mv_exit_op(MV_DM_OP_ALLOC, size, MV_DM_DIR_NONE, ret == 0, 0);
     0
+}
+
+/// fentry on `dma_alloc_attrs`: mark the allocation for the inner hooks.
+#[fentry(function = "dma_alloc_attrs")]
+pub fn mv_dm_alloc_mark(ctx: FEntryContext) -> i32 {
+    if unsafe { func_arg_cnt(ctx.as_ptr()) } != MV_DM_ARGC_FIVE {
+        mv_count(MV_DM_IDENTITY_FAILURE);
+        return 0;
+    }
+    mv_mark_enter(MV_DM_MARK_ALLOC, ctx.arg(0), ctx.arg(1), MV_DM_DIR_NONE);
+    0
+}
+
+/// fexit on `dma_alloc_attrs`: clear the allocation mark.
+#[fexit(function = "dma_alloc_attrs")]
+pub fn mv_dm_alloc_clear(ctx: FExitContext) -> i32 {
+    if unsafe { func_arg_cnt(ctx.as_ptr()) } != MV_DM_ARGC_FIVE {
+        mv_count(MV_DM_IDENTITY_FAILURE);
+        return 0;
+    }
+    mv_mark_exit(MV_DM_MARK_ALLOC, ctx.arg(0), ctx.arg(1), MV_DM_DIR_NONE);
+    0
+}
+
+/// fentry on `dma_alloc_attrs_node`: retain one allocation of a driver that
+/// chooses the memory node. `dma_alloc_attrs` calls this function too.
+#[fentry(function = "dma_alloc_attrs_node")]
+pub fn mv_dm_alloc_node_enter(ctx: FEntryContext) -> i32 {
+    if unsafe { func_arg_cnt(ctx.as_ptr()) } != MV_DM_ARGC_SIX {
+        mv_count(MV_DM_IDENTITY_FAILURE);
+        return 0;
+    }
+    let dev: u64 = ctx.arg(0);
+    let size: u64 = ctx.arg(1);
+    if mv_nested_enter(MV_DM_MARK_ALLOC, dev, size, MV_DM_DIR_NONE) == 0 {
+        mv_enter_op(MV_DM_OP_ALLOC, dev, size, MV_DM_DIR_NONE);
+    }
+    0
+}
+
+/// fexit on `dma_alloc_attrs_node`: match and emit one such allocation.
+#[fexit(function = "dma_alloc_attrs_node")]
+pub fn mv_dm_alloc_node_exit(ctx: FExitContext) -> i32 {
+    if unsafe { func_arg_cnt(ctx.as_ptr()) } != MV_DM_ARGC_SIX {
+        mv_count(MV_DM_IDENTITY_FAILURE);
+        return 0;
+    }
+    let dev: u64 = ctx.arg(0);
+    let size: u64 = ctx.arg(1);
+    if mv_nested_exit(MV_DM_MARK_ALLOC, dev, size, MV_DM_DIR_NONE) != 0 {
+        return 0;
+    }
+    mv_allocated(&ctx, size)
 }
 
 /// fentry on `dma_free_attrs`: emit one coherent-free release.

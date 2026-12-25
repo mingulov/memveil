@@ -35,10 +35,12 @@
 //! the sharing claim for later batches.
 
 use crate::capture::correlation::{CorrelationError, CorrelationRegistry};
+use crate::capture::judge::label;
 use crate::model::exposure::{
     ChannelQuality, ExposureFact, ExposureObject, FactNumbers, LENGTH_ENDED, LENGTH_NONE,
     LENGTH_TOO_LONG, LENGTH_UNREAD, Quality, Uncertainty, example_quality,
 };
+use crate::platform::hooks::DMA;
 use std::collections::BTreeMap;
 
 /// Queue-create wire kind.
@@ -95,29 +97,6 @@ pub const DM_NAMESPACE_GPHYS: &str = "gphys";
 /// Exposure source for dma facts and objects.
 pub const DM_SOURCE: &str = "dma-paths";
 
-/// The sixteen dma hook names admitted under gphys.
-pub const DM_HOOK_NAMES: [&str; 16] = [
-    "fentry:vring_create_virtqueue",
-    "fexit:vring_create_virtqueue",
-    "fentry:vring_del_virtqueue",
-    "fentry:virtqueue_add_sgs",
-    "fexit:virtqueue_get_buf",
-    "fentry:virtqueue_kick",
-    "fentry:virtqueue_notify",
-    "fentry:dma_map_page_attrs",
-    "fexit:dma_map_page_attrs",
-    "fentry:dma_unmap_page_attrs",
-    "fentry:dma_map_sg_attrs",
-    "fexit:dma_map_sg_attrs",
-    "fentry:dma_unmap_sg_attrs",
-    "fentry:dma_alloc_attrs",
-    "fexit:dma_alloc_attrs",
-    "fentry:dma_free_attrs",
-];
-
-/// Hook names for direct physical-range maps and unmaps.
-pub const DM_DIRECT_HOOK_NAMES: [&str; 2] = ["fexit:dma_map_phys", "fentry:dma_unmap_phys"];
-
 /// Most queue lines retained per window: the in-probe
 /// table size. Events for further identities are
 /// counted as unlinked.
@@ -128,8 +107,8 @@ pub const DMA_MAX_LINES: usize = 1024;
 /// pair through the existing pending store and unlinked
 /// completions through the existing wire path.
 pub fn admit_dma_hooks(registry: &mut CorrelationRegistry) -> Result<(), CorrelationError> {
-    for hook in DM_HOOK_NAMES.into_iter().chain(DM_DIRECT_HOOK_NAMES) {
-        registry.admit_hook(hook, DM_NAMESPACE_GPHYS)?;
+    for hook in DMA.all_hooks() {
+        registry.admit_hook(&label(hook.kind, hook.first().name), DM_NAMESPACE_GPHYS)?;
     }
     Ok(())
 }

@@ -10,7 +10,8 @@ gets more traffic than it can store, where the loss it names must be
 exact; one with a mapping older than itself and a mapping that fails; one
 with copies that the kernel cuts short and a mapping that is open at its
 end; one of `memveil top`, which must also give the kernel's numbers of the
-bounce buffer; one that is stopped while its reader does not read, and
+bounce buffer; one of a real virtio network card and disk, where each use of
+a queue counts once; one that is stopped while its reader does not read, and
 one that is killed, both in the middle of traffic. Eight more end by a
 stop, a kill or a full disk and must leave no BPF program or map. Then the
 guest looks like an SEV-SNP guest, a module shares pages, and `memveil
@@ -52,6 +53,11 @@ import vm_kernels as vk
 NEWEST_ROW = "7.4"
 DEFAULT_ROWS = ("6.12", NEWEST_ROW)
 PROGRAM = ROOT / "target/x86_64-unknown-linux-musl/release/memveil"
+# A network card and a disk that use the DMA API, as in a confidential guest.
+VIRTIO = ",iommu_platform=on,disable-legacy=on"
+DEVICES = ("-netdev user,id=n0 -device virtio-net-pci,netdev=n0" + VIRTIO
+           + " -drive file=%s,if=none,id=b0,format=raw,cache=unsafe"
+           " -device virtio-blk-pci,drive=b0" + VIRTIO)
 MODULES = ("memveil_dma_oracle", "memveil_sg_oracle",
            "memveil_shared_witness")
 # Seconds of the recording, of all that the guest half does, and of the
@@ -108,6 +114,10 @@ def boot(vng, kernel, program, modules, out, kvm):
     cmd = [vng, "-r", kernel, "--disable-microvm", "--memory", "2G",
            "--cpus", "2", "--user", "root", "--append", "swiotlb=force",
            "--rwdir=/tmp/export=%s" % out]
+    disk = Path(out, "disk.img")
+    with open(disk, "wb") as handle:
+        handle.truncate(1 << 20)
+    cmd += ["--qemu-opts=" + DEVICES % disk]
     cmd += [] if kvm else ["--disable-kvm"]
     cmd += ["--", "python3 %s %s %s /tmp/export %d %d" % (
         ROOT / "tests/vm/numbers_guest.py", program, modules, WINDOW[kvm],

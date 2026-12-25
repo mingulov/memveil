@@ -348,41 +348,35 @@ pub(crate) fn live_unknown_code(reason: String, code: &str) -> LiveVerdict {
 /// kernel cannot serve tracing), denial reports unknown,
 /// and bytes failing the health check report unknown
 /// with the health code.
-pub(crate) fn read_live_btf(reader: &EvidenceReader, btf: &mut Vec<u8>) -> LiveVerdict {
+pub(crate) fn read_live_btf(reader: &EvidenceReader) -> Result<Vec<u8>, LiveVerdict> {
     let st = file_state(reader, "/sys/kernel/btf/vmlinux");
     if st == EVIDENCE_ABSENT {
-        return live_refuse_code(
+        return Err(live_refuse_code(
             "no BTF visible: the kernel was built without it, or this /sys is not the one of the host".to_string(),
             "btf-absent-unknown",
-        );
+        ));
     }
     if st == EVIDENCE_DENIED {
-        return live_unknown_code("BTF denied (privilege)".to_string(), "btf-denied");
+        let why = "BTF denied (privilege)".to_string();
+        return Err(live_unknown_code(why, "btf-denied"));
     }
-    match read_host_file(
+    let read = read_host_file(
         &join_root(&reader.root, KERNEL_BTF),
         "btf",
         MAX_KERNEL_BTF_BYTES,
-    ) {
-        Ok(bytes) => *btf = known_btf(bytes),
-        Err(e) => {
-            if e.code == E_TOO_BIG {
-                return live_unknown_code(
-                    format!("BTF too large (over {} bytes)", MAX_KERNEL_BTF_BYTES),
-                    "btf-too-large",
-                );
-            }
-            return live_unknown_code(format!("BTF unreadable: {e}"), "btf-unreadable");
-        }
-    }
-    let health = check_btf_health(btf);
+    );
+    let btf = known_btf(read.map_err(|e| match e.code {
+        E_TOO_BIG => live_unknown_code(
+            format!("BTF too large (over {MAX_KERNEL_BTF_BYTES} bytes)"),
+            "btf-too-large",
+        ),
+        _ => live_unknown_code(format!("BTF unreadable: {e}"), "btf-unreadable"),
+    })?);
+    let health = check_btf_health(&btf);
     if !health.ok {
-        return live_unknown_code(health.message.clone(), &health.code);
+        return Err(live_unknown_code(health.message.clone(), &health.code));
     }
-    LiveVerdict {
-        ok: true,
-        ..LiveVerdict::default()
-    }
+    Ok(btf)
 }
 
 /// The type data of a loaded module, joined with the kernel's own `btf`.

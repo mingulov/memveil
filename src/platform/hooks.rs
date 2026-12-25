@@ -97,7 +97,6 @@ pub fn source_names() -> impl Iterator<Item = &'static str> {
 
 impl Source {
     /// Every hook, those of the parts last.
-    #[cfg(any(test, feature = "test-door"))]
     pub fn all_hooks(&self) -> impl Iterator<Item = &'static Hook> {
         let parts = self.parts.iter().flat_map(|part| part.hooks);
         self.hooks.iter().chain(parts)
@@ -122,18 +121,20 @@ pub fn specs(hooks: &[Hook]) -> Vec<AttachSpec> {
     hooks.iter().map(|hook| hook.at(hook.first())).collect()
 }
 
-/// DMA entry points that no hook of the source records. The first three are
-/// recorded where the direct maps are: `dma_map_resource` ends in
-/// `dma_map_phys`.
-pub const DMA_UNRECORDED: [(&str, bool); 7] = [
-    ("dma_map_phys", true),
-    ("dma_unmap_phys", true),
-    ("dma_map_resource", true),
-    ("dma_map_sgtable", false),
-    ("dma_iova_link", false),
-    ("dma_alloc_pages", false),
-    ("dma_alloc_noncontiguous", false),
+/// How the names of the functions begin that start DMA for a driver. One that
+/// the kernel exports and no hook records is named in the recording.
+pub const DMA_NAMES: [&str; 6] = [
+    "dma_map_",
+    "dma_alloc_",
+    "dma_iova_link",
+    "virtqueue_add_",
+    "virtqueue_get_buf",
+    "virtqueue_kick",
 ];
+
+/// Of these the first calls the second where the kernel has both, so it is
+/// recorded there.
+pub const DMA_CALLS: [(&str, &str); 1] = [("dma_map_resource", "dma_map_phys")];
 
 const BOUNCED: [Target; 1] = [Target {
     name: "swiotlb:swiotlb_bounced",
@@ -224,9 +225,21 @@ const DMA_ALLOC_ATTRS: [Target; 1] = [Target {
         "void *dma_alloc_attrs(struct device *dev, size_t size, dma_addr_t *dma_handle, gfp_t flag, unsigned long attrs)",
     ],
 }];
+const DMA_ALLOC_ATTRS_NODE: [Target; 1] = [Target {
+    name: "dma_alloc_attrs_node",
+    signatures: &[
+        "void *dma_alloc_attrs_node(struct device *dev, size_t size, dma_addr_t *dma_handle, gfp_t flag, unsigned long attrs, int node)",
+    ],
+}];
 const VIRTQUEUE_GET_BUF: [Target; 1] = [Target {
     name: "virtqueue_get_buf",
     signatures: &["void *virtqueue_get_buf(struct virtqueue *_vq, unsigned int *len)"],
+}];
+const VIRTQUEUE_GET_BUF_CTX: [Target; 1] = [Target {
+    name: "virtqueue_get_buf_ctx",
+    signatures: &[
+        "void *virtqueue_get_buf_ctx(struct virtqueue *_vq, unsigned int *len, void * *ctx)",
+    ],
 }];
 const VRING_DEL_VIRTQUEUE: [Target; 1] = [Target {
     name: "vring_del_virtqueue",
@@ -238,9 +251,49 @@ const VIRTQUEUE_ADD_SGS: [Target; 1] = [Target {
         "int virtqueue_add_sgs(struct virtqueue *_vq, struct scatterlist * *sgs, unsigned int out_sgs, unsigned int in_sgs, void *data, gfp_t gfp)",
     ],
 }];
+const VIRTQUEUE_ADD_OUTBUF: [Target; 1] = [Target {
+    name: "virtqueue_add_outbuf",
+    signatures: &[
+        "int virtqueue_add_outbuf(struct virtqueue *vq, struct scatterlist *sg, unsigned int num, void *data, gfp_t gfp)",
+    ],
+}];
+const VIRTQUEUE_ADD_INBUF: [Target; 1] = [Target {
+    name: "virtqueue_add_inbuf",
+    signatures: &[
+        "int virtqueue_add_inbuf(struct virtqueue *vq, struct scatterlist *sg, unsigned int num, void *data, gfp_t gfp)",
+    ],
+}];
+const VIRTQUEUE_ADD_INBUF_CTX: [Target; 1] = [Target {
+    name: "virtqueue_add_inbuf_ctx",
+    signatures: &[
+        "int virtqueue_add_inbuf_ctx(struct virtqueue *vq, struct scatterlist *sg, unsigned int num, void *data, void *ctx, gfp_t gfp)",
+    ],
+}];
+const VIRTQUEUE_ADD_OUTBUF_PREMAPPED: [Target; 1] = [Target {
+    name: "virtqueue_add_outbuf_premapped",
+    signatures: &[
+        "int virtqueue_add_outbuf_premapped(struct virtqueue *vq, struct scatterlist *sg, unsigned int num, void *data, gfp_t gfp)",
+    ],
+}];
+const VIRTQUEUE_ADD_INBUF_PREMAPPED: [Target; 1] = [Target {
+    name: "virtqueue_add_inbuf_premapped",
+    signatures: &[
+        "int virtqueue_add_inbuf_premapped(struct virtqueue *vq, struct scatterlist *sg, unsigned int num, void *data, void *ctx, gfp_t gfp)",
+    ],
+}];
+const VIRTQUEUE_ADD_INBUF_CACHE_CLEAN: [Target; 1] = [Target {
+    name: "virtqueue_add_inbuf_cache_clean",
+    signatures: &[
+        "int virtqueue_add_inbuf_cache_clean(struct virtqueue *vq, struct scatterlist *sg, unsigned int num, void *data, gfp_t gfp)",
+    ],
+}];
 const VIRTQUEUE_KICK: [Target; 1] = [Target {
     name: "virtqueue_kick",
     signatures: &["bool virtqueue_kick(struct virtqueue *vq)"],
+}];
+const VIRTQUEUE_KICK_PREPARE: [Target; 1] = [Target {
+    name: "virtqueue_kick_prepare",
+    signatures: &["bool virtqueue_kick_prepare(struct virtqueue *_vq)"],
 }];
 const VIRTQUEUE_NOTIFY: [Target; 1] = [Target {
     name: "virtqueue_notify",
@@ -423,14 +476,48 @@ pub const DMA_QUEUES: Part = Part {
     name: "virtio queues",
     hooks: &[
         exit("mv_dm_get_buf", &VIRTQUEUE_GET_BUF),
+        exit("mv_dm_kick_clear", &VIRTQUEUE_KICK),
+        exit("mv_dm_get_buf_ctx", &VIRTQUEUE_GET_BUF_CTX),
+        entry("mv_dm_get_buf_mark", &VIRTQUEUE_GET_BUF),
         entry("mv_dm_del", &VRING_DEL_VIRTQUEUE),
         entry("mv_dm_add", &VIRTQUEUE_ADD_SGS),
+        entry("mv_dm_add_out", &VIRTQUEUE_ADD_OUTBUF),
+        entry("mv_dm_add_in", &VIRTQUEUE_ADD_INBUF),
+        entry("mv_dm_add_in_ctx", &VIRTQUEUE_ADD_INBUF_CTX),
         entry("mv_dm_kick", &VIRTQUEUE_KICK),
+        entry("mv_dm_kick_prepare", &VIRTQUEUE_KICK_PREPARE),
         entry("mv_dm_notify", &VIRTQUEUE_NOTIFY),
     ],
     counts: &[],
     in_module: true,
     adds_to: None,
+};
+
+/// Buffers that a driver mapped itself before it added them (since 6.13).
+pub const DMA_MAPPED_BUFFERS: Part = Part {
+    name: "buffers that drivers map for a virtio queue",
+    hooks: &[
+        entry("mv_dm_add_out_mapped", &VIRTQUEUE_ADD_OUTBUF_PREMAPPED),
+        entry("mv_dm_add_in_mapped", &VIRTQUEUE_ADD_INBUF_PREMAPPED),
+    ],
+    counts: &[
+        "virtqueue_add_outbuf_premapped",
+        "virtqueue_add_inbuf_premapped",
+    ],
+    in_module: true,
+    adds_to: Some(DMA_QUEUES.name),
+};
+
+/// Buffers added without a flush of the cache (since 7.0).
+pub const DMA_CLEAN_BUFFERS: Part = Part {
+    name: "cache-clean buffers of a virtio queue",
+    hooks: &[entry(
+        "mv_dm_add_in_clean",
+        &VIRTQUEUE_ADD_INBUF_CACHE_CLEAN,
+    )],
+    counts: &["virtqueue_add_inbuf_cache_clean"],
+    in_module: true,
+    adds_to: Some(DMA_QUEUES.name),
 };
 
 /// Queues made while recording. Kernels before 6.6 cannot trace a function
@@ -478,6 +565,21 @@ pub const DMA_DIRECT: Part = Part {
     adds_to: None,
 };
 
+/// Drivers that choose the memory node of an allocation (since 7.5). There
+/// `dma_alloc_attrs` calls the same function: the marks make it count once.
+pub const DMA_NODE: Part = Part {
+    name: "allocations on a chosen memory node",
+    hooks: &[
+        exit("mv_dm_alloc_clear", &DMA_ALLOC_ATTRS),
+        entry("mv_dm_alloc_mark", &DMA_ALLOC_ATTRS),
+        exit("mv_dm_alloc_node_exit", &DMA_ALLOC_ATTRS_NODE),
+        entry("mv_dm_alloc_node_enter", &DMA_ALLOC_ATTRS_NODE),
+    ],
+    counts: &["dma_alloc_attrs_node"],
+    in_module: false,
+    adds_to: None,
+};
+
 /// DMA maps and allocations, exits before entries in each group.
 pub static DMA: Source = Source {
     capability: CAP_DMA_PATHS,
@@ -489,7 +591,15 @@ pub static DMA: Source = Source {
         entry("mv_dm_alloc_enter", &DMA_ALLOC_ATTRS),
         entry("mv_dm_free", &DMA_FREE_ATTRS),
     ],
-    parts: &[DMA_QUEUES, DMA_LISTS, DMA_DIRECT, DMA_NEW_QUEUES],
+    parts: &[
+        DMA_QUEUES,
+        DMA_LISTS,
+        DMA_DIRECT,
+        DMA_NODE,
+        DMA_NEW_QUEUES,
+        DMA_MAPPED_BUFFERS,
+        DMA_CLEAN_BUFFERS,
+    ],
     layouts: &[],
 };
 

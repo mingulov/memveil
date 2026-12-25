@@ -616,6 +616,58 @@ def watched(out):
     return fails
 
 
+def queue_uses(calls):
+    """{(device, queue): uses} that a recording must have.
+
+    `virtqueue_kick` is one use, with the two calls that it consists of; some
+    kernels make them without the functions. A driver works in one way only.
+    """
+    rows = {}
+    for name, device, queue, hits in calls:
+        rows.setdefault((device, queue), {})[name] = hits
+    for found in rows.values():
+        if "virtqueue_kick" in found:
+            found.pop("virtqueue_kick_prepare", None)
+            found.pop("virtqueue_notify", None)
+        if "virtqueue_get_buf" in found:
+            found.pop("virtqueue_get_buf_ctx", None)
+    return {queue: sum(found.values()) for queue, found in rows.items()}
+
+
+def queues(out):
+    """Failures of the uses of virtio queues with real devices behind them."""
+    code = read(out, "queues.log.exit").strip()
+    if code != "0":
+        raise Missing("queues", "exit 0 of the recording", code)
+    facts = read_json(out, "queues.json")
+    uses = queue_uses(facts["calls"])
+    recorded = []
+    for line in read(out, "queues-events.ndjson").splitlines():
+        data = json.loads(line)["data"]
+        if data.get("kind") == "queue-use-window":
+            recorded.append(int(data["length_bytes"]))
+    kicked = {(device, queue) for name, device, queue, _ in facts["calls"]
+              if name == "virtqueue_kick"}
+    fails = []
+    # Nothing else uses these: the network card in both directions, the disk
+    # and the console.
+    for kind, least in (("net", 2), ("block", 1), ("console", 1)):
+        if kind == "console":
+            wanted = [uses[queue] for queue in sorted(kicked)]
+        else:
+            wanted = [n for (device, _), n in sorted(uses.items())
+                      if device == facts["devices"][kind]]
+        if len(wanted) < least:
+            raise Missing("queues", "calls for the queues of " + kind, wanted)
+        for want in wanted:
+            if want in recorded:
+                recorded.remove(want)
+            else:
+                fails.append(Failure("queues, uses of one of " + kind, want,
+                                     sorted(recorded)))
+    return fails
+
+
 # How each recording of measure_cycles must end.
 CYCLE_ENDS = {"stop": "0", "kill": "-9", "early": "0", "full": "1"}
 
@@ -1063,8 +1115,8 @@ def held(calls, ranges, value):
 
 
 # All but the first recording, which alone may be worth another run.
-PARTS = (overload, edges, kept, watched, ends, cycles, sharing, kinds,
-         as_tdx, refused)
+PARTS = (overload, edges, kept, watched, queues, ends, cycles, sharing,
+         kinds, as_tdx, refused)
 
 
 def kernel_skips(out):

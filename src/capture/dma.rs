@@ -17,15 +17,14 @@ use super::dma_ledger::{
     DM_SIZE_ENDED, DM_SIZE_TOO_LONG, DM_SIZE_UNREAD, OpCompletion, OpSize, QueueObservation,
 };
 use crate::bpf::attach::{AttachKind, AttachSpec};
+use crate::bpf::kernel_types;
 use crate::bpf::maps::{BPF_MAP_TYPE_ARRAY, BPF_MAP_TYPE_HASH, BPF_MAP_TYPE_RINGBUF};
 use crate::bpf::module::{self, ModulePrograms, map_data};
 use crate::bpf::poll::open_consumer;
-use crate::bpf::{kernel_btf, kernel_types};
 use crate::model::exposure::{ChannelQuality, CoverageSource};
-use crate::platform::btf::{
-    MemberNeed, OffsetRefusal, btf_funcs_present, resolve_btf_type, resolve_member,
-};
-use crate::platform::hooks::{self, DMA_LISTS, DMA_QUEUES, DMA_UNRECORDED, Part};
+use crate::platform::btf::{MemberNeed, OffsetRefusal, resolve_btf_type, resolve_member};
+use crate::platform::hooks::{self, DMA_CALLS, DMA_LISTS, DMA_NAMES, DMA_QUEUES, Part};
+use crate::platform::live_hooks::exported;
 use crate::platform::outcome::OpOut;
 use crate::platform::runtime::object;
 use aya::maps::{Array, MapData, RingBuf};
@@ -39,6 +38,7 @@ use memveil_ebpf_common::{
     MV_DMA_QUEUE_USE, MV_DMA_SIZE_SHIFT, MV_DMA_USE_ADD, MV_DMA_USE_COMPLETE, MV_DMA_USE_KICK,
     MV_DMA_USE_NOTIFY, MV_SG_ENDED, MV_SG_LONG, MV_SG_WHOLE, decode_dma, mv_dm_offset_usable,
 };
+use std::collections::BTreeSet;
 use std::os::fd::OwnedFd;
 use std::time::{Duration, Instant};
 
@@ -60,19 +60,22 @@ pub const DMA_NOT_AVAILABLE: &str = "dma-paths-not-available";
 /// Admission control block length in bytes.
 pub const CONTROL_LEN: usize = 48;
 
-/// DMA entry points this kernel has and the capture does not record.
-/// `phys` tells whether the direct hooks are live.
-pub(crate) fn unrecorded_paths(btf: &[u8], phys: bool) -> Vec<String> {
-    let names = DMA_UNRECORDED.map(|(name, _)| name);
-    let Some(present) = btf_funcs_present(btf, &names) else {
+/// DMA entry points that this kernel offers to drivers and that no hook of the
+/// source records, from the list of the kernel's symbols.
+pub(crate) fn unrecorded_paths(symbols: Option<&str>) -> Vec<String> {
+    let offered: BTreeSet<&str> = exported(symbols.unwrap_or_default())
+        .filter(|name| DMA_NAMES.iter().any(|start| name.starts_with(start)))
+        .collect();
+    if offered.is_empty() {
         return vec!["unknown".to_string()];
+    }
+    let recorded = |name: &str| {
+        let hooked = |hook: &hooks::Hook| hook.targets.iter().any(|t| t.name == name);
+        let calls = |(outer, inner): &(&str, &str)| *outer == name && offered.contains(inner);
+        hooks::DMA.all_hooks().any(hooked) || DMA_CALLS.iter().any(calls)
     };
-    DMA_UNRECORDED
-        .iter()
-        .zip(present)
-        .filter(|((_, direct), present)| *present && !(phys && *direct))
-        .map(|((name, _), _)| name.to_string())
-        .collect()
+    let left = offered.iter().filter(|name| !recorded(name));
+    left.map(|name| name.to_string()).collect()
 }
 
 /// Most observations retained per capture; completions past it are sampled.
@@ -580,7 +583,7 @@ pub struct NativeDma {
     elf: Vec<u8>,
     /// Checked offsets carried from admission preflight.
     pub(crate) preflighted_offsets: Option<[u64; DMA_OFFSETS]>,
-    /// Entry points left unrecorded, known once attached.
+    /// Entry points without a hook.
     unrecorded: Vec<String>,
     /// Where the programs attach, in order.
     pub(crate) sites: Vec<AttachSpec>,
@@ -627,6 +630,11 @@ impl NativeDma {
         self.sites = sites;
         self.parts = parts;
         self.missing = missing;
+    }
+
+    /// Say which entry points this kernel has that no hook records.
+    pub fn set_unrecorded(&mut self, names: Vec<String>) {
+        self.unrecorded = names;
     }
 
     /// Stage the built-in object bytes.
@@ -751,7 +759,6 @@ impl DmaKernel for NativeDma {
         }
         // The kernel decides, not its version. A part that it refuses comes
         // off whole, and the rest records.
-        let mut direct = false;
         let mut in_module = None;
         for (part, sites) in &self.parts {
             if part.is_pointless(&self.missing) {
@@ -766,10 +773,7 @@ impl DmaKernel for NativeDma {
                 };
                 link.map(|link| session.links.push(link))
             });
-            let Err(why) = attached else {
-                direct |= !part.counts.is_empty();
-                continue;
-            };
+            let Err(why) = attached else { continue };
             let partial = session.links.split_off(before);
             let kept = std::mem::replace(&mut session.links, partial);
             let detached = Self::detach_links(session);
@@ -780,8 +784,6 @@ impl DmaKernel for NativeDma {
             }
             self.missing.push((*part, refused_by_kernel(&why)));
         }
-        let btf = kernel_btf().unwrap_or_default();
-        self.unrecorded = unrecorded_paths(&btf, direct);
         OpOut {
             ok: true,
             message: String::new(),
@@ -1430,7 +1432,7 @@ mod tests {
         let bytes = crate::platform::runtime::object::DMA;
         assert!(check_dma_object_geometry(bytes), "dma geometry gates");
         let object = aya_obj::Object::parse(bytes).expect("object parses");
-        assert_eq!(object.programs.len(), 23);
+        assert_eq!(object.programs.len(), 37);
         assert_eq!(object.maps.len(), EXPECTED_DM_MAPS.len());
         assert!(object.btf.is_some(), "object keeps BTF");
     }
@@ -1460,9 +1462,16 @@ mod tests {
             names(DMA_QUEUES.hooks),
             [
                 "mv_dm_get_buf",
+                "mv_dm_kick_clear",
+                "mv_dm_get_buf_ctx",
+                "mv_dm_get_buf_mark",
                 "mv_dm_del",
                 "mv_dm_add",
+                "mv_dm_add_out",
+                "mv_dm_add_in",
+                "mv_dm_add_in_ctx",
                 "mv_dm_kick",
+                "mv_dm_kick_prepare",
                 "mv_dm_notify",
             ]
         );
@@ -1474,94 +1483,37 @@ mod tests {
             names(DMA_LISTS.hooks),
             ["mv_dm_map_sg_exit", "mv_dm_map_sg_enter", "mv_dm_unmap_sg"]
         );
-        assert_eq!(hooks::DMA.all_hooks().count(), 23);
-    }
-
-    /// Minimal BTF: the named functions, each with the prototype of one
-    /// direct-map function (`wide` selects a 64-bit or a 32-bit size_t).
-    fn phys_btf(names: &[&str], wide: bool) -> Vec<u8> {
-        let mut strings = vec![0u8];
-        let mut name = |text: &str| {
-            let at = strings.len() as u32;
-            strings.extend_from_slice(text.as_bytes());
-            strings.push(0);
-            at
-        };
-        let mut types: Vec<u32> = Vec::new();
-        let bits = if wide { 64 } else { 32 };
-        // 1 int, 2 struct device, 3 pointer, 4 phys_addr_t, 5 size_t,
-        // 6 enum, 7 long unsigned int, 8 dma_addr_t, 9 u32-sized base.
-        types.extend([name("u64"), 1 << 24, 8, 64]);
-        types.extend([name("device"), 4 << 24, 0]);
-        types.extend([0, 2 << 24, 2]);
-        types.extend([name("phys_addr_t"), 8 << 24, 1]);
-        types.extend([name("size_t"), 8 << 24, 9]);
-        types.extend([name("dma_data_direction"), 6 << 24, 4]);
-        types.extend([name("long unsigned int"), 1 << 24, 8, 64]);
-        types.extend([name("dma_addr_t"), 8 << 24, 1]);
-        types.extend([name("base"), 1 << 24, bits / 8, bits]);
-        // 10 map prototype, 11 unmap prototype.
-        types.extend([0, (13 << 24) | 5, 8]);
-        for (param, ty) in [
-            ("dev", 3),
-            ("phys", 4),
-            ("size", 5),
-            ("dir", 6),
-            ("attrs", 7),
-        ] {
-            types.extend([name(param), ty]);
-        }
-        types.extend([0, (13 << 24) | 5, 0]);
-        for (param, ty) in [
-            ("dev", 3),
-            ("addr", 8),
-            ("size", 5),
-            ("dir", 6),
-            ("attrs", 7),
-        ] {
-            types.extend([name(param), ty]);
-        }
-        for function in names {
-            let proto = if function.contains("unmap") { 11 } else { 10 };
-            types.extend([name(function), (12 << 24) | 1, proto]);
-        }
-        let type_len = (types.len() * 4) as u32;
-        let mut out = Vec::new();
-        out.extend_from_slice(&0xEB9Fu16.to_le_bytes());
-        out.extend_from_slice(&[1, 0]);
-        for word in [24, 0, type_len, type_len, strings.len() as u32] {
-            out.extend_from_slice(&u32::to_le_bytes(word));
-        }
-        for word in types {
-            out.extend_from_slice(&word.to_le_bytes());
-        }
-        out.extend_from_slice(&strings);
-        out
+        assert_eq!(hooks::DMA.all_hooks().count(), 37);
     }
 
     #[test]
     fn kernel_paths_without_a_hook_are_named() {
-        let btf = phys_btf(
-            &[
-                "dma_map_phys",
-                "dma_unmap_phys",
-                "dma_map_resource",
-                "dma_map_sgtable",
-                "dma_iova_link",
-            ],
-            true,
-        );
+        let kernel = |names: &[&str]| -> String {
+            let line = |name: &&str| format!("0 r __ksymtab_{name}\n");
+            names.iter().map(line).collect()
+        };
+        let old = ["dma_map_page_attrs", "dma_map_resource", "dma_map_sgtable"];
+        let left = |names: &[&str]| unrecorded_paths(Some(&kernel(names)));
+        assert_eq!(left(&old), ["dma_map_resource", "dma_map_sgtable"]);
+        // Where dma_map_phys is there, dma_map_resource calls it.
+        let new = [
+            &old[..],
+            &["dma_map_phys", "dma_iova_link", "dma_free_attrs"],
+        ]
+        .concat();
+        assert_eq!(left(&new), ["dma_iova_link", "dma_map_sgtable"]);
+        // A name that no list here has, and one in a module.
         assert_eq!(
-            unrecorded_paths(&btf, true),
-            ["dma_map_sgtable", "dma_iova_link"]
+            left(&["dma_map_page_attrs", "dma_map_new"]),
+            ["dma_map_new"]
         );
-        // Refused hooks put the direct functions on the list as well.
-        assert_eq!(unrecorded_paths(&btf, false).len(), 5);
-        // A kernel without any of them has no such gap.
-        let none = phys_btf(&["dma_map_page_attrs"], true);
-        assert!(unrecorded_paths(&none, false).is_empty());
-        // Unreadable BTF proves nothing, so it is not "no gap".
-        assert_eq!(unrecorded_paths(&[], false), ["unknown"]);
+        let ring = "0 r __ksymtab_virtqueue_add_new\t[virtio_ring]\n0 t virtqueue_add_split\n";
+        assert_eq!(unrecorded_paths(Some(ring)), ["virtqueue_add_new"]);
+        assert!(left(&["dma_map_page_attrs", "virtqueue_kick"]).is_empty());
+        // Unreadable symbols prove nothing, so that is not "no gap".
+        for none in [None, Some("0 T dma_map_page_attrs\n")] {
+            assert_eq!(unrecorded_paths(none), ["unknown"]);
+        }
     }
 
     #[test]
@@ -1651,13 +1603,12 @@ mod tests {
     }
 
     #[test]
-    fn direct_map_group_marks_before_it_observes() {
-        let specs = hooks::specs(hooks::DMA_DIRECT.hooks);
+    fn marks_attach_before_what_they_mark() {
         let at = |program: &str| {
-            specs
-                .iter()
-                .position(|spec| spec.program == program)
-                .expect("program in group")
+            hooks::DMA
+                .all_hooks()
+                .position(|hook| hook.program == program)
+                .expect("program in the table")
         };
         for (first, then) in [
             ("mv_dm_page_clear", "mv_dm_page_mark"),
@@ -1665,6 +1616,13 @@ mod tests {
             ("mv_dm_page_mark", "mv_dm_map_phys_enter"),
             ("mv_dm_unpage_mark", "mv_dm_unmap_phys"),
             ("mv_dm_map_phys_exit", "mv_dm_map_phys_enter"),
+            ("mv_dm_get_buf", "mv_dm_get_buf_mark"),
+            ("mv_dm_kick_clear", "mv_dm_kick"),
+            ("mv_dm_kick", "mv_dm_kick_prepare"),
+            ("mv_dm_kick", "mv_dm_notify"),
+            ("mv_dm_alloc_clear", "mv_dm_alloc_mark"),
+            ("mv_dm_alloc_mark", "mv_dm_alloc_node_enter"),
+            ("mv_dm_alloc_node_exit", "mv_dm_alloc_node_enter"),
         ] {
             assert!(at(first) < at(then), "{first} before {then}");
         }
