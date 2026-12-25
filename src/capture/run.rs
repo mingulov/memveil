@@ -17,11 +17,13 @@
 //! presentation stay in the commands.
 
 use super::budget::memory_needed;
-use super::collector::{Collector, CollectorConfig, EXIT_INVALID, EXIT_REFUSAL, RunResult};
-use super::dma::NativeDma;
+use super::collector::{
+    Collector, CollectorConfig, EXIT_INVALID, EXIT_REFUSAL, KernelSource, RunResult,
+};
+use super::dma::{DmaKernel, NativeDma};
 use super::judge::{Admitted, Evidence, judge_request, tracepoint_file};
 use super::kernel::AyaKernel;
-use super::lifetimes::NativeLifetimes;
+use super::lifetimes::{LifetimesKernel, NativeLifetimes};
 use super::live::WriterSource;
 use super::loadcheck::{LoadDiag, LoadRefusal, diagnose_load, parse_load_refusal};
 use super::loss_check::{LossCheck, check_live};
@@ -50,6 +52,7 @@ use crate::platform::kernelgate::remedy_for;
 use crate::platform::live_config::{
     LiveValue, MAX_IMAGE_BYTES, read_live_bid, read_live_bytes, read_live_config,
 };
+use crate::platform::outcome::OpOut;
 use crate::platform::prechecks::check_memcg;
 use crate::platform::reader::{
     EvidenceReader, open_evidence_reader, read_evidence, read_host_file,
@@ -57,6 +60,8 @@ use crate::platform::reader::{
 use crate::platform::runtime::object;
 use crate::platform::signal::LiveSignalSource;
 use crate::platform::trace_offsets::{MAX_FORMAT_BYTES, OffsetProbe};
+use std::io::Write as _;
+use std::time::Duration;
 
 /// Default capture duration in seconds.
 pub const DEFAULT_DURATION_S: u64 = 60;
@@ -780,6 +785,11 @@ pub fn run_collector_with<W: WriterSource>(
         collector.run(&mut kernel, &mut clock, &mut signal, writer)
     };
     name_full_disk(&mut out);
+    let told = |text: &str| drop(writeln!(std::io::stderr(), "memveil: {text}"));
+    let saved = out.outcome == "finalized";
+    remove_hooks(HOOKS_SLOW, saved, told, || {
+        [kernel.close(), lifetimes.close(), dma.close()]
+    });
     let mut replay_lines = false;
     // One parse feeds routing, replay eligibility, and the stamp
     // below: the three read the same structure, never free text.
@@ -800,6 +810,43 @@ pub fn run_collector_with<W: WriterSource>(
     }
     stamp_parsed_refusal_code(&mut out, replay_lines, refusal.as_ref());
     out
+}
+
+/// How long the removal of the hooks can take without a word.
+const HOOKS_SLOW: Duration = Duration::from_secs(2);
+
+/// Remove the hooks when the recording is written, for the kernel can need a
+/// minute for it. A failure is only told: what is left goes with the program.
+fn remove_hooks(
+    slow: Duration,
+    saved: bool,
+    say: impl Fn(&str) + Sync,
+    remove: impl FnOnce() -> [OpOut; 3],
+) {
+    let (done, wait) = std::sync::mpsc::channel::<()>();
+    let say = &say;
+    let gone = std::thread::scope(|scope| {
+        let watch = move || {
+            if wait.recv_timeout(slow) == Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
+                say(if saved {
+                    "the recording is complete; the kernel is removing the hooks"
+                } else {
+                    "the kernel is removing the hooks"
+                });
+            }
+        };
+        // Without a thread only the word is missing.
+        let _ = std::thread::Builder::new().spawn_scoped(scope, watch);
+        let gone = remove();
+        drop(done);
+        gone
+    });
+    for left in gone.iter().filter(|out| !out.ok) {
+        say(&format!(
+            "the kernel did not remove all hooks, they go when this program ends: {}",
+            left.message
+        ));
+    }
 }
 
 /// Fix for a stamped load/attach refusal code: the shared remedy,
@@ -2108,6 +2155,43 @@ mod tests {
             replay_routing(diagnostic),
             (false, 2),
             "a link-phase classifying header suppresses replay: {diagnostic}"
+        );
+    }
+
+    #[test]
+    fn a_slow_or_failed_removal_of_the_hooks_is_told() {
+        use std::time::Duration;
+        let ok = || OpOut {
+            ok: true,
+            message: String::new(),
+        };
+        let told = |slow: u64, takes: u64, saved: bool, last: OpOut| {
+            let words = std::sync::Mutex::new(Vec::new());
+            super::remove_hooks(
+                Duration::from_millis(slow),
+                saved,
+                |text| words.lock().expect("words").push(text.to_string()),
+                || {
+                    std::thread::sleep(Duration::from_millis(takes));
+                    [ok(), ok(), last]
+                },
+            );
+            words.into_inner().expect("words")
+        };
+        assert!(told(60_000, 0, true, ok()).is_empty());
+        let slow = "the kernel is removing the hooks";
+        assert_eq!(told(5, 200, false, ok()), [slow]);
+        assert_eq!(
+            told(5, 200, true, ok()),
+            [format!("the recording is complete; {slow}")]
+        );
+        let failed = OpOut {
+            ok: false,
+            message: "busy".to_string(),
+        };
+        assert_eq!(
+            told(60_000, 0, true, failed),
+            ["the kernel did not remove all hooks, they go when this program ends: busy"]
         );
     }
 }

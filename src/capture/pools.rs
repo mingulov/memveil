@@ -296,33 +296,12 @@ pub fn normalize_pool_sample(
     Ok(out)
 }
 
-/// True when a sample shows pool pressure (collect-side).
-///
-/// Same predicate the analysis streak uses (used at or
-/// above 90% of capacity, both halves present, nonzero
-/// capacity): the collector gates post-cap persists on it
-/// so a pressure finding can still form past the routine
-/// cap.
-pub fn pool_sample_pressured(sample: &NormalizedPoolSample) -> bool {
-    if !sample.has_used_bytes {
-        return false;
-    }
-    if !sample.has_capacity_bytes {
-        return false;
-    }
-    if sample.capacity_bytes == 0 {
-        return false;
-    }
-    let threshold = sample.capacity_bytes - sample.capacity_bytes / 10;
-    sample.used_bytes >= threshold
-}
-
 #[cfg(test)]
 mod tests {
     use super::{
         NormalizedPoolSample, POOL_SWIOTLB_HIWATER, POOL_SWIOTLB_NSLABS, POOL_SWIOTLB_POOL_ID,
-        POOL_SWIOTLB_UNIT, POOL_SWIOTLB_USED, normalize_pool_sample, pool_sample_pressured,
-        read_pool_counters, sample_default_pool, slots_to_bytes,
+        POOL_SWIOTLB_UNIT, POOL_SWIOTLB_USED, normalize_pool_sample, read_pool_counters,
+        sample_default_pool, slots_to_bytes,
     };
     use crate::platform::reader::open_evidence_reader;
     use crate::platform::test_support::{TestDir, repo_root};
@@ -598,50 +577,5 @@ mod tests {
             got.notes,
             "usage unavailable from swiotlb debugfs; capacity unavailable from swiotlb debugfs"
         );
-    }
-
-    fn pressured(used: u64, cap: u64) -> bool {
-        let sample = NormalizedPoolSample {
-            has_used_bytes: true,
-            used_bytes: used,
-            has_capacity_bytes: true,
-            capacity_bytes: cap,
-            ..Default::default()
-        };
-        pool_sample_pressured(&sample)
-    }
-
-    #[test]
-    fn pressure_predicate_edges() {
-        // Same 90% boundary the analysis streak uses (capacity
-        // 4096: integer threshold 4096 - 409 = 3687 qualifies,
-        // 3686 not).
-        assert!(pressured(3687, 4096));
-        assert!(!pressured(3686, 4096));
-        assert!(!pressured(0, 0));
-        assert!(!pressured(1, 0));
-        let missing = NormalizedPoolSample {
-            has_used_bytes: true,
-            used_bytes: 4096,
-            ..Default::default()
-        };
-        assert!(!pool_sample_pressured(&missing));
-        let missing2 = NormalizedPoolSample {
-            has_capacity_bytes: true,
-            capacity_bytes: 4096,
-            ..Default::default()
-        };
-        assert!(!pool_sample_pressured(&missing2));
-        assert!(pressured(u64::MAX, u64::MAX));
-    }
-
-    #[test]
-    fn pressure_fixture_pressured_ok_quiet() {
-        let reader = open_evidence_reader(&fixture("debugfs-pressure")).expect("reader");
-        let hot = sample_default_pool(&reader, POOL_SWIOTLB_POOL_ID, POOL_SWIOTLB_UNIT);
-        assert!(pool_sample_pressured(&hot));
-        let reader = open_evidence_reader(&fixture("debugfs-ok")).expect("reader");
-        let calm = sample_default_pool(&reader, POOL_SWIOTLB_POOL_ID, POOL_SWIOTLB_UNIT);
-        assert!(!pool_sample_pressured(&calm));
     }
 }

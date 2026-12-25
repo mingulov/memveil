@@ -46,9 +46,8 @@ not a confidential-guest signal.
 - Counter snapshots (bounded u64 attempt/byte counters).
 - Default-pool allocator counters (`io_tlb_used`,
   `io_tlb_nslabs`, `io_tlb_used_hiwater`) sampled at
-  capture start, on a best-effort 1 s cadence (4,096
-  routine samples, then pressurized samples only up to
-  64 while quiet ticks persist nothing), and close:
+  capture start, about once a second (after each 4,096
+  samples half as often) and close:
   aggregate slot counts only, no addresses or device
   state. Unreadable counters persist as unavailable
   halves with a reason, never as zeros. Transient and
@@ -70,7 +69,7 @@ not a confidential-guest signal.
   baseline, terminal) with loss counts and reasons.
 - Provenance: identity hashes of the admission inputs (BPF
   object, kernel BTF/config/image/build-id,
-  tracepoint format), attach/detach timestamps, output
+  tracepoint format), the times of the start and the end, output
   filesystem type, guest-mode signals, and the kernel release as
   text, for example `7.0.0-1021-aws`. These identify the
   toolchain and kernel, never captured traffic.

@@ -60,7 +60,7 @@ use super::normalize::{
 use super::page_ledger;
 use super::pools::{
     NormalizedPoolSample, POOL_SWIOTLB_POOL_ID, POOL_SWIOTLB_UNIT, POOL_UNTRACKED,
-    pool_sample_pressured, sample_default_pool,
+    sample_default_pool,
 };
 use super::stop::{STOP_BUDGET_MS, StopController, StopEvidence};
 use super::writer::CommittedStream;
@@ -117,8 +117,9 @@ pub const EXIT_PARTIAL: i64 = 4;
 /// the writer stops while the next record still fits, so
 /// finalized captures always pass admission.
 pub const MAX_OPS: u64 = 4194304;
-/// Close-out drain poll bound.
-pub const DRAIN_MAX_POLLS: i64 = 100000;
+/// Bound of the reads at the end: one read is one record, and all buffers of
+/// 8 MiB together hold fewer.
+pub const DRAIN_MAX_POLLS: i64 = 1_000_000;
 /// Close-out drain time bound in seconds.
 pub const DRAIN_MAX_S: i64 = 30;
 /// Confirm-phase poll bound.
@@ -131,12 +132,10 @@ pub const ADVANCE_MAX: i64 = 1000;
 pub const POLL_QUANTUM_MS: i64 = 100;
 /// Settle sleep in milliseconds.
 pub const SETTLE_MS: i64 = 100;
-/// Pool sample cadence in nanoseconds.
+/// Time between two pool samples at first, in nanoseconds.
 pub const POOL_SAMPLE_INTERVAL_NS: u64 = 1000000000;
-/// Routine periodic pool sample cap.
-pub const POOL_PERIODIC_MAX: i64 = 4096;
-/// Post-cap pressurized pool sample cap.
-pub const POOL_POSTCAP_MAX: i64 = 64;
+/// After each so many samples the time between them doubles.
+pub const POOL_SAMPLES_PER_INTERVAL: i64 = 4096;
 
 /// Counter slot: observed records.
 pub const CNT_OBSERVED: usize = 0;
@@ -314,9 +313,14 @@ pub trait KernelSource {
     fn install_offsets(&mut self, table: &[u8]) -> OpOut;
     /// Attach every present channel or none.
     fn attach(&mut self) -> OpOut;
-    /// Start every attached channel at once; nothing is recorded or
-    /// counted before this, and misses count from here.
-    fn open_gate(&mut self) -> OpOut;
+    /// Start or end the recording of every attached channel at once. Nothing
+    /// is recorded or counted behind a closed gate; misses count from the start.
+    fn set_gate(&mut self, open: bool) -> OpOut;
+    /// Wait until every program that runs now has ended; false when that
+    /// cannot be known.
+    fn wait_programs(&mut self) -> bool {
+        false
+    }
     /// Write the copy fallback armed slot (copy channel only).
     fn set_copy_armed(&mut self, armed: bool) -> OpOut;
     /// Poll one batch with a staging capacity.
@@ -327,12 +331,32 @@ pub trait KernelSource {
     fn stats_at(&mut self, channel: i64) -> StatsOut;
     /// One channel's full counter read.
     fn read_full_at(&mut self, channel: i64) -> SnapOut;
-    /// Detach every present channel.
+    /// Remove the hooks of every present channel.
     fn detach(&mut self) -> OpOut;
     /// Runs the kernel skipped (trampoline recursion), summed.
     fn recursion_misses(&mut self) -> MissOut;
     /// Release everything; idempotent.
     fn close(&mut self) -> OpOut;
+}
+
+/// The clock of the closing readings, which stops at the end of the recording.
+struct EndClock<'a, C: ClockSource> {
+    clock: &'a mut C,
+    end: u64,
+}
+
+impl<C: ClockSource> ClockSource for EndClock<'_, C> {
+    fn now(&mut self) -> u64 {
+        self.clock.now().min(self.end)
+    }
+
+    fn utc_seconds(&mut self) -> u64 {
+        self.clock.utc_seconds()
+    }
+
+    fn sleep_ms(&mut self, ms: i64) {
+        self.clock.sleep_ms(ms);
+    }
 }
 
 /// Monotonic nanoseconds plus settle sleeps.
@@ -476,7 +500,7 @@ pub struct CollectorConfig {
     /// Exposure-only runs set this false: startup skips the
     /// kernel open, load, map checks, and attach, the poll
     /// loop sleeps instead of polling rings, and close
-    /// skips detach, drain, and snapshots. Pool sampling,
+    /// skips gates, buffers and snapshots. Pool sampling,
     /// checkpoints, the census and mapping
     /// scans, and the context resample still run.
     /// Defaults true: every existing construction
@@ -612,7 +636,6 @@ struct Stored {
     /// Whether a pool sample says how much is used, and how many there are.
     pool_ok: bool,
     pool_periodic: i64,
-    pool_postcap: i64,
 }
 
 /// The collected lines are written when they have this many bytes.
@@ -933,8 +956,6 @@ pub struct Collector {
     recursion_missed: u64,
     attempt_missed: u64,
     attempt_known: bool,
-    attempt_post_snapshot: bool,
-    attempt_void_cause: String,
     /// An attempt-arm frame dropped before
     /// persist+tap (bad-UTF8 name, non-fatal
     /// normalize rejection). Copy and lifecycle
@@ -954,8 +975,6 @@ pub struct Collector {
     rec_lc_outer: u64,
     rec_lc_unmap: u64,
     rec_lc_release: u64,
-    misses_unstable_lc: bool,
-    misses_unstable_cp: bool,
     rec_deferred: u64,
     rec_recovered: u64,
     stats_start_ch0: StatsOut,
@@ -974,12 +993,17 @@ pub struct Collector {
     closing_error: bool,
     snapshots_present: bool,
     attach_ns: u64,
-    detach_ns: u64,
+    /// The end of the recording: the gates of all sources were closed.
+    close_ns: u64,
+    /// Every program that ran at the end has ended since.
+    programs_ended: bool,
+    /// Records that were not stored because the end took too long.
+    too_late: u64,
+    /// Failed checkpoints in a row.
+    checkpoints_missed: u32,
     ready_ns: u64,
     workload: Option<super::workload::WorkloadTracker>,
-    detach_begin_ns: u64,
     attempt_attach_done_ns: u64,
-    attempt_detach_begin_ns: u64,
     secondary_causes: Vec<String>,
     signal_error: String,
     /// Why the recording ends with an error, in words; empty without one.
@@ -1016,17 +1040,14 @@ pub struct Collector {
     /// The latest sample had no usable peak.
     pool_untracked: bool,
     pool_next_ts: u64,
-    pool_periodic_capped: bool,
-    pool_postcap_capped: bool,
     stop_ctl: StopController,
     /// Where the ready line goes; stdout when unset.
     ready_out: Option<Box<dyn std::io::Write>>,
     stop_drained: i64,
     stop_drain_busy: bool,
-    /// Attempt detach verified ok during close.
-    attempt_detach_ok: bool,
-    /// The attempt close block (detach, misses, drain,
-    /// end cuts, stats, confirm) completed. Only the
+    /// The programs of the bounce buffer were switched off at the end.
+    attempt_closed: bool,
+    /// The attempt close block (end cuts, stats, confirm) completed. Only the
     /// normal close sets it, never the error close.
     attempt_close_reconciled: bool,
     /// Confirm-phase batches observed: post-cut
@@ -1062,6 +1083,10 @@ pub struct Collector {
 
 /// Bounded admission-close drain budget in nanoseconds.
 const ADMISSION_STOP_NS: u64 = 5000000000;
+/// How long the end waits for calls that run.
+const OPEN_CALLS_NS: u64 = 200_000_000;
+/// How long after the end the rest is stored: then the disk is too slow.
+const REST_NS: u64 = 5_000_000_000;
 /// Lifetimes records read in one round of the poll loop.
 const LIFETIMES_ROUND: usize = 4096;
 
@@ -1252,8 +1277,6 @@ impl Collector {
             recursion_missed: 0,
             attempt_missed: 0,
             attempt_known: false,
-            attempt_post_snapshot: false,
-            attempt_void_cause: String::new(),
             attempt_dropped: false,
             has_recursion: false,
             rec_has_detail: false,
@@ -1267,8 +1290,6 @@ impl Collector {
             rec_lc_outer: 0,
             rec_lc_unmap: 0,
             rec_lc_release: 0,
-            misses_unstable_lc: false,
-            misses_unstable_cp: false,
             rec_deferred: 0,
             rec_recovered: 0,
             stats_start_ch0: stats_out_blank(false),
@@ -1283,12 +1304,13 @@ impl Collector {
             closing_error: false,
             snapshots_present: false,
             attach_ns: 0,
-            detach_ns: 0,
+            close_ns: 0,
+            programs_ended: false,
+            too_late: 0,
+            checkpoints_missed: 0,
             ready_ns: 0,
             workload: None,
-            detach_begin_ns: 0,
             attempt_attach_done_ns: 0,
-            attempt_detach_begin_ns: 0,
             secondary_causes: Vec::new(),
             signal_error: String::new(),
             fault: String::new(),
@@ -1315,13 +1337,11 @@ impl Collector {
             pool_reason: String::new(),
             pool_untracked: false,
             pool_next_ts: 0,
-            pool_periodic_capped: false,
-            pool_postcap_capped: false,
             stop_ctl: StopController::new(),
             ready_out: None,
             stop_drained: 0,
             stop_drain_busy: false,
-            attempt_detach_ok: false,
+            attempt_closed: false,
             attempt_close_reconciled: false,
             confirm_batches: 0,
             stop_misuse: false,
@@ -1416,13 +1436,13 @@ impl Collector {
         "unfinalizable".to_string()
     }
 
-    /// Record the detach outcome as admission close/fail.
+    /// Record whether the programs were switched off.
     ///
     /// Misuse is impossible by construction (ready runs
     /// close exactly once); the fallback keeps evidence
     /// total and loud if it ever happens.
-    fn stop_close(&mut self, detached_ok: bool) {
-        let res = if detached_ok {
+    fn stop_close(&mut self, closed: bool) {
+        let res = if closed {
             self.stop_ctl.close_admission()
         } else {
             self.stop_ctl.fail_close()
@@ -1442,67 +1462,31 @@ impl Collector {
         }
     }
 
-    /// Quiescence equivalence over Q0-Q7: the one live proof
-    /// that may observe quiescence.
-    ///
-    /// Detach closes admission but never waits for callbacks
-    /// already in flight, so the collector proves their fate
-    /// itself: eligibility (Q0), admission close (Q1), a clean
-    /// boundary drain (Q2), a stable end cut (Q3), exact
-    /// detail accounting (Q4), nothing latched (Q5), fresh
-    /// terminal revalidation (Q6), and explicit post-cut
-    /// activity zeros (Q7). Every conjunct must hold. Q6 is
-    /// the only conjunct that reads the kernel (one counter
-    /// read, one stats read, one empty poll, in that order);
-    /// the rest read fields already computed at the quiesce
-    /// point, so a stored-field failure consumes no reads.
-    /// A failed conjunct is not an error: the run simply
-    /// finalizes partial, exactly as today. The proof covers
-    /// the ordinary attempt stream only; lifetimes and DMA
-    /// rings each keep their own close legs.
+    /// True when it is proven that nothing was still running or moving after
+    /// the end: the programs were switched off and waited for, the buffers were
+    /// read to the end, the counters agree with the records, and a last look at
+    /// all of them finds the same. Else the recording is only partial.
     fn quiescence_equivalent<K: KernelSource>(&mut self, kernel: &mut K, drain_busy: bool) -> bool {
-        // Q0 eligibility: the attempt transport was attached,
-        // detach succeeded, and no fexit-family channel is
-        // armed. A call inside a hooked body at detach runs
-        // its fexit on return, arbitrarily late, so fexit
-        // families are excluded however quiet; the hookless
-        // else-branch never qualifies either.
-        if !self.cfg.has_attempt || !self.attempt_detach_ok {
+        if !self.cfg.has_attempt || !self.attempt_closed {
             return false;
         }
-        if self.cfg.has_lifecycle || self.cfg.has_copy || self.cfg.has_lifetimes {
+        let returns = self.cfg.has_lifecycle || self.cfg.has_copy || self.cfg.has_lifetimes;
+        if returns && !self.programs_ended {
             return false;
         }
-        // Q1 admission really closed: the stop_close(true)
-        // path with detach ok, which Q0 already established.
-        // Q2 the boundary drain ran and was not busy (the
-        // recorded fold already covers drain stats readability).
         if drain_busy {
             return false;
         }
-        // Q3 every armed ordinary channel has a stable end
-        // cut with wrap flags clear and observed equal to
-        // emitted plus submit_fail. Under Q0 only the
-        // channel-0 cut executes live.
         if !self.stop_counters_valid() {
             return false;
         }
-        // Q4 exact detail accounting exists, whatever its
-        // total.
         if !self.loss_known() {
             return false;
         }
-        // Q5 no unknown cause is latched at the quiesce
-        // point. Q4 already implies it; the pin keeps the
-        // two facts from drifting.
         if !self.unknown_cause.is_empty() {
             return false;
         }
-        // Q7 post-cut activity zeros, explicit: no confirm
-        // batches (a), the confirm final matches the drain
-        // snapshot on received and malformed (b), no
-        // post-snapshot attempt aggregate (c), and stable miss
-        // re-reads (d).
+        // Nothing came after the last counters were read.
         if self.confirm_batches != 0 {
             return false;
         }
@@ -1512,18 +1496,7 @@ impl Collector {
         {
             return false;
         }
-        if self.attempt_post_snapshot {
-            return false;
-        }
-        if self.misses_unstable_lc || self.misses_unstable_cp {
-            return false;
-        }
-        // Q6 fresh terminal revalidation, in this order: the
-        // counters re-read equal to the stored end cut (a),
-        // the stats re-read equal to the confirm final on
-        // received, delivered, and malformed (b), and one
-        // empty poll with no batch (c). Any inequality,
-        // unreadable read, or batch fails the proof.
+        // The last look: counters, statistics and an empty buffer.
         let fresh = kernel.read_full_at(0);
         if !fresh.ok || fresh.vals != self.end_vals {
             return false;
@@ -1614,7 +1587,7 @@ impl Collector {
 
     /// Finalize stop evidence over the close-out window.
     ///
-    /// Elapsed runs detach to the finalize stamp (one
+    /// Elapsed runs from the end to the finalize stamp (one
     /// clock read per run), which precedes the normal
     /// path's final pool sample and session publication.
     /// Milliseconds round up so a budget overrun can
@@ -1626,8 +1599,8 @@ impl Collector {
     /// quiet ring alone still proves nothing.
     fn stop_finalize(&mut self, t1_ns: u64) {
         let mut elapsed = 0u64;
-        if t1_ns >= self.detach_ns {
-            let delta = t1_ns - self.detach_ns;
+        if t1_ns >= self.close_ns {
+            let delta = t1_ns - self.close_ns;
             elapsed = delta / 1000000;
             if !delta.is_multiple_of(1000000) {
                 elapsed += 1;
@@ -1779,6 +1752,25 @@ impl Collector {
             return self.refuse(kernel, writer, refusal);
         }
         let mut stop = self.poll_loop_with(kernel, lifetimes, dma, clock, signal, writer);
+        if stop == "unfinalizable" {
+            return self.drop_unfinalizable(writer);
+        }
+        let has_lifetimes = self.cfg.has_lifetimes && !self.cfg.lifetimes_cell.is_empty();
+        let has_dma = self.cfg.has_dma && !self.cfg.dma_cell.is_empty();
+        // The closing sweep belongs inside the lifetimes window, and no other
+        // channel may wait for it: it comes last, then this one closes.
+        let lifetimes_last = has_lifetimes && self.sweeps_direct_map() && stop != "error-path";
+        self.end_window(kernel, clock);
+        if has_dma {
+            self.shut_dma(dma);
+        }
+        if has_lifetimes && !lifetimes_last {
+            self.shut_lifetimes(lifetimes, self.close_ns);
+        }
+        self.settle(kernel, clock);
+        if stop != "error-path" {
+            stop = self.store_rest(kernel, clock, writer);
+        }
         if stop != "unfinalizable" {
             if self.block_lost {
                 // They would name records that are not in the file.
@@ -1791,21 +1783,14 @@ impl Collector {
                 stop = wrote;
             }
         }
-        let has_lifetimes = self.cfg.has_lifetimes && !self.cfg.lifetimes_cell.is_empty();
-        // The closing sweep belongs inside the lifetimes window, and no other
-        // channel may wait for it: it comes last, then this one closes.
-        let lifetimes_last = has_lifetimes
-            && self.sweeps_direct_map()
-            && stop != "unfinalizable"
-            && stop != "error-path";
+        if stop == "unfinalizable" {
+            return self.drop_unfinalizable(writer);
+        }
         if has_lifetimes && !lifetimes_last {
             self.close_lifetimes(lifetimes, clock, writer);
         }
-        if self.cfg.has_dma && !self.cfg.dma_cell.is_empty() {
-            self.close_dma(dma, clock, writer);
-        }
-        if stop == "unfinalizable" {
-            return self.drop_unfinalizable(writer);
+        if has_dma {
+            self.close_dma(dma, clock);
         }
         // Dma resolves after the attempt channel
         // drains and reconciles, never at device
@@ -1814,18 +1799,20 @@ impl Collector {
         // The error path resolves with that coverage
         // unproved (unknown paths, outer results preserved).
         if stop == "error-path" {
-            if self.cfg.has_dma && !self.cfg.dma_cell.is_empty() {
+            if has_dma {
                 self.resolve_emit_dma(writer);
             }
             return self.error_close(kernel, clock, signal, writer);
         }
-        self.normal_close(kernel, clock, signal, writer);
+        self.normal_close(kernel, clock, signal);
         if lifetimes_last {
+            let now = clock.now();
+            self.shut_lifetimes(lifetimes, now);
             self.close_lifetimes(lifetimes, clock, writer);
         }
         // Not between the closing sweep and this close: it can take long.
         self.read_guest_facts();
-        if self.cfg.has_dma && !self.cfg.dma_cell.is_empty() {
+        if has_dma {
             self.resolve_emit_dma(writer);
         }
         if self.result_state == "unfinalizable" {
@@ -1834,18 +1821,11 @@ impl Collector {
         self.finish(clock, writer)
     }
 
-    /// Bounded admission close: close admission, drain, detach, snapshot,
-    /// then resolve and persist fact lines.
-    fn close_lifetimes<C: ClockSource, W: WriterSource>(
-        &mut self,
-        lifetimes: &mut dyn LifetimesKernel,
-        clock: &mut C,
-        writer: &mut W,
-    ) {
-        let close_ns = clock.now();
-        let epoch = self.start_ns.max(1);
+    /// No call that begins after `close_ns` is recorded; one that runs still
+    /// tells its end.
+    fn shut_lifetimes(&mut self, lifetimes: &mut dyn LifetimesKernel, close_ns: u64) {
         let closed = lifetimes.control(&encode_lifetimes_control(
-            epoch,
+            self.start_ns.max(1),
             self.attach_ns,
             close_ns,
             false,
@@ -1855,19 +1835,30 @@ impl Collector {
         // control transition: the boundary holds even when
         // the write itself failed (health carries that).
         self.lifetimes_close_ns = close_ns;
-        let close_ns = clock.now();
-        // Close health grades the persisted coverage: control
-        // covers both control writes, drain covers record and
-        // counter collection, detach covers the detach and
-        // close. Mid-run drain failures stick (the poll path
-        // clears the leg directly), so a close after a failed
-        // drain never claims clean.
-        let mut close = LifetimesCloseHealth::clean();
         if !closed.ok {
-            close.control_ok = false;
+            self.lifetimes_close.control_ok = false;
             self.fail("object-lifetimes: the kernel refused to close its programs");
         }
+    }
+
+    /// Read what is left of the closed source, then resolve and persist fact
+    /// lines. Its hooks stay until the recording is written.
+    fn close_lifetimes<C: ClockSource, W: WriterSource>(
+        &mut self,
+        lifetimes: &mut dyn LifetimesKernel,
+        clock: &mut C,
+        writer: &mut W,
+    ) {
+        // Close health grades the persisted coverage: control
+        // covers both control writes, drain covers record and
+        // counter collection. Mid-run drain failures stick (the
+        // poll path clears the leg directly), so a close after a
+        // failed drain never claims clean.
+        let mut close = LifetimesCloseHealth::clean();
+        close.control_ok = self.lifetimes_close.control_ok;
+        let close_ns = clock.now();
         let deadline = sat_add_u64(close_ns, ADMISSION_STOP_NS).0;
+        let open_until = sat_add_u64(close_ns, OPEN_CALLS_NS).0;
         // Settle proves the cutoff: ACTIVE at zero means no
         // operation is still outstanding. A deadline break
         // or iteration exhaustion without settle leaves the
@@ -1875,7 +1866,7 @@ impl Collector {
         // error-path break is already graded sticky).
         let mut drain_settled = false;
         for _ in 0..10000 {
-            if clock.now() >= deadline {
+            if clock.now() >= open_until {
                 break;
             }
             // Look before waiting: usually nothing runs.
@@ -1896,20 +1887,16 @@ impl Collector {
             close.drain_ok = false;
         }
         let disabled = lifetimes.control(&encode_lifetimes_control(
-            epoch,
+            self.start_ns.max(1),
             self.attach_ns,
-            close_ns,
+            self.lifetimes_close_ns,
             false,
             false,
         ));
         if !disabled.ok {
             close.control_ok = false;
         }
-        let detached = lifetimes.detach();
-        if !detached.ok {
-            close.detach_ok = false;
-        }
-        // Detached/quiet is only a bounded observation cut, never closure proof.
+        // Quiet is only a bounded observation cut, never closure proof.
         // An empty poll proves the queue drained; a
         // deadline break or iteration exhaustion without
         // that proof leaves the cutoff unsettled, so the
@@ -1923,7 +1910,7 @@ impl Collector {
         // inside the same bound; only the validated sample
         // claims completeness.
         let mut queue_drained = false;
-        for _ in 0..super::lifetimes::LIFETIMES_MAX_RETAINED + 10_000 {
+        for _ in 0..DRAIN_MAX_POLLS {
             if clock.now() >= deadline {
                 break;
             }
@@ -1977,7 +1964,7 @@ impl Collector {
         }
         self.lifetimes_counts = final_counters.values.clone();
         self.lifetimes_base = lifetimes.direct_map_base();
-        // Counted from the attach to the detach, and told in the last sample.
+        // Counted from the attach on, and told in the last sample.
         self.refused_maps = lifetimes.refused_maps();
         self.sharers =
             super::sharer::Sharers::read(lifetimes, &self.lifetimes_data.observations, || {
@@ -1988,10 +1975,6 @@ impl Collector {
         close.drain_ok = close.drain_ok && self.lifetimes_close.drain_ok;
         self.lifetimes_close = close;
         self.lifetimes_done = true;
-        if !lifetimes.close().ok {
-            self.lifetimes_close.detach_ok = false;
-            self.fail("object-lifetimes: the kernel refused to remove its hooks");
-        }
         // A failed close leg degrades uncertainty exactly
         // like transport loss: the window and cutoff are
         // unproved, so loss is unknown on every object.
@@ -2296,72 +2279,60 @@ impl Collector {
         }
     }
 
-    /// Bounded admission close: close admission, drain, detach, snapshot.
-    /// Resolution and emission run later (after the
-    /// attempt channel drains and reconciles), never
-    /// here: coverage means a settled attempt stream.
-    /// Mirrors the lifetimes close one channel over.
-    fn close_dma<C: ClockSource, W: WriterSource>(
-        &mut self,
-        dma: &mut dyn DmaKernel,
-        clock: &mut C,
-        _writer: &mut W,
-    ) {
-        let close_ns = clock.now();
-        let epoch = self.start_ns.max(1);
+    /// No call that begins after the end is recorded; one that runs still
+    /// tells its own end.
+    fn shut_dma(&mut self, dma: &mut dyn DmaKernel) {
         let closed = dma.control(&encode_dma_control(
-            epoch,
+            self.start_ns.max(1),
             self.attach_ns,
-            close_ns,
+            self.close_ns,
             false,
             true,
         ));
         // Stamp the dma observation close from the control
         // transition: the boundary holds even when the
         // write itself failed (health carries that).
-        self.dma_close_ns = close_ns;
-        let close_ns = clock.now();
-        // Close health grades the persisted coverage: control
-        // covers both control writes, drain covers record and
-        // counter collection, detach covers the detach and
-        // close.
-        let mut close = DmaCloseHealth::clean();
+        self.dma_close_ns = self.close_ns;
         if !closed.ok {
-            close.control_ok = false;
+            self.dma_close.control_ok = false;
             self.fail("dma-paths: the kernel refused to close its programs");
         }
+    }
+
+    /// Read what is left of the closed source.
+    /// Resolution and emission run later (after the
+    /// attempt channel drains and reconciles), never
+    /// here: coverage means a settled attempt stream.
+    /// Mirrors the lifetimes close one channel over.
+    fn close_dma<C: ClockSource>(&mut self, dma: &mut dyn DmaKernel, clock: &mut C) {
+        // Close health grades the persisted coverage: control
+        // covers both control writes, drain covers record and
+        // counter collection.
+        let mut close = DmaCloseHealth::clean();
+        close.control_ok = self.dma_close.control_ok;
+        let epoch = self.start_ns.max(1);
+        let close_ns = clock.now();
         let deadline = sat_add_u64(close_ns, ADMISSION_STOP_NS).0;
+        let open_until = sat_add_u64(close_ns, OPEN_CALLS_NS).0;
         // Settle proves the cutoff: ACTIVE at zero means no
         // operation is still outstanding. A deadline break
         // or iteration exhaustion without settle leaves the
-        // cutoff unproved, so the drain leg fails. The
-        // settle claim re-checks the deadline after the
-        // counters: a poll batch that consumed the bound
-        // proves nothing, and terminal completeness is
-        // refused on exhaustion.
+        // cutoff unproved, so the drain leg fails.
         let mut drain_settled = false;
         for _ in 0..10000 {
-            if clock.now() >= deadline {
+            if clock.now() >= open_until {
                 break;
             }
-            let result = self.dma_poll_deadline(dma, clock, 10, deadline);
-            if !result.is_empty() {
-                break;
-            }
-            // A poll batch that consumed the bound proves
-            // nothing further: the settle sample below is an
-            // observation read, so expiry suppresses it
-            // instead of reading past the cutoff.
-            if clock.now() >= deadline {
-                break;
-            }
+            // Look before waiting: usually nothing runs.
             let counters = dma.counters();
             if counters.ok
                 && counters.values.len() == DMA_NATIVE_COUNTERS
                 && counters.values[super::dma::DM_CNT_ACTIVE] == 0
-                && clock.now() < deadline
             {
                 drain_settled = true;
+                break;
+            }
+            if !self.dma_poll(dma, clock, 10).is_empty() {
                 break;
             }
         }
@@ -2371,23 +2342,19 @@ impl Collector {
         let disabled = dma.control(&encode_dma_control(
             epoch,
             self.attach_ns,
-            close_ns,
+            self.dma_close_ns,
             false,
             false,
         ));
         if !disabled.ok {
             close.control_ok = false;
         }
-        let detached = dma.detach();
-        if !detached.ok {
-            close.detach_ok = false;
-        }
-        // Detached/quiet is only a bounded observation cut, never closure proof.
+        // Quiet is only a bounded observation cut, never closure proof.
         // An empty poll proves the queue drained; the empty
         // queue must pair with zero outstanding operations
         // and submitted records reconciled with the drain.
         let mut queue_drained = false;
-        for _ in 0..10000 {
+        for _ in 0..DRAIN_MAX_POLLS {
             if clock.now() >= deadline {
                 break;
             }
@@ -2478,10 +2445,6 @@ impl Collector {
         close.drain_ok = close.drain_ok && self.dma_close.drain_ok;
         self.dma_close = close;
         self.dma_done = true;
-        if !dma.close().ok {
-            self.dma_close.detach_ok = false;
-            self.fail("dma-paths: the kernel refused to remove its hooks");
-        }
         // A failed close leg degrades uncertainty exactly
         // like transport loss: the window and cutoff are
         // unproved, so loss is unknown on every object.
@@ -2517,18 +2480,17 @@ impl Collector {
     /// True when the tapped attempt stream settled
     /// over the dma window: the source was selected,
     /// the normal close drained and reconciled the
-    /// attempt channel (detach verified, no
+    /// attempt channel (switched off, no
     /// attempt-arm userspace drop, drain clean with
     /// nothing omitted, end cut present with valid
     /// counters and count identity plus a readable
     /// zero-failure submit count,
     /// final stats stable), no confirm-phase batch
-    /// arrived post-cut, the miss re-read never
-    /// moved past the first read, and every
+    /// arrived post-cut, and every
     /// channel-pure attempt loss leg reads zero. The
     /// dma window nests inside the attempt
     /// observation span (open past startup, close
-    /// before detach, all ops complete at close), so
+    /// after the end, all ops complete at close), so
     /// a settled stream covers every in-window
     /// operation interval without timestamp
     /// comparisons across clock domains.
@@ -2542,8 +2504,7 @@ impl Collector {
     /// flag clears), which passes the content leg,
     /// so the end-cut flag sole-guards; drain and
     /// confirm batches pass the omit hook; a
-    /// confirm failure also voids the aggregate
-    /// (pair-guard with the re-read leg); rejected
+    /// confirm failure also voids the aggregate; rejected
     /// stays unread (shared): only the attempt-arm flag voids.
     fn dma_attempt_stream_settled(&self) -> bool {
         if !self.cfg.has_attempt {
@@ -2552,7 +2513,7 @@ impl Collector {
         if !self.attempt_close_reconciled {
             return false;
         }
-        if !self.attempt_detach_ok {
+        if !self.attempt_closed {
             return false;
         }
         // The DMA calls of the devices that a filter left out are recorded too.
@@ -2560,9 +2521,6 @@ impl Collector {
             return false;
         }
         if self.stop_drain_busy {
-            return false;
-        }
-        if self.stop_drained != 0 {
             return false;
         }
         if self.confirm_batches != 0 {
@@ -2594,9 +2552,6 @@ impl Collector {
             return false;
         }
         if !self.attempt_known || self.attempt_missed != 0 {
-            return false;
-        }
-        if self.attempt_post_snapshot {
             return false;
         }
         if self.size_omitted != 0 || self.duration_omitted != 0 || self.signal_omitted != 0 {
@@ -2950,73 +2905,24 @@ impl Collector {
         }
         self.dma_ops_resolved = None;
     }
-
-    /// Poll one dma record into the capture; "closed" ends the drain.
+    /// Read what is waiting, at most `DMA_DRAIN_PER_TICK` records.
     fn dma_poll<C: ClockSource>(
         &mut self,
         dma: &mut dyn DmaKernel,
         clock: &mut C,
         wait_ms: i64,
     ) -> String {
-        self.dma_poll_deadline(dma, clock, wait_ms, u64::MAX)
-    }
-
-    /// Poll one dma record against the close
-    /// deadline: the call takes the deadline and each
-    /// blocking poll caps to the remaining bound,
-    /// rechecked per poll. "closed" ends the drain.
-    fn dma_poll_deadline<C: ClockSource>(
-        &mut self,
-        dma: &mut dyn DmaKernel,
-        clock: &mut C,
-        wait_ms: i64,
-        deadline: u64,
-    ) -> String {
-        // The finite-deadline drain stops at expiry
-        // with zero further polls: each blocking poll
-        // caps to the remaining bound at its own poll
-        // time, and once the clock reaches the deadline
-        // the call returns with the records drained so
-        // far (the caller grades the cutoff). The
-        // unbounded wrapper above never expires.
-        // Scripted clocks burn a tick per poll here.
         for _ in 0..super::dma::DMA_DRAIN_PER_TICK {
-            let now = clock.now();
-            if now == u64::MAX {
-                self.dma_data.transport_loss = true;
-                return "closed".to_string();
-            }
-            if deadline != u64::MAX && now >= deadline {
-                return String::new();
-            }
-            let wait = if deadline == u64::MAX {
-                wait_ms
-            } else {
-                let remaining_ms =
-                    (deadline.saturating_sub(now) / 1_000_000).min(i64::MAX as u64) as i64;
-                wait_ms.min(remaining_ms.max(0))
-            };
-            let polled = dma.poll(wait);
-            if !polled.ok {
+            let polled = dma.poll(wait_ms);
+            if !polled.ok || clock.now() == u64::MAX {
                 self.dma_data.transport_loss = true;
                 return "closed".to_string();
             }
             if polled.data.is_empty() {
                 return String::new();
             }
-            // Post-poll expiry: a record that arrived at or
-            // past the deadline is discarded, never consumed
-            // — the observation landed outside the settled
-            // cutoff, so retaining it would credit
-            // post-expiry evidence. The caller grades the
-            // cutoff from the empty return.
-            if deadline != u64::MAX && clock.now() >= deadline {
-                return String::new();
-            }
-            match self.dma_data.consume(&polled.data, self.start_ns.max(1)) {
-                super::dma::Consumed::Observation => {}
-                super::dma::Consumed::Capped | super::dma::Consumed::Invalid => {}
-            }
+            // What cannot be read or kept is counted there.
+            let _ = self.dma_data.consume(&polled.data, self.start_ns.max(1));
         }
         String::new()
     }
@@ -3454,7 +3360,7 @@ impl Collector {
         // all channels cover the window from its start.
         self.attach_ns = clock.now();
         if self.cfg.has_attempt {
-            let opened = kernel.open_gate();
+            let opened = kernel.set_gate(true);
             if !opened.ok {
                 return format!("open gate: {}", opened.message);
             }
@@ -3770,10 +3676,11 @@ impl Collector {
         writer: &mut W,
     ) -> String {
         let mut first_ns = None;
-        // After an admitted frame its gate has just checked signals.
+        // After an admitted frame.
         let mut gated = false;
         loop {
-            if !gated {
+            // In a flood signals are looked at once a block.
+            if !gated || self.block_since.is_none() {
                 let sig = self.early_stop.take().unwrap_or_else(|| signal.check());
                 if sig.state == "pending" {
                     self.latch("signal".to_string());
@@ -3811,7 +3718,15 @@ impl Collector {
                 }
             }
             if checkpoint_due {
-                let _ = self.checkpoint(writer, now);
+                let missed = self.checkpoint(writer, now);
+                self.checkpoints_missed = match missed.as_str() {
+                    "" => 0,
+                    _ => self.checkpoints_missed + 1,
+                };
+                if self.checkpoints_missed == 2 {
+                    self.fail(&format!("two checkpoints in a row failed: {missed}"));
+                    return "error-path".to_string();
+                }
             }
             if self.cfg.has_lifetimes && !self.cfg.lifetimes_cell.is_empty() {
                 let lifetimes_tick = self.read_waiting_lifetimes(lifetimes, clock);
@@ -3859,7 +3774,7 @@ impl Collector {
                 ));
                 return "error-path".to_string();
             }
-            let verdict = self.admit(&out.frame, clock, signal, writer, deadline);
+            let verdict = self.admit(&out.frame, writer);
             if !verdict.is_empty() {
                 return verdict;
             }
@@ -3868,22 +3783,15 @@ impl Collector {
     }
 
     /// Dispose one delivered batch; "" continues the loop.
-    fn admit<C: ClockSource, G: SignalSource, W: WriterSource>(
-        &mut self,
-        payload: &[u8],
-        clock: &mut C,
-        signal: &mut G,
-        writer: &mut W,
-        deadline: u64,
-    ) -> String {
+    fn admit<W: WriterSource>(&mut self, payload: &[u8], writer: &mut W) -> String {
         if payload.len() == PAYLOAD_LEN {
-            return self.admit_attempt(payload, clock, signal, writer, deadline);
+            return self.admit_attempt(payload, writer);
         }
         if payload.len() == LC_LEN {
-            return self.admit_lifecycle(payload, clock, signal, writer, deadline);
+            return self.admit_lifecycle(payload, writer);
         }
         if payload.len() == CP_LEN {
-            return self.admit_copy(payload, clock, signal, writer, deadline);
+            return self.admit_copy(payload, writer);
         }
         self.rejected += 1;
         self.fail("a record of an unknown kind came from the kernel");
@@ -3914,39 +3822,10 @@ impl Collector {
         "error-path".to_string()
     }
 
-    /// Pre-normalize latch gate; "" admits, else closed. Signals are looked at
-    /// once a block.
-    fn gate<C: ClockSource, G: SignalSource>(
-        &mut self,
-        clock: &mut C,
-        signal: &mut G,
-        deadline: u64,
-    ) -> String {
-        if self.block_since.is_none() {
-            let sig = signal.check();
-            if sig.state == "pending" {
-                self.latch("signal".to_string());
-                self.omit_for_latch();
-                return "closed".to_string();
-            }
-            if sig.state == "error" {
-                self.latch("signal".to_string());
-                self.result_state = "error".to_string();
-                self.signal_error = sig.message;
-                self.omit_for_latch();
-                return "closed".to_string();
-            }
-        }
-        let now = clock.now();
-        if now >= deadline {
-            self.latch("duration".to_string());
-            self.omit_for_latch();
-            return "closed".to_string();
-        }
-        // Identity budget, aligned with the reader's tracked-id
-        // cap: stop while the costliest next record (a map plus
-        // its mapping) still fits, so the finalized capture is
-        // one the reader accepts. Counter events add no ids.
+    /// Whether the costliest next record (a map plus its mapping) still fits
+    /// what the reader tracks, so that it takes the recording. Counter events
+    /// add no ids.
+    fn has_room(&self) -> bool {
         let room = identity_estimate(
             self.stored.attempts,
             self.stored.maps,
@@ -3955,12 +3834,14 @@ impl Collector {
             self.stored.copies,
             self.stored.syncs,
         );
-        if op_limited(room + 2) {
-            self.latch("size_limit".to_string());
-            self.omit_for_latch();
-            return "closed".to_string();
-        }
-        String::new()
+        !op_limited(room + 2)
+    }
+
+    /// The record at hand no longer fits: it is lost, and the recording ends.
+    fn size_limit(&mut self) -> String {
+        self.latch("size_limit".to_string());
+        self.size_omitted += 1;
+        "closed".to_string()
     }
 
     fn account_line(&mut self, line: &[u8], kind: &str) {
@@ -4026,23 +3907,14 @@ impl Collector {
         }
         if wrote.kind == "refused" {
             self.stored.next_seq -= 1;
-            self.latch("size_limit".to_string());
-            self.omit_for_latch();
-            return "closed".to_string();
+            return self.size_limit();
         }
         self.stored.next_seq -= 1;
         self.write_failed += 1;
         self.lost_write(&wrote)
     }
 
-    fn admit_attempt<C: ClockSource, G: SignalSource, W: WriterSource>(
-        &mut self,
-        payload: &[u8],
-        clock: &mut C,
-        signal: &mut G,
-        writer: &mut W,
-        deadline: u64,
-    ) -> String {
+    fn admit_attempt<W: WriterSource>(&mut self, payload: &[u8], writer: &mut W) -> String {
         let attempt: DecodedAttempt = match decode_payload(payload) {
             Ok(a) => a,
             Err(_) => {
@@ -4051,9 +3923,8 @@ impl Collector {
                 return "error-path".to_string();
             }
         };
-        let gate = self.gate(clock, signal, deadline);
-        if !gate.is_empty() {
-            return gate;
+        if !self.has_room() {
+            return self.size_limit();
         }
         // Malformed names stay malformed under a filter;
         // selection runs on valid names before interning so
@@ -4092,9 +3963,7 @@ impl Collector {
         };
         self.live.note_attempt(attempt.ktime);
         if normalized.requested_bytes > u64::MAX - self.stored.bytes {
-            self.latch("size_limit".to_string());
-            self.omit_for_latch();
-            return "closed".to_string();
+            return self.size_limit();
         }
         let line = match self.encode_attempt(&normalized) {
             Ok(line) => line,
@@ -4163,14 +4032,7 @@ impl Collector {
         }
     }
 
-    fn admit_lifecycle<C: ClockSource, G: SignalSource, W: WriterSource>(
-        &mut self,
-        payload: &[u8],
-        clock: &mut C,
-        signal: &mut G,
-        writer: &mut W,
-        deadline: u64,
-    ) -> String {
+    fn admit_lifecycle<W: WriterSource>(&mut self, payload: &[u8], writer: &mut W) -> String {
         let decoded: DecodedLifecycle = match decode_lifecycle(payload) {
             Ok(d) => d,
             Err(_) => {
@@ -4179,9 +4041,8 @@ impl Collector {
                 return "error-path".to_string();
             }
         };
-        let gate = self.gate(clock, signal, deadline);
-        if !gate.is_empty() {
-            return gate;
+        if !self.has_room() {
+            return self.size_limit();
         }
         let mut ev = normalize_lifecycle_event(&decoded);
         if ev.kind == "map_result" {
@@ -4191,9 +4052,7 @@ impl Collector {
                 .note_unmap(decoded.ktime, decoded.dir, decoded.skip_sync);
         }
         if decoded.size > u64::MAX - self.stored.bytes {
-            self.latch("size_limit".to_string());
-            self.omit_for_latch();
-            return "closed".to_string();
+            return self.size_limit();
         }
         self.fill_source_hook(&mut ev);
         ev = match self.registry.normalize(ev, "capture") {
@@ -4261,14 +4120,7 @@ impl Collector {
         }
     }
 
-    fn admit_copy<C: ClockSource, G: SignalSource, W: WriterSource>(
-        &mut self,
-        payload: &[u8],
-        clock: &mut C,
-        signal: &mut G,
-        writer: &mut W,
-        deadline: u64,
-    ) -> String {
+    fn admit_copy<W: WriterSource>(&mut self, payload: &[u8], writer: &mut W) -> String {
         let decoded: DecodedCopy = match decode_copy(payload) {
             Ok(d) => d,
             Err(_) => {
@@ -4277,9 +4129,8 @@ impl Collector {
                 return "error-path".to_string();
             }
         };
-        let gate = self.gate(clock, signal, deadline);
-        if !gate.is_empty() {
-            return gate;
+        if !self.has_room() {
+            return self.size_limit();
         }
         let mut ev: Event = match normalize_copy_event(&decoded) {
             Ok(ev) => ev,
@@ -4347,9 +4198,7 @@ impl Collector {
             ktime,
         } = held;
         if byte_count > u64::MAX - self.stored.bytes {
-            self.latch("size_limit".to_string());
-            self.omit_for_latch();
-            return "closed".to_string();
+            return self.size_limit();
         }
         ev.seq = self.stored.next_seq;
         self.stored.next_seq += 1;
@@ -4522,64 +4371,71 @@ impl HeldCopies {
 }
 
 impl Collector {
-    fn mark_detach_begin<C: ClockSource>(&mut self, clock: &mut C) {
-        // The stop edge stamps once here, before the first detach call.
-        // Attempt detaches first, so the same read bounds the
-        // attempt hook's live interval from above.
-        self.detach_begin_ns = clock.now();
-        self.attempt_detach_begin_ns = self.detach_begin_ns;
+    /// The one end of the recording. From here on no program records or counts;
+    /// the hooks stay until the recording is written, for the kernel can need
+    /// a minute to remove them.
+    fn end_window<K: KernelSource, C: ClockSource>(&mut self, kernel: &mut K, clock: &mut C) {
+        let mut closed = true;
+        if self.cfg.has_attempt {
+            if self.cfg.has_copy {
+                // First, so no late exit makes up for a missed entry.
+                let disarmed = kernel.set_copy_armed(false);
+                if !disarmed.ok {
+                    self.note_unknown(format!("copy disarm failed: {}", disarmed.message));
+                }
+            }
+            if !kernel.set_gate(false).ok {
+                closed = kernel.detach().ok;
+                if !closed {
+                    self.note_unknown("the kernel refused to end the recording".to_string());
+                }
+            }
+        }
+        self.close_ns = clock.now();
+        self.stop_close(closed);
+        self.attempt_closed = self.cfg.has_attempt && closed;
+        if self.cfg.has_attempt {
+            // The kernel counts skipped runs behind a closed gate too.
+            self.read_misses(kernel);
+        }
     }
 
-    /// DETACHING -> SETTLE -> DRAINING -> STATS -> CONFIRM.
-    pub fn normal_close<K: KernelSource, C: ClockSource, G: SignalSource, W: WriterSource>(
+    /// Let the programs end that ran at the end of the recording, and take the
+    /// last pool sample.
+    fn settle<K: KernelSource, C: ClockSource>(&mut self, kernel: &mut K, clock: &mut C) {
+        self.programs_ended = kernel.wait_programs();
+        if !self.programs_ended && self.cfg.has_attempt {
+            clock.sleep_ms(SETTLE_MS);
+        }
+        if self.cfg.has_pool_sample {
+            let (sample, _) = self.sample_pool_now(clock);
+            self.pool_final = sample;
+            self.pool_final_ts = self.close_ns;
+            self.pool_has_final = true;
+        }
+    }
+
+    /// The last moment of the recording. A program that ran at the end can
+    /// have stamped its record a little later.
+    fn last_moment(&self) -> u64 {
+        self.close_ns.max(self.stored.last_ts)
+    }
+
+    /// STATS -> CONFIRM, then the closing readings.
+    pub fn normal_close<K: KernelSource, C: ClockSource, G: SignalSource>(
         &mut self,
         kernel: &mut K,
         clock: &mut C,
         signal: &mut G,
-        _writer: &mut W,
     ) {
-        self.mark_detach_begin(clock);
-        if self.cfg.has_copy {
-            // Disarm before detach, so no late exit recovers after the end cut.
-            let disarmed = kernel.set_copy_armed(false);
-            if !disarmed.ok {
-                self.note_unknown(format!("copy disarm failed: {}", disarmed.message));
-            }
-        }
-        // Exposure-only runs attached nothing: detach, drain,
-        // snapshots, and stats are skipped, and the drain is
-        // vacuously clean. Pool sampling and stop finalizing
-        // below still run.
-        let drain_busy = if self.cfg.has_attempt {
-            let detached = kernel.detach();
-            self.detach_ns = clock.now();
-            self.stop_close(detached.ok);
-            self.attempt_detach_ok = detached.ok;
-            if !detached.ok {
-                self.note_unknown("detach failed; shutdown evidence unresolved".to_string());
-            }
-            self.read_misses(kernel);
-            clock.sleep_ms(SETTLE_MS);
-            self.drain(kernel, clock);
-            if !self.stable_pair_at(kernel, clock, 0) {
-                self.note_unknown("snapshot unresolved".to_string());
-                self.has_end_cut = false;
-            } else {
-                if self.cfg.has_lifecycle && !self.stable_pair_at(kernel, clock, 1) {
-                    self.note_unknown("lc snapshot unresolved".to_string());
-                    self.has_end_cut_lc = false;
-                }
-                if self.cfg.has_copy && !self.stable_pair_at(kernel, clock, 2) {
-                    self.note_unknown("cp snapshot unresolved".to_string());
-                    self.has_end_cut_cp = false;
-                }
-                let mut guard = 0;
-                let mut last_ts = self.end_pair_ts;
-                while last_ts <= self.stored.last_ts && guard < ADVANCE_MAX {
-                    last_ts = clock.now();
-                    guard += 1;
-                }
-            }
+        let mut at_end = EndClock {
+            end: self.closing_time(),
+            clock,
+        };
+        // A recording without hooks has no buffers and no counters to read.
+        let mut drain_busy = false;
+        if self.cfg.has_attempt {
+            self.read_end_counters(kernel, &mut at_end);
             let drain_stats = kernel.stats();
             if drain_stats.ok {
                 self.stats_drain = drain_stats;
@@ -4588,19 +4444,9 @@ impl Collector {
             }
             self.confirm(kernel);
             self.attempt_close_reconciled = true;
-            self.stop_drain_busy || !self.stats_drain.ok
-        } else {
-            self.detach_ns = clock.now();
-            self.stop_close(true);
-            false
-        };
+            drain_busy = self.stop_drain_busy || !self.stats_drain.ok;
+        }
         self.stop_record_drain(self.stop_drained, drain_busy);
-        // Quiescence equivalence: the one live call site for
-        // observe_quiescence. On success the proof held; a
-        // protocol error from the call follows the misuse
-        // path, never a silent complete. error_close carries
-        // no call site: it never drains, so it can never
-        // qualify.
         if self.quiescence_equivalent(kernel, drain_busy)
             && self.stop_ctl.observe_quiescence().is_err()
         {
@@ -4612,79 +4458,113 @@ impl Collector {
         // boundary claim invalidates any earlier sample.
         let valid = self.stop_counters_valid();
         self.stop_ctl.sample_counters(valid);
-        let t1 = clock.now();
+        let t1 = at_end.clock.now();
         self.stop_finalize(t1);
-        if self.cfg.has_pool_sample {
-            // Final pool sample, held for the closing path with
-            // its true timestamp (always before t_close, so the
-            // window end covers it).
-            let fin = self.sample_pool_now(clock);
-            self.pool_final = fin.0;
-            self.pool_final_ts = fin.1;
-            self.pool_has_final = true;
+        self.closing_scans(&mut at_end, signal);
+    }
+
+    /// The end counters of every channel; without the first, none.
+    fn read_end_counters<K: KernelSource, C: ClockSource>(
+        &mut self,
+        kernel: &mut K,
+        clock: &mut C,
+    ) {
+        if !self.stable_pair_at(kernel, clock, 0) {
+            self.note_unknown("snapshot unresolved".to_string());
+            self.has_end_cut = false;
+            return;
         }
-        // Final mapping scan, held with its read span for
-        // fact emission and assembly (same before-t_close
-        // guarantee as the pool sample).
+        if self.cfg.has_lifecycle && !self.stable_pair_at(kernel, clock, 1) {
+            self.note_unknown("lc snapshot unresolved".to_string());
+            self.has_end_cut_lc = false;
+        }
+        if self.cfg.has_copy && !self.stable_pair_at(kernel, clock, 2) {
+            self.note_unknown("cp snapshot unresolved".to_string());
+            self.has_end_cut_cp = false;
+        }
+    }
+
+    /// The scans of the state at the end, held for the closing records.
+    fn closing_scans<C: ClockSource, G: SignalSource>(&mut self, clock: &mut C, signal: &mut G) {
         self.run_mapping_scan(clock);
-        // Close context sample, closing the resample
-        // span under the same guarantee.
         self.run_context_close(clock);
-        // Close direct-map re-measurement, closing the
-        // baseline-to-close reconcile window.
         self.run_direct_map_close(clock, signal);
     }
 
-    /// Bounded consume-and-count; every record omitted.
-    ///
-    /// Consumed batches feed the stop drain count; any
-    /// unsettled exit (budget, error, unreadable stats)
-    /// marks the drain busy. Confirm-phase batches stay
-    /// out: they arrive after the end cut and note their
-    /// own deviation.
-    fn drain<K: KernelSource, C: ClockSource>(&mut self, kernel: &mut K, clock: &mut C) {
+    /// Closing readings tell the state at the end, a little later. A closing
+    /// sweep of the direct map takes long and is a part of the recording.
+    fn closing_time(&self) -> u64 {
+        if self.sweeps_direct_map() || self.close_ns == 0 {
+            return u64::MAX;
+        }
+        self.last_moment()
+    }
+
+    /// Store what the buffers hold: it is from before the end. What is not
+    /// read [`REST_NS`] after that is counted as lost.
+    fn store_rest<K: KernelSource, C: ClockSource, W: WriterSource>(
+        &mut self,
+        kernel: &mut K,
+        clock: &mut C,
+        writer: &mut W,
+    ) -> String {
+        if !self.cfg.has_attempt {
+            return String::new();
+        }
         let start = clock.now();
-        let budget_s = checked_add(start, DRAIN_MAX_S as u64 * 1000000000);
-        let mut prev_received = u64::MAX;
-        let mut prev_malformed = u64::MAX;
-        let mut have_prev = false;
+        let store_until = checked_add(start, REST_NS);
+        let give_up = checked_add(start, DRAIN_MAX_S as u64 * 1000000000);
+        let mut full = self.stop_reason == "size_limit";
+        let mut before = None;
         for _ in 0..DRAIN_MAX_POLLS {
             let now = clock.now();
-            if now >= budget_s {
-                self.note_unknown("drain budget exhausted".to_string());
-                self.stop_drain_busy = true;
-                return;
+            if now >= give_up {
+                break;
             }
             let out = self.poll_one(kernel, 0);
             if out.kind == "batch" {
                 self.stop_drained += 1;
-                self.omit_for_latch();
+                if full {
+                    self.size_omitted += 1;
+                    continue;
+                }
+                if now >= store_until {
+                    self.omit_for_latch();
+                    self.too_late += 1;
+                    continue;
+                }
+                let mut verdict = self.admit(&out.frame, writer);
+                if verdict.is_empty() && writer.unwritten() >= BLOCK_BYTES {
+                    verdict = self.write_block(writer);
+                }
+                match verdict.as_str() {
+                    "" => {}
+                    "closed" => full = true,
+                    _ => return verdict,
+                }
                 continue;
             }
-            if out.kind != "timeout" {
-                self.note_unknown("error shutdown".to_string());
-                self.result_state = "error".to_string();
-                self.stop_drain_busy = true;
-                return;
-            }
             let stats = kernel.stats();
-            if !stats.ok {
+            if out.kind != "timeout" || !stats.ok {
                 self.note_unknown("error shutdown".to_string());
+                if out.kind != "timeout" {
+                    self.result_state = "error".to_string();
+                }
                 self.stop_drain_busy = true;
-                return;
+                return String::new();
             }
-            if have_prev && stats.received == prev_received && stats.malformed == prev_malformed {
-                return;
+            let counted = Some((stats.received, stats.malformed));
+            if before == counted {
+                return String::new();
             }
-            prev_received = stats.received;
-            prev_malformed = stats.malformed;
-            have_prev = true;
+            before = counted;
         }
         self.note_unknown("drain budget exhausted".to_string());
         self.stop_drain_busy = true;
+        String::new()
     }
 
-    /// Read skipped program runs once the probes are detached.
+    /// Read skipped program runs once the gates are closed.
     ///
     /// Unmap misses never join the published sums. An assigned
     /// outer synth arrives wire-identical to a hooked cleanup
@@ -4811,125 +4691,6 @@ impl Collector {
         self.has_recursion = true;
     }
 
-    /// Void exact attempt loss; the cause names move or gap.
-    fn void_attempt_aggregate(&mut self, cause: String) {
-        self.attempt_post_snapshot = true;
-        self.attempt_void_cause = cause;
-    }
-
-    /// Re-read miss counters; any move past the first read is unknown.
-    fn verify_misses_stable<K: KernelSource>(&mut self, kernel: &mut K) {
-        if !self.attempt_known {
-            return;
-        }
-        let m = kernel.recursion_misses();
-        if !m.ok {
-            self.void_attempt_aggregate("recursion misses unreadable after settle".to_string());
-            self.note_unknown(format!(
-                "recursion misses unreadable after settle: {}",
-                m.message
-            ));
-            self.misses_unstable_lc = true;
-            self.misses_unstable_cp = true;
-            return;
-        }
-        if !m.detail_error.is_empty() {
-            if m.attempt != self.attempt_missed {
-                self.void_attempt_aggregate("post-snapshot activity".to_string());
-            }
-            self.note_unknown(format!(
-                "recursion misses unreadable after settle: {}",
-                m.detail_error
-            ));
-            // ch1 is lifecycle detail, ch2 copy detail; anything
-            // else voids both channels.
-            if m.detail_error.starts_with("ch2 ") {
-                self.misses_unstable_cp = true;
-            } else if m.detail_error.starts_with("ch1 ") {
-                self.misses_unstable_lc = true;
-            } else {
-                self.misses_unstable_lc = true;
-                self.misses_unstable_cp = true;
-            }
-            return;
-        }
-        let attempt_moved = m.attempt != self.attempt_missed;
-        if attempt_moved {
-            self.void_attempt_aggregate("post-snapshot activity".to_string());
-        }
-        if self.rec_has_detail != m.has_copy_detail {
-            self.note_unknown("post-snapshot activity".to_string());
-            self.misses_unstable_lc = true;
-            self.misses_unstable_cp = true;
-            return;
-        }
-        if self.rec_has_lc_detail != m.has_lc_detail {
-            self.note_unknown("post-snapshot activity".to_string());
-            self.misses_unstable_lc = true;
-            self.misses_unstable_cp = true;
-            return;
-        }
-        if self.rec_has_detail {
-            let cp_moved = m.bounce != self.rec_bounce
-                || m.exit_misses != self.rec_exit
-                || m.sync_device != self.rec_sync_device
-                || m.sync_cpu != self.rec_sync_cpu
-                || m.deferred != self.rec_deferred
-                || m.recovered != self.rec_recovered;
-            let lc_moved = m.lc_map != self.rec_lc_map
-                || m.lc_outer_enter != self.rec_lc_outer_enter
-                || m.lc_outer != self.rec_lc_outer
-                || m.lc_unmap != self.rec_lc_unmap
-                || m.lc_release != self.rec_lc_release;
-            if attempt_moved || cp_moved || lc_moved {
-                self.note_unknown("post-snapshot activity".to_string());
-            }
-            // An attempt-only move voids the attempt
-            // aggregate (above) but leaves channel loss
-            // provable; moved channel counters void only
-            // their own channel's liveness terms.
-            if cp_moved {
-                self.misses_unstable_cp = true;
-            }
-            if lc_moved {
-                self.misses_unstable_lc = true;
-            }
-            return;
-        }
-        if self.rec_has_lc_detail {
-            // Field-by-field only: m.count is the raw
-            // kernel sum while recursion_missed already
-            // nets the whole unmap term, so comparing them
-            // would false-fire whenever unmap misses are
-            // nonzero.
-            let lc_moved = m.lc_map != self.rec_lc_map
-                || m.lc_outer_enter != self.rec_lc_outer_enter
-                || m.lc_outer != self.rec_lc_outer
-                || m.lc_unmap != self.rec_lc_unmap
-                || m.lc_release != self.rec_lc_release;
-            if attempt_moved || lc_moved {
-                self.note_unknown("post-snapshot activity".to_string());
-            }
-            if lc_moved {
-                self.misses_unstable_lc = true;
-            }
-            return;
-        }
-        if attempt_moved || m.count != self.recursion_missed {
-            self.note_unknown("post-snapshot activity".to_string());
-        }
-        if m.count.saturating_sub(m.attempt)
-            != self.recursion_missed.saturating_sub(self.attempt_missed)
-        {
-            // No per-channel detail: the channel slice of the
-            // aggregate moved, voiding both channels' liveness
-            // terms. Attempt-only moves leave channel loss
-            // provable, as in the detail branches above.
-            self.misses_unstable_lc = true;
-            self.misses_unstable_cp = true;
-        }
-    }
-
     /// Bounded confirmation drain after the end snapshot.
     fn confirm<K: KernelSource>(&mut self, kernel: &mut K) {
         for _ in 0..CONFIRM_POLLS {
@@ -4941,24 +4702,12 @@ impl Collector {
             } else if out.kind != "timeout" {
                 self.note_unknown("error shutdown".to_string());
                 self.result_state = "error".to_string();
-                self.void_attempt_aggregate("re-read skipped".to_string());
-                // Settlement unproven: the first miss reads
-                // still feed liveness/provenance, so void
-                // both channels' terms explicitly.
-                self.misses_unstable_lc = true;
-                self.misses_unstable_cp = true;
                 return;
             }
         }
         let final_stats = kernel.stats();
         if !final_stats.ok {
             self.note_unknown("error shutdown".to_string());
-            self.void_attempt_aggregate("re-read skipped".to_string());
-            // Settlement unproven: the first miss reads
-            // still feed liveness/provenance, so void
-            // both channels' terms explicitly.
-            self.misses_unstable_lc = true;
-            self.misses_unstable_cp = true;
             return;
         }
         self.stats_final = final_stats;
@@ -4972,7 +4721,6 @@ impl Collector {
         {
             self.note_unknown("post-snapshot activity".to_string());
         }
-        self.verify_misses_stable(kernel);
     }
 
     /// Read per-channel final transport stats; failures close.
@@ -5001,7 +4749,7 @@ impl Collector {
         }
     }
 
-    /// ERROR_DETACH -> ERROR_STATS -> FINALIZING; no drain.
+    /// ERROR_STATS -> FINALIZING; no drain.
     pub fn error_close<K: KernelSource, C: ClockSource, G: SignalSource, W: WriterSource>(
         &mut self,
         kernel: &mut K,
@@ -5009,25 +4757,13 @@ impl Collector {
         signal: &mut G,
         writer: &mut W,
     ) -> RunResult {
-        self.mark_detach_begin(clock);
-        if self.cfg.has_copy {
-            // Disarm before detach, so no late exit recovers after the end cut.
-            let disarmed = kernel.set_copy_armed(false);
-            if !disarmed.ok {
-                self.note_unknown(format!("copy disarm failed: {}", disarmed.message));
-            }
-        }
-        // Exposure-only runs attached nothing: detach,
-        // misses, stats, and snapshots are skipped.
+        let mut at_end = EndClock {
+            end: self.closing_time(),
+            clock,
+        };
+        // Exposure-only runs attached nothing: stats and
+        // snapshots are skipped.
         if self.cfg.has_attempt {
-            let detached = kernel.detach();
-            self.detach_ns = clock.now();
-            self.stop_close(detached.ok);
-            self.attempt_detach_ok = detached.ok;
-            if !detached.ok {
-                self.note_unknown("detach failed; shutdown evidence unresolved".to_string());
-            }
-            self.read_misses(kernel);
             let final_stats = kernel.stats();
             if final_stats.ok {
                 self.stats_final = final_stats;
@@ -5036,40 +4772,12 @@ impl Collector {
             if self.extra_channels() {
                 self.read_channel_finals(kernel);
             }
-            if !self.stable_pair_at(kernel, clock, 0) {
-                self.note_unknown("snapshot unresolved".to_string());
-                self.has_end_cut = false;
-            } else {
-                if self.cfg.has_lifecycle && !self.stable_pair_at(kernel, clock, 1) {
-                    self.note_unknown("lc snapshot unresolved".to_string());
-                    self.has_end_cut_lc = false;
-                }
-                if self.cfg.has_copy && !self.stable_pair_at(kernel, clock, 2) {
-                    self.note_unknown("cp snapshot unresolved".to_string());
-                    self.has_end_cut_cp = false;
-                }
-            }
-            self.verify_misses_stable(kernel);
-        } else {
-            // No rings were attached: close admission
-            // cleanly so the stop protocol still finalizes.
-            self.detach_ns = clock.now();
-            self.stop_close(true);
+            self.read_end_counters(kernel, &mut at_end);
         }
-        if self.cfg.has_pool_sample {
-            let fin = self.sample_pool_now(clock);
-            self.pool_final = fin.0;
-            self.pool_final_ts = fin.1;
-            self.pool_has_final = true;
-        }
-        // Same final scan as the success path: facts and
+        // Same closing scans as the success path: facts and
         // coverage describe the closing span even when the
         // session outcome is already erroring.
-        self.run_mapping_scan(clock);
-        // Same close resample as the success path.
-        self.run_context_close(clock);
-        // Same close re-measurement as the success path.
-        self.run_direct_map_close(clock, signal);
+        self.closing_scans(&mut at_end, signal);
         self.read_guest_facts();
         let valid = self.stop_counters_valid();
         self.stop_ctl.sample_counters(valid);
@@ -5332,10 +5040,10 @@ impl Collector {
         if self.attempt_attach_done_ns == 0 {
             return false;
         }
-        if self.attempt_detach_begin_ns == 0 {
+        if self.close_ns == 0 {
             return false;
         }
-        self.attempt_attach_done_ns < self.attempt_detach_begin_ns
+        self.attempt_attach_done_ns < self.close_ns
     }
 
     /// Counter scope, claimed over the attached interval.
@@ -5355,8 +5063,14 @@ impl Collector {
         format!(
             "{base} attached [{},{})",
             format_u64(self.attempt_attach_done_ns),
-            format_u64(self.attempt_detach_begin_ns),
+            format_u64(self.close_ns),
         )
+    }
+
+    /// A long recording gets samples to its end, and only a few more of them.
+    fn pool_interval_ns(&self) -> u64 {
+        let doubled = self.stored.pool_periodic / POOL_SAMPLES_PER_INTERVAL;
+        POOL_SAMPLE_INTERVAL_NS << doubled.clamp(0, 16)
     }
 }
 
@@ -5382,11 +5096,7 @@ impl Collector {
         if now < self.pool_next_ts {
             return String::new();
         }
-        self.pool_next_ts = checked_add(now, POOL_SAMPLE_INTERVAL_NS);
-        if self.stored.pool_periodic >= POOL_PERIODIC_MAX {
-            self.pool_periodic_capped = true;
-            return self.maybe_sample_pool_postcap(clock, writer);
-        }
+        self.pool_next_ts = checked_add(now, self.pool_interval_ns());
         let fired = self.sample_pool_now(clock);
         let line = match self.pool_sample_event(&fired.0, fired.1) {
             Ok(line) => line,
@@ -5415,47 +5125,6 @@ impl Collector {
         if self.pool_reason.is_empty() && !self.pool_untracked {
             self.pool_reason.clone_from(&sample.reason);
         }
-    }
-
-    /// Persist one pressurized sample past the routine cap.
-    ///
-    /// Past 4096 routine samples the cadence keeps reading
-    /// but persists only pressurized samples (the same 90%
-    /// predicate the analysis streak uses), up to 64, so a
-    /// pressure finding can still form on long captures
-    /// while the capture stays bounded. Quiet ticks persist
-    /// nothing; the session note names the thinning.
-    fn maybe_sample_pool_postcap<C: ClockSource, W: WriterSource>(
-        &mut self,
-        clock: &mut C,
-        writer: &mut W,
-    ) -> String {
-        let fired = self.sample_pool_now(clock);
-        if !pool_sample_pressured(&fired.0) {
-            return String::new();
-        }
-        if self.stored.pool_postcap >= POOL_POSTCAP_MAX {
-            self.pool_postcap_capped = true;
-            return String::new();
-        }
-        let line = match self.pool_sample_event(&fired.0, fired.1) {
-            Ok(line) => line,
-            Err(_) => {
-                self.stored.next_seq -= 1;
-                self.fail("a sample of the bounce pool could not be written as JSON");
-                return "error-path".to_string();
-            }
-        };
-        let verdict = self.persist_pool_mid(writer, line, fired.1);
-        if !verdict.is_empty() {
-            return verdict;
-        }
-        if fired.0.has_used_bytes || fired.0.has_capacity_bytes {
-            self.stored.pool_ok = true;
-        }
-        self.note_pool_reason(&fired.0);
-        self.stored.pool_postcap += 1;
-        String::new()
     }
 
     /// Append one periodic pool sample; "" persisted, else verdict.
@@ -6388,7 +6057,7 @@ impl Collector {
         clock: &mut C,
         writer: &mut W,
     ) -> RunResult {
-        self.t_close = clock.now();
+        self.t_close = clock.now().min(self.closing_time());
         let probe = [
             self.t_close,
             self.max_snap_ts,
@@ -6471,11 +6140,17 @@ impl Collector {
                 };
             }
             let code = self.final_exit_code(&assembled);
+            let late = match self.too_late {
+                0 => String::new(),
+                late => format!(
+                    "records from before the end that are not stored: {late}; the disk or the machine was too slow"
+                ),
+            };
             return RunResult {
                 exit_code: code,
                 end_reason: reason,
                 outcome: "finalized".to_string(),
-                diagnostic: self.diagnostic(""),
+                diagnostic: self.diagnostic(&late),
                 ..RunResult::default()
             };
         }
@@ -6578,15 +6253,6 @@ impl Collector {
     /// tallies exclude skip-sync synths, so a recovered skip
     /// still leaves a real tally gap the tolerance must cover.
     fn liveness_misses(&self, is_copy: bool) -> ((u64, u64), bool) {
-        // Settle-unstable counters void their channel's
-        // terms: first reads that moved (or never settled)
-        // must never judge liveness as verified or silent.
-        if is_copy && self.misses_unstable_cp {
-            return ((0, 0), false);
-        }
-        if !is_copy && self.misses_unstable_lc {
-            return ((0, 0), false);
-        }
         let top = u64::MAX;
         if self.rec_has_detail {
             if is_copy {
@@ -6758,7 +6424,7 @@ impl Collector {
         };
         evaluate_liveness(
             &self.live,
-            self.detach_begin_ns,
+            self.close_ns,
             true,
             self.cfg.has_lifecycle,
             self.cfg.has_copy,
@@ -7063,27 +6729,16 @@ impl Collector {
                 ..Default::default()
             };
             let mut cadence = format!(
-                "default-pool debugfs samples at capture start and close plus {} periodic samples ({}s cadence)",
+                "default-pool debugfs samples at capture start and close plus {} periodic samples (every {} s",
                 format_u64(self.stored.pool_periodic as u64),
                 format_u64(POOL_SAMPLE_INTERVAL_NS / 1000000000),
             );
-            if self.pool_periodic_capped {
-                cadence += &format!(
-                    "; routine sampling stopped at {} (count cap)",
-                    format_u64(POOL_PERIODIC_MAX as u64),
-                );
-                if self.stored.pool_postcap > 0 {
-                    cadence += &format!(
-                        "; {} pressurized samples persisted past the cap",
-                        format_u64(self.stored.pool_postcap as u64),
-                    );
-                } else {
-                    cadence += "; quiet ticks past the cap persist nothing";
-                }
-                if self.pool_postcap_capped {
-                    cadence += "; post-cap budget exhausted";
-                }
+            let last = self.pool_interval_ns();
+            if last > POOL_SAMPLE_INTERVAL_NS {
+                let last = format_u64(last / 1000000000);
+                cadence += &format!(" at first, every {last} s at the end");
             }
+            cadence += ")";
             if !self.pool_reason.is_empty() {
                 cadence += &format!("; first read failure: {}", self.pool_reason);
             }
@@ -7263,7 +6918,7 @@ impl Collector {
             out.q_aggregate.status = "partial".to_string();
             out.q_aggregate.has_loss_count = false;
             out.q_aggregate.reason = aggregate_reason(true, "");
-            if self.attempt_attach_done_ns == 0 || self.attempt_detach_begin_ns == 0 {
+            if self.attempt_attach_done_ns == 0 || self.close_ns == 0 {
                 out.q_aggregate.reason += "; attempt attached interval unknown (stamp missing)";
             } else {
                 out.q_aggregate.reason +=
@@ -7276,15 +6931,6 @@ impl Collector {
             out.q_aggregate.reason = aggregate_reason(true, "");
             out.q_aggregate.reason +=
                 "; attempt program skips unknown (recursion misses unreadable)";
-        } else if self.snapshots_present && self.attempt_post_snapshot {
-            // A moved or unchecked attempt count voids exact loss.
-            out.q_aggregate.status = "partial".to_string();
-            out.q_aggregate.has_loss_count = false;
-            out.q_aggregate.reason = aggregate_reason(true, "");
-            out.q_aggregate.reason += &format!(
-                "; attempt program skips unknown ({})",
-                self.attempt_void_cause
-            );
         } else if self.snapshots_present && self.attempt_missed > 0 {
             out.q_aggregate.status = "partial".to_string();
             out.q_aggregate.has_loss_count = true;
@@ -7381,14 +7027,14 @@ impl Collector {
                 interpretation: truncate_text(&item.interpretation, 512),
             });
         }
-        // Attach/detach stamps need an attached channel:
+        // These stamps need an attached channel:
         // hookless runs start and stop a window but
         // attach nothing, so they publish no attach
         // provenance. (The window block still carries
         // the true start/end bounds under honest names.)
         if self.cfg.has_attempt {
             Self::provenance(&mut out, "attach_ns", &format_u64(self.attach_ns));
-            Self::provenance(&mut out, "detach_ns", &format_u64(self.detach_ns));
+            Self::provenance(&mut out, "close_ns", &format_u64(self.close_ns));
         }
         if self.unknown_cause.is_empty() {
             Self::provenance(&mut out, "drain_closure", "proven");
@@ -7432,7 +7078,7 @@ impl Collector {
         // first reads that moved (or never settled) would
         // persist a stale exact number; absence means
         // unknown, never zero.
-        if self.rec_has_detail && !self.misses_unstable_cp {
+        if self.rec_has_detail {
             Self::provenance(
                 &mut out,
                 "copy-actual.mv_bounce_misses",
@@ -7457,7 +7103,7 @@ impl Collector {
         // Lifecycle detail persists independently of the copy
         // channel (lifecycle-only runs carry it too); the block
         // keeps its historical position after the copy misses.
-        if self.rec_has_lc_detail && !self.misses_unstable_lc {
+        if self.rec_has_lc_detail {
             Self::provenance(
                 &mut out,
                 "mapping-lifecycle.mv_map_result_misses",
@@ -7484,7 +7130,7 @@ impl Collector {
                 &format_u64(self.rec_lc_release),
             );
         }
-        if self.rec_has_detail && !self.misses_unstable_cp {
+        if self.rec_has_detail {
             Self::provenance(
                 &mut out,
                 "copy-actual.deferred",
@@ -8171,6 +7817,8 @@ pub(crate) mod script {
         pub(crate) on_gate: Option<Box<dyn FnMut()>>,
         /// gate outcome.
         pub(crate) gate_out: OpOut,
+        /// The answer when the gates are closed.
+        pub(crate) shut_out: OpOut,
         /// arm outcome.
         pub(crate) arm_out: OpOut,
         /// disarm outcome.
@@ -8186,10 +7834,6 @@ pub(crate) mod script {
         /// A source that delivers with time: reads of the shared clock, and at
         /// which one the ring was last read. Four reads bring one record.
         pub(crate) arrivals: Option<(std::rc::Rc<std::cell::Cell<u64>>, u64)>,
-        /// Later misses reads when armed.
-        pub(crate) misses_out2: MissOut,
-        /// True to serve misses_out2 past the first read.
-        pub(crate) use_misses2: bool,
         /// misses read count.
         pub(crate) misses_reads: i64,
         /// Present channel count.
@@ -8263,6 +7907,7 @@ pub(crate) mod script {
                 on_attach: None,
                 on_gate: None,
                 gate_out: ok.clone(),
+                shut_out: ok.clone(),
                 arm_out: ok.clone(),
                 disarm_out: ok.clone(),
                 calls: Vec::new(),
@@ -8273,11 +7918,6 @@ pub(crate) mod script {
                     ok: true,
                     ..Default::default()
                 },
-                misses_out2: MissOut {
-                    ok: true,
-                    ..Default::default()
-                },
-                use_misses2: false,
                 misses_reads: 0,
                 channels: 1,
                 polls: Vec::new(),
@@ -8435,7 +8075,20 @@ pub(crate) mod script {
             self.attach_out.clone()
         }
 
-        fn open_gate(&mut self) -> OpOut {
+        fn set_gate(&mut self, open: bool) -> OpOut {
+            if !open {
+                self.calls.push("shut".to_string());
+                if let Some((reads, seen)) = self.arrivals.take() {
+                    let waiting = (reads.get() - seen) / 4;
+                    let at = self.poll_idx;
+                    let new = stop_batches(0, waiting as u64);
+                    let new = new.into_iter();
+                    let new = new.map(|(out, repeat)| ScriptPollItem { out, repeat });
+                    self.polls.splice(at..at, new);
+                    self.poll_left = 0;
+                }
+                return self.shut_out.clone();
+            }
             self.calls.push("gate".to_string());
             if let Some(hook) = &mut self.on_gate {
                 hook();
@@ -8578,25 +8231,11 @@ pub(crate) mod script {
 
         fn detach(&mut self) -> OpOut {
             self.calls.push("detach".to_string());
-            if let Some((reads, seen)) = self.arrivals.take() {
-                let waiting = (reads.get() - seen) / 4;
-                self.polls.insert(
-                    self.poll_idx,
-                    ScriptPollItem {
-                        out: stop_batch(),
-                        repeat: waiting as i64,
-                    },
-                );
-                self.poll_left = 0;
-            }
             self.detach_out.clone()
         }
 
         fn recursion_misses(&mut self) -> MissOut {
             self.misses_reads += 1;
-            if self.use_misses2 && self.misses_reads > 1 {
-                return self.misses_out2.clone();
-            }
             self.misses_out.clone()
         }
 
@@ -8795,7 +8434,7 @@ pub(crate) mod script {
         /// checkpoint call count.
         pub(crate) checkpoint_calls: i64,
         /// 1-based checkpoint call to fail; 0 never fails.
-        pub(crate) checkpoint_fail_at: i64,
+        pub(crate) checkpoint_fails: std::ops::Range<i64>,
         /// First checkpoint bytes.
         pub(crate) first_checkpoint: Vec<u8>,
         /// Last checkpoint bytes.
@@ -8822,7 +8461,7 @@ pub(crate) mod script {
                 abort_fault: false,
                 finalize_status: String::new(),
                 checkpoint_calls: 0,
-                checkpoint_fail_at: 0,
+                checkpoint_fails: 0..0,
                 first_checkpoint: Vec::new(),
                 last_checkpoint: Vec::new(),
                 appends: 0,
@@ -9010,7 +8649,7 @@ pub(crate) mod script {
             if self.checkpoint_calls == 1 {
                 self.first_checkpoint = session.to_vec();
             }
-            if self.checkpoint_calls == self.checkpoint_fail_at {
+            if self.checkpoint_fails.contains(&self.checkpoint_calls) {
                 return AppendOut {
                     ok: false,
                     kind: "io".to_string(),
@@ -9361,10 +9000,18 @@ pub(crate) mod script {
         clock
     }
 
-    /// The close-out drain discards payloads without
-    /// decoding, so any frame bytes drain-count.
-    pub(crate) fn stop_batch() -> PollOut {
-        batch_poll(vec![0u8; 64])
+    /// Records that the buffers still hold at the end.
+    pub(crate) fn stop_batches(first: u64, count: u64) -> Vec<(PollOut, i64)> {
+        (first..first + count)
+            .map(|seq| (record_batch(seq, 1_005_000_000 + seq, 64), 1))
+            .collect()
+    }
+
+    pub(crate) fn failed(message: &str) -> OpOut {
+        OpOut {
+            ok: false,
+            message: message.to_string(),
+        }
     }
 
     /// Standard probe config over one output dir.
@@ -9419,10 +9066,6 @@ pub(crate) mod script {
     pub(crate) struct RunOpts {
         /// First misses read.
         pub(crate) misses: MissOut,
-        /// Later misses reads when armed.
-        pub(crate) misses2: MissOut,
-        /// True to serve misses2 past the first read.
-        pub(crate) use_misses2: bool,
         /// arm outcome.
         pub(crate) arm_out: OpOut,
         /// disarm outcome.
@@ -9462,11 +9105,6 @@ pub(crate) mod script {
                     ok: true,
                     ..Default::default()
                 },
-                misses2: MissOut {
-                    ok: true,
-                    ..Default::default()
-                },
-                use_misses2: false,
                 arm_out: ok.clone(),
                 disarm_out: ok,
                 channels: 3,
@@ -9593,8 +9231,6 @@ pub(crate) mod script {
         let mut kernel = ScriptKernel::new();
         kernel.channels = opts.channels;
         kernel.misses_out = opts.misses.clone();
-        kernel.misses_out2 = opts.misses2.clone();
-        kernel.use_misses2 = opts.use_misses2;
         kernel.arm_out = opts.arm_out.clone();
         kernel.disarm_out = opts.disarm_out.clone();
         let zero_snap = snap_ok(0, 0, 0, 0, 0, 0);
@@ -9746,10 +9382,6 @@ pub(crate) mod script {
         pub(crate) timeouts: i64,
         /// First misses read.
         pub(crate) misses: MissOut,
-        /// Later misses reads when armed.
-        pub(crate) misses2: MissOut,
-        /// True to serve misses2 past the first read.
-        pub(crate) use_misses2: bool,
     }
 
     impl Default for LiveOpts {
@@ -9767,13 +9399,6 @@ pub(crate) mod script {
                     has_lc_detail: true,
                     ..Default::default()
                 },
-                misses2: MissOut {
-                    ok: true,
-                    has_copy_detail: true,
-                    has_lc_detail: true,
-                    ..Default::default()
-                },
-                use_misses2: false,
             }
         }
     }
@@ -9844,8 +9469,6 @@ pub(crate) mod script {
             kernel.channels = 2;
         }
         kernel.misses_out = opts.misses.clone();
-        kernel.misses_out2 = opts.misses2.clone();
-        kernel.use_misses2 = opts.use_misses2;
         let zero_snap = snap_ok(0, 0, 0, 0, 0, 0);
         kernel.add_snap(zero_snap.clone());
         kernel.add_snap(zero_snap.clone());
@@ -10039,18 +9662,19 @@ mod tests {
     use super::script::{
         AppendFault, CaseOut, RunOpts, ScriptClock, ScriptKernel, ScriptSignal, ScriptWriter,
         attempt_payload, bad_utf8_batch, base_config, batch_poll, check_integrity,
-        count_occurrences, cp_raw, cp_raw_ident, cut, cut5, cuts, err_flow, err_poll, lc_raw,
-        mask_output_fs, read_text, record_batch, run_case, short_frame_batch, snap_err, snap_ok,
-        stats_ok, std_clock, steady_flow, steady_flow_md, stop_batch, timeout_poll, zero_cut,
-        zeros,
+        count_occurrences, cp_raw, cp_raw_ident, cut, cut5, cuts, err_flow, err_poll, failed,
+        lc_raw, mask_output_fs, read_text, record_batch, run_case, short_frame_batch, snap_err,
+        snap_ok, stats_ok, std_clock, steady_flow, steady_flow_md, stop_batches, timeout_poll,
+        zero_cut, zeros,
     };
     use super::{
         CNT_EMITTED, CNT_FLAGS, Collector, CollectorConfig, DetailLosses, EXIT_ERROR, EXIT_OK,
         EXIT_PARTIAL, EXIT_REFUSAL, FLAG_ARGCNT, FLAG_OBSERVED_WRAP, FLAG_SUBMIT_WRAP, MissOut,
-        NativeDma, POOL_PERIODIC_MAX, PollOut, RunResult, SnapOut, StatsOut, aggregate_reason,
-        all_zero, byte_coverage_valid, byte_identity, checked_add, count_identity, counters_valid,
-        detail_loss_total, detail_reason_known, detail_reason_unknown, detection_for, env_mode_for,
-        identity_estimate, op_limited, stable_cut, submit_valid,
+        NativeDma, POOL_SAMPLES_PER_INTERVAL, PollOut, RunResult, SnapOut, StatsOut,
+        aggregate_reason, all_zero, byte_coverage_valid, byte_identity, checked_add,
+        count_identity, counters_valid, detail_loss_total, detail_reason_known,
+        detail_reason_unknown, detection_for, env_mode_for, identity_estimate, op_limited,
+        stable_cut, submit_valid,
     };
     use crate::capture::live::WriterSource;
     use crate::capture::writer::faults::{FaultPlan, arm};
@@ -10607,10 +10231,6 @@ mod tests {
 
     #[test]
     fn failed_attach_or_gate_ends_the_start() {
-        let failed = |message: &str| OpOut {
-            ok: false,
-            message: message.to_string(),
-        };
         for (attach, calls, want) in [
             (true, vec!["attach"], "attach: no link"),
             (false, vec!["attach", "gate"], "open gate: no write"),
@@ -10636,41 +10256,6 @@ mod tests {
     }
 
     #[test]
-    fn detach_begin_before_detach() {
-        // The close-out window opens before it ends: detach_begin_ns is the shutdown's first clock read and detach_ns a later one.
-        let tmp = TestDir::create("memveil-collector-ts").expect("mkdtemp");
-        let cfg = CollectorConfig {
-            output: format!("{}/cap", tmp.as_str()),
-            max_events_bytes: 134217728,
-            pid: 4242,
-            ..Default::default()
-        };
-        let mut kernel = ScriptKernel::new();
-        zero_snaps(&mut kernel, 0);
-        zero_stats(&mut kernel);
-        let mut clock = ScriptClock::new();
-        clock.step = 1000;
-        clock.add(1000);
-        let mut writer = ScriptWriter::new();
-        let made = writer.create(&format!("{}/cap", tmp.as_str()), 134217728);
-        assert!(made.ok);
-        let mut collector = Collector::new(cfg);
-        collector.stop_ctl.mark_ready();
-        let result = collector.error_close(
-            &mut kernel,
-            &mut clock,
-            &mut ScriptSignal::new(),
-            &mut writer,
-        );
-        assert!(collector.detach_begin_ns <= collector.detach_ns);
-        assert_eq!(collector.detach_begin_ns, 1000);
-        assert_eq!(collector.detach_ns, 2000);
-        // An error shutdown that still finalizes a valid session
-        // exits 0; the unknown cause rides in the session verdict.
-        assert_eq!(result.exit_code, 0);
-    }
-
-    #[test]
     fn attached_interval_reason_distinguishes_missing_and_unordered() {
         let mut collector = Collector::new(CollectorConfig::default());
         collector.snapshots_present = true;
@@ -10678,7 +10263,7 @@ mod tests {
         assert!(missing.q_aggregate.reason.contains("stamp missing"));
         for end in [10u64, 9u64] {
             collector.attempt_attach_done_ns = 10;
-            collector.attempt_detach_begin_ns = end;
+            collector.close_ns = end;
             let unordered = collector.assemble().expect("assemble");
             assert!(
                 unordered
@@ -10794,7 +10379,7 @@ mod tests {
         collector.stop_ctl.observe_quiescence().expect("quiesce");
         collector.stop_ctl.drain(0, false).expect("drain");
         collector.stop_ctl.sample_counters(true);
-        collector.detach_ns = 1000000000;
+        collector.close_ns = 1000000000;
         collector.stop_finalize(6000900000);
         assert_eq!(collector.stop_evidence.elapsed_ms, 5001);
         assert_eq!(collector.stop_evidence.reason, "stop budget exhausted");
@@ -10808,7 +10393,7 @@ mod tests {
         reg.stop_ctl.observe_quiescence().expect("quiesce");
         reg.stop_ctl.drain(0, false).expect("drain");
         reg.stop_ctl.sample_counters(true);
-        reg.detach_ns = 1000000000;
+        reg.close_ns = 1000000000;
         reg.stop_finalize(7);
         assert_eq!(reg.stop_evidence.elapsed_ms, 0);
         assert_eq!(reg.unknown_cause, "stop clock regressed");
@@ -10828,7 +10413,9 @@ mod tests {
             ..Default::default()
         };
         let mut kernel = ScriptKernel::new();
-        kernel.add_poll(stop_batch(), 3);
+        for (item, repeat) in stop_batches(0, 3) {
+            kernel.add_poll(item, repeat);
+        }
         kernel.add_poll(timeout_poll(), 300);
         // Stats order: startup, two drain reads, drain
         // snapshot, confirm final. The final carries the
@@ -10880,8 +10467,8 @@ mod tests {
 
     #[test]
     fn closeout_detach_failure_partial() {
-        // A failed detach finalizes partial with the admission
-        // reason; the close is not claimed.
+        // Neither the gates nor the hooks can be closed: partial with the
+        // admission reason; the close is not claimed.
         let tmp = TestDir::create("memveil-stop").expect("mkdtemp");
         let cfg = CollectorConfig {
             duration_s: 0,
@@ -10891,10 +10478,8 @@ mod tests {
             ..Default::default()
         };
         let mut kernel = ScriptKernel::new();
-        kernel.detach_out = OpOut {
-            ok: false,
-            message: "boom".to_string(),
-        };
+        kernel.shut_out = failed("boom");
+        kernel.detach_out = failed("boom");
         kernel.add_poll(timeout_poll(), 300);
         zeros(&mut kernel, 8, 4);
         let mut clock = ScriptClock::new();
@@ -11243,13 +10828,13 @@ mod tests {
                 .any(|item| item.source == "measurement_scope"),
             "hookless sessions carry no end-cut scope"
         );
-        // Nothing attached: no attach/detach stamps
+        // Nothing attached: no attach/close stamps
         // either (the window block keeps the bounds).
         assert!(
             !parsed
                 .evidence
                 .iter()
-                .any(|item| item.source == "attach_ns" || item.source == "detach_ns"),
+                .any(|item| item.source == "attach_ns" || item.source == "close_ns"),
             "hookless sessions carry no attach stamps"
         );
         let coverage = &parsed.exposure.sources[0];
@@ -12047,7 +11632,7 @@ mod tests {
         let last = &stored.close.as_ref().expect("closing").outcome;
         assert!(collector.lifetimes_open_ns != 0, "{}", result.diagnostic);
         assert!(collector.lifetimes_open_ns <= first.start_ns);
-        assert!(collector.detach_ns <= last.start_ns);
+        assert!(collector.close_ns <= last.start_ns);
         assert!(last.end_ns <= collector.lifetimes_close_ns);
     }
 
@@ -12076,7 +11661,7 @@ mod tests {
             &mut ScriptSignal::new(),
             &mut ScriptWriter::new(),
         );
-        assert!(kernel.arrivals.is_none(), "detached");
+        assert!(kernel.arrivals.is_none(), "the gates closed");
         assert_eq!(collector.stop_drained, 0);
         assert_eq!(collector.duration_omitted, 0);
         assert!(collector.direct_map.expect("swept").close.is_some());
@@ -12169,9 +11754,6 @@ mod tests {
             }
             fn counters(&mut self) -> LifetimesCounters {
                 self.0.counters()
-            }
-            fn detach(&mut self) -> OpOut {
-                self.0.detach()
             }
             fn close(&mut self) -> OpOut {
                 self.0.close()
@@ -12999,15 +12581,13 @@ mod tests {
         assert!(c.session.contains("No pool source in this capture"));
     }
 
-    fn capped_collector(pool_root: &str) -> Collector {
+    fn pool_collector(pool_root: &str) -> Collector {
         let cfg = CollectorConfig {
             has_pool_sample: true,
             pool_root: pool_root.to_string(),
             ..Default::default()
         };
         let mut coll = Collector::new(cfg);
-        coll.stored.pool_periodic = 4096;
-        coll.pool_periodic_capped = true;
         coll.pool_next_ts = 1000000000;
         coll
     }
@@ -13026,85 +12606,46 @@ mod tests {
     }
 
     #[test]
-    fn postcap_quiet_persists_nothing() {
-        // Past the routine cap, quiet ticks keep reading on
-        // the cadence but persist nothing: no post-cap count,
-        // no appends, timer still advancing.
+    fn the_time_between_pool_samples_doubles_after_each_4096() {
         let tmp = TestDir::create("memveil-pool-timer").expect("mkdtemp");
-        let mut coll = capped_collector(&pool_fixture("debugfs-ok"));
+        let mut coll = pool_collector(&pool_fixture("debugfs-ok"));
         let mut writer = pool_writer(&tmp);
-        for i in 0..3 {
-            let verdict = drive_tick(&mut coll, &mut writer, 1000000000 + i * 1000000000);
-            assert_eq!(verdict, "");
+        for (taken, seconds) in [(0, 1), (4094, 1), (4095, 1), (4096, 2), (3 * 4096, 8)] {
+            coll.stored.pool_periodic = taken;
+            coll.pool_next_ts = 1000000000;
+            assert_eq!(drive_tick(&mut coll, &mut writer, 1000000000), "");
+            assert_eq!(coll.stored.pool_periodic, taken + 1);
+            assert_eq!(coll.pool_next_ts, 1000000000 * (1 + seconds));
         }
-        assert_eq!(coll.stored.pool_postcap, 0);
-        assert_eq!(writer.appends, 0);
-        assert_eq!(coll.pool_next_ts, 4000000000);
-    }
-
-    #[test]
-    fn postcap_pressure_persists() {
-        // Past the routine cap, pressurized ticks persist so
-        // a pressure streak can still form on long captures.
-        let tmp = TestDir::create("memveil-pool-timer").expect("mkdtemp");
-        let mut coll = capped_collector(&pool_fixture("debugfs-pressure"));
-        let mut writer = pool_writer(&tmp);
-        for i in 0..3 {
-            let verdict = drive_tick(&mut coll, &mut writer, 1000000000 + i * 1000000000);
-            assert_eq!(verdict, "");
+        // A day at one second first.
+        let (mut coll, mut time) = (pool_collector(""), 0);
+        while time < 24 * 3600 * 1_000_000_000 {
+            time += coll.pool_interval_ns();
+            coll.stored.pool_periodic += 1;
         }
-        assert_eq!(coll.stored.pool_postcap, 3);
-        assert_eq!(writer.appends, 3);
-        assert!(!coll.pool_postcap_capped);
+        assert_eq!(coll.stored.pool_periodic, 17944);
     }
 
     #[test]
-    fn postcap_budget_exhausts() {
-        // The post-cap budget is hard: a pressurized tick past
-        // 64 latches exhaustion and persists nothing.
-        let tmp = TestDir::create("memveil-pool-timer").expect("mkdtemp");
-        let mut coll = capped_collector(&pool_fixture("debugfs-pressure"));
-        coll.stored.pool_postcap = 64;
-        let mut writer = pool_writer(&tmp);
-        let verdict = drive_tick(&mut coll, &mut writer, 1000000000);
-        assert_eq!(verdict, "");
-        assert_eq!(coll.stored.pool_postcap, 64);
-        assert_eq!(writer.appends, 0);
-        assert!(coll.pool_postcap_capped);
-    }
-
-    #[test]
-    fn postcap_session_note() {
-        // The session reason names the thinning: routine stop,
-        // post-cap count, exhaustion.
-        let mut coll = capped_collector(&pool_fixture("debugfs-ok"));
-        coll.stored.pool_postcap = 2;
+    fn the_session_names_both_times_between_pool_samples() {
+        let mut coll = pool_collector(&pool_fixture("debugfs-ok"));
         coll.stored.pool_ok = true;
-        let session = coll.assemble().expect("assemble");
-        let reason = session.cap_pool_stats.reason.clone();
-        assert!(
-            reason.contains("routine sampling stopped at 4096"),
-            "{reason}"
-        );
-        assert!(
-            reason.contains("2 pressurized samples persisted past the cap"),
-            "{reason}"
-        );
-        coll.pool_postcap_capped = true;
-        let session2 = coll.assemble().expect("assemble");
-        assert!(
-            session2
-                .cap_pool_stats
-                .reason
-                .contains("post-cap budget exhausted"),
-            "{}",
-            session2.cap_pool_stats.reason
-        );
+        for (taken, want) in [
+            (7, "plus 7 periodic samples (every 1 s)"),
+            (
+                9000,
+                "plus 9000 periodic samples (every 1 s at first, every 4 s at the end)",
+            ),
+        ] {
+            coll.stored.pool_periodic = taken;
+            let reason = coll.assemble().expect("assemble").cap_pool_stats.reason;
+            assert!(reason.ends_with(want), "{reason}");
+        }
     }
 
     #[test]
     fn an_untracked_peak_is_not_a_read_failure() {
-        let mut coll = capped_collector(&pool_fixture("debugfs-ok"));
+        let mut coll = pool_collector(&pool_fixture("debugfs-ok"));
         coll.stored.pool_ok = true;
         let sample = |reason: &str| crate::capture::pools::NormalizedPoolSample {
             reason: reason.into(),
@@ -13231,7 +12772,7 @@ mod tests {
         clock.step = 1;
         let mut signal = ScriptSignal::new();
         let mut writer = ScriptWriter::new();
-        writer.checkpoint_fail_at = 2;
+        writer.checkpoint_fails = 2..3;
         let mut collector = Collector::new(cfg);
         let result = collector.run(&mut kernel, &mut clock, &mut signal, &mut writer);
         assert_eq!(result.outcome, "finalized");
@@ -13247,6 +12788,32 @@ mod tests {
         let final_text = read_text(&format!("{}/checkpoint-cadence/session.json", tmp.as_str()));
         let final_parsed = parse_session(final_text.as_bytes()).expect("final");
         assert_eq!(final_parsed.stop.checkpoint_failures, 1);
+    }
+
+    #[test]
+    fn two_failed_checkpoints_in_a_row_end_the_recording() {
+        let tmp = TestDir::create("memveil-pool-timer").expect("mkdtemp");
+        let mut run = QRun::base("checkpoints");
+        run.polls = vec![(timeout_poll(), 300)];
+        run.clock_step = 500_000_000;
+        let mut cfg = run.config(&tmp);
+        cfg.duration_s = 60;
+        let mut writer = ScriptWriter::new();
+        writer.checkpoint_fails = 3..100;
+        let result = Collector::new(cfg).run(
+            &mut run.kernel(),
+            &mut run.clock(),
+            &mut ScriptSignal::new(),
+            &mut writer,
+        );
+        assert_eq!(writer.checkpoint_calls, 4);
+        assert_eq!(result.exit_code, EXIT_ERROR);
+        assert_eq!(result.outcome, "error");
+        assert_eq!(
+            result.diagnostic,
+            "two checkpoints in a row failed: scripted checkpoint failure; \
+             what was recorded before is saved"
+        );
     }
 
     #[test]
@@ -13914,10 +13481,6 @@ mod tests {
                 fn counters(&mut self) -> crate::capture::$module::$counters {
                     self.0.counters()
                 }
-                fn detach(&mut self) -> OpOut {
-                    self.note("detach");
-                    self.0.detach()
-                }
                 fn close(&mut self) -> OpOut {
                     self.0.close()
                 }
@@ -14032,7 +13595,7 @@ mod tests {
     }
 
     #[test]
-    fn a_write_error_at_the_end_still_detaches_every_source() {
+    fn a_write_error_at_the_end_comes_after_the_end_of_every_source() {
         // The first line is the share, written before the attempt probes close.
         let mut writer = ScriptWriter::new();
         writer.append_faults.push(AppendFault {
@@ -14043,13 +13606,11 @@ mod tests {
         assert_eq!(result.exit_code, 1, "{}", result.diagnostic);
         assert_eq!(result.outcome, "unfinalizable");
         assert_eq!(writer.discards, 1);
-        assert!(
-            kernel.calls.iter().any(|c| c == "detach"),
-            "{:?}",
-            kernel.calls
-        );
-        for source in ["lifetimes:detach", "dma:detach"] {
-            assert!(order.iter().any(|call| call == source), "{order:?}");
+        assert_eq!(kernel.calls, ["attach", "gate", "shut"]);
+        let ready = order.iter().position(|call| call == "ready");
+        for source in ["lifetimes:control", "dma:control"] {
+            let mut after = order[ready.expect("ready")..].iter();
+            assert!(after.any(|call| call == source), "{order:?}");
         }
     }
 
@@ -14321,8 +13882,6 @@ mod tests {
         };
         let opts = RunOpts {
             misses,
-            misses2: MissOut::default(),
-            use_misses2: false,
             channels: 2,
             ..RunOpts::default()
         };
@@ -14439,7 +13998,7 @@ mod tests {
         // nothing else: absent channels emit no masking
         // evidence at all.
         let tmp = TestDir::create("memveil-lc").expect("mkdtemp");
-        let c = one_attempt_run_opts(&tmp, misses_of(0, 0), MissOut::default(), false);
+        let c = one_attempt_run(&tmp, misses_of(0, 0));
         assert_eq!(c.outcome, "finalized");
         assert!(
             c.session
@@ -14516,12 +14075,6 @@ mod tests {
                 count: u64::MAX,
                 ..Default::default()
             },
-            misses2: MissOut {
-                ok: true,
-                count: u64::MAX,
-                ..Default::default()
-            },
-            use_misses2: true,
             ..RunOpts::default()
         };
         let c = run_case(
@@ -14858,7 +14411,7 @@ mod tests {
         let p = run_probe(
             &tmp,
             &mut kernel,
-            std_clock(2),
+            std_clock(1),
             ScriptSignal::new(),
             134217728,
         );
@@ -14926,7 +14479,7 @@ mod tests {
         let p = run_probe(
             &tmp,
             &mut kernel,
-            std_clock(2),
+            std_clock(1),
             ScriptSignal::new(),
             134217728,
         );
@@ -14956,7 +14509,7 @@ mod tests {
         let p = run_probe(
             &tmp,
             &mut kernel,
-            std_clock(4),
+            std_clock(2),
             ScriptSignal::new(),
             134217728,
         );
@@ -14998,7 +14551,7 @@ mod tests {
         // Drain clock jumps past budget: exhausted, unknown.
         let tmp = TestDir::create("memveil-probe").expect("mkdtemp");
         let mut kernel = ScriptKernel::new();
-        kernel.add_poll(timeout_poll(), 101);
+        kernel.add_poll(timeout_poll(), 104);
         kernel.add_stats(stats_ok(0, 0, 0));
         kernel.add_stats(stats_ok(0, 0, 0));
         kernel.add_stats(stats_ok(0, 0, 0));
@@ -15072,33 +14625,32 @@ mod tests {
 
     #[test]
     fn probe_stuckdrain() {
-        // Producer never stops: 100000-poll bound, busy, unknown.
+        // The buffers never get empty and the clock stands still after the
+        // time for storing: the number of reads ends it, busy, unknown.
         let tmp = TestDir::create("memveil-probe").expect("mkdtemp");
         let mut kernel = ScriptKernel::new();
         let base = 1000000000u64;
-        kernel.add_poll(record_batch(0, base + 10, 64), 100000);
+        let reads = super::DRAIN_MAX_POLLS;
+        kernel.add_poll(record_batch(0, base + 10, 64), reads);
         kernel.add_poll(timeout_poll(), 100);
         kernel.add_stats(stats_ok(0, 0, 0));
-        let flow = stats_ok(100000, 100000, 0);
+        let flow = stats_ok(reads as u64, reads as u64, 0);
         kernel.add_stats(flow.clone());
         kernel.add_stats(flow);
-        cuts(&mut kernel, 100000, 0, 100000, 0, 0, 0);
+        let bytes = 64 * reads as u64;
+        cuts(&mut kernel, reads as u64, bytes, reads as u64, bytes, 0, 0);
         let mut clock = ScriptClock::new();
         clock.step = 0;
-        for i in 0..4 {
+        for i in 0..9 {
             clock.add(base + i);
         }
-        clock.add(base + 4);
-        clock.add(base + 4);
-        for i in 4..8 {
-            clock.add(base + i);
-        }
+        clock.add(base + super::REST_NS + 10);
         let p = run_probe_dur(&tmp, &mut kernel, clock, ScriptSignal::new(), 0);
-        assert_eq!(p.exit_code, 0);
+        assert_eq!(p.exit_code, 0, "{}", p.diagnostic);
         assert_eq!(p.outcome, "finalized");
         assert!(p.session.contains("drain budget exhausted"));
         let s = stop_session(&format!("{}/cap", tmp.as_str()));
-        assert_eq!(s.stop.drained_records, 100000);
+        assert_eq!(s.stop.drained_records, reads as u64);
         assert!(s.stop.busy_at_drain);
     }
 
@@ -15142,7 +14694,7 @@ mod tests {
         let p = run_probe(
             &tmp,
             &mut kernel,
-            std_clock(2),
+            std_clock(1),
             ScriptSignal::new(),
             134217728,
         );
@@ -15164,7 +14716,7 @@ mod tests {
         let p = run_probe(
             &tmp,
             &mut kernel,
-            std_clock(4),
+            std_clock(2),
             ScriptSignal::new(),
             134217728,
         );
@@ -15325,20 +14877,24 @@ mod tests {
         let p = run_probe(
             &tmp,
             &mut kernel,
-            std_clock(5),
+            std_clock(3),
             ScriptSignal::new(),
             134217728,
         );
         assert_eq!(p.exit_code, 0);
         assert_eq!(p.outcome, "finalized");
-        // The third batch arrives after the duration latch and
-        // drains as omitted: 2 malformed + 1 omitted + 1 rejected.
-        assert!(p.session.contains("detail loss 4 (submit_fail=(0)"));
+        // The third record waited in the buffer at the end and is stored:
+        // 2 malformed + 1 rejected.
+        assert!(p.session.contains("detail loss 3 (submit_fail=(0)"));
+        assert_eq!(
+            count_occurrences(&p.events, "\"kind\":\"bounce_attempt\""),
+            2
+        );
         let session = parse_session(p.session.as_bytes()).expect("parse session");
         assert!(session.q_detail.has_loss_count);
-        assert_eq!(session.q_detail.loss_count, 4);
+        assert_eq!(session.q_detail.loss_count, 3);
         assert!(p.session.contains("malformed=(2)"));
-        assert!(p.session.contains("duration_omitted=(1)"));
+        assert!(p.session.contains("duration_omitted=(0)"));
         assert!(p.session.contains("rejected=(1)"));
         check_integrity(&p.events, &p.session);
     }
@@ -15531,13 +15087,11 @@ mod tests {
 
     #[test]
     fn probe_errdetfail() {
-        // Collection error + detach failure: detach primary.
+        // Collection error + a recording that cannot be ended: the latter first.
         let tmp = TestDir::create("memveil-probe").expect("mkdtemp");
         let mut kernel = ScriptKernel::new();
-        kernel.detach_out = OpOut {
-            ok: false,
-            message: "scripted detach failure".to_string(),
-        };
+        kernel.shut_out = failed("scripted gate failure");
+        kernel.detach_out = failed("scripted detach failure");
         kernel.add_poll(short_frame_batch(), 1);
         err_flow(&mut kernel, 1, 1);
         cuts(&mut kernel, 1, 64, 1, 64, 0, 0);
@@ -15551,7 +15105,7 @@ mod tests {
         assert_eq!(p.exit_code, EXIT_ERROR);
         assert!(
             p.session
-                .contains("detach failed; shutdown evidence unresolved")
+                .contains("the kernel refused to end the recording")
         );
         let s = stop_session(&format!("{}/cap", tmp.as_str()));
         assert_eq!(s.stop.reason, "admission close failed");
@@ -15559,13 +15113,11 @@ mod tests {
 
     #[test]
     fn probe_combinederr() {
-        // Error + detach failure + unresolved snap.
+        // Error + no end + unresolved snap.
         let tmp = TestDir::create("memveil-probe").expect("mkdtemp");
         let mut kernel = ScriptKernel::new();
-        kernel.detach_out = OpOut {
-            ok: false,
-            message: "scripted detach failure".to_string(),
-        };
+        kernel.shut_out = failed("scripted gate failure");
+        kernel.detach_out = failed("scripted detach failure");
         kernel.add_poll(short_frame_batch(), 1);
         err_flow(&mut kernel, 1, 1);
         let zsnap = snap_ok(0, 0, 0, 0, 0, 0);
@@ -15591,14 +15143,14 @@ mod tests {
         // First deviation wins; the unresolved snap is retained beside it.
         assert!(
             p.session
-                .contains("detach failed; shutdown evidence unresolved")
+                .contains("the kernel refused to end the recording")
         );
         assert!(p.session.contains("snapshot unresolved"));
     }
 
     #[test]
     fn probe_siginhand() {
-        // Signal trips with a record in hand: omitted, exit 0.
+        // Signal trips with a record in hand: it is stored, exit 0.
         let tmp = TestDir::create("memveil-probe").expect("mkdtemp");
         let mut kernel = ScriptKernel::new();
         let base = 1000000000u64;
@@ -15609,11 +15161,15 @@ mod tests {
         let mut signal = ScriptSignal::new();
         signal.add("none");
         signal.add("pending");
-        let p = run_probe(&tmp, &mut kernel, std_clock(2), signal, 134217728);
+        let p = run_probe(&tmp, &mut kernel, std_clock(1), signal, 134217728);
         assert_eq!(p.exit_code, 0);
         assert_eq!(p.end_reason, "signal");
         assert_eq!(p.outcome, "finalized");
-        assert!(p.session.contains("signal_omitted=(1)"));
+        assert!(p.session.contains("signal_omitted=(0)"));
+        assert_eq!(
+            count_occurrences(&p.events, "\"kind\":\"bounce_attempt\""),
+            1
+        );
     }
 
     #[test]
@@ -15760,7 +15316,7 @@ mod tests {
 
     #[test]
     fn probe_clockseam() {
-        // End-pair timestamp jump: end_ns derives past it.
+        // A jump of the clock after the end does not move the end.
         let tmp = TestDir::create("memveil-probe").expect("mkdtemp");
         let mut kernel = ScriptKernel::new();
         kernel.add_poll(timeout_poll(), 104);
@@ -15793,7 +15349,7 @@ mod tests {
         assert_eq!(p.exit_code, 0);
         assert_eq!(p.outcome, "finalized");
         let s = stop_session(&format!("{}/cap", tmp.as_str()));
-        assert!(s.window_end_ns > latch + 5000000000);
+        assert!(s.window_end_ns < latch + 1000000000);
     }
 
     #[test]
@@ -15806,7 +15362,7 @@ mod tests {
         let bent = latch + 5 + 1 + 100000000;
         kernel.add_poll(record_batch(0, bent + 50, 64), 1);
         kernel.add_poll(record_batch(1, bent + 10, 64), 1);
-        kernel.add_poll(timeout_poll(), 102);
+        kernel.add_poll(timeout_poll(), 104);
         steady_flow(&mut kernel, 2, 2);
         cuts(&mut kernel, 2, 128, 2, 128, 0, 0);
         let mut clock = ScriptClock::new();
@@ -15882,7 +15438,7 @@ mod tests {
         let p = run_probe(
             &tmp,
             &mut kernel,
-            std_clock(2),
+            std_clock(1),
             ScriptSignal::new(),
             134217728,
         );
@@ -15982,7 +15538,7 @@ mod tests {
 
     #[test]
     fn probe_poolcap() {
-        // Long capture stops routine sampling at 4096 with a note.
+        // Four samples each second, then one every two seconds to the end.
         let tmp = TestDir::create("memveil-probe").expect("mkdtemp");
         let mut kernel = ScriptKernel::new();
         kernel.add_poll(timeout_poll(), 200);
@@ -16003,52 +15559,15 @@ mod tests {
         cfg.has_pool_sample = true;
         cfg.pool_root = pool_fixture("debugfs-ok");
         let mut collector = Collector::new(cfg);
-        // Four samples below the cap.
-        collector.stored.pool_periodic = POOL_PERIODIC_MAX - 4;
+        // Four samples before the time between them doubles.
+        collector.stored.pool_periodic = POOL_SAMPLES_PER_INTERVAL - 4;
         let mut signal = ScriptSignal::new();
         let result = collector.run(&mut kernel, &mut clock, &mut signal, &mut writer);
         assert_eq!(result.exit_code, 0);
         let session = read_text(&format!("{dir}/session.json"));
-        assert!(session.contains("routine sampling stopped at 4096"));
-        assert!(session.contains("quiet ticks past the cap persist nothing"));
+        assert!(session.contains("(every 1 s at first, every 2 s at the end)"));
         let events = read_text(&format!("{dir}/events.ndjson"));
-        assert_eq!(events.lines().count(), 1 + 4 + 4 + 1);
-    }
-
-    #[test]
-    fn probe_poolpressure() {
-        // Pressurized ticks persist past the cap to the 64 budget.
-        let tmp = TestDir::create("memveil-probe").expect("mkdtemp");
-        let mut kernel = ScriptKernel::new();
-        kernel.add_poll(timeout_poll(), 200);
-        zeros(&mut kernel, 5, 4);
-        let mut clock = ScriptClock::new();
-        let base = 1000000000u64;
-        clock.add(base);
-        clock.add(base + 1);
-        clock.add(base + 2);
-        clock.add(base + 3);
-        clock.add(base + 3);
-        clock.add(base + 3);
-        clock.step = 1000000000;
-        let dir = format!("{}/cap", tmp.as_str());
-        let mut writer = ScriptWriter::new();
-        let mut cfg = base_config(&dir, 134217728);
-        cfg.duration_s = 150;
-        cfg.has_pool_sample = true;
-        cfg.pool_root = pool_fixture("debugfs-pressure");
-        let mut collector = Collector::new(cfg);
-        // Four samples below the cap.
-        collector.stored.pool_periodic = POOL_PERIODIC_MAX - 4;
-        let mut signal = ScriptSignal::new();
-        let result = collector.run(&mut kernel, &mut clock, &mut signal, &mut writer);
-        assert_eq!(result.exit_code, 0);
-        let session = read_text(&format!("{dir}/session.json"));
-        assert!(session.contains("routine sampling stopped at 4096"));
-        assert!(session.contains("64 pressurized samples persisted past the cap"));
-        assert!(session.contains("post-cap budget exhausted"));
-        let events = read_text(&format!("{dir}/events.ndjson"));
-        assert_eq!(events.lines().count(), 1 + 4 + 64 + 4 + 1);
+        assert_eq!(events.lines().count(), 1 + 4 + 71 + 4 + 1);
     }
     fn misses_of(count: u64, attempt: u64) -> MissOut {
         MissOut {
@@ -16119,20 +15638,12 @@ mod tests {
     }
 
     fn one_copy_run(tmp: &TestDir, misses: MissOut) -> super::script::CaseOut {
-        one_copy_run_opts(tmp, misses, MissOut::default(), false, &RunOpts::default())
+        one_copy_run_opts(tmp, misses, &RunOpts::default())
     }
 
-    fn one_copy_run_opts(
-        tmp: &TestDir,
-        misses: MissOut,
-        misses2: MissOut,
-        use_misses2: bool,
-        base: &RunOpts,
-    ) -> super::script::CaseOut {
+    fn one_copy_run_opts(tmp: &TestDir, misses: MissOut, base: &RunOpts) -> super::script::CaseOut {
         let opts = RunOpts {
             misses,
-            misses2,
-            use_misses2,
             timeouts: base.timeouts,
             confirm_poll_err: base.confirm_poll_err,
             fail_confirm_stats: base.fail_confirm_stats,
@@ -16153,19 +15664,8 @@ mod tests {
     }
 
     fn error_copy_run(tmp: &TestDir, misses: MissOut) -> super::script::CaseOut {
-        error_copy_run_opts(tmp, misses, MissOut::default(), false)
-    }
-
-    fn error_copy_run_opts(
-        tmp: &TestDir,
-        misses: MissOut,
-        misses2: MissOut,
-        use_misses2: bool,
-    ) -> super::script::CaseOut {
         let opts = RunOpts {
             misses,
-            misses2,
-            use_misses2,
             ..RunOpts::default()
         };
         run_case(
@@ -16180,16 +15680,9 @@ mod tests {
         )
     }
 
-    fn one_attempt_run_opts(
-        tmp: &TestDir,
-        misses: MissOut,
-        misses2: MissOut,
-        use_misses2: bool,
-    ) -> super::script::CaseOut {
+    fn one_attempt_run(tmp: &TestDir, misses: MissOut) -> super::script::CaseOut {
         let opts = RunOpts {
             misses,
-            misses2,
-            use_misses2,
             channels: 1,
             ..RunOpts::default()
         };
@@ -16206,19 +15699,8 @@ mod tests {
     }
 
     fn one_lc_run(tmp: &TestDir, misses: MissOut) -> super::script::CaseOut {
-        one_lc_run_opts(tmp, misses, MissOut::default(), false)
-    }
-
-    fn one_lc_run_opts(
-        tmp: &TestDir,
-        misses: MissOut,
-        misses2: MissOut,
-        use_misses2: bool,
-    ) -> super::script::CaseOut {
         let opts = RunOpts {
             misses,
-            misses2,
-            use_misses2,
             channels: 2,
             ..RunOpts::default()
         };
@@ -16235,19 +15717,8 @@ mod tests {
     }
 
     fn error_lc_run(tmp: &TestDir, misses: MissOut) -> super::script::CaseOut {
-        error_lc_run_opts(tmp, misses, MissOut::default(), false)
-    }
-
-    fn error_lc_run_opts(
-        tmp: &TestDir,
-        misses: MissOut,
-        misses2: MissOut,
-        use_misses2: bool,
-    ) -> super::script::CaseOut {
         let opts = RunOpts {
             misses,
-            misses2,
-            use_misses2,
             channels: 2,
             ..RunOpts::default()
         };
@@ -16561,13 +16032,7 @@ mod tests {
         old[4..6].copy_from_slice(&1u16.to_le_bytes());
         old.truncate(48);
         let mut collector = Collector::new(CollectorConfig::default());
-        let verdict = collector.admit(
-            &old,
-            &mut ScriptClock::new(),
-            &mut ScriptSignal::new(),
-            &mut ScriptWriter::new(),
-            u64::MAX,
-        );
+        let verdict = collector.admit(&old, &mut ScriptWriter::new());
         assert_eq!(verdict, "error-path");
         assert_eq!(collector.rejected, 1);
         assert_eq!(collector.stored.copies, 0);
@@ -16735,8 +16200,8 @@ mod tests {
     }
 
     #[test]
-    fn identity_budget_latches_gate() {
-        // The gate stops while the costliest next record (a map
+    fn the_identity_budget_has_an_end() {
+        // The recording ends while the costliest next record (a map
         // plus its mapping, cost 2) still fits under the
         // reader-mirroring identity budget.
         let tmp = TestDir::create("memveil-lc").expect("mkdtemp");
@@ -16749,23 +16214,11 @@ mod tests {
         };
         let mut collector = Collector::new(cfg.clone());
         collector.stored.attempts = 4194302;
-        let mut clock = ScriptClock::new();
-        clock.add(0);
-        let mut signal = ScriptSignal::new();
-        signal.add("none");
-        assert_eq!(
-            collector.gate(&mut clock, &mut signal, 60000000000),
-            "closed"
-        );
-        assert_eq!(collector.stop_reason, "size_limit");
+        assert!(!collector.has_room());
         let mut collector2 = Collector::new(cfg);
         collector2.stored.maps = 2097150;
         collector2.stored.maps_ok = 2097150;
-        let mut clock2 = ScriptClock::new();
-        clock2.add(0);
-        let mut signal2 = ScriptSignal::new();
-        signal2.add("none");
-        assert_eq!(collector2.gate(&mut clock2, &mut signal2, 60000000000), "");
+        assert!(collector2.has_room());
     }
 
     #[test]
@@ -17521,7 +16974,7 @@ mod tests {
         // The arm write lands after attach, the disarm before detach.
         let tmp = TestDir::create("memveil-lc").expect("mkdtemp");
         let c = one_copy_run(&tmp, misses_of(0, 0));
-        assert_eq!(c.calls, ["attach", "gate", "arm", "disarm", "detach"]);
+        assert_eq!(c.calls, ["attach", "gate", "arm", "disarm", "shut"]);
     }
 
     #[test]
@@ -17530,184 +16983,61 @@ mod tests {
         let tmp = TestDir::create("memveil-lc").expect("mkdtemp");
         let c = error_copy_run(&tmp, misses_of(0, 0));
         assert_eq!(c.outcome, "error");
-        assert_eq!(c.calls, ["attach", "gate", "arm", "disarm", "detach"]);
-    }
-    #[test]
-    fn stable_second_miss_read_keeps_exact_loss() {
-        // Unchanged counters after settle and drain keep exact loss.
-        let tmp = TestDir::create("memveil-lc").expect("mkdtemp");
-        let c = one_copy_run_opts(
-            &tmp,
-            stable_detail(),
-            stable_detail(),
-            true,
-            &RunOpts::default(),
-        );
-        assert_eq!(c.outcome, "finalized");
-        assert!(c.session.contains("detail loss 0 (submit_fail=(0)"));
-        assert!(
-            c.session
-                .contains("\"detail\":{\"status\":\"partial\",\"loss_count\":\"0\",")
-        );
-        assert!(
-            c.session
-                .contains("lifecycle loss counts are a lower bound")
-        );
-        assert!(!c.session.contains("post-snapshot activity"));
+        assert_eq!(c.calls, ["attach", "gate", "arm", "disarm", "shut"]);
     }
 
     #[test]
-    fn moved_unmap_misses_void_liveness_terms() {
-        // Finding-5 repro: first read zero unmap misses,
-        // second read one. The lifecycle liveness terms go
-        // unknown (never verified on first reads), the
-        // copy channel is unaffected, and a stable pair
-        // stays known.
-        let tmp = TestDir::create("memveil-settle").expect("mkdtemp");
-        let dir = format!("{}/cap", tmp.as_str());
-        let mut cfg = base_config(&dir, 134217728);
-        cfg.has_lifecycle = true;
-        let mut collector = super::Collector::new(cfg);
-        let mut kernel = ScriptKernel::new();
-        kernel.misses_out = MissOut {
-            ok: true,
-            count: 0,
-            attempt: 0,
-            has_lc_detail: true,
-            ..Default::default()
-        };
-        collector.read_misses(&mut kernel);
-        assert!(!collector.misses_unstable_lc);
-        kernel.misses_out = MissOut {
-            ok: true,
-            count: 1,
-            attempt: 0,
-            has_lc_detail: true,
-            lc_unmap: 1,
-            ..Default::default()
-        };
-        collector.verify_misses_stable(&mut kernel);
-        assert!(collector.misses_unstable_lc);
-        assert!(!collector.misses_unstable_cp);
-        assert_eq!(collector.liveness_misses(false), ((0, 0), false));
-        // Stable pair: same values twice stays known.
-        let mut collector = super::Collector::new({
-            let mut cfg = base_config(&dir, 134217728);
-            cfg.has_lifecycle = true;
-            cfg
-        });
-        let mut kernel = ScriptKernel::new();
-        kernel.misses_out = MissOut {
-            ok: true,
-            count: 1,
-            attempt: 0,
-            has_lc_detail: true,
-            lc_unmap: 1,
-            ..Default::default()
-        };
-        collector.read_misses(&mut kernel);
-        collector.verify_misses_stable(&mut kernel);
-        assert!(!collector.misses_unstable_lc);
-        assert_eq!(collector.liveness_misses(false), ((0, 1), true));
+    fn the_end_is_one_moment_for_all_sources() {
+        let tmp = TestDir::create("memveil-end").expect("mkdtemp");
+        let mut cfg = base_config(&format!("{}/cap", tmp.as_str()), 134217728);
+        cfg.has_copy = true;
+        for (gates, hooks, closed) in [
+            (true, true, true),
+            (false, true, true),
+            (false, false, false),
+        ] {
+            let mut kernel = ScriptKernel::new();
+            kernel.misses_out = stable_detail();
+            if !gates {
+                kernel.shut_out = failed("no gate");
+            }
+            if !hooks {
+                kernel.detach_out = failed("no detach");
+            }
+            let mut clock = ScriptClock::new();
+            clock.add(500);
+            let mut collector = Collector::new(cfg.clone());
+            collector.stop_ctl.mark_ready();
+            collector.end_window(&mut kernel, &mut clock);
+            // Copy entries stop first; the hooks go only when a gate stays open.
+            let mut calls = vec!["disarm", "shut"];
+            if !gates {
+                calls.push("detach");
+            }
+            assert_eq!(kernel.calls, calls);
+            assert_eq!(collector.close_ns, 500);
+            assert_eq!(collector.attempt_closed, closed);
+            // Skipped runs behind the closed gates are no loss: one look, now.
+            assert_eq!(kernel.misses_reads, 1);
+        }
     }
 
     #[test]
-    fn moved_aggregate_without_detail_voids_both_channels() {
-        // No-detail mode: first read zero aggregate, second
-        // read one with the attempt read steady. The channel
-        // slice moved, so both channels' terms go unknown;
-        // an attempt-only move leaves them known.
-        let tmp = TestDir::create("memveil-settle").expect("mkdtemp");
-        let dir = format!("{}/cap", tmp.as_str());
-        let mut cfg = base_config(&dir, 134217728);
-        cfg.has_lifecycle = true;
-        let mut collector = super::Collector::new(cfg);
-        let mut kernel = ScriptKernel::new();
-        kernel.misses_out = MissOut {
-            ok: true,
-            count: 0,
-            attempt: 0,
-            ..Default::default()
-        };
-        collector.read_misses(&mut kernel);
-        kernel.misses_out = MissOut {
-            ok: true,
-            count: 1,
-            attempt: 0,
-            ..Default::default()
-        };
-        collector.verify_misses_stable(&mut kernel);
-        assert!(collector.misses_unstable_lc);
-        assert!(collector.misses_unstable_cp);
-        assert_eq!(collector.liveness_misses(false), ((0, 0), false));
-        assert_eq!(collector.liveness_misses(true), ((0, 0), false));
-        // Attempt-only move: channel slice steady, terms known.
-        let mut cfg = base_config(&dir, 134217728);
-        cfg.has_lifecycle = true;
-        let mut collector = super::Collector::new(cfg);
-        let mut kernel = ScriptKernel::new();
-        kernel.misses_out = MissOut {
-            ok: true,
-            count: 0,
-            attempt: 0,
-            ..Default::default()
-        };
-        collector.read_misses(&mut kernel);
-        kernel.misses_out = MissOut {
-            ok: true,
-            count: 1,
-            attempt: 1,
-            ..Default::default()
-        };
-        collector.verify_misses_stable(&mut kernel);
-        assert!(!collector.misses_unstable_lc);
-        assert!(!collector.misses_unstable_cp);
-        assert_eq!(collector.liveness_misses(false), ((0, 0), true));
-    }
-
-    #[test]
-    fn grown_entry_misses_after_detach_make_loss_unknown() {
-        // E grows after the first read: detail loss unknown,
-        // unsettled counters omitted (never stale-exact).
-        let tmp = TestDir::create("memveil-lc").expect("mkdtemp");
-        let c = one_copy_run_opts(
-            &tmp,
-            stable_detail(),
-            detail_misses8(101, 3, 0, 0, 0, 0, 10, 110, 0),
-            true,
-            &RunOpts::default(),
-        );
-        assert_eq!(c.outcome, "finalized");
-        assert!(c.session.contains("post-snapshot activity"));
-        assert!(
-            c.session
-                .contains("\"detail\":{\"status\":\"partial\",\"loss_count\":null,")
-        );
-        assert!(
-            !c.session
-                .contains("\"source\":\"copy-actual.mv_bounce_misses\"")
-        );
-    }
-
-    #[test]
-    fn grown_deferred_after_detach_make_loss_unknown() {
-        // D grows after the first read: detail loss unknown,
-        // unsettled counters omitted (never stale-exact).
-        let tmp = TestDir::create("memveil-lc").expect("mkdtemp");
-        let c = one_copy_run_opts(
-            &tmp,
-            stable_detail(),
-            detail_misses8(100, 3, 0, 0, 0, 0, 11, 110, 0),
-            true,
-            &RunOpts::default(),
-        );
-        assert_eq!(c.outcome, "finalized");
-        assert!(c.session.contains("post-snapshot activity"));
-        assert!(
-            c.session
-                .contains("\"detail\":{\"status\":\"partial\",\"loss_count\":null,")
-        );
-        assert!(!c.session.contains("\"source\":\"copy-actual.deferred\""));
+    fn a_failed_last_look_makes_the_loss_unknown() {
+        for poll in [true, false] {
+            let tmp = TestDir::create("memveil-lc").expect("mkdtemp");
+            let base = RunOpts {
+                timeouts: if poll { 3 } else { RunOpts::default().timeouts },
+                confirm_poll_err: poll,
+                fail_confirm_stats: !poll,
+                ..RunOpts::default()
+            };
+            let c = one_copy_run_opts(&tmp, stable_detail(), &base);
+            assert_eq!(c.outcome, if poll { "error" } else { "finalized" });
+            assert!(c.session.contains("error shutdown"));
+            let detail = "\"detail\":{\"status\":\"partial\",\"loss_count\":null,";
+            assert!(c.session.contains(detail));
+        }
     }
 
     fn lc_frame(kind: u16, flags: u16, generation: u64, seq: u64) -> Vec<u8> {
@@ -17760,16 +17090,8 @@ mod tests {
                 let dir = format!("{}/cap-{has_copy_detail}-{delivered}", tmp.as_str());
                 let mut collector = lifecycle_collector(&dir);
                 if delivered {
-                    let mut clock = ScriptClock::new();
-                    let mut signal = ScriptSignal::new();
                     let mut writer = opened_writer(&dir);
-                    let verdict = collector.admit_lifecycle(
-                        &lc_unmap_frame(0),
-                        &mut clock,
-                        &mut signal,
-                        &mut writer,
-                        u64::MAX,
-                    );
+                    let verdict = collector.admit_lifecycle(&lc_unmap_frame(0), &mut writer);
                     assert_eq!(verdict, "");
                 }
                 let mut kernel = ScriptKernel::new();
@@ -17789,440 +17111,6 @@ mod tests {
                 assert_eq!(collector.rec_lc_unmap, 1, "{tag}");
             }
         }
-    }
-
-    #[test]
-    fn grown_recovered_after_detach_make_loss_unknown() {
-        // R grows after the first read: detail loss unknown,
-        // unsettled counters omitted (never stale-exact).
-        let tmp = TestDir::create("memveil-lc").expect("mkdtemp");
-        let c = one_copy_run_opts(
-            &tmp,
-            stable_detail(),
-            detail_misses8(100, 3, 0, 0, 0, 0, 10, 111, 0),
-            true,
-            &RunOpts::default(),
-        );
-        assert_eq!(c.outcome, "finalized");
-        assert!(c.session.contains("post-snapshot activity"));
-        assert!(
-            c.session
-                .contains("\"detail\":{\"status\":\"partial\",\"loss_count\":null,")
-        );
-        assert!(!c.session.contains("\"source\":\"copy-actual.recovered\""));
-    }
-
-    #[test]
-    fn unreadable_second_miss_read_makes_loss_unknown() {
-        // An unreadable second read cannot prove a quiet stop.
-        let tmp = TestDir::create("memveil-lc").expect("mkdtemp");
-        let c = one_copy_run_opts(
-            &tmp,
-            stable_detail(),
-            misses_err("fdinfo gone"),
-            true,
-            &RunOpts::default(),
-        );
-        assert_eq!(c.outcome, "finalized");
-        assert!(
-            c.session
-                .contains("recursion misses unreadable after settle")
-        );
-        assert!(
-            c.session
-                .contains("\"detail\":{\"status\":\"partial\",\"loss_count\":null,")
-        );
-    }
-
-    #[test]
-    fn error_close_stable_read_keeps_error_cause() {
-        let tmp = TestDir::create("memveil-lc").expect("mkdtemp");
-        let c = error_copy_run_opts(&tmp, stable_detail(), stable_detail(), true);
-        assert_eq!(c.outcome, "error");
-        assert!(c.session.contains("error shutdown"));
-        assert!(!c.session.contains("post-snapshot activity"));
-    }
-
-    #[test]
-    fn error_close_grown_entry_misses_note_post_snapshot() {
-        let tmp = TestDir::create("memveil-lc").expect("mkdtemp");
-        let c = error_copy_run_opts(
-            &tmp,
-            stable_detail(),
-            detail_misses8(101, 3, 0, 0, 0, 0, 10, 110, 0),
-            true,
-        );
-        assert_eq!(c.outcome, "error");
-        assert!(c.session.contains("post-snapshot activity"));
-    }
-
-    #[test]
-    fn unreadable_second_read_keeps_its_diagnostic() {
-        // A failed re-read keeps the kernel diagnostic in its reason.
-        let tmp = TestDir::create("memveil-lc").expect("mkdtemp");
-        let c = one_copy_run_opts(
-            &tmp,
-            stable_detail(),
-            misses_err("fdinfo gone"),
-            true,
-            &RunOpts::default(),
-        );
-        assert_eq!(c.outcome, "finalized");
-        assert!(
-            c.session
-                .contains("recursion misses unreadable after settle: fdinfo gone")
-        );
-    }
-
-    #[test]
-    fn failed_second_detail_read_keeps_its_diagnostic() {
-        // A failed detail re-read keeps its diagnostic in its reason.
-        let tmp = TestDir::create("memveil-lc").expect("mkdtemp");
-        let c = one_copy_run_opts(
-            &tmp,
-            stable_detail(),
-            detail_failed(0, "ch2 fallback counters wrapped"),
-            true,
-            &RunOpts::default(),
-        );
-        assert_eq!(c.outcome, "finalized");
-        assert!(
-            c.session.contains(
-                "recursion misses unreadable after settle: ch2 fallback counters wrapped"
-            )
-        );
-    }
-
-    #[test]
-    fn attempt_only_stable_second_read_keeps_exact_loss() {
-        // Unchanged attempt counters keep exact loss without extras.
-        let tmp = TestDir::create("memveil-lc").expect("mkdtemp");
-        let c = one_attempt_run_opts(&tmp, misses_of(0, 0), misses_of(0, 0), true);
-        assert_eq!(c.outcome, "finalized");
-        assert!(
-            c.session
-                .contains("\"detail\":{\"status\":\"complete_for_scope\",\"loss_count\":\"0\",")
-        );
-        assert!(!c.session.contains("post-snapshot activity"));
-        assert!(
-            !c.session
-                .contains("recursion misses unreadable after settle")
-        );
-    }
-
-    #[test]
-    fn lifecycle_only_stable_second_read_keeps_known_loss() {
-        let tmp = TestDir::create("memveil-lc").expect("mkdtemp");
-        let c = one_lc_run_opts(&tmp, misses_of(0, 0), misses_of(0, 0), true);
-        assert_eq!(c.outcome, "finalized");
-        assert!(
-            c.session
-                .contains("\"detail\":{\"status\":\"partial\",\"loss_count\":\"0\",")
-        );
-        assert!(
-            c.session
-                .contains("lifecycle loss counts are a lower bound")
-        );
-        assert!(!c.session.contains("post-snapshot activity"));
-    }
-
-    #[test]
-    fn attempt_only_unreadable_second_read_goes_unknown() {
-        let tmp = TestDir::create("memveil-lc").expect("mkdtemp");
-        let c = one_attempt_run_opts(&tmp, misses_of(0, 0), misses_err("fdinfo gone"), true);
-        assert_eq!(c.outcome, "finalized");
-        assert!(
-            c.session
-                .contains("recursion misses unreadable after settle")
-        );
-        assert!(
-            c.session
-                .contains("\"detail\":{\"status\":\"partial\",\"loss_count\":null,")
-        );
-    }
-
-    #[test]
-    fn lifecycle_only_failed_second_read_goes_unknown() {
-        // A failed ch1 re-read fails closed with a stable attempt.
-        let tmp = TestDir::create("memveil-lc").expect("mkdtemp");
-        let c = one_lc_run_opts(
-            &tmp,
-            misses_of(0, 0),
-            detail_failed(0, "ch1 lifecycle program count"),
-            true,
-        );
-        assert_eq!(c.outcome, "finalized");
-        assert!(
-            c.session
-                .contains("recursion misses unreadable after settle")
-        );
-        assert!(
-            c.session
-                .contains("\"detail\":{\"status\":\"partial\",\"loss_count\":null,")
-        );
-        assert!(
-            c.session
-                .contains("\"aggregate\":{\"status\":\"complete_for_scope\",\"loss_count\":\"0\",")
-        );
-        assert!(!c.session.contains("post-snapshot activity"));
-    }
-
-    #[test]
-    fn copy_failed_second_detail_read_goes_unknown() {
-        // A failed copy-detail re-read fails closed, first kept.
-        let tmp = TestDir::create("memveil-lc").expect("mkdtemp");
-        let c = one_copy_run_opts(
-            &tmp,
-            stable_detail(),
-            detail_failed(0, "ch2 fallback counters wrapped"),
-            true,
-            &RunOpts::default(),
-        );
-        assert_eq!(c.outcome, "finalized");
-        assert!(
-            c.session
-                .contains("recursion misses unreadable after settle")
-        );
-        assert!(
-            c.session
-                .contains("\"detail\":{\"status\":\"partial\",\"loss_count\":null,")
-        );
-        assert!(
-            !c.session
-                .contains("\"source\":\"copy-actual.mv_bounce_misses\"")
-        );
-        assert!(
-            c.session
-                .contains("\"aggregate\":{\"status\":\"complete_for_scope\",\"loss_count\":\"0\",")
-        );
-        assert!(!c.session.contains("post-snapshot activity"));
-    }
-
-    #[test]
-    fn attempt_growth_after_detach_leaves_aggregate_unknown() {
-        let tmp = TestDir::create("memveil-lc").expect("mkdtemp");
-        let c = one_copy_run_opts(
-            &tmp,
-            stable_detail(),
-            detail_misses8(100, 3, 0, 0, 0, 0, 10, 110, 1),
-            true,
-            &RunOpts::default(),
-        );
-        assert_eq!(c.outcome, "finalized");
-        assert!(
-            c.session
-                .contains("attempt program skips unknown (post-snapshot activity)")
-        );
-        assert!(
-            c.session
-                .contains("\"aggregate\":{\"status\":\"partial\",\"loss_count\":null,")
-        );
-    }
-
-    #[test]
-    fn unreadable_second_read_leaves_aggregate_unknown() {
-        let tmp = TestDir::create("memveil-lc").expect("mkdtemp");
-        let c = one_copy_run_opts(
-            &tmp,
-            stable_detail(),
-            misses_err("gone"),
-            true,
-            &RunOpts::default(),
-        );
-        assert_eq!(c.outcome, "finalized");
-        assert!(
-            c.session.contains(
-                "attempt program skips unknown (recursion misses unreadable after settle)"
-            )
-        );
-    }
-
-    #[test]
-    fn confirm_poll_error_leaves_aggregate_unknown() {
-        // A confirm poll failure skips the re-read; no exact loss.
-        let tmp = TestDir::create("memveil-lc").expect("mkdtemp");
-        let base = RunOpts {
-            timeouts: 3,
-            confirm_poll_err: true,
-            ..RunOpts::default()
-        };
-        let c = one_copy_run_opts(&tmp, stable_detail(), stable_detail(), false, &base);
-        assert_eq!(c.outcome, "error");
-        assert!(c.session.contains("error shutdown"));
-        assert!(
-            c.session
-                .contains("attempt program skips unknown (re-read skipped)")
-        );
-    }
-
-    #[test]
-    fn confirm_stats_error_leaves_aggregate_unknown() {
-        let tmp = TestDir::create("memveil-lc").expect("mkdtemp");
-        let base = RunOpts {
-            fail_confirm_stats: true,
-            ..RunOpts::default()
-        };
-        let c = one_copy_run_opts(&tmp, misses_of(0, 0), misses_of(0, 0), false, &base);
-        assert_eq!(c.outcome, "finalized");
-        assert!(
-            c.session
-                .contains("attempt program skips unknown (re-read skipped)")
-        );
-    }
-
-    #[test]
-    fn confirm_poll_error_voids_channel_liveness_terms() {
-        // F5: a failed confirm poll skips settlement, so both
-        // channels' liveness terms void even though the first
-        // miss read was valid.
-        let tmp = TestDir::create("memveil-settle").expect("mkdtemp");
-        let dir = format!("{}/cap", tmp.as_str());
-        let mut cfg = base_config(&dir, 134217728);
-        cfg.has_lifecycle = true;
-        let mut collector = super::Collector::new(cfg);
-        let mut kernel = ScriptKernel::new();
-        kernel.misses_out = MissOut {
-            ok: true,
-            count: 0,
-            attempt: 0,
-            ..Default::default()
-        };
-        collector.read_misses(&mut kernel);
-        assert!(!collector.misses_unstable_lc);
-        // No scripted polls: the first confirm poll errors.
-        collector.confirm(&mut kernel);
-        assert!(collector.misses_unstable_lc);
-        assert!(collector.misses_unstable_cp);
-        assert_eq!(collector.liveness_misses(false), ((0, 0), false));
-        assert_eq!(collector.liveness_misses(true), ((0, 0), false));
-    }
-
-    #[test]
-    fn confirm_stats_error_voids_channel_liveness_terms() {
-        // F5: a failed confirm stats read skips settlement, so
-        // both channels' liveness terms void even though the
-        // first miss read was valid.
-        let tmp = TestDir::create("memveil-settle").expect("mkdtemp");
-        let dir = format!("{}/cap", tmp.as_str());
-        let mut cfg = base_config(&dir, 134217728);
-        cfg.has_lifecycle = true;
-        let mut collector = super::Collector::new(cfg);
-        let mut kernel = ScriptKernel::new();
-        kernel.misses_out = MissOut {
-            ok: true,
-            count: 0,
-            attempt: 0,
-            ..Default::default()
-        };
-        collector.read_misses(&mut kernel);
-        assert!(!collector.misses_unstable_lc);
-        kernel.add_poll(timeout_poll(), super::CONFIRM_POLLS);
-        // No scripted stats: the confirm stats read fails.
-        collector.confirm(&mut kernel);
-        assert!(collector.misses_unstable_lc);
-        assert!(collector.misses_unstable_cp);
-        assert_eq!(collector.liveness_misses(false), ((0, 0), false));
-        assert_eq!(collector.liveness_misses(true), ((0, 0), false));
-    }
-
-    #[test]
-    fn grown_exit_misses_after_detach_make_loss_unknown() {
-        let tmp = TestDir::create("memveil-lc").expect("mkdtemp");
-        let c = one_copy_run_opts(
-            &tmp,
-            stable_detail(),
-            detail_misses8(100, 4, 0, 0, 0, 0, 10, 110, 0),
-            true,
-            &RunOpts::default(),
-        );
-        assert_eq!(c.outcome, "finalized");
-        assert!(c.session.contains("post-snapshot activity"));
-        assert!(
-            c.session
-                .contains("\"detail\":{\"status\":\"partial\",\"loss_count\":null,")
-        );
-    }
-
-    #[test]
-    fn grown_sync_device_misses_after_detach_make_unknown() {
-        let tmp = TestDir::create("memveil-lc").expect("mkdtemp");
-        let c = one_copy_run_opts(
-            &tmp,
-            stable_detail(),
-            detail_misses8(100, 3, 1, 0, 0, 0, 10, 110, 0),
-            true,
-            &RunOpts::default(),
-        );
-        assert_eq!(c.outcome, "finalized");
-        assert!(c.session.contains("post-snapshot activity"));
-        assert!(
-            c.session
-                .contains("\"detail\":{\"status\":\"partial\",\"loss_count\":null,")
-        );
-    }
-
-    #[test]
-    fn grown_lc_map_misses_after_detach_make_unknown() {
-        let tmp = TestDir::create("memveil-lc").expect("mkdtemp");
-        let c = one_copy_run_opts(
-            &tmp,
-            stable_detail(),
-            detail_misses8(100, 3, 0, 0, 1, 0, 10, 110, 0),
-            true,
-            &RunOpts::default(),
-        );
-        assert_eq!(c.outcome, "finalized");
-        assert!(c.session.contains("post-snapshot activity"));
-        assert!(
-            c.session
-                .contains("\"detail\":{\"status\":\"partial\",\"loss_count\":null,")
-        );
-    }
-
-    #[test]
-    fn detail_shape_flip_after_detach_makes_loss_unknown() {
-        // Detail first, aggregate second: shapes disagree.
-        let tmp = TestDir::create("memveil-lc").expect("mkdtemp");
-        let c = one_copy_run_opts(
-            &tmp,
-            stable_detail(),
-            misses_of(0, 0),
-            true,
-            &RunOpts::default(),
-        );
-        assert_eq!(c.outcome, "finalized");
-        assert!(c.session.contains("post-snapshot activity"));
-        assert!(
-            c.session
-                .contains("\"detail\":{\"status\":\"partial\",\"loss_count\":null,")
-        );
-    }
-
-    #[test]
-    fn count_shape_flip_after_detach_makes_loss_unknown() {
-        // Aggregate first, detail second: shapes disagree.
-        let tmp = TestDir::create("memveil-lc").expect("mkdtemp");
-        let c = one_copy_run_opts(
-            &tmp,
-            misses_of(0, 0),
-            stable_detail(),
-            true,
-            &RunOpts::default(),
-        );
-        assert_eq!(c.outcome, "finalized");
-        assert!(c.session.contains("post-snapshot activity"));
-        assert!(
-            c.session
-                .contains("\"detail\":{\"status\":\"partial\",\"loss_count\":null,")
-        );
-    }
-
-    #[test]
-    fn error_close_detail_shape_flip_notes_post_snapshot() {
-        let tmp = TestDir::create("memveil-lc").expect("mkdtemp");
-        let c = error_copy_run_opts(&tmp, stable_detail(), misses_of(0, 0), true);
-        assert_eq!(c.outcome, "error");
-        assert!(c.session.contains("post-snapshot activity"));
     }
 
     #[test]
@@ -18344,8 +17232,6 @@ mod tests {
         };
         let opts = RunOpts {
             misses,
-            misses2: MissOut::default(),
-            use_misses2: false,
             channels: 2,
             ..RunOpts::default()
         };
@@ -18400,50 +17286,6 @@ mod tests {
             c.session
                 .contains("\"detail\":{\"status\":\"partial\",\"loss_count\":\"7\",")
         );
-    }
-
-    #[test]
-    fn lifecycle_only_lc_move_goes_unknown() {
-        // A moved lifecycle counter past the first read voids
-        // the capture like any post-snapshot activity.
-        let tmp = TestDir::create("memveil-lc").expect("mkdtemp");
-        let misses = MissOut {
-            ok: true,
-            count: 18,
-            has_lc_detail: true,
-            lc_map: 7,
-            lc_outer_enter: 2,
-            lc_outer: 3,
-            lc_unmap: 11,
-            ..MissOut::default()
-        };
-        let misses2 = MissOut {
-            lc_map: 9,
-            ..misses.clone()
-        };
-        let c = one_lc_run_opts(&tmp, misses, misses2, true);
-        assert_eq!(c.outcome, "finalized");
-        assert!(c.session.contains("post-snapshot activity"));
-    }
-
-    #[test]
-    fn lifecycle_only_lc_shape_change_goes_unknown() {
-        // Lifecycle detail that vanishes past the first read
-        // voids the capture: the evidence shape moved.
-        let tmp = TestDir::create("memveil-lc").expect("mkdtemp");
-        let misses = MissOut {
-            ok: true,
-            count: 18,
-            has_lc_detail: true,
-            lc_map: 7,
-            lc_outer_enter: 2,
-            lc_outer: 3,
-            lc_unmap: 11,
-            ..MissOut::default()
-        };
-        let c = one_lc_run_opts(&tmp, misses, misses_of(18, 0), true);
-        assert_eq!(c.outcome, "finalized");
-        assert!(c.session.contains("post-snapshot activity"));
     }
 
     #[test]
@@ -19350,7 +18192,7 @@ mod tests {
         let vals = live_clock_values(1000000000, true, true);
         let attach = live_attach(&vals, true, true);
         let ready = attach + 100000000;
-        let detach_begin = 21400000007u64;
+        let end = 11400000007u64;
         let mut payloads = Vec::new();
         for i in 0..50 {
             payloads.push(lc_raw(
@@ -19381,7 +18223,7 @@ mod tests {
                 3,
                 1,
                 9600 + i,
-                detach_begin - 25000000 - i * 35000000,
+                end - 25000000 - i * 35000000,
                 4096,
                 4096,
                 0,
@@ -19405,7 +18247,7 @@ mod tests {
         assert_eq!(c.exit_code, 0);
         assert!(
             c.session
-                .contains("\"source\":\"detach_ns\",\"interpretation\":\"21500000007\"")
+                .contains("\"source\":\"close_ns\",\"interpretation\":\"11400000007\"")
         );
         assert!(!c.session.contains("hooks silent"));
         assert!(c.session.contains("liveness verified"));
@@ -19462,7 +18304,7 @@ mod tests {
         let vals = live_clock_values(1000000000, true, true);
         let attach = live_attach(&vals, true, true);
         let ready = attach + 100000000;
-        let detach_begin = 18000000007u64;
+        let end = 9700000007u64;
         let mut payloads = Vec::new();
         for i in 0..20 {
             payloads.push(lc_raw(
@@ -19505,7 +18347,7 @@ mod tests {
                 3,
                 1,
                 4300 + i,
-                detach_begin - 25000000 - i * 42000000,
+                end - 25000000 - i * 42000000,
                 4096,
                 4096,
                 0,
@@ -19529,7 +18371,7 @@ mod tests {
         assert_eq!(c.exit_code, 0);
         assert!(
             c.session
-                .contains("\"source\":\"detach_ns\",\"interpretation\":\"18100000007\"")
+                .contains("\"source\":\"close_ns\",\"interpretation\":\"9700000007\"")
         );
         assert!(
             c.session
@@ -19652,7 +18494,7 @@ mod tests {
         assert!(s.q_aggregate.reason.contains("attached interval"));
         // Positive control: ordered stamps restore complete.
         collector.attempt_attach_done_ns = 100;
-        collector.attempt_detach_begin_ns = 200;
+        collector.close_ns = 200;
         let s2 = collector.assemble().expect("assemble");
         assert_eq!(s2.q_aggregate.status, "complete_for_scope");
         assert!(s2.q_aggregate.has_loss_count);
@@ -19700,17 +18542,16 @@ mod tests {
 {"schema_version":"0.7","session_id":"cap-0-7","seq":"1","ts_ns":"1002","kind":"copy","source":{"hook":"fentry:swiotlb_bounce","backend":"tracing","correlation":"unpaired"},"data":{"operation_id":"lc-102","mapping_id":null,"direction":"original_to_bounce","bytes":"1024"}}
 {"schema_version":"0.7","session_id":"cap-0-7","seq":"2","ts_ns":"2000000","kind":"counter_snapshot","source":{"hook":"swiotlb:swiotlb_bounced","backend":"tracepoint","correlation":"direct"},"data":{"counter_id":"swiotlb.bounce_attempts","value":"0","unit":"count"}}
 {"schema_version":"0.7","session_id":"cap-0-7","seq":"3","ts_ns":"2000000","kind":"counter_snapshot","source":{"hook":"swiotlb:swiotlb_bounced","backend":"tracepoint","correlation":"direct"},"data":{"counter_id":"swiotlb.requested_bytes","value":"0","unit":"bytes"}}
-{"schema_version":"0.7","session_id":"cap-0-7","seq":"4","ts_ns":"121000000","kind":"counter_snapshot","source":{"hook":"swiotlb:swiotlb_bounced","backend":"tracepoint","correlation":"direct"},"data":{"counter_id":"swiotlb.bounce_attempts","value":"0","unit":"count"}}
-{"schema_version":"0.7","session_id":"cap-0-7","seq":"5","ts_ns":"121000000","kind":"counter_snapshot","source":{"hook":"swiotlb:swiotlb_bounced","backend":"tracepoint","correlation":"direct"},"data":{"counter_id":"swiotlb.requested_bytes","value":"0","unit":"bytes"}}
+{"schema_version":"0.7","session_id":"cap-0-7","seq":"4","ts_ns":"13000000","kind":"counter_snapshot","source":{"hook":"swiotlb:swiotlb_bounced","backend":"tracepoint","correlation":"direct"},"data":{"counter_id":"swiotlb.bounce_attempts","value":"0","unit":"count"}}
+{"schema_version":"0.7","session_id":"cap-0-7","seq":"5","ts_ns":"13000000","kind":"counter_snapshot","source":{"hook":"swiotlb:swiotlb_bounced","backend":"tracepoint","correlation":"direct"},"data":{"counter_id":"swiotlb.requested_bytes","value":"0","unit":"bytes"}}
 "#;
-    const GOLDEN_INTEGRITY: &str = r#","integrity":{"events_bytes":"1618","line_count":"6","first_seq":"0","last_seq":"5","events_sha256":"8388d89b070f8712b871348940190c1aa75a88312a7d412f13e5a71948b5c39e","kinds":{"bounce_attempt":"0","map_result":"0","unmap":"0","copy":"2","sync_request":"0","pool_sample":"0","gap":"0","counter_snapshot":"4","exposure_fact":"0"}}"#;
-    const GOLDEN_SESSION: &str = r#"{"schema_version":"0.7","session_id":"cap-0-7","synthetic":false,"product":{"name":"memveil","version":"0.1.1"},"recorded_at":"2026-12-25T04:10:00Z","sources":[{"name":"attempt-trace","requested":false,"ran":true},{"name":"mapping-lifecycle","requested":false,"ran":true},{"name":"copy-actual","requested":false,"ran":true}],"environment":{"mode":"unknown","detection":"unverified","evidence":[{"type":"provenance","source":"attach_ns","interpretation":"7000000"},{"type":"provenance","source":"detach_ns","interpretation":"16000000"},{"type":"provenance","source":"drain_closure","interpretation":"proven"},{"type":"provenance","source":"measurement_scope","interpretation":"ordinals below observed at the end cut"},{"type":"provenance","source":"output.fs","interpretation":"btrfs"},{"type":"provenance","source":"attempt-trace.liveness-masking","interpretation":"0"},{"type":"provenance","source":"mapping-lifecycle.liveness-masking","interpretation":"0"},{"type":"provenance","source":"copy-actual.liveness-masking","interpretation":"0"}]},"capture":{"window":{"start_ns":"7000000","end_ns":"127000001","baseline_start_ns":"2000000"},"filters":{},"requested_duration_ns":"60000000000","end_reason":"signal"},"device_catalog":{"devices":[]},"capabilities":{"attempt-trace":{"status":"partial","reason":"capture ok, 0 attempts persisted; device detail grouped by observed name scope","hooks":["swiotlb:swiotlb_bounced"]},"mapping-lifecycle":{"status":"partial","reason":"capture ok, 0 map_result/unmap events persisted; v2 wire reports opaque mapping generations when observed","hooks":["fexit:swiotlb_tbl_map_single","fentry:swiotlb_map","fexit:swiotlb_map","fentry:__swiotlb_tbl_unmap_single","fentry:swiotlb_release_slots"]},"copy-actual":{"status":"partial","reason":"capture ok, 2 copy events persisted; mapping identity not reported","hooks":["fentry:swiotlb_bounce"]},"copy-actual.sync-requests":{"status":"partial","reason":"capture ok, 0 sync_request events persisted; mapping identity not reported","hooks":["fentry:__swiotlb_sync_single_for_device","fentry:__swiotlb_sync_single_for_cpu"]},"pool-stats":{"status":"unavailable","reason":"No pool source in this capture.","hooks":[]}},"quality":{"detail":{"status":"partial","loss_count":"0","scope":"0 bounce_attempt + 0 map_result/unmap + 2 copy/sync_request events","reason":"detail loss 0 (submit_fail=(0) malformed=(0) recursion_missed=(0) size_omitted=(0) duration_omitted=(0) signal_omitted=(0) rejected=(0) write_failed=(0)); channels attempt:(submit_fail=0 malformed=0) lifecycle:(submit_fail=0 malformed=0) copy:(submit_fail=0 malformed=0); lifecycle loss counts are a lower bound","evidence_refs":[]},"aggregate":{"status":"complete_for_scope","loss_count":"0","scope":"counter snapshots (attempt channel) attached [8000000,15000000)","reason":"counter snapshots present (valid cut, identity holds, coverage valid)","evidence_refs":[]},"correlation":{"status":"partial","loss_count":null,"scope":"correlated lifecycle events","reason":"copy_attribution partial (copy without mapping identity)","evidence_refs":["capture:seq=0","capture:seq=1"],"relations":{"mapping_release":{"status":"complete_for_scope","loss_count":"0","scope":"mapping and release pairing","reason":"all mapping and release relationships paired","evidence_refs":[]},"copy_attribution":{"status":"partial","loss_count":null,"scope":"copy attribution","reason":"copy without mapping identity","evidence_refs":["capture:seq=0","capture:seq=1"]},"sync_attribution":{"status":"complete_for_scope","loss_count":"0","scope":"sync attribution","reason":"all sync attribution relationships paired","evidence_refs":[]}}},"terminal":{"status":"partial","loss_count":null,"scope":"capture finalization","reason":"stop partial: quiescence unproven","evidence_refs":[]}},"stop":{"checkpoint_failures":"0","outcome":"partial","reason":"quiescence unproven","budget_ms":"5000","elapsed_ms":"110","admission_closed":true,"quiescence_observed":false,"drained_records":"0","drain_completed":true,"busy_at_drain":false,"counters_valid":true,"open_mappings":"0"},"verdict":{"name":"partial_unknown_loss","loss_ratio_bps":"0","delivered":"2"}}"#;
+    const GOLDEN_INTEGRITY: &str = r#","integrity":{"events_bytes":"1616","line_count":"6","first_seq":"0","last_seq":"5","events_sha256":"735b073a273bf01fed91c6b21f46915a282f7986f25bd68036b767f6f443abc6","kinds":{"bounce_attempt":"0","map_result":"0","unmap":"0","copy":"2","sync_request":"0","pool_sample":"0","gap":"0","counter_snapshot":"4","exposure_fact":"0"}}"#;
+    const GOLDEN_SESSION: &str = r#"{"schema_version":"0.7","session_id":"cap-0-7","synthetic":false,"product":{"name":"memveil","version":"0.1.1"},"recorded_at":"2026-12-25T04:10:00Z","sources":[{"name":"attempt-trace","requested":false,"ran":true},{"name":"mapping-lifecycle","requested":false,"ran":true},{"name":"copy-actual","requested":false,"ran":true}],"environment":{"mode":"unknown","detection":"unverified","evidence":[{"type":"provenance","source":"attach_ns","interpretation":"7000000"},{"type":"provenance","source":"close_ns","interpretation":"13000000"},{"type":"provenance","source":"drain_closure","interpretation":"proven"},{"type":"provenance","source":"measurement_scope","interpretation":"ordinals below observed at the end cut"},{"type":"provenance","source":"output.fs","interpretation":"FS"},{"type":"provenance","source":"attempt-trace.liveness-masking","interpretation":"0"},{"type":"provenance","source":"mapping-lifecycle.liveness-masking","interpretation":"0"},{"type":"provenance","source":"copy-actual.liveness-masking","interpretation":"0"}]},"capture":{"window":{"start_ns":"7000000","end_ns":"13000001","baseline_start_ns":"2000000"},"filters":{},"requested_duration_ns":"60000000000","end_reason":"signal"},"device_catalog":{"devices":[]},"capabilities":{"attempt-trace":{"status":"partial","reason":"capture ok, 0 attempts persisted; device detail grouped by observed name scope","hooks":["swiotlb:swiotlb_bounced"]},"mapping-lifecycle":{"status":"partial","reason":"capture ok, 0 map_result/unmap events persisted; v2 wire reports opaque mapping generations when observed","hooks":["fexit:swiotlb_tbl_map_single","fentry:swiotlb_map","fexit:swiotlb_map","fentry:__swiotlb_tbl_unmap_single","fentry:swiotlb_release_slots"]},"copy-actual":{"status":"partial","reason":"capture ok, 2 copy events persisted; mapping identity not reported","hooks":["fentry:swiotlb_bounce"]},"copy-actual.sync-requests":{"status":"partial","reason":"capture ok, 0 sync_request events persisted; mapping identity not reported","hooks":["fentry:__swiotlb_sync_single_for_device","fentry:__swiotlb_sync_single_for_cpu"]},"pool-stats":{"status":"unavailable","reason":"No pool source in this capture.","hooks":[]}},"quality":{"detail":{"status":"partial","loss_count":"0","scope":"0 bounce_attempt + 0 map_result/unmap + 2 copy/sync_request events","reason":"detail loss 0 (submit_fail=(0) malformed=(0) recursion_missed=(0) size_omitted=(0) duration_omitted=(0) signal_omitted=(0) rejected=(0) write_failed=(0)); channels attempt:(submit_fail=0 malformed=0) lifecycle:(submit_fail=0 malformed=0) copy:(submit_fail=0 malformed=0); lifecycle loss counts are a lower bound","evidence_refs":[]},"aggregate":{"status":"complete_for_scope","loss_count":"0","scope":"counter snapshots (attempt channel) attached [8000000,13000000)","reason":"counter snapshots present (valid cut, identity holds, coverage valid)","evidence_refs":[]},"correlation":{"status":"partial","loss_count":null,"scope":"correlated lifecycle events","reason":"copy_attribution partial (copy without mapping identity)","evidence_refs":["capture:seq=0","capture:seq=1"],"relations":{"mapping_release":{"status":"complete_for_scope","loss_count":"0","scope":"mapping and release pairing","reason":"all mapping and release relationships paired","evidence_refs":[]},"copy_attribution":{"status":"partial","loss_count":null,"scope":"copy attribution","reason":"copy without mapping identity","evidence_refs":["capture:seq=0","capture:seq=1"]},"sync_attribution":{"status":"complete_for_scope","loss_count":"0","scope":"sync attribution","reason":"all sync attribution relationships paired","evidence_refs":[]}}},"terminal":{"status":"partial","loss_count":null,"scope":"capture finalization","reason":"stop partial: quiescence unproven","evidence_refs":[]}},"stop":{"checkpoint_failures":"0","outcome":"partial","reason":"quiescence unproven","budget_ms":"5000","elapsed_ms":"110","admission_closed":true,"quiescence_observed":false,"drained_records":"0","drain_completed":true,"busy_at_drain":false,"counters_valid":true,"open_mappings":"0"},"verdict":{"name":"partial_unknown_loss","loss_ratio_bps":"0","delivered":"2"}}"#;
     /// Dma mirror: the accounting read on the sibling channel
     /// carries the same deadline — a late read fails the
     /// drain instead of publishing terminal completeness.
     /// The script lands the deadline on the final gate read:
-    /// two control stamps, settle top/poll/pre/sample, then
-    /// drain top/pre/sample (no scan gate on this channel).
+    /// the close stamp, the settle top, then drain top/pre/sample.
     #[test]
     fn dma_close_late_final_read_fails_drain() {
         use crate::capture::dma::{DMA_NATIVE_COUNTERS, DmaKernel, FixtureDma};
@@ -19719,15 +18560,13 @@ mod tests {
         DmaKernel::prepare(&mut dma, &[]);
         let deadline = 1000 + 5_000_000_000u64;
         let mut clock = ScriptClock::new();
-        for _ in 0..9 {
+        for _ in 0..5 {
             clock.add(1000);
         }
         clock.add(deadline);
-        let mut writer = ScriptWriter::new();
-        collector.close_dma(&mut dma, &mut clock, &mut writer);
+        collector.close_dma(&mut dma, &mut clock);
         assert!(!collector.dma_close.drain_ok);
         assert!(collector.dma_close.control_ok);
-        assert!(collector.dma_close.detach_ok);
         assert!(collector.dma_data.transport_loss);
     }
 
@@ -19736,9 +18575,7 @@ mod tests {
     /// drain fails instead of publishing terminal
     /// completeness on a late sample. The script lands an
     /// in-bound stamp on the pre-read gate and the deadline
-    /// on the post-read sample: ten in-bound gate reads,
-    /// then the deadline itself (no scan gate on this
-    /// channel).
+    /// on the post-read sample.
     #[test]
     fn dma_close_final_read_crossing_expiry_fails_drain() {
         use crate::capture::dma::{DMA_NATIVE_COUNTERS, DmaKernel, FixtureDma};
@@ -19747,15 +18584,13 @@ mod tests {
         DmaKernel::prepare(&mut dma, &[]);
         let deadline = 1000 + 5_000_000_000u64;
         let mut clock = ScriptClock::new();
-        for _ in 0..10 {
+        for _ in 0..6 {
             clock.add(1000);
         }
         clock.add(deadline);
-        let mut writer = ScriptWriter::new();
-        collector.close_dma(&mut dma, &mut clock, &mut writer);
+        collector.close_dma(&mut dma, &mut clock);
         assert!(!collector.dma_close.drain_ok);
         assert!(collector.dma_close.control_ok);
-        assert!(collector.dma_close.detach_ok);
         assert!(collector.dma_data.transport_loss);
     }
 
@@ -19772,12 +18607,11 @@ mod tests {
         DmaKernel::prepare(&mut dma, &[]);
         let deadline = 1000 + 5_000_000_000u64;
         let mut clock = ScriptClock::new();
-        for _ in 0..10 {
+        for _ in 0..6 {
             clock.add(1000);
         }
         clock.add(deadline - 1);
-        let mut writer = ScriptWriter::new();
-        collector.close_dma(&mut dma, &mut clock, &mut writer);
+        collector.close_dma(&mut dma, &mut clock);
         assert!(collector.dma_close.ok());
         assert!(!collector.dma_data.transport_loss);
     }
@@ -19811,10 +18645,6 @@ mod tests {
         fn counters(&mut self) -> crate::capture::dma::DmaCounters {
             self.counters_reads += 1;
             self.inner.counters()
-        }
-
-        fn detach(&mut self) -> OpOut {
-            self.inner.detach()
         }
 
         fn close(&mut self) -> OpOut {
@@ -19856,20 +18686,19 @@ mod tests {
         let deadline = 1000 + 5_000_000_000u64;
         let mut clock = ScriptClock::new();
         clock.step = 0;
-        for _ in 0..4 {
+        for _ in 0..3 {
             clock.add(1000);
         }
         for _ in 0..4 {
             clock.add(deadline);
         }
-        let mut writer = ScriptWriter::new();
-        collector.close_dma(&mut dma, &mut clock, &mut writer);
+        collector.close_dma(&mut dma, &mut clock);
         assert_eq!(dma.polls, 1);
-        assert_eq!(dma.counters_reads, 0);
+        // The look at the running calls.
+        assert_eq!(dma.counters_reads, 1);
         assert_eq!(collector.dma_data.drained, 0);
         assert!(!collector.dma_close.drain_ok);
         assert!(collector.dma_close.control_ok);
-        assert!(collector.dma_close.detach_ok);
         assert!(collector.dma_data.transport_loss);
     }
 
@@ -19903,8 +18732,6 @@ mod tests {
         snaps2: Vec<SnapOut>,
         polls: Vec<(PollOut, i64)>,
         misses: MissOut,
-        misses2: MissOut,
-        use_misses2: bool,
         clock: Vec<u64>,
         clock_step: u64,
     }
@@ -19915,7 +18742,7 @@ mod tests {
             // Three programs ran and submitted cleanly, matching
             // the three drained batches and the stats deltas, so
             // the close-out bridge identity holds exactly.
-            let cut = snap_ok(3, 0, 3, 0, 0, 0);
+            let cut = snap_ok(3, 192, 3, 192, 0, 0);
             let drained = stats_ok(3, 3, 0);
             Self {
                 tag: tag.to_string(),
@@ -19939,16 +18766,11 @@ mod tests {
                 snaps: vec![zero.clone(), zero, cut.clone(), cut.clone(), cut],
                 snaps1: Vec::new(),
                 snaps2: Vec::new(),
-                polls: vec![(stop_batch(), 3), (timeout_poll(), 300)],
+                polls: [stop_batches(0, 3), vec![(timeout_poll(), 300)]].concat(),
                 misses: MissOut {
                     ok: true,
                     ..Default::default()
                 },
-                misses2: MissOut {
-                    ok: true,
-                    ..Default::default()
-                },
-                use_misses2: false,
                 clock: vec![1000000000],
                 clock_step: 1000000,
             }
@@ -19992,17 +18814,11 @@ mod tests {
             if self.has_lifecycle || self.has_copy {
                 kernel.channels = 3;
             }
-            kernel.detach_out = OpOut {
-                ok: self.detach_ok,
-                message: if self.detach_ok {
-                    String::new()
-                } else {
-                    "boom".to_string()
-                },
-            };
+            if !self.detach_ok {
+                kernel.shut_out = failed("boom");
+                kernel.detach_out = failed("boom");
+            }
             kernel.misses_out = self.misses.clone();
-            kernel.misses_out2 = self.misses2.clone();
-            kernel.use_misses2 = self.use_misses2;
             for (item, repeat) in &self.polls {
                 kernel.add_poll(item.clone(), *repeat);
             }
@@ -20193,7 +19009,7 @@ mod tests {
         ];
         lc.stats1 = vec![stats_ok(0, 0, 0), stats_ok(0, 0, 0)];
         let zero = snap_ok(0, 0, 0, 0, 0, 0);
-        let cut = snap_ok(3, 0, 3, 0, 0, 0);
+        let cut = snap_ok(3, 192, 3, 192, 0, 0);
         lc.snaps = vec![zero.clone(), zero, cut.clone(), cut];
         let lz = snap_ok(0, 0, 0, 0, 0, 0);
         lc.snaps1 = vec![lz.clone(), lz.clone(), lz.clone(), lz];
@@ -20214,7 +19030,7 @@ mod tests {
         ];
         cp.stats2 = vec![stats_ok(0, 0, 0), stats_ok(0, 0, 0)];
         let zero = snap_ok(0, 0, 0, 0, 0, 0);
-        let cut = snap_ok(3, 0, 3, 0, 0, 0);
+        let cut = snap_ok(3, 192, 3, 192, 0, 0);
         cp.snaps = vec![zero.clone(), zero, cut.clone(), cut];
         let cz = snap_ok(0, 0, 0, 0, 0, 0);
         cp.snaps2 = vec![cz.clone(), cz.clone(), cz.clone(), cz];
@@ -20252,7 +19068,7 @@ mod tests {
         let mut uc = QRun::base("s2-unstable");
         let zero = snap_ok(0, 0, 0, 0, 0, 0);
         let alt = snap_ok(4, 0, 4, 0, 0, 0);
-        let cut = snap_ok(3, 0, 3, 0, 0, 0);
+        let cut = snap_ok(3, 192, 3, 192, 0, 0);
         let mut snaps = vec![zero.clone(), zero];
         for _ in 0..10 {
             snaps.push(cut.clone());
@@ -20295,12 +19111,13 @@ mod tests {
         // the drain snapshot, and the counters stay coherent so
         // the run finalizes partial instead of unfinalizable).
         let mut cb = QRun::base("s2-confirm-batch");
-        cb.polls = vec![
-            (stop_batch(), 3),
-            (timeout_poll(), 2),
-            (stop_batch(), 1),
-            (timeout_poll(), 300),
-        ];
+        cb.polls = [
+            stop_batches(0, 3),
+            vec![(timeout_poll(), 2)],
+            stop_batches(3, 1),
+            vec![(timeout_poll(), 300)],
+        ]
+        .concat();
         cb.stats[4] = stats_ok(4, 4, 0);
         cb.stats[5] = stats_ok(4, 4, 0);
         let (_tmp, s, _, _) = cb.run();
@@ -20319,36 +19136,6 @@ mod tests {
             std::fs::read(format!("{}/cap/session.json", tmp.as_str())).is_err(),
             "moved-final: no session finalizes"
         );
-
-        // row-14 miss re-read moved the attempt term (coupled
-        // Q5+Q7c: every attempt move voids the aggregate).
-        let mut mm = QRun::base("s2-miss-move");
-        mm.use_misses2 = true;
-        mm.misses2 = MissOut {
-            ok: true,
-            count: 1,
-            attempt: 1,
-            ..Default::default()
-        };
-        let (_tmp, s, _, _) = mm.run();
-        assert_unsettled("miss-attempt-moved", &s);
-
-        // row-15 miss re-read moved a channel term (coupled
-        // Q5+Q7d).
-        let mut mc = QRun::base("s2-miss-channel");
-        mc.misses = MissOut {
-            ok: true,
-            count: 5,
-            ..Default::default()
-        };
-        mc.misses2 = MissOut {
-            ok: true,
-            count: 6,
-            ..Default::default()
-        };
-        mc.use_misses2 = true;
-        let (_tmp, s, _, _) = mc.run();
-        assert_unsettled("miss-channel-moved", &s);
 
         // row-16 unreadable fresh counters: the equivalence
         // re-read itself fails.
@@ -20372,12 +19159,13 @@ mod tests {
         // row-19 equivalence poll batch: a record arrives at the
         // quiesce point itself.
         let mut pb = QRun::base("s2-poll-batch");
-        pb.polls = vec![
-            (stop_batch(), 3),
-            (timeout_poll(), 102),
-            (stop_batch(), 1),
-            (timeout_poll(), 200),
-        ];
+        pb.polls = [
+            stop_batches(0, 3),
+            vec![(timeout_poll(), 102)],
+            stop_batches(3, 1),
+            vec![(timeout_poll(), 200)],
+        ]
+        .concat();
         let (_tmp, s, _, _) = pb.run();
         assert_unsettled("poll-batch", &s);
 
@@ -20421,6 +19209,7 @@ mod tests {
         assert!(made.ok);
         let mut collector = Collector::new(cfg);
         collector.stop_ctl.mark_ready();
+        collector.end_window(&mut kernel, &mut clock);
         let result = collector.error_close(
             &mut kernel,
             &mut clock,
@@ -20440,7 +19229,7 @@ mod tests {
         assert_eq!(s.q_terminal.loss_count, 0, "control settles");
     }
 
-    /// Drain-budget expiry with ready records: fourteen 1s
+    /// Drain-budget expiry with ready records: thirteen 1s
     /// stamps cover startup through the third drain batch, then
     /// the clock jumps past the drain budget on the fourth drain
     /// iteration. Fifty batches wait past confirm's polls, so the
@@ -20448,16 +19237,62 @@ mod tests {
     /// by the S3 budget row and S7.
     fn budget_expiry_run(tag: &str) -> (TestDir, Session) {
         let mut run = QRun::base(tag);
-        run.clock = vec![1000000000u64; 14];
+        run.clock = vec![1000000000u64; 13];
         run.clock.push(32000000000);
-        run.polls = vec![
-            (stop_batch(), 3),
-            (timeout_poll(), 102),
-            (stop_batch(), 50),
-            (timeout_poll(), 300),
-        ];
+        run.polls = [
+            stop_batches(0, 3),
+            vec![(timeout_poll(), 102)],
+            stop_batches(3, 50),
+            vec![(timeout_poll(), 300)],
+        ]
+        .concat();
         let (tmp, s, _, _) = run.run();
         (tmp, s)
+    }
+
+    #[test]
+    fn records_that_wait_at_the_end_are_stored_for_five_seconds() {
+        for (jump, stored) in [(2, 3), (super::REST_NS / 1_000_000_000 + 1, 2)] {
+            let mut run = QRun::base("rest");
+            run.clock = vec![1000000000u64; 11];
+            run.clock.push((1 + jump) * 1_000_000_000);
+            let (tmp, result) = run.launch();
+            assert_eq!(result.exit_code, 0, "{}", result.diagnostic);
+            let late = "records from before the end that are not stored: 1; \
+                        the disk or the machine was too slow";
+            assert_eq!(result.diagnostic, if stored == 3 { "" } else { late });
+            let cap = format!("{}/cap", tmp.as_str());
+            let events = read_text(&format!("{cap}/events.ndjson"));
+            let attempts = count_occurrences(&events, "\"kind\":\"bounce_attempt\"");
+            assert_eq!(attempts, stored);
+            let session = parse_session(read_text(&format!("{cap}/session.json")).as_bytes());
+            let session = session.expect("parse");
+            assert_eq!(session.stop.drained_records, 3);
+            assert_eq!(session.q_detail.loss_count, 3 - stored as u64);
+        }
+    }
+
+    #[test]
+    fn a_record_stamped_a_little_after_the_end_is_inside_the_window() {
+        let tmp = TestDir::create("memveil-end").expect("mkdtemp");
+        let mut run = QRun::base("late");
+        let end = 1_100_000_000;
+        run.polls = vec![
+            (record_batch(0, 1_005_000_000, 64), 1),
+            (record_batch(1, 1_006_000_000, 64), 1),
+            (record_batch(2, end, 64), 1),
+            (timeout_poll(), 300),
+        ];
+        let mut collector = Collector::new(run.config(&tmp));
+        let result = collector.run(
+            &mut run.kernel(),
+            &mut run.clock(),
+            &mut ScriptSignal::new(),
+            &mut ScriptWriter::new(),
+        );
+        assert_eq!(result.exit_code, 0, "{}", result.diagnostic);
+        assert!(collector.close_ns < end, "{}", collector.close_ns);
+        assert_eq!(collector.end_ns, end + 1);
     }
 
     /// S3: every partial stop keeps terminal loss unknown.
@@ -20501,6 +19336,7 @@ mod tests {
         assert!(made.ok);
         let mut collector = Collector::new(cfg);
         collector.stop_ctl.mark_ready();
+        collector.end_window(&mut kernel, &mut clock);
         let result = collector.error_close(
             &mut kernel,
             &mut clock,
@@ -20545,14 +19381,8 @@ mod tests {
         let cfg = misuse.config(&tmp);
         let mut kernel = misuse.kernel();
         let mut clock = misuse.clock();
-        let mut writer = ScriptWriter::new();
         let mut collector = Collector::new(cfg);
-        collector.normal_close(
-            &mut kernel,
-            &mut clock,
-            &mut ScriptSignal::new(),
-            &mut writer,
-        );
+        collector.normal_close(&mut kernel, &mut clock, &mut ScriptSignal::new());
         let s = collector.assemble().expect("assemble");
         assert_eq!(s.q_terminal.status, "partial", "misuse");
         assert!(!s.q_terminal.has_loss_count, "misuse");
@@ -20666,11 +19496,15 @@ mod tests {
     fn terminal_zero_with_positive_detail_loss_keeps_a_sub_window_row() {
         let mut run = QRun::base("s8-map");
         run.mapping = true;
+        // Two records found no room in the buffer.
+        let full = snap_ok(5, 320, 3, 192, 2, 0);
+        for i in 2..5 {
+            run.snaps[i] = full.clone();
+        }
         let (_tmp, s, events, _session_text) = run.run();
         // Session detail loss is exactly counted and nonzero.
         assert!(s.q_detail.has_loss_count);
-        let loss = s.q_detail.loss_count;
-        assert!(loss > 0, "duration latch omits the drained batches");
+        assert_eq!(s.q_detail.loss_count, 2);
         // The terminal leg settles.
         assert_eq!(s.stop.outcome, "complete", "settled scope");
         assert_eq!(s.q_terminal.status, "complete_for_scope", "settled scope");
@@ -20692,9 +19526,9 @@ mod tests {
         let span_end = row.window_end_ns;
         assert!(
             span_start < span_end,
-            "ordered row span, strictly inside the session window"
+            "ordered row span inside the session window"
         );
-        assert!(span_end < s.window_end_ns, "sub-window span");
+        assert!(span_end <= s.window_end_ns, "sub-window span");
         let actual: Vec<_> = events
             .lines()
             .filter(|line| line.contains("\"kind\":\"exposure_fact\""))

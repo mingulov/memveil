@@ -226,8 +226,6 @@ pub trait LifetimesKernel {
     fn poll(&mut self, timeout_ms: i64) -> LifetimesPoll;
     /// Read back the native counters.
     fn counters(&mut self) -> LifetimesCounters;
-    /// Detach the lifetimes hooks.
-    fn detach(&mut self) -> OpOut;
     /// Close the lifetimes object.
     fn close(&mut self) -> OpOut;
     /// Name the kernel variable that holds the direct map's base. Before attach.
@@ -900,23 +898,6 @@ impl LifetimesKernel for NativeLifetimes {
         self.missing.clone()
     }
 
-    fn detach(&mut self) -> OpOut {
-        let Some(session) = self.session.as_mut() else {
-            return OpOut {
-                ok: true,
-                message: String::new(),
-            };
-        };
-        if Self::detach_links(session) {
-            OpOut {
-                ok: true,
-                message: String::new(),
-            }
-        } else {
-            refused("object-lifetimes detach failed")
-        }
-    }
-
     fn close(&mut self) -> OpOut {
         if self.session.is_none() {
             return OpOut {
@@ -1150,13 +1131,6 @@ impl LifetimesKernel for FixtureLifetimes {
         self.stacks.is_none()
     }
 
-    fn detach(&mut self) -> OpOut {
-        OpOut {
-            ok: true,
-            message: String::new(),
-        }
-    }
-
     fn close(&mut self) -> OpOut {
         self.open = false;
         OpOut {
@@ -1292,8 +1266,6 @@ pub struct LifetimesCloseHealth {
     pub control_ok: bool,
     /// Close-time drain and counter reads succeeded.
     pub drain_ok: bool,
-    /// Detach and close succeeded.
-    pub detach_ok: bool,
 }
 
 impl LifetimesCloseHealth {
@@ -1302,13 +1274,12 @@ impl LifetimesCloseHealth {
         Self {
             control_ok: true,
             drain_ok: true,
-            detach_ok: true,
         }
     }
 
     /// True when every close leg succeeded.
     pub fn ok(&self) -> bool {
-        self.control_ok && self.drain_ok && self.detach_ok
+        self.control_ok && self.drain_ok
     }
 }
 
@@ -1751,7 +1722,6 @@ mod tests {
         let counters = fixture.counters();
         assert!(counters.ok);
         assert_eq!(counters.values.len(), LIFETIMES_NATIVE_COUNTERS);
-        assert!(fixture.detach().ok);
         assert!(fixture.close().ok);
     }
 
@@ -1873,10 +1843,6 @@ mod tests {
             },
             LifetimesCloseHealth {
                 drain_ok: false,
-                ..LifetimesCloseHealth::clean()
-            },
-            LifetimesCloseHealth {
-                detach_ok: false,
                 ..LifetimesCloseHealth::clean()
             },
         ] {

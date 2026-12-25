@@ -82,7 +82,7 @@ impl KernelSource for IdleKernel {
     fn attach(&mut self) -> OpOut {
         ok()
     }
-    fn open_gate(&mut self) -> OpOut {
+    fn set_gate(&mut self, _open: bool) -> OpOut {
         ok()
     }
     fn set_copy_armed(&mut self, _armed: bool) -> OpOut {
@@ -191,7 +191,7 @@ impl KernelSource for EmittingKernel {
     fn attach(&mut self) -> OpOut {
         ok()
     }
-    fn open_gate(&mut self) -> OpOut {
+    fn set_gate(&mut self, _open: bool) -> OpOut {
         ok()
     }
     fn set_copy_armed(&mut self, _armed: bool) -> OpOut {
@@ -1038,12 +1038,11 @@ fn generation_overlap_fallback_persists_uncertainty_through_replay() {
 /// A lifetimes fixture that fails one close leg: control
 /// writes numbered from `fail_control_from` (1-based; the
 /// readiness write is first, the close writes follow),
-/// polls numbered from `fail_poll_from`, or every detach.
+/// polls numbered from `fail_poll_from`.
 struct FailLegLifetimes {
     inner: FixtureLifetimes,
     fail_control_from: usize,
     fail_poll_from: usize,
-    fail_detach: bool,
     controls: usize,
     polls: usize,
 }
@@ -1056,7 +1055,6 @@ impl FailLegLifetimes {
             inner: FixtureLifetimes::new_relative(skew_all(records), counters),
             fail_control_from: usize::MAX,
             fail_poll_from: usize::MAX,
-            fail_detach: false,
             controls: 0,
             polls: 0,
         }
@@ -1096,16 +1094,6 @@ impl LifetimesKernel for FailLegLifetimes {
 
     fn counters(&mut self) -> LifetimesCounters {
         self.inner.counters()
-    }
-
-    fn detach(&mut self) -> OpOut {
-        if self.fail_detach {
-            return OpOut {
-                ok: false,
-                message: "injected detach failure".to_string(),
-            };
-        }
-        self.inner.detach()
     }
 
     fn close(&mut self) -> OpOut {
@@ -1182,17 +1170,6 @@ fn close_drain_failure_degrades_persisted_coverage() {
     let _ = std::fs::remove_dir_all(out.parent().unwrap());
 }
 
-#[test]
-fn close_detach_failure_degrades_persisted_coverage() {
-    // A failed detach degrades the persisted row
-    // and every resolved object.
-    let mut lifetimes = FailLegLifetimes::wrap(vec![one_share(0)]);
-    lifetimes.fail_detach = true;
-    let (out, _) = run_lifetimes_capture_with("close-detach", &mut lifetimes);
-    assert_quarantined_row(&out, "detach");
-    let _ = std::fs::remove_dir_all(out.parent().unwrap());
-}
-
 /// A lifetimes fixture whose counters show an early
 /// ACTIVE zero (the close drain settles on it) followed
 /// by a nonzero final count (a straggler entry admitted
@@ -1227,10 +1204,6 @@ impl LifetimesKernel for EarlyZeroLifetimes {
             values[LT_CNT_ACTIVE] = 1;
         }
         LifetimesCounters { ok: true, values }
-    }
-
-    fn detach(&mut self) -> OpOut {
-        self.inner.detach()
     }
 
     fn close(&mut self) -> OpOut {
@@ -1347,10 +1320,6 @@ impl LifetimesKernel for FinalDisagreeLifetimes {
             .borrow_mut()
             .push((values[LT_CNT_ACTIVE], values[LT_CNT_EMITTED]));
         LifetimesCounters { ok: true, values }
-    }
-
-    fn detach(&mut self) -> OpOut {
-        self.inner.detach()
     }
 
     fn close(&mut self) -> OpOut {
@@ -1939,7 +1908,7 @@ impl KernelSource for LcCpKernel {
     fn attach(&mut self) -> OpOut {
         ok()
     }
-    fn open_gate(&mut self) -> OpOut {
+    fn set_gate(&mut self, _open: bool) -> OpOut {
         ok()
     }
     fn set_copy_armed(&mut self, _armed: bool) -> OpOut {
@@ -2314,10 +2283,6 @@ impl LifetimesKernel for DelayControlLifetimes {
         self.inner.counters()
     }
 
-    fn detach(&mut self) -> OpOut {
-        self.inner.detach()
-    }
-
     fn close(&mut self) -> OpOut {
         self.inner.close()
     }
@@ -2668,9 +2633,6 @@ impl LifetimesKernel for Damaged {
     }
     fn counters(&mut self) -> LifetimesCounters {
         self.inner.counters()
-    }
-    fn detach(&mut self) -> OpOut {
-        self.inner.detach()
     }
     fn close(&mut self) -> OpOut {
         self.inner.close()

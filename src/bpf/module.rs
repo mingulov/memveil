@@ -278,15 +278,15 @@ fn failed(call: &'static str, io_error: io::Error) -> ProgramError {
     SyscallError { call, io_error }.into()
 }
 
-fn empty_attr() -> bpf_attr {
+pub(super) fn empty_attr() -> bpf_attr {
     // SAFETY: a union of plain numbers, for which all-zero is valid.
     unsafe { std::mem::zeroed() }
 }
 
 /// One bpf() command. Addresses in `attr` must be of memory that lives.
-fn command(cmd: bpf_cmd, attr: &mut bpf_attr) -> io::Result<RawFd> {
+pub(super) fn command(cmd: bpf_cmd, attr: &mut bpf_attr) -> io::Result<RawFd> {
     // SAFETY: `attr` is a live union of the size given; the callers in this
-    // file put only addresses of their own live buffers into it.
+    // module put only addresses of their own live buffers into it.
     let done = unsafe {
         libc::syscall(
             libc::SYS_bpf,
@@ -302,7 +302,7 @@ fn command(cmd: bpf_cmd, attr: &mut bpf_attr) -> io::Result<RawFd> {
 }
 
 /// One command that makes a new descriptor.
-fn new_fd(cmd: bpf_cmd, attr: &mut bpf_attr) -> io::Result<OwnedFd> {
+pub(super) fn new_fd(cmd: bpf_cmd, attr: &mut bpf_attr) -> io::Result<OwnedFd> {
     let fd = command(cmd, attr)?;
     // SAFETY: these commands return a new descriptor that nobody else has.
     Ok(unsafe { OwnedFd::from_raw_fd(fd) })

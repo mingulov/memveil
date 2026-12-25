@@ -184,7 +184,7 @@ records the copy. `mv_bounce_exit` releases the claim and
 records the copy only when no matching claim exists and the
 fallback is armed, so each copy is recorded once. The fentry
 program attaches before the fexit program; the armed slot in
-`mv_copy_fb` (written after the start gate, cleared before detach)
+`mv_copy_fb` (written after the start gate, cleared before it closes)
 keeps a bare exit from counting recoveries, so the gate plus
 entry-first order make the count exact. A full probe window
 leaves the copy to `mv_bounce_exit` and counts deferred in
@@ -220,18 +220,15 @@ limit: a copy that is running at the start, whose entry was skipped before that
 reading or found no free slot, and whose exit runs after the fallback is on,
 counts as `recovered` without a miss. Alone it makes the loss unknown. With one
 later miss that nothing recovered, the two cancel out and that copy is not
-counted. The fallback is turned on after the start and off before the programs
-are detached; if turning it on fails, nothing is recorded, and if turning it off
-fails, the copy detail is unknown.
+counted. The fallback is turned on after the start and off just before the end;
+if turning it on fails, nothing is recorded, and if turning it off fails, the copy
+detail is unknown.
 
-After the end cut, the collector re-reads every recursion
-counter and compares it with the first read, which is
-never replaced. A detected move marks detail loss unknown
-with reason `post-snapshot activity`; an unreadable
-re-read marks it unknown with reason `recursion misses
-unreadable after settle: ...`. A moved or unreadable attempt
-count, or a skipped re-read, also marks the aggregate
-loss unknown with its own reason.
+The runs that the kernel skipped are read once, right after
+the programs are switched off: the kernel goes on counting
+them behind that. A record that arrives after the last
+counters were read marks the detail loss unknown with reason
+`post-snapshot activity`.
 
 A first-read detail failure with a valid attempt count
 keeps the count and marks only detail unknown, with
@@ -305,8 +302,8 @@ then says `; liveness hooks silent`, or `; liveness verified` when the rules
 held. An unexercised rule changes nothing. In a recording too short to prove
 silent hooks, calls without any copy leave the check open and the loss unknown.
 
-The programs attach in the order copy, lifecycle, attempt and detach in the
-reverse order. Attaching can take most of a second on a busy machine, so no
+The programs attach in the order copy, lifecycle, attempt, and are removed in the
+reverse order after the recording is written. Attaching can take most of a second on a busy machine, so no
 program records or counts anything until it is switched on. The start of the
 window is read after the last program is attached; then the programs are switched
 on in the same order, one right after the other. A call that runs at the start

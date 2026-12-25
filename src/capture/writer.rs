@@ -253,6 +253,9 @@ fn split_parent(path: &str) -> (String, String) {
     }
 }
 
+const MOVED: &str = "the recording was moved, replaced or deleted while it was written";
+const CHANGED: &str = "another program changed events.ndjson while it was written";
+
 /// `[dev, ino, nlink]` identity pins for an open fd.
 fn fstat_ids(fd: i32) -> Result<[u64; 3], WriteError> {
     let ids = stat_fd(fd)?;
@@ -651,11 +654,8 @@ impl EventWriter {
             }
             return Ok(());
         }
-        if !self.identity_ok() || !self.namespace_ok().is_empty() {
-            return Err(WriteError::new(
-                "io",
-                "capture identity changed before reserve",
-            ));
+        if let Some(what) = self.touched() {
+            return Err(WriteError::new("io", what));
         }
         let (stage_fd, stage_ids) = self.create_owned("session.finalizing")?;
         self.stage_fd = stage_fd;
@@ -731,11 +731,8 @@ impl EventWriter {
             return Err(WriteError::new("io", "checkpoint document too large"));
         }
         self.prepare()?;
-        if !self.identity_ok() || !self.namespace_ok().is_empty() {
-            return Err(WriteError::new(
-                "io",
-                "capture identity changed before checkpoint",
-            ));
+        if let Some(what) = self.touched() {
+            return Err(WriteError::new("io", what));
         }
         if sys_fsync(self.ev_fd, "events.ndjson") != 0 {
             return Err(WriteError::new("io", "checkpoint events sync failed"));
@@ -829,9 +826,10 @@ impl EventWriter {
         let checkpoint_ok = self
             .checkpoint_ids
             .is_some_and(|ids| name_matches(self.dir_fd, "checkpoint.json", &ids));
-        if !self.identity_ok() || !self.namespace_ok().is_empty() || !checkpoint_ok {
+        let touched = self.touched();
+        if touched.is_some() || !checkpoint_ok {
             self.close_all();
-            return Err(WriteError::new("fatal", "checkpoint namespace changed"));
+            return Err(WriteError::new("fatal", touched.unwrap_or(MOVED)));
         }
         Ok(())
     }
@@ -1044,19 +1042,11 @@ impl EventWriter {
     pub fn finalize(&mut self, session: &[u8]) -> Result<FinalOutcome, WriteError> {
         self.check_flushed()?;
         self.finalized = true;
-        if !self.identity_ok() {
+        if let Some(what) = self.touched() {
             self.close_all();
             return Ok(FinalOutcome {
                 status: "unfinalized".to_string(),
-                message: "identity changed or unlinked".to_string(),
-            });
-        }
-        let ns_note = self.namespace_ok();
-        if !ns_note.is_empty() {
-            self.close_all();
-            return Ok(FinalOutcome {
-                status: "unfinalized".to_string(),
-                message: ns_note,
+                message: what.to_string(),
             });
         }
         if self.prepared
@@ -1169,11 +1159,12 @@ impl EventWriter {
         let session_ok = self
             .sess_ids
             .is_some_and(|ids| name_matches(self.dir_fd, "session.json", &ids));
-        if !self.identity_ok() || !self.namespace_ok().is_empty() || !session_ok {
+        let touched = self.touched();
+        if touched.is_some() || !session_ok {
             self.close_all();
             return Ok(FinalOutcome {
                 status: "present_unsynced".to_string(),
-                message: "namespace changed after publication".to_string(),
+                message: touched.unwrap_or(MOVED).to_string(),
             });
         }
         if let Some(checkpoint) = self.checkpoint_ids
@@ -1435,6 +1426,17 @@ impl EventWriter {
         Ok(sess_ids)
     }
 
+    /// What another program did to the recording, if anything.
+    fn touched(&self) -> Option<&'static str> {
+        if !self.identity_ok() || !self.in_place() {
+            return Some(MOVED);
+        }
+        match stat_fd(self.ev_fd) {
+            Ok(stat) if stat[5] == self.committed => None,
+            _ => Some(CHANGED),
+        }
+    }
+
     /// Re-verify both fds still name the created files.
     ///
     /// dev/ino pins catch replacement; nlink pins catch mid-run unlinking
@@ -1442,86 +1444,33 @@ impl EventWriter {
     /// publication.
     fn identity_ok(&self) -> bool {
         match (fstat_ids(self.dir_fd), fstat_ids(self.ev_fd)) {
-            (Ok(dir_ids), Ok(ev_ids)) => {
-                dir_ids[0] == self.dir_ids[0]
-                    && dir_ids[1] == self.dir_ids[1]
-                    && dir_ids[2] == self.dir_ids[2]
-                    && ev_ids[0] == self.ev_ids[0]
-                    && ev_ids[1] == self.ev_ids[1]
-                    && ev_ids[2] == self.ev_ids[2]
-            }
+            (Ok(dir_ids), Ok(ev_ids)) => dir_ids == self.dir_ids && ev_ids == self.ev_ids,
             _ => false,
         }
     }
 
-    /// Compare the live namespace against held descriptors.
-    ///
-    /// Returns "" when the basename lookup through the held parent fd
-    /// resolves to the held dir AND the events.ndjson lookup through the
-    /// held dir fd resolves to the held events file (both without following
-    /// symlinks); else a mismatch note. Catches rename-and-replace, which
-    /// preserves the held fds' dev/ino/nlink. Proves integrity AT CHECK
-    /// TIME against a quiescent mutator only.
-    fn namespace_ok(&self) -> String {
-        let Ok(base) = writer_cstr(&self.base_name) else {
-            return "namespace: check failed".to_string();
+    /// True when the names still lead to the created folder and event file.
+    fn in_place(&self) -> bool {
+        let same = |fd: i32, want: &[u64; 3]| {
+            fd >= 0 && {
+                let ids = fstat_ids(fd);
+                close_quiet(fd);
+                ids.is_ok_and(|ids| ids[..2] == want[..2])
+            }
         };
-        // SAFETY: NUL-terminated base on a possibly-live parent fd.
-        let dir_probe = unsafe {
-            libc::openat(
-                self.parent_fd,
-                base.as_ptr().cast::<libc::c_char>(),
-                libc::O_PATH | libc::O_NOFOLLOW | libc::O_DIRECTORY,
-                0 as libc::c_uint,
-            )
+        let probe = |at: i32, name: &str, flags: i32| match writer_cstr(name) {
+            Ok(name) => {
+                let flags = libc::O_PATH | libc::O_NOFOLLOW | flags;
+                // SAFETY: NUL-terminated name on a possibly-live dir fd.
+                unsafe { libc::openat(at, name.as_ptr().cast::<libc::c_char>(), flags) }
+            }
+            Err(_) => -1,
         };
-        if dir_probe < 0 {
-            return "namespace: output dir lookup failed".to_string();
-        }
-        let dir_ids = fstat_ids(dir_probe);
-        close_quiet(dir_probe);
-        let Ok(dir_ids) = dir_ids else {
-            return "namespace: check failed".to_string();
-        };
-        if dir_ids[0] != self.dir_ids[0] || dir_ids[1] != self.dir_ids[1] {
-            return "namespace: output dir replaced".to_string();
-        }
-        let Ok(ev_name) = writer_cstr("events.ndjson") else {
-            return "namespace: check failed".to_string();
-        };
-        // SAFETY: as above.
-        let ev_probe = unsafe {
-            libc::openat(
-                self.dir_fd,
-                ev_name.as_ptr().cast::<libc::c_char>(),
-                libc::O_PATH | libc::O_NOFOLLOW,
-                0 as libc::c_uint,
-            )
-        };
-        if ev_probe < 0 {
-            return "namespace: events file lookup failed".to_string();
-        }
-        let ev_ids = fstat_ids(ev_probe);
-        close_quiet(ev_probe);
-        let Ok(ev_ids) = ev_ids else {
-            return "namespace: check failed".to_string();
-        };
-        if ev_ids[0] != self.ev_ids[0] || ev_ids[1] != self.ev_ids[1] {
-            return "namespace: events file replaced".to_string();
-        }
-        let path_probe = match open_directory(&self.dir_path) {
-            Ok(fd) => fd,
-            Err(_) => return "namespace: capture path lookup failed".to_string(),
-        };
-        let path_ids = fstat_ids(path_probe);
-        close_quiet(path_probe);
-        let Ok(path_ids) = path_ids else {
-            return "namespace: path stat failed".to_string();
-        };
-        if path_ids[0] != self.dir_ids[0] || path_ids[1] != self.dir_ids[1] {
-            return "namespace: capture path replaced".to_string();
-        }
-        String::new()
+        same(
+            probe(self.parent_fd, &self.base_name, libc::O_DIRECTORY),
+            &self.dir_ids,
+        ) && same(probe(self.dir_fd, "events.ndjson", 0), &self.ev_ids)
+            && open_directory(&self.dir_path).is_ok_and(|fd| same(fd, &self.dir_ids))
     }
 
     /// Unlink a tmp name only if it still resolves to `want`.
@@ -2816,13 +2765,34 @@ mod tests {
             std::fs::write(&foreign, b"FOREIGN\n").expect("plant");
             let outcome = w.finalize(&line(0x7B, 10)).expect("finalize runs");
             assert_eq!(outcome.status, "unfinalized", "{swapped}");
-            assert!(
-                outcome.message.starts_with("namespace:"),
-                "{}",
-                outcome.message
-            );
+            assert!(outcome.message == super::MOVED, "{}", outcome.message);
             assert_eq!(read_bytes(&foreign), b"FOREIGN\n", "{swapped}");
             assert!(!target.join("session.json").exists(), "{swapped}");
+        }
+    }
+
+    #[test]
+    fn a_change_of_the_events_file_by_another_program_is_seen() {
+        for bytes in [&b""[..], b"FOREIGN\n"] {
+            let tmp = scratch();
+            let target = tmp.path().join("cap");
+            let mut w =
+                EventWriter::new(target.to_str().unwrap(), MIN_EVENTS_BUDGET).expect("create");
+            w.put(&line(0x41, 100)).expect("append");
+            w.checkpoint(&line(0x7B, 10)).expect("untouched");
+            // Shorter, then longer than what was written.
+            let mut events = std::fs::read(target.join("events.ndjson")).expect("events");
+            if bytes.is_empty() {
+                events.clear();
+            }
+            events.extend(bytes);
+            std::fs::write(target.join("events.ndjson"), &events).expect("other program");
+            let err = w.checkpoint(&line(0x7B, 10)).expect_err("changed");
+            assert_eq!(err.message, super::CHANGED);
+            let outcome = w.finalize(&line(0x7B, 10)).expect("finalize runs");
+            assert_eq!(outcome.status, "unfinalized");
+            assert_eq!(outcome.message, super::CHANGED);
+            assert!(!target.join("session.json").exists());
         }
     }
 

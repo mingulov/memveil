@@ -626,7 +626,7 @@ Diagnostics go to stderr.
   --interval DURATION          time between refreshes, default 1s
   --device NAME                show only the rows of this device
   --refresh-range START:END    replay: only the refreshes in this range
-  --no-wait                    replay: no waits, and no refresh without a new record
+  --no-wait                    replay: do not wait; skip unchanged refreshes
   --compare-at DURATION        replay: compare file order and time here
   --strict                     exit 4 unless the final verdict is complete
   --full                       print the full report at each refresh

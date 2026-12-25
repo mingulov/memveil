@@ -239,7 +239,7 @@ fn live_calls_carry_pages_of_the_direct_map() {
         let from = *first.get_or_insert(slot);
         calls.push((slot.wrapping_sub(from), call.pages, call.native_result));
     }
-    assert!(kernel.detach().ok && kernel.close().ok);
+    assert!(kernel.close().ok);
     assert!(calls == [(0, 4, 0), (0, 2, 0), (2, 2, 0)], "wrong pages");
     println!("vm-sweep: 3 calls named their pages");
 }

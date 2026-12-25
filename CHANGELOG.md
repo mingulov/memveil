@@ -65,6 +65,16 @@ Recording:
 
 - A device-mapper UUID is one of kpartx only as `part`, a number and `-`; any other name
   that begins with `part` is `unknown_mapper_type`.
+- All sources end at one moment: the gates close, `src/bpf/wait.rs` waits for the
+  running programs (an update of a map of maps), the rest of the buffers is stored for
+  up to 5 s and the hooks go last. The skipped runs are read once. `detach_ns` in the
+  evidence is `close_ns`.
+- Two failed checkpoints in a row end a recording. The size of `events.ndjson` is
+  compared at each checkpoint and at the end.
+- The time between two pool samples doubles after each 4,096 of them, in place of a
+  limit and 64 samples of a full pool after it.
+- `dma-paths` no longer loses records that arrive while it waits for running calls, and
+  reads the whole buffer at the end. Before, it read at most 10,000 records.
 - The check for tracefs uses the rights that the program has, not those of the
   real user: capabilities without root are enough.
 - The two scans of the guest (mappings, and swap, dump, hibernation and modules)

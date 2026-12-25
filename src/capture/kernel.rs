@@ -1276,15 +1276,14 @@ impl ChannelSlot {
         self.base_misses = self.raw_names_misses().ok().map(|(_, misses)| misses);
     }
 
-    /// Open this object's start gate.
-    fn open_gate(&mut self) -> OpOut {
+    fn set_gate(&mut self, open: bool) -> OpOut {
         if !self.is_open() {
             return OpOut {
                 ok: false,
                 message: "session not open".to_string(),
             };
         }
-        match self.sess.as_mut().expect("open session").open_gate() {
+        match self.sess.as_mut().expect("open session").set_gate(open) {
             Ok(()) => OpOut {
                 ok: true,
                 message: String::new(),
@@ -1872,12 +1871,30 @@ impl KernelSource for AyaKernel {
         }
     }
 
-    fn open_gate(&mut self) -> OpOut {
+    fn set_gate(&mut self, open: bool) -> OpOut {
         if !self.any_open() {
             return OpOut {
                 ok: false,
                 message: "session not open".to_string(),
             };
+        }
+        if !open {
+            // Outer first: a call that is still recorded then has its copy.
+            let mut out = OpOut {
+                ok: true,
+                message: String::new(),
+            };
+            for ch in channel_detach_order() {
+                if !self.present(ch) {
+                    continue;
+                }
+                let shut = self.slot(ch).set_gate(false);
+                if !shut.ok {
+                    out.ok = false;
+                    out.message = join_op_message(&out.message, ch, &shut.message);
+                }
+            }
+            return out;
         }
         // Inner first, as the links: a recorded outer call then has its copy.
         let channels: Vec<i64> = channel_attach_order()
@@ -1892,8 +1909,12 @@ impl KernelSource for AyaKernel {
                     message: String::new(),
                 }
             }
-            GateStep::Open => self.slot(ch).open_gate(),
+            GateStep::Open => self.slot(ch).set_gate(true),
         })
+    }
+
+    fn wait_programs(&mut self) -> bool {
+        crate::bpf::wait::programs_ended().is_ok()
     }
 
     fn set_copy_armed(&mut self, armed: bool) -> OpOut {
@@ -3341,7 +3362,7 @@ mod tests {
         let m = kernel.recursion_misses();
         assert!(!m.ok, "{m:?}");
         assert!(m.message.contains("no miss counts from the start"), "{m:?}");
-        assert!(kernel.open_gate().ok);
+        assert!(kernel.set_gate(true).ok);
         assert!(kernel.recursion_misses().ok);
         assert!(kernel.detach().ok);
         // Poison the fallback flags slot; the counters stay valid.

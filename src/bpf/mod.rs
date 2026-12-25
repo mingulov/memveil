@@ -14,6 +14,7 @@ pub mod module;
 pub mod offsets;
 pub mod poll;
 pub mod session;
+pub mod wait;
 
 use crate::platform::btf::{KERNEL_BTF, MAX_KERNEL_BTF_BYTES, known_btf};
 use crate::platform::reader::{EvidenceError, read_host_file};

@@ -892,7 +892,7 @@
         "checkpoint_failures"
       ],
       "additionalProperties": false,
-      "description": "Terminal stop evidence: which of the six stop stages proved what. outcome complete carries an empty reason; outcome partial carries the first unproven stage. drained_records counts consumed close-out batches; payloads stay undecoded by design.",
+      "description": "What was proved at the end of the recording. A complete outcome has an empty reason; a partial one names the first step that was not proved. drained_records counts the records that were read from the buffers after the end.",
       "allOf": [
         {
           "if": {

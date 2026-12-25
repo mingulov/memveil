@@ -182,6 +182,22 @@ The names of metrics, such as `bounce_attempts`, did not change.
   `session.json`: `cannot write the event file: No space left on device (os error 28);
   what was recorded before is saved`. With a file size limit (`ulimit -f`) too: before,
   the signal of the limit killed the program without a word.
+- **A recording has one end.** Every source stops at the same moment, and what is still
+  in the buffers is stored and not thrown away. Before, the hooks were removed one after
+  the other and the end was taken after that: on Linux 6.12 a recording of 5 seconds
+  beside two busy processes had a window of 31 seconds and records of 5, so every rate
+  taken from it was wrong, and the records of the end counted as lost. Because
+  nothing is lost at the end any more, the rows about open mappings now have values in
+  recordings of a busy machine.
+- The hooks are removed when the recording is complete. A kernel that is slow to do it
+  delays only the exit, and `record` says so.
+- A recording of mappings, copies or `object-lifetimes` can be `complete` at its end.
+- A recording whose directory was moved, replaced or deleted ends after the second failed
+  checkpoint and says why. Before, it went on to its end and was lost. One whose
+  `events.ndjson` was changed by another program is no longer called finalized.
+- Samples of the bounce pool go on to the end of a long recording: after each 4,096 of
+  them the time between two doubles. Before, they stopped after 68 minutes unless the pool
+  was nearly full.
 - A recording goes on when its `ready` line cannot be written (a closed pipe, a full
   disk behind stdout), and says so. Before, `record` crashed.
 - `report`, `top`, `activity` and `--since` read everything that `record` can write, up
