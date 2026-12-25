@@ -40,7 +40,7 @@ fn wire_ids_match_catalog_reservation() {
     // The exposure catalog reserves exactly these wire ids for the
     // direct-map traversal producer; the implementer does not
     // re-choose them. Distinct from the pool sweep source.
-    assert_eq!(TRAVERSAL_SOURCE_ID, "direct-map-census");
+    assert_eq!(TRAVERSAL_SOURCE_ID, "census.direct-map");
     assert_eq!(TRAVERSAL_PHASE, "observed");
     assert_eq!(TRAVERSAL_SUBJECT_ID, "guest-direct-map");
     assert_eq!(TRAVERSAL_NAMESPACE, "guest_physical");
@@ -140,15 +140,15 @@ fn late_attach_baseline_covers_interval_with_gaps() {
         end_slot: 1_310_720,
         reason: "over-budget".to_string(),
     });
-    let coverage = build_traversal_coverage(&partial, "ordinary-linux", "ev-1");
-    assert_eq!(coverage.source_id, "direct-map-census");
+    let coverage = build_traversal_coverage(&partial, "none", "ev-1");
+    assert_eq!(coverage.source_id, "census.direct-map");
     assert_eq!(coverage.phase, "observed");
     assert_eq!(coverage.status, "partial");
     assert_eq!(coverage.reason, "quarantined");
     assert_eq!(coverage.window_start_ns, 1_000);
     assert_eq!(coverage.window_end_ns, 2_000);
     let sample = build_traversal_sample(&partial, "ev-1");
-    assert_eq!(sample.source_id, "direct-map-census");
+    assert_eq!(sample.source_id, "census.direct-map");
     // What is missing would tell where the sweep stopped: no counts at all.
     assert!(sample.counts.is_empty());
     assert_eq!((sample.visited, sample.returned), (1_310_720, 0));
@@ -161,7 +161,7 @@ fn denied_traversal_omits_unknowns_never_zeroes() {
     // classes: unknown is never zero.
     let coverage = build_traversal_coverage(
         &TraversalOutcome::refused("access-denied", 1_000, 2_000),
-        "ordinary-linux",
+        "none",
         "ev-1",
     );
     assert_eq!(coverage.status, "unavailable");
@@ -212,7 +212,7 @@ fn traversal_persists_no_addresses() {
     let resolved = outcome_at(counts(18_906, 2_011, 0, 262_182, 0), 1_000, 2_000);
     let rendered = format!(
         "{resolved:?} {:?} {:?}",
-        build_traversal_coverage(&resolved, "ordinary-linux", "ev-1"),
+        build_traversal_coverage(&resolved, "none", "ev-1"),
         build_traversal_sample(&resolved, "ev-1"),
     );
     for token in [
@@ -239,7 +239,7 @@ fn synthetic_directmap_pair_reconciles_exact() {
         .exposure
         .sources
         .iter()
-        .filter(|source| source.source_id == "direct-map-census")
+        .filter(|source| source.source_id == "census.direct-map")
         .collect();
     assert_eq!(rows.len(), 2);
     assert!(rows.iter().all(|row| row.status == "available"));
@@ -318,7 +318,7 @@ fn synthetic_denied_rows_stay_unavailable() {
         .exposure
         .sources
         .iter()
-        .filter(|source| source.source_id == "direct-map-census")
+        .filter(|source| source.source_id == "census.direct-map")
         .collect();
     assert_eq!(rows.len(), 2);
     for row in rows {
@@ -339,7 +339,7 @@ fn synthetic_denied_rows_stay_unavailable() {
             .exposure
             .sources
             .iter()
-            .any(|source| source.source_id == "sharing-census"
+            .any(|source| source.source_id == "census.sharing"
                 && (source.status == "available" || source.status == "partial")),
         "sweep beside denial stays usable"
     );
@@ -405,10 +405,10 @@ fn report_pair_exposure() -> memveil::model::session::SessionExposure {
     // scan scope and span, differing only in window.
     use memveil::model::exposure::{BaselineSample, CoverageSource};
     let mut baseline_cov = CoverageSource::example();
-    baseline_cov.source_id = "direct-map-census".to_string();
+    baseline_cov.source_id = "census.direct-map".to_string();
     baseline_cov.capability = "census".to_string();
     baseline_cov.subject_id = "guest-direct-map".to_string();
-    baseline_cov.platform_cell = "ordinary-linux".to_string();
+    baseline_cov.platform_cell = "none".to_string();
     baseline_cov.address_namespace = "guest_physical".to_string();
     baseline_cov.phase = "observed".to_string();
     baseline_cov.status = "available".to_string();
@@ -420,7 +420,7 @@ fn report_pair_exposure() -> memveil::model::session::SessionExposure {
     close_cov.window_end_ns = 4_000;
     let mut baseline_sample = BaselineSample::example();
     baseline_sample.sample_id = "direct-map-baseline".to_string();
-    baseline_sample.source_id = "direct-map-census".to_string();
+    baseline_sample.source_id = "census.direct-map".to_string();
     baseline_sample.start_time = 1_000;
     baseline_sample.end_time = 2_000;
     baseline_sample.scope = "guest-view".to_string();
@@ -709,7 +709,7 @@ fn traversal_window_stamps_both_capture_clock_endpoints() {
     let (record, _) = capture_traversal(
         &reader,
         &mut backend,
-        "ordinary-linux",
+        "none",
         "direct-map-baseline",
         &mut clock,
         &mut SweepControl {
@@ -730,15 +730,15 @@ fn join_keys_present_on_rows() {
     // window, class, and evidence identity: every row carries
     // the full join surface.
     let at = outcome_at(counts(18_906, 2_011, 0, 262_182, 0), 1_000, 2_000);
-    let coverage = build_traversal_coverage(&at, "ordinary-linux", "ev-9");
-    assert_eq!(coverage.source_id, "direct-map-census");
+    let coverage = build_traversal_coverage(&at, "none", "ev-9");
+    assert_eq!(coverage.source_id, "census.direct-map");
     assert_eq!(coverage.subject_id, "guest-direct-map");
     assert_eq!(coverage.address_namespace, "guest_physical");
-    assert_eq!(coverage.platform_cell, "ordinary-linux");
+    assert_eq!(coverage.platform_cell, "none");
     assert_eq!(coverage.window_start_ns, 1_000);
     assert_eq!(coverage.window_end_ns, 2_000);
     let sample = build_traversal_sample(&at, "ev-9");
-    assert_eq!(sample.source_id, "direct-map-census");
+    assert_eq!(sample.source_id, "census.direct-map");
     assert_eq!(sample.start_time, 1_000);
     assert_eq!(sample.end_time, 2_000);
     let mut classes: Vec<&str> = sample
@@ -2215,7 +2215,7 @@ fn a_bare_metal_host_shares_no_place_with_a_host() {
             &format!("processor\t: 0\nflags\t\t: fpu pse {flags}\n\n"),
         );
         guest.capture_on(
-            "ordinary-linux",
+            "none",
             TRAVERSAL_BUDGET,
             &mut || false,
             &mut scripted,

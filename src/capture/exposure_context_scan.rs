@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Live egress-controls resamples: allowlisted files to facts.
+//! Live exposure-context resamples: allowlisted files to facts.
 //!
 //! The scan is pure over read outcomes: it classifies
 //! swap, dump, hibernation, and module state once per
@@ -36,7 +36,7 @@ use crate::model::session::MAX_SAMPLE_COUNTS;
 use crate::platform::reader::{E_ABSENT, E_DENIED, EvidenceReader, read_evidence};
 
 /// Source id of the control samples and of the block stack.
-pub const SOURCE_ID: &str = "egress-controls";
+pub const SOURCE_ID: &str = "exposure-context";
 /// Native result of a control that was read.
 pub const NATIVE_OBSERVED: i64 = 0;
 /// Native result of a denied read.
@@ -886,12 +886,12 @@ fn sample_fact(sample: &BuiltSample, ts_ns: u64) -> ExposureFact {
     ExposureFact {
         evidence_id: sample.sample_id.clone(),
         source_id: SOURCE_ID.to_string(),
-        operation_id: format!("egress-sample-{}", sample.tick),
+        operation_id: format!("exposure-context-sample-{}", sample.tick),
         kind,
         direction: "none".to_string(),
         length_bytes: Some(0),
         native_result: Some(sample.native),
-        caller_class: "egress-scanner".to_string(),
+        caller_class: "exposure-context-scanner".to_string(),
         peer_class: "none-observed".to_string(),
         observed_start: ts_ns,
         observed_end: ts_ns,

@@ -27,11 +27,11 @@
 
 | capability | status | reason |
 | --- | --- | --- |
-| bounce\_attempts | unavailable | Synthetic control did not select this source. |
-| mapping\_lifecycle | unavailable | Synthetic control did not select this source. |
-| copy\_bytes | unavailable | Synthetic control did not select this source. |
-| sync\_requests | unavailable | Synthetic control did not select this source. |
-| pool\_stats | unavailable | Synthetic control did not select this source. |
+| attempt-trace | unavailable | Synthetic control did not select this source. |
+| mapping-lifecycle | unavailable | Synthetic control did not select this source. |
+| copy-actual | unavailable | Synthetic control did not select this source. |
+| copy-actual.sync-requests | unavailable | Synthetic control did not select this source. |
+| pool-stats | unavailable | Synthetic control did not select this source. |
 
 ## Quality
 
@@ -47,16 +47,16 @@
 
 | source | capability | status | reason | cell | window | detail |
 | --- | --- | --- | --- | --- | --- | --- |
-| direct-map-census | census | available | none | ordinary-linux | [11000000,12000000) | complete_for_scope/unknown |
-| direct-map-census | census | available | none | ordinary-linux | [18000000,19000000) | complete_for_scope/unknown |
+| census.direct-map | census | available | none | none | [11000000,12000000) | complete_for_scope/unknown |
+| census.direct-map | census | available | none | none | [18000000,19000000) | complete_for_scope/unknown |
 
 | object | generation | class | lifecycle | state |
 | --- | --- | --- | --- | --- |
 
 | sample | source | units | counts | visited | returned | detail |
 | --- | --- | --- | --- | --- | --- | --- |
-| direct-map-baseline | direct-map-census | count | direct-1g-leaves=1, direct-2m-leaves=1, direct-4k-slots=19, direct-enc-marked-slots=5, direct-unmapped-slots=3 | 262678 | 262678 | complete_for_scope/unknown |
-| direct-map-close | direct-map-census | count | direct-1g-leaves=1, direct-2m-leaves=1, direct-4k-slots=19, direct-enc-marked-slots=5, direct-unmapped-slots=3 | 262678 | 262678 | complete_for_scope/unknown |
+| direct-map-baseline | census.direct-map | count | direct-1g-leaves=1, direct-2m-leaves=1, direct-4k-slots=19, direct-enc-marked-slots=5, direct-unmapped-slots=3 | 262678 | 262678 | complete_for_scope/unknown |
+| direct-map-close | census.direct-map | count | direct-1g-leaves=1, direct-2m-leaves=1, direct-4k-slots=19, direct-enc-marked-slots=5, direct-unmapped-slots=3 | 262678 | 262678 | complete_for_scope/unknown |
 
 | reconcile class | compatibility | delta | reason |
 | --- | --- | --- | --- |

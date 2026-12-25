@@ -215,7 +215,7 @@ class Uncertainty(unittest.TestCase):
         session['device_catalog']['devices'] = [
             {'device_id': 'd%d' % i, 'name': 'test%d' % i}
             for i in range(devices)]
-        for name in ('mapping_lifecycle', 'pool_stats'):
+        for name in ('mapping-lifecycle', 'pool-stats'):
             session['capabilities'][name].update(
                 status='partial', reason='Independent synthetic diagnostics test.',
                 hooks=['synthetic:review'])

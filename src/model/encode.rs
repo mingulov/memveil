@@ -18,6 +18,9 @@ use super::exposure::{
     AGGREGATE, BASELINE, BaselineSample, CoverageSource, DETAIL, ExposureFact, ExposureObject,
     IDENTITY, Quality, TERMINAL,
 };
+use super::exposure::{
+    CAP_ATTEMPT_TRACE, CAP_COPY_ACTUAL, CAP_MAPPING_LIFECYCLE, CAP_POOL_STATS, CAP_SYNC_REQUESTS,
+};
 use super::fingerprint::GuestFacts;
 use super::integrity::{Integrity, check_digest, integrity_kind};
 use super::session::{
@@ -1219,19 +1222,19 @@ fn encode(s: &Session, with_commitment: bool) -> Result<String, EncodeError> {
     buf.push(b',');
     put_key(&mut buf, "capabilities")?;
     buf.push(b'{');
-    put_key(&mut buf, "bounce_attempts")?;
-    put_capability(&mut buf, &s.cap_bounce_attempts)?;
+    put_key(&mut buf, CAP_ATTEMPT_TRACE)?;
+    put_capability(&mut buf, &s.cap_attempt_trace)?;
     buf.push(b',');
-    put_key(&mut buf, "mapping_lifecycle")?;
+    put_key(&mut buf, CAP_MAPPING_LIFECYCLE)?;
     put_capability(&mut buf, &s.cap_mapping_lifecycle)?;
     buf.push(b',');
-    put_key(&mut buf, "copy_bytes")?;
-    put_capability(&mut buf, &s.cap_copy_bytes)?;
+    put_key(&mut buf, CAP_COPY_ACTUAL)?;
+    put_capability(&mut buf, &s.cap_copy_actual)?;
     buf.push(b',');
-    put_key(&mut buf, "sync_requests")?;
+    put_key(&mut buf, CAP_SYNC_REQUESTS)?;
     put_capability(&mut buf, &s.cap_sync_requests)?;
     buf.push(b',');
-    put_key(&mut buf, "pool_stats")?;
+    put_key(&mut buf, CAP_POOL_STATS)?;
     put_capability(&mut buf, &s.cap_pool_stats)?;
     buf.extend_from_slice(b"}");
     buf.push(b',');
@@ -1605,11 +1608,11 @@ mod tests {
             finalized: true,
             ..Session::default()
         };
-        s.cap_bounce_attempts.status = "partial".to_string();
-        s.cap_bounce_attempts.reason = "r".to_string();
+        s.cap_attempt_trace.status = "partial".to_string();
+        s.cap_attempt_trace.reason = "r".to_string();
         for cap in [
             &mut s.cap_mapping_lifecycle,
-            &mut s.cap_copy_bytes,
+            &mut s.cap_copy_actual,
             &mut s.cap_sync_requests,
             &mut s.cap_pool_stats,
         ] {
@@ -1727,7 +1730,7 @@ mod tests {
 
         // A capability is sealed like everything else.
         let mut copy = s.clone();
-        copy.cap_copy_bytes.hooks.push("copy-hook-changed".into());
+        copy.cap_copy_actual.hooks.push("copy-hook-changed".into());
         assert_ne!(digest(&copy), sealed);
     }
 
@@ -1850,7 +1853,7 @@ mod tests {
         let back = parse_session(text.as_bytes()).unwrap();
         assert!(back.has_exposure);
         assert_eq!(back.exposure.sources.len(), 1);
-        assert_eq!(back.exposure.sources[0].source_id, "sharing-census");
+        assert_eq!(back.exposure.sources[0].source_id, "census.sharing");
         assert_eq!(back.exposure.objects.len(), 1);
         assert_eq!(back.exposure.objects[0].object_token, "tok-1");
         assert_eq!(back.exposure.samples.len(), 1);
@@ -1860,15 +1863,15 @@ mod tests {
 
     #[test]
     fn unverified_cell_round_trips_for_sources_that_read_no_guest_type() {
-        use super::super::exposure::{CoverageSource, UNVERIFIED_CELL};
+        use super::super::exposure::{CoverageSource, UNKNOWN_CELL};
         use super::super::session::SessionExposure;
         let mut s = base_session();
         s.has_exposure = true;
         s.exposure = SessionExposure {
             sources: vec![CoverageSource {
-                source_id: "mapping-inventory-scan".to_string(),
+                source_id: "mapping-inventory".to_string(),
                 capability: "mapping-inventory".to_string(),
-                platform_cell: UNVERIFIED_CELL.to_string(),
+                platform_cell: UNKNOWN_CELL.to_string(),
                 ..CoverageSource::example()
             }],
             objects: vec![],
@@ -1882,21 +1885,21 @@ mod tests {
         assert_eq!(encode_session(&back).unwrap(), text);
         // The page tables show the encryption mark whatever the type is.
         s.exposure.sources[0] = CoverageSource {
-            platform_cell: UNVERIFIED_CELL.to_string(),
+            platform_cell: UNKNOWN_CELL.to_string(),
             ..CoverageSource::example()
         };
         assert!(encode_session(&s).is_ok());
         // A source that needs the platform cannot claim the label,
         // written or read.
         s.exposure.sources[0] = CoverageSource {
-            source_id: "dma-virtio-paths".to_string(),
+            source_id: "dma-paths".to_string(),
             capability: "dma-paths".to_string(),
-            platform_cell: UNVERIFIED_CELL.to_string(),
+            platform_cell: UNKNOWN_CELL.to_string(),
             ..CoverageSource::example()
         };
         assert!(encode_session(&s).is_err());
         let forged = text
-            .replace("mapping-inventory-scan", "dma-virtio-paths")
+            .replace("mapping-inventory", "dma-paths")
             .replace("\"mapping-inventory\"", "\"dma-paths\"");
         assert_ne!(forged, text);
         assert!(parse_session(forged.as_bytes()).is_err());

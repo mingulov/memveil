@@ -29,8 +29,10 @@ use crate::cli::report::{
 };
 use crate::model::exposure::{
     CAP_ATTEMPT_TRACE, CAP_CENSUS, CAP_COPY_ACTUAL, CAP_DMA_PATHS, CAP_EXPOSURE_CONTEXT,
-    CAP_MAPPING_INVENTORY, CAP_MAPPING_LIFECYCLE, UNVERIFIED_CELL, is_planned_capability,
+    CAP_GROUP_IO, CAP_MAPPING_INVENTORY, CAP_MAPPING_LIFECYCLE, UNKNOWN_CELL,
+    is_planned_capability,
 };
+use crate::model::guest::GuestType;
 use crate::model::session::LEFT_OUT;
 use crate::platform::clock::{TimensOut, check_timens, timens_problem};
 use crate::platform::evidence::{
@@ -83,8 +85,8 @@ pub fn doctor_usage() -> String {
         "\n",
         "  --json            print the doctor-v0.1.1 JSON report.\n",
         "  --capability LIST\n",
-        "                    comma-separated capability ids, or all\n",
-        "                    (default all).\n",
+        "                    comma-separated capability ids, or io\n",
+        "                    (default io).\n",
         "  --load-check      try the attempt, lifecycle and copy\n",
         "                    loads without attaching. Other requested\n",
         "                    probe objects remain load-unchecked.\n",
@@ -156,7 +158,7 @@ impl Default for DoctorOptions {
         Self {
             root: String::new(),
             as_json: false,
-            capabilities: "all".to_string(),
+            capabilities: CAP_GROUP_IO.to_string(),
             load_check: false,
         }
     }
@@ -225,7 +227,7 @@ impl Default for DoctorReport2 {
                 arch: String::new(),
             },
             guest: GuestInfo {
-                tech: "unknown".to_string(),
+                tech: GuestType::Unknown,
                 signals: Vec::new(),
                 asserted: false,
                 conflict: String::new(),
@@ -504,7 +506,7 @@ fn traversal_line(found: &Result<TraversalInputs, TraversalRefusal>) -> String {
         }
         Err(refusal) => {
             let detail = refusal.detail.as_str();
-            let specific = detail.strip_prefix("direct-map-census: ").unwrap_or(detail);
+            let specific = detail.strip_prefix("census.direct-map: ").unwrap_or(detail);
             let fix = if specific.starts_with(SYMBOLS_MISSING) {
                 "; a kernel built with CONFIG_KALLSYMS_ALL=y lists them"
             } else {
@@ -607,7 +609,7 @@ pub fn assess_doctor(opts: &DoctorOptions) -> DoctorReport2 {
             ..DoctorCap::default()
         };
         let cell = platform_cell_for_capability(cap, &env.guest, &env.hyperv);
-        if is_planned_capability(cap) && cell == Some(UNVERIFIED_CELL) {
+        if is_planned_capability(cap) && cell == Some(UNKNOWN_CELL) {
             let mut said = "guest type unverified; usable without it".to_string();
             let remedy = unknown_cell_remedy(&env.guest, &env.hyperv);
             if !remedy.is_empty() {
@@ -976,7 +978,7 @@ pub fn render_doctor_json2(rep: &DoctorReport2) -> String {
     );
     out += "  },\n";
     out += "  \"guest\": {\n";
-    out += &format!("    \"tech\": {},\n", escape_json(&rep.guest.tech));
+    out += &format!("    \"tech\": {},\n", escape_json(rep.guest.tech.word()));
     out += "    \"signals\": [";
     for (i, signal) in rep.guest.signals.iter().enumerate() {
         if i != 0 {
@@ -1125,9 +1127,9 @@ fn translate_signal(code: &str) -> Option<String> {
             "sev-status:none",
             "the kernel uses no AMD memory encryption",
         ),
-        ("sev-status:sev-classic", "the kernel runs under AMD SEV"),
+        ("sev-status:sev", "the kernel runs under AMD SEV"),
         ("sev-status:sev-es", "the kernel runs under AMD SEV-ES"),
-        ("sev-status:snp", "the kernel runs under AMD SEV-SNP"),
+        ("sev-status:sev-snp", "the kernel runs under AMD SEV-SNP"),
         (
             "sev-status:vtom",
             "the kernel leaves memory encryption to a paravisor",
@@ -1323,15 +1325,15 @@ pub fn render_doctor_text2(rep: &DoctorReport2) -> String {
         sanitize_diagnostic(&rep.kernel.release),
         sanitize_diagnostic(&rep.kernel.arch)
     );
-    out += &format!("guest: {}", sanitize_diagnostic(&rep.guest.tech));
+    out += &format!("guest: {}", sanitize_diagnostic(rep.guest.tech.word()));
     if rep.guest.asserted {
         out += " (user-asserted)";
     }
     out += "\n";
-    if rep.guest.tech != "ordinary" && rep.guest.tech != "unknown" {
+    if !matches!(rep.guest.tech, GuestType::None | GuestType::Unknown) {
         out += "note: kernel-reported guest signal; not attested, not a platform qualification.\n";
     }
-    if rep.guest.tech == "unknown"
+    if rep.guest.tech == GuestType::Unknown
         && rep.guest.conflict.is_empty()
         && let Some(stated) = stated_isolation(&rep.guest)
     {
@@ -1485,7 +1487,7 @@ pub fn run_doctor(args: &[String]) -> i64 {
     let expanded = expand_flag_eq(args, DOCTOR_VALUE_FLAGS);
     let args = &expanded;
     let mut as_json = false;
-    let mut capabilities = "all".to_string();
+    let mut capabilities = CAP_GROUP_IO.to_string();
     let mut seen_capability = false;
     let mut load_check = false;
     let mut i = 0;
@@ -1549,7 +1551,7 @@ fn parse_doctor_args_os(args: &[OsString]) -> Result<DoctorOptions, OsDoctorFail
     let expanded = expand_flag_eq_os(args, DOCTOR_VALUE_FLAGS_OS);
     let args = &expanded;
     let mut as_json = false;
-    let mut capabilities = "all".to_string();
+    let mut capabilities = CAP_GROUP_IO.to_string();
     let mut seen_capability = false;
     let mut load_check = false;
     let mut i = 0;
@@ -1663,11 +1665,11 @@ mod tests {
     }
 
     fn drep2_for(fxname: &str) -> super::DoctorReport2 {
-        assess_doctor(&doctor2_opts(fx(fxname), "all"))
+        assess_doctor(&doctor2_opts(fx(fxname), "io"))
     }
 
     fn live38_opts() -> DoctorOptions {
-        doctor2_opts(gate_fixture("base"), "all")
+        doctor2_opts(gate_fixture("base"), "io")
     }
 
     #[test]
@@ -1719,7 +1721,7 @@ mod tests {
             "    \"lockdown\": {\"mode\": \"unknown\", \"src\": \"none\"}\n",
             "  },\n",
             "  \"guest\": {\n",
-            "    \"tech\": \"ordinary\",\n",
+            "    \"tech\": \"none\",\n",
             "    \"signals\": [\"sev-node:absent\", \"tdx-node:absent\",",
             " \"cpu-flags:ok:none\", \"ordinary:absent-nodes-inference\",",
             " \"vmbus-bus:absent\", \"hypervisor-flag:present\",",
@@ -2048,7 +2050,7 @@ mod tests {
         let text = render_doctor_text2(&drep);
         assert!(
             text.contains(
-                "guest: snp (user-asserted)\n\
+                "guest: sev-snp (user-asserted)\n\
                  note: kernel-reported guest signal; not attested, not a platform qualification.\n"
             ),
             "{text}"
@@ -2098,7 +2100,7 @@ mod tests {
     #[test]
     fn doctor2_text_isolated_hyperv_says_who_states_it() {
         for (root, isolation, vbs) in [
-            ("hyperv-isolated-snp", "snp", false),
+            ("hyperv-isolated-snp", "sev-snp", false),
             ("hyperv-isolated-tdx", "tdx", false),
             ("hyperv-isolated-vbs", "vbs", true),
         ] {
@@ -2110,7 +2112,7 @@ mod tests {
             );
             assert!(text.contains(&note), "{text}");
             assert_eq!(text.contains("VBS is not memory encryption"), vbs, "{text}");
-            assert!(!text.contains("ordinary"), "{text}");
+            assert!(!text.contains("guest: none"), "{text}");
         }
         let text = render_doctor_text2(&drep2_for("hyperv-ordinary-7.0"));
         assert!(!text.contains("hypervisor-stated"), "{text}");
@@ -2153,7 +2155,7 @@ mod tests {
                 "ordinary:sev-not-excluded",
                 "a guest with SEV or SEV-ES but no SNP can look the same",
             ),
-            ("asserted:snp", "caller-asserted technology: snp"),
+            ("asserted:sev-snp", "caller-asserted technology: sev-snp"),
             ("vmbus-bus:present", "VMBus device present"),
             ("vmbus-bus:absent", "VMBus device absent"),
             ("vmbus-bus:denied", "VMBus device unreadable"),
@@ -2176,8 +2178,8 @@ mod tests {
                 "hypervisor states no isolation, not attested",
             ),
             (
-                "hyperv-isolation:snp",
-                "hypervisor states snp isolation, not attested",
+                "hyperv-isolation:sev-snp",
+                "hypervisor states sev-snp isolation, not attested",
             ),
             (
                 "hyperv-isolation:unknown:9",
@@ -2248,7 +2250,7 @@ mod tests {
         let drep = drep2_for("ordinary-7.0");
         let tx = render_doctor_text2(&drep);
         assert!(tx.contains("memveil doctor (passive, fixture evidence)"));
-        assert!(tx.contains("guest: ordinary"));
+        assert!(tx.contains("guest: none"));
         assert!(!tx.contains("profile"));
         assert!(tx.contains("privilege: euid 1001"));
         assert!(tx.contains("verdict: unavailable"));
@@ -2265,7 +2267,7 @@ mod tests {
     fn doctor2_text_asserted_mark() {
         let drep = drep2_for("user-asserted-snp");
         let tx = render_doctor_text2(&drep);
-        assert!(tx.contains("guest: snp (user-asserted)"));
+        assert!(tx.contains("guest: sev-snp (user-asserted)"));
     }
 
     #[test]
@@ -2430,7 +2432,7 @@ mod tests {
     #[test]
     fn doctor2_all_on_live38() {
         let kernel = kernel_like("base");
-        let opts = doctor2_opts(kernel.as_str().to_string(), "all");
+        let opts = doctor2_opts(kernel.as_str().to_string(), "io");
         let drep = assess_doctor(&opts);
         assert_eq!(drep.caps.len(), 3);
         for cap in &drep.caps {
@@ -2448,7 +2450,7 @@ mod tests {
     }
 
     fn live_cap(root: &str, cap_id: &str) -> super::DoctorCap {
-        let opts = doctor2_opts(root.to_string(), "all");
+        let opts = doctor2_opts(root.to_string(), "io");
         let drep = assess_doctor(&opts);
         drep.caps
             .into_iter()
@@ -2556,7 +2558,7 @@ mod tests {
         let id = "sys/kernel/tracing/events/swiotlb/swiotlb_bounced/id";
         std::fs::remove_file(no_id.path().join(id)).expect("removed");
         for (root, caps, why) in [
-            (no_id.as_str(), "all", "id absent"),
+            (no_id.as_str(), "io", "id absent"),
             (whole.as_str(), "object-lifetimes", "needs an identified"),
             (&fx("ordinary-7.0"), "dma-paths", "bad BTF header"),
             (&gate_fixture("base"), "mapping-lifecycle", "layout: "),
@@ -2589,7 +2591,7 @@ mod tests {
         std::fs::write(&list, text.replace("swiotlb_bounce\n", "\n")).expect("cut");
         let judged = |caps: &str| assess_doctor(&doctor2_opts(kernel.as_str().to_string(), caps));
 
-        let all = judged("all");
+        let all = judged("io");
         assert_eq!(all.verdict, "ready-load-unchecked");
         let text = render_doctor_text2(&all);
         assert!(
@@ -2671,7 +2673,7 @@ mod tests {
     fn doctor2_precheck_fail() {
         let like = |name: &str| {
             let kernel = kernel_like(name);
-            let opts = doctor2_opts(kernel.as_str().to_string(), "all");
+            let opts = doctor2_opts(kernel.as_str().to_string(), "io");
             assess_doctor(&opts)
         };
         let drep = like("caps-none");
@@ -2702,12 +2704,12 @@ mod tests {
     fn doctor2_notes() {
         let want = "no swiotlb pool active: attempts will be 0";
         for name in ["swiotlb-noforce", "swiotlb-inactive", "swiotlb-noslabs"] {
-            let opts = doctor2_opts(gate_fixture(name), "all");
+            let opts = doctor2_opts(gate_fixture(name), "io");
             let drep = assess_doctor(&opts);
             assert!(drep.notes.iter().any(|n| n == want), "fixture {name}");
         }
         for name in ["base", "swiotlb-debugonly", "swiotlb-active"] {
-            let opts = doctor2_opts(gate_fixture(name), "all");
+            let opts = doctor2_opts(gate_fixture(name), "io");
             let drep = assess_doctor(&opts);
             assert!(!drep.notes.iter().any(|n| n == want), "fixture {name}");
         }
@@ -2777,7 +2779,7 @@ mod tests {
         assert!(traversal_line(&Ok(inputs)).contains(" in /proc/kcore resolvable"));
         let hidden = TraversalRefusal {
             reason: "access-denied",
-            detail: "direct-map-census: iomem ranges hidden".to_string(),
+            detail: "census.direct-map: iomem ranges hidden".to_string(),
         };
         assert_eq!(
             traversal_line(&Err(hidden)),
@@ -2881,7 +2883,10 @@ mod tests {
     fn doctor2_sev_flag_rows_match_record() {
         let judged = |cap| {
             let mut rep = assess_doctor(&doctor2_opts(gate_fixture("cc-sev-nonode"), cap));
-            assert_eq!((&*rep.guest.tech, &*rep.guest.conflict), ("unknown", ""));
+            assert_eq!(
+                (rep.guest.tech.word(), &*rep.guest.conflict),
+                ("unknown", "")
+            );
             rep.caps.swap_remove(0)
         };
         for cap in ["mapping-inventory", "exposure-context"] {
@@ -2900,7 +2905,7 @@ mod tests {
         // say so; a source that needs it names the remedy.
         for cap in ["mapping-inventory", "exposure-context"] {
             let rep = assess_doctor(&doctor2_opts(fx("denied-guest-node"), cap));
-            assert_eq!(rep.guest.tech, "unknown");
+            assert_eq!(rep.guest.tech.word(), "unknown");
             assert_eq!(rep.caps.len(), 1);
             assert_eq!(
                 rep.caps[0].status, "available-load-unchecked",
@@ -3382,9 +3387,9 @@ mod tests {
         }
         // The SNP classifier verdicts are untouched by the wiring.
         let snp = drep2_for("snp-7.0");
-        assert_eq!(snp.guest.tech, "snp");
+        assert_eq!(snp.guest.tech.word(), "sev-snp");
         let asserted = drep2_for("user-asserted-snp");
-        assert_eq!(asserted.guest.tech, "snp");
+        assert_eq!(asserted.guest.tech.word(), "sev-snp");
         assert!(asserted.guest.asserted);
     }
 
@@ -3486,7 +3491,7 @@ mod tests {
     #[test]
     fn doctor2_preflight_swap_positive() {
         let drep = drep2_for("preflight-swap-encrypted");
-        assert_eq!(drep.guest.tech, "ordinary");
+        assert_eq!(drep.guest.tech.word(), "none");
         assert_eq!(drep.preflight.swap.swap_presence, "present");
         assert_eq!(
             drep.preflight.swap.backing_protection,
@@ -3571,128 +3576,122 @@ mod tests {
         // swap shape; unknown or denied evidence never asserts
         // either direction.
         for (fxname, presence, backing, reason, tech) in [
-            (
-                "preflight-swap-none",
-                "none",
-                "",
-                "not_applicable",
-                "ordinary",
-            ),
+            ("preflight-swap-none", "none", "", "not_applicable", "none"),
             (
                 "preflight-swap-encrypted",
                 "present",
                 "kernel_reports_encrypted",
                 "",
-                "ordinary",
+                "none",
             ),
             (
                 "preflight-swap-plain",
                 "present",
                 "no_guest_encryption_observed",
                 "",
-                "ordinary",
+                "none",
             ),
             (
                 "preflight-swap-mixed",
                 "present",
                 "no_guest_encryption_observed",
                 "",
-                "ordinary",
+                "none",
             ),
             (
                 "preflight-swap-noswaps",
                 "unknown",
                 "unknown",
                 "presence_unknown",
-                "ordinary",
+                "none",
             ),
             (
                 "preflight-swap-denied",
                 "unknown",
                 "unknown",
                 "presence_denied",
-                "ordinary",
+                "none",
             ),
             (
                 "preflight-swap-uuid-denied",
                 "present",
                 "unknown",
                 "denied",
-                "ordinary",
+                "none",
             ),
             (
                 "preflight-swap-zram",
                 "present",
                 "",
                 "memory_only_no_writeback",
-                "ordinary",
+                "none",
             ),
             (
                 "preflight-swap-zram-writeback",
                 "present",
                 "unknown",
                 "unproved_writeback",
-                "ordinary",
+                "none",
             ),
             (
                 "preflight-swap-zswap",
                 "present",
                 "no_guest_encryption_observed",
                 "",
-                "ordinary",
+                "none",
             ),
             (
                 "preflight-swap-file",
                 "present",
                 "unknown",
                 "unsupported_swap_file",
-                "ordinary",
+                "none",
             ),
             (
                 "preflight-swap-alias",
                 "present",
                 "kernel_reports_encrypted",
                 "",
-                "ordinary",
+                "none",
             ),
             (
                 "preflight-swap-cycle",
                 "present",
                 "unknown",
                 "cycle",
-                "ordinary",
+                "none",
             ),
             (
                 "preflight-swap-cap",
                 "present",
                 "unknown",
                 "truncated",
-                "ordinary",
+                "none",
             ),
             (
                 "preflight-swap-race-symlink",
                 "present",
                 "unknown",
                 "denied",
-                "ordinary",
+                "none",
             ),
             (
                 "preflight-swap-deleted",
                 "present",
                 "unknown",
                 "deleted",
-                "ordinary",
+                "none",
             ),
             (
                 "preflight-hostile",
                 "present",
                 "unknown",
                 "unresolved",
-                "ordinary",
+                "none",
             ),
         ] {
             let drep = drep2_for(fxname);
-            assert_eq!(drep.guest.tech, tech, "{fxname} tech");
+            assert_eq!(drep.guest.tech.word(), tech, "{fxname} tech");
             assert_eq!(
                 drep.preflight.swap.swap_presence, presence,
                 "{fxname} presence"

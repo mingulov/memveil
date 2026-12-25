@@ -52,7 +52,7 @@
       "required": ["tech", "signals", "asserted", "conflict"],
       "additionalProperties": false,
       "properties": {
-        "tech": {"enum": ["ordinary", "snp", "tdx", "sev-classic", "sev-es", "unknown"]},
+        "tech": {"enum": ["none", "sev", "sev-es", "sev-snp", "tdx", "unknown"]},
         "signals": {
           "type": "array",
           "description": "Evidence records behind the verdict: node states (sev-node/tdx-node:present|absent|denied), cpu-flags:ok:<tokens>|absent|denied|read-error, ordinary:absent-nodes-inference, ordinary:sev-not-excluded (a guest with SEV or SEV-ES but no SNP can look the same), asserted:<tech>, hyperv-isolation:none|vbs|snp|tdx|unknown:<type> and hyperv-paravisor:present|absent (what the hypervisor states in CPUID, not attested), plus info:-prefixed environment context (btf, config-gz, os, boot-config) that never feeds the verdict.",
@@ -75,7 +75,7 @@
           "status": {"enum": ["available", "available-load-unchecked", "unavailable", "unknown"]},
           "reason": {"type": "string", "maxLength": 512},
           "remedy": {"type": "string", "maxLength": 512},
-          "reason_code": {"enum": ["", "lockdown-confidentiality", "no-bpf-tracing", "tracefs-not-mounted", "tracefs-hidden", "tracefs-denied", "btf-denied", "no-bpf-privilege", "load-eperm", "btf-absent-config", "btf-absent-unknown", "btf-malformed", "btf-truncated", "btf-too-large", "btf-split", "btf-unreadable", "btf-hook-not-in-btf", "btf-hook-missing", "btf-not-visible", "btf-hook-absent", "hook-ambiguous", "ftrace-disabled", "ftrace-unknown", "layout-missing", "layout-kind", "layout-size", "layout-bitfield", "layout-ambiguous", "signature-mismatch", "signature-width", "memcg-headroom", "load-enomem", "verifier-rejected", "guest-unknown", "available", "lifetimes-not-available", "dma-paths-not-available", "lifetimes_runtime_technology_not_bound", "lifetimes_peer_topology_not_bound"]},
+          "reason_code": {"enum": ["", "lockdown-confidentiality", "no-bpf-tracing", "tracefs-not-mounted", "tracefs-hidden", "tracefs-denied", "btf-denied", "no-bpf-privilege", "load-eperm", "btf-absent-config", "btf-absent-unknown", "btf-malformed", "btf-truncated", "btf-too-large", "btf-split", "btf-unreadable", "btf-hook-not-in-btf", "btf-hook-missing", "btf-not-visible", "btf-hook-absent", "hook-ambiguous", "ftrace-disabled", "ftrace-unknown", "layout-missing", "layout-kind", "layout-size", "layout-bitfield", "layout-ambiguous", "signature-mismatch", "signature-width", "memcg-headroom", "load-enomem", "verifier-rejected", "guest-unknown", "available", "object-lifetimes-not-available", "dma-paths-not-available", "lifetimes_runtime_technology_not_bound", "lifetimes_peer_topology_not_bound"]},
           "evidence": {
             "type": "array",
             "maxItems": 64,

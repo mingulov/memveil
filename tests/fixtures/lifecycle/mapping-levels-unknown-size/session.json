@@ -30,11 +30,11 @@
   "finalized": true,
   "end_reason": "duration",
   "integrity": {
-   "events_bytes": "26047",
+   "events_bytes": "26079",
    "line_count": "65",
    "first_seq": "0",
    "last_seq": "64",
-   "events_sha256": "9a3b05c2b570e67bd0b1d4a7f212ee5a931edbaba0f46e1a6b9af1ef4c39f3d5",
+   "events_sha256": "57e9941d2f0317c01db4ebd530bb21cc620a50e34bc9dea5dc0d3b97e26ea461",
    "kinds": {
     "bounce_attempt": "8",
     "map_result": "12",
@@ -47,7 +47,7 @@
     "exposure_fact": "8"
    }
   },
-  "commitment": "d88005b13001735884d54291e25338988ae1d3ebd38c6dd251f7cb392bb9a08d"
+  "commitment": "d2393134399ecfefc24b4a583e18f3a55f49a5f7f08f24b6968a5992665cf62d"
  },
  "device_catalog": {
   "devices": [
@@ -62,14 +62,14 @@
   ]
  },
  "capabilities": {
-  "bounce_attempts": {
+  "attempt-trace": {
    "status": "partial",
    "reason": "cut from a real recording, 8 attempts",
    "hooks": [
     "swiotlb:swiotlb_bounced"
    ]
   },
-  "mapping_lifecycle": {
+  "mapping-lifecycle": {
    "status": "partial",
    "reason": "cut from a real recording, 24 map_result/unmap events",
    "hooks": [
@@ -80,14 +80,14 @@
     "fentry:swiotlb_release_slots"
    ]
   },
-  "copy_bytes": {
+  "copy-actual": {
    "status": "partial",
    "reason": "cut from a real recording, 10 copy events",
    "hooks": [
     "fentry:swiotlb_bounce"
    ]
   },
-  "sync_requests": {
+  "copy-actual.sync-requests": {
    "status": "partial",
    "reason": "cut from a real recording, 11 sync_request events",
    "hooks": [
@@ -95,7 +95,7 @@
     "fentry:__swiotlb_sync_single_for_cpu"
    ]
   },
-  "pool_stats": {
+  "pool-stats": {
    "status": "unavailable",
    "reason": "No pool source in this capture.",
    "hooks": []
@@ -186,10 +186,10 @@
  "exposure": {
   "sources": [
    {
-    "source_id": "dma-virtio-paths",
+    "source_id": "dma-paths",
     "capability": "dma-paths",
     "subject_id": "guest-driver-virtio",
-    "platform_cell": "ordinary-linux",
+    "platform_cell": "none",
     "address_namespace": "guest_physical",
     "phase": "observed",
     "status": "partial",

@@ -93,7 +93,7 @@ What was asked for:
 | Code | Meaning | What to do |
 |---|---|---|
 | `guest-unknown` | the type of this guest could not be told | read the reason beside it |
-| `lifetimes-not-available` | object lifetimes are not recorded here: this kernel lacks a hook or a field | read the reason |
+| `object-lifetimes-not-available` | object lifetimes are not recorded here: this kernel lacks a hook or a field | read the reason |
 | `dma-paths-not-available` | DMA paths are not recorded here: this kernel lacks a hook for page maps or coherent allocations. Virtio that is not loaded does not refuse, see [Virtio and SWIOTLB](ordinary-io.md#virtio-and-swiotlb) | read the reason |
 | `workload-receipt-unavailable` | `--observe-after-ms` cannot be used here | pass the end signal on a stdin pipe |
 | `no-space` | the file system of the output is full | make room, or name a directory on another file system |

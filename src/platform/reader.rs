@@ -404,7 +404,7 @@ fn parse_meta(text: &str) -> Result<EvidenceReader, EvidenceError> {
     if release.len() > 128 {
         return Err(bad("meta release too long"));
     }
-    if !asserted.is_empty() && asserted != "snp" && asserted != "sev-classic" && asserted != "tdx" {
+    if !asserted.is_empty() && asserted != "sev-snp" && asserted != "sev" && asserted != "tdx" {
         return Err(bad("meta unknown guest tech"));
     }
     if !asserted_topology.is_empty()
@@ -1432,7 +1432,7 @@ mod tests {
     #[test]
     fn asserted_tech_ok() {
         let r = open_evidence_reader(&fx("user-asserted-snp")).expect("fixture opens");
-        assert_eq!(r.asserted_guest_tech, "snp");
+        assert_eq!(r.asserted_guest_tech, "sev-snp");
     }
 
     #[test]

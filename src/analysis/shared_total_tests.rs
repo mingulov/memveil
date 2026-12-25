@@ -18,7 +18,7 @@ type Edit = fn(&mut SessionExposure);
 /// One finished sweep: its coverage row and its sample.
 fn sweep(id: &str, from: u64, to: u64) -> (CoverageSource, BaselineSample) {
     let mut row = CoverageSource {
-        source_id: "direct-map-census".into(),
+        source_id: "census.direct-map".into(),
         capability: "census".into(),
         subject_id: "guest-direct-map".into(),
         platform_cell: "sev-snp".into(),
@@ -36,7 +36,7 @@ fn sweep(id: &str, from: u64, to: u64) -> (CoverageSource, BaselineSample) {
     }
     let sample = BaselineSample {
         sample_id: id.into(),
-        source_id: "direct-map-census".into(),
+        source_id: "census.direct-map".into(),
         start_time: from,
         end_time: to,
         scope: "guest-view".into(),
@@ -72,7 +72,7 @@ fn guest() -> Pair {
         finalized: true,
         window_start_ns: 1,
         window_end_ns: 100,
-        env_mode: "sev_snp".into(),
+        env_mode: "sev-snp".into(),
         env_detection: "kernel_reported".into(),
         has_exposure: true,
         exposure: exposure.clone(),
@@ -143,14 +143,14 @@ fn a_guest_without_known_marks_withholds_the_total() {
         ("tdx", "kernel_reported", "sev-snp"),
         ("sev", "kernel_reported", "sev-es"),
         // SNP under a Hyper-V paravisor: the mark has another meaning (vTOM).
-        ("sev_snp", "kernel_reported", "hyper-v"),
+        ("sev-snp", "kernel_reported", "hyper-v"),
         ("tdx", "kernel_reported", "hyper-v"),
-        ("none", "kernel_reported", "ordinary-linux"),
-        ("sev", "kernel_reported", "ordinary-linux"),
-        ("unknown", "unverified", "unverified"),
+        ("none", "kernel_reported", "none"),
+        ("sev", "kernel_reported", "none"),
+        ("unknown", "unverified", "unknown"),
         // Isolation only the hypervisor states.
         ("unknown", "unverified", "hyper-v"),
-        ("sev_snp", "conflicting", "sev-snp"),
+        ("sev-snp", "conflicting", "sev-snp"),
         ("none", "kernel_reported", "sev-snp"),
     ] {
         for marked in [943_289, 0, u64::MAX] {
@@ -191,7 +191,7 @@ fn guest_of(mode: &str, cell: &str, edit: impl Fn(&mut SessionExposure)) -> Pair
 fn plain_sev_guests_have_the_same_total() {
     let (rep, session) = guest();
     let snp = shared_total(&rep, &session).expect("a total");
-    for (mode, cell) in [("sev", "sev"), ("sev_es", "sev-es")] {
+    for (mode, cell) in [("sev", "sev"), ("sev-es", "sev-es")] {
         let (rep, session) = guest_of(mode, cell, |_| {});
         assert_eq!(shared_total(&rep, &session).expect(mode), snp);
     }
@@ -199,7 +199,7 @@ fn plain_sev_guests_have_the_same_total() {
 
 /// A TDX guest: 65,962 pages have the mark, and the kernel counts this many.
 fn tdx(kernel: Option<u64>) -> Pair {
-    guest_of("tdx", "tdx-standalone", |e| {
+    guest_of("tdx", "tdx", |e| {
         for sample in &mut e.samples {
             sample
                 .counts
@@ -226,17 +226,14 @@ fn on_tdx_the_total_is_what_the_kernel_counts_too() {
 #[test]
 fn the_rule_of_the_other_mark_gives_no_total() {
     // Read by the wrong rule, private pages would be called shared.
-    assert_eq!(
-        why(&guest_of("tdx", "tdx-standalone", |_| {})),
-        "sweep-incomplete"
-    );
+    assert_eq!(why(&guest_of("tdx", "tdx", |_| {})), "sweep-incomplete");
     let (mut rep, mut session) = tdx(Some(65_962));
     for exposure in [&mut rep.exposure, &mut session.exposure] {
         for row in &mut exposure.sources {
             row.platform_cell = "sev-snp".into();
         }
     }
-    session.env_mode = "sev_snp".into();
+    session.env_mode = "sev-snp".into();
     assert_eq!(why(&(rep, session)), "sweep-incomplete");
 }
 
@@ -357,7 +354,7 @@ fn assessment_opens_with_the_total() {
     assert_eq!(row.question, "shared-with-host");
     assert_eq!(row.outcome, "observed");
     assert_eq!(row.scope, "guest-page-tables.end-of-recording");
-    assert_eq!(row.evidence, "direct-map-census/close");
+    assert_eq!(row.evidence, "census.direct-map/close");
     assert_eq!(
         row.observations,
         vec![
@@ -452,7 +449,7 @@ fn next_step_names_the_fault_of_the_closing_sweep() {
         });
         session.evidence.push(crate::model::session::EvidenceItem {
             item_type: "provenance".into(),
-            source: "direct-map-census".into(),
+            source: "census.direct-map".into(),
             interpretation: line.into(),
         });
         next(&(rep, session))
@@ -488,7 +485,7 @@ fn next_step_names_the_fault_of_the_closing_sweep() {
     ] {
         session.evidence.push(crate::model::session::EvidenceItem {
             item_type: "provenance".into(),
-            source: "direct-map-census".into(),
+            source: "census.direct-map".into(),
             interpretation: line.into(),
         });
     }
@@ -660,10 +657,10 @@ fn census_declaration_is_the_closing_sweep() {
             let rest = all.split_once(key).unwrap().1;
             rest.split(end).next().unwrap().trim().to_string()
         };
-        let text = from(&text, " direct-map-census=", ' ');
+        let text = from(&text, " census.direct-map=", ' ');
         let json = from(
             &json,
-            "\"id\":\"direct-map-census\",\"capability\":\"census\",\"declared_status\":\"",
+            "\"id\":\"census.direct-map\",\"capability\":\"census\",\"declared_status\":\"",
             '"',
         );
         assert_eq!(text, json);
@@ -907,7 +904,7 @@ fn no_split(pair: &Pair) -> &'static str {
 fn with_evidence(mut pair: Pair, line: &str) -> Pair {
     pair.1.evidence.push(crate::model::session::EvidenceItem {
         item_type: "provenance".into(),
-        source: "direct-map-census".into(),
+        source: "census.direct-map".into(),
         interpretation: line.into(),
     });
     pair
@@ -1067,10 +1064,10 @@ fn a_private_pool_needs_memory_encryption() {
         });
         private_pools(&session)
     };
-    let (reported, plain) = ("kernel_reported", "ordinary-linux");
+    let (reported, plain) = ("kernel_reported", "none");
     for (got, want) in [
         (
-            of("sev_snp", reported, None, "sev-snp"),
+            of("sev-snp", reported, None, "sev-snp"),
             PrivatePools::Possible,
         ),
         (of("tdx", reported, None, "tdx"), PrivatePools::Possible),
@@ -1088,7 +1085,7 @@ fn a_private_pool_needs_memory_encryption() {
         ),
         (of("none", reported, None, plain), PrivatePools::NotKnown),
         (
-            of("unknown", "unverified", None, "unverified"),
+            of("unknown", "unverified", None, "unknown"),
             PrivatePools::NotKnown,
         ),
     ] {

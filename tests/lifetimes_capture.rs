@@ -524,7 +524,7 @@ fn cross_cpu_rewound_sequence_releases_through_replay() {
     };
     let out = run_lifetimes_capture("rewound-sequence", vec![share, restore]);
     let session = parse_session(&std::fs::read(out.join("session.json")).expect("session reads"))
-        .expect("lifetimes session parses");
+        .expect("object-lifetimes session parses");
     assert_eq!(session.exposure.objects.len(), 1);
     let only = &session.exposure.objects[0];
     assert_eq!(only.lifecycle_status, "released");
@@ -605,7 +605,7 @@ fn verified_single_callbacks_keep_their_places_in_the_source_window() {
         .exposure
         .sources
         .iter()
-        .find(|row| row.source_id == "object-lineage")
+        .find(|row| row.source_id == "object-lifetimes")
         .unwrap();
     assert!(
         session.window_end_ns > source.window_end_ns,
@@ -619,7 +619,7 @@ fn verified_single_callbacks_keep_their_places_in_the_source_window() {
         .unwrap()
         .lines()
         .map(|line| parse_event(line.as_bytes()).unwrap())
-        .filter(|ev| ev.has_fact && ev.fact.source_id == "object-lineage")
+        .filter(|ev| ev.has_fact && ev.fact.source_id == "object-lifetimes")
         .map(|ev| ev.fact)
         .collect();
     assert_eq!(facts.len(), 4);
@@ -665,7 +665,7 @@ fn cross_cpu_equal_sequences_stay_distinct_through_replay() {
     };
     let out = run_lifetimes_capture("equal-sequences", vec![first, second]);
     let session = parse_session(&std::fs::read(out.join("session.json")).expect("session reads"))
-        .expect("lifetimes session parses");
+        .expect("object-lifetimes session parses");
     assert_eq!(session.exposure.objects.len(), 1);
     assert_eq!(session.exposure.objects[0].lifecycle_status, "live");
     let events = std::fs::read_to_string(out.join("events.ndjson")).expect("events read");
@@ -721,7 +721,7 @@ fn unmatched_exit_preserves_quarantine_through_replay() {
     };
     let out = run_lifetimes_capture("unmatched-exit", vec![share, unmatched]);
     let session = parse_session(&std::fs::read(out.join("session.json")).expect("session reads"))
-        .expect("lifetimes session parses");
+        .expect("object-lifetimes session parses");
     assert_eq!(session.exposure.objects.len(), 1);
     let only = &session.exposure.objects[0];
     assert_eq!(only.lifecycle_status, "quarantined");
@@ -826,12 +826,12 @@ fn window_drops_persist_bounded_count() {
     );
     assert_eq!(result.exit_code, 0, "{}", result.diagnostic);
     let session = parse_session(&std::fs::read(out.join("session.json")).expect("session reads"))
-        .expect("lifetimes session parses");
+        .expect("object-lifetimes session parses");
     assert!(session.exposure.objects.is_empty());
     assert!(
         session.evidence.iter().any(|item| {
             item.item_type == "provenance"
-                && item.source == "object-lineage"
+                && item.source == "object-lifetimes"
                 && item.interpretation == "dropped_out_of_window=2"
         }),
         "bounded drop count persists: {:?}",
@@ -901,7 +901,7 @@ fn delayed_exit_quarantines_bound_generation_through_replay() {
     };
     let out = run_lifetimes_capture("delayed-exit", vec![share_old, share_new, delayed]);
     let session = parse_session(&std::fs::read(out.join("session.json")).expect("session reads"))
-        .expect("lifetimes session parses");
+        .expect("object-lifetimes session parses");
     assert_eq!(session.exposure.objects.len(), 2);
     let old = session
         .exposure
@@ -992,7 +992,7 @@ fn generation_overlap_fallback_persists_uncertainty_through_replay() {
     let (out, exit) = run_lifetimes_capture_with("generation-overlap", &mut lifetimes);
     assert_eq!(exit, 0);
     let session = parse_session(&std::fs::read(out.join("session.json")).expect("session reads"))
-        .expect("lifetimes session parses");
+        .expect("object-lifetimes session parses");
     assert_eq!(session.exposure.objects.len(), 2);
     let old = session
         .exposure
@@ -1011,7 +1011,7 @@ fn generation_overlap_fallback_persists_uncertainty_through_replay() {
     assert!(
         session.evidence.iter().any(|item| {
             item.item_type == "provenance"
-                && item.source == "object-lineage"
+                && item.source == "object-lifetimes"
                 && item.interpretation == "generation_overlap_fallback"
         }),
         "overlap fallback named: {:?}",
@@ -1132,13 +1132,13 @@ fn one_share(seq: u64) -> Lifetime {
 
 fn assert_quarantined_row(out: &std::path::Path, leg: &str) {
     let session = parse_session(&std::fs::read(out.join("session.json")).expect("session reads"))
-        .expect("lifetimes session parses");
+        .expect("object-lifetimes session parses");
     let row = session
         .exposure
         .sources
         .iter()
-        .find(|source| source.source_id == "object-lineage")
-        .expect("lifetimes row");
+        .find(|source| source.source_id == "object-lifetimes")
+        .expect("object-lifetimes row");
     assert_eq!(row.status, "partial", "{leg} degrades status");
     assert_eq!(row.reason, "quarantined", "{leg} degrades reason");
     assert_eq!(
@@ -1690,9 +1690,9 @@ fn attempts_with_lifetimes_verify_their_commitment() {
         .expect("mixed session parses");
     assert!(session.has_exposure);
     assert_eq!(session.exposure.objects.len(), 1);
-    assert_eq!(session.cap_bounce_attempts.status, "partial");
+    assert_eq!(session.cap_attempt_trace.status, "partial");
     assert_eq!(
-        session.cap_bounce_attempts.hooks,
+        session.cap_attempt_trace.hooks,
         vec!["swiotlb:swiotlb_bounced".to_string()]
     );
     let report = report_text(&out);
@@ -1775,14 +1775,14 @@ fn mixed_capture_persists_nonidle_legacy_events_through_mixed_replay() {
         .exposure
         .sources
         .iter()
-        .find(|source| source.source_id == "object-lineage")
+        .find(|source| source.source_id == "object-lifetimes")
         .expect("life coverage persists");
     assert_eq!(source.capability, "object-lifetimes");
     let lifetime = rows
         .iter()
-        .find(|event| event.has_fact && event.fact.source_id == "object-lineage")
+        .find(|event| event.has_fact && event.fact.source_id == "object-lifetimes")
         .expect("life event persists");
-    assert_eq!(lifetime.source_hook, "lifetimes:transitions");
+    assert_eq!(lifetime.source_hook, "object-lifetimes:transitions");
     assert!(
         session_text.contains("\"name\":\"0000:00:0c.0\""),
         "legacy device cataloged"
@@ -2102,11 +2102,11 @@ fn packaged_lifecycle_copy_events_persist_through_mixed_replay() {
     );
     assert!(
         session
-            .cap_copy_bytes
+            .cap_copy_actual
             .hooks
             .contains(&"fentry:swiotlb_bounce".to_string()),
         "copy leg admitted: {:?}",
-        session.cap_copy_bytes.hooks
+        session.cap_copy_actual.hooks
     );
     let report = report_text(&out);
     assert_eq!(
@@ -2180,13 +2180,13 @@ fn lifetime_bounds_exclude_blind_edges() {
     let mut lifetimes = FixtureLifetimes::new(records, counters);
     let out = run_capture_with_lt("lifetime-bounds", &mut lifetimes);
     let session = parse_session(&std::fs::read(out.join("session.json")).expect("session reads"))
-        .expect("lifetimes session parses");
+        .expect("object-lifetimes session parses");
     let row = session
         .exposure
         .sources
         .iter()
-        .find(|row| row.source_id == "object-lineage")
-        .expect("lifetimes row persists");
+        .find(|row| row.source_id == "object-lifetimes")
+        .expect("object-lifetimes row persists");
     assert!(
         row.window_start_ns > session.window_start_ns,
         "lead blind edge excluded: row {} vs session {}",
@@ -2210,7 +2210,7 @@ fn lifetime_bounds_exclude_blind_edges() {
         .iter()
         .find(|item| {
             item.item_type == "provenance"
-                && item.source == "object-lineage"
+                && item.source == "object-lifetimes"
                 && item.interpretation.starts_with("dropped_out_of_window=")
         })
         .expect("window drops persist");
@@ -2399,13 +2399,13 @@ fn delayed_control_opens_at_confirmed_boundary() {
     let pre = pre_start.get();
     assert!(pre > 0, "the open block carried a start");
     let session = parse_session(&std::fs::read(out.join("session.json")).expect("session reads"))
-        .expect("lifetimes session parses");
+        .expect("object-lifetimes session parses");
     let row = session
         .exposure
         .sources
         .iter()
-        .find(|row| row.source_id == "object-lineage")
-        .expect("lifetimes row persists");
+        .find(|row| row.source_id == "object-lifetimes")
+        .expect("object-lifetimes row persists");
     assert!(
         row.window_start_ns > pre.saturating_add(DELAY_NS / 2),
         "confirmed opening past the blind gap: row {} vs pre-write {pre}",
@@ -2455,7 +2455,7 @@ fn delayed_control_opens_at_confirmed_boundary() {
         .iter()
         .find(|item| {
             item.item_type == "provenance"
-                && item.source == "object-lineage"
+                && item.source == "object-lifetimes"
                 && item.interpretation.starts_with("dropped_out_of_window=")
         })
         .expect("window drops persist");

@@ -850,12 +850,12 @@
               },
               "source_id": {
                 "enum": [
-                  "sharing-census",
-                  "direct-map-census",
-                  "object-lineage",
-                  "dma-virtio-paths",
-                  "mapping-inventory-scan",
-                  "egress-controls"
+                  "census.sharing",
+                  "census.direct-map",
+                  "object-lifetimes",
+                  "dma-paths",
+                  "mapping-inventory",
+                  "exposure-context"
                 ]
               },
               "epoch": {
@@ -980,7 +980,7 @@
             "properties": {
               "hook": {
                 "pattern": "^[a-z][a-z0-9_-]*:(?![0-9A-Fa-f]{8,}$)[A-Za-z_][A-Za-z0-9_.]{0,127}$",
-                "description": "The scan, e.g. dma:paths, or the kind of hook and its function, e.g. fexit:dma_map_page_attrs."
+                "description": "The scan, e.g. dma-paths:operations, or the kind of hook and its function, e.g. fexit:dma_map_page_attrs."
               }
             }
           }

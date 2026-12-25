@@ -13,7 +13,7 @@ use super::filter::resolve_device_filter;
 use crate::analysis::gaps::dma_maps_unseen;
 use crate::capture::lifetime_resolver::{LT_FACT_KIND, LT_FACT_RESTORE, LT_FACT_SHARE};
 use crate::model::common::recorded_line;
-use crate::model::exposure::{DETAIL, ExposureFact, Quality};
+use crate::model::exposure::{CAP_ATTEMPT_TRACE, DETAIL, ExposureFact, Quality};
 use crate::model::metric::Metric;
 use crate::model::report::{Report, Verdict};
 use crate::model::session::{Channel, NOT_COUNTED, gap_lines, not_counted};
@@ -89,7 +89,7 @@ fn quality_loss_text(quality: &Quality) -> String {
 /// Source coverage may include the closing record's timestamp by widening
 /// its exclusive end. The observed read span must not inherit that change.
 fn mapping_read_offsets(rep: &Report) -> Option<(u64, u64)> {
-    const SOURCE: &str = "mapping-inventory-scan";
+    const SOURCE: &str = "mapping-inventory";
     if rep.integrity_status != "verified" || rep.commitment_status != "verified" {
         return None;
     }
@@ -256,7 +256,7 @@ fn exposure_text(rep: &Report) -> String {
 }
 
 fn lifetime_callback_marker(fact: &ExposureFact) -> Option<&'static str> {
-    if fact.source_id != "object-lineage"
+    if fact.source_id != "object-lifetimes"
         || fact.kind != LT_FACT_KIND
         || fact.semantics != "lifecycle"
         || fact.native_result.is_none()
@@ -694,7 +694,7 @@ fn virtio_queue_scope_lines(rep: &Report, source: &str, total: u64) -> Vec<Strin
 /// generic bytes or equating a quiet/partial capture with absent activity.
 /// The same bounded view is used by text, Markdown and replay top.
 fn ordinary_observation_lines(rep: &Report) -> Vec<String> {
-    const DMA: &str = "dma-virtio-paths";
+    const DMA: &str = "dma-paths";
     let saw_source = |id| rep.exposure.sources.iter().any(|row| row.source_id == id);
     let count = |n: u64, noun| format!("{n} {noun}{}", if n == 1 { "" } else { "s" });
     let mut lines = Vec::new();
@@ -862,7 +862,7 @@ pub fn summary_lines<E: Fn(&str) -> String>(
         && rep
             .caps
             .iter()
-            .any(|c| c.name == "bounce_attempts" && c.status == "unavailable");
+            .any(|c| c.name == CAP_ATTEMPT_TRACE && c.status == "unavailable");
     let window = (rep.window_end_ns >= rep.window_start_ns)
         .then(|| human_seconds(rep.window_end_ns - rep.window_start_ns));
     let invalid = "invalid recorded window";
@@ -1306,7 +1306,7 @@ mod tests {
     fn unknown_operation_sizes_are_counted_and_named() {
         use crate::model::exposure::ExposureFact;
 
-        let mut fact = ExposureFact::example("e-1", "dma-virtio-paths", 1);
+        let mut fact = ExposureFact::example("e-1", "dma-paths", 1);
         fact.kind = "dma-operation".to_string();
         fact.direction = "map-to-device-unknown".to_string();
         fact.length_bytes = None;
@@ -1340,7 +1340,7 @@ mod tests {
                 ..ExposureFact::example("e-1", source, 1)
             }
         }
-        let dma = "dma-virtio-paths";
+        let dma = "dma-paths";
         let rep = Report {
             has_exposure: true,
             exposure_facts_withheld: 1,
@@ -1453,7 +1453,7 @@ mod tests {
     #[test]
     fn ordinary_summary_never_calls_unavailable_or_overflow_zero() {
         use crate::model::exposure::{CoverageSource, ExposureFact};
-        let source = "dma-virtio-paths";
+        let source = "dma-paths";
         let unavailable = Report {
             has_exposure: true,
             exposure: SessionExposure {
@@ -1494,7 +1494,7 @@ mod tests {
             object_token: token.to_string(),
             generation,
             object_class: "queue".to_string(),
-            origin_source: "dma-virtio-paths".to_string(),
+            origin_source: "dma-paths".to_string(),
             ..ExposureObject::example()
         }
     }
@@ -1505,7 +1505,7 @@ mod tests {
         calls: u64,
     ) -> crate::model::exposure::ExposureFact {
         use crate::model::exposure::ExposureFact;
-        let mut fact = ExposureFact::example("fixture-use", "dma-virtio-paths", 1);
+        let mut fact = ExposureFact::example("fixture-use", "dma-paths", 1);
         fact.kind = "queue-use-window".to_string();
         fact.direction = "uses-unknown".to_string();
         fact.semantics = "state".to_string();
@@ -1527,7 +1527,7 @@ mod tests {
         uncertain.quality[2].status = "partial".to_string();
         uncertain.quality[2].loss = None;
         let mut unrelated = queue_scope_use("sensitive-b", 1, 108);
-        unrelated.source_id = "object-lineage".to_string();
+        unrelated.source_id = "object-lifetimes".to_string();
         let rep = Report {
             exposure: SessionExposure {
                 objects,
@@ -1620,7 +1620,7 @@ mod tests {
         // coverage row: the observation is useful, not complete evidence.
         assert!(row(&rep).contains("scope completeness unproven"));
         rep.exposure.sources.push(CoverageSource {
-            source_id: "dma-virtio-paths".to_string(),
+            source_id: "dma-paths".to_string(),
             capability: "dma-paths".to_string(),
             status: "available".to_string(),
             reason: "none".to_string(),
@@ -1654,7 +1654,7 @@ mod tests {
             ..Default::default()
         };
         rep.exposure.sources.push(CoverageSource {
-            source_id: "mapping-inventory-scan".into(),
+            source_id: "mapping-inventory".into(),
             capability: "mapping-inventory".into(),
             subject_id: "guest-kernel-memory-management".into(),
             phase: "observed".into(),
@@ -1667,7 +1667,7 @@ mod tests {
         });
         rep.exposure.samples.push(BaselineSample {
             sample_id: "mapping-sweep-count".into(),
-            source_id: "mapping-inventory-scan".into(),
+            source_id: "mapping-inventory".into(),
             start_time: 950,
             end_time: 985,
             scope: "guest-view".into(),
@@ -1799,12 +1799,12 @@ mod tests {
     fn capabilities_probe() -> Report {
         let mut rep = Report::default();
         rep.caps.push(ReportCap {
-            name: "bounce_attempts".to_string(),
+            name: "attempt-trace".to_string(),
             status: "partial".to_string(),
             reason: "capture ok".to_string(),
         });
         rep.caps.push(ReportCap {
-            name: "mapping_lifecycle".to_string(),
+            name: "mapping-lifecycle".to_string(),
             status: "unavailable".to_string(),
             reason: "no source".to_string(),
         });
@@ -1815,7 +1815,7 @@ mod tests {
     fn capabilities_matrix_text() {
         let text = render_text(&capabilities_probe(), "");
         assert!(text.contains(
-            "capabilities:\n  bounce_attempts: partial - capture ok\n  mapping_lifecycle: unavailable - no source\n"
+            "capabilities:\n  attempt-trace: partial - capture ok\n  mapping-lifecycle: unavailable - no source\n"
         ));
     }
 
@@ -1881,7 +1881,7 @@ mod tests {
         let rep = analyze_fixture("tests/fixtures/reader/exposure-030");
         assert_eq!(
             render_compact(&rep),
-            "verdict: complete (loss 0.00%, 3 delivered)\nintegrity: verified (verified bytes=954, events=3); literal capture bytes match SHA-256; no authenticity claim; commitment=verified\nattempts: 3  requested bytes: 9216\ndetail: complete_for_scope, loss 0\nterminal: complete_for_scope\nfindings: none\nexposure: sharing-census/census available, sample-1 1/7\n"
+            "verdict: complete (loss 0.00%, 3 delivered)\nintegrity: verified (verified bytes=954, events=3); literal capture bytes match SHA-256; no authenticity claim; commitment=verified\nattempts: 3  requested bytes: 9216\ndetail: complete_for_scope, loss 0\nterminal: complete_for_scope\nfindings: none\nexposure: census.sharing/census available, sample-1 1/7\n"
         );
     }
 
@@ -1890,7 +1890,7 @@ mod tests {
         let rep = analyze_fixture("tests/fixtures/reader/mapping-030");
         assert_eq!(
             render_compact(&rep),
-            "verdict: complete (loss 0.00%, 1 delivered)\nintegrity: verified (verified bytes=2248, events=3); literal capture bytes match SHA-256; no authenticity claim; commitment=verified\nattempts: 1  requested bytes: 4096\ndetail: complete_for_scope, loss 0\nterminal: complete_for_scope\nfindings: none\nexposure: mapping-inventory-scan/mapping-inventory available, mapping-sweep-count 2/4, 2 facts\n"
+            "verdict: complete (loss 0.00%, 1 delivered)\nintegrity: verified (verified bytes=2258, events=3); literal capture bytes match SHA-256; no authenticity claim; commitment=verified\nattempts: 1  requested bytes: 4096\ndetail: complete_for_scope, loss 0\nterminal: complete_for_scope\nfindings: none\nexposure: mapping-inventory/mapping-inventory available, mapping-sweep-count 2/4, 2 facts\n"
         );
     }
 
@@ -1918,7 +1918,7 @@ mod tests {
         };
         let coverage = crate::capture::direct_map::build_traversal_coverage(
             &outcome,
-            "ordinary-linux",
+            "none",
             "direct-map-baseline",
         );
         let sample =
@@ -1935,7 +1935,7 @@ mod tests {
         let out = render_compact(&rep);
         assert!(
             out.contains(
-                "exposure: direct-map-census/census available, direct-map-baseline 1039/1039\n"
+                "exposure: census.direct-map/census available, direct-map-baseline 1039/1039\n"
             ),
             "{out}"
         );
@@ -1985,7 +1985,7 @@ mod tests {
         use crate::model::exposure::ExposureFact;
         let fact = ExposureFact {
             evidence_id: "iomem-0001".to_string(),
-            source_id: "mapping-inventory-scan".to_string(),
+            source_id: "mapping-inventory".to_string(),
             kind: "mmio-entry".to_string(),
             semantics: "inventory".to_string(),
             peer_class: "device".to_string(),
@@ -2466,7 +2466,7 @@ mod tests {
         );
         // A selected source that counted nothing still says so.
         for cap in &mut rep.caps {
-            if cap.name == "bounce_attempts" {
+            if cap.name == CAP_ATTEMPT_TRACE {
                 cap.status = "partial".to_string();
             }
         }

@@ -163,7 +163,7 @@ def test_the_origin_of_a_recording_is_kept():
            for item in doc["environment"]["evidence"]
            if item.get("type") == "provenance"}
     assert got.items() >= {"kernel.release": "7.0.0-test",
-                           "object.sha256": "ab" * 32,
+                           "attempt-trace.object.sha256": "ab" * 32,
                            "output.fs": "tmpfs"}.items()
 
 

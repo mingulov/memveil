@@ -19,8 +19,8 @@ use crate::model::session::{
 use crate::platform::hooks::{DMA_NEW_QUEUES, DMA_QUEUES};
 use crate::render::text::human_seconds;
 
-const DMA: &str = "dma-virtio-paths";
-const DMA_TOTALS: &str = "dma-virtio-paths.totals";
+const DMA: &str = "dma-paths";
+const DMA_TOTALS: &str = "dma-paths.totals";
 
 /// Rows of mapping state: a missed release makes them too high.
 const STATE: [&str; 5] = [
@@ -286,15 +286,16 @@ impl Skipped {
             read("lifecycle.mv_map_enter_misses").plus(read("lifecycle.mv_map_outer_misses"));
         let releases = read("lifecycle.mv_unmap_misses").plus(read("lifecycle.mv_release_misses"));
         let copies = match (
-            read("copy.mv_bounce_misses").plus(read("copy.deferred")),
-            read("copy.recovered"),
+            read("copy-actual.mv_bounce_misses").plus(read("copy-actual.deferred")),
+            read("copy-actual.recovered"),
         ) {
             (Missed::Calls(missed), Missed::Calls(recovered)) => missed
                 .checked_sub(recovered)
                 .map_or(Missed::NotKnown, Missed::Calls),
             _ => Missed::NotKnown,
         };
-        let syncs = read("copy.mv_sync_device_misses").plus(read("copy.mv_sync_cpu_misses"));
+        let syncs =
+            read("copy-actual.mv_sync_device_misses").plus(read("copy-actual.mv_sync_cpu_misses"));
         Self {
             maps,
             outer,

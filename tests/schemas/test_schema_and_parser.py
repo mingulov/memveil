@@ -115,7 +115,7 @@ def _made_up(sessions, events):
     pool["data"].update(refused_requests="3", hiwater_bytes=None, reason="untracked",
                         unit_bytes="2048")
     hooks = []
-    for hook in ("dma:paths", "fexit:dma_map_page_attrs", "fentry:dma_unmap_phys"):
+    for hook in ("dma-paths:operations", "fexit:dma_map_page_attrs", "fentry:dma_unmap_phys"):
         fact = copy.deepcopy(next(doc for doc in events
                                   if doc["kind"] == "exposure_fact"))
         fact["source"]["hook"] = hook

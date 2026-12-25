@@ -151,14 +151,14 @@ base_fixture user-asserted-snp
 rm "$ROOT/user-asserted-snp/proc/cpuinfo"
 rmdir "$ROOT/user-asserted-snp/proc"
 write_meta "$ROOT/user-asserted-snp/meta.txt" "x86_64" "7.0.0-34-generic" \
-  "1001" "asserted_guest_tech=snp"
+  "1001" "asserted_guest_tech=sev-snp"
 
 base_fixture user-asserted-agree
 mkdir -p "$ROOT/user-asserted-agree/dev"
 : > "$ROOT/user-asserted-agree/dev/sev-guest"
 write_cpuinfo "$ROOT/user-asserted-agree/proc/cpuinfo" " sme sev sev_snp"
 write_meta "$ROOT/user-asserted-agree/meta.txt" "x86_64" "7.0.0-34-generic" \
-  "1001" "asserted_guest_tech=snp"
+  "1001" "asserted_guest_tech=sev-snp"
 
 base_fixture user-asserted-conflict
 mkdir -p "$ROOT/user-asserted-conflict/dev"

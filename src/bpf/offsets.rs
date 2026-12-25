@@ -825,20 +825,20 @@ pub(crate) mod tests {
 
     #[test]
     fn the_private_marker_needs_memory_encryption() {
+        use crate::model::guest::GuestType;
         use crate::platform::evidence::GuestInfo;
         let image = copy_btf_image(&PrivateShape::full());
         for (tech, conflict, marked) in [
-            ("snp", "", true),
+            ("sev-snp", "", true),
             ("tdx", "", true),
-            ("sev-classic", "", true),
-            ("ordinary", "", false),
+            ("sev", "", true),
+            ("none", "", false),
             ("unknown", "", false),
-            ("", "", false),
-            ("snp", "node and flags disagree", false),
+            ("sev-snp", "node and flags disagree", false),
             ("unknown", "both guest nodes readable", false),
         ] {
             let guest = GuestInfo {
-                tech: tech.to_owned(),
+                tech: GuestType::parse(tech).expect("guest type"),
                 signals: Vec::new(),
                 asserted: false,
                 conflict: conflict.to_owned(),

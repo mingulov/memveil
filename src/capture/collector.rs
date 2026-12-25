@@ -73,6 +73,7 @@ use crate::model::exposure::{
     CoverageSource, DETAIL, ExposureFact, TERMINAL,
 };
 use crate::model::fingerprint::GuestFacts;
+use crate::model::guest::GuestType;
 use crate::model::report::{LIFECYCLE_LOWER_BOUND_LABEL, verdict_for_session};
 use crate::model::session::{
     Capability, Channel, DeviceEntry, END_IN_PROGRESS, EvidenceItem, MAX_EVIDENCE_ITEMS,
@@ -513,7 +514,7 @@ impl Default for CollectorConfig {
             has_boot_id: false,
             boot_id: String::new(),
             guest: GuestInfo {
-                tech: "unknown".to_string(),
+                tech: GuestType::Unknown,
                 signals: Vec::new(),
                 asserted: false,
                 conflict: String::new(),
@@ -815,22 +816,7 @@ pub fn aggregate_reason(present: bool, cause: &str) -> String {
 
 /// Environment mode enum for guest evidence.
 pub fn env_mode_for(guest: &GuestInfo) -> String {
-    if guest.tech == "snp" {
-        return "sev_snp".to_string();
-    }
-    if guest.tech == "tdx" {
-        return "tdx".to_string();
-    }
-    if guest.tech == "sev-classic" {
-        return "sev".to_string();
-    }
-    if guest.tech == "sev-es" {
-        return "sev_es".to_string();
-    }
-    if guest.tech == "ordinary" {
-        return "none".to_string();
-    }
-    "unknown".to_string()
+    guest.tech.word().to_string()
 }
 
 /// Detection enum for guest evidence.
@@ -838,7 +824,7 @@ pub fn detection_for(guest: &GuestInfo) -> String {
     if !guest.conflict.is_empty() {
         return "conflicting".to_string();
     }
-    if guest.tech == "unknown" {
+    if guest.tech == GuestType::Unknown {
         return "unverified".to_string();
     }
     "kernel_reported".to_string()
@@ -2056,7 +2042,7 @@ impl Collector {
         let stream_mark = self.committed_stream.clone();
         let max_mark = self.max_persisted_ts;
         let mut failed = false;
-        let mut event = self.fact_envelope("lifetimes:transitions", "fentry_fexit");
+        let mut event = self.fact_envelope("object-lifetimes:transitions", "fentry_fexit");
         // The envelope is constant apart from seq and timestamp. Maximal
         // decimals and the dummy fact give a conservative bound on just
         // its envelope bytes. If even that line doesn't fit, check each
@@ -2209,11 +2195,11 @@ impl Collector {
     ) -> String {
         let start = clock.now();
         if start == u64::MAX {
-            return "lifetimes readiness clock invalid".to_string();
+            return "object-lifetimes readiness clock invalid".to_string();
         }
         let control = encode_lifetimes_control(self.start_ns.max(1), start, 0, true, true);
         if !lifetimes.control(&control).ok {
-            return "lifetimes readiness control failed".to_string();
+            return "object-lifetimes readiness control failed".to_string();
         }
         // Stamp the opening after the control write
         // succeeds (confirmed by its readback), never
@@ -2227,7 +2213,7 @@ impl Collector {
         // share this one confirmed boundary.
         let confirmed = clock.now();
         if confirmed == u64::MAX {
-            return "lifetimes readiness clock invalid".to_string();
+            return "object-lifetimes readiness clock invalid".to_string();
         }
         self.lifetimes_open_ns = confirmed;
         String::new()
@@ -2638,7 +2624,7 @@ impl Collector {
         let group_end = facts.last().map(|fact| fact.observed_end).unwrap_or(0);
         for fact in &facts {
             let ts = fact.observed_end.max(1);
-            match self.fact_event(fact, ts, "dma:paths", "fentry_fexit") {
+            match self.fact_event(fact, ts, "dma-paths:operations", "fentry_fexit") {
                 Ok(line) => lines.push(line),
                 Err(_) => {
                     failed = true;
@@ -3460,7 +3446,7 @@ impl Collector {
             self.name_direct_map(lifetimes);
             let told = lifetimes.missing().len();
             if !lifetimes.attach().ok {
-                return "lifetimes attach failed".to_string();
+                return "object-lifetimes attach failed".to_string();
             }
             self.lifetimes_missing = lifetimes.missing();
             write_refused(
@@ -5447,7 +5433,7 @@ impl Collector {
                     outcome,
                     platform_cell: self.cfg.census_cell.clone(),
                     evidence_id: handle.to_string(),
-                    gap_evidence: vec!["direct-map-census: evidence root unopenable".to_string()],
+                    gap_evidence: vec!["census.direct-map: evidence root unopenable".to_string()],
                 };
                 self.store_direct_map(record, baseline);
                 return;
@@ -5569,7 +5555,7 @@ impl Collector {
     fn context_tick_record(&self, tick: u64, now: u64) -> context_scan::TickRecord {
         let (outcome, swap_pages) = match open_evidence_reader(&self.cfg.context_root) {
             Ok(reader) => {
-                let swap_pages = if self.cfg.context_cell == "ordinary-linux" {
+                let swap_pages = if self.cfg.context_cell == "none" {
                     context_scan::read_swap_pages(&reader)
                 } else {
                     None
@@ -5826,7 +5812,7 @@ impl Collector {
             // per-tick read stamps live in the fact
             // interval, while the event line orders the
             // atomic group at close.
-            match self.fact_event(fact, ts, "context:snapshot", "snapshot") {
+            match self.fact_event(fact, ts, "exposure-context:snapshot", "snapshot") {
                 Ok(line) => lines.push(line),
                 Err(_) => {
                     failed = true;
@@ -5924,7 +5910,7 @@ impl Collector {
             .map(|stored| stored.facts.clone())
             .unwrap_or_default();
         for fact in &facts {
-            match self.fact_event(fact, ts, "mapping:snapshot", "snapshot") {
+            match self.fact_event(fact, ts, "mapping-inventory:snapshot", "snapshot") {
                 Ok(line) => lines.push(line),
                 Err(_) => {
                     failed = true;
@@ -6311,7 +6297,7 @@ impl Collector {
                         // The wire represents both hook paths with the entry
                         // label. Seal the complete family for marked sessions.
                         assembled
-                            .cap_copy_bytes
+                            .cap_copy_actual
                             .hooks
                             .push(crate::capture::lifecycle::HOOK_BOUNCE_EXIT.to_string());
                     }
@@ -6857,9 +6843,9 @@ impl Collector {
                 ..Default::default()
             };
             cap.hooks.push("swiotlb:swiotlb_bounced".to_string());
-            out.cap_bounce_attempts = cap;
+            out.cap_attempt_trace = cap;
         } else {
-            Self::unavailable_cap(&mut out.cap_bounce_attempts, "Attempt source not selected.");
+            Self::unavailable_cap(&mut out.cap_attempt_trace, "Attempt source not selected.");
         }
         if self.cfg.has_lifecycle {
             let mut lc_cap = Capability {
@@ -6895,7 +6881,7 @@ impl Collector {
                 ..Default::default()
             };
             cp_cap.hooks.push(HOOK_BOUNCE.to_string());
-            out.cap_copy_bytes = cp_cap;
+            out.cap_copy_actual = cp_cap;
             let mut sy_cap = Capability {
                 status: "partial".to_string(),
                 reason: format!(
@@ -6910,7 +6896,7 @@ impl Collector {
             sy_cap.hooks.push(HOOK_SYNC_CPU.to_string());
             out.cap_sync_requests = sy_cap;
         } else {
-            Self::unavailable_cap(&mut out.cap_copy_bytes, "No copy source in this capture.");
+            Self::unavailable_cap(&mut out.cap_copy_actual, "No copy source in this capture.");
             Self::unavailable_cap(
                 &mut out.cap_sync_requests,
                 "No sync source in this capture.",
@@ -6926,10 +6912,10 @@ impl Collector {
         }
         if self.cfg.has_copy {
             if verdict.cp == "verified" {
-                out.cap_copy_bytes.reason += "; liveness verified";
+                out.cap_copy_actual.reason += "; liveness verified";
                 out.cap_sync_requests.reason += "; liveness verified";
             } else if verdict.cp == "hooks_silent" {
-                out.cap_copy_bytes.reason += "; liveness hooks silent";
+                out.cap_copy_actual.reason += "; liveness hooks silent";
                 out.cap_sync_requests.reason += "; liveness hooks silent";
             }
         }
@@ -7311,22 +7297,22 @@ impl Collector {
         if self.rec_has_detail && !self.misses_unstable_cp {
             Self::provenance(
                 &mut out,
-                "copy.mv_bounce_misses",
+                "copy-actual.mv_bounce_misses",
                 &format_u64(self.rec_bounce),
             );
             Self::provenance(
                 &mut out,
-                "copy.mv_bounce_exit_misses",
+                "copy-actual.mv_bounce_exit_misses",
                 &format_u64(self.rec_exit),
             );
             Self::provenance(
                 &mut out,
-                "copy.mv_sync_device_misses",
+                "copy-actual.mv_sync_device_misses",
                 &format_u64(self.rec_sync_device),
             );
             Self::provenance(
                 &mut out,
-                "copy.mv_sync_cpu_misses",
+                "copy-actual.mv_sync_cpu_misses",
                 &format_u64(self.rec_sync_cpu),
             );
         }
@@ -7361,8 +7347,16 @@ impl Collector {
             );
         }
         if self.rec_has_detail && !self.misses_unstable_cp {
-            Self::provenance(&mut out, "copy.deferred", &format_u64(self.rec_deferred));
-            Self::provenance(&mut out, "copy.recovered", &format_u64(self.rec_recovered));
+            Self::provenance(
+                &mut out,
+                "copy-actual.deferred",
+                &format_u64(self.rec_deferred),
+            );
+            Self::provenance(
+                &mut out,
+                "copy-actual.recovered",
+                &format_u64(self.rec_recovered),
+            );
         }
         // Tolerated masking bounds (auditability for the
         // cause-side tolerance in the liveness equations).
@@ -7373,7 +7367,11 @@ impl Collector {
             && self.attempt_known
             && let Some(bound) = attempt_transport.checked_add(self.attempt_missed)
         {
-            Self::provenance(&mut out, "liveness.attempt_masking", &format_u64(bound));
+            Self::provenance(
+                &mut out,
+                "attempt-trace.liveness_masking",
+                &format_u64(bound),
+            );
         }
         let (lc_base, lc_base_known) = Self::liveness_channel_base(
             &self.start_vals_lc,
@@ -7382,7 +7380,11 @@ impl Collector {
             self.live.seen_lc,
         );
         if lc_base_known {
-            Self::provenance(&mut out, "liveness.lc_base_masking", &format_u64(lc_base));
+            Self::provenance(
+                &mut out,
+                "mapping-lifecycle.liveness_masking",
+                &format_u64(lc_base),
+            );
         }
         let (cp_base, cp_base_known) = Self::liveness_channel_base(
             &self.start_vals_cp,
@@ -7391,43 +7393,47 @@ impl Collector {
             self.live.seen_cp,
         );
         if cp_base_known {
-            Self::provenance(&mut out, "liveness.cp_base_masking", &format_u64(cp_base));
+            Self::provenance(
+                &mut out,
+                "copy-actual.liveness_masking",
+                &format_u64(cp_base),
+            );
         }
         if self.cfg.has_copy && !self.copy_attribution.is_empty() {
-            Self::provenance(&mut out, "copy_attribution", &self.copy_attribution);
+            Self::provenance(&mut out, "copy-actual.attribution", &self.copy_attribution);
         }
         if self.unknown_copy_slot_read != 0 {
             Self::provenance(
                 &mut out,
-                "copy.unknown_slot_read",
+                "copy-actual.unknown_slot_read",
                 &format_u64(self.unknown_copy_slot_read),
             );
         }
         if self.unknown_copy_mask_read != 0 {
             Self::provenance(
                 &mut out,
-                "copy.unknown_mask_read",
+                "copy-actual.unknown_mask_read",
                 &format_u64(self.unknown_copy_mask_read),
             );
         }
         if self.unknown_copy_bounds != 0 {
             Self::provenance(
                 &mut out,
-                "copy.unknown_bounds",
+                "copy-actual.unknown_bounds",
                 &format_u64(self.unknown_copy_bounds),
             );
         }
         if self.unknown_copy_layout != 0 {
             Self::provenance(
                 &mut out,
-                "copy.unknown_layout",
+                "copy-actual.unknown_layout",
                 &format_u64(self.unknown_copy_layout),
             );
         }
         if self.unknown_copy_shift != 0 {
             Self::provenance(
                 &mut out,
-                "copy.unknown_shift",
+                "copy-actual.unknown_shift",
                 &format_u64(self.unknown_copy_shift),
             );
         }
@@ -7515,7 +7521,7 @@ impl Collector {
                 out.exposure.sources.push(coverage);
                 out.exposure.samples.push(sample);
                 for line in &direct_map::fold_gap_evidence(&baseline.gap_evidence) {
-                    Self::provenance(&mut out, "direct-map-census", line);
+                    Self::provenance(&mut out, "census.direct-map", line);
                 }
             }
             if self.end_ns >= self.attach_ns
@@ -7531,7 +7537,7 @@ impl Collector {
                 out.exposure.sources.push(coverage);
                 out.exposure.samples.push(sample);
                 for line in &direct_map::fold_gap_evidence(&close.gap_evidence) {
-                    Self::provenance(&mut out, "direct-map-census", line);
+                    Self::provenance(&mut out, "census.direct-map", line);
                 }
             }
         }
@@ -7717,14 +7723,14 @@ impl Collector {
                 out.exposure.sources.push(coverage);
                 if census_present {
                     out.evidence.push(EvidenceItem {
-                        item_type: "lifetimes-census-crosscheck".to_string(),
-                        source: "object-lineage".to_string(),
+                        item_type: "object-lifetimes-census-crosscheck".to_string(),
+                        source: "object-lifetimes".to_string(),
                         interpretation: truncate_text(&verdict, 512),
                     });
                 }
                 let loss = self.lifetimes_data.invalid_records + self.lifetimes_data.unretained;
                 if loss > 0 {
-                    Self::provenance(&mut out, "object-lineage", &format!("invalid={loss}"));
+                    Self::provenance(&mut out, "object-lifetimes", &format!("invalid={loss}"));
                 }
                 // The resolver's window-drop count persists as one
                 // bounded provenance item, never silently: drops
@@ -7733,7 +7739,7 @@ impl Collector {
                 if dropped > 0 {
                     Self::provenance(
                         &mut out,
-                        "object-lineage",
+                        "object-lifetimes",
                         &format!("dropped_out_of_window={dropped}"),
                     );
                 }
@@ -7742,7 +7748,7 @@ impl Collector {
                 // sticky bit is presence-only, so the item is
                 // one fixed token, never a count.
                 if self.lifetimes_data.overlap_fallback {
-                    Self::provenance(&mut out, "object-lineage", "generation_overlap_fallback");
+                    Self::provenance(&mut out, "object-lifetimes", "generation_overlap_fallback");
                 }
             }
         }
@@ -7768,7 +7774,7 @@ impl Collector {
             if !self.dma_data.unrecorded.is_empty() {
                 Self::provenance(
                     &mut out,
-                    "dma-virtio-paths.not_recorded",
+                    "dma-paths.not_recorded",
                     &self.dma_data.unrecorded.join(", "),
                 );
             }
@@ -7778,7 +7784,7 @@ impl Collector {
                 let count = |index: usize| self.dma_counts[index];
                 Self::provenance(
                     &mut out,
-                    "dma-virtio-paths.totals",
+                    "dma-paths.totals",
                     &format!(
                         "results={} direct_phys_results={} emitted={} ring_drops={} not_retained={}",
                         count(d::DM_CNT_EXITS),
@@ -7830,7 +7836,7 @@ impl Collector {
                 if self.dma_data.invalid_records > 0 {
                     Self::provenance(
                         &mut out,
-                        "dma-virtio-paths",
+                        "dma-paths",
                         &format!("invalid={}", self.dma_data.invalid_records),
                     );
                 }
@@ -7845,7 +7851,7 @@ impl Collector {
                 ] {
                     if count > 0 {
                         let text = format!("{what}={count}");
-                        Self::provenance(&mut out, "dma-virtio-paths", &text);
+                        Self::provenance(&mut out, "dma-paths", &text);
                     }
                 }
                 // A truncated join names its cause beside
@@ -7853,7 +7859,7 @@ impl Collector {
                 // relation is unproven, so every unlinked
                 // completion resolved unknown.
                 if ops.join_truncated {
-                    Self::provenance(&mut out, "dma-virtio-paths", "join_truncated");
+                    Self::provenance(&mut out, "dma-paths", "join_truncated");
                 }
                 // Probe-quarantined exits (mismatched exits
                 // refused at the bound) persist as one bounded
@@ -7864,7 +7870,7 @@ impl Collector {
                     if quarantined > 0 {
                         Self::provenance(
                             &mut out,
-                            "dma-virtio-paths",
+                            "dma-paths",
                             &format!("quarantined_on_bound={quarantined}"),
                         );
                     }
@@ -9894,6 +9900,7 @@ mod tests {
     use crate::model::exposure::{
         CAP_ATTEMPT_TRACE, CAP_CENSUS, CAP_COPY_ACTUAL, DETAIL, TERMINAL,
     };
+    use crate::model::guest::GuestType;
     use crate::model::session::{Session, parse_session};
     use crate::platform::hooks::source_names;
     use crate::platform::outcome::OpOut;
@@ -9941,7 +9948,7 @@ mod tests {
         use crate::model::event::Event;
         let cfg = CollectorConfig {
             has_dma: true,
-            dma_cell: "ordinary-linux".to_string(),
+            dma_cell: "none".to_string(),
             ..Default::default()
         };
         let mut collector = Collector::new(cfg);
@@ -10189,15 +10196,15 @@ mod tests {
     fn env_mapping() {
         use crate::platform::evidence::GuestInfo;
         let snp = GuestInfo {
-            tech: "snp".to_string(),
+            tech: GuestType::SevSnp,
             signals: vec!["sev_snp:cc_blob".to_string()],
             asserted: false,
             conflict: String::new(),
         };
-        assert_eq!(env_mode_for(&snp), "sev_snp");
+        assert_eq!(env_mode_for(&snp), "sev-snp");
         assert_eq!(detection_for(&snp), "kernel_reported");
         let ordinary = GuestInfo {
-            tech: "ordinary".to_string(),
+            tech: GuestType::None,
             signals: Vec::new(),
             asserted: false,
             conflict: String::new(),
@@ -10205,7 +10212,7 @@ mod tests {
         assert_eq!(env_mode_for(&ordinary), "none");
         assert_eq!(detection_for(&ordinary), "kernel_reported");
         let unknown = GuestInfo {
-            tech: "unknown".to_string(),
+            tech: GuestType::Unknown,
             signals: Vec::new(),
             asserted: false,
             conflict: String::new(),
@@ -10213,7 +10220,7 @@ mod tests {
         assert_eq!(env_mode_for(&unknown), "unknown");
         assert_eq!(detection_for(&unknown), "unverified");
         let conflicted = GuestInfo {
-            tech: "tdx".to_string(),
+            tech: GuestType::Tdx,
             signals: Vec::new(),
             asserted: false,
             conflict: "dmi vs msr".to_string(),
@@ -10864,7 +10871,7 @@ mod tests {
         assert_eq!(writer.committed_len(), 0);
         let s = stop_session(&format!("{}/cap", tmp.as_str()));
         assert_eq!(s.end_reason, "error");
-        assert!(s.cap_bounce_attempts.reason.contains("capture error"));
+        assert!(s.cap_attempt_trace.reason.contains("capture error"));
         assert_eq!(s.stop.outcome, "partial");
         assert_eq!(s.stop.reason, "quiescence unproven");
         assert!(s.stop.admission_closed);
@@ -10974,7 +10981,7 @@ mod tests {
             has_pool_sample: true,
             pool_root: tmp.as_str().to_string(),
             has_attempt: false,
-            census_cell: "ordinary-linux".to_string(),
+            census_cell: "none".to_string(),
             // The traversal reads fixture roots only: the bare
             // tmp dir has no meta.txt, so both points refuse
             // deterministically with no live-host reads.
@@ -11010,9 +11017,9 @@ mod tests {
         let parsed = parse_session(session.as_bytes()).expect("parses");
         assert!(parsed.has_exposure);
         assert_eq!(parsed.exposure.sources.len(), 3);
-        assert_eq!(parsed.exposure.sources[0].source_id, "sharing-census");
-        assert_eq!(parsed.exposure.sources[1].source_id, "direct-map-census");
-        assert_eq!(parsed.exposure.sources[2].source_id, "direct-map-census");
+        assert_eq!(parsed.exposure.sources[0].source_id, "census.sharing");
+        assert_eq!(parsed.exposure.sources[1].source_id, "census.direct-map");
+        assert_eq!(parsed.exposure.sources[2].source_id, "census.direct-map");
         assert_eq!(parsed.exposure.sources[1].status, "unavailable");
         assert_eq!(parsed.exposure.sources[2].status, "unavailable");
         assert_eq!(parsed.exposure.samples.len(), 4);
@@ -11033,7 +11040,7 @@ mod tests {
             has_pool_sample: true,
             pool_root: tmp.as_str().to_string(),
             has_attempt: false,
-            mapping_cell: "ordinary-linux".to_string(),
+            mapping_cell: "none".to_string(),
             mapping_root: mapping_fixture("full"),
             ..Default::default()
         };
@@ -11087,10 +11094,10 @@ mod tests {
             "hookless sessions carry no attach stamps"
         );
         let coverage = &parsed.exposure.sources[0];
-        assert_eq!(coverage.source_id, "mapping-inventory-scan");
+        assert_eq!(coverage.source_id, "mapping-inventory");
         assert_eq!(coverage.status, "available");
         assert_eq!(coverage.reason, "none");
-        assert_eq!(coverage.platform_cell, "ordinary-linux");
+        assert_eq!(coverage.platform_cell, "none");
         assert_eq!(parsed.exposure.samples.len(), 1);
         let sample = &parsed.exposure.samples[0];
         assert_eq!(sample.sample_id, "mapping-sweep-count");
@@ -11142,7 +11149,7 @@ mod tests {
                 has_pool_sample: true,
                 pool_root: tmp.as_str().to_string(),
                 has_attempt: false,
-                mapping_cell: "ordinary-linux".to_string(),
+                mapping_cell: "none".to_string(),
                 mapping_root: root,
                 ..Default::default()
             };
@@ -11211,7 +11218,7 @@ mod tests {
                 max_events_bytes: 8 << 20,
                 output: output.to_str().expect("utf-8 path").into(),
                 has_attempt: false,
-                mapping_cell: "ordinary-linux".into(),
+                mapping_cell: "none".into(),
                 mapping_root: root.to_str().expect("utf-8 root").into(),
                 ..Default::default()
             };
@@ -11294,7 +11301,7 @@ mod tests {
                 max_events_bytes: 8 << 20,
                 output: output.to_str().expect("utf-8 path").into(),
                 has_attempt: false,
-                mapping_cell: "ordinary-linux".into(),
+                mapping_cell: "none".into(),
                 mapping_root: root.clone(),
                 guest_facts_root: named.then_some(root),
                 ..Default::default()
@@ -11341,7 +11348,7 @@ mod tests {
             has_pool_sample: true,
             pool_root: tmp.as_str().to_string(),
             has_attempt: false,
-            mapping_cell: "ordinary-linux".to_string(),
+            mapping_cell: "none".to_string(),
             mapping_root: mapping_fixture("denied-iomem"),
             ..Default::default()
         };
@@ -11367,7 +11374,7 @@ mod tests {
         assert!(parsed.has_exposure);
         assert_eq!(parsed.exposure.sources.len(), 1);
         let coverage = &parsed.exposure.sources[0];
-        assert_eq!(coverage.source_id, "mapping-inventory-scan");
+        assert_eq!(coverage.source_id, "mapping-inventory");
         assert_eq!(coverage.status, "partial");
         assert_eq!(coverage.reason, "access-denied");
         let sample = &parsed.exposure.samples[0];
@@ -11407,7 +11414,7 @@ mod tests {
             dax_devices: SourceRead::Absent,
         };
         let mut cfg = base_config("/tmp/x", 1 << 20);
-        cfg.mapping_cell = "ordinary-linux".to_string();
+        cfg.mapping_cell = "none".to_string();
         let mut collector = Collector::new(cfg);
         collector.attach_ns = 100;
         collector.end_ns = 200;
@@ -11438,7 +11445,7 @@ mod tests {
         let shot = scan(&inputs);
         let facts = project_facts(&shot, 100, 200);
         let mut cfg = base_config("/tmp/x", 1 << 20);
-        cfg.mapping_cell = "ordinary-linux".to_string();
+        cfg.mapping_cell = "none".to_string();
         let mut collector = Collector::new(cfg);
         collector.attach_ns = 100;
         collector.end_ns = 200;
@@ -11454,7 +11461,7 @@ mod tests {
         assert!(session.has_exposure);
         assert_eq!(session.exposure.sources.len(), 1);
         let coverage = &session.exposure.sources[0];
-        assert_eq!(coverage.source_id, "mapping-inventory-scan");
+        assert_eq!(coverage.source_id, "mapping-inventory");
         assert_eq!(coverage.status, "unavailable");
         assert_eq!(coverage.reason, "quarantined");
         assert!(session.exposure.samples[0].counts.is_empty());
@@ -11477,7 +11484,7 @@ mod tests {
         let facts = project_facts(&shot, 100, 200);
         assert!(!facts.is_empty());
         let mut cfg = base_config("/tmp/x", 1 << 20);
-        cfg.mapping_cell = "ordinary-linux".to_string();
+        cfg.mapping_cell = "none".to_string();
         let mut collector = Collector::new(cfg);
         collector.mapping = Some(MappingStored {
             scan: shot,
@@ -11534,7 +11541,7 @@ mod tests {
         let facts = project_facts(&shot, 100, 200);
         assert_eq!(facts.len(), 3);
         let mut cfg = base_config("/tmp/x", 1 << 20);
-        cfg.mapping_cell = "ordinary-linux".to_string();
+        cfg.mapping_cell = "none".to_string();
         let mut collector = Collector::new(cfg);
         collector.session_id = "cap-1".to_string();
         collector.recorded_at = utc_text(1_798_171_800);
@@ -11611,7 +11618,7 @@ mod tests {
             assert_eq!(facts.len(), n as usize);
             let mut expected = Vec::new();
             for (seq, f) in facts.iter().enumerate() {
-                let mut event = c.fact_envelope("lifetimes:transitions", "fentry_fexit");
+                let mut event = c.fact_envelope("object-lifetimes:transitions", "fentry_fexit");
                 event.seq = seq as u64;
                 event.ts_ns = f.observed_end;
                 event.fact = f.clone();
@@ -11787,7 +11794,7 @@ mod tests {
         session
             .evidence
             .iter()
-            .filter(|e| e.item_type == "lifetimes-census-crosscheck")
+            .filter(|e| e.item_type == "object-lifetimes-census-crosscheck")
             .map(|e| e.interpretation.as_str())
             .collect()
     }
@@ -12075,7 +12082,7 @@ mod tests {
         // A checkpoint has no stored scan yet: an unavailable
         // row says so, and no number stands beside it.
         let mut cfg = base_config("/tmp/x", 1 << 20);
-        cfg.mapping_cell = "ordinary-linux".to_string();
+        cfg.mapping_cell = "none".to_string();
         let mut collector = Collector::new(cfg);
         collector.attach_ns = 100;
         collector.end_ns = 200;
@@ -12094,7 +12101,7 @@ mod tests {
         // omits all classes.
         use crate::capture::exposure_context_scan::ContextStored;
         let mut cfg = base_config("/tmp/x", 1 << 20);
-        cfg.context_cell = "ordinary-linux".to_string();
+        cfg.context_cell = "none".to_string();
         let mut collector = Collector::new(cfg);
         collector.attach_ns = 100;
         collector.end_ns = 200;
@@ -12109,7 +12116,7 @@ mod tests {
         assert!(session.has_exposure);
         assert_eq!(session.exposure.sources.len(), 1);
         let coverage = &session.exposure.sources[0];
-        assert_eq!(coverage.source_id, "egress-controls");
+        assert_eq!(coverage.source_id, "exposure-context");
         assert_eq!(coverage.status, "unavailable");
         assert_eq!(coverage.reason, "quarantined");
         assert_eq!(coverage.quality[DETAIL].loss, None);
@@ -12143,7 +12150,7 @@ mod tests {
         };
         let shot = scan_ticks(&[record], false).expect("scans");
         let mut cfg = base_config("/tmp/x", 1 << 20);
-        cfg.context_cell = "ordinary-linux".to_string();
+        cfg.context_cell = "none".to_string();
         let mut collector = Collector::new(cfg);
         collector.attach_ns = 100;
         collector.end_ns = 200;
@@ -12158,7 +12165,7 @@ mod tests {
         assert!(session.has_exposure);
         assert_eq!(session.exposure.sources.len(), 1);
         let coverage = &session.exposure.sources[0];
-        assert_eq!(coverage.source_id, "egress-controls");
+        assert_eq!(coverage.source_id, "exposure-context");
         assert_eq!(coverage.status, "unavailable");
         assert_eq!(coverage.reason, "quarantined");
         assert!(session.exposure.samples[0].counts.is_empty());
@@ -12169,7 +12176,7 @@ mod tests {
         // A checkpoint has no stored scan yet: an unavailable
         // row says so, and no number stands beside it.
         let mut cfg = base_config("/tmp/x", 1 << 20);
-        cfg.context_cell = "ordinary-linux".to_string();
+        cfg.context_cell = "none".to_string();
         let mut collector = Collector::new(cfg);
         collector.attach_ns = 100;
         collector.end_ns = 200;
@@ -12189,7 +12196,7 @@ mod tests {
         use crate::capture::collector::script::ScriptClock;
         use crate::capture::exposure_context_scan::RESAMPLE_INTERVAL_NS;
         let mut cfg = base_config("/tmp/x", 1 << 20);
-        cfg.context_cell = "ordinary-linux".to_string();
+        cfg.context_cell = "none".to_string();
         cfg.context_root = context_fixture("full");
         let mut collector = Collector::new(cfg);
         let mut clock = ScriptClock::new();
@@ -12238,7 +12245,7 @@ mod tests {
         use crate::platform::block_stack::{BlockStack, Consumer, Protection};
         let tmp = TestDir::create("memveil-context-block").expect("mkdtemp");
         let mut cfg = base_config("/tmp/x", 1 << 20);
-        cfg.context_cell = "ordinary-linux".to_string();
+        cfg.context_cell = "none".to_string();
         cfg.context_root = context_fixture("full");
         let mut collector = Collector::new(cfg);
         collector.session_id = "cap-1".to_string();
@@ -12289,7 +12296,7 @@ mod tests {
         // interval keeps the exact read time.
         use crate::capture::collector::script::ScriptClock;
         let mut cfg = base_config("/tmp/x", 1 << 20);
-        cfg.context_cell = "ordinary-linux".to_string();
+        cfg.context_cell = "none".to_string();
         cfg.context_root = context_fixture("full");
         let mut collector = Collector::new(cfg);
         let mut clock = ScriptClock::new();
@@ -12303,10 +12310,10 @@ mod tests {
         let stored = collector.context.as_ref().expect("stored");
         let shot = stored.scan.as_ref().expect("scan");
         assert_eq!(shot.residual, "no-safe-source");
-        assert_eq!(shot.facts[0].operation_id, "egress-sample-0");
+        assert_eq!(shot.facts[0].operation_id, "exposure-context-sample-0");
         assert_eq!(shot.facts[0].observed_start, 1_000_000_000);
         assert_eq!(shot.facts.len(), 10);
-        assert_eq!(shot.facts[5].operation_id, "egress-sample-1");
+        assert_eq!(shot.facts[5].operation_id, "exposure-context-sample-1");
         assert_eq!(shot.facts[5].observed_start, 1_500_000_000);
     }
 
@@ -12318,7 +12325,7 @@ mod tests {
         // bounded and the close sample still fits.
         use crate::capture::exposure_context_scan::{MAX_CONTEXT_SAMPLES, MAX_TICK_SAMPLES};
         let mut cfg = base_config("/tmp/x", 1 << 20);
-        cfg.context_cell = "ordinary-linux".to_string();
+        cfg.context_cell = "none".to_string();
         cfg.context_root = context_fixture("full");
         let mut collector = Collector::new(cfg);
         collector
@@ -12356,7 +12363,7 @@ mod tests {
         use crate::capture::collector::script::ScriptClock;
         use crate::capture::exposure_context_scan::MAX_CONTEXT_SAMPLES;
         let mut cfg = base_config("/tmp/x", 1 << 20);
-        cfg.context_cell = "ordinary-linux".to_string();
+        cfg.context_cell = "none".to_string();
         cfg.context_root = "/nonexistent-context-root".to_string();
         let mut collector = Collector::new(cfg);
         let mut clock = ScriptClock::new();
@@ -12394,7 +12401,7 @@ mod tests {
             derive_gaps,
         };
         let mut cfg = base_config("/tmp/x", 1 << 20);
-        cfg.context_cell = "ordinary-linux".to_string();
+        cfg.context_cell = "none".to_string();
         cfg.context_root = context_fixture("full");
         let mut collector = Collector::new(cfg);
         let mut clock = ScriptClock::new();
@@ -12447,7 +12454,7 @@ mod tests {
         // claiming or skipping.
         use crate::capture::collector::script::ScriptClock;
         let mut cfg = base_config("/tmp/x", 1 << 20);
-        cfg.context_cell = "ordinary-linux".to_string();
+        cfg.context_cell = "none".to_string();
         cfg.context_root = context_fixture("full");
         let mut collector = Collector::new(cfg);
         let mut clock = ScriptClock::new();
@@ -12499,7 +12506,7 @@ mod tests {
         let shot = scan_ticks(&[record], false).expect("scans");
         assert!(!shot.facts.is_empty());
         let mut cfg = base_config("/tmp/x", 1 << 20);
-        cfg.context_cell = "ordinary-linux".to_string();
+        cfg.context_cell = "none".to_string();
         let mut collector = Collector::new(cfg);
         collector.context = Some(ContextStored {
             scan: Some(shot),
@@ -12545,17 +12552,17 @@ mod tests {
         let ordinary = Collector::new(cfg.clone())
             .assemble()
             .expect("ordinary session");
-        assert_eq!(ordinary.cap_bounce_attempts.status, "partial");
+        assert_eq!(ordinary.cap_attempt_trace.status, "partial");
         assert_eq!(
-            ordinary.cap_bounce_attempts.hooks,
+            ordinary.cap_attempt_trace.hooks,
             ["swiotlb:swiotlb_bounced"]
         );
         cfg.has_attempt = false;
         let exposure = Collector::new(cfg)
             .assemble()
             .expect("exposure-only session");
-        assert_eq!(exposure.cap_bounce_attempts.status, "unavailable");
-        assert!(exposure.cap_bounce_attempts.hooks.is_empty());
+        assert_eq!(exposure.cap_attempt_trace.status, "unavailable");
+        assert!(exposure.cap_attempt_trace.hooks.is_empty());
     }
 
     #[test]
@@ -12567,7 +12574,7 @@ mod tests {
         // halves come from the final sample; loss is
         // unobserved without final stats.
         let mut cfg = base_config("/tmp/x", 1 << 20);
-        cfg.census_cell = "ordinary-linux".to_string();
+        cfg.census_cell = "none".to_string();
         let mut collector = Collector::new(cfg);
         collector.attach_ns = 100;
         collector.end_ns = 200;
@@ -12586,7 +12593,7 @@ mod tests {
         assert!(session.has_exposure);
         let coverage = &session.exposure.sources[0];
         assert_eq!(coverage.status, "partial");
-        assert_eq!(coverage.platform_cell, "ordinary-linux");
+        assert_eq!(coverage.platform_cell, "none");
         // Loss legs never resolved (no end cut, no final
         // stats): the sweep claims no zero.
         assert_eq!(coverage.quality[DETAIL].loss, None);
@@ -12626,7 +12633,7 @@ mod tests {
         // requested bytes. Overflow latches the sum to
         // unobserved with the overflow flag.
         let mut cfg = base_config("/tmp/x", 1 << 20);
-        cfg.census_cell = "ordinary-linux".to_string();
+        cfg.census_cell = "none".to_string();
         cfg.has_attempt = true;
         cfg.has_lifecycle = true;
         let mut collector = Collector::new(cfg);
@@ -12646,7 +12653,7 @@ mod tests {
         );
 
         let mut cfg = base_config("/tmp/x", 1 << 20);
-        cfg.census_cell = "ordinary-linux".to_string();
+        cfg.census_cell = "none".to_string();
         cfg.has_attempt = true;
         cfg.has_lifecycle = true;
         let mut collector = Collector::new(cfg);
@@ -13067,7 +13074,7 @@ mod tests {
         // it. Regresses if the sweep skips checkpoints.
         let tmp = TestDir::create("memveil-checkpoint-census").expect("mkdtemp");
         let mut cfg = base_config(&format!("{}/checkpoint-census", tmp.as_str()), 1 << 20);
-        cfg.census_cell = "ordinary-linux".to_string();
+        cfg.census_cell = "none".to_string();
         cfg.has_attempt = true;
         let mut collector = Collector::new(cfg);
         collector.attach_ns = 100;
@@ -13084,7 +13091,7 @@ mod tests {
         assert!(snap.has_exposure);
         assert_eq!(snap.exposure.sources.len(), 1);
         let source = &snap.exposure.sources[0];
-        assert_eq!(source.source_id, "sharing-census");
+        assert_eq!(source.source_id, "census.sharing");
         assert_eq!(source.phase, "pre_attach");
         assert_eq!(source.window_start_ns, 100);
         // Partial window: classes covered, quality partial,
@@ -13107,7 +13114,7 @@ mod tests {
         let mut cfg = base_config("cap", 1 << 20);
         cfg.duration_s = 7;
         cfg.requested = vec![CAP_COPY_ACTUAL.to_string(), CAP_CENSUS.to_string()];
-        cfg.census_cell = "ordinary-linux".to_string();
+        cfg.census_cell = "none".to_string();
         let mut collector = Collector::new(cfg);
         let names = |c: &mut Collector| {
             let list = c.recorded_sources().into_iter();
@@ -13143,21 +13150,21 @@ mod tests {
         // A checkpoint is sealed too, or the reader refuses the recording.
         use crate::capture::reader::{default_limits, read_capture};
         use std::os::fd::AsRawFd;
-        let cell = || "ordinary-linux".to_string();
-        let mapping_context: &[&str] = &["mapping-inventory-scan", "egress-controls"];
+        let cell = || "none".to_string();
+        let mapping_context: &[&str] = &["mapping-inventory", "exposure-context"];
         let cases: [(&str, &[&str]); 11] = [
-            ("census", &["sharing-census"]),
-            ("mapping", &["mapping-inventory-scan"]),
-            ("context", &["egress-controls"]),
+            ("census", &["census.sharing"]),
+            ("mapping", &["mapping-inventory"]),
+            ("context", &["exposure-context"]),
             ("mapping context", mapping_context),
             ("attempt mapping context", mapping_context),
-            ("lifetimes", &["object-lineage"]),
-            ("dma", &["dma-virtio-paths"]),
+            ("object-lifetimes", &["object-lifetimes"]),
+            ("dma", &["dma-paths"]),
             ("attempt", &[]),
             ("attempt filter", &[]),
             // The workload boundary is written only at the end.
             ("attempt workload", &[]),
-            ("lifetimes workload", &["object-lineage"]),
+            ("object-lifetimes workload", &["object-lifetimes"]),
         ];
         // The readiness checkpoint has no line yet, a later one has. The
         // third form also has a fact of the first source.
@@ -13179,14 +13186,14 @@ mod tests {
                 ("census", &mut cfg.census_cell),
                 ("mapping", &mut cfg.mapping_cell),
                 ("context", &mut cfg.context_cell),
-                ("lifetimes", &mut cfg.lifetimes_cell),
+                ("object-lifetimes", &mut cfg.lifetimes_cell),
                 ("dma", &mut cfg.dma_cell),
             ] {
                 if has(word) {
                     *slot = cell();
                 }
             }
-            cfg.has_lifetimes = has("lifetimes");
+            cfg.has_lifetimes = has("object-lifetimes");
             cfg.has_dma = has("dma");
             let mut collector = Collector::new(cfg);
             collector.attach_ns = 100;
@@ -13210,7 +13217,8 @@ mod tests {
             if lines == 2 {
                 let mut fact = crate::model::exposure::ExposureFact::example("ev-1", sources[0], 1);
                 (fact.observed_start, fact.observed_end) = (500, 600);
-                let line = collector.fact_event(&fact, 600, "context:snapshot", "snapshot");
+                let line =
+                    collector.fact_event(&fact, 600, "exposure-context:snapshot", "snapshot");
                 let line = line.expect("fact line");
                 assert!(writer.append(&line).ok, "{what}");
                 collector.account_line(&line, "exposure_fact");
@@ -13254,8 +13262,7 @@ mod tests {
             let ids: Vec<&str> = rows.iter().map(|row| row.source_id.as_str()).collect();
             assert_eq!(ids, sources, "{what}");
             for row in rows {
-                if !["mapping-inventory-scan", "egress-controls"].contains(&row.source_id.as_str())
-                {
+                if !["mapping-inventory", "exposure-context"].contains(&row.source_id.as_str()) {
                     continue;
                 }
                 assert_unended(&session, row);
@@ -13333,8 +13340,8 @@ mod tests {
             .exposure
             .sources
             .iter()
-            .find(|source| source.source_id == "object-lineage")
-            .expect("lifetimes row");
+            .find(|source| source.source_id == "object-lifetimes")
+            .expect("object-lifetimes row");
         assert_eq!(row.quality[DETAIL].status, "partial");
         assert_eq!(row.quality[AGGREGATE].status, "partial");
         assert_eq!(row.quality[TERMINAL].status, "partial");
@@ -13355,7 +13362,7 @@ mod tests {
         // closing assembly still sees the running window.
         let tmp = TestDir::create("memveil-checkpoint-census").expect("mkdtemp");
         let mut cfg = base_config(&format!("{}/checkpoint-census-end", tmp.as_str()), 1 << 20);
-        cfg.census_cell = "ordinary-linux".to_string();
+        cfg.census_cell = "none".to_string();
         let mut collector = Collector::new(cfg);
         collector.attach_ns = 100;
         let mut writer = ScriptWriter::new();
@@ -13376,7 +13383,7 @@ mod tests {
             TraversalRecord,
         };
         let mut cfg = base_config("/tmp/x", 1 << 20);
-        cfg.census_cell = "ordinary-linux".to_string();
+        cfg.census_cell = "none".to_string();
         let mut collector = Collector::new(cfg);
         collector.attach_ns = 100;
         collector.direct_map = Some(DirectMapStored {
@@ -13398,7 +13405,7 @@ mod tests {
                     end_ns: 3_000_100,
                     ..TraversalOutcome::default()
                 },
-                platform_cell: "ordinary-linux".to_string(),
+                platform_cell: "none".to_string(),
                 evidence_id: TRAVERSAL_BASELINE_HANDLE.to_string(),
                 gap_evidence: Vec::new(),
             }),
@@ -13410,7 +13417,7 @@ mod tests {
             .exposure
             .sources
             .iter()
-            .find(|source| source.source_id == "direct-map-census")
+            .find(|source| source.source_id == "census.direct-map")
             .expect("baseline row");
         assert_eq!(found.phase, "observed");
         assert_eq!(found.status, "available");
@@ -13432,14 +13439,14 @@ mod tests {
             DirectMapStored, TRAVERSAL_CLOSE_HANDLE, TraversalOutcome, TraversalRecord,
         };
         let mut cfg = base_config("/tmp/x", 1 << 20);
-        cfg.census_cell = "ordinary-linux".to_string();
+        cfg.census_cell = "none".to_string();
         let mut collector = Collector::new(cfg);
         collector.attach_ns = 100;
         collector.direct_map = Some(DirectMapStored {
             baseline: None,
             close: Some(TraversalRecord {
                 outcome: TraversalOutcome::refused("quarantined", 100, 200),
-                platform_cell: "ordinary-linux".to_string(),
+                platform_cell: "none".to_string(),
                 evidence_id: TRAVERSAL_CLOSE_HANDLE.to_string(),
                 gap_evidence: Vec::new(),
             }),
@@ -13450,7 +13457,7 @@ mod tests {
                 .exposure
                 .sources
                 .iter()
-                .all(|source| source.source_id != "direct-map-census"),
+                .all(|source| source.source_id != "census.direct-map"),
             "open window withholds the close row"
         );
         collector.end_ns = 200;
@@ -13460,7 +13467,7 @@ mod tests {
                 .exposure
                 .sources
                 .iter()
-                .any(|source| source.source_id == "direct-map-census"),
+                .any(|source| source.source_id == "census.direct-map"),
             "closed window emits the close row"
         );
     }
@@ -13476,7 +13483,7 @@ mod tests {
         };
         let tmp = TestDir::create("memveil-checkpoint-census").expect("mkdtemp");
         let mut cfg = base_config(&format!("{}/checkpoint-baseline", tmp.as_str()), 1 << 20);
-        cfg.census_cell = "ordinary-linux".to_string();
+        cfg.census_cell = "none".to_string();
         let mut collector = Collector::new(cfg);
         collector.attach_ns = 100;
         collector.session_id = "cap-100-4242".to_string();
@@ -13500,7 +13507,7 @@ mod tests {
                     end_ns: 3_000_100,
                     ..TraversalOutcome::default()
                 },
-                platform_cell: "ordinary-linux".to_string(),
+                platform_cell: "none".to_string(),
                 evidence_id: TRAVERSAL_BASELINE_HANDLE.to_string(),
                 gap_evidence: Vec::new(),
             }),
@@ -13516,7 +13523,7 @@ mod tests {
             .exposure
             .sources
             .iter()
-            .find(|source| source.source_id == "direct-map-census")
+            .find(|source| source.source_id == "census.direct-map")
             .expect("baseline preserved");
         assert_eq!(found.status, "available");
         assert_eq!(found.quality[DETAIL].status, "complete_for_scope");
@@ -13531,7 +13538,7 @@ mod tests {
         // while ready_ns stamps before the baseline starts.
         let tmp = TestDir::create("memveil-checkpoint-horizon").expect("mkdtemp");
         let mut cfg = base_config(&format!("{}/cap", tmp.as_str()), 1 << 20);
-        cfg.census_cell = "ordinary-linux".to_string();
+        cfg.census_cell = "none".to_string();
         cfg.direct_map_root = format!("{}/no-such-root", tmp.as_str());
         let mut kernel = ScriptKernel::new();
         zero_snaps(&mut kernel, 0);
@@ -13599,7 +13606,7 @@ mod tests {
         // The stop comes while the sweep prepares, so no probe is loaded.
         let tmp = TestDir::create("memveil-sweep-stop").expect("mkdtemp");
         let mut cfg = base_config(&format!("{}/cap", tmp.as_str()), 1 << 20);
-        cfg.census_cell = "ordinary-linux".to_string();
+        cfg.census_cell = "none".to_string();
         cfg.direct_map_root = traversal_tree(&tmp);
         let mut kernel = ScriptKernel::new();
         zero_snaps(&mut kernel, 0);
@@ -13650,7 +13657,7 @@ mod tests {
         // No finalization here: a closing sweep would reach the loader.
         let tmp = TestDir::create("memveil-sweep-ready").expect("mkdtemp");
         let mut cfg = base_config(&format!("{}/cap", tmp.as_str()), 1 << 20);
-        cfg.census_cell = "ordinary-linux".to_string();
+        cfg.census_cell = "none".to_string();
         cfg.direct_map_root = traversal_tree(&tmp);
         let mut kernel = ScriptKernel::new();
         zero_snaps(&mut kernel, 0);
@@ -13949,13 +13956,13 @@ mod tests {
                     end_ns: 40_000_100,
                     ..TraversalOutcome::default()
                 },
-                platform_cell: "ordinary-linux".to_string(),
+                platform_cell: "none".to_string(),
                 evidence_id: handle.to_string(),
                 gap_evidence,
             }
         }
         let mut cfg = base_config("/tmp/x", 1 << 20);
-        cfg.census_cell = "ordinary-linux".to_string();
+        cfg.census_cell = "none".to_string();
         let mut collector = Collector::new(cfg);
         collector.attach_ns = 100;
         collector.end_ns = 200;
@@ -13980,7 +13987,7 @@ mod tests {
             .exposure
             .sources
             .iter()
-            .filter(|source| source.source_id == "direct-map-census")
+            .filter(|source| source.source_id == "census.direct-map")
             .collect();
         assert_eq!(rows.len(), 2);
         assert!(rows.iter().all(|row| row.status == "partial"));
@@ -14131,11 +14138,10 @@ mod tests {
             &opts,
         );
         assert_eq!(c.outcome, "finalized");
-        assert!(
-            c.session
-                .contains("\"source\":\"liveness.lc_base_masking\",\"interpretation\":\"3\"")
-        );
-        assert!(!c.session.contains("liveness.cp_base_masking"));
+        assert!(c.session.contains(
+            "\"source\":\"mapping-lifecycle.liveness_masking\",\"interpretation\":\"3\""
+        ));
+        assert!(!c.session.contains("copy-actual.liveness_masking"));
     }
 
     #[test]
@@ -14174,13 +14180,16 @@ mod tests {
         c.copy_attribution = "shared".to_string();
         let full = c.assemble().expect("assemble").evidence;
         for source in [
-            "liveness.attempt_masking",
-            "liveness.lc_base_masking",
-            "liveness.cp_base_masking",
+            "attempt-trace.liveness_masking",
+            "mapping-lifecycle.liveness_masking",
+            "copy-actual.liveness_masking",
         ] {
             assert!(full.iter().any(|e| e.source == source), "{source}");
         }
-        assert_eq!(full.last().expect("items").source, "copy_attribution");
+        assert_eq!(
+            full.last().expect("items").source,
+            "copy-actual.attribution"
+        );
         assert!(full.len() <= MAX_EVIDENCE_ITEMS, "{}", full.len());
         // Fill up to the limit.
         for i in full.len()..MAX_EVIDENCE_ITEMS {
@@ -14210,7 +14219,7 @@ mod tests {
             outcome: direct_map::TraversalOutcome::refused("chunk-read-failed", 100, 200),
             platform_cell: "sev-snp".to_string(),
             evidence_id: direct_map::TRAVERSAL_BASELINE_HANDLE.to_string(),
-            gap_evidence: vec!["direct-map-census: x".to_string(); 20],
+            gap_evidence: vec!["census.direct-map: x".to_string(); 20],
         };
         c.direct_map = Some(direct_map::DirectMapStored {
             baseline: Some(sweep.clone()),
@@ -14235,10 +14244,10 @@ mod tests {
         assert_eq!(c.outcome, "finalized");
         assert!(
             c.session
-                .contains("\"source\":\"liveness.attempt_masking\",\"interpretation\":\"0\"")
+                .contains("\"source\":\"attempt-trace.liveness_masking\",\"interpretation\":\"0\"")
         );
-        assert!(!c.session.contains("liveness.lc_base_masking"));
-        assert!(!c.session.contains("liveness.cp_base_masking"));
+        assert!(!c.session.contains("mapping-lifecycle.liveness_masking"));
+        assert!(!c.session.contains("copy-actual.liveness_masking"));
     }
 
     #[test]
@@ -16395,23 +16404,23 @@ mod tests {
         assert!(c.session.contains("first unknown copy: LAYOUT"));
         assert!(
             c.session
-                .contains("\"source\":\"copy.unknown_layout\",\"interpretation\":\"2\"")
+                .contains("\"source\":\"copy-actual.unknown_layout\",\"interpretation\":\"2\"")
         );
         assert!(
             c.session
-                .contains("\"source\":\"copy.unknown_shift\",\"interpretation\":\"1\"")
+                .contains("\"source\":\"copy-actual.unknown_shift\",\"interpretation\":\"1\"")
         );
         assert!(
             c.session
-                .contains("\"source\":\"copy.unknown_slot_read\",\"interpretation\":\"1\"")
+                .contains("\"source\":\"copy-actual.unknown_slot_read\",\"interpretation\":\"1\"")
         );
         assert!(
             c.session
-                .contains("\"source\":\"copy.unknown_mask_read\",\"interpretation\":\"1\"")
+                .contains("\"source\":\"copy-actual.unknown_mask_read\",\"interpretation\":\"1\"")
         );
         assert!(
             c.session
-                .contains("\"source\":\"copy.unknown_bounds\",\"interpretation\":\"1\"")
+                .contains("\"source\":\"copy-actual.unknown_bounds\",\"interpretation\":\"1\"")
         );
     }
 
@@ -16887,9 +16896,9 @@ mod tests {
             c.session
                 .contains("lifecycle loss counts are a lower bound")
         );
-        assert!(c.session.contains("copy.mv_bounce_misses"));
-        assert!(c.session.contains("copy.deferred"));
-        assert!(c.session.contains("copy.recovered"));
+        assert!(c.session.contains("copy-actual.mv_bounce_misses"));
+        assert!(c.session.contains("copy-actual.deferred"));
+        assert!(c.session.contains("copy-actual.recovered"));
     }
 
     #[test]
@@ -16917,7 +16926,7 @@ mod tests {
                 .contains("\"detail\":{\"status\":\"partial\",\"loss_count\":null,")
         );
         assert!(c.session.contains("contradict"));
-        assert!(c.session.contains("copy.mv_bounce_misses"));
+        assert!(c.session.contains("copy-actual.mv_bounce_misses"));
     }
 
     #[test]
@@ -17414,7 +17423,10 @@ mod tests {
             c.session
                 .contains("\"detail\":{\"status\":\"partial\",\"loss_count\":null,")
         );
-        assert!(!c.session.contains("\"source\":\"copy.mv_bounce_misses\""));
+        assert!(
+            !c.session
+                .contains("\"source\":\"copy-actual.mv_bounce_misses\"")
+        );
     }
 
     #[test]
@@ -17435,7 +17447,7 @@ mod tests {
             c.session
                 .contains("\"detail\":{\"status\":\"partial\",\"loss_count\":null,")
         );
-        assert!(!c.session.contains("\"source\":\"copy.deferred\""));
+        assert!(!c.session.contains("\"source\":\"copy-actual.deferred\""));
     }
 
     fn lc_frame(kind: u16, flags: u16, generation: u64, seq: u64) -> Vec<u8> {
@@ -17537,7 +17549,7 @@ mod tests {
             c.session
                 .contains("\"detail\":{\"status\":\"partial\",\"loss_count\":null,")
         );
-        assert!(!c.session.contains("\"source\":\"copy.recovered\""));
+        assert!(!c.session.contains("\"source\":\"copy-actual.recovered\""));
     }
 
     #[test]
@@ -17715,7 +17727,10 @@ mod tests {
             c.session
                 .contains("\"detail\":{\"status\":\"partial\",\"loss_count\":null,")
         );
-        assert!(!c.session.contains("\"source\":\"copy.mv_bounce_misses\""));
+        assert!(
+            !c.session
+                .contains("\"source\":\"copy-actual.mv_bounce_misses\"")
+        );
         assert!(
             c.session
                 .contains("\"aggregate\":{\"status\":\"complete_for_scope\",\"loss_count\":\"0\",")
@@ -18923,7 +18938,7 @@ mod tests {
         let mut cfg = base_config(&path, 1 << 20);
         cfg.has_lifecycle = true;
         cfg.has_dma = true;
-        cfg.dma_cell = "ordinary-linux".to_string();
+        cfg.dma_cell = "none".to_string();
         let mut collector = Collector::new(cfg);
         collector.attach_ns = 100;
         collector.end_ns = 900;
@@ -19427,7 +19442,7 @@ mod tests {
 {"schema_version":"0.7","session_id":"cap-0-7","seq":"5","ts_ns":"121000000","kind":"counter_snapshot","source":{"hook":"swiotlb:swiotlb_bounced","backend":"tracepoint","correlation":"direct"},"data":{"counter_id":"swiotlb.requested_bytes","value":"0","unit":"bytes"}}
 "#;
     const GOLDEN_INTEGRITY: &str = r#","integrity":{"events_bytes":"1618","line_count":"6","first_seq":"0","last_seq":"5","events_sha256":"8388d89b070f8712b871348940190c1aa75a88312a7d412f13e5a71948b5c39e","kinds":{"bounce_attempt":"0","map_result":"0","unmap":"0","copy":"2","sync_request":"0","pool_sample":"0","gap":"0","counter_snapshot":"4","exposure_fact":"0"}}"#;
-    const GOLDEN_SESSION: &str = r#"{"schema_version":"0.7","session_id":"cap-0-7","synthetic":false,"product":{"name":"memveil","version":"memveil-0.1.1"},"recorded_at":"2026-12-25T04:10:00Z","sources":[{"name":"attempt-trace","requested":false,"ran":true},{"name":"mapping-lifecycle","requested":false,"ran":true},{"name":"copy-actual","requested":false,"ran":true}],"environment":{"mode":"unknown","detection":"unverified","evidence":[{"type":"provenance","source":"attach_ns","interpretation":"7000000"},{"type":"provenance","source":"detach_ns","interpretation":"16000000"},{"type":"provenance","source":"drain_closure","interpretation":"proven"},{"type":"provenance","source":"measurement_scope","interpretation":"ordinals below observed at the end cut"},{"type":"provenance","source":"output.fs","interpretation":"btrfs"},{"type":"provenance","source":"liveness.attempt_masking","interpretation":"0"},{"type":"provenance","source":"liveness.lc_base_masking","interpretation":"0"},{"type":"provenance","source":"liveness.cp_base_masking","interpretation":"0"}]},"capture":{"window":{"start_ns":"7000000","end_ns":"127000001","baseline_start_ns":"2000000"},"filters":{},"finalized":true,"requested_duration_ns":"60000000000","end_reason":"signal"},"device_catalog":{"devices":[]},"capabilities":{"bounce_attempts":{"status":"partial","reason":"capture ok, 0 attempts persisted; device detail grouped by observed name scope","hooks":["swiotlb:swiotlb_bounced"]},"mapping_lifecycle":{"status":"partial","reason":"capture ok, 0 map_result/unmap events persisted; v2 wire reports opaque mapping generations when observed","hooks":["fexit:swiotlb_tbl_map_single","fentry:swiotlb_map","fexit:swiotlb_map","fentry:__swiotlb_tbl_unmap_single","fentry:swiotlb_release_slots"]},"copy_bytes":{"status":"partial","reason":"capture ok, 2 copy events persisted; mapping identity not reported","hooks":["fentry:swiotlb_bounce"]},"sync_requests":{"status":"partial","reason":"capture ok, 0 sync_request events persisted; mapping identity not reported","hooks":["fentry:__swiotlb_sync_single_for_device","fentry:__swiotlb_sync_single_for_cpu"]},"pool_stats":{"status":"unavailable","reason":"No pool source in this capture.","hooks":[]}},"quality":{"detail":{"status":"partial","loss_count":"0","scope":"0 bounce_attempt + 0 map_result/unmap + 2 copy/sync_request events","reason":"detail loss 0 (submit_fail=(0) malformed=(0) recursion_missed=(0) size_omitted=(0) duration_omitted=(0) signal_omitted=(0) rejected=(0) write_failed=(0)); channels attempt:(submit_fail=0 malformed=0) lifecycle:(submit_fail=0 malformed=0) copy:(submit_fail=0 malformed=0); lifecycle loss counts are a lower bound","evidence_refs":[]},"aggregate":{"status":"complete_for_scope","loss_count":"0","scope":"counter snapshots (attempt channel) attached [8000000,15000000)","reason":"counter snapshots present (valid cut, identity holds, coverage valid)","evidence_refs":[]},"correlation":{"status":"partial","loss_count":null,"scope":"correlated lifecycle events","reason":"copy_attribution partial (copy without mapping identity)","evidence_refs":["capture:seq=0","capture:seq=1"],"relations":{"mapping_release":{"status":"complete_for_scope","loss_count":"0","scope":"mapping and release pairing","reason":"all mapping and release relationships paired","evidence_refs":[]},"copy_attribution":{"status":"partial","loss_count":null,"scope":"copy attribution","reason":"copy without mapping identity","evidence_refs":["capture:seq=0","capture:seq=1"]},"sync_attribution":{"status":"complete_for_scope","loss_count":"0","scope":"sync attribution","reason":"all sync attribution relationships paired","evidence_refs":[]}}},"terminal":{"status":"partial","loss_count":null,"scope":"capture finalization","reason":"stop partial: quiescence unproven","evidence_refs":[]}},"stop":{"checkpoint_failures":"0","outcome":"partial","reason":"quiescence unproven","budget_ms":"5000","elapsed_ms":"110","admission_closed":true,"quiescence_observed":false,"drained_records":"0","drain_completed":true,"busy_at_drain":false,"counters_valid":true,"open_mappings":"0"},"verdict":{"name":"partial_unknown_loss","loss_ratio_bps":"0","delivered":"2"}}"#;
+    const GOLDEN_SESSION: &str = r#"{"schema_version":"0.7","session_id":"cap-0-7","synthetic":false,"product":{"name":"memveil","version":"memveil-0.1.1"},"recorded_at":"2026-12-25T04:10:00Z","sources":[{"name":"attempt-trace","requested":false,"ran":true},{"name":"mapping-lifecycle","requested":false,"ran":true},{"name":"copy-actual","requested":false,"ran":true}],"environment":{"mode":"unknown","detection":"unverified","evidence":[{"type":"provenance","source":"attach_ns","interpretation":"7000000"},{"type":"provenance","source":"detach_ns","interpretation":"16000000"},{"type":"provenance","source":"drain_closure","interpretation":"proven"},{"type":"provenance","source":"measurement_scope","interpretation":"ordinals below observed at the end cut"},{"type":"provenance","source":"output.fs","interpretation":"btrfs"},{"type":"provenance","source":"attempt-trace.liveness_masking","interpretation":"0"},{"type":"provenance","source":"mapping-lifecycle.liveness_masking","interpretation":"0"},{"type":"provenance","source":"copy-actual.liveness_masking","interpretation":"0"}]},"capture":{"window":{"start_ns":"7000000","end_ns":"127000001","baseline_start_ns":"2000000"},"filters":{},"finalized":true,"requested_duration_ns":"60000000000","end_reason":"signal"},"device_catalog":{"devices":[]},"capabilities":{"attempt-trace":{"status":"partial","reason":"capture ok, 0 attempts persisted; device detail grouped by observed name scope","hooks":["swiotlb:swiotlb_bounced"]},"mapping-lifecycle":{"status":"partial","reason":"capture ok, 0 map_result/unmap events persisted; v2 wire reports opaque mapping generations when observed","hooks":["fexit:swiotlb_tbl_map_single","fentry:swiotlb_map","fexit:swiotlb_map","fentry:__swiotlb_tbl_unmap_single","fentry:swiotlb_release_slots"]},"copy-actual":{"status":"partial","reason":"capture ok, 2 copy events persisted; mapping identity not reported","hooks":["fentry:swiotlb_bounce"]},"copy-actual.sync-requests":{"status":"partial","reason":"capture ok, 0 sync_request events persisted; mapping identity not reported","hooks":["fentry:__swiotlb_sync_single_for_device","fentry:__swiotlb_sync_single_for_cpu"]},"pool-stats":{"status":"unavailable","reason":"No pool source in this capture.","hooks":[]}},"quality":{"detail":{"status":"partial","loss_count":"0","scope":"0 bounce_attempt + 0 map_result/unmap + 2 copy/sync_request events","reason":"detail loss 0 (submit_fail=(0) malformed=(0) recursion_missed=(0) size_omitted=(0) duration_omitted=(0) signal_omitted=(0) rejected=(0) write_failed=(0)); channels attempt:(submit_fail=0 malformed=0) lifecycle:(submit_fail=0 malformed=0) copy:(submit_fail=0 malformed=0); lifecycle loss counts are a lower bound","evidence_refs":[]},"aggregate":{"status":"complete_for_scope","loss_count":"0","scope":"counter snapshots (attempt channel) attached [8000000,15000000)","reason":"counter snapshots present (valid cut, identity holds, coverage valid)","evidence_refs":[]},"correlation":{"status":"partial","loss_count":null,"scope":"correlated lifecycle events","reason":"copy_attribution partial (copy without mapping identity)","evidence_refs":["capture:seq=0","capture:seq=1"],"relations":{"mapping_release":{"status":"complete_for_scope","loss_count":"0","scope":"mapping and release pairing","reason":"all mapping and release relationships paired","evidence_refs":[]},"copy_attribution":{"status":"partial","loss_count":null,"scope":"copy attribution","reason":"copy without mapping identity","evidence_refs":["capture:seq=0","capture:seq=1"]},"sync_attribution":{"status":"complete_for_scope","loss_count":"0","scope":"sync attribution","reason":"all sync attribution relationships paired","evidence_refs":[]}}},"terminal":{"status":"partial","loss_count":null,"scope":"capture finalization","reason":"stop partial: quiescence unproven","evidence_refs":[]}},"stop":{"checkpoint_failures":"0","outcome":"partial","reason":"quiescence unproven","budget_ms":"5000","elapsed_ms":"110","admission_closed":true,"quiescence_observed":false,"drained_records":"0","drain_completed":true,"busy_at_drain":false,"counters_valid":true,"open_mappings":"0"},"verdict":{"name":"partial_unknown_loss","loss_ratio_bps":"0","delivered":"2"}}"#;
     /// Dma mirror: the accounting read on the sibling channel
     /// carries the same deadline — a late read fails the
     /// drain instead of publishing terminal completeness.
@@ -19691,12 +19706,12 @@ mod tests {
                 copy_ring_bytes: 8388608,
                 has_lifetimes: self.has_lifetimes,
                 census_cell: if self.census {
-                    "ordinary-linux".to_string()
+                    "none".to_string()
                 } else {
                     String::new()
                 },
                 mapping_cell: if self.mapping {
-                    "ordinary-linux".to_string()
+                    "none".to_string()
                 } else {
                     String::new()
                 },
@@ -19821,7 +19836,7 @@ mod tests {
             .exposure
             .sources
             .iter()
-            .find(|source| source.source_id == "sharing-census")
+            .find(|source| source.source_id == "census.sharing")
             .expect("census row assembles");
         assert_eq!(sweep.quality[TERMINAL].status, "complete_for_scope");
         assert_eq!(sweep.quality[TERMINAL].loss, Some(0));
@@ -19835,7 +19850,7 @@ mod tests {
     #[test]
     fn sweep_detail_partial_under_lifecycle_lower_bound() {
         let mut cfg = base_config("/tmp/x", 1 << 20);
-        cfg.census_cell = "ordinary-linux".to_string();
+        cfg.census_cell = "none".to_string();
         cfg.has_attempt = true;
         cfg.has_lifecycle = true;
         cfg.has_copy = true;
@@ -19864,7 +19879,7 @@ mod tests {
             .exposure
             .sources
             .iter()
-            .find(|source| source.source_id == "sharing-census")
+            .find(|source| source.source_id == "census.sharing")
             .expect("census row assembles");
         assert_eq!(sweep.quality[DETAIL].status, "partial");
         assert_eq!(session.exposure.samples.len(), 2);
@@ -20331,8 +20346,8 @@ mod tests {
     fn checkpoint_regrade_clears_terminal_loss() {
         let tmp = TestDir::create("memveil-b8s1").expect("mkdtemp");
         let mut cfg = base_config(&format!("{}/s6", tmp.as_str()), 1 << 20);
-        cfg.census_cell = "ordinary-linux".to_string();
-        cfg.lifetimes_cell = "ordinary-linux".to_string();
+        cfg.census_cell = "none".to_string();
+        cfg.lifetimes_cell = "none".to_string();
         cfg.has_lifetimes = true;
         let mut collector = Collector::new(cfg);
         collector.attach_ns = 100;
@@ -20408,7 +20423,7 @@ mod tests {
             .exposure
             .sources
             .iter()
-            .find(|source| source.source_id == "mapping-inventory-scan")
+            .find(|source| source.source_id == "mapping-inventory")
             .expect("mapping row assembles");
         let span_start = row.window_start_ns;
         let span_end = row.window_end_ns;

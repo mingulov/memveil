@@ -29,8 +29,8 @@ use crate::bpf::Channel;
 use crate::bpf::maps::ring_bytes;
 use crate::model::exposure::{
     CAP_ATTEMPT_TRACE, CAP_CENSUS, CAP_COPY_ACTUAL, CAP_DMA_PATHS, CAP_EXPOSURE_CONTEXT,
-    CAP_MAPPING_INVENTORY, CAP_MAPPING_LIFECYCLE, CAP_OBJECT_LIFETIMES, ORDINARY_CAPABILITIES,
-    is_ordinary_capability, split_capability_items,
+    CAP_GROUP_IO, CAP_MAPPING_INVENTORY, CAP_MAPPING_LIFECYCLE, CAP_OBJECT_LIFETIMES,
+    ORDINARY_CAPABILITIES, is_ordinary_capability, split_capability_items,
 };
 use crate::model::session::{
     EvidenceItem, GUEST_SOURCE_UNREAD, HYPERVISOR_ISOLATION, NOT_COUNTED, clip_gap,
@@ -135,7 +135,7 @@ pub fn check_device_selection(
 
 /// Parse requested capabilities in order.
 ///
-/// Empty means attempt-trace alone; the sole item "all"
+/// Empty means attempt-trace alone; the sole item "io"
 /// means each of the three record channels that can run. Unknown ids and
 /// empty items refuse, and duplicate names are usage errors.
 /// Requests naming an ordinary capability resolve attempt-trace
@@ -143,7 +143,7 @@ pub fn check_device_selection(
 /// mandatory base channel without refusing wellformed lists.
 pub fn parse_requested_caps(want: &str) -> CapsOut {
     let mut out = CapsOut::default();
-    if want == "all" {
+    if want == CAP_GROUP_IO {
         out.caps
             .extend(ORDINARY_CAPABILITIES.iter().map(|cap| cap.to_string()));
         out.asked = out.caps.clone();
@@ -163,6 +163,9 @@ pub fn parse_requested_caps(want: &str) -> CapsOut {
             }
             Err(err) => {
                 out.err = format!("unknown capability: {}", err.item);
+                if err.item == "all" {
+                    out.err += " (use io for attempt-trace, mapping-lifecycle and copy-actual)";
+                }
                 return out;
             }
         }
@@ -454,17 +457,18 @@ fn run_evidence(
         evidence.extend(attempt_loss_evidence(release, check));
     }
     for (source, ready) in &admission.request.sources {
-        let (name, elf, channel) = match source.capability {
-            CAP_ATTEMPT_TRACE => ("", object::ATTEMPT, Some(Channel::Attempt)),
-            CAP_MAPPING_LIFECYCLE => ("lc.", object::LIFECYCLE, Some(Channel::Lifecycle)),
-            CAP_COPY_ACTUAL => ("cp.", object::COPY, Some(Channel::Copy)),
-            CAP_OBJECT_LIFETIMES => ("object-lifetimes.", object::LIFETIMES, None),
-            _ => ("dma-paths.", object::DMA, None),
+        let name = source.capability;
+        let (elf, channel) = match name {
+            CAP_ATTEMPT_TRACE => (object::ATTEMPT, Some(Channel::Attempt)),
+            CAP_MAPPING_LIFECYCLE => (object::LIFECYCLE, Some(Channel::Lifecycle)),
+            CAP_COPY_ACTUAL => (object::COPY, Some(Channel::Copy)),
+            CAP_OBJECT_LIFETIMES => (object::LIFETIMES, None),
+            _ => (object::DMA, None),
         };
-        evidence.push(value_item(format!("{name}object.sha256"), sha256_hex(elf)));
+        evidence.push(value_item(format!("{name}.object.sha256"), sha256_hex(elf)));
         if let Some(channel) = channel {
             let bytes = ring_bytes(channel).to_string();
-            evidence.push(value_item(format!("{name}ring.bytes"), bytes));
+            evidence.push(value_item(format!("{name}.ring.bytes"), bytes));
         }
         // The capabilities name the hooks of the other three. A part that the
         // kernel refuses later has its own line.
@@ -868,6 +872,7 @@ pub fn repair_warning_for<W: WriterSource>(output: &str, writer: &W) -> String {
 #[cfg(test)]
 pub(crate) fn largest_mix_evidence() -> Vec<EvidenceItem> {
     use super::judge::{Offsets, Ready};
+    use crate::model::guest::GuestType;
     let layouts = [
         "dma_data_direction.DMA_BIDIRECTIONAL: size 32 bits",
         "dma_data_direction.DMA_FROM_DEVICE: size 32 bits",
@@ -911,8 +916,8 @@ pub(crate) fn largest_mix_evidence() -> Vec<EvidenceItem> {
         measured: KernelIdentity::default(),
     };
     let guest = GuestInfo {
-        tech: "snp".to_string(),
-        signals: vec!["hyperv-isolation:snp".to_string()],
+        tech: GuestType::SevSnp,
+        signals: vec!["hyperv-isolation:sev-snp".to_string()],
         asserted: false,
         conflict: String::new(),
     };
@@ -939,6 +944,7 @@ mod tests {
     };
     use crate::capture::collector::{Collector, CollectorConfig, EXIT_OK, RunResult};
     use crate::capture::kernel::session_message;
+    use crate::model::guest::GuestType;
 
     use crate::capture::live::WriterSource;
     use crate::capture::loadcheck::parse_load_refusal;
@@ -983,7 +989,7 @@ mod tests {
         let asked = |want: &str| parse_requested_caps(want).asked;
         assert_eq!(asked("copy-actual"), ["copy-actual"]);
         assert_eq!(asked(""), ["attempt-trace"]);
-        assert_eq!(asked("all").len(), 3);
+        assert_eq!(asked("io").len(), 3);
         assert_eq!(asked("copy-actual,census"), ["copy-actual", "census"]);
     }
 
@@ -992,7 +998,7 @@ mod tests {
         let empty = parse_requested_caps("");
         assert!(empty.ok);
         assert_eq!(empty.caps, vec!["attempt-trace".to_string()]);
-        let all = parse_requested_caps("all");
+        let all = parse_requested_caps("io");
         assert!(all.ok);
         assert_eq!(all.caps.len(), 3);
         assert_eq!(all.caps[1], "mapping-lifecycle");
@@ -1098,7 +1104,10 @@ mod tests {
             (
                 "unknown".to_string(),
                 "unverified".to_string(),
-                vec!["snp paravisor=present (stated by the hypervisor, not attested)".to_string()]
+                vec![
+                    "sev-snp paravisor=present (stated by the hypervisor, not attested)"
+                        .to_string()
+                ]
             )
         );
         let (mode, _, items) = stated("hyperv-ordinary-7.0");
@@ -1120,7 +1129,7 @@ mod tests {
         assert_eq!(stated.source, "guest.hypervisor_isolation");
         assert_eq!(
             stated.interpretation,
-            "snp paravisor=present (stated by the hypervisor, not attested)"
+            "sev-snp paravisor=present (stated by the hypervisor, not attested)"
         );
         assert_eq!(item("hyperv-ordinary-7.0"), None);
         assert_eq!(item("snp-7.0"), None);
@@ -1131,7 +1140,7 @@ mod tests {
         let unread = super::stated_isolation_item(&detect_environment(&reader).guest);
         assert_eq!(
             unread.expect("recorded").interpretation,
-            "snp paravisor=present (stated by the hypervisor, not attested); \
+            "sev-snp paravisor=present (stated by the hypervisor, not attested); \
              some guest evidence unreadable"
         );
     }
@@ -1387,7 +1396,7 @@ mod tests {
         let kernel = crate::capture::judge::tests::kernel_like("base");
         let reader = open_evidence_reader(kernel.as_str()).expect("reader");
         let mut env = detect_environment(&reader);
-        env.guest.tech = "ordinary".to_string();
+        env.guest.tech = GuestType::None;
         env.hyperv.present = "absent".to_string();
         let clock = crate::platform::clock::TimensOut {
             ok: true,
@@ -1395,7 +1404,7 @@ mod tests {
             message: String::new(),
         };
         let evidence = Evidence::new(&reader, &env, &clock);
-        for (caps, copies) in [("all", true), ("attempt-trace", false), ("census", false)] {
+        for (caps, copies) in [("io", true), ("attempt-trace", false), ("census", false)] {
             let ask = parse_requested_caps(caps);
             let caps = &ask.caps;
             let request = judge_request(caps, ask.every, &evidence).expect("runs");
@@ -1432,9 +1441,9 @@ mod tests {
                 let item = items.iter().find(|item| item.source == source);
                 item.map(|item| item.interpretation.clone())
             };
-            assert_eq!(text("cp.object.sha256").is_some(), copies);
+            assert_eq!(text("copy-actual.object.sha256").is_some(), copies);
             // Only what loads is named.
-            assert_eq!(text("object.sha256").is_some(), attempts);
+            assert_eq!(text("attempt-trace.object.sha256").is_some(), attempts);
             let measured = format.map(|raw| sha256_hex(&raw));
             assert_eq!(measured.is_some(), attempts);
             if attempts {
@@ -1461,7 +1470,7 @@ mod tests {
             message: String::new(),
         };
         let evidence = Evidence::new(&reader, &env, &clock);
-        let ask = parse_requested_caps("all");
+        let ask = parse_requested_caps("io");
         let request = judge_request(&ask.caps, ask.every, &evidence).expect("two run");
         let admission = Admission {
             request,
@@ -1481,7 +1490,7 @@ mod tests {
         assert_eq!(text("capabilities.left_out"), why);
         let lines = crate::model::session::gap_lines(&items);
         assert_eq!(lines, [format!("not recorded: {why}")]);
-        assert_eq!(text("cp.object.sha256"), "");
+        assert_eq!(text("copy-actual.object.sha256"), "");
     }
 
     #[test]

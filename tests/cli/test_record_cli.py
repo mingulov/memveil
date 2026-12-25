@@ -88,7 +88,7 @@ def test_doctor_says_where_it_runs():
 
 
 def test_doctor_promises_nothing_that_it_did_not_check():
-    doc = doctor("--capability", "all")
+    doc = doctor("--capability", "io")
     assert doc["mode"] == "passive" and doc["capabilities"]
     assert {cap["status"] for cap in doc["capabilities"]} <= {
         "unknown", "unavailable", "unsupported"}
@@ -107,7 +107,7 @@ def test_doctor_text_help_and_wrong_use():
     assert (done.returncode, done.stdout) == (2, "") and done.stderr
 
 
-@pytest.mark.parametrize("args", [(), ("--capability", "all")], ids=str)
+@pytest.mark.parametrize("args", [(), ("--capability", "io")], ids=str)
 def test_doctor_does_not_wait_for_input(args):
     reader, writer = os.pipe()
     try:

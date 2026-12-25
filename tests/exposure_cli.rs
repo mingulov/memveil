@@ -108,10 +108,10 @@ fn add_two_census_intervals(session: &mut Session) {
         let start = origin + offset;
         let end = start + 100;
         session.exposure.sources.push(CoverageSource {
-            source_id: "direct-map-census".to_string(),
+            source_id: "census.direct-map".to_string(),
             capability: "census".to_string(),
             subject_id: "guest-direct-map".to_string(),
-            platform_cell: "ordinary-linux".to_string(),
+            platform_cell: "none".to_string(),
             address_namespace: "guest_physical".to_string(),
             phase: "observed".to_string(),
             status: "available".to_string(),
@@ -122,7 +122,7 @@ fn add_two_census_intervals(session: &mut Session) {
         });
         session.exposure.samples.push(BaselineSample {
             sample_id: sample_id.to_string(),
-            source_id: "direct-map-census".to_string(),
+            source_id: "census.direct-map".to_string(),
             start_time: start,
             end_time: end,
             scope: "guest-view".to_string(),
@@ -140,11 +140,11 @@ fn add_two_census_intervals(session: &mut Session) {
 fn assessment_command_states_the_shared_total() {
     let capture = mint_census_capture("shared-total", true, true, |session| {
         add_two_census_intervals(session);
-        session.env_mode = "sev_snp".to_string();
+        session.env_mode = "sev-snp".to_string();
         session.env_detection = "kernel_reported".to_string();
         for row in &mut session.exposure.sources {
             row.platform_cell = "sev-snp".to_string();
-            if row.source_id == "direct-map-census" {
+            if row.source_id == "census.direct-map" {
                 for channel in &mut row.quality {
                     channel.status = "complete_for_scope".to_string();
                     channel.loss = None;
@@ -188,7 +188,7 @@ fn assessment_command_states_the_shared_total() {
         text.contains("257.7 MiB of 3.85 GiB mapped RAM (6.5%) at the end of the recording"),
         "{text}"
     );
-    assert!(text.contains(" direct-map-census=available "), "{text}");
+    assert!(text.contains(" census.direct-map=available "), "{text}");
     assert!(
         text.contains("the kernel image's decrypted section"),
         "{text}"

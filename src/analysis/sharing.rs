@@ -13,7 +13,7 @@ use crate::model::{
 use std::collections::BTreeMap;
 
 /// The source that records shares and returns.
-pub(crate) const SOURCE: &str = "object-lineage";
+pub(crate) const SOURCE: &str = "object-lifetimes";
 
 /// Ranges shared before the workload ended and last returned after it, and
 /// those that nobody can sort because a call overlaps that end.
@@ -210,7 +210,7 @@ pub(crate) const FAILED_UNSEEN: &str = "pages-with-a-failed-return-and-no-share-
 pub(crate) const DOUBTFUL_UNSEEN: &str =
     "pages-with-a-failed-return-and-no-share-seen-state-not-known";
 const RECORDED: &str = "guest-wide.pages-shared-while-recording";
-const CALLS: &str = "object-lineage/sharing";
+const CALLS: &str = "object-lifetimes/sharing";
 
 /// What to do about a withheld row.
 fn advice(why: &str, session: &Session) -> &'static str {

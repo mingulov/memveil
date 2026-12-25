@@ -273,7 +273,7 @@ fn say(text: &str) {
 fn without_encryption(reader: &EvidenceReader) -> bool {
     let env = detect_environment(reader);
     let cell = platform_cell_for_capability("mapping-inventory", &env.guest, &env.hyperv);
-    cell == Some("ordinary-linux")
+    cell == Some("none")
         && detection_for(&env.guest) == "kernel_reported"
         && env_mode_for(&env.guest) == "none"
         && stated_isolation(&env.guest).is_none()
@@ -1102,7 +1102,7 @@ mod tests {
         let total = Some("The shared total needs root: sudo memveil shared");
         let more = Some("Root can show more: sudo memveil shared");
         let snp = || open("gate/cc-snp-denied-node");
-        assert_eq!(detect_environment(&snp()).guest.tech, "unknown");
+        assert_eq!(detect_environment(&snp()).guest.tech.word(), "unknown");
         assert_eq!(root_line(&snp()).as_deref(), total);
         // As on AWS: the kernel shows the level, the CPU no SEV flag.
         let mut level = open("gate/cc-snp-vmpl");
@@ -1110,7 +1110,7 @@ mod tests {
         assert_eq!(root_line(&level).as_deref(), total);
         // An identified guest needs no other evidence of this run.
         let mut screen = Screen::default();
-        let snp_known = known("sev_snp", "kernel_reported");
+        let snp_known = known("sev-snp", "kernel_reported");
         add_run(&mut screen, None, User::Other, &snp_known);
         assert!(text(&screen).contains("The shared total needs root: sudo memveil shared"));
         // A closed directory does not show whether the node is there.
@@ -1144,12 +1144,12 @@ mod tests {
             add_run(&mut screen, None, user, session);
             screen.lines.iter().any(|f| f.id == "root")
         };
-        let snp = known("sev_snp", "kernel_reported");
+        let snp = known("sev-snp", "kernel_reported");
         assert!(named(false, &snp));
         assert!(!named(true, &snp));
         let mut open = known("unknown", "unverified");
         assert!(named(false, &open));
-        for mode in ["tdx", "sev", "sev_es"] {
+        for mode in ["tdx", "sev", "sev-es"] {
             assert!(named(false, &known(mode, "kernel_reported")), "{mode}");
             assert!(!named(true, &known(mode, "kernel_reported")), "{mode}");
         }
@@ -1174,7 +1174,7 @@ mod tests {
             assert_eq!(named(false, &plain), helps, "{cpu} {hypervisor}");
             assert!(!named(true, &plain));
         }
-        assert!(!named(false, &known("sev_snp", "conflicting")));
+        assert!(!named(false, &known("sev-snp", "conflicting")));
         // SEV-SNP on Hyper-V: only the cell tells.
         let mut hyperv = snp.clone();
         hyperv.exposure.sources.push(CoverageSource {
@@ -1203,7 +1203,7 @@ mod tests {
                 lines: vec![late()],
                 ..Screen::default()
             };
-            let session = known("sev_snp", "kernel_reported");
+            let session = known("sev-snp", "kernel_reported");
             add_run(&mut screen, Some(command), User::Root, &session);
             screen.lines.swap_remove(0).status
         };
@@ -1224,7 +1224,7 @@ mod tests {
                 &mut screen,
                 command,
                 User::Root,
-                &known("sev_snp", "kernel_reported"),
+                &known("sev-snp", "kernel_reported"),
             );
             screen
         };

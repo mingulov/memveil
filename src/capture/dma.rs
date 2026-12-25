@@ -47,7 +47,7 @@ use std::time::{Duration, Instant};
 const BPF_MAP_TYPE_PERCPU_ARRAY: u32 = 6;
 
 /// Coverage source id.
-pub const DMA_SOURCE_ID: &str = "dma-virtio-paths";
+pub const DMA_SOURCE_ID: &str = "dma-paths";
 
 /// A part that this recording does not count, with the reason.
 pub type MissingPart = (&'static Part, String);
@@ -1256,7 +1256,7 @@ impl DmaCloseHealth {
     }
 }
 
-/// Build one `dma-virtio-paths` coverage row over the dma
+/// Build one `dma-paths` coverage row over the dma
 /// observation window.
 pub fn build_dma_coverage(
     platform_cell: &str,
@@ -1339,7 +1339,7 @@ pub fn build_dma_coverage(
     }
 }
 
-/// Build an unavailable `dma-virtio-paths` coverage row: unwritten
+/// Build an unavailable `dma-paths` coverage row: unwritten
 /// facts stay visible as quarantined, never a silent skip.
 pub fn build_unavailable_dma_coverage(
     capture: &DmaCapture,
@@ -1596,7 +1596,7 @@ mod tests {
     #[test]
     fn an_unrecorded_path_never_reads_as_complete() {
         let row = |capture: &DmaCapture| {
-            build_dma_coverage("ordinary-linux", 1, 2, capture, &DmaCloseHealth::clean())
+            build_dma_coverage("none", 1, 2, capture, &DmaCloseHealth::clean())
         };
         let mut capture = DmaCapture::default();
         assert_eq!(row(&capture).status, "available");
@@ -2107,7 +2107,7 @@ mod tests {
         let clean = build_dma_coverage("cell", 1, 2, &capture, &DmaCloseHealth::clean());
         assert_eq!(clean.status, "available");
         assert_eq!(clean.reason, "none");
-        assert_eq!(clean.source_id, "dma-virtio-paths");
+        assert_eq!(clean.source_id, "dma-paths");
         assert_eq!(clean.capability, "dma-paths");
         assert_eq!(clean.subject_id, "guest-driver-virtio");
         let lossy_capture = DmaCapture {

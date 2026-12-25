@@ -12,7 +12,7 @@
           "dma mv_dm_create_enter",
           "dma mv_dm_create_exit",
           "lifecycle mv_map_result",
-          "lifetimes mv_lt_map_refused"
+          "object-lifetimes mv_lt_map_refused"
         ],
         "absent": [
           "copy mv_sync_cpu",
@@ -45,7 +45,7 @@
           "dma mv_dm_create_enter",
           "dma mv_dm_create_exit",
           "lifecycle mv_map_result",
-          "lifetimes mv_lt_map_refused"
+          "object-lifetimes mv_lt_map_refused"
         ],
         "absent": [
           "copy mv_sync_cpu",
@@ -285,7 +285,7 @@
           "dma mv_dm_create_enter",
           "dma mv_dm_create_exit",
           "lifecycle mv_map_result",
-          "lifetimes mv_lt_map_refused"
+          "object-lifetimes mv_lt_map_refused"
         ],
         "absent": [
           "copy mv_sync_cpu",

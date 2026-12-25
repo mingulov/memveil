@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Direct-map traversal census producer.
 //!
-//! The second census source (`direct-map-census`, on reserved wire ids): a bounded
+//! The second census source (`census.direct-map`, on reserved wire ids): a bounded
 //! guest-view walk of the direct-map page tables counting slot
 //! observations per class, plus the attach-time interval baseline and
 //! close-time re-measurement reconciliation. The pool sweep keeps its
-//! historical `sharing-census`/`pre_attach` wire; the true late-attach
+//! historical `census.sharing`/`pre_attach` wire; the true late-attach
 //! baseline lives here.
 //!
 //! Layers: [`plan_traversal`] turns a slot range into a chunked sweep
@@ -45,7 +45,7 @@ use crate::platform::runtime::object;
 use memveil_ebpf_common::DmRun;
 
 /// Catalog source this producer observes (a reserved wire id).
-pub const TRAVERSAL_SOURCE_ID: &str = "direct-map-census";
+pub const TRAVERSAL_SOURCE_ID: &str = "census.direct-map";
 /// Owning capability of the traversal.
 pub const TRAVERSAL_CAPABILITY: &str = "census";
 /// Subject class of the traversal.
@@ -1118,7 +1118,7 @@ fn read_input<T>(
     };
     Err(TraversalRefusal {
         reason,
-        detail: format!("direct-map-census: {leaf} {what}"),
+        detail: format!("census.direct-map: {leaf} {what}"),
     })
 }
 
@@ -1136,7 +1136,7 @@ fn read_ram(reader: &EvidenceReader) -> Result<Vec<(u64, u64)>, TraversalRefusal
         };
         TraversalRefusal {
             reason,
-            detail: format!("direct-map-census: {detail}"),
+            detail: format!("census.direct-map: {detail}"),
         }
     })
 }
@@ -1175,7 +1175,7 @@ fn resolve_inputs_or(
     let virtual_machine = has_cpu_flag(&cpuinfo, b"hypervisor");
     let levels = paging_levels(&cpuinfo).map_err(|why| TraversalRefusal {
         reason: "no-safe-source",
-        detail: format!("direct-map-census: {why}"),
+        detail: format!("census.direct-map: {why}"),
     })?;
     let mut symbols = SymbolScan {
         tdx: has_cpu_flag(&cpuinfo, b"tdx_guest"),
@@ -1209,7 +1209,7 @@ fn resolve_inputs_or(
             };
             return Err(TraversalRefusal {
                 reason,
-                detail: format!("direct-map-census: {detail}"),
+                detail: format!("census.direct-map: {detail}"),
             });
         };
         at = found;
@@ -1272,7 +1272,7 @@ fn gap_line(handle: &str, gaps: &[TraversalGap]) -> Option<String> {
 /// One faulted-call note: the probe return code. Neither place nor size
 /// persists (see [`gap_line`]).
 pub fn chunk_fault_note(returned: u32) -> String {
-    format!("direct-map-census: chunk faulted (return {returned:#x})")
+    format!("census.direct-map: chunk faulted (return {returned:#x})")
 }
 
 /// Gap evidence lines kept verbatim per traversal point; further
@@ -1289,7 +1289,7 @@ pub fn fold_gap_evidence(lines: &[String]) -> Vec<String> {
     }
     let mut kept = lines[..TRAVERSAL_KEPT_GAP_LINES].to_vec();
     kept.push(format!(
-        "direct-map-census: {} further traversal notes folded",
+        "census.direct-map: {} further traversal notes folded",
         lines.len() - TRAVERSAL_KEPT_GAP_LINES
     ));
     kept
@@ -1525,7 +1525,7 @@ pub fn capture_traversal(
     let fixed = fixed_places(reader, &inputs.places);
     // Bare metal with memory encryption marks its pages too. A guest with plain
     // SEV can have the same cell, and does share.
-    let bare_metal = platform_cell == "ordinary-linux" && !inputs.virtual_machine;
+    let bare_metal = platform_cell == "none" && !inputs.virtual_machine;
     let mut repeated: Vec<String> = Vec::new();
     // Of the last sweep over the memory. The kernel image, whose shared pages do
     // not change, and the kinds are read after it.
@@ -1536,7 +1536,7 @@ pub fn capture_traversal(
             Err(reason) => {
                 return refused(
                     "quarantined",
-                    format!("direct-map-census: unplannable RAM span ({reason})"),
+                    format!("census.direct-map: unplannable RAM span ({reason})"),
                     clock.now(),
                 );
             }
@@ -1765,7 +1765,7 @@ impl NativeTraversal {
     /// Queue one note; chunk-fault notes fold past the kept
     /// prefix (the gap record itself always persists).
     fn note(&mut self, detail: String) {
-        const PREFIX: &str = "direct-map-census: chunk ";
+        const PREFIX: &str = "census.direct-map: chunk ";
         let kept = self
             .evidence
             .iter()
@@ -1790,7 +1790,7 @@ impl NativeTraversal {
         stopped: &mut dyn FnMut() -> bool,
     ) -> TraversalOutcome {
         let Some(core) = self.core.take().or_else(|| CoreWalk::open(&[])) else {
-            let detail = "direct-map-census: /proc/kcore cannot be read either".to_string();
+            let detail = "census.direct-map: /proc/kcore cannot be read either".to_string();
             return self.refused(plan, detail);
         };
         let mut probe = KcoreProbe::new(&core, stopped);
@@ -1799,7 +1799,7 @@ impl NativeTraversal {
         self.core = Some(core);
         match outcome {
             Ok(outcome) => {
-                self.note("direct-map-census: read through /proc/kcore".to_string());
+                self.note("census.direct-map: read through /proc/kcore".to_string());
                 outcome
             }
             Err(detail) => self.refused(plan, detail),
@@ -1894,7 +1894,7 @@ pub fn drive_sweep<P: SweepProbe>(
         MV_DM_POOL_ONE, MV_DM_PUD_SPAN_SLOTS, MV_DM_SLOTS_PER_TABLE, MV_DM_VERSION, dm_step,
     };
     let pool = plan.pool.unwrap_or_default();
-    let refuse = |what: &str| format!("direct-map-census: {what}");
+    let refuse = |what: &str| format!("census.direct-map: {what}");
     let planned_end = swept_end(plan);
     let initial = DmConfig {
         magic: MV_DM_MAGIC,
@@ -1957,7 +1957,7 @@ pub fn drive_sweep<P: SweepProbe>(
         }
         if returned > 1 && returned != 0xFFFF_FFFF {
             return Err(format!(
-                "direct-map-census: unexpected probe return {returned:#x}"
+                "census.direct-map: unexpected probe return {returned:#x}"
             ));
         }
         let mut installed = probe
@@ -2029,7 +2029,7 @@ pub fn drive_sweep<P: SweepProbe>(
     let marks = totals[MV_DM_CNT_ENC] <= mapped;
     if !covered || !whole || !seen || !marks {
         note(format!(
-            "direct-map-census: coverage mismatch (covered={covered} whole={whole} mapped={seen} marks={marks})"
+            "census.direct-map: coverage mismatch (covered={covered} whole={whole} mapped={seen} marks={marks})"
         ));
         return Ok(unusable(plan, "coverage-mismatch", wall_ms));
     }
@@ -2194,7 +2194,7 @@ fn load_probe() -> Result<aya::Ebpf, String> {
     let mut bpf = aya::EbpfLoader::new()
         .load(object::DIRECT_MAP)
         .map_err(|error| {
-            let mut detail = "direct-map-census: object load refused".to_string();
+            let mut detail = "census.direct-map: object load refused".to_string();
             if let Some(raw) = super::loadcheck::errno_from_chain(&error) {
                 detail.push_str(&format!(
                     " (errno {})",
@@ -2227,16 +2227,16 @@ fn load_probe() -> Result<aya::Ebpf, String> {
             ))
         })();
         if geometry != Some((want_type, want_key, want_value, want_max)) {
-            return Err(format!("direct-map-census: map `{name}` geometry mismatch"));
+            return Err(format!("census.direct-map: map `{name}` geometry mismatch"));
         }
     }
     let program = bpf
         .program_mut(TRAVERSE_PROGRAM)
-        .ok_or_else(|| format!("direct-map-census: program `{TRAVERSE_PROGRAM}` missing"))?;
+        .ok_or_else(|| format!("census.direct-map: program `{TRAVERSE_PROGRAM}` missing"))?;
     let traverse: Result<&mut SocketFilter, _> = program.try_into();
     if !traverse.is_ok_and(|traverse| traverse.load().is_ok()) {
         return Err(format!(
-            "direct-map-census: program `{TRAVERSE_PROGRAM}` load refused"
+            "census.direct-map: program `{TRAVERSE_PROGRAM}` load refused"
         ));
     }
     Ok(bpf)
@@ -2305,7 +2305,7 @@ impl TraversalBackend for NativeTraversal {
     fn drain_evidence(&mut self) -> Vec<String> {
         if self.folded_faults > 0 {
             self.evidence.push(format!(
-                "direct-map-census: {} further chunk faults folded",
+                "census.direct-map: {} further chunk faults folded",
                 self.folded_faults
             ));
             self.folded_faults = 0;
@@ -2381,7 +2381,7 @@ pub(crate) mod tests {
     #[test]
     fn refused_sample_validates_with_coarse_reason() {
         let outcome = TraversalOutcome::refused("access-denied", 1_000, 2_000);
-        let coverage = build_traversal_coverage(&outcome, "ordinary-linux", "ev-1");
+        let coverage = build_traversal_coverage(&outcome, "none", "ev-1");
         assert_eq!(coverage.status, "unavailable");
         assert_eq!(coverage.reason, "access-denied");
         coverage.validate().expect("coverage validates");
@@ -2393,7 +2393,7 @@ pub(crate) mod tests {
     #[test]
     fn complete_rows_validate_and_grade_complete() {
         let outcome = complete_outcome();
-        let coverage = build_traversal_coverage(&outcome, "ordinary-linux", "ev-1");
+        let coverage = build_traversal_coverage(&outcome, "none", "ev-1");
         assert_eq!(coverage.status, "available");
         assert_eq!(coverage.reason, "none");
         assert_eq!(coverage.quality[DETAIL].status, "complete_for_scope");
@@ -2585,7 +2585,7 @@ pub(crate) mod tests {
         let (record, evidence) = capture_traversal(
             &reader,
             &mut backend,
-            "ordinary-linux",
+            "none",
             "direct-map-baseline",
             &mut clock,
             &mut SweepControl {
@@ -2635,7 +2635,7 @@ pub(crate) mod tests {
         let (record, evidence) = capture_traversal(
             &reader,
             &mut backend,
-            "ordinary-linux",
+            "none",
             "direct-map-baseline",
             &mut clock,
             &mut SweepControl {
@@ -2648,7 +2648,7 @@ pub(crate) mod tests {
         assert_eq!(record.outcome.visited_slots, 0);
         assert_eq!(record.outcome.start_ns, 1_000);
         assert_eq!(record.outcome.end_ns, 1_000 + 8_000_000);
-        let coverage = build_traversal_coverage(&record.outcome, "ordinary-linux", "ev-1");
+        let coverage = build_traversal_coverage(&record.outcome, "none", "ev-1");
         assert_eq!(coverage.status, "unavailable");
         assert_eq!(coverage.reason, "access-denied");
         assert_eq!(evidence.len(), 1);
@@ -2720,7 +2720,7 @@ pub(crate) mod tests {
         let (record, _) = capture_traversal(
             &reader,
             &mut backend,
-            "ordinary-linux",
+            "none",
             "direct-map-baseline",
             &mut clock,
             &mut SweepControl {
@@ -2873,7 +2873,7 @@ pub(crate) mod tests {
         let (record, _) = capture_traversal(
             &reader,
             &mut backend,
-            "ordinary-linux",
+            "none",
             "direct-map-baseline",
             &mut clock,
             &mut SweepControl {

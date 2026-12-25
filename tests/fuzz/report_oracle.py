@@ -44,8 +44,8 @@ WRITTEN = {
             'completion_earliest_ns': ANY, 'completion_latest_ns': ANY,
             'received_ns': ANY}},
     'device_catalog': {'devices': [{'device_id': ANY, 'name': ANY}]},
-    'capabilities': dict.fromkeys(('bounce_attempts', 'mapping_lifecycle', 'copy_bytes',
-                                   'sync_requests', 'pool_stats'), CAPABILITY),
+    'capabilities': dict.fromkeys(('attempt-trace', 'mapping-lifecycle', 'copy-actual',
+                                   'copy-actual.sync-requests', 'pool-stats'), CAPABILITY),
     'quality': {
         'detail': CHANNEL, 'aggregate': CHANNEL,
         'correlation': {**CHANNEL, 'relations': dict.fromkeys((

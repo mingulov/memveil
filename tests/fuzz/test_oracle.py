@@ -112,8 +112,8 @@ class OracleTests(unittest.TestCase):
         for mutate in (
             lambda s: s['workload_boundary']['receipt'].update(received_ns='9007199264741994'),
             lambda s: s['quality']['terminal'].update(reason='other terminal reason'),
-            lambda s: s['capabilities']['pool_stats'].update(hooks=['other-hook']),
-            lambda s: s['capabilities']['copy_bytes'].update(hooks=['other-hook']),
+            lambda s: s['capabilities']['pool-stats'].update(hooks=['other-hook']),
+            lambda s: s['capabilities']['copy-actual'].update(hooks=['other-hook']),
             lambda s: s['capture']['filters'].update(matched=True),
             lambda s: s['capture'].update(end_reason='signal'),
             lambda s: s['stop'].update(open_mappings='7'),

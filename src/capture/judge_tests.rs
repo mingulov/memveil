@@ -2,6 +2,7 @@
 //! Each test takes one thing away from a kernel that has everything.
 
 use super::*;
+use crate::model::guest::GuestType;
 use crate::platform::evidence::detect_environment;
 use crate::platform::hooks::{ATTEMPT, COPY, DMA, Item, LIFECYCLE, LIFETIMES, SOURCES};
 use crate::platform::reader::open_evidence_reader;
@@ -337,7 +338,7 @@ fn judge_root(
 ) -> Verdict {
     let reader = open_evidence_reader(root).expect("tree opens");
     let mut env = detect_environment(&reader);
-    env.guest.tech = "snp".to_string();
+    env.guest.tech = GuestType::SevSnp;
     env.guest.conflict.clear();
     env.hyperv.present = "absent".to_string();
     env.hyperv.conflict.clear();
@@ -1006,7 +1007,7 @@ fn conversions_need_an_identified_guest() {
     let kernel = Kernel::new(&Types::full());
     let judged = |tech: &str, conflict: &str, hyperv: [&str; 3]| {
         kernel.judge_as(&LIFETIMES, |env| {
-            env.guest.tech = tech.to_string();
+            env.guest.tech = GuestType::parse(tech).expect("guest type");
             env.guest.conflict = conflict.to_string();
             env.hyperv.present = hyperv[0].to_string();
             env.hyperv.paravisor = hyperv[1].to_string();
@@ -1014,7 +1015,7 @@ fn conversions_need_an_identified_guest() {
         })
     };
     let absent = ["absent", "unknown", ""];
-    for tech in ["sev-classic", "sev-es", "snp", "tdx"] {
+    for tech in ["sev", "sev-es", "sev-snp", "tdx"] {
         ready(judged(tech, "", absent));
         // Without a name for the platform the recording would leave them out.
         let no = unknown(judged(tech, "", ["unknown", "unknown", ""]));
@@ -1028,7 +1029,7 @@ fn conversions_need_an_identified_guest() {
             assert_eq!(no.fix, "two signs");
         }
     }
-    for tech in ["ordinary", "unknown", ""] {
+    for tech in ["none", "unknown"] {
         let no = cannot(judged(tech, "", absent));
         assert_eq!(no.code, LIFETIMES_RUNTIME_TECHNOLOGY_NOT_BOUND);
         assert!(
@@ -1039,7 +1040,7 @@ fn conversions_need_an_identified_guest() {
     }
     // The kernel speaks before the guest, and no other source asks for one.
     let bare = Kernel::new(&Types::full().without("set_memory_decrypted"));
-    let ordinary = |env: &mut EnvironmentEvidence| env.guest.tech = "ordinary".to_string();
+    let ordinary = |env: &mut EnvironmentEvidence| env.guest.tech = GuestType::None;
     let no = cannot(bare.judge_as(&LIFETIMES, ordinary));
     assert_eq!(no.code, LIFETIMES_NOT_AVAILABLE);
     for source in [&ATTEMPT, &LIFECYCLE, &COPY, &DMA] {
@@ -1049,10 +1050,10 @@ fn conversions_need_an_identified_guest() {
 
 fn hyperv_guest(paravisor: &str) {
     let kernel = Kernel::new(&Types::full());
-    for tech in ["snp", "tdx"] {
+    for tech in ["sev-snp", "tdx"] {
         let judged = |isolation: &str| {
             kernel.judge_as(&LIFETIMES, |env| {
-                env.guest.tech = tech.to_string();
+                env.guest.tech = GuestType::parse(tech).expect("guest type");
                 env.guest.conflict = String::new();
                 env.hyperv.present = "present".to_string();
                 env.hyperv.isolation = isolation.to_string();
@@ -1087,10 +1088,10 @@ fn request(
     let reader = open_evidence_reader(kernel.dir.as_str()).expect("reader");
     let mut env = detect_environment(&reader);
     env.kernel.arch = "x86_64".to_string();
-    env.guest.tech = "ordinary".to_string();
+    env.guest.tech = GuestType::None;
     env.hyperv.present = "absent".to_string();
     let evidence = Evidence::new(&reader, &env, clock);
-    let every = caps == ["all"];
+    let every = caps == ["io"];
     let caps = if every { &ALL[..] } else { caps };
     let caps: Vec<String> = caps.iter().map(|cap| cap.to_string()).collect();
     let admitted = judge_request(&caps, every, &evidence)?;
@@ -1109,7 +1110,7 @@ const ALL: [&str; 3] = ["attempt-trace", "mapping-lifecycle", "copy-actual"];
 fn all_records_what_can_run_and_names_the_rest() {
     let fine = clock(true, false);
     let kernel = Kernel::new(&Types::full().without("swiotlb_bounce"));
-    let got = request(&kernel, &["all"], &fine).expect("two run");
+    let got = request(&kernel, &["io"], &fine).expect("two run");
     assert_eq!(got, ALL[..2]);
     // Asked for by name it refuses, and the refusal says what works.
     let no = request(&kernel, &ALL, &fine).expect_err("named");
@@ -1121,10 +1122,10 @@ fn all_records_what_can_run_and_names_the_rest() {
     let no = request(&kernel, &["copy-actual"], &fine).expect_err("alone");
     assert_eq!(no.works, "");
     // Nothing runs with a wrong clock, and nothing without the attempts.
-    let no = request(&kernel, &["all"], &clock(true, true)).expect_err("clock");
+    let no = request(&kernel, &["io"], &clock(true, true)).expect_err("clock");
     assert_eq!(no.works, "");
     kernel.remove(&format!("{SITE}/id"));
-    let no = request(&kernel, &["all"], &fine).expect_err("no attempts");
+    let no = request(&kernel, &["io"], &fine).expect_err("no attempts");
     assert_eq!(no.works, "");
     let caps = ["attempt-trace", "mapping-lifecycle", "dma-paths"];
     let no = request(&kernel, &caps, &fine).expect_err("no attempts");
@@ -1138,7 +1139,7 @@ fn attempts_need_no_type_data_beside_sources_that_do() {
     kernel.remove(VMLINUX);
     let fine = clock(true, false);
     assert_eq!(
-        request(&kernel, &["all"], &fine).expect("one runs"),
+        request(&kernel, &["io"], &fine).expect("one runs"),
         ALL[..1]
     );
 }

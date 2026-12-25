@@ -9,13 +9,13 @@ use crate::model::{
 fn site() -> (Report, Session) {
     let source = |name: &str, from, to| CoverageSource {
         source_id: name.into(),
-        subject_id: if name == "egress-controls" {
+        subject_id: if name == "exposure-context" {
             "guest-configuration"
         } else {
             "guest-kernel-memory-management"
         }
         .into(),
-        address_namespace: if name == "egress-controls" {
+        address_namespace: if name == "exposure-context" {
             "not_applicable"
         } else {
             "guest_physical"
@@ -43,12 +43,12 @@ fn site() -> (Report, Session) {
     };
     let mut exposure = SessionExposure {
         sources: vec![
-            source("egress-controls", 4, 95),
-            source("mapping-inventory-scan", 92, 96),
+            source("exposure-context", 4, 95),
+            source("mapping-inventory", 92, 96),
         ],
         samples: vec![
             sample(
-                "egress-controls",
+                "exposure-context",
                 "context-resample-count",
                 4,
                 94,
@@ -64,7 +64,7 @@ fn site() -> (Report, Session) {
                 ],
             ),
             sample(
-                "mapping-inventory-scan",
+                "mapping-inventory",
                 "mapping-sweep-count",
                 92,
                 95,
@@ -94,7 +94,7 @@ fn site() -> (Report, Session) {
         exposure: exposure.clone(),
         ..Session::default()
     };
-    session.cap_copy_bytes.status = "unavailable".into();
+    session.cap_copy_actual.status = "unavailable".into();
     let report = Report {
         session_id: "fixture".into(),
         synthetic: true,
@@ -167,7 +167,7 @@ fn device_memory_that_the_kernel_hides_needs_root() {
     let source = &mut session.exposure.sources[1];
     source.reason = "access-denied".into();
     let sample = session.exposure.samples.iter_mut();
-    let sample = sample.filter(|s| s.source_id == "mapping-inventory-scan");
+    let sample = sample.filter(|s| s.source_id == "mapping-inventory");
     for sample in sample {
         sample.counts.retain(|(key, _)| !key.contains("-extents-"));
     }
@@ -286,7 +286,7 @@ fn with_block_of(facts: &[&str], counts: &[(&str, u64)], cipher_read: bool) -> A
     rep.exposure = session.exposure.clone();
     for kind in facts {
         let mut fact =
-            crate::model::exposure::ExposureFact::example("block-stack-0", "egress-controls", 0);
+            crate::model::exposure::ExposureFact::example("block-stack-0", "exposure-context", 0);
         fact.caller_class = "block-scanner".into();
         fact.kind = (*kind).into();
         rep.exposure_facts.push(fact);

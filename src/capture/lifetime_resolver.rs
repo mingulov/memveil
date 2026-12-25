@@ -213,7 +213,7 @@ fn build_fact(
     };
     ExposureFact {
         evidence_id: fact_id(obs.token, obs.generation, obs.ordinal),
-        source_id: "object-lineage".to_string(),
+        source_id: "object-lifetimes".to_string(),
         epoch,
         operation_id: operation_id(obs.token, obs.generation),
         kind: LT_FACT_KIND.to_string(),
@@ -306,7 +306,7 @@ pub fn resolve_lifetimes(input: &ResolverInput) -> ResolvedLifetimes {
             object_token: name,
             generation,
             object_class: "mapping".to_string(),
-            origin_source: "object-lineage".to_string(),
+            origin_source: "object-lifetimes".to_string(),
             lifecycle_status: status.to_string(),
             state: state.to_string(),
             state_evidence: evidence,

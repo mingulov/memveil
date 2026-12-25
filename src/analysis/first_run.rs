@@ -147,7 +147,7 @@ fn sample<'a>(
     if found.next().is_some() {
         return Err("ambiguous-sample");
     }
-    let (subject, namespace) = if id == "egress-controls" {
+    let (subject, namespace) = if id == "exposure-context" {
         ("guest-configuration", "not_applicable")
     } else {
         ("guest-kernel-memory-management", "guest_physical")
@@ -196,7 +196,7 @@ fn swap_inventory(input: Sample<'_>) -> AssessmentRow {
     let mut r = AssessmentRow::new(
         "swap-inventory",
         "guest-view.sampled-reads",
-        "egress-controls/context-resample-count",
+        "exposure-context/context-resample-count",
         "Inspect subsequent swap inventory points if continuity matters.",
     );
     let pair = match input {
@@ -221,7 +221,7 @@ fn swap_delta(input: Sample<'_>) -> AssessmentRow {
     let mut r = AssessmentRow::new(
         "swap-counter-delta",
         "guest-view.eligible-vmstat-counter-pairs",
-        "egress-controls/context-resample-count",
+        "exposure-context/context-resample-count",
         "Check /proc/vmstat readability; these pairs do not cover unsampled or reset intervals.",
     );
     let pair = match input {
@@ -275,7 +275,7 @@ fn control(
     let mut r = AssessmentRow::new(
         question,
         "guest-view.sampled-reads",
-        "egress-controls/context-resample-count",
+        "exposure-context/context-resample-count",
         next,
     );
     let pair = match input {
@@ -342,7 +342,7 @@ fn block_io(rep: &Report, input: Sample<'_>) -> AssessmentRow {
     let mut r = AssessmentRow::new(
         "block-io-protection",
         "guest-view.mounts-and-swap-at-open",
-        "egress-controls/block-stack-count",
+        "exposure-context/block-stack-count",
         "Blocks without dm-crypt, or with a null cipher, are readable by the host. dm-crypt alone does not detect changed blocks.",
     );
     let pair = match input {
@@ -381,7 +381,7 @@ fn block_io(rep: &Report, input: Sample<'_>) -> AssessmentRow {
     }
     let facts = rep.exposure_facts.iter();
     let kinds = facts
-        .filter(|f| f.source_id == "egress-controls" && f.caller_class == BLOCK_SCANNER)
+        .filter(|f| f.source_id == "exposure-context" && f.caller_class == BLOCK_SCANNER)
         .map(|f| f.kind.as_str());
     let mut devices: Vec<BlockDevice> = kinds.clone().filter_map(block_device).collect();
     for device in devices.iter_mut().filter(|_| !cipher_was_read) {
@@ -446,7 +446,7 @@ fn mapping(input: Sample<'_>, mmio: bool) -> AssessmentRow {
     let mut r = AssessmentRow::new(
         question,
         "guest-view.single-inventory-sweep",
-        "mapping-inventory-scan/mapping-sweep-count",
+        "mapping-inventory/mapping-sweep-count",
         "Review guest inventory readability; labels and extents cannot show device or host access.",
     );
     let pair = match input {
@@ -556,7 +556,7 @@ fn shared_with_host(rep: &Report, session: &Session) -> AssessmentRow {
     let mut r = AssessmentRow::new(
         SHARED_WITH_HOST,
         "guest-page-tables.end-of-recording",
-        "direct-map-census/close",
+        "census.direct-map/close",
         next,
     );
     let total = match total {
@@ -601,13 +601,8 @@ fn shared_with_host(rep: &Report, session: &Session) -> AssessmentRow {
 /// Select scoped observations from the existing report; no prior run or
 /// attestation is required.
 pub(crate) fn project(rep: &Report, session: &Session) -> Vec<AssessmentRow> {
-    let egress = sample(rep, session, "egress-controls", "context-resample-count");
-    let inventory = sample(
-        rep,
-        session,
-        "mapping-inventory-scan",
-        "mapping-sweep-count",
-    );
+    let egress = sample(rep, session, "exposure-context", "context-resample-count");
+    let inventory = sample(rep, session, "mapping-inventory", "mapping-sweep-count");
     let mut rows = vec![
         shared_with_host(rep, session),
         swap_inventory(egress),
@@ -619,7 +614,7 @@ pub(crate) fn project(rep: &Report, session: &Session) -> Vec<AssessmentRow> {
         mapping(inventory, true),
         mapping(inventory, false),
         pool(rep, session),
-        block_io(rep, sample(rep, session, "egress-controls", block_facts::SAMPLE_ID)),
+        block_io(rep, sample(rep, session, "exposure-context", block_facts::SAMPLE_ID)),
         AssessmentRow::new("network-io-protection", "outside-kernel-visible-evidence", "none",
             "Check that each application encrypts its own connections, for example with TLS.")
             .unknown("transport-protection-unknown"),

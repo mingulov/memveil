@@ -490,7 +490,7 @@ mod tests {
             q_corr_copy: channel("complete_for_scope", true),
             q_corr_sync: channel("complete_for_scope", true),
             q_terminal: channel("complete_for_scope", false),
-            cap_bounce_attempts: Capability {
+            cap_attempt_trace: Capability {
                 status: "partial".to_string(),
                 ..Default::default()
             },

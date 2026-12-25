@@ -124,9 +124,10 @@
           "enum": [
             "none",
             "sev",
-            "sev_es",
-            "sev_snp",
+            "sev-es",
+            "sev-snp",
             "tdx",
+            "hyper-v",
             "unknown"
           ],
           "description": "Guest mode. 'none' requires sufficient negative evidence; missing access gives 'unknown'."
@@ -399,27 +400,27 @@
     "capabilities": {
       "type": "object",
       "required": [
-        "bounce_attempts",
-        "mapping_lifecycle",
-        "copy_bytes",
-        "sync_requests",
-        "pool_stats"
+        "attempt-trace",
+        "mapping-lifecycle",
+        "copy-actual",
+        "copy-actual.sync-requests",
+        "pool-stats"
       ],
       "additionalProperties": false,
       "properties": {
-        "bounce_attempts": {
+        "attempt-trace": {
           "$ref": "#/$defs/capability"
         },
-        "mapping_lifecycle": {
+        "mapping-lifecycle": {
           "$ref": "#/$defs/capability"
         },
-        "copy_bytes": {
+        "copy-actual": {
           "$ref": "#/$defs/capability"
         },
-        "sync_requests": {
+        "copy-actual.sync-requests": {
           "$ref": "#/$defs/capability"
         },
-        "pool_stats": {
+        "pool-stats": {
           "$ref": "#/$defs/capability"
         }
       }
@@ -1039,12 +1040,12 @@
       "properties": {
         "source_id": {
           "enum": [
-            "sharing-census",
-            "direct-map-census",
-            "object-lineage",
-            "dma-virtio-paths",
-            "mapping-inventory-scan",
-            "egress-controls"
+            "census.sharing",
+            "census.direct-map",
+            "object-lifetimes",
+            "dma-paths",
+            "mapping-inventory",
+            "exposure-context"
           ]
         },
         "capability": {
@@ -1068,15 +1069,15 @@
         },
         "platform_cell": {
           "enum": [
-            "ordinary-linux",
+            "none",
             "sev",
             "sev-es",
             "sev-snp",
-            "tdx-standalone",
+            "tdx",
             "hyper-v",
-            "unverified"
+            "unknown"
           ],
-          "description": "The type of the guest. unverified: it could not be read; only for sources that do not depend on it."
+          "description": "The type of the guest. unknown: it could not be read; only for sources that do not depend on it."
         },
         "address_namespace": {
           "enum": [
@@ -1141,8 +1142,8 @@
             "properties": {
               "source_id": {
                 "enum": [
-                  "sharing-census",
-                  "direct-map-census"
+                  "census.sharing",
+                  "census.direct-map"
                 ]
               }
             }
@@ -1160,7 +1161,7 @@
             "properties": {
               "source_id": {
                 "enum": [
-                  "object-lineage"
+                  "object-lifetimes"
                 ]
               }
             }
@@ -1178,7 +1179,7 @@
             "properties": {
               "source_id": {
                 "enum": [
-                  "dma-virtio-paths"
+                  "dma-paths"
                 ]
               }
             }
@@ -1196,7 +1197,7 @@
             "properties": {
               "source_id": {
                 "enum": [
-                  "mapping-inventory-scan"
+                  "mapping-inventory"
                 ]
               }
             }
@@ -1214,7 +1215,7 @@
             "properties": {
               "source_id": {
                 "enum": [
-                  "egress-controls"
+                  "exposure-context"
                 ]
               }
             }
@@ -1224,7 +1225,7 @@
           "if": {
             "properties": {
               "platform_cell": {
-                "const": "unverified"
+                "const": "unknown"
               }
             }
           },
@@ -1271,12 +1272,12 @@
         },
         "origin_source": {
           "enum": [
-            "sharing-census",
-            "direct-map-census",
-            "object-lineage",
-            "dma-virtio-paths",
-            "mapping-inventory-scan",
-            "egress-controls"
+            "census.sharing",
+            "census.direct-map",
+            "object-lifetimes",
+            "dma-paths",
+            "mapping-inventory",
+            "exposure-context"
           ]
         },
         "lifecycle_status": {
@@ -1340,12 +1341,12 @@
         },
         "source_id": {
           "enum": [
-            "sharing-census",
-            "direct-map-census",
-            "object-lineage",
-            "dma-virtio-paths",
-            "mapping-inventory-scan",
-            "egress-controls"
+            "census.sharing",
+            "census.direct-map",
+            "object-lifetimes",
+            "dma-paths",
+            "mapping-inventory",
+            "exposure-context"
           ]
         },
         "start_time": {

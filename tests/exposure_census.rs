@@ -20,7 +20,7 @@ fn sweep_input() -> SweepInput {
         session_detail_complete: true,
         terminal_status: "complete_for_scope".to_string(),
         terminal_loss: Some(0),
-        platform_cell: "ordinary-linux".to_string(),
+        platform_cell: "none".to_string(),
         window_start_ns: 100,
         window_end_ns: 200,
     }
@@ -31,7 +31,7 @@ fn sweep_full_window_is_available() {
     let out = sweep_census(&sweep_input());
     assert_eq!(out.coverage.status, "available");
     assert_eq!(out.coverage.reason, "none");
-    assert_eq!(out.coverage.source_id, "sharing-census");
+    assert_eq!(out.coverage.source_id, "census.sharing");
     assert_eq!(out.coverage.capability, "census");
     assert_eq!(out.samples.len(), 2);
     assert_eq!(out.samples[0].units, "bytes");
@@ -266,11 +266,11 @@ fn sweep_phase_freeze_keeps_pre_attach() {
     // historical wire ids (source/subject/phase) byte for
     // byte; only the documented meaning is re-frozen as a
     // close-time interval sweep, never a true pre-attach
-    // baseline. The true baseline is direct-map-census.
+    // baseline. The true baseline is census.direct-map.
     use memveil::capture::exposure_census::{
         SWEEP_NAMESPACE, SWEEP_PHASE, SWEEP_SCOPE, SWEEP_SOURCE_ID, SWEEP_SUBJECT_ID,
     };
-    assert_eq!(SWEEP_SOURCE_ID, "sharing-census");
+    assert_eq!(SWEEP_SOURCE_ID, "census.sharing");
     assert_eq!(SWEEP_SUBJECT_ID, "guest-direct-map");
     assert_eq!(SWEEP_PHASE, "pre_attach");
     assert_eq!(SWEEP_NAMESPACE, "guest_physical");
@@ -284,7 +284,7 @@ fn traversal_source_accepted_under_census() {
     // The reserved-id direct-map traversal source reads as
     // census-owned. Regresses if the model drops it.
     use memveil::model::exposure::source_capability;
-    assert_eq!(source_capability("direct-map-census"), Some("census"));
+    assert_eq!(source_capability("census.direct-map"), Some("census"));
 }
 
 #[test]

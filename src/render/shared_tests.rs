@@ -55,7 +55,7 @@ fn sample(
 }
 
 fn sweep(id: &str, from: u64, to: u64) -> (CoverageSource, BaselineSample) {
-    let row = source("direct-map-census", "census", from, to);
+    let row = source("census.direct-map", "census", from, to);
     let counts = [
         ("direct-1g-leaves", 0),
         ("direct-2m-leaves", 1929),
@@ -127,10 +127,10 @@ fn boundary() -> WorkloadBoundary {
 
 fn disk(kind: &str) -> ExposureFact {
     ExposureFact {
-        source_id: "egress-controls".into(),
+        source_id: "exposure-context".into(),
         caller_class: BLOCK_SCANNER.into(),
         kind: kind.into(),
-        ..ExposureFact::example("ev-1", "egress-controls", 1)
+        ..ExposureFact::example("ev-1", "exposure-context", 1)
     }
 }
 
@@ -152,11 +152,11 @@ fn gauge(name: &str, value: u64) -> Metric {
 fn snp() -> Pair {
     let (first_row, first) = sweep("direct-map-baseline", 11 * S, 11 * S + 5);
     let (last_row, last) = sweep("direct-map-close", 36 * S, 36 * S + 5);
-    let lineage = source("object-lineage", "object-lifetimes", 10 * S, 37 * S);
-    let mut egress = source("egress-controls", "exposure-context", 5 * S, 38 * S);
+    let lineage = source("object-lifetimes", "object-lifetimes", 10 * S, 37 * S);
+    let mut egress = source("exposure-context", "exposure-context", 5 * S, 38 * S);
     egress.subject_id = "guest-configuration".into();
     egress.address_namespace = "not_applicable".into();
-    let mut maps = source("mapping-inventory-scan", "mapping-inventory", 5 * S, 38 * S);
+    let mut maps = source("mapping-inventory", "mapping-inventory", 5 * S, 38 * S);
     maps.subject_id = "guest-kernel-memory-management".into();
     let counts = [
         ("block-plain", 2),
@@ -186,7 +186,7 @@ fn snp() -> Pair {
         finalized: true,
         window_start_ns: S,
         window_end_ns: 40 * S,
-        env_mode: "sev_snp".into(),
+        env_mode: "sev-snp".into(),
         env_detection: "kernel_reported".into(),
         evidence: vec![EvidenceItem {
             item_type: "provenance".into(),
@@ -240,10 +240,10 @@ fn ordinary() -> Pair {
         s.exposure.guest_facts = None;
         s.exposure
             .sources
-            .retain(|s| s.source_id != "object-lineage");
+            .retain(|s| s.source_id != "object-lifetimes");
         s.exposure.sharing = None;
         for source in &mut s.exposure.sources {
-            source.platform_cell = "ordinary-linux".into();
+            source.platform_cell = "none".into();
         }
         set_marks(s, Some(0));
     })
@@ -254,7 +254,7 @@ fn set_marks(s: &mut Session, marked: Option<u64>) {
     let Some(marked) = marked else {
         s.exposure
             .samples
-            .retain(|s| s.source_id != "direct-map-census");
+            .retain(|s| s.source_id != "census.direct-map");
         return;
     };
     for sample in &mut s.exposure.samples {
@@ -714,8 +714,8 @@ fn a_type_that_nobody_tested_says_so() {
     let ask = "Please tell us what you see: https://github.com/mingulov/memveil/issues\n";
     for (mode, cell, kernel, name) in [
         ("sev", "sev", None, "AMD SEV"),
-        ("sev_es", "sev-es", None, "AMD SEV-ES"),
-        ("tdx", "tdx-standalone", Some(65_962), "Intel TDX"),
+        ("sev-es", "sev-es", None, "AMD SEV-ES"),
+        ("tdx", "tdx", Some(65_962), "Intel TDX"),
     ] {
         let screen = show(&guest_of(mode, cell, kernel));
         let total = fact(&screen, "shared-at-end");
@@ -737,7 +737,7 @@ fn a_type_that_nobody_tested_says_so() {
 
 #[test]
 fn tdx_counts_that_differ_are_both_named() {
-    let screen = show(&guest_of("tdx", "tdx-standalone", Some(512)));
+    let screen = show(&guest_of("tdx", "tdx", Some(512)));
     assert_eq!(
         fact(&screen, "shared-at-end").reason,
         "kernel-count-differs"
@@ -1002,7 +1002,7 @@ fn sev_flag(marked: Option<u64>) -> Pair {
         s.env_mode = "unknown".into();
         s.env_detection = "unverified".into();
         for source in &mut s.exposure.sources {
-            source.platform_cell = "unverified".into();
+            source.platform_cell = "unknown".into();
         }
     })
 }
@@ -1174,7 +1174,7 @@ fn every_other_guest_keeps_the_long_screen() {
     for pair in [
         changed(|s| s.env_mode = "tdx".into()),
         changed(|s| s.env_mode = "sev".into()),
-        changed(|s| s.env_mode = "sev_es".into()),
+        changed(|s| s.env_mode = "sev-es".into()),
         changed(|s| s.env_detection = "conflicting".into()),
         changed(stated),
         changed(isolated),
@@ -1917,7 +1917,7 @@ fn the_kinds_of_other_are_facts_of_their_own() {
                     *n -= 3;
                 }
             }
-            if sample.source_id == "direct-map-census" {
+            if sample.source_id == "census.direct-map" {
                 sample.counts.push(("shared-free-slots".into(), 1));
                 sample.counts.push(("shared-cache-slots".into(), 2));
             }

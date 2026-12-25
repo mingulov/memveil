@@ -19,7 +19,7 @@ use crate::capture::reader::{
     ReaderLimits, read_capture, read_capture_os, read_remedy,
 };
 use crate::cli::durations::parse_duration_ns_with_millis;
-use crate::model::exposure::{ORDINARY_CAPABILITIES, PLANNED_CAPABILITIES};
+use crate::model::exposure::{CAP_GROUP_IO, ORDINARY_CAPABILITIES, PLANNED_CAPABILITIES};
 use crate::model::report::{Report, apply_checkpoint, apply_commitment, apply_integrity};
 use crate::platform::stdout::write_stdout;
 use crate::render::render::render;
@@ -526,13 +526,13 @@ pub fn expand_flag_eq_os(args: &[OsString], value_flags: &[&[u8]]) -> Vec<OsStri
     out
 }
 
-/// Accepted `--capability` ids and the `all` alias. Built
+/// Accepted `--capability` ids and the `io` group. Built
 /// from the model-owned family lists so the error vocabulary
 /// cannot drift from the parser.
 pub fn capability_ids() -> String {
     let mut ids: Vec<&str> = ORDINARY_CAPABILITIES.to_vec();
     ids.extend(PLANNED_CAPABILITIES.iter());
-    ids.push("all");
+    ids.push(CAP_GROUP_IO);
     ids.join(", ")
 }
 
@@ -1264,7 +1264,7 @@ mod tests {
         assert_eq!(
             msg,
             "unknown capability: bogus; valid capabilities: attempt-trace, mapping-lifecycle, \
-             copy-actual, census, object-lifetimes, dma-paths, mapping-inventory, exposure-context, all"
+             copy-actual, census, object-lifetimes, dma-paths, mapping-inventory, exposure-context, io"
         );
     }
 

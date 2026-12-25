@@ -15,11 +15,11 @@ recorded hooks.check: unavailable (no captured provenance)
 recorded measurement_scope: unavailable (no captured provenance)
 devices (0):
 capabilities:
-  bounce_attempts: unavailable - Synthetic control did not select this source.
-  mapping_lifecycle: unavailable - Synthetic control did not select this source.
-  copy_bytes: unavailable - Synthetic control did not select this source.
-  sync_requests: unavailable - Synthetic control did not select this source.
-  pool_stats: unavailable - Synthetic control did not select this source.
+  attempt-trace: unavailable - Synthetic control did not select this source.
+  mapping-lifecycle: unavailable - Synthetic control did not select this source.
+  copy-actual: unavailable - Synthetic control did not select this source.
+  copy-actual.sync-requests: unavailable - Synthetic control did not select this source.
+  pool-stats: unavailable - Synthetic control did not select this source.
 quality:
   detail: unavailable loss=unknown
     scope: attempt source did not run
@@ -37,12 +37,12 @@ quality:
     scope: capture finalization
     reason: Synthetic control does not assert live settlement.
 exposure coverage (2):
-  direct-map-census/census: available [none] cell=ordinary-linux window=[11000000,12000000) detail=complete_for_scope/unknown
-  direct-map-census/census: available [none] cell=ordinary-linux window=[18000000,19000000) detail=complete_for_scope/unknown
+  census.direct-map/census: available [none] cell=none window=[11000000,12000000) detail=complete_for_scope/unknown
+  census.direct-map/census: available [none] cell=none window=[18000000,19000000) detail=complete_for_scope/unknown
 exposure objects (0):
 exposure samples (2):
-  direct-map-baseline [direct-map-census] count: direct-1g-leaves=1, direct-2m-leaves=1, direct-4k-slots=19, direct-enc-marked-slots=5, direct-unmapped-slots=3 (visited 262678, returned 262678) detail=complete_for_scope/unknown
-  direct-map-close [direct-map-census] count: direct-1g-leaves=1, direct-2m-leaves=1, direct-4k-slots=19, direct-enc-marked-slots=5, direct-unmapped-slots=3 (visited 262678, returned 262678) detail=complete_for_scope/unknown
+  direct-map-baseline [census.direct-map] count: direct-1g-leaves=1, direct-2m-leaves=1, direct-4k-slots=19, direct-enc-marked-slots=5, direct-unmapped-slots=3 (visited 262678, returned 262678) detail=complete_for_scope/unknown
+  direct-map-close [census.direct-map] count: direct-1g-leaves=1, direct-2m-leaves=1, direct-4k-slots=19, direct-enc-marked-slots=5, direct-unmapped-slots=3 (visited 262678, returned 262678) detail=complete_for_scope/unknown
 exposure direct-map reconcile (5):
   direct-4k-slots: delta +0 [compatible]
   direct-2m-leaves: delta +0 [compatible]

@@ -7,7 +7,7 @@
 - synthetic: yes
 - recorded  2026-12-25 04:10:00 UTC by memveil 0.2.0
 - engine: memveil-0.7.0-dev
-- integrity: verified (verified bytes=2248, events=3); literal capture bytes match SHA-256; no authenticity claim; commitment=verified
+- integrity: verified (verified bytes=2258, events=3); literal capture bytes match SHA-256; no authenticity claim; commitment=verified
 - verdict: complete (loss 0.00%, 1 delivered)
 - window: [1000000000,4000000000)
 - duration: 3.000000000 s (3000000000 ns)
@@ -28,11 +28,11 @@
 
 | capability | status | reason |
 | --- | --- | --- |
-| bounce\_attempts | partial | Fictional successful state for analyzer tests; this session is synthetic. |
-| mapping\_lifecycle | unavailable | No map\_result source in this fixture. |
-| copy\_bytes | unavailable | No copy source in this fixture. |
-| sync\_requests | unavailable | No sync source in this fixture. |
-| pool\_stats | unavailable | No pool source in this fixture. |
+| attempt-trace | partial | Fictional successful state for analyzer tests; this session is synthetic. |
+| mapping-lifecycle | unavailable | No map\_result source in this fixture. |
+| copy-actual | unavailable | No copy source in this fixture. |
+| copy-actual.sync-requests | unavailable | No sync source in this fixture. |
+| pool-stats | unavailable | No pool source in this fixture. |
 
 ## Quality
 
@@ -48,19 +48,19 @@
 
 | source | capability | status | reason | cell | window | detail |
 | --- | --- | --- | --- | --- | --- | --- |
-| mapping-inventory-scan | mapping-inventory | available | none | ordinary-linux | [2000000000,2000000100) | complete_for_scope/0 |
+| mapping-inventory | mapping-inventory | available | none | none | [2000000000,2000000100) | complete_for_scope/0 |
 
 | object | generation | class | lifecycle | state |
 | --- | --- | --- | --- | --- |
 
 | sample | source | units | counts | visited | returned | detail |
 | --- | --- | --- | --- | --- | --- | --- |
-| mapping-sweep-count | mapping-inventory-scan | count | dax-entries=1, mmio-entries=1 | 4 | 2 | complete_for_scope/0 |
+| mapping-sweep-count | mapping-inventory | count | dax-entries=1, mmio-entries=1 | 4 | 2 | complete_for_scope/0 |
 
 | evidence | source | kind | semantics | peer | result | window |
 | --- | --- | --- | --- | --- | --- | --- |
-| iomem-0001 | mapping-inventory-scan | mmio-entry | inventory | device | 0 | [2000000000,2000000050) |
-| dax-dev-0001 | mapping-inventory-scan | dax-entry | inventory | device | -22 | [2000000000,2000000050) |
+| iomem-0001 | mapping-inventory | mmio-entry | inventory | device | 0 | [2000000000,2000000050) |
+| dax-dev-0001 | mapping-inventory | dax-entry | inventory | device | -22 | [2000000000,2000000050) |
 
 ## Metrics
 

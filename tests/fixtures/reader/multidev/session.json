@@ -44,7 +44,7 @@
         "exposure_fact": "0"
       }
     },
-    "commitment": "6d2b1af0cc5b243389e834b648232b6f40946b337b0c035b5a305232aa2e5273"
+    "commitment": "c1f31bac1f2277b39c387cde705594aaaeacc7597f87fa6a636389e3c1207bfb"
   },
   "device_catalog": {
     "devices": [
@@ -59,29 +59,29 @@
     ]
   },
   "capabilities": {
-    "bounce_attempts": {
+    "attempt-trace": {
       "status": "partial",
       "reason": "Fictional successful state for analyzer tests; this session is synthetic.",
       "hooks": [
         "swiotlb:swiotlb_bounced"
       ]
     },
-    "mapping_lifecycle": {
+    "mapping-lifecycle": {
       "status": "unavailable",
       "reason": "No map_result source in this fixture.",
       "hooks": []
     },
-    "copy_bytes": {
+    "copy-actual": {
       "status": "unavailable",
       "reason": "No copy source in this fixture.",
       "hooks": []
     },
-    "sync_requests": {
+    "copy-actual.sync-requests": {
       "status": "unavailable",
       "reason": "No sync source in this fixture.",
       "hooks": []
     },
-    "pool_stats": {
+    "pool-stats": {
       "status": "unavailable",
       "reason": "No pool source in this fixture.",
       "hooks": []

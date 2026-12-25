@@ -14,6 +14,7 @@ use crate::capture::shared_places::{
     DMA_POOL_CLASS, IMAGE_CLASS, MORE_THAN_ONE_POOL, POOL_CLASS, POOL_RANGE_NOT_FOUND,
     POOL_SHARED_CLASS,
 };
+use crate::model::guest::GuestType;
 use crate::model::{
     exposure::{BaselineSample, CoverageSource, Quality},
     report::Report,
@@ -227,13 +228,14 @@ pub(crate) fn pool_pages(session: &Session) -> Option<u64> {
 /// Whether the pages of this guest say what the host can read. Under a Hyper-V
 /// paravisor the marks have another meaning, and only the cell tells.
 pub(crate) fn counts_shared(session: &Session) -> bool {
-    let cell = match session.env_mode.as_str() {
-        "sev" => "sev",
-        "sev_es" => "sev-es",
-        "sev_snp" => "sev-snp",
-        "tdx" => "tdx-standalone",
-        _ => return false,
-    };
+    let encrypted = matches!(
+        GuestType::parse(&session.env_mode),
+        Some(GuestType::Sev | GuestType::SevEs | GuestType::SevSnp | GuestType::Tdx)
+    );
+    if !encrypted {
+        return false;
+    }
+    let cell = session.env_mode.as_str();
     let sources = &session.exposure.sources;
     session.env_detection == "kernel_reported" && sources.iter().all(|s| s.platform_cell == cell)
 }

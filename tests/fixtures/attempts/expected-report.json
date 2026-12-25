@@ -22,12 +22,12 @@
     ]
   },
   "capabilities": {
-    "bounce_attempts": {"status": "verified", "reason": "Fictional successful state for analyzer tests; this session is synthetic."},
-    "mapping_lifecycle": {"status": "unavailable", "reason": "No map_result source in this fixture."},
-    "copy_bytes": {"status": "unavailable", "reason": "No copy source in this fixture."},
-    "sync_requests": {"status": "unavailable", "reason": "No sync source in this fixture."},
+    "attempt-trace": {"status": "verified", "reason": "Fictional successful state for analyzer tests; this session is synthetic."},
+    "mapping-lifecycle": {"status": "unavailable", "reason": "No map_result source in this fixture."},
+    "copy-actual": {"status": "unavailable", "reason": "No copy source in this fixture."},
+    "copy-actual.sync-requests": {"status": "unavailable", "reason": "No sync source in this fixture."},
     "conversion_results": {"status": "unavailable", "reason": "No conversion source in this fixture."},
-    "pool_stats": {"status": "unavailable", "reason": "No pool source in this fixture."}
+    "pool-stats": {"status": "unavailable", "reason": "No pool source in this fixture."}
   },
   "quality": {
     "detail": {
