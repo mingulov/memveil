@@ -264,7 +264,7 @@ pub(crate) fn dma_maps_unseen(evidence: &[EvidenceItem]) -> bool {
     Unhooked::of(evidence).dma_maps.is_some()
 }
 
-fn noted<'a>(session: &'a Session, source: &'a str) -> impl Iterator<Item = &'a str> {
+pub(crate) fn noted<'a>(session: &'a Session, source: &'a str) -> impl Iterator<Item = &'a str> {
     rows_of(&session.evidence, source)
 }
 
@@ -357,12 +357,12 @@ impl Gaps {
                 .filter(|sample| sample.left_out.is_none())
                 .map(|_| UNCOUNTED.to_string()),
             unmeasured: match session.sample.and_then(|sample| sample.left_out) {
-                Some(left) if left.unknown_length == 1 => {
+                Some(left) if left.copies_of_unknown_length == 1 => {
                     Some("the length of 1 copy is not known".to_string())
                 }
-                Some(left) if left.unknown_length > 0 => Some(format!(
+                Some(left) if left.copies_of_unknown_length > 0 => Some(format!(
                     "the length of {} copies is not known",
-                    left.unknown_length
+                    left.copies_of_unknown_length
                 )),
                 _ => None,
             },
@@ -474,14 +474,17 @@ impl Gaps {
             self.skipped.outer.words("outer map"),
             self.skipped.releases.words("release"),
             self.without_id_words(),
+            self.uncounted.clone(),
         ])
     }
 
-    /// Calls that the probes of the copies missed.
+    /// Calls that the probes of the copies missed or could not measure.
     pub fn of_copy_source(&self) -> Option<String> {
         join([
             self.skipped.copies.words("copy"),
             self.skipped.syncs.words("sync"),
+            self.uncounted.clone(),
+            self.unmeasured.clone(),
         ])
     }
 

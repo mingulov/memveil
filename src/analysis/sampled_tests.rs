@@ -135,6 +135,50 @@ fn no_device_gets_a_part_as_its_total() {
         }
     }
     assert!(attempts > 0 && others > 0);
+    let bytes = |rep: &Report| {
+        let mut said = rep.limitations.iter();
+        let line = said.find(|line| line.contains("lack device attribution"));
+        line.cloned()
+    };
+    // The whole one says it of 3 of its 8 copies.
+    let rep = report(Some(&|_| false), Some);
+    let left = row(&rep, "copy_original_to_bounce_bytes").value
+        + row(&rep, "copy_bounce_to_original_bytes").value;
+    let want = format!("{left} copy bytes lack device");
+    assert!(bytes(&rep).is_some_and(|line| line.starts_with(&want)));
+}
+
+#[test]
+fn the_head_says_which_copies_are_there() {
+    let text = |change: &dyn Fn(&mut Session)| {
+        let path = format!(
+            "{}/tests/fixtures/lifecycle/sampled",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        let capture = read_capture(&path, false, default_limits()).unwrap();
+        let mut session = capture.session.clone();
+        change(&mut session);
+        line(&session, false).expect("a line")
+    };
+    let said = text(&|_| {});
+    assert!(
+        said.starts_with("sample: 1 of 3 mappings with their copies; "),
+        "{said}"
+    );
+    let note = |state: &str| crate::model::session::EvidenceItem {
+        item_type: "provenance".to_string(),
+        source: "copy-actual.attribution".to_string(),
+        interpretation: state.to_string(),
+    };
+    let said = text(&|s| s.evidence.push(note("shared")));
+    assert!(said.contains(" with their copies; "), "{said}");
+    let said = text(&|s| s.evidence.push(note("no bpffs")));
+    assert!(
+        said.starts_with("sample: 1 of 3 mappings and all copies; "),
+        "{said}"
+    );
+    let said = text(&|s| s.sources.retain(|source| source.name != "copy-actual"));
+    assert!(said.starts_with("sample: 1 of 3 mappings; "), "{said}");
 }
 
 #[test]
@@ -203,7 +247,7 @@ fn calls_that_nobody_counted_make_a_lower_bound() {
 fn copies_of_unknown_length_make_the_bytes_a_lower_bound() {
     let count = |left| {
         Some(LeftOut {
-            unknown_length: 3,
+            copies_of_unknown_length: 3,
             ..left
         })
     };
@@ -224,8 +268,8 @@ fn copies_of_unknown_length_make_the_bytes_a_lower_bound() {
 fn parts_of_the_copies_are_added_too() {
     let count = |left| {
         Some(LeftOut {
-            private_pool_bytes: 512,
-            past_allocation: 2,
+            copies_private_pool_bytes: 512,
+            copies_past_allocation: 2,
             ..left
         })
     };

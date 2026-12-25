@@ -356,6 +356,11 @@ impl<
         self.allocations = self.allocations.saturating_add(left.maps);
         self.releases = self.releases.saturating_add(left.unmaps);
         self.syncs = self.syncs.saturating_add(left.syncs);
+        // The probes do not know the device of what they leave out.
+        self.unattributed_copy_bytes = self
+            .unattributed_copy_bytes
+            .saturating_add(left.copies_to_device_bytes)
+            .saturating_add(left.copies_from_device_bytes);
         self.o2b_count = self.o2b_count.saturating_add(left.copies_to_device);
         self.b2o_count = self.b2o_count.saturating_add(left.copies_from_device);
         add(
@@ -375,12 +380,12 @@ impl<
         );
         add(
             &mut self.priv_bytes,
-            left.private_pool_bytes,
+            left.copies_private_pool_bytes,
             &mut self.priv_overflow,
         );
         add(
             &mut self.opast,
-            left.past_allocation,
+            left.copies_past_allocation,
             &mut self.opast_overflow,
         );
     }

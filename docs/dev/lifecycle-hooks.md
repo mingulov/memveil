@@ -369,12 +369,14 @@ fixed pattern does not always lose the same kind of buffer.
   releases, copies in each direction and sync requests, with the bytes of maps and
   copies. The session has these numbers in `capture.sample.left_out`, and the report adds
   them to its totals.
-- A copy whose length the probe could not read is in `unknown_length` alone. With one
+- A copy whose length the probe could not read is in `copies_of_unknown_length` alone. With one
   of them the bytes of the copies are a lower bound.
 - A record without a generation is always kept: a failed map, a mapping from before the
   recording, or one that found no room in `mv_gen_table`. When the identity maps are not
   shared (`copy_attribution` is not `shared`) every copy is kept.
-- What is left out is no loss. The loss counters and the check below count it as seen.
+- What is left out is no loss. The loss counters and the check below count it as seen. The
+  check compares left-out maps with left-out copies to the device; copies back it compares
+  only among the kept mappings.
 - Without the option the limit in `mv_sample` is 0. Each record then costs one more
   lookup in an array and one comparison, about 20 instructions, and no write.
 

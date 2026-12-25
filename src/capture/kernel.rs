@@ -801,9 +801,9 @@ fn left_out_of(
         copies_from_device: copy(MV_SAMPLE_COPIES_FROM),
         copies_from_device_bytes: copy(MV_SAMPLE_COPIES_FROM_BYTES),
         syncs: copy(MV_SAMPLE_SYNCS),
-        private_pool_bytes: copy(MV_SAMPLE_PRIVATE_BYTES),
-        past_allocation: copy(MV_SAMPLE_PAST),
-        unknown_length: copy(MV_SAMPLE_UNKNOWN),
+        copies_private_pool_bytes: copy(MV_SAMPLE_PRIVATE_BYTES),
+        copies_past_allocation: copy(MV_SAMPLE_PAST),
+        copies_of_unknown_length: copy(MV_SAMPLE_UNKNOWN),
     }
     .checked()
 }
@@ -3250,9 +3250,9 @@ mod tests {
             copies_from_device: 206,
             copies_from_device_bytes: 207,
             syncs: 208,
-            private_pool_bytes: 209,
-            past_allocation: 3,
-            unknown_length: 211,
+            copies_private_pool_bytes: 209,
+            copies_past_allocation: 3,
+            copies_of_unknown_length: 211,
         };
         assert_eq!(left, want);
         copies[MV_SAMPLE_COPIES_TO as usize] = 0;

@@ -557,7 +557,7 @@ def sampled(out):
     if left is None:
         raise Missing("sampled", "what was left out", "not there")
     left = {name: int(n) for name, n in left.items()}
-    expect("copies of unknown length", 0, left["unknown_length"])
+    expect("copies of unknown length", 0, left["copies_of_unknown_length"])
     expect("lost records", "0", session["quality"]["detail"]["loss_count"])
     expect("silent hooks", 0, text.count("hooks silent"))
 

@@ -206,7 +206,7 @@
         },
         "sample": {
           "type": "object",
-          "description": "Only with --one-of: 1 of so many mappings is in the recording, with its copies, sync requests and release. A mapping is chosen by its number.",
+          "description": "Only with --one-of: 1 of so many mappings is in the recording, with its copies, sync requests and release. A mapping is chosen by its number. A record without such a number is always there.",
           "required": [
             "one_of",
             "left_out"
@@ -232,9 +232,9 @@
                 "copies_from_device",
                 "copies_from_device_bytes",
                 "syncs",
-                "private_pool_bytes",
-                "past_allocation",
-                "unknown_length"
+                "copies_private_pool_bytes",
+                "copies_past_allocation",
+                "copies_of_unknown_length"
               ],
               "additionalProperties": false,
               "properties": {
@@ -267,15 +267,15 @@
                   "$ref": "#/$defs/u64",
                   "description": "Sync requests."
                 },
-                "private_pool_bytes": {
+                "copies_private_pool_bytes": {
                   "$ref": "#/$defs/u64",
                   "description": "The part of the copied bytes that went through a private pool."
                 },
-                "past_allocation": {
+                "copies_past_allocation": {
                   "$ref": "#/$defs/u64",
                   "description": "The copies among them whose offset ran past the allocation."
                 },
-                "unknown_length": {
+                "copies_of_unknown_length": {
                   "$ref": "#/$defs/u64",
                   "description": "Copies whose length the probe could not read. No other number has them."
                 }

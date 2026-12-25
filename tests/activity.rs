@@ -184,7 +184,7 @@ fn lost_records_make_the_counts_a_lower_bound() {
     assert!(json.contains(r#""at_least":["attempts"]"#), "{json}");
     let whole = run("examples/lifecycle-copy", &["--format", "json"]);
     let json = String::from_utf8(whole.stdout).unwrap();
-    let want = r#""end_reason":"duration","at_least":[]"#;
+    let want = r#""end_reason":"duration","one_of":null,"at_least":[]"#;
     assert!(json.contains(want), "{json}");
 }
 
@@ -196,7 +196,10 @@ fn a_sample_is_named_and_its_counts_are_a_lower_bound() {
     assert!(text.contains(line), "{text}");
     assert!(!text.contains("at least so many"), "{text}");
     let json = String::from_utf8(run(SAMPLED, &["--format", "json"]).stdout).unwrap();
-    assert!(json.contains(r#""at_least":["copies","maps"]"#), "{json}");
+    assert!(
+        json.contains(r#""one_of":"3","at_least":["copies","maps"]"#),
+        "{json}"
+    );
     let whole = "tests/fixtures/lifecycle/mapping-levels";
     let text = String::from_utf8(run(whole, &[]).stdout).unwrap();
     assert!(!text.contains("mappings and copies"), "{text}");

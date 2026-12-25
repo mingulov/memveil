@@ -394,9 +394,14 @@ counts the lines of `events.ndjson` itself must add these numbers:
 | `left_out` | What was counted and not stored. `null` in a checkpoint, or when the counters could not be read: then the lines are a lower bound |
 | `maps`, `map_bytes`, `unmaps` | Successful mappings, their bytes, and releases. A failed mapping is always in the file |
 | `copies_to_device`, `copies_from_device`, each also with `_bytes` | Copies into and out of the bounce buffer |
-| `private_pool_bytes`, `past_allocation` | The bytes in private pools and the copies past their allocation; the copies above have them too |
+| `copies_private_pool_bytes`, `copies_past_allocation` | The bytes in private pools and the copies past their allocation; the copies above have them too |
 | `syncs` | Sync requests |
-| `unknown_length` | Copies whose length could not be read, in none of the others |
+| `copies_of_unknown_length` | Copies whose length could not be read, in none of the others |
+
+Do not multiply the lines by N instead. Records without the number of a mapping are always in
+the file: of a failed mapping, of one from before the recording, and of one that found no room
+in the probes' table. When the evidence `copy-actual.attribution` is not `shared`, every copy
+is there.
 
 The totals of `memveil report --format json` have these numbers already; its rows about
 lifetimes are of the kept mappings only. Without `--one-of` the key is not there.
@@ -505,6 +510,7 @@ the head of a report:
 | `integrity` | `verified`, or `checkpoint_prefix` for a recovered part |
 | `detail`, `detail_loss`, `terminal`, `end_reason` | Quality of the events, events known to be lost, quality of the end, why it ended |
 | `map_level` | What the counts of maps count: `bounce`, `dma-api`, or `null` without a source of mappings |
+| `one_of` | With `record --one-of N`: N, and `maps` are of 1 of N mappings, `copies` too when they are in `at_least`. Else `null` |
 | `at_least` | Which of `attempts`, `copies` and `maps` are a lower bound |
 | `peak_attempt_bin`, `peak_copy_bin`, `active_attempt_bins` | The first interval with the most, from 1, and how many intervals have attempts |
 | `unlocated_detail_gaps` | Gaps without a place in time |

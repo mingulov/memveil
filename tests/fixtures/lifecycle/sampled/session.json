@@ -54,9 +54,9 @@
     "copies_from_device": "0",
     "copies_from_device_bytes": "0",
     "syncs": "5",
-    "private_pool_bytes": "0",
-    "past_allocation": "0",
-    "unknown_length": "0"
+    "copies_private_pool_bytes": "0",
+    "copies_past_allocation": "0",
+    "copies_of_unknown_length": "0"
    }
   },
   "end_reason": "duration",
@@ -78,7 +78,7 @@
     "exposure_fact": "6"
    }
   },
-  "commitment": "01a2ec601d45b5747882df2b94e130f3160d7cf3d3808ed90d3cd550031ca31c"
+  "commitment": "4aafdd922e471bc2a7481b13abc6f05a0add30c6a0e500bbb3f4d4663024eda5"
  },
  "device_catalog": {
   "devices": [
