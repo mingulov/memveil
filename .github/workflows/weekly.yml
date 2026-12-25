@@ -103,8 +103,27 @@ jobs:
             --pattern '*.deb' --pattern '*.rpm'
           tests/package/install_matrix.sh dist previous
 
+  # Does somebody else get the program that `ci` built on this commit?
+  reproduce:
+    needs: ci
+    runs-on: ubuntu-26.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: program
+      - name: Build it again in a clean container
+        run: |
+          tar -xf program.tar memveil
+          tools/reproduce ./memveil
+
   report:
-    needs: [ci, kernels, next-compiler, install]
+    needs: [ci, kernels, next-compiler, install, reproduce]
     # A run by hand on a branch tries all of it and opens nothing. A job that
     # ran out of time counts as cancelled.
     if: >-
