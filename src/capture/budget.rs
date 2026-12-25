@@ -10,7 +10,7 @@ use crate::bpf::Channel;
 use crate::bpf::maps::{MAPPING_ROOM, expected_maps, map_bytes, shared_identity_maps};
 use crate::model::exposure::{
     CAP_ATTEMPT_TRACE, CAP_BOUNCE_CALLERS, CAP_CENSUS, CAP_COPY_ACTUAL, CAP_DMA_PATHS,
-    CAP_MAPPING_LIFECYCLE, CAP_OBJECT_LIFETIMES,
+    CAP_MAPPING_LIFECYCLE, CAP_OBJECT_LIFETIMES, CAP_WRITEBACK_DELAY,
 };
 
 /// 1 GiB aggregate ceiling in bytes.
@@ -47,6 +47,7 @@ pub fn memory_needed(caps: &[String], mappings: u32) -> u64 {
         (CAP_BOUNCE_CALLERS, BudgetLoader::Callers),
         (CAP_OBJECT_LIFETIMES, BudgetLoader::Lifetimes),
         (CAP_DMA_PATHS, BudgetLoader::Dma),
+        (CAP_WRITEBACK_DELAY, BudgetLoader::Writeback),
         (CAP_CENSUS, BudgetLoader::DirectMap),
     ];
     let others = others.into_iter().filter(|(id, _)| wants(id));
@@ -68,6 +69,8 @@ pub enum BudgetLoader {
     Lifetimes,
     /// Dma-paths maps.
     Dma,
+    /// The classes of the time before written data goes to a disk.
+    Writeback,
     /// Direct-map transient sweep maps.
     DirectMap,
 }
@@ -80,6 +83,7 @@ impl BudgetLoader {
             BudgetLoader::Callers => "callers",
             BudgetLoader::Lifetimes => "lifetimes",
             BudgetLoader::Dma => "dma",
+            BudgetLoader::Writeback => "writeback",
             BudgetLoader::DirectMap => "direct-map",
         }
     }
@@ -91,6 +95,7 @@ impl BudgetLoader {
             BudgetLoader::Callers => 2195536,
             BudgetLoader::Lifetimes => 11321668,
             BudgetLoader::Dma => 10256752,
+            BudgetLoader::Writeback => 507740,
             BudgetLoader::DirectMap => 82176,
         }
     }
@@ -102,6 +107,7 @@ impl BudgetLoader {
             BudgetLoader::Callers => 2264,
             BudgetLoader::Lifetimes => 4664,
             BudgetLoader::Dma => 8,
+            BudgetLoader::Writeback => 0,
             BudgetLoader::DirectMap => 0,
         }
     }
@@ -113,6 +119,7 @@ impl BudgetLoader {
             "callers" => Some(BudgetLoader::Callers),
             "lifetimes" => Some(BudgetLoader::Lifetimes),
             "dma" => Some(BudgetLoader::Dma),
+            "writeback" => Some(BudgetLoader::Writeback),
             "direct-map" => Some(BudgetLoader::DirectMap),
             _ => None,
         }
@@ -120,11 +127,12 @@ impl BudgetLoader {
 }
 
 /// Canonical loader order.
-pub const LOADER_ORDER: [BudgetLoader; 5] = [
+pub const LOADER_ORDER: [BudgetLoader; 6] = [
     BudgetLoader::Ordinary,
     BudgetLoader::Callers,
     BudgetLoader::Lifetimes,
     BudgetLoader::Dma,
+    BudgetLoader::Writeback,
     BudgetLoader::DirectMap,
 ];
 
@@ -249,6 +257,12 @@ mod tests {
         assert_eq!(callers.declared_nonpercpu(), 28 + 12 + rows + 36 + 4);
         assert_eq!(callers.declared_percpu(), 16 * 8 + row);
         assert_eq!(BudgetLoader::Dma.declared_percpu(), 8);
+        // Offsets, gate, rows, the two rows of no device and the unread writes.
+        let row = memveil_ebpf_common::MV_WB_ROW_BYTES as u64;
+        let rows = u64::from(memveil_ebpf_common::MV_WB_DISKS) * (32 + row);
+        let writeback = BudgetLoader::Writeback;
+        let whole = 28 + 12 + rows + 2 * (4 + row) + 12;
+        assert_eq!(writeback.declared_nonpercpu(), whole);
         assert_eq!(BUDGET_CEILING_BYTES, 1073741824);
     }
 
@@ -258,7 +272,7 @@ mod tests {
         assert!(verdict.fit);
         assert_eq!(
             verdict.total,
-            ORDINARY + 2195536 + 11321668 + 10256752 + 82176 + (8 + 4664 + 2264) * 4096
+            ORDINARY + 2195536 + 11321668 + 10256752 + 507740 + 82176 + (8 + 4664 + 2264) * 4096
         );
         assert_eq!(verdict.loaders, LOADER_ORDER);
     }

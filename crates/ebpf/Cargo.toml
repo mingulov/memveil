@@ -55,6 +55,10 @@ path = "src/bin/loss_check.rs"
 name = "memveil-ebpf-callers"
 path = "src/bin/callers.rs"
 
+[[bin]]
+name = "memveil-ebpf-writeback"
+path = "src/bin/writeback.rs"
+
 [profile.release]
 panic = "abort"
 lto = true

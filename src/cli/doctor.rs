@@ -100,7 +100,7 @@ pub(crate) const VERB: Verb = Verb {
     more: &[
         "memveil help record lists the sources. --load-check tries the programs of \
          attempt-trace, mapping-lifecycle and copy-actual. It does not try those of \
-         bounce-callers, object-lifetimes and dma-paths.",
+         bounce-callers, object-lifetimes, dma-paths and writeback-delay.",
         HOOKS_MORE,
     ],
     exits: &[

@@ -63,7 +63,8 @@ An exposure source can have the platform label `unknown`: the recording user cou
 not read the guest device, or the kernel shows only the `sev` flag.
 
 The JSON report has `observations` when exposure sources ran: their windows, named
-samples and counts of the whole capture. A counter that was not observed is absent
+samples and counts of the whole capture. The sample of `writeback-delay` has a `note`
+that says which writes it is about. A counter that was not observed is absent
 and unknown loss is null. The records stay in the recording. `end_reason` says why
 the recording ended, and `loss_ratio_bps` is `null` when the loss is not known.
 

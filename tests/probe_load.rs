@@ -21,13 +21,13 @@ use aya_obj::{Object, ProgramSection};
 use memveil::bpf::attach::{AttachKind, AttachSpec};
 use memveil::bpf::module::{self, ModulePrograms};
 use memveil::platform::btf::BtfFunctions;
-use memveil::platform::hooks::{ATTEMPT, COPY, DMA, LIFECYCLE, LIFETIMES};
+use memveil::platform::hooks::{ATTEMPT, COPY, DMA, LIFECYCLE, LIFETIMES, WRITEBACK};
 use memveil::platform::live_types::frozen_sig_matches;
 use memveil::platform::runtime::object;
 use std::os::fd::AsRawFd;
 
 /// Every embedded object kind.
-const KINDS: [&str; 8] = [
+const KINDS: [&str; 9] = [
     "attempt",
     "lifecycle",
     "copy",
@@ -36,6 +36,7 @@ const KINDS: [&str; 8] = [
     "dma",
     "loss-check",
     "callers",
+    "writeback",
 ];
 
 /// The built-in object of one kind.
@@ -49,6 +50,7 @@ fn built_in(kind: &str) -> &'static [u8] {
         "dma" => object::DMA,
         "loss-check" => object::LOSS_CHECK,
         "callers" => object::CALLERS,
+        "writeback" => object::WRITEBACK,
         _ => panic!("unknown kind {kind}"),
     }
 }
@@ -134,6 +136,7 @@ fn the_table_names_every_program_of_its_objects() {
         ("copy", &COPY),
         ("lifetimes", &LIFETIMES),
         ("dma", &DMA),
+        ("writeback", &WRITEBACK),
     ] {
         let bytes = built_in(kind);
         let sections = section_names(bytes).expect("sections");

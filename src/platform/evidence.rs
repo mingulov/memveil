@@ -2734,7 +2734,7 @@ mod tests {
     }
 
     #[test]
-    fn denied_guest_node_admits_only_hookless_sources_unverified() {
+    fn denied_guest_node_admits_only_sources_of_any_guest_unverified() {
         use super::{platform_cell_for_capability, unknown_cell_remedy};
         use crate::model::exposure::{PLANNED_CAPABILITIES, UNKNOWN_CELL};
         let r = open_evidence_reader(&fx("denied-guest-node")).expect("fixture opens");
@@ -2743,10 +2743,13 @@ mod tests {
         assert_eq!(env.guest.tech.word(), "unknown");
         assert_eq!(platform_cell_for_environment(&env.guest, &env.hyperv), None);
         for cap in PLANNED_CAPABILITIES {
-            let hookless = matches!(cap, "mapping-inventory" | "exposure-context");
+            let any_guest = matches!(
+                cap,
+                "mapping-inventory" | "exposure-context" | "writeback-delay"
+            );
             assert_eq!(
                 platform_cell_for_capability(cap, &env.guest, &env.hyperv),
-                hookless.then_some(UNKNOWN_CELL),
+                any_guest.then_some(UNKNOWN_CELL),
                 "{cap}"
             );
         }
@@ -2879,8 +2882,10 @@ mod tests {
         for hyperv in [&env.hyperv, &on_hyperv] {
             assert_eq!(platform_cell_for_environment(&env.guest, hyperv), None);
             for cap in PLANNED_CAPABILITIES {
-                let reads_no_type =
-                    matches!(cap, "census" | "mapping-inventory" | "exposure-context");
+                let reads_no_type = matches!(
+                    cap,
+                    "census" | "mapping-inventory" | "exposure-context" | "writeback-delay"
+                );
                 assert_eq!(
                     platform_cell_for_capability(cap, &env.guest, hyperv),
                     reads_no_type.then_some("unknown"),

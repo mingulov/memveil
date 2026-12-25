@@ -287,6 +287,20 @@ fn protection(reader: &EvidenceReader, tables: &dyn TableSource, name: &str) -> 
     }
 }
 
+/// What the blocks of the disk with this number (`MAJ:MIN`) pass. A loop device
+/// hands them to its file as they are.
+pub(crate) fn below_disk(
+    reader: &EvidenceReader,
+    tables: &dyn TableSource,
+    number: &str,
+) -> Protection {
+    match device_name(reader, number) {
+        Ok(name) if is_loop(name.as_bytes()) => Protection::Plain,
+        Ok(name) => protection(reader, tables, &name),
+        Err(why) => why,
+    }
+}
+
 /// Compressed memory, unless a device stands behind it.
 fn zram_protection(reader: &EvidenceReader, tables: &dyn TableSource, name: &str) -> Protection {
     let entry = SwapEntry {

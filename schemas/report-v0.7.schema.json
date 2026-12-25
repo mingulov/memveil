@@ -512,6 +512,11 @@
                 "type": "string",
                 "maxLength": 256
               },
+              "note": {
+                "type": "string",
+                "maxLength": 256,
+                "description": "In a sample of writeback-delay: which writes the counts are about."
+              },
               "start_ns": {
                 "$ref": "#/$defs/u64"
               },
@@ -715,6 +720,57 @@
                     "$ref": "#/$defs/u64"
                   },
                   "usable_facts": {
+                    "$ref": "#/$defs/u64"
+                  },
+                  "encrypted_writes": {
+                    "$ref": "#/$defs/u64"
+                  },
+                  "encrypted_pages": {
+                    "$ref": "#/$defs/u64"
+                  },
+                  "encrypted_half_at_most_ms": {
+                    "$ref": "#/$defs/u64"
+                  },
+                  "encrypted_nine_tenths_at_most_ms": {
+                    "$ref": "#/$defs/u64"
+                  },
+                  "encrypted_longest_at_most_ms": {
+                    "$ref": "#/$defs/u64"
+                  },
+                  "not_encrypted_writes": {
+                    "$ref": "#/$defs/u64"
+                  },
+                  "not_encrypted_pages": {
+                    "$ref": "#/$defs/u64"
+                  },
+                  "not_encrypted_half_at_most_ms": {
+                    "$ref": "#/$defs/u64"
+                  },
+                  "not_encrypted_nine_tenths_at_most_ms": {
+                    "$ref": "#/$defs/u64"
+                  },
+                  "not_encrypted_longest_at_most_ms": {
+                    "$ref": "#/$defs/u64"
+                  },
+                  "not_known_writes": {
+                    "$ref": "#/$defs/u64"
+                  },
+                  "not_known_pages": {
+                    "$ref": "#/$defs/u64"
+                  },
+                  "not_known_half_at_most_ms": {
+                    "$ref": "#/$defs/u64"
+                  },
+                  "not_known_nine_tenths_at_most_ms": {
+                    "$ref": "#/$defs/u64"
+                  },
+                  "not_known_longest_at_most_ms": {
+                    "$ref": "#/$defs/u64"
+                  },
+                  "writes_past_table": {
+                    "$ref": "#/$defs/u64"
+                  },
+                  "writes_not_counted": {
                     "$ref": "#/$defs/u64"
                   }
                 }

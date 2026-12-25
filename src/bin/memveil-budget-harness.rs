@@ -121,6 +121,7 @@ fn main() {
                 cfg.has_dma = true;
                 cfg.dma_cell = "harness".to_string();
             }
+            BudgetLoader::Writeback => cfg.writeback_cell = "harness".to_string(),
             BudgetLoader::DirectMap => cfg.census_cell = "harness".to_string(),
         }
     }

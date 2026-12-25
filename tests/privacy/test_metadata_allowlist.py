@@ -352,7 +352,12 @@ def main():
         "bin/dma.rs": (0, 5, 0),
         # One byte of its own map, to make the kernel skip a kprobe.
         "bin/loss_check.rs": (1, 0, 0),
+        # It counts by the name of the backing device and sends no record.
+        "bin/writeback.rs": (0, 0, 0),
     }
+    # One text each: the name of a device in the record of the tracepoint. The
+    # second goes to user space in a map, which finds the kind of the disk by it.
+    texts_of = ("bin/callers.rs", "bin/writeback.rs")
     got_files = sorted(
         os.path.relpath(p, os.path.join(RUST, "crates", "ebpf", "src"))
         for p in progs)
@@ -372,7 +377,7 @@ def main():
             check("bpf-no-stack", "bpf_get_stack" not in code
                   and "bpf_snprintf" not in code, base)
         for token in FORBIDDEN_BPF:
-            if (base, token) == ("bin/callers.rs", "bpf_probe_read_kernel_str"):
+            if base in texts_of and token == "bpf_probe_read_kernel_str":
                 continue
             check("bpf-no-%s" % token.replace("bpf_", ""),
                   token not in text, base)
@@ -382,9 +387,8 @@ def main():
         check("bpf-read-sites",
               (buf, krnl, volat) == read_sites[base],
               "%s has %d+%d+%d sites" % (base, buf, krnl, volat))
-        # One text: the name of the device in the record of the tracepoint.
         texts = len(re.findall(r"bpf_probe_read_kernel_str\s*\(", code))
-        check("bpf-text-sites", texts == (base == "bin/callers.rs"),
+        check("bpf-text-sites", texts == (base in texts_of),
               "%s has %d" % (base, texts))
 
     flags = set()

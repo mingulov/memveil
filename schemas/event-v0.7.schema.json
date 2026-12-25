@@ -632,7 +632,8 @@
                   "object-lifetimes",
                   "dma-paths",
                   "mapping-inventory",
-                  "exposure-context"
+                  "exposure-context",
+                  "writeback-delay"
                 ]
               },
               "epoch": {

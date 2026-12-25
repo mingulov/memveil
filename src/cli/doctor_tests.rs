@@ -524,7 +524,7 @@ fn sources_with_one_reason_stand_together() {
     let text = answers(&guest.report());
     let want = "What cannot be recorded here:\n\
                 \x20 attempt-trace, mapping-lifecycle, copy-actual, bounce-callers,\n\
-                \x20 object-lifetimes, dma-paths\n\
+                \x20 object-lifetimes, dma-paths, writeback-delay\n\
                 \x20                     this user cannot read /sys/kernel/tracing\n\
                 \x20                     run as root\n";
     assert!(text.contains(want), "{text}");

@@ -9,13 +9,13 @@ use super::gaps::{Gaps, StreamGaps, counted};
 use crate::capture::{
     block_facts,
     exposure_context_scan::{DENIED_FACTS, SETTINGS},
-    network,
+    network, writeback,
 };
 use crate::model::exposure::{
     AGGREGATE, BaselineSample, CAP_ATTEMPT_TRACE, CAP_BOUNCE_CALLERS, CAP_CENSUS, CAP_COPY_ACTUAL,
     CAP_DMA_PATHS, CAP_EXPOSURE_CONTEXT, CAP_MAPPING_INVENTORY, CAP_MAPPING_LIFECYCLE,
-    CAP_OBJECT_LIFETIMES, CoverageSource, DETAIL, SOURCE_CENSUS_DIRECT_MAP, SOURCE_CENSUS_SHARING,
-    source_capability,
+    CAP_OBJECT_LIFETIMES, CAP_WRITEBACK_DELAY, CoverageSource, DETAIL, SOURCE_CENSUS_DIRECT_MAP,
+    SOURCE_CENSUS_SHARING, source_capability,
 };
 use crate::model::report::{LIFECYCLE_LOWER_BOUND_LABEL, terminal_loss_leg};
 use crate::model::session::{NOT_COUNTED, OBJECTS_LEFT_OUT, SECOND_COPY, Session, not_counted};
@@ -201,6 +201,9 @@ fn exposure(session: &Session, name: &str, gaps: &Gaps, out: &mut Vec<Shortfall>
     if name == CAP_BOUNCE_CALLERS {
         return callers(session, out);
     }
+    if name == CAP_WRITEBACK_DELAY {
+        return writes(session, out);
+    }
     let of = |row: &&CoverageSource| source_capability(&row.source_id) == Some(name);
     let rows: Vec<&CoverageSource> = session.exposure.sources.iter().filter(of).collect();
     if rows.is_empty() {
@@ -384,6 +387,24 @@ fn callers(session: &Session, out: &mut Vec<Shortfall>) {
     }
     if table.rows.iter().any(|row| row.device_id.is_none()) {
         out.push(short(CAP_BOUNCE_CALLERS, "its table was full"));
+    }
+}
+
+/// What the counts of the writeback lack. That a wait has no number is no gap
+/// of this recording: the kernel does not say how long its tick is.
+fn writes(session: &Session, out: &mut Vec<Shortfall>) {
+    let mut add = |why: String| out.push(short(CAP_WRITEBACK_DELAY, why));
+    let Some(sample) = writeback::sample_of(&session.exposure) else {
+        return add("nothing of it is in the recording".to_string());
+    };
+    match count(sample, writeback::NOT_COUNTED) {
+        None => add("this kernel does not say how many writes it hid".to_string()),
+        Some(0) => {}
+        Some(1) => add("1 write was not counted".to_string()),
+        Some(n) => add(format!("{n} writes were not counted")),
+    }
+    if count(sample, writeback::PAST_TABLE).unwrap_or(0) > 0 {
+        add("its table of disks was full".to_string());
     }
 }
 

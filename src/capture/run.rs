@@ -17,19 +17,23 @@ use super::collector::{
     Collector, CollectorConfig, EXIT_INVALID, EXIT_REFUSAL, KernelSource, RunResult,
 };
 use super::dma::{DmaKernel, NativeDma};
-use super::judge::{Admitted, Evidence, judge_request, tracepoint_file, with_base};
+use super::judge::{
+    Admitted, Evidence, judge_request, tracepoint_file, with_base, writeback_offsets,
+};
 use super::kernel::AyaKernel;
 use super::lifetimes::{LifetimesKernel, NativeLifetimes};
 use super::live::WriterSource;
 use super::loss_check::{LossCheck, check_live};
 use super::pools::mapping_room;
+use super::writeback::NativeWriteback;
 use crate::bpf::maps::ring_bytes;
 use crate::bpf::{Channel, KernelNo};
 use crate::cli::report::CliError;
 use crate::model::exposure::{
     CAP_ATTEMPT_TRACE, CAP_BOUNCE_CALLERS, CAP_CENSUS, CAP_COPY_ACTUAL, CAP_DMA_PATHS,
     CAP_EXPOSURE_CONTEXT, CAP_GROUP_IO, CAP_MAPPING_INVENTORY, CAP_MAPPING_LIFECYCLE,
-    CAP_OBJECT_LIFETIMES, ORDINARY_CAPABILITIES, is_ordinary_capability, split_capability_items,
+    CAP_OBJECT_LIFETIMES, CAP_WRITEBACK_DELAY, ORDINARY_CAPABILITIES, is_ordinary_capability,
+    split_capability_items,
 };
 use crate::model::session::{
     EvidenceItem, GUEST_SOURCE_UNREAD, HYPERVISOR_ISOLATION, NOT_COUNTED, clip_gap,
@@ -407,6 +411,8 @@ fn run_evidence(
             CAP_MAPPING_LIFECYCLE => (object::LIFECYCLE, Some(Channel::Lifecycle)),
             CAP_COPY_ACTUAL => (object::COPY, Some(Channel::Copy)),
             CAP_OBJECT_LIFETIMES => (object::LIFETIMES, None),
+            CAP_BOUNCE_CALLERS => (object::CALLERS, None),
+            CAP_WRITEBACK_DELAY => (object::WRITEBACK, None),
             _ => (object::DMA, None),
         };
         evidence.push(value_item(format!("{name}.object.sha256"), sha256_hex(elf)));
@@ -481,6 +487,7 @@ struct ExposureCells {
     context: String,
     lifetimes: String,
     dma: String,
+    writeback: String,
 }
 
 /// Collector settings for one admitted selection: every channel records
@@ -544,6 +551,8 @@ fn collector_config(
         lifetimes_cell: cells.lifetimes,
         has_dma: has(CAP_DMA_PATHS),
         dma_cell: cells.dma,
+        writeback_cell: cells.writeback,
+        writeback_offsets: writeback_offsets(&admission.request),
         ..Default::default()
     }
 }
@@ -654,6 +663,7 @@ pub fn run_collector_with<W: WriterSource>(
         context: cell(CAP_EXPOSURE_CONTEXT),
         lifetimes: cell(CAP_OBJECT_LIFETIMES),
         dma: cell(CAP_DMA_PATHS),
+        writeback: cell(CAP_WRITEBACK_DELAY),
     };
     let admission = Admission {
         request,
@@ -665,7 +675,10 @@ pub fn run_collector_with<W: WriterSource>(
         cfg.boot_id = boot_id;
     }
     cfg.guest = env.guest.clone();
-    let loss = (cfg.has_attempt || cfg.has_callers).then(check_live);
+    let want_writeback = !cfg.writeback_cell.is_empty();
+    let counts_attempts = cfg.has_attempt || cfg.has_callers;
+    // The same kernel feature counts the runs of every tracepoint program.
+    let loss = (counts_attempts || want_writeback).then(check_live);
     if let Some(check) = &loss {
         cfg.attempt_loss_lower_bound = check.lower_bound();
         cfg.attempt_loss_reason = check.reason();
@@ -675,7 +688,7 @@ pub fn run_collector_with<W: WriterSource>(
         &env.kernel.release,
         &env.guest,
         timens.ok && !timens.message.is_empty(),
-        loss.as_ref(),
+        loss.as_ref().filter(|_| counts_attempts),
     );
     cfg.evidence.extend(hook_names);
     // The sites follow with the hand-over below.
@@ -699,6 +712,9 @@ pub fn run_collector_with<W: WriterSource>(
     collector.set_workload(workload);
     if want_callers {
         collector.set_callers(Box::new(NativeCallers::default()));
+    }
+    if want_writeback {
+        collector.set_writeback(Box::new(NativeWriteback::default()));
     }
     let mut lifetimes = NativeLifetimes::new();
     if want_lifetimes {
@@ -728,6 +744,7 @@ pub fn run_collector_with<W: WriterSource>(
         lifetimes.refused.as_ref(),
         dma.refused.as_ref(),
         collector.callers_refused(),
+        collector.writeback_refused(),
     ];
     name_refusal(&mut out, refused.into_iter().flatten());
     name_full_disk(&mut out);
@@ -1328,7 +1345,12 @@ mod tests {
             message: String::new(),
         };
         let evidence = Evidence::new(&reader, &env, &clock);
-        for (caps, copies) in [("io", true), ("attempt-trace", false), ("census", false)] {
+        for (caps, copies) in [
+            ("io", true),
+            ("attempt-trace", false),
+            ("census", false),
+            ("writeback-delay", false),
+        ] {
             let ask = parse_requested_caps(caps);
             let caps = &ask.caps;
             let request = judge_request(caps, ask.every, &evidence).expect("runs");
@@ -1344,6 +1366,7 @@ mod tests {
                 context: "x".to_string(),
                 lifetimes: "l".to_string(),
                 dma: "d".to_string(),
+                writeback: "w".to_string(),
             };
             let mut opts = run_opts();
             opts.capabilities = caps.join(",");
@@ -1360,12 +1383,25 @@ mod tests {
             let shown = [&cfg.census_cell, &cfg.mapping_cell, &cfg.context_cell];
             assert_eq!(shown, ["c", "m", "x"]);
             assert_eq!((&*cfg.lifetimes_cell, &*cfg.dma_cell), ("l", "d"));
+            assert_eq!(cfg.writeback_cell, "w");
             let items = run_evidence(&admission, "7.0.0", &env.guest, false, None);
             let text = |source: &str| {
                 let item = items.iter().find(|item| item.source == source);
                 item.map(|item| item.interpretation.clone())
             };
             assert_eq!(text("copy-actual.object.sha256").is_some(), copies);
+            for (source, elf) in [
+                (CAP_BOUNCE_CALLERS, object::CALLERS),
+                (CAP_WRITEBACK_DELAY, object::WRITEBACK),
+            ] {
+                let own = caps
+                    .iter()
+                    .any(|cap| cap == source)
+                    .then(|| sha256_hex(elf));
+                assert_eq!(text(&format!("{source}.object.sha256")), own);
+            }
+            let places = cfg.writeback_offsets.map(|at| at > 0);
+            assert_eq!(places, [caps[0] == CAP_WRITEBACK_DELAY; 3]);
             // Only what loads is named.
             assert_eq!(text("attempt-trace.object.sha256").is_some(), attempts);
             let measured = format.map(|raw| sha256_hex(&raw));

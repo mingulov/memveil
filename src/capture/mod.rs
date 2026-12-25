@@ -39,6 +39,7 @@ pub(crate) mod sharer;
 pub mod stop;
 pub mod swap_activity;
 pub(crate) mod workload;
+pub mod writeback;
 pub mod writer;
 
 /// Test-only little-endian u32 reader shared by the wire

@@ -94,6 +94,7 @@ reads `partial`. `memveil help record` has the names in one table, and
 | Device memory (`mapping-inventory`) | Any kernel, no root for a part | Entries of `/proc/iomem` with a known label, and PCI and DAX counts. A label is a hint, other labels are not counted |
 | Ways out of the guest (`exposure-context`) | Any kernel, no root for a part | Swap, dump, hibernation and module settings and network bytes, once a second; disks at the start and the end. A read that is denied stays unknown. Which connection the bytes belong to has no source |
 | DMA paths (`dma-paths`, experimental) | Root, type data | Tested on ordinary guests only. DMA functions that this program does not know are named, and the source is then `partial`. [More](recording.md#dma-calls-and-virtio-queues) |
+| How long written files wait for a disk (`writeback-delay`, experimental) | Root, tracefs with the tracepoint `writeback_single_inode` | Not what a program writes out itself (`fsync`, `O_DIRECT`), so databases are missing. [More](recording.md#how-long-files-wait-for-a-disk) |
 | Activity over time (`activity`, experimental) | A recording | Shows copies between pool samples without saying which device or pool |
 
 - **Without type data (BTF)**, as in many kernels for Kata, Confidential Containers, Contrast
@@ -205,7 +206,8 @@ version, and it is no attestation: a hostile kernel can fake each of them.
 - Isolation by Hyper-V, also behind a paravisor as on Azure, is what the hypervisor states. Such
   a guest is `hyper-v` or `unknown`, never SNP or TDX on this word alone.
 
-`exposure-context`, `mapping-inventory` and `census` also record with the type `unknown`.
+`exposure-context`, `mapping-inventory`, `census` and `writeback-delay` also record with the type
+`unknown`.
 [All signs](https://github.com/mingulov/memveil/blob/main/docs/dev/guest-identification.md), and
 what `doctor` says below `Details`, are on a page for developers.
 

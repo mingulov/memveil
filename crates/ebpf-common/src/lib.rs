@@ -1835,6 +1835,77 @@ pub const MV_BC_CALLERS: u32 = 1024;
 pub const MV_BC_DEVICE_BYTES: usize = 64;
 /// One of them: attempts, bytes, the device, the number of frames, their text.
 pub const MV_BC_ROW_BYTES: usize = 24 + MV_BC_DEVICE_BYTES + MV_BC_FRAMES * MV_LT_FRAME_BYTES;
+
+/// Bytes of the name of a backing device in `writeback_single_inode`.
+pub const MV_WB_NAME_BYTES: usize = 32;
+/// Backing devices that have a row of their own.
+pub const MV_WB_DISKS: u32 = 256;
+/// Classes of the time that written data waited, in ticks of the kernel.
+pub const MV_WB_CLASSES: usize = 240;
+/// One row: pages, the longest wait, the writes of each class.
+pub const MV_WB_ROW_BYTES: usize = 8 * (2 + MV_WB_CLASSES);
+/// Offsets of the name, of the first write and of the pages.
+pub const MV_WB_OFFSETS: usize = 3;
+
+/// The class of a wait: exact below 16 ticks, then 8 steps for each doubling.
+/// The last one has every longer wait.
+#[inline(always)]
+pub fn mv_wb_class(ticks: u64) -> usize {
+    let ticks = if ticks > u32::MAX as u64 {
+        u32::MAX as u64
+    } else {
+        ticks
+    };
+    if ticks < 8 {
+        return ticks as usize;
+    }
+    let (mut rest, mut log) = (ticks, 0u64);
+    // Written out: the kernel has no instruction for it.
+    if rest >= 1 << 16 {
+        rest >>= 16;
+        log += 16;
+    }
+    if rest >= 1 << 8 {
+        rest >>= 8;
+        log += 8;
+    }
+    if rest >= 1 << 4 {
+        rest >>= 4;
+        log += 4;
+    }
+    if rest >= 1 << 2 {
+        rest >>= 2;
+        log += 2;
+    }
+    if rest >= 1 << 1 {
+        log += 1;
+    }
+    ((log - 2) * 8 + ((ticks >> (log - 3)) & 7)) as usize
+}
+
+/// The longest wait of a class, in ticks.
+pub fn mv_wb_class_end(class: usize) -> u64 {
+    if class < 8 {
+        return class as u64;
+    }
+    if class + 1 >= MV_WB_CLASSES {
+        return u64::MAX;
+    }
+    let (log, step) = (class as u64 / 8 + 2, class as u64 % 8);
+    ((8 + step + 1) << (log - 3)) - 1
+}
+
+/// Ticks from the first write until now; the clock of the kernel can wrap.
+/// `None` for a file without that time, and for one from the future.
+#[inline(always)]
+pub fn mv_wb_waited(now: u64, since: u64) -> Option<u64> {
+    let waited = now.wrapping_sub(since);
+    if since == 0 || waited > i64::MAX as u64 {
+        return None;
+    }
+    Some(waited)
+}
+
 /// Ceiling for a usable birth-timestamp byte offset: the
 /// probe reads the task birth through an 8-byte load, so
 /// the offset must sit below this bound.
@@ -3144,6 +3215,43 @@ mod tests {
         bad[0] ^= 0xff;
         assert_eq!(decode_offsets_table(&bad), Err(DecodeError::TableBad));
         assert_eq!(decode_offsets_table(&buf[..23]), Err(DecodeError::Short));
+    }
+
+    #[test]
+    fn a_wait_is_in_the_class_that_ends_at_most_an_eighth_later() {
+        for ticks in 0..16 {
+            assert_eq!(mv_wb_class_end(mv_wb_class(ticks)), ticks);
+        }
+        let mut last = 0;
+        for shift in 0..29u32 {
+            for step in 8..16u64 {
+                let low = step << shift;
+                let class = mv_wb_class(low);
+                let end = mv_wb_class_end(class);
+                assert!(class == last + 1 || shift == 0, "{low}");
+                assert_eq!(mv_wb_class(low + (1 << shift) - 1), class);
+                if class + 1 < MV_WB_CLASSES {
+                    assert_eq!(end, low + (1 << shift) - 1);
+                    assert!(end - low <= low / 8);
+                }
+                last = class;
+            }
+        }
+        assert_eq!(last, MV_WB_CLASSES - 1);
+        for long in [u32::MAX as u64, 1 << 32, u64::MAX] {
+            assert_eq!(mv_wb_class(long), MV_WB_CLASSES - 1);
+        }
+        assert_eq!(mv_wb_class_end(MV_WB_CLASSES - 1), u64::MAX);
+    }
+
+    #[test]
+    fn a_wait_survives_the_wrap_of_the_clock() {
+        assert_eq!(mv_wb_waited(5000, 2000), Some(3000));
+        assert_eq!(mv_wb_waited(2000, 2000), Some(0));
+        assert_eq!(mv_wb_waited(5, u64::MAX - 4), Some(10));
+        // No first write, and one after now.
+        assert_eq!(mv_wb_waited(5000, 0), None);
+        assert_eq!(mv_wb_waited(5000, 5001), None);
     }
 
     #[test]

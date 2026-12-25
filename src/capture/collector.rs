@@ -68,6 +68,7 @@ use super::pools::{
     sample_default_pool,
 };
 use super::stop::{STOP_BUDGET_MS, StopController, StopEvidence};
+use super::writeback::{WritebackSource, WritebackWatch};
 use super::writer::CommittedStream;
 use crate::analysis::gaps::says_no_loss;
 use crate::bpf::KernelNo;
@@ -75,9 +76,10 @@ use crate::model::common::utc_text;
 use crate::model::encode::{EncodeError, canonical_commitment, encode_event_line, encode_session};
 use crate::model::event::{BounceAttempt, CounterSnapshot, Event, Gap, PoolSample};
 use crate::model::exposure::{
-    AGGREGATE, CAP_ATTEMPT_TRACE, CAP_BOUNCE_CALLERS, CAP_CENSUS, CAP_COPY_ACTUAL, CAP_DMA_PATHS,
-    CAP_EXPOSURE_CONTEXT, CAP_MAPPING_INVENTORY, CAP_MAPPING_LIFECYCLE, CAP_OBJECT_LIFETIMES,
-    ChannelQuality, CoverageSource, DETAIL, ExposureFact, TERMINAL,
+    AGGREGATE, BaselineSample, CAP_ATTEMPT_TRACE, CAP_BOUNCE_CALLERS, CAP_CENSUS, CAP_COPY_ACTUAL,
+    CAP_DMA_PATHS, CAP_EXPOSURE_CONTEXT, CAP_MAPPING_INVENTORY, CAP_MAPPING_LIFECYCLE,
+    CAP_OBJECT_LIFETIMES, CAP_WRITEBACK_DELAY, ChannelQuality, CoverageSource, DETAIL,
+    ExposureFact, TERMINAL,
 };
 use crate::model::fingerprint::GuestFacts;
 use crate::model::guest::GuestType;
@@ -541,6 +543,10 @@ pub struct CollectorConfig {
     /// cell: prepare, attach, poll, and assembly run if
     /// and only if it is set.
     pub dma_cell: String,
+    /// Platform cell of the writeback delays; empty disables the source.
+    pub writeback_cell: String,
+    /// Where the fields of its tracepoint are.
+    pub writeback_offsets: [u64; memveil_ebpf_common::MV_WB_OFFSETS],
 }
 
 impl Default for CollectorConfig {
@@ -592,6 +598,8 @@ impl Default for CollectorConfig {
             lifetimes_cell: String::new(),
             has_dma: false,
             dma_cell: String::new(),
+            writeback_cell: String::new(),
+            writeback_offsets: Default::default(),
         }
     }
 }
@@ -1047,6 +1055,7 @@ pub struct Collector {
     checkpoint_next_ns: u64,
     table: DeviceTable,
     callers: CallerWatch,
+    writeback: WritebackWatch,
     session_id: String,
     t_close: u64,
     end_ns: u64,
@@ -1249,6 +1258,9 @@ pub fn select_loaders(cfg: &CollectorConfig) -> Vec<BudgetLoader> {
     if cfg.has_dma && !cfg.dma_cell.is_empty() {
         selected.push(BudgetLoader::Dma);
     }
+    if !cfg.writeback_cell.is_empty() {
+        selected.push(BudgetLoader::Writeback);
+    }
     if !cfg.census_cell.is_empty() {
         selected.push(BudgetLoader::DirectMap);
     }
@@ -1319,6 +1331,17 @@ impl Collector {
     pub(crate) fn set_callers(&mut self, probe: Box<dyn CallerSource>) {
         self.callers.set(probe);
         self.callers.counts_misses = !self.cfg.attempt_loss_lower_bound;
+    }
+
+    /// Take the probe that counts how long written data waits.
+    pub(crate) fn set_writeback(&mut self, probe: Box<dyn WritebackSource>) {
+        self.writeback.set(probe);
+        self.writeback.counts_misses = !self.cfg.attempt_loss_lower_bound;
+    }
+
+    /// What the kernel refused of that probe.
+    pub(crate) fn writeback_refused(&self) -> Option<&KernelNo> {
+        self.writeback.refused()
     }
 
     /// What the kernel refused of the probe that counts callers.
@@ -1410,6 +1433,7 @@ impl Collector {
             checkpoint_next_ns: 0,
             table: DeviceTable::new(),
             callers: CallerWatch::default(),
+            writeback: WritebackWatch::default(),
             session_id: String::new(),
             t_close: 0,
             end_ns: 0,
@@ -3465,6 +3489,7 @@ impl Collector {
                     BudgetLoader::Callers => self.startup_callers(),
                     BudgetLoader::Lifetimes => self.startup_lifetimes_prepare(lifetimes),
                     BudgetLoader::Dma => self.startup_dma_prepare(dma),
+                    BudgetLoader::Writeback => self.writeback.start(self.cfg.writeback_offsets),
                     // Never dispatched: the lazy DirectMap entry
                     // runs at the first sweep, not at startup.
                     BudgetLoader::DirectMap => Ok(()),
@@ -3506,6 +3531,9 @@ impl Collector {
         if let Some(no) = self.callers.refused() {
             let left = super::judge::left_out_item(CAP_BOUNCE_CALLERS, &no.message);
             writer.gaps(&[left]);
+        }
+        if let Err(why) = self.writeback.set_gate(true) {
+            return why;
         }
         if self.cfg.has_attempt {
             let opened = kernel.set_gate(true);
@@ -4576,6 +4604,8 @@ impl Collector {
         }
         self.close_ns = clock.now();
         self.callers.set_gate(false);
+        // The recording names what went wrong, and has all the rest.
+        let _ = self.writeback.set_gate(false);
         self.stop_close(closed);
         self.attempt_closed = self.cfg.has_attempt && closed;
         if self.cfg.has_attempt {
@@ -6069,12 +6099,17 @@ impl Collector {
             CAP_MAPPING_LIFECYCLE => Some(self.persisted_bounce_maps()),
             CAP_COPY_ACTUAL => Some(self.stored.copies + self.stored.syncs),
             CAP_DMA_PATHS => Some(self.stored.dma + self.stored.dma_facts),
+            CAP_WRITEBACK_DELAY => super::writeback::writes_in(session),
             _ => None,
         };
         // The loss count of the recording does not have that of the DMA calls.
         let lost = |name: &str| {
             !says_no_loss(&session.q_detail)
                 || name == CAP_DMA_PATHS && self.dma_data.transport_loss
+        };
+        let all_counted = |source: &str| {
+            let mut rows = session.exposure.sources.iter();
+            rows.any(|row| row.source_id == source && row.status == "available")
         };
         let empty = |source: &str| {
             let rows = session.exposure.sources.iter();
@@ -6086,6 +6121,9 @@ impl Collector {
                 _ if denied => Nothing::Denied,
                 // Its own line names the devices that there were.
                 Some(0) if self.unmatched() && source == CAP_ATTEMPT_TRACE => return None,
+                // Neither the filter nor the loss of records is about it.
+                Some(0) if source == CAP_WRITEBACK_DELAY && all_counted(source) => Nothing::Seen,
+                Some(0) if source == CAP_WRITEBACK_DELAY => Nothing::Stored,
                 Some(0) if self.cfg.has_device_filter => Nothing::OfTheDevice,
                 Some(0) if !lost(source) => Nothing::Seen,
                 Some(0) => Nothing::Stored,
@@ -6649,6 +6687,19 @@ impl Collector {
         if last < session_end { last + 1 } else { last }
     }
 
+    /// The writeback delays until now, by the disks as they are now.
+    fn writeback_section(&mut self) -> Option<(CoverageSource, BaselineSample)> {
+        if self.cfg.writeback_cell.is_empty() || self.end_ns < self.attach_ns {
+            return None;
+        }
+        let reader = open_evidence_reader(&self.cfg.context_root).ok();
+        let tables = reader.as_ref().map(|reader| tables(reader));
+        let disks = reader.as_ref().zip(tables.as_deref());
+        let window = (self.attach_ns, self.end_ns);
+        self.writeback
+            .section(disks, &self.cfg.writeback_cell, window)
+    }
+
     /// The sources that were asked for or that ran.
     fn recorded_sources(&self) -> Vec<RecordedSource> {
         let cfg = &self.cfg;
@@ -6666,6 +6717,7 @@ impl Collector {
                     CAP_CENSUS => !cfg.census_cell.is_empty(),
                     CAP_MAPPING_INVENTORY => !cfg.mapping_cell.is_empty(),
                     CAP_EXPOSURE_CONTEXT => !cfg.context_cell.is_empty(),
+                    CAP_WRITEBACK_DELAY => !cfg.writeback_cell.is_empty() && self.writeback.runs(),
                     _ => false,
                 },
             })
@@ -6696,6 +6748,7 @@ impl Collector {
                 .bounce_callers
                 .as_ref()
                 .is_some_and(|callers| callers.rows.iter().any(|row| row.device_id.is_some()));
+        let writeback = self.writeback_section();
         out.sources = self.recorded_sources();
         out.env_mode = env_mode_for(&self.cfg.guest);
         out.env_detection = detection_for(&self.cfg.guest);
@@ -7148,6 +7201,10 @@ impl Collector {
             let left = super::judge::left_out_item(CAP_BOUNCE_CALLERS, &no.message);
             out.evidence.push(left);
         }
+        if let Some(no) = self.writeback.refused() {
+            let left = super::judge::left_out_item(CAP_WRITEBACK_DELAY, &no.message);
+            out.evidence.push(left);
+        }
         if self.unmatched() {
             let seen = match self.others_seen() {
                 seen if seen.is_empty() => "none".to_string(),
@@ -7160,7 +7217,7 @@ impl Collector {
         // attach nothing, so they publish no attach
         // provenance. (The window block still carries
         // the true start/end bounds under honest names.)
-        if self.cfg.has_attempt || self.cfg.has_callers {
+        if self.cfg.has_attempt || self.cfg.has_callers || self.writeback.runs() {
             Self::provenance(&mut out, "attach_ns", &format_u64(self.attach_ns));
             Self::provenance(&mut out, "close_ns", &format_u64(self.close_ns));
         }
@@ -7558,6 +7615,11 @@ impl Collector {
         } else if let Some(ctx) = self.unended_ctx(&self.cfg.context_cell) {
             let row = context_scan::build_unavailable_coverage(UNENDED_REASON, &ctx).0;
             Self::push_unended(&mut out, row);
+        }
+        if let Some((coverage, sample)) = writeback {
+            out.has_exposure = true;
+            out.exposure.sources.push(coverage);
+            out.exposure.samples.push(sample);
         }
         // Lifetimes resolve at close and persist facts in
         // the closing group; checkpoints assemble the prefix
@@ -9792,6 +9854,9 @@ pub(crate) mod script {
 #[cfg(test)]
 #[path = "callers_tests.rs"]
 mod callers_tests;
+#[cfg(test)]
+#[path = "writeback_record_tests.rs"]
+mod writeback_record_tests;
 
 #[cfg(test)]
 #[path = "dma_record_tests.rs"]
@@ -13453,8 +13518,12 @@ mod tests {
             let cell = |nth| if at == nth { "c" } else { "" }.to_string();
             (cfg.census_cell, cfg.mapping_cell) = (cell(4), cell(7));
             cfg.context_cell = cell(8);
+            cfg.writeback_cell = cell(9);
             let mut collector = Collector::new(cfg);
             collector.set_callers(Box::new(super::callers_tests::ScriptCallers::default()));
+            collector.set_writeback(Box::new(
+                super::writeback_record_tests::ScriptWriteback::default(),
+            ));
             assert_eq!(names(&mut collector), [row(name, false, true)]);
         }
     }

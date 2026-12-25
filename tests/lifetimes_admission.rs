@@ -779,7 +779,7 @@ fn packaged_binding_root(tag: &str) -> std::path::PathBuf {
 }
 
 /// Every capability set a recording can ask for by default.
-const SELECTIONS: [&str; 10] = [
+const SELECTIONS: [&str; 11] = [
     "attempt-trace",
     "mapping-lifecycle",
     "copy-actual",
@@ -790,6 +790,7 @@ const SELECTIONS: [&str; 10] = [
     "object-lifetimes",
     SHARED_CAPS,
     "dma-paths",
+    "writeback-delay",
 ];
 
 /// What `doctor` says about a request, and that `record` refuses alike.
@@ -830,6 +831,9 @@ fn default_selection_follows_the_running_kernel() {
     const WRAPPER: &str = "refused object-lifetimes-not-available: fexit:set_memory_decrypted: function set_memory_decrypted not found";
     const FORMAT: &str = "refused layout-missing: layout: missing field common_type";
     const NO_DMA: &str = "refused dma-paths-not-available: fexit:dma_map_page_attrs: function dma_map_page_attrs absent from this kernel";
+    const WRITES: &str =
+        "refused guest-unknown: platform cell unknown for writeback-delay: guest tech unknown";
+    const NO_WRITES: &str = "refused : format unreadable: /sys/kernel/tracing/events/writeback/writeback_single_inode/format: absent";
     const NO_BTF: &str = "refused object-lifetimes-not-available: bad BTF header";
     let guest = packaged_binding_root("selection");
     let fixture = |name: &str| {
@@ -841,7 +845,7 @@ fn default_selection_follows_the_running_kernel() {
         (
             guest.to_str().expect("utf-8").to_string(),
             [
-                MATCH, MATCH, MATCH, MATCH, IDLE, IDLE, IDLE, MATCH, MATCH, NO_DMA,
+                MATCH, MATCH, MATCH, MATCH, IDLE, IDLE, IDLE, MATCH, MATCH, NO_DMA, NO_WRITES,
             ],
         ),
         (
@@ -858,6 +862,7 @@ fn default_selection_follows_the_running_kernel() {
                 WRAPPER,
                 CENSUS,
                 "refused guest-unknown: platform cell unknown for dma-paths: guest tech unknown",
+                WRITES,
             ],
         ),
         (
@@ -873,6 +878,7 @@ fn default_selection_follows_the_running_kernel() {
                 NO_BTF,
                 NO_BTF,
                 "refused dma-paths-not-available: bad BTF header",
+                NO_WRITES,
             ],
         ),
     ];

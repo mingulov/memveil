@@ -1101,7 +1101,8 @@ pub fn summary_lines<E: Fn(&str) -> String>(rep: &Report, esc: E) -> Vec<String>
             ));
         }
     }
-    let ordinary = ordinary_observation_lines(rep);
+    let mut ordinary = ordinary_observation_lines(rep);
+    ordinary.extend(super::writeback::lines(rep));
     let scope = match (attempts_known, copies_known) {
         (true, false) => {
             "proves bounce attempts were counted; does not prove bytes were copied or DMA succeeded"

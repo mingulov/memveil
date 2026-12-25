@@ -35,6 +35,12 @@ Not released yet.
   [`bounce-callers`](https://github.com/mingulov/memveil/blob/main/docs/dev/lifecycle-hooks.md#callers) counts them in the kernel. It runs by
   default beside `attempt-trace`. Alone it writes nothing for each bounce, so a recording
   of days stays small.
+- **How long written files wait in memory before they go to a disk**: the new experimental
+  source [`writeback-delay`](recording.md#how-long-files-wait-for-a-disk) of `record`. The
+  report says for disks with dm-crypt and without it how many writes there were, and after how
+  many seconds at most half of them, 9 of 10 and the longest came. It is about files that the
+  kernel wrote out by itself or for `sync`; what a program writes out itself, as databases
+  do with `fsync`, is not counted.
 - **`DISKS` is the state at the end, as the screen says.** `memveil shared -- COMMAND`
   showed the mounts from before the command: a script that mounted a plain disk ended with
   `no mounted disk is visible from here`. The disks are now read again at the end. When
@@ -167,8 +173,8 @@ Not released yet.
   the values of `--format`, also after `=`, and directories where a directory is wanted.
 - **[What is stable from 0.7.0 on](policy.md#what-is-stable-from-070-on)** is written down:
   `shared`, `record`, `report` and `doctor` with their options, the exit codes, the schemas
-  and the names of the sources. `activity` and `dma-paths` are experimental;
-  `object-lifetimes` no longer is.
+  and the names of the sources. `activity`, `dma-paths` and
+  `writeback-delay` are experimental; `object-lifetimes` no longer is.
 - A wrong time for `--duration` or `--after` of `shared` is answered like that of `record`:
   `--after: 1x is no duration; write 10, 10s, 2m or 1h`.
 - **All verbs read their options in one way.** `--name value` and `--name=value` work for

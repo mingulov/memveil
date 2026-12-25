@@ -22,7 +22,7 @@ const FROZEN_TOP_FLAGS: [&str; 4] = ["--help", "--version", "-V", "-h"];
 /// The option of an example in the top --help.
 const FROZEN_TOP_EXAMPLE_FLAGS: [&str; 1] = ["--output"];
 /// The words for --capability, in the order of the help; `io` stands alone.
-const FROZEN_SOURCES: [&str; 9] = [
+const FROZEN_SOURCES: [&str; 10] = [
     "attempt-trace",
     "mapping-lifecycle",
     "copy-actual",
@@ -32,6 +32,7 @@ const FROZEN_SOURCES: [&str; 9] = [
     "dma-paths",
     "mapping-inventory",
     "exposure-context",
+    "writeback-delay",
 ];
 /// Options that take a directory.
 const FROZEN_DIRECTORIES: [(&str, &str); 7] = [
