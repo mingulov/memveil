@@ -308,6 +308,12 @@ NOT DISKS             1 served by the host: data (virtiofs)
 - `served by a program`: other FUSE filesystems, only as a number.
 - `not named`: a recording keeps up to 64 names of each kind. The numbers count
   all of them.
+- `changed`: the disks at the end are not those of the start. `DISKS` and `NOT
+  DISKS` show the end of the recording, and this line how many there were at the
+  start. The disks are read only at these two times: one that the command mounted
+  and unmounted again is not seen.
+- `read`: at the end the disks could not be read, so these are the disks of the
+  start. `--strict` counts this.
 
 Some second devices are not in the mount table, so nothing here shows them: f2fs
 on several devices, and an ext4 journal on another device that the options do

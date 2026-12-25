@@ -271,10 +271,19 @@ fn served_mount(kind: &str) -> Option<ServedMount> {
     Some(ServedMount { role, by, fstype })
 }
 
+/// The end could not be read: these are the disks of the start.
+pub(crate) const READ_AT_START: &str = "read-at-the-start";
+/// The disks at the end are not those of the start.
+pub(crate) const CHANGED: &str = "changed-while-recording";
+/// Disks of the start whose data goes to them as plain text.
+pub(crate) const PLAIN_AT_START: &str = "without-encryption-at-start";
+pub(crate) const CRYPT_AT_START: &str = "with-dm-crypt-at-start";
+pub(crate) const OPEN_AT_START: &str = "not-judged-at-start";
+
 /// Guest-reported storage layers: which mounts and swap areas reach a
 /// device as plain text, and which mounts are on no disk. Never a
 /// verdict on the strength of a cipher or on who holds its key.
-fn block_io(rep: &Report, input: Sample<'_>) -> Row {
+fn block_io(rep: &Report, input: Sample<'_>, start: Sample<'_>) -> Row {
     let mut r = Row::new("block-io-protection");
     let pair = match input {
         Ok(pair) => pair,
@@ -309,6 +318,24 @@ fn block_io(rep: &Report, input: Sample<'_>) -> Row {
         if get(key) > 0 {
             r.add(shown, get(key));
         }
+    }
+    if get(block_facts::READ_AT_START) > 0 {
+        r.add(READ_AT_START, 1);
+    } else if get(block_facts::CHANGED) > 0
+        && let Ok((_, start)) = start
+    {
+        let at_start = |keys: &[&str]| -> u64 {
+            let counts = keys.iter().filter_map(|key| count(start, key));
+            counts.sum()
+        };
+        r.add(CHANGED, 1);
+        r.add(
+            PLAIN_AT_START,
+            at_start(&["block-plain", "block-null-cipher"]),
+        );
+        r.add(CRYPT_AT_START, at_start(&["block-crypt"]));
+        let open = at_start(&["block-cipher-unread", "block-unknown"]);
+        r.add(OPEN_AT_START, open);
     }
     let facts = rep.exposure_facts.iter();
     let kinds = facts
@@ -539,7 +566,11 @@ pub(crate) fn project(rep: &Report, session: &Session) -> Vec<Row> {
             "mapping-sweep-count",
         )),
         pool(rep, session),
-        block_io(rep, context(block_facts::SAMPLE_ID)),
+        block_io(
+            rep,
+            context(block_facts::SAMPLE_ID),
+            context(block_facts::BASELINE_ID),
+        ),
         network_io(context(network::SAMPLE_ID)),
     ]
 }

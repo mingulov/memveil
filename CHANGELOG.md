@@ -3,6 +3,11 @@
 
 ## Unreleased
 
+Disks:
+
+- `exposure-context` reads the disks at the start and at the end. The names and the counts
+  are those of the end; the sample `block-stack-count-baseline` has the counts of the start.
+
 `doctor`:
 
 - The page and the exit code answer for `shared`, asked through the selections of `shared`

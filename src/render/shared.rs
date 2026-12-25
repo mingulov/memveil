@@ -3,9 +3,10 @@
 //! It says nothing that the capture does not hold.
 use crate::analysis::changes::since_start;
 use crate::analysis::first_run::{
-    BY_HOST, BY_NETWORK, BY_PROGRAM, BlockDevice, CHANNELS, CIPHER_NOT_READ, DEVICES_NOT_COMPARED,
-    DEVICES_STARTED_AGAIN, HIDDEN_BUFFERS, HIDDEN_RINGS, IN_THE_LIST, NEEDS_ROOT, NETWORK_BYTES,
-    NETWORK_DEVICES, NULL_CIPHER, READ_PAGES, RECEIVED_BYTES, RING_BYTES, Row, SENT_BYTES,
+    BY_HOST, BY_NETWORK, BY_PROGRAM, BlockDevice, CHANGED, CHANNELS, CIPHER_NOT_READ,
+    CRYPT_AT_START, DEVICES_NOT_COMPARED, DEVICES_STARTED_AGAIN, HIDDEN_BUFFERS, HIDDEN_RINGS,
+    IN_THE_LIST, NEEDS_ROOT, NETWORK_BYTES, NETWORK_DEVICES, NULL_CIPHER, OPEN_AT_START,
+    PLAIN_AT_START, READ_AT_START, READ_PAGES, RECEIVED_BYTES, RING_BYTES, Row, SENT_BYTES,
     SHARED_WITH_HOST, SWAP_LISTED, ServedMount, WRITTEN_PAGES, project,
 };
 use crate::analysis::shared_total::{
@@ -255,12 +256,14 @@ const REPEATED: [&str; 8] = [
     "change",
 ];
 /// Values that are yes or no.
-const YES_OR_NO: [&str; 5] = [
+const YES_OR_NO: [&str; 7] = [
     "lower-bound",
     "module-loaded-at-end",
     "tested",
     "exact",
     "built-in",
+    CHANGED,
+    READ_AT_START,
 ];
 
 /// Whether a line that was asked for is unknown.
@@ -982,20 +985,32 @@ fn network(row: &Row) -> Fact {
 fn disks(row: &Row, session: &Session) -> Vec<Fact> {
     let count = |key| observation(row, key).unwrap_or(0);
     // A disk that was not followed is still there and has its line.
+    // The state at the end is on the screen, and how it came to be beside it.
+    let times = |mut fact: Fact| {
+        if count(READ_AT_START) > 0 {
+            fact = fact.with(READ_AT_START, true);
+        }
+        if count(CHANGED) > 0 {
+            fact = fact.with(CHANGED, true);
+            for key in [PLAIN_AT_START, CRYPT_AT_START, OPEN_AT_START] {
+                fact = fact.with(key, count(key));
+            }
+        }
+        fact
+    };
     if !answered(row) && count("unknown") == 0 {
-        let mut out = vec![counted("disks", row, session, &[])];
+        let mut out = vec![times(counted("disks", row, session, &[]))];
         out.extend(not_disks(row));
         out.extend(not_named(row));
         return out;
     }
-    let mut out = vec![
-        Fact::known("disks", row.reason)
-            .with("without-dm-crypt", count("no-dm-crypt"))
-            .with("null-cipher", count(NULL_CIPHER))
-            .with("with-dm-crypt", count("dm-crypt"))
-            .with("cipher-not-read", count(CIPHER_NOT_READ))
-            .with("not-followed", count("unknown")),
-    ];
+    let sums = Fact::known("disks", row.reason)
+        .with("without-dm-crypt", count("no-dm-crypt"))
+        .with("null-cipher", count(NULL_CIPHER))
+        .with("with-dm-crypt", count("dm-crypt"))
+        .with("cipher-not-read", count(CIPHER_NOT_READ))
+        .with("not-followed", count("unknown"));
+    let mut out = vec![times(sums)];
     let fact = |d: &BlockDevice| {
         let fact = match &d.reason {
             Some(why) if why == "second-device" => {
@@ -1901,6 +1916,24 @@ fn disk_lines(page: &mut Page<'_>) {
             n => format!("{n} not encrypted by dm-crypt{host_reads}"),
         }
     });
+    let sums = page.all("disks").next();
+    let says = |key| sums.is_some_and(|f| f.get(key).is_some());
+    if says(READ_AT_START) {
+        let why = "at the start of the recording; at the end they could not be read";
+        page.line("  read", why);
+    }
+    if says(CHANGED) {
+        let at = |key| sums.and_then(|f| f.number(key)).unwrap_or(0);
+        let mut was = format!(
+            "while recording; at the start {} not encrypted, {} with dm-crypt",
+            at(PLAIN_AT_START),
+            at(CRYPT_AT_START)
+        );
+        if at(OPEN_AT_START) > 0 {
+            was += &format!(", {} not judged", at(OPEN_AT_START));
+        }
+        page.line("  changed", &was);
+    }
     let named = |f: &Fact| {
         let get = |key| f.get(key).unwrap_or("unknown");
         format!(
@@ -1910,7 +1943,6 @@ fn disk_lines(page: &mut Page<'_>) {
             get("filesystem")
         )
     };
-    let sums = page.all("disks").next();
     let total = |key| {
         let sum = sums.and_then(|f| f.number(key)).unwrap_or(0);
         usize::try_from(sum).unwrap_or(usize::MAX)

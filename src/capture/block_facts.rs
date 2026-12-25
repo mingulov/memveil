@@ -13,8 +13,14 @@ use std::mem::{Discriminant, discriminant};
 /// Entries of one state kept by name; the counts have all.
 const MAX_NAMED: usize = 64;
 
-/// Count sample beside the resample counts.
+/// Count sample beside the resample counts: the end of the recording.
 pub const SAMPLE_ID: &str = "block-stack-count";
+/// The counts of the start, without names.
+pub const BASELINE_ID: &str = "block-stack-count-baseline";
+/// Count: 1 when the disks at the end are not those of the start.
+pub const CHANGED: &str = "block-changed";
+/// Count: 1 when the end could not be read, and all here is from the start.
+pub const READ_AT_START: &str = "block-read-at-start";
 
 /// One reading and when it was taken.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -67,6 +73,57 @@ fn below_limit<T>(seen: &mut HashMap<Discriminant<T>, usize>, state: &T) -> bool
     *seen <= MAX_NAMED
 }
 
+/// The readings at the start and at the end.
+#[derive(Debug, Default)]
+pub struct BlockReadings {
+    pub open: Option<BlockReading>,
+    pub close: Option<BlockReading>,
+}
+
+impl BlockReadings {
+    /// The one that the recording shows, and whether it is of the end. An end
+    /// that hides what the start had does not count.
+    fn shown(&self) -> Option<(&BlockReading, bool)> {
+        let unread = |reading: &BlockReading| reading.stack.tables_unread;
+        match (&self.open, &self.close) {
+            (Some(open), Some(close)) if unread(close) > unread(open) => Some((open, false)),
+            (_, Some(close)) => Some((close, true)),
+            (open, None) => open.as_ref().map(|open| (open, false)),
+        }
+    }
+
+    pub fn facts(&self) -> Vec<ExposureFact> {
+        let shown = self.shown();
+        shown.map_or(Vec::new(), |(reading, closed)| reading.facts(closed))
+    }
+
+    /// When the last reading that the recording has was taken.
+    pub fn last_ns(&self) -> u64 {
+        self.shown().map_or(0, |(reading, _)| reading.ts_ns)
+    }
+
+    pub fn samples(&self) -> Vec<BaselineSample> {
+        let Some((reading, closed)) = self.shown() else {
+            return Vec::new();
+        };
+        let mut shown = reading.sample();
+        let mut out = Vec::new();
+        if !closed {
+            shown.counts.push((READ_AT_START.to_string(), 1));
+        } else if let Some(open) = &self.open {
+            let changed = open.stack.consumers != reading.stack.consumers;
+            shown.counts.push((CHANGED.to_string(), u64::from(changed)));
+            // Nobody finds names of the start here.
+            out.push(BaselineSample {
+                sample_id: BASELINE_ID.to_string(),
+                ..open.sample()
+            });
+        }
+        out.push(shown);
+        out
+    }
+}
+
 impl BlockReading {
     /// The fact kinds of this reading, disks first. Each state has its
     /// own limit, so a long list of one never hides another.
@@ -79,12 +136,13 @@ impl BlockReading {
         consumers.map(kind).chain(served.filter_map(served_kind))
     }
 
-    pub fn facts(&self) -> Vec<ExposureFact> {
+    pub fn facts(&self, closed: bool) -> Vec<ExposureFact> {
+        let when = if closed { "close" } else { "open" };
         let fact = |(n, kind): (usize, String)| ExposureFact {
             evidence_id: format!("block-stack-{n}"),
             source_id: SOURCE_ID.to_string(),
             epoch: 0,
-            operation_id: "block-stack-open".to_string(),
+            operation_id: format!("block-stack-{when}"),
             kind,
             direction: "none".to_string(),
             generation: 0,
@@ -187,7 +245,7 @@ mod tests {
                 fstype: fstype.to_string(),
             });
         }
-        let facts = got.facts();
+        let facts = got.facts(true);
         for fact in &facts {
             fact.validate().expect("valid fact");
         }
@@ -251,9 +309,9 @@ mod tests {
             ts_ns: 7,
             stack: read_block_stack(&reader, &*tables(&reader)),
         };
-        assert_eq!(got.facts().len(), 4);
+        assert_eq!(got.facts(true).len(), 4);
         assert_eq!(got.sample().returned, 4);
-        let stored = format!("{:?} {:?}", got.facts(), got.sample());
+        let stored = format!("{:?} {:?}", got.facts(true), got.sample());
         assert!(!stored.contains("secret"), "{stored}");
     }
 }

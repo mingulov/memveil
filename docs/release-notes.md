@@ -28,6 +28,10 @@ Not released yet.
   [`bounce-callers`](lifecycle-hooks.md#callers) counts them in the kernel. It runs by
   default beside `attempt-trace`. Alone it writes nothing for each bounce, so a recording
   of days stays small.
+- **`DISKS` is the state at the end, as the screen says.** `memveil shared -- COMMAND`
+  showed the mounts from before the command: a script that mounted a plain disk ended with
+  `no mounted disk is visible from here`. The disks are now read again at the end. When
+  they are not those of the start, a line `changed` says how many there were then.
 - **`--strict` judges only the sources that you asked for.** A healthy recording of any
   source is now `complete`; before, one without attempts never was. When it is not, stderr
   says which source and why. `record --strict` with `copy-actual` alone can never pass and

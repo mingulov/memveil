@@ -248,6 +248,14 @@
             "module_loaded_at_end": {
               "type": "boolean"
             },
+            "changed_while_recording": {
+              "const": true,
+              "description": "The disks at the end are not those of the start; the counts that end in _at_start are of the start."
+            },
+            "read_at_the_start": {
+              "const": true,
+              "description": "The end could not be read. These are the disks of the start."
+            },
             "bytes": {
               "type": "string",
               "pattern": "^(0|[1-9][0-9]*)$"

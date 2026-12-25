@@ -18,7 +18,7 @@
 //!
 //! The scripted test harness is in this module too.
 
-use super::block_facts::BlockReading;
+use super::block_facts::{BlockReading, BlockReadings};
 use super::budget::{BudgetLoader, BudgetVerdict};
 use super::callers::{CallerSource, CallerWatch};
 use super::correlation::{CorrelationRegistry, empty_relation_under_loss};
@@ -94,7 +94,9 @@ use crate::platform::evidence::GuestInfo;
 use crate::platform::hash::sha256_hex;
 use crate::platform::hooks::source_names;
 use crate::platform::outcome::OpOut;
-use crate::platform::reader::{fs_type_name, is_valid_utf8, open_evidence_reader, read_evidence};
+use crate::platform::reader::{
+    EvidenceReader, fs_type_name, is_valid_utf8, open_evidence_reader, read_evidence,
+};
 use crate::platform::signal::{LiveSignalSource, SignalOut};
 use crate::platform::stdout::write_stdout;
 use crate::platform::trace_offsets::{encode_offsets_table, validate_table_extents};
@@ -1120,7 +1122,7 @@ pub struct Collector {
     mapping: Option<MappingStored>,
     context: Option<context_scan::ContextStored>,
     /// Block stack read with the open context sample.
-    context_block: Option<BlockReading>,
+    context_block: BlockReadings,
     /// The network devices at the open and at the close sample.
     context_network: [Option<network::Reading>; 2],
     direct_map: Option<direct_map::DirectMapStored>,
@@ -1466,7 +1468,7 @@ impl Collector {
             sharers: super::sharer::Sharers::default(),
             guest_facts: None,
             context_records: Vec::new(),
-            context_block: None,
+            context_block: BlockReadings::default(),
             context_network: [None, None],
             context_samples: 0,
             context_next_ts: 0,
@@ -5541,6 +5543,13 @@ impl Collector {
         }
     }
 
+    fn read_blocks(reader: &EvidenceReader, now: u64) -> BlockReading {
+        BlockReading {
+            ts_ns: now,
+            stack: read_block_stack(reader, &*tables(reader)),
+        }
+    }
+
     /// Take the open context sample at tick zero.
     ///
     /// Runs once at readiness when the context cell is
@@ -5553,10 +5562,7 @@ impl Collector {
         let now = clock.now();
         let record = self.context_tick_record(0, now);
         if let Ok(reader) = open_evidence_reader(&self.cfg.context_root) {
-            self.context_block = Some(BlockReading {
-                ts_ns: now,
-                stack: read_block_stack(&reader, &*tables(&reader)),
-            });
+            self.context_block.open = Some(Self::read_blocks(&reader, now));
             self.context_network[0] = network::read(&reader, now);
         }
         self.context_samples += record.samples.len() as u64;
@@ -5650,9 +5656,11 @@ impl Collector {
             return;
         }
         let now = clock.now();
-        self.context_network[1] = open_evidence_reader(&self.cfg.context_root)
-            .ok()
-            .and_then(|reader| network::read(&reader, now));
+        if let Ok(reader) = open_evidence_reader(&self.cfg.context_root) {
+            // What the command did to the disks is there now.
+            self.context_block.close = Some(Self::read_blocks(&reader, now));
+            self.context_network[1] = network::read(&reader, now);
+        }
         let computed = match self.context_records.first() {
             Some(first) => now.saturating_sub(first.ts_ns) / 1_000_000_000,
             None => 0,
@@ -5717,13 +5725,13 @@ impl Collector {
         });
     }
 
-    /// Control samples, then the block stack read at open.
+    /// Control samples, then the block stack.
     fn context_facts(&self) -> Vec<ExposureFact> {
         let Some(scan) = self.context.as_ref().and_then(|c| c.scan.as_ref()) else {
             return Vec::new();
         };
         let mut facts = scan.facts.clone();
-        facts.extend(self.context_block.iter().flat_map(BlockReading::facts));
+        facts.extend(self.context_block.facts());
         facts
     }
 
@@ -7497,14 +7505,14 @@ impl Collector {
                 // Fact envelopes are stamped at the last measured instant,
                 // whereas source windows exclude their upper endpoint. Include
                 // that instant only; the sample retains its literal read times.
-                coverage.window_end_ns =
-                    Self::close_fact_coverage_end(stored.end_ns, out.window_end_ns);
+                let last = stored.end_ns.max(self.context_block.last_ns());
+                coverage.window_end_ns = Self::close_fact_coverage_end(last, out.window_end_ns);
             }
             out.has_exposure = true;
             out.exposure.sources.push(coverage);
             out.exposure.samples.push(sample);
             if stored.emitted && stored.scan.is_some() {
-                let blocks = self.context_block.as_ref().map(BlockReading::sample);
+                let blocks = self.context_block.samples();
                 let network = match &self.context_network {
                     [Some(open), Some(close)] => Some(network::sample(open, close)),
                     _ => None,
@@ -12256,8 +12264,10 @@ mod tests {
         let mut clock = ScriptClock::new();
         clock.add(1_000_000_000);
         collector.sample_context_open(&mut clock);
-        collector.context_block = Some(BlockReading {
-            ts_ns: 1_000_000_000,
+        clock.add(4_000_000_000);
+        collector.run_context_close(&mut clock);
+        collector.context_block.close = Some(BlockReading {
+            ts_ns: 4_000_000_000,
             stack: BlockStack {
                 consumers: vec![Consumer {
                     role: "root",
@@ -12268,8 +12278,6 @@ mod tests {
                 ..BlockStack::default()
             },
         });
-        clock.add(4_000_000_000);
-        collector.run_context_close(&mut clock);
         let mut writer = ScriptWriter::new();
         let created = writer.create(&format!("{}/cap", tmp.as_str()), 1 << 20);
         assert!(created.ok, "{}", created.message);
@@ -12290,6 +12298,93 @@ mod tests {
         // This guest has no list of network devices.
         let samples = &session.exposure.samples;
         assert!(samples.iter().all(|s| s.sample_id != "network-bytes"));
+    }
+
+    #[test]
+    fn the_disks_are_those_of_the_end() {
+        use crate::capture::block_facts::{BASELINE_ID, CHANGED, READ_AT_START, SAMPLE_ID};
+        use crate::capture::collector::script::ScriptClock;
+        const PROC: &str = "20 1 0:5 / /proc rw shared:1 - proc proc rw\n";
+        const DISK: &str = "30 1 8:1 / /data rw shared:2 - ext4 /dev/sda1 rw\n";
+        let recorded = |at_start: Option<&str>, at_end: Option<&str>| {
+            let root = TestDir::create("memveil-context-disks").expect("mkdtemp");
+            let put = |name: &str, text: Option<&str>| {
+                let path = root.path().join(name);
+                std::fs::create_dir_all(path.parent().expect("parent")).expect("directory");
+                match text {
+                    Some(text) => std::fs::write(path, text).expect("file"),
+                    None => std::fs::remove_file(path).expect("removed"),
+                }
+            };
+            put("meta.txt", Some("arch=x86_64\nrelease=7.0.0\neuid=0\n"));
+            put("proc/swaps", Some("Filename\tType\tSize\tUsed\tPriority\n"));
+            put("proc/self/mountinfo", at_start);
+            let mut cfg = base_config("/tmp/x", 1 << 20);
+            cfg.context_cell = "none".to_string();
+            cfg.context_root = root.as_str().to_string();
+            let mut collector = Collector::new(cfg);
+            collector.session_id = "cap-1".to_string();
+            collector.recorded_at = utc_text(1_798_171_800);
+            collector.attach_ns = 1;
+            collector.end_ns = 4_500_000_000;
+            let mut clock = ScriptClock::new();
+            clock.add(1_000_000_000);
+            clock.add(4_000_000_000);
+            collector.sample_context_open(&mut clock);
+            put("proc/self/mountinfo", at_end);
+            collector.run_context_close(&mut clock);
+            let facts = collector.context_block.facts();
+            let kinds: Vec<_> = facts
+                .iter()
+                .map(|f| (f.operation_id.clone(), f.observed_end))
+                .collect();
+            collector.context.as_mut().expect("stored").emitted = true;
+            let session = collector.assemble().expect("assemble");
+            let mut rows = session.exposure.sources.iter();
+            let row = rows
+                .find(|s| s.source_id == "exposure-context")
+                .expect("row");
+            assert!(facts.iter().all(|f| f.observed_end < row.window_end_ns));
+            let count = |id: &str, key: &str| {
+                let mut samples = session.exposure.samples.iter();
+                let sample = samples.find(|s| s.sample_id == id)?;
+                sample.counts.iter().find(|c| c.0 == key).map(|c| c.1)
+            };
+            let unknown = |id| count(id, "block-unknown");
+            (
+                kinds,
+                [unknown(BASELINE_ID), unknown(SAMPLE_ID)],
+                [count(SAMPLE_ID, CHANGED), count(SAMPLE_ID, READ_AT_START)],
+            )
+        };
+        let mounted = format!("{PROC}{DISK}");
+        let one = |when: &str, at| vec![(format!("block-stack-{when}"), at)];
+        // The command mounted it, unmounted it, or did nothing.
+        assert_eq!(
+            recorded(Some(PROC), Some(&mounted)),
+            (
+                one("close", 4_000_000_000),
+                [Some(0), Some(1)],
+                [Some(1), None]
+            )
+        );
+        assert_eq!(
+            recorded(Some(&mounted), Some(PROC)),
+            (vec![], [Some(1), Some(0)], [Some(1), None])
+        );
+        assert_eq!(
+            recorded(Some(&mounted), Some(&mounted)),
+            (
+                one("close", 4_000_000_000),
+                [Some(1), Some(1)],
+                [Some(0), None]
+            )
+        );
+        // The end hides its mounts.
+        assert_eq!(
+            recorded(Some(&mounted), None),
+            (one("open", 1_000_000_000), [None, Some(1)], [None, Some(1)])
+        );
     }
 
     #[test]

@@ -2358,7 +2358,7 @@ fn read_back(stack: BlockStack) -> Screen {
         stack,
     };
     let mut pair = snp();
-    pair.0.exposure_facts = reading.facts();
+    pair.0.exposure_facts = reading.facts(true);
     show(&edited(pair, |s| s.exposure.samples[2] = reading.sample()))
 }
 
@@ -2542,6 +2542,60 @@ DISKS                 unknown: no mounted disk is visible from here
 NOT DISKS             1 served by the host: root (virtiofs)
 "
     );
+}
+
+#[test]
+fn a_command_that_changes_the_disks_is_seen() {
+    let start = |counts: &[(&str, u64)]| {
+        let context = source("exposure-context", 5 * S, 38 * S);
+        sample(&context, block_facts::BASELINE_ID, (6 * S, 6 * S), counts)
+    };
+    let was = start(&[
+        ("block-plain", 1),
+        ("block-null-cipher", 1),
+        ("block-crypt", 2),
+        ("block-unknown", 1),
+    ]);
+    let pair = with_storage(
+        &["block-data-plain-ext4-sda1"],
+        &[("block-plain", 1), ("block-changed", 1)],
+    );
+    let pair = edited(pair, |s| s.exposure.samples.push(was.clone()));
+    let screen = show(&pair);
+    assert!(!has_unknown(&screen));
+    assert_eq!(
+        storage(&text(&screen)),
+        "\
+DISKS                 1 not encrypted by dm-crypt: the host can read their blocks unless encrypted higher up
+  changed             while recording; at the start 2 not encrypted, 2 with dm-crypt, 1 not judged
+  no dm-crypt         data on sda1 (ext4)
+"
+    );
+    let json = json(&screen);
+    assert!(json.contains("\"changed_while_recording\":true"), "{json}");
+    // The last one is gone.
+    let pair = with_storage(&[], &[("block-changed", 1)]);
+    let pair = edited(pair, |s| {
+        s.exposure.samples.push(start(&[("block-plain", 1)]));
+    });
+    assert_eq!(
+        storage(&text(&show(&pair))),
+        "\
+DISKS                 unknown: no mounted disk is visible from here
+  changed             while recording; at the start 1 not encrypted, 0 with dm-crypt
+"
+    );
+    // Nothing happened, or nobody could look again.
+    let same = with_storage(&[], &[("block-changed", 0)]);
+    assert!(!storage(&text(&show(&same))).contains("changed"));
+    let old = with_storage(
+        &["block-data-crypt-ext4-dm-0"],
+        &[("block-crypt", 1), ("block-read-at-start", 1)],
+    );
+    let screen = text(&show(&old));
+    let want =
+        "  read                at the start of the recording; at the end they could not be read\n";
+    assert!(storage(&screen).contains(want), "{screen}");
 }
 
 /// The closing sweep without these counts.

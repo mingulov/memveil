@@ -300,6 +300,9 @@ fn context(session: &Session, row: &CoverageSource, add: &mut dyn FnMut(String))
             if some(read, "block-unknown") {
                 say("it is not known what is below a disk");
             }
+            if some(read, block_facts::READ_AT_START) {
+                say("the disks could not be read again at the end");
+            }
         }
     }
     match sample(network::SAMPLE_ID) {
