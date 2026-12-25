@@ -210,7 +210,7 @@ SHARED AT THE END     275.9 MiB of 3.95 GiB mapped RAM (6.8%)
 - With SEV-SNP and TDX, as on Azure, the page tables have a mark for shared pages too. The
   total then appears only when both say the same. This was not tested on Azure.
 - That the guest is isolated is what the hypervisor states. The guest cannot prove it from
-  inside: only attestation can.
+  inside. Only attestation can, and MemVeil does not do that.
 - With VBS isolation the hypervisor keeps the host out, not encryption.
 - When there is no list, or it could not be read, there is no total. What was
   shared during the recording, the pool, the disks and the network are still shown.
@@ -526,7 +526,9 @@ memveil shared: --fail-if-kept 0:hv_netvsc: over: 18.0 MiB (18870272 bytes) that
   Pages from before the recording whose return failed are never certain to count: nobody
   saw that they were shared.
 - Memory was shared or given back while a reading of the page tables ran, or after the
-  last one: a limit on the total then has two possible answers.
+  last one: a limit on the total then has two possible answers. What a list with too many
+  ranges leaves out can have been such memory.
+- A call to share memory failed, and the page tables do not show that it shared nothing.
 - For `--fail-if-over`, the size of the kernel image could not be read.
 - The command did not end with exit status 0.
 

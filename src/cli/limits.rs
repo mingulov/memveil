@@ -107,12 +107,12 @@ impl Limit {
         let bytes = |pages: i128| pages * i128::from(PAGE_BYTES);
         let (sure, possible) = (bytes(bounds.sure), bytes(bounds.possible));
         let limit = i128::from(self.bytes);
-        let whole = sure == possible && !bounds.no_image;
+        let whole = sure == possible && !bounds.open_ended();
         let why = (!notes.is_empty()).then(|| notes.join("; "));
         let (verdict, why, text) = if sure > limit {
             let text = of.words(sure, if whole { "" } else { "at least " });
             (Verdict::Over, why, text)
-        } else if possible <= limit && !bounds.no_image {
+        } else if possible <= limit && !bounds.open_ended() {
             let mut text = match possible {
                 0 => of.words(0, ""),
                 1.. => of.words(possible, if whole { "" } else { "at most " }),
@@ -125,12 +125,14 @@ impl Limit {
         } else {
             let mut doubts = vec![self.doubts(bounds)];
             doubts.extend_from_slice(notes);
+            // A note alone can be the doubt.
+            doubts.retain(|doubt| !doubt.is_empty());
             let doubts = doubts.join("; ");
             (Verdict::NotJudged, Some(doubts.clone()), doubts)
         };
         Answer {
             found: Some(sure),
-            possible: (!bounds.no_image).then_some(possible),
+            possible: (!bounds.open_ended()).then_some(possible),
             verdict,
             why,
             text,
@@ -316,10 +318,7 @@ impl Recording<'_> {
                     Some(_) => None,
                     None => sharing::first_reading(self.session),
                 };
-                let (bounds, mut notes) = match self.whole(pages, first) {
-                    Ok(found) => found,
-                    Err(why) => return not_judged(why),
-                };
+                let (bounds, mut notes) = self.whole(pages, first);
                 if !image {
                     notes.push("without the kernel image".to_string());
                 }
@@ -373,10 +372,7 @@ impl Recording<'_> {
     fn total(&self, limit: &Limit) -> Answer {
         match shared_total(self.rep, self.session) {
             Ok(total) => {
-                let (mut bounds, notes) = match self.whole(total.shared_pages.into(), None) {
-                    Ok(found) => found,
-                    Err(why) => return not_judged(why),
-                };
+                let (mut bounds, notes) = self.whole(total.shared_pages.into(), None);
                 bounds.no_image = !total.has_image();
                 limit.weigh(&bounds, What::Total, &notes)
             }
@@ -385,11 +381,7 @@ impl Recording<'_> {
     }
 
     /// What the page tables say, with the calls that they can have missed.
-    fn whole(
-        &self,
-        pages: i128,
-        first: Option<(u64, u64)>,
-    ) -> Result<(Bounds, Vec<String>), String> {
+    fn whole(&self, pages: i128, first: Option<(u64, u64)>) -> (Bounds, Vec<String>) {
         let last = sharing::last_reading(self.session);
         let (bounds, open) = match self.calls {
             Ok(calls) => (
@@ -398,12 +390,8 @@ impl Recording<'_> {
             ),
             Err(why) => (Bounds::exact(pages), Some(why)),
         };
-        // This call ran outside the readings, and its size is not known.
-        if let Some(why) = open.filter(|why| *why == "call-at-the-window-edge") {
-            return Err(words(why, self.session));
-        }
         let notes = open.map(|why| words(why, self.session));
-        Ok((bounds, notes.into_iter().collect()))
+        (bounds, notes.into_iter().collect())
     }
 
     /// The change in pages, and whether the kernel image is in it.
