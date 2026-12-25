@@ -527,8 +527,10 @@ pub fn probe_writeback_offsets(
                 field.ftype, field.size
             ));
         }
-        // The first 8 bytes are not of the event.
-        if field.offset < 8 || field.offset % 8 != 0 || field.offset + size > MV_FIXED_MAX {
+        // The first 8 bytes are not of the event. The probe loads the numbers
+        // itself, and lets the kernel copy the name from any place.
+        let aligned = ftype == "char" || field.offset % 8 == 0;
+        if field.offset < 8 || !aligned || field.offset + size > MV_FIXED_MAX {
             return Err(format!("field {name}: unusable place {}", field.offset));
         }
         let overlaps = |(at, len): &(i64, i64)| extents_overlap(*at, *len, field.offset, size);
