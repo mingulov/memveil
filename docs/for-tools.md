@@ -72,8 +72,9 @@ is the default, or when its list could not be read.
 On Hyper-V `list_and_page_tables` compares the kernel's list of shared pages with the marks in
 the page tables, page by page: `both_pages`, `only_list_pages` and `only_tables_pages`. All three
 are null, and the status is `not_measured`, with one of these reasons:
-`no-mark-in-the-page-tables` (VBS isolation has none), or `not-compared` when there was no time
-for it or the reading had a gap. When the two totals differ there is no total; when only the
+`no-kernel-list` (as before Linux 6.18), `no-mark-in-the-page-tables` (VBS isolation has none),
+`not-compared` when there was no time for it or the reading had a gap, `sweep-incomplete` or
+`capture-or-metadata-unverified`. When the two totals differ there is no total; when only the
 pages differ, the total holds and `places` is unknown.
 
 The list `device_channels` has the open channels to the host by `class` of device, such as

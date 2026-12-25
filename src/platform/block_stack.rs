@@ -24,6 +24,7 @@ use std::collections::BTreeMap;
 const MOUNTS_CAP: usize = 4 << 20;
 const UEVENT_CAP: usize = 4096;
 const MAX_BTRFS_ENTRIES: usize = 256;
+const MAX_JOURNALS: usize = 4096;
 
 /// What the stack below one consumer shows.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -117,6 +118,47 @@ fn has_second_device(mount: &Mount<'_>) -> bool {
     const NAMES: [&str; 4] = ["logdev=", "rtdev=", "journal_dev=", "journal_path="];
     let named = |option: &str| NAMES.iter().any(|name| option.starts_with(name));
     mount.options.split(',').any(named)
+}
+
+/// Whether a journal of ext3 or ext4 can be on another device than this one,
+/// and the reason. The kernel lists each journal in use: `sda3-8` is a file in
+/// the filesystem of `sda3`, `sdb1` a device. Which filesystem uses that one it
+/// does not say.
+fn journal_elsewhere(reader: &EvidenceReader, device: &str) -> Option<&'static str> {
+    const JOURNALS: &str = "/proc/fs/jbd2";
+    let all = match list_preflight_dir(reader, JOURNALS, MAX_JOURNALS) {
+        Ok(all) => all,
+        Err(why) if why.code == E_ABSENT => return None,
+        Err(_) => return Some("journal_unread"),
+    };
+    let owner = |entry: &str| {
+        let (device, file) = entry.rsplit_once('-')?;
+        let number = !file.is_empty() && file.bytes().all(|b| b.is_ascii_digit());
+        // `dm-7` is a device too.
+        (number && device != "dm").then(|| device.replace('!', "/"))
+    };
+    let owners: Vec<_> = all.iter().map(|entry| owner(entry)).collect();
+    let own = owners.iter().flatten().any(|owner| owner == device);
+    (!own && owners.contains(&None)).then_some("second_device")
+}
+
+/// Filesystems that name all their devices here, or have only one.
+fn names_its_disks(fstype: &str) -> bool {
+    matches!(
+        fstype,
+        "ext2"
+            | "ext3"
+            | "ext4"
+            | "xfs"
+            | "btrfs"
+            | "vfat"
+            | "msdos"
+            | "exfat"
+            | "ntfs3"
+            | "iso9660"
+            | "udf"
+            | "squashfs"
+    )
 }
 
 fn rank(point: &str) -> (u8, &'static str) {
@@ -362,6 +404,13 @@ fn whole_mount(
     if has_second_device(mount) && !open {
         return (device, unknown("second_device"));
     }
+    if !open
+        && protection != Protection::Skipped
+        && matches!(mount.fstype, "ext3" | "ext4")
+        && let Some(why) = journal_elsewhere(reader, &device)
+    {
+        return (device, unknown(why));
+    }
     (device, protection)
 }
 
@@ -394,6 +443,7 @@ pub(crate) fn below_mount(
         }
     }
     match whole_mount(reader, tables, &mount) {
+        (_, Protection::Crypt) if !names_its_disks(mount.fstype) => no("disks-not-known"),
         (_, Protection::Crypt) => FolderDisk::Encrypted,
         (_, Protection::Plain | Protection::NullCipher) => FolderDisk::Plain,
         (_, Protection::CryptUnread) => no("cipher-unread"),
@@ -652,6 +702,9 @@ mod tests {
             ("0:55", "fuse.x", "x", unknown("served-by-a-program")),
             ("0:56", "zfs", "tank", unknown("backing_unresolved")),
             ("0:57", "proc", "proc", unknown("on-no-disk")),
+            // It can have more disks and names one.
+            ("252:0", "f2fs", "/dev/mapper/a", unknown("disks-not-known")),
+            ("8:0", "f2fs", "/dev/sda", FolderDisk::Plain),
         ];
         for ((number, fstype, source, _), id) in cases.iter().zip(100..) {
             g.mounts += &format!("{id} 20 {number} /sub /m{id} rw - {fstype} {source} rw\n");
@@ -1098,6 +1151,42 @@ mod tests {
         for option in ["", ",logbufs=8", ",nologdev=1"] {
             assert_eq!(shown(Layer::Encrypts, "xfs", option), "crypt", "{option}");
         }
+    }
+
+    /// The options of ext4 do not name such a journal; the kernel lists the
+    /// journals in use, and only one inside of a filesystem has a number.
+    #[test]
+    fn a_journal_on_another_disk_is_not_called_encrypted() {
+        let shown = |fstype: &str, journals: &[&str], denied: bool| {
+            let mut g = Guest::new();
+            g.node("8:0", "sda", None, &[]);
+            g.crypt("252:1", "dm-1", &["sda"], Layer::Encrypts);
+            g.mount("252:1", "/data", fstype, "/dev/mapper/x");
+            for journal in journals {
+                g.write(&format!("proc/fs/jbd2/{journal}/info"), "");
+            }
+            if denied {
+                g.denied = "denied=/proc/fs/jbd2\n".to_string();
+            }
+            rows(&g.read()).remove(0).2
+        };
+        for (journals, want) in [
+            (&["dm-1-8"][..], "crypt"),
+            (&["dm-1-8", "sdb1"], "crypt"),
+            // Without a journal, or with that of another filesystem.
+            (&[], "crypt"),
+            (&["sda3-8"], "crypt"),
+            (&["dm-10-8"], "crypt"),
+            (&["sdb1"], "second_device"),
+            (&["sda3-8", "nvme0n1p2"], "second_device"),
+            (&["dm-7"], "second_device"),
+        ] {
+            assert_eq!(shown("ext4", journals, false), want, "{journals:?}");
+            assert_eq!(shown("xfs", journals, false), "crypt", "{journals:?}");
+        }
+        assert_eq!(shown("ext3", &["sdb1"], false), "second_device");
+        assert_eq!(shown("ext4", &["dm-1-8"], true), "journal_unread");
+        assert_eq!(shown("xfs", &[], true), "crypt");
     }
 
     #[test]

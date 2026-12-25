@@ -187,6 +187,9 @@ impl Limit {
         let others = |done: &str, of: &Others| {
             let by = match of.function.as_str() {
                 UNKNOWN => "a caller that is not known".to_string(),
+                function if of_function && function == name => {
+                    "a function of the same name".to_string()
+                }
                 function if of_function => format!("another function ({function})"),
                 function => format!("code without a module name ({function})"),
             };
@@ -339,6 +342,16 @@ impl Recording<'_> {
         };
         if let Some(name) = name.filter(|name| !bounds::was_active(calls, name)) {
             return not_judged(did_nothing(calls, name, bounds.pool_grew));
+        }
+        // A driver can only give back; a function that does was named by mistake.
+        let function = name.and_then(|name| name.strip_prefix(FUNCTION));
+        if let (What::Kept, Some(function)) = (what, function)
+            && !name.is_some_and(|name| bounds::has_shared(calls, name))
+        {
+            return not_judged(format!(
+                "{function} shared nothing while recording, it only gave memory back: name the \
+                 function that shares"
+            ));
         }
         let mut notes = Vec::new();
         if calls.crosscheck == "unknown" {
@@ -556,6 +569,8 @@ fn folder_words(why: &str) -> String {
         }
         "cipher-unread" => "the cipher could not be read, which needs root",
         "second-device" => "its file system has a log or data on a second device",
+        "journal-unread" => "the list of journals in use could not be read",
+        "disks-not-known" => "its file system can have more disks and does not name them",
         "folder-gone" => "it was not there any more",
         "folder-denied" | "folder-unread" => "it could not be opened",
         "mounts-unread" => "the list of mounts could not be read",

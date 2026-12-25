@@ -163,6 +163,25 @@ fn callers(s: &Sharing) -> impl Iterator<Item = &Sharer> {
     ranges.chain(s.returned_before.iter().map(|group| &group.caller))
 }
 
+/// What each driver with a function of this name shared and still shares. Two
+/// drivers can have one: what one gave back sets off nothing of the other.
+fn room<'a>(s: &'a Sharing, name: &str) -> BTreeMap<Option<&'a str>, u64> {
+    let mut out = BTreeMap::new();
+    for range in &s.ranges {
+        if counts(Some(name), &range.sharer).0 {
+            let open = range.pages - range.returned_pages;
+            *out.entry(range.sharer.module.as_deref()).or_default() += open;
+        }
+    }
+    out
+}
+
+/// Whether the owner of this name shared anything.
+pub(crate) fn has_shared(s: &Sharing, name: &str) -> bool {
+    let mut ranges = s.ranges.iter();
+    ranges.any(|range| counts(Some(name), &range.sharer).0)
+}
+
 /// Whether this driver shared anything or gave anything back.
 pub(crate) fn was_active(s: &Sharing, name: &str) -> bool {
     callers(s).any(|caller| counts(Some(name), caller).0)
@@ -206,19 +225,36 @@ pub(crate) fn grown(s: &Sharing, name: &str, readings: Readings) -> Result<Bound
     let proven = proven(s);
     let mut others = Tally::default();
     let mut gave = 0;
+    let mut room = name.starts_with(FUNCTION).then(|| room(s, name));
     for group in &s.returned_before {
-        let (mine, maybe) = returns(s, Some(name), &group.caller);
+        let (mut mine, mut maybe) = returns(s, Some(name), &group.caller);
+        let mut pages = group.pages;
+        if let Some(room) = room.as_mut().filter(|_| mine) {
+            let module = group.caller.module.as_deref();
+            // Code without a module can be of any.
+            let any = module.is_none() || room.contains_key(&None);
+            match room.get_mut(&module) {
+                Some(left) => {
+                    pages = pages.min(*left);
+                    *left -= pages;
+                }
+                None => (mine, maybe) = (false, any),
+            }
+            if any {
+                out.sure -= i128::from(group.pages - pages);
+            }
+        }
         if maybe {
-            out.sure -= i128::from(group.pages);
+            out.sure -= i128::from(pages);
             if !proven {
                 out.sure -= i128::from(group.failed_pages);
                 out.failed_old += group.failed_pages;
             }
         }
         if mine {
-            gave += group.pages;
+            gave += pages;
             if s.crosscheck == "agrees" && !tested(group, readings) {
-                out.untested += group.pages;
+                out.untested += pages;
             }
         } else if maybe {
             others.add(&group.caller, group.pages);
