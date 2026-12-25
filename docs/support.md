@@ -193,7 +193,7 @@ What such a guest can record:
 - Attempts, lifecycle and copies, as on any Hyper-V guest.
 - Exposure sources, among them `exposure-context` and `mapping-inventory`, under the
   platform label `hyper-v`; their conditions are the ones of an
-  ordinary guest. Swap page counts are recorded on ordinary guests only.
+  ordinary guest.
 - Object lifetimes: what was shared and given back, and by which driver.
 - The total of the memory that the host can read, from the list that the guest's
   kernel keeps of it. Mainline Linux has it since 6.18; without it the screen gives

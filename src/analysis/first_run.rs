@@ -175,8 +175,6 @@ pub(crate) const SWAP_LISTED: &str = "swap-area-listed";
 pub(crate) const WRITTEN_PAGES: &str = "written-pages";
 pub(crate) const READ_PAGES: &str = "read-pages";
 pub(crate) const NO_SWAP_AREA: &str = "no-swap-area";
-/// The recorder reads these counters only without memory encryption.
-pub(crate) const NOT_COUNTED_HERE: &str = "counted-on-ordinary-guests-only";
 
 /// Pages that went to swap and came back, and whether an area was listed.
 fn swap(input: Sample<'_>) -> Row {
@@ -208,7 +206,6 @@ fn swap(input: Sample<'_>) -> Row {
         return r;
     }
     r.unknown(match get("swap-counter-reads") {
-        None if source.platform_cell != "none" => NOT_COUNTED_HERE,
         None => "swap-counters-not-read",
         Some(_) if !whole => "swap-readings-lost",
         Some(_) => "no-comparable-counter-pairs",

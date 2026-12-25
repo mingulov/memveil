@@ -49,8 +49,8 @@ Not released yet.
 - `memveil shared` shows how many bytes the network devices received and sent while
   recording, and which kinds of devices the host gives the guest.
 - `memveil shared` has a line `SWAP` where a swap area is in use: how much was written to
-  swap and read back while recording, and whether the host can read it. The amounts are
-  counted on ordinary guests only. In JSON the fact `swap` is always there.
+  swap and read back while recording, and whether the host can read it. Confidential
+  guests count these pages too now. In JSON the fact `swap` is always there.
 - **`memveil shared --from DIR` shows a recording again**, without root, also on another
   machine. A recording now has the exit status or the signal of the command.
 - **`memveil shared` can fail a test.** `--fail-if-grown SIZE` ends with status 5 when the

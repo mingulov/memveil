@@ -126,7 +126,7 @@ fn a_quiet_pair_of_counters_is_a_counted_zero() {
 #[test]
 fn counters_that_do_not_count_never_create_a_zero() {
     type Edit = fn(&mut SessionExposure);
-    let cases: [(Edit, &str); 9] = [
+    let cases: [(Edit, &str); 8] = [
         (
             |e| without(e, &["swap-pages-out", "swap-empty"]),
             "no-comparable-counter-pairs",
@@ -147,13 +147,6 @@ fn counters_that_do_not_count_never_create_a_zero() {
             "no-comparable-counter-pairs",
         ),
         (|e| without(e, &["swap-"]), "swap-counters-not-read"),
-        (
-            |e| {
-                without(e, &["swap-"]);
-                e.sources[0].platform_cell = "sev-snp".into();
-            },
-            NOT_COUNTED_HERE,
-        ),
         (
             |e| e.samples[0].quality[AGGREGATE].loss = Some(2),
             "swap-readings-lost",

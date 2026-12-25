@@ -1763,7 +1763,7 @@ fn strict_ignores_not_measured_but_not_unknown() {
 const CONTEXT: &str = "context-resample-count";
 
 /// A guest whose context reading has these counts, and these disks.
-fn swapping(cell: &str, counts: &[(&str, u64)], disks: &[&str]) -> Screen {
+fn swapping(counts: &[(&str, u64)], disks: &[&str]) -> Screen {
     let mut pair = edited(snp(), |s| {
         s.exposure
             .samples
@@ -1771,7 +1771,6 @@ fn swapping(cell: &str, counts: &[(&str, u64)], disks: &[&str]) -> Screen {
         let sources = s.exposure.sources.iter_mut();
         let context = sources.filter(|row| row.source_id == "exposure-context");
         for row in context {
-            row.platform_cell = cell.into();
             let at = (6 * S, 37 * S);
             let sample = sample(row, CONTEXT, at, counts);
             s.exposure.samples.push(sample);
@@ -1803,7 +1802,7 @@ fn swap_has_a_line_where_an_area_is_in_use_or_pages_moved() {
         Some(more.fold(first, |all, line| all + " " + line.trim_start()))
     };
     let plain = ["block-swap-plain-swap-nvme1n1"];
-    let counted = swapping("none", &counts(4, 0, 0, 3072), &plain);
+    let counted = swapping(&counts(4, 0, 0, 3072), &plain);
     let swap = fact(&counted, "swap");
     assert_eq!(
         (swap.status, &*swap.reason),
@@ -1828,37 +1827,32 @@ fn swap_has_a_line_where_an_area_is_in_use_or_pages_moved() {
     assert!(at("\nDISKS ") < at("\nSWAP ") && at("\nSWAP ") < at("\nNETWORK "));
     // Behind dm-crypt, or in memory alone, the host is not named.
     for disks in [&["block-swap-crypt-swap-dm-1"][..], &[]] {
-        let screen = swapping("none", &counts(4, 0, 0, 3072), disks);
+        let screen = swapping(&counts(4, 0, 0, 3072), disks);
         assert_eq!(line(&screen).unwrap(), moved);
     }
     let null = ["block-swap-nullcipher-swap-dm-1"];
-    let screen = swapping("none", &counts(4, 0, 0, 3072), &null);
+    let screen = swapping(&counts(4, 0, 0, 3072), &null);
     assert!(line(&screen).unwrap().ends_with("can read what is in swap"));
     // The area went away, its pages moved before.
-    let screen = swapping("none", &counts(0, 1, 5, 0), &[]);
+    let screen = swapping(&counts(0, 1, 5, 0), &[]);
     assert!(
         line(&screen)
             .unwrap()
             .contains("0 KiB written to swap and 20 KiB read")
     );
 
-    let quiet = swapping("none", &counts(0, 4, 0, 0), &[]);
+    let quiet = swapping(&counts(0, 4, 0, 0), &[]);
     assert_eq!(line(&quiet), None);
     let json = super::json(&quiet);
     assert!(json.contains("\"swap\":{\"status\":\"known\""), "{json}");
     // Without the list and the counters there can be an area.
-    let screen = swapping("none", &[("missing-swap-ticks", 4)], &[]);
+    let screen = swapping(&[("missing-swap-ticks", 4)], &[]);
     let want = "SWAP                  unknown: the kernel's counters could not be read";
     assert_eq!(line(&screen).unwrap(), want);
     assert!(has_unknown(&screen));
-    let screen = swapping("none", &[("swap-facts", 4)], &plain);
+    let screen = swapping(&[("swap-facts", 4)], &plain);
     let why = "unknown how much was written: the kernel's counters could not be read";
     assert!(line(&screen).unwrap().contains(why));
-    // The recorder does not read them in a confidential guest.
-    let screen = swapping("sev-snp", &[("swap-facts", 4)], &plain);
-    assert_eq!(fact(&screen, "swap").status, Status::NotMeasured);
-    let want = "in use, how much was written is not counted on this guest: the host can read what is in swap";
-    assert!(line(&screen).unwrap().ends_with(want));
 }
 
 #[test]
