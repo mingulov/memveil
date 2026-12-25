@@ -100,6 +100,7 @@ fn named_counter(source: &str, units: &str, key: &str) -> bool {
                 | "usable-facts"
                 | "gap-ticks"
                 | "gap-intervals"
+                | "denied-facts"
                 | "missing-swap-ticks"
                 | "missing-dump-ticks"
                 | "missing-hibernation-ticks"

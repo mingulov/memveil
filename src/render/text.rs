@@ -19,7 +19,7 @@ use crate::model::exposure::{
     CAP_ATTEMPT_TRACE, DETAIL, ExposureFact, FactNumbers, LENGTH_NONE, Quality,
 };
 use crate::model::metric::Metric;
-use crate::model::report::{Report, Verdict};
+use crate::model::report::{CHECKPOINT_PREFIX, Report, Verdict};
 use crate::model::session::{Channel, NOT_COUNTED, gap_lines, not_counted};
 use crate::model::sharing::NAMED;
 use crate::model::validate::format_u64;
@@ -163,7 +163,11 @@ impl<'a> Capped<'a> {
                 "" => "DIR".to_string(),
                 dir => quoted(dir),
             };
-            let all = format!("memveil report --format markdown {dir}");
+            let cut = match rep.integrity_status.as_str() {
+                CHECKPOINT_PREFIX => "--allow-partial ",
+                _ => "",
+            };
+            let all = format!("memveil report --format markdown {cut}{dir}");
             out.push_str(&format!("  and {} more: {all}\n", self.left));
         }
     }
@@ -896,7 +900,12 @@ fn ordinary_observation_lines(rep: &Report) -> Vec<String> {
 }
 
 /// How much of the traffic is stored, when a hundredth or more is not.
+/// Not under a filter: the kernel counts all devices.
 fn part_line(rep: &Report) -> Option<String> {
+    let of_some = |m: &Metric| m.scope.contains("recorded devices (filter");
+    if rep.metrics.iter().any(of_some) {
+        return None;
+    }
     let stored = global_metric_value(rep, "bounce_attempts")?;
     let all = global_metric_value(rep, "counter_bounce_attempts")?;
     let missing = u128::from(all.checked_sub(stored)?);
@@ -1025,7 +1034,7 @@ pub fn summary_lines<E: Fn(&str) -> String>(
     let unmatched = rep.limitations.iter().any(|note| note == NO_DEVICE_MATCHED);
     lines.push(match (unrecorded, window) {
         _ if unmatched => {
-            "summary: no device matched the filter, so nothing was counted".to_string()
+            "summary: no device matched the filter, so no attempt was counted".to_string()
         }
         (true, Some(window)) => format!("summary: window {window}"),
         (true, None) => format!("summary: window unavailable: {invalid}"),
@@ -1429,7 +1438,7 @@ pub fn integrity_line(rep: &Report) -> String {
     out.push_str(", events=");
     out.push_str(&format_u64(rep.verified_events));
     out.push(')');
-    if rep.integrity_status == "checkpoint_prefix" {
+    if rep.integrity_status == CHECKPOINT_PREFIX {
         out.push_str("; unverified suffix bytes=");
         out.push_str(&format_u64(rep.unverified_bytes));
         out.push_str(
@@ -2179,7 +2188,7 @@ mod tests {
     #[test]
     fn a_filter_that_matched_nothing_counts_nothing() {
         let rep = analyze_fixture("tests/fixtures/reader/selection-unmatched");
-        let want = "summary: no device matched the filter, so nothing was counted";
+        let want = "summary: no device matched the filter, so no attempt was counted";
         assert_eq!(render_text(&rep, "").lines().next(), Some(want));
         assert_ne!(rep.verdict.name, "complete");
         let whole = analyze_fixture("tests/fixtures/reader/exposure-030");

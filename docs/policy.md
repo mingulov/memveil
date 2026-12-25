@@ -100,6 +100,7 @@ without a home is removed, not shipped.
 
 | Format | Schema | Doc home |
 | --- | --- | --- |
+| shared | `schemas/shared-v*.schema.json` | [use from a program](for-tools.md) |
 | session | `schemas/session-v*.schema.json` | [format compatibility](format-compatibility.md) |
 | event | `schemas/event-v*.schema.json` | [format compatibility](format-compatibility.md) |
 | report | `schemas/report-v*.schema.json` | [format compatibility](format-compatibility.md), [checks](oracles.md) |

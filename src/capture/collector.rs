@@ -11253,10 +11253,12 @@ mod tests {
                 },
                 "{case}"
             );
-            assert_eq!(
-                source.reason, "no-safe-source",
-                "{case}: missing required classes still recorded"
-            );
+            // A list that could not be read says more than two that are not there.
+            let reason = match case {
+                "failed" => "quarantined",
+                _ => "no-safe-source",
+            };
+            assert_eq!(source.reason, reason, "{case}");
             assert_eq!(
                 sample.counts,
                 expected
@@ -14777,7 +14779,7 @@ mod tests {
         assert_eq!(result.unmatched, Some((filter, seen.clone())));
         assert_eq!(result.exit_code, 4);
         let why =
-            "not complete: attempt-trace: no device matched the filter, so nothing was counted";
+            "not complete: attempt-trace: no device matched the filter, so no attempt was counted";
         assert_eq!(result.not_complete[0], why);
         let session = read_text(&format!("{dir}/session.json"));
         assert!(session.contains(&seen) && !session.contains("nvme0n1"));

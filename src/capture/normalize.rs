@@ -181,6 +181,9 @@ pub fn is_pci_scope(name: &str) -> bool {
         && is_hex(raw[11])
 }
 
+/// The name of every device without a PCI address.
+pub const UNNAMED: &str = "unresolved";
+
 /// Persistable catalog name: PCI scope or opaque marker.
 ///
 /// Interning keeps exact bytes so distinct devices stay distinct;
@@ -189,7 +192,7 @@ pub fn admitted_name(name: &str) -> String {
     if is_pci_scope(name) {
         name.to_string()
     } else {
-        "unresolved".to_string()
+        UNNAMED.to_string()
     }
 }
 

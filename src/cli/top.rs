@@ -1141,10 +1141,11 @@ fn drain<A: TopReducer>(
     {
         return EXIT_INTERNAL;
     }
+    let code = finish("top", &rep, opts.strict);
     if reader.checkpoint_prefix {
         return 4;
     }
-    finish("top", &rep, opts.strict)
+    code
 }
 
 /// Handle a pending stop signal; None means keep going.
@@ -1230,10 +1231,11 @@ fn finish_after_signal<A: TopReducer>(
         }
         return EXIT_INTERNAL;
     }
+    let code = finish("top", &rep, opts.strict);
     if reader.checkpoint_prefix {
         return 4;
     }
-    finish("top", &rep, opts.strict)
+    code
 }
 
 #[cfg(test)]

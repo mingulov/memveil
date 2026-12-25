@@ -31,7 +31,8 @@ Not released yet.
 - **`--strict` judges only the sources that you asked for.** A healthy recording of any
   source is now `complete`; before, one without attempts never was. When it is not, stderr
   says which source and why. `record --strict` with `copy-actual` alone can never pass and
-  is refused before it starts. Where the loss is not known there is no percentage.
+  is refused before it starts. A setting that the kernel refused to show, or a list of
+  disks that could not be read, is not complete either. Where the loss is not known there is no percentage.
 - **`record --device NAME` that matched nothing says so**, with the names of the devices
   that it saw, and the report begins with the same.
 - **`memveil report --since OLD NEW` compares the traffic**: attempts, mappings, copies and

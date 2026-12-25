@@ -193,6 +193,7 @@ MemVeil can also trace I/O through the bounce pool and compare two runs.
 | How much data did the kernel copy for a device, and when? | [SWIOTLB tracing](examples/lifecycle-copy/README.md) |
 | What changed since an earlier recording? | [Compare two recordings](docs/comparison-context.md#what-changed-since-an-earlier-recording) |
 | Is a recording within my limit? | [A limit on the JSON report](docs/observations-quick-tour.md#set-a-limit-on-the-json-report) |
+| How does a program or a CI job read the results? | [Use MemVeil from a program](docs/for-tools.md) |
 | Which queues did an ordinary guest use? | [DMA and virtio tracing](docs/ordinary-io.md) |
 
 These sources have their own limits. [Support](docs/support.md#capabilities-by-mode)

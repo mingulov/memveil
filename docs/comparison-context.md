@@ -83,7 +83,8 @@ print the number of unmappings and of copies.
   that the recording cannot tell.
 - A source that only one recording has is one line, `not compared:`. So are mappings
   when one recording counts DMA API calls and the other bounce allocations.
-- Recordings with different `--device` filters are not compared.
+- Recordings with different `--device` filters are not compared, nor is one whose filter
+  has no name in it: only the address of a PCI device is recorded.
 - `--strict` exits 4 for each `not compared` and `not known`. A source that neither
   recording has does not count, and `at least` does not either.
 - `Sharing:` names the command that compares what the host can read, when both

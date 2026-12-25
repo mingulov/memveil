@@ -6,6 +6,7 @@ use super::escape_text;
 use super::shared::{WIDTH, fold};
 use crate::analysis::gaps::dma_maps_unseen;
 use crate::analysis::mappings::{COPY_BACK_COUNT, COPY_OUT_COUNT, DMA_API_NOTE, RELEASE_COUNT};
+use crate::capture::normalize::UNNAMED;
 use crate::model::exposure::{CAP_ATTEMPT_TRACE, ExposureFact};
 use crate::model::metric::Metric;
 use crate::model::report::{Report, ReportCap};
@@ -217,6 +218,11 @@ pub(crate) fn traffic(old: &Side, new: &Side) -> Traffic {
         out.line("  neither recording counted traffic", 2);
         return out;
     }
+    // Only the address of a PCI device is recorded.
+    if sides.iter().any(|side| side.filter.as_deref() == Some("")) {
+        out.refuse("a recording does not say which device it was limited to");
+        return out;
+    }
     if old.filter != new.filter {
         let [a, b] = sides.map(|side| side.filter.as_deref().map_or("none".into(), escape_text));
         out.refuse(&format!("the --device filters differ: {a} and {b}"));
@@ -260,12 +266,16 @@ fn by_device(out: &mut Traffic, sides: [&Side; 2]) {
     });
     if !names.is_empty() {
         out.line(
-            "  by device, the largest change of requested bytes first:",
+            "  by device, the largest change of requested bytes per second first:",
             2,
         );
     }
     for name in names.iter().take(DEVICES) {
-        out.line(&format!("  {}", escape_text(name)), 2);
+        let name_of = match name.as_str() {
+            UNNAMED => "devices without a PCI address".to_string(),
+            name => escape_text(name),
+        };
+        out.line(&format!("  {name_of}"), 2);
         for (i, label) in KINDS[0].1.iter().enumerate() {
             out.row(&format!("    {label}"), sides, numbers(name.as_str(), i));
         }
@@ -302,6 +312,35 @@ mod tests {
             dma_level: false,
             devices: BTreeMap::new(),
         }
+    }
+
+    #[test]
+    fn devices_without_an_address_are_one_row_that_says_so() {
+        let one = |n: u64| Side {
+            devices: BTreeMap::from([(UNNAMED.to_string(), [super::tests::n(n), low(n)])]),
+            ..side(n, n)
+        };
+        let text = traffic(&one(5), &one(7)).text;
+        assert!(
+            text.contains("\n  devices without a PCI address\n"),
+            "{text}"
+        );
+        assert!(!text.contains(UNNAMED), "{text}");
+    }
+
+    #[test]
+    fn a_filter_without_a_name_is_no_filter_to_compare() {
+        let limited = |to: &str| Side {
+            filter: Some(to.to_string()),
+            ..side(5, 5)
+        };
+        for (a, b) in [("", ""), ("", "0000:00:03.0"), ("0000:00:03.0", "")] {
+            let found = traffic(&limited(a), &limited(b));
+            assert!(found.unknown);
+            let why = "a recording does not say which device it was limited";
+            assert!(found.text.contains(why), "{}", found.text);
+        }
+        assert!(!traffic(&limited("0000:00:03.0"), &limited("0000:00:03.0")).unknown);
     }
 
     #[test]

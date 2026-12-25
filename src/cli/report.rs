@@ -347,6 +347,7 @@ fn run_report_parsed(opts: &ReportOptions) -> i64 {
     if (raw.is_empty() || raw[raw.len() - 1] != 0x0a) && write_stdout("\n").is_err() {
         return stdout_failed("report");
     }
+    let code = finish("report", &rep, opts.strict);
     if reader.checkpoint_prefix {
         let dir = std::path::Path::new(&opts.dir);
         if dir.join(".finalization-reserve").exists() {
@@ -357,7 +358,7 @@ fn run_report_parsed(opts: &ReportOptions) -> i64 {
         }
         return EXIT_INCOMPLETE;
     }
-    finish("report", &rep, opts.strict)
+    code
 }
 
 #[cfg(test)]

@@ -371,6 +371,16 @@ fn a_recording_with_a_part_of_the_traffic_says_which_part() {
 }
 
 #[test]
+fn a_filter_is_not_a_gap() {
+    let mut rep = crate::render::analyze_fixture("tests/fixtures/reader/literal-filter");
+    let rows = rep.metrics.iter_mut();
+    let all = rows.filter(|m| m.name == "counter_bounce_attempts" && !m.has_device_id);
+    all.for_each(|m| (m.has_value, m.value) = (true, 1_000_000));
+    let page = render_text(&rep, "");
+    assert!(!page.contains("bounces are in"), "{page}");
+}
+
+#[test]
 fn a_sample_of_the_dma_records_is_named() {
     let sampled = |change: &dyn Fn(&mut Session)| {
         let rep = report(DMA_ONLY, |s| change(s));

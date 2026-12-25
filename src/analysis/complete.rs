@@ -4,15 +4,21 @@
 //! Only the sources that were asked for are judged. The recorder and the
 //! report both ask here, so their verdicts agree.
 
+use super::first_run::{count, swap};
 use super::gaps::{Gaps, StreamGaps, counted};
-use crate::capture::network::NOT_COMPARED;
+use crate::capture::{
+    block_facts,
+    exposure_context_scan::{DENIED_FACTS, SETTINGS},
+    network,
+};
 use crate::model::exposure::{
-    AGGREGATE, CAP_ATTEMPT_TRACE, CAP_BOUNCE_CALLERS, CAP_CENSUS, CAP_COPY_ACTUAL, CAP_DMA_PATHS,
-    CAP_EXPOSURE_CONTEXT, CAP_MAPPING_LIFECYCLE, CAP_OBJECT_LIFETIMES, CoverageSource, DETAIL,
-    SOURCE_CENSUS_DIRECT_MAP, SOURCE_CENSUS_SHARING, source_capability,
+    AGGREGATE, BaselineSample, CAP_ATTEMPT_TRACE, CAP_BOUNCE_CALLERS, CAP_CENSUS, CAP_COPY_ACTUAL,
+    CAP_DMA_PATHS, CAP_EXPOSURE_CONTEXT, CAP_MAPPING_INVENTORY, CAP_MAPPING_LIFECYCLE,
+    CAP_OBJECT_LIFETIMES, CoverageSource, DETAIL, SOURCE_CENSUS_DIRECT_MAP, SOURCE_CENSUS_SHARING,
+    source_capability,
 };
 use crate::model::report::{LIFECYCLE_LOWER_BOUND_LABEL, terminal_loss_leg};
-use crate::model::session::{NOT_COUNTED, SECOND_COPY, Session, not_counted};
+use crate::model::session::{NOT_COUNTED, OBJECTS_LEFT_OUT, SECOND_COPY, Session, not_counted};
 use crate::platform::hooks::{self, DMA_QUEUES, LIFETIMES_REFUSED};
 use crate::render::shared::words;
 
@@ -24,10 +30,12 @@ const BY_DESIGN: [(&str, &str); 5] = [
     // The kernel has no such counter, or no source that was asked for counts it.
     (SOURCE_CENSUS_SHARING, "no-safe-source"),
     (SOURCE_CENSUS_SHARING, "channel-not-recorded"),
-    // Some controls have no source in any kernel, so the row always says it.
+    // Some controls have no source in any kernel, so the row always says it. A
+    // setting that this kernel does not have cannot be refused or lost.
     (CAP_EXPOSURE_CONTEXT, "no-safe-source"),
-    // A guest without a PCI bus has no list of its devices.
-    ("mapping-inventory", "no-safe-source"),
+    // A guest without a PCI bus has no list of its devices. Without the list of
+    // device memory its sample has no number for it.
+    (CAP_MAPPING_INVENTORY, "no-safe-source"),
     // The kernel has DMA functions that no hook is for; the recording names them.
     (CAP_DMA_PATHS, "channel-not-recorded"),
 ];
@@ -83,7 +91,7 @@ pub(crate) fn shortfalls(session: &Session) -> Shortfalls {
         let source = of.into_iter().find(|name| ran.contains(name));
         out.events.push(short(
             source.unwrap_or(CAP_ATTEMPT_TRACE),
-            "no device matched the filter, so nothing was counted",
+            "no device matched the filter, so no attempt was counted",
         ));
     }
     for item in &session.evidence {
@@ -99,6 +107,9 @@ pub(crate) fn shortfalls(session: &Session) -> Shortfalls {
         } else if item.source == NOT_COUNTED && !leaves_no_number(&item.interpretation) {
             let why = item.interpretation.split_once(": ").unwrap_or_default().1;
             list.push(short(cap, why));
+        } else if item.source == OBJECTS_LEFT_OUT && ended(session) {
+            let why = "the list of shared objects did not fit into the recording";
+            out.others.push(short(CAP_OBJECT_LIFETIMES, why));
         }
     }
     let gaps = Gaps::of(
@@ -114,6 +125,11 @@ pub(crate) fn shortfalls(session: &Session) -> Shortfalls {
         exposure(session, name, &gaps, &mut out.others);
     }
     out
+}
+
+/// The recording was not cut off: what is written at the end is there.
+fn ended(session: &Session) -> bool {
+    !session.live_prefix && session.finalized()
 }
 
 /// A part that the kernel does not let us record, and that has a line or a
@@ -207,14 +223,10 @@ fn exposure(session: &Session, name: &str, gaps: &Gaps, out: &mut Vec<Shortfall>
             add(why.to_string());
         }
     }
-    let samples = || session.exposure.samples.iter();
-    let count = |key: &str| {
-        let mut all = samples().flat_map(|sample| &sample.counts);
-        all.find(|(name, _)| name == key).map(|(_, n)| *n)
-    };
+    let mut samples = session.exposure.samples.iter();
     match name {
         // One sweep at each end.
-        CAP_CENSUS if !session.live_prefix && session.finalized() => {
+        CAP_CENSUS if ended(session) => {
             let sweeps = rows.iter();
             let sweeps = sweeps.filter(|row| row.source_id == SOURCE_CENSUS_DIRECT_MAP);
             if !rows.is_empty() && sweeps.count() < 2 {
@@ -232,20 +244,71 @@ fn exposure(session: &Session, name: &str, gaps: &Gaps, out: &mut Vec<Shortfall>
                 add(words(&sharing.reason, session));
             }
         }
-        CAP_EXPOSURE_CONTEXT => {
-            if samples().any(|row| row.source_id == CAP_EXPOSURE_CONTEXT && row.bounded) {
-                add("its table was full, so it stopped looking before the end".to_string());
+        CAP_MAPPING_INVENTORY if ended(session) => {
+            let absent = |row: &&CoverageSource| (&*row.status, &*row.reason) == PARTLY_ABSENT;
+            let listed = samples.any(|row| count(row, "mmio-entries").is_some());
+            if rows.iter().any(absent) && !listed {
+                add("the list of device memory could not be read".to_string());
             }
-            if samples().any(|row| has_long_gap(&row.counts)) {
-                add("for more than two seconds it did not look".to_string());
-            }
-            if count(NOT_COMPARED).unwrap_or(0) > 0 {
-                add("a network device came, went or could not be read".to_string());
-            }
+        }
+        CAP_EXPOSURE_CONTEXT if ended(session) && !rows.is_empty() => {
+            context(session, rows[0], &mut add)
         }
         _ => {}
     }
 }
+
+/// What the readings of the settings, the disks and the network devices lack.
+/// A setting that was refused is a row without loss, so it is asked for here.
+fn context(session: &Session, row: &CoverageSource, add: &mut dyn FnMut(String)) {
+    let sample = |id: &str| -> Option<&BaselineSample> {
+        let mut all = session.exposure.samples.iter();
+        all.find(|sample| sample.source_id == CAP_EXPOSURE_CONTEXT && sample.sample_id == id)
+    };
+    let mut say = |why: &str| add(why.to_string());
+    let some = |sample: &BaselineSample, key| count(sample, key).unwrap_or(0) > 0;
+    match sample(SETTINGS) {
+        None => say("the settings of the kernel were not read"),
+        Some(read) => {
+            if read.bounded {
+                say("its table was full, so it stopped looking before the end");
+            }
+            if has_long_gap(&read.counts) {
+                say("for more than two seconds it did not look");
+            }
+            if some(read, DENIED_FACTS) {
+                say("the kernel refused to show a setting");
+            }
+            if swap(Ok((row, read))).outcome == "unknown" {
+                say("it is not known how much went to swap");
+            }
+        }
+    }
+    match sample(block_facts::SAMPLE_ID) {
+        None => say("the disks were not read"),
+        Some(read) => {
+            if some(read, "block-tables-unread") || some(read, "block-not-listed") {
+                say("a list of disks could not be read to its end");
+            }
+            if some(read, "block-cipher-unread") {
+                say("the cipher of a disk could not be read");
+            }
+            if some(read, "block-unknown") {
+                say("it is not known what is below a disk");
+            }
+        }
+    }
+    match sample(network::SAMPLE_ID) {
+        None => say("the network devices were not read"),
+        Some(read) if some(read, network::NOT_COMPARED) => {
+            say("a network device came, went or could not be read");
+        }
+        Some(_) => {}
+    }
+}
+
+/// How a row says that this kernel lacks a part of what it lists.
+const PARTLY_ABSENT: (&str, &str) = ("partial", "no-safe-source");
 
 /// Ticks that were missed. A single one is no gap: each look comes a little
 /// later than a second after the last one, so now and then a second has none.
@@ -288,7 +351,7 @@ fn row_words(row: &CoverageSource) -> Option<&'static str> {
         (_, "channel-not-recorded") => "it had not ended yet",
         (SOURCE_CENSUS_DIRECT_MAP, _) => "a sweep of the page tables did not finish",
         (SOURCE_CENSUS_SHARING, _) => "a counter of the I/O bounce pool could not be read",
-        ("mapping-inventory", _) => "a list could not be read whole",
+        (CAP_MAPPING_INVENTORY, _) => "a list could not be read whole",
         _ => "some records were lost",
     })
 }
