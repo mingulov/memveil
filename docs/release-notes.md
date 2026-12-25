@@ -67,6 +67,8 @@ Not released yet.
   ([for a program](for-tools.md#whether-memveil-shared-works-here)); `provenance`,
   `prechecks`, `summary` and `guest.asserted` are gone. It reads each large file of the
   kernel once, so it is faster.
+- The name of a swap file is no longer in a recording or in the JSON of `doctor`: it is a name
+  that you gave.
 - The text report shows 20 lines of each source in the lists of exposure facts, objects and
   samples, and names the command that shows all.
 - The JSON of `shared`, `report`, `activity` and `doctor` begins with `format`,

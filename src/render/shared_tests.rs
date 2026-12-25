@@ -2721,13 +2721,18 @@ fn tables_that_the_kernel_measured_are_counted() {
 fn names_of_hooks_from_a_file_are_on_the_screen() {
     let screen = show(&snp());
     assert!(screen.lines.iter().all(|f| f.id != "hook-names"));
-    let screen = show(&edited(snp(), |s| {
-        s.evidence.push(crate::model::session::EvidenceItem {
-            item_type: "provenance".to_string(),
-            source: "hooks.names".to_string(),
-            interpretation: "names from a file: old_name is new\u{1b}name here".to_string(),
-        });
-    }));
+    let with = |names: &str| {
+        show(&edited(snp(), |s| {
+            s.evidence.push(crate::model::session::EvidenceItem {
+                item_type: "provenance".to_string(),
+                source: "hooks.names".to_string(),
+                interpretation: format!("names from a file: {names}"),
+            });
+        }))
+    };
+    let page = text(&with("none is used here"));
+    assert!(page.contains("from a file: none is used here\n"), "{page}");
+    let screen = with("old_name is new\u{1b}name here");
     let page = text(&screen);
     let line = "NAMES OF HOOKS        from a file: old_name is new";
     assert!(page.contains(line) && !page.contains('\u{1b}'), "{page}");

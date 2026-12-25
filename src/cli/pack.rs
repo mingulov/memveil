@@ -18,7 +18,7 @@ use crate::render::text::escape_text;
 use crate::say::{Refusal, Stop, stop};
 use std::ffi::{OsStr, OsString};
 use std::fmt::Write as _;
-use std::fs::File;
+use std::fs::{File, Metadata};
 use std::io::{self, ErrorKind, Read, Write};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::Path;
@@ -41,6 +41,8 @@ const SESSION: &str = "how it was recorded, how complete it is, the guest, its d
 /// The largest size that a header of this form can have.
 const MAX_SIZE: u64 = 0o77_777_777_777;
 const BLOCK: usize = 512;
+/// The command that root starts for a recording that only root can open.
+const AGAIN: &str = "memveil pack DIR -o FILE";
 
 /// The options of the pack verb.
 pub(crate) const VERB: Verb = Verb {
@@ -61,6 +63,8 @@ pub(crate) const VERB: Verb = Verb {
         "Pack on the machine that recorded, with sudo: root sees more for doctor. A recording \
          that was cut off or changed is packed too, and the list says so. To read one, \
          unpack it: tar -xzf FILE, then memveil report memveil-pack/recording.",
+        "A recording under sudo that was cut off still belongs to root. For that one: \
+         sudo env -u SUDO_UID -u SUDO_GID memveil pack DIR -o FILE",
     ],
     exits: &[
         (0, "the file is there, also when the recording is not whole"),
@@ -144,12 +148,20 @@ fn open_member(dir: &OsStr, name: &str) -> io::Result<Option<File>> {
     }
 }
 
+/// What tells that a file is still the one that was checked.
+fn mark(about: &Metadata) -> [i64; 4] {
+    let (inode, size) = (about.ino() as i64, about.len() as i64);
+    [inode, size, about.mtime(), about.mtime_nsec()]
+}
+
 /// Find the files of a recording and check them. Any state is packed, but not
 /// what is no recording or cannot be opened.
 fn look(dir: &OsStr) -> Result<Found, Refusal> {
     let cannot = |why: Refusal| why.after("cannot read the recording: ");
+    let stat = |name| std::fs::symlink_metadata(Path::new(dir).join(name)).ok();
+    let before = MEMBERS.map(|(name, _)| stat(name).as_ref().map(mark));
     let read = read_capture_os(dir, true, default_limits());
-    let (state, refusal) = match read {
+    let (mut state, refusal) = match read {
         Ok(reader) => {
             let partial = reader.partial;
             let state = match analyzed(reader) {
@@ -169,7 +181,7 @@ fn look(dir: &OsStr) -> Result<Found, Refusal> {
     }
     let mut members = Vec::new();
     let mut mtime = 0;
-    for (name, says) in MEMBERS {
+    for ((name, says), before) in MEMBERS.into_iter().zip(before) {
         let file = match open_member(dir, name) {
             Ok(Some(file)) => file,
             Ok(None) => continue,
@@ -178,6 +190,9 @@ fn look(dir: &OsStr) -> Result<Found, Refusal> {
         let about = file.metadata().map_err(|e| cannot(e.to_string().into()))?;
         if about.len() > MAX_SIZE {
             return Err(cannot(format!("{name} is too large").into()));
+        }
+        if before != Some(mark(&about)) && state == State::Whole {
+            state = State::Damaged("it was changed just now".to_string());
         }
         if members.is_empty() {
             mtime = about.mtime().clamp(0, MAX_SIZE as i64) as u64;
@@ -316,7 +331,7 @@ fn pack(options: &Options) -> Result<i64, Stop> {
         // Gone again at once: is there a place for it?
         NewFile::create(output, OUTPUT).map_err(stop(EXIT_REFUSAL))?;
         look(&options.dir)
-            .map_err(|why| closed_to(who, &options.dir, "memveil pack").unwrap_or(why))
+            .map_err(|why| closed_to(who, &options.dir, AGAIN).unwrap_or(why))
             .map_err(stop(EXIT_INVALID))
     };
     let mut found = with_access_of_caller(look).map_err(&error)??;
@@ -342,10 +357,8 @@ fn pack(options: &Options) -> Result<i64, Stop> {
     };
     with_access_of_caller(write).map_err(&error)??;
     let name = quoted(&options.output.to_string_lossy());
-    let done = format!("\nPacked in {name}\n");
-    if write_stdout(&done).is_err() {
-        return Ok(stdout_failed(VERB.name));
-    }
+    // The file is there, also when nobody reads this any more.
+    let _ = write_stdout(&format!("\nPacked in {name}\n"));
     Ok(EXIT_OK)
 }
 

@@ -471,7 +471,8 @@ its end was not recorded.
 one test case for the recording and one for each entry of `checks`, so for each limit. Over the
 limit is a failure, not judged an error, each with the words of stderr. The file is there with
 every exit code but 2. With 2 there was no test. When it exists already nothing is recorded, and
-the exit code is 3. It also works with `--from`. Under `sudo` it belongs to you.
+the exit code is 3. It also works with `--from`. Under `sudo` it belongs to you. With this option
+a recording that did not finish cleanly ends with 4 also without a limit.
 
 [Which limit for which question](everyday.md#in-ci) is on another page.
 

@@ -68,7 +68,6 @@ impl From<&str> for Refusal {
     }
 }
 
-/// One line of a command; `verb` is empty for the program itself.
 /// A refusal that ends the program, with the exit code.
 pub(crate) struct Stop {
     pub why: Box<Refusal>,
@@ -89,6 +88,7 @@ impl Stop {
     }
 }
 
+/// One line of a command; `verb` is empty for the program itself.
 fn line(verb: &str, text: &str) -> String {
     let space = if verb.is_empty() { "" } else { " " };
     format!("memveil{space}{verb}: {}\n", escape_text(text))

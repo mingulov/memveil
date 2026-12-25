@@ -594,7 +594,7 @@ fn swap_backing(source: &str) -> &'static str {
 /// Classify one resample tick over read outcomes.
 ///
 /// Swap rows become one observed sample each (backing
-/// by source shape, path state by existence, name by
+/// by source shape, path state by existence, name of a device by
 /// grammatical basename; encryption is never minted:
 /// topology below a source stays unobserved); deleted
 /// rows stay unresolved with no carried name, since the
@@ -627,15 +627,18 @@ pub fn classify_tick(inputs: &ContextInputs, tick: u64) -> TickOutcome {
                 // A deleted row never resolves and carries
                 // no name: the listed object is stale, and a
                 // same-path replacement is a different object.
+                // The name of a file is one that the user gave.
                 let resolved = row.exists && !row.deleted;
+                let backing = swap_backing(&row.source);
                 let mut detail = vec![
-                    ("backing".to_string(), swap_backing(&row.source).to_string()),
+                    ("backing".to_string(), backing.to_string()),
                     (
                         "path_state".to_string(),
                         if resolved { "resolved" } else { "unresolved" }.to_string(),
                     ),
                 ];
                 if !row.deleted
+                    && backing != "file"
                     && let Some(name) = sanitize_name(&row.source)
                 {
                     detail.push(("name".to_string(), name));

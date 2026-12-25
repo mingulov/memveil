@@ -98,6 +98,16 @@ pub const SECOND_COPY: &str = "hooks.second_copy";
 pub const HOOK_NAMES: &str = "hooks.names";
 /// How that item begins.
 pub const FROM_A_FILE: &str = "names from a file: ";
+pub const NONE_USED: &str = "none is used here";
+/// Before the hooks whose names of the file were not taken.
+pub const NOT_USED: &str = "; not used: ";
+
+/// The part of that item about names that a hook used; empty without one.
+pub fn used_names(text: &str) -> &str {
+    let text = text.strip_prefix(FROM_A_FILE).unwrap_or(text);
+    let used = text.split_once(NOT_USED).map_or(text, |(used, _)| used);
+    if used == NONE_USED { "" } else { used }
+}
 /// Sources of the items that say what is not in the files: a capability of a
 /// recording that was cut off, and the list of shared objects.
 pub const SAVED_AT_END: &str = "sources.saved_at_end";

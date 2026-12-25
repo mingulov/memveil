@@ -666,7 +666,8 @@ fn parse_source(source: &[u8]) -> ParsedSource {
     }
     ParsedSource {
         kind: SourceKind::File,
-        label: format!("file:{}", output_label(base)),
+        // Its name is one that the user gave.
+        label: "file".to_string(),
         name: Vec::new(),
     }
 }
@@ -1778,7 +1779,7 @@ mod tests {
         assert!(!luks.label.contains("luks-"));
         let file = parse_source(b"/swapfile");
         assert!(matches!(file.kind, SourceKind::File));
-        assert_eq!(file.label, "file:swapfile");
+        assert_eq!(file.label, "file");
         for bad in [
             b"relative".as_slice(),
             b"".as_slice(),
@@ -1924,7 +1925,7 @@ mod tests {
         );
         assert_eq!(
             (file.source.as_str(), file.reason.as_str()),
-            ("file:swapfile", "unsupported_swap_file")
+            ("file", "unsupported_swap_file")
         );
     }
 

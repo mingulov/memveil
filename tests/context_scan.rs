@@ -138,11 +138,7 @@ fn classify_clean_inputs_yields_exact_samples() {
     assert_eq!(swap.native, 0);
     assert_eq!(
         detail_of(swap),
-        vec![
-            ("backing", "file"),
-            ("path_state", "resolved"),
-            ("name", "swapfile"),
-        ]
+        vec![("backing", "file"), ("path_state", "resolved"),]
     );
     let dump = &out.samples[1];
     assert_eq!(dump.sample_id, "dump-7-1");
@@ -196,11 +192,7 @@ fn classify_swap_backing_shapes() {
     );
     assert_eq!(
         detail_of(swaps[1]),
-        vec![
-            ("backing", "file"),
-            ("path_state", "unresolved"),
-            ("name", "swapfile"),
-        ]
+        vec![("backing", "file"), ("path_state", "unresolved"),]
     );
     assert_eq!(
         detail_of(swaps[2]),
@@ -843,7 +835,7 @@ fn scan_clean_ticks_build_exact_facts() {
         fact.validate().expect("fact validates");
     }
     assert_eq!(facts[0].evidence_id, "swap-0-0");
-    assert_eq!(facts[0].kind, "swap-file-unknown-resolved-swapfile");
+    assert_eq!(facts[0].kind, "swap-file-unknown-resolved-unknown");
     assert_eq!(facts[0].source_id, "exposure-context");
     assert_eq!(facts[0].caller_class, "exposure-context-scanner");
     assert_eq!(facts[0].peer_class, "none-observed");
@@ -914,7 +906,7 @@ fn scan_between_samples_change_proves_gap_handling() {
         .filter(|fact| fact.kind.starts_with("swap-"))
         .map(|fact| (&*fact.operation_id, &*fact.kind, &*fact.semantics))
         .collect();
-    let listed = "swap-file-unknown-resolved-swapfile";
+    let listed = "swap-file-unknown-resolved-unknown";
     assert_eq!(
         swaps,
         [

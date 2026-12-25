@@ -149,6 +149,8 @@ whole. It is on the screen before the file is written, and nothing is sent.
 - There are no memory contents, memory addresses or keys inside, but it is
   [not anonymous](privacy.md).
 - It works for recordings of `shared` too, and for one that was cut off or changed: the list says so.
+  One that was cut off under `sudo` still belongs to root, and so does its file:
+  `sudo env -u SUDO_UID -u SUDO_GID memveil pack ./rec -o rec.tar.gz`.
 - To read it: `tar -xzf rec.tar.gz`, then `memveil report memveil-pack/recording`.
 
 ### Which code causes the bounces

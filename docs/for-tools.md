@@ -235,12 +235,16 @@ its SHA-256 and who built it, and runs `sudo memveil shared` with your command.
 | Input | Meaning |
 |---|---|
 | `version` | The release, from 0.7.0 on |
-| `command` | A line for `bash`. It runs as the user of the runner, not as root |
+| `command` | Lines for `bash`, which stop at the first error. They run as the user of the runner, not as root, with its `PATH` |
 | `limits` | `--strict` and any `--fail-if-...`, with blanks or new lines between the words; no word can have a blank inside |
 | `output` | The new directory of the recording, else `memveil-recording`; the JUnit file has its name with `.xml` |
 
-The exit code of the step is that of `memveil shared`. The outputs `recording`, `junit` and
-`exit-code` are there also when a limit fails.
+**`sudo` drops the variables of the job.** Set those that the command needs in the command itself:
+`MODE=test ./my-workload`.
+
+The exit code of the step is that of `memveil shared`: 5 is over a limit, 4 not judged. It is 1
+too when a download fails or is not the right one, and 2 for a wrong input. The outputs
+`recording`, `junit` and `exit-code` are there also when a limit fails.
 
 ## In a test framework
 

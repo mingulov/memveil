@@ -138,7 +138,7 @@ never as zero.
 
 ## Where it works
 
-Tested on AMD SEV-SNP on AWS, and on Hyper-V with VBS isolation. AMD SEV, SEV-ES and Intel TDX are counted too, and Azure confidential VMs from Linux 6.18 on, but nobody has tested them on a real guest.
+Tested on AMD SEV-SNP on AWS, and on Hyper-V with VBS isolation. AMD SEV, SEV-ES and Intel TDX are counted too, and Azure confidential VMs whose kernel lists the memory it shares, but nobody has tested them on a real guest.
 
 - **Tested on AWS, with 0.6.0:** Ubuntu 22.04, 24.04 and 26.04, Red Hat Enterprise Linux 9,
   AlmaLinux 9 and 10, and Amazon Linux 2023. The total was the same as an

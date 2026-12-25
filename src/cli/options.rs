@@ -112,8 +112,8 @@ pub(crate) const EXITS: &[Exit] = &[
 
 /// Where MemVeil was tested; the pages have the same sentence.
 pub(crate) const SUPPORT: &str = "Tested on AMD SEV-SNP on AWS, and on Hyper-V with VBS \
-    isolation. AMD SEV, SEV-ES and Intel TDX are counted too, and Azure confidential VMs from \
-    Linux 6.18 on, but nobody has tested them on a real guest.";
+    isolation. AMD SEV, SEV-ES and Intel TDX are counted too, and Azure confidential VMs whose \
+    kernel lists the memory it shares, but nobody has tested them on a real guest.";
 
 const NO_ATTESTATION: &str = "MemVeil performs no attestation and cannot observe host reads.";
 const PAGES: &str = "https://github.com/mingulov/memveil/blob/main/docs/";

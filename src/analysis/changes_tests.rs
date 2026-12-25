@@ -458,17 +458,26 @@ fn a_sharer_without_a_full_name_hides_who_is_missing_or_new() {
 
 #[test]
 fn other_names_of_hooks_are_said_beside_the_sharers() {
-    let mut named = guest();
-    named.evidence.push(crate::model::session::EvidenceItem {
-        item_type: "provenance".into(),
-        source: "hooks.names".into(),
-        interpretation: "names from a file: a is b here".into(),
-    });
+    let with = |names: &str| {
+        let mut out = guest();
+        out.evidence.push(crate::model::session::EvidenceItem {
+            item_type: "provenance".into(),
+            source: "hooks.names".into(),
+            interpretation: format!("names from a file: {names}"),
+        });
+        out
+    };
+    let named = with("a is b here");
     let sharers = |a, b| changes(a, b).unwrap().sharers;
     assert_eq!(sharers(&named, &named), Same);
-    for (a, b) in [(&named, &guest()), (&guest(), &named)] {
+    let usual = guest();
+    for (a, b) in [(&named, &usual), (&usual, &named)] {
         assert_eq!(sharers(a, b), Unknown("hook-names-differ"));
     }
+    // What was not used makes no difference.
+    let unused = [with("a is b here; not used: c"), with("none is used here")];
+    assert_eq!(sharers(&unused[0], &named), Same);
+    assert_eq!(sharers(&unused[1], &usual), Same);
 }
 
 #[test]
