@@ -118,7 +118,8 @@ not a confidential-guest signal.
   not read for this.
 
 - With `exposure-context`, which `shared` also selects:
-  - each mounted disk and swap area: what it is used for (`root`, `boot`,
+  - each mounted disk and swap area at the end of the recording (of the start only
+    how many there were): what it is used for (`root`, `boot`,
     `data` or `swap`), the filesystem type, the kernel's name of the
     device, and what dm-crypt does below it, such as
     `block-root-plain-btrfs-sda3`. Mount paths, labels and the names of

@@ -134,7 +134,12 @@ fn healthy(sources: &[&str]) -> Session {
                 read.sample_id = "context-resample-count".to_string();
                 read.quality[AGGREGATE].loss = Some(0);
                 rows.last_mut().expect("a row").quality[AGGREGATE].loss = Some(0);
-                let mut disks = sample(name, &[("block-plain", 3), ("block-tables-unread", 0)]);
+                let disks = [
+                    ("block-plain", 3),
+                    ("block-tables-unread", 0),
+                    ("block-changed", 1),
+                ];
+                let mut disks = sample(name, &disks);
                 disks.sample_id = "block-stack-count".to_string();
                 let mut network = sample(name, &[("network-devices", 1)]);
                 network.sample_id = "network-bytes".to_string();
