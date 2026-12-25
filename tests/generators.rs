@@ -698,7 +698,7 @@ fn one_table_of_exit_codes() {
         let row = on_page.iter().find(|row| row.0 == verb && row.1 == code);
         row.expect("the row").2.contains(says)
     };
-    assert!(since("memveil shared", "4", "--since cannot be judged"));
+    assert!(since("memveil shared", "4", "--since cannot be compared"));
     assert!(since("memveil report", "2", "cannot be compared"));
     let mut pages = 0;
     for entry in std::fs::read_dir(dir.join("man")).expect("the pages") {
