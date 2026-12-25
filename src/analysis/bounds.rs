@@ -2,7 +2,7 @@
 //! What a limit can rely on: how much is shared for certain and at most, for
 //! everybody or for one driver. Each doubt widens the range between the two.
 use super::sharing::{Driver, Readings, failed_returns, kept_pages, proven, settled, tested};
-use crate::model::sharing::{Sharer, Sharing};
+use crate::model::sharing::{SHARE_FAILED, SharedRange, Sharer, Sharing};
 use std::collections::BTreeMap;
 
 /// The name of all code that is built into the kernel.
@@ -32,6 +32,8 @@ pub(crate) struct Bounds {
     pub missed: u64,
     /// The kernel image is shared too, and its size is not known.
     pub no_image: bool,
+    /// A share failed when no reading shows how much it shared all the same.
+    pub share_failed: bool,
     /// Shared pages whose kind nobody looked at.
     pub unread: u64,
     /// A pool of the kernel grew and is not in the numbers.
@@ -45,6 +47,11 @@ impl Bounds {
             possible: pages,
             ..Self::default()
         }
+    }
+
+    /// Nobody can say how much it is at most.
+    pub(crate) fn open_ended(&self) -> bool {
+        self.no_image || self.share_failed
     }
 }
 
@@ -60,6 +67,7 @@ pub(crate) fn whole(
     let early = |call: (u64, u64)| first.is_some_and(|read| call.0 <= read.1);
     let late = |call: (u64, u64)| last.is_some_and(|read| call.1 >= read.0);
     let gone = |call: (u64, u64)| first.is_some_and(|read| call.1 < read.0);
+    let after = |call: (u64, u64)| last.is_some_and(|read| call.0 > read.1);
     let (mut more, mut less) = (0, 0);
     for range in &s.ranges {
         if range.returned_pages == range.pages && range.last_return.is_some_and(gone) {
@@ -69,9 +77,21 @@ pub(crate) fn whole(
         } else if late(range.opened) {
             more += range.pages - range.returned_pages;
         }
-        if range.last_return.is_some_and(late) {
+        if range.last_return.is_some_and(late) && !after(range.opened) {
             less += range.returned_pages;
         }
+    }
+    let unknown = s.crosscheck == "unknown";
+    // What a cut list leaves out ran after the last range in it.
+    let sum = |pages: fn(&SharedRange) -> u64| s.ranges.iter().map(pages).sum::<u64>();
+    let cut = s.shared_pages.saturating_sub(sum(|range| range.pages));
+    let start = s.ranges.last().is_some_and(|range| early(range.opened));
+    if cut > 0 && (unknown || start) {
+        let back = s
+            .returned_pages
+            .saturating_sub(sum(|range| range.returned_pages));
+        more += if start { cut } else { cut.saturating_sub(back) };
+        less += cut;
     }
     for group in &s.returned_before {
         if group.first.is_some_and(early) || group.last.is_some_and(late) {
@@ -80,16 +100,14 @@ pub(crate) fn whole(
     }
     // When the calls and the page tables agree or differ, all of these ran in
     // between. Else one can have taken pages away after they were read.
-    let (failed, failed_old) = match s.crosscheck.as_str() {
-        "unknown" => failed_returns(s),
-        _ => (0, 0),
-    };
+    let (failed, failed_old) = if unknown { failed_returns(s) } else { (0, 0) };
     Bounds {
         sure: pages - i128::from(less + failed + failed_old),
         possible: pages + i128::from(more),
         missed: more + less,
         failed,
         failed_old,
+        share_failed: unknown && s.reason == SHARE_FAILED,
         ..Bounds::default()
     }
 }

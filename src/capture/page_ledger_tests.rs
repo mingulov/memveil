@@ -296,6 +296,10 @@ fn failed_share_opens_nothing() {
     // The kernel may have shared some of them: nobody can say all came back.
     assert!(!out.complete);
     assert_eq!(out.reason, "share-failed");
+    // Another gap does not hide it.
+    let edge = call(true, dm(8), 4, 9_999, 10_000);
+    let out = run(&[edge, failed(share(20, 4, 400))]);
+    assert_eq!(out.reason, "share-failed");
 }
 
 #[test]
@@ -536,6 +540,13 @@ fn failed_calls_do_not_count() {
     let out = swept(&calls, 0);
     assert!(out.complete);
     assert_eq!(verdict(&out), ("unknown", "failed-call", None));
+    // Nor for a share after them; one before them is in both.
+    for (at, want) in [
+        (110, ("agrees", "compared", Some(0))),
+        (5200, ("unknown", "failed-call", None)),
+    ] {
+        assert_eq!(verdict(&swept(&[failed(share(8, 4, at))], 0)), want);
+    }
     // The sweeps cannot vouch for a return outside them.
     for (opened, back, gained) in [(110, 150, 0), (400, 5200, 4)] {
         let calls = [share(8, 4, opened), failed(give(8, 4, back))];

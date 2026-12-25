@@ -8,7 +8,7 @@ use super::direct_map::{DirectMapStored, TraversalOutcome};
 use super::lifetime_resolver::{LT_DIR_SHARE, LifetimeObservation};
 use super::sharer::Sharers;
 use crate::model::sharing::{
-    COMPARED, COMPLETE, MAX_SHARED_RANGES, ReturnedBefore, SharedRange, Sharing,
+    COMPARED, COMPLETE, MAX_SHARED_RANGES, ReturnedBefore, SHARE_FAILED, SharedRange, Sharing,
 };
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
@@ -475,11 +475,12 @@ impl PageLedger {
         calls.sort_unstable_by_key(|call| (call.exit, call.ordinal));
         let mut book = Book::default();
         let mut comparison = Comparison::new(self.sweeps, window);
+        if missing.is_none() && calls.iter().any(|call| call.share && !call.ok) {
+            // The kernel may have changed some of the pages. The ranges do not
+            // have it, so it goes before the gaps whose calls they do have.
+            gap = Some(SHARE_FAILED);
+        }
         for call in &calls {
-            if call.share && !call.ok {
-                // The kernel may have changed some of the pages.
-                gap.get_or_insert("share-failed");
-            }
             comparison.add(call, book.apply(call, &self.sharers));
         }
         if book.ambiguous || book.open_ranges_unclear() {
@@ -576,8 +577,9 @@ impl Comparison {
             self.after += change;
         }
         if call.exit < sweeps.opening.0 || call.entry > sweeps.closing.1 {
-            // Before or after both sweeps: they do not show what it did.
-            if !call.share && !call.ok {
+            // Before or after both sweeps: they do not show what it did. A
+            // share before both is in both.
+            if !call.ok && (!call.share || call.entry > sweeps.closing.1) {
                 self.sweeps = Err("failed-call");
             }
             return;

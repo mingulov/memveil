@@ -34,6 +34,8 @@ pub const UNNAMED_REASONS: [&str; 9] = [
 ];
 /// `reason` of a section without gaps.
 pub const COMPLETE: &str = "complete";
+/// A share failed, and nobody can say how much it shared all the same.
+pub const SHARE_FAILED: &str = "share-failed";
 /// Why a section cannot say what was not given back.
 pub const INCOMPLETE_REASONS: [&str; 10] = [
     "table-full",
@@ -42,7 +44,7 @@ pub const INCOMPLETE_REASONS: [&str; 10] = [
     "call-at-the-window-edge",
     "page-count-invalid",
     "overlapping-operations",
-    "share-failed",
+    SHARE_FAILED,
     "other-mapping",
     "direct-map-unknown",
     "too-many-ranges",

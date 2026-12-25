@@ -4,7 +4,7 @@ use crate::analysis::changes::tests::guest;
 use crate::capture::shared_places::IMAGE_CLASS as IMAGE;
 use crate::cli::options;
 use crate::cli::shared::VERB;
-use crate::model::sharing::{NAMED, ReturnedBefore, SharedRange, Sharer};
+use crate::model::sharing::{MAX_SHARED_RANGES, NAMED, ReturnedBefore, SharedRange, Sharer};
 use crate::render::shared::Fact;
 use std::ffi::OsString;
 
@@ -454,14 +454,98 @@ fn a_total_beside_lost_calls_says_that_nothing_else_checks_it() {
     let why = "not judged: 4 KiB was shared or given back when a reading of the page tables can \
                have missed it; some calls were lost";
     expect(&lost, &[(G, "0", 4, why)]);
-    // This can be the call that was missed.
-    let mut edge = recording(&[], &[]);
-    let sharing = edge.exposure.sharing.as_mut().unwrap();
-    (sharing.complete, sharing.reason) = (false, "call-at-the-window-edge".into());
-    (sharing.crosscheck, sharing.crosscheck_reason) = ("unknown".into(), "records-lost".into());
+}
+
+/// Not compared for this reason, and not complete for that one.
+fn doubt(session: &mut Session, compared: &str, complete: &str) {
+    let sharing = session.exposure.sharing.as_mut().unwrap();
+    (sharing.complete, sharing.reason) = (false, complete.into());
+    (sharing.crosscheck, sharing.crosscheck_reason) = ("unknown".into(), compared.into());
     sharing.crosscheck_pages = None;
-    let why = "not judged: a call was running when recording started or ended";
-    expect(&edge, &[(G, "0", 4, why), (OVER, "1G", 4, why)]);
+    sharing.validate().expect("coherent");
+}
+
+#[test]
+fn a_call_at_the_end_counts_with_its_pages() {
+    let mut edge = recording(&[(by("a_alloc", Some("a")), 2, 0, 0)], &[]);
+    let late = last_begin(&edge);
+    doubt(
+        &mut edge,
+        "operation-during-a-sweep",
+        "call-at-the-window-edge",
+    );
+    let range = &mut edge.exposure.sharing.as_mut().unwrap().ranges[0];
+    range.opened = (late + 1, u64::MAX);
+    // The last reading does not have it.
+    grow(&mut edge, -2);
+    let ran = "a call was running when recording started or ended";
+    let why = format!(
+        "not judged: 8 KiB was shared or given back when a reading of the page tables can have \
+         missed it; {ran}"
+    );
+    let most = format!("ok: at most 8 KiB (8192 bytes) more is shared ({ran})");
+    expect(&edge, &[(G, "0", 4, &why), (G, "8K", 0, &most)]);
+    grow(&mut edge, 1);
+    let over = "over: at least 4 KiB (4096 bytes) more is shared";
+    expect(&edge, &[(G, "0", 5, over)]);
+}
+
+#[test]
+fn a_cut_list_leaves_room_for_what_is_not_in_it() {
+    let one = (by("a_alloc", Some("a")), 1, 0, 0);
+    let mut cut = recording(&vec![one; MAX_SHARED_RANGES], &[]);
+    // The page tables show 10 pages more.
+    grow(&mut cut, 10 - MAX_SHARED_RANGES as i128);
+    let sharing = cut.exposure.sharing.as_mut().unwrap();
+    // Not in the list: 10 pages, of which 4 came back.
+    (sharing.shared_pages, sharing.returned_pages) = (sharing.shared_pages + 10, 4);
+    (sharing.complete, sharing.reason) = (false, "too-many-ranges".into());
+    let many = "too many ranges were shared to list them";
+    let all = format!("ok: 40 KiB (40960 bytes) more is shared ({many})");
+    // The page tables agree: nothing ran after them.
+    expect(&cut, &[(G, "40K", 0, &all)]);
+    doubt(&mut cut, "changed-after-the-last-sweep", "too-many-ranges");
+    let why = format!(
+        "not judged: 64 KiB was shared or given back when a reading of the page tables can have \
+         missed it; {many}"
+    );
+    let most = format!("ok: at most 64 KiB (65536 bytes) more is shared ({many})");
+    expect(&cut, &[(G, "40K", 4, &why), (G, "64K", 0, &most)]);
+    grow(&mut cut, 1);
+    let over = "over: at least 4 KiB (4096 bytes) more is shared";
+    expect(&cut, &[(G, "0", 5, over)]);
+    grow(&mut cut, -1);
+    // The list ends before the first reading does: all of the rest can be growth.
+    let ranges = &mut cut.exposure.sharing.as_mut().unwrap().ranges;
+    ranges.iter_mut().for_each(|range| range.opened = (5, 6));
+    let found = found(&cut, &[G, "0"], None, &[]).remove(0);
+    assert_eq!(found.possible, Some((4096 + 10 + 10) * 4096));
+}
+
+#[test]
+fn a_failed_share_leaves_a_total_open() {
+    let mut failed = recording(&[(by("a_alloc", Some("a")), 1, 0, 0)], &[]);
+    let sharing = failed.exposure.sharing.as_mut().unwrap();
+    (sharing.complete, sharing.reason) = (false, "share-failed".into());
+    let why = "a call to share memory failed and may have shared some of it";
+    // The page tables agree, so it changed nothing.
+    let same = format!("ok: 4 KiB (4096 bytes) more is shared ({why})");
+    expect(&failed, &[(G, "4K", 0, &same)]);
+    doubt(&mut failed, "failed-call", "share-failed");
+    let open = format!("not judged: {why}");
+    let over = "over: at least 4 KiB (4096 bytes) more is shared";
+    expect(
+        &failed,
+        &[
+            (G, "1G", 4, &open),
+            (G, "0", 5, over),
+            (OVER, "1G", 4, &open),
+        ],
+    );
+    assert_eq!(
+        found(&failed, &[G, "1G"], None, &[]).remove(0).possible,
+        None
+    );
 }
 
 #[test]
