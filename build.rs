@@ -190,7 +190,7 @@ fn main() {
     // Link with bpf-linker and keep BTF: fentry/fexit attach needs it.
     //
     // Known non-fatal noise: each link warns `unable to open LLVM shared
-    // lib .../libLLVM-22-rust-1.97.0-nightly.so: dlopen failed`. That file
+    // lib .../libLLVM-22-rust-...-nightly.so: dlopen failed`. That file
     // is a 43-byte GNU ld script (`INPUT(libLLVM.so.22...)`), not an ELF
     // object, and bpf-linker dlopens the script name instead of the
     // real library. Links still succeed with BTF intact; re-check if the

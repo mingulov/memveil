@@ -4,7 +4,7 @@ version = "0.0.0"
 edition = "2024"
 # Floor is the pinned eBPF nightly, not the host stable: this crate also
 # builds for the BPF target under the nightly of crates/ebpf.
-rust-version = "1.97"
+rust-version = "1.98"
 license = "GPL-2.0-or-later"
 description = "MemVeil eBPF/host shared wire record types and decoders"
 publish = false

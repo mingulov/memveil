@@ -276,7 +276,7 @@ fn every_probe_program_loads_on_this_kernel() {
         let object = Object::parse(bytes).expect("object parses");
         let sections = section_names(bytes).expect("section headers");
         let mut loader = EbpfLoader::new();
-        loader.btf(Some(&btf));
+        loader.btf(&btf);
         let mut bpf = match loader.load(bytes) {
             Ok(bpf) => bpf,
             Err(error) => {

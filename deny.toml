@@ -50,7 +50,6 @@ allow-build-scripts = [
   "crc32fast",
   "libc",
   "memveil",
-  "object",
   "proc-macro2",
   "quote",
   "thiserror",

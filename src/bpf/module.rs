@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Tracing programs on functions of a loaded kernel module.
 //!
-//! Aya 0.14 attaches only to functions of the kernel image: it cannot name
+//! Aya 0.16 attaches only to functions of the kernel image: it cannot name
 //! the type data of a module. So the same object is prepared here a second
 //! time with Aya's own parser, bound to the maps that Aya made, and its
 //! programs go to the kernel with five commands of bpf(). When Aya can name
@@ -16,7 +16,7 @@ use aya::maps::{Map, MapData};
 use aya::programs::ProgramError;
 use aya::sys::SyscallError;
 use aya::{Btf, BtfError, Ebpf, EbpfError, Endianness, VerifierLogLevel};
-use aya_obj::btf::BtfKind;
+use aya_obj::btf::{BtfFeature, BtfKind};
 use aya_obj::generated::{
     bpf_attach_type, bpf_attr, bpf_btf_info, bpf_cmd, bpf_func_info, bpf_line_info, bpf_prog_type,
 };
@@ -60,13 +60,12 @@ impl ModulePrograms {
     /// name these maps by number, so load them while `bpf` is open.
     pub fn new(elf: &[u8], bpf: &Ebpf) -> Result<Self, EbpfError> {
         let mut object = Object::parse(elf)?;
-        let types = match aya::features().btf() {
-            Some(features) => match object.fixup_and_sanitize_btf(features)? {
-                Some(types) => Some(load_types(&types.to_bytes())?),
-                None => None,
-            },
-            None => None,
-        };
+        let mut types = own_types(&mut object, |_| true);
+        if types.is_err() {
+            object = Object::parse(elf)?;
+            types = own_types(&mut object, |kind| !NEWER_KINDS.contains(&kind));
+        }
+        let types = types?;
         if object.has_btf_relocations() {
             object.relocate_btf(&kernel_types()?)?;
         }
@@ -79,7 +78,8 @@ impl ModulePrograms {
         let text = text.collect();
         object.relocate_maps(numbers, &text)?;
         object.relocate_calls(&text)?;
-        object.sanitize_functions(aya::features());
+        // Older than the type data of modules, as the name of a program below.
+        object.sanitize_functions(|| true);
         Ok(Self {
             object,
             types,
@@ -119,11 +119,9 @@ impl ModulePrograms {
         load.insns = function.instructions.as_ptr() as u64;
         load.insn_cnt = function.instructions.len() as u32;
         load.license = program.license.as_ptr() as u64;
-        if aya::features().bpf_name() {
-            let room = load.prog_name.len() - 1;
-            for (to, from) in load.prog_name[..room].iter_mut().zip(site.program.bytes()) {
-                *to = from as _;
-            }
+        let room = load.prog_name.len() - 1;
+        for (to, from) in load.prog_name[..room].iter_mut().zip(site.program.bytes()) {
+            *to = from as _;
         }
         if let Some(types) = &self.types {
             load.prog_btf_fd = types.as_raw_fd() as u32;
@@ -232,6 +230,26 @@ fn kernel_name(fd: &OwnedFd) -> Result<Option<Vec<u8>>, ProgramError> {
         .map_err(|error| failed("bpf_obj_get_info_by_fd", error))?;
     let len = name.iter().position(|byte| *byte == 0).unwrap_or(0);
     Ok((info.kernel_btf != 0).then(|| name[..len].to_vec()))
+}
+
+/// What a kernel with type data of modules can still refuse in ours.
+const NEWER_KINDS: [BtfFeature; 5] = [
+    BtfFeature::DataSecZero,
+    BtfFeature::Float,
+    BtfFeature::DeclTag,
+    BtfFeature::TypeTag,
+    BtfFeature::Enum64,
+];
+
+/// The object's own type data in the kernel, with the kinds that it `knows`.
+/// Aya writes the others in an older way.
+fn own_types(
+    object: &mut Object,
+    knows: impl FnMut(BtfFeature) -> bool,
+) -> Result<Option<OwnedFd>, EbpfError> {
+    let types = object.fixup_and_sanitize_btf(|| Some(knows))?;
+    let types = types.map(|types| types.to_bytes());
+    Ok(types.map(|bytes| load_types(&bytes)).transpose()?)
 }
 
 /// Give the kernel the object's own type data.

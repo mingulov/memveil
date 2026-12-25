@@ -31,8 +31,6 @@
 //! `/proc/kcore` run too.
 #![no_std]
 #![no_main]
-#![feature(core_intrinsics)]
-#![allow(internal_features)]
 
 use aya_ebpf::{
     helpers::{bpf_probe_read_kernel, generated::bpf_loop},
