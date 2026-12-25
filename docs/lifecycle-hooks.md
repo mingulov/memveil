@@ -15,6 +15,7 @@ kernel functions.
 | Probe program | Attach | Kernel function |
 | --- | --- | --- |
 | `mv_map_result` | fexit | `swiotlb_tbl_map_single` |
+| `mv_map_again` | fexit | `swiotlb_tbl_map_single` |
 | `mv_map_enter` | fentry | `swiotlb_map` |
 | `mv_map_outer` | fexit | `swiotlb_map` |
 | `mv_unmap` | fentry | `__swiotlb_tbl_unmap_single` |
@@ -24,8 +25,9 @@ kernel functions.
 | `mv_bounce` | fentry | `swiotlb_bounce` |
 | `mv_bounce_exit` | fexit | `swiotlb_bounce` |
 
-`mv_bounce_exit` catches copies that `mv_bounce` missed; it is not a separate
-source (see [Recursion fallback](#recursion-fallback)).
+`mv_bounce_exit` catches copies that `mv_bounce` missed, and `mv_map_again`
+mappings that `mv_map_result` missed; they are not separate sources (see
+[Recursion fallback](#recursion-fallback)).
 
 The attempt tracepoint `swiotlb:swiotlb_bounced` is the only source of attempts.
 
@@ -171,10 +173,10 @@ skipped and counted in that program's `recursion_misses`; one
 interrupt completing a batch loses the whole batch.
 The counter also stays taken while a task is preempted inside the
 program: calls of other tasks on that CPU are skipped until it runs
-again. For `mv_map_result`, which has no fallback, this was the
-cause of the skipped calls that were traced on 7.2 and 7.4.
-The report then says `at least` for the number and size of the mappings, with
-the number of skipped calls, and has no value for failed allocations.
+again. This was the cause of the skipped calls of `mv_map_result` that were
+traced on 7.2 and 7.4. A second program on the same function records such a call.
+When both were skipped, the report says `at least` for the number and size of the
+mappings, with the number of lost calls, and has no value for failed allocations.
 
 `mv_bounce_exit` recovers those copies. `mv_bounce` claims a
 slot in the kernel-private `mv_claims` table keyed by the
@@ -191,13 +193,19 @@ leaves the copy to `mv_bounce_exit` and counts deferred in
 `mv_copy_fb`; a call neither program can match counts as
 `submit_fail`.
 
-The report counts `recursion_missed` from these numbers: the misses of every
-program except `mv_bounce`, `mv_bounce_exit`, `mv_map_enter`, `mv_map_outer`,
-`mv_unmap` and `mv_release`, plus the misses of `mv_bounce` and the deferred
-copies, less the recovered ones. A missed exit program never loses a copy. A
+`mv_map_again` does the same for mappings with a table `mv_map_claims` and the
+counters `mv_map_fb`. Both of its programs run at the exit of the call, and the
+kernel does not promise their order, so each leaves its mark for the other: the
+one that comes second finds the mark and records nothing. The unmap, release and
+sync programs have no second program.
+
+The report counts `recursion_missed` from these numbers: the misses of the two
+sync programs, plus the misses of `mv_bounce` and the deferred copies, less the
+recovered ones, plus the same for `mv_map_result`. A miss of a second program alone
+loses nothing. A
 missed call of the outer and unmap programs can hide at most one record that
-MemVeil would have made itself. All raw counts, `copy-actual.deferred` and
-`copy-actual.recovered` are kept in the capture; a negative result means that the
+MemVeil would have made itself. All raw counts, and the deferred and recovered
+ones of both, are kept in the capture; a negative result means that the
 counters disagree, and the loss is then unknown.
 
 A loss of 0 is exact, and such a recording can be `complete`. A loss above 0 is a
@@ -212,17 +220,18 @@ last reading.
 The persisted counter names are `copy-actual.mv_bounce_misses`,
 `copy-actual.mv_bounce_exit_misses`, `copy-actual.mv_sync_device_misses`,
 `copy-actual.mv_sync_cpu_misses`, `mapping-lifecycle.mv_map_result_misses`,
+`mapping-lifecycle.mv_map_again_misses`,
 `mapping-lifecycle.mv_map_enter_misses`, `mapping-lifecycle.mv_map_outer_misses`,
-`mapping-lifecycle.mv_unmap_misses`, `mapping-lifecycle.mv_release_misses`, `copy-actual.deferred` and
-`copy-actual.recovered`. Misses count from the start: the counters are read right before
+`mapping-lifecycle.mv_unmap_misses`, `mapping-lifecycle.mv_release_misses`, `copy-actual.deferred`,
+`copy-actual.recovered`, `mapping-lifecycle.deferred` and `mapping-lifecycle.recovered`. Misses count from the start: the counters are read right before
 the first program starts recording and subtracted at the end. A miss between the
 two is counted as loss. If the first reading fails, the misses are unknown. One
 limit: a copy that is running at the start, whose entry was skipped before that
 reading or found no free slot, and whose exit runs after the fallback is on,
 counts as `recovered` without a miss. Alone it makes the loss unknown. With one
 later miss that nothing recovered, the two cancel out and that copy is not
-counted. The fallback is turned on after the start and off just before the end;
-if turning it on fails, nothing is recorded, and if turning it off fails, the copy
+counted. The same holds for a mapping. The fallback is turned on after the start and off just before the end;
+if turning it on fails, nothing is recorded, and if turning it off fails, the
 detail is unknown.
 
 The runs that the kernel skipped are read once, right after
@@ -280,6 +289,11 @@ detail unreadable: ...` without a copy channel).
 - Lifetimes: a map and an unmap are paired when both carry the same generation.
   Missed calls, lost records and an invalid recording period still limit what
   the report can say.
+- Open mappings: the table `mv_gen_table` has room for as many mappings as the
+  bounce pool has slots, at least 32,768 and at most 1,048,576. A mapping that
+  finds no room is recorded and counted without a generation, so its end is not
+  known; `mapping-lifecycle.without_id` has the number, and the rows about open mappings
+  then name the table and have no value.
 - Outer failure: a successful map means that the bounce allocator found slots.
   The outer DMA call may still fail afterwards, and its cleanup arrives as its
   own unmap record. Success here is never a claim of a successful DMA. Newer

@@ -35,13 +35,14 @@ fn lifecycle_programs_present_with_tracing_sections() {
     assert_eq!(
         programs,
         [
+            "mv_map_again",
             "mv_map_enter",
             "mv_map_outer",
             "mv_map_result",
             "mv_release",
             "mv_unmap"
         ],
-        "lifecycle object must carry exactly the 5 ported programs"
+        "lifecycle object must carry exactly these programs"
     );
     let map_result = object
         .programs
@@ -108,6 +109,8 @@ fn lifecycle_map_geometries_match_c() {
             "mv_lc_pending",
             "mv_lc_retired",
             "mv_lifecycle",
+            "mv_map_claims",
+            "mv_map_fb",
             "mv_premap",
             "mv_unmapping"
         ],

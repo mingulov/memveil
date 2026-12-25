@@ -64,6 +64,9 @@ fn live(session: &mut Session) {
     ] {
         note(session, &format!("copy-actual.{name}"), "0");
     }
+    for name in ["deferred", "recovered", "without_id"] {
+        note(session, &format!("lifecycle.{name}"), "0");
+    }
 }
 
 fn set(session: &mut Session, source: &str, value: &str) {
@@ -169,18 +172,45 @@ fn each_probe_marks_its_own_rows() {
     );
     assert_eq!(rows("copy-actual.mv_sync_cpu_misses", "5"), with(3));
     assert_eq!(rows("mapping-lifecycle.mv_map_outer_misses", "5"), with(4));
+    let maps = rows("mapping-lifecycle.mv_map_result_misses", "5");
+    assert_eq!(rows("mapping-lifecycle.deferred", "5"), maps);
+    assert_eq!(rows("mapping-lifecycle.recovered", "5"), maps, "they disagree");
     assert_eq!(rows("mapping-lifecycle.mv_unmap_misses", "5"), with(5));
 }
 
-/// 5 skipped copies of which the exit probe recorded 5: nothing is missing.
+/// The rows about open mappings name the table that was full.
 #[test]
-fn a_recovered_copy_is_not_missing() {
+fn a_full_table_in_the_kernel_is_named() {
+    let mut rows = report(BOUNCE, live).metrics;
+    let at = rows.iter().position(|m| m.name == "open_mappings").unwrap();
+    rows[at].has_value = false;
+    let mut session = Session::default();
+    live(&mut session);
+    set(&mut session, "mapping-lifecycle.without_id", "7232");
+    let lost = Lost {
+        known: 0,
+        exact: true,
+    };
+    Gaps::of(&session, lost, 0, true).mark(&mut rows);
+    let notes = &rows[at].notes;
+    assert!(notes.starts_with("7232 mappings found no room"), "{notes}");
+    assert!(notes.contains("mv_gen_table"), "{notes}");
+}
+
+/// 5 skipped calls that the second program recorded: nothing is missing.
+#[test]
+fn what_the_second_program_recorded_is_not_missing() {
     let rep = report(BOUNCE, |s| {
         live(s);
         set(s, "copy-actual.mv_bounce_misses", "5");
         set(s, "copy-actual.recovered", "5");
+        set(s, "mapping-lifecycle.mv_map_result_misses", "7");
+        set(s, "mapping-lifecycle.recovered", "7");
     });
-    assert!(!row(&rep, "copy_original_to_bounce_bytes").at_least);
+    for name in ["copy_original_to_bounce_bytes", "successful_allocations"] {
+        assert!(!row(&rep, name).at_least, "{name}");
+    }
+    assert!(row(&rep, "failed_allocations").has_value);
 }
 
 #[test]
@@ -223,13 +253,16 @@ fn the_report_says_why_the_recording_ended_early() {
     for (reason, words) in [
         (
             "size_limit",
-            "stopped early: the size limit of the recording was reached after ",
+            "stopped early: the size limit was reached with 981 bytes, after ",
         ),
         ("signal", "stopped by a signal after "),
         ("error", "stopped early by an error after "),
         ("duration", ""),
     ] {
-        let rep = report(BOUNCE, |s| s.end_reason = reason.to_string());
+        let rep = report(BOUNCE, |s| {
+            s.end_reason = reason.to_string();
+            s.integrity.events_bytes = 981;
+        });
         for page in [render_text(&rep, ""), render_compact(&rep)] {
             assert_eq!(page.starts_with("stopped"), !words.is_empty(), "{page}");
             assert!(page.starts_with(words), "{page}");
@@ -244,6 +277,64 @@ fn the_report_says_why_the_recording_ended_early() {
             "{json}"
         );
     }
+}
+
+#[test]
+fn the_end_is_compared_with_the_duration_that_was_set() {
+    let line = |asked| {
+        let mut session = Session {
+            end_reason: "signal".into(),
+            window_start_ns: 5_000_000_000,
+            window_end_ns: 53_000_000_000,
+            requested_duration_ns: asked,
+            ..Session::default()
+        };
+        session.window_end_ns += 20_000_000;
+        stopped_early(&session).unwrap()
+    };
+    let after = "stopped by a signal after 48.02 s";
+    assert_eq!(line(Some(60_000_000_000)), format!("{after} of 60.00 s"));
+    assert_eq!(line(Some(1)), after);
+    assert_eq!(line(None), after);
+}
+
+/// How much of the traffic is stored, in words, when it is not all.
+#[test]
+fn a_recording_with_a_part_of_the_traffic_says_which_part() {
+    let line = |stored: u64, all: u64| {
+        let mut rep = report(BOUNCE, live);
+        for (name, value) in [
+            ("bounce_attempts", stored),
+            ("counter_bounce_attempts", all),
+        ] {
+            let row = rep.metrics.iter_mut();
+            let row = row.filter(|m| m.name == name && !m.has_device_id);
+            row.for_each(|m| (m.has_value, m.value) = (true, value));
+        }
+        let pages = [
+            render_text(&rep, ""),
+            render_compact(&rep),
+            render_markdown(&rep, ""),
+        ];
+        let said = pages.map(|page| {
+            let line = page.lines().find(|l| l.contains("bounces are in"));
+            line.map(|l| l.trim_start_matches("- ").to_string())
+        });
+        assert!(said[0] == said[1] && said[1] == said[2], "{said:?}");
+        said[0].clone()
+    };
+    assert_eq!(line(100, 100), None);
+    assert_eq!(line(9_901, 10_000), None);
+    let said = |n, all| line(n, all).unwrap();
+    assert_eq!(said(99, 100), "99 of 100 bounces are in this recording");
+    assert_eq!(
+        said(62_759, 1_398_127),
+        "4 of 100 bounces are in this recording"
+    );
+    assert_eq!(
+        said(9, 1_000),
+        "fewer than 1 of 100 bounces are in this recording"
+    );
 }
 
 #[test]

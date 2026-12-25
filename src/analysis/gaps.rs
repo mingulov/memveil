@@ -17,7 +17,7 @@ use crate::model::session::{
     not_counted,
 };
 use crate::platform::hooks::{self, DMA_QUEUES};
-use crate::render::text::human_seconds;
+use crate::render::text::{human_bytes, human_seconds};
 
 const DMA: &str = "dma-paths";
 const DMA_TOTALS: &str = "dma-paths.totals";
@@ -194,6 +194,8 @@ struct Skipped {
 #[derive(Clone, Debug)]
 pub(crate) struct Gaps {
     skipped: Skipped,
+    /// Mappings that found no room in the kernel's table of open mappings.
+    without_id: u64,
     /// Lost records that belong to no group above.
     lost: Lost,
     dma: Dma,
@@ -286,20 +288,22 @@ impl Skipped {
             None if !live => Missed::Calls(0),
             _ => Missed::NotKnown,
         };
-        let maps = read("mapping-lifecycle.mv_map_result_misses");
-        let outer = read("mapping-lifecycle.mv_map_enter_misses")
-            .plus(read("mapping-lifecycle.mv_map_outer_misses"));
-        let releases = read("mapping-lifecycle.mv_unmap_misses")
-            .plus(read("mapping-lifecycle.mv_release_misses"));
-        let copies = match (
-            read("copy-actual.mv_bounce_misses").plus(read("copy-actual.deferred")),
-            read("copy-actual.recovered"),
-        ) {
-            (Missed::Calls(missed), Missed::Calls(recovered)) => missed
-                .checked_sub(recovered)
-                .map_or(Missed::NotKnown, Missed::Calls),
-            _ => Missed::NotKnown,
+        // Two programs record each map and each copy: missing is what the
+        // kernel skipped, plus the deferred, minus the recovered.
+        let missed = |first: &str, source: &str| {
+            let left = read(first).plus(read(&format!("{source}.deferred")));
+            match (left, read(&format!("{source}.recovered"))) {
+                (Missed::Calls(left), Missed::Calls(recovered)) => left
+                    .checked_sub(recovered)
+                    .map_or(Missed::NotKnown, Missed::Calls),
+                _ => Missed::NotKnown,
+            }
         };
+        let maps = missed("mapping-lifecycle.mv_map_result_misses", "mapping-lifecycle");
+        let outer =
+            read("mapping-lifecycle.mv_map_enter_misses").plus(read("mapping-lifecycle.mv_map_outer_misses"));
+        let releases = read("mapping-lifecycle.mv_unmap_misses").plus(read("mapping-lifecycle.mv_release_misses"));
+        let copies = missed("copy-actual.mv_bounce_misses", "copy-actual");
         let syncs =
             read("copy-actual.mv_sync_device_misses").plus(read("copy-actual.mv_sync_cpu_misses"));
         Self {
@@ -328,6 +332,10 @@ impl Gaps {
         let skipped = Skipped::of(session, live);
         Self {
             skipped,
+            without_id: noted(session, "mapping-lifecycle.without_id")
+                .next()
+                .and_then(|n| n.parse().ok())
+                .unwrap_or(0),
             lost: Lost {
                 known: loss.known.saturating_sub(skipped.records()),
                 exact: loss.exact || !ended,
@@ -441,6 +449,15 @@ impl Gaps {
 
     /// Mark or withhold every row that a gap touches.
     pub fn mark(&self, rows: &mut [Metric]) {
+        if self.without_id > 0 {
+            let open = |row: &&mut Metric| !row.has_value && STATE.contains(&row.name.as_str());
+            for row in rows.iter_mut().filter(open) {
+                row.notes = format!(
+                    "{} mappings found no room in the probes' table of open mappings (mv_gen_table)",
+                    self.without_id
+                );
+            }
+        }
         for row in rows.iter_mut().filter(|row| row.has_value) {
             let dma = row.notes.starts_with(DMA_API_NOTE);
             let name = row.name.as_str();
@@ -539,13 +556,17 @@ fn withhold(row: &mut Metric, why: &str) {
 
 /// Why a recording did not run to its planned end, in words.
 pub(crate) fn stopped_early(session: &Session) -> Option<String> {
-    let after = session
+    let ran = session
         .window_end_ns
         .saturating_sub(session.window_start_ns);
-    let after = human_seconds(after);
+    let mut after = human_seconds(ran);
+    if let Some(asked) = session.requested_duration_ns.filter(|asked| *asked > ran) {
+        after = format!("{after} of {}", human_seconds(asked));
+    }
     Some(match session.end_reason.as_str() {
         "size_limit" => {
-            format!("stopped early: the size limit of the recording was reached after {after}")
+            let size = human_bytes(session.integrity.events_bytes);
+            format!("stopped early: the size limit was reached with {size}, after {after}")
         }
         "signal" => format!("stopped by a signal after {after}"),
         "error" => format!("stopped early by an error after {after}"),

@@ -85,7 +85,7 @@ impl KernelSource for IdleKernel {
     fn set_gate(&mut self, _open: bool) -> OpOut {
         ok()
     }
-    fn set_copy_armed(&mut self, _armed: bool) -> OpOut {
+    fn arm_second(&mut self, _armed: bool) -> OpOut {
         ok()
     }
     fn poll(&mut self, _timeout_ms: i64, _capacity: u32) -> PollOut {
@@ -130,11 +130,7 @@ impl KernelSource for IdleKernel {
             exit_misses: 0,
             sync_device: 0,
             sync_cpu: 0,
-            lc_map: 0,
-            lc_outer_enter: 0,
-            lc_outer: 0,
-            lc_unmap: 0,
-            lc_release: 0,
+            lc: Default::default(),
             deferred: 0,
             recovered: 0,
             detail_error: String::new(),
@@ -194,7 +190,7 @@ impl KernelSource for EmittingKernel {
     fn set_gate(&mut self, _open: bool) -> OpOut {
         ok()
     }
-    fn set_copy_armed(&mut self, _armed: bool) -> OpOut {
+    fn arm_second(&mut self, _armed: bool) -> OpOut {
         ok()
     }
     fn poll(&mut self, _timeout_ms: i64, _capacity: u32) -> PollOut {
@@ -725,7 +721,7 @@ fn unmatched_exit_preserves_quarantine_through_replay() {
     assert_eq!(session.exposure.objects.len(), 1);
     let only = &session.exposure.objects[0];
     assert_eq!(only.lifecycle_status, "quarantined");
-    assert_eq!(only.state, "restore-failed");
+    assert_eq!(only.state, "unknown");
     let events = std::fs::read_to_string(out.join("events.ndjson")).expect("events read");
     let restore = events
         .lines()
@@ -910,7 +906,7 @@ fn delayed_exit_quarantines_bound_generation_through_replay() {
         .find(|o| o.generation == 1)
         .expect("bound generation persists");
     assert_eq!(old.lifecycle_status, "quarantined");
-    assert_eq!(old.state, "restore-failed");
+    assert_eq!(old.state, "unknown");
     let new = session
         .exposure
         .objects
@@ -1880,6 +1876,8 @@ impl KernelSource for LcCpKernel {
             (1, "mv_lifecycle") => Some((MAP_TYPE_RINGBUF, 0, 0, 8_388_608)),
             (2, "mv_copies") => Some((MAP_TYPE_RINGBUF, 0, 0, 8_388_608)),
             (2, "mv_copy_fb") => Some((MAP_TYPE_ARRAY, 4, 8, 4)),
+            (1, "mv_map_fb") => Some((MAP_TYPE_ARRAY, 4, 8, 5)),
+            (1, "mv_map_claims") => Some((MAP_TYPE_ARRAY, 4, 16, 4096)),
             (2, "mv_claims") => Some((MAP_TYPE_ARRAY, 4, 16, 4096)),
             _ => None,
         };
@@ -1911,7 +1909,7 @@ impl KernelSource for LcCpKernel {
     fn set_gate(&mut self, _open: bool) -> OpOut {
         ok()
     }
-    fn set_copy_armed(&mut self, _armed: bool) -> OpOut {
+    fn arm_second(&mut self, _armed: bool) -> OpOut {
         ok()
     }
     fn poll(&mut self, _timeout_ms: i64, _capacity: u32) -> PollOut {

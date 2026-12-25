@@ -33,6 +33,7 @@ use super::dma_ledger::{
 };
 use super::exposure_census::{SWEEP_SOURCE_ID, SweepInput, sweep_census};
 use super::exposure_context_scan as context_scan;
+use super::kernel::LifecycleProgs;
 use super::lifecycle::{
     CP_KIND_COPY, CP_LEN, CP_REASON_BOUNDS, CP_REASON_LAYOUT, CP_REASON_MASK_READ, CP_REASON_SHIFT,
     CP_REASON_SLOT_READ, DecodedCopy, DecodedLifecycle, HOOK_BOUNCE, HOOK_MAP_OUTER,
@@ -127,8 +128,6 @@ pub const DRAIN_MAX_S: i64 = 30;
 pub const CONFIRM_POLLS: i64 = 100;
 /// Stable-pair attempts per cut.
 pub const STABLE_PAIRS: i64 = 10;
-/// End-pair advance attempts.
-pub const ADVANCE_MAX: i64 = 1000;
 /// Poll quantum in milliseconds.
 pub const POLL_QUANTUM_MS: i64 = 100;
 /// Settle sleep in milliseconds.
@@ -165,8 +164,6 @@ pub const FLAG_EMITTED_BYTES_WRAP: u64 = 8;
 pub const FLAG_SUBMIT_WRAP: u64 = 16;
 /// Flag: argument count mismatch.
 pub const FLAG_ARGCNT: u64 = 64;
-/// Flag: a failed mapping whose release may not be among the records.
-pub const FLAG_RELEASE_UNSEEN: u64 = 128;
 
 /// BPF map type array.
 pub const MAP_TYPE_ARRAY: u32 = 2;
@@ -272,16 +269,8 @@ pub struct MissOut {
     pub sync_device: u64,
     /// Sync-cpu misses.
     pub sync_cpu: u64,
-    /// Map-result misses.
-    pub lc_map: u64,
-    /// Outer-map entry misses.
-    pub lc_outer_enter: u64,
-    /// Outer-map misses.
-    pub lc_outer: u64,
-    /// Unmap misses.
-    pub lc_unmap: u64,
-    /// Release-hook misses (silent probe; excluded from loss sums).
-    pub lc_release: u64,
+    /// The mapping programs.
+    pub lc: LifecycleProgs,
     /// Deferred copies.
     pub deferred: u64,
     /// Recovered copies.
@@ -325,7 +314,7 @@ pub trait KernelSource {
         false
     }
     /// Write the copy fallback armed slot (copy channel only).
-    fn set_copy_armed(&mut self, armed: bool) -> OpOut;
+    fn arm_second(&mut self, armed: bool) -> OpOut;
     /// Poll one batch with a staging capacity.
     fn poll(&mut self, timeout_ms: i64, capacity: u32) -> PollOut;
     /// Summed stats across present channels.
@@ -874,9 +863,15 @@ pub fn detail_reason_unknown(
     read: &[String; DETAIL_LOSS_READ],
     counted: &[u64; DETAIL_LOSS_NAMES.len() - DETAIL_LOSS_READ],
 ) -> String {
+    let nothing = read.iter().all(|part| part == "unavailable") && counted.iter().all(|n| *n == 0);
     let counted = counted.iter().map(|part| format_u64(*part));
     let pairs = detail_pairs(read.iter().cloned().chain(counted));
-    format!("detail loss unknown ({cause}; known: {pairs})")
+    match (cause, nothing) {
+        ("", true) => "detail loss unknown".to_string(),
+        (_, true) => format!("detail loss unknown ({cause})"),
+        ("", false) => format!("detail loss unknown (known: {pairs})"),
+        _ => format!("detail loss unknown ({cause}; known: {pairs})"),
+    }
 }
 
 /// Aggregate reason: present or absent with cause.
@@ -985,11 +980,7 @@ pub struct Collector {
     rec_exit: u64,
     rec_sync_device: u64,
     rec_sync_cpu: u64,
-    rec_lc_map: u64,
-    rec_lc_outer_enter: u64,
-    rec_lc_outer: u64,
-    rec_lc_unmap: u64,
-    rec_lc_release: u64,
+    rec_lc: LifecycleProgs,
     rec_deferred: u64,
     rec_recovered: u64,
     stats_start_ch0: StatsOut,
@@ -1302,11 +1293,7 @@ impl Collector {
             rec_exit: 0,
             rec_sync_device: 0,
             rec_sync_cpu: 0,
-            rec_lc_map: 0,
-            rec_lc_outer_enter: 0,
-            rec_lc_outer: 0,
-            rec_lc_unmap: 0,
-            rec_lc_release: 0,
+            rec_lc: LifecycleProgs::default(),
             rec_deferred: 0,
             rec_recovered: 0,
             stats_start_ch0: stats_out_blank(false),
@@ -3073,6 +3060,27 @@ impl Collector {
         self.cfg.has_lifecycle || self.cfg.has_copy || self.cfg.has_dma
     }
 
+    /// The counters and claims of a pair of programs on one function.
+    fn check_second<K: KernelSource>(
+        kernel: &mut K,
+        channel: i64,
+        tag: &str,
+        [counters, claims]: [&str; 2],
+        slots: u32,
+    ) -> Result<(), String> {
+        for (name, value_size, max_entries) in [(counters, 8, slots), (claims, 16, 4096)] {
+            let map = kernel.map_info_at(channel, name);
+            if !map.ok {
+                return Err(format!("map {tag} {name}: {}", map.message));
+            }
+            let got = (map.map_type, map.key_size, map.value_size, map.max_entries);
+            if got != (MAP_TYPE_ARRAY, 4, value_size, max_entries) {
+                return Err(format!("map {tag} {name} geometry"));
+            }
+        }
+        Ok(())
+    }
+
     /// Verify one extra channel's mv_counts + ring; "" ok.
     fn check_channel_maps<K: KernelSource>(
         &mut self,
@@ -3226,6 +3234,7 @@ impl Collector {
             if !lc_maps.is_empty() {
                 return Err(lc_maps);
             }
+            Self::check_second(kernel, 1, "lc", ["mv_map_fb", "mv_map_claims"], 5)?;
         }
         if self.cfg.has_copy {
             let cp_maps =
@@ -3233,28 +3242,7 @@ impl Collector {
             if !cp_maps.is_empty() {
                 return Err(cp_maps);
             }
-            let fb = kernel.map_info_at(2, "mv_copy_fb");
-            if !fb.ok {
-                return Err(format!("map cp mv_copy_fb: {}", fb.message));
-            }
-            if fb.map_type != MAP_TYPE_ARRAY
-                || fb.key_size != 4
-                || fb.value_size != 8
-                || fb.max_entries != 4
-            {
-                return Err("map cp mv_copy_fb geometry".to_string());
-            }
-            let claims = kernel.map_info_at(2, "mv_claims");
-            if !claims.ok {
-                return Err(format!("map cp mv_claims: {}", claims.message));
-            }
-            if claims.map_type != MAP_TYPE_ARRAY
-                || claims.key_size != 4
-                || claims.value_size != 16
-                || claims.max_entries != 4096
-            {
-                return Err("map cp mv_claims geometry".to_string());
-            }
+            Self::check_second(kernel, 2, "cp", ["mv_copy_fb", "mv_claims"], 4)?;
         }
         if !self.stable_pair_at(kernel, clock, 0) {
             return Err("start snapshot unresolved".to_string());
@@ -3422,11 +3410,11 @@ impl Collector {
             // as the attach instant.
             self.attempt_attach_done_ns = self.attach_ns;
         }
-        if self.cfg.has_copy {
+        if self.cfg.has_copy || self.cfg.has_lifecycle {
             // Arm only after the gate: a call missed before it must not count as recovered.
-            let armed = kernel.set_copy_armed(true);
+            let armed = kernel.arm_second(true);
             if !armed.ok {
-                return format!("arm copy: {}", armed.message);
+                return format!("arm the second programs: {}", armed.message);
             }
         }
         if self.cfg.has_lifetimes && !self.cfg.lifetimes_cell.is_empty() {
@@ -4445,11 +4433,11 @@ impl Collector {
     fn end_window<K: KernelSource, C: ClockSource>(&mut self, kernel: &mut K, clock: &mut C) {
         let mut closed = true;
         if self.cfg.has_attempt {
-            if self.cfg.has_copy {
+            if self.cfg.has_copy || self.cfg.has_lifecycle {
                 // First, so no late exit makes up for a missed entry.
-                let disarmed = kernel.set_copy_armed(false);
+                let disarmed = kernel.arm_second(false);
                 if !disarmed.ok {
-                    self.note_unknown(format!("copy disarm failed: {}", disarmed.message));
+                    self.note_unknown(format!("disarm failed: {}", disarmed.message));
                 }
             }
             if !kernel.set_gate(false).ok {
@@ -4643,6 +4631,8 @@ impl Collector {
     /// read it unadjusted.
     fn read_misses<K: KernelSource>(&mut self, kernel: &mut K) {
         let m = kernel.recursion_misses();
+        // Mappings that neither program recorded; the kernel side checked it.
+        let maps = m.lc.map_lost().unwrap_or(u64::MAX);
         if !m.ok {
             self.note_unknown(format!("recursion misses unreadable: {}", m.message));
             return;
@@ -4666,7 +4656,7 @@ impl Collector {
             // (saturating: a hostile count below it still
             // yields a valid bound, never a wrap).
             self.recursion_missed = if m.has_lc_detail {
-                m.count.saturating_sub(m.lc_unmap)
+                m.count.saturating_sub(m.lc.unmap_misses)
             } else {
                 m.count
             };
@@ -4675,11 +4665,7 @@ impl Collector {
             self.rec_recovered = m.recovered;
             if m.has_lc_detail {
                 self.rec_has_lc_detail = true;
-                self.rec_lc_map = m.lc_map;
-                self.rec_lc_outer_enter = m.lc_outer_enter;
-                self.rec_lc_outer = m.lc_outer;
-                self.rec_lc_unmap = m.lc_unmap;
-                self.rec_lc_release = m.lc_release;
+                self.rec_lc = m.lc.clone();
             }
             return;
         }
@@ -4690,11 +4676,7 @@ impl Collector {
         self.rec_sync_cpu = m.sync_cpu;
         if m.has_lc_detail {
             self.rec_has_lc_detail = true;
-            self.rec_lc_map = m.lc_map;
-            self.rec_lc_outer_enter = m.lc_outer_enter;
-            self.rec_lc_outer = m.lc_outer;
-            self.rec_lc_unmap = m.lc_unmap;
-            self.rec_lc_release = m.lc_release;
+            self.rec_lc = m.lc.clone();
         }
         self.rec_deferred = m.deferred;
         self.rec_recovered = m.recovered;
@@ -4732,9 +4714,9 @@ impl Collector {
         // inner is charged once for its map and can hide one
         // further synth. Unlike the bounce_exit exclusion
         // (exit-only misses cannot hide a copy), this residual
-        // is real, so lifecycle detail always ships the
-        // lower-bound label and never claims complete; the
-        // counted total stays exact for the unconditional
+        // is real, so a loss above zero, or a probe that raised
+        // its flag for such a call, ships the lower-bound label;
+        // the counted total stays exact for the unconditional
         // emitters. The hooked unmap joins the excluded set:
         // its misses are unconditionally emitted records, but
         // a later assigned outer synth can repair the same
@@ -4743,7 +4725,7 @@ impl Collector {
         // repair and any netting overstates the bound. The raw
         // counter stays in provenance and liveness.
         let mut others = m.attempt;
-        let parts = [m.lc_map, m.sync_device, m.sync_cpu];
+        let parts = [maps, m.sync_device, m.sync_cpu];
         for part in parts {
             if others > top - part {
                 self.note_unknown("copy recursion counters overflow".to_string());
@@ -5065,10 +5047,9 @@ impl Collector {
 
     /// True unless the probes saw the release of every failed mapping.
     fn release_unseen(&self) -> bool {
-        !self.has_end_cut_lc
-            || self.end_vals_lc[CNT_FLAGS] & FLAG_RELEASE_UNSEEN != 0
-            || self.rec_lc_outer_enter != 0
-            || self.rec_lc_outer != 0
+        self.rec_lc.release_unseen
+            || self.rec_lc.outer_enter_misses != 0
+            || self.rec_lc.outer_misses != 0
     }
 
     /// The three section 4.1 emission gates.
@@ -6352,7 +6333,9 @@ impl Collector {
             // record-loss sum: neither program emits
             // unconditionally, so counting their guard hits
             // would overstate known loss and mask silence.
-            return ((self.rec_lc_map, self.rec_lc_unmap), true);
+            return self.rec_lc.map_lost().map_or(((0, 0), false), |maps| {
+                ((maps, self.rec_lc.unmap_misses), true)
+            });
         }
         if !self.has_recursion || !self.attempt_known {
             return ((0, 0), false);
@@ -6369,7 +6352,9 @@ impl Collector {
                 return ((0, 0), false);
             }
             if self.rec_has_lc_detail {
-                return ((self.rec_lc_map, self.rec_lc_unmap), true);
+                return self.rec_lc.map_lost().map_or(((0, 0), false), |maps| {
+                    ((maps, self.rec_lc.unmap_misses), true)
+                });
             }
             if self.recursion_missed == self.attempt_missed {
                 return ((0, 0), true);
@@ -6491,7 +6476,7 @@ impl Collector {
             known_lc: loss_lc.1,
             known_cp: loss_cp.1,
             lc_unmap: if self.rec_has_lc_detail {
-                self.rec_lc_unmap
+                self.rec_lc.unmap_misses
             } else {
                 0
             },
@@ -7185,28 +7170,35 @@ impl Collector {
             Self::provenance(
                 &mut out,
                 "mapping-lifecycle.mv_map_result_misses",
-                &format_u64(self.rec_lc_map),
+                &format_u64(self.rec_lc.map_misses),
             );
             Self::provenance(
                 &mut out,
                 "mapping-lifecycle.mv_map_enter_misses",
-                &format_u64(self.rec_lc_outer_enter),
+                &format_u64(self.rec_lc.outer_enter_misses),
             );
             Self::provenance(
                 &mut out,
                 "mapping-lifecycle.mv_map_outer_misses",
-                &format_u64(self.rec_lc_outer),
+                &format_u64(self.rec_lc.outer_misses),
             );
             Self::provenance(
                 &mut out,
                 "mapping-lifecycle.mv_unmap_misses",
-                &format_u64(self.rec_lc_unmap),
+                &format_u64(self.rec_lc.unmap_misses),
             );
             Self::provenance(
                 &mut out,
                 "mapping-lifecycle.mv_release_misses",
-                &format_u64(self.rec_lc_release),
+                &format_u64(self.rec_lc.release_misses),
             );
+            for (name, calls) in [
+                ("mapping-lifecycle.deferred", self.rec_lc.map_deferred),
+                ("mapping-lifecycle.recovered", self.rec_lc.map_recovered),
+                ("mapping-lifecycle.without_id", self.rec_lc.map_without_id),
+            ] {
+                Self::provenance(&mut out, name, &format_u64(calls));
+            }
         }
         if self.rec_has_detail {
             Self::provenance(
@@ -8127,7 +8119,13 @@ pub(crate) mod script {
             if name == "mv_copy_fb" {
                 return self.fb_geom.clone();
             }
-            if name == "mv_claims" {
+            if name == "mv_map_fb" {
+                return GeomOut {
+                    max_entries: 5,
+                    ..ok_geom(2, 4, 8, 4)
+                };
+            }
+            if name == "mv_claims" || name == "mv_map_claims" {
                 return self.claims_geom.clone();
             }
             if channel == 1 {
@@ -8175,7 +8173,7 @@ pub(crate) mod script {
             self.gate_out.clone()
         }
 
-        fn set_copy_armed(&mut self, armed: bool) -> OpOut {
+        fn arm_second(&mut self, armed: bool) -> OpOut {
             if armed {
                 self.calls.push("arm".to_string());
                 return self.arm_out.clone();
@@ -9748,10 +9746,10 @@ mod tests {
     };
     use super::{
         CNT_EMITTED, CNT_FLAGS, Collector, CollectorConfig, DetailLosses, EXIT_ERROR, EXIT_OK,
-        EXIT_PARTIAL, EXIT_REFUSAL, FLAG_ARGCNT, FLAG_OBSERVED_WRAP, FLAG_RELEASE_UNSEEN,
-        FLAG_SUBMIT_WRAP, MissOut, NativeDma, POOL_SAMPLES_PER_INTERVAL, PollOut, RunResult,
-        SnapOut, StatsOut, aggregate_reason, all_zero, byte_coverage_valid, byte_identity,
-        checked_add, count_identity, counters_valid, detail_loss_total, detail_reason_known,
+        EXIT_PARTIAL, EXIT_REFUSAL, FLAG_ARGCNT, FLAG_OBSERVED_WRAP, FLAG_SUBMIT_WRAP,
+        LifecycleProgs, MissOut, NativeDma, POOL_SAMPLES_PER_INTERVAL, PollOut, RunResult, SnapOut,
+        StatsOut, aggregate_reason, all_zero, byte_coverage_valid, byte_identity, checked_add,
+        count_identity, counters_valid, detail_loss_total, detail_reason_known,
         detail_reason_unknown, detection_for, env_mode_for, identity_estimate, op_limited,
         stable_cut, submit_valid,
     };
@@ -15842,8 +15840,11 @@ mod tests {
             exit_misses,
             sync_device,
             sync_cpu,
-            lc_map,
-            lc_unmap,
+            lc: LifecycleProgs {
+                map_misses: lc_map,
+                unmap_misses: lc_unmap,
+                ..LifecycleProgs::default()
+            },
             deferred,
             recovered,
             ..Default::default()
@@ -17099,7 +17100,7 @@ mod tests {
         );
         assert_eq!(c.exit_code, EXIT_REFUSAL);
         assert_eq!(c.outcome, "refused");
-        assert!(c.diagnostic.contains("arm copy"));
+        assert!(c.diagnostic.contains("arm the second programs"));
         assert_eq!(c.calls, ["attach", "gate", "arm"]);
     }
 
@@ -17130,7 +17131,7 @@ mod tests {
             c.session
                 .contains("\"detail\":{\"status\":\"partial\",\"loss_count\":null,")
         );
-        assert!(c.session.contains("copy disarm"));
+        assert!(c.session.contains("disarm failed"));
     }
 
     #[test]
@@ -17335,14 +17336,17 @@ mod tests {
                     attempt: 0,
                     has_copy_detail,
                     has_lc_detail: true,
-                    lc_unmap: 1,
+                    lc: LifecycleProgs {
+                        unmap_misses: 1,
+                        ..LifecycleProgs::default()
+                    },
                     ..Default::default()
                 };
                 collector.read_misses(&mut kernel);
                 let tag = format!("copy_detail={has_copy_detail} delivered={delivered}");
                 assert!(collector.has_recursion, "{tag}");
                 assert_eq!(collector.recursion_missed, 0, "{tag}");
-                assert_eq!(collector.rec_lc_unmap, 1, "{tag}");
+                assert_eq!(collector.rec_lc.unmap_misses, 1, "{tag}");
             }
         }
     }
@@ -17363,10 +17367,13 @@ mod tests {
             ok: true,
             has_copy_detail: true,
             has_lc_detail: true,
-            lc_map: 7,
-            lc_outer_enter: 2,
-            lc_outer: 3,
-            lc_unmap: 11,
+            lc: LifecycleProgs {
+                map_misses: 7,
+                outer_enter_misses: 2,
+                outer_misses: 3,
+                unmap_misses: 11,
+                ..LifecycleProgs::default()
+            },
             ..MissOut::default()
         };
         let c = one_lc_run(&tmp, misses);
@@ -17387,8 +17394,11 @@ mod tests {
             ok: true,
             has_copy_detail: true,
             has_lc_detail: true,
-            lc_outer_enter: 2,
-            lc_outer: 3,
+            lc: LifecycleProgs {
+                outer_enter_misses: 2,
+                outer_misses: 3,
+                ..LifecycleProgs::default()
+            },
             ..MissOut::default()
         };
         let c = one_lc_run(&tmp, misses);
@@ -17434,7 +17444,10 @@ mod tests {
             ok: true,
             has_copy_detail: true,
             has_lc_detail: true,
-            lc_map: 7,
+            lc: LifecycleProgs {
+                map_misses: 7,
+                ..LifecycleProgs::default()
+            },
             ..MissOut::default()
         };
         let c = one_lc_run(&tmp, misses);
@@ -17497,10 +17510,13 @@ mod tests {
             ok: true,
             count: 18,
             has_lc_detail: true,
-            lc_map: 7,
-            lc_outer_enter: 2,
-            lc_outer: 3,
-            lc_unmap: 11,
+            lc: LifecycleProgs {
+                map_misses: 7,
+                outer_enter_misses: 2,
+                outer_misses: 3,
+                unmap_misses: 11,
+                ..LifecycleProgs::default()
+            },
             ..MissOut::default()
         };
         let c = one_lc_run(&tmp, misses);
@@ -19180,7 +19196,7 @@ mod tests {
         collector.has_final_stats = true;
         collector.has_recursion = true;
         // A failed mapping whose release may be missing.
-        collector.end_vals_lc[super::CNT_FLAGS] = FLAG_RELEASE_UNSEEN;
+        collector.rec_lc.release_unseen = true;
         let session = collector.assemble().expect("assemble");
         // The lower-bound downgrade forces partial detail with
         // the counted total kept, never a complete claim.

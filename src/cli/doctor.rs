@@ -22,6 +22,7 @@ use crate::capture::budget::memory_needed;
 use crate::capture::direct_map::{self, SYMBOLS_MISSING, TraversalInputs, TraversalRefusal};
 use crate::capture::judge::{Evidence, judge_request, with_base};
 use crate::capture::loadcheck::{LoadResult, LoadTarget, load_check, load_code_for};
+use crate::capture::pools::mapping_room;
 use crate::capture::run::{decision_text, parse_requested_caps, program_names};
 use crate::cli::options::{self, Misuse, Verb, Words, flag, misuse, text};
 use crate::cli::report::{
@@ -551,7 +552,7 @@ pub fn assess_doctor(opts: &DoctorOptions) -> DoctorReport2 {
     out.lockdown = gated.lockdown.clone();
     out.preflight = collect_preflight(&reader, &env.kernel.release, &out.lockdown);
     let privc = check_privilege(&reader);
-    let mem = check_memcg(&reader, memory_needed(&ask.caps));
+    let mem = check_memcg(&reader, memory_needed(&ask.caps, mapping_room(&reader)));
     let unp = check_unprivileged_bpf(&reader);
     out.prechecks.push(privc.clone());
     out.prechecks.push(mem.clone());

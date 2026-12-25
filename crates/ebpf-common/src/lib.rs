@@ -56,7 +56,7 @@ pub const MV_CNT_FLAGS: usize = 5;
 /// Counter map length.
 pub const MV_CNT_LEN: usize = 6;
 
-/* Flag word bits (sticky; any set bit but the last invalidates the epoch). */
+/* Flag word bits (sticky; any set bit invalidates the epoch). */
 /// Flag word bits.
 pub const MV_FLAG_OBSERVED_WRAP: u64 = 1 << 0;
 pub const MV_FLAG_OBSERVED_BYTES_WRAP: u64 = 1 << 1;
@@ -65,9 +65,6 @@ pub const MV_FLAG_EMITTED_BYTES_WRAP: u64 = 1 << 3;
 pub const MV_FLAG_SUBMIT_WRAP: u64 = 1 << 4;
 pub const MV_FLAG_BYTE_COVERAGE: u64 = 1 << 5;
 pub const MV_FLAG_ARGCNT: u64 = 1 << 6;
-/// A mapping failed after its slots were allocated, and nothing shows whether
-/// their release is among the records.
-pub const MV_FLAG_RELEASE_UNSEEN: u64 = 1 << 7;
 
 /* Lifecycle v2 wire format: 44 bytes, little-endian, packed. */
 /// Lifecycle record length in bytes.

@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Shared analysis math: checked sums, floor means, estimated quantiles.
 //!
-//! Lifetime quantiles use the frozen 65-bucket integer-nanosecond
-//! histogram: bucket 0 holds 0, bucket b in 1..64 holds
-//! [2^(b-1), 2^b-1]. The estimate for a percentile fraction is the
-//! upper edge of the bucket containing nearest rank ceil(p*n),
-//! computed without overflowing p*n. Estimates always render with
+//! Lifetime quantiles use a histogram of whole nanoseconds with 8 steps
+//! for each power of two; values below 16 have a step of their own. The
+//! estimate for a percentile fraction is the upper edge of the step that
+//! holds nearest rank ceil(p*n), computed without overflowing p*n: never
+//! too low, and less than 13 % too high. Estimates always render with
 //! measurement=estimated plus interval and sample-count metadata;
 //! exact mean/count/min/max stay separate rows.
 
@@ -42,23 +42,23 @@ pub fn floor_mean(total: u64, count: u64) -> Result<u64, MetricsError> {
     Ok(total / count)
 }
 
+/// Steps for each power of two, as a power of two.
+const STEP_BITS: u32 = 3;
+const STEPS: usize = 1 << STEP_BITS;
+const BUCKETS: usize = STEPS * (64 - STEP_BITS as usize + 1);
+
 /// Histogram bucket for one nanosecond duration.
-pub fn bucket_of(v: u64) -> usize {
-    if v == 0 {
-        return 0;
-    }
-    (u64::BITS - v.leading_zeros()) as usize
+fn bucket_of(v: u64) -> usize {
+    let shift = (u64::BITS - v.leading_zeros()).saturating_sub(STEP_BITS + 1);
+    // The top 4 bits of a large value: 8 to 15.
+    shift as usize * STEPS + (v >> shift) as usize
 }
 
 /// Inclusive upper edge of one histogram bucket.
-pub fn bucket_upper_edge(bucket: usize) -> u64 {
-    if bucket == 0 {
-        return 0;
-    }
-    if bucket >= 64 {
-        return u64::MAX;
-    }
-    (1u64 << bucket) - 1
+fn bucket_upper_edge(bucket: usize) -> u64 {
+    let shift = (bucket / STEPS).saturating_sub(1);
+    let top = (bucket - shift * STEPS) as u64;
+    (top << shift) | ((1 << shift) - 1)
 }
 
 /// Nearest rank ceil(num*n/den) without overflowing num*n.
@@ -82,10 +82,10 @@ pub fn estimate_rank(num: i64, den: i64, n: u64) -> Result<u64, MetricsError> {
     Ok(head + tail)
 }
 
-/// 65-bucket integer histogram for estimated quantiles.
+/// Integer histogram for estimated quantiles.
 #[derive(Debug, Clone)]
 pub struct QuantileBuckets {
-    buckets: [u64; 65],
+    buckets: Vec<u64>,
     total: u64,
 }
 
@@ -93,7 +93,7 @@ impl QuantileBuckets {
     /// Empty histogram.
     pub fn new() -> Self {
         Self {
-            buckets: [0; 65],
+            buckets: vec![0; BUCKETS],
             total: 0,
         }
     }
@@ -139,24 +139,26 @@ mod tests {
     }
 
     #[test]
-    fn bucket_of_edges() {
-        assert_eq!(bucket_of(0), 0);
-        assert_eq!(bucket_of(1), 1);
-        assert_eq!(bucket_of(2), 2);
-        assert_eq!(bucket_of(3), 2);
-        assert_eq!(bucket_of(4), 3);
-        assert_eq!(bucket_of(7), 3);
-        assert_eq!(bucket_of(8), 4);
-        assert_eq!(bucket_of(u64::MAX), 64);
-    }
-
-    #[test]
-    fn bucket_upper_edge_values() {
-        assert_eq!(bucket_upper_edge(0), 0);
-        assert_eq!(bucket_upper_edge(1), 1);
-        assert_eq!(bucket_upper_edge(2), 3);
-        assert_eq!(bucket_upper_edge(3), 7);
-        assert_eq!(bucket_upper_edge(64), u64::MAX);
+    fn a_step_is_exact_below_16_and_at_most_an_eighth_wide_above() {
+        for v in 0..16 {
+            assert_eq!(bucket_upper_edge(bucket_of(v)), v);
+        }
+        assert_eq!(bucket_of(u64::MAX), BUCKETS - 1);
+        assert_eq!(bucket_upper_edge(BUCKETS - 1), u64::MAX);
+        let mut last = 0;
+        for shift in 0..60 {
+            for low in 16..32u64 {
+                let v = (low << shift) + (low & ((1 << shift) - 1));
+                let (bucket, edge) = (bucket_of(v), bucket_upper_edge(bucket_of(v)));
+                assert!(edge >= v && edge - v < v / 8, "{v} {edge}");
+                assert!(bucket >= last, "{v}");
+                assert_eq!(bucket_of(edge), bucket);
+                if let Some(next) = edge.checked_add(1) {
+                    assert_eq!(bucket_of(next), bucket + 1);
+                }
+                last = bucket;
+            }
+        }
     }
 
     #[test]
@@ -179,14 +181,13 @@ mod tests {
 
     #[test]
     fn histogram_lifetime_vector() {
-        // Contract vector: [1,2,3,4] -> p50 estimated 3, p99 estimated 7.
         let mut h = QuantileBuckets::new();
         h.add(1).unwrap();
         h.add(2).unwrap();
         h.add(3).unwrap();
         h.add(4).unwrap();
-        assert_eq!(h.estimate(50, 100).unwrap(), 3);
-        assert_eq!(h.estimate(99, 100).unwrap(), 7);
+        assert_eq!(h.estimate(50, 100).unwrap(), 2);
+        assert_eq!(h.estimate(99, 100).unwrap(), 4);
     }
 
     #[test]

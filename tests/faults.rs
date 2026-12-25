@@ -278,6 +278,12 @@ impl KernelSource for ScriptKernel {
         if name == "mv_counts" {
             return ok_geom(2, 4, 8, 6);
         }
+        if name == "mv_map_fb" {
+            return ok_geom(2, 4, 8, 5);
+        }
+        if name == "mv_map_claims" {
+            return ok_geom(2, 4, 16, 4096);
+        }
         ok_geom(27, 0, 0, 8388608)
     }
 
@@ -293,7 +299,7 @@ impl KernelSource for ScriptKernel {
         ok_out()
     }
 
-    fn set_copy_armed(&mut self, _armed: bool) -> OpOut {
+    fn arm_second(&mut self, _armed: bool) -> OpOut {
         ok_out()
     }
 

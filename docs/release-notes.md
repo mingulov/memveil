@@ -194,6 +194,19 @@ The names of metrics, such as `bounce_attempts`, did not change.
 - A recording of mappings and copies can be `complete`, so `--strict` works with them.
   Before, it was always `partial`: nothing showed that every probe had finished, and a
   loss of 0 was only a lower bound.
+- Mappings that the kernel skipped for our probe are recorded by a second one, as copies
+  are. On Linux 7.0 to 7.4 a busy guest with several readers lost up to one mapping in ten.
+- Every successful mapping counts, also with more than 32,768 open at one time. The table
+  for them gets its size from the bounce pool (up to 1,048,576), and `report` follows
+  262,144. Before, the totals stopped at 32,768 and looked measured.
+- When a hundredth or more of the traffic is missing, a line says how much is there:
+  `4 of 100 bounces are in this recording`. The line about an early end has the size and
+  the duration that was set: `stopped early: the size limit was reached with 1.0 GiB
+  (1073741824 bytes), after 48.02 s of 60.00 s`.
+- The percentiles of lifetimes are less than 13 % too high. Before, they could be
+  twice too high.
+- A page of `object-lifetimes` is `restore-failed` only when a call failed. Where the
+  probes missed a call it is `unknown`.
 - A recording that is killed keeps the sharing calls of `object-lifetimes` up to its last
   checkpoint. What is written only at the end (`dma-paths`, `mapping-inventory`,
   `exposure-context`) is named in the recovered report. Before, a killed recording read as

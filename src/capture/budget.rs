@@ -7,7 +7,7 @@
 //! possible CPU count.
 
 use crate::bpf::Channel;
-use crate::bpf::maps::{expected_maps, map_bytes, shared_identity_maps};
+use crate::bpf::maps::{MAPPING_ROOM, expected_maps, map_bytes, shared_identity_maps};
 use crate::model::exposure::{
     CAP_ATTEMPT_TRACE, CAP_CENSUS, CAP_COPY_ACTUAL, CAP_DMA_PATHS, CAP_MAPPING_LIFECYCLE,
     CAP_OBJECT_LIFETIMES,
@@ -18,11 +18,14 @@ pub const BUDGET_CEILING_BYTES: u64 = 1073741824;
 /// Refusal code for an over-budget selection.
 pub const AGGREGATE_OVER_BUDGET: &str = "aggregate-over-budget";
 
+/// One entry of a kernel hash table with a key of 16 and a value of 8 bytes.
+const MAPPING_ENTRY_BYTES: i64 = 80;
 /// Room that the recorder needs besides its maps (measured: 30 to 40 MiB).
 const PROCESS_BYTES: u64 = 40 << 20;
 
-/// Bytes that a recording of these sources needs in its memory group.
-pub fn memory_needed(caps: &[String]) -> u64 {
+/// Bytes that a recording of these sources needs in its memory group, with
+/// room for this many open mappings.
+pub fn memory_needed(caps: &[String], mappings: u32) -> u64 {
     let wants = |id: &str| caps.iter().any(|cap| cap == id);
     let mut maps: i64 = [
         (CAP_ATTEMPT_TRACE, Channel::Attempt),
@@ -36,6 +39,9 @@ pub fn memory_needed(caps: &[String]) -> u64 {
     // Lifecycle and copy share one instance of the identity maps.
     if wants(CAP_MAPPING_LIFECYCLE) && wants(CAP_COPY_ACTUAL) {
         maps -= map_bytes(&shared_identity_maps());
+    }
+    if wants(CAP_MAPPING_LIFECYCLE) || wants(CAP_COPY_ACTUAL) {
+        maps += i64::from(mappings - MAPPING_ROOM.start()) * MAPPING_ENTRY_BYTES;
     }
     let others = [
         (CAP_OBJECT_LIFETIMES, BudgetLoader::Lifetimes),
@@ -77,7 +83,7 @@ impl BudgetLoader {
     /// Declared non-per-CPU bytes for one loader.
     pub fn declared_nonpercpu(self) -> u64 {
         match self {
-            BudgetLoader::Ordinary => 76439872,
+            BudgetLoader::Ordinary => 76505448,
             BudgetLoader::Lifetimes => 11321640,
             BudgetLoader::Dma => 10256752,
             BudgetLoader::DirectMap => 82176,
@@ -202,9 +208,28 @@ pub fn possible_cpus() -> u64 {
 mod tests {
     use super::*;
 
+    const ORDINARY: u64 = 76505448;
+
+    #[test]
+    fn a_large_pool_needs_a_larger_table() {
+        use crate::bpf::maps::mapping_room;
+        assert_eq!(mapping_room(None), 32768);
+        assert_eq!(mapping_room(Some(16384)), 32768);
+        assert_eq!(mapping_room(Some(524_288)), 524_288);
+        assert_eq!(mapping_room(Some(u64::MAX)), 1 << 20);
+        let caps = |cap: &str| vec![cap.to_string()];
+        let needs = |cap: &str, room| memory_needed(&caps(cap), room);
+        let more = needs(CAP_MAPPING_LIFECYCLE, 1 << 20) - needs(CAP_MAPPING_LIFECYCLE, 32768);
+        assert_eq!(more, ((1 << 20) - 32768) * 80);
+        assert_eq!(
+            needs(CAP_ATTEMPT_TRACE, 1 << 20),
+            needs(CAP_ATTEMPT_TRACE, 32768)
+        );
+    }
+
     #[test]
     fn declared_table_matches_frozen_charges() {
-        assert_eq!(BudgetLoader::Ordinary.declared_nonpercpu(), 76439872);
+        assert_eq!(BudgetLoader::Ordinary.declared_nonpercpu(), ORDINARY);
         assert_eq!(BudgetLoader::Lifetimes.declared_nonpercpu(), 11321640);
         assert_eq!(BudgetLoader::Dma.declared_nonpercpu(), 10256752);
         assert_eq!(BudgetLoader::DirectMap.declared_nonpercpu(), 82176);
@@ -219,7 +244,7 @@ mod tests {
         assert!(verdict.fit);
         assert_eq!(
             verdict.total,
-            76439872 + 11321640 + 10256752 + 82176 + (8 + 2336) * 4096
+            ORDINARY + 11321640 + 10256752 + 82176 + (8 + 2336) * 4096
         );
         assert_eq!(
             verdict.loaders,
@@ -246,7 +271,7 @@ mod tests {
             verdict.loaders,
             vec![BudgetLoader::Ordinary, BudgetLoader::Lifetimes]
         );
-        assert_eq!(verdict.total, 76439872 + 11321640 + 2336 * 2);
+        assert_eq!(verdict.total, ORDINARY + 11321640 + 2336 * 2);
         assert!(verdict.fit);
     }
 

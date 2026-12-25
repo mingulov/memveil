@@ -76,7 +76,7 @@ impl KernelSource for IdleKernel {
     fn set_gate(&mut self, _open: bool) -> OpOut {
         ok()
     }
-    fn set_copy_armed(&mut self, _armed: bool) -> OpOut {
+    fn arm_second(&mut self, _armed: bool) -> OpOut {
         ok()
     }
     fn poll(&mut self, _timeout_ms: i64, _capacity: u32) -> PollOut {
@@ -121,11 +121,7 @@ impl KernelSource for IdleKernel {
             exit_misses: 0,
             sync_device: 0,
             sync_cpu: 0,
-            lc_map: 0,
-            lc_outer_enter: 0,
-            lc_outer: 0,
-            lc_unmap: 0,
-            lc_release: 0,
+            lc: Default::default(),
             deferred: 0,
             recovered: 0,
             detail_error: String::new(),
@@ -184,7 +180,7 @@ impl KernelSource for AttemptKernel {
     fn set_gate(&mut self, _open: bool) -> OpOut {
         ok()
     }
-    fn set_copy_armed(&mut self, _armed: bool) -> OpOut {
+    fn arm_second(&mut self, _armed: bool) -> OpOut {
         ok()
     }
     fn poll(&mut self, _timeout_ms: i64, _capacity: u32) -> PollOut {
@@ -1116,7 +1112,7 @@ impl KernelSource for ScriptedKernel {
     fn set_gate(&mut self, _open: bool) -> OpOut {
         ok()
     }
-    fn set_copy_armed(&mut self, _armed: bool) -> OpOut {
+    fn arm_second(&mut self, _armed: bool) -> OpOut {
         ok()
     }
     fn poll(&mut self, _timeout_ms: i64, _capacity: u32) -> PollOut {
@@ -1673,7 +1669,7 @@ impl KernelSource for LateAttemptKernel {
         self.shut = !open;
         ok()
     }
-    fn set_copy_armed(&mut self, _armed: bool) -> OpOut {
+    fn arm_second(&mut self, _armed: bool) -> OpOut {
         ok()
     }
     fn poll(&mut self, _timeout_ms: i64, _capacity: u32) -> PollOut {
@@ -1822,7 +1818,7 @@ impl KernelSource for LossyKernel {
         self.shut = !open;
         ok()
     }
-    fn set_copy_armed(&mut self, _armed: bool) -> OpOut {
+    fn arm_second(&mut self, _armed: bool) -> OpOut {
         ok()
     }
     fn poll(&mut self, _timeout_ms: i64, _capacity: u32) -> PollOut {
@@ -1979,7 +1975,7 @@ impl KernelSource for BadIdentityKernel {
         self.shut = !open;
         ok()
     }
-    fn set_copy_armed(&mut self, _armed: bool) -> OpOut {
+    fn arm_second(&mut self, _armed: bool) -> OpOut {
         ok()
     }
     fn poll(&mut self, timeout_ms: i64, capacity: u32) -> PollOut {
@@ -2229,7 +2225,7 @@ impl KernelSource for NoEndKernel {
             message: String::new(),
         }
     }
-    fn set_copy_armed(&mut self, _armed: bool) -> OpOut {
+    fn arm_second(&mut self, _armed: bool) -> OpOut {
         ok()
     }
     fn poll(&mut self, timeout_ms: i64, capacity: u32) -> PollOut {
@@ -2315,7 +2311,7 @@ impl KernelSource for FlakyStatsKernel {
         self.shut = !open;
         ok()
     }
-    fn set_copy_armed(&mut self, _armed: bool) -> OpOut {
+    fn arm_second(&mut self, _armed: bool) -> OpOut {
         ok()
     }
     fn poll(&mut self, timeout_ms: i64, capacity: u32) -> PollOut {
@@ -2585,7 +2581,7 @@ impl KernelSource for BadFlagsKernel {
         self.shut = !open;
         ok()
     }
-    fn set_copy_armed(&mut self, _armed: bool) -> OpOut {
+    fn arm_second(&mut self, _armed: bool) -> OpOut {
         ok()
     }
     fn poll(&mut self, timeout_ms: i64, capacity: u32) -> PollOut {
@@ -2680,7 +2676,7 @@ impl KernelSource for FailEndKernel {
         self.shut = !open;
         ok()
     }
-    fn set_copy_armed(&mut self, _armed: bool) -> OpOut {
+    fn arm_second(&mut self, _armed: bool) -> OpOut {
         ok()
     }
     fn poll(&mut self, timeout_ms: i64, capacity: u32) -> PollOut {

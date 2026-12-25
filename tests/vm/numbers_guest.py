@@ -607,6 +607,44 @@ def measure_queues(program, out, end):
         os.path.join(out, "queues-report.txt"), end)
 
 
+def measure_busy(program, out, end):
+    """Read the disk with six programs at once.
+
+    They take the CPU from each other inside our probes, and then the kernel
+    skips a probe for all others on that CPU.
+    """
+    disk = next(Path("/sys/bus/virtio/drivers/virtio_blk").glob(
+        "virtio*/block/*")).name
+    log = os.path.join(out, "busy.log")
+    capture = "/tmp/numbers/busy"
+    with open(log, "w") as sink:
+        proc = subprocess.Popen(
+            [program, "record", "--output", capture, "--duration", "120",
+             "--capability", "mapping-lifecycle,copy-actual"],
+            stdin=subprocess.DEVNULL, stdout=sink, stderr=sink)
+        if wait_ready(proc, log, end):
+            event, trigger = HISTS["attempts"]
+            with open(event / "trigger", "a") as handle:
+                handle.write(trigger + ":clear\n")
+            readers = [subprocess.Popen(
+                ["dd", "if=/dev/" + disk, "of=/dev/null", "bs=1M",
+                 "iflag=direct"], stdin=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL) for _ in range(6)]
+            codes = [reader.wait(max(1, end - time.monotonic()))
+                     for reader in readers]
+            proc.send_signal(signal.SIGINT)
+            code = ended(proc, end)
+            Path(out, "busy.hist").write_text((event / "hist").read_text())
+            Path(out, "busy.readers").write_text("%s\n" % sum(codes))
+        else:
+            code = "not ready, exit code " + ended(proc, end)
+    Path(log + ".exit").write_text(code)
+    shutil.copy(os.path.join(capture, "session.json"),
+                os.path.join(out, "busy-session.json"))
+    run([program, "report", "--format", "json", capture],
+        os.path.join(out, "busy.json"), end)
+
+
 def saved_attempts(capture):
     """How many bounces the last checkpoint covers."""
     session = json.loads((capture / "checkpoint.json").read_text())
@@ -923,6 +961,8 @@ def measure(argv):
     step("top done")
     measure_queues(program, out, end)
     step("queues done")
+    measure_busy(program, out, end)
+    step("busy done")
     for kill in (False, True):
         measure_stop(program, os.path.join(modules, "memveil_sg_oracle.ko"),
                      out, end, kill)

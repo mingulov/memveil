@@ -167,6 +167,12 @@ pub fn read_pool_counters(reader: &EvidenceReader) -> PoolCounterRead {
     out
 }
 
+/// How many open mappings the probes should have room for.
+pub fn mapping_room(reader: &EvidenceReader) -> u32 {
+    let (known, slots, _) = read_counter(reader, POOL_SWIOTLB_NSLABS);
+    crate::bpf::maps::mapping_room(known.then_some(slots))
+}
+
 /// One normalized pool reading with byte units or reasons.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct NormalizedPoolSample {

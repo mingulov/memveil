@@ -26,7 +26,7 @@
 //!   bounce allocation and the DMA API call around it. The rows
 //!   cover one level; records of the other are only counted.
 //! - Events the correlator left unpaired degrade gracefully: an
-//!   unpaired success creates no mapping, an unpaired copy still
+//!   unpaired success counts but opens no mapping, an unpaired copy still
 //!   adds its bytes to direction totals without attribution,
 //!   an unpaired failure still counts, and an unpaired release
 //!   invalidates live state.
@@ -778,14 +778,34 @@ impl<
         self.retired.insert(mapping.to_string(), true);
     }
 
+    /// Count one successful mapping; its size, if known.
+    fn count_map(&mut self, ev: &Event) -> Result<Option<u64>, MappingError> {
+        let result = &ev.map_result;
+        let known = result.has_mapped_bytes.then_some(result.mapped_bytes);
+        self.allocations =
+            checked_add(self.allocations, 1).map_err(|e| MappingError::new(e.message))?;
+        self.unknown_sizes += usize::from(known.is_none());
+        match checked_add(self.mapped_total, known.unwrap_or(0)) {
+            Ok(v) => self.mapped_total = v,
+            Err(_) => {
+                if !self.mapped_overflow {
+                    self.mapped_overflow = true;
+                    self.note("Mapped-byte total exceeds u64 range; value withheld.");
+                }
+            }
+        }
+        Ok(known)
+    }
+
     fn apply_map(&mut self, ev: &Event, paired: bool) -> Result<(), MappingError> {
         let op = ev.map_result.operation_id.clone();
         if !paired {
+            // A result is a fact of its own: it counts even though it
+            // opens no lifetime.
             self.note_unpaired_mapping(ev.map_result.success);
-            // An explicit failure is an independent fact: it
-            // counts even though it opens no lifetime.
             if ev.map_result.success {
                 self.unlinked_maps += 1;
+                self.count_map(ev)?;
             } else {
                 self.failed =
                     checked_add(self.failed, 1).map_err(|e| MappingError::new(e.message))?;
@@ -807,33 +827,18 @@ impl<
             self.failed = checked_add(self.failed, 1).map_err(|e| MappingError::new(e.message))?;
             return Ok(());
         }
-        if !ev.map_result.has_mapping_id {
-            self.invalidate_live("Success lacks mapping identity");
-            return Ok(());
-        }
-        self.note_peak_order(true, ev.ts_ns);
         let mapping = ev.map_result.mapping_id.clone();
-        let known = ev
-            .map_result
-            .has_mapped_bytes
-            .then_some(ev.map_result.mapped_bytes);
-        let mapped = known.unwrap_or(0);
-        if self.live.contains_key(&mapping) || self.retired.contains_key(&mapping) {
+        if !ev.map_result.has_mapping_id {
+            // It counts, but its end will not be known.
+            self.invalidate_live("Success lacks mapping identity");
+        } else if self.live.contains_key(&mapping) || self.retired.contains_key(&mapping) {
             self.invalidate_live(&format!("Duplicate mapping identity {mapping}"));
             return Ok(());
+        } else {
+            self.note_peak_order(true, ev.ts_ns);
         }
-        self.allocations =
-            checked_add(self.allocations, 1).map_err(|e| MappingError::new(e.message))?;
-        self.unknown_sizes += usize::from(known.is_none());
-        match checked_add(self.mapped_total, mapped) {
-            Ok(v) => self.mapped_total = v,
-            Err(_) => {
-                if !self.mapped_overflow {
-                    self.mapped_overflow = true;
-                    self.note("Mapped-byte total exceeds u64 range; value withheld.");
-                }
-            }
-        }
+        let known = self.count_map(ev)?;
+        let mapped = known.unwrap_or(0);
         if has_dev
             && self.device_acc(&dev)
             && let Some(acc) = self.devices.get_mut(&dev)
@@ -847,6 +852,9 @@ impl<
             }
         }
         self.unlinked_maps += usize::from(!has_dev);
+        if !ev.map_result.has_mapping_id {
+            return Ok(());
+        }
         if self.live.len() >= ACTIVE_N {
             self.refused_active += 1;
             self.invalidate_live("Active mapping table exhausted");
@@ -1594,7 +1602,7 @@ impl<
                 false,
                 0,
                 &scope,
-                "Map successes with mapping identity.",
+                "Successful maps.",
                 overlay_detail_loss,
             ));
             out.push(self.valued(
@@ -1960,7 +1968,8 @@ impl<
             let p50 = self
                 .lifetimes
                 .estimate(50, 100)
-                .map_err(|e| MappingError::new(e.message))?;
+                .map_err(|e| MappingError::new(e.message))?
+                .min(self.max_life);
             out.push(self.row(
                 "lifetime_p50_ns",
                 "nanoseconds",
@@ -1974,12 +1983,13 @@ impl<
                 false,
                 "",
                 &scope,
-                "Estimated 65-bucket upper edge; exact min/max stay separate.",
+                "Estimated: never too low and less than 13 % too high. Minimum and maximum are exact.",
             ));
             let p95 = self
                 .lifetimes
                 .estimate(95, 100)
-                .map_err(|e| MappingError::new(e.message))?;
+                .map_err(|e| MappingError::new(e.message))?
+                .min(self.max_life);
             out.push(self.row(
                 "lifetime_p95_ns",
                 "nanoseconds",
@@ -1993,12 +2003,13 @@ impl<
                 false,
                 "",
                 &scope,
-                "Estimated 65-bucket upper edge; exact min/max stay separate.",
+                "Estimated: never too low and less than 13 % too high. Minimum and maximum are exact.",
             ));
             let p99 = self
                 .lifetimes
                 .estimate(99, 100)
-                .map_err(|e| MappingError::new(e.message))?;
+                .map_err(|e| MappingError::new(e.message))?
+                .min(self.max_life);
             out.push(self.row(
                 "lifetime_p99_ns",
                 "nanoseconds",
@@ -2012,7 +2023,7 @@ impl<
                 false,
                 "",
                 &scope,
-                "Estimated 65-bucket upper edge; exact min/max stay separate.",
+                "Estimated: never too low and less than 13 % too high. Minimum and maximum are exact.",
             ));
         }
         self.device_rows(&mut out, window, overlay_detail_loss);
@@ -2722,8 +2733,8 @@ mod tests {
         assert!(mean.has_sample_count);
         assert_eq!(mean.sample_count, 1);
         assert_eq!(global(&rows, "sync_requests").value, 1);
-        // 1e9 ns sits in [2^29, 2^30-1]: estimated edge 2^30-1.
-        assert_eq!(global(&rows, "lifetime_p50_ns").value, 1073741823);
+        // Never above the exact maximum.
+        assert_eq!(global(&rows, "lifetime_p50_ns").value, 1000000000);
         assert_eq!(global(&rows, "lifetime_p50_ns").measurement, "estimated");
     }
 
@@ -3245,15 +3256,15 @@ mod tests {
     }
 
     #[test]
-    fn unpaired_map_excluded() {
+    fn an_unpaired_map_counts_and_leaves_what_is_open_unknown() {
         let mut t: MappingTracker = MappingTracker::new();
         let mut ev = map("op1", true, "m1", 4096, 100, 1);
         ev.source_correlation = "unpaired".to_string();
         t.consume(&ev).unwrap();
         let rows = t.metrics("window [0,1000)", false).unwrap();
-        assert_eq!(global(&rows, "successful_allocations").value, 0);
-        // No copy events at all: null with an unavailable marker, and
-        // the unpaired exclusion is told by the degraded allocations.
+        assert_eq!(global(&rows, "successful_allocations").value, 1);
+        assert_eq!(global(&rows, "mapped_bytes_total").value, 4096);
+        // No copy events at all: null with an unavailable marker.
         let cp = global(&rows, "copy_original_to_bounce_bytes");
         assert!(!cp.has_value);
         assert_eq!(global(&rows, "successful_allocations").coverage, "partial");
@@ -3854,7 +3865,7 @@ mod tests {
     #[test]
     fn histogram_vector() {
         // Contract vector: [1,2,3,4] -> count 4, floor mean 2,
-        // estimated p50 3, estimated p99 7.
+        // p50 2, p99 4: small values have a step of their own.
         let mut t: MappingTracker = MappingTracker::new();
         cycle(&mut t, "op1", "m1", 1, 1);
         cycle(&mut t, "op2", "m2", 2, 10);
@@ -3869,13 +3880,13 @@ mod tests {
         assert_eq!(mean.value, 2);
         assert_eq!(mean.aggregation, "mean");
         assert_eq!(mean.sample_count, 4);
-        // Rank ceil(50*4/100)=2 lands on value 2 in [2,3]: edge 3.
+        // Rank ceil(50*4/100)=2 lands on value 2.
         let p50 = global(&rows, "lifetime_p50_ns");
-        assert_eq!(p50.value, 3);
+        assert_eq!(p50.value, 2);
         assert_eq!(p50.measurement, "estimated");
-        // Rank ceil(99*4/100)=4 lands on value 4 in [4,7]: edge 7.
+        // Rank ceil(99*4/100)=4 lands on value 4.
         let p99 = global(&rows, "lifetime_p99_ns");
-        assert_eq!(p99.value, 7);
+        assert_eq!(p99.value, 4);
         assert_eq!(p99.measurement, "estimated");
         assert_eq!(global(&rows, "lifetime_min_ns").value, 1);
         assert_eq!(global(&rows, "lifetime_max_ns").value, 4);
@@ -3938,6 +3949,19 @@ mod tests {
         assert!(live.has_value);
         assert_eq!(live.value, 4096);
         assert!(!global(&rows, "completed_lifetime_count").has_value);
+    }
+
+    #[test]
+    fn a_success_without_an_id_counts_and_leaves_the_open_mappings_unknown() {
+        let mut fold: MappingTracker = MappingTracker::new();
+        fold.consume(&map("op-1", true, "gen-1", 4096, 1000, 1))
+            .unwrap();
+        fold.consume(&map("op-2", true, "", 2048, 2000, 2)).unwrap();
+        let rows = fold.metrics("w", false).unwrap();
+        assert_eq!(global(&rows, "successful_allocations").value, 2);
+        assert_eq!(global(&rows, "mapped_bytes_total").value, 6144);
+        let open = rows.iter().find(|m| m.name == "open_mappings").unwrap();
+        assert!(!open.has_value, "{open:?}");
     }
 
     #[test]

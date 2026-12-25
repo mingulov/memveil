@@ -69,9 +69,17 @@ Recording:
   running programs (an update of a map of maps), the rest of the buffers is stored for
   up to 5 s and the hooks go last. The skipped runs are read once. `detach_ns` in the
   evidence is `close_ns`.
-- `MV_FLAG_RELEASE_UNSEEN` in the counters of the lifecycle programs: a mapping failed and
-  its release may be missing. Without it a detail loss of 0 is exact, and recordings of
+- `mv_map_again`, a second exit program on `swiotlb_tbl_map_single`, records the mappings
+  that the kernel skipped for `mv_map_result`. The claim table of the copies moved to
+  `crates/ebpf/src/fallback.rs`; both use it.
+- A flag of the lifecycle programs (`mv_map_fb`) says that a mapping failed and its
+  release may be missing. Without it a detail loss of 0 is exact, and recordings of
   mappings can be complete.
+- The table of open mappings gets its size from the bounce pool. A mapping without room
+  in it counts in the totals; before, it was left out.
+- `tools/vm-numbers` compares the rows about open mappings with a recount of the records,
+  and has a case with six readers of one disk.
+- The lifetime histogram has 8 steps for each power of two (`src/analysis/metrics.rs`).
 - Sharing calls are stored at each checkpoint, and a checkpoint names what only the end
   writes (`sources.saved_at_end`, `exposure.objects_left_out`). The recorder parses its
   session before it publishes it, and leaves out the list of objects when that is too long.

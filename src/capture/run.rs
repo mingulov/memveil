@@ -27,6 +27,7 @@ use super::lifetimes::{LifetimesKernel, NativeLifetimes};
 use super::live::WriterSource;
 use super::loadcheck::{LoadDiag, LoadRefusal, diagnose_load, parse_load_refusal};
 use super::loss_check::{LossCheck, check_live};
+use super::pools::mapping_room;
 use crate::bpf::Channel;
 use crate::bpf::maps::ring_bytes;
 use crate::cli::report::CliError;
@@ -630,7 +631,7 @@ fn check_room(
     if live && let Err(no) = super::place::check_output(output) {
         return refuse(no.why, no.code, no.fix);
     }
-    let memory = check_memcg(reader, memory_needed(caps));
+    let memory = check_memcg(reader, memory_needed(caps, mapping_room(reader)));
     if memory.state == "fail" {
         let fix = remedy_for(&memory.code);
         return refuse(memory.reason, &memory.code, &fix);
@@ -755,6 +756,7 @@ pub fn run_collector_with<W: WriterSource>(
         cfg.has_copy,
     );
     kernel.set_guest_encrypted(env.guest.memory_encrypted());
+    kernel.set_mapping_room(mapping_room(&reader));
     let mut clock = MonoClock::new();
     let mut signal = LiveSignalSource::new();
     let want_lifetimes = cfg.has_lifetimes;

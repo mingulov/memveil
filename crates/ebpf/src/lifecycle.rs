@@ -45,7 +45,7 @@ use memveil_ebpf_common::{
     MV_CNT_EMITTED, MV_CNT_EMITTED_BYTES, MV_CNT_FLAGS, MV_CNT_LEN, MV_CNT_OBSERVED,
     MV_CNT_OBSERVED_BYTES, MV_CNT_SUBMIT_FAIL, MV_FLAG_ARGCNT, MV_FLAG_BYTE_COVERAGE,
     MV_FLAG_EMITTED_BYTES_WRAP, MV_FLAG_EMITTED_WRAP, MV_FLAG_OBSERVED_BYTES_WRAP,
-    MV_FLAG_OBSERVED_WRAP, MV_FLAG_RELEASE_UNSEEN, MV_FLAG_SUBMIT_WRAP, MV_INVALID_PHYS, MV_LC_FLAG_GEN_MISS,
+    MV_FLAG_OBSERVED_WRAP, MV_FLAG_SUBMIT_WRAP, MV_INVALID_PHYS, MV_LC_FLAG_GEN_MISS,
     MV_LC_FLAG_GEN_UNASSIGNED, MV_LC_FLAG_OK, MV_LC_FLAG_SKIP_SYNC, MV_LC_GEN_MAX, MV_LC_KIND_MAP,
     MV_LC_KIND_UNMAP, MV_LC_LEN, MV_LC_MAGIC, MV_LC_OFF_DIR, MV_LC_OFF_FLAGS, MV_LC_OFF_GEN,
     MV_LC_OFF_KIND, MV_LC_OFF_KTIME, MV_LC_OFF_MAGIC, MV_LC_OFF_SEQ, MV_LC_OFF_SIZE,
@@ -55,6 +55,10 @@ use memveil_ebpf_common::{
 use crate::common::{
     count_cas, count_fetch_add, count_or, func_arg_cnt, GenKey, PremapVal, MV_GEN_TABLE_ENTRIES,
     MV_PREMAP_ENTRIES, MV_UNMAPPING_ENTRIES,
+};
+use crate::fallback::{
+    self, by_second, call_id, trampoline_frame, MvClaim, CLAIM_SLOTS, FB_FLAG_FRAME_LOST,
+    FB_FLAG_WRAP, FB_LEN,
 };
 use crate::gate::gate_open;
 
@@ -100,6 +104,23 @@ static MV_LIFECYCLE: RingBuf = RingBuf::with_byte_size(MV_RING_BYTES, 0);
 
 #[map(name = "mv_gen_table")]
 static MV_GEN_TABLE: HashMap<GenKey, u64> = HashMap::with_max_entries(MV_GEN_TABLE_ENTRIES, 0);
+
+/// Claims of the two programs that record a mapping.
+#[map(name = "mv_map_claims")]
+static MV_MAP_CLAIMS: Array<MvClaim> = Array::with_max_entries(CLAIM_SLOTS, 0);
+
+/// The counters of `crate::fallback`, then [`TABLE_FULL`].
+#[map(name = "mv_map_fb")]
+static MV_MAP_FB: Array<u64> = Array::with_max_entries(FB_LEN + 1, 0);
+
+/// Index in `mv_map_fb`: mappings without an id because the table was full.
+const TABLE_FULL: u32 = FB_LEN;
+/// A map helper's answer when a table is full.
+const E2BIG: i32 = -7;
+
+/// Flag in `mv_map_fb`: a mapping failed after its slots were allocated, and
+/// nothing shows whether their release is among the records.
+const FLAG_RELEASE_UNSEEN: u64 = 1 << 3;
 
 #[map(name = "mv_gen_next")]
 static MV_GEN_NEXT: Array<u64> = Array::with_max_entries(1, 0);
@@ -213,6 +234,11 @@ fn mv_raise(bit: u64) {
     }
 }
 
+#[inline(always)]
+fn release_unseen() {
+    fallback::raise(&MV_MAP_FB, FLAG_RELEASE_UNSEEN);
+}
+
 /// Checked submit_fail increment; the wrapped value is never trusted.
 #[inline(always)]
 fn mv_submit_fail() {
@@ -303,8 +329,13 @@ fn mv_emit_lc(kind: u16, flags: u16, dir: u64, size: u64, gen: u64) -> bool {
 #[inline(always)]
 fn mv_claim_gen(key: &GenKey, gen: u64) -> bool {
     for _ in 0..2 {
-        if MV_GEN_TABLE.insert(key, gen, BPF_NOEXIST as u64).is_ok() {
-            return true;
+        match MV_GEN_TABLE.insert(key, gen, BPF_NOEXIST as u64) {
+            Ok(()) => return true,
+            Err(E2BIG) => {
+                fallback::count(&MV_MAP_FB, TABLE_FULL, FB_FLAG_WRAP);
+                return false;
+            }
+            Err(_) => {}
         }
         let Some(slot) = MV_GEN_TABLE.get_ptr_mut(key) else {
             continue;
@@ -348,25 +379,75 @@ fn mv_alloc_gen() -> Option<u64> {
 /// directly; either way it is observed as its own event).
 #[fexit(function = "swiotlb_tbl_map_single")]
 pub fn mv_map_result(ctx: FExitContext) -> i32 {
-    try_mv_map_result(&ctx);
+    let open = gate_open();
+    let Some((frame, id, ret)) = map_call(&ctx, open) else {
+        return 0;
+    };
+    // Here the other program ran first, or it left its claim of an earlier
+    // call: then it records this one too.
+    let left = fallback::release(&MV_MAP_CLAIMS, frame, by_second(id));
+    // Claimed also while the gate is closed: the other program must not record
+    // a call from before the gate.
+    let claimed = !left && fallback::claim(&MV_MAP_CLAIMS, frame, id);
+    if !open {
+        return 0;
+    }
+    if claimed {
+        record_map(&ctx, ret);
+    } else {
+        fallback::deferred(&MV_MAP_FB);
+    }
     0
 }
 
-fn try_mv_map_result(ctx: &FExitContext) {
-    if !gate_open() {
-        return;
+/// Records the mapping when the kernel skipped `mv_map_result` for this call.
+/// Any order of the two programs is right: calls that both missed are those
+/// that the kernel skipped, plus the deferred, minus the recovered.
+#[fexit(function = "swiotlb_tbl_map_single")]
+pub fn mv_map_again(ctx: FExitContext) -> i32 {
+    if !fallback::armed(&MV_MAP_FB) {
+        return 0;
     }
-    if unsafe { func_arg_cnt(ctx.as_ptr()) } != MV_ARGS_MAP_SINGLE {
-        mv_raise(MV_FLAG_ARGCNT);
-        return;
-    }
-    let ret: u64 = match ctx.ret() {
-        Ok(value) => value,
-        Err(_) => {
-            mv_raise(MV_FLAG_ARGCNT);
-            return;
-        }
+    let Some((frame, id, ret)) = map_call(&ctx, true) else {
+        return 0;
     };
+    if fallback::release(&MV_MAP_CLAIMS, frame, id)
+        || !fallback::claim(&MV_MAP_CLAIMS, frame, by_second(id))
+    {
+        return 0;
+    }
+    fallback::recovered(&MV_MAP_FB);
+    record_map(&ctx, ret);
+    0
+}
+
+/// Frame, id and result of this call.
+#[inline(always)]
+fn map_call(ctx: &FExitContext, open: bool) -> Option<(u64, u64, u64)> {
+    if unsafe { func_arg_cnt(ctx.as_ptr()) } != MV_ARGS_MAP_SINGLE {
+        if open {
+            mv_raise(MV_FLAG_ARGCNT);
+        }
+        return None;
+    }
+    let Ok(ret) = ctx.ret::<u64>() else {
+        if open {
+            mv_raise(MV_FLAG_ARGCNT);
+        }
+        return None;
+    };
+    let frame = trampoline_frame(ctx.as_ptr());
+    if frame == 0 {
+        if open {
+            fallback::raise(&MV_MAP_FB, FB_FLAG_FRAME_LOST);
+        }
+        return None;
+    }
+    Some((frame, call_id(ret, ctx.arg(2), ctx.arg(4)), ret))
+}
+
+#[inline(always)]
+fn record_map(ctx: &FExitContext, ret: u64) {
     let dev: u64 = ctx.arg(0);
     let paddr: u64 = ctx.arg(1);
     let mapping_size: u64 = ctx.arg(2);
@@ -580,7 +661,7 @@ fn try_mv_release(ctx: &FEntryContext) {
 /// reports an honest GEN_MISS. On hooked kernels the real
 /// unmap still fires and the fallback loses nothing. Every
 /// such fallback of a failed map raises
-/// `MV_FLAG_RELEASE_UNSEEN`, so without it none happened.
+/// `FLAG_RELEASE_UNSEEN`, so without it none happened.
 /// Triggers are a missed inner or enter (recursion guard;
 /// counted in the program misses), 1024 simultaneously
 /// in-flight outers (table full), two tasks mapping the
@@ -682,7 +763,7 @@ fn try_mv_map_outer(ctx: &FExitContext) {
     let failed = ret == MV_INVALID_PHYS;
     let Some(slot) = MV_LC_PENDING.get_ptr_mut(&pkey) else {
         if failed {
-            mv_raise(MV_FLAG_RELEASE_UNSEEN);
+            release_unseen();
         }
         return;
     };
@@ -700,11 +781,14 @@ fn try_mv_map_outer(ctx: &FExitContext) {
     // never a wrong record).
     if pending.pid != me {
         if failed {
-            mv_raise(MV_FLAG_RELEASE_UNSEEN);
+            release_unseen();
         }
         return;
     }
     if pending.filled == 0 {
+        if failed {
+            release_unseen();
+        }
         return;
     }
     if !failed || pending.filled == INNER_FAILED {
@@ -722,7 +806,7 @@ fn try_mv_map_outer(ctx: &FExitContext) {
     // spend the live one's correlation. It still spends its own
     // entry, so nothing strands.
     if me == 0 {
-        mv_raise(MV_FLAG_RELEASE_UNSEEN);
+        release_unseen();
         let _ = MV_LC_PENDING.remove(&pkey);
         return;
     }
@@ -746,7 +830,7 @@ fn try_mv_map_outer(ctx: &FExitContext) {
         // reads as 0, so this branch never falls through to
         // the proof match below (a zero gen would equal the
         // missing-proof default and emit a phantom).
-        mv_raise(MV_FLAG_RELEASE_UNSEEN);
+        release_unseen();
         let _ = MV_LC_PENDING.remove(&pkey);
         return;
     }
@@ -779,8 +863,9 @@ fn try_mv_map_outer(ctx: &FExitContext) {
             mapping_size,
             pending.gen,
         );
-    } else {
-        mv_raise(MV_FLAG_RELEASE_UNSEEN);
+    } else if MV_GEN_TABLE.get_ptr(&key).is_some_and(|slot| unsafe { *slot } == pending.gen) {
+        // Neither the unmap nor the release was seen.
+        release_unseen();
     }
     let _ = MV_LC_PENDING.remove(&pkey);
 }

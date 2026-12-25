@@ -526,9 +526,9 @@ pub fn identify_copy_progs(names: &[String], misses: &[u64]) -> CopyProgs {
 }
 
 /// One lifecycle-channel identification (valid when ok).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct LifecycleProgs {
-    /// True when the five programs identified.
+    /// True when the programs identified.
     pub ok: bool,
     /// Failure detail; empty on success.
     pub message: String,
@@ -542,79 +542,71 @@ pub struct LifecycleProgs {
     pub unmap_misses: u64,
     /// Release-hook misses (silent probe; excluded from loss sums).
     pub release_misses: u64,
+    /// Mappings that `mv_map_result` left to `mv_map_again`.
+    pub map_deferred: u64,
+    /// Mappings that `mv_map_again` recorded.
+    pub map_recovered: u64,
+    /// Mappings without an id because the table in the kernel was full.
+    pub map_without_id: u64,
+    /// A mapping failed, and its release may be missing.
+    pub release_unseen: bool,
 }
 
-/// Match the five frozen lifecycle programs by kernel name.
+impl LifecycleProgs {
+    /// Mappings that no program recorded. None: the counters contradict.
+    pub fn map_lost(&self) -> Option<u64> {
+        self.map_misses
+            .checked_add(self.map_deferred)?
+            .checked_sub(self.map_recovered)
+    }
+}
+
+/// Match the lifecycle programs by kernel name.
 pub fn identify_lifecycle_progs(names: &[String], misses: &[u64]) -> LifecycleProgs {
+    const NAMES: [&str; 6] = [
+        "mv_map_result",
+        "mv_map_enter",
+        "mv_map_outer",
+        "mv_unmap",
+        "mv_release",
+        "mv_map_again",
+    ];
     let fail = |message: &str| LifecycleProgs {
-        ok: false,
         message: message.to_string(),
-        map_misses: 0,
-        outer_enter_misses: 0,
-        outer_misses: 0,
-        unmap_misses: 0,
-        release_misses: 0,
+        ..LifecycleProgs::default()
     };
-    if names.len() != 5 || misses.len() != 5 {
+    if names.len() != NAMES.len() || misses.len() != NAMES.len() {
         return fail("lifecycle program count");
     }
-    let mut map_misses = 0;
-    let mut outer_enter_misses = 0;
-    let mut outer_misses = 0;
-    let mut unmap_misses = 0;
-    let mut release_misses = 0;
-    let mut seen_map = false;
-    let mut seen_outer_enter = false;
-    let mut seen_outer = false;
-    let mut seen_unmap = false;
-    let mut seen_release = false;
-    for i in 0..5 {
-        let n = names[i].as_str();
-        if n == "mv_map_result" {
-            if seen_map {
-                return fail("lifecycle program ambiguous");
-            }
-            seen_map = true;
-            map_misses = misses[i];
-        } else if n == "mv_map_enter" {
-            if seen_outer_enter {
-                return fail("lifecycle program ambiguous");
-            }
-            seen_outer_enter = true;
-            outer_enter_misses = misses[i];
-        } else if n == "mv_map_outer" {
-            if seen_outer {
-                return fail("lifecycle program ambiguous");
-            }
-            seen_outer = true;
-            outer_misses = misses[i];
-        } else if n == "mv_unmap" {
-            if seen_unmap {
-                return fail("lifecycle program ambiguous");
-            }
-            seen_unmap = true;
-            unmap_misses = misses[i];
-        } else if n == "mv_release" {
-            if seen_release {
-                return fail("lifecycle program ambiguous");
-            }
-            seen_release = true;
-            release_misses = misses[i];
-        } else {
+    let mut found = [None; NAMES.len()];
+    for (name, missed) in names.iter().zip(misses) {
+        let Some(at) = NAMES.iter().position(|want| want == name) else {
             return fail("lifecycle program unexpected");
+        };
+        if found[at].replace(*missed).is_some() {
+            return fail("lifecycle program ambiguous");
         }
     }
-    if !(seen_map && seen_outer_enter && seen_outer && seen_unmap && seen_release) {
+    let [
+        Some(map_misses),
+        Some(outer_enter_misses),
+        Some(outer_misses),
+        Some(unmap_misses),
+        Some(release_misses),
+        // It counts only where the first one missed the call too.
+        Some(_),
+    ] = found
+    else {
         return fail("lifecycle program missing");
-    }
+    };
     LifecycleProgs {
         ok: true,
-        message: String::new(),
         map_misses,
         outer_enter_misses,
         outer_misses,
         unmap_misses,
         release_misses,
+        ..LifecycleProgs::default()
     }
 }
 
@@ -629,7 +621,7 @@ pub fn identify_lifecycle_progs(names: &[String], misses: &[u64]) -> LifecyclePr
 /// shape can credit an assigned-synth repair).
 pub fn lifecycle_only_loss_count(attempt: u64, lc: &LifecycleProgs) -> Option<u64> {
     attempt
-        .checked_add(lc.map_misses)?
+        .checked_add(lc.map_lost()?)?
         .checked_add(lc.unmap_misses)
 }
 
@@ -726,6 +718,9 @@ pub fn prog_info(fd: i64) -> ProgInfo {
         misses: parse_prog_misses(&info),
     }
 }
+
+/// Flag of the mapping probes: a mapping failed, and its release may be missing.
+const FB_RELEASE_UNSEEN: u64 = 8;
 
 /// Fallback reads are usable only with three slots and no flags.
 pub fn fb_valid(vals: &[u64]) -> bool {
@@ -931,6 +926,8 @@ struct ChannelSlot {
     pins: Option<std::path::PathBuf>,
     attribution: bool,
     memory_encrypted: bool,
+    /// Room for open mappings; None is the smallest table.
+    mapping_room: Option<u32>,
 }
 
 /// bpffs `statfs` magic (`linux/magic.h`).
@@ -1014,6 +1011,7 @@ impl ChannelSlot {
             pins: None,
             attribution: false,
             memory_encrypted: false,
+            mapping_room: None,
         }
     }
 
@@ -1060,11 +1058,12 @@ impl ChannelSlot {
         // No fd diff here: Aya's loader only parses and gates,
         // so no program fds exist yet; attach records them.
         let pins = self.pins.clone();
-        self.sess
-            .as_mut()
-            .expect("open session")
-            .set_shared_pins(pins);
-        let res = self.sess.as_mut().expect("open session").load();
+        let sess = self.sess.as_mut().expect("open session");
+        sess.set_shared_pins(pins);
+        if let Some(mappings) = self.mapping_room {
+            sess.set_mapping_room(mappings);
+        }
+        let res = sess.load();
         if let Err(e) = res {
             // Static gate refusal: no kernel failure to diagnose,
             // and replaying would re-attempt the refused allocation.
@@ -1220,18 +1219,40 @@ impl ChannelSlot {
     }
 
     fn misses_lifecycle(&mut self) -> LifecycleProgs {
-        match self.prog_names_misses() {
+        let fail = |message: String| LifecycleProgs {
+            message,
+            ..LifecycleProgs::default()
+        };
+        let mut progs = match self.prog_names_misses() {
             Ok((names, misses)) => identify_lifecycle_progs(&names, &misses),
-            Err(message) => LifecycleProgs {
-                ok: false,
-                message,
-                map_misses: 0,
-                outer_enter_misses: 0,
-                outer_misses: 0,
-                unmap_misses: 0,
-                release_misses: 0,
-            },
+            Err(message) => return fail(message),
+        };
+        if !progs.ok {
+            return progs;
         }
+        // The names above come from an open session.
+        let [deferred, recovered, flags, without_id] =
+            match self.sess.as_ref().expect("open session").read_map_fb() {
+                Ok(slots) => slots,
+                Err(e) => {
+                    return fail(format!("fallback: {}", session_message(OP_MAP_READ, &e)));
+                }
+            };
+        let bad = fb_flag_reason(flags & !FB_RELEASE_UNSEEN);
+        if !bad.is_empty() {
+            return fail(bad);
+        }
+        progs.map_deferred = deferred;
+        progs.map_recovered = recovered;
+        progs.map_without_id = without_id;
+        progs.release_unseen = flags & FB_RELEASE_UNSEEN != 0;
+        if progs.map_lost().is_none() {
+            return fail(format!(
+                "mapping counters contradict: E={} D={deferred} R={recovered}",
+                progs.map_misses
+            ));
+        }
+        progs
     }
 
     fn misses_copy(&mut self) -> CopyProgs {
@@ -1295,28 +1316,22 @@ impl ChannelSlot {
         }
     }
 
-    /// Write the fallback armed slot; exactly 1 arms the exit.
-    fn set_fb_armed(&mut self, armed: bool) -> OpOut {
-        if !self.is_open() {
+    /// Arm or disarm the program that records what the first one missed.
+    fn arm_second(&mut self, armed: bool) -> OpOut {
+        let Some(sess) = self.sess.as_mut() else {
             return OpOut {
                 ok: false,
                 message: "session not open".to_string(),
             };
-        }
-        match self
-            .sess
-            .as_mut()
-            .expect("open session")
-            .set_copy_armed(armed)
-        {
-            Ok(()) => OpOut {
-                ok: true,
-                message: String::new(),
-            },
-            Err(e) => OpOut {
-                ok: false,
-                message: session_message(OP_MAP_WRITE, &e),
-            },
+        };
+        let done = if self.ring == "mv_lifecycle" {
+            sess.set_map_armed(armed)
+        } else {
+            sess.set_copy_armed(armed)
+        };
+        OpOut {
+            ok: done.is_ok(),
+            message: done.map_or_else(|e| session_message(OP_MAP_WRITE, &e), |()| String::new()),
         }
     }
 
@@ -1677,6 +1692,12 @@ impl AyaKernel {
         self.ch2.memory_encrypted = encrypted;
     }
 
+    /// How many open mappings the probes of mappings and copies remember.
+    pub fn set_mapping_room(&mut self, mappings: u32) {
+        self.ch1.mapping_room = Some(mappings);
+        self.ch2.mapping_room = Some(mappings);
+    }
+
     /// True when the channel exists (attempt always does).
     fn present(&self, channel: i64) -> bool {
         if channel == 0 {
@@ -1917,20 +1938,25 @@ impl KernelSource for AyaKernel {
         crate::bpf::wait::programs_ended().is_ok()
     }
 
-    fn set_copy_armed(&mut self, armed: bool) -> OpOut {
+    fn arm_second(&mut self, armed: bool) -> OpOut {
         if !self.any_open() {
             return OpOut {
                 ok: false,
                 message: "session not open".to_string(),
             };
         }
-        if !self.ch2.present {
-            return OpOut {
-                ok: false,
-                message: "copy channel absent".to_string(),
-            };
+        for ch in [1, 2] {
+            if self.slot(ch).present {
+                let done = self.slot(ch).arm_second(armed);
+                if !done.ok {
+                    return done;
+                }
+            }
         }
-        self.ch2.set_fb_armed(armed)
+        OpOut {
+            ok: true,
+            message: String::new(),
+        }
     }
 
     fn poll(&mut self, timeout_ms: i64, capacity: u32) -> PollOut {
@@ -2093,11 +2119,7 @@ impl KernelSource for AyaKernel {
                 message: String::new(),
                 attempt: m0.count,
                 has_lc_detail: true,
-                lc_map: lc.map_misses,
-                lc_outer_enter: lc.outer_enter_misses,
-                lc_outer: lc.outer_misses,
-                lc_unmap: lc.unmap_misses,
-                lc_release: lc.release_misses,
+                lc: lc.clone(),
                 ..Default::default()
             };
         }
@@ -2120,18 +2142,6 @@ impl KernelSource for AyaKernel {
                 detail_error: format!("ch2 {}", cp.message),
                 ..Default::default()
             };
-        }
-        let mut lc_map = 0u64;
-        let mut lc_outer_enter = 0u64;
-        let mut lc_outer = 0u64;
-        let mut lc_unmap = 0u64;
-        let mut lc_release = 0u64;
-        if self.ch1.present {
-            lc_map = lc.map_misses;
-            lc_outer_enter = lc.outer_enter_misses;
-            lc_outer = lc.outer_misses;
-            lc_unmap = lc.unmap_misses;
-            lc_release = lc.release_misses;
         }
         let fb = self.ch2.read_fb();
         if !fb.ok {
@@ -2162,11 +2172,11 @@ impl KernelSource for AyaKernel {
             exit_misses: cp.exit_misses,
             sync_device: cp.sync_device,
             sync_cpu: cp.sync_cpu,
-            lc_map,
-            lc_outer_enter,
-            lc_outer,
-            lc_unmap,
-            lc_release,
+            lc: if self.ch1.present {
+                lc
+            } else {
+                LifecycleProgs::default()
+            },
             deferred: fb.vals[0],
             recovered: fb.vals[1],
             ..Default::default()
@@ -2413,12 +2423,12 @@ mod tests {
     fn lc_progs(map: u64, enter: u64, outer: u64, unmap: u64, release: u64) -> LifecycleProgs {
         LifecycleProgs {
             ok: true,
-            message: String::new(),
             map_misses: map,
             outer_enter_misses: enter,
             outer_misses: outer,
             unmap_misses: unmap,
             release_misses: release,
+            ..LifecycleProgs::default()
         }
     }
 
@@ -2543,8 +2553,9 @@ mod tests {
                 "mv_map_outer",
                 "mv_map_enter",
                 "mv_release",
+                "mv_map_again",
             ]),
-            &[7, 5, 9, 3, 11],
+            &[7, 5, 9, 3, 11, 2],
         );
         assert!(got.ok);
         assert_eq!(got.map_misses, 5);
@@ -2570,8 +2581,9 @@ mod tests {
                 "mv_map_result",
                 "mv_map_outer",
                 "mv_release",
+                "mv_map_again",
             ]),
-            &[7, 8, 5, 9, 11],
+            &[7, 8, 5, 9, 11, 2],
         );
         assert!(!got.ok);
         assert_eq!(got.message, "lifecycle program ambiguous");
@@ -2586,8 +2598,9 @@ mod tests {
                 "mv_map_result",
                 "mv_map_outer",
                 "mv_release",
+                "mv_map_again",
             ]),
-            &[7, 8, 5, 9, 11],
+            &[7, 8, 5, 9, 11, 2],
         );
         assert!(!got.ok);
         assert_eq!(got.message, "lifecycle program unexpected");
@@ -2911,7 +2924,7 @@ mod tests {
         assert_eq!(kernel.read_full_at(-1).message, "bad channel");
         assert_eq!(kernel.map_info_at(9, "mv_counts").message, "bad channel");
         assert!(!kernel.install_offsets(&[0u8; 24]).ok);
-        assert_eq!(kernel.set_copy_armed(true).message, "session not open");
+        assert_eq!(kernel.arm_second(true).message, "session not open");
         // Every call refuses while no session is open.
         assert!(!kernel.load().ok);
         assert_eq!(kernel.load().message, "session not open");

@@ -13,6 +13,9 @@ mod lifecycle;
 // Helpers used only by other channels are dead in this bin by design.
 #[allow(dead_code)]
 mod common;
+#[path = "../fallback.rs"]
+#[allow(dead_code)]
+mod fallback;
 #[path = "../gate.rs"]
 mod gate;
 

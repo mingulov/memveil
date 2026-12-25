@@ -65,7 +65,7 @@ metrics (30):
     notes: No pool source in this fixture.
   successful_allocations = 0 count [observed, complete_for_scope, high, counter]
     scope: window [1000000000,2000000000); observed mappings
-    notes: Map successes with mapping identity.
+    notes: Successful maps.
   failed_allocations = 1 count [observed, complete_for_scope, high, counter]
     scope: window [1000000000,2000000000); observed mappings
     notes: Map failures; no mapping created.
