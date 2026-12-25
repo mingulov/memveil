@@ -297,7 +297,15 @@
             },
             "exact": {
               "type": "boolean",
-              "description": "False when a return failed: the kernel may have taken back some of the pages."
+              "description": "False when the change is not certain; `doubt` says why."
+            },
+            "doubt": {
+              "enum": ["a-return-failed", "not-seen-being-shared"],
+              "description": "Why the change is not certain. The kernel may have taken back some pages of a failed return, or nobody checked that the older pages that came back were shared."
+            },
+            "places_not_compared": {
+              "type": "string",
+              "description": "Why pages can have moved between places without a word."
             },
             "change_pages": {
               "type": "string",

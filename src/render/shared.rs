@@ -15,7 +15,7 @@ use crate::analysis::shared_total::{
 };
 use crate::analysis::sharing::{
     self, Balance, DOUBTFUL, DOUBTFUL_UNSEEN, Driver, FAILED, FAILED_CALL, FAILED_UNSEEN,
-    SharerGroup,
+    NOT_SEEN_SHARED, SharerGroup,
 };
 use crate::model::common::recorded_line;
 use crate::model::exposure::CAP_OBJECT_LIFETIMES;
@@ -465,7 +465,12 @@ fn at_start(rep: &Report, session: &Session) -> Option<(Fact, Option<String>)> {
             fact = fact.with(key, u128::from(pages) * u128::from(PAGE_BYTES));
         }
     }
-    Some((fact, Some(since.text)))
+    let mut text = since.text;
+    if let Some(why) = since.unread {
+        fact = fact.with("places-not-compared", why);
+        write!(text, "; places not compared: {}", words(why, session)).unwrap();
+    }
+    Some((fact, Some(text)))
 }
 
 /// Where the shared memory is, or why the total is not split.
@@ -654,7 +659,7 @@ fn calls(rep: &Report, session: &Session) -> Vec<Fact> {
     let doubt = recorded.is_some_and(|s| sharing::all_doubtful(s) > 0);
     let mut out = Vec::new();
 
-    match recorded.map(sharing::by_driver) {
+    match recorded.map(|s| sharing::by_driver(s, sharing::readings(session))) {
         Some(Ok(drivers)) => out.extend(drivers.iter().map(driver)),
         _ => out.push(withheld(BY_DRIVER, &kept, session)),
     }
@@ -733,14 +738,15 @@ fn calls(rep: &Report, session: &Session) -> Vec<Fact> {
 
 /// What one driver shared and what came back of its memory.
 fn driver((driver, of): &(Driver, Balance)) -> Fact {
-    let fact = match driver {
+    let mut fact = match driver {
         Driver::Module(module) => Fact::known(BY_DRIVER, NAMED).with("module", module),
         Driver::BuiltIn => Fact::known(BY_DRIVER, NAMED).with("built-in", true),
         Driver::Pool(function) => Fact::known(BY_DRIVER, POOL_GREW).with("function", function),
         // The pages are certain, only the name is not.
         Driver::Unknown => Fact::known(BY_DRIVER, "caller-not-known"),
     };
-    fact.sized("shared-pages", "shared-bytes", of.shared.into())
+    fact = fact
+        .sized("shared-pages", "shared-bytes", of.shared.into())
         .sized("given-back-pages", "given-back-bytes", of.given_back())
         .sized(
             "given-back-old-pages",
@@ -748,7 +754,11 @@ fn driver((driver, of): &(Driver, Balance)) -> Fact {
             of.old.into(),
         )
         .change(of.change())
-        .with("exact", of.exact())
+        .with("exact", of.doubt.is_none());
+    match of.doubt {
+        None => fact,
+        Some(why) => fact.with("doubt", why),
+    }
 }
 
 /// Who gave back memory that was shared before the recording. JSON only, so a
@@ -1618,16 +1628,23 @@ fn driver_lines(page: &mut Page<'_>) {
             None => grew.unwrap_or("caller not known"),
         };
         let back = fact.number("given-back-bytes");
+        let shrank = grew.is_some() && back != Some(0);
+        let name = if shrank { "a pool of the kernel" } else { name };
         let mut line = format!("{name}: ");
         // It went to the pool, which keeps it.
-        if grew.is_none() || back != Some(0) {
+        if grew.is_none() || shrank {
             let shared = size(fact.number("shared-bytes"));
             write!(line, "{shared} shared, {} given back, ", size(back)).unwrap();
         }
         line += &change_text(fact);
-        if fact.get("exact") == Some("false") {
-            line += ", not exact: a return failed";
-        }
+        line += &match fact.get("doubt") {
+            None => String::new(),
+            Some(NOT_SEEN_SHARED) => {
+                let old = size(fact.number("given-back-old-bytes"));
+                format!(", not exact: {old} not seen being shared")
+            }
+            Some(_) => ", not exact: a return failed".to_string(),
+        };
         lines.push(line);
     }
     if let Some(more @ 1..) = drivers.len().checked_sub(NAMED_IN_TEXT) {
@@ -1660,7 +1677,7 @@ fn call_lines(page: &mut Page<'_>) {
         )
     });
     caller_lines(page);
-    let agree = tables_agree(page);
+    let old = old_words(page);
     page.fact("given-back", "  given back", |f| {
         let mut out = match f.number("pages") {
             Some(0) if f.is_lower_bound() => "none for certain".to_string(),
@@ -1671,10 +1688,9 @@ fn call_lines(page: &mut Page<'_>) {
             write!(out, ", held for at most {}", at_most(ns)).unwrap();
         }
         if let Some(pages) = f.number(BACK_NO_SHARE).filter(|n| *n > 0) {
-            let what = if agree {
-                "that was shared before the recording"
-            } else {
-                "came back, not seen being shared"
+            let what = match old {
+                SHARED_BEFORE => "that was shared before the recording",
+                _ => "came back, not seen being shared",
             };
             let size = size_text(pages * u128::from(PAGE_BYTES));
             write!(out, "; {size} more {what}").unwrap();
@@ -1763,10 +1779,13 @@ fn tables_agree(page: &Page<'_>) -> bool {
     check.any(|f| f.number("pages-more-shared-than-the-calls-say") == Some(0))
 }
 
+const SHARED_BEFORE: &str = "shared before the recording";
+
 /// What pages are that came back without a share seen.
 fn old_words(page: &Page<'_>) -> &'static str {
-    if tables_agree(page) {
-        "shared before the recording"
+    let mut drivers = page.all(BY_DRIVER);
+    if tables_agree(page) && !drivers.any(|f| f.get("doubt").is_some()) {
+        SHARED_BEFORE
     } else {
         "not seen being shared"
     }

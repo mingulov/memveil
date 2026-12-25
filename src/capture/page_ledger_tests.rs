@@ -586,6 +586,30 @@ fn a_change_after_the_last_sweep_is_not_agreed_on() {
     assert_eq!(verdict(&swept(&[share(8, 4, 5200)], 2)).2, Some(2));
 }
 
+/// The page tables agree each time, but they test only what lies between them.
+#[test]
+fn a_return_outside_the_readings_is_not_proven_by_them() {
+    use crate::analysis::sharing::{NOT_SEEN_SHARED, by_driver};
+    let doubt = |out: &Sharing, readings| {
+        assert_eq!(verdict(out).0, "agrees");
+        let drivers = by_driver(out, readings).unwrap();
+        assert!(drivers.iter().all(|(_, of)| of.change() == -4));
+        drivers[0].1.doubt
+    };
+    let readings = Some((200, 5100));
+    let before = swept(&[give(8, 4, 150)], 0);
+    assert_eq!(doubt(&before, readings), Some(NOT_SEEN_SHARED));
+    let between = swept(&[give(8, 4, 400)], -4);
+    assert_eq!(doubt(&between, readings), None);
+    assert_eq!(doubt(&between, None), Some(NOT_SEEN_SHARED));
+    // As much was shared and given back again after it.
+    let calls = [share(20, 4, 5200), give(8, 4, 5300)];
+    let after = swept(&calls, 0);
+    assert_eq!(verdict(&after).0, "agrees");
+    let of = by_driver(&after, readings).unwrap()[0].1;
+    assert_eq!((of.old, of.doubt), (4, Some(NOT_SEEN_SHARED)));
+}
+
 #[test]
 fn unhooked_change_is_reported_in_pages() {
     let calls = [share(8, 4, 400), give(8, 1, 500)];

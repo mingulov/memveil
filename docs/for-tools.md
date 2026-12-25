@@ -65,10 +65,13 @@ Three facts say what this recording changed:
   `shared_bytes`, and the places that are known, such as `bounce_pool_bytes` and
   `other_bytes`. `change_pages` and `change_bytes` are the end minus the start, with a minus
   sign when less is shared. With the reason `compared-without-the-kernel-image` the change
-  leaves the image out, because only one of the totals has it.
+  leaves the image out, because only one of the totals has it. `places_not_compared` is there
+  with a reason when only the total could be compared, and not all of its places.
 - `by_driver` has an entry for each kernel module that shared or gave back memory: `shared_`,
   `given_back_` and `change_`, each as `pages` and `bytes`. `given_back_old_` is the part of
-  `given_back_` that was shared before the recording. `exact` is false when a return failed.
+  `given_back_` that was shared before the recording. `exact` is false when
+  the change is not certain, and `doubt` says why: `a-return-failed` or
+  `not-seen-being-shared`.
   Code that is built into the kernel has `"built_in":true` in place of `module`. The reason
   `caller-not-known` stands for calls without a name, and `pool-grew` for a pool of the
   kernel, with the `function`. When the calls cannot be relied on, there is one `unknown` entry.
