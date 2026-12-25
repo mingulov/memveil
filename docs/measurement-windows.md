@@ -21,43 +21,62 @@ duration by the time the start takes.
 
 ## Stop
 
-`record` detaches the hooks, waits 100 ms, then reads what is left in the
-buffers (at most 30 s or 100,000 polls), reads the counters a last time and
-writes the capture. The `stop` object of the session says what was proved:
+Every source stops at one moment, however the recording ends: its duration is over,
+the workload ended, a signal, the size limit or an error. At this moment `record`
+switches its probes off and takes the time. Then it
 
-- admission closed: the hooks were detached;
-- quiescence: every running probe had finished. The kernel has no interface
-  that shows this. MemVeil concludes it only for a recording that has attempts
-  and none of `mapping-lifecycle`, `copy-actual` and `object-lifetimes` (those
-  hook function returns, which can run at any later time), and only when nothing
-  moved after the detach: the buffers, the counters and the statistics read the
-  same;
-- drain: the buffers were emptied in time;
+1. waits until the probes that ran at that moment have finished;
+2. stores the records that are still in the buffers, for at most 5 seconds. What is
+   left then is counted as lost, and the recording says that the disk or the machine
+   was too slow;
+3. reads the counters a last time and writes the recording;
+4. removes its hooks. The kernel can need up to a minute for it, so after two seconds
+   `record` says that the recording is complete. To stop the program here loses
+   nothing, and the hooks go with it.
+
+The window ends at that moment, or at the last stored record if a probe that ran then
+wrote one a little later. Only a recording with `census` has a later end, because it
+counts the memory again after the hooks are off: for a rate, take the time from
+`attach_ns` to `close_ns` in the evidence.
+
+A call that began before the end and returned after it has its start in the recording,
+but maybe not its result. This is not a loss.
+
+The `stop` object of the session says what was proved:
+
+- admission closed: the probes were switched off;
+- quiescence: every running probe had finished, and nothing moved after that: the
+  buffers, the counters and the statistics read the same in a last look. Where the
+  kernel does not let `record` wait for its probes, this stays open for a recording of
+  mappings, copies or `object-lifetimes`;
+- drain: the buffers were read to the end;
 - counter sample: the final reading worked.
 
 A recording is `complete` only when all of these hold. Otherwise it is `partial`
 and names the first one that failed, in this order:
 
-1. `admission close failed`: the detach failed.
+1. `admission close failed`: the kernel refused to end the recording.
 2. `quiescence unproven`: a probe may still be running.
 3. `drain missing`: the buffers were not read to the end.
 4. `transport BUSY at drain`: the time or poll limit ran out, reading failed, or
    a record was still waiting.
-5. `late submit past drain`: a record arrived after the buffers were emptied.
+5. `late submit past drain`: a record arrived after the buffers were read.
 6. `final counter sample failed`: the last reading is missing or unusable.
 7. `stop budget exhausted`: stopping took more than 5,000 ms.
 
 The terminal quality of such a capture is `partial` with `stop partial: ...`; it
-still exits 0, and `--strict` exits 4. So a recording is always `partial` at its
-end when it has `mapping-lifecycle`, `copy-actual` or
-`object-lifetimes`, and when it records no attempts.
+still exits 0, and `--strict` exits 4. A recording without attempts is always
+`partial` at its end.
 
-The 5,000 ms budget is the total from the detach to the end stamp; it bounds the
-claim, not the wait. The end stamp is taken before the capture is written, so
-`elapsed_ms` does not include slow writes, and a stalled filesystem can delay
-the end with no time limit. A failed closing write is reported, and the capture
-is then finalized as an error or, when the session cannot be written, left with
-its events only.
+The 5,000 ms budget is the time from the end of the window until everything was read
+(`elapsed_ms`); it bounds the claim, not the wait. It does not include the last writes,
+so a stalled file system can delay the end with no time limit. A failed last write is
+reported, and the capture is then finalized as an error or, when the session cannot be
+written, left with its events only.
+
+`record` also looks at its directory at each checkpoint. When two checkpoints in a row
+fail, for example because the directory was moved or deleted, the recording ends and
+says why.
 
 ## Mappings still open
 

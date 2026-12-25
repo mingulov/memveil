@@ -707,7 +707,7 @@ fn run_report_parsed(opts: &ReportOptions) -> i64 {
         return EXIT_INTERNAL;
     }
     if reader.checkpoint_prefix {
-        let dir = std::path::Path::new(dir_os.unwrap_or(OsStr::new(&opts.dir)));
+        let dir = std::path::Path::new(&opts.dir);
         if dir.join(".finalization-reserve").exists() {
             let _ = write_stderr(
                 "memveil report: the recording left the file .finalization-reserve (17 MiB); it can be deleted\n",

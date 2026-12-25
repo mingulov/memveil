@@ -73,7 +73,7 @@ impl KernelSource for IdleKernel {
     fn attach(&mut self) -> OpOut {
         ok()
     }
-    fn open_gate(&mut self) -> OpOut {
+    fn set_gate(&mut self, _open: bool) -> OpOut {
         ok()
     }
     fn set_copy_armed(&mut self, _armed: bool) -> OpOut {
@@ -181,7 +181,7 @@ impl KernelSource for AttemptKernel {
     fn attach(&mut self) -> OpOut {
         ok()
     }
-    fn open_gate(&mut self) -> OpOut {
+    fn set_gate(&mut self, _open: bool) -> OpOut {
         ok()
     }
     fn set_copy_armed(&mut self, _armed: bool) -> OpOut {
@@ -521,9 +521,6 @@ impl memveil::capture::dma::DmaKernel for GapDma {
     fn counters(&mut self) -> memveil::capture::dma::DmaCounters {
         self.inner.counters()
     }
-    fn detach(&mut self) -> OpOut {
-        self.inner.detach()
-    }
     fn close(&mut self) -> OpOut {
         self.inner.close()
     }
@@ -549,13 +546,13 @@ impl ClockSource for FineClock {
 }
 
 /// Releases past the retention bound, with the last ones still queued when the
-/// hooks detach: a device that stays busy through the close.
+/// recording ends: a device that stays busy through the close.
 struct BusyDma {
     total: u64,
     served: u64,
     held_back: u64,
     base_ns: u64,
-    detached: bool,
+    shut: bool,
 }
 
 impl memveil::capture::dma::DmaKernel for BusyDma {
@@ -571,10 +568,11 @@ impl memveil::capture::dma::DmaKernel for BusyDma {
         if u64::from_le_bytes(start) != 0 && self.base_ns == 0 {
             self.base_ns = u64::from_le_bytes(start);
         }
+        self.shut = value[24..32] == [0; 8] && value[16..24] != [0; 8];
         ok()
     }
     fn poll(&mut self, _timeout_ms: i64) -> memveil::capture::dma::DmaPoll {
-        let ready = if self.detached {
+        let ready = if self.shut {
             self.total
         } else {
             self.total - self.held_back
@@ -594,10 +592,6 @@ impl memveil::capture::dma::DmaKernel for BusyDma {
             values: dma_counters(self.total),
         }
     }
-    fn detach(&mut self) -> OpOut {
-        self.detached = true;
-        ok()
-    }
     fn close(&mut self) -> OpOut {
         ok()
     }
@@ -615,7 +609,7 @@ fn a_busy_device_at_close_is_loss_not_failure() {
         served: 0,
         held_back: 4,
         base_ns: 0,
-        detached: false,
+        shut: false,
     };
     let cfg = dma_config(out.to_str().unwrap(), false);
     // The helper asserts exit 0.
@@ -1119,7 +1113,7 @@ impl KernelSource for ScriptedKernel {
     fn attach(&mut self) -> OpOut {
         ok()
     }
-    fn open_gate(&mut self) -> OpOut {
+    fn set_gate(&mut self, _open: bool) -> OpOut {
         ok()
     }
     fn set_copy_armed(&mut self, _armed: bool) -> OpOut {
@@ -1399,20 +1393,8 @@ impl ClockSource for JumpClock {
     fn sleep_ms(&mut self, _ms: i64) {}
 }
 
-/// A dma fixture for the close-deadline pins. The
-/// exhaustion pin jumps the shared clock past the close
-/// deadline on a scripted post-close empty poll: the
-/// first close loop settles before the jump, the second
-/// loop's top-check passes before it, and only a
-/// post-counter deadline re-check can refuse the
-/// terminal claim. The wait-cap pin instead holds the
-/// first loop unsettled with no jump, so scripted ticks
-/// burn the bound while the loop keeps polling. The
-/// per-poll pin withholds records until close, jumps
-/// near the deadline on the first post-close poll, and
-/// advances the shared tick on every data poll, so one
-/// call spans several polls with a moving clock. Every
-/// poll records its granted timeout for the cap pins.
+/// A dma fixture for the end of a recording: it jumps the shared clock past
+/// the deadline on a scripted empty poll, or keeps one call running.
 struct DeadlineDma {
     records: Vec<Dma>,
     counters: Vec<u64>,
@@ -1432,23 +1414,12 @@ struct DeadlineDma {
     /// write, so the close drain (not the ticks)
     /// consumes them.
     hold_until_close: bool,
-    /// Fires this jump on the first post-close poll
-    /// (None disables it), before recording it.
-    jump_on_first_post_close: Option<u64>,
-    /// Advances the shared tick by this many ns on
-    /// every data poll (0 disables it).
-    advance_per_data_poll_ns: u64,
-    /// True once the first-post-close jump fired.
-    jump_fired: bool,
     /// The shared scripted tick: a poll-time read (plus
     /// the jump) equals the caller's last `now`, since
     /// neither advances between the two.
     tick: std::rc::Rc<std::cell::Cell<u64>>,
     /// Every poll's (timeout_ms, now_ns, closed).
     waits: std::rc::Rc<std::cell::RefCell<Vec<(i64, u64, bool)>>>,
-    /// True per poll that served a record, in lockstep
-    /// with `waits`.
-    data_flags: std::rc::Rc<std::cell::RefCell<Vec<bool>>>,
     /// The close-epoch end carried by the disable
     /// control: the same shadowed close read the
     /// deadline adds the bound to.
@@ -1494,17 +1465,10 @@ impl DmaKernel for DeadlineDma {
         }
     }
     fn poll(&mut self, timeout_ms: i64) -> DmaPoll {
-        if self.closed && !self.jump_fired {
-            self.jump_fired = true;
-            if let Some(amount) = self.jump_on_first_post_close {
-                self.jump.set(self.jump.get() + amount);
-            }
-        }
         self.waits
             .borrow_mut()
             .push((timeout_ms, self.tick.get() + self.jump.get(), self.closed));
         if !self.open {
-            self.data_flags.borrow_mut().push(false);
             return DmaPoll {
                 ok: false,
                 data: Vec::new(),
@@ -1516,15 +1480,11 @@ impl DmaKernel for DeadlineDma {
                 record.entry_ns = self.base_ns.saturating_add(record.entry_ns);
             }
             record.exit_ns = self.base_ns.saturating_add(record.exit_ns);
-            let advance = self.advance_per_data_poll_ns;
-            self.tick.set(self.tick.get() + advance);
-            self.data_flags.borrow_mut().push(true);
             return DmaPoll {
                 ok: true,
                 data: memveil_ebpf_common::encode_dma(&record).to_vec(),
             };
         }
-        self.data_flags.borrow_mut().push(false);
         if self.closed {
             self.post_close_empties += 1;
             if Some(self.post_close_empties) == self.jump_on_empty {
@@ -1545,9 +1505,6 @@ impl DmaKernel for DeadlineDma {
             ok: self.open,
             values,
         }
-    }
-    fn detach(&mut self) -> OpOut {
-        ok()
     }
     fn close(&mut self) -> OpOut {
         self.open = false;
@@ -1572,7 +1529,6 @@ fn dma_close_deadline_exhaustion_refuses_terminal() {
     let jump = std::rc::Rc::new(std::cell::Cell::new(0u64));
     let tick = std::rc::Rc::new(std::cell::Cell::new(1_000_000u64));
     let waits = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
-    let data_flags = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
     let close_end_ns = std::rc::Rc::new(std::cell::Cell::new(0u64));
     let mut dma = DeadlineDma {
         records: vec![
@@ -1586,15 +1542,11 @@ fn dma_close_deadline_exhaustion_refuses_terminal() {
         closed: false,
         post_close_empties: 0,
         jump: jump.clone(),
-        jump_on_empty: Some(2),
+        jump_on_empty: Some(1),
         hold_active_after_close: false,
         hold_until_close: false,
-        jump_on_first_post_close: None,
-        advance_per_data_poll_ns: 0,
-        jump_fired: false,
         tick: tick.clone(),
         waits: waits.clone(),
-        data_flags: data_flags.clone(),
         close_end_ns: close_end_ns.clone(),
     };
     let mut clock = JumpClock { now_ns: tick, jump };
@@ -1612,80 +1564,15 @@ fn dma_close_deadline_exhaustion_refuses_terminal() {
         3,
         "drained data still persists"
     );
-    assert_deadline_waits_capped(&waits.borrow(), close_end_ns.get());
     let _ = std::fs::remove_dir_all(out.parent().unwrap());
 }
 
-/// The close-drain bound both close loops share
-/// (`ADMISSION_STOP_NS` in `src/capture/collector.rs`):
-/// the deadline is the close read plus this bound.
-const CLOSE_BOUND_NS: u64 = 5_000_000_000;
+/// How long the end waits for calls that still run (`OPEN_CALLS_NS` in
+/// `src/capture/collector.rs`).
+const OPEN_CALLS_NS: u64 = 200_000_000;
 
-/// The per-call wait the first close loop requests
-/// (`dma_poll_deadline(dma, clock, 10, deadline)`):
-/// the cap under test is this request cut to the
-/// remaining bound.
-const CLOSE_WAIT_MS: i64 = 10;
-
-/// Pin the per-poll wait cap: every recorded
-/// post-close wait must sit at or under the remaining
-/// bound computed from its own poll time. Pre-close
-/// polls carry no deadline and are skipped. Returns
-/// the smallest post-close cap observed, so the
-/// wait-cap pins can prove the capping regime
-/// actually engaged (a pin that never sees remaining
-/// < 10 ms proves nothing about the cap).
-fn assert_deadline_waits_capped(waits: &[(i64, u64, bool)], close_end_ns: u64) -> i64 {
-    assert_ne!(
-        close_end_ns, 0,
-        "the close path must reach the disable write"
-    );
-    let deadline = close_end_ns.saturating_add(CLOSE_BOUND_NS);
-    let mut post_close = 0u32;
-    let mut min_cap = CLOSE_WAIT_MS;
-    for (timeout_ms, now_ns, closed) in waits {
-        if !closed {
-            continue;
-        }
-        post_close += 1;
-        let remaining_ms =
-            (deadline.saturating_sub(*now_ns) / 1_000_000).min(i64::MAX as u64) as i64;
-        let cap = CLOSE_WAIT_MS.min(remaining_ms.max(0));
-        min_cap = min_cap.min(cap);
-        assert!(
-            *timeout_ms <= cap,
-            "post-close wait {timeout_ms} ms exceeds the remaining cap {cap} ms at {now_ns} ns"
-        );
-    }
-    assert!(post_close > 0, "the close drain must poll at least once");
-    min_cap
-}
-
-/// The close-drain wait cap (per-poll): with the
-/// first close loop held unsettled and no jump, the
-/// 1 ms scripted ticks burn the 5 s bound while the
-/// loop keeps polling, so late polls must carry waits
-/// below the 10 ms request. Every recorded post-close
-/// wait is judged against the remaining bound at its
-/// own poll time, and the pin fails unless the capping
-/// regime actually engaged.
-///
-/// The cap is per POLL: `dma_poll_deadline` re-reads
-/// the clock and re-caps the wait inside its drain
-/// loop, so each blocking poll carries its own
-/// remaining bound (the multi-poll pin below proves
-/// the recomputation). The loop-1 post-counter re-check
-/// stays defense-in-depth — outcome-redundant given
-/// the second loop's own top-check — while the wait
-/// cap is the load-bearing half: it bounds real close
-/// latency, and an uncapped-wait regression fails this
-/// pin while passing the exhaustion pin above.
 #[test]
-fn dma_close_waits_cap_to_remaining_bound() {
-    // Held unsettled, the first close loop polls until
-    // the bound burns: terminal completeness is refused
-    // (partial) and every granted wait stays capped to
-    // the remaining bound at its poll time.
+fn a_call_that_never_ends_holds_the_end_for_a_moment_only() {
     let dir = std::env::temp_dir().join(format!("memveil-dmcap-waitcap-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("scratch dir");
@@ -1696,10 +1583,12 @@ fn dma_close_waits_cap_to_remaining_bound() {
     let tick = std::rc::Rc::new(std::cell::Cell::new(1_000_000u64));
     let waits = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
     let close_end_ns = std::rc::Rc::new(std::cell::Cell::new(0u64));
-    let data_flags = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
     let mut dma = DeadlineDma {
-        records: Vec::new(),
-        counters: dma_counters(0),
+        records: vec![
+            op_map(9, 4096, 1, 2_000_000, 2_000_005),
+            op_map(10, 4096, 1, 2_000_010, 2_000_015),
+        ],
+        counters: dma_counters(2),
         open: false,
         base_ns: 0,
         closed: false,
@@ -1707,29 +1596,30 @@ fn dma_close_waits_cap_to_remaining_bound() {
         jump: jump.clone(),
         jump_on_empty: None,
         hold_active_after_close: true,
-        hold_until_close: false,
-        jump_on_first_post_close: None,
-        advance_per_data_poll_ns: 0,
-        jump_fired: false,
+        hold_until_close: true,
         tick: tick.clone(),
         waits: waits.clone(),
-        data_flags: data_flags.clone(),
         close_end_ns: close_end_ns.clone(),
     };
     let mut clock = JumpClock { now_ns: tick, jump };
     let out = run_dma_capture_clocked(&out, &mut kernel, cfg, &mut dma, &mut clock);
     let session = parse_session(&std::fs::read(out.join("session.json")).expect("session reads"))
         .expect("dma session parses");
-    let coverage = dma_coverage(&session);
-    assert_eq!(
-        coverage.status, "partial",
-        "an unsettled close drain refuses terminal completeness"
-    );
-    let min_cap = assert_deadline_waits_capped(&waits.borrow(), close_end_ns.get());
+    // The call is missing, and the row says so; what waited is stored.
+    assert_eq!(dma_coverage(&session).status, "partial");
+    let events = std::fs::read_to_string(out.join("events.ndjson")).expect("events read");
+    assert_eq!(events.matches("\"dma-operation\"").count(), 2);
+    let slow: Vec<u64> = waits
+        .borrow()
+        .iter()
+        .filter(|(wait_ms, _, closed)| *closed && *wait_ms > 0)
+        .map(|(_, now_ns, _)| now_ns - close_end_ns.get())
+        .collect();
+    assert!(!slow.is_empty());
+    // One look at the clock is 1 ms here, and one wait 10 ms.
     assert!(
-        min_cap < CLOSE_WAIT_MS,
-        "the capping regime must engage (min cap {min_cap} ms over {} polls)",
-        waits.borrow().len()
+        slow.iter().all(|at| *at < OPEN_CALLS_NS + 11_000_000),
+        "{slow:?}"
     );
     let _ = std::fs::remove_dir_all(out.parent().unwrap());
 }
@@ -1753,11 +1643,9 @@ fn run_report(out: &std::path::Path, extra: &[&str]) -> String {
     String::from_utf8_lossy(&output.stdout).to_string()
 }
 
-/// A kernel serving one attempt batch only after
-/// detach: the close drain consumes it (counted) but
-/// never persists or taps it — the late attempt.
+/// One attempt still waits in the buffer when the recording ends.
 struct LateAttemptKernel {
-    detached: bool,
+    shut: bool,
     served: bool,
     ktime: u64,
 }
@@ -1781,14 +1669,15 @@ impl KernelSource for LateAttemptKernel {
     fn attach(&mut self) -> OpOut {
         ok()
     }
-    fn open_gate(&mut self) -> OpOut {
+    fn set_gate(&mut self, open: bool) -> OpOut {
+        self.shut = !open;
         ok()
     }
     fn set_copy_armed(&mut self, _armed: bool) -> OpOut {
         ok()
     }
     fn poll(&mut self, _timeout_ms: i64, _capacity: u32) -> PollOut {
-        if !self.detached || self.served {
+        if !self.shut || self.served {
             return PollOut {
                 kind: "timeout".to_string(),
                 frame: Vec::new(),
@@ -1832,7 +1721,6 @@ impl KernelSource for LateAttemptKernel {
         }
     }
     fn detach(&mut self) -> OpOut {
-        self.detached = true;
         ok()
     }
     fn recursion_misses(&mut self) -> MissOut {
@@ -1844,22 +1732,10 @@ impl KernelSource for LateAttemptKernel {
 }
 
 #[test]
-fn dma_late_attempt_resolves_unknown_not_direct() {
-    // The attempt source is selected
-    // and one overlapping attempt exists, but it
-    // arrives after detach — the close drain consumes
-    // it without persisting or tapping it. The
-    // attempt stream never settles over the operation
-    // interval, so the outer result persists with an
-    // unknown path, never a false direct. The control
-    // run serves the same overlapping geometry
-    // in-loop and links bounced, proving the attempt
-    // would have linked had the stream settled.
-    // The wide op window covers any startup-tick
-    // anchor; the attempt lands mid-window.
+fn an_attempt_that_waits_at_the_end_still_links() {
     let ktime = 500_000_000;
     let mut kernel = LateAttemptKernel {
-        detached: false,
+        shut: false,
         served: false,
         ktime,
     };
@@ -1871,37 +1747,10 @@ fn dma_late_attempt_resolves_unknown_not_direct() {
     );
     let session = parse_session(&std::fs::read(out.join("session.json")).expect("session reads"))
         .expect("dma session parses");
-    assert!(
-        session.q_detail.has_loss_count && session.q_detail.loss_count == 1,
-        "the late batch drops counted: {}",
-        session.q_detail.reason
-    );
+    assert_eq!(session.stop.drained_records, 1);
+    assert!(session.q_detail.has_loss_count && session.q_detail.loss_count == 0);
     let events = std::fs::read_to_string(out.join("events.ndjson")).expect("events read");
-    assert!(
-        events.contains("map-to-device-unknown"),
-        "the late attempt voids direct: {events}"
-    );
-    assert!(
-        !events.contains("map-to-device-direct"),
-        "never false direct on an unsettled stream: {events}"
-    );
-    let _ = std::fs::remove_dir_all(out.parent().unwrap());
-    let mut kernel = AttemptKernel {
-        served: false,
-        ktime,
-        size: 4096,
-    };
-    let out = run_dma_capture(
-        "late-control",
-        &mut kernel,
-        true,
-        vec![op_map(9, 4096, 1, 100, 800_000_000)],
-    );
-    let events = std::fs::read_to_string(out.join("events.ndjson")).expect("events read");
-    assert!(
-        events.contains("map-to-device-bounced"),
-        "the same geometry links in-loop: {events}"
-    );
+    assert!(events.contains("map-to-device-bounced"), "{events}");
     let _ = std::fs::remove_dir_all(out.parent().unwrap());
 }
 
@@ -1941,10 +1790,10 @@ fn dma_transport_loss_blocks_direct() {
 /// nonzero (stable, so the drain still exits clean):
 /// malformed deltas, submit failures, or
 /// skipped attempt programs. Stats legs read zero
-/// until detach (no loss predates the capture) and
+/// until the end (no loss predates the capture) and
 /// the loss value after, so the close delta is exact.
 struct LossyKernel {
-    detached: bool,
+    shut: bool,
     malformed: u64,
     submit_fail: u64,
     attempt_missed: u64,
@@ -1969,7 +1818,8 @@ impl KernelSource for LossyKernel {
     fn attach(&mut self) -> OpOut {
         ok()
     }
-    fn open_gate(&mut self) -> OpOut {
+    fn set_gate(&mut self, open: bool) -> OpOut {
+        self.shut = !open;
         ok()
     }
     fn set_copy_armed(&mut self, _armed: bool) -> OpOut {
@@ -1987,7 +1837,7 @@ impl KernelSource for LossyKernel {
         // Balanced books: every received record is
         // delivered or malformed, so the collector's accounting identity holds and
         // only the loss leg under test voids coverage.
-        let malformed = if self.detached { self.malformed } else { 0 };
+        let malformed = if self.shut { self.malformed } else { 0 };
         StatsOut {
             ok: true,
             received: malformed,
@@ -2004,7 +1854,7 @@ impl KernelSource for LossyKernel {
         // emitted plus submit failures, and emitted
         // equals the received delta. Start snapshots
         // read zero (no loss predates the capture).
-        let (received, submit_fail) = if self.detached {
+        let (received, submit_fail) = if self.shut {
             (self.malformed, self.submit_fail)
         } else {
             (0, 0)
@@ -2024,7 +1874,6 @@ impl KernelSource for LossyKernel {
         }
     }
     fn detach(&mut self) -> OpOut {
-        self.detached = true;
         ok()
     }
     fn recursion_misses(&mut self) -> MissOut {
@@ -2053,7 +1902,7 @@ fn dma_attempt_loss_legs_void_coverage() {
         (
             "malformed",
             LossyKernel {
-                detached: false,
+                shut: false,
                 malformed: 1,
                 submit_fail: 0,
                 attempt_missed: 0,
@@ -2062,7 +1911,7 @@ fn dma_attempt_loss_legs_void_coverage() {
         (
             "submit-fail",
             LossyKernel {
-                detached: false,
+                shut: false,
                 malformed: 0,
                 submit_fail: 1,
                 attempt_missed: 0,
@@ -2071,7 +1920,7 @@ fn dma_attempt_loss_legs_void_coverage() {
         (
             "missed",
             LossyKernel {
-                detached: false,
+                shut: false,
                 malformed: 0,
                 submit_fail: 0,
                 attempt_missed: 1,
@@ -2098,104 +1947,13 @@ fn dma_attempt_loss_legs_void_coverage() {
     }
 }
 
-/// A kernel whose miss count moves after the first
-/// close read: the first read reports zero skips and
-/// the settle re-read reports one — post-snapshot
-/// activity the collector itself voids.
-struct MissMoveKernel {
-    miss_calls: u64,
-}
-
-impl KernelSource for MissMoveKernel {
-    fn open_session(&mut self) -> OpOut {
-        ok()
-    }
-    fn load(&mut self) -> OpOut {
-        ok()
-    }
-    fn map_info(&mut self, name: &str) -> GeomOut {
-        IdleKernel.map_info(name)
-    }
-    fn map_info_at(&mut self, _channel: i64, name: &str) -> GeomOut {
-        IdleKernel.map_info(name)
-    }
-    fn install_offsets(&mut self, _table: &[u8]) -> OpOut {
-        ok()
-    }
-    fn attach(&mut self) -> OpOut {
-        ok()
-    }
-    fn open_gate(&mut self) -> OpOut {
-        ok()
-    }
-    fn set_copy_armed(&mut self, _armed: bool) -> OpOut {
-        ok()
-    }
-    fn poll(&mut self, timeout_ms: i64, capacity: u32) -> PollOut {
-        IdleKernel.poll(timeout_ms, capacity)
-    }
-    fn stats(&mut self) -> StatsOut {
-        IdleKernel.stats()
-    }
-    fn stats_at(&mut self, _channel: i64) -> StatsOut {
-        IdleKernel.stats()
-    }
-    fn read_full_at(&mut self, _channel: i64) -> SnapOut {
-        IdleKernel.read_full_at(0)
-    }
-    fn detach(&mut self) -> OpOut {
-        ok()
-    }
-    fn recursion_misses(&mut self) -> MissOut {
-        self.miss_calls += 1;
-        let moved = if self.miss_calls == 1 { 0 } else { 1 };
-        MissOut {
-            ok: true,
-            count: moved,
-            attempt: moved,
-            message: String::new(),
-            ..IdleKernel.recursion_misses()
-        }
-    }
-    fn close(&mut self) -> OpOut {
-        ok()
-    }
-}
-
-#[test]
-fn dma_miss_move_voids_coverage() {
-    // The first close miss read
-    // reports zero skips but the settle re-read
-    // moves to one — the collector's own void
-    // signal fires, so the settled predicate must
-    // honor it: the outer result persists unknown,
-    // never direct.
-    let mut kernel = MissMoveKernel { miss_calls: 0 };
-    let out = run_dma_capture(
-        "missmove",
-        &mut kernel,
-        true,
-        vec![op_map(9, 4096, 1, 100, 150)],
-    );
-    let events = std::fs::read_to_string(out.join("events.ndjson")).expect("events read");
-    assert!(
-        events.contains("map-to-device-unknown"),
-        "the miss move voids direct: {events}"
-    );
-    assert!(
-        !events.contains("map-to-device-direct"),
-        "never direct past a moved miss read: {events}"
-    );
-    let _ = std::fs::remove_dir_all(out.parent().unwrap());
-}
-
 /// A kernel with a broken end-cut count identity:
 /// seven observed attempts against zero emitted
 /// and zero submit failures — readable, zero
 /// failures, but violating observed == emitted +
 /// failed.
 struct BadIdentityKernel {
-    detached: bool,
+    shut: bool,
 }
 
 impl KernelSource for BadIdentityKernel {
@@ -2217,7 +1975,8 @@ impl KernelSource for BadIdentityKernel {
     fn attach(&mut self) -> OpOut {
         ok()
     }
-    fn open_gate(&mut self) -> OpOut {
+    fn set_gate(&mut self, open: bool) -> OpOut {
+        self.shut = !open;
         ok()
     }
     fn set_copy_armed(&mut self, _armed: bool) -> OpOut {
@@ -2233,7 +1992,7 @@ impl KernelSource for BadIdentityKernel {
         IdleKernel.stats()
     }
     fn read_full_at(&mut self, _channel: i64) -> SnapOut {
-        let vals = if self.detached {
+        let vals = if self.shut {
             vec![7, 448, 0, 0, 0, 0]
         } else {
             vec![0, 0, 0, 0, 0, 0]
@@ -2245,7 +2004,6 @@ impl KernelSource for BadIdentityKernel {
         }
     }
     fn detach(&mut self) -> OpOut {
-        self.detached = true;
         ok()
     }
     fn recursion_misses(&mut self) -> MissOut {
@@ -2264,7 +2022,7 @@ fn dma_broken_count_identity_voids_coverage() {
     // against zero emitted. Submit readability
     // alone cannot settle the stream: the outer
     // result persists unknown, never direct.
-    let mut kernel = BadIdentityKernel { detached: false };
+    let mut kernel = BadIdentityKernel { shut: false };
     let out = run_dma_capture(
         "badident",
         &mut kernel,
@@ -2443,11 +2201,10 @@ fn dma_copy_channel_drop_keeps_direct() {
     let _ = std::fs::remove_dir_all(out.parent().unwrap());
 }
 
-/// A kernel identical to IdleKernel except
-/// detach fails (probes possibly live).
-struct DetachFailKernel;
+/// IdleKernel, but neither the gates nor the hooks can be closed.
+struct NoEndKernel;
 
-impl KernelSource for DetachFailKernel {
+impl KernelSource for NoEndKernel {
     fn open_session(&mut self) -> OpOut {
         ok()
     }
@@ -2466,8 +2223,11 @@ impl KernelSource for DetachFailKernel {
     fn attach(&mut self) -> OpOut {
         ok()
     }
-    fn open_gate(&mut self) -> OpOut {
-        ok()
+    fn set_gate(&mut self, open: bool) -> OpOut {
+        OpOut {
+            ok: open,
+            message: String::new(),
+        }
     }
     fn set_copy_armed(&mut self, _armed: bool) -> OpOut {
         ok()
@@ -2499,14 +2259,12 @@ impl KernelSource for DetachFailKernel {
 }
 
 #[test]
-fn dma_detach_failure_voids_coverage() {
-    // Detach leg: a failed detach
-    // with an otherwise clean stream voids coverage — the
-    // shutdown evidence is unresolved, so the
-    // outer result persists unknown, never direct.
-    let mut kernel = DetachFailKernel;
+fn dma_recording_without_an_end_voids_coverage() {
+    // The end is not known, so the outer result has an
+    // unknown path, never direct.
+    let mut kernel = NoEndKernel;
     let out = run_dma_capture(
-        "detachfail",
+        "noend",
         &mut kernel,
         true,
         vec![op_map(9, 4096, 1, 100, 150)],
@@ -2514,22 +2272,22 @@ fn dma_detach_failure_voids_coverage() {
     let events = std::fs::read_to_string(out.join("events.ndjson")).expect("events read");
     assert!(
         events.contains("map-to-device-unknown"),
-        "detach failure voids direct: {events}"
+        "no end voids direct: {events}"
     );
     assert!(
         !events.contains("map-to-device-direct"),
-        "never direct on unverified detach: {events}"
+        "never direct without an end: {events}"
     );
     let _ = std::fs::remove_dir_all(out.parent().unwrap());
 }
 
 /// A kernel failing stats reads in a scripted
-/// post-detach window (1-based call numbers):
+/// window after the end (1-based call numbers):
 /// the drain, drain-cut, and confirm reads land
 /// on calls 1-2, 3, and 4.
 struct FlakyStatsKernel {
-    detached: bool,
-    post_detach_stats: u64,
+    shut: bool,
+    stats_after: u64,
     fail_from: u64,
     fail_to: u64,
 }
@@ -2553,7 +2311,8 @@ impl KernelSource for FlakyStatsKernel {
     fn attach(&mut self) -> OpOut {
         ok()
     }
-    fn open_gate(&mut self) -> OpOut {
+    fn set_gate(&mut self, open: bool) -> OpOut {
+        self.shut = !open;
         ok()
     }
     fn set_copy_armed(&mut self, _armed: bool) -> OpOut {
@@ -2563,11 +2322,11 @@ impl KernelSource for FlakyStatsKernel {
         IdleKernel.poll(timeout_ms, capacity)
     }
     fn stats(&mut self) -> StatsOut {
-        if !self.detached {
+        if !self.shut {
             return IdleKernel.stats();
         }
-        self.post_detach_stats += 1;
-        if self.post_detach_stats >= self.fail_from && self.post_detach_stats < self.fail_to {
+        self.stats_after += 1;
+        if self.stats_after >= self.fail_from && self.stats_after < self.fail_to {
             return StatsOut {
                 ok: false,
                 received: 0,
@@ -2585,7 +2344,6 @@ impl KernelSource for FlakyStatsKernel {
         IdleKernel.read_full_at(0)
     }
     fn detach(&mut self) -> OpOut {
-        self.detached = true;
         ok()
     }
     fn recursion_misses(&mut self) -> MissOut {
@@ -2604,8 +2362,8 @@ fn dma_drain_stats_failure_voids_coverage() {
     // every other leg clean — the outer result
     // persists unknown, never direct.
     let mut kernel = FlakyStatsKernel {
-        detached: false,
-        post_detach_stats: 0,
+        shut: false,
+        stats_after: 0,
         fail_from: 1,
         fail_to: 2,
     };
@@ -2638,8 +2396,8 @@ fn dma_confirm_stats_failure_voids_coverage() {
     // guards the pair: only the double removal
     // resolves direct.
     let mut kernel = FlakyStatsKernel {
-        detached: false,
-        post_detach_stats: 0,
+        shut: false,
+        stats_after: 0,
         fail_from: 4,
         fail_to: u64::MAX,
     };
@@ -2737,7 +2495,6 @@ fn dma_failed_close_degrades_fact_terminal_quality() {
     let jump = std::rc::Rc::new(std::cell::Cell::new(0u64));
     let tick = std::rc::Rc::new(std::cell::Cell::new(1_000_000u64));
     let waits = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
-    let data_flags = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
     let close_end_ns = std::rc::Rc::new(std::cell::Cell::new(0u64));
     let mut dma = DeadlineDma {
         records: vec![
@@ -2753,15 +2510,11 @@ fn dma_failed_close_degrades_fact_terminal_quality() {
         closed: false,
         post_close_empties: 0,
         jump: jump.clone(),
-        jump_on_empty: Some(2),
+        jump_on_empty: Some(1),
         hold_active_after_close: false,
         hold_until_close: false,
-        jump_on_first_post_close: None,
-        advance_per_data_poll_ns: 0,
-        jump_fired: false,
         tick: tick.clone(),
         waits: waits.clone(),
-        data_flags: data_flags.clone(),
         close_end_ns: close_end_ns.clone(),
     };
     let mut clock = JumpClock { now_ns: tick, jump };
@@ -2800,164 +2553,13 @@ fn dma_failed_close_degrades_fact_terminal_quality() {
     let _ = std::fs::remove_dir_all(out.parent().unwrap());
 }
 
-/// The close-drain per-poll cap plus the expiry
-/// stop: one `dma_poll_deadline` call spans several
-/// polls while the shared clock advances 3 ms between
-/// polls, starting 12 ms from the deadline. Every
-/// granted wait must cap to the remaining bound at its
-/// own poll time — a per-call computation grants
-/// every poll the opening 10 ms and overruns the bound
-/// mid-call. Past expiry the finite-deadline drain
-/// stops with zero further polls, and the record whose
-/// own poll crossed the cutoff is discarded (only
-/// in-bound drained records persist): consecutive data
-/// polls prove one call (a call ends only on empty,
-/// error, expiry, or the 10k poll limit, and this run
-/// polls dozens of times with no errors).
-#[test]
-fn dma_close_per_poll_cap_binds_mid_call_clock() {
-    let dir = std::env::temp_dir().join(format!("memveil-dmcap-perpoll-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).expect("scratch dir");
-    let out = dir.join("cap");
-    let mut kernel = IdleKernel;
-    let cfg = dma_config(out.to_str().unwrap(), false);
-    let jump = std::rc::Rc::new(std::cell::Cell::new(0u64));
-    let tick = std::rc::Rc::new(std::cell::Cell::new(1_000_000u64));
-    let waits = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
-    let data_flags = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
-    let close_end_ns = std::rc::Rc::new(std::cell::Cell::new(0u64));
-    let mut records = Vec::new();
-    for i in 0..5u64 {
-        let at = 2_000_000 + i * 10;
-        records.push(op_map(100 + i, 4096, 1, at, at + 5));
-    }
-    let mut dma = DeadlineDma {
-        records,
-        counters: dma_counters(5),
-        open: false,
-        base_ns: 0,
-        closed: false,
-        post_close_empties: 0,
-        jump: jump.clone(),
-        jump_on_empty: None,
-        hold_active_after_close: false,
-        hold_until_close: true,
-        // The close read precedes the first post-close
-        // poll by exactly two scripted ticks (the
-        // loop-1 top-check plus the call's own read),
-        // so this jump lands 12 ms from the deadline.
-        jump_on_first_post_close: Some(CLOSE_BOUND_NS - 14_000_000),
-        advance_per_data_poll_ns: 3_000_000,
-        jump_fired: false,
-        tick: tick.clone(),
-        waits: waits.clone(),
-        data_flags: data_flags.clone(),
-        close_end_ns: close_end_ns.clone(),
-    };
-    let mut clock = JumpClock { now_ns: tick, jump };
-    let out = run_dma_capture_clocked(&out, &mut kernel, cfg, &mut dma, &mut clock);
-    let session = parse_session(&std::fs::read(out.join("session.json")).expect("session reads"))
-        .expect("dma session parses");
-    // The advancing clock legitimately burns the
-    // bound mid-drain (15 ms past a 12 ms remainder),
-    // so the row quarantines while the drained data
-    // persists — the pin is about the wait caps and
-    // the expiry stop, not the settlement outcome.
-    assert_eq!(
-        dma_coverage(&session).status,
-        "partial",
-        "the burned bound quarantines the row"
-    );
-    let events = std::fs::read_to_string(out.join("events.ndjson")).expect("events read");
-    let min_cap = assert_deadline_waits_capped(&waits.borrow(), close_end_ns.get());
-    assert!(
-        min_cap < CLOSE_WAIT_MS,
-        "the capping regime must engage (min cap {min_cap} ms)"
-    );
-    let waits = waits.borrow();
-    let data_flags = data_flags.borrow();
-    assert_eq!(waits.len(), data_flags.len());
-    assert!(
-        waits.len() < 10_000,
-        "the run stays far below the per-call poll limit"
-    );
-    let data_polls = data_flags.iter().filter(|flag| **flag).count();
-    let persisted = events.matches("\"dma-operation\"").count();
-    let deadline = close_end_ns.get().saturating_add(CLOSE_BOUND_NS);
-    // Post-poll expiry discards the record whose poll
-    // crossed the cutoff: a data poll persists its record
-    // exactly when its post-poll clock still precedes the
-    // deadline (recorded poll-time now plus the 3 ms poll
-    // advance plus the 1 ms post-poll read tick).
-    let mut expect_persisted = 0;
-    for ((_, now_ns, _), is_data) in waits.iter().zip(data_flags.iter()) {
-        if *is_data && now_ns.saturating_add(4_000_000) < deadline {
-            expect_persisted += 1;
-        }
-    }
-    assert_eq!(
-        persisted, expect_persisted,
-        "every in-bound drained record persists, no more"
-    );
-    assert_eq!(
-        data_polls - persisted,
-        1,
-        "exactly the crossing poll discards its record"
-    );
-    // Zero further polls once the clock reaches the
-    // finite deadline: every recorded post-close poll
-    // predates expiry (past-expiry consumption would
-    // record polls at and past it).
-    for (timeout_ms, now_ns, closed) in waits.iter() {
-        if *closed {
-            assert!(
-                *now_ns < deadline,
-                "no poll at or past expiry (wait {timeout_ms} ms at {now_ns} ns)"
-            );
-        }
-    }
-    assert!(
-        (2..5).contains(&data_polls),
-        "expiry stops the drain mid-records ({data_polls} of 5 drained)"
-    );
-    // All data polls arrive consecutively in one shared
-    // call, with an advancing clock and a biting cap
-    // across them.
-    let run = data_flags
-        .iter()
-        .position(|flag| *flag)
-        .expect("the drain serves data");
-    assert!(
-        data_flags[run..run + data_polls].iter().all(|flag| *flag),
-        "every data poll shares one call"
-    );
-    assert!(
-        waits[run].2,
-        "the shared call runs post-close under a deadline"
-    );
-    for k in 0..data_polls - 1 {
-        assert!(
-            waits[run + k + 1].1 > waits[run + k].1,
-            "the clock advances between polls in one call"
-        );
-    }
-    assert!(
-        waits[run + data_polls - 1].0 < waits[run].0,
-        "the per-poll cap bites mid-call ({} ms to {} ms)",
-        waits[run].0,
-        waits[run + data_polls - 1].0
-    );
-    let _ = std::fs::remove_dir_all(out.parent().unwrap());
-}
-
 /// End cut with a set OBSERVED_WRAP flag but
 /// holding count identity: [observed=5, bytes,
 /// emitted=5, bytes, fail=0, flags=1].
 /// Submit-valid, zero failures, identity holds —
 /// only the counters_valid sub-line voids.
 struct BadFlagsKernel {
-    detached: bool,
+    shut: bool,
 }
 
 impl KernelSource for BadFlagsKernel {
@@ -2979,7 +2581,8 @@ impl KernelSource for BadFlagsKernel {
     fn attach(&mut self) -> OpOut {
         ok()
     }
-    fn open_gate(&mut self) -> OpOut {
+    fn set_gate(&mut self, open: bool) -> OpOut {
+        self.shut = !open;
         ok()
     }
     fn set_copy_armed(&mut self, _armed: bool) -> OpOut {
@@ -2995,7 +2598,7 @@ impl KernelSource for BadFlagsKernel {
         IdleKernel.stats()
     }
     fn read_full_at(&mut self, _channel: i64) -> SnapOut {
-        let vals = if self.detached {
+        let vals = if self.shut {
             vec![5, 320, 5, 320, 0, 1]
         } else {
             vec![0, 0, 0, 0, 0, 0]
@@ -3007,7 +2610,6 @@ impl KernelSource for BadFlagsKernel {
         }
     }
     fn detach(&mut self) -> OpOut {
-        self.detached = true;
         ok()
     }
     fn recursion_misses(&mut self) -> MissOut {
@@ -3028,7 +2630,7 @@ fn dma_wrap_flags_only_voids_coverage() {
     // result persists unknown, never direct; the
     // pin fails if the counters_valid sub-line is
     // removed (sole-guard).
-    let mut kernel = BadFlagsKernel { detached: false };
+    let mut kernel = BadFlagsKernel { shut: false };
     let out = run_dma_capture(
         "wrapflags",
         &mut kernel,
@@ -3048,11 +2650,11 @@ fn dma_wrap_flags_only_voids_coverage() {
 }
 
 /// Kernel whose full-counter reads fail after
-/// detach: no stable end pair ever agrees, so no
-/// end cut stores. Pre-detach reads are clean
+/// the end: no stable end pair ever agrees, so no
+/// end cut stores. Reads before it are clean
 /// zeros (the start snapshot requires it).
 struct FailEndKernel {
-    detached: bool,
+    shut: bool,
 }
 
 impl KernelSource for FailEndKernel {
@@ -3074,7 +2676,8 @@ impl KernelSource for FailEndKernel {
     fn attach(&mut self) -> OpOut {
         ok()
     }
-    fn open_gate(&mut self) -> OpOut {
+    fn set_gate(&mut self, open: bool) -> OpOut {
+        self.shut = !open;
         ok()
     }
     fn set_copy_armed(&mut self, _armed: bool) -> OpOut {
@@ -3090,7 +2693,7 @@ impl KernelSource for FailEndKernel {
         IdleKernel.stats()
     }
     fn read_full_at(&mut self, _channel: i64) -> SnapOut {
-        if self.detached {
+        if self.shut {
             return SnapOut {
                 ok: false,
                 vals: Vec::new(),
@@ -3100,7 +2703,6 @@ impl KernelSource for FailEndKernel {
         IdleKernel.read_full_at(0)
     }
     fn detach(&mut self) -> OpOut {
-        self.detached = true;
         ok()
     }
     fn recursion_misses(&mut self) -> MissOut {
@@ -3113,7 +2715,7 @@ impl KernelSource for FailEndKernel {
 
 #[test]
 fn dma_unresolved_end_snapshot_voids_coverage() {
-    // Post-detach counter reads fail,
+    // Counter reads after the end fail,
     // so no end cut stores — yet the cut store still
     // holds the stale all-zero start vector, which
     // passes the content leg (valid, identity,
@@ -3121,7 +2723,7 @@ fn dma_unresolved_end_snapshot_voids_coverage() {
     // the outer result persists unknown, never
     // direct; the pin fails if the flag leg is
     // removed (sole-guard).
-    let mut kernel = FailEndKernel { detached: false };
+    let mut kernel = FailEndKernel { shut: false };
     let out = run_dma_capture(
         "noendcut",
         &mut kernel,

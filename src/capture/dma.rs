@@ -199,8 +199,6 @@ pub trait DmaKernel {
     fn poll(&mut self, timeout_ms: i64) -> DmaPoll;
     /// Read back the native counters.
     fn counters(&mut self) -> DmaCounters;
-    /// Detach the dma hooks.
-    fn detach(&mut self) -> OpOut;
     /// Close the dma object.
     fn close(&mut self) -> OpOut;
 }
@@ -871,24 +869,11 @@ impl DmaKernel for NativeDma {
         DmaCounters { ok: true, values }
     }
 
-    fn detach(&mut self) -> OpOut {
-        let Some(session) = self.session.as_mut() else {
-            return refused("dma not open");
-        };
-        if Self::detach_links(session) {
-            OpOut {
-                ok: true,
-                message: String::new(),
-            }
-        } else {
-            refused("dma detach failed")
-        }
-    }
-
     fn close(&mut self) -> OpOut {
-        if self.session.take().is_none() {
-            return refused("dma not open");
+        if !self.session.as_mut().is_none_or(Self::detach_links) {
+            return refused("dma-paths: detach failed");
         }
+        self.session = None;
         self.elf.clear();
         OpOut {
             ok: true,
@@ -1047,13 +1032,6 @@ impl DmaKernel for FixtureDma {
         DmaCounters {
             ok: self.open,
             values: self.counters.clone(),
-        }
-    }
-
-    fn detach(&mut self) -> OpOut {
-        OpOut {
-            ok: true,
-            message: String::new(),
         }
     }
 
@@ -1228,8 +1206,6 @@ pub struct DmaCloseHealth {
     pub control_ok: bool,
     /// Drain settled with reconciled counts.
     pub drain_ok: bool,
-    /// Detach and close verified.
-    pub detach_ok: bool,
 }
 
 impl DmaCloseHealth {
@@ -1238,13 +1214,12 @@ impl DmaCloseHealth {
         Self {
             control_ok: true,
             drain_ok: true,
-            detach_ok: true,
         }
     }
 
     /// True when every leg is clean.
     pub fn ok(&self) -> bool {
-        self.control_ok && self.drain_ok && self.detach_ok
+        self.control_ok && self.drain_ok
     }
 }
 
@@ -2054,7 +2029,6 @@ mod tests {
         let failed = DmaCloseHealth {
             control_ok: true,
             drain_ok: false,
-            detach_ok: true,
         };
         let unsettled = build_dma_coverage("cell", 1, 2, &capture, &failed);
         assert_eq!(unsettled.status, "partial");

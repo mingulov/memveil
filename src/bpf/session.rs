@@ -1125,9 +1125,9 @@ impl Session {
         Ok(())
     }
 
-    /// Open the start gate: from here on this object records and counts.
-    pub fn open_gate(&mut self) -> Result<(), SessionError> {
-        self.map_write(MAP_GATE, 0, &1u64.to_le_bytes())
+    /// Only behind an open gate does this object record and count.
+    pub fn set_gate(&mut self, open: bool) -> Result<(), SessionError> {
+        self.map_write(MAP_GATE, 0, &u64::from(open).to_le_bytes())
     }
 
     /// Write the copy fallback armed slot; exactly 1 arms the exit.

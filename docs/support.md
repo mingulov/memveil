@@ -477,12 +477,10 @@ details live in `permissions.md`; surprises go to
   `--allow-partial`. That option only recovers the verified
   part of a capture that has a checkpoint and no final
   session, and the report then exits 4.
-- At the end `record` detaches the hooks, waits 100 ms, reads what is left in
-  the buffers (at most 30 s; a buffer that did not empty is marked busy), reads
-  the kernel counters and writes the capture with how the recording stopped. A
-  stop that takes more than 5 s is recorded as partial. A recording with
-  lifecycle or copy records always ends partial, because nothing shows that
-  every running probe had finished (see
+- At the end `record` switches its probes off, stores what is left in the
+  buffers (for at most 5 s), reads the kernel counters, writes the capture with
+  how the recording stopped, and removes its hooks last. A stop that takes more
+  than 5 s is recorded as partial (see
   [measurement windows](measurement-windows.md)). The exit is still 0, and
   `--strict` returns 4 unless the verdict is complete. A failed write to stdout
   exits 1; a blocked pipe can wait without a time limit.

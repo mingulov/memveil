@@ -289,7 +289,7 @@ impl KernelSource for ScriptKernel {
         ok_out()
     }
 
-    fn open_gate(&mut self) -> OpOut {
+    fn set_gate(&mut self, _open: bool) -> OpOut {
         ok_out()
     }
 

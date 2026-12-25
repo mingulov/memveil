@@ -425,7 +425,7 @@ fn live_attempt_smoke() {
     let (frames, counters) = poll_window(&mut session, 1_000);
     assert!(frames.is_empty(), "nothing recorded before the gate opens");
     assert_eq!(counters, [0; 6], "nothing counted before the gate opens");
-    session.open_gate().expect("open gate");
+    session.set_gate(true).expect("open gate");
     let (frames, _) = poll_window(&mut session, 6_000);
     // Detach first: the slots are read one by one.
     session.detach().expect("detach");
@@ -520,7 +520,7 @@ fn live_lifecycle_and_copy_wait_for_the_gate() {
         let (frames, counters) = poll_window(&mut session, 1_000);
         assert!(frames.is_empty(), "{channel}: no record before the gate");
         assert_eq!(counters, [0; 6], "{channel}: no count before the gate");
-        session.open_gate().expect("open gate");
+        session.set_gate(true).expect("open gate");
         let (frames, _) = poll_window(&mut session, 3_000);
         // Detach first: the slots are read one by one.
         session.detach().expect("detach");
@@ -554,7 +554,7 @@ fn live_negative_corrupt_attempt_table() {
     session
         .attach(&attempt_specs("swiotlb", "swiotlb_bounced"))
         .expect("attach");
-    session.open_gate().expect("open gate");
+    session.set_gate(true).expect("open gate");
     let (frames, counters) = poll_window(&mut session, 6_000);
     eprintln!(
         "corrupt-table counters: observed={} emitted={} submit_fail={} flags={:#x} frames={}",
