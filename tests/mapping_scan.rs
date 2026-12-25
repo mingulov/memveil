@@ -221,12 +221,12 @@ fn project_fact_maps_inventory_to_evidence() {
     assert_eq!(fact.peer_class, "device");
     assert_eq!(fact.native_result, Some(0));
     assert_eq!(fact.length_bytes, Some(0x1001));
-    assert_eq!(fact.offset, 0);
-    assert_eq!((fact.observed_start, fact.observed_end), (100, 200));
+    assert_eq!((fact.observed_start, fact.observed_end), (Some(100), 200));
     let denied = &facts[1];
     denied.validate().expect("denied fact validates");
     assert_eq!(denied.native_result, Some(-13));
-    assert_eq!(denied.length_bytes, Some(0));
+    assert_eq!(denied.length_bytes, None);
+    assert_eq!(denied.length_bytes_reason, "withheld");
 }
 
 #[test]
@@ -243,7 +243,8 @@ fn scan_degenerate_span_reads_present() {
     let facts = project_facts(&shot, 100, 200);
     assert_eq!(facts[0].length_bytes, Some(1));
     assert_eq!(facts[0].native_result, Some(0));
-    assert_eq!(facts[1].length_bytes, Some(0));
+    assert_eq!(facts[1].length_bytes, None);
+    assert_eq!(facts[1].length_bytes_reason, "withheld");
     assert_eq!(facts[1].native_result, Some(-13));
 }
 
@@ -292,7 +293,6 @@ fn build_coverage_pins_row_and_sample() {
     sample.validate().expect("sample validates");
     assert_eq!(coverage.source_id, "mapping-inventory");
     assert_eq!(coverage.subject_id, "guest-kernel-memory-management");
-    assert_eq!(coverage.phase, "observed");
     assert_eq!(coverage.status, "available");
     assert_eq!(coverage.reason, "none");
     assert_eq!(
@@ -351,11 +351,8 @@ fn extent_counts_separate_positive_redacted_and_unqualified_inventory() {
         Some(1),
         "known one-byte extent is not the redaction sentinel"
     );
-    assert_eq!(
-        projected[1].length_bytes,
-        Some(0),
-        "original fact encoding stays unchanged"
-    );
+    assert_eq!(projected[1].length_bytes, None);
+    assert_eq!(projected[1].length_bytes_reason, "withheld");
 
     for source in [SourceRead::Denied, SourceRead::Absent, SourceRead::Failed] {
         let shot = scan(&inputs(source));
@@ -521,7 +518,7 @@ fn build_coverage_omits_unread_classes() {
 #[test]
 fn project_facts_keys_sizes_by_ordinal() {
     // The full fixture scans three entries; the middle
-    // one is a redacted extent (size zero, native
+    // one is a redacted extent (size unknown, native
     // denied) while its neighbors carry sizes.
     let reader = open_evidence_reader(&mapping_fixture("full")).expect("open");
     let inputs = read_inputs(&reader);
@@ -532,13 +529,14 @@ fn project_facts_keys_sizes_by_ordinal() {
     assert_eq!(facts[0].length_bytes, Some(0x1001));
     assert_eq!(facts[0].native_result, Some(0));
     assert_eq!(facts[1].evidence_id, "iomem-0002");
-    assert_eq!(facts[1].length_bytes, Some(0));
+    assert_eq!(facts[1].length_bytes, None);
+    assert_eq!(facts[1].length_bytes_reason, "withheld");
     assert_eq!(facts[1].native_result, Some(-13));
     assert_eq!(facts[2].evidence_id, "iomem-0003");
     assert_eq!(facts[2].length_bytes, Some(0x1001));
     for fact in &facts {
         fact.validate().expect("fact validates");
-        assert_eq!((fact.observed_start, fact.observed_end), (100, 200));
+        assert_eq!((fact.observed_start, fact.observed_end), (Some(100), 200));
     }
 }
 
@@ -573,7 +571,7 @@ fn build_unavailable_coverage_omits_unknown_counts() {
     assert_eq!(coverage.quality[4].loss, Some(2));
     assert_eq!(sample.sample_id, "mapping-sweep-count");
     assert!(sample.counts.is_empty());
-    assert_eq!(sample.visited, 4);
+    assert_eq!(sample.visited, 0);
     assert_eq!(sample.returned, 0);
     assert!(!sample.bounded);
 }

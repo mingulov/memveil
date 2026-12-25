@@ -193,8 +193,8 @@ pub struct StopState {
     pub busy_at_drain: bool,
     /// True when counters were sampled.
     pub counters_valid: bool,
-    /// Successful maps without an unmap, of one level.
-    pub open_mappings: u64,
+    /// Successful maps without an unmap, of one level; `None` when not known.
+    pub open_mappings: Option<u64>,
     /// Checkpoint failures.
     pub checkpoint_failures: u64,
 }
@@ -278,8 +278,6 @@ pub struct Session {
     /// no literal (arbitrary text, including address-shaped
     /// input, never reaches the session).
     pub filter_matched: bool,
-    /// True when the capture finalized.
-    pub finalized: bool,
     /// Checkpoint generation; zero unless `has_checkpoint_generation`.
     pub checkpoint_generation: u64,
     /// True when a checkpoint generation was reported.
@@ -339,9 +337,12 @@ pub struct Session {
 impl Session {
     /// The program and the version that recorded.
     pub fn recorded_by(&self) -> String {
-        let version = &self.product_version;
-        let version = version.strip_prefix("memveil-").unwrap_or(version);
-        format!("{PRODUCT_NAME} {version}")
+        format!("{PRODUCT_NAME} {}", self.product_version)
+    }
+
+    /// True when the recording ended: neither a live view nor a checkpoint.
+    pub fn finalized(&self) -> bool {
+        !self.live_prefix && self.end_reason != END_IN_PROGRESS && self.end_reason != END_CUT_OFF
     }
 
     /// True when any source was recorded without an identified platform.
@@ -364,7 +365,6 @@ struct Capture {
     has_filter_device: bool,
     filter_device: String,
     filter_matched: bool,
-    finalized: bool,
     checkpoint_generation: u64,
     has_checkpoint_generation: bool,
     has_integrity: bool,
@@ -1006,7 +1006,6 @@ fn parse_capture(scan: &mut Scanner) -> Result<Capture, ValidationError> {
     let mut out = Capture::default();
     let mut has_window = false;
     let mut has_filters = false;
-    let mut has_finalized = false;
     let mut has_reason = false;
     if !object_is_empty(scan, "capture")? {
         loop {
@@ -1041,13 +1040,6 @@ fn parse_capture(scan: &mut Scanner) -> Result<Capture, ValidationError> {
                     (None, None) => {}
                 }
                 has_filters = true;
-            } else if key == "finalized" {
-                if has_finalized {
-                    return Err(ValidationError::new("capture.finalized", "duplicate"));
-                }
-                scan.skip_ws();
-                out.finalized = scan.parse_bool("capture")?;
-                has_finalized = true;
             } else if key == "checkpoint_generation" {
                 if out.has_checkpoint_generation {
                     return Err(ValidationError::new(
@@ -1096,7 +1088,7 @@ fn parse_capture(scan: &mut Scanner) -> Result<Capture, ValidationError> {
         }
     }
     scan.end_object("capture")?;
-    if !has_window || !has_filters || !has_finalized {
+    if !has_window || !has_filters {
         return Err(ValidationError::new("capture", "missing field"));
     }
     if !has_reason {
@@ -1199,11 +1191,9 @@ fn parse_coverage_source(scan: &mut Scanner) -> Result<CoverageSource, Validatio
     scan.begin_object(WHAT)?;
     let mut out = CoverageSource {
         source_id: String::new(),
-        capability: String::new(),
         subject_id: String::new(),
         platform_cell: String::new(),
         address_namespace: String::new(),
-        phase: String::new(),
         status: String::new(),
         reason: String::new(),
         window_start_ns: 0,
@@ -1231,7 +1221,7 @@ fn parse_coverage_source(scan: &mut Scanner) -> Result<CoverageSource, Validatio
             },
         ],
     };
-    let mut seen = [false; 10];
+    let mut seen = [false; 8];
     if !object_is_empty(scan, WHAT)? {
         loop {
             scan.skip_ws();
@@ -1239,15 +1229,13 @@ fn parse_coverage_source(scan: &mut Scanner) -> Result<CoverageSource, Validatio
             expect_colon(scan, WHAT)?;
             let slot = match key.as_str() {
                 "source_id" => 0,
-                "capability" => 1,
-                "subject_id" => 2,
-                "platform_cell" => 3,
-                "address_namespace" => 4,
-                "phase" => 5,
-                "status" => 6,
-                "reason" => 7,
-                "window" => 8,
-                "quality" => 9,
+                "subject_id" => 1,
+                "platform_cell" => 2,
+                "address_namespace" => 3,
+                "status" => 4,
+                "reason" => 5,
+                "window" => 6,
+                "quality" => 7,
                 _ => return Err(scan.unknown_field(WHAT)),
             };
             if seen[slot] {
@@ -1261,33 +1249,25 @@ fn parse_coverage_source(scan: &mut Scanner) -> Result<CoverageSource, Validatio
                 }
                 1 => {
                     scan.skip_ws();
-                    out.capability = scan.parse_string(WHAT)?;
+                    out.subject_id = scan.parse_string(WHAT)?;
                 }
                 2 => {
                     scan.skip_ws();
-                    out.subject_id = scan.parse_string(WHAT)?;
+                    out.platform_cell = scan.parse_string(WHAT)?;
                 }
                 3 => {
                     scan.skip_ws();
-                    out.platform_cell = scan.parse_string(WHAT)?;
+                    out.address_namespace = scan.parse_string(WHAT)?;
                 }
                 4 => {
                     scan.skip_ws();
-                    out.address_namespace = scan.parse_string(WHAT)?;
+                    out.status = scan.parse_string(WHAT)?;
                 }
                 5 => {
                     scan.skip_ws();
-                    out.phase = scan.parse_string(WHAT)?;
-                }
-                6 => {
-                    scan.skip_ws();
-                    out.status = scan.parse_string(WHAT)?;
-                }
-                7 => {
-                    scan.skip_ws();
                     out.reason = scan.parse_string(WHAT)?;
                 }
-                8 => {
+                6 => {
                     scan.begin_object(WHAT)?;
                     let mut has_start = false;
                     let mut has_end = false;
@@ -1493,8 +1473,8 @@ fn parse_baseline_sample(scan: &mut Scanner) -> Result<BaselineSample, Validatio
     let mut out = BaselineSample {
         sample_id: String::new(),
         source_id: String::new(),
-        start_time: 0,
-        end_time: 0,
+        start_ns: 0,
+        end_ns: 0,
         scope: String::new(),
         counts: Vec::new(),
         units: String::new(),
@@ -1533,8 +1513,8 @@ fn parse_baseline_sample(scan: &mut Scanner) -> Result<BaselineSample, Validatio
             let slot = match key.as_str() {
                 "sample_id" => 0,
                 "source_id" => 1,
-                "start_time" => 2,
-                "end_time" => 3,
+                "start_ns" => 2,
+                "end_ns" => 3,
                 "scope" => 4,
                 "counts" => 5,
                 "units" => 6,
@@ -1554,8 +1534,8 @@ fn parse_baseline_sample(scan: &mut Scanner) -> Result<BaselineSample, Validatio
                     scan.skip_ws();
                     out.source_id = scan.parse_string(WHAT)?;
                 }
-                2 => out.start_time = parse_u64_field(scan, WHAT)?,
-                3 => out.end_time = parse_u64_field(scan, WHAT)?,
+                2 => out.start_ns = parse_u64_field(scan, WHAT)?,
+                3 => out.end_ns = parse_u64_field(scan, WHAT)?,
                 4 => out.scope = parse_id_field(scan, WHAT)?,
                 5 => {
                     scan.begin_object(WHAT)?;
@@ -1700,7 +1680,6 @@ fn parse_exposure(scan: &mut Scanner) -> Result<SessionExposure, ValidationError
         seen.insert((
             &row.source_id,
             &row.subject_id,
-            &row.phase,
             row.window_start_ns,
             row.window_end_ns,
         ))
@@ -1793,6 +1772,9 @@ fn parse_product(scan: &mut Scanner, out: &mut Session) -> Result<(), Validation
                 let v = scan.parse_string("product")?;
                 check_bounded_text(&v, 1, 64, "product.version")?;
                 out.product_version = v;
+                if !is_version(&out.product_version) {
+                    return Err(ValidationError::new("product.version", "not a version"));
+                }
                 has_version = true;
             } else {
                 return Err(scan.unknown_field("product"));
@@ -2105,7 +2087,8 @@ fn parse_stop(scan: &mut Scanner) -> Result<(StopState, bool), ValidationError> 
                 if has_open {
                     return Err(ValidationError::new("stop.open_mappings", "duplicate"));
                 }
-                out.open_mappings = parse_u64_field(scan, "stop.open_mappings")?;
+                let open = parse_nullable_u64(scan, "stop.open_mappings")?;
+                out.open_mappings = open.has.then_some(open.value);
                 has_open = true;
             } else {
                 return Err(scan.unknown_field("stop"));
@@ -2145,6 +2128,15 @@ fn parse_stop(scan: &mut Scanner) -> Result<(StopState, bool), ValidationError> 
     Ok((out, has_checkpoint_failures))
 }
 
+/// `1.2.3`, with an optional suffix that begins with `-`, `+` or `~`.
+fn is_version(text: &str) -> bool {
+    let end = text.find(['-', '+', '~']).unwrap_or(text.len());
+    let (numbers, suffix) = text.split_at(end);
+    let number = |part: &str| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit());
+    let plain = |b: u8| b.is_ascii_alphanumeric() || b"-+~.".contains(&b);
+    numbers.split('.').count() == 3 && numbers.split('.').all(number) && suffix.bytes().all(plain)
+}
+
 /// The program that a session names, as far as the file reads.
 fn maker(data: &[u8]) -> Option<String> {
     let mut scan = Scanner::new(data);
@@ -2158,7 +2150,10 @@ fn maker(data: &[u8]) -> Option<String> {
             let mut product = Session::default();
             // The version may stand before a field that is not known.
             let _ = parse_product(&mut scan, &mut product);
-            return Some(product.product_version);
+            let version = product.product_version;
+            // Formats before 0.7 had the name in the version.
+            let version = version.strip_prefix("memveil-").unwrap_or(&version);
+            return Some(format!("{PRODUCT_NAME}-{version}"));
         }
         scan.skip_value("session").ok()?;
         object_next(&mut scan, "session").ok()?;
@@ -2261,7 +2256,6 @@ fn parse_known_session(data: &[u8]) -> Result<Session, ValidationError> {
                 out.has_filter_device = c.has_filter_device;
                 out.filter_device = c.filter_device;
                 out.filter_matched = c.filter_matched;
-                out.finalized = c.finalized;
                 out.checkpoint_generation = c.checkpoint_generation;
                 out.has_checkpoint_generation = c.has_checkpoint_generation;
                 has_integrity = c.has_integrity;
@@ -2362,7 +2356,7 @@ fn parse_known_session(data: &[u8]) -> Result<Session, ValidationError> {
         ));
     }
     if let Some(boundary) = &out.workload_boundary {
-        if !out.finalized {
+        if !out.finalized() {
             return Err(ValidationError::new(
                 "workload_boundary",
                 "requires a finalized sealed capture",
@@ -2378,15 +2372,13 @@ fn parse_known_session(data: &[u8]) -> Result<Session, ValidationError> {
             "exposure facts require an exposure block",
         ));
     }
-    if out.has_checkpoint_generation
-        && (out.finalized || out.end_reason != END_IN_PROGRESS || out.checkpoint_generation == 0)
-    {
+    if out.has_checkpoint_generation && (out.finalized() || out.checkpoint_generation == 0) {
         return Err(ValidationError::new(
             "capture.checkpoint_generation",
             "invalid checkpoint",
         ));
     }
-    if out.end_reason == END_IN_PROGRESS && !out.has_checkpoint_generation {
+    if !out.finalized() && !out.has_checkpoint_generation {
         return Err(ValidationError::new(
             "capture.checkpoint_generation",
             "required for checkpoint",
@@ -2443,7 +2435,7 @@ mod tests {
         assert_eq!(s.exposure.sources.len(), 1);
         let source = &s.exposure.sources[0];
         assert_eq!(source.source_id, "census.sharing");
-        assert_eq!(source.capability, "census");
+        assert_eq!(source.capability(), "census");
         assert_eq!(source.status, "available");
         assert_eq!(source.reason, "none");
         assert_eq!(source.window_start_ns, 10);
@@ -2531,7 +2523,7 @@ mod tests {
         assert_eq!(s.window_end_ns, 4000000000);
         assert!(!s.has_baseline_start_ns);
         assert!(!s.has_filter_device);
-        assert!(s.finalized);
+        assert!(s.finalized());
         assert!(!s.has_checkpoint_generation);
         assert!(!s.commitment.is_empty());
         assert_eq!(s.end_reason, "duration");
@@ -2615,7 +2607,7 @@ mod tests {
         );
         assert_eq!(s.integrity.kinds[0], 3);
         assert!(s.integrity.kinds[1..].iter().all(|k| *k == 0));
-        assert!(s.finalized);
+        assert!(s.finalized());
         assert!(s.has_verdict);
         assert_eq!(s.verdict_name, "complete");
     }
@@ -2858,13 +2850,11 @@ mod tests {
     #[test]
     fn checkpoint_rules() {
         // Checkpoint end without a generation refuses ...
-        let ckpt = SEALED
-            .replacen("\"finalized\": true", "\"finalized\": false", 1)
-            .replacen(
-                "\"end_reason\": \"duration\"",
-                "\"end_reason\": \"in_progress\"",
-                1,
-            );
+        let ckpt = SEALED.replacen(
+            "\"end_reason\": \"duration\"",
+            "\"end_reason\": \"in_progress\"",
+            1,
+        );
         assert_eq!(
             err_of(&ckpt),
             (
@@ -2874,18 +2864,18 @@ mod tests {
         );
         // ... a generation completes the checkpoint ...
         let ckpt7 = ckpt.replacen(
-            "\"finalized\": false",
-            "\"finalized\": false,\n    \"checkpoint_generation\": \"7\"",
+            "\"end_reason\": \"in_progress\"",
+            "\"end_reason\": \"in_progress\",\n    \"checkpoint_generation\": \"7\"",
             1,
         );
         let s = parse(&ckpt7).unwrap();
         assert!(s.has_checkpoint_generation);
         assert_eq!(s.checkpoint_generation, 7);
-        // ... but zero, finalization, a settled end reason each
-        // invalidate it.
+        // ... but zero or a settled end reason
+        // invalidates it.
         let ckpt0 = ckpt.replacen(
-            "\"finalized\": false",
-            "\"finalized\": false,\n    \"checkpoint_generation\": \"0\"",
+            "\"end_reason\": \"in_progress\"",
+            "\"end_reason\": \"in_progress\",\n    \"checkpoint_generation\": \"0\"",
             1,
         );
         assert_eq!(
@@ -2896,8 +2886,8 @@ mod tests {
             )
         );
         let finalized = SEALED.replacen(
-            "\"finalized\": true",
-            "\"finalized\": true,\n    \"checkpoint_generation\": \"7\"",
+            "\"end_reason\": \"duration\"",
+            "\"end_reason\": \"duration\",\n    \"checkpoint_generation\": \"7\"",
             1,
         );
         assert_eq!(
@@ -3352,7 +3342,6 @@ mod tests {
             ),
             ("badkind", 0, "kind", "unknown event kind"),
             ("corrupt-tail", 2, "event", "want : in event"),
-            ("f3-span-sync", 1, "sync_request", "span overflows"),
             ("interior-corrupt", 1, "event", "expected byte 34"),
             ("open-checkpoint", 3, "source", "unexpected end of input"),
             ("size-ok", 0, "event", "expected byte 123"),

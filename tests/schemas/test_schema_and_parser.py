@@ -24,11 +24,11 @@ ONLY_PARSER = {
     "add, message=overflow": "a sum",
     "invalid empty stream": "a sum: no line and no byte go together",
     "invalid sequence bounds or byte count": "a sum",
-    "span overflows": "a sum",
     "ranges do not add up": "a sum",
     "page overflow": "a sum",
     "more pages returned than shared": "two numbers compared",
     "invalid page count": "two numbers compared",
+    "mapping_id names another generation": "two numbers compared",
     "invalid interval": "the order of two times",
     "start after end": "the order of two times",
     "start past end": "the order of two times",
@@ -71,7 +71,7 @@ def _objects(name, pick):
 def _made_up(sessions, events):
     """Sections and fields that no recording of the fixtures has."""
     session = copy.deepcopy(next(doc for doc in sessions if "exposure" in doc
-                                 and doc["capture"]["finalized"]))
+                                 and doc["capture"]["end_reason"] != "in_progress"))
     start = int(session["capture"]["window"]["start_ns"])
     names = {"function": "set_memory_decrypted", "module": "virtio_net",
              "module_loaded_at_end": True, "reason": "named"}
@@ -120,6 +120,10 @@ def _made_up(sessions, events):
                                   if doc["kind"] == "exposure_fact"))
         fact["source"]["hook"] = hook
         hooks.append(fact)
+    late = copy.deepcopy(hooks[0])
+    late["data"].update(source_id="object-lifetimes", kind="lifetime-op")
+    late["data"]["observed_interval"]["start_ns"] = None
+    hooks.append(late)
     return [empty, session, unread], [pool, *hooks]
 
 
@@ -221,7 +225,7 @@ def _cases(family, docs):
     tried = Counter()
     for doc in docs:
         for path, value, words in _walk(doc, _places(root, root), root):
-            place = (doc.get("kind"), *("[]" if isinstance(key, int) else key
+            place = (doc.get("kind"), doc.get("data", {}).get("kind"), *("[]" if isinstance(key, int) else key
                                         for key in path))
             for name, where, change in _changes(path, value, words):
                 kind = (place, type(value), name)

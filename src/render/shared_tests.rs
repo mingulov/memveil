@@ -13,13 +13,11 @@ use crate::platform::block_stack::{BlockStack, Consumer, Protection, Served, Ser
 type Pair = (Report, Session);
 const S: u64 = 1_000_000_000;
 
-fn source(id: &str, capability: &str, from: u64, to: u64) -> CoverageSource {
+fn source(id: &str, from: u64, to: u64) -> CoverageSource {
     let mut row = CoverageSource {
         source_id: id.into(),
-        capability: capability.into(),
         subject_id: "guest-direct-map".into(),
         platform_cell: "sev-snp".into(),
-        phase: "observed".into(),
         status: "available".into(),
         reason: "none".into(),
         window_start_ns: from,
@@ -42,8 +40,8 @@ fn sample(
     BaselineSample {
         sample_id: id.into(),
         source_id: row.source_id.clone(),
-        start_time: at.0,
-        end_time: at.1,
+        start_ns: at.0,
+        end_ns: at.1,
         scope: "guest-view".into(),
         counts: counts.iter().map(|(k, n)| (k.to_string(), *n)).collect(),
         units: "count".into(),
@@ -55,7 +53,7 @@ fn sample(
 }
 
 fn sweep(id: &str, from: u64, to: u64) -> (CoverageSource, BaselineSample) {
-    let row = source("census.direct-map", "census", from, to);
+    let row = source("census.direct-map", from, to);
     let counts = [
         ("direct-1g-leaves", 0),
         ("direct-2m-leaves", 1929),
@@ -152,11 +150,11 @@ fn gauge(name: &str, value: u64) -> Metric {
 fn snp() -> Pair {
     let (first_row, first) = sweep("direct-map-baseline", 11 * S, 11 * S + 5);
     let (last_row, last) = sweep("direct-map-close", 36 * S, 36 * S + 5);
-    let lineage = source("object-lifetimes", "object-lifetimes", 10 * S, 37 * S);
-    let mut egress = source("exposure-context", "exposure-context", 5 * S, 38 * S);
+    let lineage = source("object-lifetimes", 10 * S, 37 * S);
+    let mut egress = source("exposure-context", 5 * S, 38 * S);
     egress.subject_id = "guest-configuration".into();
     egress.address_namespace = "not_applicable".into();
-    let mut maps = source("mapping-inventory", "mapping-inventory", 5 * S, 38 * S);
+    let mut maps = source("mapping-inventory", 5 * S, 38 * S);
     maps.subject_id = "guest-kernel-memory-management".into();
     let counts = [
         ("block-plain", 2),
@@ -183,7 +181,6 @@ fn snp() -> Pair {
     let session = Session {
         session_id: "fixture".into(),
         synthetic: true,
-        finalized: true,
         window_start_ns: S,
         window_end_ns: 40 * S,
         env_mode: "sev-snp".into(),
@@ -357,7 +354,7 @@ fn every() -> Vec<Pair> {
             }
         }));
     }
-    out.push(edited(snp(), |s| s.finalized = false));
+    out.push(edited(snp(), |s| s.end_reason = "in_progress".into()));
     out.push(edited(snp(), |s| s.exposure.samples.clear()));
     out.push(edited(snp(), |s| s.exposure.sources.clear()));
     out.push(edited(snp(), |s| s.workload_boundary = None));

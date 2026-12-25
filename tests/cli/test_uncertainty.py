@@ -31,10 +31,10 @@ class Uncertainty(unittest.TestCase):
         for part in (lost, *lost.get('relations', {}).values()):
             part.update(status=status, loss_count='1', reason='Producer evidence lost')
 
-    def gap(self, channel, template):
+    def gap(self, template):
         ev = copy.deepcopy(template)
         ev.update(kind='gap', ts_ns='1300000000')
-        ev['data'] = dict(channel=channel, lost_count='1', reason='Dropped correctness state',
+        ev['data'] = dict(lost_count='1', reason='Dropped correctness state',
                           window_start_ns='1300000000', window_end_ns='1300000001')
         return ev
 
@@ -60,17 +60,6 @@ class Uncertainty(unittest.TestCase):
         self.assertEqual(len(fs), 1)
         self.assertTrue(fs[0]['evidence_refs'])
 
-    def test_correlation_gap(self):
-        self.load('lifecycle/quality-gap-open')
-        self.events[-1]['data']['channel'] = 'correlation'
-        r = self.report()
-        self.assertIsNone(self.metric(r, 'live_observed_allocation_bytes')['value'])
-        self.assertIsNone(self.metric(r, 'open_mappings')['value'])
-        self.assertEqual(self.metric(r, 'successful_allocations')['value'], '1')
-        self.assertEqual(self.metric(r, 'successful_allocations')['coverage'], 'partial')
-        self.incomplete(r)
-        self.assertFalse(any(f['code'] == 'UNPAIRED_LIFECYCLE' for f in r['findings']))
-
     def test_producer_correlation(self):
         for status in ('partial', 'unavailable'):
             with self.subTest(status=status):
@@ -84,7 +73,7 @@ class Uncertainty(unittest.TestCase):
     def test_pressure_gap_and_fresh_run(self):
         self.load('pools/pressure')
         third = self.events.pop()
-        self.events.append(self.gap('detail', self.events[-1]))
+        self.events.append(self.gap(self.events[-1]))
         third['ts_ns'] = '1400000000'
         self.events.append(third)
         r = self.report()
@@ -103,13 +92,6 @@ class Uncertainty(unittest.TestCase):
         self.assertFalse(any(f['code'] == 'POOL_PRESSURE' for f in r['findings']))
         self.assertTrue(any(m['name'] == 'pool_used_bytes' and m['value'] == '900' for m in r['metrics']))
         self.incomplete(r)
-
-    def test_pressure_aggregate_gap(self):
-        self.load('pools/pressure')
-        self.events.insert(2, self.gap('aggregate', self.events[1]))
-        self.events[-1]['ts_ns'] = '1400000000'
-        r = self.report(0)
-        self.assertTrue(any(f['code'] == 'POOL_PRESSURE' for f in r['findings']))
 
     def test_observed_copy_and_occupancy(self):
         self.load('lifecycle/lifecycle-nested')
@@ -241,8 +223,8 @@ class Uncertainty(unittest.TestCase):
             event('map_result', {
                 'operation_id': 'unpaired-op', 'success': True,
                 'mapping_id': 'm1',
-                'mapped_bytes': '4096', 'wire_generation': None,
-                'wire_identity': None}, 'unpaired')
+                'mapped_bytes': '4096', 'generation': None,
+                'identity': None}, 'unpaired')
             for pool in pools:
                 used = '900' if pool == 'p1' else '100'
                 for _ in range(3):

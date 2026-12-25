@@ -36,7 +36,7 @@ use crate::model::report::{
     LIFECYCLE_LOWER_BOUND_LABEL, Report, ReportCap, ReportEnv, detail_loss_is_lower_bound,
     incomplete_finding_severity, terminal_loss_leg, verdict_for_counts,
 };
-use crate::model::session::{Capability, Channel, Session, truncate_codepoints};
+use crate::model::session::{Capability, Channel, Session};
 use crate::model::validate::{checked_add, format_u64};
 
 const MAX_SUMMANDS: usize = 8;
@@ -356,12 +356,6 @@ pub struct AttemptAnalyzer {
     /// The DMA records kept and missing, and those among `detail_total`.
     pub(crate) dma: DmaShare,
     dma_detail: u64,
-    agg_gaps: usize,
-    agg_unknown: bool,
-    agg_lost: u64,
-    corr_gaps: usize,
-    base_gaps: usize,
-    term_gaps: usize,
     saw_map: bool,
     map_level: Option<MappingLevel>,
     saw_bounce_map: bool,
@@ -371,8 +365,6 @@ pub struct AttemptAnalyzer {
     ctrs_ignored: usize,
     fixed_notes: Vec<String>,
     data_notes: Vec<String>,
-    agg_wstart: Vec<u64>,
-    agg_wend: Vec<u64>,
     has_detail_ts: bool,
     detail_min_ts: u64,
     detail_max_ts: u64,
@@ -403,12 +395,6 @@ impl AttemptAnalyzer {
             detail: StreamGaps::default(),
             dma: DmaShare::default(),
             dma_detail: 0,
-            agg_gaps: 0,
-            agg_unknown: false,
-            agg_lost: 0,
-            corr_gaps: 0,
-            base_gaps: 0,
-            term_gaps: 0,
             saw_map: false,
             map_level,
             saw_bounce_map: false,
@@ -418,8 +404,6 @@ impl AttemptAnalyzer {
             ctrs_ignored: 0,
             fixed_notes: Vec::new(),
             data_notes: Vec::new(),
-            agg_wstart: Vec::new(),
-            agg_wend: Vec::new(),
             has_detail_ts: false,
             detail_min_ts: 0,
             detail_max_ts: 0,
@@ -644,35 +628,7 @@ impl AttemptAnalyzer {
     }
 
     fn consume_gap(&mut self, ev: &Event) {
-        if ev.gap.channel == "detail" {
-            self.detail.add(&ev.gap);
-        } else if ev.gap.channel == "aggregate" {
-            self.agg_gaps += 1;
-            if windows_overlap(
-                &self.agg_wstart,
-                &self.agg_wend,
-                ev.gap.window_start_ns,
-                ev.gap.window_end_ns,
-            ) {
-                self.agg_unknown = true;
-            }
-            self.agg_wstart.push(ev.gap.window_start_ns);
-            self.agg_wend.push(ev.gap.window_end_ns);
-            if !ev.gap.has_lost_count {
-                self.agg_unknown = true;
-            } else {
-                match checked_add(self.agg_lost, ev.gap.lost_count) {
-                    Ok(v) => self.agg_lost = v,
-                    Err(_) => self.agg_unknown = true,
-                }
-            }
-        } else if ev.gap.channel == "correlation" {
-            self.corr_gaps += 1;
-        } else if ev.gap.channel == "baseline" {
-            self.base_gaps += 1;
-        } else if ev.gap.channel == "terminal" {
-            self.term_gaps += 1;
-        }
+        self.detail.add(&ev.gap);
     }
 
     fn group_order(&self) -> Vec<usize> {
@@ -837,13 +793,12 @@ impl AttemptAnalyzer {
         }
         let usable = order.len() - unusable;
         let omitted = self.ctrs_ignored;
-        let contradict = self.agg_gaps > 0
-            || unusable > 0
+        let contradict = unusable > 0
             || omitted > 0
             || (snapshots > 0
                 && (producer.status == "unavailable" || producer.status == "not_applicable"));
         if contradict {
-            if self.agg_gaps > 0 || unusable > 0 || omitted > 0 {
+            if unusable > 0 || omitted > 0 {
                 ch.status = "partial".to_string();
             } else {
                 ch.status = "complete_for_scope".to_string();
@@ -851,38 +806,13 @@ impl AttemptAnalyzer {
         } else {
             ch.status = producer.status.clone();
         }
-        let agg_gaps = self.agg_gaps > 0;
-        let agg_zero = producer.status == "complete_for_scope"
-            && producer.has_loss_count
-            && producer.loss_count == 0;
-        if agg_gaps && agg_zero && !self.agg_unknown && omitted == 0 {
-            ch.has_loss_count = true;
-            ch.loss_count = self.agg_lost;
-        } else if agg_gaps || self.agg_unknown || omitted > 0 || !producer.has_loss_count {
-            ch.has_loss_count = false;
-        } else {
+        if omitted == 0 && producer.has_loss_count {
             ch.has_loss_count = true;
             ch.loss_count = producer.loss_count;
-        }
-        if agg_gaps && !agg_zero && producer.has_loss_count {
-            self.note_fixed(
-                "Observed aggregate gaps may overlap the producer loss count; total unknown."
-                    .to_string(),
-            );
         }
         ch.scope = "counter snapshots".to_string();
         if snapshots == 0 {
             ch.reason = format!("No counter snapshots in this {noun}.");
-            if agg_gaps {
-                ch.reason += &format!(
-                    " {}",
-                    plural(
-                        self.agg_gaps,
-                        "aggregate gap event observed.",
-                        "aggregate gap events observed."
-                    )
-                );
-            }
         } else {
             let mut reason = format!(
                 "{}; {}",
@@ -902,16 +832,6 @@ impl AttemptAnalyzer {
                     )
                 );
             }
-            if self.agg_gaps > 0 {
-                reason += &format!(
-                    " {}",
-                    plural(
-                        self.agg_gaps,
-                        "aggregate gap event observed.",
-                        "aggregate gap events observed."
-                    )
-                );
-            }
             ch.reason = reason;
         }
         let observed = snapshots + omitted;
@@ -921,17 +841,6 @@ impl AttemptAnalyzer {
                 "Producer aggregate status {} contradicts {}",
                 producer.status,
                 plural(observed, "observed snapshot.", "observed snapshots.")
-            ));
-        }
-        if self.agg_gaps > 0 {
-            let mut lost = "unknown".to_string();
-            if !self.agg_unknown {
-                lost = format_u64(self.agg_lost);
-            }
-            self.note_fixed(format!(
-                "{} ({} lost).",
-                plural(self.agg_gaps, "aggregate gap event", "aggregate gap events"),
-                lost
             ));
         }
         for oi in order {
@@ -954,57 +863,29 @@ impl AttemptAnalyzer {
     }
 
     fn build_terminal(&mut self, partial: bool) -> Channel {
-        let term_gaps = self.term_gaps > 0;
         let mut ch: Channel;
-        if self.session.finalized && !partial && !term_gaps {
+        if self.session.finalized() && !partial {
             ch = self.session.q_terminal.clone();
         } else {
             ch = Channel::default();
             ch.status = "partial".to_string();
             ch.scope = self.session.q_terminal.scope.clone();
-            if !self.session.finalized && partial {
-                ch.reason =
-                    "Capture not finalized; read from its last checkpoint (--allow-partial)."
-                        .to_string();
-            } else if !self.session.finalized {
-                ch.reason = "Capture not finalized; window may be incomplete.".to_string();
+            ch.reason = if self.session.finalized() {
+                "Read from a checkpoint (--allow-partial)."
             } else if partial {
-                ch.reason = "Read from a checkpoint (--allow-partial).".to_string();
+                "Capture not finalized; read from its last checkpoint (--allow-partial)."
             } else {
-                ch.reason = String::new();
+                "Capture not finalized; window may be incomplete."
             }
-            if term_gaps {
-                let phrase = format!(
-                    "{} settlement unverified.",
-                    plural(
-                        self.term_gaps,
-                        "terminal gap event observed;",
-                        "terminal gap events observed;"
-                    )
-                );
-                if !ch.reason.is_empty() {
-                    ch.reason += " ";
-                }
-                ch.reason += &phrase;
-            }
+            .to_string();
         }
-        if !self.session.finalized {
+        if !self.session.finalized() {
             self.note_fixed("Capture not finalized; terminal loss unknown.".to_string());
         }
         if partial {
             self.note_fixed(
                 "Read from the last checkpoint; later events are not counted.".to_string(),
             );
-        }
-        if term_gaps {
-            self.note_fixed(format!(
-                "{} settlement unverified.",
-                plural(
-                    self.term_gaps,
-                    "terminal gap event observed;",
-                    "terminal gap events observed;"
-                )
-            ));
         }
         ch
     }
@@ -1030,82 +911,25 @@ impl AttemptAnalyzer {
         if selected(&self.session.cap_sync_requests) {
             empty_relation_under_loss(&mut rel_sync, &[("sync", self.saw_sync)], detail);
         }
-        if self.corr_gaps == 0 {
-            if live {
-                return (
-                    self.session.q_correlation.clone(),
-                    rel_mapping,
-                    rel_copy,
-                    rel_sync,
-                );
-            }
-            let agg = rollup_split_relations(&rel_mapping, &rel_copy, &rel_sync);
-            return (agg, rel_mapping, rel_copy, rel_sync);
-        }
-        self.note_fixed(format!(
-            "{} channel partial.",
-            plural(
-                self.corr_gaps,
-                "correlation gap event observed;",
-                "correlation gap events observed;"
-            )
-        ));
-        // A generic correlation gap is attributed to the mapping/release
-        // class; the other classes pass through untouched.
-        let phrase = format!(
-            "{} cross-event evidence may be missing.",
-            plural(
-                self.corr_gaps,
-                "correlation gap event observed;",
-                "correlation gap events observed;"
-            )
-        );
-        if rel_mapping.status == "partial" {
-            rel_mapping.reason = truncate_codepoints(
-                &format!("{phrase}; previously: {}", rel_mapping.reason),
-                512,
+        if live {
+            return (
+                self.session.q_correlation.clone(),
+                rel_mapping,
+                rel_copy,
+                rel_sync,
             );
-        } else {
-            rel_mapping.reason = phrase;
         }
-        rel_mapping.status = "partial".to_string();
-        rel_mapping.has_loss_count = false;
         let agg = rollup_split_relations(&rel_mapping, &rel_copy, &rel_sync);
         (agg, rel_mapping, rel_copy, rel_sync)
     }
 
     fn build_baseline(&mut self) -> Channel {
-        let scope = "attempt metrics".to_string();
-        if self.base_gaps == 0 {
-            return Channel {
-                status: "not_applicable".to_string(),
-                scope,
-                reason: "Attempt metrics need no baseline.".to_string(),
-                ..Default::default()
-            };
-        }
-        let ch = Channel {
-            status: "partial".to_string(),
-            scope,
-            reason: format!(
-                "{} baseline coverage unverified.",
-                plural(
-                    self.base_gaps,
-                    "baseline gap event observed;",
-                    "baseline gap events observed;"
-                )
-            ),
+        Channel {
+            status: "not_applicable".to_string(),
+            scope: "attempt metrics".to_string(),
+            reason: "Attempt metrics need no baseline.".to_string(),
             ..Default::default()
-        };
-        self.note_fixed(format!(
-            "{} channel partial.",
-            plural(
-                self.base_gaps,
-                "baseline gap event observed;",
-                "baseline gap events observed;"
-            )
-        ));
-        ch
+        }
     }
 }
 
@@ -1659,17 +1483,13 @@ impl AttemptAnalyzer {
             causes.push("Detail loss observed".to_string());
             refs.push("channel:detail-loss".to_string());
         }
-        if !self.session.finalized {
+        if !self.session.finalized() {
             causes.push("capture not finalized".to_string());
-            refs.push("capture:finalized=false".to_string());
+            refs.push("capture:end_reason".to_string());
         }
         if partial {
             causes.push("read from a checkpoint".to_string());
             refs.push("capture:checkpoint-prefix".to_string());
-        }
-        if self.term_gaps > 0 {
-            causes.push("terminal gap observed".to_string());
-            refs.push("channel:terminal-gap".to_string());
         }
         if self.detail.count == 0 && out.q_detail.status != "complete_for_scope" {
             causes.push(format!(
@@ -1678,7 +1498,7 @@ impl AttemptAnalyzer {
             ));
             refs.push("channel:detail".to_string());
         }
-        if self.term_gaps == 0 && out.q_terminal.status != "complete_for_scope" {
+        if out.q_terminal.status != "complete_for_scope" {
             causes.push(format!(
                 "Terminal evidence incomplete: {}",
                 out.q_terminal.reason
@@ -1962,7 +1782,6 @@ mod tests {
         Session {
             window_start_ns: 0,
             window_end_ns: 1_000_000_000,
-            finalized: true,
             q_detail: Channel {
                 status: "partial".to_string(),
                 has_loss_count: true,
@@ -2102,11 +1921,10 @@ mod tests {
         }
     }
 
-    fn gap_event(channel: &str, lost: u64, ws: u64, we: u64) -> Event {
+    fn gap_event(lost: u64, ws: u64, we: u64) -> Event {
         Event {
             kind: "gap".to_string(),
             gap: Gap {
-                channel: channel.to_string(),
                 has_lost_count: true,
                 lost_count: lost,
                 window_start_ns: ws,
@@ -2551,27 +2369,6 @@ mod tests {
     }
 
     #[test]
-    fn f8_terminal_gap() {
-        let rep = analyze("tests/fixtures/reader/f8-terminal-gap", false);
-        assert_eq!(rep.q_terminal.status, "partial");
-        assert!(!rep.q_terminal.has_loss_count);
-        assert_eq!(rep.findings.len(), 1);
-        assert!(
-            rep.findings[0]
-                .explanation
-                .contains("terminal gap observed")
-        );
-    }
-
-    #[test]
-    fn f8_aggregate_gap() {
-        let rep = analyze("tests/fixtures/reader/f8-aggregate-gap", false);
-        assert_eq!(rep.q_aggregate.status, "partial");
-        assert!(rep.q_aggregate.has_loss_count);
-        assert_eq!(rep.q_aggregate.loss_count, 7);
-    }
-
-    #[test]
     fn f8_detail_producer_loss() {
         let rep = analyze("tests/fixtures/reader/f8-detail-producer-loss", false);
         assert_eq!(rep.q_detail.status, "complete_for_scope");
@@ -2595,8 +2392,8 @@ mod tests {
         let r = read_capture(&fixture("tests/fixtures/attempts"), false, default_limits())
             .expect("read");
         let mut a = AttemptAnalyzer::new(r.session.clone());
-        a.consume(&gap_event("detail", 5, 10, 20));
-        a.consume(&gap_event("detail", 7, 15, 25));
+        a.consume(&gap_event(5, 10, 20));
+        a.consume(&gap_event(7, 15, 25));
         let rep = a
             .finish(r.session.window_end_ns, false, false)
             .expect("finish");
@@ -2604,8 +2401,8 @@ mod tests {
         assert!(!rep.q_detail.has_loss_count);
         assert!(rep.q_detail.reason.contains("Loss total unknown"));
         let mut b = AttemptAnalyzer::new(r.session.clone());
-        b.consume(&gap_event("detail", 5, 10, 20));
-        b.consume(&gap_event("detail", 7, 20, 30));
+        b.consume(&gap_event(5, 10, 20));
+        b.consume(&gap_event(7, 20, 30));
         let rep2 = b
             .finish(r.session.window_end_ns, false, false)
             .expect("finish");
@@ -2698,16 +2495,6 @@ mod tests {
         assert!(!row.scope.contains("filter:"));
         let head = metric_by_name(&rep, "bounce_attempts", "");
         assert!(head.scope.contains("filter: testdev0"));
-    }
-
-    #[test]
-    fn f8_corr_baseline_gaps() {
-        let rep = analyze("tests/fixtures/reader/f8-correlation-gap", false);
-        assert_eq!(rep.q_correlation.status, "partial");
-        assert!(!rep.q_correlation.has_loss_count);
-        let rep2 = analyze("tests/fixtures/reader/f8-baseline-gap", false);
-        assert_eq!(rep2.q_baseline.status, "partial");
-        assert!(!rep2.q_baseline.has_loss_count);
     }
 
     #[test]
@@ -2935,7 +2722,6 @@ mod tests {
             env_detection: "unverified".to_string(),
             window_start_ns: 0,
             window_end_ns: 1000000000,
-            finalized: true,
             q_detail: channel("complete_for_scope", true),
             q_aggregate: channel("complete_for_scope", true),
             q_correlation: channel("not_applicable", false),
@@ -3156,7 +2942,6 @@ mod tests {
             env_detection: "unverified".to_string(),
             window_start_ns: 0,
             window_end_ns: 1000000000,
-            finalized: true,
             q_detail: Channel {
                 status: "partial".to_string(),
                 has_loss_count: true,

@@ -557,9 +557,13 @@ def kept(out):
     fails = [Failure("kept, bytes of " + name, sorted(want[name]),
                      sorted(got[name]))
              for name in want if sorted(want[name]) != sorted(got[name])]
-    said = read_json(out, "kept-session.json")["stop"]["open_mappings"]
-    if said != "1":
-        fails.append(Failure("kept, open mappings of the session", "1", said))
+    kept = read_json(out, "kept-session.json")
+    said = kept["stop"]["open_mappings"]
+    # Null, never a wrong number, when records can be missing.
+    known = kept["quality"]["detail"]["loss_count"] == "0"
+    if said != ("1" if known else None):
+        fails.append(Failure("kept, open mappings of the session",
+                             "1" if known else None, said))
     rows = read_json(out, "kept.json")["metrics"]
     value, text = cell(rows, "copy_original_to_bounce_bytes")
     if value != sum(want["copies to the device"]):

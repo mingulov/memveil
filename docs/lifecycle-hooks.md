@@ -257,7 +257,7 @@ detail unreadable: ...` without a copy channel).
   generation, so same numeric address reuse yields distinct
   generations. An unmap pairs to its map only on a nonzero
   generation; missed or unassigned identities never pair and
-  are counted explicitly.
+  are counted explicitly. A recording has null in place of 0.
 - Copy and sync identity: the lifecycle and copy objects share
   four maps (`mv_gen_table`, `mv_gen_next`, `mv_premap`,
   `mv_unmapping`). The loader pins one instance of each in a

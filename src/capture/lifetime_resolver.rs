@@ -18,8 +18,8 @@
 //! or `unknown`. Diverged never forces either side.
 
 use crate::model::exposure::{
-    ChannelQuality, ExposureFact, ExposureObject, Quality, Uncertainty, example_quality,
-    is_opaque_id,
+    ChannelQuality, ExposureFact, ExposureObject, FactNumbers, Quality, Uncertainty,
+    example_quality, is_opaque_id,
 };
 use std::collections::BTreeMap;
 
@@ -220,15 +220,14 @@ fn build_fact(
         direction: direction.to_string(),
         object_token: Some(token.to_string()),
         generation: obs.generation,
-        offset: 0,
         length_bytes: Some((obs.pages.max(0) as u64).saturating_mul(4096)),
         length_bytes_reason: String::new(),
+        numbers: FactNumbers::None,
         native_result: Some(i64::from(obs.native_result)),
         caller_class: LT_CALLER_UNOBSERVED.to_string(),
         peer_class: "none-observed".to_string(),
-        observed_start: obs.entry_ns,
+        observed_start: (obs.entry_ns != 0).then_some(obs.entry_ns),
         observed_end: obs.exit_ns,
-        observed_uncertainty: obs.exit_ns.saturating_sub(obs.entry_ns),
         semantics: "lifecycle".to_string(),
         quality: fact_quality(transport_loss),
     }
@@ -430,8 +429,8 @@ mod tests {
     fn unknown_entry_kept_when_exit_in_window() {
         // An entry of zero is explicitly unknown, not
         // below-floor: the observation is kept when its
-        // exit sits in the window, and the fact persists
-        // the unknown entry as observed.
+        // exit sits in the window, and the fact says
+        // that its start is not known.
         let out = resolve_lifetimes(&input(vec![obs(
             7,
             1,
@@ -446,7 +445,7 @@ mod tests {
         assert_eq!(out.objects.len(), 1);
         assert_eq!(out.objects[0].lifecycle_status, "quarantined");
         assert_eq!(out.facts.len(), 1);
-        assert_eq!(out.facts[0].observed_start, 0);
+        assert_eq!(out.facts[0].observed_start, None);
         assert_eq!(out.facts[0].observed_end, 200);
         // An exit outside the window still drops, unknown
         // entry or not.
@@ -516,7 +515,6 @@ mod tests {
             0,
         )]));
         assert_eq!(out.facts[0].length_bytes, Some(16384));
-        assert_eq!(out.facts[0].observed_uncertainty, 50);
         assert_eq!(out.facts[0].semantics, "lifecycle");
         assert_eq!(out.facts[0].caller_class, "unobserved");
     }

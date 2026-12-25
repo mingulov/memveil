@@ -327,6 +327,11 @@ mv-oracle: script complete ops=2
 """
 
 
+def _kept_session(opened, loss):
+    return json.dumps({"stop": {"open_mappings": opened},
+                       "quality": {"detail": {"loss_count": loss}}})
+
+
 def _kept_events():
     """What fits KEPT: the copies in the order of the log."""
     sync = "fentry:__swiotlb_sync_single_for_device"
@@ -459,7 +464,7 @@ def run(tmp_path):
         "kept.in-time": "True\n",
         "kept.dmesg": KEPT,
         "kept-events.ndjson": _lines(_kept_events()),
-        "kept-session.json": json.dumps({"stop": {"open_mappings": "1"}}),
+        "kept-session.json": _kept_session("1", "0"),
         "kept.json": json.dumps({"metrics": [
             _row("copy_original_to_bounce_bytes", "9216"),
             *(_row(name, None) for name in nc.WITHHELD)]}),
@@ -923,9 +928,16 @@ def test_each_record_around_the_kept_mapping_is_needed(run, gone):
 
 
 def test_a_wrong_number_of_open_mappings_fails(run):
-    (run / "kept-session.json").write_text(
-        json.dumps({"stop": {"open_mappings": "0"}}))
+    path = run / "kept-session.json"
+    path.write_text(_kept_session("0", "0"))
     assert _one(run) == ("kept, open mappings of the session", "1", "0")
+    path.write_text(_kept_session(None, "0"))
+    assert _one(run) == ("kept, open mappings of the session", "1", None)
+    # Records can be missing: null is right, and a number is not.
+    path.write_text(_kept_session("1", None))
+    assert _one(run) == ("kept, open mappings of the session", None, "1")
+    path.write_text(_kept_session(None, None))
+    assert nc.check(run) == []
 
 
 def test_a_module_that_made_no_short_copy_is_no_check(run):

@@ -30,9 +30,8 @@ fn usable_point(fact: &ExposureFact, semantics: &str, start: u64, end: u64) -> b
     fact.semantics == semantics
         && fact.caller_class == "exposure-context-scanner"
         && fact.native_result == Some(0)
-        && fact.observed_uncertainty == 0
-        && fact.observed_start == fact.observed_end
-        && (start..end).contains(&fact.observed_start)
+        && fact.observed_start == Some(fact.observed_end)
+        && (start..end).contains(&fact.observed_end)
         && fact.quality[0].status == "complete_for_scope"
         && fact.quality[0].loss == Some(0)
 }
@@ -62,7 +61,7 @@ fn swap_point(fact: &ExposureFact, start: u64, end: u64) -> Option<(SwapRead, u6
         }
         (SwapRead::Listed, "state")
     };
-    usable_point(fact, semantics, start, end).then_some((read, fact.observed_start))
+    usable_point(fact, semantics, start, end).then_some((read, fact.observed_end))
 }
 
 #[derive(Default)]
@@ -195,7 +194,7 @@ pub(super) fn render(rep: &Report) -> String {
             .filter(|_| usable_point(fact, "state", start, end))
             .map(|mode| Observation {
                 mode,
-                time_ns: fact.observed_start - rep.window_start_ns,
+                time_ns: fact.observed_end - rep.window_start_ns,
             });
         controls[i].push(Tick {
             epoch: fact.epoch,
@@ -251,18 +250,19 @@ pub(super) fn render(rep: &Report) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::exposure::{CoverageSource, ExposureFact, example_quality};
+    use crate::model::exposure::{CoverageSource, ExposureFact, LENGTH_NONE, example_quality};
 
     fn sample(tick: u64, time: u64, mode: &str) -> ExposureFact {
         ExposureFact {
             source_id: "exposure-context".into(),
             operation_id: format!("exposure-context-sample-{tick}"),
-            length_bytes: Some(0),
+            length_bytes: None,
+            length_bytes_reason: LENGTH_NONE.to_string(),
             caller_class: "exposure-context-scanner".into(),
             semantics: "state".into(),
             kind: format!("dump-{mode}"),
             native_result: Some(0),
-            observed_start: time,
+            observed_start: Some(time),
             observed_end: time,
             quality: example_quality(),
             ..Default::default()

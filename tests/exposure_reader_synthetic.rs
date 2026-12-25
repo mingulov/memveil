@@ -51,14 +51,11 @@ fn mixed() -> (Session, Vec<Event>) {
     let end = start + 80;
     let mapping = &mut session.exposure.sources[0];
     mapping.source_id = "mapping-inventory".to_string();
-    mapping.capability = "mapping-inventory".to_string();
     mapping.subject_id = "guest-kernel-memory-management".to_string();
-    mapping.phase = "observed".to_string();
     mapping.window_start_ns = start;
     mapping.window_end_ns = end + 1;
     let mut context = mapping.clone();
     context.source_id = "exposure-context".to_string();
-    context.capability = "exposure-context".to_string();
     context.subject_id = "guest-configuration".to_string();
     context.address_namespace = "not_applicable".to_string();
     context.status = "partial".to_string();
@@ -68,8 +65,8 @@ fn mixed() -> (Session, Vec<Event>) {
     let mapping = &mut session.exposure.samples[0];
     mapping.sample_id = "mapping-sweep-count".to_string();
     mapping.source_id = "mapping-inventory".to_string();
-    mapping.start_time = start;
-    mapping.end_time = end;
+    mapping.start_ns = start;
+    mapping.end_ns = end;
     mapping.scope = "guest-view".to_string();
     mapping.units = "count".to_string();
     mapping.counts = vec![
@@ -119,8 +116,14 @@ fn mixed() -> (Session, Vec<Event>) {
         fact.semantics = semantics.to_string();
         fact.object_token = Default::default();
         fact.generation = 0;
-        fact.length_bytes = Some(0);
-        fact.observed_start = ts;
+        fact.length_bytes = None;
+        fact.length_bytes_reason = if source == "mapping-inventory" {
+            "withheld"
+        } else {
+            "no-length"
+        }
+        .to_string();
+        fact.observed_start = Some(ts);
         fact.observed_end = ts;
         events.push(Event {
             session_id: session.session_id.clone(),

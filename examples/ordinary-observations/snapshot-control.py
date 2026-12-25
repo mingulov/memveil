@@ -85,7 +85,7 @@ def confirm(session, report, ready, phases, duration, listening=0):
     start, end = (ns(capture["window"][key]) for key in ("start_ns", "end_ns"))
     require(session["session_id"] == report["session_id"] == ready[0]
             and 0 < ready[1] <= start < end
-            and capture["end_reason"] == "duration" and capture["finalized"] is True
+            and capture["end_reason"] == "duration"
             and session["synthetic"] is False and report["synthetic"] is False
             and integrity["status"] == integrity["commitment"] == "verified",
             "expected one finalized live duration capture with verified integrity")
@@ -95,7 +95,7 @@ def confirm(session, report, ready, phases, duration, listening=0):
     output = report["observations"]
     printed = unique([row for row in output["samples"] if row["source_id"] == SOURCE],
                      "missing or ambiguous reported mapping sweep")
-    low, high = ns(sample["start_time"]), ns(sample["end_time"])
+    low, high = ns(sample["start_ns"]), ns(sample["end_ns"])
     require(start <= low <= high < end and low == ns(printed["start_ns"])
             and high == ns(printed["end_ns"])
             and sample["scope"] == printed["scope"] == "guest-view"

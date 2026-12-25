@@ -30,7 +30,7 @@
 use crate::capture::mapping_scan::{CoverageCtx, SourceRead};
 use crate::capture::swap_activity;
 use crate::model::exposure::{
-    BaselineSample, ChannelQuality, CoverageSource, ExposureFact, Quality,
+    BaselineSample, ChannelQuality, CoverageSource, ExposureFact, LENGTH_NONE, Quality,
 };
 use crate::model::session::MAX_SAMPLE_COUNTS;
 use crate::platform::reader::{E_ABSENT, E_DENIED, EvidenceReader, read_evidence};
@@ -889,11 +889,12 @@ fn sample_fact(sample: &BuiltSample, ts_ns: u64) -> ExposureFact {
         operation_id: format!("exposure-context-sample-{}", sample.tick),
         kind,
         direction: "none".to_string(),
-        length_bytes: Some(0),
+        length_bytes: None,
+        length_bytes_reason: LENGTH_NONE.to_string(),
         native_result: Some(sample.native),
         caller_class: "exposure-context-scanner".to_string(),
         peer_class: "none-observed".to_string(),
-        observed_start: ts_ns,
+        observed_start: Some(ts_ns),
         observed_end: ts_ns,
         semantics: if empty_swap { "inventory" } else { "state" }.to_string(),
         quality: std::array::from_fn(|_| context_channel("complete_for_scope", Some(0))),
@@ -1054,11 +1055,9 @@ pub fn build_coverage(scan: &ContextScan, ctx: &CoverageCtx) -> (CoverageSource,
     ];
     let coverage = CoverageSource {
         source_id: SOURCE_ID.to_string(),
-        capability: "exposure-context".to_string(),
         subject_id: "guest-configuration".to_string(),
         platform_cell: ctx.cell.clone(),
         address_namespace: "not_applicable".to_string(),
-        phase: "observed".to_string(),
         status: scan.status.to_string(),
         reason: scan.residual.to_string(),
         window_start_ns: ctx.start_ns,
@@ -1105,8 +1104,8 @@ pub fn build_coverage(scan: &ContextScan, ctx: &CoverageCtx) -> (CoverageSource,
     let sample = BaselineSample {
         sample_id: "context-resample-count".to_string(),
         source_id: SOURCE_ID.to_string(),
-        start_time: ctx.start_ns,
-        end_time: ctx.end_ns,
+        start_ns: ctx.start_ns,
+        end_ns: ctx.end_ns,
         scope: "guest-view".to_string(),
         counts,
         units: "count".to_string(),
@@ -1142,11 +1141,9 @@ pub fn build_unavailable_coverage(
     ];
     let coverage = CoverageSource {
         source_id: SOURCE_ID.to_string(),
-        capability: "exposure-context".to_string(),
         subject_id: "guest-configuration".to_string(),
         platform_cell: ctx.cell.clone(),
         address_namespace: "not_applicable".to_string(),
-        phase: "observed".to_string(),
         status: "unavailable".to_string(),
         reason: residual.to_string(),
         window_start_ns: ctx.start_ns,
@@ -1156,8 +1153,8 @@ pub fn build_unavailable_coverage(
     let sample = BaselineSample {
         sample_id: "context-resample-count".to_string(),
         source_id: SOURCE_ID.to_string(),
-        start_time: ctx.start_ns,
-        end_time: ctx.end_ns,
+        start_ns: ctx.start_ns,
+        end_ns: ctx.end_ns,
         scope: "guest-view".to_string(),
         counts: Vec::new(),
         units: "count".to_string(),

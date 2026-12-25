@@ -223,7 +223,7 @@ fn record_id(seq: u64) -> String {
     format!("lc-{}", format_u64(seq))
 }
 
-/// Render one wire generation as an opaque mapping token.
+/// Render one generation as an opaque mapping token.
 ///
 /// Shared `gen-{n}` key namespace with the correlation
 /// registry: both sides must mint identical tokens or
@@ -248,18 +248,19 @@ pub fn normalize_lifecycle_event(d: &DecodedLifecycle) -> Event {
         ev.source_backend = "tracing".to_string();
         ev.map_result.operation_id = record_id(d.seq);
         ev.map_result.success = d.ok;
-        ev.map_result.has_wire_generation = true;
-        ev.map_result.wire_generation = d.generation;
+        ev.map_result.wire = true;
+        ev.map_result.has_generation = d.generation != 0;
+        ev.map_result.generation = d.generation;
         if d.ok {
             ev.map_result.has_mapped_bytes = true;
             ev.map_result.mapped_bytes = d.size;
-            ev.map_result.has_wire_identity = true;
+            ev.map_result.has_identity = true;
             if d.generation != 0 {
                 ev.map_result.has_mapping_id = true;
                 ev.map_result.mapping_id = wire_gen_token(d.generation);
-                ev.map_result.wire_identity = "known".to_string();
+                ev.map_result.identity = "known".to_string();
             } else {
-                ev.map_result.wire_identity = "unassigned".to_string();
+                ev.map_result.identity = "unassigned".to_string();
             }
         }
         return ev;
@@ -267,15 +268,15 @@ pub fn normalize_lifecycle_event(d: &DecodedLifecycle) -> Event {
     ev.kind = "unmap".to_string();
     ev.source_hook = HOOK_UNMAP.to_string();
     ev.source_backend = "tracing".to_string();
-    ev.unmap.has_wire_generation = true;
-    ev.unmap.wire_generation = d.generation;
-    ev.unmap.has_wire_identity = true;
+    ev.unmap.has_generation = d.generation != 0;
+    ev.unmap.generation = d.generation;
+    ev.unmap.has_identity = true;
     if d.generation != 0 {
         ev.unmap.has_mapping_id = true;
         ev.unmap.mapping_id = wire_gen_token(d.generation);
-        ev.unmap.wire_identity = "known".to_string();
+        ev.unmap.identity = "known".to_string();
     } else {
-        ev.unmap.wire_identity = "miss".to_string();
+        ev.unmap.identity = "miss".to_string();
     }
     ev
 }
@@ -318,7 +319,6 @@ pub fn normalize_copy_event(d: &DecodedCopy) -> Result<Event, NormalizeError> {
             ev.sync.has_mapping_id = true;
             ev.sync.mapping_id = mapping;
         }
-        ev.sync.has_offset = false;
         ev.sync.length = d.requested;
         return Ok(ev);
     }
@@ -667,10 +667,10 @@ mod tests {
         assert_eq!(ev.map_result.mapping_id, "gen-7");
         assert!(ev.map_result.has_mapped_bytes);
         assert_eq!(ev.map_result.mapped_bytes, 4096);
-        assert!(ev.map_result.has_wire_generation);
-        assert_eq!(ev.map_result.wire_generation, 7);
-        assert!(ev.map_result.has_wire_identity);
-        assert_eq!(ev.map_result.wire_identity, "known");
+        assert!(ev.map_result.has_generation);
+        assert_eq!(ev.map_result.generation, 7);
+        assert!(ev.map_result.has_identity);
+        assert_eq!(ev.map_result.identity, "known");
     }
 
     #[test]
@@ -682,8 +682,8 @@ mod tests {
         assert!(!ev.map_result.success);
         assert!(!ev.map_result.has_mapping_id);
         assert!(!ev.map_result.has_mapped_bytes);
-        assert!(ev.map_result.has_wire_generation);
-        assert!(!ev.map_result.has_wire_identity);
+        assert!(!ev.map_result.has_generation);
+        assert!(!ev.map_result.has_identity);
     }
 
     #[test]
@@ -696,10 +696,10 @@ mod tests {
         assert_eq!(ev.source_backend, "tracing");
         assert!(ev.unmap.has_mapping_id);
         assert_eq!(ev.unmap.mapping_id, "gen-8");
-        assert!(ev.unmap.has_wire_generation);
-        assert_eq!(ev.unmap.wire_generation, 8);
-        assert!(ev.unmap.has_wire_identity);
-        assert_eq!(ev.unmap.wire_identity, "known");
+        assert!(ev.unmap.has_generation);
+        assert_eq!(ev.unmap.generation, 8);
+        assert!(ev.unmap.has_identity);
+        assert_eq!(ev.unmap.identity, "known");
     }
 
     #[test]
@@ -710,9 +710,9 @@ mod tests {
         assert!(ev.map_result.success);
         assert!(!ev.map_result.has_mapping_id);
         assert!(ev.map_result.has_mapped_bytes);
-        assert!(ev.map_result.has_wire_generation);
-        assert!(ev.map_result.has_wire_identity);
-        assert_eq!(ev.map_result.wire_identity, "unassigned");
+        assert!(!ev.map_result.has_generation);
+        assert!(ev.map_result.has_identity);
+        assert_eq!(ev.map_result.identity, "unassigned");
     }
 
     #[test]
@@ -721,9 +721,9 @@ mod tests {
         let ev = normalize_lifecycle_event(&d);
         assert_eq!(ev.kind, "unmap");
         assert!(!ev.unmap.has_mapping_id);
-        assert!(ev.unmap.has_wire_generation);
-        assert!(ev.unmap.has_wire_identity);
-        assert_eq!(ev.unmap.wire_identity, "miss");
+        assert!(!ev.unmap.has_generation);
+        assert!(ev.unmap.has_identity);
+        assert_eq!(ev.unmap.identity, "miss");
     }
 
     #[test]
@@ -783,7 +783,6 @@ mod tests {
         assert!(ev.sync.wire);
         // No identity on the record: no mapping, never an invented one.
         assert!(!ev.sync.has_mapping_id);
-        assert!(!ev.sync.has_offset);
         assert_eq!(ev.sync.length, 512);
     }
 

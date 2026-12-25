@@ -1144,10 +1144,7 @@ pub fn read_capture_os(
         }
     };
     if recover {
-        if session.finalized
-            || !session.has_checkpoint_generation
-            || session.end_reason != END_IN_PROGRESS
-        {
+        if session.finalized() {
             return Err(ReadError {
                 code: READ_INVALID,
                 line_no: 0,
@@ -1161,7 +1158,7 @@ pub fn read_capture_os(
                 message: "checkpoint prefix exceeds events file".to_string(),
             });
         }
-    } else if !session.finalized {
+    } else if !session.finalized() {
         return Err(ReadError {
             code: READ_INVALID,
             line_no: 0,
@@ -1220,8 +1217,8 @@ pub fn read_capture_os(
 #[cfg(test)]
 mod tests {
     use super::{
-        CaptureReader, READ_INVALID, READ_IO, READ_PARSE, READ_TOO_BIG, ReaderLimits,
-        default_limits, read_capture, read_remedy,
+        CaptureReader, END_IN_PROGRESS, READ_INVALID, READ_IO, READ_PARSE, READ_TOO_BIG,
+        ReaderLimits, default_limits, read_capture, read_remedy,
     };
     use crate::model::encode::{canonical_commitment, encode_session};
     use crate::model::event::{Event, parse_event};
@@ -1531,7 +1528,6 @@ mod tests {
     fn reader_f3_overflow() {
         let limits = default_limits();
         expect_error(&fixture("f3-sum-overflow"), false, limits, READ_INVALID, 2);
-        expect_error(&fixture("f3-span-sync"), false, limits, READ_PARSE, 2);
         expect_error(&fixture("overflow"), false, limits, READ_INVALID, 2);
     }
 
@@ -2216,7 +2212,7 @@ mod tests {
         let original = fixture_bytes("reader/sealed-complete/session.json");
         let raw = fixture_bytes("reader/sealed-complete/events.ndjson");
         let mut session = parse_session(&original).expect("sealed parses");
-        session.finalized = false;
+        session.end_reason = END_IN_PROGRESS.to_string();
         session.end_reason = "in_progress".to_string();
         session.has_checkpoint_generation = true;
         session.checkpoint_generation = 7;
@@ -2243,7 +2239,7 @@ mod tests {
         let original = fixture_bytes("reader/sealed-complete/session.json");
         let raw = fixture_bytes("reader/sealed-complete/events.ndjson");
         let mut session = parse_session(&original).expect("sealed parses");
-        session.finalized = false;
+        session.end_reason = END_IN_PROGRESS.to_string();
         session.end_reason = "in_progress".to_string();
         session.has_checkpoint_generation = true;
         session.checkpoint_generation = 1;
@@ -2391,7 +2387,7 @@ mod tests {
             let original = fixture_bytes("reader/sealed-complete/session.json");
             let mut raw = fixture_bytes("reader/sealed-complete/events.ndjson");
             let mut session = parse_session(&original).expect("sealed parses");
-            session.finalized = false;
+            session.end_reason = END_IN_PROGRESS.to_string();
             session.end_reason = "in_progress".to_string();
             session.has_checkpoint_generation = true;
             session.checkpoint_generation = 1;
@@ -2449,7 +2445,7 @@ mod tests {
             let original = fixture_bytes("reader/sealed-complete/session.json");
             let raw = fixture_bytes("reader/sealed-complete/events.ndjson");
             let mut session = parse_session(&original).expect("sealed parses");
-            session.finalized = false;
+            session.end_reason = END_IN_PROGRESS.to_string();
             session.end_reason = "in_progress".to_string();
             session.has_checkpoint_generation = true;
             session.checkpoint_generation = 1;
@@ -2486,7 +2482,7 @@ mod tests {
         let original = fixture_bytes("reader/sealed-complete/session.json");
         let raw = fixture_bytes("reader/sealed-complete/events.ndjson");
         let mut session = parse_session(&original).expect("sealed parses");
-        session.finalized = false;
+        session.end_reason = END_IN_PROGRESS.to_string();
         session.end_reason = "in_progress".to_string();
         session.has_checkpoint_generation = true;
         session.checkpoint_generation = 1;

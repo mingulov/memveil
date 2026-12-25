@@ -711,7 +711,6 @@ mod tests {
 
     fn tee_gap(ts: u64, seq: u64) -> Event {
         let mut ev = tee_base("gap", seq, ts);
-        ev.gap.channel = "detail".to_string();
         ev.gap.has_lost_count = true;
         ev.gap.lost_count = 3;
         ev.gap.reason = "scripted cut".to_string();

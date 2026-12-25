@@ -150,7 +150,7 @@ impl Batch {
     }
 
     fn observe_gap(&mut self, gap: &Gap) {
-        if gap.channel != "detail" || (gap.has_lost_count && gap.lost_count == 0) {
+        if gap.has_lost_count && gap.lost_count == 0 {
             return;
         }
         if gap.window_start_ns >= gap.window_end_ns {
@@ -281,7 +281,6 @@ mod tests {
             kind: "gap".into(),
             ts_ns: ts,
             gap: Gap {
-                channel: "detail".into(),
                 window_start_ns: from,
                 window_end_ns: until,
                 has_lost_count: lost.is_some(),
@@ -339,11 +338,8 @@ mod tests {
         for ev in &rows {
             batch.observe(ev);
         }
-        let eligible_gap = |ev: &Event| {
-            ev.kind == "gap"
-                && ev.gap.channel == "detail"
-                && (!ev.gap.has_lost_count || ev.gap.lost_count > 0)
-        };
+        let eligible_gap =
+            |ev: &Event| ev.kind == "gap" && (!ev.gap.has_lost_count || ev.gap.lost_count > 0);
         let located =
             |ev: &Event| eligible_gap(ev) && ev.gap.window_start_ns < ev.gap.window_end_ns;
         assert_eq!(

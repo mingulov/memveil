@@ -144,14 +144,14 @@ fn compare_at_locates_gap_by_payload_not_by_marker_arrival_time() {
 }
 
 #[test]
-fn compare_at_keeps_unknown_detail_loss_and_non_detail_gaps_distinct() {
+fn compare_at_keeps_unknown_detail_loss_and_no_gap_distinct() {
     for (witness, line) in [
         (
             "tests/fixtures/reader/detail-gap-unknown",
             "1 overlapping (1 outside file prefix, 1 with unspecified loss); 0 outside cut; 0 unlocated",
         ),
         (
-            "tests/fixtures/reader/f8-aggregate-gap",
+            "tests/fixtures/reader/ev012",
             "0 overlapping (0 outside file prefix, 0 with unspecified loss); 0 outside cut; 0 unlocated",
         ),
     ] {

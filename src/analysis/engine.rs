@@ -310,7 +310,7 @@ impl Analyzer {
 
     fn merge(&mut self, end_ns: u64, partial: bool, strict: bool) -> Result<Report, EngineError> {
         let has_pools = self.pools.sees_pools();
-        let ended = strict || self.session.finalized;
+        let ended = strict || self.session.finalized();
         if strict {
             self.attempts.dma = dma_share(&self.session, self.dma_operations);
         }
@@ -482,7 +482,6 @@ mod tests {
             env_detection: "unverified".to_string(),
             window_start_ns: 0,
             window_end_ns: 2300000000,
-            finalized: true,
             q_detail: channel("complete_for_scope", true),
             q_aggregate: channel("complete_for_scope", true),
             q_correlation: channel("complete_for_scope", true),
@@ -551,8 +550,6 @@ mod tests {
         ev.sync.operation_id = op.to_string();
         ev.sync.has_mapping_id = true;
         ev.sync.mapping_id = mapping.to_string();
-        ev.sync.has_offset = true;
-        ev.sync.offset = 0;
         ev.sync.length = 1024;
         ev
     }
@@ -567,9 +564,8 @@ mod tests {
         ev
     }
 
-    fn gap(channel: &str, seq: u64) -> Event {
+    fn gap(seq: u64) -> Event {
         let mut ev = base("gap", seq, 900);
-        ev.gap.channel = channel.to_string();
         ev.gap.has_lost_count = true;
         ev.gap.lost_count = 2;
         ev.gap.reason = "test gap".to_string();
@@ -767,7 +763,6 @@ mod tests {
         // The recorder's loss count covers the whole recording:
         // a refresh over the first event cannot place it.
         let mut s = split_complete_session();
-        s.finalized = true;
         s.q_detail.status = "partial".to_string();
         s.q_detail.has_loss_count = true;
         s.q_detail.loss_count = 7;
@@ -1290,7 +1285,7 @@ mod tests {
         let mut a = Analyzer::new(session());
         a.consume(&attempt("op1", 1)).unwrap();
         a.consume(&pool("p1", 900, 1000, 2)).unwrap();
-        a.consume(&gap("detail", 4)).unwrap();
+        a.consume(&gap(4)).unwrap();
         let rep = a.finish(2300000000, false).unwrap();
         assert_eq!(
             find_pool(&rep.metrics, "pool_used_bytes", "p1").coverage,
@@ -1386,14 +1381,14 @@ mod tests {
     fn consumed_detail_gap_stays_degraded() {
         let mut probed = Analyzer::new(session());
         feed_snapshot_control(&mut probed);
-        probed.consume(&gap("detail", 7)).unwrap();
+        probed.consume(&gap(7)).unwrap();
         probed.consume(&pool("p1", 900, 1000, 8)).unwrap();
         probed.snapshot(2300000000, true).unwrap();
         probed.snapshot(2300000000, false).unwrap();
         let fin = probed.finish(2300000000, false).unwrap();
         let mut fresh = Analyzer::new(session());
         feed_snapshot_control(&mut fresh);
-        fresh.consume(&gap("detail", 7)).unwrap();
+        fresh.consume(&gap(7)).unwrap();
         fresh.consume(&pool("p1", 900, 1000, 8)).unwrap();
         let want = fresh.finish(2300000000, false).unwrap();
         assert_same_metrics(&fin, &want);
@@ -1421,12 +1416,12 @@ mod tests {
         let mut probed = Analyzer::new(session());
         feed_snapshot_control(&mut probed);
         probed.snapshot(2300000000, true).unwrap();
-        probed.consume(&gap("detail", 7)).unwrap();
+        probed.consume(&gap(7)).unwrap();
         probed.snapshot(2300000000, false).unwrap();
         let fin = probed.finish(2300000000, false).unwrap();
         let mut fresh = Analyzer::new(session());
         feed_snapshot_control(&mut fresh);
-        fresh.consume(&gap("detail", 7)).unwrap();
+        fresh.consume(&gap(7)).unwrap();
         let want = fresh.finish(2300000000, false).unwrap();
         assert_same_metrics(&fin, &want);
         assert!(!find(&fin.metrics, "live_observed_allocation_bytes").has_value);
@@ -1441,7 +1436,7 @@ mod tests {
         let mut a = Analyzer::new(session());
         a.consume(&pool("p1", 900, 1000, 1)).unwrap();
         a.consume(&pool("p1", 900, 1000, 2)).unwrap();
-        a.consume(&gap("detail", 3)).unwrap();
+        a.consume(&gap(3)).unwrap();
         a.consume(&pool("p1", 900, 1000, 4)).unwrap();
         let before = a.snapshot(2300000000, false).unwrap();
         assert_eq!(

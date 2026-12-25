@@ -299,16 +299,16 @@ class IntegrityTests(unittest.TestCase):
                                   capture_output=True).stdout.strip()
             made = 'made by %s, this is ' + ours + ': read it with that version'
             for version, maker in (
-                    ('0.99.0', 'memveil-99.0.0'), ('0.8', 'memveil-0.8.0'), ('0.7.0', None),
+                    ('0.99.0', '99.0.0'), ('0.8', '0.8.0'), ('0.7.0', None),
                     ('0.1.1', None), ('0.1.2', None), ('0.1.3', None), ('0.1.4', None),
                     ('0.1.5', None), ('0.1.6', 'memveil-0.6.0'), ('0.1.7', 'memveil-0.6.1'),
                     ('0.2.0', 'memveil-0.2.0'), ('0.3.0', None), ('0.3.1', None),
                     ('0.3.4', 'memveil-0.6.1')):
-                why = made % maker if maker else 'not a recording that %s can read' % ours
+                why = made % ('memveil-' + maker.removeprefix('memveil-')) if maker else 'not a recording that %s can read' % ours
                 if version in ('0.99.0', '0.8'):
                     why += ' or a newer one'
                 doc['schema_version'] = version
-                doc['product']['version'] = maker or '0.1.0'
+                doc['product']['version'] = maker or 'no-version'
                 (path / 'session.json').write_text(json.dumps(doc))
                 for flags in ((), ('--strict',), ('--allow-partial',)):
                     with self.subTest(version=version, flags=flags):

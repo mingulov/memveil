@@ -25,7 +25,6 @@
     "filters": {
       "device": null
     },
-    "finalized": true,
     "end_reason": "duration",
     "integrity": {
       "events_bytes": "954",
@@ -45,7 +44,7 @@
         "exposure_fact": "0"
       }
     },
-    "commitment": "48b22c1fbe315e0363f4ad470e9d82e2143cf977393e408629e71932edf456cf"
+    "commitment": "50bbbe01aa0624e93c38fac787097739b064144913dddd019876eb3ae6a4a710"
   },
   "device_catalog": {
     "devices": [
@@ -142,7 +141,7 @@
     "drain_completed": true,
     "busy_at_drain": false,
     "counters_valid": true,
-    "open_mappings": "0"
+    "open_mappings": null
   },
   "verdict": {
     "name": "complete",
@@ -153,11 +152,9 @@
     "sources": [
       {
         "source_id": "census.sharing",
-        "capability": "census",
         "subject_id": "guest-direct-map",
         "platform_cell": "none",
         "address_namespace": "guest_physical",
-        "phase": "pre_attach",
         "status": "available",
         "reason": "none",
         "window": {
@@ -193,8 +190,8 @@
       {
         "sample_id": "sample-1",
         "source_id": "census.sharing",
-        "start_time": "10",
-        "end_time": "20",
+        "start_ns": "10",
+        "end_ns": "20",
         "scope": "guest-view",
         "counts": {
           "pool-used-bytes": "0"

@@ -32,7 +32,7 @@
 
 use std::cell::RefCell;
 
-use crate::ENGINE_VERSION;
+use crate::PRODUCT_VERSION;
 use crate::analysis::diagnostics::diagnose_report;
 use crate::analysis::engine::Analyzer;
 use crate::capture::reader::{
@@ -901,7 +901,7 @@ impl LiveAnalyzer for TopLiveAnalyzer {
 fn live_template(requested: &str) -> Session {
     let mut s = Session {
         product_name: "memveil".to_string(),
-        product_version: ENGINE_VERSION.to_string(),
+        product_version: PRODUCT_VERSION.to_string(),
         env_mode: "unknown".to_string(),
         env_detection: "unverified".to_string(),
         window_end_ns: u64::MAX,
@@ -2198,7 +2198,7 @@ mod tests {
         let s = live_template("");
         assert_eq!(s.cap_attempt_trace.status, "partial");
         assert!(!s.synthetic);
-        assert!(!s.finalized);
+        assert!(!s.finalized());
         assert!(!s.has_filter_device);
         assert_eq!(s.window_start_ns, 0);
         assert_eq!(s.window_end_ns, u64::MAX);
@@ -2358,7 +2358,6 @@ mod tests {
             env_detection: "unverified".to_string(),
             window_start_ns: 100,
             window_end_ns: 1000,
-            finalized: true,
             ..Session::default()
         };
         for q in [

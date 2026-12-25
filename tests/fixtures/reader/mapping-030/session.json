@@ -4,7 +4,7 @@
   "synthetic": true,
   "product": {
     "name": "memveil",
-    "version": "memveil-0.2.0"
+    "version": "0.2.0"
   },
   "recorded_at": "2026-12-25T04:10:00Z",
   "sources": [
@@ -25,14 +25,13 @@
     "filters": {
       "device": null
     },
-    "finalized": true,
     "end_reason": "duration",
     "integrity": {
-      "events_bytes": "2258",
+      "events_bytes": "2272",
       "line_count": "3",
       "first_seq": "0",
       "last_seq": "2",
-      "events_sha256": "be605a39bd0bdd702d3f003f008db6c80e37aebc6a1c03bbf6c7f424b840f2bf",
+      "events_sha256": "38cfa5b63bd182729cc5aa3b554aa52a6650fd25cb8b4d1ada63bdc8851b80ed",
       "kinds": {
         "bounce_attempt": "1",
         "map_result": "0",
@@ -45,7 +44,7 @@
         "exposure_fact": "2"
       }
     },
-    "commitment": "e33b9deb10f04b9f695d3002a5de887e420b1da27e0c49e5aaef7e70b8d8e441"
+    "commitment": "9607df839ce9b61147e722c61ec20e885daee750c1b77871595a3d519d7b21a2"
   },
   "device_catalog": {
     "devices": [
@@ -142,7 +141,7 @@
     "drain_completed": true,
     "busy_at_drain": false,
     "counters_valid": true,
-    "open_mappings": "0"
+    "open_mappings": null
   },
   "verdict": {
     "name": "complete",
@@ -153,11 +152,9 @@
     "sources": [
       {
         "source_id": "mapping-inventory",
-        "capability": "mapping-inventory",
         "subject_id": "guest-kernel-memory-management",
         "platform_cell": "none",
         "address_namespace": "guest_physical",
-        "phase": "observed",
         "status": "available",
         "reason": "none",
         "window": {
@@ -193,8 +190,8 @@
       {
         "sample_id": "mapping-sweep-count",
         "source_id": "mapping-inventory",
-        "start_time": "2000000000",
-        "end_time": "2000000100",
+        "start_ns": "2000000000",
+        "end_ns": "2000000100",
         "scope": "guest-view",
         "counts": {
           "dax-entries": "1",

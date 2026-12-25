@@ -44,14 +44,10 @@ const BPF_MAP_TYPE_PERCPU_ARRAY: u32 = 6;
 
 /// Catalog source this producer observes.
 pub const LIFETIMES_SOURCE_ID: &str = "object-lifetimes";
-/// Owning capability of the producer.
-pub const LIFETIMES_CAPABILITY: &str = "object-lifetimes";
 /// Subject class of the producer (frozen catalog entry).
 pub const LIFETIMES_SUBJECT_ID: &str = "guest-kernel-allocator";
 /// Address namespace of lifetime observations.
 pub const LIFETIMES_NAMESPACE: &str = "session_token";
-/// Capture phase of the producer.
-pub const LIFETIMES_PHASE: &str = "observed";
 
 /// Refusal code: this kernel lacks a hook or a field.
 pub const LIFETIMES_NOT_AVAILABLE: &str = "object-lifetimes-not-available";
@@ -1360,11 +1356,9 @@ pub fn build_lifetimes_coverage(
     let settled_loss = if close.ok() { Some(0) } else { None };
     CoverageSource {
         source_id: LIFETIMES_SOURCE_ID.to_string(),
-        capability: LIFETIMES_CAPABILITY.to_string(),
         subject_id: LIFETIMES_SUBJECT_ID.to_string(),
         platform_cell: platform_cell.to_string(),
         address_namespace: LIFETIMES_NAMESPACE.to_string(),
-        phase: LIFETIMES_PHASE.to_string(),
         status: status.to_string(),
         reason: reason.to_string(),
         window_start_ns,
@@ -1403,11 +1397,9 @@ pub fn build_unavailable_lifetimes_coverage(
 ) -> CoverageSource {
     CoverageSource {
         source_id: LIFETIMES_SOURCE_ID.to_string(),
-        capability: LIFETIMES_CAPABILITY.to_string(),
         subject_id: LIFETIMES_SUBJECT_ID.to_string(),
         platform_cell: platform_cell.to_string(),
         address_namespace: LIFETIMES_NAMESPACE.to_string(),
-        phase: LIFETIMES_PHASE.to_string(),
         status: "unavailable".to_string(),
         reason: "quarantined".to_string(),
         window_start_ns,

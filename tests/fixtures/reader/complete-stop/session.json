@@ -24,7 +24,6 @@
     "filters": {
       "device": null
     },
-    "finalized": true,
     "end_reason": "duration",
     "integrity": {
       "events_bytes": "954",
@@ -44,7 +43,7 @@
         "exposure_fact": "0"
       }
     },
-    "commitment": "9de0ce937fdad7de4eb16f6473ed3a7496eb31b931ca93d8af669eb06cd33ee6"
+    "commitment": "235b668ed1e0a506919da58b0cae0674dec32755987f6ce09438f72e8482099a"
   },
   "device_catalog": {
     "devices": [
@@ -141,7 +140,7 @@
     "drain_completed": true,
     "busy_at_drain": false,
     "counters_valid": true,
-    "open_mappings": "0"
+    "open_mappings": null
   },
   "verdict": {
     "name": "complete",

@@ -239,8 +239,9 @@ def audit_lifetimes_stack(code):
 def fact_shape(node):
     # Every exposure source shares this closed event envelope.
     fields = set("""evidence_id source_id epoch operation_id
-        kind direction object_token generation offset length_bytes
-        length_bytes_reason native_result caller_class peer_class observed_interval semantics quality""".split())
+        kind direction object_token generation length_bytes length_bytes_reason
+        entries device_index queue_index queue_size uses
+        native_result caller_class peer_class observed_interval semantics quality""".split())
     return (node.get("additionalProperties") is False
             and set(node.get("properties", {})) == fields)
 

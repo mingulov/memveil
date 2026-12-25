@@ -263,7 +263,6 @@ pub struct MappingTracker<
     peak_map_at_high: bool,
     byte_us: u64,
     byte_us_overflow: bool,
-    saw_correlation_gap: bool,
     completed: u64,
     lifetime_threshold: Option<NonZeroU64>,
     completed_at_threshold: u64,
@@ -354,7 +353,6 @@ impl<
             peak_map_at_high: false,
             byte_us: 0,
             byte_us_overflow: false,
-            saw_correlation_gap: false,
             completed: 0,
             lifetime_threshold: None,
             completed_at_threshold: 0,
@@ -486,8 +484,7 @@ impl<
     /// True when observed releases explain the class.
     ///
     /// A producer mapping_release partial claim with no
-    /// observed correlation gap, no unpaired mapping, and at
-    /// least one paired release of an unknown mapping is
+    /// unpaired mapping and at least one paired release of an unknown mapping is
     /// explained by the expected pre-window class: those
     /// releases prove closure without touching observed
     /// live accounting. Unpaired records of the other level
@@ -496,9 +493,6 @@ impl<
     /// when no release was seen and detail loss may hide one.
     /// Anything else stays fail-closed.
     pub fn releases_explain_mapping_claim(&self, detail_may_be_lost: bool) -> bool {
-        if self.saw_correlation_gap {
-            return false;
-        }
         if self.unpaired_map != self.unpaired_failed {
             return false;
         }
@@ -698,12 +692,7 @@ impl<
             self.apply_unmap(ev, paired)?;
             return Ok(());
         }
-        if kind == "gap" && ev.gap.channel == "correlation" {
-            self.saw_correlation_gap = true;
-            self.note_correlation_loss();
-            return Ok(());
-        }
-        if kind == "gap" && ev.gap.channel == "detail" {
+        if kind == "gap" {
             self.quality.detail_lost = true;
             self.invalidate_live("Detail loss may hide a release");
             return Ok(());
@@ -868,11 +857,11 @@ impl<
             direct_generation(
                 ev,
                 &mapping,
-                birth.wire_generation,
+                birth.generation,
                 birth.has_mapped_bytes
-                    && birth.has_wire_generation
-                    && birth.has_wire_identity
-                    && birth.wire_identity == "known",
+                    && birth.has_generation
+                    && birth.has_identity
+                    && birth.identity == "known",
             )
         } else {
             None
@@ -1068,10 +1057,8 @@ impl<
                 let end_generation = direct_generation(
                     ev,
                     &mapping,
-                    release.wire_generation,
-                    release.has_wire_generation
-                        && release.has_wire_identity
-                        && release.wire_identity == "known",
+                    release.generation,
+                    release.has_generation && release.has_identity && release.identity == "known",
                 );
                 if end_generation == Some(generation) {
                     self.extent_tail.record(mapped, dur, at_threshold);
@@ -2461,8 +2448,6 @@ mod tests {
         ev.sync.operation_id = op.to_string();
         ev.sync.has_mapping_id = true;
         ev.sync.mapping_id = mapping.to_string();
-        ev.sync.has_offset = true;
-        ev.sync.offset = 0;
         ev.sync.length = length;
         ev
     }
@@ -2476,7 +2461,6 @@ mod tests {
 
     fn gap(seq: u64) -> Event {
         let mut ev = base("gap", seq, 4000 + seq);
-        ev.gap.channel = "detail".to_string();
         ev.gap.has_lost_count = true;
         ev.gap.lost_count = 2;
         ev.gap.reason = "test drop".to_string();
@@ -2621,26 +2605,26 @@ mod tests {
             ts,
             seq,
         );
-        event.map_result.has_wire_generation = true;
-        event.map_result.wire_generation = generation;
-        event.map_result.has_wire_identity = true;
-        event.map_result.wire_identity = "known".into();
+        event.map_result.has_generation = true;
+        event.map_result.generation = generation;
+        event.map_result.has_identity = true;
+        event.map_result.identity = "known".into();
         event
     }
 
     fn gen_unmap(generation: u64, ts: u64, seq: u64) -> Event {
         let mut event = unmap(&format!("gen-{generation}"), ts, seq);
-        event.unmap.has_wire_generation = true;
-        event.unmap.wire_generation = generation;
-        event.unmap.has_wire_identity = true;
-        event.unmap.wire_identity = "known".into();
+        event.unmap.has_generation = true;
+        event.unmap.generation = generation;
+        event.unmap.has_identity = true;
+        event.unmap.identity = "known".into();
         event
     }
 
     #[test]
     fn extent_time_sums_distinct_overlapping_pairs_but_not_censored_or_unqualified() {
         let mut mismatched = gen_unmap(4, 110, 9);
-        mismatched.unmap.wire_generation = 5;
+        mismatched.unmap.generation = 5;
         let mut missing_extent = gen_map(7, 0, 40, 6);
         missing_extent.map_result.has_mapped_bytes = false;
         let mut alias_map = gen_map(1, 8192, 170, 15);
@@ -2858,23 +2842,6 @@ mod tests {
         };
         assert!(!of("d2").is_empty() && !of("d2").contains(&true));
         assert!(of("d1").contains(&true));
-    }
-
-    #[test]
-    fn orphan_release_plus_correlation_gap_withholds_live() {
-        // Fail-closed twin: an observed correlation gap defeats
-        // the pre-window explanation, so live state is withheld
-        // even though an orphan release was observed.
-        let mut t: MappingTracker = MappingTracker::new();
-        t.consume(&attempt("op1", "d1", 1)).unwrap();
-        t.consume(&map("op1", true, "m1", 4096, 100, 2)).unwrap();
-        t.consume(&unmap("ghost", 200, 3)).unwrap();
-        let mut g = gap(4);
-        g.gap.channel = "correlation".to_string();
-        t.consume(&g).unwrap();
-        assert!(!t.releases_explain_mapping_claim(false));
-        let rows = t.metrics("window [0,1000)", false).unwrap();
-        assert!(!global(&rows, "live_observed_allocation_bytes").has_value);
     }
 
     #[test]
@@ -3691,26 +3658,6 @@ mod tests {
         let live = global(&rows, "live_observed_allocation_bytes");
         assert!(live.has_value);
         assert_eq!(live.coverage, "complete_for_scope");
-    }
-
-    #[test]
-    fn split_gap_correlation_hits_mapping_only() {
-        let mut t: MappingTracker = MappingTracker::new();
-        t.consume(&attempt("op1", "dev1", 1)).unwrap();
-        t.consume(&map("op1", true, "m1", 4096, 5000, 2)).unwrap();
-        t.consume(&copy("op1", "m1", "original_to_bounce", 512, 3))
-            .unwrap();
-        let mut ev = base("gap", 4, 4004);
-        ev.gap.channel = "correlation".to_string();
-        ev.gap.has_lost_count = true;
-        ev.gap.lost_count = 2;
-        ev.gap.reason = "test drop".to_string();
-        t.consume(&ev).unwrap();
-        let rows = t.metrics("window [0,6000)", false).unwrap();
-        assert!(!global(&rows, "live_observed_allocation_bytes").has_value);
-        let o2b = global(&rows, "copy_original_to_bounce_bytes");
-        assert_eq!(o2b.value, 512);
-        assert_eq!(o2b.coverage, "complete_for_scope");
     }
 
     #[test]

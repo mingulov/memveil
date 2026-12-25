@@ -193,7 +193,7 @@ impl CopyReplay {
             self.foreign = true;
             return;
         }
-        if event.kind == "gap" && matches!(event.gap.channel.as_str(), "detail" | "terminal") {
+        if event.kind == "gap" {
             self.detail_gap = true;
         }
         if event.kind != "copy" || event.ts_ns < self.from || event.ts_ns >= self.through {
@@ -226,7 +226,7 @@ impl CopyReplay {
     /// Complete replay only after the native reader reached checked EOF.
     pub fn finish(self, session: &Session, verified: Verification) -> CopyReadout {
         let bound = self.same_header(session)
-            && session.finalized
+            && session.finalized()
             && session.workload_boundary.is_some()
             && verified.events
             && verified.metadata

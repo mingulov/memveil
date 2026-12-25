@@ -185,7 +185,7 @@ impl<'a> View<'a> {
             s.synthetic,
             self.integrity(),
             self.capture.commitment_verified,
-            s.finalized,
+            s.finalized(),
             self.detail(),
             loss,
             s.q_terminal.status,

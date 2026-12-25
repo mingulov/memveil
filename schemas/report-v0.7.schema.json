@@ -435,10 +435,8 @@
             "type": "object",
             "required": [
               "source_id",
-              "capability",
               "subject_id",
               "platform_cell",
-              "phase",
               "address_namespace",
               "status",
               "reason",
@@ -451,19 +449,11 @@
                 "type": "string",
                 "maxLength": 256
               },
-              "capability": {
-                "type": "string",
-                "maxLength": 256
-              },
               "subject_id": {
                 "type": "string",
                 "maxLength": 256
               },
               "platform_cell": {
-                "type": "string",
-                "maxLength": 256
-              },
-              "phase": {
                 "type": "string",
                 "maxLength": 256
               },

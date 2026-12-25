@@ -109,11 +109,9 @@ fn add_two_census_intervals(session: &mut Session) {
         let end = start + 100;
         session.exposure.sources.push(CoverageSource {
             source_id: "census.direct-map".to_string(),
-            capability: "census".to_string(),
             subject_id: "guest-direct-map".to_string(),
             platform_cell: "none".to_string(),
             address_namespace: "guest_physical".to_string(),
-            phase: "observed".to_string(),
             status: "available".to_string(),
             reason: "none".to_string(),
             window_start_ns: start,
@@ -123,8 +121,8 @@ fn add_two_census_intervals(session: &mut Session) {
         session.exposure.samples.push(BaselineSample {
             sample_id: sample_id.to_string(),
             source_id: "census.direct-map".to_string(),
-            start_time: start,
-            end_time: end,
+            start_ns: start,
+            end_ns: end,
             scope: "guest-view".to_string(),
             counts: vec![("direct-4k-slots".to_string(), value)],
             units: "count".to_string(),
@@ -374,7 +372,7 @@ fn mint_checkpoint_capture(tag: &str, edit: impl FnOnce(&mut Session)) -> PathBu
     let mut session = parse_session(MAPPING_SESSION.as_bytes()).expect("base parses");
     let base_id = std::mem::replace(&mut session.session_id, format!("w-{tag}"));
     admit_edge_facts(&mut session);
-    session.finalized = false;
+    session.end_reason = "in_progress".to_string();
     session.end_reason = "in_progress".to_string();
     session.has_checkpoint_generation = true;
     session.checkpoint_generation = 1;

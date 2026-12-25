@@ -28,7 +28,8 @@ OUTPUTS = (
     ('top', '--no-wait'), ('top', '--no-wait', '--full'))
 
 # These show only words that the parser checks, no free text of a recording.
-SILENT = {output for output in OUTPUTS if '--assessment' in output}
+SILENT = {output for output in OUTPUTS
+          if '--assessment' in output or output[0] == 'activity'}
 
 
 def leaves(value, path=()):

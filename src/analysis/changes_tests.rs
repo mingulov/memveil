@@ -11,11 +11,9 @@ type Edit = fn(&mut Session);
 fn row(source: &str, from: u64, to: u64) -> CoverageSource {
     let mut row = CoverageSource {
         source_id: source.into(),
-        capability: "census".into(),
         subject_id: "guest-direct-map".into(),
         platform_cell: "sev-snp".into(),
         address_namespace: "guest_physical".into(),
-        phase: "observed".into(),
         status: "available".into(),
         reason: "none".into(),
         window_start_ns: from,
@@ -34,8 +32,8 @@ fn close() -> BaselineSample {
     BaselineSample {
         sample_id: "direct-map-close".into(),
         source_id: "census.direct-map".into(),
-        start_time: 90,
-        end_time: 98,
+        start_ns: 90,
+        end_ns: 98,
         scope: "guest-view".into(),
         counts: [
             ("direct-1g-leaves", 0),
@@ -109,7 +107,6 @@ pub(crate) fn guest() -> Session {
         session_id: "fixture".into(),
         has_boot_id: true,
         boot_id: "boot-1".into(),
-        finalized: true,
         window_start_ns: 1,
         window_end_ns: 100,
         env_mode: "sev-snp".into(),

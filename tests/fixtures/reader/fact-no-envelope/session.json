@@ -4,7 +4,7 @@
   "synthetic": true,
   "product": {
     "name": "memveil",
-    "version": "memveil-0.2.0"
+    "version": "0.2.0"
   },
   "recorded_at": "2026-12-25T04:10:00Z",
   "sources": [
@@ -24,14 +24,13 @@
     "filters": {
       "device": null
     },
-    "finalized": true,
     "end_reason": "duration",
     "integrity": {
-      "events_bytes": "2258",
+      "events_bytes": "2272",
       "line_count": "3",
       "first_seq": "0",
       "last_seq": "2",
-      "events_sha256": "be605a39bd0bdd702d3f003f008db6c80e37aebc6a1c03bbf6c7f424b840f2bf",
+      "events_sha256": "38cfa5b63bd182729cc5aa3b554aa52a6650fd25cb8b4d1ada63bdc8851b80ed",
       "kinds": {
         "bounce_attempt": "1",
         "map_result": "0",
@@ -44,7 +43,7 @@
         "exposure_fact": "0"
       }
     },
-    "commitment": "05dd3c0ab11a30be450d57048293c3970cf5a2458e4ab6899673d7ebd69cd2b4"
+    "commitment": "a740826a22fccb5d36c41ed1d318521aa7e530e699e1275dfab7fffb2d1d1bae"
   },
   "device_catalog": {
     "devices": [
@@ -141,7 +140,7 @@
     "drain_completed": true,
     "busy_at_drain": false,
     "counters_valid": true,
-    "open_mappings": "0"
+    "open_mappings": null
   },
   "verdict": {
     "name": "complete",

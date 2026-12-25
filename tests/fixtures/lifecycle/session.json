@@ -26,7 +26,6 @@
     "filters": {
       "device": null
     },
-    "finalized": true,
     "end_reason": "duration",
     "integrity": {
       "events_bytes": "0",
@@ -46,7 +45,7 @@
         "exposure_fact": "0"
       }
     },
-    "commitment": "ceb5ddc58beebe1313f82b3ff72f2bb88f7040a69fd8c0463e86fed7db775e2d"
+    "commitment": "ee060e2cdb416b02892523d127caaeb6ddcedfdab65fc36435b720633eab5337"
   },
   "device_catalog": {
     "devices": [

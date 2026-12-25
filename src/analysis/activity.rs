@@ -208,7 +208,7 @@ impl Activity {
         if event.kind == "exposure_fact" && event.fact.kind == "dma-operation" {
             self.dma_operations += 1;
         }
-        if event.kind == "gap" && event.gap.channel == "detail" {
+        if event.kind == "gap" {
             self.detail.add(&event.gap);
         }
         let Some(i) = self.bin_at_ns(event.ts_ns) else {
@@ -230,7 +230,7 @@ impl Activity {
             "copy" => self.copy_cells[i].observe(t, u128::from(event.copy.bytes)),
             _ => {}
         }
-        if event.kind == "gap" && event.gap.channel == "detail" {
+        if event.kind == "gap" {
             let from = event.gap.window_start_ns.max(self.start);
             let until = event.gap.window_end_ns.min(self.start + self.duration);
             if event.gap.window_start_ns >= event.gap.window_end_ns {
@@ -426,19 +426,13 @@ mod tests {
             ts_ns: 139,
             ..Default::default()
         };
-        e.gap.channel = "detail".into();
         e.gap.window_start_ns = 106;
         e.gap.window_end_ns = 120;
         a.observe(&e);
-        e.gap.channel = "aggregate".into();
-        e.gap.window_start_ns = 120;
-        e.gap.window_end_ns = 133;
-        a.observe(&e);
         // Detail gap [106,120) overlaps bins 0 and 1, but not bin 2.
         assert_eq!(a.detail_gap_overlap(), vec![1, 1, 0, 0]);
-        assert_eq!(a.bins[3].gap_markers, 2);
+        assert_eq!(a.bins[3].gap_markers, 1);
         // Do not apportion a lost count, or invent an unknown-width interval.
-        e.gap.channel = "detail".into();
         e.gap.window_start_ns = 123;
         e.gap.window_end_ns = 123;
         a.observe(&e);

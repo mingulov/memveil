@@ -26,14 +26,13 @@
     "filters": {
       "device": null
     },
-    "finalized": true,
     "end_reason": "duration",
     "integrity": {
-      "events_bytes": "302",
+      "events_bytes": "292",
       "line_count": "1",
       "first_seq": "0",
       "last_seq": "0",
-      "events_sha256": "70006ddeda9b51c47fb8689de0433375fa2234670832c021c825086f8ad14a33",
+      "events_sha256": "e943ec46c88ef2edaad5b533938a3a415491041f8f26f1ab0a1427587211209f",
       "kinds": {
         "bounce_attempt": "0",
         "map_result": "0",
@@ -46,7 +45,7 @@
         "exposure_fact": "0"
       }
     },
-    "commitment": "110e23a30418e9cf6ccc3511ff97a5981aabdb08ccaeace3b03ceeb8b66d668b"
+    "commitment": "6530ac2ee3f32ffb9f2ab61325bb619c07dea6af455d2ee7905dbb2e03754eef"
   },
   "device_catalog": {
     "devices": [

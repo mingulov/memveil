@@ -84,7 +84,7 @@ The names of metrics, such as `bounce_attempts`, did not change.
   `recorded_by`.
 - `stop.open_mappings` in `session.json` counts one level: bounce allocations when
   their channel ran, else DMA calls. Before, unmaps of both were taken from the
-  bounce maps.
+  bounce maps. It is `null` when neither ran or records can be missing; it was 0.
 - The memory check of `doctor` counts the maps of the programs that it would
   load. Before, it counted only files named with an option, so it could not
   report too little memory.
@@ -172,6 +172,13 @@ The names of metrics, such as `bounce_attempts`, did not change.
 | In `session.json`: `product.build`, `environment.asserted_mode`, `baseline`, `capabilities.conversion_results`, `quality.baseline`, `driver` and `identity_status` of a device; `atomicity` of a sample; `namespace`, `expected_boundary`, `alias_unknown` and `reuse_unknown` of an object | Nothing: each had one possible value, or repeated another field |
 | In an `exposure_fact`: `clock_domain`, `parent_operation_id`, `object_token_reason` | Nothing: all times are of the clock of the window, the others were never written |
 | In events: `source.measurement`, `return_code` of a map result, `unit` and `allocator` of a pool sample, `scope` and `epoch` of a counter reading, `native_result_reason`; in `session.json`: `capture.mode` and the word `verified` of a capability | Nothing: each had one possible value, or repeated another field. `synthetic` says whether the data is made up, and a capability that ran is `partial` |
+| In `session.json`: `capture.finalized` | `capture.end_reason`: any word but `in_progress` is a finished recording |
+| In `session.json` and in `observations.sources` of a JSON report: `capability` and `phase` of a coverage row | `source_id` says both |
+| In events: `offset_known` and `offset` of a `sync_request`, `channel` of a `gap`, `uncertainty` of an `observed_interval`, the word `request` of `semantics` | Nothing: the offset was never known, a gap is always of the detail records, and the time of a reading lies between the start and the end of its interval, also for `mapping-inventory` |
+| In an `exposure_fact`: `offset`, and other numbers in `length_bytes` | `entries` (scatter/gather entries of a map or unmap call), `device_index`, `queue_index` and `queue_size` (a virtio queue), `uses` (calls that used a queue). `length_bytes` of a queue is `null` with the reason `no-length` |
+| In an `exposure_fact`: `length_bytes` of `"0"` for a thing without a length, or one that the kernel hid | `null`, with `length_bytes_reason` `no-length` or `withheld`. A report shows `size=unknown (withheld)` |
+| `start_time` and `end_time` of a baseline sample, `start` and `end` of the `observed_interval` of a fact | `start_ns` and `end_ns`. The start of a sharing call whose entry was not seen is `null`; it was `0` |
+| The name in `product.version` (`memveil-0.6.1`) | `product.version` is the number alone (`0.7.0`), `product.name` the name |
 | `dropped=` in the reason of `quality.detail` | Nothing: it was always 0. Records that found no room in the ring are `submit_fail=` |
 | Recordings of earlier releases (sessions 0.1.7, 0.3.2 and 0.3.4, events 0.1.2 and 0.3.0) | One format, `0.7`, for every kind of recording. The refusal (exit 2) names the program that made the recording: read it with that version |
 | Reports 0.1.4 and 0.4.0 | One report format, `0.7`; `observations` is there when the recording has exposure sources |

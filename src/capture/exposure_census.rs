@@ -75,14 +75,10 @@ pub(crate) fn is_blank(value: &str) -> bool {
 
 /// Catalog source this sweep observes.
 pub const SWEEP_SOURCE_ID: &str = "census.sharing";
-/// Owning capability of the sweep.
-pub const SWEEP_CAPABILITY: &str = "census";
 /// Subject class of the sweep.
 pub const SWEEP_SUBJECT_ID: &str = "guest-direct-map";
 /// Address namespace of sweep observations.
 pub const SWEEP_NAMESPACE: &str = "guest_physical";
-/// Capture phase of the sweep, per the catalog entry.
-pub const SWEEP_PHASE: &str = "pre_attach";
 /// Deferred scan scope of sweep samples.
 pub const SWEEP_SCOPE: &str = "guest-view";
 
@@ -330,11 +326,9 @@ pub fn sweep_census(input: &SweepInput) -> SweepOutput {
     let closed = input.session_detail_complete;
     let coverage = CoverageSource {
         source_id: SWEEP_SOURCE_ID.to_string(),
-        capability: SWEEP_CAPABILITY.to_string(),
         subject_id: SWEEP_SUBJECT_ID.to_string(),
         platform_cell: input.platform_cell.clone(),
         address_namespace: SWEEP_NAMESPACE.to_string(),
-        phase: SWEEP_PHASE.to_string(),
         status: status.to_string(),
         reason: reason.to_string(),
         window_start_ns: input.window_start_ns,
@@ -351,8 +345,8 @@ pub fn sweep_census(input: &SweepInput) -> SweepOutput {
     let bytes_sample = BaselineSample {
         sample_id: "census-sweep-bytes".to_string(),
         source_id: SWEEP_SOURCE_ID.to_string(),
-        start_time: input.window_start_ns,
-        end_time: input.window_end_ns,
+        start_ns: input.window_start_ns,
+        end_ns: input.window_end_ns,
         scope: SWEEP_SCOPE.to_string(),
         counts: byte_counts,
         units: "bytes".to_string(),
@@ -369,8 +363,8 @@ pub fn sweep_census(input: &SweepInput) -> SweepOutput {
     let count_sample = BaselineSample {
         sample_id: "census-sweep-count".to_string(),
         source_id: SWEEP_SOURCE_ID.to_string(),
-        start_time: input.window_start_ns,
-        end_time: input.window_end_ns,
+        start_ns: input.window_start_ns,
+        end_ns: input.window_end_ns,
         scope: SWEEP_SCOPE.to_string(),
         counts: count_counts,
         units: "count".to_string(),

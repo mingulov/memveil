@@ -68,4 +68,6 @@ pub mod helpers {
 /// Engine version reported by `--version` and embedded in reports.
 ///
 /// Single-sourced from the package manifest (name plus version).
+pub const PRODUCT_VERSION: &str = env!("CARGO_PKG_VERSION");
+/// The name and the version, as `memveil --version` prints them.
 pub const ENGINE_VERSION: &str = concat!(env!("CARGO_PKG_NAME"), "-", env!("CARGO_PKG_VERSION"));

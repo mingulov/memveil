@@ -25,6 +25,18 @@ Formats:
   the unit and allocator of a pool sample, the scope and epoch of a counter
   reading, and `native_result_reason`. A capability is `partial` or
   `unavailable`. `stop.drain_completed` is required.
+- Also out: `capture.finalized` (see `end_reason`), `capability` and `phase` of a
+  coverage row, the offset of a sync request, `channel` of a gap and `uncertainty`
+  of an interval. `product.version` is the number alone.
+- `wire_generation` and `wire_identity` of a mapping are `generation` and `identity`.
+  A mapping without a generation has null, never 0, and the reader refuses a mapping
+  ID that names another generation.
+- Facts have no `offset`. The numbers of a DMA call or a queue have their own keys:
+  `entries`, `device_index`, `queue_index`, `queue_size` and `uses`.
+- A fact without a known length has `length_bytes: null` and one of five reasons.
+  `stop.open_mappings` is null when it is not known.
+- All times end in `_ns`. A lifetime call without a seen entry has `start_ns: null`.
+- A mapping scan that could not run says `visited: 0`; it was 4.
 - A session has its time of day, its sources, the duration that was set and always
   an end reason. A repeated coverage row or evidence id, a second epoch of a source
   and a fact without coverage are refused. `report` and `activity` show when and by what it was recorded.

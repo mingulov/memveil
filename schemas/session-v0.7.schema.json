@@ -50,7 +50,8 @@
           "type": "string",
           "minLength": 1,
           "maxLength": 64,
-          "description": "The version that recorded."
+          "description": "The version that recorded, without the name.",
+          "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+([-+~][0-9A-Za-z.+~-]*)?$"
         }
       }
     },
@@ -153,7 +154,6 @@
       "required": [
         "window",
         "filters",
-        "finalized",
         "end_reason",
         "integrity",
         "commitment"
@@ -217,10 +217,6 @@
             }
           }
         },
-        "finalized": {
-          "type": "boolean",
-          "description": "True once session/window/health finalization ran. A finalized capture may still hold incomplete evidence."
-        },
         "requested_duration_ns": {
           "$ref": "#/$defs/u64",
           "description": "The duration that was asked for. Absent when none was."
@@ -233,7 +229,7 @@
             "signal",
             "error"
           ],
-          "description": "Why the recording ended; in_progress in a checkpoint of one that goes on."
+          "description": "Why the recording ended; in_progress in a checkpoint of one that goes on. Any other word is a finished recording, whose evidence may still have gaps."
         },
         "integrity": {
           "type": "object",
@@ -352,7 +348,7 @@
         },
         "checkpoint_generation": {
           "$ref": "#/$defs/u64",
-          "description": "Positive monotonic checkpoint attempt generation; present only in an unfinalized checkpoint."
+          "description": "Number of the checkpoint, from 1; there exactly when end_reason is in_progress."
         }
       },
       "allOf": [
@@ -364,9 +360,6 @@
           },
           "then": {
             "properties": {
-              "finalized": {
-                "const": false
-              },
               "end_reason": {
                 "const": "in_progress"
               },
@@ -578,8 +571,10 @@
         "properties": {
           "capture": {
             "properties": {
-              "finalized": {
-                "const": true
+              "end_reason": {
+                "not": {
+                  "const": "in_progress"
+                }
               }
             }
           }
@@ -694,7 +689,7 @@
         "hooks"
       ],
       "additionalProperties": false,
-      "description": "'verified' means the probes of this source passed the product test, not attestation.",
+      "description": "What one source of the recording can say: partial when it ran, unavailable when it did not.",
       "properties": {
         "status": {
           "enum": [
@@ -929,8 +924,15 @@
           "type": "boolean"
         },
         "open_mappings": {
-          "$ref": "#/$defs/u64",
-          "description": "Successful maps without an unmap: bounce allocations when their channel ran, else DMA calls. A balance of the records, not below zero."
+          "anyOf": [
+            {
+              "$ref": "#/$defs/u64"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Successful maps without an unmap: bounce allocations when their channel ran, else DMA calls. A balance of the records, not below zero. Null when neither source ran, or when the loss of its detail records is not known to be 0."
         },
         "checkpoint_failures": {
           "$ref": "#/$defs/u64"
@@ -1025,11 +1027,9 @@
       "type": "object",
       "required": [
         "source_id",
-        "capability",
         "subject_id",
         "platform_cell",
         "address_namespace",
-        "phase",
         "status",
         "reason",
         "window",
@@ -1042,15 +1042,6 @@
           "enum": [
             "census.sharing",
             "census.direct-map",
-            "object-lifetimes",
-            "dma-paths",
-            "mapping-inventory",
-            "exposure-context"
-          ]
-        },
-        "capability": {
-          "enum": [
-            "census",
             "object-lifetimes",
             "dma-paths",
             "mapping-inventory",
@@ -1084,12 +1075,6 @@
             "guest_physical",
             "session_token",
             "not_applicable"
-          ]
-        },
-        "phase": {
-          "enum": [
-            "pre_attach",
-            "observed"
           ]
         },
         "status": {
@@ -1133,8 +1118,8 @@
         {
           "if": {
             "properties": {
-              "capability": {
-                "const": "census"
+              "platform_cell": {
+                "const": "unknown"
               }
             }
           },
@@ -1143,97 +1128,7 @@
               "source_id": {
                 "enum": [
                   "census.sharing",
-                  "census.direct-map"
-                ]
-              }
-            }
-          }
-        },
-        {
-          "if": {
-            "properties": {
-              "capability": {
-                "const": "object-lifetimes"
-              }
-            }
-          },
-          "then": {
-            "properties": {
-              "source_id": {
-                "enum": [
-                  "object-lifetimes"
-                ]
-              }
-            }
-          }
-        },
-        {
-          "if": {
-            "properties": {
-              "capability": {
-                "const": "dma-paths"
-              }
-            }
-          },
-          "then": {
-            "properties": {
-              "source_id": {
-                "enum": [
-                  "dma-paths"
-                ]
-              }
-            }
-          }
-        },
-        {
-          "if": {
-            "properties": {
-              "capability": {
-                "const": "mapping-inventory"
-              }
-            }
-          },
-          "then": {
-            "properties": {
-              "source_id": {
-                "enum": [
-                  "mapping-inventory"
-                ]
-              }
-            }
-          }
-        },
-        {
-          "if": {
-            "properties": {
-              "capability": {
-                "const": "exposure-context"
-              }
-            }
-          },
-          "then": {
-            "properties": {
-              "source_id": {
-                "enum": [
-                  "exposure-context"
-                ]
-              }
-            }
-          }
-        },
-        {
-          "if": {
-            "properties": {
-              "platform_cell": {
-                "const": "unknown"
-              }
-            }
-          },
-          "then": {
-            "properties": {
-              "capability": {
-                "enum": [
-                  "census",
+                  "census.direct-map",
                   "mapping-inventory",
                   "exposure-context"
                 ]
@@ -1323,8 +1218,8 @@
       "required": [
         "sample_id",
         "source_id",
-        "start_time",
-        "end_time",
+        "start_ns",
+        "end_ns",
         "scope",
         "counts",
         "units",
@@ -1349,10 +1244,10 @@
             "exposure-context"
           ]
         },
-        "start_time": {
+        "start_ns": {
           "$ref": "#/$defs/u64"
         },
-        "end_time": {
+        "end_ns": {
           "$ref": "#/$defs/u64"
         },
         "scope": {

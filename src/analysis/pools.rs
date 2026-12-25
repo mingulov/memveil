@@ -128,9 +128,7 @@ impl<const POOL_N: usize> PoolTracker<POOL_N> {
     /// Fold one event; samples change state, detail gaps degrade.
     pub fn consume(&mut self, ev: &Event) {
         if ev.kind == "gap" {
-            if ev.gap.channel == "detail" {
-                self.note_detail_loss();
-            }
+            self.note_detail_loss();
             return;
         }
         if ev.kind != "pool_sample" {
@@ -428,7 +426,7 @@ mod tests {
         }
     }
 
-    fn gap(channel: &str, seq: u64) -> Event {
+    fn gap(seq: u64) -> Event {
         Event {
             session_id: "s1".to_string(),
             seq,
@@ -438,7 +436,6 @@ mod tests {
             source_backend: "test".to_string(),
             source_correlation: "direct".to_string(),
             gap: Gap {
-                channel: channel.to_string(),
                 has_lost_count: true,
                 lost_count: 2,
                 reason: "test gap".to_string(),
@@ -642,7 +639,7 @@ mod tests {
     fn detail_gap_degrades_gauges() {
         let mut t: PoolTracker = PoolTracker::new();
         t.consume(&sample("p1", true, 900, true, 1000, 1));
-        t.consume(&gap("detail", 2));
+        t.consume(&gap(2));
         let rows = t.metrics("window [0,2000)", false);
         assert_eq!(find(&rows, "pool_used_bytes", "p1").coverage, "partial");
         assert_eq!(find(&rows, "pool_capacity_bytes", "p1").coverage, "partial");
@@ -682,18 +679,6 @@ mod tests {
     }
 
     #[test]
-    fn unrelated_gap_keeps_gauges_complete() {
-        let mut t: PoolTracker = PoolTracker::new();
-        t.consume(&sample("p1", true, 900, true, 1000, 1));
-        t.consume(&gap("aggregate", 2));
-        let rows = t.metrics("window [0,2000)", false);
-        assert_eq!(
-            find(&rows, "pool_used_bytes", "p1").coverage,
-            "complete_for_scope"
-        );
-    }
-
-    #[test]
     fn detail_gap_resets_streak() {
         // Streaks never cross a detail gap: a hidden sample may
         // sit below the threshold.
@@ -701,7 +686,7 @@ mod tests {
         t.consume(&sample("p1", true, 900, true, 1000, 1));
         t.consume(&sample("p1", true, 900, true, 1000, 2));
         assert_eq!(t.streak_of("p1").unwrap(), 2);
-        t.consume(&gap("detail", 3));
+        t.consume(&gap(3));
         assert_eq!(t.streak_of("p1").unwrap(), 0);
         t.consume(&sample("p1", true, 900, true, 1000, 4));
         assert_eq!(t.streak_of("p1").unwrap(), 1);
@@ -727,19 +712,6 @@ mod tests {
         t.consume(&sample("p1", true, 1100, true, 1000, 1));
         t.consume(&sample("p1", true, 1100, true, 1000, 2));
         t.consume(&sample("p1", true, 1100, true, 1000, 3));
-        assert_eq!(t.pressured_pools().len(), 1);
-    }
-
-    #[test]
-    fn aggregate_gap_keeps_streak() {
-        // Only the sample stream's own channel breaks streaks:
-        // an aggregate gap leaves the streak and gauges alone.
-        let mut t: PoolTracker = PoolTracker::new();
-        t.consume(&sample("p1", true, 900, true, 1000, 1));
-        t.consume(&sample("p1", true, 900, true, 1000, 2));
-        t.consume(&gap("aggregate", 3));
-        assert_eq!(t.streak_of("p1").unwrap(), 2);
-        t.consume(&sample("p1", true, 900, true, 1000, 4));
         assert_eq!(t.pressured_pools().len(), 1);
     }
 

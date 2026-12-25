@@ -26,10 +26,8 @@ fn ordinary_timeline_fixture_is_synthetic_and_reproducible() {
     session.window_end_ns = start + 2100;
     let row = &mut session.exposure.sources[0];
     row.source_id = "exposure-context".into();
-    row.capability = "exposure-context".into();
     row.subject_id = "guest-configuration".into();
     row.address_namespace = "not_applicable".into();
-    row.phase = "observed".into();
     row.status = "partial".into();
     row.reason = "no-safe-source".into();
     row.window_start_ns = start + 20;
@@ -55,11 +53,11 @@ fn ordinary_timeline_fixture_is_synthetic_and_reproducible() {
             fact.direction = "none".into();
             fact.object_token = Default::default();
             fact.generation = 0;
-            fact.length_bytes = Some(0);
+            fact.length_bytes = None;
+            fact.length_bytes_reason = "no-length".into();
             fact.caller_class = "exposure-context-scanner".into();
-            fact.observed_start = at;
+            fact.observed_start = Some(at);
             fact.observed_end = at;
-            fact.observed_uncertainty = 0;
             fact.semantics = "state".into();
             let event = Event {
                 session_id: session.session_id.clone(),

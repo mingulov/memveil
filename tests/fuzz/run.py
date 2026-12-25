@@ -139,7 +139,7 @@ def check(case, code, out, err, *, strict=False, allow_partial=False):
 def checkpoint(path):
     source = Path(path) / 'session.json'
     doc = json.loads(source.read_bytes())
-    doc['capture'].update(finalized=False, end_reason='in_progress', checkpoint_generation='1')
+    doc['capture'].update(end_reason='in_progress', checkpoint_generation='1')
     doc['stop'].update(outcome='partial', reason='checkpoint: measurement window remains open')
     for key in ('admission_closed', 'quiescence_observed', 'drain_completed', 'counters_valid'):
         doc['stop'][key] = False

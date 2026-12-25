@@ -32,7 +32,7 @@ fn sweep_full_window_is_available() {
     assert_eq!(out.coverage.status, "available");
     assert_eq!(out.coverage.reason, "none");
     assert_eq!(out.coverage.source_id, "census.sharing");
-    assert_eq!(out.coverage.capability, "census");
+    assert_eq!(out.coverage.capability(), "census");
     assert_eq!(out.samples.len(), 2);
     assert_eq!(out.samples[0].units, "bytes");
     assert_eq!(out.samples[0].counts.len(), 4);
@@ -261,22 +261,19 @@ fn sweep_nothing_known_is_unavailable() {
 }
 
 #[test]
-fn sweep_phase_freeze_keeps_pre_attach() {
+fn sweep_source_and_subject_stay() {
     // Frozen meanings: the close-time pool sweep keeps its
-    // historical wire ids (source/subject/phase) byte for
+    // historical wire ids (source/subject) byte for
     // byte; only the documented meaning is re-frozen as a
     // close-time interval sweep, never a true pre-attach
     // baseline. The true baseline is census.direct-map.
     use memveil::capture::exposure_census::{
-        SWEEP_NAMESPACE, SWEEP_PHASE, SWEEP_SCOPE, SWEEP_SOURCE_ID, SWEEP_SUBJECT_ID,
+        SWEEP_NAMESPACE, SWEEP_SCOPE, SWEEP_SOURCE_ID, SWEEP_SUBJECT_ID,
     };
     assert_eq!(SWEEP_SOURCE_ID, "census.sharing");
     assert_eq!(SWEEP_SUBJECT_ID, "guest-direct-map");
-    assert_eq!(SWEEP_PHASE, "pre_attach");
     assert_eq!(SWEEP_NAMESPACE, "guest_physical");
     assert_eq!(SWEEP_SCOPE, "guest-view");
-    let out = sweep_census(&sweep_input());
-    assert_eq!(out.coverage.phase, "pre_attach");
 }
 
 #[test]

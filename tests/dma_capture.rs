@@ -709,14 +709,14 @@ fn dma_only_capture_pairs_unlinked_wire() {
         .expect("dma session parses");
     let coverage = dma_coverage(&session);
     assert_eq!(coverage.status, "available");
-    assert_eq!(coverage.capability, "dma-paths");
+    assert_eq!(coverage.capability(), "dma-paths");
     assert_eq!(session.exposure.objects.len(), 1);
     assert_eq!(session.exposure.objects[0].object_class, "queue");
     let events = std::fs::read_to_string(out.join("events.ndjson")).expect("events read");
     assert!(events.contains("\"kind\":\"map_result\""), "map persists");
     assert!(events.contains("\"kind\":\"unmap\""), "unmap persists");
     assert!(
-        events.contains("\"wire_identity\":\"known\""),
+        events.contains("\"identity\":\"known\""),
         "unlinked map mints wire-style"
     );
     assert!(
@@ -729,7 +729,7 @@ fn dma_only_capture_pairs_unlinked_wire() {
     );
     let unmap = event_line(&events, "unmap");
     assert!(
-        unmap.contains("\"wire_identity\":\"miss\""),
+        unmap.contains("\"generation\":null,\"identity\":\"miss\""),
         "release without identity carries miss: {unmap}"
     );
     assert!(
@@ -811,12 +811,12 @@ fn dma_attempt_link_takes_pending_path() {
     );
     // The linked map cites the attempt op id (op1: seq 1)
     // and pairs through the pending store: paired lines
-    // carry direct correlation, and no wire identity is
+    // carry direct correlation, and no identity is
     // minted for the linked completion.
     assert!(events.contains("\"operation_id\":\"op1\""), "op cited");
     let map = event_line(&events, "map_result");
     assert!(
-        map.contains("\"wire_generation\":null"),
+        map.contains("\"generation\":null"),
         "linked map carries no wire fields: {map}"
     );
     assert!(
@@ -848,7 +848,7 @@ fn dma_dangling_unmap_resolves_unknown() {
     let events = std::fs::read_to_string(out.join("events.ndjson")).expect("events read");
     assert!(events.contains("\"kind\":\"unmap\""), "release persists");
     assert!(
-        events.contains("\"wire_identity\":\"miss\""),
+        events.contains("\"identity\":\"miss\""),
         "dangling release carries miss: {events}"
     );
     let unmap = event_line(&events, "unmap");
@@ -1337,6 +1337,7 @@ fn dma_gap_record_drops_counted_at_confirmed_open() {
     let anchor = parsed
         .fact
         .observed_start
+        .expect("seen entry")
         .checked_sub(1_500_000)
         .expect("anchor inside the observed start");
     let confirmed = anchor.checked_add(1_000_000).expect("confirmed stamp");

@@ -21,7 +21,6 @@ fn site() -> (Report, Session) {
             "guest_physical"
         }
         .into(),
-        phase: "observed".into(),
         status: "partial".into(),
         reason: "no-safe-source".into(),
         window_start_ns: from,
@@ -31,8 +30,8 @@ fn site() -> (Report, Session) {
     let sample = |source: &str, id: &str, from, to, fields: &[(&str, u64)]| BaselineSample {
         source_id: source.into(),
         sample_id: id.into(),
-        start_time: from,
-        end_time: to,
+        start_ns: from,
+        end_ns: to,
         scope: "guest-view".into(),
         units: "count".into(),
         counts: fields
@@ -87,7 +86,6 @@ fn site() -> (Report, Session) {
     let mut session = Session {
         session_id: "fixture".into(),
         synthetic: true,
-        finalized: true,
         window_start_ns: 1,
         window_end_ns: 100,
         has_exposure: true,
@@ -140,7 +138,7 @@ fn remove_one_counter_or_move_the_pair_out_of_window_never_creates_zero() {
         .counts
         .retain(|(n, _)| n != "swap-pages-out");
     let mut out_of_window = rep.clone();
-    out_of_window.exposure.samples[0].end_time = 98;
+    out_of_window.exposure.samples[0].end_ns = 98;
     let mut ambiguous = rep.clone();
     ambiguous
         .exposure
@@ -275,7 +273,7 @@ fn with_block_of(facts: &[&str], counts: &[(&str, u64)], cipher_read: bool) -> A
     let (mut rep, mut session) = site();
     let mut sample = session.exposure.samples[0].clone();
     sample.sample_id = "block-stack-count".into();
-    sample.end_time = sample.start_time;
+    sample.end_ns = sample.start_ns;
     sample.counts = counts.iter().map(|(k, n)| ((*k).into(), *n)).collect();
     for key in ["block-null-cipher", "block-cipher-unread"] {
         if cipher_read && !counts.iter().any(|(k, _)| *k == key) {
