@@ -680,8 +680,6 @@ def queues(out):
         elif data.get("direction", "").startswith("map-"):
             ways = maps.setdefault(event["source"]["hook"], [])
             ways.append(data["direction"].rpartition("-")[2])
-    kicked = {(device, queue) for name, device, queue, _ in facts["calls"]
-              if name == "virtqueue_kick"}
     fails = []
     if not maps:
         raise Missing("queues", "map calls", "none")
@@ -698,11 +696,8 @@ def queues(out):
     # Nothing else uses these: the network card in both directions, the disk
     # and the console.
     for kind, least in (("net", 2), ("block", 1), ("console", 1)):
-        if kind == "console":
-            wanted = [uses[queue] for queue in sorted(kicked)]
-        else:
-            wanted = [n for (device, _), n in sorted(uses.items())
-                      if device == facts["devices"][kind]]
+        wanted = [n for (device, _), n in sorted(uses.items())
+                  if device in facts["devices"][kind]]
         if len(wanted) < least:
             raise Missing("queues", "calls for the queues of " + kind, wanted)
         for want in wanted:
@@ -748,6 +743,8 @@ def busy(out):
             fails.append(Failure("busy, saved by the second program, " + kind,
                                  "some of %d" % skipped, 0))
     lost = both["mapping-lifecycle"]
+    unseen = sum(int(noted["mapping-lifecycle.mv_map_%s_misses" % name])
+                 for name in ("enter", "outer"))
     stored = session["capture"]["integrity"]["kinds"]
     for kind, want in (("map_result", hits - lost),
                        ("copy", copies - both["copy-actual"])):
@@ -758,7 +755,7 @@ def busy(out):
         "bounce_attempts": hits, "requested_bounce_bytes": size,
         "counter_bounce_attempts": hits,
         "successful_allocations": hits - lost,
-        "failed_allocations": None if lost else 0}, "busy, ")
+        "failed_allocations": None if lost or unseen else 0}, "busy, ")
     if not lost:
         fails += row_failures(rows, {"mapped_bytes_total": size}, "busy, ")
     return fails + callers(read_json(out, "busy.json"), hits, size)

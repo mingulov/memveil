@@ -600,12 +600,11 @@ def measure_queues(program, out, end):
 
     Both devices go through the DMA API, as in a confidential guest.
     """
-    device = {}
-    for kind, driver in (("net", "virtio_net"), ("block", "virtio_blk")):
-        found = Path("/sys/bus/virtio/drivers", driver).glob("virtio*/%s/*" %
-                                                             kind)
-        device[kind] = next(found)
-    card = device["net"].name
+    device = {kind: list(Path("/sys/bus/virtio/drivers").glob(place))
+              for kind, place in (("net", "virtio_net/virtio*/net/*"),
+                                  ("block", "virtio_blk/virtio*/block/*"),
+                                  ("console", "virtio_console/virtio*/driver"))}
+    card = device["net"][0].name
     Path("/proc/sys/net/ipv6/conf", card, "disable_ipv6").write_text("1\n")
     for args in (("link", "set", card, "up"),
                  ("addr", "add", "10.0.2.15/24", "dev", card)):
@@ -632,7 +631,7 @@ def measure_queues(program, out, end):
                 for _ in range(30):
                     sock.sendto(bytes(1000), ("10.0.2.2", 9))
                     time.sleep(0.01)
-            disk = os.open("/dev/" + device["block"].name,
+            disk = os.open("/dev/" + device["block"][0].name,
                            os.O_RDONLY | os.O_DIRECT)
             with mmap.mmap(-1, 4096) as page:
                 for at in range(100):
@@ -650,8 +649,9 @@ def measure_queues(program, out, end):
         rows += [[name, *map(int, row)] for row in re.findall(
             r"\{ dev: +(\d+), queue: +(\d+) \} hitcount: +(\d+)", text)]
         (QUEUES / name / "enable").write_text("0\n")
-    numbers = {kind: int(re.search(r"/virtio(\d+)/", str(path.resolve()))[1])
-               for kind, path in device.items()}
+    numbers = {kind: [int(re.search(r"/virtio(\d+)", str(
+        path.parent.resolve()))[1]) for path in paths]
+               for kind, paths in device.items()}
     Path(out, "queues.json").write_text(json.dumps(
         {"devices": numbers, "calls": rows, "dma": pairs}))
     subprocess.run(["ip", "link", "set", card, "down"], check=True,
