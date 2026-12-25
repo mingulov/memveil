@@ -69,6 +69,12 @@ Recording:
   running programs (an update of a map of maps), the rest of the buffers is stored for
   up to 5 s and the hooks go last. The skipped runs are read once. `detach_ns` in the
   evidence is `close_ns`.
+- `MV_FLAG_RELEASE_UNSEEN` in the counters of the lifecycle programs: a mapping failed and
+  its release may be missing. Without it a detail loss of 0 is exact, and recordings of
+  mappings can be complete.
+- Sharing calls are stored at each checkpoint, and a checkpoint names what only the end
+  writes (`sources.saved_at_end`, `exposure.objects_left_out`). The recorder parses its
+  session before it publishes it, and leaves out the list of objects when that is too long.
 - Two failed checkpoints in a row end a recording. The size of `events.ndjson` is
   compared at each checkpoint and at the end.
 - The time between two pool samples doubles after each 4,096 of them, in place of a

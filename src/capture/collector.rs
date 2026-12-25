@@ -77,7 +77,8 @@ use crate::model::guest::GuestType;
 use crate::model::report::{LIFECYCLE_LOWER_BOUND_LABEL, verdict_for_session};
 use crate::model::session::{
     Capability, Channel, DeviceEntry, END_IN_PROGRESS, EvidenceItem, MAX_EVIDENCE_ITEMS,
-    NOT_COUNTED, RecordedSource, Session, clip_gap, not_counted,
+    NOT_COUNTED, OBJECTS_LEFT_OUT, RecordedSource, SAVED_AT_END, Session, clip_gap, not_counted,
+    parse_session,
 };
 use crate::model::sharing::Sharing;
 use crate::model::validate::format_u64;
@@ -164,6 +165,8 @@ pub const FLAG_EMITTED_BYTES_WRAP: u64 = 8;
 pub const FLAG_SUBMIT_WRAP: u64 = 16;
 /// Flag: argument count mismatch.
 pub const FLAG_ARGCNT: u64 = 64;
+/// Flag: a failed mapping whose release may not be among the records.
+pub const FLAG_RELEASE_UNSEEN: u64 = 128;
 
 /// BPF map type array.
 pub const MAP_TYPE_ARRAY: u32 = 2;
@@ -595,6 +598,18 @@ pub struct RunResult {
     pub unknown: bool,
     /// True when the failure is trusted evidence.
     pub trusted: bool,
+}
+
+/// Seal a session and read it as `report` will; its text, or what is wrong.
+fn seal_readable(session: &mut Session) -> Result<String, String> {
+    let canonical = canonical_commitment(session).map_err(|e| e.to_string())?;
+    session.commitment = sha256_hex(canonical.as_bytes());
+    let text = encode_session(session).map_err(|e| e.to_string())?;
+    if text.len() > super::writer::MAX_DOCUMENT_BYTES {
+        return Err("too long".to_string());
+    }
+    parse_session(text.as_bytes()).map_err(|e| e.to_string())?;
+    Ok(text)
 }
 
 /// Say which parts of a source this kernel refused: only the attach shows it.
@@ -1065,6 +1080,8 @@ pub struct Collector {
     lifetimes_done: bool,
     lifetimes_resolved: Option<ResolvedLifetimes>,
     lifetimes_emit_failed: bool,
+    /// The facts of the observations before this ordinal are in the file.
+    lifetimes_stored: u64,
     dma_data: DmaCapture,
     dma_counts: Vec<u64>,
     dma_close: DmaCloseHealth,
@@ -1366,6 +1383,7 @@ impl Collector {
             lifetimes_done: false,
             lifetimes_resolved: None,
             lifetimes_emit_failed: false,
+            lifetimes_stored: 0,
             dma_data: DmaCapture::default(),
             dma_counts: Vec::new(),
             dma_close: DmaCloseHealth::clean(),
@@ -1998,6 +2016,7 @@ impl Collector {
             window_end_ns: self.lifetimes_window_end(u64::MAX),
             transport_loss: self.lifetimes_data.transport_loss,
             census_windows: Vec::new(),
+            stored_below: self.lifetimes_stored,
         };
         self.lifetimes_resolved = Some(resolve_lifetimes(&input));
     }
@@ -2058,8 +2077,13 @@ impl Collector {
         let Some(mut resolved) = self.lifetimes_resolved.take() else {
             return;
         };
-        if !resolved.facts.is_empty() {
-            self.emit_lifetime_group(writer, &mut resolved.facts);
+        if !resolved.facts.is_empty() && !self.emit_lifetime_group(writer, &mut resolved.facts) {
+            self.closing_error = true;
+            self.result_state = "error".to_string();
+            self.lifetimes_data.lose();
+            self.lifetimes_resolved = None;
+            self.lifetimes_emit_failed = true;
+            return;
         }
         // A recoverable group failure quarantines the ledger. A fatal
         // writer error never publishes; keeping the ledger mirrors the
@@ -2069,11 +2093,40 @@ impl Collector {
         }
     }
 
-    fn emit_lifetime_group<W: WriterSource>(&mut self, writer: &mut W, facts: &mut [ExposureFact]) {
+    /// Store the sharing calls seen since the last checkpoint, so that a killed
+    /// recording has them. What cannot be written now is tried again later.
+    fn save_lifetimes<W: WriterSource>(&mut self, writer: &mut W, now: u64) {
+        let seen = &self.lifetimes_data.observations;
+        let new = seen.partition_point(|obs| obs.ordinal < self.lifetimes_stored);
+        let Some(last) = seen.last().filter(|_| new < seen.len()) else {
+            return;
+        };
+        if seen[new..].iter().any(|obs| obs.exit_ns >= now) {
+            // Whether it is in the recording shows only at the end.
+            return;
+        }
+        let stored = last.ordinal + 1;
+        let mut facts = super::lifetime_resolver::facts_so_far(
+            &seen[new..],
+            self.lifetimes_window_start(),
+            self.lifetimes_data.transport_loss,
+        );
+        if facts.is_empty() || self.emit_lifetime_group(writer, &mut facts) {
+            self.lifetimes_stored = stored;
+            self.written = self.stored.clone();
+        }
+    }
+
+    /// False when nothing of the group was written.
+    fn emit_lifetime_group<W: WriterSource>(
+        &mut self,
+        writer: &mut W,
+        facts: &mut [ExposureFact],
+    ) -> bool {
         let begun = writer.group_begin();
         if !begun.ok {
             self.broken("the event file cannot be written any more");
-            return;
+            return true;
         }
         let mark = begun.mark;
         let seq_mark = self.stored.next_seq;
@@ -2116,7 +2169,7 @@ impl Collector {
                 if !wrote.ok {
                     if wrote.kind == "fatal" || wrote.kind == "misuse" {
                         self.broken(&wrote.message);
-                        return;
+                        return true;
                     }
                     failed = true;
                     break;
@@ -2131,22 +2184,18 @@ impl Collector {
             let back = writer.group_abort(mark);
             if !back.ok {
                 self.broken(&back.message);
-                return;
+                return true;
             }
             self.stored.next_seq = seq_mark;
             self.stored.stream = stream_mark;
             self.stored.last_ts = max_mark;
-            self.closing_error = true;
-            self.result_state = "error".to_string();
-            self.lifetimes_data.lose();
-            self.lifetimes_resolved = None;
-            self.lifetimes_emit_failed = true;
-            return;
+            return false;
         }
         let ended = writer.group_end();
         if !ended.ok {
             self.broken(&ended.message);
         }
+        true
     }
 
     /// Records drained so far: retained observations plus
@@ -3491,6 +3540,23 @@ impl Collector {
 }
 
 impl Collector {
+    /// Say in a checkpoint what only the end of a recording writes.
+    fn name_unsaved(&self, snapshot: &mut Session) {
+        let at_end = [
+            (&self.cfg.dma_cell, super::dma::DMA_CAPABILITY),
+            (&self.cfg.mapping_cell, CAP_MAPPING_INVENTORY),
+            (&self.cfg.context_cell, CAP_EXPOSURE_CONTEXT),
+        ];
+        for (cell, name) in at_end {
+            if !cell.is_empty() {
+                Self::provenance(snapshot, SAVED_AT_END, name);
+            }
+        }
+        if !self.cfg.lifetimes_cell.is_empty() {
+            Self::provenance(snapshot, OBJECTS_LEFT_OUT, "written at the end");
+        }
+    }
+
     /// Snapshot committed metadata without claiming terminal settlement.
     fn checkpoint<W: WriterSource>(&mut self, writer: &mut W, now: u64) -> String {
         // Each time after twice as long, from 0.2 to 10 s: a short recording
@@ -3502,6 +3568,7 @@ impl Collector {
             return "checkpoint generation exhausted".to_string();
         }
         self.checkpoint_generation += 1;
+        self.save_lifetimes(writer, now);
         let mut note = String::new();
         let snap: Result<Session, EncodeError> = (|| {
             let horizon = now.max(self.stored.last_ts);
@@ -3555,6 +3622,7 @@ impl Collector {
                 // An open window loses records it cannot count yet.
                 self.fill_correlation(&mut snapshot);
             }
+            self.name_unsaved(&mut snapshot);
             // The preserved sweep row re-grades to the
             // checkpoint's own partial quality: an open window
             // never claims complete detail or a loss count,
@@ -4995,6 +5063,14 @@ impl Collector {
         out.q_corr_sync = health.sync_attribution;
     }
 
+    /// True unless the probes saw the release of every failed mapping.
+    fn release_unseen(&self) -> bool {
+        !self.has_end_cut_lc
+            || self.end_vals_lc[CNT_FLAGS] & FLAG_RELEASE_UNSEEN != 0
+            || self.rec_lc_outer_enter != 0
+            || self.rec_lc_outer != 0
+    }
+
     /// The three section 4.1 emission gates.
     fn snapshots_eligible(&self) -> bool {
         if !self.has_end_cut {
@@ -6030,11 +6106,6 @@ impl Collector {
         told.join("; ")
     }
 
-    fn no_session<W: WriterSource>(&mut self, writer: &mut W) -> RunResult {
-        self.note_fault("the session could not be written as JSON");
-        self.drop_unfinalizable(writer)
-    }
-
     /// Keep the events file for forensics; no session.
     fn drop_unfinalizable<W: WriterSource>(&mut self, writer: &mut W) -> RunResult {
         // For whoever looks into the file; nothing else reads them.
@@ -6092,33 +6163,39 @@ impl Collector {
             self.note_fault("the event file does not hold what was written");
             return self.drop_unfinalizable(writer);
         }
-        let assembled: Session = match self.assemble() {
-            Ok(mut assembled) => {
-                assembled.integrity = integrity;
-                if let Some(workload) = &self.workload {
-                    assembled.workload_boundary = Some(workload.boundary());
-                    if self.cfg.has_copy {
-                        // The wire represents both hook paths with the entry
-                        // label. Seal the complete family for marked sessions.
-                        assembled
-                            .cap_copy_actual
-                            .hooks
-                            .push(crate::capture::lifecycle::HOOK_BOUNCE_EXIT.to_string());
-                    }
-                }
-                // The commitment covers the integrity too.
-                let canonical = match canonical_commitment(&assembled) {
-                    Ok(canonical) => canonical,
-                    Err(_) => return self.no_session(writer),
-                };
-                assembled.commitment = sha256_hex(canonical.as_bytes());
-                assembled
-            }
-            Err(_) => return self.no_session(writer),
+        let Ok(mut assembled) = self.assemble() else {
+            self.note_fault("the session could not be written as JSON");
+            return self.drop_unfinalizable(writer);
         };
-        let session_text = match encode_session(&assembled) {
+        assembled.integrity = integrity;
+        if let Some(workload) = &self.workload {
+            assembled.workload_boundary = Some(workload.boundary());
+            if self.cfg.has_copy {
+                // The wire represents both hook paths with the entry
+                // label. Seal the complete family for marked sessions.
+                assembled
+                    .cap_copy_actual
+                    .hooks
+                    .push(crate::capture::lifecycle::HOOK_BOUNCE_EXIT.to_string());
+            }
+        }
+        let mut sealed = seal_readable(&mut assembled);
+        if sealed.is_err() && !assembled.exposure.objects.is_empty() {
+            // The one list that grows with the traffic; each call is an event too.
+            assembled.exposure.objects = Vec::new();
+            Self::provenance(
+                &mut assembled,
+                OBJECTS_LEFT_OUT,
+                "too long for session.json",
+            );
+            sealed = seal_readable(&mut assembled);
+        }
+        let session_text = match sealed {
             Ok(text) => text,
-            Err(_) => return self.no_session(writer),
+            Err(why) => {
+                self.note_fault(&format!("memveil cannot read its own session back: {why}"));
+                return self.drop_unfinalizable(writer);
+            }
         };
         let done = writer.finalize(session_text.as_bytes());
         let mut reason = self.stop_reason.clone();
@@ -6880,14 +6957,15 @@ impl Collector {
             out.q_detail.status = "partial".to_string();
             out.q_detail.reason += &format!("; {}", self.loss_bound_reason());
         }
-        if known_loss.is_some() && out.q_detail.has_loss_count && self.cfg.has_lifecycle {
-            // A measured lifecycle total is always a lower
-            // bound: triggers bound the counted concealment
-            // classes (one hidden synth each), while
-            // idle-context, unassigned-cleanup and contention
-            // fallbacks suppress cleanups without any counter,
-            // so the true loss meets or exceeds the count and
-            // detail never claims complete here.
+        let lost = known_loss.as_ref().is_some_and(|(total, _)| *total > 0);
+        if known_loss.is_some()
+            && out.q_detail.has_loss_count
+            && self.cfg.has_lifecycle
+            && (lost || self.release_unseen())
+        {
+            // A lost run can hide the record of a failed mapping too, so the
+            // true loss may be higher. Without any loss the probe says itself
+            // whether it passed one over.
             out.q_detail.status = "partial".to_string();
             out.q_detail.reason += "; ";
             out.q_detail.reason += LIFECYCLE_LOWER_BOUND_LABEL;
@@ -7479,6 +7557,7 @@ impl Collector {
                         window_end_ns: self.lifetimes_window_end(u64::MAX),
                         transport_loss: self.lifetimes_data.transport_loss,
                         census_windows,
+                        stored_below: self.lifetimes_stored,
                     };
                     let resolved = resolve_lifetimes(&input);
                     out.exposure.objects.extend(resolved.objects);
@@ -8081,7 +8160,7 @@ pub(crate) mod script {
                 if let Some((reads, seen)) = self.arrivals.take() {
                     let waiting = (reads.get() - seen) / 4;
                     let at = self.poll_idx;
-                    let new = stop_batches(0, waiting as u64);
+                    let new = stop_batches(0, waiting);
                     let new = new.into_iter();
                     let new = new.map(|(out, repeat)| ScriptPollItem { out, repeat });
                     self.polls.splice(at..at, new);
@@ -9669,10 +9748,10 @@ mod tests {
     };
     use super::{
         CNT_EMITTED, CNT_FLAGS, Collector, CollectorConfig, DetailLosses, EXIT_ERROR, EXIT_OK,
-        EXIT_PARTIAL, EXIT_REFUSAL, FLAG_ARGCNT, FLAG_OBSERVED_WRAP, FLAG_SUBMIT_WRAP, MissOut,
-        NativeDma, POOL_SAMPLES_PER_INTERVAL, PollOut, RunResult, SnapOut, StatsOut,
-        aggregate_reason, all_zero, byte_coverage_valid, byte_identity, checked_add,
-        count_identity, counters_valid, detail_loss_total, detail_reason_known,
+        EXIT_PARTIAL, EXIT_REFUSAL, FLAG_ARGCNT, FLAG_OBSERVED_WRAP, FLAG_RELEASE_UNSEEN,
+        FLAG_SUBMIT_WRAP, MissOut, NativeDma, POOL_SAMPLES_PER_INTERVAL, PollOut, RunResult,
+        SnapOut, StatsOut, aggregate_reason, all_zero, byte_coverage_valid, byte_identity,
+        checked_add, count_identity, counters_valid, detail_loss_total, detail_reason_known,
         detail_reason_unknown, detection_for, env_mode_for, identity_estimate, op_limited,
         stable_cut, submit_valid,
     };
@@ -13060,6 +13139,161 @@ mod tests {
         }));
     }
 
+    /// A recording of sharing calls, one each nanosecond from 150 on.
+    fn sharing_calls(path: &str, count: u64) -> Collector {
+        let mut cfg = base_config(path, 1 << 30);
+        cfg.has_attempt = false;
+        cfg.has_lifetimes = true;
+        cfg.lifetimes_cell = "sev-snp".to_string();
+        let mut collector = Collector::new(cfg);
+        collector.attach_ns = 100;
+        collector.session_id = "cap-100-4242".to_string();
+        collector.recorded_at = utc_text(1_798_171_800);
+        share(&mut collector, 0..count, |call| call + 1);
+        collector
+    }
+
+    fn share(collector: &mut Collector, calls: std::ops::Range<u64>, token: fn(u64) -> u64) {
+        use memveil_ebpf_common::{Lifetime, MV_LT_CREATED, MV_LT_DIR_SHARE, encode_lifetime};
+        for call in calls {
+            let raw = encode_lifetime(&Lifetime {
+                epoch: 1,
+                transition: MV_LT_CREATED,
+                dir: MV_LT_DIR_SHARE,
+                seq: call,
+                entry_ns: 150 + call,
+                exit_ns: 151 + call,
+                token: token(call),
+                generation: 1,
+                pages: 1,
+                result: 0,
+                start_page: 0x47000 + call,
+                stack: 0,
+            });
+            let seen = collector.lifetimes_data.consume(&raw, 1);
+            assert!(seen == crate::capture::lifetimes::Consumed::Observation);
+        }
+    }
+
+    /// The ids of the sharing calls that a reader finds.
+    fn stored_calls(path: &str, cut_off: bool) -> (Session, Vec<String>) {
+        use crate::capture::reader::{default_limits, read_capture};
+        let mut reader = read_capture(path, cut_off, default_limits()).expect("read");
+        let mut ids = Vec::new();
+        while reader.has_more().expect("more") {
+            let event = reader.next_event().expect("event");
+            ids.push(event.fact.evidence_id.clone());
+        }
+        (reader.session.clone(), ids)
+    }
+
+    #[test]
+    fn a_killed_recording_has_its_sharing_calls_and_a_finished_one_has_each_once() {
+        let tmp = TestDir::create("memveil-saved-calls").expect("mkdtemp");
+        for killed in [true, false] {
+            let path = format!("{}/{killed}", tmp.as_str());
+            let mut collector = sharing_calls(&path, 3);
+            let mut writer = ScriptWriter::new();
+            assert!(writer.create(&path, 1 << 30).ok);
+            assert_eq!(collector.checkpoint(&mut writer, 1000), "");
+            share(&mut collector, 3..5, |call| call + 1);
+            assert_eq!(collector.checkpoint(&mut writer, 2000), "");
+            // Nothing new: nothing is written.
+            assert_eq!(collector.checkpoint(&mut writer, 3000), "");
+            let all: Vec<String> = (0..7)
+                .map(|call| format!("lt-{}-1-{call}", call + 1))
+                .collect();
+            share(&mut collector, 5..7, |call| call + 1);
+            if killed {
+                drop(writer);
+                let (session, ids) = stored_calls(&path, true);
+                assert_eq!(ids, all[..5]);
+                let gaps = crate::model::session::gap_lines(&session.evidence);
+                assert_eq!(
+                    gaps,
+                    ["the list of shared objects is not in this recording; each of their calls is"]
+                );
+                continue;
+            }
+            collector.lifetimes_done = true;
+            collector.latch("duration".to_string());
+            collector.resolve_lifetimes();
+            collector.emit_lifetimes_facts(&mut writer);
+            let result = collector.finish(&mut ScriptClock::new(), &mut writer);
+            assert_eq!(result.outcome, "finalized", "{}", result.diagnostic);
+            let (session, ids) = stored_calls(&path, false);
+            assert_eq!(ids, all);
+            assert_eq!(session.exposure.objects.len(), 7);
+            assert_eq!(session.exposure.objects[0].state_evidence, all[..1]);
+        }
+    }
+
+    #[test]
+    fn a_checkpoint_says_what_only_the_end_writes() {
+        let tmp = TestDir::create("memveil-unsaved").expect("mkdtemp");
+        let path = format!("{}/cap", tmp.as_str());
+        let mut collector = sharing_calls(&path, 0);
+        collector.cfg.lifetimes_cell = String::new();
+        collector.cfg.has_dma = true;
+        for cell in [
+            &mut collector.cfg.dma_cell,
+            &mut collector.cfg.mapping_cell,
+            &mut collector.cfg.context_cell,
+        ] {
+            *cell = "none".to_string();
+        }
+        let mut writer = ScriptWriter::new();
+        assert!(writer.create(&path, 1 << 20).ok);
+        assert_eq!(collector.checkpoint(&mut writer, 1000), "");
+        drop(writer);
+        let (session, _) = stored_calls(&path, true);
+        let said = crate::model::session::gap_lines(&session.evidence);
+        let names = ["dma-paths", "mapping-inventory", "exposure-context"];
+        let want = names.map(|name| {
+            format!("{name}: saved only when a recording ends, and this one was cut off")
+        });
+        assert_eq!(said, want);
+    }
+
+    #[test]
+    fn a_session_that_its_reader_refuses_goes_without_its_objects() {
+        let tmp = TestDir::create("memveil-readable").expect("mkdtemp");
+        let path = format!("{}/cap", tmp.as_str());
+        let mut collector = sharing_calls(&path, 65_536);
+        collector.lifetimes_done = true;
+        collector.latch("duration".to_string());
+        // Every call is stored, and the session of all objects has 20 MB.
+        let mut writer = ScriptWriter::new();
+        assert!(writer.create(&path, 1 << 30).ok);
+        collector.resolve_lifetimes();
+        collector.emit_lifetimes_facts(&mut writer);
+        let result = collector.finish(&mut ScriptClock::new(), &mut writer);
+        assert_eq!(result.outcome, "finalized", "{}", result.diagnostic);
+        let (session, ids) = stored_calls(&path, false);
+        assert_eq!(ids.len(), 65_536);
+        assert!(session.exposure.objects.is_empty());
+        assert_eq!(
+            crate::model::session::gap_lines(&session.evidence),
+            ["the list of shared objects is not in this recording; each of their calls is"]
+        );
+        // One that cannot be read without them either is not finished.
+        let path = format!("{}/broken", tmp.as_str());
+        let mut collector = sharing_calls(&path, 0);
+        collector.session_id = String::new();
+        let mut writer = ScriptWriter::new();
+        assert!(writer.create(&path, 1 << 20).ok);
+        let result = collector.finish(&mut ScriptClock::new(), &mut writer);
+        assert_eq!(
+            (result.exit_code, result.outcome.as_str()),
+            (EXIT_ERROR, "unfinalizable")
+        );
+        assert!(
+            result
+                .diagnostic
+                .starts_with("memveil cannot read its own session back: ")
+        );
+    }
+
     #[test]
     fn checkpoint_carries_lifetimes_coverage_without_objects() {
         // Checkpoint assembly publishes the
@@ -16228,10 +16462,10 @@ mod tests {
         assert!(c.session.contains("detail loss 0 (submit_fail=(0)"));
         assert!(
             c.session
-                .contains("\"detail\":{\"status\":\"partial\",\"loss_count\":\"0\",")
+                .contains("\"detail\":{\"status\":\"complete_for_scope\",\"loss_count\":\"0\",")
         );
         assert!(
-            c.session
+            !c.session
                 .contains("lifecycle loss counts are a lower bound")
         );
     }
@@ -16603,10 +16837,10 @@ mod tests {
         assert!(c.session.contains("detail loss 0 (submit_fail=(0)"));
         assert!(
             c.session
-                .contains("\"detail\":{\"status\":\"partial\",\"loss_count\":\"0\",")
+                .contains("\"detail\":{\"status\":\"complete_for_scope\",\"loss_count\":\"0\",")
         );
         assert!(
-            c.session
+            !c.session
                 .contains("lifecycle loss counts are a lower bound")
         );
         assert!(c.session.contains("copy-actual.mv_bounce_misses"));
@@ -17170,11 +17404,8 @@ mod tests {
     }
 
     #[test]
-    fn concealment_label_present_when_triggers_zero() {
-        // Lifecycle loss is always a lower bound: even zero
-        // triggers and zero loss finalize partial with the
-        // label, since counter-free fallbacks can still hide
-        // a cleanup.
+    fn a_recording_of_mappings_without_loss_is_complete() {
+        // The probe raises a flag for each release that it may have missed.
         let tmp = TestDir::create("memveil-lc").expect("mkdtemp");
         let misses = MissOut {
             ok: true,
@@ -17186,10 +17417,10 @@ mod tests {
         assert_eq!(c.outcome, "finalized");
         assert!(
             c.session
-                .contains("\"detail\":{\"status\":\"partial\",\"loss_count\":\"0\",")
+                .contains("\"detail\":{\"status\":\"complete_for_scope\",\"loss_count\":\"0\",")
         );
         assert!(
-            c.session
+            !c.session
                 .contains("lifecycle loss counts are a lower bound")
         );
     }
@@ -17502,10 +17733,10 @@ mod tests {
         assert_eq!(c.exit_code, 0);
         assert!(
             c.session
-                .contains("\"detail\":{\"status\":\"partial\",\"loss_count\":\"0\",")
+                .contains("\"detail\":{\"status\":\"complete_for_scope\",\"loss_count\":\"0\",")
         );
         assert!(
-            c.session
+            !c.session
                 .contains("lifecycle loss counts are a lower bound")
         );
         assert!(c.session.contains("; liveness verified"));
@@ -17922,10 +18153,10 @@ mod tests {
         assert_eq!(c.exit_code, 0);
         assert!(
             c.session
-                .contains("\"detail\":{\"status\":\"partial\",\"loss_count\":\"0\",")
+                .contains("\"detail\":{\"status\":\"complete_for_scope\",\"loss_count\":\"0\",")
         );
         assert!(
-            c.session
+            !c.session
                 .contains("lifecycle loss counts are a lower bound")
         );
         assert!(c.session.contains("; liveness verified"));
@@ -18375,10 +18606,10 @@ mod tests {
         );
         assert!(
             c.session
-                .contains("\"detail\":{\"status\":\"partial\",\"loss_count\":\"0\",")
+                .contains("\"detail\":{\"status\":\"complete_for_scope\",\"loss_count\":\"0\",")
         );
         assert!(
-            c.session
+            !c.session
                 .contains("lifecycle loss counts are a lower bound")
         );
         assert!(!c.session.contains("hooks silent"));
@@ -18546,7 +18777,7 @@ mod tests {
 {"schema_version":"0.7","session_id":"cap-0-7","seq":"5","ts_ns":"13000000","kind":"counter_snapshot","source":{"hook":"swiotlb:swiotlb_bounced","backend":"tracepoint","correlation":"direct"},"data":{"counter_id":"swiotlb.requested_bytes","value":"0","unit":"bytes"}}
 "#;
     const GOLDEN_INTEGRITY: &str = r#","integrity":{"events_bytes":"1616","line_count":"6","first_seq":"0","last_seq":"5","events_sha256":"735b073a273bf01fed91c6b21f46915a282f7986f25bd68036b767f6f443abc6","kinds":{"bounce_attempt":"0","map_result":"0","unmap":"0","copy":"2","sync_request":"0","pool_sample":"0","gap":"0","counter_snapshot":"4","exposure_fact":"0"}}"#;
-    const GOLDEN_SESSION: &str = r#"{"schema_version":"0.7","session_id":"cap-0-7","synthetic":false,"product":{"name":"memveil","version":"0.1.1"},"recorded_at":"2026-12-25T04:10:00Z","sources":[{"name":"attempt-trace","requested":false,"ran":true},{"name":"mapping-lifecycle","requested":false,"ran":true},{"name":"copy-actual","requested":false,"ran":true}],"environment":{"mode":"unknown","detection":"unverified","evidence":[{"type":"provenance","source":"attach_ns","interpretation":"7000000"},{"type":"provenance","source":"close_ns","interpretation":"13000000"},{"type":"provenance","source":"drain_closure","interpretation":"proven"},{"type":"provenance","source":"measurement_scope","interpretation":"ordinals below observed at the end cut"},{"type":"provenance","source":"output.fs","interpretation":"FS"},{"type":"provenance","source":"attempt-trace.liveness-masking","interpretation":"0"},{"type":"provenance","source":"mapping-lifecycle.liveness-masking","interpretation":"0"},{"type":"provenance","source":"copy-actual.liveness-masking","interpretation":"0"}]},"capture":{"window":{"start_ns":"7000000","end_ns":"13000001","baseline_start_ns":"2000000"},"filters":{},"requested_duration_ns":"60000000000","end_reason":"signal"},"device_catalog":{"devices":[]},"capabilities":{"attempt-trace":{"status":"partial","reason":"capture ok, 0 attempts persisted; device detail grouped by observed name scope","hooks":["swiotlb:swiotlb_bounced"]},"mapping-lifecycle":{"status":"partial","reason":"capture ok, 0 map_result/unmap events persisted; v2 wire reports opaque mapping generations when observed","hooks":["fexit:swiotlb_tbl_map_single","fentry:swiotlb_map","fexit:swiotlb_map","fentry:__swiotlb_tbl_unmap_single","fentry:swiotlb_release_slots"]},"copy-actual":{"status":"partial","reason":"capture ok, 2 copy events persisted; mapping identity not reported","hooks":["fentry:swiotlb_bounce"]},"copy-actual.sync-requests":{"status":"partial","reason":"capture ok, 0 sync_request events persisted; mapping identity not reported","hooks":["fentry:__swiotlb_sync_single_for_device","fentry:__swiotlb_sync_single_for_cpu"]},"pool-stats":{"status":"unavailable","reason":"No pool source in this capture.","hooks":[]}},"quality":{"detail":{"status":"partial","loss_count":"0","scope":"0 bounce_attempt + 0 map_result/unmap + 2 copy/sync_request events","reason":"detail loss 0 (submit_fail=(0) malformed=(0) recursion_missed=(0) size_omitted=(0) duration_omitted=(0) signal_omitted=(0) rejected=(0) write_failed=(0)); channels attempt:(submit_fail=0 malformed=0) lifecycle:(submit_fail=0 malformed=0) copy:(submit_fail=0 malformed=0); lifecycle loss counts are a lower bound","evidence_refs":[]},"aggregate":{"status":"complete_for_scope","loss_count":"0","scope":"counter snapshots (attempt channel) attached [8000000,13000000)","reason":"counter snapshots present (valid cut, identity holds, coverage valid)","evidence_refs":[]},"correlation":{"status":"partial","loss_count":null,"scope":"correlated lifecycle events","reason":"copy_attribution partial (copy without mapping identity)","evidence_refs":["capture:seq=0","capture:seq=1"],"relations":{"mapping_release":{"status":"complete_for_scope","loss_count":"0","scope":"mapping and release pairing","reason":"all mapping and release relationships paired","evidence_refs":[]},"copy_attribution":{"status":"partial","loss_count":null,"scope":"copy attribution","reason":"copy without mapping identity","evidence_refs":["capture:seq=0","capture:seq=1"]},"sync_attribution":{"status":"complete_for_scope","loss_count":"0","scope":"sync attribution","reason":"all sync attribution relationships paired","evidence_refs":[]}}},"terminal":{"status":"partial","loss_count":null,"scope":"capture finalization","reason":"stop partial: quiescence unproven","evidence_refs":[]}},"stop":{"checkpoint_failures":"0","outcome":"partial","reason":"quiescence unproven","budget_ms":"5000","elapsed_ms":"110","admission_closed":true,"quiescence_observed":false,"drained_records":"0","drain_completed":true,"busy_at_drain":false,"counters_valid":true,"open_mappings":"0"},"verdict":{"name":"partial_unknown_loss","loss_ratio_bps":"0","delivered":"2"}}"#;
+    const GOLDEN_SESSION: &str = r#"{"schema_version":"0.7","session_id":"cap-0-7","synthetic":false,"product":{"name":"memveil","version":"0.1.1"},"recorded_at":"2026-12-25T04:10:00Z","sources":[{"name":"attempt-trace","requested":false,"ran":true},{"name":"mapping-lifecycle","requested":false,"ran":true},{"name":"copy-actual","requested":false,"ran":true}],"environment":{"mode":"unknown","detection":"unverified","evidence":[{"type":"provenance","source":"attach_ns","interpretation":"7000000"},{"type":"provenance","source":"close_ns","interpretation":"13000000"},{"type":"provenance","source":"drain_closure","interpretation":"proven"},{"type":"provenance","source":"measurement_scope","interpretation":"ordinals below observed at the end cut"},{"type":"provenance","source":"output.fs","interpretation":"FS"},{"type":"provenance","source":"attempt-trace.liveness-masking","interpretation":"0"},{"type":"provenance","source":"mapping-lifecycle.liveness-masking","interpretation":"0"},{"type":"provenance","source":"copy-actual.liveness-masking","interpretation":"0"}]},"capture":{"window":{"start_ns":"7000000","end_ns":"13000001","baseline_start_ns":"2000000"},"filters":{},"requested_duration_ns":"60000000000","end_reason":"signal"},"device_catalog":{"devices":[]},"capabilities":{"attempt-trace":{"status":"partial","reason":"capture ok, 0 attempts persisted; device detail grouped by observed name scope","hooks":["swiotlb:swiotlb_bounced"]},"mapping-lifecycle":{"status":"partial","reason":"capture ok, 0 map_result/unmap events persisted; v2 wire reports opaque mapping generations when observed","hooks":["fexit:swiotlb_tbl_map_single","fentry:swiotlb_map","fexit:swiotlb_map","fentry:__swiotlb_tbl_unmap_single","fentry:swiotlb_release_slots"]},"copy-actual":{"status":"partial","reason":"capture ok, 2 copy events persisted; mapping identity not reported","hooks":["fentry:swiotlb_bounce"]},"copy-actual.sync-requests":{"status":"partial","reason":"capture ok, 0 sync_request events persisted; mapping identity not reported","hooks":["fentry:__swiotlb_sync_single_for_device","fentry:__swiotlb_sync_single_for_cpu"]},"pool-stats":{"status":"unavailable","reason":"No pool source in this capture.","hooks":[]}},"quality":{"detail":{"status":"complete_for_scope","loss_count":"0","scope":"0 bounce_attempt + 0 map_result/unmap + 2 copy/sync_request events","reason":"detail loss 0 (submit_fail=(0) malformed=(0) recursion_missed=(0) size_omitted=(0) duration_omitted=(0) signal_omitted=(0) rejected=(0) write_failed=(0)); channels attempt:(submit_fail=0 malformed=0) lifecycle:(submit_fail=0 malformed=0) copy:(submit_fail=0 malformed=0)","evidence_refs":[]},"aggregate":{"status":"complete_for_scope","loss_count":"0","scope":"counter snapshots (attempt channel) attached [8000000,13000000)","reason":"counter snapshots present (valid cut, identity holds, coverage valid)","evidence_refs":[]},"correlation":{"status":"partial","loss_count":null,"scope":"correlated lifecycle events","reason":"copy_attribution partial (copy without mapping identity)","evidence_refs":["capture:seq=0","capture:seq=1"],"relations":{"mapping_release":{"status":"complete_for_scope","loss_count":"0","scope":"mapping and release pairing","reason":"all mapping and release relationships paired","evidence_refs":[]},"copy_attribution":{"status":"partial","loss_count":null,"scope":"copy attribution","reason":"copy without mapping identity","evidence_refs":["capture:seq=0","capture:seq=1"]},"sync_attribution":{"status":"complete_for_scope","loss_count":"0","scope":"sync attribution","reason":"all sync attribution relationships paired","evidence_refs":[]}}},"terminal":{"status":"partial","loss_count":null,"scope":"capture finalization","reason":"stop partial: quiescence unproven","evidence_refs":[]}},"stop":{"checkpoint_failures":"0","outcome":"partial","reason":"quiescence unproven","budget_ms":"5000","elapsed_ms":"110","admission_closed":true,"quiescence_observed":false,"drained_records":"0","drain_completed":true,"busy_at_drain":false,"counters_valid":true,"open_mappings":"0"},"verdict":{"name":"partial_known_loss","loss_ratio_bps":"0","delivered":"2"}}"#;
     /// Dma mirror: the accounting read on the sibling channel
     /// carries the same deadline — a late read fails the
     /// drain instead of publishing terminal completeness.
@@ -18948,6 +19179,8 @@ mod tests {
         collector.stats_final = stats_ok(0, 0, 0);
         collector.has_final_stats = true;
         collector.has_recursion = true;
+        // A failed mapping whose release may be missing.
+        collector.end_vals_lc[super::CNT_FLAGS] = FLAG_RELEASE_UNSEEN;
         let session = collector.assemble().expect("assemble");
         // The lower-bound downgrade forces partial detail with
         // the counted total kept, never a complete claim.
@@ -19209,6 +19442,9 @@ mod tests {
         assert!(made.ok);
         let mut collector = Collector::new(cfg);
         collector.stop_ctl.mark_ready();
+        collector.session_id = "cap-1".to_string();
+        collector.recorded_at = utc_text(1_798_171_800);
+        collector.latch("duration".to_string());
         collector.end_window(&mut kernel, &mut clock);
         let result = collector.error_close(
             &mut kernel,
@@ -19216,7 +19452,7 @@ mod tests {
             &mut ScriptSignal::new(),
             &mut writer,
         );
-        assert_eq!(result.exit_code, 0);
+        assert_eq!(result.exit_code, 0, "{}", result.diagnostic);
         let s = collector.assemble().expect("assemble");
         assert_unsettled("error-close", &s);
 
@@ -19336,6 +19572,9 @@ mod tests {
         assert!(made.ok);
         let mut collector = Collector::new(cfg);
         collector.stop_ctl.mark_ready();
+        collector.session_id = "cap-1".to_string();
+        collector.recorded_at = utc_text(1_798_171_800);
+        collector.latch("duration".to_string());
         collector.end_window(&mut kernel, &mut clock);
         let result = collector.error_close(
             &mut kernel,
@@ -19343,7 +19582,7 @@ mod tests {
             &mut ScriptSignal::new(),
             &mut writer,
         );
-        assert_eq!(result.exit_code, 0);
+        assert_eq!(result.exit_code, 0, "{}", result.diagnostic);
         let s = collector.assemble().expect("assemble");
         assert_eq!(s.q_terminal.status, "partial", "drain");
         assert!(!s.q_terminal.has_loss_count, "drain");
@@ -19498,9 +19737,7 @@ mod tests {
         run.mapping = true;
         // Two records found no room in the buffer.
         let full = snap_ok(5, 320, 3, 192, 2, 0);
-        for i in 2..5 {
-            run.snaps[i] = full.clone();
-        }
+        run.snaps[2..5].fill(full);
         let (_tmp, s, events, _session_text) = run.run();
         // Session detail loss is exactly counted and nonzero.
         assert!(s.q_detail.has_loss_count);

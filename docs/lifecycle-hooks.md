@@ -200,13 +200,14 @@ MemVeil would have made itself. All raw counts, `copy-actual.deferred` and
 `copy-actual.recovered` are kept in the capture; a negative result means that the
 counters disagree, and the loss is then unknown.
 
-A measured lifecycle loss is always a lower bound, also when it is 0: with
-mappings recorded, the detail reads `partial` with `lifecycle loss counts are a
-lower bound`. A few rare cases lose a record without any count: a cleanup in
-interrupt context on an idle CPU, a release that the kernel inlined, a missed
-release, or a full internal table. So the number never overstates the loss. The
-loss reads unknown when the counters cannot be read or changed after the last
-reading.
+A loss of 0 is exact, and such a recording can be `complete`. A loss above 0 is a
+lower bound: the detail reads `partial` with `lifecycle loss counts are a lower
+bound`, because a skipped probe can also have hidden the release of a mapping that
+failed. The same words stand beside a loss of 0 when a mapping failed after its
+buffer was allocated and the probes could not tell whether its release is among the
+records: in interrupt context on an idle CPU, with a full internal table, or without
+an id. The loss reads unknown when the counters cannot be read or changed after the
+last reading.
 
 The persisted counter names are `copy-actual.mv_bounce_misses`,
 `copy-actual.mv_bounce_exit_misses`, `copy-actual.mv_sync_device_misses`,

@@ -45,7 +45,7 @@ use memveil_ebpf_common::{
     MV_CNT_EMITTED, MV_CNT_EMITTED_BYTES, MV_CNT_FLAGS, MV_CNT_LEN, MV_CNT_OBSERVED,
     MV_CNT_OBSERVED_BYTES, MV_CNT_SUBMIT_FAIL, MV_FLAG_ARGCNT, MV_FLAG_BYTE_COVERAGE,
     MV_FLAG_EMITTED_BYTES_WRAP, MV_FLAG_EMITTED_WRAP, MV_FLAG_OBSERVED_BYTES_WRAP,
-    MV_FLAG_OBSERVED_WRAP, MV_FLAG_SUBMIT_WRAP, MV_INVALID_PHYS, MV_LC_FLAG_GEN_MISS,
+    MV_FLAG_OBSERVED_WRAP, MV_FLAG_RELEASE_UNSEEN, MV_FLAG_SUBMIT_WRAP, MV_INVALID_PHYS, MV_LC_FLAG_GEN_MISS,
     MV_LC_FLAG_GEN_UNASSIGNED, MV_LC_FLAG_OK, MV_LC_FLAG_SKIP_SYNC, MV_LC_GEN_MAX, MV_LC_KIND_MAP,
     MV_LC_KIND_UNMAP, MV_LC_LEN, MV_LC_MAGIC, MV_LC_OFF_DIR, MV_LC_OFF_FLAGS, MV_LC_OFF_GEN,
     MV_LC_OFF_KIND, MV_LC_OFF_KTIME, MV_LC_OFF_MAGIC, MV_LC_OFF_SEQ, MV_LC_OFF_SIZE,
@@ -145,6 +145,9 @@ struct PendVal {
 }
 
 const _: () = assert!(size_of::<PendVal>() == 32);
+
+/// `filled` of an outer map whose inner one found no slots.
+const INNER_FAILED: u64 = 2;
 
 /// In-flight outer maps, armed at outer entry and spent at outer
 /// exit. Only `swiotlb_map` callers arm, so other inner-map callers
@@ -381,13 +384,17 @@ fn try_mv_map_result(ctx: &FExitContext) {
         dir: dir as u64,
     };
     if ret == MV_INVALID_PHYS {
-        // No outer map can use inner slots that were never
-        // found; drop only our own arming so a later outer
-        // error cannot synthesize against a dead inner
-        // result. A foreign entry belongs to its owner.
+        // Nothing was allocated, so the outer map has nothing to release: say
+        // so in our own arming. A foreign entry belongs to its owner.
         if let Some(slot) = MV_LC_PENDING.get_ptr_mut(&pkey) {
             if unsafe { *slot }.pid == me {
-                let _ = MV_LC_PENDING.remove(&pkey);
+                let failed = PendVal {
+                    tlb: 0,
+                    gen: 0,
+                    pid: me,
+                    filled: INNER_FAILED,
+                };
+                let _ = MV_LC_PENDING.insert(&pkey, failed, BPF_EXIST as u64);
             }
         }
         mv_emit_lc(MV_LC_KIND_MAP, 0, u64::from(wdir), mapping_size, 0);
@@ -571,9 +578,9 @@ fn try_mv_release(ctx: &FEntryContext) {
 /// claims into wrong pairings: the release hook retires it at
 /// the kernel's own release, so a later reuse claims fresh or
 /// reports an honest GEN_MISS. On hooked kernels the real
-/// unmap still fires and the fallback loses nothing. No
-/// counter channel exists for never-attempted emits: the six
-/// counts slots are frozen and the flags word voids the epoch.
+/// unmap still fires and the fallback loses nothing. Every
+/// such fallback of a failed map raises
+/// `MV_FLAG_RELEASE_UNSEEN`, so without it none happened.
 /// Triggers are a missed inner or enter (recursion guard;
 /// counted in the program misses), 1024 simultaneously
 /// in-flight outers (table full), two tasks mapping the
@@ -670,7 +677,13 @@ fn try_mv_map_outer(ctx: &FExitContext) {
         size: mapping_size,
         dir: dir as u64,
     };
+    // A map that fails here had its slots released. Unless we write that
+    // record ourselves, or nothing was allocated, it may be missing.
+    let failed = ret == MV_INVALID_PHYS;
     let Some(slot) = MV_LC_PENDING.get_ptr_mut(&pkey) else {
+        if failed {
+            mv_raise(MV_FLAG_RELEASE_UNSEEN);
+        }
         return;
     };
     let pending = unsafe { *slot };
@@ -685,10 +698,16 @@ fn try_mv_map_outer(ctx: &FExitContext) {
     // their snapshot/remove window keeps the same benign
     // fallback (a lost entry falls back to today's behavior,
     // never a wrong record).
-    if pending.pid != me || pending.filled == 0 {
+    if pending.pid != me {
+        if failed {
+            mv_raise(MV_FLAG_RELEASE_UNSEEN);
+        }
         return;
     }
-    if ret != MV_INVALID_PHYS {
+    if pending.filled == 0 {
+        return;
+    }
+    if !failed || pending.filled == INNER_FAILED {
         // Outer success: the mapping is live, the generation stays
         // claimed, and only the correlation is spent. Every pid
         // spends here, including pid_tgid 0: the gate below
@@ -703,6 +722,7 @@ fn try_mv_map_outer(ctx: &FExitContext) {
     // spend the live one's correlation. It still spends its own
     // entry, so nothing strands.
     if me == 0 {
+        mv_raise(MV_FLAG_RELEASE_UNSEEN);
         let _ = MV_LC_PENDING.remove(&pkey);
         return;
     }
@@ -726,6 +746,7 @@ fn try_mv_map_outer(ctx: &FExitContext) {
         // reads as 0, so this branch never falls through to
         // the proof match below (a zero gen would equal the
         // missing-proof default and emit a phantom).
+        mv_raise(MV_FLAG_RELEASE_UNSEEN);
         let _ = MV_LC_PENDING.remove(&pkey);
         return;
     }
@@ -758,6 +779,8 @@ fn try_mv_map_outer(ctx: &FExitContext) {
             mapping_size,
             pending.gen,
         );
+    } else {
+        mv_raise(MV_FLAG_RELEASE_UNSEEN);
     }
     let _ = MV_LC_PENDING.remove(&pkey);
 }

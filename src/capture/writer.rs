@@ -190,7 +190,7 @@ const RENAME_NOREPLACE: u32 = 1;
 /// renameat2 flag: atomically exchange source and destination.
 const RENAME_EXCHANGE: u32 = 2;
 /// Largest checkpoint/session document (16 MiB).
-const MAX_DOCUMENT_BYTES: usize = 16777216;
+pub(super) const MAX_DOCUMENT_BYTES: usize = 16777216;
 /// getdents64 buffer size.
 const DIRENT_BUF_SIZE: usize = 8192;
 /// d_name offset in the x86-64 Linux dirent.
@@ -320,9 +320,11 @@ fn name_exists(dir_fd: i32, name: &str) -> bool {
 
 fn sys_pwrite(fd: i32, buf: *const u8, len: usize, offset: i64, _tag: &'static str) -> i64 {
     #[cfg(test)]
-    if let Some(outcome) = faults::pwrite_hook(_tag, len) {
-        return outcome;
-    }
+    let len = match faults::pwrite_hook(_tag, len) {
+        Some(short) if short > 0 => short as usize,
+        Some(failed) => return failed,
+        None => len,
+    };
     // SAFETY: caller guarantees buf/len readable; the offset is absolute.
     unsafe { libc::pwrite(fd, buf.cast::<libc::c_void>(), len, offset) as i64 }
 }
@@ -542,7 +544,13 @@ impl EventWriter {
             libc::openat(
                 dir_fd,
                 ev_name.as_ptr().cast::<libc::c_char>(),
-                libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+                // Appending: a file that was cut meanwhile gets no hole and keeps a wrong size.
+                libc::O_WRONLY
+                    | libc::O_APPEND
+                    | libc::O_CREAT
+                    | libc::O_EXCL
+                    | libc::O_NOFOLLOW
+                    | libc::O_CLOEXEC,
                 0o600 as libc::c_uint,
             )
         };
@@ -2787,6 +2795,8 @@ mod tests {
             }
             events.extend(bytes);
             std::fs::write(target.join("events.ndjson"), &events).expect("other program");
+            // A further line does not hide it.
+            w.put(&line(0x41, 100)).expect("append");
             let err = w.checkpoint(&line(0x7B, 10)).expect_err("changed");
             assert_eq!(err.message, super::CHANGED);
             let outcome = w.finalize(&line(0x7B, 10)).expect("finalize runs");

@@ -333,9 +333,9 @@ preflight notes.
   never complete. A number that is too low for this reason says `at least`.
 - `forced` is the kernel's swiotlb force bit. It is not a sign of a
   confidential guest (see [privacy](privacy.md)).
-- A measured lifecycle loss is always a lower bound, also when it is 0: with
-  mappings recorded, the detail reads `partial` with `lifecycle loss counts are
-  a lower bound` (see [lifecycle hooks](lifecycle-hooks.md)).
+- With mappings recorded, a loss above 0 is a lower bound: the detail reads
+  `partial` with `lifecycle loss counts are a lower bound` (see
+  [lifecycle hooks](lifecycle-hooks.md)). A loss of 0 is exact.
 - An event file that ends in blank space or in an unfinished line is refused.
 
 ## What the running kernel decides

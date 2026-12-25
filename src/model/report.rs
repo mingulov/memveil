@@ -269,8 +269,8 @@ fn loss_ratio_bps(known_lost: u128, delivered: u64) -> i64 {
 
 /// Producer label marking detail loss a lower bound.
 ///
-/// Lifecycle captures always ship one: conditional fail-path
-/// synths escape exact counting. One const feeds the labeler,
+/// A recording of mappings has it when something was lost, or when a mapping
+/// failed and its release may be missing. One const feeds the labeler,
 /// the record verdict, and replay, so the three can never drift.
 pub const LIFECYCLE_LOWER_BOUND_LABEL: &str = "lifecycle loss counts are a lower bound";
 

@@ -191,7 +191,16 @@ The names of metrics, such as `bounce_attempts`, did not change.
   recordings of a busy machine.
 - The hooks are removed when the recording is complete. A kernel that is slow to do it
   delays only the exit, and `record` says so.
-- A recording of mappings, copies or `object-lifetimes` can be `complete` at its end.
+- A recording of mappings and copies can be `complete`, so `--strict` works with them.
+  Before, it was always `partial`: nothing showed that every probe had finished, and a
+  loss of 0 was only a lower bound.
+- A recording that is killed keeps the sharing calls of `object-lifetimes` up to its last
+  checkpoint. What is written only at the end (`dma-paths`, `mapping-inventory`,
+  `exposure-context`) is named in the recovered report. Before, a killed recording read as
+  if nothing had been shared.
+- `record` reads the session back before it says `finalized`. Before, a guest that shared
+  and returned the same page more than 4,096 times could give a recording that ended with
+  exit 0 and that `report` refused for ever.
 - A recording whose directory was moved, replaced or deleted ends after the second failed
   checkpoint and says why. Before, it went on to its end and was lost. One whose
   `events.ndjson` was changed by another program is no longer called finalized.

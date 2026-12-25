@@ -94,6 +94,10 @@ pub struct EvidenceItem {
 pub const LEFT_OUT: &str = "capabilities.left_out";
 pub const NOT_COUNTED: &str = "hooks.not_counted";
 pub const SECOND_COPY: &str = "hooks.second_copy";
+/// Sources of the items that say what is not in the files: a capability of a
+/// recording that was cut off, and the list of shared objects.
+pub const SAVED_AT_END: &str = "sources.saved_at_end";
+pub const OBJECTS_LEFT_OUT: &str = "exposure.objects_left_out";
 
 /// The words for a part of a source that is not recorded.
 pub fn not_counted(capability: &str, part: &str, reason: &str) -> String {
@@ -111,6 +115,13 @@ pub fn gap_lines(evidence: &[EvidenceItem]) -> Vec<String> {
     let line = |item: &EvidenceItem| match item.source.as_str() {
         LEFT_OUT => Some(format!("not recorded: {}", item.interpretation)),
         NOT_COUNTED | SECOND_COPY => Some(item.interpretation.clone()),
+        SAVED_AT_END => Some(format!(
+            "{}: saved only when a recording ends, and this one was cut off",
+            item.interpretation
+        )),
+        OBJECTS_LEFT_OUT => Some(
+            "the list of shared objects is not in this recording; each of their calls is".into(),
+        ),
         _ => None,
     };
     evidence.iter().filter_map(line).collect()
