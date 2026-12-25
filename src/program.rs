@@ -57,7 +57,7 @@ fn top_usage() -> String {
         ),
         ("version", "the version; also -V and --version"),
     ]);
-    out += "Every command has -h and --help.\n\nExit codes of all commands:\n";
+    out += "memveil COMMAND --help, or -h, says more about one.\n\nExit codes of all commands:\n";
     out += &exits(EXITS);
     out + &ending(true, "support.md")
 }

@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! What a limit can rely on: how much is shared for certain and at most, for
 //! everybody or for one driver. Each doubt widens the range between the two.
-use super::sharing::{
-    Driver, FAILED_CALL, Readings, failed_returns, kept_pages, proven, settled, tested,
+use super::sharing::{Driver, Readings, failed_returns, kept_pages, proven, settled, tested};
+use crate::model::sharing::{
+    AFTER_THE_LAST_SWEEP, COMPARED, SHARE_FAILED, SharedRange, Sharer, Sharing,
 };
-use crate::model::sharing::{SHARE_FAILED, SharedRange, Sharer, Sharing};
 use std::collections::BTreeMap;
 
 /// The name of all code that is built into the kernel.
@@ -94,9 +94,10 @@ pub(crate) fn whole(
             .returned_pages
             .saturating_sub(sum(|range| range.returned_pages));
         more += if start { cut } else { cut.saturating_sub(back) };
-        // Nobody counted the failed returns among them.
-        let failed = s.crosscheck_reason == FAILED_CALL;
-        less += if failed { cut } else { back };
+        // Nobody counted the failed returns among them. For these two reasons
+        // all of them ran in between.
+        let known = [COMPARED, AFTER_THE_LAST_SWEEP].contains(&s.crosscheck_reason.as_str());
+        less += if known { back } else { cut };
     }
     for group in &s.returned_before {
         if group.first.is_some_and(early) || group.last.is_some_and(late) {

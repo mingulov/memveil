@@ -73,6 +73,7 @@ including zero-event and signal stops; inspect the recorded verdict. With
 `--strict`, the exit is 4 when a source that you asked for is not complete, and stderr
 says which and why. Exit 3 names the refusal reason
 (a hook that this kernel lacks, privilege); exit 2 is a usage error; exit 1 is an error.
+[One table](support.md#exit-codes) has the codes of all commands.
 
 The running kernel is checked at every start. A source whose hooks do not fit it
 refuses the recording with exit 3. See

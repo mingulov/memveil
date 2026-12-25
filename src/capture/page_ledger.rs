@@ -8,7 +8,8 @@ use super::direct_map::{DirectMapStored, TraversalOutcome};
 use super::lifetime_resolver::{LT_DIR_SHARE, LifetimeObservation};
 use super::sharer::Sharers;
 use crate::model::sharing::{
-    COMPARED, COMPLETE, MAX_SHARED_RANGES, ReturnedBefore, SHARE_FAILED, SharedRange, Sharing,
+    AFTER_THE_LAST_SWEEP, COMPARED, COMPLETE, MAX_SHARED_RANGES, ReturnedBefore, SHARE_FAILED,
+    SharedRange, Sharing,
 };
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
@@ -601,7 +602,7 @@ impl Comparison {
             return Err("failed-call");
         }
         if beyond == 0 && self.after != 0 {
-            return Err("changed-after-the-last-sweep");
+            return Err(AFTER_THE_LAST_SWEEP);
         }
         i64::try_from(beyond).map_err(|_| "sweep-incomplete")
     }

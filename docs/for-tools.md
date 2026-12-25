@@ -18,7 +18,8 @@ their fields.
 - Every document begins with `format`, `format_version` and `program_version`. The
   first three also have `recorded_at` (UTC), `session_id` and `duration_ns`.
 - `format_version` is `0.7` in every 0.7.x. **Ignore fields, facts and reasons that you
-  do not know**: a release can add some. It does not remove or rename any.
+  do not know**: a release can add some. It does not remove or rename any, except in the
+  JSON of `activity`, which is experimental.
 - Keys are written with `_`. Codes, such as a `reason`, are written with `-`.
 - Numbers of bytes, pages and nanoseconds are strings with decimal digits: they can be
   larger than what a JSON reader keeps exactly. The name says the unit, `bytes`, `pages`
