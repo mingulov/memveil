@@ -933,6 +933,16 @@ LARGE = 512
 SHARERS = {True: "witness_decrypt_large", False: "witness_decrypt"}
 
 
+def fact_value(facts, fact, key):
+    """One value of a fact, or in words why there is none."""
+    found = facts.get(fact)
+    if found is None:
+        return "no line"
+    if found["status"] != "known":
+        return "%s: %s" % (found["status"], found["reason"])
+    return found["values"].get(key, "no value")
+
+
 def shared_facts(out):
     """The facts of the screen by id, and those that repeat."""
     for name in ("before.txt", "witnessed.json"):
@@ -1009,12 +1019,7 @@ def sharing(out):
                                  + name, every, walked))
 
     def value(fact, key):
-        found = facts.get(fact)
-        if found is None:
-            return "no line"
-        if found["status"] != "known":
-            return "%s: %s" % (found["status"], found["reason"])
-        return found["values"].get(key, "no value")
+        return fact_value(facts, fact, key)
 
     returned = sum(back[ident] for ident in ranges)
     other = shared - pool - DMA_POOL_PAGES
@@ -1097,10 +1102,7 @@ def kinds(out):
         raise Missing("sharing module, kinds", "every page shared, and a walk",
                       "not all")
     other = int(walks[-1][1]) - int(pool[1]) - DMA_POOL_PAGES
-    facts = read_json(out, "kinds.json")["facts"]
-    got = {fact["values"].get("kind", fact["reason"]):
-           int(fact["values"].get("pages", 0))
-           for fact in facts["other_kind"]}
+    got = kind_pages(out)
     fails = []
     for kind, want in OWNED.items():
         if got.get(kind) != want:
@@ -1114,6 +1116,222 @@ def kinds(out):
     if "read through /proc/kcore" in read(out, "kinds-session.json"):
         fails.append(Failure("shared, page tables read by", "the probe",
                              "/proc/kcore"))
+    # The first of each pair allows one byte less than there is.
+    found = [(int(allowed) + (at % 2 == 0)) // PAGE
+             for at, (_, allowed) in enumerate(kinds_limits(out))]
+    return fails + judged(out, "kinds", list(zip(kinds_limits(out), found)))
+
+
+def kind_pages(out):
+    """Pages of `other` by kind, as `memveil shared` says."""
+    return {fact["values"].get("kind", fact["reason"]):
+            int(fact["values"].get("pages", 0))
+            for fact in read_json(out, "kinds.json")["facts"]["other_kind"]}
+
+
+def kinds_limits(out):
+    """Limits one byte below and at what is shared by mistake, and in all.
+
+    kinds() compares the pages of each kind with the module, so their sum is
+    right too. The total is that of the module.
+    """
+    kinds = kind_pages(out)
+    stray = sum(kinds.get(kind, 0) for kind in (*OWNED, "free")) * PAGE
+    ledger = read(out, "kinds-ledger.txt")
+    total = module_total(ledger, WALK.findall(ledger)[-1][1]) * PAGE
+    return [(option, str(size - less))
+            for option, size in (("--fail-if-stray", stray),
+                                 ("--fail-if-over", total))
+            for less in (1, 0)]
+
+
+def module_total(ledger, walked):
+    """Pages that a walk found, with those of the kernel image."""
+    image = IMAGE.search(ledger)
+    return int(walked) + (int(image[1]) if image else 0)
+
+
+def judged(out, name, wants):
+    """Failures of the limits that were asked about one recording.
+
+    For each limit the pages that it must find, or None when it cannot be
+    judged. They decide the exit code: 5 is over, 4 is not judged.
+    """
+    fails = []
+    for number, ((option, value), pages) in enumerate(wants):
+        file = "%s-limit-%d.json" % (name, number)
+        size, _, driver = value.partition(":")
+        allowed = int(size[:-1]) * 1024 if size.endswith("K") else int(size)
+        found = None if pages is None else str(pages * PAGE)
+        code, verdict = (
+            ("4", "not-judged") if pages is None else
+            ("5", "over") if pages * PAGE > allowed else ("0", "ok"))
+        want = (code, [(option, driver or None, str(allowed), found, found,
+                        verdict, pages is None)])
+        try:
+            checks = read_json(out, file)["checks"]
+            got = (read(out, file + ".exit").strip(), [(
+                check["option"], check["name"], check["allowed_bytes"],
+                check["found_bytes"], check["possible_bytes"],
+                check["verdict"], check["why"] is not None)
+                for check in checks])
+        except Missing as exc:
+            # The other failures of this recording say more.
+            fails.append(exc.failure)
+            continue
+        if got != want:
+            fails.append(Failure("shared, %s, %s %s" % (name, option, value),
+                                 want, got))
+    return fails
+
+
+# The two drivers, and what each shares before the cases.
+DRIVERS = DRIVER_A, DRIVER_B = "memveil_driver_a", "memveil_driver_b"
+DRIVER_START = "share 0 8"
+GROWN, KEPT = "--fail-if-grown", "--fail-if-kept"
+# The steps of the command, those after it, the change of the total, and for
+# each driver that did something the pages that it shared, gave back, gave back
+# of those from before, and has more. Then the limits, with the pages that each
+# must find: None is not judged.
+DriverCase = namedtuple("DriverCase", "steps late total drivers limits")
+
+
+def driver_case(steps, total, drivers, limits, late=()):
+    names = {"": "", "a": ":" + DRIVER_A, "b": ":" + DRIVER_B,
+             "none": ":no_such_module"}
+    return DriverCase(steps, late, total, drivers, {
+        (option, size + names[name]): pages
+        for (option, size, name), pages in limits.items()})
+
+
+DRIVER_CASES = {
+    # Eight pages, a smaller size, and eight pages again.
+    "healthy": driver_case(
+        [(DRIVER_A, "share 1 4"), (DRIVER_A, "return 0 0 8"),
+         (DRIVER_A, "share 2 8"), (DRIVER_A, "return 1 0 4")],
+        0, {DRIVER_A: (12, 12, 8, 0)},
+        {(GROWN, "0", ""): 0, (GROWN, "0", "a"): 0, (GROWN, "0", "b"): None,
+         (KEPT, "0", "a"): 8, (KEPT, "0", ""): 8}),
+    # The same, but the first eight pages are forgotten.
+    "leak": driver_case(
+        [(DRIVER_A, "share 1 4"), (DRIVER_A, "share 3 8"),
+         (DRIVER_A, "return 1 0 4")],
+        8, {DRIVER_A: (12, 4, 0, 8)},
+        {(GROWN, "0", ""): 8, (GROWN, "0", "a"): 8, (GROWN, "0", "b"): None,
+         (KEPT, "0", "a"): 8, (GROWN, "32K", "a"): 8}),
+    # The other driver gives back as much meanwhile: the total hides it.
+    "masked": driver_case(
+        [(DRIVER_A, "share 1 4"), (DRIVER_A, "share 4 8"),
+         (DRIVER_A, "return 1 0 4"), (DRIVER_B, "return 0 0 8")],
+        0, {DRIVER_A: (12, 4, 0, 8), DRIVER_B: (0, 8, 8, -8)},
+        {(GROWN, "0", ""): 0, (GROWN, "0", "a"): 8, (GROWN, "0", "b"): -8,
+         (KEPT, "0", "a"): 8}),
+    "nothing": driver_case(
+        [], 0, {},
+        {(GROWN, "0", ""): 0, (GROWN, "0", "a"): None,
+         (GROWN, "0", "b"): None, (KEPT, "0", "a"): None,
+         (KEPT, "0", "none"): None, (KEPT, "0", ""): 0}),
+    # Memory from before comes back half a second after the command.
+    "late": driver_case(
+        [], -8, {DRIVER_A: (0, 8, 8, -8)},
+        {(GROWN, "0", ""): -8, (GROWN, "0", "a"): -8, (GROWN, "0", "b"): None,
+         (KEPT, "0", "a"): 0},
+        late=[(DRIVER_A, "return 2 0 8")]),
+}
+# Nanoseconds after the end of the command.
+LATE_BETWEEN = 400_000_000, 900_000_000
+WALK_AT = re.compile(r"^walk start_ns=(\d+) .* shared=(\d+) ram_", re.M)
+
+
+def driver_change(calls, start, end):
+    """What a driver did between two times, as in DriverCase.drivers."""
+    shared = back = old = 0
+    opened = {}
+    for kind, ident, pages, _, at, _ in calls:
+        if kind == "share":
+            opened[ident] = at
+        if not start < at < end:
+            continue
+        if kind == "share":
+            shared += pages
+        else:
+            back += pages
+            old += pages if opened[ident] < start else 0
+    return shared, back, old, shared - back
+
+
+def drivers(out):
+    """Failures of `memveil shared` while two drivers change what they share.
+
+    Their ledgers and the walks of a third module must show the cases above;
+    then the recordings and their limits must.
+    """
+    ledger = read(out, "drivers-%s.txt" % WITNESS)
+    walks = [tuple(map(int, walk)) for walk in WALK_AT.findall(ledger)]
+    calls = {name: calls_of(read(out, "drivers-%s.txt" % name))
+             for name in DRIVERS}
+    # Three walks belong to sharing(), and one to the state before the cases.
+    if (len(walks) != 3 + 1 + len(DRIVER_CASES)
+            or any(rc for done in calls.values() for _, _, _, rc, _, _ in done)):
+        raise Missing("test drivers", "every call done, and a walk after each "
+                      "case", "not all")
+    fails = []
+    for (name, case), before, after in zip(DRIVER_CASES.items(), walks[3:],
+                                           walks[4:]):
+        label = "drivers-" + name
+        did = {driver: driver_change(done, before[0], after[0])
+               for driver, done in calls.items()}
+        did = {driver: change for driver, change in did.items()
+               if any(change)}
+        if (did, after[1] - before[1]) != (case.drivers, case.total):
+            fails.append(Failure("test drivers, " + name,
+                                 (case.drivers, case.total),
+                                 (did, after[1] - before[1])))
+        code = read(out, label + ".json.exit").strip()
+        if code != "0":
+            fails.append(Failure("shared", "exit 0 of %s.json" % label, code))
+            continue
+        fails += driver_facts(read_json(out, label + ".json")["facts"], label,
+                              case, module_total(ledger, after[1]))
+        fails += judged(out, label, list(case.limits.items()))
+    return fails
+
+
+def driver_facts(facts, label, case, total):
+    """Failures of one screen: the total, each driver, what came late."""
+    fails = []
+    for fact, key, want in (
+            ("shared_at_end", "shared_pages", total),
+            ("shared_at_start", "shared_pages", total - case.total),
+            ("shared_at_start", "change_pages", case.total),
+            ("page_table_check", "pages_more_shared_than_the_calls_say", 0),
+            ("command", "exit_status", 0)):
+        got = fact_value(facts, fact, key)
+        if got != str(want):
+            fails.append(Failure("shared, %s, %s %s" % (label, fact, key),
+                                 want, got))
+    want = sorted((driver, *map(str, change), True)
+                  for driver, change in case.drivers.items())
+    got = sorted(tuple(fact["values"].get(key) for key in (
+        "module", "shared_pages", "given_back_pages", "given_back_old_pages",
+        "change_pages", "exact")) for fact in facts["by_driver"])
+    if got != want:
+        fails.append(Failure("shared, %s, by driver" % label, want, got))
+    if case.late:
+        want = str(-case.total)
+        least, most, low, high = (
+            fact_value(facts, "given_back_late", key) for key in (
+                "old_pages_at_least", "old_pages_at_most",
+                "old_longest_delay_at_least_ns",
+                "old_longest_delay_at_most_ns"))
+        if ((least, most) != (want, want)
+                or not low.isdigit() or not high.isdigit()
+                or not LATE_BETWEEN[0] <= int(low) <= int(high)
+                <= LATE_BETWEEN[1]):
+            fails.append(Failure(
+                "shared, %s, given back late" % label,
+                "%s pages, after %d to %d ns" % (want, *LATE_BETWEEN),
+                (least, most, low, high)))
     return fails
 
 
@@ -1220,7 +1438,7 @@ def held(calls, ranges, value):
 
 # All but the first recording, which alone may be worth another run.
 PARTS = (overload, edges, kept, pool, queues, busy, ends, cycles, sharing,
-         kinds, as_tdx, refused)
+         kinds, drivers, as_tdx, refused)
 
 
 def kernel_skips(out):

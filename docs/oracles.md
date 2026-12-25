@@ -14,6 +14,7 @@ A passing check proves only what its row says. All of them run in CI, except
 | Records that could not be stored are declared as lost | the kernel's count of all of them | `tools/vm-numbers` |
 | A recording stopped in the middle of traffic is whole; a killed one gives only what was saved | the same | `tools/vm-numbers` |
 | Memory shared with the host, who shared it and what was given back | the ledger of a module that shares its own pages | `tools/vm-numbers`, `tools/vm-sweep --witness` |
+| What each driver shared and gave back, and the exit codes of the limits (`--fail-if-grown` and the others) | two test drivers that share a known number of pages, and their ledgers | `tools/vm-numbers` |
 | What the other shared pages are | pages of a process, of a file, of a slab, a page table and a free block that the test shares itself | `tools/vm-numbers` |
 | The same total by the rule of Intel TDX, and no total when the kernel counts another number | the same module and its count | `tools/vm-numbers` |
 | The page tables are read right | a [Python script](shared.md#check-the-total-yourself) that reads them through `/proc/kcore` | `tools/vm-numbers` |

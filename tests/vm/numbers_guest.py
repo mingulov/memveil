@@ -15,8 +15,9 @@ and disk, one that is stopped and one that is killed in the middle
 of traffic, one that gets more traffic than it can store, eight that end in
 each way to see what stays in the kernel, and some in a guest that looks
 like one with memory encryption, first of AMD and then of Intel, while a
-module shares and returns pages: see pretend_encryption(). Last come the
-reasons to refuse.
+module shares and returns pages: see pretend_encryption(). In the first of
+them two drivers also change what they share, and the limits of `memveil
+shared` are asked about it. Last come the reasons to refuse.
 """
 
 import ctypes
@@ -224,6 +225,13 @@ def witness(command):
     (WITNESS_FILES / "command").write_text(command)
 
 
+def ask(program, capture, limits, log, end):
+    """Ask each limit about a finished recording."""
+    for number, (option, value) in enumerate(limits):
+        run([program, "shared", "--from", capture, "--format", "json", option,
+             value], "%s-limit-%d.json" % (log, number), end)
+
+
 def kcore_walk(log, *options):
     """Count the shared pages without memveil and without the module."""
     script = Path(__file__).with_name("kcore_walk.py")
@@ -245,7 +253,7 @@ def measure_kinds(program, out, end):
     """Record while pages are shared whose owner is known.
 
     Three pages of this process, two of a file, one of a slab, one page table,
-    and a block of 1024 pages that is free.
+    and a block of 1024 pages that is free. It is the last use of the module.
     """
     witness("kinds")
     process = mmap.mmap(-1, 3 * 4096, flags=mmap.MAP_PRIVATE)
@@ -266,10 +274,21 @@ def measure_kinds(program, out, end):
     if Path("/tmp/numbers/kinds/session.json").exists():
         shutil.copy("/tmp/numbers/kinds/session.json",
                     os.path.join(out, "kinds-session.json"))
+    try:
+        limits = numbers_check.kinds_limits(out)
+    except (numbers_check.Missing, KeyError, TypeError, ValueError):
+        # The host names what is wrong, and that these answers are missing.
+        limits = []
+    ask(program, "/tmp/numbers/kinds", limits, os.path.join(out, "kinds"), end)
+    show_files_again()
+    subprocess.run(["rmmod", WITNESS], stdin=subprocess.DEVNULL, check=True)
 
 
 def measure_shared(program, module, out, end):
-    """Record `memveil shared` while the module shares known pages."""
+    """Record `memveil shared` while the module shares known pages.
+
+    The module stays for measure_drivers() and measure_kinds().
+    """
     subprocess.run(["insmod", module, "arm=1", "pretend=1"],
                    stdin=subprocess.DEVNULL, check=True)
     section = image_section()
@@ -299,9 +318,48 @@ def measure_shared(program, module, out, end):
         witness("image %s %s" % section)
     shutil.copy(WITNESS_FILES / "ledger", os.path.join(out, "ledger.txt"))
     kcore_walk(os.path.join(out, "kcore.txt"), "--mark", "%x" % (1 << 63))
-    measure_kinds(program, out, end)
-    show_files_again()
-    subprocess.run(["rmmod", WITNESS], stdin=subprocess.DEVNULL, check=True)
+
+
+def driver_files(driver):
+    return Path("/sys/module", driver, "parameters")
+
+
+def measure_drivers(program, modules, out, end):
+    """Record while two drivers change what they share, then ask the limits.
+
+    The module of measure_shared() is still there: it gives the mark, and it
+    walks the page tables before the cases and after each. Two copies of it are
+    the drivers. This comes before measure_kinds(), which leaves pages with a
+    wrong mark that a driver could get.
+    """
+    for name in numbers_check.DRIVERS:
+        subprocess.run(["insmod", os.path.join(modules, name + ".ko"),
+                        "arm=1", "pretend=1"],
+                       stdin=subprocess.DEVNULL, check=True)
+    for driver in numbers_check.DRIVERS:
+        (driver_files(driver) / "command").write_text(
+            numbers_check.DRIVER_START)
+    witness("walk")
+    for name, case in numbers_check.DRIVER_CASES.items():
+        steps, late = ([
+            "echo '%s' > %s/command" % (command, driver_files(driver))
+            for driver, command in part] for part in (case.steps, case.late))
+        script = " && sleep 0.2 && ".join(["true", *steps])
+        if late:
+            script += " && { (sleep 0.5; %s) > /dev/null 2>&1 & }" % (
+                " && ".join(late))
+        capture = "/tmp/numbers/drivers-" + name
+        log = os.path.join(out, "drivers-" + name)
+        run([program, "shared", "--format", "json", "--after",
+             "2" if late else "1", "--output", capture, "--", "sh", "-c",
+             script], log + ".json", end)
+        witness("walk")
+        ask(program, capture, case.limits, log, end)
+    for name in (WITNESS, *numbers_check.DRIVERS):
+        shutil.copy(driver_files(name) / "ledger",
+                    os.path.join(out, "drivers-%s.txt" % name))
+    for name in numbers_check.DRIVERS:
+        subprocess.run(["rmmod", name], stdin=subprocess.DEVNULL, check=True)
 
 
 def measure_tdx(program, module, mapper, out, end):
@@ -969,6 +1027,10 @@ def measure(argv):
     step("cycles done")
     measure_shared(program, os.path.join(modules, WITNESS + ".ko"), out, end)
     step("sharing done")
+    measure_drivers(program, modules, out, end)
+    step("drivers done")
+    measure_kinds(program, out, end)
+    step("kinds done")
     measure_tdx(program, os.path.join(modules, WITNESS + ".ko"),
                 os.path.join(modules, "memveil_dma_oracle.ko"), out, end)
     step("tdx done")

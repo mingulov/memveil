@@ -2,28 +2,31 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Record known traffic with the finished program and check its numbers.
 
-Boots pinned kernels with virtme-ng and swiotlb=force. In each guest the
-two DMA test modules make mappings of known size while the program
-records; the module logs and the kernel's own trace histograms say what
-is right (tests/vm/numbers_check.py). More recordings follow: one that
-gets more traffic than it can store, where the loss it names must be
-exact; one with a mapping older than itself and a mapping that fails; one
-with copies that the kernel cuts short and a mapping that is open at its
-end; one with a bounce buffer in use, which must give the kernel's numbers of
-it; one of a real virtio network card and disk, where each use of
-a queue counts once; one while six programs read an NVMe disk, where the
-kernel skips probes and what is missing must be known; one that is stopped while its reader does not read, and
-one that is killed, both in the middle of traffic. Eight more end by a
-stop, a kill or a full disk and must leave no BPF program or map. Then the
-guest looks like an SEV-SNP guest, a module shares pages, and `memveil
+Boots pinned kernels with virtme-ng and swiotlb=force. In each guest the two
+DMA test modules make mappings of known size while the program records; the
+module logs and the kernel's own trace histograms say what is right
+(tests/vm/numbers_check.py). More recordings follow: one that gets more
+traffic than it can store, where the loss it names must be exact; one with a
+mapping older than itself and a mapping that fails; one with copies that the
+kernel cuts short and a mapping that is open at its end; one with a bounce
+buffer in use, which must give the kernel's numbers of it; one of a real
+virtio network card and disk, where each use of a queue counts once; one
+while six programs read an NVMe disk, where the kernel skips probes and what
+is missing must be known; one that is stopped while its reader does not
+read, and one that is killed, both in the middle of traffic. Eight more end
+by a stop, a kill or a full disk and must leave no BPF program or map. Then
+the guest looks like an SEV-SNP guest, a module shares pages, and `memveil
 shared` must give the module's numbers, as must a script that reads the page
-tables through /proc/kcore. The same follows as an Intel TDX guest, where a
-count of the kernel that is wrong by one page must take the total away. At the end the guest takes away
-what a recording needs: `record` must refuse, and `doctor` must name the
-same reason, with --load-check and mostly also without. Rows come from
-tests/vm/kernels.lock.json and need pinned header packages there. Needs
-vng, qemu, make, dpkg-deb and gcc of the kernel's major version, or a
-gcc that knows its options.
+tables through /proc/kcore. Two copies of that module are two drivers that
+share more or less while `memveil shared` records: what it says of each
+driver, and the exit codes of its limits, must be right. The same guest
+follows as one of Intel TDX, where a count of the kernel that is wrong by
+one page must take the total away. At the end the guest takes away what a
+recording needs: `record` must refuse, and `doctor` must name the same
+reason, with --load-check and mostly also without. Rows come from
+tests/vm/kernels.lock.json and need pinned header packages there. Needs vng,
+qemu, make, dpkg-deb and gcc of the kernel's major version, or a gcc that
+knows its options.
 
 On a busy machine the kernel can skip a probe. When that explains every
 missing record, the kernel runs once more in a new guest.
@@ -63,14 +66,16 @@ DEVICES = ("-netdev user,id=n0 -device virtio-net-pci,netdev=n0" + VIRTIO
            " -device nvme,serial=busy,drive=b1")
 MODULES = ("memveil_dma_oracle", "memveil_sg_oracle",
            "memveil_shared_witness")
+# Copies of that module: two drivers with names of their own.
+DRIVERS = numbers_check.DRIVERS
 # Seconds of the recording, of all that the guest half does, and of the
 # whole guest. The program needs part of the window to write what it has
 # counted; a busy machine is slow. A program that hangs is ended at the
 # second limit, so that it fails; at the third nobody could judge it.
 WINDOW = {True: 15, False: 60}
-# The guest half takes 2 minutes with KVM and about 17 without.
-PROGRAM_LIMIT = {True: 300, False: 1200}
-BOOT_TIMEOUT = {True: 360, False: 1300}
+# The guest half takes 3 minutes with KVM and about 21 without.
+PROGRAM_LIMIT = {True: 300, False: 1500}
+BOOT_TIMEOUT = {True: 360, False: 1600}
 VERSION_TEXT = re.compile(r'^CONFIG_CC_VERSION_TEXT="\S*?(gcc-\d+) ', re.M)
 
 
@@ -80,8 +85,28 @@ def kernel_compiler(tree):
     return found[1] if found and shutil.which(found[1]) else "gcc"
 
 
+def copy_modules(out):
+    """Write the sources of the test modules and their makefile."""
+    sources = {**{name: name for name in MODULES},
+               **{name: numbers_check.WITNESS for name in DRIVERS}}
+    for name, source in sources.items():
+        shutil.copy(ROOT / "tests/kernel" / (source + ".c"),
+                    Path(out, name + ".c"))
+    # Its flags count; the other modules it lists are not needed.
+    rules = (ROOT / "tests/kernel/Makefile").read_text().splitlines(True)
+    text = "obj-m := %s\n" % " ".join(name + ".o" for name in sources)
+    for line in rules:
+        if line.startswith("obj-m"):
+            continue
+        text += line
+        if numbers_check.WITNESS in line:
+            text += "".join(line.replace(numbers_check.WITNESS, name)
+                            for name in DRIVERS)
+    Path(out, "Makefile").write_text(text)
+
+
 def build_modules(row, work, log):
-    """Build both test modules for one row; return their directory."""
+    """Build the test modules for one row; return their directory."""
     packages = row["source"].get("headers")
     if not packages:
         raise RuntimeError("row %s has no pinned header packages" % row["id"])
@@ -92,13 +117,7 @@ def build_modules(row, work, log):
     tree = Path(work, "usr/src", "linux-headers-" + row["release"])
     out = Path(work, "modules")
     out.mkdir()
-    for name in MODULES:
-        shutil.copy(ROOT / "tests/kernel" / (name + ".c"), out)
-    # Its flags count; the other modules it lists are not needed.
-    rules = (ROOT / "tests/kernel/Makefile").read_text().splitlines(True)
-    Path(out, "Makefile").write_text(
-        "obj-m := %s\n" % " ".join(m + ".o" for m in MODULES)
-        + "".join(line for line in rules if not line.startswith("obj-m")))
+    copy_modules(out)
     compiler = kernel_compiler(tree)
     proc = subprocess.run(
         ["make", "-C", str(tree), "M=" + str(out), "CC=" + compiler,
