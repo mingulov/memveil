@@ -157,7 +157,6 @@ fn sample<'a>(
         || source.address_namespace != namespace
         || sample.units != "count"
         || sample.scope != "guest-view"
-        || sample.atomicity != "interval"
         || sample.start_time < source.window_start_ns.max(rep.window_start_ns)
         || sample.end_time >= source.window_end_ns.min(rep.window_end_ns)
         || sample.start_time > sample.end_time
@@ -520,6 +519,11 @@ fn pool(rep: &Report, session: &Session) -> AssessmentRow {
                 && m.aggregation == "gauge"
         })
     };
+    let mut rows = rep.metrics.iter();
+    // Counted by a probe: it stands without the gauges too.
+    if let Some(refused) = rows.find(|m| m.name == "pool_refused_requests" && m.has_value) {
+        r.add("refused-requests", refused.value);
+    }
     if let Some(used) = gauge("pool_used_bytes") {
         r.add("in-use-bytes", used.value);
         for (key, name) in [
@@ -531,10 +535,6 @@ fn pool(rep: &Report, session: &Session) -> AssessmentRow {
             if let Some(found) = gauge(name) {
                 r.add(key, found.value);
             }
-        }
-        let mut rows = rep.metrics.iter();
-        if let Some(failed) = rows.find(|m| m.name == "pool_failed_requests" && m.has_value) {
-            r.add("failed-requests", failed.value);
         }
         r.observed("gauge-not-continuous-state-or-copy-activity");
         // The native metric has no exact timestamp. Never substitute

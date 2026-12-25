@@ -385,7 +385,7 @@ enum DmaLink {
 }
 
 /// The kernel's own error in a few words, never a verifier log.
-fn short_error(error: &(dyn std::error::Error + 'static)) -> String {
+pub(crate) fn short_error(error: &(dyn std::error::Error + 'static)) -> String {
     let mut at = Some(error);
     while let Some(here) = at {
         if let Some(io) = here.downcast_ref::<std::io::Error>() {
@@ -427,6 +427,11 @@ fn attach_spec(bpf: &mut Ebpf, spec: &AttachSpec, live_btf: &Btf) -> Result<DmaL
         }
         AttachKind::Tracepoint => Err(absent()),
     }
+}
+
+/// Why a part is off that only the attach could try.
+pub(crate) fn refused_by_kernel(why: &str) -> String {
+    format!("this kernel refused to load or attach a probe of it: {why}")
 }
 
 /// The same for a function of a loaded module.
@@ -781,8 +786,7 @@ impl DmaKernel for NativeDma {
                 Self::detach_links(session);
                 return refused("dma attach failed");
             }
-            let why = format!("this kernel refused to load or attach a probe of it: {why}");
-            self.missing.push((*part, why));
+            self.missing.push((*part, refused_by_kernel(&why)));
         }
         let btf = read_host_file(VMLINUX_BTF, "btf", MAX_KERNEL_BTF_BYTES).unwrap_or_default();
         self.unrecorded = unrecorded_paths(&btf, direct);

@@ -149,8 +149,8 @@ pub struct PoolSample {
     pub has_hiwater: bool,
     /// High-water bytes; zero unless `has_hiwater`.
     pub hiwater_bytes: u64,
-    /// Requests that found no room in the pool while recording, when counted.
-    pub failed_requests: Option<u64>,
+    /// Requests for a buffer that the kernel refused while recording, when counted.
+    pub refused_requests: Option<u64>,
     /// Absence reason enum; empty unless reported.
     pub reason: String,
 }
@@ -794,11 +794,11 @@ fn parse_pool(scan: &mut Scanner, out: &mut Event) -> Result<(), ValidationError
                     out.pool.has_hiwater = true;
                 }
                 has_hiwater = true;
-            } else if key == "failed_requests" {
-                if out.pool.failed_requests.is_some() {
-                    return Err(ValidationError::new("failed_requests", "duplicate"));
+            } else if key == "refused_requests" {
+                if out.pool.refused_requests.is_some() {
+                    return Err(ValidationError::new("refused_requests", "duplicate"));
                 }
-                out.pool.failed_requests = Some(parse_u64_field(scan, "pool.failed_requests")?);
+                out.pool.refused_requests = Some(parse_u64_field(scan, "pool.refused_requests")?);
             } else if key == "reason" {
                 if has_reason {
                     return Err(ValidationError::new("reason", "duplicate"));
@@ -1193,15 +1193,8 @@ pub(crate) fn parse_fact_quality(
 fn parse_exposure_fact(scan: &mut Scanner, out: &mut Event) -> Result<(), ValidationError> {
     scan.begin_object("exposure_fact")?;
     let mut fact = ExposureFact::default();
-    // evidence_id 0, source_id 1, epoch 2, operation_id 3,
-    // kind 4, direction 5, generation 6, offset 7,
-    // length_bytes 8, native_result 9, caller_class 10,
-    // peer_class 11, clock_domain 12, observed_interval 13,
-    // semantics 14, quality 15, object_token 16,
-    // object_token_reason 17, parent_operation_id 18,
-    // parent_operation_id_reason 19, native_result_reason 20,
-    // length_bytes_reason 21.
-    let mut has = [false; 22];
+    // The first 15 are required.
+    let mut has = [false; 18];
     if !object_is_empty(scan, "exposure_fact")? {
         loop {
             scan.skip_ws();
@@ -1220,16 +1213,12 @@ fn parse_exposure_fact(scan: &mut Scanner, out: &mut Event) -> Result<(), Valida
                 "native_result" => 9,
                 "caller_class" => 10,
                 "peer_class" => 11,
-                "clock_domain" => 12,
-                "observed_interval" => 13,
-                "semantics" => 14,
-                "quality" => 15,
-                "object_token" => 16,
-                "object_token_reason" => 17,
-                "parent_operation_id" => 18,
-                "parent_operation_id_reason" => 19,
-                "native_result_reason" => 20,
-                "length_bytes_reason" => 21,
+                "observed_interval" => 12,
+                "semantics" => 13,
+                "quality" => 14,
+                "object_token" => 15,
+                "native_result_reason" => 16,
+                "length_bytes_reason" => 17,
                 _ => return Err(scan.unknown_field("exposure_fact")),
             };
             if has[slot] {
@@ -1257,52 +1246,16 @@ fn parse_exposure_fact(scan: &mut Scanner, out: &mut Event) -> Result<(), Valida
                 }
                 10 => fact.caller_class = parse_id_field(scan, "fact.caller_class")?,
                 11 => fact.peer_class = scan.parse_string("fact.peer_class")?,
-                12 => fact.clock_domain = scan.parse_string("fact.clock_domain")?,
-                13 => {
+                12 => {
                     let (from, to, spread) = parse_fact_interval(scan)?;
                     fact.observed_start = from;
                     fact.observed_end = to;
                     fact.observed_uncertainty = spread;
                 }
-                14 => fact.semantics = scan.parse_string("fact.semantics")?,
-                15 => {
-                    fact.quality = parse_fact_quality(scan)?;
-                }
-                16 => {
-                    let m = parse_nullable_id(scan, "fact.object_token")?;
-                    fact.object_token.present = true;
-                    if m.has {
-                        fact.object_token.value = Some(m.value);
-                    }
-                }
+                13 => fact.semantics = scan.parse_string("fact.semantics")?,
+                14 => fact.quality = parse_fact_quality(scan)?,
+                15 => fact.object_token = Some(parse_id_field(scan, "fact.object_token")?),
                 17 => {
-                    let reason = scan.parse_string("fact.object_token_reason")?;
-                    if reason.is_empty() {
-                        return Err(ValidationError::new(
-                            "fact.object_token_reason",
-                            "empty reason",
-                        ));
-                    }
-                    fact.object_token.reason = reason;
-                }
-                18 => {
-                    let m = parse_nullable_id(scan, "fact.parent_operation_id")?;
-                    fact.parent_operation_id.present = true;
-                    if m.has {
-                        fact.parent_operation_id.value = Some(m.value);
-                    }
-                }
-                19 => {
-                    let reason = scan.parse_string("fact.parent_operation_id_reason")?;
-                    if reason.is_empty() {
-                        return Err(ValidationError::new(
-                            "fact.parent_operation_id_reason",
-                            "empty reason",
-                        ));
-                    }
-                    fact.parent_operation_id.reason = reason;
-                }
-                21 => {
                     fact.length_bytes_reason = parse_id_field(scan, "fact.length_bytes_reason")?;
                 }
                 _ => {
@@ -1322,7 +1275,7 @@ fn parse_exposure_fact(scan: &mut Scanner, out: &mut Event) -> Result<(), Valida
         }
     }
     scan.end_object("exposure_fact")?;
-    if has[..16].iter().any(|seen| !seen) {
+    if has[..15].iter().any(|seen| !seen) {
         return Err(ValidationError::new("exposure_fact", "missing field"));
     }
     fact.validate()
@@ -1629,7 +1582,6 @@ mod tests {
         assert_eq!(fact.native_result, Some(0));
         assert_eq!(fact.caller_class, "inventory-scanner");
         assert_eq!(fact.peer_class, "device");
-        assert_eq!(fact.clock_domain, "guest_monotonic_active");
         assert_eq!(fact.observed_start, 2000000000);
         assert_eq!(fact.observed_end, 2000000050);
         assert_eq!(fact.semantics, "inventory");
@@ -1638,7 +1590,7 @@ mod tests {
         let second = parse(lines[2]).expect("second fact parses");
         assert_eq!(second.fact.kind, "dax-entry");
         assert_eq!(second.fact.native_result, Some(-22));
-        assert!(!second.fact.object_token.present);
+        assert!(second.fact.object_token.is_none());
     }
 
     #[test]
@@ -1759,7 +1711,7 @@ mod tests {
     fn fact_reasons_reject_explicit_empty() {
         // Reason keys are optional, but present means
         // non-empty (opaque_id, minLength 1): an explicit
-        // "" refuses on all three reason arms.
+        // "" refuses.
         let line = lines_of(MAPPING_030)[1].to_string();
         let empty_native = line.replacen(
             "\"native_result\": 0",
@@ -1767,18 +1719,6 @@ mod tests {
             1,
         );
         assert_eq!(err_of(&empty_native).0, "fact.native_result_reason");
-        let empty_token = line.replacen(
-            "\"semantics\": \"inventory\"",
-            "\"semantics\": \"inventory\", \"object_token_reason\": \"\"",
-            1,
-        );
-        assert_eq!(err_of(&empty_token).0, "fact.object_token_reason");
-        let empty_parent = line.replacen(
-            "\"semantics\": \"inventory\"",
-            "\"semantics\": \"inventory\", \"parent_operation_id_reason\": \"\"",
-            1,
-        );
-        assert_eq!(err_of(&empty_parent).0, "fact.parent_operation_id_reason");
     }
 
     #[test]

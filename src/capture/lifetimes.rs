@@ -13,6 +13,7 @@
 //! coverage row. Identity resolution itself lives in
 //! [`lifetime_resolver`](super::lifetime_resolver).
 
+use super::dma::{MissingPart, refused_by_kernel, short_error};
 use super::lifetime_resolver::LifetimeObservation;
 use super::sharer::{MORE_FRAMES, from_caller};
 use crate::bpf::attach::{AttachKind, AttachSpec};
@@ -21,7 +22,7 @@ use crate::bpf::poll::open_consumer;
 use crate::model::exposure::{ChannelQuality, CoverageSource};
 use crate::platform::btf::MAX_KERNEL_BTF_BYTES;
 use crate::platform::btf::resolve_btf_member;
-use crate::platform::hooks;
+use crate::platform::hooks::{self, LIFETIMES_REFUSED};
 use crate::platform::live_types::{LiveVerdict, live_refuse, live_unknown};
 use crate::platform::outcome::OpOut;
 use crate::platform::reader::read_host_file;
@@ -120,7 +121,7 @@ pub fn lifetimes_attach_specs() -> Vec<AttachSpec> {
 }
 
 /// The optional programs: one names the caller of a share, one counts the
-/// requests that found no room in the bounce pool.
+/// requests for a buffer that the kernel refused.
 fn optional_specs() -> Vec<AttachSpec> {
     let parts = hooks::LIFETIMES.parts.iter();
     parts.flat_map(|part| hooks::specs(part.hooks)).collect()
@@ -257,10 +258,15 @@ pub trait LifetimesKernel {
     fn names_refused(&self) -> bool {
         false
     }
-    /// Requests that found no room in the I/O bounce pool since the attach;
-    /// `None` where this kernel does not let them be counted.
-    fn no_room(&self) -> Option<u64> {
+    /// Requests for a buffer in the I/O bounce pool that the kernel refused
+    /// since the attach; `None` where they are not counted.
+    fn refused_maps(&self) -> Option<u64> {
         None
+    }
+    /// Parts that do not record, and why: the attach adds what the kernel
+    /// refuses.
+    fn missing(&self) -> Vec<MissingPart> {
+        Vec::new()
     }
 }
 
@@ -406,9 +412,22 @@ struct NativeSession {
     /// True once the name program could not be loaded or attached.
     names_refused: bool,
     /// True once the program that counts refused requests is attached.
-    counts_no_room: bool,
+    counts_refused: bool,
     /// Read once, when the first stack is.
     stack_limit: StackLimit,
+}
+
+/// Load and attach one exit program.
+fn attach_exit(bpf: &mut Ebpf, spec: &AttachSpec, types: &Btf) -> Result<LifetimesLink, String> {
+    let program = spec.program.clone();
+    let raw = bpf.program_mut(&program);
+    let raw = raw.ok_or_else(|| format!("no program {program}"))?;
+    let typed: &mut FExit = raw.try_into().map_err(|e| short_error(&e))?;
+    typed
+        .load(&spec.target_a, types)
+        .map_err(|e| short_error(&e))?;
+    let id = typed.attach().map_err(|e| short_error(&e))?;
+    Ok(LifetimesLink::Exit { program, id })
 }
 
 /// Resolve the `task_struct.start_boottime` byte offset from
@@ -523,6 +542,8 @@ pub struct NativeLifetimes {
     pub(crate) sites: Vec<AttachSpec>,
     /// Where the programs attach that can be missing.
     pub(crate) optional: Vec<AttachSpec>,
+    /// Parts that do not record, and why.
+    missing: Vec<MissingPart>,
     /// Owned session while open.
     session: Option<NativeSession>,
 }
@@ -535,6 +556,7 @@ impl NativeLifetimes {
             preflighted_offset: None,
             sites: lifetimes_attach_specs(),
             optional: optional_specs(),
+            missing: Vec::new(),
             session: None,
         }
     }
@@ -546,8 +568,13 @@ impl NativeLifetimes {
 
     /// Attach where the check of the kernel found the hooks, and the programs
     /// that can be missing.
-    pub fn set_sites(&mut self, sites: Vec<AttachSpec>, optional: Vec<AttachSpec>) {
-        (self.sites, self.optional) = (sites, optional);
+    pub fn set_sites(
+        &mut self,
+        sites: Vec<AttachSpec>,
+        optional: Vec<AttachSpec>,
+        missing: Vec<MissingPart>,
+    ) {
+        (self.sites, self.optional, self.missing) = (sites, optional, missing);
     }
 
     /// Where an optional program attaches, if it does.
@@ -657,7 +684,7 @@ impl LifetimesKernel for NativeLifetimes {
             consumer,
             links: Vec::new(),
             names_refused: false,
-            counts_no_room: false,
+            counts_refused: false,
             stack_limit: StackLimit::default(),
         };
         for index in 0..LIFETIMES_NATIVE_COUNTERS {
@@ -671,9 +698,9 @@ impl LifetimesKernel for NativeLifetimes {
     }
 
     fn attach(&mut self) -> OpOut {
-        let (name, no_room) = (
+        let (name, refused_maps) = (
             self.optional("mv_lt_dec_name"),
-            self.optional("mv_lt_no_room"),
+            self.optional("mv_lt_map_refused"),
         );
         let Some(session) = self.session.as_mut() else {
             return refused("lifetimes not open");
@@ -759,16 +786,18 @@ impl LifetimesKernel for NativeLifetimes {
                 }
             }
         }
-        let link = no_room.and_then(|spec| {
-            let raw = session.bpf.program_mut(&spec.program)?;
-            let typed = <&mut FExit>::try_from(raw).ok()?;
-            typed.load(&spec.target_a, &live_btf).ok()?;
-            let id = typed.attach().ok()?;
-            let program = spec.program;
-            Some(LifetimesLink::Exit { program, id })
-        });
-        session.counts_no_room = link.is_some();
-        session.links.extend(link);
+        if let Some(spec) = refused_maps {
+            match attach_exit(&mut session.bpf, &spec, &live_btf) {
+                Ok(link) => {
+                    session.links.push(link);
+                    session.counts_refused = true;
+                }
+                Err(why) => {
+                    let part = &LIFETIMES_REFUSED;
+                    self.missing.push((part, refused_by_kernel(&why)));
+                }
+            }
+        }
         OpOut {
             ok: true,
             message: String::new(),
@@ -870,9 +899,13 @@ impl LifetimesKernel for NativeLifetimes {
         self.session.as_ref().is_some_and(|s| s.names_refused)
     }
 
-    fn no_room(&self) -> Option<u64> {
-        let session = self.session.as_ref().filter(|s| s.counts_no_room)?;
+    fn refused_maps(&self) -> Option<u64> {
+        let session = self.session.as_ref().filter(|s| s.counts_refused)?;
         read_array_u64(&session.bpf, "mv_lt_refused", 0)
+    }
+
+    fn missing(&self) -> Vec<MissingPart> {
+        self.missing.clone()
     }
 
     fn detach(&mut self) -> OpOut {
@@ -940,8 +973,11 @@ pub struct FixtureLifetimes {
     direct_map: Option<u64>,
     /// Scripted stacks by key; `None` for a kernel that refuses them.
     stacks: Option<Vec<(u64, Vec<String>)>>,
-    /// Scripted number of requests that found no room.
-    no_room: Option<u64>,
+    /// Scripted number of refused requests.
+    refused_maps: Option<u64>,
+    /// Scripted reason why the kernel refuses the counter at the attach.
+    refuses_counter: Option<String>,
+    missing: Vec<MissingPart>,
 }
 
 #[cfg(feature = "test-door")]
@@ -957,7 +993,9 @@ impl FixtureLifetimes {
             base_ns: 0,
             direct_map: None,
             stacks: Some(Vec::new()),
-            no_room: None,
+            refused_maps: None,
+            refuses_counter: None,
+            missing: Vec::new(),
         }
     }
 
@@ -974,7 +1012,9 @@ impl FixtureLifetimes {
             base_ns: 0,
             direct_map: None,
             stacks: Some(Vec::new()),
-            no_room: None,
+            refused_maps: None,
+            refuses_counter: None,
+            missing: Vec::new(),
         }
     }
 
@@ -990,9 +1030,15 @@ impl FixtureLifetimes {
         self
     }
 
-    /// Script the requests that found no room in the bounce pool.
-    pub fn with_no_room(mut self, requests: u64) -> Self {
-        self.no_room = Some(requests);
+    /// Script the requests for a buffer that the kernel refused.
+    pub fn with_refused(mut self, requests: u64) -> Self {
+        self.refused_maps = Some(requests);
+        self
+    }
+
+    /// Script a kernel that refuses the program that counts them.
+    pub fn without_refused(mut self, why: &str) -> Self {
+        self.refuses_counter = Some(why.to_string());
         self
     }
 
@@ -1024,6 +1070,10 @@ impl LifetimesKernel for FixtureLifetimes {
     }
 
     fn attach(&mut self) -> OpOut {
+        if let Some(why) = &self.refuses_counter {
+            self.missing
+                .push((&LIFETIMES_REFUSED, refused_by_kernel(why)));
+        }
         OpOut {
             ok: self.open,
             message: String::new(),
@@ -1092,8 +1142,12 @@ impl LifetimesKernel for FixtureLifetimes {
         stacks.find(|(k, _)| *k == key).map(|(_, f)| f.clone())
     }
 
-    fn no_room(&self) -> Option<u64> {
-        self.no_room
+    fn refused_maps(&self) -> Option<u64> {
+        self.refused_maps
+    }
+
+    fn missing(&self) -> Vec<MissingPart> {
+        self.missing.clone()
     }
 
     fn names_refused(&self) -> bool {
@@ -1837,7 +1891,7 @@ mod tests {
             "mv_lt_enc_enter",
             "mv_lt_enc_exit",
             "mv_lt_dec_name",
-            "mv_lt_no_room",
+            "mv_lt_map_refused",
         ] {
             assert!(object.programs.contains_key(program), "program {program}");
         }

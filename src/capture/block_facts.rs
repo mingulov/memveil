@@ -4,7 +4,7 @@
 
 use crate::analysis::exposure_context::{NATIVE_OBSERVED, SOURCE_ID};
 use crate::model::exposure::{
-    BLOCK_SCANNER, BaselineSample, ChannelQuality, ExposureFact, Quality, WINDOW_CLOCK_DOMAIN,
+    BLOCK_SCANNER, BaselineSample, ChannelQuality, ExposureFact, Quality,
 };
 use crate::platform::block_stack::{BlockStack, Consumer, Protection, Served, ServedBy};
 use std::collections::HashMap;
@@ -94,7 +94,6 @@ impl BlockReading {
             native_result: Some(NATIVE_OBSERVED),
             caller_class: BLOCK_SCANNER.to_string(),
             peer_class: "none-observed".to_string(),
-            clock_domain: WINDOW_CLOCK_DOMAIN.to_string(),
             observed_start: self.ts_ns,
             observed_end: self.ts_ns,
             observed_uncertainty: 0,
@@ -143,7 +142,6 @@ impl BlockReading {
             visited: judged + stack.not_listed,
             returned: named,
             bounded: stack.not_listed > 0 || named < judged,
-            atomicity: "interval".to_string(),
             quality: quality(stack.tables_unread == 0 && stack.not_listed == 0),
         }
     }

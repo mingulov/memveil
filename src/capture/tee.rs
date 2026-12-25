@@ -755,9 +755,6 @@ mod tests {
             q.scope = "sc".to_string();
             q.reason = "rs".to_string();
         }
-        s.q_baseline.status = "not_applicable".to_string();
-        s.q_baseline.scope = "sc".to_string();
-        s.q_baseline.reason = "rs".to_string();
         s
     }
 

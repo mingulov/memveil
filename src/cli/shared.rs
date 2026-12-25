@@ -58,8 +58,8 @@ const IDLE_MS: i32 = 100;
 /// Most of the recorder's own output that is kept.
 const KEPT_OUTPUT: usize = 64 * 1024;
 
-/// Seconds where waiting shows nothing: a machine without memory encryption
-/// shares all of its memory all the time.
+/// Seconds where waiting shows nothing: without memory encryption the answer
+/// is the same all the time.
 const ONE_LOOK_S: u64 = 1;
 
 /// The selections to try: all, then without what needs a known guest or a
@@ -87,7 +87,7 @@ pub fn shared_usage() -> String {
         "--output DIR       new directory for the recording\n",
         "                   (default: ./memveil-shared-YYYYMMDD-HHMMSS, in UTC)\n",
         "--duration SECONDS how long to record without a command (default: 10, or\n",
-        "                   1 without memory encryption: there all is shared)\n",
+        "                   1 without memory encryption, where nothing changes)\n",
         "--after SECONDS    how long to record after the command ended, to see\n",
         "                   what comes back late (1 to 300, default: 10)\n",
         "--since DIR        also say what changed since the recording in DIR, which\n",

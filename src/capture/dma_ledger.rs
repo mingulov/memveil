@@ -5,7 +5,7 @@
 //! Two ledgers reconcile independently over one capture
 //! window and never join each other. The queue ledger
 //! keeps one line per wire `(token, generation)` in
-//! namespace `session_token`: create/use/retire events
+//! tokens of the session: create/use/retire events
 //! join their line exactly, use-before-create mints a
 //! pre-existing line (the create is never invented), and
 //! create-after-retire advances the generation on the
@@ -36,8 +36,7 @@
 
 use crate::capture::correlation::{CorrelationError, CorrelationRegistry};
 use crate::model::exposure::{
-    BaselineSample, ChannelQuality, CoverageSource, ExposureFact, ExposureObject, Maybe, Quality,
-    Uncertainty, VIRTIO_HOOK_MIX_SCOPE, example_quality,
+    ChannelQuality, ExposureFact, ExposureObject, Quality, Uncertainty, example_quality,
 };
 use std::collections::BTreeMap;
 
@@ -92,8 +91,6 @@ pub const DM_STATE_PRE_EXISTING: &str = "pre-existing";
 pub const DM_CALLER_UNOBSERVED: &str = "unobserved";
 /// Registry namespace for dma hooks.
 pub const DM_NAMESPACE_GPHYS: &str = "gphys";
-/// Object namespace for queue lines.
-pub const DM_NAMESPACE_SESSION: &str = "session_token";
 /// Exposure source for dma facts and objects.
 pub const DM_SOURCE: &str = "dma-virtio-paths";
 
@@ -290,19 +287,6 @@ pub struct QueueInput {
     pub close_ok: bool,
 }
 
-/// One resolved queue line (ledger-level detail).
-#[derive(Debug, Clone)]
-pub struct QueueLine {
-    /// Adds observed.
-    pub adds: u64,
-    /// Completions observed.
-    pub completions: u64,
-    /// Kicks observed.
-    pub kicks: u64,
-    /// Notifies observed.
-    pub notifies: u64,
-}
-
 /// Queue ledger output.
 #[derive(Debug, Clone)]
 pub struct ResolvedQueues {
@@ -310,204 +294,11 @@ pub struct ResolvedQueues {
     pub objects: Vec<ExposureObject>,
     /// Persisted queue facts.
     pub facts: Vec<ExposureFact>,
-    /// Resolved line detail.
-    pub lines: Vec<QueueLine>,
     /// Events past the line cap: counted, never given to another line.
     pub unlinked: u64,
     /// Events outside the window (or undecodable),
     /// counted, never silent.
     pub dropped_out_of_window: u64,
-}
-
-const HOOK_MIX_NAMES: [&str; 6] = [
-    "virtio-add-entry",
-    "virtio-get-buf-return",
-    "virtio-kick-entry",
-    "virtio-notify-entry",
-    "virtio-uncatalogued-record",
-    "virtio-outside-window-record",
-];
-const PRODUCER_UNLINKED: &str = "virtio-producer-unlinked-use";
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct VirtioHookMix {
-    pub sites: [u64; 4],
-    /// All queue record kinds for generations which could not be retained.
-    pub uncatalogued: u64,
-    pub outside_window: u64,
-    /// An existing producer counter, not part of the retained denominator.
-    pub producer_unlinked: Option<u64>,
-}
-
-impl VirtioHookMix {
-    pub(crate) fn retained(&self) -> Option<u64> {
-        let count = self.sites.into_iter().try_fold(0u64, u64::checked_add)?;
-        (count <= super::dma::DMA_MAX_RETAINED as u64).then_some(count)
-    }
-
-    fn settled_for_zero(quality: &Quality) -> bool {
-        use crate::model::exposure::{AGGREGATE, DETAIL, TERMINAL};
-        quality[DETAIL].status == "complete_for_scope"
-            && quality[DETAIL].loss.is_none_or(|lost| lost == 0)
-            && [AGGREGATE, TERMINAL].iter().all(|&channel| {
-                quality[channel].status == "complete_for_scope" && quality[channel].loss == Some(0)
-            })
-    }
-
-    // A literal empty retained cohort needs its own positive source
-    // evidence. An absent sample or an empty queue catalog is not this.
-    fn proves_zero(&self, source: &CoverageSource) -> bool {
-        use super::dma::{DMA_CAPABILITY, DMA_NAMESPACE, DMA_PHASE, DMA_SUBJECT_ID};
-        self.uncatalogued == 0
-            && self.outside_window == 0
-            && self.producer_unlinked == Some(0)
-            && source.source_id == DM_SOURCE
-            && source.capability == DMA_CAPABILITY
-            && source.subject_id == DMA_SUBJECT_ID
-            && source.address_namespace == DMA_NAMESPACE
-            && source.phase == DMA_PHASE
-            && source.status == "available"
-            && source.reason == "none"
-            && source.window_start_ns > 0
-            && source.window_start_ns < source.window_end_ns
-            && Self::settled_for_zero(&source.quality)
-    }
-
-    fn accounted(&self) -> Option<u64> {
-        self.retained()?
-            .checked_add(self.uncatalogued)?
-            .checked_add(self.outside_window)
-    }
-
-    pub(crate) fn from_queues(
-        queues: &ResolvedQueues,
-        producer_unlinked: Option<u64>,
-    ) -> Option<Self> {
-        let mut sites = [0u64; 4];
-        for line in &queues.lines {
-            for (sum, add) in
-                sites
-                    .iter_mut()
-                    .zip([line.adds, line.completions, line.kicks, line.notifies])
-            {
-                *sum = sum.checked_add(add)?;
-            }
-        }
-        let mix = Self {
-            sites,
-            uncatalogued: queues.unlinked,
-            outside_window: queues.dropped_out_of_window,
-            producer_unlinked,
-        };
-        let fact_total = queues
-            .facts
-            .iter()
-            .filter(|fact| fact.kind == DM_FACT_QUEUE_USE_WINDOW)
-            .try_fold(0u64, |sum, fact| sum.checked_add(fact.length_bytes?))?;
-        (mix.retained()? == fact_total).then_some(mix)
-    }
-
-    pub(crate) fn sample(&self, source: &CoverageSource, visited: u64) -> Option<BaselineSample> {
-        let retained = self.retained()?;
-        if self.accounted()? > visited
-            || visited > super::dma::DMA_MAX_RETAINED as u64
-            || retained == 0 && !self.proves_zero(source)
-        {
-            return None;
-        }
-        let [add, get, kick, notify] = self.sites;
-        let mut counts: Vec<_> = HOOK_MIX_NAMES
-            .into_iter()
-            .zip([
-                add,
-                get,
-                kick,
-                notify,
-                self.uncatalogued,
-                self.outside_window,
-            ])
-            .map(|(name, count)| (name.to_string(), count))
-            .collect();
-        if let Some(count) = self.producer_unlinked {
-            counts.push((PRODUCER_UNLINKED.to_string(), count));
-        }
-        // This is a retained interval, not an inventory baseline.
-        let mut quality = source.quality.clone();
-        quality[crate::model::exposure::BASELINE] = ChannelQuality {
-            status: "unavailable".into(),
-            loss: None,
-        };
-        if self.uncatalogued != 0 || self.outside_window != 0 || self.producer_unlinked != Some(0) {
-            quality[crate::model::exposure::DETAIL] = ChannelQuality {
-                status: "partial".into(),
-                loss: None,
-            };
-            quality[crate::model::exposure::AGGREGATE] = ChannelQuality {
-                status: "partial".into(),
-                loss: None,
-            };
-        }
-        Some(BaselineSample {
-            sample_id: VIRTIO_HOOK_MIX_SCOPE.into(),
-            source_id: DM_SOURCE.into(),
-            start_time: source.window_start_ns,
-            end_time: source.window_end_ns,
-            scope: VIRTIO_HOOK_MIX_SCOPE.into(),
-            counts,
-            units: "count".into(),
-            visited,
-            returned: retained,
-            bounded: self.uncatalogued != 0,
-            atomicity: "interval".into(),
-            quality,
-        })
-    }
-
-    #[cfg(test)]
-    pub(crate) fn from_sample(sample: &BaselineSample, source: &CoverageSource) -> Option<Self> {
-        if !(6..=7).contains(&sample.counts.len())
-            || sample.sample_id != VIRTIO_HOOK_MIX_SCOPE
-            || sample.scope != VIRTIO_HOOK_MIX_SCOPE
-            || sample.source_id != DM_SOURCE
-            || source.source_id != DM_SOURCE
-            || sample.units != "count"
-            || sample.atomicity != "interval"
-            || sample.start_time != source.window_start_ns
-            || sample.end_time != source.window_end_ns
-            || sample.start_time >= sample.end_time
-            || sample.visited > super::dma::DMA_MAX_RETAINED as u64
-        {
-            return None;
-        }
-        let mut values = [None; 6];
-        let mut producer_unlinked = None;
-        for (name, value) in &sample.counts {
-            let slot = if name == PRODUCER_UNLINKED {
-                &mut producer_unlinked
-            } else {
-                &mut values[HOOK_MIX_NAMES
-                    .iter()
-                    .position(|candidate| name == candidate)?]
-            };
-            if slot.replace(*value).is_some() {
-                return None;
-            }
-        }
-        let [add, get, kick, notify, uncatalogued, outside_window] = values;
-        let mix = Self {
-            sites: [add?, get?, kick?, notify?],
-            uncatalogued: uncatalogued?,
-            outside_window: outside_window?,
-            producer_unlinked,
-        };
-        let retained = mix.retained()?;
-        (retained == sample.returned
-            && mix.accounted()? <= sample.visited
-            && sample.bounded == (mix.uncatalogued != 0)
-            && (retained != 0
-                || mix.proves_zero(source) && Self::settled_for_zero(&sample.quality)))
-        .then_some(mix)
-    }
 }
 
 /// Maximum timestamp-candidate pairs evaluated per window, counting
@@ -751,24 +542,6 @@ fn fact_quality(transport_loss: bool, close_ok: bool) -> Quality {
     quality
 }
 
-/// Absent optional token.
-fn absent_token() -> Maybe<String> {
-    Maybe {
-        present: false,
-        value: None,
-        reason: String::new(),
-    }
-}
-
-/// Present optional token.
-fn present_token(token: String) -> Maybe<String> {
-    Maybe {
-        present: true,
-        value: Some(token),
-        reason: String::new(),
-    }
-}
-
 /// Resolve one window of outer completions into operations
 /// plus their persisted facts.
 ///
@@ -880,10 +653,9 @@ pub fn resolve_dma_operations(input: &OpInput) -> ResolvedOperations {
             source_id: DM_SOURCE.to_string(),
             epoch: completion.epoch,
             operation_id: operation_id.clone(),
-            parent_operation_id: absent_token(),
             kind: DM_FACT_DMA_OPERATION.to_string(),
             direction: format!("{op}-{dir}-{path}"),
-            object_token: absent_token(),
+            object_token: None,
             generation: 0,
             offset: if completion.kind == DM_OP_MAP || completion.kind == DM_OP_UNMAP {
                 u64::from(completion.nents)
@@ -896,7 +668,6 @@ pub fn resolve_dma_operations(input: &OpInput) -> ResolvedOperations {
             native_result_reason: String::new(),
             caller_class: DM_CALLER_UNOBSERVED.to_string(),
             peer_class: if shared { "device" } else { "none-observed" }.to_string(),
-            clock_domain: "guest_monotonic_active".to_string(),
             observed_start: completion.entry_ns,
             observed_end: completion.exit_ns,
             observed_uncertainty: completion.exit_ns.saturating_sub(completion.entry_ns),
@@ -930,10 +701,6 @@ struct LineAccum {
     create_failed: bool,
     retired: bool,
     epoch: u64,
-    adds: u64,
-    completions: u64,
-    kicks: u64,
-    notifies: u64,
     use_epochs: Vec<u64>,
     use_start_ns: u64,
     use_end_ns: u64,
@@ -998,10 +765,6 @@ pub fn resolve_dma_queues(input: &QueueInput) -> ResolvedQueues {
             create_failed: false,
             retired: false,
             epoch: obs.epoch,
-            adds: 0,
-            completions: 0,
-            kicks: 0,
-            notifies: 0,
             use_epochs: Vec::new(),
             use_start_ns: u64::MAX,
             use_end_ns: 0,
@@ -1022,12 +785,6 @@ pub fn resolve_dma_queues(input: &QueueInput) -> ResolvedQueues {
                 line.transitions.push(i);
             }
             _ => {
-                match obs.site {
-                    DM_USE_ADD => line.adds += 1,
-                    DM_USE_COMPLETE => line.completions += 1,
-                    DM_USE_KICK => line.kicks += 1,
-                    _ => line.notifies += 1,
-                }
                 line.use_epochs.push(obs.epoch);
                 line.use_start_ns = line.use_start_ns.min(obs.entry_ns);
                 line.use_end_ns = line.use_end_ns.max(obs.exit_ns);
@@ -1037,9 +794,8 @@ pub fn resolve_dma_queues(input: &QueueInput) -> ResolvedQueues {
     // Second pass: persist objects and facts in line order.
     let mut objects = Vec::new();
     let mut facts = Vec::new();
-    let mut detail = Vec::new();
     for ((token, generation), line) in &lines {
-        let uses = line.adds + line.completions + line.kicks + line.notifies;
+        let uses = line.use_epochs.len() as u64;
         let state = if line.retired {
             DM_STATE_RETIRED
         } else if line.created {
@@ -1090,10 +846,9 @@ pub fn resolve_dma_queues(input: &QueueInput) -> ResolvedQueues {
                 source_id: DM_SOURCE.to_string(),
                 epoch: obs.epoch,
                 operation_id: format!("op-dm-q-{token}-{generation}"),
-                parent_operation_id: absent_token(),
                 kind: DM_FACT_QUEUE_TRANSITION.to_string(),
                 direction: direction.to_string(),
-                object_token: present_token(object_token.clone()),
+                object_token: Some(object_token.clone()),
                 generation: *generation,
                 offset: (u64::from(line.vdev_index) << 32) | u64::from(line.queue_index),
                 length_bytes: Some(u64::from(line.num)),
@@ -1102,7 +857,6 @@ pub fn resolve_dma_queues(input: &QueueInput) -> ResolvedQueues {
                 native_result_reason: String::new(),
                 caller_class: DM_CALLER_UNOBSERVED.to_string(),
                 peer_class: "none-observed".to_string(),
-                clock_domain: "guest_monotonic_active".to_string(),
                 observed_start: obs.entry_ns,
                 observed_end: obs.exit_ns,
                 observed_uncertainty: obs.exit_ns.saturating_sub(obs.entry_ns),
@@ -1118,10 +872,9 @@ pub fn resolve_dma_queues(input: &QueueInput) -> ResolvedQueues {
                 source_id: DM_SOURCE.to_string(),
                 epoch: line.use_epochs.iter().copied().min().unwrap_or(line.epoch),
                 operation_id: format!("op-dm-q-{token}-{generation}"),
-                parent_operation_id: absent_token(),
                 kind: DM_FACT_QUEUE_USE_WINDOW.to_string(),
                 direction: "uses-unknown".to_string(),
-                object_token: present_token(object_token.clone()),
+                object_token: Some(object_token.clone()),
                 generation: *generation,
                 offset: 0,
                 length_bytes: Some(uses),
@@ -1130,7 +883,6 @@ pub fn resolve_dma_queues(input: &QueueInput) -> ResolvedQueues {
                 native_result_reason: "not-applicable".to_string(),
                 caller_class: DM_CALLER_UNOBSERVED.to_string(),
                 peer_class: "device".to_string(),
-                clock_domain: "guest_monotonic_active".to_string(),
                 observed_start: line.use_start_ns,
                 observed_end: line.use_end_ns,
                 observed_uncertainty: line.use_end_ns.saturating_sub(line.use_start_ns),
@@ -1142,30 +894,19 @@ pub fn resolve_dma_queues(input: &QueueInput) -> ResolvedQueues {
             object_token: object_token.clone(),
             generation: *generation,
             object_class: "queue".to_string(),
-            namespace: DM_NAMESPACE_SESSION.to_string(),
             origin_source: DM_SOURCE.to_string(),
             lifecycle_status: lifecycle.to_string(),
             state: state.to_string(),
             state_evidence: evidence,
-            expected_boundary: None,
             uncertainty: Uncertainty {
-                alias_unknown: false,
-                reuse_unknown: false,
                 loss_unknown: input.transport_loss,
                 events_missed: input.transport_loss,
             },
-        });
-        detail.push(QueueLine {
-            adds: line.adds,
-            completions: line.completions,
-            kicks: line.kicks,
-            notifies: line.notifies,
         });
     }
     ResolvedQueues {
         objects,
         facts,
-        lines: detail,
         unlinked,
         dropped_out_of_window: dropped,
     }

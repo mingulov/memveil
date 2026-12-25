@@ -5,7 +5,7 @@
 //! literal with short escapes for quote, backslash, and common controls
 //! and `\u00XX` for the rest; valid multibyte UTF-8 passes through raw.
 //! Numbers stay canonical decimal strings; absent optionals stay absent
-//! while explicit nulls echo as null (asserted_mode, driver), so the
+//! while explicit nulls echo as null, so the
 //! report matches the session exactly; evidence_refs are omitted when
 //! empty.
 
@@ -194,15 +194,6 @@ pub fn render_json(rep: &Report, device_filter: &str) -> String {
         "    \"detection\": {},\n",
         escape_json(&rep.env.detection)
     ));
-    if rep.env.asserted_mode_present {
-        out.push_str("    \"asserted_mode\": ");
-        if rep.env.has_asserted_mode {
-            out.push_str(&escape_json(&rep.env.asserted_mode));
-        } else {
-            out.push_str("null");
-        }
-        out.push_str(",\n");
-    }
     if rep.env.evidence.is_empty() {
         out.push_str("    \"evidence\": []\n");
     } else {
@@ -229,21 +220,9 @@ pub fn render_json(rep: &Report, device_filter: &str) -> String {
         out.push_str("    \"devices\": [\n");
         for (i, d) in rep.devices.iter().enumerate() {
             out.push_str(&format!(
-                "      {{\"device_id\": {}, \"name\": {}",
+                "      {{\"device_id\": {}, \"name\": {}}}",
                 escape_json(&d.device_id),
                 escape_json(&d.name)
-            ));
-            if d.driver_present {
-                out.push_str(", \"driver\": ");
-                if d.has_driver {
-                    out.push_str(&escape_json(&d.driver));
-                } else {
-                    out.push_str("null");
-                }
-            }
-            out.push_str(&format!(
-                ", \"identity_status\": {}}}",
-                escape_json(&d.identity_status)
             ));
             if i + 1 < rep.devices.len() {
                 out.push(',');
@@ -418,7 +397,6 @@ mod tests {
     use crate::model::metric::Metric;
     use crate::model::report::ReportCap;
     use crate::model::scan::Scanner;
-    use crate::model::session::DeviceEntry;
 
     fn parse_back(doc: &str) -> String {
         let mut scan = Scanner::new(doc.as_bytes());
@@ -530,22 +508,10 @@ mod tests {
     fn json_escapes() {
         let rep = analyze_fixture("tests/fixtures/reader/escape");
         let out = render_json(&rep, "");
-        let parts: Vec<&str> = out.split("\"a\\\"b\\\\c|d_e*f[g]h`i&<j>k\"").collect();
+        let parts: Vec<&str> = out
+            .split("\"a\\\"b\\\\c|d_e*f[g]h`i&<j>kdr\\nv\\u001be\"")
+            .collect();
         assert_eq!(parts.len(), 2);
-        let drv: Vec<&str> = out.split("\"dr\\nv\\u001be\"").collect();
-        assert_eq!(drv.len(), 2);
-    }
-
-    #[test]
-    fn json_tristate_echo() {
-        let rep = analyze_fixture("tests/fixtures/reader/f6-absent-asserted");
-        let doc = render_json(&rep, "");
-        assert!(!doc.contains("\"asserted_mode\":"));
-        assert!(doc.contains("\"driver\":"));
-        let rep2 = analyze_fixture("tests/fixtures/reader/f6-absent-driver");
-        let doc2 = render_json(&rep2, "");
-        assert!(!doc2.contains("\"driver\":"));
-        assert!(doc2.contains("\"asserted_mode\":"));
     }
 
     #[test]
@@ -606,18 +572,6 @@ mod tests {
         assert!(doc.contains(
             "\"mapping_lifecycle\": {\"status\": \"unavailable\", \"reason\": \"no source\"}"
         ));
-    }
-
-    #[test]
-    fn render_missing_identity_json() {
-        let mut rep = Report::default();
-        rep.devices.push(DeviceEntry {
-            device_id: "d9".to_string(),
-            name: "eth9".to_string(),
-            identity_status: "unresolved".to_string(),
-            ..DeviceEntry::default()
-        });
-        assert!(render_json(&rep, "").contains("\"identity_status\": \"unresolved\""));
     }
 
     #[test]

@@ -152,10 +152,8 @@ fn exposure_markdown(rep: &Report) -> String {
         out.push_str(&escape_text(&object.state));
         out.push_str(" |\n");
     }
-    out.push_str(
-        "\n| sample | source | units | atomicity | counts | visited | returned | detail |\n",
-    );
-    out.push_str("| --- | --- | --- | --- | --- | --- | --- | --- |\n");
+    out.push_str("\n| sample | source | units | counts | visited | returned | detail |\n");
+    out.push_str("| --- | --- | --- | --- | --- | --- | --- |\n");
     for sample in &rep.exposure.samples {
         out.push_str("| ");
         out.push_str(&escape_text(&sample.sample_id));
@@ -163,8 +161,6 @@ fn exposure_markdown(rep: &Report) -> String {
         out.push_str(&sample.source_id);
         out.push_str(" | ");
         out.push_str(&sample.units);
-        out.push_str(" | ");
-        out.push_str(&sample.atomicity);
         out.push_str(" | ");
         if sample.counts.is_empty() {
             out.push_str("(none)");
@@ -286,10 +282,6 @@ pub fn render_markdown(rep: &Report, device_filter: &str) -> String {
     out.push_str(&escape_text(&rep.env.mode));
     out.push_str(" detection=");
     out.push_str(&escape_text(&rep.env.detection));
-    if rep.env.has_asserted_mode {
-        out.push_str(" asserted=");
-        out.push_str(&escape_text(&rep.env.asserted_mode));
-    }
     out.push_str(&escape_markdown(&hypervisor_isolation(&rep.env.evidence)));
     out.push_str(" evidence=");
     out.push_str(&rep.env.evidence.len().to_string());
@@ -304,21 +296,13 @@ pub fn render_markdown(rep: &Report, device_filter: &str) -> String {
     out.push_str("\n- devices: ");
     out.push_str(&rep.devices.len().to_string());
     out.push_str("\n\n## Devices\n\n");
-    out.push_str("| device_id | name | driver | identity |\n");
-    out.push_str("| --- | --- | --- | --- |\n");
+    out.push_str("| device_id | name |\n");
+    out.push_str("| --- | --- |\n");
     for d in &rep.devices {
         out.push_str("| ");
         out.push_str(&escape_markdown(&d.device_id));
         out.push_str(" | ");
         out.push_str(&escape_markdown(&d.name));
-        out.push_str(" | ");
-        if d.has_driver {
-            out.push_str(&escape_markdown(&d.driver));
-        } else {
-            out.push_str("none");
-        }
-        out.push_str(" | ");
-        out.push_str(&escape_text(&d.identity_status));
         out.push_str(" |\n");
     }
     out.push_str("\n## Capabilities\n\n");
@@ -564,20 +548,6 @@ mod tests {
     }
 
     #[test]
-    fn render_missing_identity_markdown() {
-        let mut rep = Report::default();
-        rep.devices.push(DeviceEntry {
-            device_id: "d9".to_string(),
-            name: "eth9".to_string(),
-            identity_status: "unresolved".to_string(),
-            ..DeviceEntry::default()
-        });
-        let md = render_markdown(&rep, "");
-        assert!(md.contains("| unresolved |"));
-        assert!(md.contains("| none |"));
-    }
-
-    #[test]
     fn device_name_filter_resolves_markdown() {
         let rep = analyze_fixture("tests/fixtures/attempts");
         assert_eq!(
@@ -618,7 +588,6 @@ mod tests {
         rep.devices.push(DeviceEntry {
             device_id: "d1".to_string(),
             name: "a|b`c".to_string(),
-            ..DeviceEntry::default()
         });
         let md = render_markdown(&rep, "");
         assert!(md.contains("- summary devices: d1 (a\\|b\\`c): attempts unavailable"));

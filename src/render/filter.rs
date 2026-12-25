@@ -67,12 +67,10 @@ mod tests {
             DeviceEntry {
                 device_id: "dev-1".to_string(),
                 name: "testdev0".to_string(),
-                ..DeviceEntry::default()
             },
             DeviceEntry {
                 device_id: "dev-2".to_string(),
                 name: "eth1".to_string(),
-                ..DeviceEntry::default()
             },
         ]
     }
@@ -98,12 +96,10 @@ mod tests {
             DeviceEntry {
                 device_id: "dev-2".to_string(),
                 name: "plain".to_string(),
-                ..DeviceEntry::default()
             },
             DeviceEntry {
                 device_id: "dev-9".to_string(),
                 name: "dev-2".to_string(),
-                ..DeviceEntry::default()
             },
         ];
         assert_eq!(resolve_device_filter(&devices, "dev-2"), "dev-2");

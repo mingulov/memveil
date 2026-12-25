@@ -4,13 +4,11 @@
   "synthetic": true,
   "product": {
     "name": "memveil",
-    "version": "0.1.0",
-    "build": null
+    "version": "0.1.0"
   },
   "environment": {
     "mode": "unknown",
     "detection": "unverified",
-    "asserted_mode": null,
     "evidence": []
   },
   "capture": {
@@ -42,20 +40,15 @@
         "exposure_fact": "0"
       }
     },
-    "commitment": "27e976c6b97342b456cd93cc4987d94db0ec61c320d96f1be6b7b7602825885c"
+    "commitment": "63db357ee15876d23a13af18325f03232e87131ae4a0008f9b60b75292bac003"
   },
   "device_catalog": {
     "devices": [
       {
         "device_id": "dev-1",
-        "name": "MV-CANARY-NAME-pipe|tick`star*under_brack[et]amp&lt;dollar$(id)",
-        "driver": "MV-CANARY-DRIVER-L1\nL2\u001b[2J\ttab\rmark\u007fDEL",
-        "identity_status": "resolved"
+        "name": "MV-CANARY-NAME-pipe|tick`star*under_brack[et]amp&lt;dollar$(id)MV-CANARY-DRIVER-L1\nL2\u001b[2J\ttab\rmark\u007fDEL"
       }
     ]
-  },
-  "baseline": {
-    "complete": false
   },
   "capabilities": {
     "bounce_attempts": {
@@ -78,11 +71,6 @@
     "sync_requests": {
       "status": "unavailable",
       "reason": "No sync source in this fixture.",
-      "hooks": []
-    },
-    "conversion_results": {
-      "status": "unavailable",
-      "reason": "No conversion source in this fixture.",
       "hooks": []
     },
     "pool_stats": {
@@ -129,12 +117,6 @@
           "reason": "Attempt counting needs no cross-event correlation."
         }
       }
-    },
-    "baseline": {
-      "status": "not_applicable",
-      "loss_count": null,
-      "scope": "attempt metrics",
-      "reason": "Attempt metrics need no baseline."
     },
     "terminal": {
       "status": "complete_for_scope",

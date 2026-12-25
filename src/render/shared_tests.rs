@@ -50,7 +50,6 @@ fn sample(
         visited: 1_310_720,
         returned: 1_310_720,
         bounded: false,
-        atomicity: "interval".into(),
         quality: row.quality.clone(),
     }
 }
@@ -551,29 +550,47 @@ fn advice_about_the_pool_only_when_its_use_speaks_clearly() {
 }
 
 #[test]
-fn requests_that_found_no_room_are_said_and_the_pool_is_too_small() {
-    let page = |failed: Option<u64>| {
+fn refused_requests_are_said_and_no_size_is_blamed() {
+    let screen = |refused: Option<u64>, used: bool| {
         let mut pair = pool_of(1, 256, Some(20), 0, "not-set");
-        pair.0.metrics.extend(failed.map(|n| Metric {
+        if !used {
+            pair.0.metrics.clear();
+        }
+        pair.0.metrics.extend(refused.map(|n| Metric {
             unit: "count".to_string(),
             aggregation: "sum".to_string(),
-            ..gauge("pool_failed_requests", n)
+            ..gauge("pool_refused_requests", n)
         }));
-        text(&show(&pair))
+        show(&pair)
     };
-    let failed = page(Some(3));
-    let lines = "    failed            3 requests found no room while recording\n    \
-        its size          too small: requests of disks and network cards failed. Advice: \
-        swiotlb=262144 at boot makes it 512.0 MiB\n";
-    assert!(failed.contains(lines), "{failed}");
-    assert!(page(Some(1)).contains("1 request found no room"));
-    for quiet in [None, Some(0)] {
-        let page = page(quiet);
-        assert!(
-            !page.contains("no room") && !page.contains("too small"),
-            "{page}"
-        );
+    for used in [true, false] {
+        // Also where the use of the pool could not be read.
+        let page = text(&screen(Some(3), used));
+        let line = "    refused           3 requests for a buffer while recording\n";
+        assert!(page.contains(line), "{page}");
+        assert!(!page.contains("its size"), "{page}");
     }
+    let page = text(&screen(Some(1), true));
+    assert!(page.contains("1 request for a buffer"));
+    for quiet in [None, Some(0)] {
+        let page = text(&screen(quiet, true));
+        assert!(!page.contains("refused"), "{page}");
+    }
+    let unasked = screen(None, true);
+    assert!(unasked.lines.iter().all(|f| f.id != "bounce-pool-refused"));
+}
+
+#[test]
+fn a_kernel_that_does_not_let_refused_requests_be_counted_is_unknown() {
+    let mut pair = pool_of(1, 256, Some(20), 0, "not-set");
+    let part = &crate::platform::hooks::LIFETIMES_REFUSED;
+    let gap = crate::capture::judge::not_counted_item("object-lifetimes", part, "why");
+    pair.1.evidence.push(gap);
+    let screen = show(&pair);
+    let fact = fact(&screen, "bounce-pool-refused");
+    assert_eq!(fact.status, Status::Unknown);
+    assert_eq!(fact.get("requests"), None);
+    assert!(!text(&screen).contains("refused"));
 }
 
 fn some(text: &str) -> Option<String> {

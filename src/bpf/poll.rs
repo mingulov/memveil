@@ -32,14 +32,8 @@ pub struct Stats {
     pub received: u64,
     /// Decoded frames handed out.
     pub delivered: u64,
-    /// Staged-but-undecoded items; always zero (decode failures count as
-    /// malformed instead of staging).
-    pub staged: u64,
     /// Consumed items the wire decoder rejected.
     pub malformed: u64,
-    /// Kernel-side drops are invisible to the consumer (they surface as
-    /// `submit_fail` in `mv_counts`); always zero here.
-    pub dropped: u64,
 }
 
 /// Decode one raw ring item for the channel.
@@ -246,9 +240,7 @@ mod tests {
             Stats {
                 received: 0,
                 delivered: 0,
-                staged: 0,
                 malformed: 0,
-                dropped: 0,
             }
         );
     }

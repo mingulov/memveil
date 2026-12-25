@@ -118,7 +118,7 @@ fn paravisor_mmio_shares_class_name_only() {
     assert_eq!(para.refused_entries, 0);
     assert_eq!(para.facts.len(), 1);
     assert_eq!(para.facts[0].mapping_class, "mmio");
-    assert_eq!(para.facts[0].peer_class, "host-or-paravisor");
+    assert_eq!(para.facts[0].peer_class, "device");
     assert_eq!(para.facts[0].trust_boundary, "paravisor-private-window");
     for fact in &guest.facts {
         assert_eq!(fact.mapping_class, para.facts[0].mapping_class);

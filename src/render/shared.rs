@@ -12,10 +12,12 @@ use crate::analysis::shared_total::{
 use crate::analysis::sharing::{
     self, DOUBTFUL, DOUBTFUL_UNSEEN, FAILED, FAILED_CALL, FAILED_UNSEEN, SharerGroup,
 };
+use crate::model::exposure::CAP_OBJECT_LIFETIMES;
 use crate::model::fingerprint::{HYPERVISORS, NOT_ARMED, NOT_SET};
 use crate::model::report::Report;
-use crate::model::session::{HYPERVISOR_ISOLATION, Session};
+use crate::model::session::{HYPERVISOR_ISOLATION, Session, not_counted};
 use crate::model::sharing::{NAMED, SharedRange, Sharing, UNKNOWN, pool_growth};
+use crate::platform::hooks::LIFETIMES_REFUSED;
 use crate::render::assessment::{
     kind_code, kind_text, no_kinds_text, no_split_text, size_rounded, size_text, total_text,
 };
@@ -147,9 +149,9 @@ pub(crate) fn screen(rep: &Report, session: &Session) -> Screen {
                 ("pool-total-bytes", "pool-bytes"),
                 ("most-used-bytes", "most-used-bytes"),
                 ("most-used-since-start-bytes", "most-used-since-start-bytes"),
-                ("failed-requests", "failed-requests"),
             ],
         ));
+        lines.extend(refused_requests(row, session));
         lines.extend(pool_size(row, session));
     }
     lines.extend(calls(rep, session));
@@ -362,6 +364,19 @@ fn places(row: &AssessmentRow) -> Vec<Fact> {
     lines
 }
 
+/// Requests for a buffer that the kernel refused, where they were counted or
+/// where this kernel did not let them be.
+fn refused_requests(row: &AssessmentRow, session: &Session) -> Option<Fact> {
+    const ID: &str = "bounce-pool-refused";
+    if let Some(refused) = observation(row, "refused-requests") {
+        return Some(Fact::known(ID, "counted-while-recording").with("requests", refused));
+    }
+    let start = not_counted(CAP_OBJECT_LIFETIMES, LIFETIMES_REFUSED.name, "");
+    let mut gaps = session.evidence.iter();
+    let why = gaps.find_map(|gap| gap.interpretation.strip_prefix(&start))?;
+    Some(Fact::unknown(ID, "not-counted-on-this-kernel", why))
+}
+
 /// What the kernel takes as one slot of the bounce pool.
 const SLOT_BYTES: u128 = 2048;
 /// The kernel takes an option of its own default size as none, and a guest with
@@ -378,16 +393,10 @@ fn pool_size(row: &AssessmentRow, session: &Session) -> Option<Fact> {
     let most = ever.max(observation(row, "most-used-bytes"))?;
     // The clock of a recording starts with the machine.
     let days = session.window_end_ns / DAY_NS;
-    let failed = observation(row, "failed-requests").is_some_and(|failed| failed > 0);
-    let (reason, better) = if failed || most * 5 > size * 4 {
+    let (reason, better) = if most * 5 > size * 4 {
         // The kernel takes powers of two.
         let double = (size * 2).checked_next_power_of_two()?;
-        let reason = if failed {
-            "requests-failed"
-        } else {
-            "nearly-full"
-        };
-        (reason, double.max(SMALL_POOL))
+        ("nearly-full", double.max(SMALL_POOL))
     } else if ever.is_some_and(|ever| ever * 4 < size) && size > SMALL_POOL && days > 0 {
         let enough = (most * 4).max(SMALL_POOL).checked_next_power_of_two()?;
         (
@@ -1154,10 +1163,10 @@ fn place_lines(page: &mut Page<'_>) {
             format!("in use {}{}", in_use(f), most(f))
         });
     }
-    let failed = used.and_then(|used| used.number("failed-requests"));
-    if let Some(failed) = failed.filter(|failed| *failed > 0) {
-        let text = plural(failed, "request") + " found no room while recording";
-        page.line("    failed", &text);
+    let refused = page.all("bounce-pool-refused").next();
+    if let Some(n @ 1..) = refused.and_then(|refused| refused.number("requests")) {
+        let text = plural(n, "request") + " for a buffer while recording";
+        page.line("    refused", &text);
     }
     page.fact("bounce-pool-size", "    its size", |f| {
         let better = size(f.number("new-pool-bytes"));
@@ -1171,9 +1180,6 @@ fn place_lines(page: &mut Page<'_>) {
                 "more than 80% was in use. When it is full, requests of disks and \
                  network cards fail or wait. Advice: {advice}"
             ),
-            "requests-failed" => {
-                format!("too small: requests of disks and network cards failed. Advice: {advice}")
-            }
             _ => format!(
                 "less than 25% was ever in use in {days}. Advice: {advice}, and less is shared"
             ),

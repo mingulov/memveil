@@ -397,19 +397,12 @@ fn dma_silent_device_never_private() {
     assert_eq!(out.objects.len(), 1);
     let object = &out.objects[0];
     assert_eq!(object.object_class, "queue");
-    assert_eq!(object.namespace, "session_token");
     assert_eq!(object.generation, 1);
     // Use-before-create mints the pre-existing line; the
     // create is never invented.
     assert_eq!(object.state, DM_STATE_PRE_EXISTING);
     assert_eq!(object.lifecycle_status, "live");
     object.validate().expect("queue object validates");
-    assert_eq!(out.lines.len(), 1);
-    let line = &out.lines[0];
-    assert_eq!(
-        (line.adds, line.completions, line.kicks, line.notifies),
-        (1, 1, 1, 1)
-    );
     // One windowed use fact per (queue, window): counts
     // only, path-unknown, shared-via-descriptors.
     assert_eq!(out.facts.len(), 1);
@@ -441,9 +434,6 @@ fn dma_queue_create_use_retire_lifecycle() {
     assert_eq!(out.objects.len(), 1);
     assert_eq!(out.objects[0].state, DM_STATE_RETIRED);
     assert_eq!(out.objects[0].lifecycle_status, "released");
-    assert_eq!(out.lines.len(), 1);
-    assert_eq!(out.lines[0].adds, 1);
-    assert_eq!(out.lines[0].completions, 1);
     let kinds: Vec<&str> = out.facts.iter().map(|fact| fact.kind.as_str()).collect();
     assert_eq!(
         kinds,
@@ -532,9 +522,14 @@ fn dma_unlinked_use_never_mints() {
         .find(|object| object.generation == 1)
         .expect("retired line persists");
     assert_eq!(retired.state, DM_STATE_RETIRED);
-    // Lines and objects have one order.
-    let at = out.objects.iter().position(|o| o.generation == 1);
-    assert_eq!(out.lines[at.expect("retired line")].adds, 1);
+    let of_first = |fact: &&ExposureFact| fact.generation == 1 && fact.semantics == "state";
+    let uses: Vec<_> = out
+        .facts
+        .iter()
+        .filter(of_first)
+        .map(|f| f.length_bytes)
+        .collect();
+    assert_eq!(uses, [Some(1)]);
     // A queue made again without a hook on its creation: the
     // probe gives the use the next generation.
     let input = queue_input(vec![

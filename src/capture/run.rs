@@ -431,7 +431,7 @@ fn run_evidence(
         "hooks.check".to_string(),
         decision_text(&admission.request).to_string(),
     ));
-    // The parts of `dma-paths` follow once it is attached.
+    // Parts that do not record follow once their source is attached.
     evidence.extend(
         admission
             .request

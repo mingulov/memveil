@@ -1,7 +1,7 @@
 # Memveil report `attempts-3-session`
 
 - summary: attempts 1, requested bytes 100 bytes in 3.00 s
-- summary devices: dev-1 (a"b\\c\|d\_e\*f\[g\]h\`i&amp;&lt;j&gt;k): attempts 1, requested bytes 100 bytes
+- summary devices: dev-1 (a"b\\c\|d\_e\*f\[g\]h\`i&amp;&lt;j&gt;kdr\\nv�e): attempts 1, requested bytes 100 bytes
 - summary pool: used unavailable of unavailable capacity
 - summary scope: proves bounce attempts were counted; does not prove bytes were copied or DMA succeeded
 - synthetic: yes
@@ -19,9 +19,9 @@
 
 ## Devices
 
-| device_id | name | driver | identity |
-| --- | --- | --- | --- |
-| dev-1 | a"b\\c\|d\_e\*f\[g\]h\`i&amp;&lt;j&gt;k | dr\\nv�e | resolved |
+| device_id | name |
+| --- | --- |
+| dev-1 | a"b\\c\|d\_e\*f\[g\]h\`i&amp;&lt;j&gt;kdr\\nv�e |
 
 ## Capabilities
 
@@ -31,7 +31,6 @@
 | mapping\_lifecycle | unavailable | No map\_result source in this fixture. |
 | copy\_bytes | unavailable | No copy source in this fixture. |
 | sync\_requests | unavailable | No sync source in this fixture. |
-| conversion\_results | unavailable | No conversion source in this fixture. |
 | pool\_stats | unavailable | No pool source in this fixture. |
 
 ## Quality

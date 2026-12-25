@@ -125,7 +125,7 @@ impl Ready {
             CAP_COPY_ACTUAL => kernel.set_sites(Channel::Copy, sites),
             CAP_OBJECT_LIFETIMES => {
                 let parts = self.parts.iter().flat_map(|(_, sites)| sites.clone());
-                lifetimes.set_sites(sites, parts.collect());
+                lifetimes.set_sites(sites, parts.collect(), self.missing.clone());
             }
             _ => dma.set_sites(sites, self.parts.clone(), self.missing.clone()),
         }

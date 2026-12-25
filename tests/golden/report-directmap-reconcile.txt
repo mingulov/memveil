@@ -18,7 +18,6 @@ capabilities:
   mapping_lifecycle: unavailable - Synthetic control did not select this source.
   copy_bytes: unavailable - Synthetic control did not select this source.
   sync_requests: unavailable - Synthetic control did not select this source.
-  conversion_results: unavailable - Synthetic control did not select this source.
   pool_stats: unavailable - Synthetic control did not select this source.
 quality:
   detail: unavailable loss=unknown
@@ -31,8 +30,8 @@ quality:
     scope: correlated lifecycle events
     reason: no cross-event correlation in scope
   baseline: not_applicable loss=unknown
-    scope: attempt baseline
-    reason: No attempt baseline asserted.
+    scope: attempt metrics
+    reason: Attempt metrics need no baseline.
   terminal: partial loss=unknown
     scope: capture finalization
     reason: Synthetic control does not assert live settlement.
@@ -41,8 +40,8 @@ exposure coverage (2):
   direct-map-census/census: available [none] cell=ordinary-linux window=[18000000,19000000) detail=complete_for_scope/unknown
 exposure objects (0):
 exposure samples (2):
-  direct-map-baseline [direct-map-census] count interval: direct-1g-leaves=1, direct-2m-leaves=1, direct-4k-slots=19, direct-enc-marked-slots=5, direct-unmapped-slots=3 (visited 262678, returned 262678) detail=complete_for_scope/unknown
-  direct-map-close [direct-map-census] count interval: direct-1g-leaves=1, direct-2m-leaves=1, direct-4k-slots=19, direct-enc-marked-slots=5, direct-unmapped-slots=3 (visited 262678, returned 262678) detail=complete_for_scope/unknown
+  direct-map-baseline [direct-map-census] count: direct-1g-leaves=1, direct-2m-leaves=1, direct-4k-slots=19, direct-enc-marked-slots=5, direct-unmapped-slots=3 (visited 262678, returned 262678) detail=complete_for_scope/unknown
+  direct-map-close [direct-map-census] count: direct-1g-leaves=1, direct-2m-leaves=1, direct-4k-slots=19, direct-enc-marked-slots=5, direct-unmapped-slots=3 (visited 262678, returned 262678) detail=complete_for_scope/unknown
 exposure direct-map reconcile (5):
   direct-4k-slots: delta +0 [compatible]
   direct-2m-leaves: delta +0 [compatible]

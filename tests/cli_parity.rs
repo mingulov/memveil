@@ -55,10 +55,9 @@ fn maximal_capture_dir(tag: &str) -> PathBuf {
     let mut entries = vec![session[open..close].trim().to_string()];
     for i in 0..4095 {
         entries.push(format!(
-            "{{\n        \"device_id\": \"d{i:04}{}\",\n        \"name\": \"n{i:05}{}\",\n        \"driver\": \"g{i:04}{}\",\n        \"identity_status\": \"resolved\"\n      }}",
+            "{{\n        \"device_id\": \"d{i:04}{}\",\n        \"name\": \"n{i:05}{}\"\n      }}",
             "x".repeat(123),
             "y".repeat(250),
-            "z".repeat(123),
         ));
     }
     let mut out = session[..open].to_string();
@@ -467,7 +466,7 @@ or Intel TDX guest that is not on Hyper-V.
 --output DIR       new directory for the recording
                    (default: ./memveil-shared-YYYYMMDD-HHMMSS, in UTC)
 --duration SECONDS how long to record without a command (default: 10, or
-                   1 without memory encryption: there all is shared)
+                   1 without memory encryption, where nothing changes)
 --after SECONDS    how long to record after the command ended, to see
                    what comes back late (1 to 300, default: 10)
 --since DIR        also say what changed since the recording in DIR, which

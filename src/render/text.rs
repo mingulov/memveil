@@ -12,7 +12,7 @@ use super::context::{hypervisor_isolation, measured_duration, recorded_value};
 use super::filter::resolve_device_filter;
 use crate::analysis::gaps::dma_maps_unseen;
 use crate::capture::lifetime_resolver::{LT_FACT_KIND, LT_FACT_RESTORE, LT_FACT_SHARE};
-use crate::model::exposure::{DETAIL, ExposureFact, Quality, WINDOW_CLOCK_DOMAIN};
+use crate::model::exposure::{DETAIL, ExposureFact, Quality};
 use crate::model::metric::Metric;
 use crate::model::report::{Report, Verdict};
 use crate::model::session::{Channel, NOT_COUNTED, gap_lines, not_counted};
@@ -100,7 +100,6 @@ fn mapping_read_offsets(rep: &Report) -> Option<(u64, u64)> {
     if samples.next().is_some()
         || sample.units != "count"
         || sample.scope != "guest-view"
-        || sample.atomicity != "interval"
         || !sample.counts.iter().any(|(name, _)| {
             matches!(
                 name.as_str(),
@@ -191,8 +190,6 @@ fn exposure_text(rep: &Report) -> String {
         out.push_str(&escape_text(&sample.source_id));
         out.push_str("] ");
         out.push_str(&escape_text(&sample.units));
-        out.push(' ');
-        out.push_str(&escape_text(&sample.atomicity));
         out.push_str(": ");
         if sample.counts.is_empty() {
             out.push_str("(none)");
@@ -261,7 +258,6 @@ fn lifetime_callback_marker(fact: &ExposureFact) -> Option<&'static str> {
     if fact.source_id != "object-lineage"
         || fact.kind != LT_FACT_KIND
         || fact.semantics != "lifecycle"
-        || fact.clock_domain != WINDOW_CLOCK_DOMAIN
         || fact.native_result.is_none()
     {
         return None;
@@ -593,10 +589,7 @@ fn virtio_queue_scope_lines(rep: &Report, source: &str, total: u64) -> Vec<Strin
     let mut scopes: Vec<Scope<'_>> = Vec::with_capacity(ROW_LIMIT);
     let mut queue_count = 0;
     for object in rep.exposure.objects.iter().filter(|row| {
-        row.origin_source == source
-            && row.object_class == "queue"
-            && row.namespace == "session_token"
-            && row.generation != 0
+        row.origin_source == source && row.object_class == "queue" && row.generation != 0
     }) {
         let token = object.object_token.as_str();
         if let Some(duplicate) = scopes
@@ -622,7 +615,7 @@ fn virtio_queue_scope_lines(rep: &Report, source: &str, total: u64) -> Vec<Strin
             token,
             queue,
             generation: object.generation,
-            identity_usable: !object.uncertainty.alias_unknown && !object.uncertainty.reuse_unknown,
+            identity_usable: true,
             partial: source_partial
                 || object.uncertainty.loss_unknown
                 || object.uncertainty.events_missed,
@@ -639,8 +632,7 @@ fn virtio_queue_scope_lines(rep: &Report, source: &str, total: u64) -> Vec<Strin
         let scope = scopes.iter_mut().find(|row| {
             row.identity_usable
                 && fact.semantics == "state"
-                && fact.object_token.present
-                && fact.object_token.value.as_deref() == Some(row.token)
+                && fact.object_token.as_deref() == Some(row.token)
                 && fact.generation == row.generation
                 && proved(&fact.quality[2])
         });
@@ -1127,10 +1119,6 @@ pub fn render_text(rep: &Report, device_filter: &str) -> String {
     out.push_str(&escape_text(&rep.env.mode));
     out.push_str(" detection=");
     out.push_str(&escape_text(&rep.env.detection));
-    if rep.env.has_asserted_mode {
-        out.push_str(" asserted=");
-        out.push_str(&escape_text(&rep.env.asserted_mode));
-    }
     out.push_str(&escape_text(&hypervisor_isolation(&rep.env.evidence)));
     out.push_str(" evidence=");
     out.push_str(&rep.env.evidence.len().to_string());
@@ -1152,14 +1140,6 @@ pub fn render_text(rep: &Report, device_filter: &str) -> String {
         out.push_str(&escape_text(&d.device_id));
         out.push(' ');
         out.push_str(&escape_text(&d.name));
-        out.push_str(" driver=");
-        if d.has_driver {
-            out.push_str(&escape_text(&d.driver));
-        } else {
-            out.push_str("none");
-        }
-        out.push_str(" identity=");
-        out.push_str(&escape_text(&d.identity_status));
         out.push('\n');
     }
     out.push_str("capabilities:\n");
@@ -1521,7 +1501,7 @@ mod tests {
         fact.kind = "queue-use-window".to_string();
         fact.direction = "uses-unknown".to_string();
         fact.semantics = "state".to_string();
-        fact.object_token.value = Some(token.to_string());
+        fact.object_token = Some(token.to_string());
         fact.generation = generation;
         fact.length_bytes = Some(calls);
         fact.offset = 69729341;
@@ -1685,7 +1665,6 @@ mod tests {
             scope: "guest-view".into(),
             counts: vec![("dax-devices".into(), 0)],
             units: "count".into(),
-            atomicity: "interval".into(),
             ..BaselineSample::example()
         });
         rep
@@ -1903,7 +1882,7 @@ mod tests {
         let rep = analyze_fixture("tests/fixtures/reader/mapping-030");
         assert_eq!(
             render_compact(&rep),
-            "verdict: complete (loss 0.00%, 1 delivered)\nintegrity: verified (verified bytes=2413, events=3); literal capture bytes match SHA-256; no authenticity claim; commitment=verified\nattempts: 1  requested bytes: 4096\ndetail: complete_for_scope, loss 0\nterminal: complete_for_scope\nfindings: none\nexposure: mapping-inventory-scan/mapping-inventory available, mapping-sweep-count 2/4, 2 facts\n"
+            "verdict: complete (loss 0.00%, 1 delivered)\nintegrity: verified (verified bytes=2329, events=3); literal capture bytes match SHA-256; no authenticity claim; commitment=verified\nattempts: 1  requested bytes: 4096\ndetail: complete_for_scope, loss 0\nterminal: complete_for_scope\nfindings: none\nexposure: mapping-inventory-scan/mapping-inventory available, mapping-sweep-count 2/4, 2 facts\n"
         );
     }
 
@@ -2024,33 +2003,6 @@ mod tests {
             render_compact(&rep),
             "verdict: partial_unknown_loss (loss at least 50.00%, 2 delivered)\nintegrity: verified (verified bytes=1062, events=3); literal capture bytes match SHA-256; no authenticity claim; commitment=verified\nattempts: at least 2  requested bytes: at least 5120\ndetail: partial, loss 2\nterminal: complete_for_scope\nfindings: 1: CAPTURE_INCOMPLETE(warning)\n"
         );
-    }
-
-    fn identity_probe() -> Report {
-        let mut rep = Report {
-            session_id: "idprobe".to_string(),
-            synthetic: true,
-            engine_version: crate::ENGINE_VERSION.to_string(),
-            window_start_ns: 100,
-            window_end_ns: 200,
-            ..Report::default()
-        };
-        rep.env.mode = "unknown".to_string();
-        rep.env.detection = "unverified".to_string();
-        rep.devices.push(DeviceEntry {
-            device_id: "d9".to_string(),
-            name: "eth9".to_string(),
-            identity_status: "unresolved".to_string(),
-            ..DeviceEntry::default()
-        });
-        rep
-    }
-
-    #[test]
-    fn render_missing_identity_text() {
-        let text = render_text(&identity_probe(), "");
-        assert!(text.contains("identity=unresolved"));
-        assert!(text.contains("driver=none"));
     }
 
     #[test]
@@ -2558,7 +2510,6 @@ mod tests {
             rep.devices.push(DeviceEntry {
                 device_id: id.to_string(),
                 name: name.to_string(),
-                ..DeviceEntry::default()
             });
         }
         rep.metrics.push(scoped_metric("bounce_attempts", 3, "d1"));
@@ -2583,7 +2534,6 @@ mod tests {
         rep.devices.push(DeviceEntry {
             device_id: "d1".to_string(),
             name: "a\nb|c\x1bd".to_string(),
-            ..DeviceEntry::default()
         });
         let lines = summary_lines(&rep, escape_text, "");
         assert_eq!(

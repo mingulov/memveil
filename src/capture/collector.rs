@@ -67,13 +67,13 @@ use super::writer::CommittedStream;
 use crate::model::encode::{EncodeError, canonical_commitment, encode_event_line, encode_session};
 use crate::model::event::{BounceAttempt, CounterSnapshot, Event, Gap, PoolSample};
 use crate::model::exposure::{
-    AGGREGATE, ChannelQuality, CoverageSource, DETAIL, ExposureFact, TERMINAL,
+    AGGREGATE, CAP_OBJECT_LIFETIMES, ChannelQuality, CoverageSource, DETAIL, ExposureFact, TERMINAL,
 };
 use crate::model::fingerprint::GuestFacts;
 use crate::model::report::{LIFECYCLE_LOWER_BOUND_LABEL, verdict_for_session};
 use crate::model::session::{
-    Capability, Channel, DeviceEntry, EvidenceItem, MAX_BASELINE_SAMPLES, MAX_EVIDENCE_ITEMS,
-    NOT_COUNTED, Session, clip_gap, not_counted,
+    Capability, Channel, DeviceEntry, EvidenceItem, MAX_EVIDENCE_ITEMS, NOT_COUNTED, Session,
+    clip_gap, not_counted,
 };
 use crate::model::sharing::Sharing;
 use crate::model::validate::format_u64;
@@ -218,12 +218,8 @@ pub struct StatsOut {
     pub received: u64,
     /// Decoded frames handed out.
     pub delivered: u64,
-    /// Staged-but-undecoded items.
-    pub staged: u64,
     /// Consumed items the decoder rejected.
     pub malformed: u64,
-    /// Kernel-side drops observed.
-    pub dropped: u64,
     /// Failure detail; empty on success.
     pub message: String,
 }
@@ -560,6 +556,21 @@ pub struct RunResult {
     pub trusted: bool,
 }
 
+/// Say which parts of a source this kernel refused: only the attach shows it.
+fn write_refused<W: WriterSource>(
+    writer: &mut W,
+    capability: &str,
+    parts: &[super::dma::MissingPart],
+) {
+    let items = parts
+        .iter()
+        .map(|(part, why)| super::judge::not_counted_item(capability, part, why));
+    let items: Vec<EvidenceItem> = items.collect();
+    if !items.is_empty() {
+        writer.gaps(&items);
+    }
+}
+
 /// Upper bound on the reader's tracked identities.
 ///
 /// The reader counts distinct operation, mapping, excused,
@@ -732,10 +743,9 @@ fn pair(name: &str, value: &str) -> String {
 /// The parts of a detail loss, in the order of every list of them. The
 /// first [`DETAIL_LOSS_READ`] are read from the kernel and the reader and
 /// can be unavailable; the collector counts the others itself.
-const DETAIL_LOSS_NAMES: [&str; 9] = [
+const DETAIL_LOSS_NAMES: [&str; 8] = [
     "submit_fail",
     "malformed",
-    "dropped",
     "recursion_missed",
     "size_omitted",
     "duration_omitted",
@@ -743,7 +753,7 @@ const DETAIL_LOSS_NAMES: [&str; 9] = [
     "rejected",
     "write_failed",
 ];
-const DETAIL_LOSS_READ: usize = 4;
+const DETAIL_LOSS_READ: usize = 3;
 
 /// The number of each part. The total and the sentence both come from
 /// this list, so they cannot differ.
@@ -765,7 +775,7 @@ fn detail_pairs(values: impl Iterator<Item = String>) -> String {
     pairs.join(" ")
 }
 
-/// Strict `detail loss <N> (<9 pairs>)` grammar.
+/// Strict `detail loss <N> (<8 pairs>)` grammar.
 pub fn detail_reason_known(total: u64, losses: &DetailLosses) -> String {
     let pairs = detail_pairs(losses.iter().map(|part| format_u64(*part)));
     format!("detail loss {} ({pairs})", format_u64(total))
@@ -947,8 +957,8 @@ pub struct Collector {
     output_fs: String,
     pool_final: NormalizedPoolSample,
     pool_final_ts: u64,
-    /// Requests that found no room in the bounce pool, when counted.
-    no_room: Option<u64>,
+    /// Requests for a buffer that the kernel refused, when counted.
+    refused_maps: Option<u64>,
     pool_has_final: bool,
     mapping: Option<MappingStored>,
     context: Option<context_scan::ContextStored>,
@@ -998,6 +1008,8 @@ pub struct Collector {
     has_stop_evidence: bool,
     live: LivenessTally,
     lifetimes_data: LifetimesCapture,
+    /// Parts of the source that do not record, and why.
+    lifetimes_missing: Vec<super::dma::MissingPart>,
     lifetimes_counts: Vec<u64>,
     lifetimes_close: LifetimesCloseHealth,
     lifetimes_done: bool,
@@ -1029,9 +1041,7 @@ fn stats_out_blank(ok: bool) -> StatsOut {
         ok,
         received: 0,
         delivered: 0,
-        staged: 0,
         malformed: 0,
-        dropped: 0,
         message: String::new(),
     }
 }
@@ -1257,7 +1267,7 @@ impl Collector {
             output_fs: String::new(),
             pool_final: NormalizedPoolSample::default(),
             pool_final_ts: 0,
-            no_room: None,
+            refused_maps: None,
             pool_has_final: false,
             mapping: None,
             context: None,
@@ -1304,6 +1314,7 @@ impl Collector {
             has_stop_evidence: false,
             live: LivenessTally::new(),
             lifetimes_data: LifetimesCapture::new(),
+            lifetimes_missing: Vec::new(),
             lifetimes_counts: Vec::new(),
             lifetimes_close: LifetimesCloseHealth::clean(),
             lifetimes_done: false,
@@ -1417,9 +1428,8 @@ impl Collector {
         }
         // Q1 admission really closed: the stop_close(true)
         // path with detach ok, which Q0 already established.
-        // Q2 the boundary drain ran and was not busy, with no
-        // staged residue (the recorded fold already covers
-        // drain stats readability and staged).
+        // Q2 the boundary drain ran and was not busy (the
+        // recorded fold already covers drain stats readability).
         if drain_busy {
             return false;
         }
@@ -1444,8 +1454,8 @@ impl Collector {
         // Q7 post-cut activity zeros, explicit: no confirm
         // batches (a), the confirm final matches the drain
         // snapshot on received and malformed (b), no
-        // post-snapshot attempt aggregate (c), stable miss
-        // re-reads (d), and no stored staged residue (e).
+        // post-snapshot attempt aggregate (c), and stable miss
+        // re-reads (d).
         if self.confirm_batches != 0 {
             return false;
         }
@@ -1461,16 +1471,12 @@ impl Collector {
         if self.misses_unstable_lc || self.misses_unstable_cp {
             return false;
         }
-        if self.stats_drain.staged != 0 {
-            return false;
-        }
         // Q6 fresh terminal revalidation, in this order: the
         // counters re-read equal to the stored end cut (a),
         // the stats re-read equal to the confirm final on
-        // received, delivered, malformed, and dropped (b),
-        // the fresh staged count zero (c), and one empty
-        // poll with no batch (d). Any inequality, unreadable
-        // read, nonzero staged, or batch fails the proof.
+        // received, delivered, and malformed (b), and one
+        // empty poll with no batch (c). Any inequality,
+        // unreadable read, or batch fails the proof.
         let fresh = kernel.read_full_at(0);
         if !fresh.ok || fresh.vals != self.end_vals {
             return false;
@@ -1480,11 +1486,7 @@ impl Collector {
             || stats.received != self.stats_final.received
             || stats.delivered != self.stats_final.delivered
             || stats.malformed != self.stats_final.malformed
-            || stats.dropped != self.stats_final.dropped
         {
-            return false;
-        }
-        if stats.staged != 0 {
             return false;
         }
         if self.poll_one(kernel, 0).kind != "timeout" {
@@ -1915,7 +1917,7 @@ impl Collector {
         self.lifetimes_counts = final_counters.values.clone();
         self.lifetimes_base = lifetimes.direct_map_base();
         // Counted from the attach to the detach, and told in the last sample.
-        self.no_room = lifetimes.no_room();
+        self.refused_maps = lifetimes.refused_maps();
         self.sharers =
             super::sharer::Sharers::read(lifetimes, &self.lifetimes_data.observations, || {
                 let reader = open_evidence_reader(&self.cfg.direct_map_root).ok()?;
@@ -2461,7 +2463,7 @@ impl Collector {
     /// attempt-arm userspace drop, drain clean with
     /// nothing omitted, end cut present with valid
     /// counters and count identity plus a readable
-    /// zero-failure submit count, staged empty,
+    /// zero-failure submit count,
     /// final stats stable), no confirm-phase batch
     /// arrived post-cut, the miss re-read never
     /// moved past the first read, and every
@@ -2518,7 +2520,7 @@ impl Collector {
         {
             return false;
         }
-        if !self.stats_drain.ok || self.stats_drain.staged != 0 {
+        if !self.stats_drain.ok {
             return false;
         }
         if !self.has_final_stats {
@@ -2529,9 +2531,7 @@ impl Collector {
         {
             return false;
         }
-        if self.stats_final.malformed != self.stats_start.malformed
-            || self.stats_final.dropped != self.stats_start.dropped
-        {
+        if self.stats_final.malformed != self.stats_start.malformed {
             return false;
         }
         if !self.attempt_known || self.attempt_missed != 0 {
@@ -3438,9 +3438,16 @@ impl Collector {
         }
         if self.cfg.has_lifetimes && !self.cfg.lifetimes_cell.is_empty() {
             self.name_direct_map(lifetimes);
+            let told = lifetimes.missing().len();
             if !lifetimes.attach().ok {
                 return "lifetimes attach failed".to_string();
             }
+            self.lifetimes_missing = lifetimes.missing();
+            write_refused(
+                writer,
+                CAP_OBJECT_LIFETIMES,
+                &self.lifetimes_missing[told..],
+            );
         }
         let told = dma.missing().len();
         if self.cfg.has_dma && !self.cfg.dma_cell.is_empty() && !dma.attach().ok {
@@ -3448,16 +3455,11 @@ impl Collector {
         }
         self.dma_data.unrecorded = dma.unrecorded();
         self.dma_data.missing = dma.missing();
-        // Only the attach shows what this kernel refuses.
-        let refused: Vec<EvidenceItem> = self.dma_data.missing[told..]
-            .iter()
-            .map(|(part, why)| {
-                super::judge::not_counted_item(super::dma::DMA_CAPABILITY, part, why)
-            })
-            .collect();
-        if !refused.is_empty() {
-            writer.gaps(&refused);
-        }
+        write_refused(
+            writer,
+            super::dma::DMA_CAPABILITY,
+            &self.dma_data.missing[told..],
+        );
         // Admission opens before the opening sweep and closes after the
         // closing one: a call neither sees would look like a difference.
         let lifetimes_on = self.cfg.has_lifetimes && !self.cfg.lifetimes_cell.is_empty();
@@ -4455,7 +4457,7 @@ impl Collector {
             }
             self.confirm(kernel);
             self.attempt_close_reconciled = true;
-            self.stop_drain_busy || !self.stats_drain.ok || self.stats_drain.staged != 0
+            self.stop_drain_busy || !self.stats_drain.ok
         } else {
             self.detach_ns = clock.now();
             self.stop_close(true);
@@ -4540,11 +4542,7 @@ impl Collector {
                 self.stop_drain_busy = true;
                 return;
             }
-            if have_prev
-                && stats.staged == 0
-                && stats.received == prev_received
-                && stats.malformed == prev_malformed
-            {
+            if have_prev && stats.received == prev_received && stats.malformed == prev_malformed {
                 return;
             }
             prev_received = stats.received;
@@ -5088,7 +5086,7 @@ impl Collector {
             unit_bytes: sample.unit_bytes,
             has_hiwater: sample.has_hiwater_bytes,
             hiwater_bytes: sample.hiwater_bytes,
-            failed_requests: sample.failed_requests,
+            refused_requests: sample.refused_requests,
             reason: sample.reason.clone(),
         };
         encode_event_line(&ev)
@@ -6082,7 +6080,7 @@ impl Collector {
         }
         if self.pool_has_final {
             let mut fin = self.pool_final.clone();
-            fin.failed_requests = self.no_room;
+            fin.refused_requests = self.refused_maps;
             let fin_ts = self.pool_final_ts;
             self.persist_pool_sample(writer, &fin, fin_ts);
             if self.result_state == "unfinalizable" {
@@ -6138,20 +6136,15 @@ impl Collector {
         if self.has_final_stats {
             let start = self.stats_start.clone();
             let final_stats = self.stats_final.clone();
-            if start.staged != 0 {
-                return "unfinalizable".to_string();
-            }
             if final_stats.received < start.received
                 || final_stats.delivered < start.delivered
                 || final_stats.malformed < start.malformed
-                || final_stats.dropped < start.dropped
             {
                 return "unfinalizable".to_string();
             }
             let received_d = final_stats.received - start.received;
             let delivered_d = final_stats.delivered - start.delivered;
             let malformed_d = final_stats.malformed - start.malformed;
-            let dropped_d = final_stats.dropped - start.dropped;
             // Selection drops are bridge-delivered payloads
             // with a known disposition, so they belong in
             // the delivery identity (never in loss totals).
@@ -6165,25 +6158,9 @@ impl Collector {
             if delivered_d != app_total {
                 return "unfinalizable".to_string();
             }
-            // Checked sums fail the run closed on overflow instead of trapping:
-            // unreachable in practice, loud if it ever happens.
-            let mut bridge_total = match delivered_d.checked_add(final_stats.staged) {
-                Some(v) => v,
-                None => return "unfinalizable".to_string(),
-            };
-            bridge_total = match bridge_total.checked_add(malformed_d) {
-                Some(v) => v,
-                None => return "unfinalizable".to_string(),
-            };
-            bridge_total = match bridge_total.checked_add(dropped_d) {
-                Some(v) => v,
-                None => return "unfinalizable".to_string(),
-            };
-            if received_d != bridge_total {
+            // A sum that does not fit is not equal either.
+            if delivered_d.checked_add(malformed_d) != Some(received_d) {
                 return "unfinalizable".to_string();
-            }
-            if self.unknown_cause.is_empty() && final_stats.staged != 0 {
-                self.note_unknown("error shutdown".to_string());
             }
         }
         if self.has_end_cut {
@@ -6270,7 +6247,6 @@ impl Collector {
         if final_stats.received < start.received
             || final_stats.delivered < start.delivered
             || final_stats.malformed < start.malformed
-            || final_stats.dropped < start.dropped
         {
             return "unfinalizable".to_string();
         }
@@ -6472,7 +6448,6 @@ impl Collector {
         Some([
             self.submit_fail_total()?,
             self.stats_final.malformed - self.stats_start.malformed,
-            self.stats_final.dropped - self.stats_start.dropped,
             self.recursion_missed,
             size,
             duration,
@@ -6682,7 +6657,7 @@ impl Collector {
     }
 
     /// Attempt transport loss for E1's void: channel-0
-    /// submit/malformed/dropped, no misses (misses are
+    /// submit/malformed, no misses (misses are
     /// routine nesting noise and stay tolerated). Channel-0
     /// stats only, so other channels' transport never leaks
     /// in; on single-channel runs the pooled counters are
@@ -6701,18 +6676,12 @@ impl Collector {
         if !start.ok || !end.ok {
             return (0, false);
         }
-        let top = u64::MAX;
-        let mut total = self.end_vals[CNT_SUBMIT_FAIL];
-        for part in [end.malformed - start.malformed, end.dropped - start.dropped] {
-            if total > top - part {
-                return (0, false);
-            }
-            total += part;
-        }
-        (total, true)
+        self.end_vals[CNT_SUBMIT_FAIL]
+            .checked_add(end.malformed - start.malformed)
+            .map_or((0, false), |total| (total, true))
     }
 
-    /// One channel's transport triple, decimal-or-unavailable.
+    /// One channel's transport pair, decimal-or-unavailable.
     fn channel_triple(
         &self,
         has_cut: bool,
@@ -6722,15 +6691,13 @@ impl Collector {
     ) -> String {
         let mut submit = "unavailable".to_string();
         let mut malformed = "unavailable".to_string();
-        let mut dropped = "unavailable".to_string();
         if has_cut && submit_valid(end_vals) {
             submit = format_u64(end_vals[CNT_SUBMIT_FAIL]);
         }
         if stats_start.ok && stats_final.ok {
             malformed = format_u64(stats_final.malformed - stats_start.malformed);
-            dropped = format_u64(stats_final.dropped - stats_start.dropped);
         }
-        format!("submit_fail={submit} malformed={malformed} dropped={dropped}")
+        format!("submit_fail={submit} malformed={malformed}")
     }
 
     /// Per-channel transport breakdown for multi-channel runs.
@@ -6778,7 +6745,6 @@ impl Collector {
     fn loss_pairs(&self) -> [String; DETAIL_LOSS_READ] {
         let mut submit = "unavailable".to_string();
         let mut malformed = "unavailable".to_string();
-        let mut dropped = "unavailable".to_string();
         let mut missed = "unavailable".to_string();
         if self.has_recursion {
             missed = format_u64(self.recursion_missed);
@@ -6790,9 +6756,8 @@ impl Collector {
         }
         if self.has_final_stats {
             malformed = format_u64(self.stats_final.malformed - self.stats_start.malformed);
-            dropped = format_u64(self.stats_final.dropped - self.stats_start.dropped);
         }
-        [submit, malformed, dropped, missed]
+        [submit, malformed, missed]
     }
 
     /// Convert a last measured nanosecond to the exclusive end of a
@@ -6816,11 +6781,8 @@ impl Collector {
         out.synthetic = false;
         out.product_name = "memveil".to_string();
         out.product_version = crate::ENGINE_VERSION.to_string();
-        out.has_build = false;
         out.env_mode = env_mode_for(&self.cfg.guest);
         out.env_detection = detection_for(&self.cfg.guest);
-        out.has_asserted_mode = false;
-        out.asserted_mode_present = false;
         out.capture_mode = "live".to_string();
         // Test-only ordinary fixtures never load or observe a real adapter.
         #[cfg(test)]
@@ -6856,13 +6818,8 @@ impl Collector {
             out.devices.push(DeviceEntry {
                 device_id: entry.device_id.clone(),
                 name: entry.name.clone(),
-                has_driver: false,
-                driver: String::new(),
-                driver_present: true,
-                identity_status: "unresolved".to_string(),
             });
         }
-        out.baseline_complete = false;
         // Error paths never judge liveness: the windows never closed cleanly.
         let mut verdict = LivenessVerdict {
             state: "not_exercised".to_string(),
@@ -6964,10 +6921,6 @@ impl Collector {
                 out.cap_sync_requests.reason += "; liveness hooks silent";
             }
         }
-        Self::unavailable_cap(
-            &mut out.cap_conversion_results,
-            "No conversion source in this capture.",
-        );
         if self.pool_ok {
             let mut pcap = Capability {
                 status: "partial".to_string(),
@@ -7251,10 +7204,6 @@ impl Collector {
                 ..Default::default()
             };
         }
-        out.q_baseline.status = "not_applicable".to_string();
-        out.q_baseline.has_loss_count = false;
-        out.q_baseline.scope = "attempt metrics".to_string();
-        out.q_baseline.reason = "Attempt metrics need no baseline.".to_string();
         let stop = self.stop_evidence.clone();
         out.stop.checkpoint_failures = self.checkpoint_failures;
         out.stop.outcome = stop.outcome.clone();
@@ -7785,6 +7734,10 @@ impl Collector {
                 }
             }
         }
+        for (part, reason) in &self.lifetimes_missing {
+            let line = not_counted(CAP_OBJECT_LIFETIMES, part.name, reason);
+            Self::provenance(&mut out, NOT_COUNTED, &clip_gap(line));
+        }
         // Dma resolves at close and persists facts plus
         // outer events in the closing groups; checkpoints
         // assemble the prefix resolution with no lines yet.
@@ -7869,18 +7822,19 @@ impl Collector {
                         &format!("invalid={}", self.dma_data.invalid_records),
                     );
                 }
-                // Both ledgers' window-drop counts persist as
-                // one bounded provenance item each, never
-                // silently: drops are edge effects, not loss,
-                // so they ride their own items beside the
-                // invalid count.
+                // Events outside the window or without a queue are
+                // no transport loss: each count has its own item.
                 let dropped = queues.dropped_out_of_window + ops.dropped_out_of_window;
-                if dropped > 0 {
-                    Self::provenance(
-                        &mut out,
-                        "dma-virtio-paths",
-                        &format!("dropped_out_of_window={dropped}"),
-                    );
+                let of_no_queue = self.dma_counts.get(super::dma::DM_CNT_UNLINKED_USE);
+                for (what, count) in [
+                    ("dropped_out_of_window", dropped),
+                    ("queue_events_past_limit", queues.unlinked),
+                    ("uses_of_no_known_queue", of_no_queue.copied().unwrap_or(0)),
+                ] {
+                    if count > 0 {
+                        let text = format!("{what}={count}");
+                        Self::provenance(&mut out, "dma-virtio-paths", &text);
+                    }
                 }
                 // A truncated join names its cause beside
                 // the loss it folds into: the candidate
@@ -7903,37 +7857,6 @@ impl Collector {
                         );
                     }
                 }
-            }
-        }
-        // A hook-type split adds no stream records. This typed sample
-        // is commitment-bound; generic environment evidence is not.
-        if !self.assembling_checkpoint
-            && self.dma_done
-            && !self.dma_emit_failed
-            && self.dma_data.has_queues()
-            && out.exposure.samples.len() < MAX_BASELINE_SAMPLES
-            && let Some(queues) = &self.dma_queues_resolved
-            && let Some(source) = out
-                .exposure
-                .sources
-                .iter()
-                .find(|row| row.source_id == super::dma::DMA_SOURCE_ID)
-        {
-            let producer_unlinked = if self.dma_close.ok() && !self.dma_data.transport_loss {
-                self.dma_counts
-                    .get(super::dma::DM_CNT_UNLINKED_USE)
-                    .copied()
-            } else {
-                None
-            };
-            if let Some(sample) =
-                super::dma_ledger::VirtioHookMix::from_queues(queues, producer_unlinked)
-                    // A zero requires the confirmed close timestamp, never
-                    // the session-end fallback used by an unsettled window.
-                    .filter(|mix| mix.retained() != Some(0) || self.dma_close_ns != 0)
-                    .and_then(|mix| mix.sample(source, self.dma_data.queues.len() as u64))
-            {
-                out.exposure.samples.push(sample);
             }
         }
         if out.has_exposure && !self.assembling_checkpoint {
@@ -8298,9 +8221,7 @@ pub(crate) mod script {
             ok: false,
             received: 0,
             delivered: 0,
-            staged: 0,
             malformed: 0,
-            dropped: 0,
             message: "bad channel".to_string(),
         }
     }
@@ -8435,9 +8356,7 @@ pub(crate) mod script {
                     ok: false,
                     received: 0,
                     delivered: 0,
-                    staged: 0,
                     malformed: 0,
-                    dropped: 0,
                     message: "script exhausted: stats".to_string(),
                 };
             }
@@ -9023,20 +8942,12 @@ pub(crate) mod script {
     }
 
     /// One ok stats script entry.
-    pub(crate) fn stats_ok(
-        received: u64,
-        delivered: u64,
-        staged: u64,
-        malformed: u64,
-        dropped: u64,
-    ) -> StatsOut {
+    pub(crate) fn stats_ok(received: u64, delivered: u64, malformed: u64) -> StatsOut {
         StatsOut {
             ok: true,
             received,
             delivered,
-            staged,
             malformed,
-            dropped,
             message: String::new(),
         }
     }
@@ -9222,24 +9133,24 @@ pub(crate) mod script {
 
     /// Zero baseline + steady post-start flow (drain/end/final).
     pub(crate) fn steady_flow(kernel: &mut ScriptKernel, r: u64, d: u64) {
-        kernel.add_stats(stats_ok(0, 0, 0, 0, 0));
+        kernel.add_stats(stats_ok(0, 0, 0));
         for _ in 0..4 {
-            kernel.add_stats(stats_ok(r, d, 0, 0, 0));
+            kernel.add_stats(stats_ok(r, d, 0));
         }
     }
 
-    /// Steady flow with malformed/dropped components.
-    pub(crate) fn steady_flow_md(kernel: &mut ScriptKernel, r: u64, d: u64, m: u64, dr: u64) {
-        kernel.add_stats(stats_ok(0, 0, 0, 0, 0));
+    /// Steady flow with malformed records.
+    pub(crate) fn steady_flow_md(kernel: &mut ScriptKernel, r: u64, d: u64, m: u64) {
+        kernel.add_stats(stats_ok(0, 0, 0));
         for _ in 0..4 {
-            kernel.add_stats(stats_ok(r, d, 0, m, dr));
+            kernel.add_stats(stats_ok(r, d, m));
         }
     }
 
     /// Baseline + error-path final (no drain/confirm stats).
     pub(crate) fn err_flow(kernel: &mut ScriptKernel, r: u64, d: u64) {
-        kernel.add_stats(stats_ok(0, 0, 0, 0, 0));
-        kernel.add_stats(stats_ok(r, d, 0, 0, 0));
+        kernel.add_stats(stats_ok(0, 0, 0));
+        kernel.add_stats(stats_ok(r, d, 0));
     }
 
     /// Zero start pair + stable end cut.
@@ -9262,7 +9173,7 @@ pub(crate) mod script {
 
     /// Zero stats + zero snaps.
     pub(crate) fn zeros(kernel: &mut ScriptKernel, nstats: i64, nsnaps: i64) {
-        let zstats = stats_ok(0, 0, 0, 0, 0);
+        let zstats = stats_ok(0, 0, 0);
         for _ in 0..nstats {
             kernel.add_stats(zstats.clone());
         }
@@ -9366,14 +9277,10 @@ pub(crate) mod script {
         pub(crate) fail_confirm_stats: bool,
         /// True for a live-checked lower bound.
         pub(crate) lower_bound: bool,
-        /// Lifecycle malformed/dropped deltas.
+        /// Lifecycle malformed delta.
         pub(crate) ch1mal: u64,
-        /// Lifecycle dropped delta.
-        pub(crate) ch1drop: u64,
         /// Copy malformed delta.
         pub(crate) ch2mal: u64,
-        /// Copy dropped delta.
-        pub(crate) ch2drop: u64,
         /// Strict exit mode.
         pub(crate) strict: bool,
         pub(crate) read_files: bool,
@@ -9403,9 +9310,7 @@ pub(crate) mod script {
                 fail_confirm_stats: false,
                 lower_bound: false,
                 ch1mal: 0,
-                ch1drop: 0,
                 ch2mal: 0,
-                ch2drop: 0,
                 strict: false,
                 read_files: true,
             }
@@ -9541,19 +9446,13 @@ pub(crate) mod script {
         // Attempt-only skips both ch0 entries (no _at reads).
         // The pooled final carries the per-channel loss sums, so
         // pooled pairs and the channel breakdown agree. Received
-        // covers delivered plus malformed plus dropped on every
-        // ring (the close-out bridge identity).
-        let total = stats_ok(
-            n + opts.ch1mal + opts.ch2mal + opts.ch1drop + opts.ch2drop,
-            n,
-            0,
-            opts.ch1mal + opts.ch2mal,
-            opts.ch1drop + opts.ch2drop,
-        );
-        let ch0n = stats_ok(n - rx1 - rx2, n - rx1 - rx2, 0, 0, 0);
-        kernel.add_stats(stats_ok(0, 0, 0, 0, 0));
+        // covers delivered plus malformed on every ring
+        // (the close-out bridge identity).
+        let total = stats_ok(n + opts.ch1mal + opts.ch2mal, n, opts.ch1mal + opts.ch2mal);
+        let ch0n = stats_ok(n - rx1 - rx2, n - rx1 - rx2, 0);
+        kernel.add_stats(stats_ok(0, 0, 0));
         if opts.channels >= 2 {
-            kernel.add_stats(stats_ok(0, 0, 0, 0, 0));
+            kernel.add_stats(stats_ok(0, 0, 0));
         }
         kernel.add_stats(total.clone());
         kernel.add_stats(total.clone());
@@ -9563,9 +9462,7 @@ pub(crate) mod script {
                 ok: false,
                 received: 0,
                 delivered: 0,
-                staged: 0,
                 malformed: 0,
-                dropped: 0,
                 message: "confirm stats lost".to_string(),
             });
         } else {
@@ -9573,30 +9470,12 @@ pub(crate) mod script {
         }
         if opts.channels >= 2 {
             kernel.add_stats(ch0n);
-            kernel.add_stats_at(1, stats_ok(0, 0, 0, 0, 0));
-            kernel.add_stats_at(
-                1,
-                stats_ok(
-                    rx1 + opts.ch1mal + opts.ch1drop,
-                    rx1,
-                    0,
-                    opts.ch1mal,
-                    opts.ch1drop,
-                ),
-            );
+            kernel.add_stats_at(1, stats_ok(0, 0, 0));
+            kernel.add_stats_at(1, stats_ok(rx1 + opts.ch1mal, rx1, opts.ch1mal));
         }
         if opts.channels >= 3 {
-            kernel.add_stats_at(2, stats_ok(0, 0, 0, 0, 0));
-            kernel.add_stats_at(
-                2,
-                stats_ok(
-                    rx2 + opts.ch2mal + opts.ch2drop,
-                    rx2,
-                    0,
-                    opts.ch2mal,
-                    opts.ch2drop,
-                ),
-            );
+            kernel.add_stats_at(2, stats_ok(0, 0, 0));
+            kernel.add_stats_at(2, stats_ok(rx2 + opts.ch2mal, rx2, opts.ch2mal));
         }
         for payload in &payloads {
             kernel.add_poll(batch_poll(payload.clone()), 1);
@@ -9804,9 +9683,9 @@ pub(crate) mod script {
             kernel.add_snap_at(2, end2snap);
         }
         let n = payloads.len() as u64;
-        let total = stats_ok(n, n, 0, 0, 0);
-        let ch0n = stats_ok(n - rx1 - rx2, n - rx1 - rx2, 0, 0, 0);
-        kernel.add_stats(stats_ok(0, 0, 0, 0, 0));
+        let total = stats_ok(n, n, 0);
+        let ch0n = stats_ok(n - rx1 - rx2, n - rx1 - rx2, 0);
+        kernel.add_stats(stats_ok(0, 0, 0));
         let mut nch = 1;
         if opts.has_lifecycle {
             nch += 1;
@@ -9815,7 +9694,7 @@ pub(crate) mod script {
             nch += 1;
         }
         if nch >= 2 {
-            kernel.add_stats(stats_ok(0, 0, 0, 0, 0));
+            kernel.add_stats(stats_ok(0, 0, 0));
         }
         kernel.add_stats(total.clone());
         kernel.add_stats(total.clone());
@@ -9825,12 +9704,12 @@ pub(crate) mod script {
             kernel.add_stats(ch0n);
         }
         if opts.has_lifecycle {
-            kernel.add_stats_at(1, stats_ok(0, 0, 0, 0, 0));
-            kernel.add_stats_at(1, stats_ok(rx1, rx1, 0, 0, 0));
+            kernel.add_stats_at(1, stats_ok(0, 0, 0));
+            kernel.add_stats_at(1, stats_ok(rx1, rx1, 0));
         }
         if opts.has_copy {
-            kernel.add_stats_at(2, stats_ok(0, 0, 0, 0, 0));
-            kernel.add_stats_at(2, stats_ok(rx2, rx2, 0, 0, 0));
+            kernel.add_stats_at(2, stats_ok(0, 0, 0));
+            kernel.add_stats_at(2, stats_ok(rx2, rx2, 0));
         }
         for payload in &payloads {
             kernel.add_poll(batch_poll(payload.clone()), 1);
@@ -10166,13 +10045,13 @@ mod tests {
     fn detail_known_grammar() {
         // Each part is a power of two: one that is left out, or counted
         // twice, shows in the total.
-        let mut losses: DetailLosses = [1, 2, 4, 8, 16, 32, 64, 128, 256];
-        assert_eq!(detail_loss_total(&losses), Some(511));
+        let mut losses: DetailLosses = [1, 2, 4, 8, 16, 32, 64, 128];
+        assert_eq!(detail_loss_total(&losses), Some(255));
         assert_eq!(
-            detail_reason_known(511, &losses),
-            "detail loss 511 (submit_fail=(1) malformed=(2) dropped=(4) recursion_missed=(8) size_omitted=(16) duration_omitted=(32) signal_omitted=(64) rejected=(128) write_failed=(256))"
+            detail_reason_known(255, &losses),
+            "detail loss 255 (submit_fail=(1) malformed=(2) recursion_missed=(4) size_omitted=(8) duration_omitted=(16) signal_omitted=(32) rejected=(64) write_failed=(128))"
         );
-        losses[8] = u64::MAX;
+        losses[7] = u64::MAX;
         assert_eq!(detail_loss_total(&losses), None);
     }
 
@@ -10180,12 +10059,12 @@ mod tests {
     fn detail_unknown_grammar() {
         let got = detail_reason_unknown(
             "drain budget exhausted",
-            &["unavailable", "3", "0", "unavailable"].map(String::from),
+            &["unavailable", "3", "unavailable"].map(String::from),
             &[0, 9, 0, 0, 0],
         );
         assert_eq!(
             got,
-            "detail loss unknown (drain budget exhausted; known: submit_fail=(unavailable) malformed=(3) dropped=(0) recursion_missed=(unavailable) size_omitted=(0) duration_omitted=(9) signal_omitted=(0) rejected=(0) write_failed=(0))"
+            "detail loss unknown (drain budget exhausted; known: submit_fail=(unavailable) malformed=(3) recursion_missed=(unavailable) size_omitted=(0) duration_omitted=(9) signal_omitted=(0) rejected=(0) write_failed=(0))"
         );
     }
 
@@ -10303,11 +10182,11 @@ mod tests {
     }
 
     fn argcnt_start() -> StatsOut {
-        stats_ok(0, 0, 0, 0, 0)
+        stats_ok(0, 0, 0)
     }
 
     fn argcnt_final() -> StatsOut {
-        stats_ok(9, 9, 0, 0, 0)
+        stats_ok(9, 9, 0)
     }
 
     #[test]
@@ -10343,7 +10222,7 @@ mod tests {
     }
 
     fn zero_stats(kernel: &mut ScriptKernel) {
-        kernel.add_stats(stats_ok(0, 0, 0, 0, 0));
+        kernel.add_stats(stats_ok(0, 0, 0));
     }
 
     /// A clock that moves 10 ms per read, shared with what spends time.
@@ -10440,7 +10319,7 @@ mod tests {
         zero_snaps(&mut kernel, 0);
         zero_snaps(&mut kernel, 2);
         zero_stats(&mut kernel);
-        let s = stats_ok(0, 0, 0, 0, 0);
+        let s = stats_ok(0, 0, 0);
         kernel.add_stats_at(0, s.clone());
         kernel.add_stats_at(2, s);
         let mut clock = ScriptClock::new();
@@ -10473,7 +10352,7 @@ mod tests {
         kernel.channels = 3;
         for channel in 0..3 {
             zero_snaps(&mut kernel, channel);
-            kernel.add_stats_at(channel, stats_ok(0, 0, 0, 0, 0));
+            kernel.add_stats_at(channel, stats_ok(0, 0, 0));
         }
         zero_stats(&mut kernel);
         (cfg, kernel)
@@ -10736,10 +10615,10 @@ mod tests {
         kernel.add_poll(timeout_poll(), 300);
         // Stats order: startup, two drain reads, drain
         // snapshot, confirm final. The final carries the
-        // three drained batches (received = delivered, none
-        // staged) so loss closure holds.
+        // three drained batches (received = delivered) so loss
+        // closure holds.
         zeros(&mut kernel, 4, 4);
-        kernel.add_stats(stats_ok(3, 3, 0, 0, 0));
+        kernel.add_stats(stats_ok(3, 3, 0));
         zeros(&mut kernel, 3, 0);
         let mut clock = ScriptClock::new();
         clock.add(1000000000);
@@ -14072,12 +13951,12 @@ mod tests {
 
     #[test]
     fn evaluate_bridge_overflow_unfinalizable() {
-        // A delivered-plus-staged sum past u64::MAX fails the
+        // A delivered-plus-malformed sum past u64::MAX fails the
         // run closed ("unfinalizable") instead of trapping.
         let mut collector = Collector::new(CollectorConfig::default());
         collector.has_final_stats = true;
-        collector.stats_start = stats_ok(0, 0, 0, 0, 0);
-        collector.stats_final = stats_ok(u64::MAX, u64::MAX, 1, 0, 0);
+        collector.stats_start = stats_ok(0, 0, 0);
+        collector.stats_final = stats_ok(u64::MAX, u64::MAX, 1);
         collector.persisted = u64::MAX;
         assert_eq!(collector.evaluate(), "unfinalizable");
     }
@@ -14122,7 +14001,7 @@ mod tests {
         let big = super::format_u64(u64::MAX);
         let reason = super::detail_reason_unknown(
             "reason too long",
-            &[(); 4].map(|()| big.clone()),
+            &[(); 3].map(|()| big.clone()),
             &[u64::MAX; 5],
         );
         assert!(reason.chars().count() <= super::DETAIL_REASON_MAX_CHARS);
@@ -14133,7 +14012,7 @@ mod tests {
     #[test]
     fn liveness_attempt_transport_ignores_other_channels() {
         // E1 voids on channel-0 transport only: pooled
-        // malformed/dropped from other channels must not
+        // malformed from other channels must not
         // move it, and misses stay out (routine nesting
         // noise, tolerated). On single-channel runs the
         // pooled counters are channel-0 exactly.
@@ -14146,11 +14025,9 @@ mod tests {
         collector.stats_start = super::stats_out_blank(true);
         collector.stats_final = super::stats_out_blank(true);
         collector.stats_final.malformed = 100;
-        collector.stats_final.dropped = 100;
         collector.attempt_missed = 50;
         assert_eq!(collector.liveness_attempt_transport(), (0, true));
-        collector.stats_final_ch0.malformed = 7;
-        collector.stats_final_ch0.dropped = 3;
+        collector.stats_final_ch0.malformed = 10;
         assert_eq!(collector.liveness_attempt_transport(), (10, true));
         collector.has_end_cut = false;
         assert_eq!(collector.liveness_attempt_transport(), (0, false));
@@ -14159,8 +14036,7 @@ mod tests {
         solo.end_vals = cut(1, 0, 1, 0);
         solo.stats_start = super::stats_out_blank(true);
         solo.stats_final = super::stats_out_blank(true);
-        solo.stats_final.malformed = 4;
-        solo.stats_final.dropped = 6;
+        solo.stats_final.malformed = 10;
         assert_eq!(solo.liveness_attempt_transport(), (10, true));
     }
 
@@ -14334,20 +14210,18 @@ mod tests {
         collector.has_end_cut = true;
         collector.end_vals = cut5(1, 0, 0, 0, 1);
         collector.has_final_stats = true;
-        collector.stats_start = stats_ok(0, 0, 0, 0, 0);
-        collector.stats_final = stats_ok(0, 0, 0, 0, 0);
+        collector.stats_start = stats_ok(0, 0, 0);
+        collector.stats_final = stats_ok(0, 0, 0);
         collector.stats_start.malformed = 100;
-        collector.stats_start.dropped = 100;
         collector.stats_final.malformed = 102;
-        collector.stats_final.dropped = 104;
-        collector.recursion_missed = 8;
-        collector.size_omitted = 16;
-        collector.duration_omitted = 32;
-        collector.signal_omitted = 64;
-        collector.rejected = 128;
-        collector.write_failed = 256;
+        collector.recursion_missed = 4;
+        collector.size_omitted = 8;
+        collector.duration_omitted = 16;
+        collector.signal_omitted = 32;
+        collector.rejected = 64;
+        collector.write_failed = 128;
         let losses = collector.detail_losses().expect("no overflow");
-        assert_eq!(losses, [1, 2, 4, 8, 16, 32, 64, 128, 256]);
+        assert_eq!(losses, [1, 2, 4, 8, 16, 32, 64, 128]);
         // A count that overflows the sum voids it instead of wrapping.
         collector.recursion_missed = u64::MAX;
         let losses = collector.detail_losses().expect("no overflow");
@@ -14564,9 +14438,9 @@ mod tests {
         kernel.add_poll(batch_poll(attempt_payload(3, base + 13, 64, &long_name)), 1);
         kernel.add_poll(batch_poll(attempt_payload(4, base + 14, 64, "eth0")), 1);
         kernel.add_poll(timeout_poll(), 110);
-        kernel.add_stats(stats_ok(0, 0, 0, 0, 0));
+        kernel.add_stats(stats_ok(0, 0, 0));
         for _ in 0..4 {
-            kernel.add_stats(stats_ok(5, 5, 0, 0, 0));
+            kernel.add_stats(stats_ok(5, 5, 0));
         }
         cuts(&mut kernel, 5, 320, 5, 320, 0, 0);
         let p = run_probe(
@@ -14616,9 +14490,9 @@ mod tests {
         kernel.add_poll(batch_poll(attempt_payload(3, base + 13, 64, &long_name)), 1);
         kernel.add_poll(batch_poll(attempt_payload(4, base + 14, 64, "eth0")), 1);
         kernel.add_poll(timeout_poll(), 110);
-        kernel.add_stats(stats_ok(0, 0, 0, 0, 0));
+        kernel.add_stats(stats_ok(0, 0, 0));
         for _ in 0..4 {
-            kernel.add_stats(stats_ok(5, 5, 0, 0, 0));
+            kernel.add_stats(stats_ok(5, 5, 0));
         }
         cuts(&mut kernel, 5, 320, 5, 320, 0, 0);
         (tmp, kernel)
@@ -14723,9 +14597,9 @@ mod tests {
         let base = 1000000000u64;
         kernel.add_poll(record_batch(0, base + 10, 64), 1);
         kernel.add_poll(timeout_poll(), 102);
-        kernel.add_stats(stats_ok(0, 0, 0, 0, 0));
+        kernel.add_stats(stats_ok(0, 0, 0));
         for _ in 0..4 {
-            kernel.add_stats(stats_ok(1, 1, 0, 0, 0));
+            kernel.add_stats(stats_ok(1, 1, 0));
         }
         let zsnap = snap_ok(0, 0, 0, 0, 0, 0);
         kernel.add_snap(zsnap.clone());
@@ -14792,9 +14666,9 @@ mod tests {
         let base = 1000000000u64;
         kernel.add_poll(record_batch(0, base + 10, 64), 1);
         kernel.add_poll(timeout_poll(), 102);
-        kernel.add_stats(stats_ok(0, 0, 0, 0, 0));
+        kernel.add_stats(stats_ok(0, 0, 0));
         for _ in 0..4 {
-            kernel.add_stats(stats_ok(1, 1, 0, 0, 0));
+            kernel.add_stats(stats_ok(1, 1, 0));
         }
         let zsnap = snap_ok(0, 0, 0, 0, 0, 0);
         kernel.add_snap(zsnap.clone());
@@ -14828,9 +14702,9 @@ mod tests {
         kernel.add_poll(record_batch(0, base + 10, 64), 1);
         kernel.add_poll(record_batch(1, base + 11, 64), 1);
         kernel.add_poll(timeout_poll(), 102);
-        kernel.add_stats(stats_ok(0, 0, 0, 0, 0));
+        kernel.add_stats(stats_ok(0, 0, 0));
         for _ in 0..4 {
-            kernel.add_stats(stats_ok(2, 2, 0, 0, 0));
+            kernel.add_stats(stats_ok(2, 2, 0));
         }
         cuts(&mut kernel, 2, 128, 1, 64, 1, 0);
         let p = run_probe(
@@ -14854,11 +14728,11 @@ mod tests {
         kernel.add_poll(timeout_poll(), 4);
         kernel.add_poll(record_batch(0, base + 10, 64), 1);
         kernel.add_poll(timeout_poll(), 99);
-        kernel.add_stats(stats_ok(0, 0, 0, 0, 0));
+        kernel.add_stats(stats_ok(0, 0, 0));
         for _ in 0..3 {
-            kernel.add_stats(stats_ok(0, 0, 0, 0, 0));
+            kernel.add_stats(stats_ok(0, 0, 0));
         }
-        kernel.add_stats(stats_ok(1, 1, 0, 0, 0));
+        kernel.add_stats(stats_ok(1, 1, 0));
         cuts(&mut kernel, 1, 0, 1, 0, 0, 0);
         let p = run_probe(
             &tmp,
@@ -14879,9 +14753,9 @@ mod tests {
         let tmp = TestDir::create("memveil-probe").expect("mkdtemp");
         let mut kernel = ScriptKernel::new();
         kernel.add_poll(timeout_poll(), 101);
-        kernel.add_stats(stats_ok(0, 0, 0, 0, 0));
-        kernel.add_stats(stats_ok(0, 0, 0, 0, 0));
-        kernel.add_stats(stats_ok(0, 0, 0, 0, 0));
+        kernel.add_stats(stats_ok(0, 0, 0));
+        kernel.add_stats(stats_ok(0, 0, 0));
+        kernel.add_stats(stats_ok(0, 0, 0));
         zeros(&mut kernel, 0, 4);
         let mut clock = ScriptClock::new();
         let base = 1000000000u64;
@@ -14915,7 +14789,7 @@ mod tests {
         let tmp = TestDir::create("memveil-probe").expect("mkdtemp");
         let mut kernel = ScriptKernel::new();
         kernel.add_poll(timeout_poll(), 200);
-        let zstats = stats_ok(0, 0, 0, 0, 0);
+        let zstats = stats_ok(0, 0, 0);
         for _ in 0..5 {
             kernel.add_stats(zstats.clone());
         }
@@ -14958,8 +14832,8 @@ mod tests {
         let base = 1000000000u64;
         kernel.add_poll(record_batch(0, base + 10, 64), 100000);
         kernel.add_poll(timeout_poll(), 100);
-        kernel.add_stats(stats_ok(0, 0, 0, 0, 0));
-        let flow = stats_ok(100000, 100000, 0, 0, 0);
+        kernel.add_stats(stats_ok(0, 0, 0));
+        let flow = stats_ok(100000, 100000, 0);
         kernel.add_stats(flow.clone());
         kernel.add_stats(flow);
         cuts(&mut kernel, 100000, 0, 100000, 0, 0, 0);
@@ -14980,34 +14854,6 @@ mod tests {
         let s = stop_session(&format!("{}/cap", tmp.as_str()));
         assert_eq!(s.stop.drained_records, 100000);
         assert!(s.stop.busy_at_drain);
-    }
-
-    #[test]
-    fn probe_stageddrain() {
-        // Five records stuck staged at final: busy, error shutdown.
-        let tmp = TestDir::create("memveil-probe").expect("mkdtemp");
-        let mut kernel = ScriptKernel::new();
-        kernel.add_poll(timeout_poll(), 200);
-        let zstats = stats_ok(0, 0, 0, 0, 0);
-        for _ in 0..3 {
-            kernel.add_stats(zstats.clone());
-        }
-        let stuck = stats_ok(5, 0, 5, 0, 0);
-        kernel.add_stats(stuck.clone());
-        kernel.add_stats(stuck);
-        cuts(&mut kernel, 0, 0, 0, 0, 0, 0);
-        let p = run_probe(
-            &tmp,
-            &mut kernel,
-            std_clock(2),
-            ScriptSignal::new(),
-            134217728,
-        );
-        assert_eq!(p.exit_code, 0);
-        assert_eq!(p.outcome, "finalized");
-        let s = stop_session(&format!("{}/cap", tmp.as_str()));
-        assert!(s.stop.busy_at_drain);
-        assert!(p.session.contains("error shutdown"));
     }
 
     #[test]
@@ -15219,7 +15065,7 @@ mod tests {
 
     #[test]
     fn probe_recoverable() {
-        // Known combo: malformed + dropped + omitted + rejected.
+        // Known combo: malformed + omitted + rejected.
         let tmp = TestDir::create("memveil-probe").expect("mkdtemp");
         let mut kernel = ScriptKernel::new();
         let base = 1000000000u64;
@@ -15228,7 +15074,7 @@ mod tests {
         kernel.add_poll(timeout_poll(), 1);
         kernel.add_poll(record_batch(99, base + 12, 48), 1);
         kernel.add_poll(timeout_poll(), 102);
-        steady_flow_md(&mut kernel, 5, 3, 1, 1);
+        steady_flow_md(&mut kernel, 5, 3, 2);
         cuts(&mut kernel, 5, 144, 5, 144, 0, 0);
         let p = run_probe(
             &tmp,
@@ -15240,14 +15086,12 @@ mod tests {
         assert_eq!(p.exit_code, 0);
         assert_eq!(p.outcome, "finalized");
         // The third batch arrives after the duration latch and
-        // drains as omitted: 1 malformed + 1 dropped + 1 omitted
-        // + 1 rejected.
+        // drains as omitted: 2 malformed + 1 omitted + 1 rejected.
         assert!(p.session.contains("detail loss 4 (submit_fail=(0)"));
         let session = parse_session(p.session.as_bytes()).expect("parse session");
         assert!(session.q_detail.has_loss_count);
         assert_eq!(session.q_detail.loss_count, 4);
-        assert!(p.session.contains("malformed=(1)"));
-        assert!(p.session.contains("dropped=(1)"));
+        assert!(p.session.contains("malformed=(2)"));
         assert!(p.session.contains("duration_omitted=(1)"));
         assert!(p.session.contains("rejected=(1)"));
         check_integrity(&p.events, &p.session);
@@ -15332,14 +15176,14 @@ mod tests {
 
     #[test]
     fn probe_hardpoll() {
-        // Hard poll error with staged=1 observed, exit 1.
+        // Hard poll error after one malformed record, exit 1.
         let tmp = TestDir::create("memveil-probe").expect("mkdtemp");
         let mut kernel = ScriptKernel::new();
         let base = 1000000000u64;
         kernel.add_poll(record_batch(0, base + 10, 64), 1);
         kernel.add_poll(err_poll(), 1);
-        kernel.add_stats(stats_ok(0, 0, 0, 0, 0));
-        kernel.add_stats(stats_ok(2, 1, 1, 0, 0));
+        kernel.add_stats(stats_ok(0, 0, 0));
+        kernel.add_stats(stats_ok(2, 1, 1));
         cuts(&mut kernel, 2, 128, 2, 128, 0, 0);
         let p = run_probe(
             &tmp,
@@ -15403,9 +15247,9 @@ mod tests {
         kernel.add_poll(record_batch(0, base + 10, 64), 1);
         kernel.add_poll(err_poll(), 1);
         kernel.add_poll(timeout_poll(), 100);
-        kernel.add_stats(stats_ok(0, 0, 0, 0, 0));
-        kernel.add_stats(stats_ok(1, 1, 0, 0, 0));
-        kernel.add_stats(stats_ok(1, 1, 0, 0, 0));
+        kernel.add_stats(stats_ok(0, 0, 0));
+        kernel.add_stats(stats_ok(1, 1, 0));
+        kernel.add_stats(stats_ok(1, 1, 0));
         cuts(&mut kernel, 1, 0, 1, 0, 0, 0);
         let p = run_probe(
             &tmp,
@@ -15428,9 +15272,9 @@ mod tests {
         kernel.add_poll(record_batch(0, base + 10, 64), 1);
         kernel.add_poll(err_poll(), 1);
         kernel.add_poll(timeout_poll(), 100);
-        kernel.add_stats(stats_ok(0, 0, 0, 0, 0));
-        kernel.add_stats(stats_ok(1, 1, 0, 0, 0));
-        kernel.add_stats(stats_ok(1, 1, 0, 0, 0));
+        kernel.add_stats(stats_ok(0, 0, 0));
+        kernel.add_stats(stats_ok(1, 1, 0));
+        kernel.add_stats(stats_ok(1, 1, 0));
         cuts(&mut kernel, 1, 0, 1, 0, 0, 0);
         let mut signal = ScriptSignal::new();
         signal.add("pending");
@@ -15758,8 +15602,8 @@ mod tests {
         let base = 1000000000u64;
         kernel.add_poll(record_batch(0, base + 10, 64), 260);
         kernel.add_poll(timeout_poll(), 102);
-        kernel.add_stats(stats_ok(0, 0, 0, 0, 0));
-        let flow = stats_ok(260, 260, 0, 0, 0);
+        kernel.add_stats(stats_ok(0, 0, 0));
+        let flow = stats_ok(260, 260, 0);
         for _ in 0..4 {
             kernel.add_stats(flow.clone());
         }
@@ -16548,7 +16392,7 @@ mod tests {
         );
         assert!(
             c.session
-                .contains("channels attempt:(submit_fail=0 malformed=0 dropped=0)")
+                .contains("channels attempt:(submit_fail=0 malformed=0)")
         );
     }
 
@@ -16559,8 +16403,7 @@ mod tests {
         let tmp = TestDir::create("memveil-lc").expect("mkdtemp");
         let payloads = vec![cp_raw(2, 3, 1, 101, 1001, 4096, 4096, 0)];
         let opts = RunOpts {
-            ch2mal: 1,
-            ch2drop: 2,
+            ch2mal: 3,
             ..RunOpts::default()
         };
         let c = run_case(
@@ -16575,12 +16418,8 @@ mod tests {
         );
         assert_eq!(c.outcome, "finalized");
         assert!(c.session.contains("detail loss 6 (submit_fail=(3)"));
-        assert!(c.session.contains("malformed=(1)"));
-        assert!(c.session.contains("dropped=(2)"));
-        assert!(
-            c.session
-                .contains("copy:(submit_fail=3 malformed=1 dropped=2)")
-        );
+        assert!(c.session.contains("malformed=(3)"));
+        assert!(c.session.contains("copy:(submit_fail=3 malformed=3)"));
     }
 
     #[test]
@@ -19549,7 +19388,7 @@ mod tests {
 {"schema_version":"0.7","session_id":"cap-0-7","seq":"5","ts_ns":"121000000","kind":"counter_snapshot","source":{"hook":"swiotlb:swiotlb_bounced","backend":"tracepoint","measurement":"observed","correlation":"direct"},"data":{"counter_id":"swiotlb.requested_bytes","epoch":"0","scope":{},"value":"0","unit":"bytes"}}
 "#;
     const GOLDEN_INTEGRITY: &str = r#","integrity":{"events_bytes":"1860","line_count":"6","first_seq":"0","last_seq":"5","events_sha256":"bf347ed8b0ee8837fb044793dcfe027b02a72696e15ecccba3260ea0687924bb","kinds":{"bounce_attempt":"0","map_result":"0","unmap":"0","copy":"2","sync_request":"0","pool_sample":"0","gap":"0","counter_snapshot":"4","exposure_fact":"0"}}"#;
-    const GOLDEN_SESSION: &str = r#"{"schema_version":"0.7","session_id":"cap-0-7","synthetic":false,"product":{"name":"memveil","version":"memveil-0.1.1"},"environment":{"mode":"unknown","detection":"unverified","evidence":[{"type":"provenance","source":"attach_ns","interpretation":"7000000"},{"type":"provenance","source":"detach_ns","interpretation":"16000000"},{"type":"provenance","source":"drain_closure","interpretation":"proven"},{"type":"provenance","source":"measurement_scope","interpretation":"ordinals below observed at the end cut"},{"type":"provenance","source":"output.fs","interpretation":"btrfs"},{"type":"provenance","source":"liveness.attempt_masking","interpretation":"0"},{"type":"provenance","source":"liveness.lc_base_masking","interpretation":"0"},{"type":"provenance","source":"liveness.cp_base_masking","interpretation":"0"}]},"capture":{"mode":"live","window":{"start_ns":"7000000","end_ns":"127000001","baseline_start_ns":"2000000"},"filters":{},"finalized":true,"end_reason":"signal"},"device_catalog":{"devices":[]},"baseline":{"complete":false},"capabilities":{"bounce_attempts":{"status":"partial","reason":"capture ok, 0 attempts persisted; device detail grouped by observed name scope","hooks":["swiotlb:swiotlb_bounced"]},"mapping_lifecycle":{"status":"partial","reason":"capture ok, 0 map_result/unmap events persisted; v2 wire reports opaque mapping generations when observed","hooks":["fexit:swiotlb_tbl_map_single","fentry:swiotlb_map","fexit:swiotlb_map","fentry:__swiotlb_tbl_unmap_single","fentry:swiotlb_release_slots"]},"copy_bytes":{"status":"partial","reason":"capture ok, 2 copy events persisted; mapping identity not reported","hooks":["fentry:swiotlb_bounce"]},"sync_requests":{"status":"partial","reason":"capture ok, 0 sync_request events persisted; mapping identity not reported","hooks":["fentry:__swiotlb_sync_single_for_device","fentry:__swiotlb_sync_single_for_cpu"]},"conversion_results":{"status":"unavailable","reason":"No conversion source in this capture.","hooks":[]},"pool_stats":{"status":"unavailable","reason":"No pool source in this capture.","hooks":[]}},"quality":{"detail":{"status":"partial","loss_count":"0","scope":"0 bounce_attempt + 0 map_result/unmap + 2 copy/sync_request events","reason":"detail loss 0 (submit_fail=(0) malformed=(0) dropped=(0) recursion_missed=(0) size_omitted=(0) duration_omitted=(0) signal_omitted=(0) rejected=(0) write_failed=(0)); channels attempt:(submit_fail=0 malformed=0 dropped=0) lifecycle:(submit_fail=0 malformed=0 dropped=0) copy:(submit_fail=0 malformed=0 dropped=0); lifecycle loss counts are a lower bound","evidence_refs":[]},"aggregate":{"status":"complete_for_scope","loss_count":"0","scope":"counter snapshots (attempt channel) attached [8000000,15000000)","reason":"counter snapshots present (valid cut, identity holds, coverage valid)","evidence_refs":[]},"correlation":{"status":"partial","loss_count":null,"scope":"correlated lifecycle events","reason":"copy_attribution partial (copy without mapping identity)","evidence_refs":["capture:seq=0","capture:seq=1"],"relations":{"mapping_release":{"status":"complete_for_scope","loss_count":"0","scope":"mapping and release pairing","reason":"all mapping and release relationships paired","evidence_refs":[]},"copy_attribution":{"status":"partial","loss_count":null,"scope":"copy attribution","reason":"copy without mapping identity","evidence_refs":["capture:seq=0","capture:seq=1"]},"sync_attribution":{"status":"complete_for_scope","loss_count":"0","scope":"sync attribution","reason":"all sync attribution relationships paired","evidence_refs":[]}}},"baseline":{"status":"not_applicable","loss_count":null,"scope":"attempt metrics","reason":"Attempt metrics need no baseline.","evidence_refs":[]},"terminal":{"status":"partial","loss_count":null,"scope":"capture finalization","reason":"stop partial: quiescence unproven","evidence_refs":[]}},"stop":{"checkpoint_failures":"0","outcome":"partial","reason":"quiescence unproven","budget_ms":"5000","elapsed_ms":"110","admission_closed":true,"quiescence_observed":false,"drained_records":"0","drain_completed":true,"busy_at_drain":false,"counters_valid":true,"open_mappings":"0"},"verdict":{"name":"partial_unknown_loss","loss_ratio_bps":"0","delivered":"2"}}"#;
+    const GOLDEN_SESSION: &str = r#"{"schema_version":"0.7","session_id":"cap-0-7","synthetic":false,"product":{"name":"memveil","version":"memveil-0.1.1"},"environment":{"mode":"unknown","detection":"unverified","evidence":[{"type":"provenance","source":"attach_ns","interpretation":"7000000"},{"type":"provenance","source":"detach_ns","interpretation":"16000000"},{"type":"provenance","source":"drain_closure","interpretation":"proven"},{"type":"provenance","source":"measurement_scope","interpretation":"ordinals below observed at the end cut"},{"type":"provenance","source":"output.fs","interpretation":"btrfs"},{"type":"provenance","source":"liveness.attempt_masking","interpretation":"0"},{"type":"provenance","source":"liveness.lc_base_masking","interpretation":"0"},{"type":"provenance","source":"liveness.cp_base_masking","interpretation":"0"}]},"capture":{"mode":"live","window":{"start_ns":"7000000","end_ns":"127000001","baseline_start_ns":"2000000"},"filters":{},"finalized":true,"end_reason":"signal"},"device_catalog":{"devices":[]},"capabilities":{"bounce_attempts":{"status":"partial","reason":"capture ok, 0 attempts persisted; device detail grouped by observed name scope","hooks":["swiotlb:swiotlb_bounced"]},"mapping_lifecycle":{"status":"partial","reason":"capture ok, 0 map_result/unmap events persisted; v2 wire reports opaque mapping generations when observed","hooks":["fexit:swiotlb_tbl_map_single","fentry:swiotlb_map","fexit:swiotlb_map","fentry:__swiotlb_tbl_unmap_single","fentry:swiotlb_release_slots"]},"copy_bytes":{"status":"partial","reason":"capture ok, 2 copy events persisted; mapping identity not reported","hooks":["fentry:swiotlb_bounce"]},"sync_requests":{"status":"partial","reason":"capture ok, 0 sync_request events persisted; mapping identity not reported","hooks":["fentry:__swiotlb_sync_single_for_device","fentry:__swiotlb_sync_single_for_cpu"]},"pool_stats":{"status":"unavailable","reason":"No pool source in this capture.","hooks":[]}},"quality":{"detail":{"status":"partial","loss_count":"0","scope":"0 bounce_attempt + 0 map_result/unmap + 2 copy/sync_request events","reason":"detail loss 0 (submit_fail=(0) malformed=(0) recursion_missed=(0) size_omitted=(0) duration_omitted=(0) signal_omitted=(0) rejected=(0) write_failed=(0)); channels attempt:(submit_fail=0 malformed=0) lifecycle:(submit_fail=0 malformed=0) copy:(submit_fail=0 malformed=0); lifecycle loss counts are a lower bound","evidence_refs":[]},"aggregate":{"status":"complete_for_scope","loss_count":"0","scope":"counter snapshots (attempt channel) attached [8000000,15000000)","reason":"counter snapshots present (valid cut, identity holds, coverage valid)","evidence_refs":[]},"correlation":{"status":"partial","loss_count":null,"scope":"correlated lifecycle events","reason":"copy_attribution partial (copy without mapping identity)","evidence_refs":["capture:seq=0","capture:seq=1"],"relations":{"mapping_release":{"status":"complete_for_scope","loss_count":"0","scope":"mapping and release pairing","reason":"all mapping and release relationships paired","evidence_refs":[]},"copy_attribution":{"status":"partial","loss_count":null,"scope":"copy attribution","reason":"copy without mapping identity","evidence_refs":["capture:seq=0","capture:seq=1"]},"sync_attribution":{"status":"complete_for_scope","loss_count":"0","scope":"sync attribution","reason":"all sync attribution relationships paired","evidence_refs":[]}}},"terminal":{"status":"partial","loss_count":null,"scope":"capture finalization","reason":"stop partial: quiescence unproven","evidence_refs":[]}},"stop":{"checkpoint_failures":"0","outcome":"partial","reason":"quiescence unproven","budget_ms":"5000","elapsed_ms":"110","admission_closed":true,"quiescence_observed":false,"drained_records":"0","drain_completed":true,"busy_at_drain":false,"counters_valid":true,"open_mappings":"0"},"verdict":{"name":"partial_unknown_loss","loss_ratio_bps":"0","delivered":"2"}}"#;
     /// Dma mirror: the accounting read on the sibling channel
     /// carries the same deadline — a late read fails the
     /// drain instead of publishing terminal completeness.
@@ -19760,7 +19599,7 @@ mod tests {
             // the three drained batches and the stats deltas, so
             // the close-out bridge identity holds exactly.
             let cut = snap_ok(3, 0, 3, 0, 0, 0);
-            let drained = stats_ok(3, 3, 0, 0, 0);
+            let drained = stats_ok(3, 3, 0);
             Self {
                 tag: tag.to_string(),
                 has_attempt: true,
@@ -19771,9 +19610,9 @@ mod tests {
                 mapping: false,
                 detach_ok: true,
                 stats: vec![
-                    stats_ok(0, 0, 0, 0, 0),
-                    stats_ok(0, 0, 0, 0, 0),
-                    stats_ok(0, 0, 0, 0, 0),
+                    stats_ok(0, 0, 0),
+                    stats_ok(0, 0, 0),
+                    stats_ok(0, 0, 0),
                     drained.clone(),
                     drained.clone(),
                     drained,
@@ -19973,7 +19812,7 @@ mod tests {
         collector.has_end_cut_lc = true;
         collector.end_vals_cp = zero;
         collector.has_end_cut_cp = true;
-        collector.stats_final = stats_ok(0, 0, 0, 0, 0);
+        collector.stats_final = stats_ok(0, 0, 0);
         collector.has_final_stats = true;
         collector.has_recursion = true;
         let session = collector.assemble().expect("assemble");
@@ -20027,15 +19866,15 @@ mod tests {
         let mut lc = QRun::base("s2-lifecycle");
         lc.has_lifecycle = true;
         lc.stats = vec![
-            stats_ok(0, 0, 0, 0, 0),
-            stats_ok(0, 0, 0, 0, 0),
-            stats_ok(0, 0, 0, 0, 0),
-            stats_ok(0, 0, 0, 0, 0),
-            stats_ok(3, 3, 0, 0, 0),
-            stats_ok(3, 3, 0, 0, 0),
-            stats_ok(3, 3, 0, 0, 0),
+            stats_ok(0, 0, 0),
+            stats_ok(0, 0, 0),
+            stats_ok(0, 0, 0),
+            stats_ok(0, 0, 0),
+            stats_ok(3, 3, 0),
+            stats_ok(3, 3, 0),
+            stats_ok(3, 3, 0),
         ];
-        lc.stats1 = vec![stats_ok(0, 0, 0, 0, 0), stats_ok(0, 0, 0, 0, 0)];
+        lc.stats1 = vec![stats_ok(0, 0, 0), stats_ok(0, 0, 0)];
         let zero = snap_ok(0, 0, 0, 0, 0, 0);
         let cut = snap_ok(3, 0, 3, 0, 0, 0);
         lc.snaps = vec![zero.clone(), zero, cut.clone(), cut];
@@ -20048,15 +19887,15 @@ mod tests {
         let mut cp = QRun::base("s2-copy");
         cp.has_copy = true;
         cp.stats = vec![
-            stats_ok(0, 0, 0, 0, 0),
-            stats_ok(0, 0, 0, 0, 0),
-            stats_ok(0, 0, 0, 0, 0),
-            stats_ok(0, 0, 0, 0, 0),
-            stats_ok(3, 3, 0, 0, 0),
-            stats_ok(3, 3, 0, 0, 0),
-            stats_ok(3, 3, 0, 0, 0),
+            stats_ok(0, 0, 0),
+            stats_ok(0, 0, 0),
+            stats_ok(0, 0, 0),
+            stats_ok(0, 0, 0),
+            stats_ok(3, 3, 0),
+            stats_ok(3, 3, 0),
+            stats_ok(3, 3, 0),
         ];
-        cp.stats2 = vec![stats_ok(0, 0, 0, 0, 0), stats_ok(0, 0, 0, 0, 0)];
+        cp.stats2 = vec![stats_ok(0, 0, 0), stats_ok(0, 0, 0)];
         let zero = snap_ok(0, 0, 0, 0, 0, 0);
         let cut = snap_ok(3, 0, 3, 0, 0, 0);
         cp.snaps = vec![zero.clone(), zero, cut.clone(), cut];
@@ -20085,21 +19924,12 @@ mod tests {
             ok: false,
             received: 0,
             delivered: 0,
-            staged: 0,
             malformed: 0,
-            dropped: 0,
             message: "boom".to_string(),
         };
         let (_tmp, s, _, _) = db.run();
         assert_unsettled("drain-busy", &s);
         assert!(s.stop.busy_at_drain);
-
-        // row-07 staged residue at the drain snapshot: the boundary
-        // drain ran but left a staged record behind.
-        let mut st = QRun::base("s2-staged");
-        st.stats[3] = stats_ok(3, 3, 1, 0, 0);
-        let (_tmp, s, _, _) = st.run();
-        assert_unsettled("drain-staged", &s);
 
         // row-08 unstable cut: the end snapshot never stabilizes.
         let mut uc = QRun::base("s2-unstable");
@@ -20154,8 +19984,8 @@ mod tests {
             (stop_batch(), 1),
             (timeout_poll(), 300),
         ];
-        cb.stats[4] = stats_ok(4, 4, 0, 0, 0);
-        cb.stats[5] = stats_ok(4, 4, 0, 0, 0);
+        cb.stats[4] = stats_ok(4, 4, 0);
+        cb.stats[5] = stats_ok(4, 4, 0);
         let (_tmp, s, _, _) = cb.run();
         assert_unsettled("confirm-batch", &s);
 
@@ -20165,7 +19995,7 @@ mod tests {
         // than partial, and never settled: no session exists to
         // carry a loss count.
         let mut mf = QRun::base("s2-moved-final");
-        mf.stats[4] = stats_ok(4, 3, 0, 0, 0);
+        mf.stats[4] = stats_ok(4, 3, 0);
         let (tmp, result) = mf.launch();
         assert_eq!(result.exit_code, 1, "moved-final");
         assert!(
@@ -20213,7 +20043,7 @@ mod tests {
         // row-17 stale fresh stats: the re-read stats disagree
         // with the confirm final, readable and wrong.
         let mut fs = QRun::base("s2-fresh-stats");
-        fs.stats[5] = stats_ok(9, 9, 0, 0, 0);
+        fs.stats[5] = stats_ok(9, 9, 0);
         let (_tmp, s, _, _) = fs.run();
         assert_unsettled("fresh-stats-stale", &s);
         // row-17b unreadable fresh stats: same gate, no read.
@@ -20221,13 +20051,6 @@ mod tests {
         fu.stats.truncate(5);
         let (_tmp, s, _, _) = fu.run();
         assert_unsettled("fresh-stats-unreadable", &s);
-
-        // row-18 fresh staged residue: the re-read finds a staged
-        // record the drain snapshot did not see.
-        let mut fg = QRun::base("s2-fresh-staged");
-        fg.stats[5] = stats_ok(3, 3, 1, 0, 0);
-        let (_tmp, s, _, _) = fg.run();
-        assert_unsettled("fresh-staged", &s);
 
         // row-19 equivalence poll batch: a record arrives at the
         // quiesce point itself.
@@ -20270,7 +20093,7 @@ mod tests {
             ok: true,
             ..Default::default()
         };
-        kernel.add_stats(stats_ok(0, 0, 0, 0, 0));
+        kernel.add_stats(stats_ok(0, 0, 0));
         let cut = snap_ok(0, 0, 0, 0, 0, 0);
         kernel.add_snap(cut.clone());
         kernel.add_snap(cut);
@@ -20350,7 +20173,7 @@ mod tests {
             ok: true,
             ..Default::default()
         };
-        kernel.add_stats(stats_ok(0, 0, 0, 0, 0));
+        kernel.add_stats(stats_ok(0, 0, 0));
         let cut = snap_ok(0, 0, 0, 0, 0, 0);
         kernel.add_snap(cut.clone());
         kernel.add_snap(cut);
@@ -20378,9 +20201,7 @@ mod tests {
             ok: false,
             received: 0,
             delivered: 0,
-            staged: 0,
             malformed: 0,
-            dropped: 0,
             message: "boom".to_string(),
         };
         let (_tmp, s, _, _) = busy.run();

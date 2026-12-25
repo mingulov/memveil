@@ -4,13 +4,11 @@
   "synthetic": true,
   "product": {
     "name": "memveil",
-    "version": "0.1.0",
-    "build": null
+    "version": "0.1.0"
   },
   "environment": {
     "mode": "unknown",
     "detection": "unverified",
-    "asserted_mode": null,
     "evidence": []
   },
   "capture": {
@@ -42,20 +40,15 @@
         "exposure_fact": "0"
       }
     },
-    "commitment": "be2e7cdefd516696bb614fdc7f56bc33d10c2da320fa5c12d0bd503dda822b14"
+    "commitment": "6e60b0d113f4be9d11f81383f66abead933a68f47ebf5b242c9d8c20998e97af"
   },
   "device_catalog": {
     "devices": [
       {
         "device_id": "dev-1",
-        "name": "testdev0",
-        "driver": "synthetic-test",
-        "identity_status": "resolved"
+        "name": "testdev0"
       }
     ]
-  },
-  "baseline": {
-    "complete": true
   },
   "capabilities": {
     "bounce_attempts": {
@@ -79,13 +72,6 @@
       "status": "unavailable",
       "reason": "No sync source in this fixture.",
       "hooks": []
-    },
-    "conversion_results": {
-      "status": "verified",
-      "reason": "Fictional successful state for analyzer tests; this session is synthetic.",
-      "hooks": [
-        "synthetic:transition"
-      ]
     },
     "pool_stats": {
       "status": "unavailable",
@@ -131,12 +117,6 @@
           "reason": "Authored fixture: every relationship pairs."
         }
       }
-    },
-    "baseline": {
-      "status": "complete_for_scope",
-      "loss_count": "0",
-      "scope": "region baseline",
-      "reason": "Authored fixture: one seeded shared interval."
     },
     "terminal": {
       "status": "complete_for_scope",

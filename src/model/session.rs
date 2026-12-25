@@ -14,8 +14,7 @@
 //! catalog.
 
 use super::exposure::{
-    BaselineSample, ChannelQuality, CoverageSource, ExpectedBoundary, ExposureObject, Quality,
-    Uncertainty,
+    BaselineSample, ChannelQuality, CoverageSource, ExposureObject, Quality, Uncertainty,
 };
 use super::fingerprint::{GuestFacts, parse_guest_facts};
 use super::integrity::{Integrity, check_digest, integrity_kind_index, parse_integrity};
@@ -114,14 +113,6 @@ pub struct DeviceEntry {
     pub device_id: String,
     /// Display name.
     pub name: String,
-    /// True when a driver string was reported.
-    pub has_driver: bool,
-    /// Driver name; empty unless `has_driver`.
-    pub driver: String,
-    /// True when the driver key was present, even as null.
-    pub driver_present: bool,
-    /// Identity resolution status enum.
-    pub identity_status: String,
 }
 
 /// One producer capability claim.
@@ -233,20 +224,10 @@ pub struct Session {
     pub product_name: String,
     /// Producer version.
     pub product_version: String,
-    /// True when a build label was reported.
-    pub has_build: bool,
-    /// Build label; empty unless `has_build`.
-    pub build: String,
     /// Confidential-environment mode enum.
     pub env_mode: String,
     /// Environment detection enum.
     pub env_detection: String,
-    /// True when an asserted mode was reported.
-    pub has_asserted_mode: bool,
-    /// Asserted mode; empty unless `has_asserted_mode`.
-    pub asserted_mode: String,
-    /// True when the asserted-mode key was present, even as null.
-    pub asserted_mode_present: bool,
     /// Environment evidence records.
     pub evidence: Vec<EvidenceItem>,
     /// Capture mode enum.
@@ -287,8 +268,6 @@ pub struct Session {
     pub end_reason: String,
     /// Catalogued devices.
     pub devices: Vec<DeviceEntry>,
-    /// True when the baseline completed.
-    pub baseline_complete: bool,
     /// Bounce-attempt capability.
     pub cap_bounce_attempts: Capability,
     /// Mapping-lifecycle capability.
@@ -297,8 +276,6 @@ pub struct Session {
     pub cap_copy_bytes: Capability,
     /// Sync-request capability.
     pub cap_sync_requests: Capability,
-    /// Conversion-result capability.
-    pub cap_conversion_results: Capability,
     /// Pool-statistics capability.
     pub cap_pool_stats: Capability,
     /// Detail quality channel.
@@ -315,8 +292,6 @@ pub struct Session {
     pub q_corr_sync: Channel,
     /// Set only by the live view of `top`: its channels are provisional. Never written or read.
     pub live_prefix: bool,
-    /// Baseline quality channel.
-    pub q_baseline: Channel,
     /// Terminal quality channel.
     pub q_terminal: Channel,
     /// Terminal stop evidence.
@@ -367,11 +342,6 @@ struct Capture {
     end_reason: String,
 }
 
-#[derive(Debug, Clone, Default)]
-struct Baseline {
-    complete: bool,
-}
-
 fn check_env_mode(value: &str) -> Result<(), ValidationError> {
     if value == "none"
         || value == "sev"
@@ -390,22 +360,6 @@ fn check_detection(value: &str) -> Result<(), ValidationError> {
         return Ok(());
     }
     Err(ValidationError::new("environment.detection", "bad enum"))
-}
-
-fn check_asserted_mode(value: &str) -> Result<(), ValidationError> {
-    if value == "none"
-        || value == "sev"
-        || value == "sev_es"
-        || value == "sev_snp"
-        || value == "tdx"
-        || value == "unknown"
-    {
-        return Ok(());
-    }
-    Err(ValidationError::new(
-        "environment.asserted_mode",
-        "bad enum",
-    ))
 }
 
 fn check_capture_mode(value: &str) -> Result<(), ValidationError> {
@@ -428,15 +382,8 @@ fn check_end_reason(value: &str) -> Result<(), ValidationError> {
     Err(ValidationError::new("capture.end_reason", "bad enum"))
 }
 
-fn check_identity_status(value: &str) -> Result<(), ValidationError> {
-    if value == "resolved" || value == "unresolved" || value == "exhausted" {
-        return Ok(());
-    }
-    Err(ValidationError::new("device.identity_status", "bad enum"))
-}
-
 fn check_capability_status(value: &str) -> Result<(), ValidationError> {
-    if value == "verified" || value == "partial" || value == "unavailable" || value == "disabled" {
+    if value == "verified" || value == "partial" || value == "unavailable" {
         return Ok(());
     }
     Err(ValidationError::new("capability.status", "bad enum"))
@@ -525,8 +472,6 @@ fn parse_device(scan: &mut Scanner) -> Result<DeviceEntry, ValidationError> {
     let mut out = DeviceEntry::default();
     let mut has_id = false;
     let mut has_name = false;
-    let mut has_driver = false;
-    let mut has_status = false;
     if !object_is_empty(scan, "device")? {
         loop {
             scan.skip_ws();
@@ -546,26 +491,6 @@ fn parse_device(scan: &mut Scanner) -> Result<DeviceEntry, ValidationError> {
                 check_bounded_text(&v, 0, 256, "device.name")?;
                 out.name = v;
                 has_name = true;
-            } else if key == "driver" {
-                if has_driver {
-                    return Err(ValidationError::new("device.driver", "duplicate"));
-                }
-                let m = parse_nullable_string(scan, "device")?;
-                out.driver_present = true;
-                if let Some(v) = m {
-                    check_bounded_text(&v, 1, 128, "device.driver")?;
-                    out.driver = v;
-                    out.has_driver = true;
-                }
-                has_driver = true;
-            } else if key == "identity_status" {
-                if has_status {
-                    return Err(ValidationError::new("device.identity_status", "duplicate"));
-                }
-                let v = scan.parse_string("device")?;
-                check_identity_status(&v)?;
-                out.identity_status = v;
-                has_status = true;
             } else {
                 return Err(scan.unknown_field("device"));
             }
@@ -575,7 +500,7 @@ fn parse_device(scan: &mut Scanner) -> Result<DeviceEntry, ValidationError> {
         }
     }
     scan.end_object("device")?;
-    if !has_id || !has_name || !has_status {
+    if !has_id || !has_name {
         return Err(ValidationError::new("device", "missing field"));
     }
     Ok(out)
@@ -910,7 +835,6 @@ fn parse_environment(scan: &mut Scanner, out: &mut Session) -> Result<(), Valida
     scan.begin_object("environment")?;
     let mut has_mode = false;
     let mut has_detection = false;
-    let mut has_asserted = false;
     let mut has_evidence = false;
     if !object_is_empty(scan, "environment")? {
         loop {
@@ -933,21 +857,6 @@ fn parse_environment(scan: &mut Scanner, out: &mut Session) -> Result<(), Valida
                 check_detection(&v)?;
                 out.env_detection = v;
                 has_detection = true;
-            } else if key == "asserted_mode" {
-                if has_asserted {
-                    return Err(ValidationError::new(
-                        "environment.asserted_mode",
-                        "duplicate",
-                    ));
-                }
-                let m = parse_nullable_string(scan, "environment")?;
-                out.asserted_mode_present = true;
-                if let Some(v) = m {
-                    check_asserted_mode(&v)?;
-                    out.asserted_mode = v;
-                    out.has_asserted_mode = true;
-                }
-                has_asserted = true;
             } else if key == "evidence" {
                 if has_evidence {
                     return Err(ValidationError::new("environment.evidence", "duplicate"));
@@ -1415,68 +1324,21 @@ fn parse_coverage_source(scan: &mut Scanner) -> Result<CoverageSource, Validatio
     Ok(out)
 }
 
-fn parse_expected_boundary(scan: &mut Scanner) -> Result<ExpectedBoundary, ValidationError> {
-    const WHAT: &str = "exposure.objects.expected_boundary";
-    scan.begin_object(WHAT)?;
-    let mut boundary_type = String::new();
-    let mut reference = String::new();
-    let mut has_type = false;
-    let mut has_reference = false;
-    if !object_is_empty(scan, WHAT)? {
-        loop {
-            scan.skip_ws();
-            let key = scan.parse_string(WHAT)?;
-            expect_colon(scan, WHAT)?;
-            if key == "boundary_type" {
-                if has_type {
-                    return Err(ValidationError::new(WHAT, "duplicate"));
-                }
-                scan.skip_ws();
-                boundary_type = scan.parse_string(WHAT)?;
-                has_type = true;
-            } else if key == "reference" {
-                if has_reference {
-                    return Err(ValidationError::new(WHAT, "duplicate"));
-                }
-                reference = parse_id_field(scan, WHAT)?;
-                has_reference = true;
-            } else {
-                return Err(scan.unknown_field(WHAT));
-            }
-            if !object_next(scan, WHAT)? {
-                break;
-            }
-        }
-    }
-    scan.end_object(WHAT)?;
-    if !has_type || !has_reference {
-        return Err(ValidationError::new(WHAT, "missing field"));
-    }
-    Ok(ExpectedBoundary {
-        boundary_type,
-        reference,
-    })
-}
-
 fn parse_uncertainty(scan: &mut Scanner, what: &str) -> Result<Uncertainty, ValidationError> {
     scan.begin_object(what)?;
     let mut out = Uncertainty {
-        alias_unknown: false,
-        reuse_unknown: false,
         loss_unknown: false,
         events_missed: false,
     };
-    let mut seen = [false; 4];
+    let mut seen = [false; 2];
     if !object_is_empty(scan, what)? {
         loop {
             scan.skip_ws();
             let key = scan.parse_string(what)?;
             expect_colon(scan, what)?;
             let slot = match key.as_str() {
-                "alias_unknown" => 0,
-                "reuse_unknown" => 1,
-                "loss_unknown" => 2,
-                "events_missed" => 3,
+                "loss_unknown" => 0,
+                "events_missed" => 1,
                 _ => return Err(scan.unknown_field(what)),
             };
             if seen[slot] {
@@ -1486,9 +1348,7 @@ fn parse_uncertainty(scan: &mut Scanner, what: &str) -> Result<Uncertainty, Vali
             scan.skip_ws();
             let value = scan.parse_bool(what)?;
             match slot {
-                0 => out.alias_unknown = value,
-                1 => out.reuse_unknown = value,
-                2 => out.loss_unknown = value,
+                0 => out.loss_unknown = value,
                 _ => out.events_missed = value,
             }
             if !object_next(scan, what)? {
@@ -1510,21 +1370,16 @@ fn parse_exposure_object(scan: &mut Scanner) -> Result<ExposureObject, Validatio
         object_token: String::new(),
         generation: 0,
         object_class: String::new(),
-        namespace: String::new(),
         origin_source: String::new(),
         lifecycle_status: String::new(),
         state: String::new(),
         state_evidence: Vec::new(),
-        expected_boundary: None,
         uncertainty: Uncertainty {
-            alias_unknown: false,
-            reuse_unknown: false,
             loss_unknown: false,
             events_missed: false,
         },
     };
-    // Nine required keys plus the optional boundary.
-    let mut seen = [false; 9];
+    let mut seen = [false; 8];
     if !object_is_empty(scan, WHAT)? {
         loop {
             scan.skip_ws();
@@ -1553,39 +1408,31 @@ fn parse_exposure_object(scan: &mut Scanner) -> Result<ExposureObject, Validatio
                     out.object_class = scan.parse_string(WHAT)?;
                     seen[2] = true;
                 }
-                "namespace" => {
+                "origin_source" => {
                     if seen[3] {
                         return Err(ValidationError::new(WHAT, "duplicate"));
                     }
                     scan.skip_ws();
-                    out.namespace = scan.parse_string(WHAT)?;
+                    out.origin_source = scan.parse_string(WHAT)?;
                     seen[3] = true;
                 }
-                "origin_source" => {
+                "lifecycle_status" => {
                     if seen[4] {
                         return Err(ValidationError::new(WHAT, "duplicate"));
                     }
                     scan.skip_ws();
-                    out.origin_source = scan.parse_string(WHAT)?;
+                    out.lifecycle_status = scan.parse_string(WHAT)?;
                     seen[4] = true;
                 }
-                "lifecycle_status" => {
+                "state" => {
                     if seen[5] {
                         return Err(ValidationError::new(WHAT, "duplicate"));
                     }
-                    scan.skip_ws();
-                    out.lifecycle_status = scan.parse_string(WHAT)?;
+                    out.state = parse_id_field(scan, WHAT)?;
                     seen[5] = true;
                 }
-                "state" => {
-                    if seen[6] {
-                        return Err(ValidationError::new(WHAT, "duplicate"));
-                    }
-                    out.state = parse_id_field(scan, WHAT)?;
-                    seen[6] = true;
-                }
                 "state_evidence" => {
-                    if seen[7] {
+                    if seen[6] {
                         return Err(ValidationError::new(WHAT, "duplicate"));
                     }
                     scan.begin_array(WHAT)?;
@@ -1602,20 +1449,14 @@ fn parse_exposure_object(scan: &mut Scanner) -> Result<ExposureObject, Validatio
                         }
                     }
                     scan.end_array(WHAT)?;
-                    seen[7] = true;
-                }
-                "expected_boundary" => {
-                    if out.expected_boundary.is_some() {
-                        return Err(ValidationError::new(WHAT, "duplicate"));
-                    }
-                    out.expected_boundary = Some(parse_expected_boundary(scan)?);
+                    seen[6] = true;
                 }
                 "uncertainty" => {
-                    if seen[8] {
+                    if seen[7] {
                         return Err(ValidationError::new(WHAT, "duplicate"));
                     }
                     out.uncertainty = parse_uncertainty(scan, WHAT)?;
-                    seen[8] = true;
+                    seen[7] = true;
                 }
                 _ => return Err(scan.unknown_field(WHAT)),
             }
@@ -1647,7 +1488,6 @@ fn parse_baseline_sample(scan: &mut Scanner) -> Result<BaselineSample, Validatio
         visited: 0,
         returned: 0,
         bounded: false,
-        atomicity: String::new(),
         quality: [
             ChannelQuality {
                 status: String::new(),
@@ -1671,7 +1511,7 @@ fn parse_baseline_sample(scan: &mut Scanner) -> Result<BaselineSample, Validatio
             },
         ],
     };
-    let mut seen = [false; 12];
+    let mut seen = [false; 11];
     if !object_is_empty(scan, WHAT)? {
         loop {
             scan.skip_ws();
@@ -1688,8 +1528,7 @@ fn parse_baseline_sample(scan: &mut Scanner) -> Result<BaselineSample, Validatio
                 "visited" => 7,
                 "returned" => 8,
                 "bounded" => 9,
-                "atomicity" => 10,
-                "quality" => 11,
+                "quality" => 10,
                 _ => return Err(scan.unknown_field(WHAT)),
             };
             if seen[slot] {
@@ -1735,10 +1574,6 @@ fn parse_baseline_sample(scan: &mut Scanner) -> Result<BaselineSample, Validatio
                 9 => {
                     scan.skip_ws();
                     out.bounded = scan.parse_bool(WHAT)?;
-                }
-                10 => {
-                    scan.skip_ws();
-                    out.atomicity = scan.parse_string(WHAT)?;
                 }
                 _ => out.quality = parse_exposure_quality(scan, WHAT)?,
             }
@@ -1906,42 +1741,10 @@ fn parse_device_catalog(scan: &mut Scanner) -> Result<Vec<DeviceEntry>, Validati
     Ok(out)
 }
 
-fn parse_baseline(scan: &mut Scanner) -> Result<Baseline, ValidationError> {
-    scan.begin_object("baseline")?;
-    let mut out = Baseline::default();
-    let mut has_complete = false;
-    if !object_is_empty(scan, "baseline")? {
-        loop {
-            scan.skip_ws();
-            let key = scan.parse_string("baseline")?;
-            expect_colon(scan, "baseline")?;
-            if key == "complete" {
-                if has_complete {
-                    return Err(ValidationError::new("baseline.complete", "duplicate"));
-                }
-                scan.skip_ws();
-                out.complete = scan.parse_bool("baseline")?;
-                has_complete = true;
-            } else {
-                return Err(scan.unknown_field("baseline"));
-            }
-            if !object_next(scan, "baseline")? {
-                break;
-            }
-        }
-    }
-    scan.end_object("baseline")?;
-    if !has_complete {
-        return Err(ValidationError::new("baseline", "missing field"));
-    }
-    Ok(out)
-}
-
 fn parse_product(scan: &mut Scanner, out: &mut Session) -> Result<(), ValidationError> {
     scan.begin_object("product")?;
     let mut has_name = false;
     let mut has_version = false;
-    let mut has_build = false;
     if !object_is_empty(scan, "product")? {
         loop {
             scan.skip_ws();
@@ -1965,17 +1768,6 @@ fn parse_product(scan: &mut Scanner, out: &mut Session) -> Result<(), Validation
                 check_bounded_text(&v, 1, 64, "product.version")?;
                 out.product_version = v;
                 has_version = true;
-            } else if key == "build" {
-                if has_build {
-                    return Err(ValidationError::new("product.build", "duplicate"));
-                }
-                let m = parse_nullable_string(scan, "product")?;
-                if let Some(v) = m {
-                    check_bounded_text(&v, 0, 128, "product.build")?;
-                    out.build = v;
-                    out.has_build = true;
-                }
-                has_build = true;
             } else {
                 return Err(scan.unknown_field("product"));
             }
@@ -2012,9 +1804,6 @@ fn parse_capabilities(scan: &mut Scanner, out: &mut Session) -> Result<(), Valid
                 out.cap_copy_bytes = parse_capability(scan, "capabilities.copy_bytes")?;
             } else if key == "sync_requests" {
                 out.cap_sync_requests = parse_capability(scan, "capabilities.sync_requests")?;
-            } else if key == "conversion_results" {
-                out.cap_conversion_results =
-                    parse_capability(scan, "capabilities.conversion_results")?;
             } else if key == "pool_stats" {
                 out.cap_pool_stats = parse_capability(scan, "capabilities.pool_stats")?;
             } else {
@@ -2026,7 +1815,7 @@ fn parse_capabilities(scan: &mut Scanner, out: &mut Session) -> Result<(), Valid
         }
     }
     scan.end_object("capabilities")?;
-    if seen.len() != 6 {
+    if seen.len() != 5 {
         return Err(ValidationError::new("capabilities", "missing field"));
     }
     Ok(())
@@ -2050,8 +1839,6 @@ fn parse_quality(scan: &mut Scanner, out: &mut Session) -> Result<(), Validation
                 out.q_aggregate = parse_channel(scan, "quality.aggregate")?;
             } else if key == "correlation" {
                 parse_correlation_channel(scan, out)?;
-            } else if key == "baseline" {
-                out.q_baseline = parse_channel(scan, "quality.baseline")?;
             } else if key == "terminal" {
                 out.q_terminal = parse_channel(scan, "quality.terminal")?;
             } else {
@@ -2063,7 +1850,7 @@ fn parse_quality(scan: &mut Scanner, out: &mut Session) -> Result<(), Validation
         }
     }
     scan.end_object("quality")?;
-    if seen.len() != 5 {
+    if seen.len() != 4 {
         return Err(ValidationError::new("quality", "missing field"));
     }
     Ok(())
@@ -2305,7 +2092,6 @@ fn parse_known_session(data: &[u8]) -> Result<Session, ValidationError> {
     let mut has_env = false;
     let mut has_capture = false;
     let mut has_catalog = false;
-    let mut has_baseline = false;
     let mut has_caps = false;
     let mut has_quality = false;
     let mut has_stop = false;
@@ -2386,13 +2172,6 @@ fn parse_known_session(data: &[u8]) -> Result<Session, ValidationError> {
                 }
                 out.devices = parse_device_catalog(&mut scan)?;
                 has_catalog = true;
-            } else if key == "baseline" {
-                if has_baseline {
-                    return Err(ValidationError::new("baseline", "duplicate"));
-                }
-                let b = parse_baseline(&mut scan)?;
-                out.baseline_complete = b.complete;
-                has_baseline = true;
             } else if key == "capabilities" {
                 if has_caps {
                     return Err(ValidationError::new("capabilities", "duplicate"));
@@ -2444,7 +2223,6 @@ fn parse_known_session(data: &[u8]) -> Result<Session, ValidationError> {
         || !has_env
         || !has_capture
         || !has_catalog
-        || !has_baseline
         || !has_caps
         || !has_quality
         || !has_stop
@@ -2539,8 +2317,6 @@ mod tests {
     const BADKIND_SESS: &str = include_str!("../../tests/fixtures/reader/badkind/session.json");
     const BADSEQ_SESS: &str = include_str!("../../tests/fixtures/reader/badseq/session.json");
     const PROVENANCE: &str = include_str!("../../tests/fixtures/reader/provenance/session.json");
-    const F6_DRIVER: &str =
-        include_str!("../../tests/fixtures/reader/f6-absent-driver/session.json");
     const BASELINE_WINDOW: &str =
         include_str!("../../tests/fixtures/reader/baseline-after-window/session.json");
     const EXPOSURE_030: &str =
@@ -2578,7 +2354,6 @@ mod tests {
         assert_eq!(sample.visited, 7);
         assert_eq!(sample.returned, 1);
         assert!(sample.bounded);
-        assert_eq!(sample.atomicity, "interval");
     }
 
     #[test]
@@ -2645,11 +2420,8 @@ mod tests {
         assert!(s.synthetic);
         assert_eq!(s.product_name, "memveil");
         assert_eq!(s.product_version, "0.1.0");
-        assert!(!s.has_build);
         assert_eq!(s.env_mode, "unknown");
         assert_eq!(s.env_detection, "unverified");
-        assert!(s.asserted_mode_present);
-        assert!(!s.has_asserted_mode);
         assert!(s.evidence.is_empty());
         assert_eq!(s.capture_mode, "synthetic");
         assert_eq!(s.window_start_ns, 1000000000);
@@ -2664,11 +2436,6 @@ mod tests {
         assert_eq!(s.devices.len(), 1);
         assert_eq!(s.devices[0].device_id, "dev-1");
         assert_eq!(s.devices[0].name, "testdev0");
-        assert!(s.devices[0].driver_present);
-        assert!(s.devices[0].has_driver);
-        assert_eq!(s.devices[0].driver, "synthetic-test");
-        assert_eq!(s.devices[0].identity_status, "resolved");
-        assert!(!s.baseline_complete);
         assert_eq!(s.cap_bounce_attempts.status, "verified");
         assert_eq!(
             s.cap_bounce_attempts.reason,
@@ -2709,7 +2476,6 @@ mod tests {
         assert_eq!(s.window_start_ns, 1000000000);
         assert_eq!(s.window_end_ns, 2500000000);
         assert_eq!(s.devices.len(), 1);
-        assert!(s.baseline_complete);
         assert!(!s.has_verdict);
         assert!(!s.stop.has_drain_completed);
     }
@@ -2777,7 +2543,6 @@ mod tests {
         assert!(!s.q_corr_copy.has_loss_count);
         assert_eq!(s.q_corr_sync.status, "complete_for_scope");
         assert_eq!(s.q_corr_sync.scope, "sync attribution");
-        assert_eq!(s.q_baseline.status, "not_applicable");
     }
 
     #[test]
@@ -2802,14 +2567,6 @@ mod tests {
         assert_eq!(s.evidence[0].source, "kernel.release");
         assert_eq!(s.evidence[0].interpretation, "7.0.0-test");
         assert_eq!(s.evidence[1].source, "object.sha256");
-    }
-
-    #[test]
-    fn fixture_f6_driver_key_absent() {
-        let s = parse(F6_DRIVER).unwrap();
-        assert_eq!(s.devices.len(), 1);
-        assert!(!s.devices[0].driver_present);
-        assert!(!s.devices[0].has_driver);
     }
 
     #[test]
@@ -2894,7 +2651,7 @@ mod tests {
     fn every_session_needs_its_relations_and_checkpoint_count() {
         let start = SEALED.find("\"relations\"").unwrap();
         let comma = SEALED[..start].rfind(',').unwrap();
-        let end = start + SEALED[start..].find("\"baseline\"").unwrap();
+        let end = start + SEALED[start..].find("\"terminal\"").unwrap();
         let close = SEALED[..end].rfind('}').unwrap();
         let object_end = SEALED[..close].rfind('}').unwrap() + 1;
         let without = format!("{}{}", &SEALED[..comma], &SEALED[object_end..]);
@@ -2963,7 +2720,7 @@ mod tests {
 
     #[test]
     fn duplicate_device_ids_refuse() {
-        let entry = "{\n        \"device_id\": \"dev-1\",\n        \"name\": \"testdev0\",\n        \"driver\": \"synthetic-test\",\n        \"identity_status\": \"resolved\"\n      }";
+        let entry = "{\n        \"device_id\": \"dev-1\",\n        \"name\": \"testdev0\"\n      }";
         let doubled = EV012.replace(entry, &format!("{entry},\n      {entry}"));
         assert_eq!(
             err_of(&doubled),
@@ -3291,52 +3048,6 @@ mod tests {
 
     #[test]
     fn nullable_presence_matrices_match() {
-        // Driver: value, null, absent.
-        assert!(
-            parse(&EV012.replace("\"driver\": \"synthetic-test\"", "\"driver\": null"))
-                .unwrap()
-                .devices[0]
-                .driver_present
-        );
-        assert!(
-            !parse(&EV012.replace("\"driver\": \"synthetic-test\"", "\"driver\": null"))
-                .unwrap()
-                .devices[0]
-                .has_driver
-        );
-        let no_driver = EV012.replace(",\n        \"driver\": \"synthetic-test\"", "");
-        let s = parse(&no_driver).unwrap();
-        assert!(!s.devices[0].driver_present);
-        assert!(!s.devices[0].has_driver);
-        // Asserted mode: null, value, absent, bad enum.
-        let asserted = EV012.replace("\"asserted_mode\": null", "\"asserted_mode\": \"sev_snp\"");
-        let s = parse(&asserted).unwrap();
-        assert!(s.asserted_mode_present);
-        assert!(s.has_asserted_mode);
-        assert_eq!(s.asserted_mode, "sev_snp");
-        let no_asserted = EV012.replace("    \"asserted_mode\": null,\n", "");
-        assert!(!parse(&no_asserted).unwrap().asserted_mode_present);
-        assert_eq!(
-            err_of(&EV012.replace("\"asserted_mode\": null", "\"asserted_mode\": \"bogus\"")),
-            (
-                "environment.asserted_mode".to_string(),
-                "bad enum".to_string()
-            )
-        );
-        // Build: null, empty, absent.
-        let empty_build = EV012.replace("\"build\": null", "\"build\": \"\"");
-        let s = parse(&empty_build).unwrap();
-        assert!(s.has_build);
-        assert_eq!(s.build, "");
-        let no_build = EV012.replace(",\n    \"build\": null", "");
-        assert!(!parse(&no_build).unwrap().has_build);
-        assert_eq!(
-            err_of(&EV012.replace(
-                "\"build\": null",
-                &format!("\"build\": \"{}\"", "x".repeat(129))
-            )),
-            ("product.build".to_string(), "too long".to_string())
-        );
         // Boot: present, null, bad id.
         let boot = EV012.replace(
             "\"session_id\": \"ev012-session\",",
@@ -3416,13 +3127,6 @@ mod tests {
         assert_eq!(
             err_of(&EV012.replace("\"detection\": \"unverified\"", "\"detection\": \"bogus\"")),
             ("environment.detection".to_string(), "bad enum".to_string())
-        );
-        assert_eq!(
-            err_of(&EV012.replace(
-                "\"identity_status\": \"resolved\"",
-                "\"identity_status\": \"bogus\""
-            )),
-            ("device.identity_status".to_string(), "bad enum".to_string())
         );
     }
 

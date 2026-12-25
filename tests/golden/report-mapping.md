@@ -6,7 +6,7 @@
 - summary scope: proves bounce attempts were counted; does not prove bytes were copied or DMA succeeded
 - synthetic: yes
 - engine: memveil-0.7.0-dev
-- integrity: verified (verified bytes=2413, events=3); literal capture bytes match SHA-256; no authenticity claim; commitment=verified
+- integrity: verified (verified bytes=2329, events=3); literal capture bytes match SHA-256; no authenticity claim; commitment=verified
 - verdict: complete (loss 0.00%, 1 delivered)
 - window: [1000000000,4000000000)
 - duration: 3.000000000 s (3000000000 ns)
@@ -19,9 +19,9 @@
 
 ## Devices
 
-| device_id | name | driver | identity |
-| --- | --- | --- | --- |
-| dev-1 | testdev0 | synthetic-test | resolved |
+| device_id | name |
+| --- | --- |
+| dev-1 | testdev0 |
 
 ## Capabilities
 
@@ -31,7 +31,6 @@
 | mapping\_lifecycle | unavailable | No map\_result source in this fixture. |
 | copy\_bytes | unavailable | No copy source in this fixture. |
 | sync\_requests | unavailable | No sync source in this fixture. |
-| conversion\_results | unavailable | No conversion source in this fixture. |
 | pool\_stats | unavailable | No pool source in this fixture. |
 
 ## Quality
@@ -53,9 +52,9 @@
 | object | generation | class | lifecycle | state |
 | --- | --- | --- | --- | --- |
 
-| sample | source | units | atomicity | counts | visited | returned | detail |
-| --- | --- | --- | --- | --- | --- | --- | --- |
-| mapping-sweep-count | mapping-inventory-scan | count | interval | dax-entries=1, mmio-entries=1 | 4 | 2 | complete_for_scope/0 |
+| sample | source | units | counts | visited | returned | detail |
+| --- | --- | --- | --- | --- | --- | --- |
+| mapping-sweep-count | mapping-inventory-scan | count | dax-entries=1, mmio-entries=1 | 4 | 2 | complete_for_scope/0 |
 
 | evidence | source | kind | semantics | peer | result | window |
 | --- | --- | --- | --- | --- | --- | --- |

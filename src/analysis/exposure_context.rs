@@ -31,7 +31,10 @@
 //! Its JSON parser is intentionally small and duplicated per
 //! reader rather than shared, so no wiring change is needed.
 
-use crate::model::exposure::{CLOCK_DOMAINS, ChannelQuality, ExposureFact, WINDOW_CLOCK_DOMAIN};
+use crate::model::exposure::{ChannelQuality, ExposureFact};
+
+/// The clock of every reading of the scan.
+pub(crate) const WINDOW_CLOCK_DOMAIN: &str = "guest_monotonic_active";
 use std::fmt;
 
 /// Snapshot format marker this reader accepts.
@@ -625,7 +628,7 @@ pub fn read_context(text: &str) -> Result<Context, ReadError> {
     }
     check_token(capture, "capture_id")?;
     let clock = as_str(required(fields, "clock_domain")?, "clock_domain")?;
-    if !CLOCK_DOMAINS.contains(&clock) {
+    if clock != WINDOW_CLOCK_DOMAIN {
         return Err(ReadError::new("clock_domain", "unknown clock"));
     }
     let resample = as_object(required(fields, "resample")?, "resample")?;
@@ -898,7 +901,6 @@ pub fn project_fact(entry: &ContextFact, ts_ns: u64) -> ExposureFact {
         native_result: Some(native),
         caller_class: "egress-scanner".to_string(),
         peer_class: "none-observed".to_string(),
-        clock_domain: WINDOW_CLOCK_DOMAIN.to_string(),
         observed_start: ts_ns,
         observed_end: ts_ns,
         observed_uncertainty: 0,

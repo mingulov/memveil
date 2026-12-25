@@ -5,7 +5,7 @@ use crate::analysis::activity::Activity;
 use crate::analysis::exposure_context::{MAX_SAMPLES, SOURCE_ID};
 use crate::model::{
     event::Event,
-    exposure::{BLOCK_SCANNER, CoverageSource, DETAIL, WINDOW_CLOCK_DOMAIN},
+    exposure::{BLOCK_SCANNER, CoverageSource, DETAIL},
 };
 use std::{collections::BTreeMap, fmt::Write};
 
@@ -73,7 +73,6 @@ impl Sampling {
             && f.caller_class == "egress-scanner"
             && f.peer_class == "none-observed"
             && f.direction == "none"
-            && f.clock_domain == WINDOW_CLOCK_DOMAIN
             && f.native_result == Some(0)
             && f.observed_start == f.observed_end
             && f.observed_uncertainty == 0
@@ -309,7 +308,6 @@ mod tests {
                 caller_class: "egress-scanner".into(),
                 peer_class: "none-observed".into(),
                 direction: "none".into(),
-                clock_domain: WINDOW_CLOCK_DOMAIN.into(),
                 length_bytes: Some(0),
                 native_result: Some(0),
                 observed_start: time,

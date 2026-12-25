@@ -23,11 +23,11 @@
   "finalized": true,
   "end_reason": "duration",
   "integrity": {
-   "events_bytes": "21202",
+   "events_bytes": "20962",
    "line_count": "51",
    "first_seq": "0",
    "last_seq": "50",
-   "events_sha256": "44e5891bea22e9541c1a30bc9c7dd0fe04e1542c4ae17793f744620ec90dbe20",
+   "events_sha256": "cdfbc5cb6c4b3860774513739dbc40ce5e686d10ec534168fcd24529130a74fd",
    "kinds": {
     "bounce_attempt": "6",
     "map_result": "9",
@@ -40,26 +40,19 @@
     "exposure_fact": "6"
    }
   },
-  "commitment": "36438353259fe95803177ef22af3c7d90c669785baf05bf936aa69607c6c3784"
+  "commitment": "6c111ec31b09aed5f68609135174c4468d48c0f6b4f15708c17bac2d5779d556"
  },
  "device_catalog": {
   "devices": [
    {
     "device_id": "d000001",
-    "name": "unresolved",
-    "driver": null,
-    "identity_status": "unresolved"
+    "name": "unresolved"
    },
    {
     "device_id": "d000002",
-    "name": "unresolved",
-    "driver": null,
-    "identity_status": "unresolved"
+    "name": "unresolved"
    }
   ]
- },
- "baseline": {
-  "complete": false
  },
  "capabilities": {
   "bounce_attempts": {
@@ -94,11 +87,6 @@
     "fentry:__swiotlb_sync_single_for_device",
     "fentry:__swiotlb_sync_single_for_cpu"
    ]
-  },
-  "conversion_results": {
-   "status": "unavailable",
-   "reason": "No conversion source in this capture.",
-   "hooks": []
   },
   "pool_stats": {
    "status": "unavailable",
@@ -158,13 +146,6 @@
      "evidence_refs": []
     }
    }
-  },
-  "baseline": {
-   "status": "not_applicable",
-   "loss_count": null,
-   "scope": "attempt metrics",
-   "reason": "Attempt metrics need no baseline.",
-   "evidence_refs": []
   },
   "terminal": {
    "status": "complete_for_scope",

@@ -1089,7 +1089,6 @@ fn build_coverage_pins_row_and_sample() {
     assert_eq!(sample.source_id, "egress-controls");
     assert_eq!(sample.scope, "guest-view");
     assert_eq!(sample.units, "count");
-    assert_eq!(sample.atomicity, "interval");
     let counts: Vec<(&str, u64)> = sample
         .counts
         .iter()
@@ -1218,7 +1217,6 @@ fn base_session() -> Session {
         &mut s.cap_mapping_lifecycle,
         &mut s.cap_copy_bytes,
         &mut s.cap_sync_requests,
-        &mut s.cap_conversion_results,
         &mut s.cap_pool_stats,
     ] {
         cap.status = "unavailable".to_string();
@@ -1242,9 +1240,6 @@ fn base_session() -> Session {
     ] {
         *relation = s.q_correlation.clone();
     }
-    s.q_baseline.status = "not_applicable".to_string();
-    s.q_baseline.scope = "sc".to_string();
-    s.q_baseline.reason = "rs".to_string();
     s.q_terminal.status = "partial".to_string();
     s.q_terminal.scope = "sc".to_string();
     s.q_terminal.reason = "rs".to_string();

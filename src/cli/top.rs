@@ -1323,9 +1323,6 @@ fn live_template(requested: &str) -> Session {
         q.scope = "live prefix".to_string();
         q.reason = "provisional: producer loss unknown until finalize".to_string();
     }
-    s.q_baseline.status = "not_applicable".to_string();
-    s.q_baseline.scope = "attempt metrics".to_string();
-    s.q_baseline.reason = "Attempt metrics need no baseline.".to_string();
     s
 }
 
@@ -2924,7 +2921,6 @@ mod tests {
         assert!(!s.synthetic);
         assert!(!s.finalized);
         assert!(!s.has_filter_device);
-        assert!(!s.baseline_complete);
         assert_eq!(s.window_start_ns, 0);
         assert_eq!(s.window_end_ns, u64::MAX);
         for q in [
@@ -2944,9 +2940,6 @@ mod tests {
                 "provisional: producer loss unknown until finalize"
             );
         }
-        assert_eq!(s.q_baseline.status, "not_applicable");
-        assert_eq!(s.q_baseline.scope, "attempt metrics");
-        assert_eq!(s.q_baseline.reason, "Attempt metrics need no baseline.");
         assert_eq!(s.product_name, "memveil");
         assert!(!s.product_version.is_empty());
     }
@@ -3062,7 +3055,6 @@ mod tests {
         rep.devices.push(DeviceEntry {
             device_id: "d9".to_string(),
             name: "disk9".to_string(),
-            ..DeviceEntry::default()
         });
         assert!(device_filter_resolves(&rep, ""));
         assert!(device_filter_resolves(&rep, "d9"));
@@ -3106,9 +3098,6 @@ mod tests {
             q.scope = "sc".to_string();
             q.reason = "rs".to_string();
         }
-        s.q_baseline.status = "not_applicable".to_string();
-        s.q_baseline.scope = "sc".to_string();
-        s.q_baseline.reason = "rs".to_string();
         s
     }
 
@@ -3503,7 +3492,6 @@ mod tests {
         rep.devices.push(DeviceEntry {
             device_id: "d9".to_string(),
             name: "disk9".to_string(),
-            ..DeviceEntry::default()
         });
         let mut opts = TopOptions {
             has_device: true,
@@ -3530,7 +3518,6 @@ mod tests {
         rep.devices.push(DeviceEntry {
             device_id: "d9".to_string(),
             name: hostile_filter(),
-            ..DeviceEntry::default()
         });
         let opts = TopOptions {
             has_device: true,

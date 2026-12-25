@@ -9,7 +9,6 @@
   "environment": {
     "mode": "unknown",
     "detection": "unverified",
-    "asserted_mode": null,
     "evidence": []
   },
   "capture": {
@@ -24,11 +23,11 @@
     "finalized": true,
     "end_reason": "duration",
     "integrity": {
-      "events_bytes": "2413",
+      "events_bytes": "2329",
       "line_count": "3",
       "first_seq": "0",
       "last_seq": "2",
-      "events_sha256": "54fa1e6e21b7c1145e79530ad4d455aa18bec476f3626cfd383fe6af53855f9f",
+      "events_sha256": "1b5831196bca4058ce90e7d73ab0586084b688305cfb43fc84c981ccba18b724",
       "kinds": {
         "bounce_attempt": "1",
         "map_result": "0",
@@ -41,20 +40,15 @@
         "exposure_fact": "2"
       }
     },
-    "commitment": "87b3d5442ff8f1244e96444983f8772b9147a3b3931d1f8a9dde12612aaf7df5"
+    "commitment": "fd277921bed499f9491b57d62ec8d13722da070339dbb5e4aa2ab8b372f64df8"
   },
   "device_catalog": {
     "devices": [
       {
         "device_id": "dev-1",
-        "name": "testdev0",
-        "driver": "synthetic-test",
-        "identity_status": "resolved"
+        "name": "testdev0"
       }
     ]
-  },
-  "baseline": {
-    "complete": false
   },
   "capabilities": {
     "bounce_attempts": {
@@ -77,11 +71,6 @@
     "sync_requests": {
       "status": "unavailable",
       "reason": "No sync source in this fixture.",
-      "hooks": []
-    },
-    "conversion_results": {
-      "status": "unavailable",
-      "reason": "No conversion source in this fixture.",
       "hooks": []
     },
     "pool_stats": {
@@ -128,12 +117,6 @@
           "reason": "Attempt counting needs no cross-event correlation."
         }
       }
-    },
-    "baseline": {
-      "status": "not_applicable",
-      "loss_count": null,
-      "scope": "attempt metrics",
-      "reason": "Attempt metrics need no baseline."
     },
     "terminal": {
       "status": "complete_for_scope",
@@ -216,7 +199,6 @@
         "visited": "4",
         "returned": "2",
         "bounded": false,
-        "atomicity": "interval",
         "quality": {
           "detail": {
             "status": "complete_for_scope",

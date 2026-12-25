@@ -471,8 +471,8 @@ pub fn build_traversal_coverage(
 /// Build the sample for one traversal outcome: the five classes
 /// exact over the planned span, the known places of shared pages
 /// when the sweep is complete and saw the encryption mark (without
-/// one, "shared" has no meaning), the bound bit exactly when a
-/// limit gapped the remainder, and `interval` atomicity. With a
+/// one, "shared" has no meaning), and the bound bit exactly when a
+/// limit gapped the remainder. With a
 /// gap inside the span there are no counts and nothing returned:
 /// what is missing would tell at which page the sweep failed.
 /// The passed handle becomes the session-unique sample id.
@@ -524,7 +524,6 @@ pub fn build_traversal_sample(outcome: &TraversalOutcome, sample_id: &str) -> Ba
         visited: outcome.range_slots,
         returned,
         bounded,
-        atomicity: "interval".to_string(),
         quality: [
             traversal_channel(graded, None),
             traversal_channel(graded, None),
@@ -1381,6 +1380,7 @@ struct ListedPool {
 /// Count each pool of the kernel's list; `None` when one could not be counted.
 fn listed_pools<B: TraversalBackend + ?Sized>(
     plan: &SweepPlan,
+    left: &dyn Fn() -> std::time::Duration,
     backend: &mut B,
     stopped: &mut dyn FnMut() -> bool,
 ) -> Option<Vec<ListedPool>> {
@@ -1397,7 +1397,7 @@ fn listed_pools<B: TraversalBackend + ?Sized>(
         };
         let mut one = plan_traversal(place.from, place.to).ok()?;
         one.levels = plan.levels;
-        one.budget = plan.budget;
+        one.budget = left();
         one.at = WalkAddresses {
             count: 0,
             ..plan.at
@@ -1419,11 +1419,15 @@ fn split_by_list<B: TraversalBackend + ?Sized>(
     backend: &mut B,
     stopped: &mut dyn FnMut() -> bool,
 ) -> Option<(TraversalOutcome, Option<SharedRuns>, Vec<DmRun>)> {
-    let pools = listed_pools(plan, backend, stopped)?;
-    let mut all = backend.sweep(plan, stopped);
+    let started = std::time::Instant::now();
+    let left = || plan.budget.saturating_sub(started.elapsed());
+    let pools = listed_pools(plan, &left, backend, stopped)?;
+    let mut again = plan.clone();
+    again.budget = left();
+    let mut all = backend.sweep(&again, stopped);
     backend.drain_evidence();
     let runs = backend.shared_runs();
-    if !all.complete || listed_pools(plan, backend, stopped)? != pools {
+    if !all.complete || listed_pools(plan, &left, backend, stopped)? != pools {
         return None;
     }
     let sum = |pages: fn(&PoolPages) -> u64| pools.iter().map(|pool| pages(&pool.pages)).sum();

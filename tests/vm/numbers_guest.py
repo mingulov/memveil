@@ -307,13 +307,13 @@ def measure_tdx(program, module, mapper, out, end):
             kcore_walk(os.path.join(out, "tdx-kcore.txt"), "--tdx")
             witness("miscount")
     shutil.copy(WITNESS_FILES / "ledger", os.path.join(out, "tdx-ledger.txt"))
-    # Last: the kernel makes the pool larger when a request finds no room.
+    # Last: the kernel makes the pool larger when it refuses a request.
     script = "insmod %s mv_oracle_arm=1 mv_oracle_scenario=8 && rmmod %s" % (
         mapper, Path(mapper).stem)
     run([program, "shared", "--format", "json", "--output",
-         "/tmp/numbers/no-room", "--", "sh", "-c", script],
-        os.path.join(out, "no-room.json"), end)
-    with open(os.path.join(out, "no-room.dmesg"), "w") as sink:
+         "/tmp/numbers/refused-maps", "--", "sh", "-c", script],
+        os.path.join(out, "refused-maps.json"), end)
+    with open(os.path.join(out, "refused-maps.dmesg"), "w") as sink:
         subprocess.run(["dmesg"], stdin=subprocess.DEVNULL, stdout=sink,
                        check=True)
     show_files_again()

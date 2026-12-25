@@ -13,13 +13,12 @@ recorded kernel.release: unavailable (no captured provenance)
 recorded hooks.check: unavailable (no captured provenance)
 recorded measurement_scope: unavailable (no captured provenance)
 devices (1):
-  dev-1 testdev0 driver=synthetic-test identity=resolved
+  dev-1 testdev0
 capabilities:
   bounce_attempts: verified - Fictional successful state for analyzer tests; this session is synthetic.
   mapping_lifecycle: unavailable - No map_result source in this fixture.
   copy_bytes: unavailable - No copy source in this fixture.
   sync_requests: unavailable - No sync source in this fixture.
-  conversion_results: unavailable - No conversion source in this fixture.
   pool_stats: unavailable - No pool source in this fixture.
 quality:
   detail: complete_for_scope loss=0

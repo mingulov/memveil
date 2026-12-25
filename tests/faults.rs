@@ -74,14 +74,12 @@ fn ok_geom(map_type: u32, key_size: u32, value_size: u32, max_entries: u32) -> G
     }
 }
 
-fn stats_ok(received: u64, delivered: u64, staged: u64, malformed: u64, dropped: u64) -> StatsOut {
+fn stats_ok(received: u64, delivered: u64, malformed: u64) -> StatsOut {
     StatsOut {
         ok: true,
         received,
         delivered,
-        staged,
         malformed,
-        dropped,
         message: String::new(),
     }
 }
@@ -225,9 +223,7 @@ impl ScriptKernel {
                 ok: false,
                 received: 0,
                 delivered: 0,
-                staged: 0,
                 malformed: 0,
-                dropped: 0,
                 message: "stats script empty".to_string(),
             })
         }
@@ -328,9 +324,7 @@ impl KernelSource for ScriptKernel {
             ok: false,
             received: 0,
             delivered: 0,
-            staged: 0,
             malformed: 0,
-            dropped: 0,
             message: "bad channel".to_string(),
         }
     }
@@ -497,9 +491,9 @@ fn run_probe(work: &Path, kernel: &mut ScriptKernel, cfg: CollectorConfig) -> Pr
 
 /// Zero baseline + steady post-start flow (drain/end/final).
 fn steady_flow(kernel: &mut ScriptKernel, r: u64, d: u64) {
-    kernel.add_stats(stats_ok(0, 0, 0, 0, 0));
+    kernel.add_stats(stats_ok(0, 0, 0));
     for _ in 0..4 {
-        kernel.add_stats(stats_ok(r, d, 0, 0, 0));
+        kernel.add_stats(stats_ok(r, d, 0));
     }
 }
 
@@ -632,13 +626,13 @@ fn wrong_probe_argc_takes_unknown_with_reason() {
     let mut kernel = ScriptKernel::new();
     kernel.channels = 2;
     kernel.add_poll(timeout_poll(), 104);
-    kernel.add_stats(stats_ok(0, 0, 0, 0, 0));
-    kernel.add_stats(stats_ok(0, 0, 0, 0, 0));
+    kernel.add_stats(stats_ok(0, 0, 0));
+    kernel.add_stats(stats_ok(0, 0, 0));
     for _ in 0..4 {
-        kernel.add_stats(stats_ok(0, 0, 0, 0, 0));
+        kernel.add_stats(stats_ok(0, 0, 0));
     }
-    kernel.add_stats_at(1, stats_ok(0, 0, 0, 0, 0));
-    kernel.add_stats_at(1, stats_ok(0, 0, 0, 0, 0));
+    kernel.add_stats_at(1, stats_ok(0, 0, 0));
+    kernel.add_stats_at(1, stats_ok(0, 0, 0));
     let zero = snap_ok(0, 0, 0, 0, 0, 0);
     kernel.add_snap(zero.clone());
     kernel.add_snap(zero);
