@@ -126,6 +126,8 @@ not a confidential-guest signal.
     encrypted or logical volumes are not stored. To learn the cipher, root
     asks device-mapper in the form that leaves the key out; only whether it
     encrypts is stored, and the reply is cleared from memory;
+  - how many disk tables the kernel measured while recording, where its list of measurements
+    (IMA) has such lines. That list has names of files and devices: none is stored;
   - each mount that the host or the network serves: its use and filesystem
     type, such as `served-data-network-nfs4`, never a path or a server name.
     Other FUSE filesystems are only counted;

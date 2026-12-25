@@ -18,7 +18,7 @@
 //!
 //! The scripted test harness is in this module too.
 
-use super::block_facts::{BlockReading, BlockReadings};
+use super::block_facts::{self, BlockReading, BlockReadings};
 use super::budget::{BudgetLoader, BudgetVerdict};
 use super::callers::{CallerSource, CallerWatch};
 use super::correlation::{CorrelationRegistry, empty_relation_under_loss};
@@ -91,6 +91,7 @@ use crate::model::sharing::Sharing;
 use crate::model::validate::format_u64;
 use crate::platform::block_stack::read_block_stack;
 use crate::platform::clock::{MonoClock, utc_seconds};
+use crate::platform::dm_ima;
 use crate::platform::dm_table::tables;
 use crate::platform::evidence::GuestInfo;
 use crate::platform::hash::sha256_hex;
@@ -1134,6 +1135,7 @@ pub struct Collector {
     context_block: BlockReadings,
     /// At the start and at the end.
     context_folders: [Option<folders::Reading>; 2],
+    context_tables: [Option<block_facts::Tables>; 2],
     /// The network devices at the open and at the close sample.
     context_network: [Option<network::Reading>; 2],
     direct_map: Option<direct_map::DirectMapStored>,
@@ -1480,6 +1482,7 @@ impl Collector {
             guest_facts: None,
             context_records: Vec::new(),
             context_block: BlockReadings::default(),
+            context_tables: [None; 2],
             context_folders: [None, None],
             context_network: [None, None],
             context_samples: 0,
@@ -5588,6 +5591,7 @@ impl Collector {
             self.context_block.open = Some(Self::read_blocks(&reader, now));
             self.context_network[0] = network::read(&reader, now);
             self.context_folders[0] = Some(folders::read(&reader, &self.cfg.folders, now));
+            self.context_tables[0] = dm_ima::read(&reader).ok().map(|found| (now, found));
         }
         self.context_samples += record.samples.len() as u64;
         self.context_records.push(record);
@@ -5685,6 +5689,7 @@ impl Collector {
             self.context_block.close = Some(Self::read_blocks(&reader, now));
             self.context_network[1] = network::read(&reader, now);
             self.context_folders[1] = Some(folders::read(&reader, &self.cfg.folders, now));
+            self.context_tables[1] = dm_ima::read(&reader).ok().map(|found| (now, found));
         }
         let computed = match self.context_records.first() {
             Some(first) => now.saturating_sub(first.ts_ns) / 1_000_000_000,
@@ -7547,6 +7552,8 @@ impl Collector {
                     .extend(blocks.into_iter().chain(network));
                 let below = folders::samples(&self.context_folders);
                 out.exposure.samples.extend(below);
+                let tables = block_facts::table_loads(&self.context_tables);
+                out.exposure.samples.extend(tables);
             }
         } else if let Some(ctx) = self.unended_ctx(&self.cfg.context_cell) {
             let row = context_scan::build_unavailable_coverage(UNENDED_REASON, &ctx).0;
@@ -12432,6 +12439,24 @@ mod tests {
         // This guest has no list of network devices.
         let samples = &session.exposure.samples;
         assert!(samples.iter().all(|s| s.sample_id != "network-bytes"));
+        // Nor one of measurements, until there are two.
+        assert!(
+            samples
+                .iter()
+                .all(|s| s.sample_id != "disk-tables-measured")
+        );
+        let list = |loads| crate::platform::dm_ima::Measured { any: true, loads };
+        collector.context_tables =
+            [(1_000_000_000, 4), (4_000_000_000, 7)].map(|(ts, loads)| Some((ts, list(loads))));
+        let session = collector.assemble().expect("assemble");
+        let mut samples = session.exposure.samples.iter();
+        let tables = samples.find(|s| s.sample_id == "disk-tables-measured");
+        let tables = tables.expect("the tables");
+        assert_eq!(tables.counts, [("dm-table-loads".to_string(), 3)]);
+        assert_eq!(
+            (tables.start_ns, tables.end_ns),
+            (1_000_000_000, 4_000_000_000)
+        );
     }
 
     #[test]

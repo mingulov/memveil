@@ -7,7 +7,8 @@ use crate::analysis::first_run::{
     CRYPT_AT_START, DEVICES_NOT_COMPARED, DEVICES_STARTED_AGAIN, HIDDEN_BUFFERS, HIDDEN_RINGS,
     IN_THE_LIST, NEEDS_ROOT, NETWORK_BYTES, NETWORK_DEVICES, NULL_AT_START, NULL_CIPHER,
     OPEN_AT_START, PLAIN_AT_START, READ_AT_START, READ_PAGES, RECEIVED_BYTES, RING_BYTES, Row,
-    SENT_BYTES, SHARED_WITH_HOST, START_UNREAD, SWAP_LISTED, ServedMount, WRITTEN_PAGES, project,
+    SENT_BYTES, SHARED_WITH_HOST, START_UNREAD, SWAP_LISTED, ServedMount, TABLE_LOADS,
+    WRITTEN_PAGES, project,
 };
 use crate::analysis::shared_total::{
     Encryption, Machine, OTHER_KINDS, both_counts, counts_shared, device_classes, encryption,
@@ -334,7 +335,7 @@ const YES_OR_NO: [&str; 8] = [
 ];
 
 /// Values that are null in JSON when they are not known.
-const CAN_BE_NULL: [&str; 4] = ["vmpl", IN_BOTH, ONLY_LIST, ONLY_TABLES];
+const CAN_BE_NULL: [&str; 5] = ["vmpl", IN_BOTH, ONLY_LIST, ONLY_TABLES, TABLE_LOADS];
 
 /// Whether a line that was asked for is unknown.
 pub(crate) fn has_unknown(screen: &Screen) -> bool {
@@ -1138,7 +1139,8 @@ fn disks(row: &Row, session: &Session) -> Vec<Fact> {
     let count = |key| observation(row, key).unwrap_or(0);
     // A disk that was not followed is still there and has its line.
     // The state at the end is on the screen, and how it came to be beside it.
-    let times = |mut fact: Fact| {
+    let times = |fact: Fact| {
+        let mut fact = fact.with_known(TABLE_LOADS, observation(row, TABLE_LOADS));
         if count(READ_AT_START) > 0 {
             fact = fact.with(READ_AT_START, true);
         }
@@ -2145,6 +2147,16 @@ fn disk_lines(page: &mut Page<'_>) {
             was += &format!(", {} not judged", at(OPEN_AT_START));
         }
         page.line("  changed", &was);
+    }
+    // The kernel leaves out a line that it has already.
+    match sums.and_then(|f| f.number(TABLE_LOADS)).unwrap_or(0) {
+        0 => {}
+        n => {
+            let what = if n == 1 { "change" } else { "changes" };
+            let text =
+                format!("the kernel measured at least {n} {what} of a disk table while recording");
+            page.line("  tables", &text);
+        }
     }
     let named = |f: &Fact| {
         let get = |key| f.get(key).unwrap_or("unknown");

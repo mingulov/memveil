@@ -6,6 +6,7 @@ pub mod block_stack;
 pub mod btf;
 pub mod capturefiles;
 pub mod clock;
+pub mod dm_ima;
 pub mod dm_table;
 pub mod evidence;
 pub mod gzip;

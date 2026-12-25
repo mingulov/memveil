@@ -65,6 +65,10 @@ higher.
 privilege level of an AMD SEV-SNP guest, `"0"` to `"3"`. It is null when the kernel does not
 show it, and on every other guest.
 
+`disks` has `table_loads_measured`: how often a disk table was loaded while recording, at least,
+as the kernel measured it with dm-IMA. It is null when the kernel does not measure tables, which
+is the default, or when its list could not be read.
+
 On Hyper-V `list_and_page_tables` compares the kernel's list of shared pages with the marks in
 the page tables, page by page: `both_pages`, `only_list_pages` and `only_tables_pages`. All three
 are null, and the status is `not_measured`, with one of these reasons:
