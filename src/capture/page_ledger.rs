@@ -7,7 +7,9 @@
 use super::direct_map::{DirectMapStored, TraversalOutcome};
 use super::lifetime_resolver::{LT_DIR_SHARE, LifetimeObservation};
 use super::sharer::Sharers;
-use crate::model::sharing::{COMPARED, COMPLETE, MAX_SHARED_RANGES, SharedRange, Sharing};
+use crate::model::sharing::{
+    COMPARED, COMPLETE, MAX_SHARED_RANGES, ReturnedBefore, SharedRange, Sharing,
+};
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
 
@@ -133,8 +135,10 @@ struct Book {
     shared: u64,
     returned: u64,
     unseen: u64,
-    /// Disjoint runs whose return failed without a share seen.
-    failed_unseen: BTreeMap<u64, u64>,
+    /// Disjoint runs whose return failed without a share seen, and whose it was.
+    failed_unseen: BTreeMap<u64, (u64, usize)>,
+    /// Who gave back pages without a share seen.
+    before: Vec<ReturnedBefore>,
     /// A return without a seen share named pages of another mapping.
     unseen_elsewhere: bool,
     /// Pages still shared, and those of them that another mapping named.
@@ -145,22 +149,39 @@ struct Book {
 }
 
 /// Take `[first, end)` out of disjoint runs.
-fn cut(runs: &mut BTreeMap<u64, u64>, first: u64, end: u64) {
-    if let Some((&start, &stop)) = runs.range(..first).next_back()
+fn cut(runs: &mut BTreeMap<u64, (u64, usize)>, first: u64, end: u64) {
+    if let Some((&start, &(stop, who))) = runs.range(..first).next_back()
         && stop > first
     {
-        runs.insert(start, first);
-        runs.insert(first, stop);
+        runs.insert(start, (first, who));
+        runs.insert(first, (stop, who));
     }
-    while let Some((&start, &stop)) = runs.range(first..end).next() {
+    while let Some((&start, &(stop, who))) = runs.range(first..end).next() {
         runs.remove(&start);
         if stop > end {
-            runs.insert(end, stop);
+            runs.insert(end, (stop, who));
         }
     }
 }
 
 impl Book {
+    /// The group of the code behind this return.
+    fn returner(&mut self, call: &Call, sharers: &Sharers) -> usize {
+        let caller = sharers.of_return(call.stack);
+        if let Some(at) = self.before.iter().position(|group| group.caller == caller) {
+            return at;
+        }
+        self.before.push(ReturnedBefore {
+            caller,
+            calls: 0,
+            pages: 0,
+            failed_pages: 0,
+            first: None,
+            last: None,
+        });
+        self.before.len() - 1
+    }
+
     /// Take the runs inside `[first, end)` out, cut at both ends.
     fn take(&mut self, first: u64, end: u64) -> Vec<(u64, u64, State)> {
         if let Some((&start, &(stop, state))) = self.runs.range(..first).next_back()
@@ -192,7 +213,8 @@ impl Book {
         }
         if !call.ok {
             if !call.share {
-                self.failed_unseen.insert(call.first, call.end);
+                let who = self.returner(call, sharers);
+                self.failed_unseen.insert(call.first, (call.end, who));
             }
             for (start, stop, mut state) in runs {
                 if !call.share && matches!(state, State::Open { .. }) {
@@ -229,6 +251,14 @@ impl Book {
             self.runs.insert(call.first, (call.end, State::Private));
             self.returned += closed;
             self.unseen += unnamed;
+            if unnamed > 0 {
+                let who = self.returner(call, sharers);
+                let group = &mut self.before[who];
+                group.calls += 1;
+                group.pages += unnamed;
+                group.first.get_or_insert((call.entry, call.exit));
+                group.last = Some((call.entry, call.exit));
+            }
             self.unseen_elsewhere |= unnamed > 0 && call.place != Place::Direct;
             return -i128::from(closed + unnamed);
         }
@@ -470,6 +500,11 @@ impl PageLedger {
             Ok(_) => ("differs", COMPARED),
             Err(why) => ("unknown", why),
         };
+        for (from, (to, who)) in &book.failed_unseen {
+            book.before[*who].failed_pages += to - from;
+        }
+        book.before
+            .retain(|group| group.pages + group.failed_pages > 0);
         Sharing {
             complete: gap.is_none(),
             reason: gap.unwrap_or(COMPLETE).to_string(),
@@ -477,7 +512,12 @@ impl PageLedger {
             shared_pages: book.shared,
             returned_pages: book.returned,
             returned_unseen_pages: book.unseen,
-            failed_unseen_pages: book.failed_unseen.iter().map(|(from, to)| to - from).sum(),
+            failed_unseen_pages: book
+                .failed_unseen
+                .iter()
+                .map(|(from, (to, _))| to - from)
+                .sum(),
+            returned_before: book.before,
             crosscheck: crosscheck.to_string(),
             crosscheck_reason: crosscheck_reason.to_string(),
             crosscheck_pages: compared.ok(),

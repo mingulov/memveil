@@ -7,6 +7,7 @@ use super::scan::{
     parse_u64_field,
 };
 use super::validate::ValidationError;
+use std::collections::BTreeSet;
 
 /// Most ranges one capture keeps.
 pub const MAX_SHARED_RANGES: usize = 4096;
@@ -89,6 +90,8 @@ pub struct Sharing {
     /// Pages whose return failed while no share of them was seen, and that did
     /// not come back later.
     pub failed_unseen_pages: u64,
+    /// Who gave back pages without a share seen; adds up to the two numbers above.
+    pub returned_before: Vec<ReturnedBefore>,
     /// `agrees`, `differs` or `unknown`: the calls against the page tables.
     pub crosscheck: String,
     /// [`COMPARED`], or one of [`CROSSCHECK_REASONS`].
@@ -200,6 +203,36 @@ pub(crate) fn plain_module(name: &str) -> bool {
     plain(name, MAX_MODULE, b"_-") && !name.starts_with("0x")
 }
 
+/// Pages shared before the recording, or never, by the code that gave them back.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReturnedBefore {
+    pub caller: Sharer,
+    pub calls: u64,
+    pub pages: u64,
+    /// Pages whose return failed and that never came back.
+    pub failed_pages: u64,
+    /// Entry and exit of the first and of the last return.
+    pub first: Option<(u64, u64)>,
+    pub last: Option<(u64, u64)>,
+}
+
+impl ReturnedBefore {
+    fn validate(&self) -> Result<(), ValidationError> {
+        let came = self.pages > 0;
+        if (!came && self.failed_pages == 0)
+            || [self.calls > 0, self.first.is_some(), self.last.is_some()] != [came; 3]
+        {
+            return Err(bad("incoherent returns"));
+        }
+        if let (Some(first), Some(last)) = (self.first, self.last)
+            && (first.0 > first.1 || last.0 > last.1 || first.1 > last.1)
+        {
+            return Err(bad("returns out of order"));
+        }
+        self.caller.validate()
+    }
+}
+
 impl Sharing {
     /// Check that the section is coherent.
     pub fn validate(&self) -> Result<(), ValidationError> {
@@ -232,6 +265,27 @@ impl Sharing {
             || self.returned_pages > self.shared_pages
         {
             return Err(bad("ranges do not add up"));
+        }
+        if self.returned_before.len() > MAX_SHARED_RANGES {
+            return Err(bad("too many callers"));
+        }
+        let (mut pages, mut failed) = (0u64, 0u64);
+        let mut callers = BTreeSet::new();
+        for group in &self.returned_before {
+            group.validate()?;
+            let who = &group.caller;
+            if !callers.insert((&who.function, &who.module, &who.reason)) {
+                return Err(bad("one caller twice"));
+            }
+            pages = pages
+                .checked_add(group.pages)
+                .ok_or_else(|| bad("page overflow"))?;
+            failed = failed
+                .checked_add(group.failed_pages)
+                .ok_or_else(|| bad("page overflow"))?;
+        }
+        if (pages, failed) != (self.returned_unseen_pages, self.failed_unseen_pages) {
+            return Err(bad("returns do not add up"));
         }
         let coherent = match (self.crosscheck.as_str(), self.crosscheck_pages) {
             ("agrees", Some(0)) => self.crosscheck_reason == COMPARED,
@@ -431,6 +485,53 @@ fn parse_range(scan: &mut Scanner) -> Result<SharedRange, ValidationError> {
     Ok(out)
 }
 
+/// A list of at most [`MAX_SHARED_RANGES`] items.
+fn parse_list<T>(
+    scan: &mut Scanner,
+    too_many: &str,
+    item: impl Fn(&mut Scanner) -> Result<T, ValidationError>,
+) -> Result<Vec<T>, ValidationError> {
+    let mut out = Vec::new();
+    scan.begin_array(FIELD)?;
+    if !array_is_empty(scan, FIELD)? {
+        loop {
+            out.push(item(scan)?);
+            if out.len() > MAX_SHARED_RANGES {
+                return Err(bad(too_many));
+            }
+            if !array_next(scan, FIELD)? {
+                break;
+            }
+        }
+    }
+    scan.end_array(FIELD)?;
+    Ok(out)
+}
+
+fn parse_returned(scan: &mut Scanner) -> Result<ReturnedBefore, ValidationError> {
+    let mut out = ReturnedBefore {
+        caller: Sharer::unnamed(""),
+        calls: 0,
+        pages: 0,
+        failed_pages: 0,
+        first: None,
+        last: None,
+    };
+    let keys = ["caller", "calls", "pages", "failed_pages", "first", "last"];
+    parse_object(scan, FIELD, &keys, |scan, index| {
+        match index {
+            0 => out.caller = parse_sharer(scan)?,
+            1 => out.calls = parse_u64_field(scan, FIELD)?,
+            2 => out.pages = parse_u64_field(scan, FIELD)?,
+            3 => out.failed_pages = parse_u64_field(scan, FIELD)?,
+            4 => out.first = parse_optional(scan, FIELD, parse_interval)?,
+            _ => out.last = parse_optional(scan, FIELD, parse_interval)?,
+        }
+        Ok(())
+    })?;
+    Ok(out)
+}
+
 /// Read and check one section.
 pub(crate) fn parse_sharing(scan: &mut Scanner) -> Result<Sharing, ValidationError> {
     let mut out = Sharing {
@@ -441,6 +542,7 @@ pub(crate) fn parse_sharing(scan: &mut Scanner) -> Result<Sharing, ValidationErr
         returned_pages: 0,
         returned_unseen_pages: 0,
         failed_unseen_pages: 0,
+        returned_before: Vec::new(),
         crosscheck: String::new(),
         crosscheck_reason: String::new(),
         crosscheck_pages: None,
@@ -449,6 +551,7 @@ pub(crate) fn parse_sharing(scan: &mut Scanner) -> Result<Sharing, ValidationErr
         "complete",
         "reason",
         "ranges",
+        "returned_before",
         "shared_pages",
         "returned_pages",
         "returned_unseen_pages",
@@ -461,27 +564,14 @@ pub(crate) fn parse_sharing(scan: &mut Scanner) -> Result<Sharing, ValidationErr
         match index {
             0 => out.complete = scan.parse_bool(FIELD)?,
             1 => out.reason = scan.parse_string(FIELD)?,
-            2 => {
-                scan.begin_array(FIELD)?;
-                if !array_is_empty(scan, FIELD)? {
-                    loop {
-                        out.ranges.push(parse_range(scan)?);
-                        if out.ranges.len() > MAX_SHARED_RANGES {
-                            return Err(bad("too many ranges"));
-                        }
-                        if !array_next(scan, FIELD)? {
-                            break;
-                        }
-                    }
-                }
-                scan.end_array(FIELD)?;
-            }
-            3 => out.shared_pages = parse_u64_field(scan, FIELD)?,
-            4 => out.returned_pages = parse_u64_field(scan, FIELD)?,
-            5 => out.returned_unseen_pages = parse_u64_field(scan, FIELD)?,
-            6 => out.failed_unseen_pages = parse_u64_field(scan, FIELD)?,
-            7 => out.crosscheck = scan.parse_string(FIELD)?,
-            8 => out.crosscheck_reason = scan.parse_string(FIELD)?,
+            2 => out.ranges = parse_list(scan, "too many ranges", parse_range)?,
+            3 => out.returned_before = parse_list(scan, "too many callers", parse_returned)?,
+            4 => out.shared_pages = parse_u64_field(scan, FIELD)?,
+            5 => out.returned_pages = parse_u64_field(scan, FIELD)?,
+            6 => out.returned_unseen_pages = parse_u64_field(scan, FIELD)?,
+            7 => out.failed_unseen_pages = parse_u64_field(scan, FIELD)?,
+            8 => out.crosscheck = scan.parse_string(FIELD)?,
+            9 => out.crosscheck_reason = scan.parse_string(FIELD)?,
             _ => out.crosscheck_pages = parse_optional(scan, FIELD, parse_signed)?,
         }
         Ok(())
@@ -526,6 +616,14 @@ impl Sharing {
             returned_pages: 2,
             returned_unseen_pages: 5,
             failed_unseen_pages: 2,
+            returned_before: vec![ReturnedBefore {
+                caller: Sharer::unnamed("stack-not-read"),
+                calls: 1,
+                pages: 5,
+                failed_pages: 2,
+                first: Some((1300, 1400)),
+                last: Some((1300, 1400)),
+            }],
             crosscheck: "differs".to_string(),
             crosscheck_reason: COMPARED.to_string(),
             crosscheck_pages: Some(-3),
@@ -541,7 +639,7 @@ mod tests {
     fn incoherent_sections_refuse() {
         Sharing::example().validate().expect("coherent");
         type Edit = fn(&mut Sharing);
-        let edits: [(&str, Edit); 27] = [
+        let edits: [(&str, Edit); 40] = [
             ("complete with a reason", |s| {
                 s.reason = "records-lost".into()
             }),
@@ -567,6 +665,61 @@ mod tests {
             ("return without a time", |s| s.ranges[0].last_return = None),
             ("time without a return", |s| {
                 s.ranges[1].last_return = Some((1700, 1800))
+            }),
+            ("sum of old pages", |s| s.returned_unseen_pages = 6),
+            ("sum of old pages that failed", |s| {
+                s.failed_unseen_pages = 3
+            }),
+            ("old pages without a caller", |s| s.returned_before.clear()),
+            ("a caller of nothing", |s| {
+                s.returned_before.push(ReturnedBefore {
+                    caller: Sharer::unnamed("stack-not-kept"),
+                    calls: 0,
+                    pages: 0,
+                    failed_pages: 0,
+                    first: None,
+                    last: None,
+                })
+            }),
+            ("old pages without a first call", |s| {
+                s.returned_before[0].first = None
+            }),
+            ("old pages without a last call", |s| {
+                s.returned_before[0].last = None
+            }),
+            ("old pages of no call", |s| s.returned_before[0].calls = 0),
+            ("times and calls without old pages", |s| {
+                s.returned_unseen_pages = 0;
+                s.returned_before[0].pages = 0;
+            }),
+            ("last call before the first", |s| {
+                s.returned_before[0].last = Some((1200, 1399))
+            }),
+            ("old call ends before it starts", |s| {
+                s.returned_before[0].last = Some((1500, 1450))
+            }),
+            ("one caller twice", |s| {
+                let mut again = s.returned_before[0].clone();
+                (again.calls, again.pages, again.failed_pages) = (0, 0, 1);
+                (again.first, again.last) = (None, None);
+                s.failed_unseen_pages += 1;
+                s.returned_before.push(again);
+            }),
+            ("address as a caller", |s| {
+                s.returned_before[0].caller = Sharer {
+                    function: "ffffffff81000000".into(),
+                    ..Sharer::unnamed(NAMED)
+                }
+            }),
+            ("too many callers", |s| {
+                for i in 0..MAX_SHARED_RANGES {
+                    let mut more = s.returned_before[0].clone();
+                    (more.calls, more.pages, more.failed_pages) = (0, 0, 1);
+                    (more.first, more.last) = (None, None);
+                    (more.caller.function, more.caller.reason) = (format!("f{i}"), NAMED.into());
+                    s.returned_before.push(more);
+                    s.failed_unseen_pages += 1;
+                }
             }),
             ("agrees with a number", |s| s.crosscheck = "agrees".into()),
             ("differs by zero", |s| s.crosscheck_pages = Some(0)),
@@ -643,13 +796,14 @@ mod tests {
 
     #[test]
     fn parser_refuses_what_the_encoder_never_writes() {
-        let good = r#"{"complete":false,"reason":"records-lost","ranges":[],"shared_pages":"0","returned_pages":"0","returned_unseen_pages":"0","failed_unseen_pages":"0","crosscheck":"unknown","crosscheck_reason":"records-lost","crosscheck_pages":null}"#;
+        let good = r#"{"complete":false,"reason":"records-lost","ranges":[],"returned_before":[],"shared_pages":"0","returned_pages":"0","returned_unseen_pages":"0","failed_unseen_pages":"0","crosscheck":"unknown","crosscheck_reason":"records-lost","crosscheck_pages":null}"#;
         let parse = |text: &str| parse_sharing(&mut Scanner::new(text.as_bytes()));
         assert!(!parse(good).expect("parses").complete);
         for (from, to) in [
             (r#""ranges":[],"#, ""),
             (r#""ranges":[]"#, r#""ranges":[],"start_page":"7""#),
             (r#""ranges":[]"#, r#""ranges":[],"ranges":[]"#),
+            (r#""returned_before":[],"#, ""),
             (r#""shared_pages":"0""#, r#""shared_pages":0"#),
             (r#""shared_pages":"0""#, r#""shared_pages":"-1""#),
             (r#""crosscheck_pages":null"#, r#""crosscheck_pages":"+0""#),

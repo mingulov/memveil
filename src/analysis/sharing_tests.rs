@@ -18,6 +18,32 @@ fn range(pages: u64, returned: u64, opened: (u64, u64), last: Option<(u64, u64)>
     }
 }
 
+/// Old pages that `function` gave back, from its first to its last call.
+fn before(function: &str, pages: u64, first: (u64, u64), last: (u64, u64)) -> ReturnedBefore {
+    ReturnedBefore {
+        caller: Sharer {
+            function: function.into(),
+            module: Some("m".into()),
+            module_loaded_at_end: None,
+            reason: "named".into(),
+        },
+        calls: 2,
+        pages,
+        failed_pages: 0,
+        first: Some(first),
+        last: Some(last),
+    }
+}
+
+/// `s` with these old pages.
+fn with_old(mut s: Sharing, groups: Vec<ReturnedBefore>) -> Sharing {
+    s.returned_unseen_pages = groups.iter().map(|g| g.pages).sum();
+    s.returned_before = groups;
+    s.validate().expect("coherent");
+    s
+}
+
+/// These ranges, and three old pages that came back before the end.
 fn sharing(mut ranges: Vec<SharedRange>) -> Sharing {
     for (i, range) in ranges.iter_mut().enumerate() {
         range.range_id = format!("r-{}", i + 1);
@@ -29,6 +55,7 @@ fn sharing(mut ranges: Vec<SharedRange>) -> Sharing {
         returned_pages: ranges.iter().map(|r| r.returned_pages).sum(),
         returned_unseen_pages: 3,
         failed_unseen_pages: 0,
+        returned_before: vec![before("f", 3, (100, 110), (300, 499))],
         ranges,
         crosscheck: "agrees".into(),
         crosscheck_reason: COMPARED.into(),
@@ -149,6 +176,58 @@ fn a_return_at_the_end_hides_no_late_one() {
     assert_eq!(late(&s, &boundary), Ok(want));
 }
 
+#[test]
+fn old_pages_are_sorted_by_the_last_return_of_each_caller() {
+    let old = |groups: Vec<ReturnedBefore>| {
+        let s = with_old(sharing(Vec::new()), groups);
+        late(&s, &ended()).expect("known").old
+    };
+    let is = |pages, certain_pages, lower_ns, upper_ns| OldLate {
+        pages,
+        certain_pages,
+        lower_ns,
+        upper_ns,
+    };
+    // The workload ended somewhere in 500..=520.
+    let ended = || before("ended", 8, (100, 110), (400, 499));
+    let across = || before("across", 4, (100, 110), (510, 530));
+    let partly = || before("partly", 16, (100, 110), (600, 640));
+    let after = || before("after", 32, (521, 522), (560, 700));
+    assert_eq!(old(vec![ended()]), OldLate::default());
+    assert_eq!(old(vec![across()]), is(4, 0, 0, 30));
+    assert_eq!(old(vec![partly()]), is(16, 1, 80, 140));
+    assert_eq!(old(vec![after()]), is(32, 32, 40, 200));
+    let all = old(vec![ended(), across(), partly(), after()]);
+    assert_eq!(all, is(52, 33, 80, 200));
+}
+
+#[test]
+fn the_row_tells_old_pages_from_ranges() {
+    let row = |ranges, group| {
+        let s = with_old(sharing(ranges), vec![group]);
+        answers(&pair(Some(s))).swap_remove(2)
+    };
+    let late = "last-return-after-the-workload-ended";
+    let numbers = |sure, from, to| {
+        vec![
+            ("ranges", 0),
+            ("old-pages-at-least", sure),
+            ("old-pages-at-most", 4),
+            ("old-longest-delay-at-least-ns", from),
+            ("old-longest-delay-at-most-ns", to),
+        ]
+    };
+    let got = row(Vec::new(), before("f", 4, (100, 110), (600, 640)));
+    assert_eq!(got, ("observed", late, numbers(1, 80, 140)));
+    let got = row(Vec::new(), before("f", 4, (100, 110), (510, 530)));
+    let at_end = "last-return-as-the-workload-ended";
+    assert_eq!(got, ("observed", at_end, numbers(0, 0, 30)));
+    // A range at the end does not hide that they were late.
+    let [_, back, _] = kinds();
+    let got = row(vec![back], before("f", 4, (521, 522), (600, 640)));
+    assert_eq!(got.1, late);
+}
+
 /// One range of each kind: late, back at the end, shared at the end.
 fn kinds() -> [SharedRange; 3] {
     [
@@ -163,7 +242,7 @@ fn the_row_says_what_is_certain_in_every_combination() {
     let [late, at_end, unclear] = kinds();
     let answer = |ranges: Vec<SharedRange>| {
         let mut s = sharing(ranges);
-        s.returned_unseen_pages = 0;
+        s = with_old(s, Vec::new());
         answers(&pair(Some(s))).swap_remove(2)
     };
     let certain = [
@@ -352,7 +431,6 @@ fn rows_state_pages_and_never_a_fault() {
             ("returned-pages-in-these-ranges", 1),
             ("longest-delay-lower-ns", 80),
             ("longest-delay-upper-ns", 140),
-            ("returned-pages-without-a-share-seen-time-not-known", 3)
         ]
     );
     assert_eq!(got[3].1, "page-tables-agree-with-the-calls");
@@ -366,13 +444,7 @@ fn nothing_kept_is_a_measured_zero_only_when_complete() {
     assert_eq!(got[0].0, "measured-zero");
     assert_eq!(
         (got[2].0, &got[2].2[..]),
-        (
-            "measured-zero",
-            &[
-                ("ranges", 0),
-                ("returned-pages-without-a-share-seen-time-not-known", 3)
-            ][..]
-        )
+        ("measured-zero", &[("ranges", 0)][..])
     );
     assert_eq!(got[0].1, "every-page-shared-while-recording-was-returned");
     assert_eq!(
@@ -380,8 +452,7 @@ fn nothing_kept_is_a_measured_zero_only_when_complete() {
         "no-page-shared-while-recording-and-before-the-end-was-returned-after-it"
     );
     // Nothing shared is not everything returned.
-    let mut none = sharing(Vec::new());
-    none.returned_unseen_pages = 0;
+    let none = with_old(sharing(Vec::new()), Vec::new());
     let got = answers(&pair(Some(none)));
     assert_eq!(
         (got[0].0, got[0].1),
@@ -458,8 +529,12 @@ fn a_failed_return_is_not_called_kept() {
 
 #[test]
 fn a_failed_return_without_a_share_seen_is_in_the_row() {
+    let mut failed = before("f", 0, (1, 2), (1, 2));
+    (failed.calls, failed.failed_pages) = (0, 6);
+    (failed.first, failed.last) = (None, None);
     let mut s = sharing(Vec::new());
     (s.returned_unseen_pages, s.failed_unseen_pages) = (0, 6);
+    s.returned_before = vec![failed];
     let got = answers(&pair(Some(s.clone())));
     assert_eq!(got[0].1, "nothing-shared-while-recording");
     let key = "pages-with-a-failed-return-and-no-share-seen";

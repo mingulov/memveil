@@ -25,6 +25,7 @@ ONLY_PARSER = {
     "invalid empty stream": "a sum: no line and no byte go together",
     "invalid sequence bounds or byte count": "a sum",
     "ranges do not add up": "a sum",
+    "returns do not add up": "a sum",
     "page overflow": "a sum",
     "more pages returned than shared": "two numbers compared",
     "invalid page count": "two numbers compared",
@@ -49,6 +50,8 @@ ONLY_PARSER = {
     "device is not in the catalog": "two lists compared",
     "rows are not in order": "the order of a list",
     "two rows for one function": "one caller in two rows",
+    "one caller twice": "one caller in two entries",
+    "returns out of order": "the order of times",
 }
 # Another JSON type, or another word, for each value.
 OTHERS = (None, True, False, 0, 7, -1, 1.5, "", "0", "1", "7", "007", "-1",
@@ -87,8 +90,8 @@ def _made_up(sessions, events):
     session["capture"]["window"]["baseline_start_ns"] = str(start)
     session["exposure"]["sharing"] = {
         "complete": True, "reason": "complete", "shared_pages": "4",
-        "returned_pages": "2", "returned_unseen_pages": "0",
-        "failed_unseen_pages": "0", "crosscheck": "differs",
+        "returned_pages": "2", "returned_unseen_pages": "5",
+        "failed_unseen_pages": "3", "crosscheck": "differs",
         "crosscheck_reason": "compared", "crosscheck_pages": "-3",
         "ranges": [
             {"range_id": "r-1", "pages": "3", "returned_pages": "2",
@@ -99,7 +102,15 @@ def _made_up(sessions, events):
              "last_return": None,
              "sharer": {"function": None, "module": None,
                         "module_loaded_at_end": None,
-                        "reason": "stack-not-read"}}]}
+                        "reason": "stack-not-read"}}],
+        "returned_before": [
+            {"caller": names, "calls": "2", "pages": "5", "failed_pages": "1",
+             "first": call, "last": call},
+            {"caller": {"function": None, "module": None,
+                        "module_loaded_at_end": None,
+                        "reason": "stack-not-kept"},
+             "calls": "0", "pages": "0", "failed_pages": "2",
+             "first": None, "last": None}]}
     session["exposure"]["guest_facts"] = {
         "cpu_family": "AuthenticAMD-25", "hypervisor": "kvm",
         "ram_class_gib": "8", "modules": ["dm_mod", "virtio_net"],

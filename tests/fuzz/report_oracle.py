@@ -76,6 +76,11 @@ WRITTEN = {
                 'failed_pages': ANY, 'opened': CALL, 'last_return': CALL,
                 'sharer': dict.fromkeys(('function', 'module',
                                          'module_loaded_at_end', 'reason'), ANY)}],
+            'returned_before': [{
+                'caller': dict.fromkeys(('function', 'module',
+                                         'module_loaded_at_end', 'reason'), ANY),
+                'calls': ANY, 'pages': ANY, 'failed_pages': ANY,
+                'first': CALL, 'last': CALL}],
             'shared_pages': ANY, 'returned_pages': ANY, 'returned_unseen_pages': ANY,
             'failed_unseen_pages': ANY, 'crosscheck': ANY, 'crosscheck_reason': ANY,
             'crosscheck_pages': ANY},

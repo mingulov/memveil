@@ -6,7 +6,7 @@ use crate::model::fingerprint::GuestFacts;
 use crate::model::metric::Metric;
 use crate::model::session::{EvidenceItem, SessionExposure};
 use crate::model::sharing::{COMPARED, COMPLETE, CROSSCHECK_REASONS, INCOMPLETE_REASONS};
-use crate::model::sharing::{SharedRange, Sharer, Sharing};
+use crate::model::sharing::{ReturnedBefore, SharedRange, Sharer, Sharing};
 use crate::model::workload::{WorkloadBoundary, WorkloadReceipt};
 use crate::platform::block_stack::{BlockStack, Consumer, Protection, Served, ServedBy};
 
@@ -100,6 +100,7 @@ fn sharing() -> Sharing {
         returned_pages: 5,
         returned_unseen_pages: 0,
         failed_unseen_pages: 0,
+        returned_before: Vec::new(),
         crosscheck: "agrees".into(),
         crosscheck_reason: COMPARED.into(),
         crosscheck_pages: Some(0),
@@ -1553,12 +1554,39 @@ fn a_failed_return_is_shown_or_withheld() {
     assert!(!json(&show(&snp())).contains("lower_bound"));
 }
 
+/// Pages shared before the recording that its caller could not take back.
+fn failed_before(failed_pages: u64) -> ReturnedBefore {
+    ReturnedBefore {
+        caller: Sharer::unnamed("stack-not-read"),
+        calls: 0,
+        pages: 0,
+        failed_pages,
+        first: None,
+        last: None,
+    }
+}
+
+/// Pages shared before the recording, back between these two calls.
+fn before(pages: u64, first: (u64, u64), last: (u64, u64)) -> ReturnedBefore {
+    ReturnedBefore {
+        calls: 2,
+        pages,
+        failed_pages: 0,
+        first: Some(first),
+        last: Some(last),
+        ..failed_before(0)
+    }
+}
+
 #[test]
 fn a_failed_return_of_memory_shared_before_is_shown() {
     let show = |seen: u64, unseen: u64, compared: bool| {
         show(&with_sharing(move |s| {
             s.ranges[0].failed_pages = seen;
             s.failed_unseen_pages = unseen;
+            if unseen > 0 {
+                s.returned_before = vec![failed_before(unseen)];
+            }
             if !compared {
                 s.crosscheck = "unknown".into();
                 s.crosscheck_reason = "sweep-missing".into();
@@ -1597,25 +1625,120 @@ fn a_failed_return_of_memory_shared_before_is_shown() {
 
 #[test]
 fn nothing_shared_is_said_as_that() {
-    let screen = show(&with_sharing(|s| {
-        s.ranges.clear();
-        s.shared_pages = 0;
-        s.returned_pages = 0;
-        s.returned_unseen_pages = 3;
-    }));
-    let text = text(&screen);
-    assert!(line(&text, "not given back").ends_with("none: no new sharing was seen"));
-    assert!(
-        line(&text, "given back").ends_with("none; 12 KiB more came back, not seen being shared"),
-        "{text}"
-    );
-    assert!(
-        line(&text, "GIVEN BACK LATE").ends_with(
-            "none in the 10.0 s after the workload ended; 12 KiB more came back, time not known"
+    for (agrees, want) in [
+        (
+            true,
+            "none; 12 KiB more that was shared before the recording",
         ),
-        "{text}"
-    );
+        // Only the page tables tell whether it was shared at all.
+        (false, "none; 12 KiB more came back, not seen being shared"),
+    ] {
+        let screen = show(&old_only(
+            agrees,
+            before(3, (13 * S, 14 * S), (20 * S, 21 * S)),
+        ));
+        let text = text(&screen);
+        assert!(line(&text, "not given back").ends_with("none: no new sharing was seen"));
+        assert!(line(&text, "given back").ends_with(want), "{text}");
+        assert!(
+            line(&text, "GIVEN BACK LATE").ends_with("none in the 10.0 s after the workload ended"),
+            "{text}"
+        );
+        assert_eq!(
+            value(fact(&screen, "given-back-late"), "old-pages-at-most"),
+            "0"
+        );
+        assert_eq!(has_unknown(&screen), !agrees);
+    }
+}
+
+/// No range, and these pages that were shared before the recording.
+fn old_only(agrees: bool, group: ReturnedBefore) -> Pair {
+    with_sharing(move |s| {
+        s.ranges.clear();
+        (s.shared_pages, s.returned_pages) = (0, 0);
+        s.returned_unseen_pages = group.pages;
+        s.returned_before = vec![group];
+        if !agrees {
+            s.crosscheck = "unknown".into();
+            s.crosscheck_reason = "sweep-missing".into();
+            s.crosscheck_pages = None;
+        }
+    })
+}
+
+/// The first call of the old pages: before the end, or after it.
+const EARLY: (u64, u64) = (13 * S, 14 * S);
+const AFTER: (u64, u64) = (25 * S + 1, 25 * S + 2);
+/// The last one: 210 ms to 240 ms after an end of 10 ms.
+const OLD_LATE: (u64, u64) = (25_210 * MS, 25_230 * MS);
+
+#[test]
+fn old_memory_that_came_back_late_has_its_time() {
+    let group = |first, last| before(4608, first, last);
+    let lines = |agrees, first| late_lines(&old_only(agrees, group(first, OLD_LATE)));
+    let when = "the last of it 210-240 ms after the workload ended";
+    let want = format!("18.0 MiB or less, shared before the recording, {when}");
+    assert_eq!(lines(true, EARLY), [want]);
+    let want = format!("18.0 MiB or less, not seen being shared, {when}");
+    assert_eq!(lines(false, EARLY), [want]);
+    // Nothing of it came back before the end.
+    let want = format!("18.0 MiB, shared before the recording, {when}");
+    assert_eq!(lines(true, AFTER), [want]);
+    let screen = show(&old_only(true, group(EARLY, OLD_LATE)));
+    let late = fact(&screen, "given-back-late");
+    for (key, want) in [
+        ("ranges", "0"),
+        ("old-pages-at-least", "1"),
+        ("old-pages-at-most", "4608"),
+        ("old-longest-delay-at-least-ns", "210000000"),
+        ("old-longest-delay-at-most-ns", "240000000"),
+    ] {
+        assert_eq!(value(late, key), want, "{key}");
+        let text = format!("{}:\"{want}\"", json_key(key));
+        assert!(json(&screen).contains(&text), "{text}");
+    }
     assert!(!has_unknown(&screen));
+}
+
+#[test]
+fn old_memory_that_came_back_at_the_end_is_no_late_one() {
+    let at_end = before(4, EARLY, AT_END.2);
+    let lines = late_lines(&old_only(true, at_end.clone()));
+    const OLD: &str =
+        "16 KiB or less, shared before the recording, came back just as the workload ended";
+    let none = "none later than 8 ms after the workload ended (watched for 10.0 s)";
+    assert_eq!(lines, [none, OLD]);
+    // Beside a late range, and beside one at the end.
+    let old = |mut pair: Pair, group: &ReturnedBefore| {
+        for exposure in [&mut pair.0.exposure, &mut pair.1.exposure] {
+            let sharing = exposure.sharing.as_mut().unwrap();
+            sharing.returned_unseen_pages = group.pages;
+            sharing.returned_before = vec![group.clone()];
+        }
+        late_lines(&pair)
+    };
+    let lines = old(beside(true, &[]), &at_end);
+    assert!(
+        lines[0].starts_with("1 range, at most 4 KiB, 1.90-2.01 s"),
+        "{lines:?}"
+    );
+    assert_eq!(lines[1..], [format!("{OLD}, at most 8 ms after it")]);
+    let lines = old(beside(false, &[AT_END]), &at_end);
+    assert_eq!(lines[0], none);
+    assert_eq!(lines[2..], [OLD]);
+    // Late old memory comes first when no range was late.
+    let late = before(4, AFTER, OLD_LATE);
+    let text =
+        "16 KiB, shared before the recording, the last of it 210-240 ms after the workload ended";
+    let lines = old(beside(false, &[AT_END]), &late);
+    assert_eq!(lines[0], text);
+    assert!(
+        lines[1].starts_with("1 range, at most 16 KiB, came back just"),
+        "{lines:?}"
+    );
+    assert_eq!(lines.len(), 2);
+    assert_eq!(old(beside(true, &[]), &late)[1..], [text]);
 }
 
 #[test]

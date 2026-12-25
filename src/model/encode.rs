@@ -27,7 +27,7 @@ use super::integrity::{Integrity, check_digest, integrity_kind};
 use super::session::{
     Capability, Channel, DeviceEntry, EvidenceItem, PRODUCT_NAME, Session, StopState,
 };
-use super::sharing::{SharedRange, Sharer, Sharing, known};
+use super::sharing::{ReturnedBefore, SharedRange, Sharer, Sharing, known};
 use super::validate::FORMAT_VERSION;
 use super::workload::{CommandEnd, WorkloadBoundary};
 use std::fmt;
@@ -798,6 +798,16 @@ fn put_interval(buf: &mut Vec<u8>, interval: (u64, u64)) -> Result<(), EncodeErr
     Ok(())
 }
 
+fn put_opt_interval(buf: &mut Vec<u8>, interval: Option<(u64, u64)>) -> Result<(), EncodeError> {
+    match interval {
+        Some(interval) => put_interval(buf, interval),
+        None => {
+            buf.extend_from_slice(b"null");
+            Ok(())
+        }
+    }
+}
+
 fn put_shared_range(buf: &mut Vec<u8>, range: &SharedRange) -> Result<(), EncodeError> {
     buf.push(b'{');
     put_key(buf, "range_id")?;
@@ -816,10 +826,7 @@ fn put_shared_range(buf: &mut Vec<u8>, range: &SharedRange) -> Result<(), Encode
     put_interval(buf, range.opened)?;
     buf.push(b',');
     put_key(buf, "last_return")?;
-    match range.last_return {
-        Some(interval) => put_interval(buf, interval)?,
-        None => buf.extend_from_slice(b"null"),
-    }
+    put_opt_interval(buf, range.last_return)?;
     buf.push(b',');
     put_key(buf, "sharer")?;
     put_sharer(buf, &range.sharer)?;
@@ -870,6 +877,16 @@ fn put_sharing(buf: &mut Vec<u8>, sharing: &Sharing) -> Result<(), EncodeError> 
         put_shared_range(buf, range)?;
     }
     buf.push(b']');
+    buf.push(b',');
+    put_key(buf, "returned_before")?;
+    buf.push(b'[');
+    for (i, group) in sharing.returned_before.iter().enumerate() {
+        if i > 0 {
+            buf.push(b',');
+        }
+        put_returned(buf, group)?;
+    }
+    buf.push(b']');
     for (key, value) in [
         ("shared_pages", sharing.shared_pages),
         ("returned_pages", sharing.returned_pages),
@@ -891,6 +908,29 @@ fn put_sharing(buf: &mut Vec<u8>, sharing: &Sharing) -> Result<(), EncodeError> 
     match sharing.crosscheck_pages {
         Some(pages) => put_str(buf, &pages.to_string())?,
         None => buf.extend_from_slice(b"null"),
+    }
+    buf.push(b'}');
+    Ok(())
+}
+
+/// Who gave back pages without a share seen.
+fn put_returned(buf: &mut Vec<u8>, group: &ReturnedBefore) -> Result<(), EncodeError> {
+    buf.push(b'{');
+    put_key(buf, "caller")?;
+    put_sharer(buf, &group.caller)?;
+    for (key, value) in [
+        ("calls", group.calls),
+        ("pages", group.pages),
+        ("failed_pages", group.failed_pages),
+    ] {
+        buf.push(b',');
+        put_key(buf, key)?;
+        put_qu64(buf, value);
+    }
+    for (key, interval) in [("first", group.first), ("last", group.last)] {
+        buf.push(b',');
+        put_key(buf, key)?;
+        put_opt_interval(buf, interval)?;
     }
     buf.push(b'}');
     Ok(())
@@ -1674,9 +1714,19 @@ mod tests {
         // Every number and word of the section is part of the commitment.
         let sealed = canonical_commitment(&s).unwrap();
         assert_ne!(sealed, bare.1);
-        let edits: [fn(&mut Sharing); 8] = [
-            |s| s.returned_unseen_pages = 6,
-            |s| s.failed_unseen_pages = 3,
+        let edits: [fn(&mut Sharing); 12] = [
+            |s| {
+                s.returned_unseen_pages = 6;
+                s.returned_before[0].pages = 6;
+            },
+            |s| {
+                s.failed_unseen_pages = 3;
+                s.returned_before[0].failed_pages = 3;
+            },
+            |s| s.returned_before[0].calls = 2,
+            |s| s.returned_before[0].caller = Sharer::unnamed("stack-not-kept"),
+            |s| s.returned_before[0].first = Some((1299, 1400)),
+            |s| s.returned_before[0].last = Some((1300, 1401)),
             |s| s.crosscheck_pages = Some(-4),
             |s| s.ranges[1].failed_pages = 2,
             |s| s.ranges[0].opened.0 = 1101,

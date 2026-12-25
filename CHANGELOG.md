@@ -56,6 +56,9 @@ Formats:
 - In `exposure.sharing` the entry of a call and a function that are not known are null
   (they were `0` and `unknown`), and each range has a `sharer` (it could be null).
   `observations.scope` of a report is gone: it had one value.
+- `exposure.sharing` has `returned_before`: who gave back pages without a share seen. It adds
+  up to `returned_unseen_pages` and `failed_unseen_pages`. A new program, `mv_lt_enc_name`,
+  reads the call stacks; a kernel that refuses it leaves the recording complete.
 - Facts have no `offset`. The numbers of a DMA call or a queue have their own keys:
   `entries`, `device_index`, `queue_index`, `queue_size` and `uses`.
 - The length of a fact and of a sync request is `bytes`, like that of a copy. A fact

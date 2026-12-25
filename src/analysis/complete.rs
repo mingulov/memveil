@@ -19,7 +19,7 @@ use crate::model::exposure::{
 };
 use crate::model::report::{LIFECYCLE_LOWER_BOUND_LABEL, terminal_loss_leg};
 use crate::model::session::{NOT_COUNTED, OBJECTS_LEFT_OUT, SECOND_COPY, Session, not_counted};
-use crate::platform::hooks::{self, DMA_QUEUES, LIFETIMES_REFUSED};
+use crate::platform::hooks::{self, DMA_QUEUES, LIFETIMES_REFUSED, LIFETIMES_RETURNERS};
 use crate::render::shared::words;
 
 /// The sources that write a record for each event.
@@ -133,13 +133,17 @@ fn ended(session: &Session) -> bool {
 }
 
 /// A part that the kernel does not let us record, and that has a line or a
-/// list of its own: that has no number then, and no other is too low.
+/// list of its own: that has no number then, and no other is too low. Without
+/// the names of returns every number is there.
 fn leaves_no_number(text: &str) -> bool {
     let of = |cap, part: &hooks::Part| text.starts_with(&not_counted(cap, part.name, ""));
     let queues =
         |part: &&hooks::Part| **part == DMA_QUEUES || part.adds_to == Some(DMA_QUEUES.name);
     let mut parts = hooks::DMA.parts.iter().filter(queues);
-    of(CAP_OBJECT_LIFETIMES, &LIFETIMES_REFUSED) || parts.any(|part| of(CAP_DMA_PATHS, part))
+    [&LIFETIMES_REFUSED, &LIFETIMES_RETURNERS]
+        .into_iter()
+        .any(|part| of(CAP_OBJECT_LIFETIMES, part))
+        || parts.any(|part| of(CAP_DMA_PATHS, part))
 }
 
 /// What the channels of the event records say.

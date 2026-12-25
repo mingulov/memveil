@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use super::*;
+use crate::capture::lifetime_resolver::{LT_DIR_RESTORE, LT_DIR_SHARE};
 use crate::capture::lifetimes::FixtureLifetimes;
 use memveil_ebpf_common::{
     MV_LT_STACK_FAILED, MV_LT_STACK_KEY, MV_LT_STACK_NONE, MV_LT_STACK_UNKEPT,
@@ -169,6 +170,10 @@ fn shared_layers_are_skipped_by_name() {
         "alloc_shared_pages",
         "free_shared_pages",
         "alloc_shared_pages.constprop.0",
+        "set_memory_encrypted",
+        "dma_free_attrs",
+        "dma_set_encrypted",
+        "bpf_prog_0123456789abcdef_mv_lt_enc_name",
     ] {
         assert_eq!(
             named(&[layer, "vring_alloc_queue"]),
@@ -355,6 +360,59 @@ fn called(listed: &[&str], caller: &str) -> (String, Option<String>, String) {
     let frames = from_caller(all.map(|s| s.to_string()).collect(), caller);
     let frames: Vec<&str> = frames.iter().map(String::as_str).collect();
     named(&frames)
+}
+
+#[test]
+fn a_return_names_the_driver_behind_the_bus() {
+    // As a guest on Hyper-V had them while its network device was set up again.
+    let ring = [
+        "vmbus_teardown_gpadl [hv_vmbus]",
+        "vmbus_close_internal [hv_vmbus]",
+        "vmbus_disconnect_ring [hv_vmbus]",
+        "vmbus_close [hv_vmbus]",
+        "netvsc_device_remove [hv_netvsc]",
+        "rndis_filter_device_remove [hv_netvsc]",
+        "netvsc_detach [hv_netvsc]",
+        "netvsc_set_ringparam [hv_netvsc]",
+        "ethtool_set_ringparam",
+    ];
+    let buffer = [
+        "vmbus_free_buffer [hv_vmbus]",
+        "__free_netvsc_device [hv_netvsc]",
+        "process_one_work",
+        "worker_thread",
+        "kthread",
+    ];
+    for (frames, want) in [
+        (&ring[..], "netvsc_device_remove"),
+        (&buffer, "__free_netvsc_device"),
+    ] {
+        assert_eq!(named(frames), is(want, Some("hv_netvsc"), NAMED));
+        // Built into the kernel.
+        let plain = |frame: &&str| frame.split(' ').next().unwrap().to_string();
+        let frames: Vec<String> = frames.iter().map(plain).collect();
+        let frames: Vec<&str> = frames.iter().map(String::as_str).collect();
+        assert_eq!(named(&frames), is(want, None, NAMED));
+        let up: Vec<&str> = std::iter::once("set_memory_encrypted")
+            .chain(frames.iter().copied())
+            .collect();
+        assert_eq!(called(&up, frames[0]), is(want, None, NAMED));
+    }
+}
+
+#[test]
+fn refused_names_of_returns_take_no_name_of_a_share() {
+    let calls = [call(LT_DIR_SHARE, A), call(LT_DIR_RESTORE, B)];
+    let stacks = || Some(vec![(A, "f"), (B, "g")]);
+    let sharers = Sharers::read(&mut kept(stacks()), &calls, || None);
+    assert_eq!(sharers.of_return(B).function, "g");
+    assert_eq!(sharers.of_return(MV_LT_STACK_NONE).reason, "stack-not-read");
+    let mut kernel = kept(stacks()).without_returners("why");
+    let sharers = Sharers::read(&mut kernel, &calls, || None);
+    let why = "names-refused-by-the-kernel";
+    assert_eq!(sharers.of_return(MV_LT_STACK_NONE).reason, why);
+    assert_eq!(sharers.of(A).function, "f");
+    assert_eq!(sharers.of(MV_LT_STACK_NONE).reason, "stack-not-read");
 }
 
 #[test]

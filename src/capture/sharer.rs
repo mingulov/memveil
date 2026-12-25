@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Who shared a range: a kernel function and the first module in the call
+//! Who shared a range or gave it back: a kernel function and the first module in the call
 //! stack. The kernel prints the frames; what is not a plain name stays here.
 
-use super::lifetime_resolver::{LT_DIR_SHARE, LifetimeObservation};
+use super::lifetime_resolver::LifetimeObservation;
 use super::lifetimes::LifetimesKernel;
 use crate::model::sharing::{NAMED, Sharer, UNKNOWN, plain_function, plain_module, says_why};
 use memveil_ebpf_common::{MV_LT_STACK_FAILED, MV_LT_STACK_KEY, MV_LT_STACK_NONE};
@@ -15,7 +15,7 @@ pub(crate) const MORE_FRAMES: &str = "...";
 pub(crate) const NO_CALLER: &str = "!";
 
 /// What the probes attach to; it can be listed below its caller.
-const SHARED: &str = "set_memory_decrypted";
+const SHARED: [&str; 2] = ["set_memory_decrypted", "set_memory_encrypted"];
 
 /// The frames from the direct caller on. The unwinder can leave it out, so
 /// `caller` is what the stack itself holds; empty when that is not known.
@@ -26,13 +26,13 @@ pub(crate) fn from_caller(frames: Vec<String>, caller: &str) -> Vec<String> {
     }
     let probe = |f: &String| f.starts_with("bpf_prog_") || f.starts_with("bpf_trampoline_");
     let mut rest = frames.into_iter().skip_while(probe).peekable();
-    rest.next_if(|frame| frame == SHARED);
+    rest.next_if(|frame| SHARED.contains(&&**frame));
     rest.next_if(|frame| frame == caller);
     std::iter::once(caller.to_string()).chain(rest).collect()
 }
 
-/// Layers every share passes through, and the probe's own frames.
-const SHARED_LAYERS: [&str; 17] = [
+/// Layers every share and return passes through, and the probe's own frames.
+const SHARED_LAYERS: [&str; 19] = [
     "set_memory_",
     "__set_memory_",
     "dma_alloc_",
@@ -40,6 +40,8 @@ const SHARED_LAYERS: [&str; 17] = [
     "__dma_direct_",
     "dma_common_",
     "dma_set_decrypted",
+    "dma_free_",
+    "dma_set_encrypted",
     "swiotlb_",
     "atomic_pool_",
     "bpf_prog_",
@@ -53,9 +55,9 @@ const SHARED_LAYERS: [&str; 17] = [
     "vzalloc_decrypted",
 ];
 
-/// The bus of Hyper-V shares for its drivers, through these.
+/// The bus of Hyper-V shares and gives back for its drivers, through these.
 const BUS: &str = "hv_vmbus";
-const BUS_LAYERS: [&str; 7] = [
+const BUS_LAYERS: [&str; 12] = [
     "__vmbus_establish_gpadl",
     "vmbus_establish_gpadl",
     "vmbus_establish_gpadl_caller_decrypted",
@@ -63,6 +65,11 @@ const BUS_LAYERS: [&str; 7] = [
     "vmbus_connect_ring",
     "vmbus_open",
     "__vmbus_open",
+    "vmbus_free_buffer",
+    "vmbus_teardown_gpadl",
+    "vmbus_close_internal",
+    "vmbus_disconnect_ring",
+    "vmbus_close",
 ];
 
 /// Names that start-up and exit code of every module has besides its own.
@@ -235,6 +242,7 @@ pub(crate) fn is_loaded(modules: &[u8], module: &str) -> Option<bool> {
 pub(crate) struct Sharers {
     named: BTreeMap<u64, Sharer>,
     refused: bool,
+    returns_refused: bool,
 }
 
 impl Sharers {
@@ -246,7 +254,7 @@ impl Sharers {
     ) -> Self {
         let keys: BTreeSet<u64> = calls
             .iter()
-            .filter(|call| call.direction == LT_DIR_SHARE && call.stack & MV_LT_STACK_KEY != 0)
+            .filter(|call| call.stack & MV_LT_STACK_KEY != 0)
             .map(|call| call.stack)
             .collect();
         let mut named = BTreeMap::new();
@@ -266,13 +274,23 @@ impl Sharers {
         Self {
             named,
             refused: kernel.names_refused(),
+            returns_refused: kernel.returns_refused(),
         }
     }
 
-    /// The sharer behind the stack field of one record.
+    /// The sharer behind the stack field of a record of a share.
     pub(crate) fn of(&self, stack: u64) -> Sharer {
+        self.behind(stack, self.refused)
+    }
+
+    /// The same for a record of a return.
+    pub(crate) fn of_return(&self, stack: u64) -> Sharer {
+        self.behind(stack, self.returns_refused)
+    }
+
+    fn behind(&self, stack: u64, refused: bool) -> Sharer {
         let why = match stack {
-            _ if self.refused => "names-refused-by-the-kernel",
+            _ if refused => "names-refused-by-the-kernel",
             MV_LT_STACK_NONE | MV_LT_STACK_FAILED => "stack-not-read",
             _ => "stack-not-kept",
         };

@@ -70,6 +70,13 @@ Not released yet.
   back while recording, with the driver, and how many device channels the host cannot
   read. Tested on Fedora 44 with VBS isolation, page for page against an independent
   reader. Not tested on Azure. See [on Hyper-V](shared.md#on-hyper-v).
+- **A recording says who gave back memory that was shared before it, and when**: the kernel
+  function, its module, the calls and the pages (`exposure.sharing.returned_before`).
+  `memveil shared` no longer says `time not known` for such memory: it counts as given back
+  late only when it came back after the command, with the delay. In the JSON
+  `given_back_late` has `old_pages_at_most`, `old_pages_at_least` and
+  `old_longest_delay_at_least_ns` and `..._at_most_ns` in place of
+  `pages_returned_without_a_share_seen`, which `given_back` still has.
 - **Two recordings of a guest on Hyper-V can be compared.** `--since` takes the type of the
   guest from what the hypervisor states, so `platform` is no longer `unknown` there and
   `--strict` can pass. Guests with and without a paravisor are refused as different, a total

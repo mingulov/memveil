@@ -620,11 +620,7 @@ fn calls(rep: &Report, session: &Session) -> Vec<Fact> {
         if let Some(longest) = held.and_then(|all| all.into_iter().max()) {
             fact = fact.with("held-at-most-ns", longest);
         }
-        fact = fact.with(
-            "pages-returned-without-a-share-seen",
-            s.returned_unseen_pages,
-        );
-        out.push(fact);
+        out.push(fact.with(BACK_NO_SHARE, s.returned_unseen_pages));
     } else {
         out.push(withheld("given-back", &back, session));
     }
@@ -665,6 +661,7 @@ fn calls(rep: &Report, session: &Session) -> Vec<Fact> {
 }
 
 const READ_FINISHED: &str = "memveil report --metrics";
+const BACK_NO_SHARE: &str = "pages-returned-without-a-share-seen";
 const FAILED_NO_SHARE: &str = "of-these-pages-without-a-share-seen";
 const BACK_AT_END: &str = "ranges-returned-as-the-workload-ended";
 const BACK_AT_END_PAGES: &str = "pages-returned-as-the-workload-ended-at-most";
@@ -725,11 +722,19 @@ fn late_fact(late: &Row, session: &Session) -> Fact {
             .with("longest-delay-at-least-ns", count("longest-delay-lower-ns"))
             .with("longest-delay-at-most-ns", count("longest-delay-upper-ns"));
     }
-    let fact = fact.with("watched-for-ns", watched);
-    fact.with(
-        "pages-returned-without-a-share-seen",
-        count("returned-pages-without-a-share-seen-time-not-known"),
-    )
+    fact = fact
+        .with("watched-for-ns", watched)
+        .with(sharing::OLD_PAGES, count(sharing::OLD_PAGES));
+    for key in [
+        sharing::OLD_PAGES_SURE,
+        sharing::OLD_DELAY_FROM,
+        sharing::OLD_DELAY_TO,
+    ] {
+        if let Some(n) = seen(key) {
+            fact = fact.with(key, n);
+        }
+    }
+    fact
 }
 
 /// Where the ranges that are still shared were called from.
@@ -1298,9 +1303,12 @@ fn sharing_lines(page: &mut Page<'_>) {
     page.out.push_str("SHARED DURING THE RECORDING\n");
     call_lines(page);
     page.gap();
-    page.fact("given-back-late", "GIVEN BACK LATE", late_text);
+    let old_words = old_words(page);
+    page.fact("given-back-late", "GIVEN BACK LATE", |f| {
+        late_text(f, old_words)
+    });
     for fact in page.all("given-back-late") {
-        for line in at_end_lines(fact) {
+        for line in at_end_lines(fact, old_words) {
             page.line("", &line);
         }
     }
@@ -1472,6 +1480,7 @@ fn call_lines(page: &mut Page<'_>) {
         )
     });
     caller_lines(page);
+    let agree = tables_agree(page);
     page.fact("given-back", "  given back", |f| {
         let mut out = match f.number("pages") {
             Some(0) if f.is_lower_bound() => "none for certain".to_string(),
@@ -1481,7 +1490,16 @@ fn call_lines(page: &mut Page<'_>) {
         if let Some(ns) = f.number("held-at-most-ns").and_then(|n| n.try_into().ok()) {
             write!(out, ", held for at most {}", at_most(ns)).unwrap();
         }
-        out + &unseen(f, "not seen being shared")
+        if let Some(pages) = f.number(BACK_NO_SHARE).filter(|n| *n > 0) {
+            let what = if agree {
+                "that was shared before the recording"
+            } else {
+                "came back, not seen being shared"
+            };
+            let size = size_text(pages * u128::from(PAGE_BYTES));
+            write!(out, "; {size} more {what}").unwrap();
+        }
+        out
     });
     page.fact("failed-returns", "  could not be undone", |f| {
         match f.number("pages") {
@@ -1558,15 +1576,47 @@ fn no_share(f: &Fact) -> String {
     }
 }
 
-/// Pages that came back without a share seen, when there are any.
-fn unseen(fact: &Fact, what: &str) -> String {
-    match fact.number("pages-returned-without-a-share-seen") {
-        None | Some(0) => String::new(),
-        Some(pages) => {
-            let size = size_text(pages * u128::from(PAGE_BYTES));
-            format!("; {size} more came back, {what}")
+/// Whether the calls explain the page tables. A return of pages that were
+/// never shared changes nothing, and only the tables can tell.
+fn tables_agree(page: &Page<'_>) -> bool {
+    let mut check = page.all("page-table-check");
+    check.any(|f| f.number("pages-more-shared-than-the-calls-say") == Some(0))
+}
+
+/// What pages are that came back without a share seen.
+fn old_words(page: &Page<'_>) -> &'static str {
+    if tables_agree(page) {
+        "shared before the recording"
+    } else {
+        "not seen being shared"
+    }
+}
+
+/// Such pages that came back when the workload ended or later, and whether
+/// some certainly came later.
+fn old_late(f: &Fact, words: &str) -> Option<(String, bool)> {
+    let pages = f.number(sharing::OLD_PAGES).filter(|n| *n > 0)?;
+    let ns = |key| f.number(key).and_then(|n| n.try_into().ok()).unwrap_or(0);
+    let (from, to) = (ns(sharing::OLD_DELAY_FROM), ns(sharing::OLD_DELAY_TO));
+    let mut out = pages_at_most(f, sharing::OLD_PAGES);
+    if f.number(sharing::OLD_PAGES_SURE) != Some(pages) {
+        out += " or less";
+    }
+    let late = from > 0;
+    if late {
+        let delay = between(from, to);
+        write!(
+            out,
+            ", {words}, the last of it {delay} after the workload ended"
+        )
+        .unwrap();
+    } else {
+        write!(out, ", {words}, came back just as the workload ended").unwrap();
+        if f.number("ranges").unwrap_or(0) > 0 {
+            write!(out, ", at most {} after it", at_most(to)).unwrap();
         }
     }
+    Some((out, late))
 }
 
 /// A delay between two bounds, `1.90-2.01 s`.
@@ -1580,7 +1630,7 @@ fn between(from: u64, to: u64) -> String {
     }
 }
 
-fn late_text(f: &Fact) -> String {
+fn late_text(f: &Fact, old_words: &str) -> String {
     let ns = |key| {
         let n = f.number(key).and_then(|n| u64::try_from(n).ok());
         n.unwrap_or(0)
@@ -1588,13 +1638,18 @@ fn late_text(f: &Fact) -> String {
     let ranges = f.number("ranges").unwrap_or(0);
     let watched = at_least(ns("watched-for-ns"));
     let up_to = |key| pages_at_most(f, key);
-    let out = match (f.is_lower_bound(), ranges) {
+    let old = old_late(f, old_words);
+    match (f.is_lower_bound() || old.is_some(), ranges) {
         (false, 0) => format!("none in the {watched} after the workload ended"),
         (true, 0) => {
-            let last = at_most(ns(BACK_AT_END_DELAY));
+            if let Some((text, true)) = old {
+                return text;
+            }
+            let last = ns(BACK_AT_END_DELAY).max(ns(sharing::OLD_DELAY_TO));
+            let last = at_most(last);
             format!("none later than {last} after the workload ended (watched for {watched})")
         }
-        (false, _) => {
+        _ if !f.is_lower_bound() => {
             let longest = if ranges > 1 { "the longest " } else { "" };
             format!(
                 "{}, at most {}, {longest}{} after the workload ended",
@@ -1606,7 +1661,7 @@ fn late_text(f: &Fact) -> String {
                 )
             )
         }
-        (true, _) => {
+        _ => {
             // The size of these ranges, when more than the certain pages.
             let those = if ranges > 1 { "those" } else { "it" };
             let most = if f.number(LATE_PAGES) > f.number("pages") {
@@ -1624,8 +1679,7 @@ fn late_text(f: &Fact) -> String {
                 )
             )
         }
-    };
-    out + &unseen(f, "time not known")
+    }
 }
 
 /// The size of a number of pages that is an upper bound.
@@ -1634,8 +1688,9 @@ fn pages_at_most(f: &Fact, key: &str) -> String {
     bytes.map_or_else(|| size(None), |n| size_rounded(n, u128::div_ceil))
 }
 
-/// The ranges that a call at the end of the workload keeps from being sorted.
-fn at_end_lines(f: &Fact) -> Vec<String> {
+/// The ranges that a call at the end of the workload keeps from being sorted,
+/// and the older pages when the first line does not have them.
+fn at_end_lines(f: &Fact, old_words: &str) -> Vec<String> {
     let certain = f.number("ranges").unwrap_or(0) > 0;
     let ranges = |n| plural(n, if certain { "more range" } else { "range" });
     let mut out = Vec::new();
@@ -1663,6 +1718,8 @@ fn at_end_lines(f: &Fact) -> Vec<String> {
             pages_at_most(f, SHARED_AT_END_PAGES)
         ));
     }
+    let old = old_late(f, old_words).filter(|(_, late)| certain || !late);
+    out.extend(old.map(|(text, _)| text));
     out
 }
 

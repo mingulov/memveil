@@ -2,6 +2,8 @@
 use super::*;
 use crate::capture::direct_map::{ClassCounts, TraversalRecord};
 use crate::capture::lifetime_resolver::{LT_CREATED, LT_DIR_RESTORE};
+use crate::capture::lifetimes::FixtureLifetimes;
+use memveil_ebpf_common::MV_LT_STACK_KEY;
 
 /// Synthetic direct-map base, and pages of a mapping outside it.
 const BASE: u64 = 0xffff_8880_0000_0000;
@@ -38,6 +40,11 @@ fn share(slot: u64, pages: i32, at: u64) -> LifetimeObservation {
 
 fn give(slot: u64, pages: i32, at: u64) -> LifetimeObservation {
     call(false, dm(slot), pages, at, at + 5)
+}
+
+fn by(mut obs: LifetimeObservation, stack: u64) -> LifetimeObservation {
+    obs.stack = stack;
+    obs
 }
 
 fn failed(mut obs: LifetimeObservation) -> LifetimeObservation {
@@ -194,6 +201,83 @@ fn failed_return_without_a_share_seen_is_counted() {
     // Also after it was returned once.
     let out = run(&[give(8, 1, 400), failed(give(8, 1, 500))]);
     assert_eq!((out.returned_unseen_pages, out.failed_unseen_pages), (1, 1));
+}
+
+/// Function, calls, pages, failed pages, first and last call of each group.
+type Group = (
+    String,
+    u64,
+    u64,
+    u64,
+    Option<(u64, u64)>,
+    Option<(u64, u64)>,
+);
+
+/// Who gave back, when the stack `a` is of `f_a [m]` and `b` of `f_b`.
+fn returners(calls: &[LifetimeObservation]) -> (Sharing, Vec<Group>) {
+    let mut kernel = FixtureLifetimes::new(Vec::new(), Vec::new()).with_stacks(Some(vec![
+        (A, vec!["f_a [m]".to_string()]),
+        (B, vec!["f_b".to_string()]),
+    ]));
+    let sharers = Sharers::read(&mut kernel, calls, || None);
+    let out = settle(ledger(calls).with_sharers(sharers));
+    let groups = out.returned_before.iter().map(|g| {
+        let name = g.caller.function.clone();
+        (name, g.calls, g.pages, g.failed_pages, g.first, g.last)
+    });
+    let groups = groups.collect();
+    (out, groups)
+}
+
+const A: u64 = MV_LT_STACK_KEY | 1;
+const B: u64 = MV_LT_STACK_KEY | 2;
+
+#[test]
+fn old_pages_are_grouped_by_who_gave_them_back() {
+    let back =
+        |slot, pages, entry, exit, stack| by(call(false, dm(slot), pages, entry, exit), stack);
+    // The records of two CPUs can arrive out of order.
+    let (out, groups) = returners(&[
+        back(20, 4, 120, 130, A),
+        back(0, 8, 100, 110, A),
+        back(30, 2, 140, 150, B),
+    ]);
+    assert_eq!(out.returned_unseen_pages, 14);
+    let (first, last, only) = (Some((100, 110)), Some((120, 130)), Some((140, 150)));
+    let want: [Group; 2] = [
+        ("f_a".into(), 2, 12, 0, first, last),
+        ("f_b".into(), 1, 2, 0, only, only),
+    ];
+    assert_eq!(groups, want);
+    assert_eq!(out.returned_before[0].caller.module.as_deref(), Some("m"));
+    // Pages of a range that was seen are not old, and pages count once.
+    let (out, groups) = returners(&[
+        by(share(8, 2, 400), B),
+        by(give(6, 6, 450), A),
+        by(give(6, 6, 500), B),
+    ]);
+    assert_eq!(
+        (rows(&out), out.returned_unseen_pages),
+        (vec![(2, 2, 0)], 4)
+    );
+    let at = Some((450, 455));
+    assert_eq!(groups, [("f_a".to_string(), 1, 4, 0, at, at)]);
+}
+
+#[test]
+fn a_failed_return_of_old_pages_keeps_its_caller_until_they_come_back() {
+    let failing = by(failed(give(20, 8, 400)), A);
+    let (out, groups) = returners(&[failing.clone(), by(give(22, 4, 500), B)]);
+    assert_eq!((out.returned_unseen_pages, out.failed_unseen_pages), (4, 4));
+    let at = Some((500, 505));
+    let want: [Group; 2] = [
+        ("f_a".into(), 0, 0, 4, None, None),
+        ("f_b".into(), 1, 4, 0, at, at),
+    ];
+    assert_eq!(groups, want);
+    // All of it came back: nothing failed in the end.
+    let (_, groups) = returners(&[failing, by(give(20, 8, 500), B)]);
+    assert_eq!(groups, [("f_b".to_string(), 1, 8, 0, at, at)]);
 }
 
 #[test]
@@ -780,24 +864,16 @@ fn any_records_give_a_section_that_can_be_stored() {
 
 #[test]
 fn each_range_keeps_the_sharer_of_its_own_call() {
-    use crate::capture::lifetimes::FixtureLifetimes;
-    use crate::capture::sharer::Sharers;
-    use memveil_ebpf_common::MV_LT_STACK_KEY;
-    let by = |mut obs: LifetimeObservation, stack: u64| {
-        obs.stack = stack;
-        obs
-    };
-    let (a, b) = (MV_LT_STACK_KEY | 1, MV_LT_STACK_KEY | 2);
     // The second share names two pages of the first and two new ones.
     let calls = [
-        by(share(8, 4, 1000), a),
-        by(share(10, 4, 1100), b),
+        by(share(8, 4, 1000), A),
+        by(share(10, 4, 1100), B),
         by(give(8, 1, 1200), 0),
         by(share(100, 1, 1300), 0),
     ];
     let frames = |name: &str| vec![name.to_string()];
     let mut kernel = FixtureLifetimes::new(Vec::new(), Vec::new())
-        .with_stacks(Some(vec![(a, frames("f_a [m]")), (b, frames("f_b"))]));
+        .with_stacks(Some(vec![(A, frames("f_a [m]")), (B, frames("f_b"))]));
     let sharers = Sharers::read(&mut kernel, &calls, || Some(Vec::new()));
     let out = settle(ledger(&calls).with_sharers(sharers));
     let named: Vec<_> = out

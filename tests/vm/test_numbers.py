@@ -233,7 +233,7 @@ def _shared():
         _fact("given_back", pages=7, pages_returned_without_a_share_seen=3,
               held_at_most_ns=415),
         _fact("failed_returns", pages=0),
-        _fact("given_back_late", ranges=1, pages_at_most=5),
+        _fact("given_back_late", ranges=1, pages_at_most=5, old_pages_at_most=0),
         _fact("page_table_check", pages_more_shared_than_the_calls_say=0),
         _fact("command", exit_status=0)]
 

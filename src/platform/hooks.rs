@@ -460,6 +460,15 @@ pub const LIFETIMES_CALLERS: Part = Part {
     adds_to: None,
 };
 
+/// Who gives back: the call stack of each return.
+pub const LIFETIMES_RETURNERS: Part = Part {
+    name: "callers that give memory back",
+    hooks: &[entry("mv_lt_enc_name", &SET_MEMORY_ENCRYPTED)],
+    counts: &[],
+    in_module: false,
+    adds_to: None,
+};
+
 /// Requests for a bounce buffer that the kernel refused. Kernels before 6.6 cannot trace
 /// the function while it has one argument more.
 pub const LIFETIMES_REFUSED: Part = Part {
@@ -471,7 +480,7 @@ pub const LIFETIMES_REFUSED: Part = Part {
 };
 
 /// Conversions of memory. Exits come before entries, so no entry can strand
-/// an operation its exit never sees. The part names the caller.
+/// an operation its exit never sees. Two parts name the callers.
 pub static LIFETIMES: Source = Source {
     capability: CAP_OBJECT_LIFETIMES,
     hooks: &[
@@ -480,7 +489,7 @@ pub static LIFETIMES: Source = Source {
         entry("mv_lt_dec_enter", &SET_MEMORY_DECRYPTED),
         entry("mv_lt_enc_enter", &SET_MEMORY_ENCRYPTED),
     ],
-    parts: &[LIFETIMES_CALLERS, LIFETIMES_REFUSED],
+    parts: &[LIFETIMES_CALLERS, LIFETIMES_RETURNERS, LIFETIMES_REFUSED],
     layouts: &[],
 };
 

@@ -54,6 +54,15 @@ SHARING = {
          'opened': {'entry_ns': '7', 'exit_ns': '8'}, 'last_return': None, 'sharer': {
              'function': None, 'module': None, 'module_loaded_at_end': None,
              'reason': 'stack-not-read'}}],
+    'returned_before': [
+        {'caller': {'function': 'planted_return', 'module': 'planted_mod',
+                    'module_loaded_at_end': False, 'reason': 'named'},
+         'calls': '2', 'pages': '4', 'failed_pages': '1',
+         'first': {'entry_ns': None, 'exit_ns': '9007199254740993'},
+         'last': {'entry_ns': '9007199254740994', 'exit_ns': '9007199254740995'}},
+        {'caller': {'function': None, 'module': None, 'module_loaded_at_end': None,
+                    'reason': 'stack-not-kept'},
+         'calls': '0', 'pages': '0', 'failed_pages': '4', 'first': None, 'last': None}],
     'shared_pages': '515', 'returned_pages': '512', 'returned_unseen_pages': '4',
     'failed_unseen_pages': '5', 'crosscheck': 'differs',
     'crosscheck_reason': 'compared', 'crosscheck_pages': '-6'}

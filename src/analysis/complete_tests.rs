@@ -7,7 +7,7 @@ use crate::model::callers::{BounceCaller, BounceCallers};
 use crate::model::event::Event;
 use crate::model::exposure::{AGGREGATE, BaselineSample, ChannelQuality, CoverageSource, DETAIL};
 use crate::model::report::{Report, verdict_for_session};
-use crate::model::session::{EvidenceItem, RecordedSource, Session};
+use crate::model::session::{EvidenceItem, NOT_COUNTED, RecordedSource, Session, not_counted};
 use crate::model::sharing::Sharing;
 
 const EVENTS: [&str; 3] = ["attempt-trace", "mapping-lifecycle", "copy-actual"];
@@ -164,6 +164,7 @@ fn healthy(sources: &[&str]) -> Session {
                     returned_pages: 0,
                     returned_unseen_pages: 0,
                     failed_unseen_pages: 0,
+                    returned_before: Vec::new(),
                     crosscheck: "agrees".to_string(),
                     crosscheck_reason: "compared".to_string(),
                     crosscheck_pages: Some(0),
@@ -227,6 +228,20 @@ fn a_healthy_recording_of_each_source_is_complete() {
     for sources in EACH {
         assert_eq!(missing(&healthy(sources)), [""; 0], "{sources:?}");
     }
+}
+
+#[test]
+fn only_the_names_of_returns_can_be_missing_in_a_complete_recording() {
+    use crate::platform::hooks::{LIFETIMES_CALLERS, LIFETIMES_RETURNERS, Part};
+    let with = |part: &Part| {
+        let mut session = healthy(&SHARED);
+        let line = not_counted("object-lifetimes", part.name, "refused");
+        session.evidence.push(note(NOT_COUNTED, &line));
+        missing(&session)
+    };
+    assert_eq!(with(&LIFETIMES_RETURNERS), [""; 0]);
+    let why = "object-lifetimes: callers are not counted: refused";
+    assert_eq!(with(&LIFETIMES_CALLERS), [why]);
 }
 
 #[test]

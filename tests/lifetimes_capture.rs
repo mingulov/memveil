@@ -2582,12 +2582,8 @@ fn sharing_section_is_sealed() {
     assert_eq!(sharing.crosscheck_reason, "sweep-missing");
     let edits = [
         (
-            r#""returned_unseen_pages":"0""#,
-            r#""returned_unseen_pages":"1""#,
-        ),
-        (
-            r#""failed_unseen_pages":"0""#,
-            r#""failed_unseen_pages":"1""#,
+            r#""returned_before":[],"shared_pages":"4","returned_pages":"2","returned_unseen_pages":"0","failed_unseen_pages":"0""#,
+            r#""returned_before":[{"caller":{"function":"f","module":null,"module_loaded_at_end":null,"reason":"named"},"calls":"0","pages":"0","failed_pages":"1","first":null,"last":null}],"shared_pages":"4","returned_pages":"2","returned_unseen_pages":"0","failed_unseen_pages":"1""#,
         ),
         (
             r#""complete":true,"reason":"complete","ranges""#,
@@ -2651,18 +2647,53 @@ impl LifetimesKernel for Damaged {
     fn names_refused(&self) -> bool {
         self.inner.names_refused()
     }
+    fn returns_refused(&self) -> bool {
+        self.inner.returns_refused()
+    }
 }
 
 const STACK: u64 = memveil_ebpf_common::MV_LT_STACK_KEY | 7;
 /// Address of a frame without a symbol.
 const PLANTED_FRAME: u64 = 0xffff_ffff_c0a5_7ac3;
 
-/// Records whose shares have [`STACK`] as their stack.
+/// Records that have [`STACK`] as their stack.
 fn with_stack(mut records: Vec<Lifetime>) -> Vec<Lifetime> {
-    for record in records.iter_mut().filter(|r| r.dir == MV_LT_DIR_SHARE) {
+    for record in &mut records {
         record.stack = STACK;
     }
     records
+}
+
+/// A kernel without the names of returns has every number, and says so.
+#[test]
+fn refused_names_of_returns_leave_the_recording_complete() {
+    let mut records = with_stack(sharing_records(0x47000));
+    // Of a page that nobody saw being shared.
+    let mut other = records[1];
+    (other.start_page, other.pages) = (0x47100, 1);
+    (other.seq, other.token, other.stack) = (2, 9, 0);
+    (other.entry_ns, other.exit_ns) = (300, 310);
+    records.push(other);
+    let mut counters = vec![0u64; LIFETIMES_NATIVE_COUNTERS];
+    counters[LT_CNT_EMITTED] = records.len() as u64;
+    let stacks = vec![(STACK, vec!["snp_msg_alloc".to_string()])];
+    let mut kernel = FixtureLifetimes::new_relative(skew_all(records), counters)
+        .with_direct_map(0x47000 << 12)
+        .with_stacks(Some(stacks))
+        .without_returners("why");
+    let (out, exit) = run_lifetimes_capture_with("returners-refused", &mut kernel);
+    assert_eq!(exit, 0);
+    let text = std::fs::read(out.join("session.json")).expect("session reads");
+    let session = parse_session(&text).expect("parses");
+    let said = "object-lifetimes: callers that give memory back are not counted: why";
+    assert!(session.evidence.iter().any(|e| e.interpretation == said));
+    let sharing = session.exposure.sharing.expect("stored");
+    assert_eq!(sharing.ranges[0].sharer.function, "snp_msg_alloc");
+    assert_eq!(sharing.returned_before.len(), 1);
+    let back = &sharing.returned_before[0];
+    assert_eq!((back.calls, back.pages), (1, 1));
+    assert_eq!(back.caller.reason, "names-refused-by-the-kernel");
+    let _ = std::fs::remove_dir_all(out.parent().unwrap());
 }
 
 #[test]
@@ -2841,6 +2872,8 @@ fn planted_page_recorder() {
         (sharer.module.as_deref(), sharer.reason.as_str()),
         (None, "symbol-not-found")
     );
+    assert_eq!(sharing.returned_before.len(), 1);
+    assert_eq!(&sharing.returned_before[0].caller, sharer);
     let mut refused = 0;
     for at in 0..88 {
         let tag = format!("planted-flip-{at}");
@@ -2983,27 +3016,32 @@ fn live_shares_name_the_witness_module() {
         let text = std::fs::read_to_string(out.join("session.json")).expect("session reads");
         assert!(!text.contains("0xffff") && !text.contains("+0x"));
         let session = parse_session(text.as_bytes()).expect("parses");
-        let ranges = session.exposure.sharing.expect("stored").ranges;
+        let sharing = session.exposure.sharing.expect("stored");
         println!(
-            "vm-sweep: sharers {:?}",
-            ranges.iter().map(|r| &r.sharer).collect::<Vec<_>>()
+            "vm-sweep: sharers {:?}, back {:?}",
+            sharing.ranges.iter().map(|r| &r.sharer).collect::<Vec<_>>(),
+            sharing.returned_before
         );
-        ranges
+        (sharing.ranges, sharing.returned_before)
     };
-    let kept = record(
+    let (kept, none) = record(
         "live-loaded",
         &["share 1 4", "return 1 0 2", "share 2 1"],
         false,
     );
-    let gone = record("live-gone", &["share 3 1"], true);
+    assert!(none.is_empty(), "all of it was seen being shared");
+    // The page of the first recording is an old one in the second.
+    let (gone, old) = record("live-gone", &["return 2 0 1", "share 3 1"], true);
     let pages = |ranges: &[memveil::model::sharing::SharedRange]| -> Vec<_> {
         ranges.iter().map(|r| (r.pages, r.returned_pages)).collect()
     };
     assert_eq!(pages(&kept), [(4, 2), (1, 0)]);
     // Loaded with leave=1: unload returns nothing.
     assert_eq!(pages(&gone), [(1, 0)]);
-    for (range, loaded) in kept.iter().map(|r| (r, true)).chain([(&gone[0], false)]) {
-        let sharer = &range.sharer;
+    assert_eq!(old.len(), 1);
+    assert_eq!((old[0].calls, old[0].pages, old[0].failed_pages), (1, 1, 0));
+    let sharers = kept.iter().map(|r| (&r.sharer, true));
+    for (sharer, loaded) in sharers.chain([(&gone[0].sharer, false), (&old[0].caller, false)]) {
         // The compiler may have inlined the innermost ones.
         assert!(
             sharer.function.starts_with("witness_"),
@@ -3014,5 +3052,5 @@ fn live_shares_name_the_witness_module() {
         assert_eq!(sharer.module_loaded_at_end, Some(loaded));
         assert_eq!(sharer.reason, "named");
     }
-    println!("vm-sweep: 3 shares named the module");
+    println!("vm-sweep: 3 shares and 1 return named the module");
 }
