@@ -7,6 +7,7 @@
 
 use crate::analysis::attempts::windows_overlap;
 use crate::analysis::mappings::{DMA_API_NOTE, RELEASE_COUNT};
+use crate::analysis::sampled::UNCOUNTED;
 use crate::capture::dma::DMA_MAX_RETAINED;
 use crate::model::event::Gap;
 use crate::model::exposure::{CAP_COPY_ACTUAL, CAP_DMA_PATHS};
@@ -23,7 +24,7 @@ const DMA: &str = "dma-paths";
 const DMA_TOTALS: &str = "dma-paths.totals";
 
 /// Rows of mapping state: a missed release makes them too high.
-const STATE: [&str; 5] = [
+pub(super) const STATE: [&str; 5] = [
     "live_observed_allocation_bytes",
     "open_mappings",
     "peak_live_observed_allocation_bytes",
@@ -201,6 +202,10 @@ pub(crate) struct Gaps {
     dma: Dma,
     /// Calls that no hook of this kernel counts.
     unhooked: Unhooked,
+    /// Set when `--one-of` left out calls, and how many is not known.
+    uncounted: Option<String>,
+    /// Set when it left out copies whose bytes are not known.
+    unmeasured: Option<String>,
 }
 
 /// Why the calls of each kind can be more than what was recorded.
@@ -348,7 +353,25 @@ impl Gaps {
             },
             dma: Self::dma(session, dma_operations, live),
             unhooked: Unhooked::of(&session.evidence),
+            uncounted: (session.sample)
+                .filter(|sample| sample.left_out.is_none())
+                .map(|_| UNCOUNTED.to_string()),
+            unmeasured: match session.sample.and_then(|sample| sample.left_out) {
+                Some(left) if left.unknown_length == 1 => {
+                    Some("the length of 1 copy is not known".to_string())
+                }
+                Some(left) if left.unknown_length > 0 => Some(format!(
+                    "the length of {} copies is not known",
+                    left.unknown_length
+                )),
+                _ => None,
+            },
         }
+    }
+
+    /// Records are missing that no probe skipped and nobody left out.
+    pub fn records_lost(&self) -> bool {
+        self.lost.known > 0
     }
 
     fn dma(session: &Session, operations: u64, live: bool) -> Dma {
@@ -417,6 +440,14 @@ impl Gaps {
 
     /// Why the number of successful bounce maps, or of DMA maps, is too low.
     pub fn of_maps(&self, dma: bool) -> Option<String> {
+        join([
+            self.of_kept_maps(dma),
+            self.uncounted.clone().filter(|_| !dma),
+        ])
+    }
+
+    /// The same for the maps that `--one-of` kept, and for all that failed.
+    fn of_kept_maps(&self, dma: bool) -> Option<String> {
         if dma {
             return join([self.of_dma(), self.unhooked.dma_maps.clone()]);
         }
@@ -469,7 +500,7 @@ impl Gaps {
         } else {
             self.skipped.outer.words("outer map")
         };
-        join([self.of_maps(dma), outer])
+        join([self.of_kept_maps(dma), outer])
     }
 
     /// Why the number of copies is too low.
@@ -478,6 +509,8 @@ impl Gaps {
             self.skipped.copies.words("copy"),
             self.lost_words(),
             self.unhooked.copies.clone(),
+            self.uncounted.clone(),
+            self.unmeasured.clone(),
         ])
     }
 
@@ -499,6 +532,7 @@ impl Gaps {
             let dma = row.notes.starts_with(DMA_API_NOTE);
             let name = row.name.as_str();
             let maps = self.of_maps(dma);
+            let kept = self.of_kept_maps(dma);
             // Nobody knows when a mapping without an id ended.
             let unnamed = without_id.clone().filter(|_| !dma);
             // A release that was not seen leaves its mapping open.
@@ -525,7 +559,7 @@ impl Gaps {
                 }
                 "successful_allocations" | "mapped_bytes_total" => mark_low(row, maps),
                 "failed_allocations" => mark_low(row, self.of_failures(dma)),
-                RELEASE_COUNT => mark_low(row, releases),
+                RELEASE_COUNT => mark_low(row, join([releases, self.uncounted.clone()])),
                 _ if name.starts_with("copy_") => mark_low(row, self.of_copies()),
                 "sync_requests" => {
                     mark_low(
@@ -534,15 +568,16 @@ impl Gaps {
                             self.skipped.syncs.words("sync"),
                             self.lost_words(),
                             self.unhooked.copies.clone(),
+                            self.uncounted.clone(),
                         ]),
                     );
                 }
                 "completed_lifetime_count" => {
                     let why = if dma {
-                        join([maps, self.unhooked.dma_releases.clone()])
+                        join([kept, self.unhooked.dma_releases.clone()])
                     } else {
                         join([
-                            maps,
+                            kept,
                             unnamed,
                             self.skipped.releases.words("release"),
                             self.unhooked.releases.clone(),
@@ -551,7 +586,7 @@ impl Gaps {
                     mark_low(row, why);
                 }
                 _ if name.starts_with("lifetime_") => {
-                    if let Some(why) = maps.or(unnamed).or(releases) {
+                    if let Some(why) = kept.or(unnamed).or(releases) {
                         row.confidence = "medium".to_string();
                         row.notes = format!("Of the recorded mappings only; {why}. {}", row.notes);
                     }
@@ -584,6 +619,12 @@ fn at_least(row: &mut Metric, why: &str) {
 }
 
 fn withhold(row: &mut Metric, why: &str) {
+    let notes = format!("Not known: {why}. {}", row.notes);
+    withhold_all(row, notes);
+}
+
+/// Take the value of a row away; `notes` says why.
+pub(super) fn withhold_all(row: &mut Metric, notes: String) {
     row.has_value = false;
     row.value = 0;
     row.measurement = "unavailable".to_string();
@@ -592,7 +633,8 @@ fn withhold(row: &mut Metric, why: &str) {
     row.aggregation.clear();
     row.has_sample_count = false;
     row.sample_count = 0;
-    row.notes = format!("Not known: {why}. {}", row.notes);
+    row.at_least = false;
+    row.notes = notes;
 }
 
 /// Why a recording did not run to its planned end, in words.

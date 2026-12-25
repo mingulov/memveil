@@ -103,6 +103,8 @@ pub struct Report {
     pub end_reason: String,
     /// The same in words, when it did not run to its end.
     pub stopped_early: String,
+    /// What `--one-of` left out, or that it would help.
+    pub sample: Option<String>,
     /// DMA map and allocation results, counted in the kernel.
     pub dma_results: Option<u64>,
     /// How many of the recorded DMA calls bounced.
@@ -193,6 +195,7 @@ impl Default for Report {
             recorded_by: String::new(),
             end_reason: String::new(),
             stopped_early: String::new(),
+            sample: None,
             dma_results: None,
             dma_calls: DmaCalls::default(),
             dma_sample: None,

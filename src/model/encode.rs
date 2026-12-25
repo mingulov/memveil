@@ -1114,6 +1114,11 @@ fn encode(s: &Session, with_commitment: bool) -> Result<String, EncodeError> {
         }
     }
     buf.extend_from_slice(b"}");
+    if let Some(sample) = &s.sample {
+        buf.push(b',');
+        put_key(&mut buf, "sample")?;
+        sample.put(&mut buf)?;
+    }
     if let Some(asked) = s.requested_duration_ns {
         buf.push(b',');
         put_key(&mut buf, "requested_duration_ns")?;

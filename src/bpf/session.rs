@@ -17,7 +17,10 @@ use super::refusal::{KernelNo, program_for};
 use aya::maps::{Array, Map, MapData, RingBuf};
 use aya::programs::Program;
 use aya::{Btf, Ebpf, EbpfLoader};
-use memveil_ebpf_common::{CopyOffsets, MV_OFFSETS_TABLE_LEN, decode_offsets_table};
+use memveil_ebpf_common::{
+    CopyOffsets, MV_OFFSETS_TABLE_LEN, MV_SAMPLE_LEN, MV_SAMPLE_LIMIT, decode_offsets_table,
+    mv_keep_limit,
+};
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
@@ -38,6 +41,8 @@ const MAP_COPY_OFFS: &str = "mv_copy_offs";
 const MAP_GATE: &str = "mv_gate";
 /// Copy fallback map name.
 const MAP_COPY_FB: &str = "mv_copy_fb";
+/// The limit of `--one-of` and what it left out.
+const MAP_SAMPLE: &str = "mv_sample";
 /// The same of the mapping probes, and the mappings without an id.
 const MAP_MAP_FB: &str = "mv_map_fb";
 
@@ -907,6 +912,17 @@ impl Session {
     /// because the table was full.
     pub fn read_map_fb(&self) -> Result<[u64; 4], SessionError> {
         self.read_slots(MAP_MAP_FB, [0, 1, 2, 4])
+    }
+
+    /// Keep 1 of `n` mappings from here on.
+    pub fn set_one_of(&mut self, n: u64) -> Result<(), SessionError> {
+        let limit = mv_keep_limit(n).to_le_bytes();
+        self.map_write(MAP_SAMPLE, MV_SAMPLE_LIMIT, &limit)
+    }
+
+    /// What was left out for it, by slot; slot 0 is the limit.
+    pub fn read_sample(&self) -> Result<[u64; MV_SAMPLE_LEN as usize], SessionError> {
+        self.read_slots(MAP_SAMPLE, std::array::from_fn(|slot| slot as u32))
     }
 
     fn read_slots<const N: usize>(

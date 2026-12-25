@@ -24,7 +24,8 @@ use crate::capture::collector::{Empty, Nothing};
 use crate::capture::folders;
 use crate::capture::live::LiveWriter;
 use crate::capture::run::{
-    RecordOptions, check_device_selection, hand_over, parse_requested_caps, run_collector_with,
+    ONE_OF_NEEDS_MAPPINGS, RecordOptions, check_device_selection, hand_over, parse_requested_caps,
+    run_collector_with,
 };
 use crate::capture::writer::{MAX_EVENTS_BUDGET, MIN_EVENTS_BUDGET};
 use crate::cli::durations::parse_duration_s;
@@ -34,6 +35,7 @@ use crate::cli::options::{
 use crate::cli::report::{CliError, EXIT_INVALID, invalid_capability_message, stdout_failed};
 use crate::model::exposure::{CAP_COPY_ACTUAL, CAP_EXPOSURE_CONTEXT, CAP_MAPPING_LIFECYCLE};
 use crate::model::folder::MAX_FOLDERS;
+use crate::model::sample::ONE_OF;
 use crate::platform::hook_names::HookNames;
 use crate::platform::stdout::write_stdout;
 use crate::say::{note, refuse as end_with};
@@ -45,7 +47,7 @@ pub(crate) const VERB: Verb = Verb {
     usage: concat!(
         "usage: memveil record --output DIR [--duration DURATION] [--capability LIST]\n",
         "       [--device NAME] [--strict] [--max-events-bytes N]\n",
-        "       [--observe-after-ms N] [--folder DIR]... [--hooks FILE]\n",
+        "       [--one-of N] [--observe-after-ms N] [--folder DIR]... [--hooks FILE]\n",
     ),
     about: "Record what this guest does with its bounce buffers and with the memory that it \
         shares. Needs root. memveil report shows the recording.",
@@ -86,6 +88,7 @@ pub(crate) const VERB: Verb = Verb {
             "N",
             "size limit of the events, default 1 GiB",
         ),
+        text("--one-of", "N", "keep 1 of N mappings with their copies"),
         text(
             "--observe-after-ms",
             "N",
@@ -109,14 +112,14 @@ pub(crate) const VERB: Verb = Verb {
         "A DURATION is in seconds, or with s, m or h: 90, 2m. It counts from the line ready, \
          when every source listens. Ctrl-C ends the recording and keeps it.",
         "--device compares the whole name. Everything but the bounces and their callers is \
-         still recorded for all devices. --strict with copy-actual needs mapping-lifecycle.",
+         still recorded for all devices. The totals stay exact with --one-of; it \
+         is 2 to 1000 and needs mapping-lifecycle, as does --strict with copy-actual.",
         "--max-events-bytes is 131072 to 4294967296. To read a recording larger than the \
          default, give report the same limit.",
         "--observe-after-ms: when every source listens, stdout has the line ready \
-         session=SESSION start_ns=N. After it, write one line to a pipe on stdin: complete \
-         SESSION EARLIEST_NS LATEST_NS, then close the pipe. The times are of \
-         CLOCK_MONOTONIC of this guest: the workload ended between them. --duration still \
-         ends the recording.",
+         session=SESSION start_ns=N. After it, write one line to a pipe on stdin and close it: \
+         complete SESSION EARLIEST_NS LATEST_NS. The workload ended between these times of \
+         CLOCK_MONOTONIC here. --duration still ends the recording.",
         "--folder needs exposure-context. The recording has the answer at the start and at the \
          end: encrypted by dm-crypt, plain, or unknown and why; never the path.",
         HOOKS_MORE,
@@ -179,6 +182,10 @@ pub(crate) fn parse_record_args(args: &[OsString]) -> Result<RecordOptions, Misu
         return Err(refuse(
             "--strict cannot pass with copy-actual alone; add mapping-lifecycle",
         ));
+    }
+    opts.one_of = found.number("--one-of", ONE_OF)?;
+    if opts.one_of.is_some() && !has(CAP_MAPPING_LIFECYCLE) {
+        return Err(refuse(ONE_OF_NEEDS_MAPPINGS));
     }
     let most = crate::model::workload::MAX_FOLLOW_UP_NS / 1_000_000;
     if let Some(ms) = found.number("--observe-after-ms", 1..=most)? {
@@ -376,6 +383,28 @@ mod tests {
         }
         for fine in ["io", "copy-actual,mapping-lifecycle", "census", "dma-paths"] {
             assert!(caps(fine, &["--strict"]).is_ok(), "{fine}");
+        }
+    }
+
+    #[test]
+    fn a_sample_needs_the_mappings_and_a_number() {
+        let with = |caps: &str, n: &str| {
+            let words = ["--capability", caps, "--one-of", n];
+            let read = parse_record_args(&base(&words));
+            read.map(|opts| opts.one_of).map_err(|no| no.message)
+        };
+        assert_eq!(parse_record_args(&base(&[])).unwrap().one_of, None);
+        for (n, want) in [("2", 2), ("10", 10), ("1000", 1000)] {
+            assert_eq!(with("io", n), Ok(Some(want)));
+            assert_eq!(with("mapping-lifecycle", n), Ok(Some(want)));
+        }
+        for bad in ["0", "1", "1001", "x", "05"] {
+            let why = format!("--one-of takes a number from 2 to 1000, not {bad}");
+            assert_eq!(with("io", bad), Err(why));
+        }
+        let why = "--one-of needs mapping-lifecycle: the number of a mapping decides what is kept";
+        for caps in ["attempt-trace", "copy-actual", "census"] {
+            assert_eq!(with(caps, "10"), Err(why.to_string()), "{caps}");
         }
     }
 

@@ -26,6 +26,7 @@ use super::exposure::{
 use super::fingerprint::{GuestFacts, parse_guest_facts};
 use super::guest::GuestType;
 use super::integrity::{Integrity, check_digest, integrity_kind_index, parse_integrity};
+use super::sample::Sample;
 use super::scan::parse_nullable_u64;
 use super::scan::{
     Scanner, array_is_empty, array_next, expect_colon, object_is_empty, object_next,
@@ -299,6 +300,8 @@ pub struct Session {
     /// no literal (arbitrary text, including address-shaped
     /// input, never reaches the session).
     pub filter_matched: bool,
+    /// What `--one-of` left out; `None` when everything was kept.
+    pub sample: Option<Sample>,
     /// Checkpoint generation; zero unless `has_checkpoint_generation`.
     pub checkpoint_generation: u64,
     /// True when a checkpoint generation was reported.
@@ -386,6 +389,7 @@ struct Capture {
     has_filter_device: bool,
     filter_device: String,
     filter_matched: bool,
+    sample: Option<Sample>,
     checkpoint_generation: u64,
     has_checkpoint_generation: bool,
     has_integrity: bool,
@@ -417,6 +421,9 @@ impl Session {
                     format!("{source} did not run"),
                 ));
             }
+        }
+        if let Some(sample) = &self.sample {
+            sample.agrees(ran(CAP_MAPPING_LIFECYCLE), ran(CAP_COPY_ACTUAL))?;
         }
         // A guest of Hyper-V can have a type that no guest device proves.
         let guest = |cell: &str| match cell {
@@ -1107,6 +1114,11 @@ fn parse_capture(scan: &mut Scanner) -> Result<Capture, ValidationError> {
                     (None, None) => {}
                 }
                 has_filters = true;
+            } else if key == "sample" {
+                if out.sample.is_some() {
+                    return Err(ValidationError::new("capture.sample", "duplicate"));
+                }
+                out.sample = Some(Sample::parse(scan)?);
             } else if key == "checkpoint_generation" {
                 if out.has_checkpoint_generation {
                     return Err(ValidationError::new(
@@ -2295,6 +2307,7 @@ fn parse_known_session(data: &[u8]) -> Result<Session, ValidationError> {
                 out.has_filter_device = c.has_filter_device;
                 out.filter_device = c.filter_device;
                 out.filter_matched = c.filter_matched;
+                out.sample = c.sample;
                 out.checkpoint_generation = c.checkpoint_generation;
                 out.has_checkpoint_generation = c.has_checkpoint_generation;
                 has_integrity = c.has_integrity;

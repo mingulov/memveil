@@ -57,6 +57,7 @@ them:
 | `workload_boundary` | `--observe-after-ms` was given: the readiness, the end of the workload as its controller told it, and the time after it |
 | `capture.requested_duration_ns` | Always, but not when the end of a workload ends the recording |
 | `capture.filters.device`, or `capture.filters.matched` | A device filter. `matched: false` says that the device was not found; its name is not kept |
+| `capture.sample` | `record --one-of N`: `one_of` is N, and `left_out` has the calls and bytes that were counted and not stored, with `null` in a checkpoint or when the counters could not be read |
 | `capture.checkpoint_generation` | A checkpoint |
 
 An exposure source can have the platform label `unknown`: the recording user could

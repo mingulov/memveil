@@ -114,6 +114,8 @@ memveil report ./rec
 - `--folder DIR`, together with the source `exposure-context`, adds whether the disk below DIR is
   encrypted by dm-crypt, at the start and at the end. `memveil shared --from RECORDING
   --fail-if-plain` turns it into an exit code. The recording has no path.
+- `--one-of 10` keeps 1 of 10 mappings with their copies, for a machine that is
+  [too fast to record whole](#a-machine-that-is-too-fast).
 - `--hooks FILE` names kernel functions that a later kernel [renamed](troubleshooting.md#a-kernel-renamed-a-function).
 - Bounces need a reason. A confidential guest bounces most of its device traffic. An ordinary
   VM hardly does: with `swiotlb=force` at boot every device uses the pool.
@@ -268,6 +270,27 @@ A recording without a final session was cut off. `memveil report --allow-partial
 to its last checkpoint, and exits 4. A finished recording whose files were changed or cut is
 always refused, with exit code 2.
 
+### A machine that is too fast
+
+When the report says that records were lost, record again with `--one-of 10`. MemVeil then
+stores 1 of 10 mappings, each with all its copies, sync requests and its release, and counts
+the others in the kernel. The report begins with
+
+```text
+sample: 1 of 10 mappings with their copies; 48,211 mappings were left out on purpose, the totals include them
+```
+
+- **The totals are exact**: mappings, releases, copies, sync requests and their bytes are what
+  is stored and what was counted. That is also what `--since` compares.
+- The lifetimes are those of the mappings that were kept, and say so. The shortest and the
+  longest can be among the others.
+- What was open at one moment, and the mappings and copies of each device, have no value: the
+  kernel does not count them for what it leaves out.
+- `activity` shows the kept mappings only and says `mappings and copies: 1 of 10`.
+- Every attempt is still stored, and so is every mapping that failed. When attempts alone are
+  too many, `bounce-callers` counts them without a record for each.
+- The number is 2 to 1000, and `mapping-lifecycle` must be among the sources.
+
 ## Set a limit on the JSON report
 
 `jq -e` turns a limit into an exit code: 0 within the limit, any other over it or not
@@ -324,6 +347,7 @@ JSON reports](for-tools.md#compare-two-recordings).
 | --- | --- |
 | `--duration` | 60 seconds |
 | `--max-events-bytes` | 1 GiB; 128 KiB to 4 GiB. At the limit the recording ends and says so |
+| `--one-of` | Off: every mapping is stored; 2 to 1000 |
 | Bounce attempts in one recording | 4,194,304 |
 | Free disk space at the start | 18 MiB |
 | Kernel buffers | 8 MiB for attempts, 32 MiB each for mappings and copies |
@@ -334,7 +358,7 @@ JSON reports](for-tools.md#compare-two-recordings).
   promised: run it several times without and with `record`, in turns. In a VM one bounce cost
   1.4 to 2.5 microseconds with `bounce-callers` and 3.3 to 3.5 with `attempt-trace`.
 - When records come faster than they can be stored they are dropped and counted, and the
-  report says how many. Fewer sources help, and `sudo chrt -f 1 memveil record ...` stored 30
+  report says how many. Fewer sources or [`--one-of`](#a-machine-that-is-too-fast) help, and `sudo chrt -f 1 memveil record ...` stored 30
   to 60 percent more in a test; it takes that time from the workload.
 - MemVeil beside another tracer, or twice at once, was not tested.
 

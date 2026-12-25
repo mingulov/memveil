@@ -189,6 +189,20 @@ fn lost_records_make_the_counts_a_lower_bound() {
 }
 
 #[test]
+fn a_sample_is_named_and_its_counts_are_a_lower_bound() {
+    const SAMPLED: &str = "tests/fixtures/lifecycle/sampled";
+    let line = "\nmappings and copies: 1 of 3\n";
+    let text = String::from_utf8(run(SAMPLED, &[]).stdout).unwrap();
+    assert!(text.contains(line), "{text}");
+    assert!(!text.contains("at least so many"), "{text}");
+    let json = String::from_utf8(run(SAMPLED, &["--format", "json"]).stdout).unwrap();
+    assert!(json.contains(r#""at_least":["copies","maps"]"#), "{json}");
+    let whole = "tests/fixtures/lifecycle/mapping-levels";
+    let text = String::from_utf8(run(whole, &[]).stdout).unwrap();
+    assert!(!text.contains("mappings and copies"), "{text}");
+}
+
+#[test]
 fn the_page_says_when_and_by_what_it_was_recorded() {
     let page = "tests/fixtures/reader/ev012";
     let text = String::from_utf8(run(page, &[]).stdout).unwrap();

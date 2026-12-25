@@ -91,7 +91,7 @@ impl BudgetLoader {
     /// Declared non-per-CPU bytes for one loader.
     pub fn declared_nonpercpu(self) -> u64 {
         match self {
-            BudgetLoader::Ordinary => 76505448,
+            BudgetLoader::Ordinary => 76505736,
             BudgetLoader::Callers => 2195536,
             BudgetLoader::Lifetimes => 11321668,
             BudgetLoader::Dma => 10256752,
@@ -224,7 +224,7 @@ pub fn possible_cpus() -> u64 {
 mod tests {
     use super::*;
 
-    const ORDINARY: u64 = 76505448;
+    const ORDINARY: u64 = 76505736;
 
     #[test]
     fn a_large_pool_needs_a_larger_table() {

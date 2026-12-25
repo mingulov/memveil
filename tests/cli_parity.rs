@@ -486,7 +486,7 @@ https://github.com/mingulov/memveil/blob/main/docs/shared.md
 "#;
     const RECORD_HELP: &str = r#"usage: memveil record --output DIR [--duration DURATION] [--capability LIST]
        [--device NAME] [--strict] [--max-events-bytes N]
-       [--observe-after-ms N] [--folder DIR]... [--hooks FILE]
+       [--one-of N] [--observe-after-ms N] [--folder DIR]... [--hooks FILE]
 
 Record what this guest does with its bounce buffers and with the memory that
 it shares. Needs root. memveil report shows the recording.
@@ -501,6 +501,7 @@ it shares. Needs root. memveil report shows the recording.
   --device NAME         only the bounces of the device with this name
   --strict              exit 4 unless each source asked for is complete
   --max-events-bytes N  size limit of the events, default 1 GiB
+  --one-of N            keep 1 of N mappings with their copies
   --observe-after-ms N  go on for N ms after a workload that stdin tells of
   --folder DIR          say whether the disk below DIR is encrypted
   --hooks FILE          names of kernel functions to try first
@@ -528,17 +529,16 @@ A DURATION is in seconds, or with s, m or h: 90, 2m. It counts from the line
 ready, when every source listens. Ctrl-C ends the recording and keeps it.
 
 --device compares the whole name. Everything but the bounces and their callers
-is still recorded for all devices. --strict with copy-actual needs
-mapping-lifecycle.
+is still recorded for all devices. The totals stay exact with --one-of; it is
+2 to 1000 and needs mapping-lifecycle, as does --strict with copy-actual.
 
 --max-events-bytes is 131072 to 4294967296. To read a recording larger than
 the default, give report the same limit.
 
 --observe-after-ms: when every source listens, stdout has the line ready
-session=SESSION start_ns=N. After it, write one line to a pipe on stdin:
-complete SESSION EARLIEST_NS LATEST_NS, then close the pipe. The times are of
-CLOCK_MONOTONIC of this guest: the workload ended between them. --duration
-still ends the recording.
+session=SESSION start_ns=N. After it, write one line to a pipe on stdin and
+close it: complete SESSION EARLIEST_NS LATEST_NS. The workload ended between
+these times of CLOCK_MONOTONIC here. --duration still ends the recording.
 
 --folder needs exposure-context. The recording has the answer at the start and
 at the end: encrypted by dm-crypt, plain, or unknown and why; never the path.

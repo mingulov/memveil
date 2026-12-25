@@ -204,6 +204,85 @@
             ]
           }
         },
+        "sample": {
+          "type": "object",
+          "description": "Only with --one-of: 1 of so many mappings is in the recording, with its copies, sync requests and release. A mapping is chosen by its number.",
+          "required": [
+            "one_of",
+            "left_out"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "one_of": {
+              "type": "string",
+              "pattern": "^([2-9]|[1-9][0-9]{1,2}|1000)$"
+            },
+            "left_out": {
+              "description": "What the probes counted and did not record; with the records it is the exact total. null in a checkpoint, or when the counters could not be read.",
+              "type": [
+                "object",
+                "null"
+              ],
+              "required": [
+                "maps",
+                "map_bytes",
+                "unmaps",
+                "copies_to_device",
+                "copies_to_device_bytes",
+                "copies_from_device",
+                "copies_from_device_bytes",
+                "syncs",
+                "private_pool_bytes",
+                "past_allocation",
+                "unknown_length"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "maps": {
+                  "$ref": "#/$defs/u64",
+                  "description": "Successful maps. A failed one is always recorded."
+                },
+                "map_bytes": {
+                  "$ref": "#/$defs/u64"
+                },
+                "unmaps": {
+                  "$ref": "#/$defs/u64"
+                },
+                "copies_to_device": {
+                  "$ref": "#/$defs/u64",
+                  "description": "Copies into the bounce buffer whose length is known."
+                },
+                "copies_to_device_bytes": {
+                  "$ref": "#/$defs/u64",
+                  "description": "The bytes that the kernel copied, as in a copy event."
+                },
+                "copies_from_device": {
+                  "$ref": "#/$defs/u64",
+                  "description": "Copies out of the bounce buffer whose length is known."
+                },
+                "copies_from_device_bytes": {
+                  "$ref": "#/$defs/u64"
+                },
+                "syncs": {
+                  "$ref": "#/$defs/u64",
+                  "description": "Sync requests."
+                },
+                "private_pool_bytes": {
+                  "$ref": "#/$defs/u64",
+                  "description": "The part of the copied bytes that went through a private pool."
+                },
+                "past_allocation": {
+                  "$ref": "#/$defs/u64",
+                  "description": "The copies among them whose offset ran past the allocation."
+                },
+                "unknown_length": {
+                  "$ref": "#/$defs/u64",
+                  "description": "Copies whose length the probe could not read. No other number has them."
+                }
+              }
+            }
+          }
+        },
         "requested_duration_ns": {
           "$ref": "#/$defs/u64",
           "description": "The duration that was asked for. Absent when none was."

@@ -44,6 +44,7 @@ use crate::bpf::{
     lifecycle_specs, resolve_copy_offsets, verify_lifecycle_dirs,
 };
 use crate::model::exposure::{CAP_ATTEMPT_TRACE, CAP_COPY_ACTUAL, CAP_MAPPING_LIFECYCLE};
+use crate::model::sample::LeftOut;
 use crate::platform::outcome::OpOut;
 use crate::platform::reader::{bytes_to_text, read_host_file};
 use crate::platform::trace_offsets::{MV_OFF_TABLE_MAGIC, MV_OFFSETS_TABLE_LEN};
@@ -57,7 +58,9 @@ use memveil_ebpf_common::{
     MV_LC_OFF_GEN, MV_LC_OFF_KIND, MV_LC_OFF_KTIME, MV_LC_OFF_MAGIC, MV_LC_OFF_SEQ, MV_LC_OFF_SIZE,
     MV_LC_OFF_VERSION, MV_LC_VERSION, MV_MAGIC, MV_OFF_FLAGS, MV_OFF_KTIME, MV_OFF_MAGIC,
     MV_OFF_NAME, MV_OFF_NAME_LEN, MV_OFF_SEQ, MV_OFF_SIZE, MV_OFF_THREAD, MV_OFF_VERSION,
-    MV_PAYLOAD_LEN, MV_VERSION,
+    MV_PAYLOAD_LEN, MV_SAMPLE_COPIES_FROM, MV_SAMPLE_COPIES_FROM_BYTES, MV_SAMPLE_COPIES_TO,
+    MV_SAMPLE_COPIES_TO_BYTES, MV_SAMPLE_LEN, MV_SAMPLE_MAP_BYTES, MV_SAMPLE_MAPS, MV_SAMPLE_PAST,
+    MV_SAMPLE_PRIVATE_BYTES, MV_SAMPLE_SYNCS, MV_SAMPLE_UNKNOWN, MV_SAMPLE_UNMAPS, MV_VERSION,
 };
 
 /// The source of each channel.
@@ -782,6 +785,29 @@ fn encode_frame(frame: &Frame) -> Vec<u8> {
     }
 }
 
+/// What the mapping probes and the copy probes left out for `--one-of`.
+fn left_out_of(
+    maps: &[u64; MV_SAMPLE_LEN as usize],
+    copies: &[u64; MV_SAMPLE_LEN as usize],
+) -> Option<LeftOut> {
+    let map = |slot: u32| maps[slot as usize];
+    let copy = |slot: u32| copies[slot as usize];
+    LeftOut {
+        maps: map(MV_SAMPLE_MAPS),
+        map_bytes: map(MV_SAMPLE_MAP_BYTES),
+        unmaps: map(MV_SAMPLE_UNMAPS),
+        copies_to_device: copy(MV_SAMPLE_COPIES_TO),
+        copies_to_device_bytes: copy(MV_SAMPLE_COPIES_TO_BYTES),
+        copies_from_device: copy(MV_SAMPLE_COPIES_FROM),
+        copies_from_device_bytes: copy(MV_SAMPLE_COPIES_FROM_BYTES),
+        syncs: copy(MV_SAMPLE_SYNCS),
+        private_pool_bytes: copy(MV_SAMPLE_PRIVATE_BYTES),
+        past_allocation: copy(MV_SAMPLE_PAST),
+        unknown_length: copy(MV_SAMPLE_UNKNOWN),
+    }
+    .checked()
+}
+
 /// Kernel names and misses, both for every program in order.
 type NamesMisses = (Vec<String>, Vec<u64>);
 
@@ -1159,6 +1185,21 @@ impl ChannelSlot {
                 ok: false,
                 message: e.to_string(),
             },
+        }
+    }
+
+    /// Keep 1 of `n` mappings, or why it cannot.
+    fn keep_one_of(&mut self, n: u64) -> OpOut {
+        let Some(sess) = self.sess.as_mut() else {
+            return OpOut {
+                ok: false,
+                message: "session not open".to_string(),
+            };
+        };
+        let done = sess.set_one_of(n);
+        OpOut {
+            ok: done.is_ok(),
+            message: done.map_or_else(|e| e.to_string(), |()| String::new()),
         }
     }
 
@@ -1783,6 +1824,31 @@ impl KernelSource for AyaKernel {
         })
     }
 
+    fn keep_one_of(&mut self, n: u64) -> OpOut {
+        for ch in [1, 2] {
+            if self.present(ch) {
+                let done = self.slot(ch).keep_one_of(n);
+                if !done.ok {
+                    let message = format!("{}{}", channel_tag(ch), done.message);
+                    return OpOut { ok: false, message };
+                }
+            }
+        }
+        OpOut {
+            ok: true,
+            message: String::new(),
+        }
+    }
+
+    fn left_out(&mut self) -> Option<LeftOut> {
+        let mut read = |ch| match self.slot(ch) {
+            slot if !slot.present => Some([0; MV_SAMPLE_LEN as usize]),
+            slot => slot.sess.as_ref()?.read_sample().ok(),
+        };
+        let (maps, copies) = (read(1)?, read(2)?);
+        left_out_of(&maps, &copies)
+    }
+
     fn note_misses(&mut self) {
         for ch in 0..3 {
             let slot = self.slot(ch);
@@ -2065,9 +2131,11 @@ mod tests {
         lifecycle_only_loss_count, misses_since, parse_prog_misses, parse_prog_name, poll_advance,
         prog_fds, prog_info, rollback_order, rotate_poll,
     };
-    use super::{KernelSource, LifecycleProgs, PollOut};
+    use super::{CAP_MAPPING_LIFECYCLE, KernelSource, LifecycleProgs, PollOut, left_out_of};
     use crate::bpf::{Frame, KernelNo};
+    use crate::model::sample::LeftOut;
     use crate::platform::runtime::object;
+    use memveil_ebpf_common::{MV_SAMPLE_COPIES_TO, MV_SAMPLE_LEN, MV_SAMPLE_PAST};
 
     struct ScriptPoller {
         outs: Vec<PollOut>,
@@ -3163,5 +3231,42 @@ mod tests {
         assert!(!m.ok);
         assert!(m.message.contains("program fds unknown"), "{}", m.message);
         let _ = kernel.close();
+    }
+
+    #[test]
+    fn each_slot_of_the_sample_has_its_own_field() {
+        // Each object fills only its own slots; the others must not be read.
+        let maps = std::array::from_fn(|slot| 100 + slot as u64);
+        let mut copies: [u64; MV_SAMPLE_LEN as usize] =
+            std::array::from_fn(|slot| 200 + slot as u64);
+        copies[MV_SAMPLE_PAST as usize] = 3;
+        let left = left_out_of(&maps, &copies).expect("fits");
+        let want = LeftOut {
+            maps: 101,
+            map_bytes: 102,
+            unmaps: 103,
+            copies_to_device: 204,
+            copies_to_device_bytes: 205,
+            copies_from_device: 206,
+            copies_from_device_bytes: 207,
+            syncs: 208,
+            private_pool_bytes: 209,
+            past_allocation: 3,
+            unknown_length: 211,
+        };
+        assert_eq!(left, want);
+        copies[MV_SAMPLE_COPIES_TO as usize] = 0;
+        assert_eq!(left_out_of(&maps, &copies), None, "bytes without a copy");
+    }
+
+    #[test]
+    fn a_sample_that_cannot_be_set_is_an_error() {
+        let mut kernel = AyaKernel::with_channels(vec![], "", "", vec![], true, vec![], true);
+        let no = kernel.keep_one_of(8);
+        assert!(
+            !no.ok && no.message.contains(CAP_MAPPING_LIFECYCLE),
+            "{no:?}"
+        );
+        assert_eq!(kernel.left_out(), None, "unread is not zero");
     }
 }

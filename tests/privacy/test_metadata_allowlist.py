@@ -50,6 +50,8 @@ ALLOWED_FLAGS = {
     # observe-after is bounded guest time via a checked local pipe.
     # --metrics chooses the text of the same checked report.
     "--metrics", "--observe-after-ms",
+    # Keeps fewer records, chosen by a number that the probes count themselves.
+    "--one-of",
     # How long `shared` records after its command ended. The command itself
     # comes after `--` and reaches no capture.
     "--after",

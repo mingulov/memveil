@@ -37,7 +37,9 @@ use memveil_ebpf_common::{
     MV_CP_REASON_MASK_READ, MV_CP_REASON_NONE, MV_CP_REASON_NOT_COPY, MV_CP_REASON_SHIFT,
     MV_CP_REASON_SLOT_READ, MV_CP_VERSION, MV_FLAG_ARGCNT, MV_FLAG_BYTE_COVERAGE,
     MV_FLAG_EMITTED_BYTES_WRAP, MV_FLAG_EMITTED_WRAP, MV_FLAG_OBSERVED_BYTES_WRAP,
-    MV_FLAG_OBSERVED_WRAP, MV_FLAG_SUBMIT_WRAP, MV_INVALID_PHYS,
+    MV_FLAG_OBSERVED_WRAP, MV_FLAG_SUBMIT_WRAP, MV_INVALID_PHYS, MV_SAMPLE_COPIES_FROM,
+    MV_SAMPLE_COPIES_FROM_BYTES, MV_SAMPLE_COPIES_TO, MV_SAMPLE_COPIES_TO_BYTES, MV_SAMPLE_LEN,
+    MV_SAMPLE_PAST, MV_SAMPLE_PRIVATE_BYTES, MV_SAMPLE_SYNCS, MV_SAMPLE_UNKNOWN,
 };
 
 /// Expected `__swiotlb_sync_single_for_device` / `__swiotlb_sync_single_for_cpu`
@@ -66,6 +68,10 @@ const MV_RING_BYTES: u32 = 4096;
 
 #[map(name = "mv_counts")]
 static MV_COUNTS: Array<u64> = Array::with_max_entries(MV_CNT_LEN as u32, 0);
+
+/// The limit of `--one-of`, then what it left out, see `MV_SAMPLE_LIMIT`.
+#[map(name = "mv_sample")]
+static MV_SAMPLE: Array<u64> = Array::with_max_entries(MV_SAMPLE_LEN, 0);
 
 #[map(name = "mv_claims")]
 static MV_CLAIMS: Array<MvClaim> = Array::with_max_entries(CLAIM_SLOTS, 0);
@@ -96,7 +102,7 @@ static MV_UNMAPPING: LruHashMap<GenKey, u64> = LruHashMap::with_max_entries(MV_U
 /// Compare-and-swap retries for one generation reservation.
 const MV_CAS_RETRIES: u32 = 8;
 
-use crate::common::{GenKey, PremapVal, MV_GEN_TABLE_ENTRIES, MV_PREMAP_ENTRIES, MV_UNMAPPING_ENTRIES};
+use crate::common::{kept, left_out, GenKey, PremapVal, MV_GEN_TABLE_ENTRIES, MV_PREMAP_ENTRIES, MV_UNMAPPING_ENTRIES};
 use crate::fallback::{self, call_id, trampoline_frame, MvClaim, CLAIM_SLOTS, FB_FLAG_FRAME_LOST, FB_LEN};
 use crate::gate::gate_open;
 
@@ -304,6 +310,30 @@ fn effective_bytes(size: u64, tlb_offset: i64, alloc_size: u64, orig_valid: bool
     }
 }
 
+/// Count a record that `--one-of` leaves out, by what the report would count.
+#[inline(always)]
+fn count_left_out(kind: u16, flags: u16, dir: u64, effective: u64) {
+    if kind != MV_CP_KIND_COPY {
+        return left_out(&MV_SAMPLE, MV_SAMPLE_SYNCS, 1);
+    }
+    if flags & MV_CP_FLAG_KNOWN == 0 {
+        return left_out(&MV_SAMPLE, MV_SAMPLE_UNKNOWN, 1);
+    }
+    let (count, bytes) = if dir == 1 {
+        (MV_SAMPLE_COPIES_TO, MV_SAMPLE_COPIES_TO_BYTES)
+    } else {
+        (MV_SAMPLE_COPIES_FROM, MV_SAMPLE_COPIES_FROM_BYTES)
+    };
+    left_out(&MV_SAMPLE, count, 1);
+    left_out(&MV_SAMPLE, bytes, effective);
+    if flags & MV_CP_FLAG_PRIVATE_POOL != 0 {
+        left_out(&MV_SAMPLE, MV_SAMPLE_PRIVATE_BYTES, effective);
+    }
+    if flags & MV_CP_FLAG_OFFSET_PAST_ALLOC != 0 {
+        left_out(&MV_SAMPLE, MV_SAMPLE_PAST, 1);
+    }
+}
+
 /// Shared emit path: counts the firing, validates, submits.
 #[inline(always)]
 fn emit_cp(
@@ -315,6 +345,12 @@ fn emit_cp(
     reason: u16,
     ident: (u16, u64),
 ) -> u32 {
+    // A direction that is refused below has no kind of its own to count in.
+    let counted = dir <= 2 && (kind != MV_CP_KIND_COPY || dir != 0);
+    if counted && !kept(&MV_SAMPLE, ident.1) {
+        count_left_out(kind, base_flags, dir, effective);
+        return 0;
+    }
     let Some(observed) = MV_COUNTS.get_ptr_mut(MV_CNT_OBSERVED as u32) else {
         return 0;
     };

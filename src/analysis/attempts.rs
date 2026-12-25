@@ -432,8 +432,13 @@ impl AttemptAnalyzer {
     }
 
     fn saw_lifecycle(&self) -> bool {
-        // True once any lifecycle-kind event was consumed.
-        self.saw_map || self.saw_copy || self.saw_unmap || self.saw_sync
+        // True once any lifecycle-kind event was consumed; the rows of a
+        // sample are also there when all of it was left out.
+        self.session.sample.is_some()
+            || self.saw_map
+            || self.saw_copy
+            || self.saw_unmap
+            || self.saw_sync
     }
 
     fn bounded_device_scope(&mut self, window: &str, suffix: &str) -> String {

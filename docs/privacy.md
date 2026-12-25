@@ -44,6 +44,8 @@ not a confidential-guest signal.
   the recording machine; it scopes a capture with the
   session id but attests nothing else.
 - Counter snapshots (bounded u64 attempt/byte counters).
+- With `--one-of N`, how many mappings, releases, copies and sync requests were not
+  stored, and their bytes: one sum for each, without a device.
 - Default-pool allocator counters (`io_tlb_used`,
   `io_tlb_nslabs`, `io_tlb_used_hiwater`) sampled at
   capture start, about once a second (after each 4,096

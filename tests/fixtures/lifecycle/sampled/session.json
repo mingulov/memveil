@@ -1,0 +1,244 @@
+{
+ "schema_version": "0.7",
+ "session_id": "sampled-synthetic",
+ "boot_id": "00000000-0000-0000-0000-000000000000",
+ "synthetic": true,
+ "product": {
+  "name": "memveil",
+  "version": "0.6.1-dev"
+ },
+ "recorded_at": "2026-12-25T04:10:00Z",
+ "sources": [
+  {
+   "name": "attempt-trace",
+   "requested": true,
+   "ran": true
+  },
+  {
+   "name": "mapping-lifecycle",
+   "requested": true,
+   "ran": true
+  },
+  {
+   "name": "copy-actual",
+   "requested": true,
+   "ran": true
+  },
+  {
+   "name": "dma-paths",
+   "requested": true,
+   "ran": true
+  }
+ ],
+ "environment": {
+  "mode": "none",
+  "detection": "kernel_reported",
+  "evidence": []
+ },
+ "capture": {
+  "window": {
+   "start_ns": "6696424709",
+   "end_ns": "15457910601",
+   "baseline_start_ns": "6540819586"
+  },
+  "requested_duration_ns": "8000000000",
+  "filters": {},
+  "sample": {
+   "one_of": "3",
+   "left_out": {
+    "maps": "4",
+    "map_bytes": "4608",
+    "unmaps": "4",
+    "copies_to_device": "5",
+    "copies_to_device_bytes": "5120",
+    "copies_from_device": "0",
+    "copies_from_device_bytes": "0",
+    "syncs": "5",
+    "private_pool_bytes": "0",
+    "past_allocation": "0",
+    "unknown_length": "0"
+   }
+  },
+  "end_reason": "duration",
+  "integrity": {
+   "events_bytes": "13951",
+   "line_count": "33",
+   "first_seq": "0",
+   "last_seq": "32",
+   "events_sha256": "30d20ab7c95467679a7cca03402d02937ba8cfb355811bc9afba370905099822",
+   "kinds": {
+    "bounce_attempt": "6",
+    "map_result": "5",
+    "unmap": "5",
+    "copy": "3",
+    "sync_request": "4",
+    "pool_sample": "0",
+    "gap": "0",
+    "counter_snapshot": "4",
+    "exposure_fact": "6"
+   }
+  },
+  "commitment": "01a2ec601d45b5747882df2b94e130f3160d7cf3d3808ed90d3cd550031ca31c"
+ },
+ "device_catalog": {
+  "devices": [
+   {
+    "device_id": "d000001",
+    "name": "unresolved"
+   },
+   {
+    "device_id": "d000002",
+    "name": "unresolved"
+   }
+  ]
+ },
+ "capabilities": {
+  "attempt-trace": {
+   "status": "partial",
+   "reason": "cut from a real recording, 6 attempts",
+   "hooks": [
+    "swiotlb:swiotlb_bounced"
+   ]
+  },
+  "mapping-lifecycle": {
+   "status": "partial",
+   "reason": "cut from a real recording, 18 map_result/unmap events",
+   "hooks": [
+    "fexit:swiotlb_tbl_map_single",
+    "fentry:swiotlb_map",
+    "fexit:swiotlb_map",
+    "fentry:__swiotlb_tbl_unmap_single",
+    "fentry:swiotlb_release_slots"
+   ]
+  },
+  "copy-actual": {
+   "status": "partial",
+   "reason": "cut from a real recording, 8 copy events",
+   "hooks": [
+    "fentry:swiotlb_bounce"
+   ]
+  },
+  "copy-actual.sync-requests": {
+   "status": "partial",
+   "reason": "cut from a real recording, 9 sync_request events",
+   "hooks": [
+    "fentry:__swiotlb_sync_single_for_device",
+    "fentry:__swiotlb_sync_single_for_cpu"
+   ]
+  },
+  "pool-stats": {
+   "status": "unavailable",
+   "reason": "No pool source in this capture.",
+   "hooks": []
+  }
+ },
+ "quality": {
+  "detail": {
+   "status": "complete_for_scope",
+   "loss_count": "0",
+   "scope": "synthetic cut",
+   "reason": "all kept",
+   "evidence_refs": []
+  },
+  "aggregate": {
+   "status": "complete_for_scope",
+   "loss_count": "0",
+   "scope": "counter snapshots (attempt channel) attached [6940793038,15200905127)",
+   "reason": "counter snapshots present (valid cut, identity holds, coverage valid)",
+   "evidence_refs": []
+  },
+  "correlation": {
+   "status": "partial",
+   "loss_count": null,
+   "scope": "correlated lifecycle events",
+   "reason": "mapping_release partial (release of unknown mapping)",
+   "evidence_refs": [],
+   "relations": {
+    "mapping_release": {
+     "status": "partial",
+     "loss_count": null,
+     "scope": "mapping and release pairing",
+     "reason": "release of unknown mapping",
+     "evidence_refs": []
+    },
+    "copy_attribution": {
+     "status": "complete_for_scope",
+     "loss_count": "0",
+     "scope": "copy attribution",
+     "reason": "all copy attribution relationships paired",
+     "evidence_refs": []
+    },
+    "sync_attribution": {
+     "status": "complete_for_scope",
+     "loss_count": "0",
+     "scope": "sync attribution",
+     "reason": "all sync attribution relationships paired",
+     "evidence_refs": []
+    }
+   }
+  },
+  "terminal": {
+   "status": "complete_for_scope",
+   "loss_count": "0",
+   "scope": "synthetic cut",
+   "reason": "all kept",
+   "evidence_refs": []
+  }
+ },
+ "stop": {
+  "checkpoint_failures": "0",
+  "outcome": "partial",
+  "reason": "quiescence unproven",
+  "budget_ms": "5000",
+  "elapsed_ms": "108",
+  "admission_closed": true,
+  "quiescence_observed": false,
+  "drained_records": "0",
+  "drain_completed": true,
+  "busy_at_drain": false,
+  "counters_valid": true
+ },
+ "verdict": {
+  "name": "partial_unknown_loss",
+  "loss_ratio_bps": "0",
+  "delivered": "41"
+ },
+ "exposure": {
+  "sources": [
+   {
+    "source_id": "dma-paths",
+    "platform_cell": "none",
+    "status": "partial",
+    "reason": "channel-not-recorded",
+    "window": {
+     "start_ns": "8828874717",
+     "end_ns": "14832279888"
+    },
+    "quality": {
+     "detail": {
+      "status": "partial",
+      "loss_count": null
+     },
+     "aggregate": {
+      "status": "partial",
+      "loss_count": null
+     },
+     "identity": {
+      "status": "complete_for_scope",
+      "loss_count": "0"
+     },
+     "baseline": {
+      "status": "complete_for_scope",
+      "loss_count": "0"
+     },
+     "terminal": {
+      "status": "complete_for_scope",
+      "loss_count": "0"
+     }
+    }
+   }
+  ],
+  "objects": [],
+  "baseline_samples": []
+ }
+}

@@ -159,7 +159,7 @@ impl Side {
 }
 
 /// 1200 as `1,200`.
-fn grouped(n: u128) -> String {
+pub(crate) fn grouped(n: u128) -> String {
     let digits = n.to_string();
     let mut out = String::new();
     for (i, digit) in digits.chars().enumerate() {
@@ -377,6 +377,27 @@ mod tests {
         assert_eq!(found.kinds[3], Some(vec![n(7)]));
         rep.caps.clear();
         assert_eq!(Side::of(&rep, &session).kinds[0], None);
+    }
+
+    #[test]
+    fn a_sample_is_compared_by_its_totals() {
+        // The second recording is the first one with 1 of 3 mappings.
+        let of = |name: &str| {
+            let rep = crate::render::analyze_fixture(&format!("tests/fixtures/lifecycle/{name}"));
+            Side::of(&rep, &side_session())
+        };
+        let (whole, sampled) = (of("mapping-levels"), of("sampled"));
+        assert_eq!(sampled.kinds, whole.kinds);
+        let found = traffic(&whole, &sampled);
+        assert!(!found.unknown, "{}", found.text);
+        assert!(!found.text.contains("at least"), "{}", found.text);
+    }
+
+    fn side_session() -> Session {
+        Session {
+            window_end_ns: 3_000_000_000,
+            ..Session::default()
+        }
     }
 
     #[test]

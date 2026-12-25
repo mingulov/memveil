@@ -352,6 +352,28 @@ detail unreadable: ...` without a copy channel).
   makes no record; the map then stays open, and the report cannot tell it from
   a live mapping. A release that the kernel inlined is not seen.
 
+## One of N mappings
+
+With `record --one-of N` the probes leave out records of `mapping-lifecycle` and
+`copy-actual` on purpose. All records of one mapping carry its generation, so each
+probe decides by that number alone: it is multiplied by a fixed odd constant, and the
+mapping is kept when the result is in the lowest 1/N of all 64-bit numbers. So a
+mapping is there with all its records or not at all, and a driver that maps in a
+fixed pattern does not always lose the same kind of buffer.
+
+- What is left out is counted by kind in the map `mv_sample` of each object: maps,
+  releases, copies in each direction and sync requests, with the bytes of maps and
+  copies. The session has these numbers in `capture.sample.left_out`, and the report adds
+  them to its totals.
+- A copy whose length the probe could not read is in `unknown_length` alone. With one
+  of them the bytes of the copies are a lower bound.
+- A record without a generation is always kept: a failed map, a mapping from before the
+  recording, or one that found no room in `mv_gen_table`. When the identity maps are not
+  shared (`copy_attribution` is not `shared`) every copy is kept.
+- What is left out is no loss. The loss counters and the check below count it as seen.
+- Without the option the limit in `mv_sample` is 0. Each record then costs one more
+  lookup in an array and one comparison, about 20 instructions, and no write.
+
 ## Are the hooks alive
 
 After the recording MemVeil checks that the counts fit each other, so that a

@@ -49,12 +49,13 @@ use memveil_ebpf_common::{
     MV_LC_FLAG_GEN_UNASSIGNED, MV_LC_FLAG_OK, MV_LC_FLAG_SKIP_SYNC, MV_LC_GEN_MAX, MV_LC_KIND_MAP,
     MV_LC_KIND_UNMAP, MV_LC_LEN, MV_LC_MAGIC, MV_LC_OFF_DIR, MV_LC_OFF_FLAGS, MV_LC_OFF_GEN,
     MV_LC_OFF_KIND, MV_LC_OFF_KTIME, MV_LC_OFF_MAGIC, MV_LC_OFF_SEQ, MV_LC_OFF_SIZE,
-    MV_LC_OFF_VERSION, MV_LC_VERSION,
+    MV_LC_OFF_VERSION, MV_LC_VERSION, MV_SAMPLE_LEN, MV_SAMPLE_MAPS, MV_SAMPLE_MAP_BYTES,
+    MV_SAMPLE_UNMAPS,
 };
 
 use crate::common::{
-    count_cas, count_fetch_add, count_or, func_arg_cnt, GenKey, PremapVal, MV_GEN_TABLE_ENTRIES,
-    MV_PREMAP_ENTRIES, MV_UNMAPPING_ENTRIES,
+    count_cas, count_fetch_add, count_or, func_arg_cnt, kept, left_out, GenKey, PremapVal,
+    MV_GEN_TABLE_ENTRIES, MV_PREMAP_ENTRIES, MV_UNMAPPING_ENTRIES,
 };
 use crate::fallback::{
     self, by_second, call_id, trampoline_frame, MvClaim, CLAIM_SLOTS, FB_FLAG_FRAME_LOST,
@@ -99,6 +100,10 @@ static MV_COUNTS: Array<u64> = Array::with_max_entries(MV_CNT_LEN as u32, 0);
 
 #[map(name = "mv_lifecycle")]
 static MV_LIFECYCLE: RingBuf = RingBuf::with_byte_size(MV_RING_BYTES, 0);
+
+/// The limit of `--one-of`, then what it left out, see `MV_SAMPLE_LIMIT`.
+#[map(name = "mv_sample")]
+static MV_SAMPLE: Array<u64> = Array::with_max_entries(MV_SAMPLE_LEN, 0);
 
 // Mapping identity key: see `crate::common::GenKey`.
 
@@ -251,10 +256,21 @@ fn mv_submit_fail() {
 }
 
 /// Shared emit path: counts the firing, validates, submits; `true` once the
-/// record is in the ring, `false` when it was not emitted.
+/// record is in the ring, `false` when it was not emitted. A record that
+/// `--one-of` leaves out is `true` too: its mapping keeps its number, so that
+/// its release is left out like it.
 #[inline(always)]
 #[allow(clippy::too_many_lines)]
 fn mv_emit_lc(kind: u16, flags: u16, dir: u64, size: u64, gen: u64) -> bool {
+    if dir <= 2 && !kept(&MV_SAMPLE, gen) {
+        if kind == MV_LC_KIND_MAP {
+            left_out(&MV_SAMPLE, MV_SAMPLE_MAPS, 1);
+            left_out(&MV_SAMPLE, MV_SAMPLE_MAP_BYTES, size);
+        } else {
+            left_out(&MV_SAMPLE, MV_SAMPLE_UNMAPS, 1);
+        }
+        return true;
+    }
     let Some(observed) = MV_COUNTS.get_ptr_mut(MV_CNT_OBSERVED as u32) else {
         return false;
     };

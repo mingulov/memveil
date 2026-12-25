@@ -1906,6 +1906,48 @@ pub fn mv_wb_waited(now: u64, since: u64) -> Option<u64> {
     Some(waited)
 }
 
+/// Slots of `mv_sample`: [`mv_keep_limit`], then what was left out on purpose.
+/// The mapping probes and the copy probes each have a map of their own.
+pub const MV_SAMPLE_LIMIT: u32 = 0;
+/// Successful maps that were left out.
+pub const MV_SAMPLE_MAPS: u32 = 1;
+/// Their bytes.
+pub const MV_SAMPLE_MAP_BYTES: u32 = 2;
+/// Releases.
+pub const MV_SAMPLE_UNMAPS: u32 = 3;
+/// Copies towards the device, of known length.
+pub const MV_SAMPLE_COPIES_TO: u32 = 4;
+/// Their effective bytes.
+pub const MV_SAMPLE_COPIES_TO_BYTES: u32 = 5;
+/// Copies back, of known length.
+pub const MV_SAMPLE_COPIES_FROM: u32 = 6;
+/// Their effective bytes.
+pub const MV_SAMPLE_COPIES_FROM_BYTES: u32 = 7;
+/// Sync requests.
+pub const MV_SAMPLE_SYNCS: u32 = 8;
+/// Bytes of these copies in private pools.
+pub const MV_SAMPLE_PRIVATE_BYTES: u32 = 9;
+/// These copies with an offset past the allocation.
+pub const MV_SAMPLE_PAST: u32 = 10;
+/// Copies of unknown length, which no other slot has.
+pub const MV_SAMPLE_UNKNOWN: u32 = 11;
+/// Slots in all.
+pub const MV_SAMPLE_LEN: u32 = 12;
+
+/// The limit that keeps 1 of `n` mappings.
+pub const fn mv_keep_limit(n: u64) -> u64 {
+    u64::MAX / n
+}
+
+/// Whether the records of this mapping are kept: all say the same. Limit 0
+/// keeps everything, and so does a record that names no mapping. The number is
+/// spread first: a driver that maps in a fixed pattern would else always lose
+/// the same kind of buffer.
+#[inline(always)]
+pub fn mv_keep(number: u64, limit: u64) -> bool {
+    limit == 0 || number == 0 || number.wrapping_mul(0x9E37_79B9_7F4A_7C15) <= limit
+}
+
 /// Ceiling for a usable birth-timestamp byte offset: the
 /// probe reads the task birth through an 8-byte load, so
 /// the offset must sit below this bound.
@@ -3861,6 +3903,28 @@ mod tests {
         assert_eq!(split(DmLevel::Pmd, 512, DmLevel::Pte), 0);
         assert_eq!(split(DmLevel::Pud, 512, DmLevel::Pmd), 0);
         assert_eq!(split(DmLevel::Pud, 262_144, DmLevel::Pte), 0);
+    }
+
+    #[test]
+    fn one_of_n_mappings_is_kept_whatever_the_pattern() {
+        for number in [0, 1, 2, u64::MAX] {
+            assert!(mv_keep(number, 0), "no sample: everything is kept");
+        }
+        for n in [2, 3, 8, 10, 1000] {
+            let limit = mv_keep_limit(n);
+            assert!(mv_keep(0, limit), "a record without a mapping is kept");
+            // A driver with a period of its own, and one that uses each number.
+            for step in [1, 2, 8, 10, 64] {
+                let all = 200_000;
+                let kept = (0..all).filter(|i| mv_keep(1 + i * step, limit)).count();
+                let want = all / n;
+                let off = (kept as u64).abs_diff(want);
+                assert!(
+                    off * 50 <= want,
+                    "1 of {n}, step {step}: {kept}, not {want}"
+                );
+            }
+        }
     }
 
     #[test]
