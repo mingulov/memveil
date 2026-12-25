@@ -6,7 +6,10 @@
 //! records a call leaves a claim, so the other one stays out. The key is the
 //! frame of the trampoline, which is one for each running call.
 
-use aya_ebpf::{helpers::bpf_probe_read_kernel, maps::Array};
+use aya_ebpf::{
+    helpers::{bpf_ktime_get_ns, bpf_probe_read_kernel},
+    maps::Array,
+};
 use core::ffi::c_void;
 
 use crate::common::{count_cas, count_fetch_add, count_or, slot_load, slot_store};
@@ -31,14 +34,24 @@ pub const FB_FLAG_WRAP: u64 = 1 << 0;
 /// Sticky bit: a call was lost to a missing trampoline frame.
 pub const FB_FLAG_FRAME_LOST: u64 = 1 << 2;
 
-/// Marks a claim of the second program; it may be taken over.
-const SECOND: u64 = 1;
+/// The low bits of both words of a claim: they change with each owner.
+const TURN: u64 = 7;
+/// Where the time of a claim is in its tag.
+const TIME: u32 = 48;
+/// The bits of the call id in a tag; the lowest one is [`SECOND`].
+const CALL: u64 = ((1 << TIME) - 1) & !TURN;
+/// Marks a claim of the second program.
+const SECOND: u64 = TURN + 1;
+/// No call runs for so many seconds between two programs.
+const CLAIM_AGE: u64 = 10;
 
-/// One claim-table entry: the owning trampoline frame plus the call id.
+/// One claim-table entry.
 #[repr(C)]
 pub struct MvClaim {
-    frame: u64,
-    id: u64,
+    /// The trampoline frame of the call, and the turn. 0 in the frame: free.
+    owner: u64,
+    /// Time, call id, and the same turn.
+    tag: u64,
 }
 
 /// Sticky flag bit.
@@ -88,7 +101,7 @@ pub fn trampoline_frame(ctx: *mut c_void) -> u64 {
 /// Call id: arguments distinguish successive calls in one frame. A plain XOR
 /// collides systematically (addresses and sizes share structure); the
 /// splitmix64 finalizer avalanches all three inputs so only birthday
-/// collisions remain. The lowest bit is free for [`SECOND`].
+/// collisions remain.
 #[inline(always)]
 pub fn call_id(tlb_addr: u64, size: u64, kdir: i32) -> u64 {
     let dir = kdir as u64;
@@ -112,18 +125,44 @@ fn claim_index(frame: u64, i: u32) -> u32 {
     (((frame >> 4) as u32) ^ ((frame >> 16) as u32)).wrapping_add(i) & (CLAIM_SLOTS - 1)
 }
 
-/// Claims frame's slot for id; false when every probed slot is busy.
+/// Seconds, nearly: enough to tell an old claim.
+#[inline(always)]
+fn clock() -> u64 {
+    unsafe { bpf_ktime_get_ns() >> 30 }
+}
+
+/// May any call take this slot? A free one, or one whose claim is old: the
+/// other program was skipped and its task never came back. While the bits of
+/// the turn differ, the tag of a new claim is not written yet.
+#[inline(always)]
+fn free(owner: u64, tag: u64, now: u64) -> bool {
+    owner & !TURN == 0
+        || (tag & TURN == owner & TURN && now.wrapping_sub(tag >> TIME) & 0xffff > CLAIM_AGE)
+}
+
+/// Takes a slot that `held` was read from. Each owner has another word than
+/// the one before, so one exchange decides who has the slot.
+#[inline(always)]
+fn take(slot: *mut MvClaim, held: u64, frame: u64, id: u64, now: u64) -> bool {
+    let owner = (frame & !TURN) | (held.wrapping_add(1) & TURN);
+    if unsafe { count_cas(&raw mut (*slot).owner, held, owner) } != held {
+        return false;
+    }
+    unsafe { slot_store(&raw mut (*slot).tag, (now << TIME) | (id & CALL) | (owner & TURN)) };
+    true
+}
+
+/// Claims a slot for this call; false when every probed one is in use.
 #[inline(always)]
 pub fn claim(table: &Array<MvClaim>, frame: u64, id: u64) -> bool {
-    // A slot holding this frame is stale: live frames are unique.
+    let now = clock();
+    // A slot of this frame is from an earlier call: live frames are unique.
     for i in 0..CLAIM_PROBES {
         let Some(slot) = table.get_ptr_mut(claim_index(frame, i)) else {
             return false;
         };
-        if unsafe { (*slot).frame } == frame {
-            unsafe {
-                (*slot).id = id;
-            }
+        let held = unsafe { slot_load(&raw const (*slot).owner) };
+        if held & !TURN == frame & !TURN && take(slot, held, frame, id, now) {
             return true;
         }
     }
@@ -131,27 +170,16 @@ pub fn claim(table: &Array<MvClaim>, frame: u64, id: u64) -> bool {
         let Some(slot) = table.get_ptr_mut(claim_index(frame, i)) else {
             return false;
         };
-        let held = unsafe { slot_load(&raw const (*slot).frame) };
-        // Claims of the second program stay behind: they are free to take.
-        if (held == 0 || unsafe { slot_load(&raw const (*slot).id) } & SECOND != 0)
-            && unsafe { count_cas(&raw mut (*slot).frame, held, frame) } == held
-        {
-            unsafe {
-                (*slot).id = id;
-            }
+        let held = unsafe { slot_load(&raw const (*slot).owner) };
+        let tag = unsafe { slot_load(&raw const (*slot).tag) };
+        if free(held, tag, now) && take(slot, held, frame, id, now) {
             return true;
         }
     }
     false
 }
 
-/// Releases frame's slot; true when it held id.
-///
-/// The id read stays strictly before the frame clear (ordered volatile
-/// accesses, not plain ones): the clear-then-read emission order the compiler chose
-/// for plain accesses lets a concurrent claim on another CPU win the freed
-/// slot mid-release, so the release would read the replacement id, count a
-/// false recovery, and emit a duplicate record.
+/// Frees the slot of this frame; true when its claim was for this call.
 #[inline(always)]
 pub fn release(table: &Array<MvClaim>, frame: u64, id: u64) -> bool {
     for i in 0..CLAIM_PROBES {
@@ -159,11 +187,11 @@ pub fn release(table: &Array<MvClaim>, frame: u64, id: u64) -> bool {
         let Some(slot) = table.get_ptr_mut(claim_index(frame, i)) else {
             return true;
         };
-        if unsafe { slot_load(&raw const (*slot).frame) } == frame {
-            let mine = unsafe { slot_load(&raw const (*slot).id) } == id;
-            unsafe {
-                slot_store(&raw mut (*slot).frame, 0);
-            }
+        let held = unsafe { slot_load(&raw const (*slot).owner) };
+        if held & !TURN == frame & !TURN {
+            let mine = unsafe { slot_load(&raw const (*slot).tag) } & CALL == id & CALL;
+            // The turn stays, so that the next owner has another word.
+            unsafe { count_cas(&raw mut (*slot).owner, held, held & TURN) };
             return mine;
         }
     }

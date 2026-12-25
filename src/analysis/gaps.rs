@@ -349,12 +349,13 @@ impl Gaps {
         let bound = DMA_MAX_RETAINED as u64;
         if noted(session, DMA_TOTALS).next().is_some() {
             let count = |key| counted(session, DMA_TOTALS, key).unwrap_or(0);
-            return match (count("not_retained"), count("ring_drops")) {
-                (0, 0) if count("open_calls") > 0 => {
-                    let open = count("open_calls");
-                    Dma::Part(open, format!("{open} DMA calls have no result on record"))
-                }
-                (0, 0) => Dma::Whole,
+            // Records in the buffer that nobody read are lost like the others.
+            let drops = count("ring_drops").saturating_add(count("unread"));
+            return match (count("not_retained"), drops) {
+                (0, 0) => match count("open_calls") {
+                    0 => Dma::Whole,
+                    open => Dma::Part(open, format!("{open} DMA calls have no result on record")),
+                },
                 (0, drops) => Dma::Part(drops, format!("{drops} DMA records were lost")),
                 (more, drops) => Dma::Sample {
                     kept: bound,
@@ -453,19 +454,24 @@ impl Gaps {
 
     /// Mark or withhold every row that a gap touches.
     pub fn mark(&self, rows: &mut [Metric]) {
-        if self.without_id > 0 {
+        let without_id = (self.without_id > 0).then(|| {
+            format!(
+                "{} mappings found no room in the probes' table of open mappings (mv_gen_table)",
+                self.without_id
+            )
+        });
+        if let Some(why) = &without_id {
             let open = |row: &&mut Metric| !row.has_value && STATE.contains(&row.name.as_str());
             for row in rows.iter_mut().filter(open) {
-                row.notes = format!(
-                    "{} mappings found no room in the probes' table of open mappings (mv_gen_table)",
-                    self.without_id
-                );
+                row.notes = why.clone();
             }
         }
         for row in rows.iter_mut().filter(|row| row.has_value) {
             let dma = row.notes.starts_with(DMA_API_NOTE);
             let name = row.name.as_str();
             let maps = self.of_maps(dma);
+            // Nobody knows when a mapping without an id ended.
+            let unnamed = without_id.clone().filter(|_| !dma);
             // A release that was not seen leaves its mapping open.
             let releases = if dma {
                 join([self.of_dma(), self.unhooked.dma_releases.clone()])
@@ -507,6 +513,7 @@ impl Gaps {
                     } else {
                         join([
                             maps,
+                            unnamed,
                             self.skipped.releases.words("release"),
                             self.unhooked.releases.clone(),
                         ])
@@ -514,7 +521,7 @@ impl Gaps {
                     mark_low(row, why);
                 }
                 _ if name.starts_with("lifetime_") => {
-                    if let Some(why) = maps.or(releases) {
+                    if let Some(why) = maps.or(unnamed).or(releases) {
                         row.confidence = "medium".to_string();
                         row.notes = format!("Of the recorded mappings only; {why}. {}", row.notes);
                     }

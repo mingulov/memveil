@@ -668,7 +668,7 @@ fn direct_maps_name_their_own_hook_and_gaps_stay_visible() {
         noted("dma-paths.not-recorded"),
         "dma_map_sgtable, dma_iova_link"
     );
-    assert!(noted("dma-paths.totals").contains("emitted=3 ring_drops=0 not_retained=0"));
+    assert!(noted("dma-paths.totals").contains("emitted=3 unread=0 ring_drops=0 not_retained=0"));
     let events = std::fs::read_to_string(out.join("events.ndjson")).expect("events read");
     let count = |text: &str| events.matches(text).count();
     // Each call has two lines, the call and its result.

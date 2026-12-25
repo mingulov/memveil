@@ -401,8 +401,10 @@ pub fn mv_map_result(ctx: FExitContext) -> i32 {
 }
 
 /// Records the mapping when the kernel skipped `mv_map_result` for this call.
-/// Any order of the two programs is right: calls that both missed are those
-/// that the kernel skipped, plus the deferred, minus the recovered.
+/// Any order of the two programs is right while the gate is open: calls that
+/// both missed are those that the kernel skipped, plus the deferred, minus the
+/// recovered. A sum below 0 can only come from the last moment, and then the
+/// loss is not known.
 #[fexit(function = "swiotlb_tbl_map_single")]
 pub fn mv_map_again(ctx: FExitContext) -> i32 {
     if !fallback::armed(&MV_MAP_FB) {

@@ -195,6 +195,17 @@ fn a_full_table_in_the_kernel_is_named() {
     let notes = &rows[at].notes;
     assert!(notes.starts_with("7232 mappings found no room"), "{notes}");
     assert!(notes.contains("mv_gen_table"), "{notes}");
+    // Their ends are not in the recording either.
+    for (name, words) in [
+        ("completed_lifetime_count", "At least; 7232 mappings"),
+        (
+            "lifetime_max_ns",
+            "Of the recorded mappings only; 7232 mappings",
+        ),
+    ] {
+        let row = rows.iter().find(|m| m.name == name).expect(name);
+        assert!(row.notes.starts_with(words), "{row:?}");
+    }
 }
 
 /// 5 skipped calls that the second program recorded: nothing is missing.
@@ -372,6 +383,10 @@ fn a_sample_of_the_dma_records_is_named() {
     let hung = whole.replace("emitted", "open_calls=4 emitted");
     let (_, maps) = sampled(&|s| set(s, DMA_TOTALS, &hung));
     let words = "At least; 4 DMA calls have no result on record. ";
+    assert!(maps.at_least && maps.notes.starts_with(words), "{maps:?}");
+    let unread = whole.replace("emitted=1", "emitted=6 unread=5");
+    let (_, maps) = sampled(&|s| set(s, DMA_TOTALS, &unread));
+    let words = "At least; 5 DMA records were lost. ";
     assert!(maps.at_least && maps.notes.starts_with(words), "{maps:?}");
 }
 

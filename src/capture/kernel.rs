@@ -923,6 +923,8 @@ struct ChannelSlot {
     progs_known: bool,
     /// Misses per program before the gate opened; None when never read.
     base_misses: Option<Vec<u64>>,
+    /// Names and misses when the gate closed; None before that.
+    end_misses: Option<Result<(Vec<String>, Vec<u64>), String>>,
     pins: Option<std::path::PathBuf>,
     attribution: bool,
     memory_encrypted: bool,
@@ -1008,6 +1010,7 @@ impl ChannelSlot {
             progs: Vec::new(),
             progs_known: false,
             base_misses: None,
+            end_misses: None,
             pins: None,
             attribution: false,
             memory_encrypted: false,
@@ -1136,48 +1139,12 @@ impl ChannelSlot {
     }
 
     fn misses(&mut self) -> MissOut {
-        if !self.is_open() {
-            return MissOut {
-                ok: false,
-                message: "session not open".to_string(),
-                ..Default::default()
-            };
-        }
-        if !self.progs_known {
-            return MissOut {
-                ok: false,
-                message: "program fds unknown".to_string(),
-                ..Default::default()
-            };
-        }
-        let mut now = Vec::new();
-        for fd in self.progs.clone() {
-            let text = match fdinfo_text(fd) {
-                Ok(text) => text,
-                Err(e) => {
-                    return MissOut {
-                        ok: false,
-                        message: format!("fdinfo {fd}: {e}"),
-                        ..Default::default()
-                    };
-                }
-            };
-            let Some(m) = fdinfo_u64(&text, "recursion_misses") else {
-                return MissOut {
-                    ok: false,
-                    message: format!("fdinfo {fd}: no recursion_misses"),
-                    ..Default::default()
-                };
-            };
-            now.push(m);
-        }
-        let total = misses_since(&now, self.base_misses.as_deref()).and_then(|misses| {
-            misses
-                .iter()
+        let sum = self.prog_names_misses().and_then(|(_, misses)| {
+            (misses.iter())
                 .try_fold(0u64, |sum, m| sum.checked_add(*m))
                 .ok_or_else(|| "recursion misses wrap".to_string())
         });
-        match total {
+        match sum {
             Ok(count) => MissOut {
                 ok: true,
                 count,
@@ -1199,6 +1166,9 @@ impl ChannelSlot {
 
     /// Kernel names and total misses for every program fd, in order.
     fn raw_names_misses(&mut self) -> Result<(Vec<String>, Vec<u64>), String> {
+        if let Some(at_end) = &self.end_misses {
+            return at_end.clone();
+        }
         if !self.is_open() {
             return Err("session not open".to_string());
         }
@@ -1932,6 +1902,15 @@ impl KernelSource for AyaKernel {
             }
             GateStep::Open => self.slot(ch).set_gate(true),
         })
+    }
+
+    fn note_misses(&mut self) {
+        for ch in 0..3 {
+            let slot = self.slot(ch);
+            if slot.present {
+                slot.end_misses = Some(slot.raw_names_misses());
+            }
+        }
     }
 
     fn wait_programs(&mut self) -> bool {
