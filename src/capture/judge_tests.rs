@@ -311,6 +311,19 @@ pub(crate) fn kernel_without(name: &str, function: &str) -> TestDir {
     kernel_of(name, &Types::full().without(function))
 }
 
+/// The same with the types of the list of shared pages of Hyper-V.
+pub(crate) fn kernel_with_list(name: &str) -> TestDir {
+    let mut types = Types::full();
+    types.fields.extend([
+        ("list_head", "next", "void *", 0),
+        ("list_head", "prev", "void *", 64),
+        ("hv_enc_pfn_region", "list", "struct list_head", 0),
+        ("hv_enc_pfn_region", "pfn", "unsigned long", 128),
+        ("hv_enc_pfn_region", "count", "unsigned int", 192),
+    ]);
+    kernel_of(name, &types)
+}
+
 fn kernel_of(name: &str, types: &Types) -> TestDir {
     fn copy(kernel: &Kernel, root: &std::path::Path, dir: &std::path::Path) {
         for entry in std::fs::read_dir(dir).expect("fixture") {

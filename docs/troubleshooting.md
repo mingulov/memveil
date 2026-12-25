@@ -55,6 +55,7 @@ Only `doctor` says these, about `shared` and `record`:
 |---|---|---|
 | `needs-root` | what is missing can be read by root only | run as root |
 | `page-tables-not-readable` | `shared` cannot count the total; the message says what is hidden or missing | follow the message; a missing symbol needs a kernel with `CONFIG_KALLSYMS_ALL=y` |
+| `no-kernel-list`, `no-kernel-count` | `shared` cannot count the total: it takes it from the kernel, on Hyper-V from a list and on Intel TDX beside a count, and this kernel has none or hides it ([both](first-run.md)) | update the kernel |
 | `not-available` | a reason that has no code of its own | read the message |
 
 BTF, the description of types that the kernel carries:
@@ -184,4 +185,4 @@ What was asked for:
   full. Free it and run again. `record` keeps its own exit code when the recording
   is whole and only its lines on stdout are lost.
 - `doctor` exits 3: `memveil shared` cannot work here, or with `--capability`
-  one of these sources cannot record. The page says why and what helps.
+  `record` refuses this list. The page says why and what helps.

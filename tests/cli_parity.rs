@@ -682,7 +682,7 @@ take, and what cannot be recorded, with the reason and what helps.
 Loads nothing into the kernel. Root sees more.
 
 Exit 0 when memveil shared works, also in part, and 3 when it cannot.
-With --capability: 0 when all these sources can record, 3 when one cannot.
+With --capability: 0 when `record` runs with this list, 3 when it refuses.
 2 on usage or internal errors.
 
   --format text|json  text is the default

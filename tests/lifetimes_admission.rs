@@ -805,11 +805,6 @@ fn selection(root: &str, caps: &str) -> String {
         let row = report.caps.iter().find(hooked).or(report.caps.last());
         return row.expect("row").reason.clone();
     };
-    // `record` goes on with those of `io` that can run, and `doctor` says no.
-    let runs = |row: &DoctorCap| row.status.starts_with("available");
-    if caps == "io" && report.caps.iter().any(runs) {
-        return format!("in part: {reason}");
-    }
     let opts = RecordOptions {
         output: format!("{root}-never"),
         capabilities: caps.to_string(),
@@ -832,8 +827,6 @@ fn default_selection_follows_the_running_kernel() {
     const CONTEXT: &str =
         "refused guest-unknown: platform cell unknown for exposure-context: guest tech unknown";
     const LAYOUT: &str = "refused layout-missing: layout: dma_data_direction.DMA_BIDIRECTIONAL absent from kernel BTF";
-    const PART: &str =
-        "in part: layout: dma_data_direction.DMA_BIDIRECTIONAL absent from kernel BTF";
     const WRAPPER: &str = "refused object-lifetimes-not-available: fexit:set_memory_decrypted: function set_memory_decrypted not found";
     const FORMAT: &str = "refused : layout: missing field common_type";
     const NO_DMA: &str = "refused dma-paths-not-available: fexit:dma_map_page_attrs: function dma_map_page_attrs absent from this kernel";
@@ -857,8 +850,8 @@ fn default_selection_follows_the_running_kernel() {
                 MATCH,
                 LAYOUT,
                 LAYOUT,
-                // The attempts need no layout.
-                PART,
+                // The attempts need no layout, and `io` records them.
+                MATCH,
                 CENSUS,
                 INVENTORY,
                 CONTEXT,

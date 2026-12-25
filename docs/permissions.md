@@ -67,6 +67,5 @@ code.
    with a `code:` line where the error is a known one.
 
 `doctor` says the same without loading anything. With
-`--capability LIST` it exits 3 when one of these sources cannot
-record. See
+`--capability LIST` it exits 3 when `record` refuses this list. See
 `troubleshooting.md` when a refusal surprises you.

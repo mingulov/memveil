@@ -521,8 +521,13 @@ fn only_an_isolated_guest_is_asked() {
     let find = |kind, symbols: &str| {
         let (_dir, mut reader) = guest(symbols);
         reader.cpuid = isolation(kind);
-        let found = Records::find(&reader, "/proc/kallsyms", 1 << 20);
-        found.map(|found| found.map(|found| found.bus.is_some()))
+        let bus = |found: Option<Result<Records, _>>| {
+            found.map(|found| found.map(|found| found.bus.is_some()))
+        };
+        let found = bus(Records::find(&reader, "/proc/kallsyms", 1 << 20));
+        // `doctor` has read the list before.
+        assert_eq!(bus(Records::find_in(&reader, symbols)), found);
+        found
     };
     assert_eq!(find(0, SYMBOLS), None);
     for kind in [1, 2, 3] {

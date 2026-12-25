@@ -360,8 +360,7 @@ without any observed fact have neither.
   the last line of the refusal is what works: `without copy-actual: --capability
   attempt-trace,mapping-lifecycle`. `--capability io` records each of the four
   ordinary sources that can run. It names the others with the reason, in the
-  terminal and in the recording. `doctor --capability io` asks whether all four can,
-  and exits 3 when one cannot.
+  terminal and in the recording. `doctor --capability io` says the same before.
 - A part of `dma-paths` can be missing: the virtio queues, scatter-gather maps,
   direct maps, or allocations on a chosen memory node. The source records without it,
   and `record`, `doctor` and the report say what is not counted. A part that this
@@ -518,7 +517,7 @@ A finalized capture does not by itself provide complete terminal evidence.
   summary. Live `top` adds 3 for startup/collection refusal and 1 for runtime
   failures; printed prefixes remain provisional when the run fails.
 - `doctor`: 0 `memveil shared` works here, also in part; 3 it cannot. With
-  `--capability`: 0 all these sources can record; 3 one cannot, or nobody can tell.
+  `--capability`: 0 `record` runs with this list; 3 it refuses, or nobody can tell.
   2 usage or internal error; 1 stdout write failure.
 
 Exit codes never stand alone: every non-zero outcome carries a

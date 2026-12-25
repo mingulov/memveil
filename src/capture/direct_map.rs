@@ -1149,6 +1149,21 @@ pub(crate) fn resolve_inputs_here(
     })
 }
 
+/// Why a recording has no total here although it can read the page tables.
+pub(crate) fn no_total_here(
+    reader: &EvidenceReader,
+    symbols: Option<&str>,
+    inputs: &TraversalInputs,
+) -> Option<&'static str> {
+    // Intel TDX without a paravisor keeps a count of its own in place of a list.
+    let counts = inputs.at.mark_shared;
+    match Records::find_in(reader, symbols.unwrap_or_default()) {
+        Some(Ok(_)) => None,
+        Some(Err(_)) if !counts => Some("no-kernel-list"),
+        _ => (counts && inputs.at.count == 0).then_some("no-kernel-count"),
+    }
+}
+
 /// Where the walk starts, for these RAM ranges, without the symbol list.
 type CoreAddresses<'a> = dyn FnMut(&[(u64, u64)]) -> Option<WalkAddresses> + 'a;
 

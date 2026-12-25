@@ -224,16 +224,33 @@ impl Records {
         symbols: &str,
         cap: usize,
     ) -> Option<Result<Self, &'static str>> {
-        if !hypervisor_isolates(reader) {
-            return None;
+        hypervisor_isolates(reader).then(|| {
+            let mut found = Symbols::default();
+            // Without the bus the scan runs to the end of the file.
+            let read = stream_evidence_lines(reader, symbols, cap, &mut found);
+            read.map_err(|_| NO_POOL_SYMBOL)?;
+            Self::with_symbols(reader, &found)
+        })
+    }
+
+    /// The same with a symbol list that was read before.
+    pub(super) fn find_in(
+        reader: &EvidenceReader,
+        symbols: &str,
+    ) -> Option<Result<Self, &'static str>> {
+        hypervisor_isolates(reader).then(|| {
+            let mut found = Symbols::default();
+            let mut lines = symbols.lines();
+            lines.find(|line| !found.feed(line.as_bytes().to_vec()).is_empty());
+            Self::with_symbols(reader, &found)
+        })
+    }
+
+    fn with_symbols(reader: &EvidenceReader, found: &Symbols) -> Result<Self, &'static str> {
+        if found.list == 0 || found.mark == 0 {
+            return Err(NO_POOL_SYMBOL);
         }
-        let mut found = Symbols::default();
-        // Without the bus the scan runs to the end of the file.
-        let read = stream_evidence_lines(reader, symbols, cap, &mut found);
-        if read.is_err() || found.list == 0 || found.mark == 0 {
-            return Some(Err(NO_POOL_SYMBOL));
-        }
-        Some(Self::with_types(reader, &found).ok_or(NO_POOL_LAYOUT))
+        Self::with_types(reader, found).ok_or(NO_POOL_LAYOUT)
     }
 
     fn with_types(reader: &EvidenceReader, found: &Symbols) -> Option<Self> {
