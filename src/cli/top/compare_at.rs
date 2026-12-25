@@ -130,12 +130,9 @@ impl Batch {
     }
 
     fn observe(&mut self, ev: &Event) {
-        // Any accepted row, even an unrelated or non-observed row, can
-        // close the file-order prefix. Only usable observations add weight.
+        // Any accepted row, even an unrelated one, can close the
+        // file-order prefix. Only observations of work add weight.
         self.highest_seen = self.highest_seen.max(ev.ts_ns);
-        if ev.source_measurement != "observed" {
-            return;
-        }
         if ev.kind == "gap" {
             self.observe_gap(&ev.gap);
         } else if let Some(value) = Tallies::from_event(ev) {
@@ -220,7 +217,7 @@ pub(super) fn run(reader: &mut CaptureReader, offsets_ns: &[u64]) -> i64 {
             Err(e) => return top_read_failed(&e.message),
         }
     }
-    let source_ran = |status: &str| matches!(status, "verified" | "partial");
+    let source_ran = |status: &str| status == "partial";
     let attempts = batch.saw_attempts || source_ran(&reader.session.cap_bounce_attempts.status);
     let copies = batch.saw_copies || source_ran(&reader.session.cap_copy_bytes.status);
     // The capture was drained, so its digest was checked.
@@ -269,7 +266,6 @@ mod tests {
     fn copied(t: u64, n: u64) -> Event {
         Event {
             kind: "copy".into(),
-            source_measurement: "observed".into(),
             ts_ns: t,
             copy: CopyPayload {
                 direction: "original_to_bounce".into(),
@@ -283,7 +279,6 @@ mod tests {
     fn gap(ts: u64, from: u64, until: u64, lost: Option<u64>) -> Event {
         Event {
             kind: "gap".into(),
-            source_measurement: "observed".into(),
             ts_ns: ts,
             gap: Gap {
                 channel: "detail".into(),
@@ -315,8 +310,6 @@ mod tests {
 
     #[test]
     fn compare_at_repeated_cut_suffix_math_matches_independent_quadratic_oracle() {
-        let mut meta = gap(225, 160, 180, Some(99));
-        meta.source_measurement = "derived".into();
         let mut rows = vec![
             gap(120, 80, 110, Some(3)),
             copied(150, 100),
@@ -326,7 +319,6 @@ mod tests {
             gap(215, 65, 100, Some(2)),
             gap(220, 0, 0, Some(2)),
             gap(220, 160, 180, Some(0)),
-            meta,
             copied(190, 75),
         ];
         for i in 0..191 {
@@ -349,7 +341,6 @@ mod tests {
         }
         let eligible_gap = |ev: &Event| {
             ev.kind == "gap"
-                && ev.source_measurement == "observed"
                 && ev.gap.channel == "detail"
                 && (!ev.gap.has_lost_count || ev.gap.lost_count > 0)
         };

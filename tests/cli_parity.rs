@@ -264,22 +264,20 @@ fn report_checkpoint_recovery_exits() {
     assert!(demand.stdout.is_empty());
     assert_eq!(
         demand.stderr,
-        b"memveil report: cannot read capture: no final session; verified checkpoint prefix 1035 bytes; use --allow-partial to recover\n"
+        b"memveil report: cannot read capture: no final session; verified checkpoint prefix 954 bytes; use --allow-partial to recover\n"
     );
     // With the flag the recovery renders and exits 4.
     let out = run_report(&bin(), &["--allow-partial"], &dir);
     assert_eq!(out.status.code(), Some(4));
     assert!(out.stderr.is_empty());
     assert!(out.stdout.ends_with(b"\n"));
-    assert!(
-        String::from_utf8_lossy(&out.stdout).contains("checkpoint_prefix (verified bytes=1035")
-    );
+    assert!(String::from_utf8_lossy(&out.stdout).contains("checkpoint_prefix (verified bytes=954"));
     let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn report_checkpoint_recovery_json_counts_the_prefix_only() {
-    // The fixture holds 3 events in 1035 bytes and 198 bytes after them.
+    // The fixture holds 3 events in 954 bytes and 198 bytes after them.
     let dir = checkpoint_capture_dir("json");
     for extra in [
         &["--allow-partial"][..],
@@ -291,7 +289,7 @@ fn report_checkpoint_recovery_json_counts_the_prefix_only() {
         assert_eq!(out.status.code(), Some(4));
         let text = String::from_utf8_lossy(&out.stdout);
         assert!(text.contains(concat!(
-            r#""integrity": {"status": "checkpoint_prefix", "verified_bytes": "1035", "#,
+            r#""integrity": {"status": "checkpoint_prefix", "verified_bytes": "954", "#,
             r#""verified_events": "3", "unverified_bytes": "198", "commitment": "verified"}"#,
         )));
         assert!(text.contains(r#""name": "partial_unknown_loss""#));

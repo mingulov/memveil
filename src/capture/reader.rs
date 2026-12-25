@@ -175,6 +175,9 @@ pub struct CaptureReader {
     prev_seq: u64,
     devices: HashSet<String>,
     ops: HashSet<String>,
+    /// Evidence ids of the facts, and the one epoch of each of their sources.
+    facts: HashSet<String>,
+    epochs: HashMap<String, u64>,
     maps: HashSet<String>,
     dead: HashSet<String>,
     excused: HashSet<String>,
@@ -217,6 +220,8 @@ impl CaptureReader {
             prev_seq: 0,
             devices: HashSet::new(),
             ops: HashSet::new(),
+            facts: HashSet::new(),
+            epochs: HashMap::new(),
             maps: HashSet::new(),
             dead: HashSet::new(),
             excused: HashSet::new(),
@@ -523,6 +528,9 @@ impl CaptureReader {
                 message: format!("line {lineno}: exposure fact without an exposure block"),
             });
         }
+        if ev.has_fact {
+            self.check_fact(ev, lineno)?;
+        }
         self.check_identities(ev, lineno)?;
         if self.tracked_identity_count() > MAX_TRACKED_IDS {
             return Err(ReadError {
@@ -532,6 +540,34 @@ impl CaptureReader {
             });
         }
         Ok(())
+    }
+
+    /// A fact is recorded once, in the epoch of its source and under its coverage.
+    fn check_fact(&mut self, ev: &Event, lineno: usize) -> Result<(), ReadError> {
+        let fact = &ev.fact;
+        let mut rows = self.session.exposure.sources.iter();
+        let covered = rows.any(|row| {
+            row.source_id == fact.source_id
+                && (row.window_start_ns..row.window_end_ns).contains(&ev.ts_ns)
+        });
+        let known = self.epochs.get(&fact.source_id);
+        let why = if !covered {
+            "exposure fact without a coverage row"
+        } else if known.is_some_and(|epoch| *epoch != fact.epoch) {
+            "second epoch of a source"
+        } else if !self.facts.insert(fact.evidence_id.clone()) {
+            "duplicate evidence id"
+        } else {
+            if known.is_none() {
+                self.epochs.insert(fact.source_id.clone(), fact.epoch);
+            }
+            return Ok(());
+        };
+        Err(ReadError {
+            code: READ_INVALID,
+            line_no: lineno,
+            message: format!("line {lineno}: {why}"),
+        })
     }
 
     /// Enforce cross-record identity rules for one event.
@@ -649,15 +685,6 @@ impl CaptureReader {
             if ev.sync.has_mapping_id {
                 self.note_sync_ref(&ev.sync.mapping_id, lineno);
             }
-        } else if ev.kind == "counter_snapshot"
-            && ev.snapshot.has_scope_device
-            && !self.devices.contains(&ev.snapshot.scope_device_id)
-        {
-            return Err(ReadError {
-                code: READ_INVALID,
-                line_no: lineno,
-                message: format!("{tag}unknown device"),
-            });
         }
         Ok(())
     }
@@ -1320,6 +1347,50 @@ mod tests {
     }
 
     #[test]
+    fn a_fact_has_one_id_one_epoch_and_a_coverage_row() {
+        let source = fixture("mapping-030");
+        let events = std::fs::read_to_string(format!("{source}/events.ndjson")).expect("events");
+        let (head, last) = events.trim_end().rsplit_once('\n').expect("lines");
+        for (from, to, why) in [
+            ("dax-dev-0001", "iomem-0001", "duplicate evidence id"),
+            (
+                r#""epoch":"0""#,
+                r#""epoch":"1""#,
+                "second epoch of a source",
+            ),
+            (
+                "mapping-inventory-scan",
+                "egress-controls",
+                "exposure fact without a coverage row",
+            ),
+            // The row of its source ends at 2000000100.
+            (
+                r#""ts_ns":"2000000060""#,
+                r#""ts_ns":"2000000100""#,
+                "exposure fact without a coverage row",
+            ),
+        ] {
+            let tmp = TestDir::create("memveil-reader-fact").expect("mkdtemp");
+            std::fs::copy(
+                format!("{source}/session.json"),
+                tmp.path().join("session.json"),
+            )
+            .expect("session");
+            let last = last.replace("\": \"", "\":\"");
+            assert_eq!(last.matches(from).count(), 1, "{from}");
+            let changed = format!("{head}\n{}\n", last.replace(from, to));
+            std::fs::write(tmp.path().join("events.ndjson"), changed).expect("events");
+            let mut reader = read_capture(tmp.as_str(), false, default_limits()).expect("open");
+            let refused = loop {
+                if let Err(e) = reader.next_event() {
+                    break e;
+                }
+            };
+            assert_eq!(refused.message, format!("line 3: {why}"));
+        }
+    }
+
+    #[test]
     fn reader_baseline_floor() {
         let old =
             parse_session(&fixture_bytes("reader/counters-single/session.json")).expect("parse");
@@ -1427,7 +1498,7 @@ mod tests {
         let err = drain(&mut r).unwrap_err();
         assert_eq!(
             err.message,
-            "line 1: ScanError(offset=269, message=invalid utf-8 in string)"
+            "line 1: ScanError(offset=242, message=invalid utf-8 in string)"
         );
     }
 
@@ -1440,13 +1511,6 @@ mod tests {
             limits,
             READ_INVALID,
             1,
-        );
-        expect_error(
-            &fixture("f2-unknown-snapshot-device"),
-            false,
-            limits,
-            READ_INVALID,
-            2,
         );
         expect_error(&fixture("f2-duplicate-op"), false, limits, READ_INVALID, 2);
         expect_error(
@@ -1461,13 +1525,6 @@ mod tests {
         expect_error(&fixture("f2-unknown-sync"), false, limits, READ_INVALID, 9);
         expect_error(&fixture("f2-unknown-sync"), true, limits, READ_INVALID, 9);
         expect_error(&fixture("f2-double-unmap"), false, limits, READ_INVALID, 4);
-        expect_error(
-            &fixture("f2-contradictory-provenance"),
-            false,
-            limits,
-            READ_PARSE,
-            0,
-        );
     }
 
     #[test]

@@ -82,7 +82,7 @@ fn capture_report_top_chain() {
     );
     assert!(text.contains("attempts-3-session"), "text session id");
     assert!(
-        text.contains("verified bytes=1035, events=3"),
+        text.contains("verified bytes=954, events=3"),
         "text verified bytes"
     );
     // Leg 2: the JSON render of the same capture.
@@ -97,7 +97,7 @@ fn capture_report_top_chain() {
         "json session id"
     );
     assert!(
-        json.contains("\"verified_bytes\": \"1035\""),
+        json.contains("\"verified_bytes\": \"954\""),
         "json verified bytes"
     );
     assert!(
@@ -137,7 +137,7 @@ fn capture_report_top_chain() {
         ),
     ] {
         assert!(body.contains("attempts-3-session"), "{what} session id");
-        assert!(body.contains("1035"), "{what} verified bytes");
+        assert!(body.contains("954"), "{what} verified bytes");
     }
 }
 

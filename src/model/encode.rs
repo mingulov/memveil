@@ -162,14 +162,6 @@ fn put_opt_u64(buf: &mut Vec<u8>, has: bool, v: u64) {
     }
 }
 
-fn put_opt_i64(buf: &mut Vec<u8>, has: bool, v: i64) {
-    if has {
-        put_i64(buf, v);
-    } else {
-        buf.extend_from_slice(b"null");
-    }
-}
-
 // The fact field traversal is shared: conservative preflight must not
 // silently omit a field which the actual writer would serialize.
 trait FactOutput {
@@ -347,10 +339,6 @@ fn put_fact(buf: &mut impl FactOutput, fact: &ExposureFact) -> Result<(), Encode
         buf.literal(b",\"object_token\":");
         buf.text(token)?;
     }
-    if !fact.native_result_reason.is_empty() {
-        buf.literal(b",\"native_result_reason\":");
-        buf.text(&fact.native_result_reason)?;
-    }
     if !fact.length_bytes_reason.is_empty() {
         buf.literal(b",\"length_bytes_reason\":");
         buf.text(&fact.length_bytes_reason)?;
@@ -376,8 +364,6 @@ fn put_data(buf: &mut Vec<u8>, ev: &Event) -> Result<(), EncodeError> {
         put_bool(buf, m.success);
         buf.extend_from_slice(b",\"mapping_id\":");
         put_opt_str(buf, m.has_mapping_id, &m.mapping_id)?;
-        buf.extend_from_slice(b",\"return_code\":");
-        put_opt_i64(buf, m.has_return_code, m.return_code);
         buf.extend_from_slice(b",\"mapped_bytes\":");
         put_opt_u64(buf, m.has_mapped_bytes, m.mapped_bytes);
         if !m.mapped_bytes_reason.is_empty() {
@@ -432,12 +418,6 @@ fn put_data(buf: &mut Vec<u8>, ev: &Event) -> Result<(), EncodeError> {
         put_opt_u64(buf, p.has_used, p.used_bytes);
         buf.extend_from_slice(b",\"capacity_bytes\":");
         put_opt_u64(buf, p.has_capacity, p.capacity_bytes);
-        buf.extend_from_slice(b",\"unit\":");
-        put_str(buf, &p.unit)?;
-        if !p.allocator.is_empty() {
-            buf.extend_from_slice(b",\"allocator\":");
-            put_str(buf, &p.allocator)?;
-        }
         if p.has_unit_bytes {
             buf.extend_from_slice(b",\"unit_bytes\":");
             put_qu64(buf, p.unit_bytes);
@@ -470,14 +450,7 @@ fn put_data(buf: &mut Vec<u8>, ev: &Event) -> Result<(), EncodeError> {
         let n = &ev.snapshot;
         buf.extend_from_slice(b"{\"counter_id\":");
         put_str(buf, &n.counter_id)?;
-        buf.extend_from_slice(b",\"epoch\":");
-        put_qu64(buf, n.epoch);
-        buf.extend_from_slice(b",\"scope\":{");
-        if n.has_scope_device {
-            buf.extend_from_slice(b"\"device_id\":");
-            put_str(buf, &n.scope_device_id)?;
-        }
-        buf.extend_from_slice(b"},\"value\":");
+        buf.extend_from_slice(b",\"value\":");
         put_qu64(buf, n.value);
         buf.extend_from_slice(b",\"unit\":");
         put_str(buf, &n.unit)?;
@@ -508,8 +481,6 @@ fn put_event(buf: &mut Vec<u8>, ev: &Event) -> Result<(), EncodeError> {
     put_str(buf, &ev.source_hook)?;
     buf.extend_from_slice(b",\"backend\":");
     put_str(buf, &ev.source_backend)?;
-    buf.extend_from_slice(b",\"measurement\":");
-    put_str(buf, &ev.source_measurement)?;
     buf.extend_from_slice(b",\"correlation\":");
     put_str(buf, &ev.source_correlation)?;
     buf.push(b'}');
@@ -728,11 +699,9 @@ fn put_stop(buf: &mut Vec<u8>, st: &StopState) -> Result<(), EncodeError> {
     sep(buf);
     put_key(buf, "drained_records")?;
     put_qu64(buf, st.drained_records);
-    if st.has_drain_completed {
-        sep(buf);
-        put_key(buf, "drain_completed")?;
-        put_bool(buf, st.drain_completed);
-    }
+    sep(buf);
+    put_key(buf, "drain_completed")?;
+    put_bool(buf, st.drain_completed);
     sep(buf);
     put_key(buf, "busy_at_drain")?;
     put_bool(buf, st.busy_at_drain);
@@ -1176,9 +1145,6 @@ fn encode(s: &Session, with_commitment: bool) -> Result<String, EncodeError> {
     buf.push(b',');
     put_key(&mut buf, "capture")?;
     buf.push(b'{');
-    put_key(&mut buf, "mode")?;
-    put_str(&mut buf, &s.capture_mode)?;
-    buf.push(b',');
     put_key(&mut buf, "window")?;
     buf.push(b'{');
     put_key(&mut buf, "start_ns")?;
@@ -1398,7 +1364,6 @@ mod tests {
             ts_ns: 123,
             source_hook: "h".to_string(),
             source_backend: "tracepoint".to_string(),
-            source_measurement: "observed".to_string(),
             source_correlation: "direct".to_string(),
             ..Event::default()
         }
@@ -1464,7 +1429,6 @@ mod tests {
                 "{\"schema_version\":\"0.7\",\"session_id\":\"s1\",",
                 "\"seq\":\"7\",\"ts_ns\":\"123\",\"kind\":\"bounce_attempt\",",
                 "\"source\":{\"hook\":\"h\",\"backend\":\"tracepoint\",",
-                "\"measurement\":\"observed\",",
                 "\"correlation\":\"direct\"},\"data\":{\"device_id\":",
                 "\"d000001\",\"requested_bytes\":\"1500\",\"forced\":true,",
                 "\"operation_id\":\"op7\"}}",
@@ -1491,7 +1455,6 @@ mod tests {
                 "{\"schema_version\":\"0.7\",\"session_id\":\"s1\",",
                 "\"seq\":\"7\",\"ts_ns\":\"123\",\"kind\":\"gap\",",
                 "\"source\":{\"hook\":\"h\",\"backend\":\"tracepoint\",",
-                "\"measurement\":\"observed\",",
                 "\"correlation\":\"direct\"},\"data\":{\"channel\":\"detail\",",
                 "\"lost_count\":null,\"reason\":\"why\",",
                 "\"window_start_ns\":\"1\",\"window_end_ns\":\"2\"}}",
@@ -1510,7 +1473,6 @@ mod tests {
             kind: "map_result".to_string(),
             source_hook: "fexit:swiotlb_tbl_map_single".to_string(),
             source_backend: "tracing".to_string(),
-            source_measurement: "observed".to_string(),
             source_correlation: "direct".to_string(),
             ..Event::default()
         };
@@ -1532,9 +1494,9 @@ mod tests {
                 "\"31868671010\",\"kind\":\"map_result\",\"source\":",
                 "{\"hook\":\"fexit:swiotlb_tbl_map_single\",\"backend\":",
                 "\"tracing\",",
-                "\"measurement\":\"observed\",\"correlation\":\"direct\"},",
+                "\"correlation\":\"direct\"},",
                 "\"data\":{\"operation_id\":\"lc-0\",\"success\":true,",
-                "\"mapping_id\":\"gen-1\",\"return_code\":null,",
+                "\"mapping_id\":\"gen-1\",",
                 "\"mapped_bytes\":\"4096\",\"wire_generation\":\"1\",",
                 "\"wire_identity\":\"known\"}}",
             ),
@@ -1544,22 +1506,17 @@ mod tests {
     }
 
     #[test]
-    fn snapshot_scopes() {
+    fn snapshot_reads_back() {
         let mut ev = base_event();
         ev.kind = "counter_snapshot".to_string();
         ev.snapshot.counter_id = "swiotlb.bounce_attempts".to_string();
-        ev.snapshot.epoch = 0;
         ev.snapshot.value = 9;
         ev.snapshot.unit = "count".to_string();
-        let global = encode_event(&ev).unwrap();
-        assert!(global.contains("\"scope\":{}"));
-        ev.snapshot.has_scope_device = true;
-        ev.snapshot.scope_device_id = "d000001".to_string();
-        let scoped = encode_event(&ev).unwrap();
-        assert!(scoped.contains("\"scope\":{\"device_id\":\"d000001\"}"));
-        let back = parse_event(scoped.as_bytes()).unwrap();
-        assert!(back.snapshot.has_scope_device);
-        assert_eq!(back.snapshot.value, 9);
+        let text = encode_event(&ev).unwrap();
+        assert!(text.contains(
+            "\"data\":{\"counter_id\":\"swiotlb.bounce_attempts\",\"value\":\"9\",\"unit\":\"count\"}"
+        ));
+        assert_eq!(parse_event(text.as_bytes()).unwrap(), ev);
     }
 
     #[test]
@@ -1568,7 +1525,7 @@ mod tests {
         ev.kind = "map_result".to_string();
         ev.map_result.operation_id = "op1".to_string();
         let text = encode_event(&ev).unwrap();
-        assert!(text.contains("\"mapping_id\":null,\"return_code\":null,\"mapped_bytes\":null"));
+        assert!(text.contains("\"mapping_id\":null,\"mapped_bytes\":null"));
         let back = parse_event(text.as_bytes()).unwrap();
         assert!(!back.map_result.has_mapping_id);
     }
@@ -1643,7 +1600,6 @@ mod tests {
             end_reason: "duration".to_string(),
             env_mode: "unknown".to_string(),
             env_detection: "unverified".to_string(),
-            capture_mode: "live".to_string(),
             window_start_ns: 10,
             window_end_ns: 20,
             finalized: true,
@@ -1699,7 +1655,6 @@ mod tests {
         s.window_start_ns = 1_000_000_000;
         s.window_end_ns = 1_100_000_001;
         s.synthetic = true;
-        s.capture_mode = "synthetic".to_string();
         s.workload_boundary = Some(WorkloadBoundary {
             readiness_ns: 1_000_001_000,
             active_end_ns: 1_080_000_000,
@@ -2026,7 +1981,6 @@ mod tests {
         s.verdict_name = "complete".to_string();
         s.verdict_loss_bps = 0;
         s.verdict_delivered = 50;
-        s.stop.has_drain_completed = true;
         s.stop.drain_completed = true;
         let text = encode_session(&s).unwrap();
         let order = [
@@ -2310,7 +2264,6 @@ mod tests {
         ref_jobj(vec![
             ref_member("hook", ref_quote(&ev.source_hook)),
             ref_member("backend", ref_quote(&ev.source_backend)),
-            ref_member("measurement", ref_quote(&ev.source_measurement)),
             ref_member("correlation", ref_quote(&ev.source_correlation)),
         ])
     }
@@ -2325,14 +2278,6 @@ mod tests {
 
     fn ref_opt_u64(has: bool, v: u64) -> String {
         if has { ref_ju64(v) } else { "null".to_string() }
-    }
-
-    fn ref_opt_i64(has: bool, v: i64) -> String {
-        if has {
-            v.to_string()
-        } else {
-            "null".to_string()
-        }
     }
 
     fn ref_encode_data(ev: &Event) -> Result<String, EncodeError> {
@@ -2350,7 +2295,6 @@ mod tests {
                 ref_member("operation_id", ref_quote(&m.operation_id)),
                 ref_member("success", ref_jbool(m.success)),
                 ref_member("mapping_id", ref_opt_str(m.has_mapping_id, &m.mapping_id)),
-                ref_member("return_code", ref_opt_i64(m.has_return_code, m.return_code)),
                 ref_member(
                     "mapped_bytes",
                     ref_opt_u64(m.has_mapped_bytes, m.mapped_bytes),
@@ -2413,11 +2357,7 @@ mod tests {
                     "capacity_bytes",
                     ref_opt_u64(p.has_capacity, p.capacity_bytes),
                 ),
-                ref_member("unit", ref_quote(&p.unit)),
             ];
-            if !p.allocator.is_empty() {
-                parts.push(ref_member("allocator", ref_quote(&p.allocator)));
-            }
             if p.has_unit_bytes {
                 parts.push(ref_member("unit_bytes", ref_ju64(p.unit_bytes)));
             }
@@ -2442,14 +2382,8 @@ mod tests {
             ]
         } else if kind == "counter_snapshot" {
             let n = &ev.snapshot;
-            let mut scope = Vec::new();
-            if n.has_scope_device {
-                scope.push(ref_member("device_id", ref_quote(&n.scope_device_id)));
-            }
             vec![
                 ref_member("counter_id", ref_quote(&n.counter_id)),
-                ref_member("epoch", ref_ju64(n.epoch)),
-                ref_member("scope", ref_jobj(scope)),
                 ref_member("value", ref_ju64(n.value)),
                 ref_member("unit", ref_quote(&n.unit)),
             ]
@@ -2553,10 +2487,6 @@ mod tests {
         ]
     }
 
-    fn i64_pool() -> Vec<i64> {
-        vec![0, 1, -1, 9, -10, -4095, i64::MAX, i64::MIN]
-    }
-
     fn kinds() -> Vec<&'static str> {
         vec![
             "bounce_attempt",
@@ -2573,7 +2503,6 @@ mod tests {
     struct Picker {
         strs: Vec<String>,
         u64s: Vec<u64>,
-        i64s: Vec<i64>,
         state: u64,
     }
 
@@ -2582,7 +2511,6 @@ mod tests {
             Self {
                 strs: str_pool(),
                 u64s: u64_pool(),
-                i64s: i64_pool(),
                 state: seed,
             }
         }
@@ -2605,11 +2533,6 @@ mod tests {
             let i = self.next() % self.u64s.len();
             self.u64s[i]
         }
-
-        fn i(&mut self) -> i64 {
-            let i = self.next() % self.i64s.len();
-            self.i64s[i]
-        }
     }
 
     fn bit(mask: usize, n: u32) -> bool {
@@ -2626,7 +2549,6 @@ mod tests {
             kind: kind.to_string(),
             source_hook: p.s(),
             source_backend: p.s(),
-            source_measurement: p.s(),
             source_correlation: p.s(),
             ..Event::default()
         };
@@ -2638,8 +2560,6 @@ mod tests {
         ev.map_result.success = bit(mask, 0);
         ev.map_result.has_mapping_id = bit(mask, 1);
         ev.map_result.mapping_id = p.s();
-        ev.map_result.has_return_code = bit(mask, 2);
-        ev.map_result.return_code = p.i();
         ev.map_result.has_mapped_bytes = bit(mask, 3);
         ev.map_result.mapped_bytes = p.u();
         ev.map_result.has_wire_generation = bit(mask, 4);
@@ -2670,8 +2590,6 @@ mod tests {
         ev.pool.used_bytes = p.u();
         ev.pool.has_capacity = bit(mask, 1);
         ev.pool.capacity_bytes = p.u();
-        ev.pool.unit = p.s();
-        ev.pool.allocator = if bit(mask, 2) { p.s() } else { String::new() };
         ev.pool.has_unit_bytes = bit(mask, 3);
         ev.pool.unit_bytes = p.u();
         ev.pool.has_hiwater = bit(mask, 4);
@@ -2685,9 +2603,6 @@ mod tests {
         ev.gap.window_start_ns = p.u();
         ev.gap.window_end_ns = p.u();
         ev.snapshot.counter_id = p.s();
-        ev.snapshot.epoch = p.u();
-        ev.snapshot.has_scope_device = bit(mask, 0);
-        ev.snapshot.scope_device_id = p.s();
         ev.snapshot.value = p.u();
         ev.snapshot.unit = p.s();
         ev
@@ -2773,7 +2688,6 @@ mod tests {
         // Each scalar extreme lands in every scalar slot.
         let kinds = kinds();
         let us = u64_pool();
-        let vs = i64_pool();
         let mut p = Picker::new(7);
         for kind in &kinds {
             for v in &us {
@@ -2794,13 +2708,7 @@ mod tests {
                 ev.gap.lost_count = *v;
                 ev.gap.window_start_ns = *v;
                 ev.gap.window_end_ns = *v;
-                ev.snapshot.epoch = *v;
                 ev.snapshot.value = *v;
-                assert!(assert_same(&ev));
-            }
-            for v in &vs {
-                let mut ev = build(kind, 63, &mut p);
-                ev.map_result.return_code = *v;
                 assert!(assert_same(&ev));
             }
         }
@@ -2852,7 +2760,6 @@ mod tests {
         "corrupt-tail/events.ndjson",
         "exposure-030-live-a/events.ndjson",
         "exposure-030-live-a/session.json",
-        "f2-contradictory-provenance/session.json",
         "f3-span-sync/events.ndjson",
         "interior-corrupt/events.ndjson",
         "open-checkpoint/events.ndjson",

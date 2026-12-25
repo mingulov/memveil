@@ -224,7 +224,6 @@ fn build_fact(
         length_bytes: Some((obs.pages.max(0) as u64).saturating_mul(4096)),
         length_bytes_reason: String::new(),
         native_result: Some(i64::from(obs.native_result)),
-        native_result_reason: String::new(),
         caller_class: LT_CALLER_UNOBSERVED.to_string(),
         peer_class: "none-observed".to_string(),
         observed_start: obs.entry_ns,

@@ -385,7 +385,24 @@ fn run_lifetimes_capture_at(
     let result = run_config(config, lifetimes, clock, signal);
     assert!(out.join("session.json").is_file());
     assert!(out.join("events.ndjson").is_file());
+    read_whole(&out);
     (out, result)
+}
+
+/// Read a recording to its end as every command does.
+fn read_whole(out: &std::path::Path) {
+    let limits = memveil::capture::reader::default_limits();
+    let dir = out.to_str().expect("path");
+    let mut reader = memveil::capture::reader::read_capture(dir, false, limits)
+        .unwrap_or_else(|e| panic!("{}", e.message));
+    while reader
+        .has_more()
+        .unwrap_or_else(|e| panic!("{}", e.message))
+    {
+        if let Err(e) = reader.next_event() {
+            panic!("{}", e.message);
+        }
+    }
 }
 
 /// Record with this configuration; the exit code.

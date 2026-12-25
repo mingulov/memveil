@@ -317,7 +317,7 @@ impl Gaps {
     /// `dma_operations` the number of DMA calls among the events. An open
     /// recording has no final counters, so `ended` says whether to ask.
     pub fn of(session: &Session, loss: Lost, dma_operations: u64, ended: bool) -> Self {
-        let live = ended && !session.synthetic && session.capture_mode == "live";
+        let live = ended && !session.synthetic;
         let skipped = Skipped::of(session, live);
         Self {
             skipped,

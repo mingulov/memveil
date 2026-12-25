@@ -59,8 +59,8 @@ use super::normalize::{
 };
 use super::page_ledger;
 use super::pools::{
-    NormalizedPoolSample, POOL_SWIOTLB_ALLOCATOR, POOL_SWIOTLB_POOL_ID, POOL_SWIOTLB_UNIT,
-    POOL_UNTRACKED, pool_sample_pressured, sample_default_pool,
+    NormalizedPoolSample, POOL_SWIOTLB_POOL_ID, POOL_SWIOTLB_UNIT, POOL_UNTRACKED,
+    pool_sample_pressured, sample_default_pool,
 };
 use super::stop::{STOP_BUDGET_MS, StopController, StopEvidence};
 use super::writer::CommittedStream;
@@ -1907,7 +1907,11 @@ impl Collector {
                 }
                 continue;
             }
-            if self.lifetimes_data.consume(&polled.data) == super::lifetimes::Consumed::Invalid {
+            if self
+                .lifetimes_data
+                .consume(&polled.data, self.start_ns.max(1))
+                == super::lifetimes::Consumed::Invalid
+            {
                 close.drain_ok = false;
                 self.fail("error".to_string());
                 break;
@@ -2168,7 +2172,11 @@ impl Collector {
         // markers and retention overflow stay counted loss.
         // Consume already marks transport loss; the drain
         // leg sticks failed beside it.
-        if self.lifetimes_data.consume(&polled.data) == super::lifetimes::Consumed::Invalid {
+        if self
+            .lifetimes_data
+            .consume(&polled.data, self.start_ns.max(1))
+            == super::lifetimes::Consumed::Invalid
+        {
             self.lifetimes_close.drain_ok = false;
             self.fail("error".to_string());
             return "error-path".to_string();
@@ -2804,17 +2812,12 @@ impl Collector {
                         // Unlinked failure: the wire
                         // failure arm (generation 0, no
                         // identity); never a mapping.
-                        ev.map_result.has_return_code = true;
-                        ev.map_result.return_code = completion.result as i64;
                         ev.map_result.has_wire_generation = true;
                         ev.map_result.wire_generation = 0;
-                    } else {
-                        // Linked failure: the pending
-                        // failure arm resolves the op
-                        // with no mapping minted.
-                        ev.map_result.has_return_code = true;
-                        ev.map_result.return_code = completion.result as i64;
                     }
+                    // Linked failure: the pending failure
+                    // arm resolves the op with no mapping
+                    // minted.
                     ev
                 }
                 super::dma_ledger::DM_OP_UNMAP => {
@@ -4074,7 +4077,6 @@ impl Collector {
             kind: "bounce_attempt".to_string(),
             source_hook: "fentry:dma_map_page_attrs".to_string(),
             source_backend: "tracepoint".to_string(),
-            source_measurement: "observed".to_string(),
             bounce: crate::model::event::BounceAttempt {
                 device_id: normalized.device_id.clone(),
                 requested_bytes: normalized.requested_bytes,
@@ -4975,7 +4977,6 @@ impl Collector {
         self.next_seq += 1;
         ev.source_hook = "swiotlb:swiotlb_bounced".to_string();
         ev.source_backend = "tracepoint".to_string();
-        ev.source_measurement = "observed".to_string();
         ev.source_correlation = "direct".to_string();
     }
 
@@ -4993,7 +4994,6 @@ impl Collector {
     /// Everything but the seq, which a held record takes when persisted.
     fn fill_source_hook_static(&self, ev: &mut Event) {
         ev.session_id = self.session_id.clone();
-        ev.source_measurement = "observed".to_string();
     }
 
     fn encode_attempt(&mut self, normalized: &NormalizedAttempt) -> Result<Vec<u8>, EncodeError> {
@@ -5021,7 +5021,6 @@ impl Collector {
             Ok(reader) => sample_default_pool(&reader, POOL_SWIOTLB_POOL_ID, POOL_SWIOTLB_UNIT),
             Err(_) => NormalizedPoolSample {
                 pool_id: POOL_SWIOTLB_POOL_ID.to_string(),
-                allocator: POOL_SWIOTLB_ALLOCATOR.to_string(),
                 reason: "denied".to_string(),
                 notes: "evidence reader unavailable".to_string(),
                 ..Default::default()
@@ -5051,7 +5050,6 @@ impl Collector {
             session_id: self.session_id.clone(),
             source_hook: hook.to_string(),
             source_backend: backend.to_string(),
-            source_measurement: "observed".to_string(),
             source_correlation: "direct".to_string(),
             kind: "exposure_fact".to_string(),
             has_fact: true,
@@ -5084,7 +5082,6 @@ impl Collector {
             seq,
             source_hook: "swiotlb:debugfs".to_string(),
             source_backend: "debugfs".to_string(),
-            source_measurement: "observed".to_string(),
             source_correlation: "direct".to_string(),
             ts_ns,
             kind: "pool_sample".to_string(),
@@ -5096,8 +5093,6 @@ impl Collector {
             used_bytes: sample.used_bytes,
             has_capacity: sample.has_capacity_bytes,
             capacity_bytes: sample.capacity_bytes,
-            unit: sample.unit.clone(),
-            allocator: sample.allocator.clone(),
             has_unit_bytes: sample.has_unit_bytes,
             unit_bytes: sample.unit_bytes,
             has_hiwater: sample.has_hiwater_bytes,
@@ -5121,9 +5116,6 @@ impl Collector {
         ev.kind = "counter_snapshot".to_string();
         ev.snapshot = CounterSnapshot {
             counter_id: counter_id.to_string(),
-            epoch: 0,
-            has_scope_device: false,
-            scope_device_id: String::new(),
             value,
             unit: unit.to_string(),
         };
@@ -6824,12 +6816,10 @@ impl Collector {
         out.sources = self.recorded_sources();
         out.env_mode = env_mode_for(&self.cfg.guest);
         out.env_detection = detection_for(&self.cfg.guest);
-        out.capture_mode = "live".to_string();
         // Test-only ordinary fixtures never load or observe a real adapter.
         #[cfg(test)]
         if self.synthetic_fixture {
             out.synthetic = true;
-            out.capture_mode = "synthetic".to_string();
         }
         out.window_start_ns = self.attach_ns;
         out.window_end_ns = self.end_ns;
@@ -7259,7 +7249,6 @@ impl Collector {
         out.stop.quiescence_observed = stop.quiescence_observed;
         out.stop.drained_records = stop.drained_records as u64;
         out.stop.drain_completed = stop.has_drained;
-        out.stop.has_drain_completed = true;
         out.stop.busy_at_drain = stop.busy_at_drain;
         out.stop.counters_valid = stop.counters_valid;
         out.stop.open_mappings = self.open_mappings();
@@ -9409,6 +9398,31 @@ pub(crate) mod script {
         }
         for i in 0..INTEGRITY_KIND_COUNT {
             assert_eq!(s.integrity.kinds[i], counts[i]);
+        }
+        // Many scripts stamp their records before the start of the window: no
+        // gate is open then, and the reader refuses it.
+        let early = |line: &&str| {
+            let event = parse_event(line.as_bytes()).expect("parse event");
+            event.kind != "counter_snapshot" && event.ts_ns < s.window_start_ns
+        };
+        if lines.iter().any(early) {
+            return;
+        }
+        // Every command reads what was recorded.
+        let tmp =
+            crate::platform::test_support::TestDir::create("memveil-read-back").expect("mkdtemp");
+        std::fs::write(tmp.path().join("session.json"), session).expect("session");
+        std::fs::write(tmp.path().join("events.ndjson"), events).expect("events");
+        let limits = crate::capture::reader::default_limits();
+        let mut reader = crate::capture::reader::read_capture(tmp.as_str(), false, limits)
+            .unwrap_or_else(|e| panic!("{}", e.message));
+        while reader
+            .has_more()
+            .unwrap_or_else(|e| panic!("{}", e.message))
+        {
+            if let Err(e) = reader.next_event() {
+                panic!("{}", e.message);
+            }
         }
     }
 
@@ -12653,8 +12667,6 @@ mod tests {
             used_bytes: 1024,
             has_capacity_bytes: true,
             capacity_bytes: 4096,
-            unit: "bytes".to_string(),
-            allocator: "swiotlb".to_string(),
             has_unit_bytes: true,
             unit_bytes: 2048,
             ..Default::default()
@@ -13381,9 +13393,8 @@ mod tests {
         collector.attach_ns = 100;
         collector.session_id = "cap-100-4242".to_string();
         collector.recorded_at = utc_text(1_798_171_800);
-        collector
-            .lifetimes_data
-            .consume(&encode_lifetime(&Lifetime {
+        collector.lifetimes_data.consume(
+            &encode_lifetime(&Lifetime {
                 epoch: 1,
                 transition: MV_LT_LIVE,
                 dir: MV_LT_DIR_SHARE,
@@ -13396,7 +13407,9 @@ mod tests {
                 result: 0,
                 start_page: 0x47000,
                 stack: 0,
-            }));
+            }),
+            1,
+        );
         let mut writer = ScriptWriter::new();
         let made = writer.create(&collector.cfg.output.clone(), 1 << 20);
         assert!(made.ok);
@@ -14038,9 +14051,13 @@ mod tests {
         collector.session_id = "cap-100-4242".to_string();
         collector.recorded_at = utc_text(1_798_171_800);
         collector.stop_reason = "duration".to_string();
+        // The second sweep is later than the first.
+        let mut close = heavy(TRAVERSAL_CLOSE_HANDLE);
+        close.outcome.start_ns += 50_000_000;
+        close.outcome.end_ns += 50_000_000;
         collector.direct_map = Some(DirectMapStored {
             baseline: Some(heavy(TRAVERSAL_BASELINE_HANDLE)),
-            close: Some(heavy(TRAVERSAL_CLOSE_HANDLE)),
+            close: Some(close),
         });
         let mut session = collector.assemble().expect("assemble");
         session.integrity = collector.committed_stream.snapshot();
@@ -19491,15 +19508,15 @@ mod tests {
         format!("{}{}", &session[..start], &session[end..])
     }
 
-    const GOLDEN_EVENTS: &str = r#"{"schema_version":"0.7","session_id":"cap-0-7","seq":"0","ts_ns":"1001","kind":"copy","source":{"hook":"fentry:swiotlb_bounce","backend":"tracing","measurement":"observed","correlation":"unpaired"},"data":{"operation_id":"lc-101","mapping_id":null,"direction":"original_to_bounce","bytes":"4096"}}
-{"schema_version":"0.7","session_id":"cap-0-7","seq":"1","ts_ns":"1002","kind":"copy","source":{"hook":"fentry:swiotlb_bounce","backend":"tracing","measurement":"observed","correlation":"unpaired"},"data":{"operation_id":"lc-102","mapping_id":null,"direction":"original_to_bounce","bytes":"1024"}}
-{"schema_version":"0.7","session_id":"cap-0-7","seq":"2","ts_ns":"2000000","kind":"counter_snapshot","source":{"hook":"swiotlb:swiotlb_bounced","backend":"tracepoint","measurement":"observed","correlation":"direct"},"data":{"counter_id":"swiotlb.bounce_attempts","epoch":"0","scope":{},"value":"0","unit":"count"}}
-{"schema_version":"0.7","session_id":"cap-0-7","seq":"3","ts_ns":"2000000","kind":"counter_snapshot","source":{"hook":"swiotlb:swiotlb_bounced","backend":"tracepoint","measurement":"observed","correlation":"direct"},"data":{"counter_id":"swiotlb.requested_bytes","epoch":"0","scope":{},"value":"0","unit":"bytes"}}
-{"schema_version":"0.7","session_id":"cap-0-7","seq":"4","ts_ns":"121000000","kind":"counter_snapshot","source":{"hook":"swiotlb:swiotlb_bounced","backend":"tracepoint","measurement":"observed","correlation":"direct"},"data":{"counter_id":"swiotlb.bounce_attempts","epoch":"0","scope":{},"value":"0","unit":"count"}}
-{"schema_version":"0.7","session_id":"cap-0-7","seq":"5","ts_ns":"121000000","kind":"counter_snapshot","source":{"hook":"swiotlb:swiotlb_bounced","backend":"tracepoint","measurement":"observed","correlation":"direct"},"data":{"counter_id":"swiotlb.requested_bytes","epoch":"0","scope":{},"value":"0","unit":"bytes"}}
+    const GOLDEN_EVENTS: &str = r#"{"schema_version":"0.7","session_id":"cap-0-7","seq":"0","ts_ns":"1001","kind":"copy","source":{"hook":"fentry:swiotlb_bounce","backend":"tracing","correlation":"unpaired"},"data":{"operation_id":"lc-101","mapping_id":null,"direction":"original_to_bounce","bytes":"4096"}}
+{"schema_version":"0.7","session_id":"cap-0-7","seq":"1","ts_ns":"1002","kind":"copy","source":{"hook":"fentry:swiotlb_bounce","backend":"tracing","correlation":"unpaired"},"data":{"operation_id":"lc-102","mapping_id":null,"direction":"original_to_bounce","bytes":"1024"}}
+{"schema_version":"0.7","session_id":"cap-0-7","seq":"2","ts_ns":"2000000","kind":"counter_snapshot","source":{"hook":"swiotlb:swiotlb_bounced","backend":"tracepoint","correlation":"direct"},"data":{"counter_id":"swiotlb.bounce_attempts","value":"0","unit":"count"}}
+{"schema_version":"0.7","session_id":"cap-0-7","seq":"3","ts_ns":"2000000","kind":"counter_snapshot","source":{"hook":"swiotlb:swiotlb_bounced","backend":"tracepoint","correlation":"direct"},"data":{"counter_id":"swiotlb.requested_bytes","value":"0","unit":"bytes"}}
+{"schema_version":"0.7","session_id":"cap-0-7","seq":"4","ts_ns":"121000000","kind":"counter_snapshot","source":{"hook":"swiotlb:swiotlb_bounced","backend":"tracepoint","correlation":"direct"},"data":{"counter_id":"swiotlb.bounce_attempts","value":"0","unit":"count"}}
+{"schema_version":"0.7","session_id":"cap-0-7","seq":"5","ts_ns":"121000000","kind":"counter_snapshot","source":{"hook":"swiotlb:swiotlb_bounced","backend":"tracepoint","correlation":"direct"},"data":{"counter_id":"swiotlb.requested_bytes","value":"0","unit":"bytes"}}
 "#;
-    const GOLDEN_INTEGRITY: &str = r#","integrity":{"events_bytes":"1860","line_count":"6","first_seq":"0","last_seq":"5","events_sha256":"bf347ed8b0ee8837fb044793dcfe027b02a72696e15ecccba3260ea0687924bb","kinds":{"bounce_attempt":"0","map_result":"0","unmap":"0","copy":"2","sync_request":"0","pool_sample":"0","gap":"0","counter_snapshot":"4","exposure_fact":"0"}}"#;
-    const GOLDEN_SESSION: &str = r#"{"schema_version":"0.7","session_id":"cap-0-7","synthetic":false,"product":{"name":"memveil","version":"memveil-0.1.1"},"recorded_at":"2026-12-25T04:10:00Z","sources":[{"name":"attempt-trace","requested":false,"ran":true},{"name":"mapping-lifecycle","requested":false,"ran":true},{"name":"copy-actual","requested":false,"ran":true}],"environment":{"mode":"unknown","detection":"unverified","evidence":[{"type":"provenance","source":"attach_ns","interpretation":"7000000"},{"type":"provenance","source":"detach_ns","interpretation":"16000000"},{"type":"provenance","source":"drain_closure","interpretation":"proven"},{"type":"provenance","source":"measurement_scope","interpretation":"ordinals below observed at the end cut"},{"type":"provenance","source":"output.fs","interpretation":"btrfs"},{"type":"provenance","source":"liveness.attempt_masking","interpretation":"0"},{"type":"provenance","source":"liveness.lc_base_masking","interpretation":"0"},{"type":"provenance","source":"liveness.cp_base_masking","interpretation":"0"}]},"capture":{"mode":"live","window":{"start_ns":"7000000","end_ns":"127000001","baseline_start_ns":"2000000"},"filters":{},"finalized":true,"requested_duration_ns":"60000000000","end_reason":"signal"},"device_catalog":{"devices":[]},"capabilities":{"bounce_attempts":{"status":"partial","reason":"capture ok, 0 attempts persisted; device detail grouped by observed name scope","hooks":["swiotlb:swiotlb_bounced"]},"mapping_lifecycle":{"status":"partial","reason":"capture ok, 0 map_result/unmap events persisted; v2 wire reports opaque mapping generations when observed","hooks":["fexit:swiotlb_tbl_map_single","fentry:swiotlb_map","fexit:swiotlb_map","fentry:__swiotlb_tbl_unmap_single","fentry:swiotlb_release_slots"]},"copy_bytes":{"status":"partial","reason":"capture ok, 2 copy events persisted; mapping identity not reported","hooks":["fentry:swiotlb_bounce"]},"sync_requests":{"status":"partial","reason":"capture ok, 0 sync_request events persisted; mapping identity not reported","hooks":["fentry:__swiotlb_sync_single_for_device","fentry:__swiotlb_sync_single_for_cpu"]},"pool_stats":{"status":"unavailable","reason":"No pool source in this capture.","hooks":[]}},"quality":{"detail":{"status":"partial","loss_count":"0","scope":"0 bounce_attempt + 0 map_result/unmap + 2 copy/sync_request events","reason":"detail loss 0 (submit_fail=(0) malformed=(0) recursion_missed=(0) size_omitted=(0) duration_omitted=(0) signal_omitted=(0) rejected=(0) write_failed=(0)); channels attempt:(submit_fail=0 malformed=0) lifecycle:(submit_fail=0 malformed=0) copy:(submit_fail=0 malformed=0); lifecycle loss counts are a lower bound","evidence_refs":[]},"aggregate":{"status":"complete_for_scope","loss_count":"0","scope":"counter snapshots (attempt channel) attached [8000000,15000000)","reason":"counter snapshots present (valid cut, identity holds, coverage valid)","evidence_refs":[]},"correlation":{"status":"partial","loss_count":null,"scope":"correlated lifecycle events","reason":"copy_attribution partial (copy without mapping identity)","evidence_refs":["capture:seq=0","capture:seq=1"],"relations":{"mapping_release":{"status":"complete_for_scope","loss_count":"0","scope":"mapping and release pairing","reason":"all mapping and release relationships paired","evidence_refs":[]},"copy_attribution":{"status":"partial","loss_count":null,"scope":"copy attribution","reason":"copy without mapping identity","evidence_refs":["capture:seq=0","capture:seq=1"]},"sync_attribution":{"status":"complete_for_scope","loss_count":"0","scope":"sync attribution","reason":"all sync attribution relationships paired","evidence_refs":[]}}},"terminal":{"status":"partial","loss_count":null,"scope":"capture finalization","reason":"stop partial: quiescence unproven","evidence_refs":[]}},"stop":{"checkpoint_failures":"0","outcome":"partial","reason":"quiescence unproven","budget_ms":"5000","elapsed_ms":"110","admission_closed":true,"quiescence_observed":false,"drained_records":"0","drain_completed":true,"busy_at_drain":false,"counters_valid":true,"open_mappings":"0"},"verdict":{"name":"partial_unknown_loss","loss_ratio_bps":"0","delivered":"2"}}"#;
+    const GOLDEN_INTEGRITY: &str = r#","integrity":{"events_bytes":"1618","line_count":"6","first_seq":"0","last_seq":"5","events_sha256":"8388d89b070f8712b871348940190c1aa75a88312a7d412f13e5a71948b5c39e","kinds":{"bounce_attempt":"0","map_result":"0","unmap":"0","copy":"2","sync_request":"0","pool_sample":"0","gap":"0","counter_snapshot":"4","exposure_fact":"0"}}"#;
+    const GOLDEN_SESSION: &str = r#"{"schema_version":"0.7","session_id":"cap-0-7","synthetic":false,"product":{"name":"memveil","version":"memveil-0.1.1"},"recorded_at":"2026-12-25T04:10:00Z","sources":[{"name":"attempt-trace","requested":false,"ran":true},{"name":"mapping-lifecycle","requested":false,"ran":true},{"name":"copy-actual","requested":false,"ran":true}],"environment":{"mode":"unknown","detection":"unverified","evidence":[{"type":"provenance","source":"attach_ns","interpretation":"7000000"},{"type":"provenance","source":"detach_ns","interpretation":"16000000"},{"type":"provenance","source":"drain_closure","interpretation":"proven"},{"type":"provenance","source":"measurement_scope","interpretation":"ordinals below observed at the end cut"},{"type":"provenance","source":"output.fs","interpretation":"btrfs"},{"type":"provenance","source":"liveness.attempt_masking","interpretation":"0"},{"type":"provenance","source":"liveness.lc_base_masking","interpretation":"0"},{"type":"provenance","source":"liveness.cp_base_masking","interpretation":"0"}]},"capture":{"window":{"start_ns":"7000000","end_ns":"127000001","baseline_start_ns":"2000000"},"filters":{},"finalized":true,"requested_duration_ns":"60000000000","end_reason":"signal"},"device_catalog":{"devices":[]},"capabilities":{"bounce_attempts":{"status":"partial","reason":"capture ok, 0 attempts persisted; device detail grouped by observed name scope","hooks":["swiotlb:swiotlb_bounced"]},"mapping_lifecycle":{"status":"partial","reason":"capture ok, 0 map_result/unmap events persisted; v2 wire reports opaque mapping generations when observed","hooks":["fexit:swiotlb_tbl_map_single","fentry:swiotlb_map","fexit:swiotlb_map","fentry:__swiotlb_tbl_unmap_single","fentry:swiotlb_release_slots"]},"copy_bytes":{"status":"partial","reason":"capture ok, 2 copy events persisted; mapping identity not reported","hooks":["fentry:swiotlb_bounce"]},"sync_requests":{"status":"partial","reason":"capture ok, 0 sync_request events persisted; mapping identity not reported","hooks":["fentry:__swiotlb_sync_single_for_device","fentry:__swiotlb_sync_single_for_cpu"]},"pool_stats":{"status":"unavailable","reason":"No pool source in this capture.","hooks":[]}},"quality":{"detail":{"status":"partial","loss_count":"0","scope":"0 bounce_attempt + 0 map_result/unmap + 2 copy/sync_request events","reason":"detail loss 0 (submit_fail=(0) malformed=(0) recursion_missed=(0) size_omitted=(0) duration_omitted=(0) signal_omitted=(0) rejected=(0) write_failed=(0)); channels attempt:(submit_fail=0 malformed=0) lifecycle:(submit_fail=0 malformed=0) copy:(submit_fail=0 malformed=0); lifecycle loss counts are a lower bound","evidence_refs":[]},"aggregate":{"status":"complete_for_scope","loss_count":"0","scope":"counter snapshots (attempt channel) attached [8000000,15000000)","reason":"counter snapshots present (valid cut, identity holds, coverage valid)","evidence_refs":[]},"correlation":{"status":"partial","loss_count":null,"scope":"correlated lifecycle events","reason":"copy_attribution partial (copy without mapping identity)","evidence_refs":["capture:seq=0","capture:seq=1"],"relations":{"mapping_release":{"status":"complete_for_scope","loss_count":"0","scope":"mapping and release pairing","reason":"all mapping and release relationships paired","evidence_refs":[]},"copy_attribution":{"status":"partial","loss_count":null,"scope":"copy attribution","reason":"copy without mapping identity","evidence_refs":["capture:seq=0","capture:seq=1"]},"sync_attribution":{"status":"complete_for_scope","loss_count":"0","scope":"sync attribution","reason":"all sync attribution relationships paired","evidence_refs":[]}}},"terminal":{"status":"partial","loss_count":null,"scope":"capture finalization","reason":"stop partial: quiescence unproven","evidence_refs":[]}},"stop":{"checkpoint_failures":"0","outcome":"partial","reason":"quiescence unproven","budget_ms":"5000","elapsed_ms":"110","admission_closed":true,"quiescence_observed":false,"drained_records":"0","drain_completed":true,"busy_at_drain":false,"counters_valid":true,"open_mappings":"0"},"verdict":{"name":"partial_unknown_loss","loss_ratio_bps":"0","delivered":"2"}}"#;
     /// Dma mirror: the accounting read on the sibling channel
     /// carries the same deadline — a late read fails the
     /// drain instead of publishing terminal completeness.

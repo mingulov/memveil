@@ -68,7 +68,6 @@ impl Sampling {
         let valid = ev.kind == "exposure_fact"
             && ev.source_hook == "context:snapshot"
             && ev.source_backend == "snapshot"
-            && ev.source_measurement == "observed"
             && ev.source_correlation == "direct"
             && f.caller_class == "egress-scanner"
             && f.peer_class == "none-observed"
@@ -298,7 +297,6 @@ mod tests {
             has_fact: true,
             source_hook: "context:snapshot".into(),
             source_backend: "snapshot".into(),
-            source_measurement: "observed".into(),
             source_correlation: "direct".into(),
             fact: ExposureFact {
                 source_id: SOURCE_ID.into(),
@@ -389,10 +387,9 @@ mod tests {
     fn missing_provenance_negative_result_and_counters_are_not_timed_points() {
         let a = Activity::new(100, 140, 4).unwrap();
         let mut s = Sampling::new(&[row()]).unwrap();
-        for flag in 0..10 {
+        for flag in 1..10 {
             let mut e = ev(flag, 105);
             match flag {
-                0 => e.source_measurement = "derived".into(),
                 1 => e.source_correlation = "heuristic".into(),
                 2 => e.fact.native_result = Some(-1),
                 3 => e.fact.observed_uncertainty = 1,
@@ -407,7 +404,7 @@ mod tests {
         }
         let s = s.finish(&a);
         assert!(!s.has_points());
-        assert_eq!(s.unplaced, 10);
+        assert_eq!(s.unplaced, 9);
         assert_eq!(s.records, 0);
     }
     #[test]

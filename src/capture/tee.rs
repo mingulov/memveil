@@ -659,7 +659,6 @@ mod tests {
             kind: kind.to_string(),
             source_hook: "h".to_string(),
             source_backend: "test".to_string(),
-            source_measurement: "observed".to_string(),
             source_correlation: "direct".to_string(),
             ..Default::default()
         }
@@ -706,8 +705,6 @@ mod tests {
     fn tee_pool_unavailable(pool: &str, ts: u64, seq: u64, reason: &str) -> Event {
         let mut ev = tee_base("pool_sample", seq, ts);
         ev.pool.pool_id = pool.to_string();
-        ev.pool.unit = "bytes".to_string();
-        ev.pool.allocator = "swiotlb".to_string();
         ev.pool.reason = reason.to_string();
         ev
     }
@@ -730,7 +727,6 @@ mod tests {
         ev.pool.used_bytes = used;
         ev.pool.has_capacity = true;
         ev.pool.capacity_bytes = cap;
-        ev.pool.unit = "bytes".to_string();
         ev
     }
 
@@ -741,7 +737,6 @@ mod tests {
             product_version: "0.0.0".to_string(),
             env_mode: "unknown".to_string(),
             env_detection: "unverified".to_string(),
-            capture_mode: "live".to_string(),
             ..Default::default()
         };
         for q in [

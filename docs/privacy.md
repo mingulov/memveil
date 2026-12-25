@@ -23,8 +23,7 @@ capture are not anonymized. Check both before sharing them.
   canonical `DDDD:BB:DD.F` scope; any other observed name keeps
   its distinct id but persists as `unresolved`. Distinct devices
   never merge; only the human-readable label degrades.
-- Hook identity (`swiotlb:swiotlb_bounced`), backend,
-  measurement mode.
+- Hook identity (`swiotlb:swiotlb_bounced`), backend.
 
 `forced` mirrors the kernel's swiotlb force bit for that
 bounce; on confidential guests it depends on the kernel

@@ -14,6 +14,15 @@ Not released yet.
   always why it ended (`capture.end_reason`). The end reason of a checkpoint is
   `in_progress`, before `checkpoint`; a report of a recovered recording says
   `cut_off`.
+- A recording with a repeated coverage row, a repeated evidence id, two epochs of
+  one source or a fact outside the coverage of its source is refused. Before,
+  `report` read it.
+- `report --assessment` says `direction-unexercised` for a copy direction without
+  records in a complete recording of a workload. Before, it said
+  `copy-source-unavailable`, which was wrong.
+- One damaged record of `object-lifetimes` or `dma-paths` that ended before it
+  started made the whole recording unreadable. It is refused now, and the recording
+  says that its records are not complete.
 - `report` and `activity` say when and by which version a recording was made:
   `recorded  2026-12-25 04:10:00 UTC by memveil 0.7.0`. JSON has `recorded_at` and
   `recorded_by`.

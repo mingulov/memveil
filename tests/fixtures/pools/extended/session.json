@@ -14,7 +14,6 @@
     "evidence": []
   },
   "capture": {
-    "mode": "synthetic",
     "window": {
       "start_ns": "1000000000",
       "end_ns": "4000000000"
@@ -43,7 +42,7 @@
         "exposure_fact": "0"
       }
     },
-    "commitment": "cb4fa348a2d155ee13677b833b27b921f4745f5de471086b8cee6ecc9db01e0e"
+    "commitment": "58289005f00fed0e166bd2065a73d9228ca80e151ad28a0a1bc57c9eeefa41e9"
   },
   "device_catalog": {
     "devices": [
@@ -137,6 +136,7 @@
     "admission_closed": false,
     "quiescence_observed": false,
     "drained_records": "0",
+    "drain_completed": true,
     "busy_at_drain": false,
     "counters_valid": false,
     "open_mappings": "0"

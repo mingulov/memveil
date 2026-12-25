@@ -665,7 +665,6 @@ mod tests {
         assert!(ev.map_result.success);
         assert!(ev.map_result.has_mapping_id);
         assert_eq!(ev.map_result.mapping_id, "gen-7");
-        assert!(!ev.map_result.has_return_code);
         assert!(ev.map_result.has_mapped_bytes);
         assert_eq!(ev.map_result.mapped_bytes, 4096);
         assert!(ev.map_result.has_wire_generation);

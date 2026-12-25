@@ -19,8 +19,6 @@ pub const POOL_SWIOTLB_USED: &str = "/sys/kernel/debug/swiotlb/io_tlb_used";
 pub const POOL_SWIOTLB_NSLABS: &str = "/sys/kernel/debug/swiotlb/io_tlb_nslabs";
 /// Default-pool high-water counter path.
 pub const POOL_SWIOTLB_HIWATER: &str = "/sys/kernel/debug/swiotlb/io_tlb_used_hiwater";
-/// Default-pool allocator token.
-pub const POOL_SWIOTLB_ALLOCATOR: &str = "swiotlb";
 /// Default-pool slot size in bytes.
 pub const POOL_SWIOTLB_UNIT: u64 = 2048;
 /// Default-pool pool id.
@@ -170,7 +168,7 @@ pub fn read_pool_counters(reader: &EvidenceReader) -> PoolCounterRead {
 }
 
 /// One normalized pool reading with byte units or reasons.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct NormalizedPoolSample {
     /// Opaque pool token.
     pub pool_id: String,
@@ -182,10 +180,6 @@ pub struct NormalizedPoolSample {
     pub has_capacity_bytes: bool,
     /// Capacity bytes; zero unless `has_capacity_bytes`.
     pub capacity_bytes: u64,
-    /// Unit enum.
-    pub unit: String,
-    /// Allocator token.
-    pub allocator: String,
     /// True when the unit size is known.
     pub has_unit_bytes: bool,
     /// Unit size; zero unless `has_unit_bytes`.
@@ -200,27 +194,6 @@ pub struct NormalizedPoolSample {
     pub reason: String,
     /// Human notes.
     pub notes: String,
-}
-
-impl Default for NormalizedPoolSample {
-    fn default() -> Self {
-        Self {
-            pool_id: String::new(),
-            has_used_bytes: false,
-            used_bytes: 0,
-            has_capacity_bytes: false,
-            capacity_bytes: 0,
-            unit: "bytes".to_string(),
-            allocator: String::new(),
-            has_unit_bytes: false,
-            unit_bytes: 0,
-            has_hiwater_bytes: false,
-            hiwater_bytes: 0,
-            refused_requests: None,
-            reason: String::new(),
-            notes: String::new(),
-        }
-    }
 }
 
 /// Sample, convert, and normalize the default pool; never raises.
@@ -243,7 +216,6 @@ pub fn sample_default_pool(
         unit_size,
         true,
         "swiotlb debugfs",
-        POOL_SWIOTLB_ALLOCATOR,
         counters.has_hiwater,
         counters.hiwater_slots,
         &counters.reason,
@@ -251,7 +223,6 @@ pub fn sample_default_pool(
         Ok(sample) => sample,
         Err(_) => NormalizedPoolSample {
             pool_id: pool_id.to_string(),
-            allocator: POOL_SWIOTLB_ALLOCATOR.to_string(),
             reason: "unparseable".to_string(),
             notes: "counter value unusable as bytes from swiotlb debugfs".to_string(),
             ..Default::default()
@@ -265,8 +236,7 @@ pub fn sample_default_pool(
 /// generations of one source name sample under distinct ids so
 /// streaks never span a pool re-creation. Missing halves stay
 /// unavailable with a reason; conversion overflow raises. The
-/// allocator names the sampled scope, unit_bytes records the
-/// verified conversion basis, and hiwater carries the
+/// unit_bytes field is the verified conversion basis, and hiwater the
 /// allocator-lifetime high-water mark when the read succeeded.
 #[allow(clippy::too_many_arguments)]
 pub fn normalize_pool_sample(
@@ -278,7 +248,6 @@ pub fn normalize_pool_sample(
     unit_size: u64,
     has_unit_size: bool,
     source: &str,
-    allocator: &str,
     has_hw_slots: bool,
     hw_slots: u64,
     reason: &str,
@@ -287,7 +256,6 @@ pub fn normalize_pool_sample(
     if source.is_empty() {
         return Err(PoolSamplerError::new("empty source"));
     }
-    check_opaque_id(allocator).map_err(|e| PoolSamplerError::new(e.to_string()))?;
     if !matches!(
         reason,
         "" | "denied" | "absent" | "unparseable" | POOL_UNTRACKED
@@ -299,7 +267,6 @@ pub fn normalize_pool_sample(
     }
     let mut out = NormalizedPoolSample {
         pool_id: pool_id.to_string(),
-        allocator: allocator.to_string(),
         reason: reason.to_string(),
         ..Default::default()
     };
@@ -353,9 +320,9 @@ pub fn pool_sample_pressured(sample: &NormalizedPoolSample) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{
-        NormalizedPoolSample, POOL_SWIOTLB_ALLOCATOR, POOL_SWIOTLB_HIWATER, POOL_SWIOTLB_NSLABS,
-        POOL_SWIOTLB_POOL_ID, POOL_SWIOTLB_UNIT, POOL_SWIOTLB_USED, normalize_pool_sample,
-        pool_sample_pressured, read_pool_counters, sample_default_pool, slots_to_bytes,
+        NormalizedPoolSample, POOL_SWIOTLB_HIWATER, POOL_SWIOTLB_NSLABS, POOL_SWIOTLB_POOL_ID,
+        POOL_SWIOTLB_UNIT, POOL_SWIOTLB_USED, normalize_pool_sample, pool_sample_pressured,
+        read_pool_counters, sample_default_pool, slots_to_bytes,
     };
     use crate::platform::reader::open_evidence_reader;
     use crate::platform::test_support::{TestDir, repo_root};
@@ -413,7 +380,6 @@ mod tests {
         let reader = open_evidence_reader(&fixture("debugfs-ok")).expect("reader");
         let got = sample_default_pool(&reader, POOL_SWIOTLB_POOL_ID, POOL_SWIOTLB_UNIT);
         assert_eq!(got.pool_id, POOL_SWIOTLB_POOL_ID);
-        assert_eq!(got.allocator, POOL_SWIOTLB_ALLOCATOR);
         assert!(got.has_used_bytes);
         assert_eq!(got.used_bytes, 12 * 2048);
         assert!(got.has_capacity_bytes);
@@ -533,7 +499,6 @@ mod tests {
                 2048,
                 true,
                 "swiotlb debugfs",
-                POOL_SWIOTLB_ALLOCATOR,
                 false,
                 0,
                 "",
@@ -551,7 +516,6 @@ mod tests {
                 2048,
                 true,
                 "",
-                POOL_SWIOTLB_ALLOCATOR,
                 false,
                 0,
                 "",
@@ -569,7 +533,6 @@ mod tests {
                 2048,
                 true,
                 "swiotlb debugfs",
-                POOL_SWIOTLB_ALLOCATOR,
                 false,
                 0,
                 "bogus",
@@ -587,7 +550,6 @@ mod tests {
                 0,
                 true,
                 "swiotlb debugfs",
-                POOL_SWIOTLB_ALLOCATOR,
                 false,
                 0,
                 "",
@@ -605,7 +567,6 @@ mod tests {
                 2048,
                 true,
                 "swiotlb debugfs",
-                POOL_SWIOTLB_ALLOCATOR,
                 false,
                 0,
                 "",
@@ -625,7 +586,6 @@ mod tests {
             2048,
             true,
             "swiotlb debugfs",
-            POOL_SWIOTLB_ALLOCATOR,
             false,
             0,
             "denied",

@@ -91,22 +91,13 @@ struct DeviceAcc {
 #[derive(Debug, Clone, Default)]
 struct CounterGroup {
     counter_id: String,
-    has_device: bool,
-    device: String,
     unit: String,
-    // The remaining source fields join the grouping key at
-    // consume time; only the measurement leg is read back.
-    source_measurement: String,
-    first_epoch: u64,
     first_value: u64,
     first_ts: u64,
-    last_epoch: u64,
     last_value: u64,
     last_ts: u64,
     max_value: u64,
     count: usize,
-    has_other_epoch: bool,
-    other_epoch: u64,
     has_decrease: bool,
     decrease_from: u64,
     decrease_to: u64,
@@ -193,19 +184,11 @@ fn group_cause(g: &CounterGroup) -> String {
     if g.count < 2 {
         return "single snapshot; no pair for a delta".to_string();
     }
-    if g.has_other_epoch {
-        return format!(
-            "epoch changed {} -> {}; no delta computed",
-            format_u64(g.first_epoch),
-            format_u64(g.other_epoch)
-        );
-    }
     if g.has_decrease {
         return format!(
-            "value decreased {} -> {} within epoch {}; no delta computed",
+            "value decreased {} -> {} within the recording; no delta computed",
             format_u64(g.decrease_from),
-            format_u64(g.decrease_to),
-            format_u64(g.first_epoch)
+            format_u64(g.decrease_to)
         );
     }
     if g.has_ts_reorder {
@@ -214,19 +197,8 @@ fn group_cause(g: &CounterGroup) -> String {
     String::new()
 }
 
-fn group_scope_label(has_device: bool, device: &str) -> String {
-    // Producer scope of one counter group.
-    //
-    // Device-unscoped groups keep the producer's all-devices scope
-    // even when a capture filter is active: the filter selects which
-    // detail events were recorded, and its effect on the producer's
-    // aggregate channel is unknown. Only detail-side scopes carry the
-    // filter phrase (see bounded_device_scope).
-    if has_device {
-        return format!("device {device}");
-    }
-    "all devices".to_string()
-}
+/// Label of a counter: the kernel counts all devices, also under a filter.
+const COUNTER_SCOPE: &str = "all devices";
 
 pub(crate) fn windows_overlap(starts: &[u64], ends: &[u64], s: u64, e: u64) -> bool {
     // True when half-open [s, e) meets any recorded window.
@@ -243,11 +215,6 @@ pub(crate) fn windows_overlap(starts: &[u64], ends: &[u64], s: u64, e: u64) -> b
 fn group_before(a: &CounterGroup, b: &CounterGroup) -> bool {
     if a.counter_id != b.counter_id {
         return a.counter_id < b.counter_id;
-    }
-    let a_dev = if a.has_device { a.device.as_str() } else { "" };
-    let b_dev = if b.has_device { b.device.as_str() } else { "" };
-    if a_dev != b_dev {
-        return a_dev < b_dev;
     }
     a.unit < b.unit
 }
@@ -342,11 +309,11 @@ fn detail_metric(
 /// events prove it regardless of the capability claim
 /// (the claim is unattested; the events are what the
 /// verdict counts), otherwise only running statuses
-/// qualify. Unavailable, disabled, and empty (never
-/// persisted; the live template always sets it) all mean
+/// qualify. Unavailable and empty (never
+/// persisted; the live template always sets it) mean
 /// unrun when no events were observed.
 fn attempt_channel_ran(status: &str, events_observed: bool) -> bool {
-    events_observed || matches!(status, "verified" | "partial")
+    events_observed || status == "partial"
 }
 
 fn unavailable_metric(name: &str, unit: &str, scope: &str, notes: &str) -> Metric {
@@ -406,7 +373,6 @@ pub struct AttemptAnalyzer {
     has_detail_ts: bool,
     detail_min_ts: u64,
     detail_max_ts: u64,
-    detail_non_observed: bool,
     disagree_text: String,
     disagree_extra: usize,
     disagree_refs: Vec<String>,
@@ -454,7 +420,6 @@ impl AttemptAnalyzer {
             has_detail_ts: false,
             detail_min_ts: 0,
             detail_max_ts: 0,
-            detail_non_observed: false,
             disagree_text: String::new(),
             facts: Vec::new(),
             observed_swap_snapshot_witnesses: Vec::new(),
@@ -551,7 +516,6 @@ impl AttemptAnalyzer {
                     ev.has_fact
                         && ev.fact.source_id == EGRESS_CONTEXT_SOURCE
                         && ev.fact.kind.starts_with("swap-")
-                        && ev.source_measurement == "observed"
                         && ev.source_correlation == "direct"
                         && ev.source_hook == "context:snapshot"
                         && ev.source_backend == "snapshot"
@@ -583,9 +547,6 @@ impl AttemptAnalyzer {
             if ev.ts_ns > self.detail_max_ts {
                 self.detail_max_ts = ev.ts_ns;
             }
-        }
-        if ev.source_measurement != "observed" {
-            self.detail_non_observed = true;
         }
         match checked_add(self.total_bytes, ev.bounce.requested_bytes) {
             Ok(v) => self.total_bytes = v,
@@ -630,26 +591,17 @@ impl AttemptAnalyzer {
     }
 
     fn consume_snapshot(&mut self, ev: &Event) {
-        let flag = if ev.snapshot.has_scope_device {
-            "1"
-        } else {
-            "0"
-        };
         let counter = &ev.snapshot.counter_id;
-        let dev = &ev.snapshot.scope_device_id;
         let unit = &ev.snapshot.unit;
         let hook = &ev.source_hook;
         let backend = &ev.source_backend;
-        let measurement = &ev.source_measurement;
         let correlation = &ev.source_correlation;
         let key = format!(
-            "{flag}#{}#{counter}#{}#{dev}#{}#{unit}#{}#{hook}#{}#{backend}#{}#{measurement}#{}#{correlation}",
+            "{}#{counter}#{}#{unit}#{}#{hook}#{}#{backend}#{}#{correlation}",
             counter.len(),
-            dev.len(),
             unit.len(),
             hook.len(),
             backend.len(),
-            measurement.len(),
             correlation.len()
         );
         let idx = self.ctr_index.get(&key).copied().unwrap_or(usize::MAX);
@@ -661,14 +613,9 @@ impl AttemptAnalyzer {
             self.ctr_index.insert(key, self.ctrs.len());
             self.ctrs.push(CounterGroup {
                 counter_id: ev.snapshot.counter_id.clone(),
-                has_device: ev.snapshot.has_scope_device,
-                device: ev.snapshot.scope_device_id.clone(),
                 unit: ev.snapshot.unit.clone(),
-                source_measurement: ev.source_measurement.clone(),
-                first_epoch: ev.snapshot.epoch,
                 first_value: ev.snapshot.value,
                 first_ts: ev.ts_ns,
-                last_epoch: ev.snapshot.epoch,
                 last_value: ev.snapshot.value,
                 last_ts: ev.ts_ns,
                 max_value: ev.snapshot.value,
@@ -681,13 +628,8 @@ impl AttemptAnalyzer {
         if ev.ts_ns < self.ctrs[idx].last_ts {
             self.ctrs[idx].has_ts_reorder = true;
         }
-        self.ctrs[idx].last_epoch = ev.snapshot.epoch;
         self.ctrs[idx].last_value = ev.snapshot.value;
         self.ctrs[idx].last_ts = ev.ts_ns;
-        if ev.snapshot.epoch != self.ctrs[idx].first_epoch && !self.ctrs[idx].has_other_epoch {
-            self.ctrs[idx].has_other_epoch = true;
-            self.ctrs[idx].other_epoch = ev.snapshot.epoch;
-        }
         if ev.snapshot.value < self.ctrs[idx].max_value && !self.ctrs[idx].has_decrease {
             self.ctrs[idx].has_decrease = true;
             self.ctrs[idx].decrease_from = self.ctrs[idx].max_value;
@@ -998,8 +940,7 @@ impl AttemptAnalyzer {
             if !cause.is_empty() {
                 self.note_data(format!(
                     "Counter {} ({}): {cause}.",
-                    g.counter_id,
-                    group_scope_label(g.has_device, &g.device)
+                    g.counter_id, COUNTER_SCOPE
                 ));
             }
         }
@@ -1395,8 +1336,6 @@ impl AttemptAnalyzer {
         }
         let mut prev_emitted = false;
         let mut prev_name = String::new();
-        let mut prev_has_device = false;
-        let mut prev_device = String::new();
         let detail_cov2 = coverage_of(&out.q_detail.status);
         let row_cov = worse_coverage(&agg_cov, &detail_cov2);
         if withheld_devs > 0 {
@@ -1409,9 +1348,6 @@ impl AttemptAnalyzer {
                 )
             ));
         }
-        let mut rows_left =
-            MAX_METRICS as i64 - 2 - 2 * detailed as i64 - FIXED_TAIL_METRICS as i64;
-        let mut rows_withheld = 0;
         for oi in order {
             let g = self.ctrs[*oi].clone();
             if !group_cause(&g).is_empty() {
@@ -1419,27 +1355,19 @@ impl AttemptAnalyzer {
             }
             let delta = g.last_value - g.first_value;
             let cname = counter_metric_name(&g.counter_id);
-            if prev_emitted
-                && cname == prev_name
-                && g.has_device == prev_has_device
-                && g.device == prev_device
-            {
+            if prev_emitted && cname == prev_name {
                 self.note_data(format!(
                     "Additional {} group ({}) excluded from metrics; one row per name and dimensions.",
                     g.counter_id,
-                    group_scope_label(g.has_device, &g.device)
+                    COUNTER_SCOPE
                 ));
-                continue;
-            }
-            if rows_left <= 0 {
-                rows_withheld += 1;
                 continue;
             }
             let scope = format!(
                 "readings [{},{}), {}, aggregate channel",
                 format_u64(g.first_ts),
                 format_u64(g.last_ts),
-                group_scope_label(g.has_device, &g.device)
+                COUNTER_SCOPE
             );
             let notes = format!(
                 "Counter delta {} -> {} ({}); detail events counted separately (never added).",
@@ -1448,23 +1376,12 @@ impl AttemptAnalyzer {
                 g.counter_id
             );
             let mut cm = detail_metric(
-                &cname,
-                &g.unit,
-                true,
-                delta,
-                &row_cov,
-                g.has_device,
-                &g.device,
-                &scope,
-                &notes,
+                &cname, &g.unit, true, delta, &row_cov, false, "", &scope, &notes,
             );
             cm.measurement = "derived".to_string();
             out.metrics.push(cm);
-            rows_left -= 1;
             prev_emitted = true;
             prev_name = cname;
-            prev_has_device = g.has_device;
-            prev_device = g.device;
         }
         if self.ctrs_ignored > 0 {
             self.note_fixed(format!(
@@ -1473,16 +1390,6 @@ impl AttemptAnalyzer {
                     self.ctrs_ignored,
                     "counter reading ignored:",
                     "counter readings ignored:"
-                )
-            ));
-        }
-        if rows_withheld > 0 {
-            self.note_fixed(format!(
-                "{} metric budget exhausted.",
-                plural(
-                    rows_withheld,
-                    "counter delta withheld:",
-                    "counter deltas withheld:"
                 )
             ));
         }
@@ -1903,8 +1810,7 @@ impl AttemptAnalyzer {
         // disagreement flag.
         let detail_ok = out.q_detail.status == "complete_for_scope"
             && out.q_detail.has_loss_count
-            && out.q_detail.loss_count == 0
-            && !self.detail_non_observed;
+            && out.q_detail.loss_count == 0;
         let mut inconclusive = 0;
         for ci in 0..self.ctrs.len() {
             let g = self.ctrs[ci].clone();
@@ -1916,54 +1822,17 @@ impl AttemptAnalyzer {
             if !want_count && !want_bytes {
                 continue;
             }
-            let detail_val: u64;
-            let mut overflow = false;
-            let mut has_span = false;
-            let mut dmin = 0u64;
-            let mut dmax = 0u64;
-            let mut label = "all devices".to_string();
-            if g.has_device {
-                label = format!("device {}", g.device);
-                if let Some(di) = self.dev_index.get(&g.device) {
-                    let di = *di;
-                    if want_count {
-                        detail_val = self.devs[di].count as u64;
-                    } else {
-                        detail_val = self.devs[di].total_bytes;
-                    }
-                    overflow = self.devs[di].bytes_overflow;
-                    has_span = self.devs[di].has_ts;
-                    dmin = self.devs[di].min_ts;
-                    dmax = self.devs[di].max_ts;
-                } else {
-                    detail_val = 0;
-                }
+            let detail_val = if want_count {
+                self.total_count as u64
             } else {
-                if want_count {
-                    detail_val = self.total_count as u64;
-                } else {
-                    detail_val = self.total_bytes;
-                }
-                overflow = self.total_overflow;
-                has_span = self.has_detail_ts;
-                dmin = self.detail_min_ts;
-                dmax = self.detail_max_ts;
-            }
-            let mut contained = true;
-            if has_span {
-                contained = g.first_ts < dmin && dmax < g.last_ts;
-            }
-            let mut scope_ok = true;
-            if g.has_device {
-                scope_ok = has_span;
-            } else if self.session.has_filter_device {
-                scope_ok = false;
-            }
+                self.total_bytes
+            };
+            let contained = !self.has_detail_ts
+                || (g.first_ts < self.detail_min_ts && self.detail_max_ts < g.last_ts);
             let comparable = detail_ok
-                && g.source_measurement == "observed"
                 && contained
-                && scope_ok
-                && !(want_bytes && overflow);
+                && !self.session.has_filter_device
+                && !(want_bytes && self.total_overflow);
             if !comparable {
                 inconclusive += 1;
                 continue;
@@ -1977,7 +1846,7 @@ impl AttemptAnalyzer {
                 metric = "requested_bounce_bytes".to_string();
             }
             let text = format!(
-                "{metric} ({label}): detail {} vs counter delta {}",
+                "{metric} ({COUNTER_SCOPE}): detail {} vs counter delta {}",
                 format_u64(detail_val),
                 format_u64(delta)
             );
@@ -2094,7 +1963,6 @@ mod tests {
     fn detail_event(kind: &str) -> Event {
         Event {
             kind: kind.to_string(),
-            source_measurement: "observed".to_string(),
             ..Default::default()
         }
     }
@@ -2231,14 +2099,11 @@ mod tests {
         }
     }
 
-    fn snapshot_event(counter: &str, device: &str, epoch: u64, value: u64) -> Event {
+    fn snapshot_event(counter: &str, value: u64) -> Event {
         Event {
             kind: "counter_snapshot".to_string(),
             snapshot: CounterSnapshot {
                 counter_id: counter.to_string(),
-                has_scope_device: true,
-                scope_device_id: device.to_string(),
-                epoch,
                 value,
                 unit: "count".to_string(),
             },
@@ -2415,12 +2280,6 @@ mod tests {
 
     #[test]
     fn counter_unusable() {
-        let epoch = analyze("tests/fixtures/reader/counters-epoch", false);
-        assert_eq!(epoch.metrics.len(), 11);
-        assert_eq!(
-            epoch.limitations.last().unwrap(),
-            "Counter swiotlb.bounce_attempts (all devices): epoch changed 3 -> 4; no delta computed."
-        );
         let single = analyze("tests/fixtures/reader/counters-single", false);
         assert_eq!(
             single.limitations.last().unwrap(),
@@ -2429,18 +2288,9 @@ mod tests {
         let decrease = analyze("tests/fixtures/reader/counters-decrease", false);
         assert_eq!(
             decrease.limitations.last().unwrap(),
-            "Counter swiotlb.bounce_attempts (all devices): value decreased 13 -> 10 within epoch 3; no delta computed."
+            "Counter swiotlb.bounce_attempts (all devices): value decreased 13 -> 10 within the recording; no delta computed."
         );
-        let scope = analyze("tests/fixtures/reader/counters-scope", false);
-        assert_eq!(
-            scope.limitations[scope.limitations.len() - 2],
-            "Counter swiotlb.bounce_attempts (device dev-1): single snapshot; no pair for a delta."
-        );
-        assert_eq!(
-            scope.limitations.last().unwrap(),
-            "Counter swiotlb.bounce_attempts (device dev-2): single snapshot; no pair for a delta."
-        );
-        assert_eq!(epoch.q_aggregate.status, "partial");
+        assert_eq!(decrease.q_aggregate.status, "partial");
     }
 
     #[test]
@@ -2473,7 +2323,7 @@ mod tests {
     }
 
     fn hooked_snapshot(hook: &str, ts: u64, value: u64) -> Event {
-        let mut ev = snapshot_event("swiotlb.bounce_attempts", "dev-1", 3, value);
+        let mut ev = snapshot_event("swiotlb.bounce_attempts", value);
         ev.source_hook = hook.to_string();
         ev.ts_ns = ts;
         ev
@@ -2481,9 +2331,9 @@ mod tests {
 
     #[test]
     fn counter_sort_tie_keeps_insertion_order() {
-        // The sort is stable: groups that tie on all three sort keys
-        // (counter, device, unit) keep insertion order.
-        // The tie is reachable because hook, backend, measurement, and
+        // The sort is stable: groups that tie on both sort keys
+        // (counter, unit) keep insertion order.
+        // The tie is reachable because hook, backend and
         // correlation join the grouping key but not the comparator.
         // The first-inserted group wins the single metric row; the
         // loser is disclosed as excluded. Both insertion orders are
@@ -2507,11 +2357,11 @@ mod tests {
         assert_eq!(rows[0].value, 3);
         assert_eq!(
             rows[0].scope,
-            "readings [100,200), device dev-1, aggregate channel"
+            "readings [100,200), all devices, aggregate channel"
         );
         assert_eq!(
             rep.limitations.last().unwrap(),
-            "Additional swiotlb.bounce_attempts group (device dev-1) excluded from metrics; one row per name and dimensions."
+            "Additional swiotlb.bounce_attempts group (all devices) excluded from metrics; one row per name and dimensions."
         );
         let mut b = AttemptAnalyzer::new(r.session.clone());
         b.consume(&hooked_snapshot("hook-b", 300, 100));
@@ -2525,11 +2375,11 @@ mod tests {
         assert_eq!(agg2.value, 100);
         assert_eq!(
             agg2.scope,
-            "readings [300,400), device dev-1, aggregate channel"
+            "readings [300,400), all devices, aggregate channel"
         );
         assert_eq!(
             rep2.limitations.last().unwrap(),
-            "Additional swiotlb.bounce_attempts group (device dev-1) excluded from metrics; one row per name and dimensions."
+            "Additional swiotlb.bounce_attempts group (all devices) excluded from metrics; one row per name and dimensions."
         );
     }
 
@@ -2688,41 +2538,12 @@ mod tests {
     }
 
     #[test]
-    fn counter_budget_withheld() {
-        let r = read_capture(&fixture("tests/fixtures/attempts"), false, default_limits())
-            .expect("read");
-        let mut a = AttemptAnalyzer::new(r.session.clone());
-        for i in 0..2041 {
-            a.consume(&bounce_event(&format!("dev-{i}"), &format!("op-{i}"), 8));
-        }
-        for g in 0..4 {
-            let dev = format!("dev-{}", g + 1);
-            a.consume(&snapshot_event("swiotlb.bounce_attempts", &dev, 3, 10));
-            a.consume(&snapshot_event("swiotlb.bounce_attempts", &dev, 3, 13));
-        }
-        let rep = a
-            .finish(r.session.window_end_ns, false, false)
-            .expect("finish");
-        assert_eq!(rep.metrics.len(), 4096);
-        assert!(has_limitation(
-            &rep,
-            "1 counter delta withheld: metric budget exhausted."
-        ));
-        assert!(!has_limitation(&rep, "lack detail rows"));
-    }
-
-    #[test]
     fn counter_groups_ignored() {
         let r = read_capture(&fixture("tests/fixtures/attempts"), false, default_limits())
             .expect("read");
         let mut a = AttemptAnalyzer::new(r.session.clone());
         for i in 0..4097 {
-            a.consume(&snapshot_event(
-                &format!("vendor.flood-{i}"),
-                "dev-1",
-                3,
-                10,
-            ));
+            a.consume(&snapshot_event(&format!("vendor.flood-{i}"), 10));
         }
         let rep = a
             .finish(r.session.window_end_ns, false, false)
@@ -2865,48 +2686,6 @@ mod tests {
     }
 
     #[test]
-    fn f9_device_and_source() {
-        let r = read_capture(&fixture("tests/fixtures/attempts"), false, default_limits())
-            .expect("read");
-        let mut a = AttemptAnalyzer::new(r.session.clone());
-        let mut b1 = bounce_event("dev-1", "op-1", 8);
-        b1.ts_ns = 1100000000;
-        b1.source_measurement = "observed".to_string();
-        a.consume(&b1);
-        let mut s1 = snapshot_event("swiotlb.bounce_attempts", "dev-1", 3, 0);
-        s1.ts_ns = 1050000000;
-        s1.source_measurement = "observed".to_string();
-        a.consume(&s1);
-        let mut s2 = snapshot_event("swiotlb.bounce_attempts", "dev-1", 3, 9);
-        s2.ts_ns = 1350000000;
-        s2.source_measurement = "observed".to_string();
-        a.consume(&s2);
-        let rep = a
-            .finish(r.session.window_end_ns, false, false)
-            .expect("finish");
-        assert!(rep.counter_disagreement);
-        assert!(rep.findings[0].explanation.contains("(device dev-1)"));
-        let mut c = AttemptAnalyzer::new(r.session.clone());
-        let mut b2 = bounce_event("dev-1", "op-1", 8);
-        b2.ts_ns = 1100000000;
-        b2.source_measurement = "estimated".to_string();
-        c.consume(&b2);
-        let mut s3 = snapshot_event("swiotlb.bounce_attempts", "dev-1", 3, 0);
-        s3.ts_ns = 1050000000;
-        s3.source_measurement = "observed".to_string();
-        c.consume(&s3);
-        let mut s4 = snapshot_event("swiotlb.bounce_attempts", "dev-1", 3, 9);
-        s4.ts_ns = 1350000000;
-        s4.source_measurement = "observed".to_string();
-        c.consume(&s4);
-        let rep2 = c
-            .finish(r.session.window_end_ns, false, false)
-            .expect("finish");
-        assert!(!rep2.counter_disagreement);
-        assert!(has_limitation(&rep2, "1 counter comparison inconclusive;"));
-    }
-
-    #[test]
     fn f13_literal_filter_scope() {
         let rep = analyze("tests/fixtures/reader/literal-filter", false);
         let row = metric_by_name(&rep, "bounce_attempts", "");
@@ -2928,30 +2707,6 @@ mod tests {
         assert!(!row.scope.contains("filter:"));
         let head = metric_by_name(&rep, "bounce_attempts", "");
         assert!(head.scope.contains("filter: testdev0"));
-    }
-
-    #[test]
-    fn f9_device_needs_span() {
-        let r = read_capture(&fixture("tests/fixtures/attempts"), false, default_limits())
-            .expect("read");
-        let mut a = AttemptAnalyzer::new(r.session.clone());
-        let mut b1 = bounce_event("dev-1", "op-1", 8);
-        b1.ts_ns = 1100000000;
-        b1.source_measurement = "observed".to_string();
-        a.consume(&b1);
-        let mut s1 = snapshot_event("swiotlb.bounce_attempts", "dev-2", 3, 0);
-        s1.ts_ns = 1050000000;
-        s1.source_measurement = "observed".to_string();
-        a.consume(&s1);
-        let mut s2 = snapshot_event("swiotlb.bounce_attempts", "dev-2", 3, 9);
-        s2.ts_ns = 1350000000;
-        s2.source_measurement = "observed".to_string();
-        a.consume(&s2);
-        let rep = a
-            .finish(r.session.window_end_ns, false, false)
-            .expect("finish");
-        assert!(!rep.counter_disagreement);
-        assert!(has_limitation(&rep, "1 counter comparison inconclusive;"));
     }
 
     #[test]
@@ -2998,15 +2753,13 @@ mod tests {
 
     #[test]
     fn attempt_channel_ran_matches_statuses() {
-        for status in ["verified", "partial"] {
-            assert!(attempt_channel_ran(status, false), "{status}");
-        }
-        for status in ["unavailable", "disabled", ""] {
+        assert!(attempt_channel_ran("partial", false));
+        for status in ["unavailable", ""] {
             assert!(!attempt_channel_ran(status, false), "{status}");
         }
         // Observed events prove the channel ran whatever
         // the unattested claim says.
-        for status in ["verified", "partial", "unavailable", "disabled", ""] {
+        for status in ["partial", "unavailable", ""] {
             assert!(attempt_channel_ran(status, true), "{status}");
         }
     }
@@ -3041,7 +2794,7 @@ mod tests {
     fn tampered_cap_status_does_not_deny_recorded_events() {
         // The capability claim is unattested; recorded
         // detail events prove the channel ran. Flipping
-        // the claim to disabled must not withhold the
+        // the claim to unavailable must not withhold the
         // observed totals the verdict still counts.
         let tmp = TestDir::create("memveil-tampered-cap").expect("scratch");
         let raw = std::fs::read(fixture("tests/fixtures/reader/exposure-030/session.json"))
@@ -3049,7 +2802,7 @@ mod tests {
         let text = String::from_utf8(raw).expect("utf-8");
         let mut session =
             crate::model::session::parse_session(text.as_bytes()).expect("fixture parses");
-        assert_eq!(session.cap_bounce_attempts.status, "verified");
+        assert_eq!(session.cap_bounce_attempts.status, "partial");
         session.cap_bounce_attempts.status = "unavailable".into();
         let sealed = crate::model::encode::canonical_commitment(&session).expect("canonical");
         session.commitment = crate::platform::hash::sha256_hex(sealed.as_bytes());
@@ -3189,7 +2942,6 @@ mod tests {
             product_version: "0.0.0".to_string(),
             env_mode: "unknown".to_string(),
             env_detection: "unverified".to_string(),
-            capture_mode: "live".to_string(),
             window_start_ns: 0,
             window_end_ns: 1000000000,
             finalized: true,
@@ -3214,15 +2966,11 @@ mod tests {
                 let (ts, value) = if end == 0 { (0, 0) } else { (999999999, total) };
                 a.consume(&Event {
                     kind: "counter_snapshot".to_string(),
-                    source_measurement: "observed".to_string(),
                     ts_ns: ts,
                     snapshot: CounterSnapshot {
                         counter_id: counter.to_string(),
-                        has_scope_device: false,
-                        epoch: 0,
                         unit: unit.to_string(),
                         value,
-                        ..Default::default()
                     },
                     ..Default::default()
                 });
@@ -3236,7 +2984,6 @@ mod tests {
                 kind: "bounce_attempt".to_string(),
                 source_hook: "h".to_string(),
                 source_backend: "tracepoint".to_string(),
-                source_measurement: "observed".to_string(),
                 source_correlation: "direct".to_string(),
                 bounce: BounceAttempt {
                     device_id: device_id_for(d + 1),
@@ -3416,7 +3163,6 @@ mod tests {
             product_version: "0.0.0".to_string(),
             env_mode: "unknown".to_string(),
             env_detection: "unverified".to_string(),
-            capture_mode: "live".to_string(),
             window_start_ns: 0,
             window_end_ns: 1000000000,
             finalized: true,

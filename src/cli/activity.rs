@@ -45,7 +45,7 @@ struct Shown {
 }
 impl<'a> View<'a> {
     fn new(a: &'a Activity, c: &'a CaptureReader) -> Self {
-        let ran = |status: &str, n: u64| n > 0 || matches!(status, "verified" | "partial");
+        let ran = |status: &str, n: u64| n > 0 || status == "partial";
         let copy = ran(&c.session.cap_copy_bytes.status, a.total.copies);
         let map = !a.only_other_maps()
             && ran(

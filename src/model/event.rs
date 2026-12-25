@@ -45,10 +45,6 @@ pub struct MapResult {
     pub has_mapping_id: bool,
     /// The mapping token; empty unless `has_mapping_id`.
     pub mapping_id: String,
-    /// True when a return code was reported.
-    pub has_return_code: bool,
-    /// The return code; zero unless `has_return_code`.
-    pub return_code: i64,
     /// True when a mapped length was reported.
     pub has_mapped_bytes: bool,
     /// The mapped length; zero unless `has_mapped_bytes`.
@@ -137,10 +133,6 @@ pub struct PoolSample {
     pub has_capacity: bool,
     /// Capacity bytes; zero unless `has_capacity`.
     pub capacity_bytes: u64,
-    /// Unit enum.
-    pub unit: String,
-    /// Allocator token; empty unless reported.
-    pub allocator: String,
     /// True when a unit size was reported.
     pub has_unit_bytes: bool,
     /// Unit size; zero unless `has_unit_bytes`.
@@ -186,12 +178,6 @@ pub struct Gap {
 pub struct CounterSnapshot {
     /// Counter identity.
     pub counter_id: String,
-    /// Counter epoch.
-    pub epoch: u64,
-    /// True when a scope device was reported.
-    pub has_scope_device: bool,
-    /// Scope device token; empty unless `has_scope_device`.
-    pub scope_device_id: String,
     /// Counter value.
     pub value: u64,
     /// Value unit.
@@ -216,8 +202,6 @@ pub struct Event {
     pub source_hook: String,
     /// Producer backend identity.
     pub source_backend: String,
-    /// Measurement enum.
-    pub source_measurement: String,
     /// Correlation enum.
     pub source_correlation: String,
     /// Bounce-attempt payload.
@@ -240,13 +224,6 @@ pub struct Event {
     pub has_fact: bool,
     /// Typed exposure-fact payload; default unless `has_fact`.
     pub fact: ExposureFact,
-}
-
-fn check_measurement(value: &str) -> Result<(), ValidationError> {
-    if value == "observed" || value == "derived" || value == "estimated" {
-        return Ok(());
-    }
-    Err(ValidationError::new("source.measurement", "bad enum"))
 }
 
 fn check_correlation(value: &str) -> Result<(), ValidationError> {
@@ -342,7 +319,6 @@ fn parse_map_result(scan: &mut Scanner, out: &mut Event) -> Result<(), Validatio
     let mut has_op = false;
     let mut has_success = false;
     let mut has_mapping = false;
-    let mut has_code = false;
     let mut has_bytes = false;
     let mut has_wgen = false;
     let mut has_wid = false;
@@ -374,16 +350,6 @@ fn parse_map_result(scan: &mut Scanner, out: &mut Event) -> Result<(), Validatio
                     out.map_result.has_mapping_id = true;
                 }
                 has_mapping = true;
-            } else if key == "return_code" {
-                if has_code {
-                    return Err(ValidationError::new("return_code", "duplicate"));
-                }
-                let m = parse_nullable_int(scan, "map_result")?;
-                if m.has {
-                    out.map_result.return_code = m.value;
-                    out.map_result.has_return_code = true;
-                }
-                has_code = true;
             } else if key == "mapped_bytes" {
                 if has_bytes {
                     return Err(ValidationError::new("mapped_bytes", "duplicate"));
@@ -430,7 +396,7 @@ fn parse_map_result(scan: &mut Scanner, out: &mut Event) -> Result<(), Validatio
         }
     }
     scan.end_object("map_result")?;
-    if !has_op || !has_success || !has_mapping || !has_code || !has_bytes || !has_wgen || !has_wid {
+    if !has_op || !has_success || !has_mapping || !has_bytes || !has_wgen || !has_wid {
         return Err(ValidationError::new("map_result", "missing field"));
     }
     let seen_gen = out.map_result.has_wire_generation;
@@ -721,8 +687,6 @@ fn parse_pool(scan: &mut Scanner, out: &mut Event) -> Result<(), ValidationError
     let mut has_pool = false;
     let mut has_used = false;
     let mut has_cap = false;
-    let mut has_unit = false;
-    let mut has_allocator = false;
     let mut has_unit_bytes = false;
     let mut has_hiwater = false;
     let mut has_reason = false;
@@ -757,22 +721,6 @@ fn parse_pool(scan: &mut Scanner, out: &mut Event) -> Result<(), ValidationError
                     out.pool.has_capacity = true;
                 }
                 has_cap = true;
-            } else if key == "unit" {
-                if has_unit {
-                    return Err(ValidationError::new("unit", "duplicate"));
-                }
-                let v = scan.parse_string("pool_sample")?;
-                if v != "bytes" && v != "unknown" {
-                    return Err(ValidationError::new("pool.unit", "bad enum"));
-                }
-                out.pool.unit = v;
-                has_unit = true;
-            } else if key == "allocator" {
-                if has_allocator {
-                    return Err(ValidationError::new("allocator", "duplicate"));
-                }
-                out.pool.allocator = parse_id_field(scan, "pool.allocator")?;
-                has_allocator = true;
             } else if key == "unit_bytes" {
                 if has_unit_bytes {
                     return Err(ValidationError::new("unit_bytes", "duplicate"));
@@ -818,7 +766,7 @@ fn parse_pool(scan: &mut Scanner, out: &mut Event) -> Result<(), ValidationError
         }
     }
     scan.end_object("pool_sample")?;
-    if !has_pool || !has_used || !has_cap || !has_unit {
+    if !has_pool || !has_used || !has_cap {
         return Err(ValidationError::new("pool_sample", "missing field"));
     }
     Ok(())
@@ -896,45 +844,9 @@ fn parse_gap(scan: &mut Scanner, out: &mut Event) -> Result<(), ValidationError>
     Ok(())
 }
 
-/// Parse one counter scope object into the snapshot payload.
-pub(crate) fn parse_snapshot_scope(
-    scan: &mut Scanner,
-    out: &mut Event,
-) -> Result<(), ValidationError> {
-    scan.begin_object("counter_snapshot.scope")?;
-    let mut has_device = false;
-    if !object_is_empty(scan, "counter_snapshot.scope")? {
-        loop {
-            scan.skip_ws();
-            let key = scan.parse_string("counter_snapshot.scope")?;
-            expect_colon(scan, "counter_snapshot.scope")?;
-            if key == "device_id" {
-                if has_device {
-                    return Err(ValidationError::new("device_id", "duplicate"));
-                }
-                let m = parse_nullable_id(scan, "snapshot.scope.device_id")?;
-                if m.has {
-                    out.snapshot.scope_device_id = m.value;
-                    out.snapshot.has_scope_device = true;
-                }
-                has_device = true;
-            } else {
-                return Err(scan.unknown_field("counter_snapshot.scope"));
-            }
-            if !object_next(scan, "counter_snapshot.scope")? {
-                break;
-            }
-        }
-    }
-    scan.end_object("counter_snapshot.scope")?;
-    Ok(())
-}
-
 fn parse_snapshot(scan: &mut Scanner, out: &mut Event) -> Result<(), ValidationError> {
     scan.begin_object("counter_snapshot")?;
     let mut has_counter = false;
-    let mut has_epoch = false;
-    let mut has_scope = false;
     let mut has_value = false;
     let mut has_unit = false;
     if !object_is_empty(scan, "counter_snapshot")? {
@@ -950,18 +862,6 @@ fn parse_snapshot(scan: &mut Scanner, out: &mut Event) -> Result<(), ValidationE
                 check_bounded_text(&v, 1, 128, "snapshot.counter_id")?;
                 out.snapshot.counter_id = v;
                 has_counter = true;
-            } else if key == "epoch" {
-                if has_epoch {
-                    return Err(ValidationError::new("epoch", "duplicate"));
-                }
-                out.snapshot.epoch = parse_u64_field(scan, "snapshot.epoch")?;
-                has_epoch = true;
-            } else if key == "scope" {
-                if has_scope {
-                    return Err(ValidationError::new("scope", "duplicate"));
-                }
-                parse_snapshot_scope(scan, out)?;
-                has_scope = true;
             } else if key == "value" {
                 if has_value {
                     return Err(ValidationError::new("value", "duplicate"));
@@ -985,7 +885,7 @@ fn parse_snapshot(scan: &mut Scanner, out: &mut Event) -> Result<(), ValidationE
         }
     }
     scan.end_object("counter_snapshot")?;
-    if !has_counter || !has_epoch || !has_scope || !has_value || !has_unit {
+    if !has_counter || !has_value || !has_unit {
         return Err(ValidationError::new("counter_snapshot", "missing field"));
     }
     Ok(())
@@ -996,7 +896,6 @@ pub(crate) fn parse_source(scan: &mut Scanner, out: &mut Event) -> Result<(), Va
     scan.begin_object("source")?;
     let mut has_hook = false;
     let mut has_backend = false;
-    let mut has_measurement = false;
     let mut has_correlation = false;
     if !object_is_empty(scan, "source")? {
         loop {
@@ -1019,14 +918,6 @@ pub(crate) fn parse_source(scan: &mut Scanner, out: &mut Event) -> Result<(), Va
                 check_bounded_text(&v, 1, 64, "source.backend")?;
                 out.source_backend = v;
                 has_backend = true;
-            } else if key == "measurement" {
-                if has_measurement {
-                    return Err(ValidationError::new("source.measurement", "duplicate"));
-                }
-                let v = scan.parse_string("source")?;
-                check_measurement(&v)?;
-                out.source_measurement = v;
-                has_measurement = true;
             } else if key == "correlation" {
                 if has_correlation {
                     return Err(ValidationError::new("source.correlation", "duplicate"));
@@ -1044,7 +935,7 @@ pub(crate) fn parse_source(scan: &mut Scanner, out: &mut Event) -> Result<(), Va
         }
     }
     scan.end_object("source")?;
-    if !has_hook || !has_backend || !has_measurement || !has_correlation {
+    if !has_hook || !has_backend || !has_correlation {
         return Err(ValidationError::new("source", "missing field"));
     }
     Ok(())
@@ -1194,7 +1085,7 @@ fn parse_exposure_fact(scan: &mut Scanner, out: &mut Event) -> Result<(), Valida
     scan.begin_object("exposure_fact")?;
     let mut fact = ExposureFact::default();
     // The first 15 are required.
-    let mut has = [false; 18];
+    let mut has = [false; 17];
     if !object_is_empty(scan, "exposure_fact")? {
         loop {
             scan.skip_ws();
@@ -1217,8 +1108,7 @@ fn parse_exposure_fact(scan: &mut Scanner, out: &mut Event) -> Result<(), Valida
                 "semantics" => 13,
                 "quality" => 14,
                 "object_token" => 15,
-                "native_result_reason" => 16,
-                "length_bytes_reason" => 17,
+                "length_bytes_reason" => 16,
                 _ => return Err(scan.unknown_field("exposure_fact")),
             };
             if has[slot] {
@@ -1255,18 +1145,8 @@ fn parse_exposure_fact(scan: &mut Scanner, out: &mut Event) -> Result<(), Valida
                 13 => fact.semantics = scan.parse_string("fact.semantics")?,
                 14 => fact.quality = parse_fact_quality(scan)?,
                 15 => fact.object_token = Some(parse_id_field(scan, "fact.object_token")?),
-                17 => {
-                    fact.length_bytes_reason = parse_id_field(scan, "fact.length_bytes_reason")?;
-                }
                 _ => {
-                    let reason = scan.parse_string("fact.native_result_reason")?;
-                    if reason.is_empty() {
-                        return Err(ValidationError::new(
-                            "fact.native_result_reason",
-                            "empty reason",
-                        ));
-                    }
-                    fact.native_result_reason = reason;
+                    fact.length_bytes_reason = parse_id_field(scan, "fact.length_bytes_reason")?;
                 }
             }
             if !object_next(scan, "exposure_fact")? {
@@ -1416,12 +1296,6 @@ pub fn parse_event(data: &[u8]) -> Result<Event, ValidationError> {
         None => return Err(ValidationError::new("event", "missing field")),
     };
     let span = scan.span_bytes("data", start, end)?;
-    if out.kind == "copy" && out.source_measurement != "observed" {
-        return Err(ValidationError::new(
-            "copy.source.measurement",
-            "executed copies require observed measurement",
-        ));
-    }
     let kind = out.kind.clone();
     parse_data_span(&kind, span, &mut out)?;
     Ok(out)
@@ -1459,8 +1333,7 @@ mod tests {
         format!(
             "{{\"schema_version\": \"0.7\", \"session_id\": \"s1\", \"seq\": \"7\", \
              \"ts_ns\": \"50\", \"kind\": \"{kind}\", \"source\": {{\"hook\": \"h\", \
-             \"backend\": \"b\", \"measurement\": \"observed\", \
-             \"correlation\": \"direct\"}}, \"data\": {data}}}"
+             \"backend\": \"b\", \"correlation\": \"direct\"}}, \"data\": {data}}}"
         )
     }
 
@@ -1475,7 +1348,6 @@ mod tests {
         assert_eq!(first.kind, "bounce_attempt");
         assert_eq!(first.source_hook, "swiotlb:swiotlb_bounced");
         assert_eq!(first.source_backend, "synthetic");
-        assert_eq!(first.source_measurement, "observed");
         assert_eq!(first.source_correlation, "direct");
         assert_eq!(first.bounce.device_id, "dev-1");
         assert_eq!(first.bounce.requested_bytes, 4096);
@@ -1488,8 +1360,6 @@ mod tests {
         assert!(second.map_result.success);
         assert!(second.map_result.has_mapping_id);
         assert_eq!(second.map_result.mapping_id, "m-9");
-        assert!(second.map_result.has_return_code);
-        assert_eq!(second.map_result.return_code, 0);
         assert!(second.map_result.has_mapped_bytes);
         assert_eq!(second.map_result.mapped_bytes, 4096);
         assert!(!second.map_result.has_wire_generation);
@@ -1624,8 +1494,8 @@ mod tests {
             format!(
                 "{{\"schema_version\":\"0.7\",\"session_id\":\"s\",\"seq\":\"1\",\"ts_ns\":\"5\",\
                  \"kind\":\"map_result\",\"source\":{{\"hook\":\"h\",\"backend\":\"b\",\
-                 \"measurement\":\"observed\",\"correlation\":\"direct\"}},\"data\":{{\"operation_id\":\"o\",\
-                 \"success\":true,\"mapping_id\":\"m\",\"return_code\":0,{bytes},\
+                 \"correlation\":\"direct\"}},\"data\":{{\"operation_id\":\"o\",\
+                 \"success\":true,\"mapping_id\":\"m\",{bytes},\
                  \"wire_generation\":\"3\",\"wire_identity\":\"known\"}}}}"
             )
         };
@@ -1663,18 +1533,9 @@ mod tests {
             1,
         );
         assert!(parse(&extra).is_err());
-        // Null native result needs its reason; a bare null
-        // refuses through the model shape rule.
+        // A null native result is the whole statement.
         let nulled = line.replacen("\"native_result\": 0", "\"native_result\": null", 1);
-        assert!(parse(&nulled).is_err());
-        let reasoned = line.replacen(
-            "\"native_result\": 0",
-            "\"native_result\": null, \"native_result_reason\": \"unobserved\"",
-            1,
-        );
-        let parsed = parse(&reasoned).expect("reasoned null parses");
-        assert_eq!(parsed.fact.native_result, None);
-        assert_eq!(parsed.fact.native_result_reason, "unobserved");
+        assert_eq!(parse(&nulled).unwrap().fact.native_result, None);
     }
 
     #[test]
@@ -1683,7 +1544,7 @@ mod tests {
         let line = concat!(
             "{\"schema_version\": \"0.7\", \"session_id\": \"s\", \"seq\": \"0\", ",
             "\"ts_ns\": \"1\", \"kind\": \"unmap\", \"source\": {\"hook\": \"h\", ",
-            "\"backend\": \"b\", \"measurement\": \"observed\", ",
+            "\"backend\": \"b\", ",
             "\"correlation\": \"direct\"}, \"observer_context\": ",
             "{\"comm\": \"x\", \"relation\": \"execution_context_only\"}, ",
             "\"data\": {\"mapping_id\": \"m\", \"wire_generation\": null, \"wire_identity\": null}}"
@@ -1705,20 +1566,6 @@ mod tests {
                 "unknown field observer_context".to_string()
             )
         );
-    }
-
-    #[test]
-    fn fact_reasons_reject_explicit_empty() {
-        // Reason keys are optional, but present means
-        // non-empty (opaque_id, minLength 1): an explicit
-        // "" refuses.
-        let line = lines_of(MAPPING_030)[1].to_string();
-        let empty_native = line.replacen(
-            "\"native_result\": 0",
-            "\"native_result\": 0, \"native_result_reason\": \"\"",
-            1,
-        );
-        assert_eq!(err_of(&empty_native).0, "fact.native_result_reason");
     }
 
     #[test]
@@ -1761,28 +1608,10 @@ mod tests {
     }
 
     #[test]
-    fn copies_require_observed_measurement() {
-        let data = r#"{"operation_id": "op", "mapping_id": null, "direction": "original_to_bounce", "bytes": "4"}"#;
-        for measurement in ["derived", "estimated"] {
-            let line = doc("copy", data).replace("observed", measurement);
-            assert_eq!(
-                err_of(&line),
-                (
-                    "copy.source.measurement".to_string(),
-                    "executed copies require observed measurement".to_string()
-                )
-            );
-        }
-        let bounce = r#"{"device_id": "dev-1", "requested_bytes": "4", "forced": true, "operation_id": "op"}"#;
-        let line = doc("bounce_attempt", bounce).replace("observed", "derived");
-        assert!(parse(&line).is_ok());
-    }
-
-    #[test]
     fn key_order_is_free() {
         // Data before kind exercises the deferred span.
         let line = "{\"data\": {\"mapping_id\": \"m\", \"wire_generation\": null, \"wire_identity\": null}, \"source\": {\"hook\": \"h\", \"backend\": \"b\", \
-             \"measurement\": \"observed\", \"correlation\": \"direct\"}, \
+             \"correlation\": \"direct\"}, \
              \"kind\": \"unmap\", \"ts_ns\": \"50\", \"seq\": \"7\", \
              \"session_id\": \"s1\", \"schema_version\": \"0.7\"}";
         let event = parse(line).unwrap();
@@ -1837,17 +1666,6 @@ mod tests {
             err_of(&copy),
             ("copy".to_string(), "unknown field zzz".to_string())
         );
-        let snap = doc(
-            "counter_snapshot",
-            r#"{"counter_id": "c", "epoch": "1", "scope": {"zzz": 1}, "value": "2", "unit": "u"}"#,
-        );
-        assert_eq!(
-            err_of(&snap),
-            (
-                "counter_snapshot.scope".to_string(),
-                "unknown field zzz".to_string()
-            )
-        );
     }
 
     #[test]
@@ -1881,21 +1699,24 @@ mod tests {
     fn integer_and_u64_token_failure_shapes() {
         // Integers fail bare with the cursor offset; u64 tokens wrap under the field.
         let base = doc("unmap", UNMAP);
-        let map = |data: &str| doc("map_result", data);
-        let err = parse(&map(
-            r#"{"operation_id": "op", "success": true, "mapping_id": "m", "return_code": 01, "mapped_bytes": "4", "wire_generation": null, "wire_identity": null}"#,
-        ))
-        .unwrap_err();
+        let fact = lines_of(MAPPING_030)[1];
+        let native = |v: &str| {
+            fact.replacen(
+                "\"native_result\": 0",
+                &format!("\"native_result\": {v}"),
+                1,
+            )
+        };
+        let err = parse(&native("01")).unwrap_err();
         assert_eq!(err.what, "integer");
         assert_eq!(err.message, "leading zero");
         // Span-relative: data re-parses on its own cursor.
-        assert_eq!(err.offset, Some(75));
-        let event = parse(&map(
-            r#"{"operation_id": "op", "success": true, "mapping_id": "m", "return_code": -0, "mapped_bytes": "4", "wire_generation": null, "wire_identity": null}"#,
-        ))
-        .unwrap();
-        assert!(event.map_result.has_return_code);
-        assert_eq!(event.map_result.return_code, 0);
+        let data = &fact[fact.find("\"data\": ").unwrap() + 8..];
+        assert_eq!(
+            err.offset,
+            data.find("\"native_result\": ").map(|at| at + 18)
+        );
+        assert_eq!(parse(&native("-0")).unwrap().fact.native_result, Some(0));
         let err = parse(&base.replace("\"seq\": \"7\"", "\"seq\": \"01\"")).unwrap_err();
         assert_eq!(err.what, "event.seq");
         let bounce = doc(
@@ -1913,14 +1734,14 @@ mod tests {
         let map = |data: &str| doc("map_result", data);
         // Success with unassigned wire identity needs no mapping token.
         let event = parse(&map(
-            r#"{"operation_id": "op", "success": true, "mapping_id": null, "return_code": 0, "mapped_bytes": "5", "wire_generation": "3", "wire_identity": "unassigned"}"#,
+            r#"{"operation_id": "op", "success": true, "mapping_id": null, "mapped_bytes": "5", "wire_generation": "3", "wire_identity": "unassigned"}"#,
         ))
         .unwrap();
         assert!(!event.map_result.has_mapping_id);
         assert_eq!(event.map_result.wire_generation, 3);
         assert_eq!(
             err_of(&map(
-                r#"{"operation_id": "op", "success": true, "mapping_id": null, "return_code": 0, "mapped_bytes": "5", "wire_generation": null, "wire_identity": null}"#,
+                r#"{"operation_id": "op", "success": true, "mapping_id": null, "mapped_bytes": "5", "wire_generation": null, "wire_identity": null}"#,
             )),
             (
                 "map_result".to_string(),
@@ -1929,7 +1750,7 @@ mod tests {
         );
         assert_eq!(
             err_of(&map(
-                r#"{"operation_id": "op", "success": true, "mapping_id": "m", "return_code": 0, "mapped_bytes": null, "wire_generation": null, "wire_identity": null}"#,
+                r#"{"operation_id": "op", "success": true, "mapping_id": "m", "mapped_bytes": null, "wire_generation": null, "wire_identity": null}"#,
             )),
             (
                 "map_result".to_string(),
@@ -1938,7 +1759,7 @@ mod tests {
         );
         assert_eq!(
             err_of(&map(
-                r#"{"operation_id": "op", "success": false, "mapping_id": "m", "return_code": 1, "mapped_bytes": null, "wire_generation": null, "wire_identity": null}"#,
+                r#"{"operation_id": "op", "success": false, "mapping_id": "m", "mapped_bytes": null, "wire_generation": null, "wire_identity": null}"#,
             )),
             (
                 "map_result".to_string(),
@@ -1947,7 +1768,7 @@ mod tests {
         );
         assert_eq!(
             err_of(&map(
-                r#"{"operation_id": "op", "success": false, "mapping_id": null, "return_code": 1, "mapped_bytes": "5", "wire_generation": null, "wire_identity": null}"#,
+                r#"{"operation_id": "op", "success": false, "mapping_id": null, "mapped_bytes": "5", "wire_generation": null, "wire_identity": null}"#,
             )),
             (
                 "map_result".to_string(),
@@ -1956,7 +1777,7 @@ mod tests {
         );
         assert_eq!(
             err_of(&map(
-                r#"{"operation_id": "op", "success": false, "mapping_id": null, "return_code": 1, "mapped_bytes": null, "wire_generation": "2", "wire_identity": "known"}"#,
+                r#"{"operation_id": "op", "success": false, "mapping_id": null, "mapped_bytes": null, "wire_generation": "2", "wire_identity": "known"}"#,
             )),
             (
                 "map_result".to_string(),
@@ -1965,7 +1786,7 @@ mod tests {
         );
         assert_eq!(
             err_of(&map(
-                r#"{"operation_id": "op", "success": false, "mapping_id": null, "return_code": 1, "mapped_bytes": null, "wire_generation": "5", "wire_identity": null}"#,
+                r#"{"operation_id": "op", "success": false, "mapping_id": null, "mapped_bytes": null, "wire_generation": "5", "wire_identity": null}"#,
             )),
             (
                 "map_result".to_string(),
@@ -1975,13 +1796,13 @@ mod tests {
         // A zero generation with null identity on failure is accepted.
         assert!(
             parse(&map(
-                r#"{"operation_id": "op", "success": false, "mapping_id": null, "return_code": 1, "mapped_bytes": null, "wire_generation": "0", "wire_identity": null}"#,
+                r#"{"operation_id": "op", "success": false, "mapping_id": null, "mapped_bytes": null, "wire_generation": "0", "wire_identity": null}"#,
             ))
             .is_ok()
         );
         assert_eq!(
             err_of(&map(
-                r#"{"operation_id": "op", "success": false, "mapping_id": null, "return_code": 1, "mapped_bytes": null, "wire_generation": null, "wire_identity": "miss"}"#,
+                r#"{"operation_id": "op", "success": false, "mapping_id": null, "mapped_bytes": null, "wire_generation": null, "wire_identity": "miss"}"#,
             )),
             (
                 "map_result.wire_identity".to_string(),
@@ -2080,15 +1901,7 @@ mod tests {
         );
         let pool = doc(
             "pool_sample",
-            r#"{"pool_id": "p", "used_bytes": null, "capacity_bytes": "8", "unit": "count"}"#,
-        );
-        assert_eq!(
-            err_of(&pool),
-            ("pool.unit".to_string(), "bad enum".to_string())
-        );
-        let pool = doc(
-            "pool_sample",
-            r#"{"pool_id": "p", "used_bytes": null, "capacity_bytes": "8", "unit": "bytes", "reason": "lost"}"#,
+            r#"{"pool_id": "p", "used_bytes": null, "capacity_bytes": "8", "reason": "lost"}"#,
         );
         assert_eq!(
             err_of(&pool),
@@ -2104,10 +1917,6 @@ mod tests {
         );
         let base = doc("unmap", UNMAP);
         assert_eq!(
-            err_of(&base.replace("\"measurement\": \"observed\"", "\"measurement\": \"felt\"")),
-            ("source.measurement".to_string(), "bad enum".to_string())
-        );
-        assert_eq!(
             err_of(&base.replace("\"correlation\": \"direct\"", "\"correlation\": \"nearby\"")),
             ("source.correlation".to_string(), "bad enum".to_string())
         );
@@ -2117,33 +1926,30 @@ mod tests {
     fn pool_gap_accept_paths() {
         let pool = doc(
             "pool_sample",
-            r#"{"pool_id": "p", "used_bytes": "3", "capacity_bytes": null, "unit": "bytes", "allocator": "slab", "unit_bytes": "512", "hiwater_bytes": null, "reason": "denied"}"#,
+            r#"{"pool_id": "p", "used_bytes": "3", "capacity_bytes": null, "unit_bytes": "512", "hiwater_bytes": null, "reason": "denied"}"#,
         );
         let event = parse(&pool).unwrap();
         assert_eq!(event.pool.pool_id, "p");
         assert!(event.pool.has_used);
         assert_eq!(event.pool.used_bytes, 3);
         assert!(!event.pool.has_capacity);
-        assert_eq!(event.pool.unit, "bytes");
-        assert_eq!(event.pool.allocator, "slab");
         assert!(event.pool.has_unit_bytes);
         assert_eq!(event.pool.unit_bytes, 512);
         assert!(!event.pool.has_hiwater);
         assert_eq!(event.pool.reason, "denied");
         let untracked = pool.replace("denied", "untracked");
         assert_eq!(parse(&untracked).unwrap().pool.reason, "untracked");
-        // Allocator, unit size, high-water, and reason stay optional.
+        // Unit size, high-water, and reason stay optional.
         let minimal = doc(
             "pool_sample",
-            r#"{"pool_id": "p", "used_bytes": null, "capacity_bytes": "8", "unit": "unknown"}"#,
+            r#"{"pool_id": "p", "used_bytes": null, "capacity_bytes": "8"}"#,
         );
         let event = parse(&minimal).unwrap();
-        assert_eq!(event.pool.allocator, "");
         assert!(!event.pool.has_unit_bytes);
         assert_eq!(
             err_of(&doc(
                 "pool_sample",
-                r#"{"pool_id": "p", "used_bytes": null, "capacity_bytes": "8", "unit": "bytes", "unit_bytes": "0"}"#,
+                r#"{"pool_id": "p", "used_bytes": null, "capacity_bytes": "8", "unit_bytes": "0"}"#,
             )),
             (
                 "pool.unit_bytes".to_string(),
@@ -2153,7 +1959,7 @@ mod tests {
         assert_eq!(
             err_of(&doc(
                 "pool_sample",
-                r#"{"pool_id": "p", "used_bytes": null, "capacity_bytes": "8", "unit": "bytes", "unit_bytes": null}"#,
+                r#"{"pool_id": "p", "used_bytes": null, "capacity_bytes": "8", "unit_bytes": null}"#,
             )),
             (
                 "pool.unit_bytes".to_string(),
@@ -2176,22 +1982,6 @@ mod tests {
             )),
             ("gap.reason".to_string(), "too short".to_string())
         );
-    }
-
-    #[test]
-    fn snapshot_scope_device_is_optional() {
-        let snap = doc(
-            "counter_snapshot",
-            r#"{"counter_id": "c", "epoch": "1", "scope": {"device_id": "dev-9"}, "value": "2", "unit": "u"}"#,
-        );
-        let event = parse(&snap).unwrap();
-        assert!(event.snapshot.has_scope_device);
-        assert_eq!(event.snapshot.scope_device_id, "dev-9");
-        let snap = doc(
-            "counter_snapshot",
-            r#"{"counter_id": "c", "epoch": "1", "scope": {}, "value": "2", "unit": "u"}"#,
-        );
-        assert!(!parse(&snap).unwrap().snapshot.has_scope_device);
     }
 
     #[test]
