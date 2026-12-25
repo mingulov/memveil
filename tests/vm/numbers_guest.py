@@ -10,7 +10,7 @@ fails is named in failed.txt.
 
 More recordings follow: one of mappings made before it and of one that
 fails, one with a mapping that stays and with copies that the kernel cuts
-short, one of `top`, one of the queues of a real virtio network card
+short, one while the bounce buffer is in use, one of the queues of a real virtio network card
 and disk, one that is stopped and one that is killed in the middle
 of traffic, one that gets more traffic than it can store, eight that end in
 each way to see what stays in the kernel, and some in a guest that looks
@@ -464,37 +464,34 @@ def pool_slots(name):
     return int((POOL / name).read_text())
 
 
-def measure_top(program, module, keeper, out, end):
-    """Watch traffic live; the last screen must be the report.
-
-    Another module keeps a mapping, so that the pool is in use.
-    """
-    log = os.path.join(out, "top.txt")
+def measure_pool(program, module, keeper, out, end):
+    """Record traffic while another module keeps a mapping in the pool."""
+    log = os.path.join(out, "pool.log")
     event, trigger = HISTS["attempts"]
     subprocess.run(["insmod", keeper, "mv_oracle_arm=1"], check=True,
                    stdin=subprocess.DEVNULL)
     used = []
-    with open(log, "w") as sink, open(log + ".err", "w") as err:
+    with open(log, "w") as sink:
         proc = subprocess.Popen(
-            [program, "top", "--output", "/tmp/numbers/top", "--duration",
-             "3", "--interval", "1s", "--capability", "attempt-trace"],
-            stdin=subprocess.DEVNULL, stdout=sink, stderr=err)
+            [program, "record", "--output", "/tmp/numbers/pool", "--duration",
+             "3", "--capability", "attempt-trace"],
+            stdin=subprocess.DEVNULL, stdout=sink, stderr=sink)
         if wait_ready(proc, log, end):
             with open(event / "trigger", "a") as handle:
                 handle.write(trigger + ":clear\n")
             load(module, "mv_sg_oracle_arm=1")
-            Path(out, "top.count").write_text("%d\n" % count(event))
+            Path(out, "pool.count").write_text("%d\n" % count(event))
             # The last sample is taken between the first and last of these.
             while proc.poll() is None and time.monotonic() < end:
                 used.append(pool_slots("io_tlb_used"))
                 time.sleep(0.05)
         Path(log + ".exit").write_text(ended(proc, end))
     used.append(pool_slots("io_tlb_used"))
-    Path(out, "top.pool").write_text("%d %d %d\n" % (
+    Path(out, "pool.slots").write_text("%d %d %d\n" % (
         pool_slots("io_tlb_nslabs"), min(used), max(used)))
     subprocess.run(["rmmod", Path(keeper).stem], check=True)
-    run([program, "report", "--metrics", "/tmp/numbers/top"],
-        os.path.join(out, "top-report.txt"), end)
+    run([program, "report", "--metrics", "/tmp/numbers/pool"],
+        os.path.join(out, "pool.txt"), end)
 
 
 def queue_events():
@@ -956,9 +953,9 @@ def measure(argv):
     measure_kept(program, os.path.join(modules, "memveil_dma_oracle.ko"),
                  out, end)
     step("kept done")
-    measure_top(program, os.path.join(modules, "memveil_sg_oracle.ko"),
-                os.path.join(modules, "memveil_dma_oracle.ko"), out, end)
-    step("top done")
+    measure_pool(program, os.path.join(modules, "memveil_sg_oracle.ko"),
+                 os.path.join(modules, "memveil_dma_oracle.ko"), out, end)
+    step("pool done")
     measure_queues(program, out, end)
     step("queues done")
     measure_busy(program, out, end)

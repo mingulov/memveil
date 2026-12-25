@@ -40,9 +40,9 @@ def test_output_that_nobody_receives_is_an_error():
     check("report-json-full", p.returncode == 1,
           "exit %d" % p.returncode)
 
-    p = full(["top", ATTEMPTS])
-    check("top-full", p.returncode == 1, "exit %d" % p.returncode)
-    check("top-full-stderr", p.stderr != b"")
+    p = full(["activity", ATTEMPTS])
+    check("activity-full", p.returncode == 1, "exit %d" % p.returncode)
+    check("activity-full-stderr", p.stderr != b"")
 
     p = full(["doctor"])
     check("doctor-full", p.returncode == 1, "exit %d" % p.returncode)

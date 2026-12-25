@@ -95,7 +95,6 @@ without a home is removed, not shipped.
 | `shared` | `shared --help` | [what the host can read](shared.md) |
 | `record` | `record --help` | [recording selection](recording-selection.md) |
 | `report` | `report --help` | [format compatibility](format-compatibility.md), [checks](oracles.md) |
-| `top` | `top --help` | [quickstart](quickstart.md), [recording selection](recording-selection.md) |
 | `doctor` | `doctor --help` | [support](support.md), [troubleshooting](troubleshooting.md) |
 
 | Format | Schema | Doc home |

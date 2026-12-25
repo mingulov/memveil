@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""What `record`, `top` and `doctor` refuse or say without privileges."""
+"""What `record` and `doctor` refuse or say without privileges."""
 import json
 import os
 import subprocess
@@ -42,6 +42,14 @@ def test_record_refuses_and_leaves_nothing(tmp_path, args, code, reason):
     refused("record", tmp_path / "out", args, code, [reason])
 
 
+def test_a_refused_record_leaves_a_used_directory_as_it_was(tmp_path):
+    (tmp_path / "session.json").write_text("{}")
+    done = memveil("record", "--output", tmp_path)
+    assert done.returncode == 3, done.stderr
+    assert [path.name for path in tmp_path.iterdir()] == ["session.json"]
+    assert (tmp_path / "session.json").read_text() == "{}"
+
+
 def test_record_needs_an_output_and_has_a_help():
     done = memveil("record")
     assert done.returncode == 2 and "missing --output" in done.stderr
@@ -49,7 +57,6 @@ def test_record_needs_an_output_and_has_a_help():
     assert done.returncode == 0 and "usage: memveil record" in done.stdout
 
 
-@pytest.mark.parametrize("verb", ["record", "top"])
 @pytest.mark.parametrize("args,code,reasons", [
     (("--capability", "attempt-trace,attempt-trace"), 2,
      ("duplicate capability: attempt-trace",)),
@@ -57,8 +64,8 @@ def test_record_needs_an_output_and_has_a_help():
      ("unknown capability: conversion-observe",)),
     (("--capability", "census", "--device", "device"), 2,
      ("--device selects alongside ordinary channels only",))], ids=str)
-def test_bad_selections_are_refused(tmp_path, verb, args, code, reasons):
-    refused(verb, tmp_path / "out", args, code, reasons)
+def test_bad_selections_are_refused(tmp_path, args, code, reasons):
+    refused("record", tmp_path / "out", args, code, reasons)
 
 
 def test_lifecycle_alone_brings_the_attempts(tmp_path):

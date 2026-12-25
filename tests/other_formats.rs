@@ -22,7 +22,6 @@ fn refused(tag: &str, session: &str, why: &str) {
     let (old, out) = (old.to_str().unwrap(), out.to_str().unwrap());
     for args in [
         &["report", old][..],
-        &["top", old],
         &["activity", old],
         &["shared", "--output", out, "--since", old],
     ] {

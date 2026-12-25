@@ -9,7 +9,6 @@
 //! report matches the session exactly; evidence_refs are omitted when
 //! empty.
 
-use super::filter::resolve_device_filter;
 use super::text::is_harmful;
 use crate::model::report::Report;
 use crate::model::session::Channel;
@@ -165,18 +164,13 @@ pub(crate) fn json_head(
 }
 
 /// The table of callers, or null when nobody counted them.
-fn callers_json(rep: &Report, device: &str) -> String {
+fn callers_json(rep: &Report) -> String {
     let Some(table) = &rep.bounce_callers else {
         return "null".to_string();
     };
     let text = |text: &Option<String>| text_or_null(text.as_deref().unwrap_or(""));
     let mut rows = Vec::new();
     for row in &table.rows {
-        let id = row.device_id.as_deref();
-        // What has no device can be of any.
-        if !device.is_empty() && id.is_some_and(|id| id != device) {
-            continue;
-        }
         rows.push(format!(
             "\n      {{\"device_id\": {}, \"function\": {}, \"module\": {}, \"reason\": {}, \"attempts\": \"{}\", \"bytes\": \"{}\"}}",
             text(&row.device_id),
@@ -196,8 +190,7 @@ fn callers_json(rep: &Report, device: &str) -> String {
 }
 
 /// Render the JSON report.
-pub fn render_json(rep: &Report, device_filter: &str) -> String {
-    let filt = resolve_device_filter(&rep.devices, device_filter);
+pub fn render_json(rep: &Report) -> String {
     let observations = rep.has_exposure || !rep.exposure_facts.is_empty();
     let mut out = String::from("{\n");
     let window = (rep.window_start_ns, rep.window_end_ns);
@@ -312,20 +305,11 @@ pub fn render_json(rep: &Report, device_filter: &str) -> String {
         format_u64(rep.detail_delivered)
     ));
     out.push_str("  },\n");
-    let shown = rep
-        .metrics
-        .iter()
-        .filter(|m| filt.is_empty() || !m.has_device_id || m.device_id == filt)
-        .count();
-    if shown == 0 {
+    if rep.metrics.is_empty() {
         out.push_str("  \"metrics\": [],\n");
     } else {
         out.push_str("  \"metrics\": [\n");
-        let mut emitted = 0;
-        for m in &rep.metrics {
-            if !filt.is_empty() && m.has_device_id && m.device_id != filt {
-                continue;
-            }
+        for (i, m) in rep.metrics.iter().enumerate() {
             out.push_str(&format!("    {{\"name\": {}", escape_json(&m.name)));
             out.push_str(", \"value\": ");
             if m.has_value {
@@ -370,18 +354,14 @@ pub fn render_json(rep: &Report, device_filter: &str) -> String {
                 escape_json(&m.scope),
                 escape_json(&m.notes)
             ));
-            emitted += 1;
-            if emitted < shown {
+            if i + 1 < rep.metrics.len() {
                 out.push(',');
             }
             out.push('\n');
         }
         out.push_str("  ],\n");
     }
-    out.push_str(&format!(
-        "  \"bounce_callers\": {},\n",
-        callers_json(rep, &filt)
-    ));
+    out.push_str(&format!("  \"bounce_callers\": {},\n", callers_json(rep)));
     if rep.findings.is_empty() {
         out.push_str("  \"findings\": [],\n");
     } else {
@@ -466,7 +446,7 @@ mod tests {
             bytes,
         };
         let mut rep = Report::default();
-        assert!(render_json(&rep, "").contains("\n  \"bounce_callers\": null,\n"));
+        assert!(render_json(&rep).contains("\n  \"bounce_callers\": null,\n"));
         rep.bounce_callers = Some(BounceCallers {
             missed_calls: None,
             rows: vec![row(Some("dev-1"), 9), row(None, 8)],
@@ -476,11 +456,8 @@ mod tests {
         let whole =
             |rows| format!("{{\n    \"missed_calls\": null,\n    \"rows\": [\n      {rows}]\n  }}");
         let both = format!("{first},\n      {second}");
-        assert_eq!(callers_json(&rep, ""), whole(both));
-        // The row without a device can be of any.
-        assert_eq!(callers_json(&rep, "dev-1"), callers_json(&rep, ""));
-        assert_eq!(callers_json(&rep, "dev-2"), whole(second.to_string()));
-        assert_wellformed(&render_json(&rep, ""));
+        assert_eq!(callers_json(&rep), whole(both));
+        assert_wellformed(&render_json(&rep));
     }
 
     fn assert_wellformed(doc: &str) {
@@ -526,20 +503,20 @@ mod tests {
             "tests/fixtures/reader/exposure-030",
             "tests/fixtures/reader/mapping-030",
         ] {
-            assert_wellformed(&render_json(&analyze_fixture(dir), ""));
+            assert_wellformed(&render_json(&analyze_fixture(dir)));
         }
     }
 
     #[test]
     fn json_report_version() {
         let rep = analyze_fixture("tests/fixtures/attempts");
-        assert!(render_json(&rep, "").contains("\"format_version\": \"0.7\""));
+        assert!(render_json(&rep).contains("\"format_version\": \"0.7\""));
     }
 
     #[test]
     fn json_verdict() {
         let rep = analyze_fixture("tests/fixtures/attempts");
-        let doc = render_json(&rep, "");
+        let doc = render_json(&rep);
         assert!(doc.contains("\"verdict\": {"));
         assert!(doc.contains("\"name\": \"partial_unknown_loss\""));
         assert!(doc.contains("\"loss_ratio_bps\": null"));
@@ -549,7 +526,7 @@ mod tests {
     #[test]
     fn json_top_level_key_order_verbatim() {
         let rep = analyze_fixture("tests/fixtures/attempts");
-        let doc = render_json(&rep, "");
+        let doc = render_json(&rep);
         let keys = [
             "\"format\"",
             "\"format_version\"",
@@ -578,7 +555,7 @@ mod tests {
     #[test]
     fn json_relations_present_when_split() {
         let rep = analyze_fixture("tests/fixtures/lifecycle/relations-copy-only");
-        let doc = render_json(&rep, "");
+        let doc = render_json(&rep);
         assert!(doc.contains("\"relations\""));
         assert!(doc.contains("\"copy_attribution\""));
         assert_wellformed(&doc);
@@ -587,7 +564,7 @@ mod tests {
     #[test]
     fn json_escapes() {
         let rep = analyze_fixture("tests/fixtures/reader/escape");
-        let out = render_json(&rep, "");
+        let out = render_json(&rep);
         let parts: Vec<&str> = out
             .split("\"a\\\"b\\\\c|d_e*f[g]h`i&<j>kdr\\nv\\u001be\"")
             .collect();
@@ -613,13 +590,13 @@ mod tests {
             unit: "bytes".to_string(),
             ..Metric::default()
         });
-        assert!(render_json(&rep, "").contains("\"value\": \"18446744073709551615\""));
+        assert!(render_json(&rep).contains("\"value\": \"18446744073709551615\""));
     }
 
     #[test]
     fn ordinary_guest_json_reports_measured_zero_and_retained_facts() {
         let rep = analyze_fixture("tests/fixtures/reader/context-030-synthetic");
-        let out = render_json(&rep, "");
+        let out = render_json(&rep);
         assert_wellformed(&out);
         assert!(out.contains("\"format_version\": \"0.7\""));
         assert!(out.contains("\"observations\":"));
@@ -645,7 +622,7 @@ mod tests {
             status: "unavailable".to_string(),
             reason: "no source".to_string(),
         });
-        let doc = render_json(&rep, "");
+        let doc = render_json(&rep);
         assert!(doc.contains(
             "{\"name\": \"attempt-trace\", \"status\": \"partial\", \"reason\": \"capture ok\"}"
         ));
@@ -655,21 +632,15 @@ mod tests {
     }
 
     #[test]
-    fn device_name_filter_resolves_json() {
-        let rep = analyze_fixture("tests/fixtures/attempts");
-        assert_eq!(render_json(&rep, "testdev0"), render_json(&rep, "dev-1"));
-    }
-
-    #[test]
     fn golden_inputs_render_deterministically() {
         let rep = analyze_fixture("tests/fixtures/attempts");
-        assert_eq!(render_json(&rep, ""), render_json(&rep, ""));
+        assert_eq!(render_json(&rep), render_json(&rep));
     }
 
     #[test]
     fn json_summarizes_exposure_without_raw_records() {
         let rep = analyze_fixture("tests/fixtures/reader/exposure-030");
-        let out = render_json(&rep, "");
+        let out = render_json(&rep);
         assert!(out.contains("\"format_version\": \"0.7\""));
         assert!(out.contains("\"observations\":"));
         assert!(!out.contains("\"object_token\""));
@@ -687,7 +658,7 @@ mod tests {
         s.counts.clear();
         s.counts.push(("opaque-producer-internal".into(), 897));
         rep.exposure_facts_withheld = 9;
-        let doc = render_json(&rep, "");
+        let doc = render_json(&rep);
         assert!(!doc.contains("opaque-producer-internal"));
         assert!(doc.contains("\"counts\": {}, \"omitted_counters\": \"1\""));
         assert!(doc.contains("\"withheld_facts\": \"9\""));
@@ -703,7 +674,7 @@ mod tests {
             limitations: (0..255).map(|n| format!("note {n}")).collect(),
             ..Default::default()
         };
-        let out = render_json(&rep, "");
+        let out = render_json(&rep);
         assert!(out.contains("session.json exposure"));
         let mut in_array = false;
         let mut entries = 0;

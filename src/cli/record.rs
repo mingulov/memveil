@@ -27,7 +27,7 @@ use crate::capture::run::{
 };
 use crate::capture::writer::{MAX_EVENTS_BUDGET, MIN_EVENTS_BUDGET};
 use crate::cli::durations::parse_duration_s;
-use crate::cli::options::{self, Found, Misuse, Verb, Words, flag, misuse, text};
+use crate::cli::options::{self, Misuse, Verb, Words, flag, misuse, text};
 use crate::cli::report::{CliError, invalid_capability_message, stdout_failed};
 use crate::model::exposure::{CAP_COPY_ACTUAL, CAP_MAPPING_LIFECYCLE};
 use crate::platform::stdout::write_stdout;
@@ -136,8 +136,14 @@ pub(crate) const VERB: Verb = Verb {
     words: Words::None,
 };
 
-/// What `record` and a live `top` share.
-pub(crate) fn recording(found: &Found) -> Result<RecordOptions, Misuse> {
+fn refuse(message: &str) -> Misuse {
+    let message = message.to_string();
+    CliError { message }.into()
+}
+
+/// Parse record arguments without the leading verb.
+pub(crate) fn parse_record_args(args: &[OsString]) -> Result<RecordOptions, Misuse> {
+    let found = options::parse(&VERB, args)?;
     let mut opts = RecordOptions::default();
     if let Some(value) = found.text("--duration")? {
         opts.duration_s = parse_duration_s(value).map_err(|e| CliError {
@@ -168,18 +174,6 @@ pub(crate) fn recording(found: &Found) -> Result<RecordOptions, Misuse> {
             "--strict cannot pass with copy-actual alone; add mapping-lifecycle",
         ));
     }
-    Ok(opts)
-}
-
-fn refuse(message: &str) -> Misuse {
-    let message = message.to_string();
-    CliError { message }.into()
-}
-
-/// Parse record arguments without the leading verb.
-pub(crate) fn parse_record_args(args: &[OsString]) -> Result<RecordOptions, Misuse> {
-    let found = options::parse(&VERB, args)?;
-    let mut opts = recording(&found)?;
     let most = crate::model::workload::MAX_FOLLOW_UP_NS / 1_000_000;
     if let Some(ms) = found.number("--observe-after-ms", 1..=most)? {
         if ms > opts.duration_s.saturating_mul(1000) {
@@ -194,7 +188,6 @@ pub(crate) fn parse_record_args(args: &[OsString]) -> Result<RecordOptions, Misu
         opts.device = value.to_string();
         opts.has_device = true;
     }
-    let ask = parse_requested_caps(&opts.capabilities);
     check_device_selection(&ask.caps, opts.has_device)?;
     Ok(opts)
 }
@@ -243,7 +236,7 @@ pub fn run_record_with(root: &str, opts: RecordOptions) -> i64 {
 }
 
 /// A line for each source that gave nothing.
-pub(crate) fn nothing_from(empty: &[Empty]) -> impl Iterator<Item = String> {
+fn nothing_from(empty: &[Empty]) -> impl Iterator<Item = String> {
     // SAFETY: no arguments, cannot fail.
     let root = unsafe { libc::geteuid() } == 0;
     empty.iter().map(move |Empty { source, why }| {
@@ -259,7 +252,7 @@ pub(crate) fn nothing_from(empty: &[Empty]) -> impl Iterator<Item = String> {
 }
 
 /// A filter that matched nothing, beside the devices that there were.
-pub(crate) fn unmatched((filter, seen): &(String, String)) -> String {
+fn unmatched((filter, seen): &(String, String)) -> String {
     let seen = match seen.as_str() {
         "" => "no device was seen".to_string(),
         seen => format!("seen: {seen}"),
@@ -408,7 +401,7 @@ mod tests {
     #[test]
     fn record_args_duration_edges() {
         // One duration grammar: bare seconds plus s/m/h suffixes,
-        // shared with top and report; errors name the flag.
+        // errors name the flag.
         for (text, want) in [("7", 7), ("7s", 7), ("2m", 120), ("1h", 3600)] {
             let opts = parse_record_args(&base(&["--duration", text])).expect("duration parses");
             assert_eq!(opts.duration_s, want, "{text}");

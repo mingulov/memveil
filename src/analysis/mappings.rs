@@ -337,16 +337,6 @@ impl<
         }
     }
 
-    /// Save only coverage flags around a report projection. This includes
-    /// observed losses already consumed, not the live/pending maps or counters.
-    pub(super) fn coverage_checkpoint(&self) -> MappingQuality {
-        self.quality.clone()
-    }
-
-    pub(super) fn restore_coverage(&mut self, checkpoint: MappingQuality) {
-        self.quality = checkpoint;
-    }
-
     /// True once any lifecycle-kind event was consumed.
     pub fn sees_lifecycle(&self) -> bool {
         self.lifecycle_events > 0
@@ -3408,41 +3398,6 @@ mod tests {
         let o2b = global(&rows, "copy_original_to_bounce_bytes");
         assert_eq!(o2b.value, 512);
         assert_eq!(o2b.coverage, "complete_for_scope");
-    }
-
-    fn feed_prefix(t: &mut MappingTracker) {
-        t.consume(&attempt("op1", "d1", 1)).unwrap();
-        t.consume(&copy("op1", "", "original_to_bounce", 4096, 2))
-            .unwrap();
-    }
-
-    #[test]
-    fn snapshot_replay_equivalence() {
-        // Snapshotting mid-stream must not change the final result:
-        // metrics() shares the finish reducers with no destructive
-        // finalization.
-        let mut snapshotted: MappingTracker = MappingTracker::new();
-        feed_prefix(&mut snapshotted);
-        let mid = snapshotted.metrics("window [0,1300000000)", false).unwrap();
-        assert_eq!(global(&mid, "copy_original_to_bounce_bytes").value, 4096);
-        snapshotted
-            .consume(&map("op1", true, "m1", 4096, 1300000000, 3))
-            .unwrap();
-        let mut direct: MappingTracker = MappingTracker::new();
-        feed_prefix(&mut direct);
-        direct
-            .consume(&map("op1", true, "m1", 4096, 1300000000, 3))
-            .unwrap();
-        let a = snapshotted.metrics("window [0,2300000000)", false).unwrap();
-        let b = direct.metrics("window [0,2300000000)", false).unwrap();
-        assert_eq!(a.len(), b.len());
-        for (x, y) in a.iter().zip(b.iter()) {
-            assert_eq!(x.name, y.name);
-            assert_eq!(x.has_value, y.has_value);
-            if x.has_value {
-                assert_eq!(x.value, y.value);
-            }
-        }
     }
 
     #[test]

@@ -54,15 +54,15 @@ def test_record_refusals():
         [BIN, "report", "--allow-partial", tmp],
         capture_output=True, text=True).returncode == 2)
 
-    # Replay purity: report and top never mutate the capture.
+    # Replay purity: report and activity never change the capture.
     work = tempfile.mkdtemp(prefix="mvpure")
     cap = os.path.join(work, "cap")
     shutil.copytree(ATTEMPTS, cap)
     before = tree_hash(cap)
     r1 = subprocess.run([BIN, "report", cap], capture_output=True, text=True)
     check("pure-report", r1.returncode == 0, "exit %d" % r1.returncode)
-    r2 = subprocess.run([BIN, "top", cap], capture_output=True, text=True)
-    check("pure-top", r2.returncode == 0, "exit %d" % r2.returncode)
+    r2 = subprocess.run([BIN, "activity", cap], capture_output=True, text=True)
+    check("pure-activity", r2.returncode == 0, "exit %d" % r2.returncode)
     r3 = subprocess.run([BIN, "report", "--strict", cap],
                         capture_output=True, text=True)
     check("pure-report-strict", r3.returncode == 4,

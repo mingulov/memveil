@@ -240,11 +240,11 @@ pub(crate) fn run_report(args: &[OsString]) -> i64 {
 }
 
 /// The exit code of a report, and under --strict what is missing.
-pub(crate) fn finish(verb: &str, rep: &Report, strict: bool) -> i64 {
+fn finish(rep: &Report, strict: bool) -> i64 {
     let code = exit_for_report(rep, strict);
     if code != EXIT_OK {
         for line in lines(&rep.shortfalls) {
-            note(verb, &line);
+            note("report", &line);
         }
     }
     code
@@ -268,8 +268,8 @@ pub fn exit_for_report(rep: &Report, strict: bool) -> i64 {
 }
 
 /// A capture that cannot be read, with the remedy when there is one.
-pub(crate) fn read_failed(verb: &str, error: ReadError) -> i64 {
-    refuse(verb, unread(error), EXIT_INVALID)
+fn read_failed(error: ReadError) -> i64 {
+    refuse("report", unread(error), EXIT_INVALID)
 }
 
 pub(crate) fn unread(error: ReadError) -> Refusal {
@@ -287,20 +287,20 @@ fn run_report_parsed(opts: &ReportOptions) -> i64 {
     let opened = read_capture_os(&opts.dir, opts.allow_partial, opts.limits());
     let mut reader = match opened {
         Ok(reader) => reader,
-        Err(e) => return read_failed("report", e),
+        Err(e) => return read_failed(e),
     };
     let mut analyzer = Analyzer::new(reader.session.clone());
     loop {
         let more = match reader.has_more() {
             Ok(more) => more,
-            Err(e) => return read_failed("report", e),
+            Err(e) => return read_failed(e),
         };
         if !more {
             break;
         }
         let ev = match reader.next_event() {
             Ok(ev) => ev,
-            Err(e) => return read_failed("report", e),
+            Err(e) => return read_failed(e),
         };
         if let Err(e) = analyzer.consume(&ev) {
             let why = Refusal::from(e.message).after("cannot reduce capture: ");
@@ -334,8 +334,8 @@ fn run_report_parsed(opts: &ReportOptions) -> i64 {
     };
     let text = match shown {
         Shown::Screen(screen) => screen,
-        Shown::Hint(hint) => render(&rep, &opts.format, "") + "\n" + &hint,
-        Shown::Nothing => render(&rep, &opts.format, ""),
+        Shown::Hint(hint) => render(&rep, &opts.format) + "\n" + &hint,
+        Shown::Nothing => render(&rep, &opts.format),
     };
     if let Err(e) = check_rendered_size(&text, MAX_RENDERED_BYTES) {
         return refuse("report", e.message, EXIT_INVALID);
@@ -347,7 +347,7 @@ fn run_report_parsed(opts: &ReportOptions) -> i64 {
     if (raw.is_empty() || raw[raw.len() - 1] != 0x0a) && write_stdout("\n").is_err() {
         return stdout_failed("report");
     }
-    let code = finish("report", &rep, opts.strict);
+    let code = finish(&rep, opts.strict);
     if reader.checkpoint_prefix {
         let dir = std::path::Path::new(&opts.dir);
         if dir.join(".finalization-reserve").exists() {

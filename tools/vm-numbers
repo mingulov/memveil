@@ -9,8 +9,8 @@ is right (tests/vm/numbers_check.py). More recordings follow: one that
 gets more traffic than it can store, where the loss it names must be
 exact; one with a mapping older than itself and a mapping that fails; one
 with copies that the kernel cuts short and a mapping that is open at its
-end; one of `memveil top`, which must also give the kernel's numbers of the
-bounce buffer; one of a real virtio network card and disk, where each use of
+end; one with a bounce buffer in use, which must give the kernel's numbers of
+it; one of a real virtio network card and disk, where each use of
 a queue counts once; one while six programs read an NVMe disk, where the
 kernel skips probes and what is missing must be known; one that is stopped while its reader does not read, and
 one that is killed, both in the middle of traffic. Eight more end by a

@@ -270,7 +270,6 @@ fn every_reader_says_which_program_reads_an_older_recording() {
             &["report", "--since", new, old],
             "report: cannot read the later capture",
         ),
-        (&["top", "--no-wait", old], "top: cannot read capture"),
     ] {
         let got = memveil().args(args).output().expect("runs");
         assert_eq!(got.status.code(), Some(2), "{args:?}: {}", err(&got));

@@ -512,7 +512,7 @@ fn synthetic_pair_reconcile_renders_in_text_report() {
         session_id: session.session_id.clone(),
         ..Default::default()
     };
-    let out = render_text(&rep, "");
+    let out = render_text(&rep);
     assert!(
         out.contains("exposure direct-map reconcile (5):\n"),
         "reconcile block renders"
@@ -537,7 +537,7 @@ fn denied_pair_reconcile_renders_unknowns_in_text_report() {
         session_id: session.session_id.clone(),
         ..Default::default()
     };
-    let out = render_text(&rep, "");
+    let out = render_text(&rep);
     assert!(
         out.contains("exposure direct-map reconcile (5):\n"),
         "reconcile block renders"

@@ -97,7 +97,7 @@ fn no_verb_prints_usage_to_stderr() {
     assert!(out.stdout.is_empty());
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(err.starts_with(
-        "usage: memveil <shared|record|report|activity|top|doctor|help|version> [args]\n"
+        "usage: memveil <shared|record|report|activity|doctor|help|version> [args]\n"
     ));
 }
 
@@ -133,7 +133,7 @@ fn help_verbs_print_usage_to_stdout() {
 
 #[test]
 fn verb_help_flags_exit_zero() {
-    for verb in ["shared", "record", "report", "top", "doctor"] {
+    for verb in ["shared", "record", "report", "doctor"] {
         for flag in ["--help", "-h"] {
             let out = run(&bin(), &[verb, flag]);
             assert_eq!(out.status.code(), Some(0), "{verb} {flag}");
@@ -150,7 +150,7 @@ fn verb_help_flags_exit_zero() {
 #[test]
 fn an_option_for_another_probe_file_is_unknown() {
     // The program loads only the probes it was built with.
-    for verb in ["record", "doctor", "top"] {
+    for verb in ["record", "doctor"] {
         for option in ["--object", "--lc-object", "--cp-object"] {
             for args in [vec![verb, option, "x.o"], vec![verb, "--strict", option]] {
                 if verb == "doctor" && args[1] == "--strict" {
@@ -172,7 +172,7 @@ fn an_option_for_another_probe_file_is_unknown() {
 fn the_removed_commands_are_usage_errors() {
     // Without words, with --help, with the options they took, and as a help topic.
     let usage = run(&bin(), &["--help"]).stdout;
-    for verb in ["qualify", "bind-profile", "compare", "profile"] {
+    for verb in ["qualify", "bind-profile", "compare", "profile", "top"] {
         for rest in [
             vec![],
             vec!["--help"],
@@ -211,16 +211,6 @@ fn report_bad_format_exits_two() {
     assert_eq!(out.status.code(), Some(2));
     let said = "memveil report: --format takes one of text, json, markdown, not yaml\ntry 'memveil report --help'\n";
     assert_eq!(out.stderr, said.as_bytes());
-}
-
-#[test]
-fn top_bad_duration_exits_two() {
-    let out = run(&bin(), &["top", "--interval", "bogus", "d"]);
-    assert_eq!(out.status.code(), Some(2));
-    assert_eq!(
-        out.stderr,
-        b"memveil top: --interval: bogus is no duration; write 500ms, 10, 10s, 2m or 1h\n"
-    );
 }
 
 #[test]
@@ -336,11 +326,7 @@ fn record_unknown_option_exits_two() {
 fn the_removed_bridge_option_is_a_usage_error() {
     let dir = std::env::temp_dir().join(format!("memveil-no-bridge-{}", std::process::id()));
     let dir = dir.to_str().unwrap();
-    for (verb, extra) in [
-        ("record", vec!["--output", dir]),
-        ("top", vec!["--output", dir]),
-        ("doctor", vec![]),
-    ] {
+    for (verb, extra) in [("record", vec!["--output", dir]), ("doctor", vec![])] {
         for form in [vec!["--bridge", "x.so"], vec!["--bridge=x.so"]] {
             let mut args = vec![verb];
             args.extend(&extra);
@@ -402,7 +388,7 @@ fn help_bytes_pinned_rust() {
     // --version byte-pinned. Help prose describes the shipped
     // product (embedded objects, explicit-only
     // minting); any wording change re-pins here deliberately.
-    const TOP_HELP: &str = r#"usage: memveil <shared|record|report|activity|top|doctor|help|version> [args]
+    const TOP_HELP: &str = r#"usage: memveil <shared|record|report|activity|doctor|help|version> [args]
 
 Investigate memory sharing and I/O in x86-64 Linux guests. Verbs:
   shared        show what memory the host can read, on one screen
@@ -410,7 +396,6 @@ Investigate memory sharing and I/O in x86-64 Linux guests. Verbs:
   record        capture selected guest activity (root for eBPF tracing)
   report        inspect a capture offline
   activity      find bounce and copy bursts, including between pool samples
-  top           watch live, or replay a capture over time
 Start: sudo memveil shared, or with a command: sudo memveil shared -- COMMAND
 More: memveil doctor → sudo memveil record --output /tmp/cap1 --duration 10 → memveil report /tmp/cap1
 Run 'memveil <verb> --help' for verb options.
@@ -423,7 +408,7 @@ evidence. Read `verdict:` or use `--strict`. Metadata includes boot and
 kernel fingerprints. See
 https://github.com/mingulov/memveil/blob/main/docs/support.md
 "#;
-    const HELP_VERB: &str = r#"usage: memveil <shared|record|report|activity|top|doctor|help|version> [args]
+    const HELP_VERB: &str = r#"usage: memveil <shared|record|report|activity|doctor|help|version> [args]
 
 Investigate memory sharing and I/O in x86-64 Linux guests. Verbs:
   shared        show what memory the host can read, on one screen
@@ -431,7 +416,6 @@ Investigate memory sharing and I/O in x86-64 Linux guests. Verbs:
   record        capture selected guest activity (root for eBPF tracing)
   report        inspect a capture offline
   activity      find bounce and copy bursts, including between pool samples
-  top           watch live, or replay a capture over time
 Start: sudo memveil shared, or with a command: sudo memveil shared -- COMMAND
 More: memveil doctor → sudo memveil record --output /tmp/cap1 --duration 10 → memveil report /tmp/cap1
 Run 'memveil <verb> --help' for verb options.
@@ -610,79 +594,6 @@ evidence. Read `verdict:` or use `--strict`. Metadata includes boot and
 kernel fingerprints. See
 https://github.com/mingulov/memveil/blob/main/docs/support.md
 "#;
-    const TOP_VERB_HELP: &str = r#"usage: memveil top [--interval DURATION] [--device NAME]
-       [--refresh-range START:END] [--no-wait]
-       [--strict] [--full] [--allow-partial]
-       [--max-events-bytes N] DIR
-   or: memveil top --output DIR
-       [--duration SEC] [--max-events-bytes N]
-       [--capability IDS] [--interval DURATION]
-       [--device NAME] [--strict] [--full]
-
-Replay the capture in DIR: the common case is memveil top DIR,
-printing one short headline block per interval of capture time
-plus a final full-window report. Each refresh prints the six-line
-verdict-plus-headlines block; only the final block
-prints the full report.
-With --output, observe the live system instead, retaining
-the capture in DIR while printing the same summaries.
-Diagnostics go to stderr.
-
-  --interval DURATION        time between refreshes, default 1s
-  --device NAME              show only the rows of this device
-  --refresh-range START:END  replay: only the refreshes in this range
-  --no-wait                  replay: do not wait; skip unchanged refreshes
-  --strict                   exit 4 unless the final verdict is complete
-  --full                     print the full report at each refresh
-  --allow-partial            recover a verified checkpoint prefix
-  --max-events-bytes N       limit of all work; live: of the events
-  --output DIR               live: new directory for the recording
-  --duration SEC             live: how long to record, default 60
-  --capability IDS           live: the sources, separated by commas
-
-DURATION is a decimal count with optional unit s, m, or h
-(bare digits mean seconds); zero and overflow are refused.
-A replay also accepts milliseconds (ms).
-
-Only mapping-lifecycle and copy-actual imply attempt-trace.
---duration counts from the ready line, printed once every
-selected source listens. The recorded window can start before
-that line, so it can be longer by the time the start takes.
-
-Replay refreshes show the file prefix seen so far, not every
-record before the displayed timestamp. Later rows can have earlier
-timestamps; they never revise an already printed refresh.
-
---refresh-range displays interim refreshes in the half-open
-capture-relative range; start may be zero. An interval below 100ms
-needs it. Every event still
-contributes to prefix state and the full final report.
-
---device takes the exact device id or catalog name; analysis still
-covers the whole capture. Blocks name the active filter; a filter
-matching no device warns once. Refresh headlines stay global; the
-final block honors the filter.
-
---strict in live mode also runs the collection strictly.
-
-Example:
-  memveil top --interval 1s /tmp/cap1
-  memveil top --no-wait --interval 100ms --refresh-range 2s:3s /tmp/cap1
-  sudo memveil top --output /tmp/cap2 --duration 10
-
-Exit 0 for printed summaries (completeness rides in the
-verdict field), 4 under --strict unless the verdict is
-complete, 2 for invalid input or usage. Live mode
-adds 3 for unavailable collection and 1 for errors.
-
-Tested on AMD SEV-SNP on AWS, and on Hyper-V with VBS isolation. AMD SEV, SEV-ES, Intel TDX and Azure confidential VMs are counted too, but nobody has tested them on a real guest.
-MemVeil performs no attestation and cannot observe host reads.
-SWIOTLB attempts and executed copies are separate measurements.
-Unmapping does not imply erasure. Exit 0 can include partial
-evidence. Read `verdict:` or use `--strict`. Metadata includes boot and
-kernel fingerprints. See
-https://github.com/mingulov/memveil/blob/main/docs/support.md
-"#;
     const DOCTOR_HELP: &str = r#"usage: memveil doctor [--format text|json] [--capability LIST]
        [--load-check]
 
@@ -712,7 +623,6 @@ Example:
         (&["shared", "--help"], SHARED_HELP, 0),
         (&["record", "--help"], RECORD_HELP, 0),
         (&["report", "--help"], REPORT_HELP, 0),
-        (&["top", "--help"], TOP_VERB_HELP, 0),
         (&["doctor", "--help"], DOCTOR_HELP, 0),
         (&["--version"], VERSION_OUT, 0),
     ];
@@ -722,236 +632,6 @@ Example:
         assert!(out.stderr.is_empty(), "{args:?} stderr");
         assert_eq!(out.stdout, want.as_bytes(), "{args:?} stdout bytes");
     }
-}
-
-fn run_top(bin: &Path, extra: &[&str], dir: &Path) -> Output {
-    let dir = dir.to_string_lossy().into_owned();
-    let mut args: Vec<&str> = vec!["top", "--interval", "1s"];
-    args.extend(extra.iter().copied());
-    args.push(dir.as_str());
-    run(bin, &args)
-}
-
-fn lifecycle(name: &str) -> PathBuf {
-    repo_root().join("tests/fixtures/lifecycle").join(name)
-}
-
-fn final_block(stdout: &[u8]) -> Vec<u8> {
-    let text = String::from_utf8_lossy(stdout);
-    let blocks: Vec<&str> = text.split("--- refresh ").collect();
-    assert!(blocks.len() >= 2, "top prints at least a final block");
-    let last = blocks[blocks.len() - 1];
-    let body = last.split_once('\n').expect("header line").1;
-    body.as_bytes().to_vec()
-}
-
-#[test]
-fn top_replay_prefix_equivalence() {
-    // The final top block renders the same rows as report with the
-    // same policy, so the final block body equals report stdout.
-    for dir in [lifecycle("lifecycle-nested"), lifecycle("open-at-end")] {
-        let top = run_top(&bin(), &[], &dir);
-        assert_eq!(top.status.code(), Some(0));
-        assert!(top.stderr.is_empty());
-        let rep = run_report(&bin(), &[], &dir);
-        assert_eq!(rep.status.code(), Some(0));
-        assert_eq!(final_block(&top.stdout), rep.stdout);
-    }
-}
-
-#[test]
-fn top_replay_blocks_and_integrity() {
-    // Window [1e9, 2.5e9) with 1s interval: boundary 2e9 + final.
-    let dir = lifecycle("lifecycle-nested");
-    let out = run_top(&bin(), &[], &dir);
-    assert_eq!(out.status.code(), Some(0));
-    let text = String::from_utf8_lossy(&out.stdout);
-    let blocks: Vec<&str> = text
-        .split("--- refresh ")
-        .filter(|b| !b.trim().is_empty())
-        .collect();
-    assert_eq!(blocks.len(), 2);
-    assert!(blocks[1].contains("successful_allocations = 1"));
-    assert!(blocks[0].contains("integrity: unverified replay prefix"));
-    assert!(blocks[1].contains("integrity: verified"));
-    // Interim refreshes are headlines; the full per-refresh rows
-    // moved behind --full.
-    assert!(blocks[0].contains("attempts: "));
-    assert!(!blocks[0].contains("memveil report "));
-    let full = run_top(&bin(), &["--full"], &dir);
-    assert_eq!(full.status.code(), Some(0));
-    let full_text = String::from_utf8_lossy(&full.stdout);
-    let full_blocks: Vec<&str> = full_text
-        .split("--- refresh ")
-        .filter(|b| !b.trim().is_empty())
-        .collect();
-    assert_eq!(full_blocks.len(), 2);
-    // The 2.0s refresh excludes the unmap at 2.3s: the mapping is
-    // still open at the first boundary.
-    assert!(full_blocks[0].contains("open_mappings = 1"));
-    assert!(full_blocks[0].contains("live_observed_allocation_bytes = 4096"));
-    assert!(!full_blocks[0].contains("completed_lifetime_count = 1"));
-}
-
-#[test]
-fn top_device_filter_warns_once() {
-    let dir = lifecycle("lifecycle-nested");
-    let out = run_top(&bin(), &["--device", "nope"], &dir);
-    assert_eq!(out.status.code(), Some(0));
-    let stdout = String::from_utf8_lossy(&out.stdout);
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(!stdout.contains("{device="));
-    assert!(stdout.contains("bounce_attempts = 1"));
-    assert!(stdout.contains("[device: nope]"));
-    assert_eq!(stderr.matches("matches no known device").count(), 1);
-    assert!(stderr.contains("memveil top: --device 'nope' matches no known device\n"));
-    // Resolving ids and catalog names stay quiet.
-    for filt in ["dev-1", "testdev0"] {
-        let hit = run_top(&bin(), &["--device", filt], &dir);
-        assert_eq!(hit.status.code(), Some(0));
-        assert!(String::from_utf8_lossy(&hit.stdout).contains("{device=dev-1}"));
-        assert!(!String::from_utf8_lossy(&hit.stderr).contains("matches no known device"));
-    }
-}
-
-#[test]
-fn top_hostile_filter_stays_escaped() {
-    let hostile = "a\x1b[2J\nb\tc\rd\x07e\x7ff";
-    let esc = "a�[2J\\nb\\tc\\rd�e�f";
-    let dir = lifecycle("lifecycle-nested").to_string_lossy().into_owned();
-    let out = run(
-        &bin(),
-        &["top", "--interval", "1s", "--device", hostile, &dir],
-    );
-    assert_eq!(out.status.code(), Some(0));
-    assert_eq!(
-        String::from_utf8_lossy(&out.stderr)
-            .matches("matches no known device")
-            .count(),
-        1
-    );
-    assert!(!out.stdout.contains(&0x1b));
-    assert!(!out.stderr.contains(&0x1b));
-    assert!(!out.stdout.contains(&0x7f));
-    assert!(!out.stderr.contains(&0x7f));
-    let stdout = String::from_utf8_lossy(&out.stdout);
-    assert!(stdout.contains(&format!(
-        "--- refresh 1 @ 2000000000 ns (+1.0s) --- [device: {esc}]"
-    )));
-    assert!(stdout.contains(&format!(
-        "--- refresh 2 @ 2500000000 ns (+1.5s) --- [device: {esc}]"
-    )));
-}
-
-#[test]
-fn top_compact_is_a_usage_error() {
-    let out = run_top(&bin(), &["--compact"], &lifecycle("lifecycle-nested"));
-    assert_eq!(out.status.code(), Some(2));
-    assert!(out.stdout.is_empty());
-    let err = String::from_utf8_lossy(&out.stderr);
-    assert!(err.contains("unknown option: --compact"), "{err}");
-}
-
-#[test]
-fn top_default_blocks() {
-    // Headlines per refresh, the full report as the final block.
-    let dir = lifecycle("lifecycle-nested");
-    let out = run_top(&bin(), &[], &dir);
-    assert_eq!(out.status.code(), Some(0));
-    let text = String::from_utf8_lossy(&out.stdout);
-    let blocks: Vec<&str> = text
-        .split("--- refresh ")
-        .filter(|b| !b.trim().is_empty())
-        .collect();
-    assert_eq!(blocks.len(), 2);
-    assert!(blocks[0].contains("verdict: "));
-    assert!(blocks[0].contains("attempts: "));
-    assert!(blocks[0].contains("detail: "));
-    assert!(blocks[0].contains("terminal: "));
-    assert!(blocks[0].contains("findings: "));
-    assert!(!blocks[0].contains("memveil report "));
-    assert!(!blocks[0].contains("metrics ("));
-    assert!(blocks[1].contains("memveil report "));
-    assert!(blocks[1].contains("metrics ("));
-}
-
-#[test]
-fn top_strict_keeps_full_stdout() {
-    let dir = fixture("sealed-partial");
-    let plain = run_top(&bin(), &[], &dir);
-    let strict = run_top(&bin(), &["--strict"], &dir);
-    assert_eq!(plain.status.code(), Some(0));
-    assert_eq!(strict.status.code(), Some(4));
-    assert_eq!(strict.stdout, plain.stdout);
-}
-
-#[test]
-fn top_sigint_finishes_final() {
-    use std::process::{Command, Stdio};
-    use std::time::{Duration, Instant};
-    let dir = lifecycle("lifecycle-nested").to_string_lossy().into_owned();
-    let mut child = Command::new(bin())
-        .args(["top", "--interval", "1s", &dir])
-        .current_dir(repo_root())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("spawn top");
-    let pid = child.id() as i32;
-    // It sleeps a full interval before the final refresh.
-    let start = Instant::now();
-    let wchan = format!("/proc/{pid}/wchan");
-    while !std::fs::read_to_string(&wchan).is_ok_and(|at| at.contains("nanosleep")) {
-        let ended = child.try_wait().expect("poll");
-        assert!(ended.is_none(), "top ended before the signal");
-        assert!(start.elapsed() < Duration::from_secs(120), "no sleep");
-        std::thread::sleep(Duration::from_millis(5));
-    }
-    // SAFETY: SIGINT to the spawned child only.
-    let rc = unsafe { libc::kill(pid, libc::SIGINT) };
-    assert_eq!(rc, 0);
-    let out = child.wait_with_output().expect("reap");
-    assert_eq!(out.status.code(), Some(0));
-    assert!(String::from_utf8_lossy(&out.stdout).contains("successful_allocations = 1"));
-}
-
-#[test]
-fn top_live_mode_refusals() {
-    let tmp = std::env::temp_dir().join(format!("memveil-top-live-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&tmp);
-    let live_out = tmp.join("cap");
-    let live_str = live_out.to_str().expect("tmp path is UTF-8");
-    let nested = lifecycle("lifecycle-nested").to_string_lossy().into_owned();
-    // Replay DIR plus live --output refuses.
-    let out = run(&bin(), &["top", &nested, "--output", live_str]);
-    assert_eq!(out.status.code(), Some(2));
-    let err = String::from_utf8_lossy(&out.stderr);
-    assert!(err.contains("replay") && err.contains("live"), "{err}");
-    // Live durations parse through the shared record parser: one
-    // duration grammar everywhere, so the error matches report/top.
-    let out = run(&bin(), &["top", "--output", live_str, "--duration", "nope"]);
-    assert_eq!(out.status.code(), Some(2));
-    assert!(
-        String::from_utf8_lossy(&out.stderr)
-            .contains("--duration: nope is no duration; write 10, 10s, 2m or 1h")
-    );
-    // Replay refuses live-only flags.
-    let out = run(&bin(), &["top", &nested, "--capability", "census"]);
-    assert_eq!(out.status.code(), Some(2));
-    assert!(String::from_utf8_lossy(&out.stderr).contains("live options need --output"));
-    // Collection budgets refuse before any write.
-    let out = run(
-        &bin(),
-        &["top", "--output", live_str, "--max-events-bytes", "5"],
-    );
-    assert_eq!(out.status.code(), Some(2));
-    assert_eq!(
-        out.stderr,
-        b"memveil top: --max-events-bytes takes a number from 131072 to 4294967296, not 5\n"
-    );
-    assert!(out.stdout.is_empty());
-    assert!(!live_out.exists());
-    let _ = std::fs::remove_dir_all(&tmp);
 }
 
 #[test]
@@ -998,7 +678,7 @@ fn doctor_json_shape_and_schema() {
 
 #[test]
 fn the_options_for_documents_are_unknown() {
-    for verb in ["record", "top", "doctor"] {
+    for verb in ["record", "doctor"] {
         for option in ["--profile", "--profiles-dir"] {
             for args in [vec![verb, option, "x"], vec![verb, &format!("{option}=x")]] {
                 let out = run(&bin(), &args);

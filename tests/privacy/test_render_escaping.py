@@ -75,10 +75,6 @@ def main():
         again = run(["report", "--format", "json", path])
         check("%s-json-stable" % cap, again.stdout == p.stdout)
 
-        p = run(["top", path])
-        check("%s-top-exit" % cap, p.returncode == 0)
-        check("%s-top-no-raw-esc" % cap, b"\x1b" not in p.stdout)
-
 
 def test_hostile_names_keep_the_structure():
     assert not main()

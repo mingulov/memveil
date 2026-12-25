@@ -44,7 +44,7 @@ pub fn recorded_value(evidence: &[EvidenceItem], source: &str) -> String {
     format!("conflicting captured values: {}", values.join("; "))
 }
 
-/// Exact seconds and nanoseconds, including a replay prefix window.
+/// Exact seconds and nanoseconds.
 pub fn measured_duration(rep: &Report) -> String {
     if rep.window_end_ns < rep.window_start_ns {
         return "unavailable (invalid recorded window)".to_string();
@@ -130,12 +130,12 @@ mod tests {
         use crate::render::markdown::render_markdown;
         use crate::render::text::render_text;
         let mut rep = Report::default();
-        assert!(!render_text(&rep, "").contains("hypervisor-isolation"));
+        assert!(!render_text(&rep).contains("hypervisor-isolation"));
         let value = "snp paravisor=present (stated by the hypervisor, not attested)";
         rep.env
             .evidence
             .push(provenance("guest.hypervisor_isolation", value));
-        for out in [render_text(&rep, ""), render_markdown(&rep, "")] {
+        for out in [render_text(&rep), render_markdown(&rep)] {
             let line = out
                 .lines()
                 .find(|line| line.contains("environment: mode="))

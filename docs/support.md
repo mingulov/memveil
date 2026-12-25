@@ -95,7 +95,6 @@ source that was not fully seen reads `partial`.
 | DMA paths (experimental) | `record --capability dma-paths`: one line for each virtio queue seen, and a record for each map and allocation. Where the kernel has `dma_map_phys` and `dma_unmap_phys`, direct driver calls count too. Virtio may be built in or a module that is loaded at the start; else it records without the queues and says so | DMA and virtio functions that the running kernel exports and that have no hook (such as `dma_map_sgtable` and `dma_iova_link`) are named by `doctor` and in the capture, and the source is then `partial`. At most 65,536 records are kept; past that the map and unmap records are an even sample, and every number computed from them says `sample: 65536 of N records` and is a lower bound. Exact totals exist only where the recording has them: the kernel's count of map and allocation results, in the line `DMA calls:`. It is missing when the kernel skipped a probe on a busy guest. A scatter/gather size is the sum of the whole list, up to 2,560 entries, or unknown. Tested on ordinary guests only |
 | Shared memory and who shared it | `memveil shared`, or `record --capability census,object-lifetimes`, on an AMD SEV, SEV-ES, SEV-SNP or Intel TDX guest, or one that Hyper-V isolates. See [what the host can read](shared.md) | The guest's own page tables and calls, not the host's view |
 | Activity over time | `activity`, from a saved capture | `--pool-windows` shows copies between pool samples without saying which device or pool |
-| Summary while recording | `top --output DIR` records like `record` and prints summaries; `top DIR` replays a finished capture | A printed summary is provisional until the run ends |
 | Two observers, or two MemVeil runs | Not tested | |
 | Confidential guests | SEV-SNP: `memveil shared`, tested on the systems [above](#what-06x-was-tested-on). Hyper-V with VBS isolation: the same, tested there too. SEV, SEV-ES, TDX and Azure: the same, not tested | Tests on saved data prove nothing about hardware |
 
@@ -442,7 +441,6 @@ were counted, not traced, and 7.3 was not traced.
 |--------|--------------------------------------------|---------------------------------------|
 | doctor | none (passive); root sees more             | exit 3 with the reasons               |
 | report | read access to the capture directory       | exit 2 on invalid input               |
-| top    | replay: read access to the capture directory; live: root like `record` | replay: exit 2 on invalid input; live: exit 3 on refusal |
 | record | root: BPF load plus tracefs                | exit 3 naming the hook/privilege     |
 
 Captures are created mode 0600 (session, events) inside a mode
@@ -513,9 +511,6 @@ A finalized capture does not by itself provide complete terminal evidence.
   printed; 4 under `--strict` when a part is unknown or not compared (a source of
   traffic that neither recording has does not count); 2 when a
   recording is unusable or the two cannot be compared.
-- `top`: same normal/strict verdict policy as `report`, judged on the final
-  summary. Live `top` adds 3 for startup/collection refusal and 1 for runtime
-  failures; printed prefixes remain provisional when the run fails.
 - `doctor`: 0 `memveil shared` works here, also in part; 3 it cannot. With
   `--capability`: 0 `record` runs with this list; 3 it refuses, or nobody can tell.
   2 usage or internal error; 1 stdout write failure.

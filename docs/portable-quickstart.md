@@ -96,10 +96,10 @@ To start with the smallest example, replay the attempt-only capture.
 ./bin/memveil report --format json examples/real-capture
 ```
 
-Show a compact replay of the lifecycle and copy example:
+Show when the lifecycle and copy example was busy:
 
 ```sh
-./bin/memveil top --interval 3m examples/lifecycle-copy
+./bin/memveil activity examples/lifecycle-copy
 ```
 
 The first report replays a real attempt-only capture and shows
@@ -108,7 +108,7 @@ nothing about whether this machine can record.
 
 Tracing needs root and a kernel that
 [passes the checks](support.md#what-the-running-kernel-decides). `memveil doctor`
-says which sources can record here. Offline `version`, `report`, and `top DIR`
+says which sources can record here. Offline `version`, `report`, and `activity`
 need nothing of the kernel.
 On ordinary Linux the hookless `mapping-inventory,exposure-context`
 capabilities can also run without root. These sources can be partial.

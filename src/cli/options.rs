@@ -269,13 +269,12 @@ pub(crate) fn read<T>(
 }
 
 /// All verbs, in the order of the help.
-pub(crate) const VERBS: [&Verb; 6] = [
+pub(crate) const VERBS: [&Verb; 5] = [
     &super::shared::VERB,
     &super::doctor::VERB,
     &super::record::VERB,
     &super::report::VERB,
     &super::activity::VERB,
-    &super::top::VERB,
 ];
 
 #[cfg(test)]

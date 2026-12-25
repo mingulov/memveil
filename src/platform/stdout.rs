@@ -62,7 +62,7 @@ mod tests {
     #[test]
     fn success_writes_silently() {
         // Success carries no marker: it returns without failing.
-        // (The byte-exact goldens in the reports/top lanes cover
+        // (The byte-exact goldens in the report lanes cover
         // what lands on fd 1.)
         write_stdout("").expect("empty write must succeed");
     }

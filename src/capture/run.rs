@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Shared collection service: admission plus the collector run.
 //!
-//! The record verb and live top share
-//! this one narrow boundary: run options with fixed
+//! One narrow boundary behind the record verb: run options with fixed
 //! defaults, capability parsing, admission
 //! ([`decide_record`]), artifact discovery, and
 //! [`run_collector_with`], which runs admission plus
@@ -715,9 +714,8 @@ pub fn run_collector_with<W: WriterSource>(
     ];
     name_refusal(&mut out, refused.into_iter().flatten());
     name_full_disk(&mut out);
-    let verb = writer.verb();
     let told = |text: &str| {
-        note(verb, text);
+        note("record", text);
     };
     let saved = out.outcome == "finalized";
     remove_hooks(HOOKS_SLOW, saved, told, || {
@@ -785,7 +783,7 @@ pub fn hand_over<W: WriterSource>(output: &str, writer: &W) {
     if repair.attempted && !repair.repaired {
         let to = format!("{}:{}", repair.uid, repair.gid);
         let why = format!("cannot give the recording to the user {to}");
-        note(writer.verb(), &why);
+        note("record", &why);
     }
 }
 

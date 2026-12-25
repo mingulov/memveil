@@ -184,7 +184,6 @@ fn every_view_prints_the_same_level() {
         &["report", KNOWN][..],
         &["report", "--format", "markdown", KNOWN],
         &["report", "--format", "json", KNOWN],
-        &["top", "--interval", "1s", KNOWN],
     ] {
         let text = run(args);
         assert!(

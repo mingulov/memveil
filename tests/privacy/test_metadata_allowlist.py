@@ -39,18 +39,14 @@ FORBIDDEN_PROPS = {
     "comm", "pid", "tgid", "observer_context",
 }
 
-# --full: cli/top.rs parse_top_args selects full per-refresh
-# reports instead of headlines. It adds no collection,
-# environment or payload source.
-# --strict: parse_report_args/parse_top_args/parse_record_args select partial-evidence exit policy.
+# --strict: parse_report_args/parse_record_args select partial-evidence exit policy.
 # These existing selectors add no collection, environment or payload source.
 ALLOWED_FLAGS = {
     "--allow-partial", "--capability",
-    "--device", "--duration", "--format", "--full", "--help",
-    "--interval", "--load-check",
+    "--device", "--duration", "--format", "--help", "--load-check",
     "--max-events-bytes", "--output", "--strict",
-    # Existing public selectors of the replay presentation.
-    "--bins", "--no-wait", "--pool-windows", "--refresh-range",
+    # Existing public selectors of the activity presentation.
+    "--bins", "--pool-windows",
     # observe-after is bounded guest time via a checked local pipe.
     # --metrics chooses the text of the same checked report.
     "--metrics", "--observe-after-ms",

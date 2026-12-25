@@ -4,8 +4,7 @@
 
 Replays the privacy-canary capture (control bytes, terminal
 sequences, and markdown-active punctuation in every
-metadata-text channel) through report in all formats plus
-top. No output may carry a raw ESC/BEL/DEL byte or a raw
+metadata-text channel) through report in all formats. No output may carry a raw ESC/BEL/DEL byte or a raw
 control newline inside a rendered field; an event carrying
 process names is refused; opaque identities refuse canary
 punctuation at parse.
@@ -43,9 +42,6 @@ def main():
         check("canary-%s-exit" % fmt, p.returncode == 0,
               "exit %d: %s" % (p.returncode, p.stderr[:120]))
         outputs[fmt] = p.stdout
-    p = run(["top", CANARY])
-    check("canary-top-exit", p.returncode == 0, "exit %d" % p.returncode)
-    outputs["top"] = p.stdout
 
     for name, blob in outputs.items():
         check("no-esc-%s" % name, b"\x1b" not in blob)

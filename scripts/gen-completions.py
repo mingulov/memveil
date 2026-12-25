@@ -26,7 +26,7 @@ import os
 import sys
 
 FROZEN_VERBS = ("shared", "record", "report", "activity",
-                "top", "doctor", "help", "version")
+                "doctor", "help", "version")
 FROZEN_TOP_FLAGS = ("--help", "--version", "-h")
 FROZEN_FLAGS = {
     "shared": ("--after", "--duration", "--fail-if-grown", "--fail-if-kept",
@@ -40,11 +40,6 @@ FROZEN_FLAGS = {
                "--max-events-bytes", "--metrics", "--since", "--strict", "-h"),
     "activity": ("--allow-partial", "--bins", "--format", "--help",
                  "--pool-windows", "-h"),
-    "top": ("--allow-partial", "--capability",
-            "--device",
-            "--duration", "--full", "--help", "--interval",
-            "--max-events-bytes", "--no-wait", "--output",
-            "--refresh-range", "--strict", "-h"),
     "doctor": ("--capability",
                "--format", "--help",
                "--load-check",
@@ -56,9 +51,9 @@ FROZEN_FORMAT_VALUES = {
     "report": ("text", "json", "markdown"),
     "activity": ("text", "json"),
 }
-FROZEN_NOVALUE_FLAGS = ("--help", "--allow-partial", "--full",
+FROZEN_NOVALUE_FLAGS = ("--help", "--allow-partial",
                           "--load-check", "--metrics", "--strict",
-                          "--no-wait", "--pool-windows", "-h")
+                          "--pool-windows", "-h")
 
 # One-line zsh descriptions; flag presence (not these words)
 # is what the drift guard pins.
@@ -68,7 +63,7 @@ _ZSH_DESC = {
     "--allow-partial": "drop a truncated final record",
     "--bins": "number of equal time bins",
     "--capability": "extra channel ids",
-    "--device": "device rows to show",
+    "--device": "record only this device",
     "--duration": "capture seconds",
     "--fail-if-grown": "exit 5 when more is shared than before",
     "--fail-if-kept": "exit 5 when more new memory is still shared",
@@ -76,17 +71,13 @@ _ZSH_DESC = {
     "--fail-if-stray": "exit 5 when more stray memory is shared",
     "--format": "output format",
     "--from": "recording to show again",
-    "--full": "full report per refresh",
     "--help": "show help",
-    "--interval": "refresh interval",
     "--load-check": "load objects without attaching",
     "--max-events-bytes": "total work cap",
     "--metrics": "metrics, also of a recording of shared",
-    "--no-wait": "skip replay refresh waits",
     "--observe-after-ms": "requested observation time after the workload receipt",
     "--output": "capture directory",
     "--pool-windows": "include retained pool sample windows",
-    "--refresh-range": "capture-relative replay refresh range",
     "--since": "earlier capture directory",
     "--strict": "exit 4 unless complete",
 }

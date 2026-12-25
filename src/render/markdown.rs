@@ -13,7 +13,6 @@
 //! their character sets are inert in table cells.
 
 use super::context::{hypervisor_isolation, measured_duration, recorded_value};
-use super::filter::resolve_device_filter;
 use super::text::{
     NO_ATTESTATION, escape_text, exposure_operation_marker, integrity_line,
     push_exposure_fact_window, push_unknown_size, summary_lines, verdict_line,
@@ -248,12 +247,11 @@ fn exposure_facts_markdown(rep: &Report) -> String {
 }
 
 /// Render the report as Markdown, one trailing newline.
-pub fn render_markdown(rep: &Report, device_filter: &str) -> String {
-    let filt = resolve_device_filter(&rep.devices, device_filter);
+pub fn render_markdown(rep: &Report) -> String {
     let mut out = String::from("# Memveil report `");
     out.push_str(&escape_text(&rep.session_id));
     out.push_str("`\n\n");
-    for line in summary_lines(rep, escape_markdown, &filt) {
+    for line in summary_lines(rep, escape_markdown) {
         out.push_str("- ");
         out.push_str(&line);
         out.push('\n');
@@ -333,9 +331,6 @@ pub fn render_markdown(rep: &Report, device_filter: &str) -> String {
     );
     out.push_str("| --- | --- | --- | --- | --- | --- | --- | --- | --- |\n");
     for m in &rep.metrics {
-        if !filt.is_empty() && m.has_device_id && m.device_id != filt {
-            continue;
-        }
         out.push_str("| ");
         out.push_str(&escape_markdown(&m.name));
         out.push_str(" | ");
@@ -436,7 +431,7 @@ mod tests {
     fn golden_markdown_attempts() {
         let rep = analyze_fixture("tests/fixtures/attempts");
         assert_eq!(
-            render_markdown(&rep, ""),
+            render_markdown(&rep),
             golden("tests/golden/report-attempts.md")
         );
     }
@@ -445,7 +440,7 @@ mod tests {
     fn golden_markdown_exposure() {
         let rep = analyze_fixture("tests/fixtures/reader/exposure-030");
         assert_eq!(
-            render_markdown(&rep, ""),
+            render_markdown(&rep),
             golden("tests/golden/report-exposure.md")
         );
     }
@@ -454,7 +449,7 @@ mod tests {
     fn golden_markdown_directmap_reconcile() {
         let rep = analyze_fixture("tests/fixtures/reader/census-directmap-synthetic");
         assert_eq!(
-            render_markdown(&rep, ""),
+            render_markdown(&rep),
             golden("tests/golden/report-directmap-reconcile.md")
         );
     }
@@ -471,7 +466,7 @@ mod tests {
             },
             ..Default::default()
         };
-        let out = render_markdown(&rep, "");
+        let out = render_markdown(&rep);
         assert!(out.contains("| tok-1 | 1 | mapping | live | shared |\n"));
         assert!(out.contains("| tok\\n1 | 1 | mapping | live | shared |\n"));
     }
@@ -483,7 +478,7 @@ mod tests {
         // beside the samples. Fails while the renderer emits
         // samples only.
         let rep = analyze_fixture("tests/fixtures/reader/census-directmap-synthetic");
-        let out = render_markdown(&rep, "");
+        let out = render_markdown(&rep);
         assert!(
             out.contains("| direct-enc-marked-slots | compatible | +0 |"),
             "enc delta renders exact: {out}"
@@ -497,7 +492,7 @@ mod tests {
         // reason, never zeroes. Fails while the renderer emits
         // samples only.
         let rep = analyze_fixture("tests/fixtures/reader/census-denied-040-synthetic");
-        let out = render_markdown(&rep, "");
+        let out = render_markdown(&rep);
         assert!(
             out.contains("| direct-4k-slots | compatible |  | access-denied |"),
             "unknown rows name the coverage reason: {out}"
@@ -508,7 +503,7 @@ mod tests {
     fn golden_markdown_mapping() {
         let rep = analyze_fixture("tests/fixtures/reader/mapping-030");
         assert_eq!(
-            render_markdown(&rep, ""),
+            render_markdown(&rep),
             golden("tests/golden/report-mapping.md")
         );
     }
@@ -517,7 +512,7 @@ mod tests {
     fn golden_markdown_escape() {
         let rep = analyze_fixture("tests/fixtures/reader/escape");
         assert_eq!(
-            render_markdown(&rep, ""),
+            render_markdown(&rep),
             golden("tests/golden/report-escape.md")
         );
     }
@@ -535,7 +530,7 @@ mod tests {
             status: "unavailable".to_string(),
             reason: "no source".to_string(),
         });
-        let md = render_markdown(&rep, "");
+        let md = render_markdown(&rep);
         assert!(md.contains(
             "| attempt-trace | partial | capture ok |\n| mapping-lifecycle | unavailable | no source |\n"
         ));
@@ -544,30 +539,21 @@ mod tests {
     #[test]
     fn render_markdown_verdict_header() {
         let rep = analyze_fixture("tests/fixtures/attempts");
-        let doc = render_markdown(&rep, "");
+        let doc = render_markdown(&rep);
         assert!(doc.contains("- verdict: partial_unknown_loss (loss not known, 3 delivered)\n"));
-    }
-
-    #[test]
-    fn device_name_filter_resolves_markdown() {
-        let rep = analyze_fixture("tests/fixtures/attempts");
-        assert_eq!(
-            render_markdown(&rep, "testdev0"),
-            render_markdown(&rep, "dev-1")
-        );
     }
 
     #[test]
     fn undimensioned_metrics_mark_all() {
         let rep = analyze_fixture("tests/fixtures/attempts");
-        let md = render_markdown(&rep, "");
+        let md = render_markdown(&rep);
         assert!(md.contains("| bounce\\_attempts | all | 3 |"));
     }
 
     #[test]
     fn summary_bullets_open_the_prose_list() {
         let rep = analyze_fixture("tests/fixtures/attempts");
-        let md = render_markdown(&rep, "");
+        let md = render_markdown(&rep);
         assert!(md.starts_with("# Memveil report `attempts-3-session`\n\n"));
         assert!(md.contains(
             "- summary: attempts 3, requested bytes 9 KiB (9216 bytes) in 3.00 s\n- summary devices: dev-1 (testdev0): attempts 3, requested bytes 9 KiB (9216 bytes)\n"
@@ -580,7 +566,7 @@ mod tests {
         let line = "
 - MemVeil performs no attestation.
 ";
-        assert_eq!(render_markdown(&rep, "").matches(line).count(), 1);
+        assert_eq!(render_markdown(&rep).matches(line).count(), 1);
     }
 
     #[test]
@@ -590,7 +576,7 @@ mod tests {
             device_id: "d1".to_string(),
             name: "a|b`c".to_string(),
         });
-        let md = render_markdown(&rep, "");
+        let md = render_markdown(&rep);
         assert!(md.contains("- summary devices: d1 (a\\|b\\`c): attempts unavailable"));
         assert!(!md.contains("a|b"));
     }

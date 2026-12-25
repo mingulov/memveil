@@ -37,7 +37,6 @@ pub mod shared_places;
 pub(crate) mod sharer;
 pub mod stop;
 pub mod swap_activity;
-pub mod tee;
 pub(crate) mod workload;
 pub mod writer;
 

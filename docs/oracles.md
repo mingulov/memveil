@@ -8,7 +8,7 @@ A passing check proves only what its row says. All of them run in CI, except
 
 | Claim | Compared with | Check |
 |---|---|---|
-| Counts, sizes and lifetimes of a live recording and of `top` are right, on Linux 6.12 and 7.4 | the logs of two test modules and the kernel's own trace histograms | `tools/vm-numbers` |
+| Counts, sizes and lifetimes of a live recording are right, on Linux 6.12 and 7.4 | the logs of two test modules and the kernel's own trace histograms | `tools/vm-numbers` |
 | A copy that the kernel cuts short counts with the bytes that were copied; a mapping without an unmap is open at the end | the module, which reads its own bounce slot | `tools/vm-numbers` |
 | Size and use of the bounce buffer | the kernel's own numbers in debugfs | `tools/vm-numbers` |
 | Records that could not be stored are declared as lost | the kernel's count of all of them | `tools/vm-numbers` |

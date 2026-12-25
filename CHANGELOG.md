@@ -144,11 +144,11 @@ Recording:
   real user: capabilities without root are enough.
 - The two scans of the guest (mappings, and swap, dump, hibernation and modules)
   build their facts directly, without a text and its reader between them.
-- `record` and `top` start once. Before, they started themselves a second time to
+- `record` starts once. Before, it started itself a second time to
   block the stop signals.
 - `stop.open_mappings` counts one level: bounce allocations when their channel ran,
   else DMA calls.
-- One function judges each source on the running kernel, for `record`, `top` and
+- One function judges each source on the running kernel, for `record` and
   `doctor`.
 - The total on Hyper-V comes from `hv_list_enc` of the kernel, walked with offsets from
   BTF through the probe or `/proc/kcore`; classes `vmbus-*` in the census sample.
@@ -210,8 +210,9 @@ Removed:
   `report --since` and `shared --since` stay.
 - `report --assessment` and its JSON. `report` prints the screen of `shared` for a
   recording of `shared`, and `report --metrics` the metrics of any recording.
-- `--long-lived-after`, `--max-line-bytes` and `--max-session-bytes` of `report` and
-  `top`, `top --compare-at`, two findings and six rows about mapping lifetimes.
+- `--long-lived-after`, `--max-line-bytes` and `--max-session-bytes` of `report`, two
+  findings and six rows about mapping lifetimes.
+- The command `top`, and with it the display filter `--device` of the renderers.
 - The made-up examples. `real-capture` and `lifecycle-copy` stay.
 - The example scripts in `examples/ordinary-storage-io/`.
 - The targets for replay rate and recording overhead in `docs/performance.md`:

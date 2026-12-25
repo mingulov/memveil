@@ -3,7 +3,7 @@
 """Preview qualification: the built tree as release candidate.
 
 Exercises every supported command through the built binary
-(help, version, doctor, record refusal, report, top),
+(help, version, doctor, record refusal, report),
 including denial, known-empty, and explicit-partial cases;
 repeats the boundary negatives on this optimized binary;
 and audits user docs for absolute claims versus visible
@@ -29,7 +29,6 @@ FORBIDDEN_CLAIMS = (
     "always-on", "complete terminal coverage",
     "fully qualified", "proves confidentiality",
     "attestation", "tamper-proof", "bank-grade",
-    "no live `top`", "live summary remains required work",
     "not yet wired", "not wired into the live collector",
 )
 
@@ -75,8 +74,6 @@ def main():
     check("report", p.returncode == 0, "exit %d" % p.returncode)
     p = run(["report", "--strict", ATTEMPTS])
     check("report-strict", p.returncode == 4, "exit %d" % p.returncode)
-    p = run(["top", "--interval", "60s", ATTEMPTS])
-    check("top", p.returncode == 0, "exit %d" % p.returncode)
     p = run(["report", "--allow-partial",
              os.path.join(READER, "open-checkpoint")])
     check("partial", p.returncode == 4, "exit %d" % p.returncode)

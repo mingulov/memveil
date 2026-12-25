@@ -9,7 +9,6 @@ use crate::cli::options::VERBS;
 use crate::cli::record::run_record;
 use crate::cli::report::{EXIT_INTERNAL, EXIT_INVALID, EXIT_OK, run_report};
 use crate::cli::shared::run_shared;
-use crate::cli::top::run_top;
 use crate::platform::runtime::embedded_manifest;
 use crate::platform::signal::{block_stop_signals, ignore_write_signals};
 use crate::platform::stdout::write_stdout;
@@ -20,7 +19,7 @@ use std::process::ExitCode;
 /// Usage text for the memveil program.
 fn top_usage() -> String {
     concat!(
-        "usage: memveil <shared|record|report|activity|top|doctor|help|version> [args]\n",
+        "usage: memveil <shared|record|report|activity|doctor|help|version> [args]\n",
         "\n",
         "Investigate memory sharing and I/O in x86-64 Linux guests. Verbs:\n",
         "  shared        show what memory the host can read, on one screen\n",
@@ -28,7 +27,6 @@ fn top_usage() -> String {
         "  record        capture selected guest activity (root for eBPF tracing)\n",
         "  report        inspect a capture offline\n",
         "  activity      find bounce and copy bursts, including between pool samples\n",
-        "  top           watch live, or replay a capture over time\n",
         "Start: sudo memveil shared, or with a command: sudo memveil shared -- COMMAND\n",
         "More: memveil doctor \u{2192} sudo memveil record --output /tmp/cap1 --duration 10 \u{2192} memveil report /tmp/cap1\n",
         "Run 'memveil <verb> --help' for verb options.\n",
@@ -164,8 +162,8 @@ pub fn main() -> ExitCode {
 }
 
 fn run_verb(verb: &str, args: &[OsString]) -> i64 {
-    // The two that can record take the stop signals from a queue.
-    if matches!(verb, "record" | "top") && !block_stop_signals() {
+    // Recording takes the stop signals from a queue.
+    if verb == "record" && !block_stop_signals() {
         note(verb, "cannot block signals");
         return EXIT_REFUSAL;
     }
@@ -173,7 +171,6 @@ fn run_verb(verb: &str, args: &[OsString]) -> i64 {
         "record" => run_record(args),
         "report" => run_report(args),
         "activity" => run_activity(args),
-        "top" => run_top(args),
         "shared" => run_shared(args),
         _ => run_doctor(args),
     }
@@ -230,7 +227,7 @@ mod tests {
     #[test]
     fn help_verb_routes_to_verb_help() {
         // Words past the verb are ignored, a word that is no verb is named.
-        for verb in ["record", "report", "activity", "top", "doctor"] {
+        for verb in ["record", "report", "activity", "doctor"] {
             for flag in [b"help".as_slice(), b"--help", b"-h"] {
                 match dispatch(&os(&[flag, verb.as_bytes()])) {
                     Dispatch::VerbHelp { verb: v } => assert_eq!(v, verb),

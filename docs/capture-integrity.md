@@ -4,7 +4,7 @@
 A recording is a directory. `events.ndjson` holds one record per line and
 `session.json` describes the run. `session.json` also stores a SHA-256 checksum
 of the event file, the number of lines and the number of records of each kind.
-`report` and `top` check these while they read, and refuse a directory that
+`report` and `activity` check these while they read, and refuse a directory that
 does not match or that lacks them.
 
 This finds damage and simple edits. It is not a signature: whoever can change
@@ -135,7 +135,7 @@ zero, and finalized is not settled.
 | No final session, valid checkpoint, `--allow-partial` | 4 | 4 | Only the verified checkpoint prefix contributes metrics |
 | Missing both, invalid checkpoint, or another format version | 2 | 2 | Never guess a reconstruction |
 
-`record`, `report` and `top` return 0 for valid
+`record` and `report` return 0 for valid
 finalized output even when evidence is partial; `--strict` returns 4 unless
 the verdict is complete, and says on stderr which source is not and why, in at
 most five lines. Only the sources that were asked for are judged. What a source
@@ -145,10 +145,7 @@ invalid usage/input/schema returns 2, and explicitly requested unavailable
 collection returns 3. Findings do not change the exit code. The checkpoint-recovery exit 4 is unconditional, including
 normal mode. Invalid finalized evidence remains exit 2 in both modes.
 
-Interim live `top` blocks say `unverified live stream`; replay refreshes say
-`unverified replay prefix`. These text-only views withhold completeness and
-do not claim a finalized file or durable checkpoint. Final blocks use the
-fully consumed reader's status. Arithmetic is calculated
+Arithmetic is calculated
 before the integrity quality overlay, preserving independent channel facts.
 
 ## Checkpoint publication and locking

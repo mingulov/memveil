@@ -54,10 +54,6 @@ pub struct FinalOut {
 
 /// Capture file surface behind scriptable outcomes.
 pub trait WriterSource {
-    /// The command that records, for its messages.
-    fn verb(&self) -> &'static str {
-        "record"
-    }
     /// What an admitted request will not count, before anything is created.
     fn gaps(&mut self, _gaps: &[EvidenceItem]) {}
     /// Create the capture at `path` with an events budget in bytes.
@@ -141,23 +137,15 @@ impl Default for LiveWriter {
 /// WriterSource backed by one EventWriter.
 #[derive(Debug)]
 pub struct LiveWriter {
-    /// The command that runs, for its messages.
-    pub(super) verb: &'static str,
     writer: Option<EventWriter>,
     construction_residuals: u8,
     final_ids: Vec<u64>,
 }
 
 impl LiveWriter {
-    /// An empty slot of `record`; call [`WriterSource::create`] next.
+    /// An empty slot; call [`WriterSource::create`] next.
     pub fn new() -> Self {
-        Self::of("record")
-    }
-
-    /// The same of another command.
-    pub fn of(verb: &'static str) -> Self {
         Self {
-            verb,
             writer: None,
             construction_residuals: 0,
             final_ids: Vec::new(),
@@ -166,14 +154,10 @@ impl LiveWriter {
 }
 
 impl WriterSource for LiveWriter {
-    fn verb(&self) -> &'static str {
-        self.verb
-    }
-
     fn gaps(&mut self, gaps: &[EvidenceItem]) {
         // The recording says it too.
         for gap in gap_lines(gaps) {
-            note(self.verb, &gap);
+            note("record", &gap);
         }
     }
 

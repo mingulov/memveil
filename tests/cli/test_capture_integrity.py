@@ -38,7 +38,7 @@ class RefusalTests(unittest.TestCase):
             bare.mkdir()
             shutil.copy(whole / 'events.ndjson', bare)
             (bare / 'session.json').write_text(json.dumps(doc))
-            for args in (('report', bare), ('top', bare), ('activity', bare)):
+            for args in (('report', bare), ('activity', bare)):
                 with self.subTest(args=args[:2]):
                     proc = subprocess.run([BIN, *args], text=True, capture_output=True)
                     self.assertEqual((proc.returncode, proc.stdout), (2, ''))
@@ -62,13 +62,12 @@ class IntegrityTests(unittest.TestCase):
                             target.mkdir()
                         else:
                             target.symlink_to('/dev/null')
-                        for verb in ('report', 'top'):
-                            for flags in ((), ('--allow-partial',), ('--strict',), ('--allow-partial', '--strict')):
-                                proc = subprocess.run([str(BIN), verb, *flags, str(path)],
-                                                      capture_output=True, timeout=120)
-                                self.assertEqual(proc.returncode, 2, proc.stderr)
-                                self.assertEqual(proc.stdout, b'')
-                                self.assertTrue(proc.stderr)
+                        for flags in ((), ('--allow-partial',), ('--strict',), ('--allow-partial', '--strict')):
+                            proc = subprocess.run([str(BIN), 'report', *flags, str(path)],
+                                                  capture_output=True, timeout=120)
+                            self.assertEqual(proc.returncode, 2, proc.stderr)
+                            self.assertEqual(proc.stdout, b'')
+                            self.assertTrue(proc.stderr)
 
     def test_events_replaced_while_they_are_read(self):
         """Large enough that the first pass over the events outlasts the swap."""
@@ -76,24 +75,23 @@ class IntegrityTests(unittest.TestCase):
             path = Path(tmp, 'recording')
             write(path, 30000, size)
             events, saved = path / 'events.ndjson', path / 'events.ndjson.saved'
-            for verb in ('report', 'top'):
-                for flags in ((), ('--allow-partial', '--strict')):
-                    with self.subTest(verb=verb, flags=flags):
-                        command = [str(BIN), verb, *flags, str(path)]
-                        whole = subprocess.run(command, capture_output=True, timeout=120)
-                        with subprocess.Popen(command, stdout=subprocess.PIPE,
-                                              stderr=subprocess.PIPE) as proc:
-                            fds = Path('/proc', str(proc.pid), 'fd')
-                            while str(events) not in map(os.path.realpath, fds.iterdir()):
-                                self.assertIsNone(proc.poll(), 'swap came too late')
-                            events.rename(saved)
-                            os.mkfifo(events)
+            for flags in ((), ('--allow-partial', '--strict')):
+                with self.subTest(flags=flags):
+                    command = [str(BIN), 'report', *flags, str(path)]
+                    whole = subprocess.run(command, capture_output=True, timeout=120)
+                    with subprocess.Popen(command, stdout=subprocess.PIPE,
+                                          stderr=subprocess.PIPE) as proc:
+                        fds = Path('/proc', str(proc.pid), 'fd')
+                        while str(events) not in map(os.path.realpath, fds.iterdir()):
                             self.assertIsNone(proc.poll(), 'swap came too late')
-                            out, err = proc.communicate(timeout=120)
-                        self.assertEqual((proc.returncode, out, err),
-                                         (whole.returncode, whole.stdout, whole.stderr))
-                        self.assertTrue(events.is_fifo() and out)
-                        saved.replace(events)
+                        events.rename(saved)
+                        os.mkfifo(events)
+                        self.assertIsNone(proc.poll(), 'swap came too late')
+                        out, err = proc.communicate(timeout=120)
+                    self.assertEqual((proc.returncode, out, err),
+                                     (whole.returncode, whole.stdout, whole.stderr))
+                    self.assertTrue(events.is_fifo() and out)
+                    saved.replace(events)
 
     def test_finalized_regular_symlinks_and_hardlinks_remain_compatible(self):
         for kind in ('symlink', 'hardlink'):
@@ -106,9 +104,8 @@ class IntegrityTests(unittest.TestCase):
                         else:
                             shutil.copy(FIXTURES / fixture / name, path / (name + '.real'))
                             os.link(path / (name + '.real'), path / name)
-                    for verb in ('report', 'top'):
-                        proc = subprocess.run([str(BIN), verb, str(path)], capture_output=True, timeout=120)
-                        self.assertEqual(proc.returncode, 0, proc.stderr)
+                    proc = subprocess.run([str(BIN), 'report', str(path)], capture_output=True, timeout=120)
+                    self.assertEqual(proc.returncode, 0, proc.stderr)
 
     def test_pristine_and_partial_all_renderers(self):
         for name, strict_exit in [('sealed-complete', 0), ('sealed-partial', 4),
@@ -194,7 +191,7 @@ class IntegrityTests(unittest.TestCase):
                     path = Path(tmp)
                     shutil.copy(source / 'events.ndjson', path)
                     (path / name).write_text(json.dumps(doc))
-                    for verb, *flags in (('report', '--allow-partial'), ('top', '--allow-partial'),
+                    for verb, *flags in (('report', '--allow-partial'), ('activity', '--allow-partial'),
                                          ('report', '--strict', '--allow-partial')):
                         with self.subTest(source=source.name, key=key, verb=verb, flags=flags):
                             proc = subprocess.run([str(BIN), verb, *flags, str(path)],

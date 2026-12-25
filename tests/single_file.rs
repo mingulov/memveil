@@ -85,23 +85,18 @@ fn single_file_runs_doctor_and_record_admission() {
         assert!(!text.contains("profile"), "{args:?} {text}");
         assert!(!text.contains("examples/"), "{args:?} {text}");
     }
-    // Every recording verb starts, whatever this host then allows.
-    for args in [
-        vec!["record", "--capability", "census", "--duration", "1"],
-        vec!["top", "--capability", "census", "--duration", "1"],
-    ] {
-        let mut args = args.clone();
-        args.extend(["--output", "census"]);
-        let err = stderr(&run(&program, &args));
-        assert!(!err.contains("profile"), "{args:?} {err}");
-        let _ = std::fs::remove_dir_all(program.with_file_name("census"));
-    }
+    // A recording starts, whatever this host then allows.
+    let args = ["record", "--capability", "census", "--duration", "1"];
+    let args = [&args[..], &["--output", "census"]].concat();
+    let err = stderr(&run(&program, &args));
+    assert!(!err.contains("profile"), "{args:?} {err}");
+    let _ = std::fs::remove_dir_all(program.with_file_name("census"));
 }
 
 #[test]
 fn help_names_no_file_that_a_lone_program_lacks() {
     let program = Path::new(env!("CARGO_BIN_EXE_memveil"));
-    for verb in ["help", "doctor", "record", "report", "top", "activity"] {
+    for verb in ["help", "doctor", "record", "report", "activity"] {
         let text = stdout(&run(program, &[verb, "--help"]));
         assert!(!text.is_empty(), "{verb}");
         for path in ["See docs/", "examples/", "schemas/", "bin/"] {

@@ -73,7 +73,7 @@ pub(crate) fn asks_for_events(session: &Session) -> bool {
 pub(crate) fn shortfalls(session: &Session) -> Shortfalls {
     let mut out = Shortfalls::default();
     let ran: Vec<&str> = session.ran().collect();
-    if !session.live_prefix && !session.finalized() {
+    if !session.finalized() {
         let why = "it was cut off, and this is its last checkpoint";
         out.events.push(short("the recording", why));
     } else if session.end_reason == "error" {
@@ -112,12 +112,7 @@ pub(crate) fn shortfalls(session: &Session) -> Shortfalls {
             out.others.push(short(CAP_OBJECT_LIFETIMES, why));
         }
     }
-    let gaps = Gaps::of(
-        session,
-        StreamGaps::default().loss(session, false),
-        0,
-        !session.live_prefix,
-    );
+    let gaps = Gaps::of(session, StreamGaps::default().loss(session, false), 0);
     if asks_for_events(session) {
         events(session, &ran, &gaps, &mut out.events);
     }
@@ -129,7 +124,7 @@ pub(crate) fn shortfalls(session: &Session) -> Shortfalls {
 
 /// The recording was not cut off: what is written at the end is there.
 fn ended(session: &Session) -> bool {
-    !session.live_prefix && session.finalized()
+    session.finalized()
 }
 
 /// A part that the kernel does not let us record, and that has a line or a
