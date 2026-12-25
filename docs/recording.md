@@ -205,7 +205,7 @@ What a number does not say:
 - Counters of the kernel and recorded events measure the same thing twice. Never add them.
 - The window can begin a little before `ready` and is then longer than the duration. Take the
   window of the report for a rate. With `census` the reading of the page tables is in the window
-too: then take `attach_ns` to `close_ns` of the evidence.
+  too: then take `attach_ns` to `close_ns` of the evidence.
 - The bytes of a disk request that completed are not DMA bytes.
 
 `terminal: partial` with `stop partial: ...` means that MemVeil could not prove that its last

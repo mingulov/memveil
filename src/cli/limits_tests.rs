@@ -393,6 +393,46 @@ fn old_memory_that_another_function_gave_back_is_a_doubt() {
     );
 }
 
+/// Static functions of two drivers can have one name.
+#[test]
+fn another_driver_with_a_function_of_this_name_hides_nothing() {
+    let init = |module| by("init_ring", module);
+    let judged = |shared: &[(Sharer, u64, u64, u64)], back: &[(Sharer, u64, u64)], code, text| {
+        expect(
+            &recording(shared, back),
+            &[(G, "0:fn=init_ring", code, text)],
+        );
+    };
+    let more = "over: 8 KiB (8192 bytes) more is shared";
+    let (a, b) = (|| init(Some("a")), || init(Some("b")));
+    judged(&[(a(), 2, 0, 0)], &[(b(), 2, 0)], 5, more);
+    // Also when the other one shared less than it gave back.
+    judged(&[(a(), 2, 0, 0), (b(), 1, 0, 0)], &[(b(), 3, 0)], 5, more);
+    judged(&[(a(), 2, 0, 0), (b(), 3, 0, 0)], &[(b(), 3, 0)], 5, more);
+    judged(
+        &[(a(), 2, 0, 0), (b(), 1, 0, 0)],
+        &[(a(), 2, 0), (b(), 1, 0)],
+        0,
+        NOTHING,
+    );
+    // Without a module nobody can tell whose code it is.
+    let can = "not judged: 8 KiB was given back by a function of the same name: it can belong \
+               to init_ring";
+    judged(&[(a(), 2, 0, 0)], &[(init(None), 2, 0)], 4, can);
+}
+
+/// A function that only gives back was named by mistake.
+#[test]
+fn a_function_that_shared_nothing_kept_nothing() {
+    let session = recording(
+        &[(by("ring_alloc", Some("a")), 1, 0, 0)],
+        &[(by("ring_free", Some("a")), 1, 0)],
+    );
+    let only_back = "not judged: ring_free shared nothing while recording, it only gave memory \
+                     back: name the function that shares";
+    expect(&session, &[(K, "0:fn=ring_free", 4, only_back)]);
+}
+
 /// For everybody else the pool is nobody's.
 #[test]
 fn the_function_that_grows_a_pool_counts_when_it_is_named() {

@@ -11,6 +11,7 @@ use crate::platform::dm_table::tables;
 use crate::platform::reader::EvidenceReader;
 use crate::say::Refusal;
 use std::ffi::{OsStr, OsString};
+use std::fs::File;
 use std::io::ErrorKind;
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::OpenOptionsExt;
@@ -22,9 +23,10 @@ pub struct Reading {
     pub states: Vec<FolderDisk>,
 }
 
-/// The number of the mount that holds this folder. The number of its device does
-/// not do: a btrfs subvolume has one of its own.
-fn mount_of(folder: &OsStr) -> std::io::Result<u64> {
+/// The number of the mount that holds this folder, and the folder: while it is
+/// open the kernel gives the number to no other mount. The number of its device
+/// does not do: a btrfs subvolume has one of its own.
+fn mount_of(folder: &OsStr) -> std::io::Result<(u64, File)> {
     let mut open = std::fs::OpenOptions::new();
     let opened = open
         .read(true)
@@ -32,15 +34,15 @@ fn mount_of(folder: &OsStr) -> std::io::Result<u64> {
         .open(folder)?;
     let info = std::fs::read_to_string(format!("/proc/self/fdinfo/{}", opened.as_raw_fd()))?;
     let number = info.lines().find_map(|line| line.strip_prefix("mnt_id:"));
-    number
-        .and_then(|number| number.trim().parse().ok())
-        .ok_or(ErrorKind::InvalidData.into())
+    let number = number.and_then(|number| number.trim().parse().ok());
+    let number = number.ok_or(ErrorKind::InvalidData)?;
+    Ok((number, opened))
 }
 
 pub fn read(reader: &EvidenceReader, folders: &[OsString], ts_ns: u64) -> Reading {
     let unknown = |why: &str| FolderDisk::Unknown(why.to_string());
     let state = |folder: &OsString| match mount_of(folder) {
-        Ok(mount) => below_mount(reader, &*tables(reader), mount),
+        Ok((mount, _open)) => below_mount(reader, &*tables(reader), mount),
         Err(e) => match e.kind() {
             ErrorKind::NotFound | ErrorKind::NotADirectory => unknown("folder-gone"),
             ErrorKind::PermissionDenied => unknown("folder-denied"),
@@ -115,7 +117,7 @@ mod tests {
         let at = |name: &str| dir.path().join(name).into_os_string();
         std::fs::create_dir(at("secret")).expect("directory");
         std::fs::write(at("secret-file"), "").expect("file");
-        let mount = mount_of(&at("secret")).expect("a mount");
+        let (mount, _) = mount_of(&at("secret")).expect("a mount");
         for (name, text) in [
             (
                 "meta.txt",

@@ -172,10 +172,10 @@ pub(crate) const VERB: Verb = Verb {
          kernel function: the first of the call stack that is no common code. \
          Such names change with the kernel. Stray memory is free, or in use by \
          programs, files, kernel objects or page tables.",
-        "FOLDER is looked at at the start and at the end. The recording keeps the answers, \
+        "FOLDER is checked at the start and at the end. The recording keeps the answers, \
          never the path. With --from, --fail-if-plain has no FOLDER.",
-        "Under sudo the command runs as the user who called sudo. Its words and environment \
-         are never stored or shown. Ctrl-C stops and prints the screen.",
+        "Under sudo the command runs as the user who called sudo, not as root. Its words and \
+         environment are never kept. Ctrl-C stops and prints the screen.",
     ],
     exits: &[
         (

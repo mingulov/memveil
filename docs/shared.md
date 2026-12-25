@@ -318,9 +318,9 @@ out a line that it has already, so the number is `at least`.
 - `read`: at the end the disks could not be read, so these are the disks of the
   start. `--strict` counts this.
 
-Some second devices are not in the mount table, so nothing here shows them: f2fs
-on several devices, and an ext4 journal on another device that the options do
-not name.
+An ext4 journal on another device is not in the mount table. The kernel lists the journals in
+use, but not whose they are: with such a journal in use, an encrypted ext4 disk without a journal
+of its own is `not known`. Nothing here shows f2fs on several devices.
 
 ### Late, or just at the end
 
@@ -457,7 +457,8 @@ milliseconds. The page tables are then read once more as always. The whole time 
 - a call to share or to give back failed, records were lost or a counter was not read;
 - a driver gave the memory back in other pieces than it was shared.
 
-After an early end nobody waits for older memory that is still to come back. The line `COMMAND`
+After an early end nobody waits for older memory that is still to come back, or sees what is
+shared later, such as by a reset that a driver does after some seconds. The line `COMMAND`
 says how long the recording went on, such as `recorded for 2.36 s more of at most 30.0 s`.
 
 `--from DIR` shows a recording that is there, also from another machine. It needs no root and
@@ -497,7 +498,12 @@ start or at the end of the recording. It is judged as the [disks](#disks-and-oth
   A null cipher counts as not encrypted.
 - `not judged` is what is on no disk or cannot be followed: a network share, a shared folder of
   the host, FUSE, a file system in memory, overlay, ZFS, a disk that is a file (loop), a file
-  system with a log on a second device, or a cipher that was not read, which needs root.
+  system with a log on a second device, or a cipher that was not read, which needs root. The same
+  holds for an encrypted disk with a file system that can have more disks and does not name them,
+  such as f2fs. ext2 to ext4, xfs, btrfs, FAT, exFAT, NTFS (ntfs3), ISO 9660, UDF and squashfs
+  can be judged.
+- Another disk that is mounted below FOLDER, such as on `/work/cache`, is not looked at. Give the
+  option once more for it.
 - The recording keeps only `encrypted`, `plain` or `unknown` with the reason, never the path. On
   stderr and in the JSON the folders are `folder-1`, `folder-2` and so on, in the order of the
   command line. Like every argument, the path is in the list of processes while it records.
@@ -522,6 +528,9 @@ recorded. These rules are its own:
 - Memory from before the recording is mostly given back by another function than the one that
   shared it. For `--fail-if-grown` it can then belong to NAME when the same driver gave it back,
   or code without a module name.
+- Drivers can have functions of one name. NAME is then all of them together, but what one gave
+  back does not set off what another one shared.
+- A function that only gave memory back is `not judged` with `--fail-if-kept`.
 - A pool that grew counts only for the function that made it larger, such as
   `fn=swiotlb_dyn_alloc`.
 
