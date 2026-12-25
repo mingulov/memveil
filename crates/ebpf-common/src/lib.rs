@@ -892,7 +892,7 @@ pub const MV_DM_LEVELS: u16 = 4;
 /// Traversal page-table levels of 5-level paging.
 pub const MV_DM_LEVELS_5: u16 = 5;
 /// Traversal config length in bytes.
-pub const MV_DM_CONFIG_LEN: usize = 184;
+pub const MV_DM_CONFIG_LEN: usize = 168;
 /// Present bit number (`_PAGE_BIT_PRESENT`).
 pub const MV_DM_PRESENT_BIT: u32 = 0;
 /// Page-size bit number (`_PAGE_BIT_PSE`).
@@ -963,7 +963,7 @@ pub const MV_DM_IMAGE_BASE: u64 = 0xffff_ffff_8000_0000;
 /// Pool slot size as a shift (`IO_TLB_SHIFT`).
 pub const MV_DM_POOL_SLAB_SHIFT: u32 = 11;
 
-/// Traversal config block: exactly 184 bytes, little-endian.
+/// Traversal config block: exactly 168 bytes, little-endian.
 /// Userspace installs symbol addresses plus start/end before the
 /// first call; the probe dereferences the base/mask variables
 /// at sweep start (userspace cannot read kernel memory),
@@ -1018,14 +1018,10 @@ pub struct DmConfig {
     /// `phys_base` variable address: slots count from the start of the
     /// kernel image's mapping. 0: from the start of the direct map.
     pub image_addr: u64,
-    /// `sev_status` variable address, or 0.
-    pub guest_addr: u64,
     /// Address of the kernel's own count of shared pages, or 0.
     pub count_addr: u64,
     /// The mark (probe-written).
     pub mark: u64,
-    /// The value of `sev_status`, 0 when it was not read (probe-written).
-    pub guest: u64,
     /// The kernel's own count (probe-written).
     pub count: u64,
     /// `MV_DM_COUNT_*` over all looks (probe-written).
@@ -1464,8 +1460,7 @@ pub fn dm_call_open<E: DmEnv>(env: &mut E) -> Result<DmCall, i64> {
         return Err(-2);
     }
     let (root, levels) = (cfg.root, cfg.levels);
-    let (base_at, mask_at, image_at, guest_at) =
-        (cfg.base_addr, cfg.mask_addr, cfg.image_addr, cfg.guest_addr);
+    let (base_at, mask_at, image_at) = (cfg.base_addr, cfg.mask_addr, cfg.image_addr);
     let (slot, end, flags) = (cfg.cursor, cfg.end, cfg.flags);
     if root == 0 || base_at == 0 || mask_at == 0 || cfg.start >= end || slot < cfg.start {
         return Err(-2);
@@ -1488,11 +1483,6 @@ pub fn dm_call_open<E: DmEnv>(env: &mut E) -> Result<DmCall, i64> {
         walk.place = MV_DM_IMAGE_BASE;
         walk.offset = offset;
     }
-    let guest = if guest_at == 0 {
-        0
-    } else {
-        env.read(guest_at).unwrap_or(0)
-    };
     let Some(cfg) = env.config() else {
         return Err(-2);
     };
@@ -1500,7 +1490,6 @@ pub fn dm_call_open<E: DmEnv>(env: &mut E) -> Result<DmCall, i64> {
     cfg.fail_slot = u64::MAX;
     cfg.tries = 0;
     cfg.mark = mask;
-    cfg.guest = guest;
     dm_count_see(env);
     Ok(DmCall {
         end,
@@ -1631,13 +1620,11 @@ pub fn encode_dm_config(cfg: &DmConfig) -> [u8; MV_DM_CONFIG_LEN] {
     out[120..124].copy_from_slice(&cfg.pool_state.to_le_bytes());
     out[124..128].copy_from_slice(&cfg.flags.to_le_bytes());
     out[128..136].copy_from_slice(&cfg.image_addr.to_le_bytes());
-    out[136..144].copy_from_slice(&cfg.guest_addr.to_le_bytes());
-    out[144..152].copy_from_slice(&cfg.count_addr.to_le_bytes());
-    out[152..160].copy_from_slice(&cfg.mark.to_le_bytes());
-    out[160..168].copy_from_slice(&cfg.guest.to_le_bytes());
-    out[168..176].copy_from_slice(&cfg.count.to_le_bytes());
-    out[176..180].copy_from_slice(&cfg.count_state.to_le_bytes());
-    out[180..184].copy_from_slice(&cfg.listed.to_le_bytes());
+    out[136..144].copy_from_slice(&cfg.count_addr.to_le_bytes());
+    out[144..152].copy_from_slice(&cfg.mark.to_le_bytes());
+    out[152..160].copy_from_slice(&cfg.count.to_le_bytes());
+    out[160..164].copy_from_slice(&cfg.count_state.to_le_bytes());
+    out[164..168].copy_from_slice(&cfg.listed.to_le_bytes());
     out
 }
 
@@ -1684,13 +1671,11 @@ pub fn decode_dm_config(raw: &[u8]) -> Option<DmConfig> {
         pool_state: quad(120),
         flags: quad(124),
         image_addr: word(128),
-        guest_addr: word(136),
-        count_addr: word(144),
-        mark: word(152),
-        guest: word(160),
-        count: word(168),
-        count_state: quad(176),
-        listed: quad(180),
+        count_addr: word(136),
+        mark: word(144),
+        count: word(152),
+        count_state: quad(160),
+        listed: quad(164),
     };
     if cfg.magic != MV_DM_MAGIC || cfg.version != MV_DM_VERSION || !dm_levels_known(cfg.levels) {
         return None;
@@ -3304,7 +3289,7 @@ mod tests {
 
     #[test]
     fn dm_config_size_and_offsets() {
-        assert_eq!(core::mem::size_of::<DmConfig>(), 184);
+        assert_eq!(core::mem::size_of::<DmConfig>(), 168);
         assert_eq!(core::mem::offset_of!(DmConfig, magic), 0);
         assert_eq!(core::mem::offset_of!(DmConfig, version), 4);
         assert_eq!(core::mem::offset_of!(DmConfig, levels), 6);
@@ -3326,13 +3311,11 @@ mod tests {
         assert_eq!(core::mem::offset_of!(DmConfig, pool_state), 120);
         assert_eq!(core::mem::offset_of!(DmConfig, flags), 124);
         assert_eq!(core::mem::offset_of!(DmConfig, image_addr), 128);
-        assert_eq!(core::mem::offset_of!(DmConfig, guest_addr), 136);
-        assert_eq!(core::mem::offset_of!(DmConfig, count_addr), 144);
-        assert_eq!(core::mem::offset_of!(DmConfig, mark), 152);
-        assert_eq!(core::mem::offset_of!(DmConfig, guest), 160);
-        assert_eq!(core::mem::offset_of!(DmConfig, count), 168);
-        assert_eq!(core::mem::offset_of!(DmConfig, count_state), 176);
-        assert_eq!(core::mem::offset_of!(DmConfig, listed), 180);
+        assert_eq!(core::mem::offset_of!(DmConfig, count_addr), 136);
+        assert_eq!(core::mem::offset_of!(DmConfig, mark), 144);
+        assert_eq!(core::mem::offset_of!(DmConfig, count), 152);
+        assert_eq!(core::mem::offset_of!(DmConfig, count_state), 160);
+        assert_eq!(core::mem::offset_of!(DmConfig, listed), 164);
     }
 
     #[test]
@@ -3359,10 +3342,8 @@ mod tests {
             pool_state: 7,
             flags: MV_DM_MARK_SHARED,
             image_addr: 8,
-            guest_addr: 9,
             count_addr: 10,
             mark: 11,
-            guest: 12,
             count: 13,
             count_state: 14,
             listed: 7,
@@ -3385,11 +3366,7 @@ mod tests {
         assert_eq!((back.pool_list_addr, back.pool_node_addr), (4, 5));
         assert_eq!((back.pool_slots, back.pool_state), (6, 7));
         assert_eq!(back.flags, MV_DM_MARK_SHARED);
-        assert_eq!(
-            (back.image_addr, back.guest_addr, back.count_addr),
-            (8, 9, 10)
-        );
-        assert_eq!((back.mark, back.guest), (11, 12));
+        assert_eq!((back.image_addr, back.count_addr, back.mark), (8, 10, 11));
         assert_eq!((back.count, back.count_state), (13, 14));
         assert!(decode_dm_config(&raw[..MV_DM_CONFIG_LEN - 1]).is_none());
         let mut bad = raw;

@@ -507,7 +507,7 @@ fn traversal_line(found: &Result<TraversalInputs, TraversalRefusal>) -> String {
         Err(refusal) => {
             let detail = refusal.detail.as_str();
             let specific = detail.strip_prefix("direct-map-census: ").unwrap_or(detail);
-            let fix = if specific == SYMBOLS_MISSING {
+            let fix = if specific.starts_with(SYMBOLS_MISSING) {
                 "; a kernel built with CONFIG_KALLSYMS_ALL=y lists them"
             } else {
                 ""
@@ -2769,7 +2769,7 @@ mod tests {
         assert!(line("").ends_with(" and page-table symbols resolvable"));
         assert_eq!(
             line("sme_me_mask"),
-            "traversal no-safe-source: page-table symbols missing; \
+            "traversal no-safe-source: page-table symbols missing: sme_me_mask; \
              a kernel built with CONFIG_KALLSYMS_ALL=y lists them"
         );
         let guest = guest_without("");

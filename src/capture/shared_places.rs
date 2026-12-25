@@ -6,7 +6,7 @@
 //! inside it; only addresses of kernel variables go in, only page counts
 //! come out. Each part that could not be measured is absent, never zero.
 
-use super::page_kinds::KIND_CLASSES;
+use super::page_kinds::{KIND_CLASSES, KINDS_NOT_RECORDED, PageKinds};
 use crate::bpf::offsets::resolve_pool_offsets_from_btf;
 use crate::platform::reader::{EvidenceReader, read_evidence};
 
@@ -60,8 +60,8 @@ pub struct SharedPlaces {
     pub dma_pool_slots: Option<u64>,
     /// Shared pages of the kernel image's decrypted section, when they were read.
     pub image_slots: Option<u64>,
-    /// Kinds of the shared pages outside the bounce pool, when they were read.
-    pub kinds: Option<[u64; KIND_CLASSES.len()]>,
+    /// Kinds of the shared pages outside the bounce pool.
+    pub kinds: PageKinds,
 }
 
 impl Default for SharedPlaces {
@@ -71,7 +71,7 @@ impl Default for SharedPlaces {
             pool: Err(POOL_RANGE_NOT_FOUND),
             dma_pool_slots: None,
             image_slots: None,
-            kinds: None,
+            kinds: Err(KINDS_NOT_RECORDED),
         }
     }
 }
@@ -120,13 +120,22 @@ impl std::fmt::Debug for PoolAddresses {
 }
 
 /// What does not change while the kernel runs.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub(super) struct FixedPlaces {
     /// Where the pool is described, or why that is not known.
     pub pool: Result<PoolAddresses, &'static str>,
     /// Pages of the kernel image's decrypted section, counted from the start
     /// of the image's mapping: first and end.
     pub image: Option<(u64, u64)>,
+}
+
+/// Shows no page number: the place of the section is a secret of the kernel.
+impl std::fmt::Debug for FixedPlaces {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FixedPlaces")
+            .field("pool", &self.pool)
+            .finish_non_exhaustive()
+    }
 }
 
 /// Find the pool's variables and the image section.

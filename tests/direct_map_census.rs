@@ -711,6 +711,7 @@ fn traversal_window_stamps_both_capture_clock_endpoints() {
         &mut SweepControl {
             budget: TRAVERSAL_BUDGET,
             stopped: &mut || false,
+            kinds: true,
         },
     );
     assert_eq!(record.outcome.start_ns, 1_000);
@@ -785,13 +786,18 @@ impl Guest {
         self.capture_within(TRAVERSAL_BUDGET, &mut || false, backend)
     }
 
+    /// The closing point, which looks at the kinds of the pages too.
+    fn close(&self, backend: &mut impl TraversalBackend) -> TraversalRecord {
+        self.capture_on("sev-snp", TRAVERSAL_BUDGET, &mut || false, backend, true)
+    }
+
     fn capture_within(
         &self,
         budget: Duration,
         stopped: &mut dyn FnMut() -> bool,
         backend: &mut impl TraversalBackend,
     ) -> TraversalRecord {
-        self.capture_on("sev-snp", budget, stopped, backend)
+        self.capture_on("sev-snp", budget, stopped, backend, false)
     }
 
     fn capture_on(
@@ -800,6 +806,7 @@ impl Guest {
         budget: Duration,
         stopped: &mut dyn FnMut() -> bool,
         backend: &mut impl TraversalBackend,
+        kinds: bool,
     ) -> TraversalRecord {
         memveil::capture::direct_map::capture_traversal(
             &self.reader(),
@@ -807,7 +814,11 @@ impl Guest {
             cell,
             "direct-map-close",
             &mut Ticks(0),
-            &mut SweepControl { budget, stopped },
+            &mut SweepControl {
+                budget,
+                stopped,
+                kinds,
+            },
         )
         .0
     }
@@ -2200,6 +2211,7 @@ fn a_bare_metal_host_shares_no_place_with_a_host() {
             TRAVERSAL_BUDGET,
             &mut || false,
             &mut scripted,
+            false,
         )
     };
     let host = capture("sme sev sev_es");
@@ -2369,7 +2381,7 @@ impl TraversalBackend for Marked {
 fn the_shared_pages_outside_the_pool_have_a_kind() {
     let guest = placed_guest("kinds");
     let kinds = |backend: &mut Marked| {
-        let all = classes(&guest.capture(backend));
+        let all = classes(&guest.close(backend));
         assert_eq!(all[0].0, "shared-pool-slots");
         let name = |(name, _): &(String, u64)| name.starts_with("shared-") && name != &all[0].0;
         all.iter()
@@ -2393,6 +2405,24 @@ fn the_shared_pages_outside_the_pool_have_a_kind() {
         ..Marked::default()
     };
     assert_eq!(kinds(&mut backend), []);
+    let mut backend = Marked {
+        cut: 2,
+        ..Marked::default()
+    };
+    let why = "direct-map-close: no kinds of pages: pages-not-seen-twice";
+    assert_eq!(guest.close(&mut backend).gap_evidence, [why]);
+}
+
+#[test]
+fn the_opening_point_does_not_look_at_the_kinds() {
+    let guest = placed_guest("no-kinds");
+    let mut backend = Marked::default();
+    let record = guest.capture(&mut backend);
+    assert_eq!(backend.sweeps, 1);
+    let all = classes(&record);
+    let shared = all.iter().filter(|(name, _)| name.starts_with("shared-"));
+    assert_eq!(shared.count(), 1, "{all:?}");
+    assert_eq!(record.gap_evidence, Vec::<String>::new());
 }
 
 /// Its first sweep counts a fully shared pool, then meets an unreadable

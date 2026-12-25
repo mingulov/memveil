@@ -492,7 +492,10 @@ fn a_type_that_nobody_tested_says_so() {
     assert!(!text(&show(&snp())).contains("Not tested"));
     let hyperv = show(&guest_of("tdx", "hyper-v", Some(65_962)));
     assert_eq!(fact(&hyperv, "shared-at-end").status, Status::Unknown);
-    assert!(!text(&hyperv).contains("Not tested"));
+    let page = text(&hyperv);
+    assert!(!page.contains("Not tested"));
+    let why = "Hyper-V and Azure guests are not supported: nobody has tested them";
+    assert!(line(&page, "SHARED AT THE END").ends_with(why), "{page}");
 }
 
 #[test]
@@ -1711,10 +1714,11 @@ fn the_kinds_of_other_are_facts_of_their_own() {
     // Without marks nobody knows.
     let blind = show(&without(&["shared-unmarked-slots"]));
     assert_eq!(kinds(&blind), [("-".into(), "-".into())]);
+    assert_eq!(fact(&blind, "other-kind").reason, "page-kinds-not-recorded");
     assert!(has_unknown(&blind));
     assert_eq!(
         line(&text(&blind), "what it is"),
-        "    what it is        unknown: the kernel did not say what these pages are"
+        "    what it is        unknown: this recording does not say"
     );
 }
 

@@ -134,7 +134,7 @@ fn only_measured_places_become_classes() {
         }),
         dma_pool_slots: Some(384),
         image_slots: Some(5),
-        kinds: Some([1, 0, 0, 0, 0, 0, 9, 0, 2]),
+        kinds: Ok([1, 0, 0, 0, 0, 0, 9, 0, 2]),
     };
     let named = |classes: Vec<(String, u64)>| {
         classes
@@ -156,7 +156,7 @@ fn only_measured_places_become_classes() {
     );
     let no_pool = SharedPlaces {
         pool: Err(MORE_THAN_ONE_POOL),
-        kinds: None,
+        kinds: Err(KINDS_NOT_RECORDED),
         ..all
     };
     assert_eq!(

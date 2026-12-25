@@ -25,6 +25,7 @@ const UPTODATE: u64 = 1 << 3;
 const LRU: u64 = 1 << 5;
 const SLAB: u64 = 1 << 7;
 const BUDDY: u64 = 1 << 10;
+const MAPPED: u64 = 1 << 11;
 const ANON: u64 = 1 << 12;
 const COMPOUND_HEAD: u64 = 1 << 15;
 const COMPOUND_TAIL: u64 = 1 << 16;
@@ -55,6 +56,19 @@ pub const KIND_CLASSES: [&str; 9] = [
 const UNMARKED: u8 = 6;
 const CHANGED: usize = 7;
 const UNREAD: usize = 8;
+
+/// Pages by kind in the order of [`KIND_CLASSES`], or why nobody can say.
+pub type PageKinds = Result<[u64; KIND_CLASSES.len()], &'static str>;
+/// Nobody asked.
+pub const KINDS_NOT_RECORDED: &str = "page-kinds-not-recorded";
+/// No kinds: `/proc/kpageflags` is missing or cannot be read.
+pub const KINDS_NO_MARKS: &str = "no-page-marks";
+/// No kinds: no time for the second look, or it had a gap.
+pub const KINDS_NOT_TWICE: &str = "pages-not-seen-twice";
+/// No kinds: the listed pages are not the counted ones.
+pub const KINDS_DIFFER: &str = "page-kinds-do-not-add-up";
+/// Before the reason in the evidence, after the name of the reading.
+pub(crate) const NO_KINDS: &str = ": no kinds of pages: ";
 
 /// Shared pages in pieces, in order, and whether there were more.
 #[derive(Clone, Default, PartialEq, Eq)]
@@ -90,6 +104,9 @@ fn kind_of(marks: u64) -> u8 {
         4
     } else if any(RESERVED | OFFLINE | HWPOISON | NOPAGE | ZERO_PAGE) {
         5
+    } else if any(MAPPED) {
+        // A driver's buffer that a program has mapped.
+        1
     } else {
         UNMARKED
     }
@@ -110,6 +127,8 @@ fn kinds(runs: &[DmRun], source: &mut impl PageSource) -> Option<Vec<u8>> {
     let mut block = [0u64; BLOCK as usize];
     for run in runs {
         let mut page = run.from;
+        // The first page of the large page that the last one was in.
+        let mut head = None;
         while page < run.to {
             let left = MAX_PAGES - out.len() as u64;
             let count = (run.to - page).min(BLOCK).min(left);
@@ -122,9 +141,18 @@ fn kinds(runs: &[DmRun], source: &mut impl PageSource) -> Option<Vec<u8>> {
             }
             for (i, mark) in marks.iter().enumerate() {
                 let mut kind = kind_of(*mark);
-                if kind == UNMARKED && mark & COMPOUND_TAIL != 0 {
+                if mark & COMPOUND_TAIL == 0 {
+                    head = Some(*mark);
+                } else if kind_of(mark & !MAPPED) == UNMARKED {
                     // Older kernels mark only the first page of a large one.
-                    kind = kind_of(first_of(page + i as u64, source)?);
+                    let first = match head {
+                        Some(first) => first,
+                        None => first_of(page + i as u64, source)?,
+                    };
+                    head = Some(first);
+                    if kind_of(first) != UNMARKED {
+                        kind = kind_of(first);
+                    }
                 }
                 out.push(kind);
             }
@@ -152,15 +180,15 @@ fn first_of(page: u64, source: &mut impl PageSource) -> Option<u64> {
 }
 
 /// Pages of each kind among `total` shared pages, in the order of
-/// [`KIND_CLASSES`]; `None` when that is in doubt.
+/// [`KIND_CLASSES`], or why that is in doubt.
 pub(super) fn page_kinds(
     total: u64,
     first: &SharedRuns,
     source: &mut impl PageSource,
-) -> Option<[u64; KIND_CLASSES.len()]> {
-    let before = kinds(&first.runs, source)?;
-    let still = source.again()?;
-    let after = kinds(&first.runs, source)?;
+) -> PageKinds {
+    let before = kinds(&first.runs, source).ok_or(KINDS_NO_MARKS)?;
+    let still = source.again().ok_or(KINDS_NOT_TWICE)?;
+    let after = kinds(&first.runs, source).ok_or(KINDS_NO_MARKS)?;
     let mut out = [0u64; KIND_CLASSES.len()];
     let pages = first.runs.iter().flat_map(|run| run.from..run.to);
     let mut second = still.runs.iter().peekable();
@@ -176,12 +204,12 @@ pub(super) fn page_kinds(
     }
     let listed: u64 = first.runs.iter().map(|run| run.to - run.from).sum();
     // Every listed page is one of the total, and a whole list has all.
-    let rest = total.checked_sub(listed)?;
+    let rest = total.checked_sub(listed).ok_or(KINDS_DIFFER)?;
     if rest != 0 && !first.more {
-        return None;
+        return Err(KINDS_DIFFER);
     }
     out[UNREAD] = total - before.len() as u64;
-    Some(out)
+    Ok(out)
 }
 
 /// The running kernel's marks. The file is there with the right to read it, and

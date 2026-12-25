@@ -26,7 +26,10 @@
 use super::collector::ClockSource;
 use super::exposure_census::{CensusDelta, Quality, is_blank};
 use super::kcore::{CoreWalk, KcoreProbe};
-use super::page_kinds::{KIND_CLASSES, LiveMarks, PageSource, SharedRuns, page_kinds};
+use super::page_kinds::{
+    KINDS_DIFFER, KINDS_NOT_RECORDED, KINDS_NOT_TWICE, LiveMarks, NO_KINDS, PageKinds, PageSource,
+    SharedRuns, page_kinds,
+};
 use super::shared_places::{
     MORE_THAN_ONE_POOL, NO_POOL_RANGE, POOL_RANGE_NOT_FOUND, PlaceSymbols, PoolAddresses,
     PoolPages, SharedPlaces, dma_pool_slots, fixed_places,
@@ -208,8 +211,6 @@ pub struct WalkAddresses {
     pub mask: u64,
     /// The mark says shared: Intel TDX.
     pub mark_shared: bool,
-    /// `sev_status` variable: the type of an AMD guest.
-    pub guest: u64,
     /// `nr_shared` variable: the kernel's own count, on Intel TDX.
     pub count: u64,
     /// `phys_base` variable, only for a walk of the kernel image's mapping.
@@ -809,7 +810,7 @@ const KALLSYMS_CAP: usize = 268_435_456;
 /// Resolved traversal inputs: the addresses that the walk starts
 /// from plus the RAM slot span. Addresses are transient probe config,
 /// never persisted.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct TraversalInputs {
     /// Where the walk of the direct map starts.
     pub at: WalkAddresses,
@@ -827,6 +828,17 @@ pub struct TraversalInputs {
     pub virtual_machine: bool,
     /// Symbols of the known places of shared memory; may be missing.
     places: PlaceSymbols,
+}
+
+/// Shows no address and no page number.
+impl std::fmt::Debug for TraversalInputs {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TraversalInputs")
+            .field("at", &self.at)
+            .field("levels", &self.levels)
+            .field("virtual_machine", &self.virtual_machine)
+            .finish_non_exhaustive()
+    }
 }
 
 /// One input-resolution refusal: the coarse row reason plus the
@@ -979,17 +991,17 @@ fn paging_levels(view: &[u8]) -> Result<u16, &'static str> {
 
 /// Symbols of the walk. A guest needs the first two and the variable with its
 /// mark; without one of the others a part of the answer is missing.
-const TABLE_SYMBOLS: [&str; 7] = [
+const TABLE_SYMBOLS: [&str; 6] = [
     "init_top_pgt",
     "page_offset_base",
     "sme_me_mask",
     "cc_mask",
     "phys_base",
-    "sev_status",
     "nr_shared",
 ];
 
-/// The kernel's list has not all of them, nor does `/proc/kcore` help.
+/// The kernel's list has not all of them, nor does `/proc/kcore` help. The
+/// names follow.
 pub(crate) const SYMBOLS_MISSING: &str = "page-table symbols missing";
 
 /// Table symbols found so far. The first nonzero address wins; a needed symbol
@@ -1016,13 +1028,12 @@ impl SymbolScan {
     }
 
     fn addresses(&self) -> WalkAddresses {
-        let [root, base, sme, cc, _, guest, count] = self.found;
+        let [root, base, sme, cc, _, count] = self.found;
         WalkAddresses {
             root,
             base,
             mask: if self.tdx { cc } else { sme },
             mark_shared: self.tdx,
-            guest,
             count: if self.tdx && self.counts == 1 {
                 count
             } else {
@@ -1051,14 +1062,14 @@ impl LineSink for SymbolScan {
                 .ok()
                 .and_then(|text| u64::from_str_radix(text, 16).ok())
         {
-            self.counts += u32::from(i == 6);
+            self.counts += u32::from(i == 5);
             if self.found[i] == 0 {
                 self.found[i] = addr;
                 self.hidden |= addr == 0 && self.needed().contains(&i);
             }
         }
         // Only the end of the kernel's own symbols shows that a name is unique.
-        let all = !self.tdx && self.found[4] != 0 && self.found[5] != 0;
+        let all = !self.tdx && self.found[4] != 0;
         if self.enough() && places_done && (all || module) {
             "every symbol found".to_string()
         } else {
@@ -1173,9 +1184,13 @@ fn resolve_inputs_or(
         let Some(found) = found else {
             read?;
             let (reason, detail) = if symbols.hidden {
-                ("access-denied", "kallsyms addresses hidden")
+                ("access-denied", "kallsyms addresses hidden".to_string())
             } else {
-                ("no-safe-source", SYMBOLS_MISSING)
+                let missing = symbols.needed().into_iter();
+                let missing = missing.filter(|i| symbols.found[*i] == 0);
+                let missing: Vec<&str> = missing.map(|i| TABLE_SYMBOLS[i]).collect();
+                let detail = format!("{SYMBOLS_MISSING}: {}", missing.join(", "));
+                ("no-safe-source", detail)
             };
             return Err(TraversalRefusal {
                 reason,
@@ -1316,6 +1331,9 @@ pub struct SweepControl<'a> {
     pub budget: std::time::Duration,
     /// True once the recording was asked to stop; asked between probe calls.
     pub stopped: &'a mut dyn FnMut() -> bool,
+    /// Say what the shared pages outside the pool are. It takes a second sweep,
+    /// so only the closing point asks for it.
+    pub kinds: bool,
 }
 
 /// The same walk over these pages of the kernel image's own mapping.
@@ -1325,6 +1343,7 @@ fn image_plan(plan: &SweepPlan, slots: (u64, u64), image_base: u64) -> Option<Sw
     }
     let mut image = plan_traversal(slots.0, slots.1).ok()?;
     image.levels = plan.levels;
+    image.budget = plan.budget;
     image.at = WalkAddresses {
         image: image_base,
         count: 0,
@@ -1339,7 +1358,7 @@ fn kinds_outside_pool<B: TraversalBackend + ?Sized>(
     outcome: &TraversalOutcome,
     backend: &mut B,
     stopped: &mut dyn FnMut() -> bool,
-) -> Option<[u64; KIND_CLASSES.len()]> {
+) -> PageKinds {
     struct Live<'a, B: ?Sized> {
         plan: &'a SweepPlan,
         backend: &'a mut B,
@@ -1356,9 +1375,10 @@ fn kinds_outside_pool<B: TraversalBackend + ?Sized>(
             self.backend.shared_runs().filter(|_| complete)
         }
     }
-    let pool = outcome.places.pool.ok()?;
-    let runs = backend.shared_runs()?;
-    let total = outcome.shared_pages()?.checked_sub(pool.shared)?;
+    let pool = outcome.places.pool.map_err(|_| KINDS_NOT_RECORDED)?;
+    let runs = backend.shared_runs().ok_or(KINDS_NOT_TWICE)?;
+    let shared = outcome.shared_pages().unwrap_or(0);
+    let total = shared.checked_sub(pool.shared).ok_or(KINDS_DIFFER)?;
     let mut live = Live {
         plan,
         backend,
@@ -1374,9 +1394,9 @@ fn kinds_outside_pool<B: TraversalBackend + ?Sized>(
 /// the last sweep is recorded, with why each one before it failed.
 /// A stop ends the sweep, which is then never complete.
 /// Total: every failure reads as an unavailable row with its
-/// coarse reason plus evidence specifics. The outcome window spans exactly the capture,
-/// both endpoints stamped on the capture clock around the
-/// whole capture (the backend-internal wall time stays
+/// coarse reason plus evidence specifics. The outcome window runs from
+/// the start of the capture to the end of its last sweep over the memory,
+/// on the capture clock (the backend-internal wall time stays
 /// informational only). Over-budget remainders gap explicitly
 /// and gap lists fold past [`TRAVERSAL_MAX_GAPS`] into one
 /// `too-many-gaps` range.
@@ -1413,6 +1433,9 @@ pub fn capture_traversal(
     // SEV can have the same cell, and does share.
     let bare_metal = platform_cell == "ordinary-linux" && !inputs.virtual_machine;
     let mut repeated: Vec<String> = Vec::new();
+    // Of the last sweep over the memory. The kernel image, whose shared pages do
+    // not change, and the kinds are read after it.
+    let mut end_ns;
     let (plan, mut outcome) = loop {
         let mut plan = match plan_traversal(inputs.ram_min_slot, inputs.ram_max_slot) {
             Ok(plan) => plan,
@@ -1428,12 +1451,14 @@ pub fn capture_traversal(
         plan.levels = inputs.levels;
         plan.at = inputs.at;
         plan.pool = fixed.pool.ok();
-        plan.list = true;
+        plan.list = control.kinds;
         if (control.stopped)() {
+            end_ns = clock.now();
             break (plan.clone(), unusable(&plan, "stopped", 0));
         }
         let dma_before = dma_pool_slots(reader);
         let mut outcome = backend.sweep(&plan, control.stopped);
+        end_ns = clock.now();
         // The DMA pools only grow: equal means the same during the sweep.
         let dma = dma_before.filter(|slots| dma_pool_slots(reader) == Some(*slots));
         outcome.places.dma_pool_slots = dma;
@@ -1455,13 +1480,15 @@ pub fn capture_traversal(
             continue;
         }
         evidence.extend(notes);
-        if outcome.complete && outcome.has_mark() && !bare_metal {
-            plan.budget = control.budget.saturating_sub(started.elapsed());
+        // What is left of the time.
+        plan.budget = control.budget.saturating_sub(started.elapsed());
+        if control.kinds && outcome.complete && outcome.has_mark() && !bare_metal {
             outcome.places.kinds = kinds_outside_pool(&plan, &outcome, backend, control.stopped);
         }
         if let Some(slots) = fixed.image
             && outcome.complete
         {
+            plan.budget = control.budget.saturating_sub(started.elapsed());
             let image = image_plan(&plan, slots, inputs.image_base);
             let image = image.map(|plan| backend.sweep(&plan, control.stopped));
             outcome.places.image_slots = image
@@ -1513,7 +1540,11 @@ pub fn capture_traversal(
         ));
     } else if marked {
         lines.extend(match outcome.places.pool {
-            Ok(_) => None,
+            Ok(_) => {
+                let why = outcome.places.kinds.err();
+                let why = why.filter(|why| *why != KINDS_NOT_RECORDED);
+                why.map(|why| format!("{handle}{NO_KINDS}{why}"))
+            }
             Err(MORE_THAN_ONE_POOL) => Some(format!("{handle}: no split: {MORE_THAN_ONE_POOL}")),
             Err(_) => {
                 let why = fixed.pool.err().unwrap_or(NO_POOL_RANGE);
@@ -1538,7 +1569,7 @@ pub fn capture_traversal(
         ));
     }
     evidence.splice(0..0, lines);
-    outcome.end_ns = clock.now().max(start_ns);
+    outcome.end_ns = end_ns.max(start_ns);
     (
         TraversalRecord {
             outcome,
@@ -1556,7 +1587,7 @@ const EXPECTED_MAPS: [(&str, u32, u32, u32, u32); 3] = [
         "mv_dm_config",
         crate::bpf::maps::BPF_MAP_TYPE_ARRAY,
         4,
-        184,
+        168,
         1,
     ),
     (
@@ -1735,7 +1766,6 @@ pub fn drive_sweep<P: SweepProbe>(
             0
         } | if plan.list { MV_DM_LIST } else { 0 },
         image_addr: plan.at.image,
-        guest_addr: plan.at.guest,
         count_addr: plan.at.count,
         ..DmConfig::default()
     };
@@ -2154,7 +2184,7 @@ pub(crate) mod tests {
         // The frozen object-charge formula applied to the fixed two-map
         // geometry: arrays at max entries times key plus value.
         // Any geometry drift breaks this pin, and the catalog
-        // declaration must match it exactly (82192 non-per-CPU
+        // declaration must match it exactly (82176 non-per-CPU
         // bytes, no per-CPU values).
         let mut nonpercpu: u64 = 0;
         for (name, map_type, key, value, max) in EXPECTED_MAPS {
@@ -2167,7 +2197,7 @@ pub(crate) mod tests {
             nonpercpu += max * (key + value);
         }
         assert_eq!(EXPECTED_MAPS.len(), 3);
-        assert_eq!(nonpercpu, 82_192);
+        assert_eq!(nonpercpu, 82_176);
     }
 
     #[test]
@@ -2267,14 +2297,11 @@ pub(crate) mod tests {
         let base = "ffffffff9c234000 d page_offset_base";
         assert_eq!(
             scan(&[root, base, "0000000000000000 d sme_me_mask"]),
-            (
-                [0xffffffff9a01b000, 0xffffffff9c234000, 0, 0, 0, 0, 0],
-                true
-            )
+            ([0xffffffff9a01b000, 0xffffffff9c234000, 0, 0, 0, 0], true)
         );
         assert_eq!(
             scan(&["zz t init_top_pgt", "ffff d sme_me_mask_not", base]),
-            ([0, 0xffffffff9c234000, 0, 0, 0, 0, 0], false)
+            ([0, 0xffffffff9c234000, 0, 0, 0, 0], false)
         );
         // The first address wins, as a module may reuse a name.
         assert_eq!(
@@ -2285,13 +2312,12 @@ pub(crate) mod tests {
 
     #[test]
     fn each_guest_type_has_its_mark() {
-        const LIST: [&str; 8] = [
+        const LIST: [&str; 7] = [
             "ffffffff9a01b000 T init_top_pgt",
             "ffffffff9c234000 D page_offset_base",
             "ffffffff9c234010 D sme_me_mask",
             "ffffffff9c234018 D cc_mask",
             "ffffffff9c234020 D phys_base",
-            "ffffffff9c234028 D sev_status",
             "ffffffff9c234030 b nr_shared",
             "ffffffffc0000000 b nr_shared [mod]",
         ];
@@ -2307,8 +2333,8 @@ pub(crate) mod tests {
         };
         let amd = scan(false, &LIST).0.expect("an AMD guest walks");
         assert_eq!(
-            (amd.mask, amd.guest, amd.count, amd.mark_shared),
-            (0xffffffff9c234010, 0xffffffff9c234028, 0, false)
+            (amd.mask, amd.count, amd.mark_shared),
+            (0xffffffff9c234010, 0, false)
         );
         let (tdx, done) = scan(true, &LIST);
         let tdx = tdx.expect("a TDX guest walks");
@@ -2317,8 +2343,8 @@ pub(crate) mod tests {
             (0xffffffff9c234018, 0xffffffff9c234030, true)
         );
         // Only the first line of a module says that no second one comes.
-        assert_eq!(done, Some(7));
-        let twice = [&LIST[..7], &["ffffffff9c235000 b nr_shared"]].concat();
+        assert_eq!(done, Some(6));
+        let twice = [&LIST[..6], &["ffffffff9c235000 b nr_shared"]].concat();
         assert_eq!(scan(true, &twice).0.expect("walks").count, 0);
         let without = |name: &str| -> Vec<&str> {
             let other = |line: &&str| line.split(' ').nth(2) != Some(name);
@@ -2395,6 +2421,7 @@ pub(crate) mod tests {
             &mut SweepControl {
                 budget: TRAVERSAL_BUDGET,
                 stopped: &mut || false,
+                kinds: true,
             },
         );
         assert_eq!(record.evidence_id, "direct-map-baseline");
@@ -2444,6 +2471,7 @@ pub(crate) mod tests {
             &mut SweepControl {
                 budget: TRAVERSAL_BUDGET,
                 stopped: &mut || false,
+                kinds: true,
             },
         );
         assert!(!record.outcome.complete);
@@ -2528,6 +2556,7 @@ pub(crate) mod tests {
             &mut SweepControl {
                 budget: TRAVERSAL_BUDGET,
                 stopped: &mut || false,
+                kinds: true,
             },
         );
         assert!(!record.outcome.complete);
@@ -2583,6 +2612,20 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn the_inputs_of_a_walk_print_no_address() {
+        use crate::platform::reader::open_evidence_reader;
+        let guest = guest_without("");
+        let reader = open_evidence_reader(guest.as_str()).expect("reader opens");
+        let inputs = resolve_inputs(&reader).expect("resolves");
+        let fixed = fixed_places(&reader, &inputs.places);
+        let shown = format!("{inputs:?} {fixed:?}");
+        assert!(!shown.contains("ram"), "{shown}");
+        // Only the number of levels.
+        let digits = shown.chars().filter(char::is_ascii_digit);
+        assert_eq!(digits.collect::<String>(), "4", "{shown}");
+    }
+
+    #[test]
     fn a_missing_symbol_refuses_without_safe_source() {
         // Never a walk with a null address for the probe.
         use crate::platform::reader::open_evidence_reader;
@@ -2591,6 +2634,7 @@ pub(crate) mod tests {
             let reader = open_evidence_reader(guest.as_str()).expect("reader opens");
             let refusal = resolve_inputs(&reader).expect_err(symbol);
             assert_eq!(refusal.reason, "no-safe-source", "{symbol}");
+            assert!(refusal.detail.ends_with(&format!(" missing: {symbol}")));
         }
     }
 
@@ -2665,6 +2709,7 @@ pub(crate) mod tests {
             &mut SweepControl {
                 budget: TRAVERSAL_BUDGET,
                 stopped: &mut || false,
+                kinds: true,
             },
         );
         assert_eq!(

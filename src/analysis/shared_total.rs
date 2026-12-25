@@ -7,7 +7,9 @@ use crate::capture::direct_map::{
     TRAVERSAL_SCOPE, TRAVERSAL_SHARED_CLASS, TRAVERSAL_SOURCE_ID, TRAVERSAL_SUBJECT_ID,
     TRAVERSAL_UNIT, coverage_for,
 };
-use crate::capture::page_kinds::KIND_CLASSES;
+use crate::capture::page_kinds::{
+    KIND_CLASSES, KINDS_DIFFER, KINDS_NO_MARKS, KINDS_NOT_RECORDED, KINDS_NOT_TWICE, NO_KINDS,
+};
 use crate::capture::shared_places::{
     DMA_POOL_CLASS, IMAGE_CLASS, MORE_THAN_ONE_POOL, POOL_CLASS, POOL_RANGE_NOT_FOUND,
     POOL_SHARED_CLASS,
@@ -56,8 +58,8 @@ pub(crate) struct Split {
     /// No owner identified.
     pub other: u64,
     /// What `other` is, by the keys of [`OTHER_KINDS`]: only kinds with pages.
-    /// `None` when the kernel did not say.
-    pub kinds: Option<Vec<(&'static str, u64)>>,
+    /// Or why nobody can say.
+    pub kinds: Result<Vec<(&'static str, u64)>, &'static str>,
 }
 
 /// Keys for the kinds of pages, in the order of [`KIND_CLASSES`].
@@ -169,7 +171,11 @@ fn split(sweep: &Sweep, session: &Session, shared: u64) -> Result<Split, &'stati
         pool,
         dma_pools: sweep.dma_pools,
         other,
-        kinds: other_kinds(sweep, other),
+        kinds: match line_after(session, NO_KINDS) {
+            Some(why) => Err(why_no_kinds(why)),
+            None if other > 0 && sweep.kinds == [0; KIND_CLASSES.len()] => Err(KINDS_NOT_RECORDED),
+            None => other_kinds(sweep, other).ok_or(KINDS_DIFFER),
+        },
     })
 }
 
@@ -187,17 +193,27 @@ fn other_kinds(sweep: &Sweep, other: u64) -> Option<Vec<(&'static str, u64)>> {
     (sum == other).then(|| named.filter(|(_, pages)| *pages > 0).collect())
 }
 
-/// Why the recorder left the pool out, from its lines about the closing sweep.
+/// What a line of the recorder about the closing sweep says after these words.
+fn line_after<'a>(session: &'a Session, words: &str) -> Option<&'a str> {
+    let lines = session.evidence.iter();
+    let mut lines = lines.filter(|item| item.source == TRAVERSAL_SOURCE_ID);
+    lines.find_map(|item| {
+        let line = item.interpretation.strip_prefix(TRAVERSAL_CLOSE_HANDLE)?;
+        line.strip_prefix(words)
+    })
+}
+
+/// Why the recorder left the pool out.
 fn recorded_refusal(session: &Session) -> Option<&'static str> {
-    session
-        .evidence
-        .iter()
-        .filter(|item| item.source == TRAVERSAL_SOURCE_ID)
-        .find_map(|item| {
-            let line = item.interpretation.strip_prefix(TRAVERSAL_CLOSE_HANDLE)?;
-            (line.strip_prefix(": no split: ") == Some(MORE_THAN_ONE_POOL))
-                .then_some(MORE_THAN_ONE_POOL)
-        })
+    let why = line_after(session, ": no split: ");
+    (why == Some(MORE_THAN_ONE_POOL)).then_some(MORE_THAN_ONE_POOL)
+}
+
+/// Only the words that the recorder has.
+fn why_no_kinds(why: &str) -> &'static str {
+    let known = [KINDS_NO_MARKS, KINDS_NOT_TWICE, KINDS_DIFFER];
+    let found = known.into_iter().find(|known| *known == why);
+    found.unwrap_or(KINDS_NOT_RECORDED)
 }
 
 /// Size of the one bounce pool that a finished closing sweep found.

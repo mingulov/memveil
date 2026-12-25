@@ -5473,6 +5473,7 @@ impl Collector {
                     direct_map::TRAVERSAL_BUDGET
                 },
                 stopped: &mut || stop.asked(),
+                kinds: !baseline,
             },
         );
         self.swept[usize::from(!baseline)] = backend.span;
