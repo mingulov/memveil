@@ -2,6 +2,9 @@
 //! What the guest took back of the memory it shared, from a sealed capture.
 use super::first_run::{Row, sealed, source};
 use super::shared_total::{counts_shared, next_step, not_supported};
+use crate::capture::direct_map::{
+    TRAVERSAL_BASELINE_HANDLE, TRAVERSAL_CLOSE_HANDLE, TRAVERSAL_SOURCE_ID,
+};
 use crate::model::{
     report::Report,
     session::Session,
@@ -11,7 +14,7 @@ use crate::model::{
     },
     workload::{WorkloadBoundary, WorkloadReceipt},
 };
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// The source that records shares and returns.
 pub(crate) const SOURCE: &str = "object-lifetimes";
@@ -98,6 +101,36 @@ pub(super) fn settled(s: &Sharing) -> Result<&[SharedRange], &'static str> {
         return Err(FAILED_CALL);
     }
     Ok(&s.ranges)
+}
+
+/// Whether the page tables prove what the calls say. An equal sum is taken as
+/// proof, but not where a failed return that took pages away and a return of
+/// pages that were not shared can hide each other. A second share of shared
+/// pages can hide such a return too, and nothing in the recording shows that.
+fn proven(s: &Sharing) -> bool {
+    s.crosscheck == "agrees" && (s.returned_unseen_pages == 0 || failed_returns(s) == (0, 0))
+}
+
+/// Begin of the first reading of the page tables and end of the last one.
+pub(crate) type Readings = Option<(u64, u64)>;
+
+pub(crate) fn readings(session: &Session) -> Readings {
+    let find = |id| {
+        let mut all = session.exposure.samples.iter();
+        all.find(|s| s.source_id == TRAVERSAL_SOURCE_ID && s.sample_id == id)
+    };
+    let first = find(TRAVERSAL_BASELINE_HANDLE)?;
+    Some((first.start_ns, find(TRAVERSAL_CLOSE_HANDLE)?.end_ns))
+}
+
+/// Whether the page tables were read before and after each of these returns.
+/// What they do not span, they cannot confirm.
+fn tested(group: &ReturnedBefore, readings: Readings) -> bool {
+    let (Some((first, _)), Some((_, last))) = (group.first, group.last) else {
+        // Nothing came back.
+        return true;
+    };
+    readings.is_some_and(|(from, to)| from <= first && last <= to)
 }
 
 /// Pages of a range whose return failed, when no comparison says that the
@@ -202,7 +235,14 @@ pub(crate) struct Balance {
     /// Of `shared` and of older memory: the return failed, and they never came back.
     pub failed: u64,
     pub failed_old: u64,
+    /// Why the change is not certain.
+    pub doubt: Option<&'static str>,
 }
+
+/// The kernel may have taken back some of the pages.
+pub(crate) const RETURN_FAILED: &str = "a-return-failed";
+/// Older pages that came back need not have been shared.
+pub(crate) const NOT_SEEN_SHARED: &str = "not-seen-being-shared";
 
 impl Balance {
     pub(crate) fn given_back(&self) -> u128 {
@@ -212,18 +252,17 @@ impl Balance {
     pub(crate) fn change(&self) -> i128 {
         i128::from(self.shared) - i128::from(self.returned) - i128::from(self.old)
     }
-
-    /// A failed return can have taken back some pages.
-    pub(crate) fn exact(&self) -> bool {
-        self.failed == 0 && self.failed_old == 0
-    }
 }
 
 /// Every driver that shared memory or gave some back, the largest change
 /// first. Memory is of the driver that shared it, whoever gives it back. Nobody
 /// saw who shared older memory: there the driver that gave it back stands for it.
-pub(crate) fn by_driver(s: &Sharing) -> Result<Vec<(Driver, Balance)>, &'static str> {
+pub(crate) fn by_driver(
+    s: &Sharing,
+    readings: Readings,
+) -> Result<Vec<(Driver, Balance)>, &'static str> {
     let mut drivers: BTreeMap<Driver, Balance> = BTreeMap::new();
+    let mut untested = BTreeSet::new();
     for range in settled(s)? {
         let of = drivers.entry(Driver::of(&range.sharer)).or_default();
         of.shared += range.pages;
@@ -234,6 +273,19 @@ pub(crate) fn by_driver(s: &Sharing) -> Result<Vec<(Driver, Balance)>, &'static 
         let of = drivers.entry(Driver::of(&group.caller)).or_default();
         of.old += group.pages;
         of.failed_old += group.failed_pages;
+        if !tested(group, readings) {
+            untested.insert(Driver::of(&group.caller));
+        }
+    }
+    let proven = proven(s);
+    for (driver, of) in &mut drivers {
+        of.doubt = if of.failed + of.failed_old > 0 && !proven {
+            Some(RETURN_FAILED)
+        } else if of.old > 0 && (!proven || untested.contains(driver)) {
+            Some(NOT_SEEN_SHARED)
+        } else {
+            None
+        };
     }
     let mut out: Vec<_> = drivers.into_iter().collect();
     // Stable: equal ones stay in the order of their names.

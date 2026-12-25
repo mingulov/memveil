@@ -809,38 +809,81 @@ fn many_drivers_are_cut_in_the_text_only() {
 }
 
 #[test]
-fn a_failed_return_makes_a_balance_not_exact() {
-    let a = || named("a_alloc", Some("driver_a"));
-    let mut pair = balanced(&[(a(), 4, 0)], &[]);
-    let of = |pair: &Pair| {
-        let screen = show(pair);
-        let exact = value(fact(&screen, "by-driver"), "exact").to_string();
-        (line(&text(&screen), "by driver")[22..].to_string(), exact)
+fn a_balance_is_exact_when_the_calls_are_proven() {
+    // Pages with a failed return: of new and of old memory. The tables agree or
+    // were not compared; other old memory came back or did not.
+    let of = |failed: u64, failed_old: u64, agrees: bool, old: u64| {
+        let a = || named("a_alloc", Some("driver_a"));
+        let back: Vec<_> = (old > 0).then(|| (a(), old)).into_iter().collect();
+        let pair = edited(balanced(&[(a(), 4, 0)], &back), |s| {
+            let sharing = s.exposure.sharing.as_mut().unwrap();
+            sharing.ranges[0].failed_pages = failed;
+            sharing.failed_unseen_pages = failed_old;
+            if old > 0 {
+                sharing.returned_before[0].failed_pages = failed_old;
+            } else if failed_old > 0 {
+                sharing.returned_before = vec![ReturnedBefore {
+                    caller: a(),
+                    ..failed_before(failed_old)
+                }];
+            }
+            if !agrees {
+                sharing.crosscheck = "unknown".into();
+                sharing.crosscheck_reason = "sweep-missing".into();
+                sharing.crosscheck_pages = None;
+            }
+            sharing.validate().expect("coherent");
+        });
+        let screen = show(&pair);
+        let line = line(&text(&screen), "by driver")[22..].to_string();
+        let exact = value(fact(&screen, "by-driver"), "exact");
+        assert_eq!(exact == "false", line.contains(", not exact: "), "{line}");
+        line.split_once(", not exact: ")
+            .map_or(String::new(), |(_, why)| why.to_string())
     };
-    let edit = |s: &mut Session| s.exposure.sharing.as_mut().unwrap().ranges[0].failed_pages = 2;
-    pair = edited(pair, edit);
-    assert_eq!(
-        of(&pair),
-        (
-            "driver_a: 16 KiB shared, 0 KiB given back, +16 KiB, not exact: a return failed".into(),
-            "false".into()
-        )
-    );
-    // The same for older memory.
-    let pair = edited(balanced(&[], &[]), |s| {
-        let sharing = s.exposure.sharing.as_mut().unwrap();
-        sharing.failed_unseen_pages = 2;
-        sharing.returned_before = vec![ReturnedBefore {
-            caller: a(),
-            ..failed_before(2)
-        }];
+    let failed = "a return failed";
+    for (case, want) in [
+        ((0, 0, false, 0), ""),
+        ((0, 0, true, 8), ""),
+        // Equal sums: the failed calls changed nothing.
+        ((2, 0, true, 0), ""),
+        ((0, 2, true, 0), ""),
+        ((2, 0, false, 0), failed),
+        ((0, 2, false, 0), failed),
+        // One of them hides the other.
+        ((2, 0, true, 8), failed),
+        ((0, 2, true, 8), failed),
+        ((0, 0, false, 8), "32 KiB not seen being shared"),
+    ] {
+        assert_eq!(of(case.0, case.1, case.2, case.3), want, "{case:?}");
+    }
+}
+
+/// The failed return of one driver and the old memory of another can hide each
+/// other, so neither is exact.
+#[test]
+fn a_failed_return_puts_the_old_memory_of_another_driver_in_doubt() {
+    let a = || named("a_alloc", Some("driver_a"));
+    let b = || named("b_free", Some("driver_b"));
+    let pair = edited(balanced(&[(a(), 4, 0)], &[(b(), 8)]), |s| {
+        s.exposure.sharing.as_mut().unwrap().ranges[0].failed_pages = 2;
     });
-    let (line, exact) = of(&pair);
-    assert!(
-        line.ends_with("no change, not exact: a return failed"),
-        "{line}"
+    assert_eq!(
+        balance(&pair).0.join(" "),
+        "driver_b: 0 KiB shared, 32 KiB given back, -32 KiB, not exact: 32 KiB not seen \
+         being shared driver_a: 16 KiB shared, 0 KiB given back, +16 KiB, not exact: a \
+         return failed"
     );
-    assert_eq!(exact, "false");
+    let page = text(&show(&pair));
+    assert!(line(&page, "given back").contains("32 KiB more came back, not seen"));
+}
+
+/// A pool that gave memory back did not only grow.
+#[test]
+fn a_pool_that_shrank_has_a_neutral_name() {
+    let pair = balanced(&[(named("atomic_pool_expand", None), 4, 4)], &[]);
+    let line = "a pool of the kernel: 16 KiB shared, 16 KiB given back, no change";
+    assert_eq!(balance(&pair).0, [line]);
 }
 
 #[test]
@@ -2604,7 +2647,7 @@ DISKS                 unknown: no mounted disk is visible from here
     assert!(storage(&text(&screen)).contains(line));
     let json = self::json(&screen);
     assert!(json.contains("\"start_not_read_in_full\":true"), "{json}");
-    assert!(!json.contains("at_start"), "{json}");
+    assert!(!json.contains("_dm_crypt_at_start"), "{json}");
     // Nothing happened, or nobody could look again.
     let same = with_storage(&[], &[("block-changed", 0)]);
     assert!(!storage(&text(&show(&same))).contains("changed"));

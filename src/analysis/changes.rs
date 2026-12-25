@@ -576,6 +576,8 @@ pub(crate) struct SinceStart {
     pub without_image: bool,
     /// The change, and where it is.
     pub text: String,
+    /// Why some places are not compared.
+    pub unread: Option<&'static str>,
 }
 
 /// Compare `end`, the total of this session, with the one at its start.
@@ -593,14 +595,14 @@ pub(crate) fn since_start(
         let image = total.image_pages.filter(|_| without_image);
         total.shared_pages - image.unwrap_or(0)
     });
-    let moved: Vec<String> = places_of(&start, end)
-        .0
+    let (places, unread) = places_of(&start, end);
+    let moved: Vec<String> = places
         .iter()
         .filter_map(|p| Some(format!("{} {}", p.name, difference(p.old, p.new)?)))
         .collect();
     let mut text = match change(from, to) {
         Some(text) => text,
-        None if moved.is_empty() => "no change".to_string(),
+        None if moved.is_empty() && unread.is_none() => "no change".to_string(),
         None => "no change in total".to_string(),
     };
     if without_image {
@@ -613,6 +615,7 @@ pub(crate) fn since_start(
         change_pages: i128::from(to) - i128::from(from),
         without_image,
         text,
+        unread,
         start,
     })
 }

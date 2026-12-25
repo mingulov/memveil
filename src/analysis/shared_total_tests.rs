@@ -10,7 +10,7 @@ use crate::model::{
     session::SessionExposure,
 };
 use crate::platform::{reader::open_evidence_reader, test_support::TestDir};
-use crate::render::shared::{Fact, Screen, screen, text};
+use crate::render::shared::{Fact, Screen, has_unknown, screen, text};
 use std::fmt::Write as _;
 
 type Pair = (Report, Session);
@@ -555,6 +555,22 @@ fn the_line_below_the_total_says_what_changed_since_the_start() {
         ]),
         line("no change in total: DMA pools -4 KiB, device messages +4 KiB")
     );
+    // Read only at the end: they could have changed.
+    let unread = |keys: &'static [&str]| {
+        since(on_hyperv_with("vbs", None, &VBS), |e| {
+            e.samples[0]
+                .counts
+                .retain(|(key, _)| !keys.contains(&key.as_str()));
+        })
+    };
+    assert_eq!(
+        unread(&["dma-pool-slots"]),
+        line("no change in total; places not compared: the DMA pools could not be read")
+    );
+    assert_eq!(
+        unread(&["shared-pool-slots"]),
+        line("no change in total; places not compared: the I/O bounce pool could not be located")
+    );
     let (rep, session) = edited(|e| {
         for (sample, pool) in e.samples.iter_mut().zip([65_536, 65_535]) {
             let counts = REAL.iter().map(|(key, n)| match *key {
@@ -592,6 +608,8 @@ fn a_start_that_was_not_read_in_full_is_unknown_and_the_total_stays() {
         assert_eq!(since(guest(), edit).as_deref(), Some(want));
         let (rep, session) = edited(edit);
         assert!(shared_total(&rep, &session).is_ok(), "{want}");
+        // `--strict` counts it.
+        assert!(has_unknown(&screen(&rep, &session)), "{want}");
     }
     // The numbers of the end are not those of the start.
     let line = since(tdx(Some(65_962)), |e| {
@@ -623,7 +641,11 @@ fn an_image_that_one_sweep_read_is_left_out_of_the_change() {
         assert_eq!(start.get("kernel-image-bytes").is_some(), at == 0);
         assert_eq!(
             since((rep, session), |_| {}).as_deref(),
-            Some("no change, without the kernel image")
+            // This guest has no pool in its sweeps.
+            Some(concat!(
+                "no change in total, without the kernel image; ",
+                "places not compared: the I/O bounce pool could not be located"
+            ))
         );
     }
 }

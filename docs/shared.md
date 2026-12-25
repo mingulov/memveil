@@ -118,10 +118,16 @@ SHARED DURING THE RECORDING
   [name is in doubt](first-run.md#what-was-given-back). `the I/O bounce pool grew` has a
   line of its own: the pool stays for its next user.
 - `not exact: a return failed` stands there when the kernel may have taken back some of
-  the pages.
-- When `page tables` agree with the recorded calls, the changes of all drivers add up to
-  `since the start`. When they could not be compared, nobody checked that the memory given
-  back from before the recording was shared at all.
+  the pages, and `not exact: 32 KiB not seen being shared` when nobody checked that the
+  older memory that came back was shared at all. As a rule neither stands there when `page
+  tables` agree with the recorded calls. Two things they cannot prove: a failed return and
+  a return of memory that nobody saw being shared can hide each other, and a return before
+  the first or after the last reading of the page tables is not in the comparison.
+- When they agree, the changes of all drivers add up to `since the start`. Only what a
+  driver did in the short time before the first look at the page tables can make a
+  difference: `by driver` has it, and the total does not.
+- `places not compared` stands there when a part of the total, such as the DMA pools, was
+  not read at both times: memory can have moved there.
 - `without the kernel image` stands there when the size of the image was read only at the
   start or only at the end.
 - The drivers with the largest change come first. The text has six, `--format json` all.
