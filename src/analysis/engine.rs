@@ -333,8 +333,10 @@ impl Analyzer {
         }
         let window = window_label(self.session.window_start_ns, end_ns);
         let sample = self.session.sample;
-        if let Some(left) = sample.and_then(|sample| sample.left_out) {
-            self.mappings.add_left_out(&left);
+        match sample.map(|sample| sample.left_out) {
+            Some(Some(left)) => self.mappings.add_left_out(&left),
+            Some(None) => self.mappings.note_uncounted(),
+            None => {}
         }
         if self.mappings.sees_lifecycle() || sample.is_some() {
             let mrows = self

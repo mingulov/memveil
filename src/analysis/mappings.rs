@@ -232,6 +232,8 @@ pub struct MappingTracker<
     unpaired_copy: usize,
     unpaired_sync: usize,
     unattributed_copy_bytes: u64,
+    /// Nobody counted what `--one-of` left out.
+    uncounted: bool,
     unlinked_copies: usize,
     unlinked_maps: usize,
     level: Option<MappingLevel>,
@@ -322,6 +324,7 @@ impl<
             unpaired_copy: 0,
             unpaired_sync: 0,
             unattributed_copy_bytes: 0,
+            uncounted: false,
             unlinked_copies: 0,
             unlinked_maps: 0,
             level: None,
@@ -340,6 +343,10 @@ impl<
     /// True once any lifecycle-kind event was consumed.
     pub fn sees_lifecycle(&self) -> bool {
         self.lifecycle_events > 0
+    }
+
+    pub(crate) fn note_uncounted(&mut self) {
+        self.uncounted = true;
     }
 
     /// Add what `--one-of` left out to the totals. Copies of unknown length
@@ -1128,7 +1135,8 @@ impl<
         }
         if self.unattributed_copy_bytes > 0 {
             out.push(format!(
-                "{} copy bytes lack device attribution and appear in global totals only.",
+                "{}{} copy bytes lack device attribution and appear in global totals only.",
+                if self.uncounted { "At least " } else { "" },
                 format_u64(self.unattributed_copy_bytes)
             ));
         }
