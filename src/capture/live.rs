@@ -59,8 +59,12 @@ pub trait WriterSource {
     fn gaps(&mut self, _gaps: &[EvidenceItem]) {}
     /// Create the capture at `path` with an events budget in bytes.
     fn create(&mut self, path: &str, budget: u64) -> CreateOut;
-    /// Append one attempt line.
+    /// Collect one attempt line for the next block.
     fn append(&mut self, line: &[u8]) -> AppendOut;
+    /// Bytes of the lines that wait for a flush.
+    fn unwritten(&self) -> usize;
+    /// Write the collected lines: all of them, or none after a failure.
+    fn flush(&mut self) -> AppendOut;
     /// Append one closing line from the reserve.
     fn append_closing(&mut self, line: &[u8]) -> AppendOut;
     /// Mark the pre-group offset for rollback.
@@ -81,6 +85,30 @@ pub trait WriterSource {
     fn committed_len(&self) -> u64;
     /// Dev/inode continuity pinned at finalize, or empty.
     fn finalized_identity(&self) -> Vec<u64>;
+}
+
+/// Collect one line and write it.
+#[cfg(test)]
+pub(crate) trait Put: WriterSource {
+    fn put(&mut self, line: &[u8]) -> AppendOut {
+        let out = self.append(line);
+        if out.ok { self.flush() } else { out }
+    }
+}
+
+#[cfg(test)]
+impl<W: WriterSource> Put for W {}
+
+pub(crate) fn append_out(wrote: Result<(), WriteError>) -> AppendOut {
+    let (kind, message) = wrote
+        .as_ref()
+        .err()
+        .map_or_else(Default::default, |e| (e.kind.clone(), e.message.clone()));
+    AppendOut {
+        ok: wrote.is_ok(),
+        kind,
+        message,
+    }
 }
 
 fn writer_message(e: &WriteError) -> String {
@@ -208,6 +236,18 @@ impl WriterSource for LiveWriter {
         };
         self.writer = Some(w);
         out
+    }
+
+    fn unwritten(&self) -> usize {
+        self.writer.as_ref().map_or(0, EventWriter::unwritten)
+    }
+
+    fn flush(&mut self) -> AppendOut {
+        let wrote = self.writer.as_mut().map_or_else(
+            || Err(WriteError::new("misuse", "flush before create")),
+            EventWriter::flush,
+        );
+        append_out(wrote)
     }
 
     fn append_closing(&mut self, line: &[u8]) -> AppendOut {
@@ -393,6 +433,7 @@ impl WriterSource for LiveWriter {
 
 #[cfg(test)]
 mod tests {
+    use super::Put;
     use super::{LiveWriter, WriterSource, construction_note, gap_text};
     use crate::capture::writer::MIN_EVENTS_BUDGET;
     use crate::platform::test_support::TestDir;
@@ -426,11 +467,11 @@ mod tests {
         let mut w = LiveWriter::new();
         assert_eq!(w.committed_len(), 0);
         assert!(w.create(target.to_str().unwrap(), 131072).ok);
-        assert!(w.append(&line("a")).ok);
+        assert!(w.put(&line("a")).ok);
         assert_eq!(w.committed_len(), 2);
         let mark = w.group_begin();
         assert!(mark.ok);
-        assert!(w.append(&line("bbb")).ok);
+        assert!(w.put(&line("bbb")).ok);
         assert_eq!(w.committed_len(), 6);
         assert!(w.group_abort(mark.mark).ok);
         assert_eq!(w.committed_len(), 2);
@@ -449,7 +490,7 @@ mod tests {
     #[test]
     fn misuse_before_create() {
         let mut w = LiveWriter::new();
-        let out = w.append(&line("x"));
+        let out = w.put(&line("x"));
         assert!(!out.ok);
         assert_eq!(out.kind, "misuse");
         assert!(!w.append_closing(&line("x")).ok);
@@ -520,14 +561,14 @@ mod tests {
         let mut w = LiveWriter::new();
         let gone = tmp.path().join("gone");
         assert!(w.create(gone.to_str().unwrap(), 131072).ok);
-        assert!(w.append(&line("x")).ok);
+        assert!(w.put(&line("x")).ok);
         assert_eq!(w.abandon(), "");
         let mut w2 = LiveWriter::new();
         assert!(w2.create(gone.to_str().unwrap(), 131072).ok);
         let keep = tmp.path().join("keep");
         let mut w3 = LiveWriter::new();
         assert!(w3.create(keep.to_str().unwrap(), 131072).ok);
-        assert!(w3.append(&line("y")).ok);
+        assert!(w3.put(&line("y")).ok);
         w3.discard();
         assert_eq!(
             std::fs::read(keep.join("events.ndjson"))
@@ -565,7 +606,7 @@ mod tests {
         let target = tmp.path().join("cap");
         let mut w = LiveWriter::new();
         assert!(w.create(target.to_str().unwrap(), 131072).ok);
-        assert!(w.append(&line("x")).ok);
+        assert!(w.put(&line("x")).ok);
         assert!(w.checkpoint(b"ckpt").ok);
         assert_eq!(
             std::fs::read(target.join("checkpoint.json")).expect("ckpt"),

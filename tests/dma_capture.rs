@@ -3124,6 +3124,14 @@ impl WriterSource for RefuseOnceWriter {
     fn create(&mut self, path: &str, budget: u64) -> CreateOut {
         self.inner.create(path, budget)
     }
+    fn unwritten(&self) -> usize {
+        self.inner.unwritten()
+    }
+
+    fn flush(&mut self) -> AppendOut {
+        self.inner.flush()
+    }
+
     fn append(&mut self, line: &[u8]) -> AppendOut {
         self.appends += 1;
         if self.refused == 0 {

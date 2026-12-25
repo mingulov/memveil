@@ -592,6 +592,17 @@ fn workload_refusal(reason: &str) -> RunResult {
     }
 }
 
+/// When memory runs out, let the kernel end other processes first: the recorder
+/// does not fill it, and its end would lose the last part of the recording.
+fn spare_recorder() {
+    const SCORE: &str = "/proc/self/oom_score_adj";
+    let score = std::fs::read_to_string(SCORE).unwrap_or_default();
+    if score.trim().parse::<i32>().is_ok_and(|score| score > -500) {
+        // Only root may lower it.
+        let _ = std::fs::write(SCORE, "-500");
+    }
+}
+
 /// Admit configured recording and run its bounded capture.
 pub fn run_collector_with<W: WriterSource>(
     root: &str,
@@ -625,6 +636,9 @@ pub fn run_collector_with<W: WriterSource>(
     } else {
         None
     };
+    if root.is_empty() {
+        spare_recorder();
+    }
     let reader = match open_evidence_reader(root) {
         Ok(reader) => reader,
         Err(e) => {
@@ -1168,6 +1182,18 @@ mod tests {
                 message: String::new(),
             }
         }
+        fn unwritten(&self) -> usize {
+            0
+        }
+
+        fn flush(&mut self) -> crate::capture::live::AppendOut {
+            crate::capture::live::AppendOut {
+                ok: true,
+                kind: String::new(),
+                message: String::new(),
+            }
+        }
+
         fn append(&mut self, _line: &[u8]) -> crate::capture::live::AppendOut {
             crate::capture::live::AppendOut {
                 ok: true,

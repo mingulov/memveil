@@ -406,6 +406,8 @@ pub struct EventWriter {
     sess_ids: Option<[u64; 3]>,
     group_mark: Option<u64>,
     committed: u64,
+    /// Lines that wait for the next write.
+    block: Vec<u8>,
     max: u64,
     finalized: bool,
     closed: bool,
@@ -532,6 +534,7 @@ impl EventWriter {
             sess_ids: None,
             group_mark: None,
             committed: 0,
+            block: Vec::new(),
             max: max_events_bytes,
             finalized: false,
             closed: false,
@@ -664,7 +667,7 @@ impl EventWriter {
 
     /// Publish by exchange, retaining the prior owned checkpoint until synced.
     pub fn checkpoint(&mut self, session: &[u8]) -> Result<(), WriteError> {
-        self.check_open()?;
+        self.check_flushed()?;
         if self.group_mark.is_some() {
             return Err(WriteError::new(
                 "misuse",
@@ -810,16 +813,43 @@ impl EventWriter {
     /// need no truncate). fatal: recovery itself failed.
     pub fn append(&mut self, line: &[u8]) -> Result<(), WriteError> {
         self.check_open()?;
-        if self.committed.saturating_add(line.len() as u64) > self.max - CLOSING_RESERVE {
+        let size = self.committed + self.block.len() as u64 + line.len() as u64;
+        if size > self.max - CLOSING_RESERVE {
             return Err(WriteError::new(
                 "refused",
-                format!(
-                    "size gate: {} over attempt budget",
-                    self.committed.saturating_add(line.len() as u64)
-                ),
+                format!("size gate: {size} over attempt budget"),
             ));
         }
-        self.write_line(line)
+        self.block.extend_from_slice(line);
+        Ok(())
+    }
+
+    /// Bytes of the lines that wait for [`EventWriter::flush`].
+    pub fn unwritten(&self) -> usize {
+        self.block.len()
+    }
+
+    /// Write the collected lines at once. After a failure none of them is in
+    /// the file.
+    pub fn flush(&mut self) -> Result<(), WriteError> {
+        self.check_open()?;
+        if self.block.is_empty() {
+            return Ok(());
+        }
+        let block = std::mem::take(&mut self.block);
+        let wrote = self.write_all(&block);
+        self.block = block;
+        self.block.clear();
+        wrote
+    }
+
+    /// Only a flush says which lines are lost, so nothing else writes them.
+    fn check_flushed(&self) -> Result<(), WriteError> {
+        self.check_open()?;
+        if self.block.is_empty() {
+            return Ok(());
+        }
+        Err(WriteError::new("misuse", "collected lines are not written"))
     }
 
     /// Append one closing line (snapshot/gap) or raise.
@@ -829,7 +859,7 @@ impl EventWriter {
     /// exhausted (closing records are bounded small, so this needs a
     /// pathological budget or prefix, never normal flow).
     pub fn append_closing(&mut self, line: &[u8]) -> Result<(), WriteError> {
-        self.check_open()?;
+        self.check_flushed()?;
         if self.committed.saturating_add(line.len() as u64) > self.max {
             return Err(WriteError::new(
                 "refused",
@@ -839,10 +869,10 @@ impl EventWriter {
                 ),
             ));
         }
-        self.write_line(line)
+        self.write_all(line)
     }
 
-    fn write_line(&mut self, line: &[u8]) -> Result<(), WriteError> {
+    fn write_all(&mut self, line: &[u8]) -> Result<(), WriteError> {
         let mut done = 0usize;
         let total = line.len();
         let mut failed = false;
@@ -899,7 +929,7 @@ impl EventWriter {
 
     /// Mark the pre-group offset for rollback.
     pub fn group_begin(&mut self) -> Result<u64, WriteError> {
-        self.check_open()?;
+        self.check_flushed()?;
         if self.group_mark.is_some() {
             return Err(WriteError::new("misuse", "nested rollback group"));
         }
@@ -949,7 +979,7 @@ impl EventWriter {
 
     /// Publish session.json; single-shot, closes the writer.
     pub fn finalize(&mut self, session: &[u8]) -> Result<FinalOutcome, WriteError> {
-        self.check_open()?;
+        self.check_flushed()?;
         self.finalized = true;
         if !self.identity_ok() {
             self.close_all();
@@ -1912,7 +1942,7 @@ mod tests {
     use super::faults::{FaultPlan, arm, take_trace};
     use super::{
         CLOSING_RESERVE, CommittedStream, EventWriter, MAX_EVENTS_BUDGET, MIN_EVENTS_BUDGET,
-        RESIDUAL_DIR, RESIDUAL_EVENTS, residual_text,
+        RESIDUAL_DIR, RESIDUAL_EVENTS, WriteError, residual_text,
     };
     use super::{FINALIZE_RESERVE_BYTES, NO_SPACE};
     use crate::model::integrity::{INTEGRITY_KIND_COUNT, integrity_kind};
@@ -1922,6 +1952,14 @@ mod tests {
     use std::os::unix::ffi::OsStrExt;
     use std::os::unix::fs::PermissionsExt;
     use std::path::Path;
+
+    impl EventWriter {
+        /// Collect one line and write it.
+        fn put(&mut self, line: &[u8]) -> Result<(), WriteError> {
+            self.append(line)?;
+            self.flush()
+        }
+    }
 
     fn line(byte: u8, n: usize) -> Vec<u8> {
         let mut out = vec![byte; n.saturating_sub(1)];
@@ -1949,7 +1987,7 @@ mod tests {
         assert!(!empty.has_seq);
         for i in 0..INTEGRITY_KIND_COUNT {
             let buf = line(65 + i as u8, i + 2);
-            writer.append(&buf).expect("append");
+            writer.put(&buf).expect("append");
             stream.commit(&buf, integrity_kind(i)).expect("commit");
         }
         let before = stream.clone();
@@ -1970,7 +2008,7 @@ mod tests {
             assert_eq!(*count, 1);
         }
         let err = writer
-            .append(&line(65, MIN_EVENTS_BUDGET as usize))
+            .put(&line(65, MIN_EVENTS_BUDGET as usize))
             .unwrap_err();
         assert_eq!(err.kind, "refused");
         assert_eq!(stream.snapshot().events_sha256, snapshot.events_sha256);
@@ -1995,8 +2033,8 @@ mod tests {
         let tmp = scratch();
         let target = tmp.path().join("cap");
         let mut w = EventWriter::new(target.to_str().unwrap(), MIN_EVENTS_BUDGET).expect("create");
-        w.append(&line(0x41, 100)).expect("a1");
-        w.append(&line(0x42, 200)).expect("a2");
+        w.put(&line(0x41, 100)).expect("a1");
+        w.put(&line(0x42, 200)).expect("a2");
         assert_eq!(w.committed_len(), 300);
         let outcome = w.finalize(&line(0x7B, 50)).expect("finalize");
         assert_eq!(outcome.status, "finalized");
@@ -2014,7 +2052,7 @@ mod tests {
         let tmp = scratch();
         let target = tmp.path().join("cap");
         let mut w = EventWriter::new(target.to_str().unwrap(), MIN_EVENTS_BUDGET).expect("create");
-        w.append(&line(0x41, 10)).expect("append");
+        w.put(&line(0x41, 10)).expect("append");
         w.prepare().expect("prepare");
         let outcome = w.finalize(&line(0x7B, 10)).expect("finalize");
         assert_eq!(outcome.status, "finalized");
@@ -2040,7 +2078,7 @@ mod tests {
         // Nonempty dir (a previous capture).
         let mut w = EventWriter::new(tmp.path().join("cap").to_str().unwrap(), MIN_EVENTS_BUDGET)
             .expect("create");
-        w.append(&line(0x41, 10)).expect("append");
+        w.put(&line(0x41, 10)).expect("append");
         let err = EventWriter::new(tmp.path().join("cap").to_str().unwrap(), MIN_EVENTS_BUDGET)
             .unwrap_err();
         assert_eq!(err.kind, "exists");
@@ -2098,14 +2136,14 @@ mod tests {
         let chunk = 4096u64;
         let nchunks = budget / chunk;
         for _ in 0..nchunks {
-            w.append(&line(0x41, chunk as usize)).expect("fill");
+            w.put(&line(0x41, chunk as usize)).expect("fill");
         }
         let rest = budget - nchunks * chunk;
         if rest > 0 {
-            w.append(&line(0x41, rest as usize)).expect("rest");
+            w.put(&line(0x41, rest as usize)).expect("rest");
         }
         assert_eq!(w.committed_len(), budget);
-        let err = w.append(&line(0x42, 1)).unwrap_err();
+        let err = w.put(&line(0x42, 1)).unwrap_err();
         assert_eq!(err.kind, "refused");
         assert_eq!(w.committed_len(), budget);
         let events = read_bytes(&tmp.path().join("cap/events.ndjson"));
@@ -2122,13 +2160,13 @@ mod tests {
             .expect("create");
         let err = w.group_end().unwrap_err();
         assert_eq!(err.kind, "misuse");
-        w.append(&line(0x41, 100)).expect("a");
+        w.put(&line(0x41, 100)).expect("a");
         w.group_begin().expect("begin1");
-        w.append(&line(0x42, 100)).expect("b");
+        w.put(&line(0x42, 100)).expect("b");
         w.group_end().expect("end1");
         assert_eq!(w.committed_len(), 200);
         w.group_begin().expect("begin2");
-        w.append(&line(0x43, 100)).expect("c");
+        w.put(&line(0x43, 100)).expect("c");
         w.group_end().expect("end2");
         assert_eq!(w.committed_len(), 300);
         let outcome = w.finalize(&line(0x7B, 10)).expect("finalize");
@@ -2138,19 +2176,47 @@ mod tests {
     }
 
     #[test]
+    fn collected_lines_count_and_wait_for_the_flush() {
+        let tmp = scratch();
+        let events = tmp.path().join("cap/events.ndjson");
+        let path = tmp.path().join("cap");
+        let mut w = EventWriter::new(path.to_str().unwrap(), MIN_EVENTS_BUDGET).expect("create");
+        let room = MIN_EVENTS_BUDGET - CLOSING_RESERVE;
+        w.append(&line(0x41, 60)).expect("first");
+        w.append(&line(0x42, 40)).expect("second");
+        assert_eq!((w.unwritten(), w.committed_len()), (100, 0));
+        assert_eq!(read_bytes(&events), b"");
+        // Nothing may pass the lines that wait.
+        assert_eq!(w.append_closing(b"x").unwrap_err().kind, "misuse");
+        assert_eq!(w.group_begin().unwrap_err().kind, "misuse");
+        assert_eq!(w.checkpoint(b"x").unwrap_err().kind, "misuse");
+        assert_eq!(w.finalize(b"x").unwrap_err().kind, "misuse");
+        // One byte more than the budget: the lines that wait count too.
+        let full = line(0x43, (room - 100) as usize);
+        let over = line(0x43, full.len() + 1);
+        assert_eq!(w.append(&over).unwrap_err().kind, "refused");
+        w.append(&full).expect("the last byte");
+        w.flush().expect("flush");
+        assert_eq!((w.unwritten(), w.committed_len()), (0, room));
+        let bytes = read_bytes(&events);
+        assert_eq!(bytes.len() as u64, room);
+        assert_eq!(bytes[..100], [line(0x41, 60), line(0x42, 40)].concat());
+    }
+
+    #[test]
     fn group_abort() {
         let tmp = scratch();
         let mut w = EventWriter::new(tmp.path().join("cap").to_str().unwrap(), MIN_EVENTS_BUDGET)
             .expect("create");
-        w.append(&line(0x41, 100)).expect("a");
+        w.put(&line(0x41, 100)).expect("a");
         let mark = w.group_begin().expect("begin");
         assert_eq!(mark, 100);
-        w.append(&line(0x42, 100)).expect("b");
-        w.append(&line(0x43, 100)).expect("c");
+        w.put(&line(0x42, 100)).expect("b");
+        w.put(&line(0x43, 100)).expect("c");
         assert_eq!(w.committed_len(), 300);
         w.group_abort(mark).expect("abort");
         assert_eq!(w.committed_len(), 100);
-        w.append(&line(0x44, 50)).expect("d");
+        w.put(&line(0x44, 50)).expect("d");
         assert_eq!(w.committed_len(), 150);
         let outcome = w.finalize(&line(0x7B, 10)).expect("finalize");
         assert_eq!(outcome.status, "finalized");
@@ -2178,7 +2244,7 @@ mod tests {
         let outcome = w.finalize(&line(0x7B, 10)).expect("finalize");
         assert_eq!(outcome.status, "finalized");
         for _ in 0..2 {
-            let err = w.append(&line(0x41, 10)).unwrap_err();
+            let err = w.put(&line(0x41, 10)).unwrap_err();
             assert_eq!(err.kind, "misuse");
         }
         let err = w.finalize(&line(0x7B, 10)).unwrap_err();
@@ -2190,7 +2256,7 @@ mod tests {
         let tmp = scratch();
         let target = tmp.path().join("cap");
         let mut w = EventWriter::new(target.to_str().unwrap(), MIN_EVENTS_BUDGET).expect("create");
-        w.append(&line(0x41, 100)).expect("append");
+        w.put(&line(0x41, 100)).expect("append");
         assert_eq!(w.abandon(), "");
         assert!(!target.join("events.ndjson").exists());
         // The dir itself is gone: recreate works.
@@ -2213,7 +2279,7 @@ mod tests {
         let tmp = scratch();
         let target = tmp.path().join("cap");
         let mut w = EventWriter::new(target.to_str().unwrap(), MIN_EVENTS_BUDGET).expect("create");
-        w.append(&line(0x41, 100)).expect("append");
+        w.put(&line(0x41, 100)).expect("append");
         std::fs::rename(
             target.join("events.ndjson"),
             tmp.path().join("stolen.ndjson"),
@@ -2237,7 +2303,7 @@ mod tests {
         let tmp = scratch();
         let target = tmp.path().join("cap");
         let mut w = EventWriter::new(target.to_str().unwrap(), MIN_EVENTS_BUDGET).expect("create");
-        w.append(&line(0x41, 100)).expect("append");
+        w.put(&line(0x41, 100)).expect("append");
         std::fs::rename(&target, tmp.path().join("stolen-cap")).expect("steal dir");
         std::fs::create_dir(&target).expect("replant dir");
         let leftovers = w.abandon();
@@ -2254,7 +2320,7 @@ mod tests {
         let tmp = scratch();
         let target = tmp.path().join("cap");
         let mut w = EventWriter::new(target.to_str().unwrap(), MIN_EVENTS_BUDGET).expect("create");
-        w.append(&line(0x41, 100)).expect("append");
+        w.put(&line(0x41, 100)).expect("append");
         std::fs::write(target.join("session.json.tmp"), b"FOREIGN\n").expect("plant tmp");
         let leftovers = w.abandon();
         assert_ne!(leftovers, "");
@@ -2269,7 +2335,7 @@ mod tests {
         let tmp = scratch();
         let target = tmp.path().join("cap");
         let mut w = EventWriter::new(target.to_str().unwrap(), MIN_EVENTS_BUDGET).expect("create");
-        w.append(&line(0x41, 100)).expect("append");
+        w.put(&line(0x41, 100)).expect("append");
         std::fs::write(target.join("session.json.tmp"), b"FOREIGN\n").expect("plant tmp");
         let outcome = w.finalize(&line(0x7B, 10)).expect("finalize runs");
         assert_eq!(outcome.status, "unfinalized");
@@ -2288,7 +2354,7 @@ mod tests {
         let tmp = scratch();
         let target = tmp.path().join("cap");
         let mut w = EventWriter::new(target.to_str().unwrap(), MIN_EVENTS_BUDGET).expect("create");
-        w.append(&line(0x41, 100)).expect("append");
+        w.put(&line(0x41, 100)).expect("append");
         std::fs::remove_file(target.join("events.ndjson")).expect("unlink");
         let outcome = w.finalize(&line(0x7B, 10)).expect("finalize runs");
         assert_eq!(outcome.status, "unfinalized");
@@ -2300,7 +2366,7 @@ mod tests {
         let tmp = scratch();
         let target = tmp.path().join("cap");
         let mut w = EventWriter::new(target.to_str().unwrap(), MIN_EVENTS_BUDGET).expect("create");
-        w.append(&line(0x41, 100)).expect("append");
+        w.put(&line(0x41, 100)).expect("append");
         std::fs::remove_file(target.join("events.ndjson")).expect("unlink");
         std::fs::remove_dir(&target).expect("rmdir");
         let outcome = w.finalize(&line(0x7B, 10)).expect("finalize runs");
@@ -2326,7 +2392,7 @@ mod tests {
             MIN_EVENTS_BUDGET,
         )
         .expect("create");
-        w.append(&line(0x41, 100)).expect("append");
+        w.put(&line(0x41, 100)).expect("append");
         let outcome = w.finalize(&line(0x7B, 10)).expect("finalize");
         assert_eq!(outcome.status, "finalized");
         assert_eq!(read_bytes(&target.join("events.ndjson")).len(), 100);
@@ -2416,12 +2482,12 @@ mod tests {
         let target = tmp.path().join("cap");
         let mut w = EventWriter::new(target.to_str().unwrap(), MIN_EVENTS_BUDGET).expect("create");
         for _ in 0..6 {
-            w.append(&line(0x41, 10000)).expect("attempt");
+            w.put(&line(0x41, 10000)).expect("attempt");
         }
         assert_eq!(w.committed_len(), 60000);
         w.append_closing(&line(0x43, 100)).expect("closing");
         assert_eq!(w.committed_len(), 60100);
-        let err = w.append(&line(0x42, 10000)).unwrap_err();
+        let err = w.put(&line(0x42, 10000)).unwrap_err();
         assert_eq!(err.kind, "refused");
         w.append_closing(&line(0x44, 100)).expect("closing2");
         assert_eq!(w.committed_len(), 60200);
@@ -2476,14 +2542,14 @@ mod tests {
         let tmp = scratch();
         let target = tmp.path().join("cap");
         let mut w = EventWriter::new(target.to_str().unwrap(), MIN_EVENTS_BUDGET).expect("create");
-        w.append(&line(0x41, 100)).expect("append");
+        w.put(&line(0x41, 100)).expect("append");
         w.checkpoint(b"checkpoint-one").expect("ckpt1");
         assert_eq!(
             read_bytes(&target.join("checkpoint.json")),
             b"checkpoint-one"
         );
         assert!(!target.join("checkpoint.json.tmp").exists());
-        w.append(&line(0x42, 100)).expect("append2");
+        w.put(&line(0x42, 100)).expect("append2");
         w.checkpoint(b"checkpoint-two").expect("ckpt2");
         assert_eq!(
             read_bytes(&target.join("checkpoint.json")),
@@ -2504,7 +2570,7 @@ mod tests {
         let tmp = scratch();
         let target = tmp.path().join("cap");
         let mut w = EventWriter::new(target.to_str().unwrap(), MIN_EVENTS_BUDGET).expect("create");
-        w.append(&line(0x41, 100)).expect("append");
+        w.put(&line(0x41, 100)).expect("append");
         w.checkpoint(b"one").expect("ckpt1");
         let mut reader = RecoveryFiles::new();
         let err = reader.open_os(target.as_os_str()).unwrap_err();
@@ -2527,7 +2593,7 @@ mod tests {
         let tmp = scratch();
         let target = tmp.path().join("cap");
         let mut w = EventWriter::new(target.to_str().unwrap(), MIN_EVENTS_BUDGET).expect("create");
-        w.append(&line(0x41, 100)).expect("append");
+        w.put(&line(0x41, 100)).expect("append");
         w.checkpoint(b"one").expect("ckpt1");
         let staging = target.join("checkpoint.json.tmp");
         let outside = tmp.path().join("outside");
@@ -2566,7 +2632,7 @@ mod tests {
             let (done, result) = std::sync::mpsc::channel();
             let finalizer = std::thread::spawn(move || {
                 let mut w = EventWriter::new(&path, MIN_EVENTS_BUDGET).expect("create");
-                w.append(&line(0x41, 100)).expect("append");
+                w.put(&line(0x41, 100)).expect("append");
                 if prepared {
                     w.prepare().expect("prepare");
                 }
@@ -2604,7 +2670,7 @@ mod tests {
             let target = tmp.path().join("cap");
             let mut w =
                 EventWriter::new(target.to_str().unwrap(), MIN_EVENTS_BUDGET).expect("create");
-            w.append(&line(0x41, 100)).expect("append");
+            w.put(&line(0x41, 100)).expect("append");
             w.prepare().expect("prepare");
             std::fs::rename(target.join(name), tmp.path().join("stolen")).expect("steal");
             std::fs::write(target.join(name), b"FOREIGN\n").expect("plant");
@@ -2626,7 +2692,7 @@ mod tests {
             let target = tmp.path().join("cap");
             let mut w =
                 EventWriter::new(target.to_str().unwrap(), MIN_EVENTS_BUDGET).expect("create");
-            w.append(&line(0x41, 100)).expect("append");
+            w.put(&line(0x41, 100)).expect("append");
             w.prepare().expect("prepare");
             let foreign = if swapped == "directory" {
                 std::fs::rename(&target, tmp.path().join("stolen")).expect("steal");
@@ -2654,7 +2720,7 @@ mod tests {
         let tmp = scratch();
         let target = tmp.path().join("cap");
         let mut w = EventWriter::new(target.to_str().unwrap(), MIN_EVENTS_BUDGET).expect("create");
-        w.append(&line(0x41, 100)).expect("append");
+        w.put(&line(0x41, 100)).expect("append");
         w.prepare().expect("prepare");
         let _armed = arm(FaultPlan {
             fsync_fail_tags: vec!["events.ndjson"],
@@ -2699,7 +2765,7 @@ mod tests {
         let tmp = scratch();
         let target = tmp.path().join("cap");
         let mut w = EventWriter::new(target.to_str().unwrap(), MIN_EVENTS_BUDGET).expect("create");
-        w.append(&line(0x41, 100)).expect("append");
+        w.put(&line(0x41, 100)).expect("append");
         w.checkpoint(b"ckpt").expect("ckpt");
         assert!(target.join("checkpoint.json").exists());
         let outcome = w.finalize(&line(0x7B, 10)).expect("finalize");
@@ -2723,7 +2789,7 @@ mod tests {
         let target = tmp.path().join("cap");
         let mut w = EventWriter::new(target.to_str().unwrap(), MIN_EVENTS_BUDGET).expect("create");
         assert!(w.finalized_identity().is_empty());
-        w.append(&line(0x41, 10)).expect("append");
+        w.put(&line(0x41, 10)).expect("append");
         let outcome = w.finalize(&line(0x7B, 10)).expect("finalize");
         assert_eq!(outcome.status, "finalized");
         let ids = w.finalized_identity();
@@ -2739,8 +2805,8 @@ mod tests {
         let mut w = EventWriter::new(target.to_str().unwrap(), MIN_EVENTS_BUDGET).expect("create");
         w.prepare().expect("prepare");
         w.checkpoint(b"one").expect("ckpt1");
-        w.append(&line(0x41, 100)).expect("append");
-        w.append(&line(0x42, 100)).expect("append2");
+        w.put(&line(0x41, 100)).expect("append");
+        w.put(&line(0x42, 100)).expect("append2");
         w.checkpoint(b"two").expect("ckpt2");
         let outcome = w.finalize(&line(0x7B, 10)).expect("finalize");
         assert_eq!(outcome.status, "finalized");
@@ -2811,12 +2877,12 @@ mod tests {
         let tmp = scratch();
         let target = tmp.path().join("cap");
         let mut w = EventWriter::new(target.to_str().unwrap(), MIN_EVENTS_BUDGET).expect("create");
-        w.append(&line(0x41, 100)).expect("append");
+        w.put(&line(0x41, 100)).expect("append");
         w.discard();
         w.discard();
         assert_eq!(read_bytes(&target.join("events.ndjson")).len(), 100);
         assert!(!target.join("session.json").exists());
-        let err = w.append(&line(0x41, 10)).unwrap_err();
+        let err = w.put(&line(0x41, 10)).unwrap_err();
         assert_eq!(err.kind, "misuse");
     }
 
@@ -2832,7 +2898,7 @@ mod tests {
             pwrite_fail_errno: libc::ENOSPC,
             ..Default::default()
         });
-        let err = w.append(&line(0x41, 100)).unwrap_err();
+        let err = w.put(&line(0x41, 100)).unwrap_err();
         assert_eq!(err.kind, "append_failed");
         assert!(err.message.contains("zero-byte"), "{}", err.message);
         assert_eq!(w.committed_len(), 0);
@@ -2849,7 +2915,7 @@ mod tests {
             pwrite_short_len: 10,
             ..Default::default()
         });
-        w.append(&line(0x41, 100)).expect("short write retries");
+        w.put(&line(0x41, 100)).expect("short write retries");
         assert_eq!(w.committed_len(), 100);
         assert_eq!(read_bytes(&tmp.path().join("cap/events.ndjson")).len(), 100);
     }
@@ -2859,7 +2925,7 @@ mod tests {
         let tmp = scratch();
         let mut w = EventWriter::new(tmp.path().join("cap").to_str().unwrap(), MIN_EVENTS_BUDGET)
             .expect("create");
-        w.append(&line(0x41, 50)).expect("first");
+        w.put(&line(0x41, 50)).expect("first");
         // Call numbers count armed-thread pwrites since arm(), so the
         // pre-arm append above is call zero of this plan.
         let _armed = arm(FaultPlan {
@@ -2869,7 +2935,7 @@ mod tests {
             pwrite_fail_errno: libc::ENOSPC,
             ..Default::default()
         });
-        let err = w.append(&line(0x42, 100)).unwrap_err();
+        let err = w.put(&line(0x42, 100)).unwrap_err();
         assert_eq!(err.kind, "append_failed");
         assert!(
             err.message.contains("torn append recovered"),
@@ -2895,14 +2961,14 @@ mod tests {
             truncate_fail: true,
             ..Default::default()
         });
-        let err = w.append(&line(0x41, 100)).unwrap_err();
+        let err = w.put(&line(0x41, 100)).unwrap_err();
         assert_eq!(err.kind, "fatal");
         assert!(
             err.message.contains("torn append unrecoverable"),
             "{}",
             err.message
         );
-        assert_eq!(w.append(&line(0x41, 10)).unwrap_err().kind, "misuse");
+        assert_eq!(w.put(&line(0x41, 10)).unwrap_err().kind, "misuse");
         assert_eq!(w.finalize(&line(0x7B, 10)).unwrap_err().kind, "misuse");
     }
 
@@ -2911,9 +2977,9 @@ mod tests {
         let tmp = scratch();
         let mut w = EventWriter::new(tmp.path().join("cap").to_str().unwrap(), MIN_EVENTS_BUDGET)
             .expect("create");
-        w.append(&line(0x41, 100)).expect("append");
+        w.put(&line(0x41, 100)).expect("append");
         let mark = w.group_begin().expect("begin");
-        w.append(&line(0x42, 100)).expect("append2");
+        w.put(&line(0x42, 100)).expect("append2");
         let _armed = arm(FaultPlan {
             truncate_fail: true,
             ..Default::default()
@@ -2925,7 +2991,7 @@ mod tests {
             "{}",
             err.message
         );
-        assert_eq!(w.append(&line(0x41, 10)).unwrap_err().kind, "misuse");
+        assert_eq!(w.put(&line(0x41, 10)).unwrap_err().kind, "misuse");
         assert_eq!(w.finalize(&line(0x7B, 10)).unwrap_err().kind, "misuse");
     }
 
@@ -2934,7 +3000,7 @@ mod tests {
         let tmp = scratch();
         let target = tmp.path().join("cap");
         let mut w = EventWriter::new(target.to_str().unwrap(), MIN_EVENTS_BUDGET).expect("create");
-        w.append(&line(0x41, 100)).expect("append");
+        w.put(&line(0x41, 100)).expect("append");
         let _armed = arm(FaultPlan {
             rename_fail: true,
             ..Default::default()
@@ -2960,7 +3026,7 @@ mod tests {
         let tmp = scratch();
         let target = tmp.path().join("cap");
         let mut w = EventWriter::new(target.to_str().unwrap(), MIN_EVENTS_BUDGET).expect("create");
-        w.append(&line(0x41, 100)).expect("append");
+        w.put(&line(0x41, 100)).expect("append");
         let _armed = arm(FaultPlan {
             pwrite_fail_from: Some(1),
             pwrite_fail_errno: libc::ENOSPC,
@@ -2979,7 +3045,7 @@ mod tests {
         let tmp = scratch();
         let target = tmp.path().join("cap");
         let mut w = EventWriter::new(target.to_str().unwrap(), MIN_EVENTS_BUDGET).expect("create");
-        w.append(&line(0x41, 100)).expect("append");
+        w.put(&line(0x41, 100)).expect("append");
         let _armed = arm(FaultPlan {
             fsync_fail_tags: vec!["dir"],
             fsync_errno: libc::EIO,
@@ -2996,7 +3062,7 @@ mod tests {
         let tmp = scratch();
         let target = tmp.path().join("cap");
         let mut w = EventWriter::new(target.to_str().unwrap(), MIN_EVENTS_BUDGET).expect("create");
-        w.append(&line(0x41, 100)).expect("append");
+        w.put(&line(0x41, 100)).expect("append");
         w.prepare().expect("prepare");
         let _armed = arm(FaultPlan {
             rename_fail: true,
@@ -3018,7 +3084,7 @@ mod tests {
         let tmp = scratch();
         let target = tmp.path().join("cap");
         let mut w = EventWriter::new(target.to_str().unwrap(), MIN_EVENTS_BUDGET).expect("create");
-        w.append(&line(0x41, 100)).expect("append");
+        w.put(&line(0x41, 100)).expect("append");
         w.prepare().expect("prepare");
         let _armed = arm(FaultPlan {
             truncate_fail: true,
@@ -3035,7 +3101,7 @@ mod tests {
         let tmp = scratch();
         let target = tmp.path().join("cap");
         let mut w = EventWriter::new(target.to_str().unwrap(), MIN_EVENTS_BUDGET).expect("create");
-        w.append(&line(0x41, 100)).expect("append");
+        w.put(&line(0x41, 100)).expect("append");
         let _armed = arm(FaultPlan {
             fsync_fail_tags: vec!["dir", "parent"],
             fsync_errno: libc::EIO,
@@ -3044,7 +3110,7 @@ mod tests {
         let err = w.checkpoint(b"one").unwrap_err();
         assert_eq!(err.kind, "fatal");
         assert!(err.message.contains("writer poisoned"), "{}", err.message);
-        assert_eq!(w.append(&line(0x41, 10)).unwrap_err().kind, "misuse");
+        assert_eq!(w.put(&line(0x41, 10)).unwrap_err().kind, "misuse");
         assert!(!target.join("checkpoint.json").exists());
     }
 
@@ -3053,13 +3119,13 @@ mod tests {
         let tmp = scratch();
         let target = tmp.path().join("cap");
         let mut w = EventWriter::new(target.to_str().unwrap(), MIN_EVENTS_BUDGET).expect("create");
-        w.append(&line(0x41, 100)).expect("append");
+        w.put(&line(0x41, 100)).expect("append");
         w.checkpoint(b"checkpoint-one").expect("ckpt1");
         assert_eq!(
             read_bytes(&target.join("checkpoint.json")),
             b"checkpoint-one"
         );
-        w.append(&line(0x42, 100)).expect("append2");
+        w.put(&line(0x42, 100)).expect("append2");
         let _armed = arm(FaultPlan {
             fsync_fail_once_tags: vec!["dir"],
             fsync_errno: libc::EIO,
@@ -3095,7 +3161,7 @@ mod tests {
         let tmp = scratch();
         let target = tmp.path().join("cap");
         let mut w = EventWriter::new(target.to_str().unwrap(), MIN_EVENTS_BUDGET).expect("create");
-        w.append(&line(0x41, 100)).expect("append");
+        w.put(&line(0x41, 100)).expect("append");
         let _armed = arm(FaultPlan {
             fsync_fail_tags: vec!["events.ndjson"],
             fsync_errno: libc::EIO,

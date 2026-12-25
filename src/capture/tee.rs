@@ -158,6 +158,8 @@ pub struct TeeWriter<S: RefreshSink, A: LiveAnalyzer> {
     sink: S,
     template: Session,
     interval_ns: u64,
+    /// The lines that the inner writer has collected.
+    block: Vec<u8>,
     path: String,
     created: bool,
     analyzer: Option<A>,
@@ -175,6 +177,7 @@ impl<S: RefreshSink, A: LiveAnalyzer> TeeWriter<S, A> {
             sink,
             template,
             interval_ns,
+            block: Vec::new(),
             path: String::new(),
             created: false,
             analyzer: None,
@@ -190,7 +193,7 @@ impl<S: RefreshSink, A: LiveAnalyzer> TeeWriter<S, A> {
         self.emissions
     }
 
-    /// Roll back one persisted line, rewind the analyzer.
+    /// Roll back what was just written, rewind the analyzer.
     ///
     /// A failed fold must not leave persisted-but-unfolded bytes: the
     /// collector keeps appending closing records after a failure, and
@@ -420,16 +423,32 @@ impl<S: RefreshSink, A: LiveAnalyzer> WriterSource for TeeWriter<S, A> {
     }
 
     fn append(&mut self, line: &[u8]) -> AppendOut {
-        let mark = self.inner.committed_len();
         let out = self.inner.append(line);
+        if out.ok {
+            self.block.extend_from_slice(line);
+        }
+        out
+    }
+
+    fn unwritten(&self) -> usize {
+        self.inner.unwritten()
+    }
+
+    /// The refreshes see a line when it is in the file.
+    fn flush(&mut self) -> AppendOut {
+        let mark = self.inner.committed_len();
+        let block = std::mem::take(&mut self.block);
+        let out = self.inner.flush();
         if !out.ok {
             return out;
         }
-        let folded = self.fold(line);
-        if folded.ok {
-            return folded;
+        for line in block.split_inclusive(|&byte| byte == b'\n') {
+            let folded = self.fold(line);
+            if !folded.ok {
+                return self.undo_append(mark, folded);
+            }
         }
-        self.undo_append(mark, folded)
+        out
     }
 
     fn append_closing(&mut self, line: &[u8]) -> AppendOut {
@@ -491,6 +510,7 @@ impl<S: RefreshSink, A: LiveAnalyzer> WriterSource for TeeWriter<S, A> {
 #[cfg(test)]
 mod tests {
     use super::{LiveAnalyzer, RefreshSink, TeeWriter};
+    use crate::capture::live::Put;
     use crate::capture::live::WriterSource;
     use crate::model::encode::encode_event_line;
     use crate::model::event::{Event, parse_event};
@@ -827,9 +847,9 @@ mod tests {
         let l0 = tee_line(&tee_attempt("op1", 0, 100));
         let l1 = tee_line(&tee_attempt("op2", 1, 120));
         let l2 = tee_line(&tee_attempt("op3", 2, 200));
-        assert!(tee.append(&l0).ok);
-        assert!(tee.append(&l1).ok);
-        assert!(tee.append(&l2).ok);
+        assert!(tee.put(&l0).ok);
+        assert!(tee.put(&l1).ok);
+        assert!(tee.put(&l2).ok);
         assert_eq!(tee.committed_len(), (l0.len() + l1.len() + l2.len()) as u64);
         let events = std::fs::read(target.join("events.ndjson")).expect("events");
         assert_eq!(events, [l0, l1, l2].concat());
@@ -840,7 +860,7 @@ mod tests {
         let tmp = scratch();
         let mut tee = tee_new(tmp.path().join("obs.ndjson"));
         let line = tee_line(&tee_attempt("op1", 0, 100));
-        assert!(!tee.append(&line).ok);
+        assert!(!tee.put(&line).ok);
         assert!(!tee.append_closing(&line).ok);
         assert!(!tee.group_begin().ok);
         assert!(!tee.group_abort(0).ok);
@@ -861,7 +881,7 @@ mod tests {
             tee.create(tmp.path().join("cap").to_str().unwrap(), 131072)
                 .ok
         );
-        assert!(tee.append(&tee_line(&tee_attempt("op1", 0, 100))).ok);
+        assert!(tee.put(&tee_line(&tee_attempt("op1", 0, 100))).ok);
         assert_eq!(tee.emission_count(), 0);
         assert!(!obs.exists());
     }
@@ -879,11 +899,11 @@ mod tests {
         let l0 = tee_line(&tee_attempt("op1", 0, 100));
         let l1 = tee_line(&tee_attempt("op2", 1, 120));
         let l2 = tee_line(&tee_attempt("op3", 2, 200));
-        assert!(tee.append(&l0).ok);
+        assert!(tee.put(&l0).ok);
         assert_eq!(tee.emission_count(), 0);
-        assert!(tee.append(&l1).ok);
+        assert!(tee.put(&l1).ok);
         assert_eq!(tee.emission_count(), 0);
-        assert!(tee.append(&l2).ok);
+        assert!(tee.put(&l2).ok);
         assert_eq!(tee.emission_count(), 1);
         let want = format!("200 {}\n", tee_direct(&tmpl, 100, &[l0, l1], 200));
         assert_eq!(std::fs::read_to_string(&obs).expect("obs"), want);
@@ -896,7 +916,7 @@ mod tests {
         let obs = tmp.path().join("obs.ndjson");
         let mut tee = tee_new(obs.clone());
         assert!(tee.create(target.to_str().unwrap(), 131072).ok);
-        let out = tee.append(&raw_line("not json{"));
+        let out = tee.put(&raw_line("not json{"));
         assert!(!out.ok);
         assert_eq!(out.kind, "internal");
         assert_eq!(tee.committed_len(), 0);
@@ -914,9 +934,9 @@ mod tests {
         let mut tee = tee_new(tmp.path().join("no-such-dir/obs.ndjson"));
         assert!(tee.create(target.to_str().unwrap(), 131072).ok);
         let l0 = tee_line(&tee_attempt("op1", 0, 100));
-        assert!(tee.append(&l0).ok);
+        assert!(tee.put(&l0).ok);
         let l1 = tee_line(&tee_attempt("op2", 1, 200));
-        let out = tee.append(&l1);
+        let out = tee.put(&l1);
         assert!(!out.ok);
         assert_eq!(out.kind, "internal");
         assert_eq!(
@@ -938,11 +958,11 @@ mod tests {
         let l0 = tee_line(&tee_attempt("op1", 0, 100));
         let l1 = tee_line(&tee_attempt("op2", 1, 60));
         let l2 = tee_line(&tee_attempt("op3", 2, 160));
-        assert!(tee.append(&l0).ok);
+        assert!(tee.put(&l0).ok);
         assert_eq!(tee.emission_count(), 0);
-        assert!(tee.append(&l1).ok);
+        assert!(tee.put(&l1).ok);
         assert_eq!(tee.emission_count(), 0);
-        assert!(tee.append(&l2).ok);
+        assert!(tee.put(&l2).ok);
         assert_eq!(tee.emission_count(), 1);
         let want = format!("160 {}\n", tee_direct(&tmpl, 60, &[l0, l1], 160));
         assert_eq!(std::fs::read_to_string(&obs).expect("obs"), want);
@@ -965,10 +985,10 @@ mod tests {
         let l4 = tee_line(&tee_pool("p", 10, 100, 140, 4));
         let l5 = tee_line(&tee_attempt("op2", 5, 200));
         for l in [&l0, &l1, &l2, &l3, &l4] {
-            assert!(tee.append(l).ok);
+            assert!(tee.put(l).ok);
         }
         assert_eq!(tee.emission_count(), 0);
-        assert!(tee.append(&l5).ok);
+        assert!(tee.put(&l5).ok);
         assert_eq!(tee.emission_count(), 1);
         let want = format!(
             "200 {}\n",
@@ -989,7 +1009,7 @@ mod tests {
         );
         let l0 = tee_line(&tee_attempt("op1", 0, 100));
         let l1 = tee_line(&tee_attempt("op2", 1, 200));
-        assert!(tee.append(&l0).ok);
+        assert!(tee.put(&l0).ok);
         assert_eq!(tee.emission_count(), 0);
         assert!(tee.append_closing(&l1).ok);
         assert_eq!(tee.emission_count(), 1);
@@ -1012,13 +1032,13 @@ mod tests {
         let l1 = tee_line(&tee_attempt("op2", 1, 120));
         let l2 = tee_line(&tee_attempt("op3", 2, 200));
         let l3 = tee_line(&tee_attempt("op4", 3, 260));
-        assert!(tee.append(&l0).ok);
-        assert!(tee.append(&l1).ok);
+        assert!(tee.put(&l0).ok);
+        assert!(tee.put(&l1).ok);
         let begun = tee.group_begin();
         assert!(begun.ok);
-        assert!(tee.append(&l2).ok);
+        assert!(tee.put(&l2).ok);
         assert!(tee.group_abort(begun.mark).ok);
-        assert!(tee.append(&l3).ok);
+        assert!(tee.put(&l3).ok);
         assert_eq!(tee.emission_count(), 2);
         let rec0 = format!(
             "200 {}\n",
@@ -1046,11 +1066,11 @@ mod tests {
         let l2 = tee_line(&tee_attempt("op3", 2, 300));
         let begun = tee.group_begin();
         assert!(begun.ok);
-        assert!(tee.append(&l0).ok);
-        assert!(tee.append(&l1).ok);
+        assert!(tee.put(&l0).ok);
+        assert!(tee.put(&l1).ok);
         assert!(tee.group_abort(begun.mark).ok);
         assert_eq!(tee.committed_len(), 0);
-        assert!(tee.append(&l2).ok);
+        assert!(tee.put(&l2).ok);
         assert_eq!(tee.emission_count(), 1);
         let rec0 = format!(
             "200 {}\n",
@@ -1073,9 +1093,9 @@ mod tests {
         );
         let l0 = tee_line(&tee_attempt("op1", 0, 100));
         let l1 = tee_line(&tee_attempt("op2", 1, 200));
-        assert!(tee.append(&l0).ok);
+        assert!(tee.put(&l0).ok);
         assert_eq!(tee.emission_count(), 0);
-        assert!(tee.append(&l1).ok);
+        assert!(tee.put(&l1).ok);
         assert_eq!(tee.emission_count(), 1);
         let want = format!(
             "200 {}\n",
@@ -1098,14 +1118,14 @@ mod tests {
         let l1 = tee_line(&tee_attempt("op2", 1, 200));
         let l2 = tee_line(&tee_attempt("op3", 1, 150));
         let l3 = tee_line(&tee_attempt("op4", 2, 300));
-        assert!(tee.append(&l0).ok);
+        assert!(tee.put(&l0).ok);
         let begun = tee.group_begin();
         assert!(begun.ok);
-        assert!(tee.append(&l1).ok);
+        assert!(tee.put(&l1).ok);
         assert!(tee.group_abort(begun.mark).ok);
-        assert!(tee.append(&l2).ok);
+        assert!(tee.put(&l2).ok);
         assert_eq!(tee.emission_count(), 1);
-        assert!(tee.append(&l3).ok);
+        assert!(tee.put(&l3).ok);
         assert_eq!(tee.emission_count(), 2);
         let rec0 = format!(
             "200 {}\n",
@@ -1128,10 +1148,10 @@ mod tests {
         let l0 = tee_line(&tee_attempt("op1", 0, 100));
         let l1 = tee_line(&tee_attempt("op2", 1, 60));
         let l2 = tee_line(&tee_attempt("op3", 2, 200));
-        assert!(tee.append(&l0).ok);
-        assert!(tee.append(&l1).ok);
+        assert!(tee.put(&l0).ok);
+        assert!(tee.put(&l1).ok);
         assert_eq!(tee.emission_count(), 0);
-        assert!(tee.append(&l2).ok);
+        assert!(tee.put(&l2).ok);
         assert_eq!(tee.emission_count(), 1);
         let want = format!("200 {}\n", tee_direct(&tmpl, 60, &[l0, l1], 200));
         assert_eq!(std::fs::read_to_string(&obs).expect("obs"), want);
@@ -1151,14 +1171,14 @@ mod tests {
         for i in 0..2000u64 {
             let line = tee_line(&tee_attempt(&format!("op{i}"), i, 1000 + i));
             kept.push(line.clone());
-            assert!(tee.append(&line).ok);
+            assert!(tee.put(&line).ok);
         }
         let begun = tee.group_begin();
         assert!(begun.ok);
-        assert!(tee.append(&tee_line(&tee_attempt("opx", 2000, 5000))).ok);
+        assert!(tee.put(&tee_line(&tee_attempt("opx", 2000, 5000))).ok);
         assert!(tee.group_abort(begun.mark).ok);
         let probe = tee_line(&tee_attempt("probe", 2001, 2_000_000_000_000));
-        assert!(tee.append(&probe).ok);
+        assert!(tee.put(&probe).ok);
         assert_eq!(tee.emission_count(), 1);
         let want = format!(
             "2000000000000 {}\n",
@@ -1179,17 +1199,17 @@ mod tests {
         );
         let l0 = tee_line(&tee_attempt("op0", 0, 1000));
         let l1 = tee_line(&tee_attempt("op1", 1, 1010));
-        assert!(tee.append(&l0).ok);
-        assert!(tee.append(&l1).ok);
+        assert!(tee.put(&l0).ok);
+        assert!(tee.put(&l1).ok);
         let before = tee.committed_len();
-        let failed = tee.append(b"{oops}\n");
+        let failed = tee.put(b"{oops}\n");
         assert!(!failed.ok);
         assert_eq!(failed.kind, "internal");
         assert_eq!(tee.committed_len(), before);
         let events = std::fs::read(tmp.path().join("cap/events.ndjson")).expect("events");
         assert_eq!(events, [l0.clone(), l1.clone()].concat());
         let probe = tee_line(&tee_attempt("op2", 2, 2000));
-        assert!(tee.append(&probe).ok);
+        assert!(tee.put(&probe).ok);
         assert_eq!(tee.emission_count(), 1);
         let want = format!("2000 {}\n", tee_direct(&tmpl, 1000, &[l0, l1], 2000));
         assert_eq!(std::fs::read_to_string(&obs).expect("obs"), want);
@@ -1214,9 +1234,9 @@ mod tests {
         );
         let l0 = tee_line(&tee_attempt("op0", 0, 1000));
         let l1 = tee_line(&tee_attempt("op1", 1, 1200));
-        assert!(tee.append(&l0).ok);
+        assert!(tee.put(&l0).ok);
         let before = tee.committed_len();
-        let refused = tee.append(&l1);
+        let refused = tee.put(&l1);
         assert!(!refused.ok);
         assert_eq!(refused.kind, "internal");
         assert_eq!(tee.committed_len(), before);
@@ -1225,7 +1245,7 @@ mod tests {
             l0
         );
         assert_eq!(tee.emission_count(), 0);
-        assert!(tee.append(&l1).ok);
+        assert!(tee.put(&l1).ok);
         assert_eq!(tee.emission_count(), 1);
         let want = format!(
             "1200 {}\n",
@@ -1261,11 +1281,11 @@ mod tests {
         let l0 = tee_line(&tee_attempt("op1", 0, 100));
         let l1 = tee_line(&tee_pool_unavailable("p", 200, 1, "denied"));
         let l2 = tee_line(&tee_attempt("op2", 2, 300));
-        assert!(tee.append(&l0).ok);
+        assert!(tee.put(&l0).ok);
         assert_eq!(tee.emission_count(), 0);
-        assert!(tee.append(&l1).ok);
+        assert!(tee.put(&l1).ok);
         assert_eq!(tee.emission_count(), 1);
-        assert!(tee.append(&l2).ok);
+        assert!(tee.put(&l2).ok);
         assert_eq!(tee.emission_count(), 2);
         let rec0 = format!(
             "200 {}\n",
@@ -1288,11 +1308,11 @@ mod tests {
         let l0 = tee_line(&tee_attempt("op1", 0, 100));
         let l1 = tee_line(&tee_gap(200, 1));
         let l2 = tee_line(&tee_attempt("op2", 2, 300));
-        assert!(tee.append(&l0).ok);
+        assert!(tee.put(&l0).ok);
         assert_eq!(tee.emission_count(), 0);
-        assert!(tee.append(&l1).ok);
+        assert!(tee.put(&l1).ok);
         assert_eq!(tee.emission_count(), 1);
-        assert!(tee.append(&l2).ok);
+        assert!(tee.put(&l2).ok);
         assert_eq!(tee.emission_count(), 2);
         let rec0 = format!(
             "200 {}\n",
@@ -1312,7 +1332,7 @@ mod tests {
             ScriptFileSink::new(tmp.path().join("obs.ndjson")),
         );
         assert!(tee.create(target.to_str().unwrap(), 131072).ok);
-        let out = tee.append(&tee_line(&tee_attempt("op1", 0, 100)));
+        let out = tee.put(&tee_line(&tee_attempt("op1", 0, 100)));
         assert!(!out.ok);
         assert_eq!(out.kind, "internal");
         assert_eq!(tee.committed_len(), 0);
@@ -1334,8 +1354,8 @@ mod tests {
             tee.create(tmp.path().join("cap").to_str().unwrap(), 131072)
                 .ok
         );
-        assert!(tee.append(&tee_line(&tee_attempt("op1", 0, 100))).ok);
-        let out = tee.append(&tee_line(&tee_attempt("op2", 1, 200)));
+        assert!(tee.put(&tee_line(&tee_attempt("op1", 0, 100))).ok);
+        let out = tee.put(&tee_line(&tee_attempt("op2", 1, 200)));
         assert!(!out.ok);
         assert_eq!(out.kind, "internal");
         assert_eq!(tee.emission_count(), 0);
@@ -1347,7 +1367,7 @@ mod tests {
         let target = tmp.path().join("cap");
         let mut tee = tee_new(tmp.path().join("obs.ndjson"));
         assert!(tee.create(target.to_str().unwrap(), 131072).ok);
-        assert!(tee.append(&tee_line(&tee_attempt("op1", 0, 100))).ok);
+        assert!(tee.put(&tee_line(&tee_attempt("op1", 0, 100))).ok);
         assert!(tee.checkpoint(b"ckpt").ok);
         assert_eq!(
             std::fs::read(target.join("checkpoint.json")).expect("ckpt"),

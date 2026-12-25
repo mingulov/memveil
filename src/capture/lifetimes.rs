@@ -19,6 +19,7 @@ use super::sharer::{MORE_FRAMES, from_caller};
 use crate::bpf::attach::{AttachKind, AttachSpec};
 use crate::bpf::maps::{BPF_MAP_TYPE_ARRAY, BPF_MAP_TYPE_HASH, BPF_MAP_TYPE_RINGBUF};
 use crate::bpf::poll::open_consumer;
+use crate::bpf::session::POLL_STEP;
 use crate::bpf::{kernel_btf, kernel_types};
 use crate::model::exposure::{ChannelQuality, CoverageSource};
 use crate::platform::btf::resolve_btf_member;
@@ -53,8 +54,6 @@ pub const LIFETIMES_RUNTIME_TECHNOLOGY_NOT_BOUND: &str = "lifetimes_runtime_tech
 pub const LIFETIMES_PEER_TOPOLOGY_NOT_BOUND: &str = "lifetimes_peer_topology_not_bound";
 /// Lifetimes control block length in bytes.
 pub const CONTROL_LEN: usize = 48;
-/// Ring poll sleep step while waiting for a record.
-const POLL_STEP: Duration = Duration::from_millis(2);
 /// Expected live geometry: (name, type, key, value, max entries).
 pub const EXPECTED_LT_MAPS: [(&str, u32, u32, u32, u32); 12] = [
     ("mv_lt_control", BPF_MAP_TYPE_ARRAY, 4, 48, 1),

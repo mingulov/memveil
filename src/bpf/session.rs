@@ -52,8 +52,9 @@ const FB_KEYS: u32 = 3;
 /// Fallback armed slot: exactly 1 arms the exit.
 const FB_ARMED_KEY: u32 = 3;
 
-/// Poll sleep step while waiting for a frame.
-const POLL_STEP: Duration = Duration::from_millis(2);
+/// Sleep between two looks at an empty ring: a quiet guest is woken 40 times a
+/// second, and the rings hold far more than comes in this time.
+pub(crate) const POLL_STEP: Duration = Duration::from_millis(25);
 
 /// One capture channel: the ELF plus its ring.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
