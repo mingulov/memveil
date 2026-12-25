@@ -10,6 +10,7 @@ use crate::analysis::first_run::sealed;
 use crate::capture::child::{
     Child, End, Recorder, keep_ends_of_children, spawn_as_caller, with_access_of_caller,
 };
+use crate::capture::collector::{detection_for, env_mode_for};
 use crate::capture::reader::{default_limits, read_capture};
 use crate::capture::run::SHARED_CAPS;
 use crate::cli::durations::parse_duration_s;
@@ -22,7 +23,9 @@ use crate::cli::since::{self, Loaded};
 use crate::model::report::{Report, apply_checkpoint, apply_commitment, apply_integrity};
 use crate::model::session::Session;
 use crate::platform::clock::MonoClock;
-use crate::platform::evidence::root_would_identify_snp;
+use crate::platform::evidence::{
+    detect_environment, platform_cell_for_capability, root_would_identify_snp, stated_isolation,
+};
 use crate::platform::reader::{EvidenceReader, open_evidence_reader};
 use crate::platform::signal::LiveSignalSource;
 use crate::platform::stdout::write_stdout;
@@ -55,6 +58,10 @@ const IDLE_MS: i32 = 100;
 /// Most of the recorder's own output that is kept.
 const KEPT_OUTPUT: usize = 64 * 1024;
 
+/// Seconds where waiting shows nothing: a machine without memory encryption
+/// shares all of its memory all the time.
+const ONE_LOOK_S: u64 = 1;
+
 /// The selections to try: all, then without what needs a known guest or a
 /// kernel hook, then what needs no privilege.
 const SELECTIONS: [&str; 3] = [
@@ -79,7 +86,8 @@ pub fn shared_usage() -> String {
         "\n",
         "--output DIR       new directory for the recording\n",
         "                   (default: ./memveil-shared-YYYYMMDD-HHMMSS, in UTC)\n",
-        "--duration SECONDS how long to record without a command (default: 10)\n",
+        "--duration SECONDS how long to record without a command (default: 10, or\n",
+        "                   1 without memory encryption: there all is shared)\n",
         "--after SECONDS    how long to record after the command ended, to see\n",
         "                   what comes back late (1 to 300, default: 10)\n",
         "--since DIR        also say what changed since the recording in DIR, which\n",
@@ -107,7 +115,8 @@ struct Options {
     output: String,
     /// An earlier recording; empty: none.
     since: String,
-    duration_s: u64,
+    /// `None`: the default for this machine.
+    duration_s: Option<u64>,
     after_s: u64,
     json: bool,
     strict: bool,
@@ -126,7 +135,7 @@ fn parse(args: &[OsString]) -> Result<Options, CliError> {
     let mut out = Options {
         output: String::new(),
         since: String::new(),
-        duration_s: DEFAULT_SECONDS,
+        duration_s: None,
         after_s: DEFAULT_SECONDS,
         json: false,
         strict: false,
@@ -136,7 +145,7 @@ fn parse(args: &[OsString]) -> Result<Options, CliError> {
         Some(at) => (&args[..at], Some(&args[at + 1..])),
         None => (args, None),
     };
-    let (mut duration, mut after) = (false, false);
+    let mut after = false;
     let mut words = own.iter();
     while let Some(word) = words.next() {
         let word = word
@@ -159,7 +168,7 @@ fn parse(args: &[OsString]) -> Result<Options, CliError> {
                 if flag == "--after" {
                     (out.after_s, after) = (seconds, true);
                 } else {
-                    (out.duration_s, duration) = (seconds, true);
+                    out.duration_s = Some(seconds);
                 }
             }
             "--format" => {
@@ -179,7 +188,7 @@ fn parse(args: &[OsString]) -> Result<Options, CliError> {
     }
     match command {
         Some([]) => return Err(usage("no command after --")),
-        Some(_) if duration => {
+        Some(_) if out.duration_s.is_some() => {
             return Err(usage(
                 "--duration cannot be used with a command: the recording ends --after seconds after it",
             ));
@@ -275,6 +284,17 @@ fn stderr_line(text: &str) -> String {
 
 fn say(text: &str) {
     let _ = write_stderr_trusted(&stderr_line(text));
+}
+
+/// Whether the kernel says that there is no memory encryption, and nothing
+/// contradicts it. The recording finds it out by itself again.
+fn without_encryption(reader: &EvidenceReader) -> bool {
+    let env = detect_environment(reader);
+    let cell = platform_cell_for_capability("mapping-inventory", &env.guest, &env.hyperv);
+    cell == Some("ordinary-linux")
+        && detection_for(&env.guest) == "kernel_reported"
+        && env_mode_for(&env.guest) == "none"
+        && stated_isolation(&env.guest).is_none()
 }
 
 fn is_root() -> bool {
@@ -396,7 +416,11 @@ impl Run<'_> {
         let Some(id) = id else { return };
         self.session_id = id.to_string();
         let Some(command) = self.command.as_mut() else {
-            say(&format!("recording for {} seconds", self.duration_s));
+            let time = match self.duration_s {
+                1 => "1 second".to_string(),
+                n => format!("{n} seconds"),
+            };
+            say(&format!("recording for {time}"));
             return;
         };
         if self.stopped.is_some() {
@@ -533,7 +557,7 @@ fn record(
     let duration = if with_command {
         COMMAND_CAP_S
     } else {
-        options.duration_s
+        options.duration_s.unwrap_or(DEFAULT_SECONDS)
     };
     let duration = duration.to_string();
     let after = (options.after_s * 1000).to_string();
@@ -561,7 +585,7 @@ fn record(
         stopped: None,
         terminated: false,
         given_up: false,
-        duration_s: options.duration_s,
+        duration_s: options.duration_s.unwrap_or(DEFAULT_SECONDS),
         after_s: options.after_s,
     };
     Ok(run.follow())
@@ -693,10 +717,15 @@ pub fn run_shared_os(args: &[OsString]) -> i64 {
             Err(why) => return refused(&why, EXIT_INVALID),
         }
     }
-    let selections = if is_root() {
-        &SELECTIONS[..]
-    } else {
-        &SELECTIONS[2..]
+    let plain = open_evidence_reader("").is_ok_and(|reader| without_encryption(&reader));
+    if options.duration_s.is_none() {
+        options.duration_s = Some(if plain { ONE_LOOK_S } else { DEFAULT_SECONDS });
+    }
+    let selections = match (is_root(), plain) {
+        (true, false) => &SELECTIONS[..],
+        // The first one needs a guest with memory encryption.
+        (true, true) => &SELECTIONS[1..],
+        (false, _) => &SELECTIONS[2..],
     };
     let mut refusals: Vec<String> = Vec::new();
     for selection in selections {
@@ -906,12 +935,10 @@ fn show(options: &Options, ran: Ran, earlier: Option<&Loaded>) -> i64 {
 mod tests {
     use super::*;
     use crate::analysis::changes::tests::guest;
-    use crate::capture::collector::{detection_for, env_mode_for};
     use crate::capture::run::stated_isolation_item;
     use crate::model::exposure::CoverageSource;
     use crate::model::fingerprint::GuestFacts;
     use crate::model::session::{EvidenceItem, GUEST_SOURCE_UNREAD, HYPERVISOR_ISOLATION};
-    use crate::platform::evidence::{detect_environment, platform_cell_for_capability};
 
     fn words(list: &[&str]) -> Vec<OsString> {
         list.iter().map(OsString::from).collect()
@@ -920,11 +947,11 @@ mod tests {
     #[test]
     fn defaults_and_values() {
         let plain = parse(&[]).unwrap();
-        assert_eq!((plain.duration_s, plain.after_s), (10, 10));
+        assert_eq!((plain.duration_s, plain.after_s), (None, 10));
         assert!(plain.output.is_empty() && plain.command.is_empty());
         let list = ["--duration=3", "--output", "d", "--format=json", "--strict"];
         let all = parse(&words(&list)).unwrap();
-        assert_eq!((all.duration_s, &all.output[..]), (3, "d"));
+        assert_eq!((all.duration_s, &all.output[..]), (Some(3), "d"));
         assert!(all.json && all.strict);
         // Everything after `--` belongs to the command.
         let with = parse(&words(&["--after", "300", "--", "x", "--strict", "--"])).unwrap();
@@ -1063,6 +1090,25 @@ mod tests {
         let page = text(&screen);
         let line = page.lines().find(|l| l.ends_with(": sudo memveil shared"));
         line.map(str::to_string)
+    }
+
+    #[test]
+    fn only_a_machine_that_is_surely_plain_gets_one_look() {
+        let plain = |root: &str| {
+            let root = format!("{}/tests/fixtures/{root}", env!("CARGO_MANIFEST_DIR"));
+            without_encryption(&open_evidence_reader(&root).expect("fixture opens"))
+        };
+        for root in ["ordinary-7.0", "hyperv-ordinary-7.0"] {
+            assert!(plain(&format!("capabilities/{root}")), "{root}");
+        }
+        for other in [
+            "gate/cc-snp-denied-node",
+            "gate/cc-snp-vmpl",
+            "gate/cc-tsm",
+            "capabilities/hyperv-denied-7.0",
+        ] {
+            assert!(!plain(other), "{other}");
+        }
     }
 
     /// Only root can read the guest device, so without root the kernel names

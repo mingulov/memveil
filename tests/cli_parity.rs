@@ -466,7 +466,8 @@ or Intel TDX guest that is not on Hyper-V.
 
 --output DIR       new directory for the recording
                    (default: ./memveil-shared-YYYYMMDD-HHMMSS, in UTC)
---duration SECONDS how long to record without a command (default: 10)
+--duration SECONDS how long to record without a command (default: 10, or
+                   1 without memory encryption: there all is shared)
 --after SECONDS    how long to record after the command ended, to see
                    what comes back late (1 to 300, default: 10)
 --since DIR        also say what changed since the recording in DIR, which
