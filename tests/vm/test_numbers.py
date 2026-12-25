@@ -404,10 +404,10 @@ RIGHT = _lines(_slots() + _calls())
 def _busy(skipped, again, saved, failed="0"):
     """Two files of a recording under load that lost some mappings."""
     lost = skipped + again - saved
-    noted = {"lifecycle.mv_map_result_misses": skipped,
-             "lifecycle.deferred": again, "lifecycle.recovered": saved,
-             "copy.mv_bounce_misses": 7, "copy.deferred": 2,
-             "copy.recovered": 6}
+    noted = {"mapping-lifecycle.mv_map_result_misses": skipped,
+             "mapping-lifecycle.deferred": again, "mapping-lifecycle.recovered": saved,
+             "copy-actual.mv_bounce_misses": 7, "copy-actual.deferred": 2,
+             "copy-actual.recovered": 6}
     kinds = {"map_result": str(HITS - lost),
              "copy": str(2 * HITS - 3)}
     return {
@@ -422,7 +422,34 @@ def _busy(skipped, again, saved, failed="0"):
             _row("counter_bounce_attempts", str(HITS)),
             _row("successful_allocations", str(HITS - lost)),
             _row("failed_allocations", failed),
-            _row("mapped_bytes_total", str(SIZE))]})}
+            _row("mapped_bytes_total", str(SIZE))],
+            "bounce_callers": {"missed_calls": "1", "rows": [
+                _bouncer("nvme_prep_rq", HITS - 3, SIZE - 1024),
+                _bouncer("virtblk_add_req", 2, 512)]}})}
+
+
+def _bouncer(function, attempts, size, reason="named"):
+    return {"device_id": "d1", "function": function, "module": None,
+            "reason": reason, "attempts": str(attempts), "bytes": str(size)}
+
+
+@pytest.mark.parametrize("missed, rows, wrong", [
+    ("0", [_bouncer("a", HITS, SIZE)], []),
+    ("2", [_bouncer("a", HITS - 2, 7)], []),
+    ("0", [_bouncer("a", HITS, SIZE - 1)], ["attempts and bytes"]),
+    ("1", [_bouncer("a", HITS, SIZE)], ["attempts and bytes"]),
+    ("0", [_bouncer("a", HITS, SIZE, "stack-not-kept")], ["without a name"])])
+def test_the_callers_add_up(missed, rows, wrong):
+    report = {"bounce_callers": {"missed_calls": missed, "rows": rows}}
+    found = nc.callers(report, HITS, SIZE)
+    assert len(found) == len(wrong)
+    assert all(text in str(f) for f, text in zip(found, wrong))
+
+
+@pytest.mark.parametrize("table", [None, {"missed_calls": None, "rows": []}])
+def test_a_table_of_callers_is_needed(table):
+    with pytest.raises(nc.Missing):
+        nc.callers({"bounce_callers": table}, HITS, SIZE)
 
 
 WINDOW = {"window": {"end_ns": "100000"}}
@@ -544,7 +571,7 @@ def run(tmp_path):
                                    "calls": QUEUE_CALLS,
                                    "dma": [2, 2, 1]}),
         "queues-events.ndjson": _lines([
-            *({"data": {"kind": "queue-use-window", "length_bytes": str(n)}}
+            *({"data": {"kind": "queue-use-window", "uses": str(n)}}
               for n in (85, 204, 77, 2000, 3)),
             *[_mapped("bounced"), _event("map_result")] * 2,
             _event("unmap", wire_identity="known"),
@@ -655,7 +682,7 @@ def test_a_channel_that_was_not_recorded_has_no_number(run):
 @pytest.mark.parametrize("counts,failed,wrong", [
     ((9, 0, 0), None, []), ((9, 0, 0), "0", ["busy, failed_allocations"]),
     ((3, 0, 3), None, ["busy, failed_allocations"]),
-    ((100, 0, 0), None, ["busy, saved by the second program, lifecycle"]),
+    ((100, 0, 0), None, ["busy, saved by the second program, mapping-lifecycle"]),
     ((100, 0, 1), None, [])])
 def test_a_busy_recording_accounts_for_each_mapping(run, counts, failed, wrong):
     for name, text in _busy(*counts, failed).items():

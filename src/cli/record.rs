@@ -88,19 +88,23 @@ pub(crate) const VERB: Verb = Verb {
         "The normal duration and size limits still apply. The marker is\n",
         "controller-declared, and follow-up does not prove source coverage.\n",
         "\n",
-        "--capability selects extra channels as a comma-separated\n",
-        "list without spaces (default: attempt-trace).\n",
+        "--capability selects the sources as a comma-separated list\n",
+        "without spaces. Without it: attempt-trace, and bounce-callers\n",
+        "where it can run, which counts the bounces by the kernel code\n",
+        "that asked for them. Alone, bounce-callers writes no record for\n",
+        "each bounce: for recordings of hours or days.\n",
         "Only mapping-lifecycle and copy-actual imply attempt-trace.\n",
         "Snapshot channels do not add attempt tracing.\n",
         "A source whose hooks do not fit this kernel refuses the run,\n",
         "and the last line says what works; memveil doctor shows all.\n",
-        "io records each of attempt-trace, mapping-lifecycle and\n",
-        "copy-actual that can run, and names the others. census,\n",
-        "mapping-inventory and exposure-context attach no hook.\n",
+        "io records each of attempt-trace, mapping-lifecycle,\n",
+        "copy-actual and bounce-callers that can run, and names the\n",
+        "others. census, mapping-inventory and exposure-context attach\n",
+        "no hook.\n",
         "\n",
-        "--device NAME keeps only the bounce attempts whose\n",
-        "observed device name is exactly NAME (a literal\n",
-        "exact match: no glob, prefix, or case folding).\n",
+        "--device NAME keeps only the bounce attempts, and the rows\n",
+        "of bounce-callers, whose observed device name is exactly NAME\n",
+        "(a literal exact match: no glob, prefix, or case folding).\n",
         "Lifecycle/copy records and global counters, pool\n",
         "samples, and conversions are always retained, and\n",
         "the selector is recorded in the session capture\n",
@@ -409,7 +413,7 @@ mod tests {
         assert_eq!(
             err.message,
             "unknown capability: bogus; valid capabilities: attempt-trace, mapping-lifecycle, \
-             copy-actual, census, object-lifetimes, dma-paths, mapping-inventory, exposure-context, io"
+             copy-actual, bounce-callers, census, object-lifetimes, dma-paths, mapping-inventory, exposure-context, io"
         );
         // Ordinary channels without the base resolve it implicitly.
         let opts = parse_record_args(&base(&["--capability", "copy-actual"]))

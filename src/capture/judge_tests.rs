@@ -411,7 +411,9 @@ fn a_kernel_with_everything_runs_every_source() {
             CAP_DMA_PATHS => {
                 assert_eq!(got.offsets, Offsets::Dma([32, 24, 0, 0, 12, 32]));
             }
-            "attempt-trace" => assert!(matches!(got.offsets, Offsets::Attempt(_))),
+            "attempt-trace" | "bounce-callers" => {
+                assert!(matches!(got.offsets, Offsets::Attempt(_)))
+            }
             _ => assert_eq!(got.offsets, Offsets::None),
         }
     }

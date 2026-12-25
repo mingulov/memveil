@@ -106,7 +106,7 @@ fn t31_top_names_a_live_word_that_is_not_utf8() {
 
 // --- T3.5: parser core ---
 
-const VALID_IDS: &str = "attempt-trace, mapping-lifecycle, copy-actual, census, object-lifetimes, dma-paths, mapping-inventory, exposure-context, io";
+const VALID_IDS: &str = "attempt-trace, mapping-lifecycle, copy-actual, bounce-callers, census, object-lifetimes, dma-paths, mapping-inventory, exposure-context, io";
 
 #[test]
 fn t35_report_flag_eq() {

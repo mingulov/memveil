@@ -216,24 +216,24 @@ def self_check_flag_audit():
         check('flags-sensitivity', rejected, 'flag inventory mutation was accepted')
 
 
-def lifetimes_stack(code):
-    # The caller's stack is read once and printed as symbol names without
-    # offsets (`%ps`), into a kernel map. The ring record carries a hash of
-    # that text, never a frame.
+def stack_as_names(code):
+    # A stack is read once and printed as symbol names without offsets
+    # (`%ps`, in frames.rs), into a kernel map. A ring record carries a hash
+    # of that text, never a frame.
     stacks = len(re.findall(r"bpf_get_stack\s*\(", code))
     prints = len(re.findall(r"bpf_snprintf\s*\(", code))
     formats = re.findall(r'b"(%[^"]*)"', code)
     return (stacks, prints, formats) == (1, 1, ["%ps\\0"])
 
 
-def audit_lifetimes_stack(code):
-    check("bpf-lifetimes-stack", lifetimes_stack(code))
+def audit_stack(base, code):
+    check("bpf-stack", stack_as_names(code), base)
     for old, new in (("%ps", "%pS"), ("%ps", "%px"),
                      ("bpf_get_stack(", "bpf_get_stack(x); bpf_get_stack("),
                      ("bpf_snprintf(", "bpf_snprintf(x); bpf_snprintf(")):
         mutant = code.replace(old, new)
-        check("bpf-lifetimes-stack-sensitivity",
-              mutant != code and not lifetimes_stack(mutant), new)
+        check("bpf-stack-sensitivity",
+              mutant != code and not stack_as_names(mutant), new)
 
 
 def fact_shape(node):
@@ -327,7 +327,10 @@ def main():
         # they name; both stay in the probe (`direct_caller`).
         "common.rs": (0, 2, 1),
         "gate.rs": (0, 0, 0),
+        "frames.rs": (0, 0, 0),
         "bin/attempt.rs": (0, 0, 0),
+        # It counts by device and stack, both as names, and sends no record.
+        "bin/callers.rs": (0, 0, 0),
         "bin/copy.rs": (0, 0, 0),
         "bin/lifecycle.rs": (0, 0, 0),
         "bin/direct_map.rs": (0, 1, 0),
@@ -342,22 +345,33 @@ def main():
     check("bpf-files-frozen", got_files == sorted(read_sites),
           got_files)
     audit_fact_event()
+    with open(os.path.join(RUST, "crates", "ebpf", "src", "frames.rs")) as file:
+        frames = strip_line_comments(file.read())
     for path in progs:
         base = os.path.relpath(
             path, os.path.join(RUST, "crates", "ebpf", "src"))
         text = open(path).read()
-        if base == "bin/lifetimes.rs":
-            audit_lifetimes_stack(strip_line_comments(text))
+        code = strip_line_comments(text)
+        if base in ("bin/lifetimes.rs", "bin/callers.rs"):
+            audit_stack(base, code + frames)
+        elif base != "frames.rs":
+            check("bpf-no-stack", "bpf_get_stack" not in code
+                  and "bpf_snprintf" not in code, base)
         for token in FORBIDDEN_BPF:
+            if (base, token) == ("bin/callers.rs", "bpf_probe_read_kernel_str"):
+                continue
             check("bpf-no-%s" % token.replace("bpf_", ""),
                   token not in text, base)
-        code = strip_line_comments(text)
         buf = len(re.findall(r"bpf_probe_read_kernel_buf\s*\(", code))
         krnl = len(re.findall(r"bpf_probe_read_kernel\s*\(", code))
         volat = len(re.findall(r"read_volatile\s*\(", code))
         check("bpf-read-sites",
               (buf, krnl, volat) == read_sites[base],
               "%s has %d+%d+%d sites" % (base, buf, krnl, volat))
+        # One text: the name of the device in the record of the tracepoint.
+        texts = len(re.findall(r"bpf_probe_read_kernel_str\s*\(", code))
+        check("bpf-text-sites", texts == (base == "bin/callers.rs"),
+              "%s has %d" % (base, texts))
 
     flags = set()
     for path in glob.glob(os.path.join(RUST, "src", "cli", "*.rs")):

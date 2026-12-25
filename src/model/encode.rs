@@ -120,7 +120,7 @@ fn put_span(buf: &mut Vec<u8>, raw: &[u8]) -> Result<(), EncodeError> {
     Ok(())
 }
 
-fn put_str(buf: &mut Vec<u8>, text: &str) -> Result<(), EncodeError> {
+pub(crate) fn put_str(buf: &mut Vec<u8>, text: &str) -> Result<(), EncodeError> {
     put_span(buf, text.as_bytes())
 }
 
@@ -129,7 +129,7 @@ fn put_u64(buf: &mut Vec<u8>, v: u64) {
     buf.extend_from_slice(v.to_string().as_bytes());
 }
 
-fn put_qu64(buf: &mut Vec<u8>, v: u64) {
+pub(crate) fn put_qu64(buf: &mut Vec<u8>, v: u64) {
     buf.push(b'"');
     put_u64(buf, v);
     buf.push(b'"');
@@ -143,13 +143,13 @@ fn put_bool(buf: &mut Vec<u8>, v: bool) {
     buf.extend_from_slice(if v { b"true" } else { b"false" });
 }
 
-fn put_key(buf: &mut Vec<u8>, key: &str) -> Result<(), EncodeError> {
+pub(crate) fn put_key(buf: &mut Vec<u8>, key: &str) -> Result<(), EncodeError> {
     put_span(buf, key.as_bytes())?;
     buf.push(b':');
     Ok(())
 }
 
-fn put_opt_str(buf: &mut Vec<u8>, has: bool, v: &str) -> Result<(), EncodeError> {
+pub(crate) fn put_opt_str(buf: &mut Vec<u8>, has: bool, v: &str) -> Result<(), EncodeError> {
     if has {
         put_str(buf, v)
     } else {
@@ -158,7 +158,7 @@ fn put_opt_str(buf: &mut Vec<u8>, has: bool, v: &str) -> Result<(), EncodeError>
     }
 }
 
-fn put_opt_u64(buf: &mut Vec<u8>, has: bool, v: u64) {
+pub(crate) fn put_opt_u64(buf: &mut Vec<u8>, has: bool, v: u64) {
     if has {
         put_qu64(buf, v);
     } else {
@@ -1193,6 +1193,11 @@ fn encode(s: &Session, with_commitment: bool) -> Result<String, EncodeError> {
         put_key(&mut buf, "delivered")?;
         put_qu64(&mut buf, s.verdict_delivered);
         buf.push(b'}');
+    }
+    if let Some(callers) = &s.bounce_callers {
+        buf.push(b',');
+        put_key(&mut buf, "bounce_callers")?;
+        callers.put(&mut buf)?;
     }
     if s.has_exposure {
         buf.push(b',');

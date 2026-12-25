@@ -9,8 +9,10 @@
 
 use super::context::{hypervisor_isolation, measured_duration, recorded_value};
 use super::filter::resolve_device_filter;
+use super::shared::name_words;
 use crate::analysis::gaps::dma_maps_unseen;
 use crate::capture::lifetime_resolver::{LT_FACT_KIND, LT_FACT_RESTORE, LT_FACT_SHARE};
+use crate::model::callers::BounceCaller;
 use crate::model::common::recorded_line;
 use crate::model::exposure::{
     CAP_ATTEMPT_TRACE, DETAIL, ExposureFact, FactNumbers, LENGTH_NONE, Quality,
@@ -18,6 +20,7 @@ use crate::model::exposure::{
 use crate::model::metric::Metric;
 use crate::model::report::{Report, Verdict};
 use crate::model::session::{Channel, NOT_COUNTED, gap_lines, not_counted};
+use crate::model::sharing::NAMED;
 use crate::model::validate::format_u64;
 use crate::platform::hooks::{DMA_QUEUES, Part};
 
@@ -784,7 +787,7 @@ fn ordinary_observation_lines(rep: &Report) -> Vec<String> {
         let with_attempts = rep
             .caps
             .iter()
-            .any(|cap| cap.name == "bounce_attempts" && cap.status != "unavailable");
+            .any(|cap| cap.name == CAP_ATTEMPT_TRACE && cap.status != "unavailable");
         let bounced = rep.dma_calls.text();
         if !bounced.is_empty() && with_attempts {
             lines.push(format!("Recorded DMA calls that bounced: {bounced}"));
@@ -846,6 +849,64 @@ fn part_line(rep: &Report) -> Option<String> {
         0 => "fewer than 1 of 100 bounces are in this recording".to_string(),
         part => format!("{part} of 100 bounces are in this recording"),
     })
+}
+
+/// Which code asked for the bounce buffers: the first `most` rows, all of them
+/// or those of one device.
+fn caller_lines(
+    rep: &Report,
+    esc: &dyn Fn(&str) -> String,
+    device: &str,
+    most: usize,
+) -> Vec<String> {
+    let Some(table) = &rep.bounce_callers else {
+        return Vec::new();
+    };
+    let of = |rows: &[BounceCaller]| {
+        let sum = |part: fn(&BounceCaller) -> u64| {
+            rows.iter()
+                .fold(0, |all: u64, row| all.saturating_add(part(row)))
+        };
+        let attempts = match sum(|row| row.attempts) {
+            1 => "1 attempt".to_string(),
+            n => format!("{n} attempts"),
+        };
+        format!("{attempts}, {}", human_bytes(sum(|row| row.bytes)))
+    };
+    let mut rows = table.rows.clone();
+    rows.retain(|row| device.is_empty() || row.device_id.as_deref() == Some(device));
+    let mut lines = vec![format!("callers: {} in all", of(&rows))];
+    let (shown, rest) = rows.split_at(rows.len().min(most));
+    for row in shown {
+        let mut line = format!("caller {}", esc(&row.function));
+        if let Some(module) = &row.module {
+            line += &format!(" in module {}", esc(module));
+        }
+        if row.reason != NAMED {
+            line += &format!(" ({})", name_words(&row.reason));
+        }
+        let id = row.device_id.as_deref();
+        if let Some(entry) = rep
+            .devices
+            .iter()
+            .find(|d| Some(d.device_id.as_str()) == id)
+        {
+            line += &format!(" for {}", esc(&entry.name));
+        }
+        lines.push(format!("{line}: {}", of(std::slice::from_ref(row))));
+    }
+    if !rest.is_empty() {
+        let more = format!("callers not shown: {}, {}", rest.len(), of(rest));
+        lines.push(more + "; report --format json has all");
+    }
+    match table.missed_calls {
+        Some(0) => {}
+        Some(n) => lines.push(format!("callers: the kernel hid {n} calls from this count")),
+        None => lines.push(
+            "callers: this kernel does not say how many calls it hid from this count".to_string(),
+        ),
+    }
+    lines
 }
 
 /// Why the recording is shorter than it was to be, if it is.
@@ -1002,6 +1063,9 @@ pub fn summary_lines<E: Fn(&str) -> String>(
         (false, true) => {
             "proves executed copies were observed (attempts uncounted); does not prove DMA success"
         }
+        (false, false) if rep.bounce_callers.is_some() => {
+            "proves bounce attempts were counted by the code that asked for them; does not prove bytes were copied or DMA succeeded"
+        }
         (false, false) if !ordinary.is_empty() => {
             "SWIOTLB attempts and executed copies uncounted; see source coverage for other observations"
         }
@@ -1010,6 +1074,7 @@ pub fn summary_lines<E: Fn(&str) -> String>(
         }
     };
     lines.push(format!("summary scope: {scope}"));
+    lines.extend(caller_lines(rep, &esc, device_filter, 10));
     lines.extend(ordinary);
     lines.extend(gap_lines(&rep.env.evidence).iter().map(|line| esc(line)));
     lines
@@ -1104,7 +1169,9 @@ pub fn render_compact(rep: &Report) -> String {
         }
         out.push('\n');
     }
-    for line in ordinary_observation_lines(rep) {
+    let mut more = caller_lines(rep, &escape_text, "", 3);
+    more.extend(ordinary_observation_lines(rep));
+    for line in more {
         out.push_str(&line);
         out.push('\n');
     }
@@ -1306,10 +1373,67 @@ pub fn integrity_line(rep: &Report) -> String {
 mod tests {
     use super::super::{analyze_fixture, golden};
     use super::*;
+    use crate::model::callers::BounceCallers;
     use crate::model::exposure::ExposureObject;
     use crate::model::metric::Metric;
     use crate::model::report::ReportCap;
     use crate::model::session::{DeviceEntry, SessionExposure};
+
+    #[test]
+    fn the_callers_are_named_and_the_rest_is_counted() {
+        let row = |device: &str, function: &str, bytes| BounceCaller {
+            device_id: (!device.is_empty()).then(|| device.to_string()),
+            function: function.to_string(),
+            module: (function != "unknown").then(|| "virtio_blk".to_string()),
+            reason: match function {
+                "unknown" => "stack-not-kept",
+                _ => "named",
+            }
+            .to_string(),
+            attempts: bytes / 512,
+            bytes,
+        };
+        let mut rep = Report {
+            devices: vec![DeviceEntry {
+                device_id: "dev-1".to_string(),
+                name: "0000:00:05.0".to_string(),
+            }],
+            bounce_callers: Some(BounceCallers {
+                missed_calls: Some(0),
+                rows: vec![
+                    row("dev-1", "virtblk_add_req", 8192),
+                    row("dev-1", "virtblk_prep_rq", 1024),
+                    row("", "unknown", 512),
+                ],
+            }),
+            ..Default::default()
+        };
+        let lines = |rep: &Report, device, most| caller_lines(rep, &str::to_string, device, most);
+        let first = "caller virtblk_add_req in module virtio_blk for 0000:00:05.0: 16 attempts, 8 KiB (8192 bytes)";
+        let second = "caller virtblk_prep_rq in module virtio_blk for 0000:00:05.0: 2 attempts, 1 KiB (1024 bytes)";
+        let third = "caller unknown (too many different call stacks to keep this one): 1 attempt, 512 bytes";
+        let all = "callers: 19 attempts, 9.5 KiB (9728 bytes) in all";
+        assert_eq!(lines(&rep, "", 3), [all, first, second, third]);
+        let rest =
+            "callers not shown: 2, 3 attempts, 1.5 KiB (1536 bytes); report --format json has all";
+        assert_eq!(lines(&rep, "", 1), [all, first, rest]);
+        let one = "callers: 18 attempts, 9 KiB (9216 bytes) in all";
+        assert_eq!(lines(&rep, "dev-1", 3), [one, first, second]);
+        assert!(render_text(&rep, "").contains(&format!("\n{all}\n{first}\n")));
+        assert!(render_compact(&rep).contains(&format!("\n{all}\n{first}\n")));
+        let mut missed = |calls| {
+            rep.bounce_callers.as_mut().expect("a table").missed_calls = calls;
+            lines(&rep, "", 3).pop().expect("a line")
+        };
+        assert_eq!(
+            missed(Some(4)),
+            "callers: the kernel hid 4 calls from this count"
+        );
+        let unsaid = "callers: this kernel does not say how many calls it hid from this count";
+        assert_eq!(missed(None), unsaid);
+        rep.bounce_callers = None;
+        assert!(lines(&rep, "", 3).is_empty());
+    }
 
     #[test]
     fn escape_text_neutralizes_controls() {
@@ -1400,7 +1524,7 @@ mod tests {
             exposure_facts_withheld: 1,
             dma_calls,
             caps: vec![ReportCap {
-                name: "bounce_attempts".to_string(),
+                name: CAP_ATTEMPT_TRACE.to_string(),
                 status: "complete".to_string(),
                 reason: String::new(),
             }],

@@ -119,7 +119,7 @@ fn optional_specs() -> Vec<AttachSpec> {
 const CUT_FRAME: &str = "?";
 
 /// Kernel text of one frame.
-fn frame_text(frame: &[u8]) -> String {
+pub(crate) fn frame_text(frame: &[u8]) -> String {
     let len = frame.iter().position(|b| *b == 0).unwrap_or(frame.len());
     if len >= MV_LT_FRAME_BYTES - 1 {
         return CUT_FRAME.to_string();

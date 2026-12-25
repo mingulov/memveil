@@ -11,10 +11,11 @@ pub mod object {
     pub const LIFETIMES: &[u8] = include_bytes!(env!("DEP_MEMVEIL_EBPF_LIFETIMES_PATH"));
     pub const DMA: &[u8] = include_bytes!(env!("DEP_MEMVEIL_EBPF_DMA_PATH"));
     pub const LOSS_CHECK: &[u8] = include_bytes!(env!("DEP_MEMVEIL_EBPF_LOSS_CHECK_PATH"));
+    pub const CALLERS: &[u8] = include_bytes!(env!("DEP_MEMVEIL_EBPF_CALLERS_PATH"));
 }
 
 /// (channel, digest) rows in channel order for `--embedded-manifest`.
-pub fn embedded_manifest() -> [(&'static str, &'static str); 7] {
+pub fn embedded_manifest() -> [(&'static str, &'static str); 8] {
     [
         ("attempt", env!("DEP_MEMVEIL_EBPF_ATTEMPT_DIGEST")),
         ("lifecycle", env!("DEP_MEMVEIL_EBPF_LIFECYCLE_DIGEST")),
@@ -23,6 +24,7 @@ pub fn embedded_manifest() -> [(&'static str, &'static str); 7] {
         ("lifetimes", env!("DEP_MEMVEIL_EBPF_LIFETIMES_DIGEST")),
         ("dma", env!("DEP_MEMVEIL_EBPF_DMA_DIGEST")),
         ("loss-check", env!("DEP_MEMVEIL_EBPF_LOSS_CHECK_DIGEST")),
+        ("callers", env!("DEP_MEMVEIL_EBPF_CALLERS_DIGEST")),
     ]
 }
 
@@ -33,7 +35,7 @@ mod tests {
 
     #[test]
     fn manifest_names_the_built_in_objects() {
-        // Seven BPF objects, each with the digest of its own bytes.
+        // Eight BPF objects, each with the digest of its own bytes.
         let built_in = [
             ("attempt", object::ATTEMPT),
             ("lifecycle", object::LIFECYCLE),
@@ -42,6 +44,7 @@ mod tests {
             ("lifetimes", object::LIFETIMES),
             ("dma", object::DMA),
             ("loss-check", object::LOSS_CHECK),
+            ("callers", object::CALLERS),
         ];
         let manifest = embedded_manifest();
         assert_eq!(manifest.map(|row| row.0), built_in.map(|row| row.0));

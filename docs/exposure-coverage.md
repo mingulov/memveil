@@ -226,7 +226,7 @@ records themselves. See [format compatibility](format-compatibility.md).
 
 `record --capability` names what to collect as comma-separated
 the names of the sources. Without it, `record` selects
-`attempt-trace`; the sole item `io` records each of the three
+`attempt-trace`, and `bounce-callers` where it can run; the sole item `io` records each of the four
 ordinary channels that can run, names the others, and never implies an
 exposure channel. There is no `all`. Outputs use the same names; a source with
 parts adds the part after a point, as in `dma-paths.totals`.
@@ -235,7 +235,7 @@ repeated name is refused. The two groups behave differently:
 
 | Group | Ids | Attempt hook | Outcome |
 | --- | --- | --- | --- |
-| Ordinary | `attempt-trace`, `mapping-lifecycle`, `copy-actual` | `attempt-trace` is the mandatory base and is added when the list does not name it | Selects |
+| Ordinary | `attempt-trace`, `mapping-lifecycle`, `copy-actual`, `bounce-callers` | `attempt-trace` is the base of `mapping-lifecycle` and `copy-actual` and is added when the list does not name it; `bounce-callers` runs without it | Selects |
 | Exposure | `census`, `mapping-inventory`, `exposure-context`, `object-lifetimes`, `dma-paths` | Hookless sweep, scan, or resample attaches nothing and needs no attempt base; `object-lifetimes` attaches conversion-wrapper hooks and `dma-paths` attaches dm-trace hooks | The first three work on any kernel, the others where the running kernel has their hooks; exposure-only runs record no attempts |
 
 A literal device filter selects alongside ordinary channels:

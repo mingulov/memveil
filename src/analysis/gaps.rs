@@ -299,10 +299,14 @@ impl Skipped {
                 _ => Missed::NotKnown,
             }
         };
-        let maps = missed("mapping-lifecycle.mv_map_result_misses", "mapping-lifecycle");
-        let outer =
-            read("mapping-lifecycle.mv_map_enter_misses").plus(read("mapping-lifecycle.mv_map_outer_misses"));
-        let releases = read("mapping-lifecycle.mv_unmap_misses").plus(read("mapping-lifecycle.mv_release_misses"));
+        let maps = missed(
+            "mapping-lifecycle.mv_map_result_misses",
+            "mapping-lifecycle",
+        );
+        let outer = read("mapping-lifecycle.mv_map_enter_misses")
+            .plus(read("mapping-lifecycle.mv_map_outer_misses"));
+        let releases = read("mapping-lifecycle.mv_unmap_misses")
+            .plus(read("mapping-lifecycle.mv_release_misses"));
         let copies = missed("copy-actual.mv_bounce_misses", "copy-actual");
         let syncs =
             read("copy-actual.mv_sync_device_misses").plus(read("copy-actual.mv_sync_cpu_misses"));

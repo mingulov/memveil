@@ -7,6 +7,7 @@
 //! The terminal-loss leg and quiescence predicate live here with
 //! the record verdict they feed.
 
+use super::callers::BounceCallers;
 use super::exposure::ExposureFact;
 use super::metric::{Finding, Metric};
 use super::session::{Channel, DeviceEntry, EvidenceItem, Session, SessionExposure, StopState};
@@ -112,6 +113,8 @@ pub struct Report {
     pub dma_calls: DmaCalls,
     /// Set when the DMA records are a sample.
     pub dma_sample: Option<String>,
+    /// Which code asked for the bounce buffers, when that was recorded.
+    pub bounce_callers: Option<BounceCallers>,
     /// Echoed session environment.
     pub env: ReportEnv,
     /// Echoed device catalog.
@@ -191,6 +194,7 @@ impl Default for Report {
             dma_results: None,
             dma_calls: DmaCalls::default(),
             dma_sample: None,
+            bounce_callers: None,
             env: ReportEnv::default(),
             devices: Vec::new(),
             caps: Vec::new(),

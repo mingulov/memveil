@@ -215,6 +215,22 @@ the kernel made 190 copies through it: a sample shows one moment, not what
 happened between two. The second is a
 [recording of 30 disk requests](examples/real-capture/README.md).
 
+### Which code causes the bounces
+
+Without `--capability`, a recording also counts the bounces by the kernel function that
+asked for the buffer, its module and the device. The report names the largest:
+
+```text
+caller virtblk_add_req in module virtio_blk for 0000:00:05.0: 7 attempts, 42.9 KiB (43960 bytes)
+```
+
+For hours or days, record only these counts. That writes nothing for each bounce, so
+the recording stays small:
+
+```sh
+sudo memveil record --output ./callers --duration 86400 --capability bounce-callers
+```
+
 ### Record other sources
 
 ```sh
@@ -225,7 +241,7 @@ sudo memveil record --output ./io-capture --duration 10 \
 `mapping-lifecycle` (how long a buffer was mapped) and `copy-actual` (what the
 kernel really copied) need kernel functions that the mainline kernel has since
 6.11. Some distributions have them in older kernels too. `--capability io` records
-those of the three that can run and names the others.
+those of all four that can run and names the others.
 
 Start your workload when `ready` appears. Then read the recording:
 

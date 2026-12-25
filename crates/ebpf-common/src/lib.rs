@@ -1803,6 +1803,14 @@ pub const MV_LT_STACK_FRAMES: usize = 16;
 pub const MV_LT_FRAME_BYTES: usize = 128;
 /// One kept stack: the number of frames, their text, the direct caller's.
 pub const MV_LT_STACK_BYTES: usize = 8 + (MV_LT_STACK_FRAMES + 1) * MV_LT_FRAME_BYTES;
+/// Frames read of the stack behind a bounce attempt; the driver is among them.
+pub const MV_BC_FRAMES: usize = 16;
+/// Different stacks that are counted.
+pub const MV_BC_CALLERS: u32 = 1024;
+/// Bytes of the name of a device, with the terminating NUL.
+pub const MV_BC_DEVICE_BYTES: usize = 64;
+/// One of them: attempts, bytes, the device, the number of frames, their text.
+pub const MV_BC_ROW_BYTES: usize = 24 + MV_BC_DEVICE_BYTES + MV_BC_FRAMES * MV_LT_FRAME_BYTES;
 /// Ceiling for a usable birth-timestamp byte offset: the
 /// probe reads the task birth through an 8-byte load, so
 /// the offset must sit below this bound.

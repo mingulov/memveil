@@ -62,7 +62,7 @@
     },
     "sources": {
       "type": "array",
-      "maxItems": 8,
+      "maxItems": 9,
       "description": "Every source that was asked for or that ran, each once, in the order of this list of names.",
       "items": {
         "type": "object",
@@ -78,9 +78,10 @@
               "attempt-trace",
               "mapping-lifecycle",
               "copy-actual",
+              "bounce-callers",
+              "census",
               "object-lifetimes",
               "dma-paths",
-              "census",
               "mapping-inventory",
               "exposure-context"
             ]
@@ -433,6 +434,9 @@
     },
     "verdict": {
       "$ref": "#/$defs/verdict"
+    },
+    "bounce_callers": {
+      "$ref": "#/$defs/bounce_callers"
     },
     "workload_boundary": {
       "type": "object",
@@ -976,6 +980,113 @@
         },
         "checkpoint_failures": {
           "$ref": "#/$defs/u64"
+        }
+      }
+    },
+    "bounce_callers": {
+      "type": "object",
+      "required": [
+        "missed_calls",
+        "rows"
+      ],
+      "additionalProperties": false,
+      "description": "Which code asked for the bounce buffers, counted in the kernel by device and function: plain names, never an offset or address. The most bytes first.",
+      "properties": {
+        "missed_calls": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/u64"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Calls that the kernel did not show to the count; null when it does not say how many."
+        },
+        "rows": {
+          "type": "array",
+          "maxItems": 1025,
+          "items": {
+            "type": "object",
+            "required": [
+              "device_id",
+              "function",
+              "module",
+              "reason",
+              "attempts",
+              "bytes"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "device_id": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/opaque_id"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Null for calls that found no room in the table of the kernel."
+              },
+              "function": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 128,
+                "pattern": "^(?![0-9A-Fa-f]{8,}$)[A-Za-z_][A-Za-z0-9_.]*$"
+              },
+              "module": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 64,
+                    "pattern": "^(?!0x)(?![0-9A-Fa-f]{8,}$)[A-Za-z0-9_-]+$"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "reason": {
+                "enum": [
+                  "named",
+                  "names-refused-by-the-kernel",
+                  "stack-not-read",
+                  "stack-not-kept",
+                  "direct-caller-not-known",
+                  "stack-too-deep",
+                  "symbol-not-found",
+                  "name-not-plain",
+                  "only-shared-layers",
+                  "module-function-not-known"
+                ],
+                "description": "named, or why the function or its module is unknown."
+              },
+              "attempts": {
+                "$ref": "#/$defs/u64"
+              },
+              "bytes": {
+                "$ref": "#/$defs/u64"
+              }
+            },
+            "if": {
+              "properties": {
+                "reason": {
+                  "const": "named"
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "function": {
+                  "not": {
+                    "const": "unknown"
+                  }
+                }
+              }
+            }
+          }
         }
       }
     },

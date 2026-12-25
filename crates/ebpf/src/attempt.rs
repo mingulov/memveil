@@ -36,7 +36,7 @@ use memveil_ebpf_common::{
     MV_PAYLOAD_LEN, MV_VERSION,
 };
 
-use crate::common::{count_fetch_add, count_or, mv_thread};
+use crate::common::{count_fetch_add, count_or, mv_loc_ok, mv_thread};
 use crate::gate::gate_open;
 
 /// Attempt ring capacity in bytes (8 MiB, the production `MV_RING_BYTES`).
@@ -70,29 +70,6 @@ fn mv_submit_fail() {
     if old == u64::MAX {
         mv_raise(MV_FLAG_SUBMIT_WRAP);
     }
-}
-
-/// Validate a `__data_loc` pair against a dynamic-data floor, the name cap,
-/// the read cap, and the available context length. Check order is part of the
-/// contract: length faults precede extent faults. Ports `mv_validate_loc_floor`.
-#[inline(always)]
-fn mv_loc_ok(off: u32, dlen: u32, ctx_len: u32, floor: u32) -> bool {
-    if dlen == 0 {
-        return false;
-    }
-    if dlen > MV_NAME_MAX as u32 + 1 {
-        return false;
-    }
-    if off < floor {
-        return false;
-    }
-    if off + dlen > MV_CTX_READ_CAP as u32 {
-        return false;
-    }
-    if off + dlen > ctx_len {
-        return false;
-    }
-    true
 }
 
 #[tracepoint(name = "swiotlb_bounced", category = "swiotlb")]

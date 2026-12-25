@@ -16,8 +16,13 @@ Not released yet.
 - **A source and a guest type have one word each**, the same in the options, the
   recording, the reports, `doctor` and the messages. The word of a source is its
   `--capability` word, with a part after a point where it has parts. There are no
-  aliases. `--capability all` is refused: it recorded only the three sources of the
+  aliases. `--capability all` is refused: it recorded only the sources of the
   I/O bounce pool, which are now called `io`.
+- **A recording says which code causes the bounces**: the kernel function, its module and
+  the device, with attempts and bytes. The new source
+  [`bounce-callers`](lifecycle-hooks.md#callers) counts them in the kernel. It runs by
+  default beside `attempt-trace`. Alone it writes nothing for each bounce, so a recording
+  of days stays small.
 - The JSON of `report`, `activity` and `doctor` begins with `format`,
   `format_version` and `program_version`. `doctor --json` is now
   `doctor --format json`. In all, integers are strings and keys are snake_case.

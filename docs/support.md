@@ -85,6 +85,7 @@ source that was not fully seen reads `partial`.
 | --- | --- | --- |
 | Bounce attempts and requested bytes | `record`, from the `swiotlb_bounced` tracepoint | An attempt is not a successful DMA and not a copy |
 | Bounce pool size, use and peak | Samples of debugfs at the start, about once a second (at most 4,096; missed ticks are skipped) and at the end. A read that fails is stored as unavailable and does not stop the run | A peak of 0, or below the use, is `untracked`: some kernels track the peak only with `track_hiwater` in the `swiotlb=` boot option. Samples can miss short peaks |
+| The code that causes the bounces (`bounce-callers`) | `record`, by default where it can run: counts by device and kernel function, made in the kernel. `record --capability bounce-callers` alone writes no record for each bounce, for long recordings | How much, not when. A name can be unknown, with a reason; see [callers](lifecycle-hooks.md#callers) |
 | Bounce buffers and copies | `record --capability mapping-lifecycle,copy-actual`, where the running kernel passes the live checks | What the hooks see; see [lifecycle hooks](lifecycle-hooks.md) |
 | Shared and copy counts (`census`) | `record --capability census`: the byte counts of the bounce pool, and a walk of the direct map at the start and the end (needs BPF and a readable kallsyms, or `/proc/kcore`, and 4- or 5-level paging; each part degrades by itself). When the same recording also has `attempt-trace`, `mapping-lifecycle` or `copy-actual`, it adds their counts. Alone it hooks nothing and records no attempts | Point samples: they never prove that something was absent during the recording. Unknown classes are left out, never zero. |
 | Mappable memory (`mapping-inventory`) | `record --capability mapping-inventory`: one record for each MMIO or DAX entry of `/proc/iomem` whose label matches a kernel keyword, and PCI and DAX counts. No hook and no BTF | Labels that match no keyword are out of scope and not counted. A scan never proves that something was absent |
@@ -355,7 +356,7 @@ preflight notes.
   kernel without time namespaces records.
 - Every source that is asked for by name must pass, else nothing is recorded, and
   the last line of the refusal is what works: `without copy-actual: --capability
-  attempt-trace,mapping-lifecycle`. `--capability io` records each of the three
+  attempt-trace,mapping-lifecycle`. `--capability io` records each of the four
   ordinary sources that can run. It names the others with the reason, in the
   terminal and in the recording. `doctor` follows the same rule.
 - A part of `dma-paths` can be missing: the virtio queues, scatter-gather maps,

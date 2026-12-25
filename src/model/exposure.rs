@@ -55,6 +55,8 @@ pub const CAP_ATTEMPT_TRACE: &str = "attempt-trace";
 pub const CAP_MAPPING_LIFECYCLE: &str = "mapping-lifecycle";
 /// Capability id: observed actual CPU bounce copies.
 pub const CAP_COPY_ACTUAL: &str = "copy-actual";
+/// Capability id: which code asks for bounce buffers, counted in the kernel.
+pub const CAP_BOUNCE_CALLERS: &str = "bounce-callers";
 /// Capability id: planned sharing census.
 pub const CAP_CENSUS: &str = "census";
 /// Capability id: planned object lifetimes.
@@ -76,8 +78,12 @@ pub const SOURCE_CENSUS_DIRECT_MAP: &str = "census.direct-map";
 /// The word for every source that collects from the I/O bounce pool path.
 pub const CAP_GROUP_IO: &str = "io";
 /// Implemented collection channels; the selection stage admits these.
-pub const ORDINARY_CAPABILITIES: [&str; 3] =
-    [CAP_ATTEMPT_TRACE, CAP_MAPPING_LIFECYCLE, CAP_COPY_ACTUAL];
+pub const ORDINARY_CAPABILITIES: [&str; 4] = [
+    CAP_ATTEMPT_TRACE,
+    CAP_MAPPING_LIFECYCLE,
+    CAP_COPY_ACTUAL,
+    CAP_BOUNCE_CALLERS,
+];
 /// Exposure channels.
 pub const PLANNED_CAPABILITIES: [&str; 5] = [
     CAP_CENSUS,

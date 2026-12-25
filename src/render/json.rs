@@ -158,6 +158,35 @@ pub(crate) fn json_head(
     ]
 }
 
+/// The table of callers, or null when nobody counted them.
+fn callers_json(rep: &Report, device: &str) -> String {
+    let Some(table) = &rep.bounce_callers else {
+        return "null".to_string();
+    };
+    let text = |text: &Option<String>| text_or_null(text.as_deref().unwrap_or(""));
+    let mut rows = Vec::new();
+    for row in &table.rows {
+        if !device.is_empty() && row.device_id.as_deref() != Some(device) {
+            continue;
+        }
+        rows.push(format!(
+            "\n      {{\"device_id\": {}, \"function\": {}, \"module\": {}, \"reason\": {}, \"attempts\": \"{}\", \"bytes\": \"{}\"}}",
+            text(&row.device_id),
+            escape_json(&row.function),
+            text(&row.module),
+            escape_json(&row.reason),
+            row.attempts,
+            row.bytes,
+        ));
+    }
+    let missed = table.missed_calls.map(|n| format!("\"{n}\""));
+    format!(
+        "{{\n    \"missed_calls\": {},\n    \"rows\": [{}]\n  }}",
+        missed.as_deref().unwrap_or("null"),
+        rows.join(",")
+    )
+}
+
 /// Render the JSON report.
 pub fn render_json(rep: &Report, device_filter: &str) -> String {
     let filt = resolve_device_filter(&rep.devices, device_filter);
@@ -344,6 +373,10 @@ pub fn render_json(rep: &Report, device_filter: &str) -> String {
         }
         out.push_str("  ],\n");
     }
+    out.push_str(&format!(
+        "  \"bounce_callers\": {},\n",
+        callers_json(rep, &filt)
+    ));
     if rep.findings.is_empty() {
         out.push_str("  \"findings\": [],\n");
     } else {
@@ -404,6 +437,7 @@ pub fn render_json(rep: &Report, device_filter: &str) -> String {
 mod tests {
     use super::super::analyze_fixture;
     use super::*;
+    use crate::model::callers::{BounceCaller, BounceCallers};
     use crate::model::metric::Metric;
     use crate::model::report::ReportCap;
     use crate::model::scan::Scanner;
@@ -414,6 +448,32 @@ mod tests {
         scan.skip_ws();
         assert!(scan.at_end());
         out
+    }
+
+    #[test]
+    fn the_callers_are_an_object_or_null() {
+        let row = |device: Option<&str>, bytes| BounceCaller {
+            device_id: device.map(str::to_string),
+            function: "virtblk_add_req".to_string(),
+            module: device.map(|_| "virtio_blk".to_string()),
+            reason: "named".to_string(),
+            attempts: 2,
+            bytes,
+        };
+        let mut rep = Report::default();
+        assert!(render_json(&rep, "").contains("\n  \"bounce_callers\": null,\n"));
+        rep.bounce_callers = Some(BounceCallers {
+            missed_calls: None,
+            rows: vec![row(Some("dev-1"), 9), row(None, 8)],
+        });
+        let first = "{\"device_id\": \"dev-1\", \"function\": \"virtblk_add_req\", \"module\": \"virtio_blk\", \"reason\": \"named\", \"attempts\": \"2\", \"bytes\": \"9\"}";
+        let second = "{\"device_id\": null, \"function\": \"virtblk_add_req\", \"module\": null, \"reason\": \"named\", \"attempts\": \"2\", \"bytes\": \"8\"}";
+        let whole =
+            |rows| format!("{{\n    \"missed_calls\": null,\n    \"rows\": [\n      {rows}]\n  }}");
+        let both = format!("{first},\n      {second}");
+        assert_eq!(callers_json(&rep, ""), whole(both));
+        assert_eq!(callers_json(&rep, "dev-1"), whole(first.to_string()));
+        assert_wellformed(&render_json(&rep, ""));
     }
 
     fn assert_wellformed(doc: &str) {

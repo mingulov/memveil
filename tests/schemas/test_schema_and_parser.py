@@ -44,6 +44,10 @@ ONLY_PARSER = {
     "unknown range id": "the names count up from r-1",
     "duplicate device_id": "one device in two entries",
     "exposure.sources: duplicate": "one coverage row twice",
+    "its source did not run": "two lists compared",
+    "device is not in the catalog": "two lists compared",
+    "rows are not in order": "the order of a list",
+    "two rows for one function": "one caller in two rows",
 }
 # Another JSON type, or another word, for each value.
 OTHERS = (None, True, False, 0, 7, -1, 1.5, "", "0", "1", "7", "007", "-1",
@@ -102,7 +106,20 @@ def _made_up(sessions, events):
                     "iommu": "not-set", "kexec_load_disabled": "0"},
         "device_types": ["pci-0200", "virtio-1"], "consoles": ["ttyS0"],
         "crash_dump": "not-armed"}
+    device = {"device_id": "d-callers", "name": "0000:00:05.0"}
+    session["device_catalog"]["devices"].append(device)
+    source = {"name": "bounce-callers", "requested": False, "ran": True}
+    at = sum(one["name"] in ("attempt-trace", "mapping-lifecycle", "copy-actual")
+             for one in session["sources"])
+    session["sources"].insert(at, source)
+    session["bounce_callers"] = {"missed_calls": "2", "rows": [
+        {"device_id": "d-callers", "function": "virtblk_add_req",
+         "module": "virtio_blk", "reason": "named", "attempts": "7",
+         "bytes": "43960"},
+        {"device_id": None, "function": "unknown", "module": None,
+         "reason": "stack-not-kept", "attempts": "2", "bytes": "90"}]}
     unread = copy.deepcopy(session)
+    unread["bounce_callers"]["missed_calls"] = None
     unread["exposure"]["guest_facts"] = dict.fromkeys(
         session["exposure"]["guest_facts"])
     unread["exposure"]["sharing"].update(

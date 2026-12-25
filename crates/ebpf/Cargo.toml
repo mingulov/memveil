@@ -51,6 +51,10 @@ path = "src/bin/dma.rs"
 name = "memveil-ebpf-loss-check"
 path = "src/bin/loss_check.rs"
 
+[[bin]]
+name = "memveil-ebpf-callers"
+path = "src/bin/callers.rs"
+
 [profile.release]
 panic = "abort"
 lto = true

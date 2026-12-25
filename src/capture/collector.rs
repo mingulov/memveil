@@ -20,6 +20,7 @@
 
 use super::block_facts::BlockReading;
 use super::budget::{BudgetLoader, BudgetVerdict};
+use super::callers::{CallerSource, CallerWatch};
 use super::correlation::{CorrelationRegistry, empty_relation_under_loss};
 use super::direct_map;
 use super::dma::{
@@ -69,9 +70,9 @@ use crate::model::common::utc_text;
 use crate::model::encode::{EncodeError, canonical_commitment, encode_event_line, encode_session};
 use crate::model::event::{BounceAttempt, CounterSnapshot, Event, Gap, PoolSample};
 use crate::model::exposure::{
-    AGGREGATE, CAP_ATTEMPT_TRACE, CAP_CENSUS, CAP_COPY_ACTUAL, CAP_DMA_PATHS, CAP_EXPOSURE_CONTEXT,
-    CAP_MAPPING_INVENTORY, CAP_MAPPING_LIFECYCLE, CAP_OBJECT_LIFETIMES, ChannelQuality,
-    CoverageSource, DETAIL, ExposureFact, TERMINAL,
+    AGGREGATE, CAP_ATTEMPT_TRACE, CAP_BOUNCE_CALLERS, CAP_CENSUS, CAP_COPY_ACTUAL, CAP_DMA_PATHS,
+    CAP_EXPOSURE_CONTEXT, CAP_MAPPING_INVENTORY, CAP_MAPPING_LIFECYCLE, CAP_OBJECT_LIFETIMES,
+    ChannelQuality, CoverageSource, DETAIL, ExposureFact, TERMINAL,
 };
 use crate::model::fingerprint::GuestFacts;
 use crate::model::guest::GuestType;
@@ -501,6 +502,10 @@ pub struct CollectorConfig {
     /// Defaults true: every existing construction
     /// attaches.
     pub has_attempt: bool,
+    /// Count which code asks for bounce buffers.
+    pub has_callers: bool,
+    /// The user named that source: without it there is no recording.
+    pub callers_needed: bool,
     /// True when the lifetimes channel runs.
     pub has_lifetimes: bool,
     /// Admitted lifetimes cell; empty disables the channel.
@@ -561,6 +566,8 @@ impl Default for CollectorConfig {
             direct_map_root: String::new(),
             guest_facts_root: None,
             has_attempt: true,
+            has_callers: false,
+            callers_needed: false,
             has_lifetimes: false,
             lifetimes_cell: String::new(),
             has_dma: false,
@@ -963,6 +970,7 @@ pub struct Collector {
     checkpoint_failures: u64,
     checkpoint_next_ns: u64,
     table: DeviceTable,
+    callers: CallerWatch,
     session_id: String,
     t_close: u64,
     end_ns: u64,
@@ -1149,6 +1157,9 @@ pub fn select_loaders(cfg: &CollectorConfig) -> Vec<BudgetLoader> {
     if cfg.has_attempt {
         selected.push(BudgetLoader::Ordinary);
     }
+    if cfg.has_callers {
+        selected.push(BudgetLoader::Callers);
+    }
     if cfg.has_lifetimes && !cfg.lifetimes_cell.is_empty() {
         selected.push(BudgetLoader::Lifetimes);
     }
@@ -1221,6 +1232,33 @@ impl Collector {
         self.workload = workload;
     }
 
+    /// Take the probe that counts which code asks for bounce buffers.
+    pub(crate) fn set_callers(&mut self, probe: Box<dyn CallerSource>) {
+        self.callers.set(probe);
+        self.callers.counts_misses = !self.cfg.attempt_loss_lower_bound;
+    }
+
+    /// An error when the source of the callers fails that the user named.
+    fn callers_or_refuse(&self) -> Result<(), String> {
+        match self.callers.refused() {
+            Some(why) if self.cfg.callers_needed => Err(format!("{CAP_BOUNCE_CALLERS}: {why}")),
+            _ => Ok(()),
+        }
+    }
+
+    fn startup_callers(&mut self) -> Result<(), String> {
+        let cfg = &self.cfg;
+        let offsets = [cfg.off_loc, cfg.off_size, cfg.off_force, cfg.off_fixed_end];
+        let bad = validate_table_extents(offsets[0], offsets[1], offsets[2], offsets[3]);
+        if !bad.is_empty() {
+            return Err(format!("{CAP_BOUNCE_CALLERS}: offsets: {bad}"));
+        }
+        let table = encode_offsets_table(offsets[0], offsets[1], offsets[2], offsets[3]);
+        let table = <[u8; 24]>::try_from(table.as_slice()).map_err(|_| "offsets".to_string())?;
+        self.callers.start(table);
+        self.callers_or_refuse()
+    }
+
     /// Say that every selected source listens: the ready line.
     fn announce_ready(&mut self) {
         let line = format!(
@@ -1283,6 +1321,7 @@ impl Collector {
             checkpoint_failures: 0,
             checkpoint_next_ns: 0,
             table: DeviceTable::new(),
+            callers: CallerWatch::default(),
             session_id: String::new(),
             t_close: 0,
             end_ns: 0,
@@ -3297,6 +3336,7 @@ impl Collector {
                 &startup_loaders(&gate_cfg),
                 |loader| match loader {
                     BudgetLoader::Ordinary => self.startup_ordinary_phase(kernel, clock),
+                    BudgetLoader::Callers => self.startup_callers(),
                     BudgetLoader::Lifetimes => self.startup_lifetimes_prepare(lifetimes),
                     BudgetLoader::Dma => self.startup_dma_prepare(dma),
                     // Never dispatched: the lazy DirectMap entry
@@ -3332,6 +3372,14 @@ impl Collector {
         // older than the floor (the reader would refuse it) and
         // all channels cover the window from its start.
         self.attach_ns = clock.now();
+        // First, so that it counts every attempt that the other program records.
+        self.callers.set_gate(true);
+        if let Err(why) = self.callers_or_refuse() {
+            return why;
+        }
+        if let Some(why) = self.callers.refused() {
+            writer.gaps(&[super::judge::left_out_item(CAP_BOUNCE_CALLERS, why)]);
+        }
         if self.cfg.has_attempt {
             let opened = kernel.set_gate(true);
             if !opened.ok {
@@ -4391,6 +4439,7 @@ impl Collector {
             }
         }
         self.close_ns = clock.now();
+        self.callers.set_gate(false);
         self.stop_close(closed);
         self.attempt_closed = self.cfg.has_attempt && closed;
         if self.cfg.has_attempt {
@@ -6388,6 +6437,7 @@ impl Collector {
                 requested: cfg.requested.iter().any(|asked| asked == name),
                 ran: match name {
                     CAP_ATTEMPT_TRACE => cfg.has_attempt,
+                    CAP_BOUNCE_CALLERS => cfg.has_callers && self.callers.runs(),
                     CAP_OBJECT_LIFETIMES => cfg.has_lifetimes && !cfg.lifetimes_cell.is_empty(),
                     CAP_DMA_PATHS => cfg.has_dma && !cfg.dma_cell.is_empty(),
                     CAP_MAPPING_LIFECYCLE => cfg.has_lifecycle,
@@ -6417,6 +6467,14 @@ impl Collector {
         out.product_name = "memveil".to_string();
         out.product_version = crate::PRODUCT_VERSION.to_string();
         out.recorded_at = self.recorded_at.clone();
+        let only = self.cfg.has_device_filter;
+        let only = only.then_some(self.cfg.device_filter.as_str());
+        out.bounce_callers = self.callers.section(&mut self.table, only);
+        self.filter_matched |= only.is_some()
+            && out
+                .bounce_callers
+                .as_ref()
+                .is_some_and(|callers| !callers.rows.is_empty());
         out.sources = self.recorded_sources();
         out.env_mode = env_mode_for(&self.cfg.guest);
         out.env_detection = detection_for(&self.cfg.guest);
@@ -6864,12 +6922,16 @@ impl Collector {
                 interpretation: truncate_text(&item.interpretation, 512),
             });
         }
+        if let Some(why) = self.callers.refused() {
+            let left = super::judge::left_out_item(CAP_BOUNCE_CALLERS, why);
+            out.evidence.push(left);
+        }
         // These stamps need an attached channel:
         // hookless runs start and stop a window but
         // attach nothing, so they publish no attach
         // provenance. (The window block still carries
         // the true start/end bounds under honest names.)
-        if self.cfg.has_attempt {
+        if self.cfg.has_attempt || self.cfg.has_callers {
             Self::provenance(&mut out, "attach_ns", &format_u64(self.attach_ns));
             Self::provenance(&mut out, "close_ns", &format_u64(self.close_ns));
         }
@@ -9489,6 +9551,10 @@ pub(crate) mod script {
         panic!("session has no output.fs provenance");
     }
 }
+
+#[cfg(test)]
+#[path = "callers_tests.rs"]
+mod callers_tests;
 
 #[cfg(test)]
 #[path = "dma_record_tests.rs"]
@@ -12770,14 +12836,16 @@ mod tests {
         // Every field that starts a source has its name in the list.
         for (at, name) in source_names().enumerate() {
             let mut cfg = base_config("cap", 1 << 20);
-            cfg.has_attempt = at == 0;
-            (cfg.has_lifetimes, cfg.has_dma) = (at == 1, at == 2);
+            (cfg.has_attempt, cfg.has_callers) = (at == 0, at == 3);
+            (cfg.has_lifetimes, cfg.has_dma) = (at == 5, at == 6);
             (cfg.lifetimes_cell, cfg.dma_cell) = ("c".to_string(), "c".to_string());
-            (cfg.has_lifecycle, cfg.has_copy) = (at == 3, at == 4);
+            (cfg.has_lifecycle, cfg.has_copy) = (at == 1, at == 2);
             let cell = |nth| if at == nth { "c" } else { "" }.to_string();
-            (cfg.census_cell, cfg.mapping_cell) = (cell(5), cell(6));
-            cfg.context_cell = cell(7);
-            assert_eq!(names(&mut Collector::new(cfg)), [row(name, false, true)]);
+            (cfg.census_cell, cfg.mapping_cell) = (cell(4), cell(7));
+            cfg.context_cell = cell(8);
+            let mut collector = Collector::new(cfg);
+            collector.set_callers(Box::new(super::callers_tests::ScriptCallers::default()));
+            assert_eq!(names(&mut collector), [row(name, false, true)]);
         }
     }
 

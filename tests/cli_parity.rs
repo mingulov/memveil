@@ -516,19 +516,23 @@ then close the pipe. Use guest CLOCK_MONOTONIC nanoseconds.
 The normal duration and size limits still apply. The marker is
 controller-declared, and follow-up does not prove source coverage.
 
---capability selects extra channels as a comma-separated
-list without spaces (default: attempt-trace).
+--capability selects the sources as a comma-separated list
+without spaces. Without it: attempt-trace, and bounce-callers
+where it can run, which counts the bounces by the kernel code
+that asked for them. Alone, bounce-callers writes no record for
+each bounce: for recordings of hours or days.
 Only mapping-lifecycle and copy-actual imply attempt-trace.
 Snapshot channels do not add attempt tracing.
 A source whose hooks do not fit this kernel refuses the run,
 and the last line says what works; memveil doctor shows all.
-io records each of attempt-trace, mapping-lifecycle and
-copy-actual that can run, and names the others. census,
-mapping-inventory and exposure-context attach no hook.
+io records each of attempt-trace, mapping-lifecycle,
+copy-actual and bounce-callers that can run, and names the
+others. census, mapping-inventory and exposure-context attach
+no hook.
 
---device NAME keeps only the bounce attempts whose
-observed device name is exactly NAME (a literal
-exact match: no glob, prefix, or case folding).
+--device NAME keeps only the bounce attempts, and the rows
+of bounce-callers, whose observed device name is exactly NAME
+(a literal exact match: no glob, prefix, or case folding).
 Lifecycle/copy records and global counters, pool
 samples, and conversions are always retained, and
 the selector is recorded in the session capture
@@ -1051,6 +1055,6 @@ fn doctor_usage_errors() {
     let out = run(&bin(), &["doctor", "--capability", "attempt-trace,nope"]);
     assert_eq!(
         out.stderr,
-        b"memveil doctor: unknown capability: nope; valid capabilities: attempt-trace, mapping-lifecycle, copy-actual, census, object-lifetimes, dma-paths, mapping-inventory, exposure-context, io\n"
+        b"memveil doctor: unknown capability: nope; valid capabilities: attempt-trace, mapping-lifecycle, copy-actual, bounce-callers, census, object-lifetimes, dma-paths, mapping-inventory, exposure-context, io\n"
     );
 }
