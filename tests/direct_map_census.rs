@@ -1000,8 +1000,8 @@ fn memory_added_during_the_sweep_is_not_missed() {
 }
 
 use memveil::capture::direct_map::{
-    CounterRestore, SweepControl, SweepProbe, TRAVERSAL_BUDGET, TRAVERSAL_COMBINED_BUDGET,
-    TraversalRecord, WalkAddresses, drive_sweep,
+    CounterRestore, PoolStep, SweepControl, SweepProbe, TRAVERSAL_BUDGET,
+    TRAVERSAL_COMBINED_BUDGET, TraversalRecord, WalkAddresses, drive_sweep, step_pool,
 };
 use memveil_ebpf_common::{
     DmConfig, DmEnv, DmLevel, DmRun, DmStep, DmWalk, MV_DM_CHUNK_SLOTS, MV_DM_CNT_1G, MV_DM_CNT_2M,
@@ -2251,7 +2251,13 @@ fn a_pool_that_is_not_found_says_why() {
 
 /// Kernel BTF with `io_tlb_mem` as in 6.1.
 fn pool_btf() -> Vec<u8> {
-    let strings = b"\0u64\0io_tlb_slot\0io_tlb_mem\0start\0end\0nslabs\0slots\0";
+    pool_btf_of(false)
+}
+
+/// The same, or one whose pool is in a list, as [`POOL`] has it.
+fn pool_btf_of(listed: bool) -> Vec<u8> {
+    let strings =
+        b"\0u64\0io_tlb_slot\0io_tlb_mem\0start\0end\0nslabs\0slots\0list_head\0pools\0node\0";
     let name = |text: &str| {
         let whole = format!("\0{text}\0");
         let at = strings
@@ -2259,15 +2265,22 @@ fn pool_btf() -> Vec<u8> {
             .position(|w| w == whole.as_bytes());
         at.expect("name") as u32 + 1
     };
+    let mut members = vec![
+        [name("start"), 1, 0],
+        [name("end"), 1, 64],
+        [name("nslabs"), 1, 192],
+        [name("slots"), 3, 768],
+    ];
+    if listed {
+        members.extend([[name("pools"), 5, 512], [name("node"), 5, 640]]);
+    }
     let types: Vec<u8> = [
         [name("u64"), 1 << 24, 8, 1].as_slice(),
         &[name("io_tlb_slot"), 4 << 24, 24],
         &[0, 2 << 24, 2],
-        &[name("io_tlb_mem"), 4 << 24 | 4, 72],
-        &[name("start"), 1, 0],
-        &[name("end"), 1, 64],
-        &[name("nslabs"), 1, 192],
-        &[name("slots"), 3, 512],
+        &[name("io_tlb_mem"), 4 << 24 | members.len() as u32, 104],
+        members.as_flattened(),
+        &[name("list_head"), 4 << 24, 16],
     ]
     .concat()
     .iter()
@@ -2475,6 +2488,111 @@ fn a_repeated_sweep_holds_only_the_pool_pages_of_its_last_try() {
         record.gap_evidence,
         ["direct-map-close: sweep retries: 1 (chunk-read-failed)"]
     );
+}
+
+/// The guest of [`pooled`] whose kernel made a second pool, and makes a third
+/// one after so many sweeps.
+#[derive(Default)]
+struct TwoPools {
+    ranges: Vec<(u64, u64)>,
+    grows_after: Option<usize>,
+    runs: Option<SharedRuns>,
+}
+
+impl TwoPools {
+    fn probe(&self) -> FakeProbe {
+        let mut probe = pooled(256, 1280);
+        let mut last = POOL.node;
+        let mut add = |node: u64, from: u64, to: u64| {
+            let at = |word: u64| node - POOL.node + word;
+            probe.tables.words.extend([
+                (last, node),
+                (node, POOL.list),
+                (POOL.list + 8, node),
+                (at(POOL.start), from * 4096),
+                (at(POOL.end), to * 4096),
+                (at(POOL.slabs), (to - from) * 2),
+            ]);
+            last = node;
+        };
+        add(OTHER_NODE, 2048, 3072);
+        if self.grows_after.is_some_and(|n| self.ranges.len() >= n) {
+            add(OTHER_NODE + 0x100, 4096, 5120);
+        }
+        probe
+    }
+}
+
+impl TraversalBackend for TwoPools {
+    fn sweep(&mut self, plan: &SweepPlan, _: &mut dyn FnMut() -> bool) -> TraversalOutcome {
+        if plan.at.image != 0 {
+            return TraversalOutcome::default();
+        }
+        let mut probe = self.probe();
+        let mut own = probe.plan(plan.start_slot, plan.end_slot.min(PAGES_1G));
+        self.ranges.push((own.start_slot, own.end_slot));
+        (own.pool, own.list) = (plan.pool, plan.list);
+        let got = drive_sweep(&own, &mut probe, &mut |_| {}).expect("sweep runs");
+        self.runs = probe.runs().filter(|_| plan.list);
+        got
+    }
+    fn next_pool(&mut self, plan: &SweepPlan, at: PoolAddresses) -> PoolStep {
+        step_pool(plan, at, &mut self.probe())
+    }
+    fn shared_runs(&mut self) -> Option<SharedRuns> {
+        self.runs.take()
+    }
+    fn page_marks(&mut self, _: u64, out: &mut [u64]) -> bool {
+        out.fill(1 << 10);
+        true
+    }
+}
+
+#[test]
+fn every_pool_of_the_list_is_counted() {
+    let guest = placed_guest("places-list");
+    let symbols = format!("{SYMBOLS}ffffffff9e000000 d io_tlb_default_mem\n");
+    guest.write("proc/kallsyms", &symbols);
+    std::fs::create_dir_all(guest.0.join("sys/kernel/btf")).expect("btf dir");
+    std::fs::write(guest.0.join("sys/kernel/btf/vmlinux"), pool_btf_of(true)).expect("btf");
+    let mut backend = TwoPools::default();
+    let record = guest.close(&mut backend);
+    let (first, second, all) = ((256, 1280), (2048, 3072), backend.ranges[0]);
+    // The kinds take one more sweep.
+    let sweeps = [all, first, second, all, first, second, all];
+    assert_eq!(backend.ranges, sweeps);
+    let pools = PoolPages {
+        shared: 612 + 1024,
+        slots: 1024 + 1024,
+    };
+    assert_eq!(record.outcome.places.pool, Ok(pools));
+    let outside = all.1 - all.0 - 412 - 512 - pools.shared;
+    let free = ("shared-free-slots".to_string(), outside);
+    assert!(classes(&record).contains(&free), "{:?}", classes(&record));
+    assert_eq!(record.gap_evidence, Vec::<String>::new());
+    // A pool that is made before the first count ends is one more; a later one
+    // was not there all the time.
+    for sweeps in 1..=6 {
+        let mut backend = TwoPools {
+            grows_after: Some(sweeps),
+            ..TwoPools::default()
+        };
+        let record = guest.close(&mut backend);
+        let got = record.outcome.places.pool;
+        if sweeps <= 3 {
+            let three = PoolPages {
+                shared: pools.shared + 1024,
+                slots: pools.slots + 1024,
+            };
+            assert_eq!(got, Ok(three), "{sweeps}");
+            continue;
+        }
+        assert_eq!(got, Err("more-than-one-pool"), "{sweeps}");
+        assert_eq!(
+            record.gap_evidence,
+            ["direct-map-close: no split: more-than-one-pool"]
+        );
+    }
 }
 
 #[test]

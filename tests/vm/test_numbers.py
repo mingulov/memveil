@@ -174,11 +174,18 @@ def _kinds(**change):
         for kind, n in pages.items() if n is not None]})
 
 
-def _tdx(**total):
+def _tdx(failed=0, **total):
     """The screen that fits TDX_LEDGER, or one with another total."""
     known = _fact("shared-at-end", shared_pages=1544)
     return json.dumps({"facts": [
-        _fact("guest", platform="Intel TDX", tested="no"), {**known, **total}]})
+        _fact("guest", platform="Intel TDX", tested="no"),
+        _fact("bounce-pool-in-use", failed_requests=failed),
+        {**known, **total}]})
+
+
+REFUSED = "".join("[1.0] mv-oracle: op=%d attempt requested=524288 forced=0\n"
+                  "[1.0] mv-oracle: op=%d outcome=failure rc=-EIO\n" % (op, op)
+                  for op in range(3))
 
 
 def _caller(**changes):
@@ -427,6 +434,10 @@ def run(tmp_path):
         "tdx-miscount.json": _tdx(status="unknown", values={},
                                   reason="kernel-count-differs"),
         "tdx-miscount.json.exit": "0\n",
+        "no-room.json": _tdx(failed=3),
+        "no-room.json.exit": "0\n",
+        # An older load of the module, with one failure of its own.
+        "no-room.dmesg": REFUSED[:110] + REFUSED,
         "nslabs.txt": "2048\n",
         "before.txt": SHARED_SCREEN,
         "before.txt.exit": "0\n",
@@ -1110,6 +1121,16 @@ def test_as_tdx_a_wrong_total_fails(run, total):
 def test_as_tdx_the_module_must_do_its_part(run, old, new):
     (run / "tdx-ledger.txt").write_text(TDX_LEDGER.replace(old, new))
     assert _one(run).channel.startswith("sharing module as TDX")
+
+
+def test_requests_without_room_are_counted(run):
+    for name, failed in (("no-room", 2), ("no-room", 0), ("tdx", 1)):
+        good = (run / (name + ".json")).read_text()
+        (run / (name + ".json")).write_text(_tdx(failed=failed))
+        assert _one(run).channel == "shared, requests that found no room"
+        (run / (name + ".json")).write_text(good)
+    (run / "no-room.dmesg").write_text(REFUSED[:110])
+    assert _one(run).channel == "DMA module"
 
 
 def test_another_shared_screen_fails(run):

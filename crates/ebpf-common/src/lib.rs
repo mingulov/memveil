@@ -956,6 +956,9 @@ pub const MV_DM_COUNT_UNKNOWN: u32 = 3;
 pub const MV_DM_MARK_SHARED: u32 = 1;
 /// [`DmConfig::flags`]: list the shared pages outside the bounce pool.
 pub const MV_DM_LIST: u32 = 2;
+/// [`DmConfig::flags`]: do not sweep, but step to the next bounce pool of the
+/// kernel's list, see [`dm_pool_step`].
+pub const MV_DM_NEXT_POOL: u32 = 4;
 /// Pieces of shared memory that the probe can list.
 pub const MV_DM_RUNS_LEN: usize = 4096;
 /// Where the kernel maps its own image (`__START_KERNEL_map`).
@@ -1013,7 +1016,7 @@ pub struct DmConfig {
     pub pool_slots: u64,
     /// `MV_DM_POOL_*` over all looks (probe-written).
     pub pool_state: u32,
-    /// [`MV_DM_MARK_SHARED`] and [`MV_DM_LIST`], or 0.
+    /// [`MV_DM_MARK_SHARED`], [`MV_DM_LIST`] and [`MV_DM_NEXT_POOL`], or 0.
     pub flags: u32,
     /// `phys_base` variable address: slots count from the start of the
     /// kernel image's mapping. 0: from the start of the direct map.
@@ -1392,6 +1395,50 @@ fn dm_pool_look<E: DmEnv>(env: &mut E) -> DmPool {
     }
 }
 
+/// Step from the pool, or the list head, at `pool_node_addr` to the next one of
+/// the list. Its addresses then stand in the config, its range in `start` and
+/// `end`, and the state says whether the range holds. At the end of the list
+/// the state stays [`MV_DM_POOL_UNSEEN`]. 1 when the list was read, else -1.
+#[inline(always)]
+fn dm_pool_step<E: DmEnv>(env: &mut E) -> i64 {
+    let Some((node, list)) = env.config().map(|cfg| {
+        cfg.status = 0;
+        cfg.pool_state = MV_DM_POOL_UNSEEN;
+        (cfg.pool_node_addr, cfg.pool_list_addr)
+    }) else {
+        return -1;
+    };
+    if node == 0 || list == 0 {
+        return -1;
+    }
+    let Some(next) = env.read(node) else {
+        return -1;
+    };
+    if next == list {
+        return 1;
+    }
+    let Some(cfg) = env.config() else {
+        return -1;
+    };
+    // All pools are the same struct.
+    let by = next.wrapping_sub(node);
+    cfg.pool_node_addr = next;
+    cfg.pool_start_addr = cfg.pool_start_addr.wrapping_add(by);
+    cfg.pool_end_addr = cfg.pool_end_addr.wrapping_add(by);
+    cfg.pool_slabs_addr = cfg.pool_slabs_addr.wrapping_add(by);
+    // One pool by itself, not the list.
+    cfg.pool_list_addr = 0;
+    let pool = dm_pool_look(env);
+    let Some(cfg) = env.config() else {
+        return -1;
+    };
+    cfg.pool_list_addr = list;
+    cfg.pool_state = pool.state;
+    cfg.start = pool.from;
+    cfg.end = pool.to;
+    1
+}
+
 /// Look at the default pool, keep its size and state, and return its range.
 /// Once a look is not the one pool of the looks before, there is none.
 #[inline(always)]
@@ -1458,6 +1505,9 @@ pub fn dm_call_open<E: DmEnv>(env: &mut E) -> Result<DmCall, i64> {
     cfg.status = 2;
     if cfg.magic != MV_DM_MAGIC || cfg.version != MV_DM_VERSION || !dm_levels_known(cfg.levels) {
         return Err(-2);
+    }
+    if cfg.flags & MV_DM_NEXT_POOL != 0 {
+        return Err(dm_pool_step(env));
     }
     let (root, levels) = (cfg.root, cfg.levels);
     let (base_at, mask_at, image_at) = (cfg.base_addr, cfg.mask_addr, cfg.image_addr);

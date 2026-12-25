@@ -42,6 +42,7 @@ use crate::platform::reader::{
 };
 use crate::platform::reader::{EVIDENCE_ABSENT, EVIDENCE_DENIED, EVIDENCE_OK};
 use crate::platform::runtime::object;
+use memveil_ebpf_common::DmRun;
 
 /// Catalog source this producer observes (a reserved wire id).
 pub const TRAVERSAL_SOURCE_ID: &str = "direct-map-census";
@@ -296,6 +297,17 @@ pub fn plan_traversal(start: u64, end: u64) -> Result<SweepPlan, String> {
     })
 }
 
+/// One step through the kernel's list of bounce pools. No `Debug`: it holds an
+/// address and page numbers.
+pub enum PoolStep {
+    /// The next pool: where the kernel describes it, and its pages.
+    Pool(PoolAddresses, DmRun),
+    /// There is no other one.
+    End,
+    /// The list or the pool could not be read.
+    Unknown,
+}
+
 /// Execute one sweep plan to an outcome. Total: every failure
 /// mode (missing object, refused load, faulted chunks) reads as
 /// a refused or gapped outcome with reasons, never an error.
@@ -312,6 +324,10 @@ pub trait TraversalBackend {
     /// listed them.
     fn shared_runs(&mut self) -> Option<SharedRuns> {
         None
+    }
+    /// The pool after this one in the kernel's list, within the plan's range.
+    fn next_pool(&mut self, _plan: &SweepPlan, _at: PoolAddresses) -> PoolStep {
+        PoolStep::Unknown
     }
     /// What the kernel says of the pages from `first` on, in the bits of
     /// `/proc/kpageflags`; false when that cannot be read.
@@ -1352,15 +1368,87 @@ fn image_plan(plan: &SweepPlan, slots: (u64, u64), image_base: u64) -> Option<Sw
     Some(image)
 }
 
-/// The shared pages outside the bounce pool of this sweep, by kind.
+/// Most bounce pools counted; the kernel adds one when the others are full.
+const MAX_POOLS: usize = 64;
+
+/// One bounce pool of the list, counted by itself.
+#[derive(PartialEq, Eq)]
+struct ListedPool {
+    place: DmRun,
+    pages: PoolPages,
+}
+
+/// Count each pool of the kernel's list; `None` when one could not be counted.
+fn listed_pools<B: TraversalBackend + ?Sized>(
+    plan: &SweepPlan,
+    backend: &mut B,
+    stopped: &mut dyn FnMut() -> bool,
+) -> Option<Vec<ListedPool>> {
+    let mut at = plan.pool?.before_first()?;
+    let mut pools = Vec::new();
+    loop {
+        let place = match backend.next_pool(plan, at) {
+            PoolStep::Pool(next, place) if pools.len() < MAX_POOLS => {
+                at = next;
+                place
+            }
+            PoolStep::End => return Some(pools).filter(|pools| !pools.is_empty()),
+            _ => return None,
+        };
+        let mut one = plan_traversal(place.from, place.to).ok()?;
+        one.levels = plan.levels;
+        one.budget = plan.budget;
+        one.at = WalkAddresses {
+            count: 0,
+            ..plan.at
+        };
+        // By itself, not as a part of the list.
+        one.pool = Some(PoolAddresses { list: 0, ..at });
+        let counted = backend.sweep(&one, stopped);
+        // The sweep over all memory has said how it read.
+        backend.drain_evidence();
+        let pages = counted.places.pool.ok().filter(|_| counted.complete)?;
+        pools.push(ListedPool { place, pages });
+    }
+}
+
+/// Where there is more than one bounce pool: one more sweep over all memory
+/// between two counts of the pools, which must be equal.
+fn split_by_list<B: TraversalBackend + ?Sized>(
+    plan: &SweepPlan,
+    backend: &mut B,
+    stopped: &mut dyn FnMut() -> bool,
+) -> Option<(TraversalOutcome, Option<SharedRuns>, Vec<DmRun>)> {
+    let pools = listed_pools(plan, backend, stopped)?;
+    let mut all = backend.sweep(plan, stopped);
+    backend.drain_evidence();
+    let runs = backend.shared_runs();
+    if !all.complete || listed_pools(plan, backend, stopped)? != pools {
+        return None;
+    }
+    let sum = |pages: fn(&PoolPages) -> u64| pools.iter().map(|pool| pages(&pool.pages)).sum();
+    all.places.pool = Ok(PoolPages {
+        shared: sum(|pages| pages.shared),
+        slots: sum(|pages| pages.slots),
+    });
+    let places: Vec<DmRun> = pools.iter().map(|pool| pool.place).collect();
+    let runs = runs.map(|runs| runs.without(&places));
+    Some((all, runs, places))
+}
+
+/// The shared pages outside the bounce pools of this sweep, by kind. `pools`
+/// are those that a second sweep lists too.
 fn kinds_outside_pool<B: TraversalBackend + ?Sized>(
     plan: &SweepPlan,
     outcome: &TraversalOutcome,
+    runs: Option<SharedRuns>,
+    pools: &[DmRun],
     backend: &mut B,
     stopped: &mut dyn FnMut() -> bool,
 ) -> PageKinds {
     struct Live<'a, B: ?Sized> {
         plan: &'a SweepPlan,
+        pools: &'a [DmRun],
         backend: &'a mut B,
         stopped: &'a mut dyn FnMut() -> bool,
     }
@@ -1372,15 +1460,17 @@ fn kinds_outside_pool<B: TraversalBackend + ?Sized>(
             let complete = self.backend.sweep(self.plan, self.stopped).complete;
             // The first sweep has said how it read.
             self.backend.drain_evidence();
-            self.backend.shared_runs().filter(|_| complete)
+            let runs = self.backend.shared_runs().filter(|_| complete)?;
+            Some(runs.without(self.pools))
         }
     }
     let pool = outcome.places.pool.map_err(|_| KINDS_NOT_RECORDED)?;
-    let runs = backend.shared_runs().ok_or(KINDS_NOT_TWICE)?;
+    let runs = runs.ok_or(KINDS_NOT_TWICE)?;
     let shared = outcome.shared_pages().unwrap_or(0);
     let total = shared.checked_sub(pool.shared).ok_or(KINDS_DIFFER)?;
     let mut live = Live {
         plan,
+        pools,
         backend,
         stopped,
     };
@@ -1482,8 +1572,22 @@ pub fn capture_traversal(
         evidence.extend(notes);
         // What is left of the time.
         plan.budget = control.budget.saturating_sub(started.elapsed());
+        let mut runs = backend.shared_runs();
+        let mut pools = Vec::new();
+        if outcome.complete
+            && !bare_metal
+            && outcome.places.pool == Err(MORE_THAN_ONE_POOL)
+            && let Some((mut all, listed, places)) = split_by_list(&plan, backend, control.stopped)
+            && read_ram(reader).ok().as_ref() == Some(&inputs.ram)
+        {
+            all.places.dma_pool_slots = dma.filter(|slots| dma_pool_slots(reader) == Some(*slots));
+            (outcome, runs, pools) = (all, listed, places);
+            end_ns = clock.now();
+            plan.budget = control.budget.saturating_sub(started.elapsed());
+        }
         if control.kinds && outcome.complete && outcome.has_mark() && !bare_metal {
-            outcome.places.kinds = kinds_outside_pool(&plan, &outcome, backend, control.stopped);
+            outcome.places.kinds =
+                kinds_outside_pool(&plan, &outcome, runs, &pools, backend, control.stopped);
         }
         if let Some(slots) = fixed.image
             && outcome.complete
@@ -1724,6 +1828,50 @@ pub trait SweepProbe: CounterRestore {
     fn elapsed(&mut self) -> std::time::Duration;
     /// True once the recording was asked to stop.
     fn stopped(&mut self) -> bool;
+}
+
+/// Step to the pool after `at` in the kernel's list, see `MV_DM_NEXT_POOL`.
+pub fn step_pool<P: SweepProbe>(plan: &SweepPlan, at: PoolAddresses, probe: &mut P) -> PoolStep {
+    use memveil_ebpf_common::{
+        DmConfig, MV_DM_MAGIC, MV_DM_NEXT_POOL, MV_DM_POOL_ONE, MV_DM_POOL_UNSEEN, MV_DM_VERSION,
+    };
+    let ask = DmConfig {
+        magic: MV_DM_MAGIC,
+        version: MV_DM_VERSION,
+        levels: plan.levels,
+        start: plan.start_slot,
+        end: swept_end(plan),
+        pool_start_addr: at.start,
+        pool_end_addr: at.end,
+        pool_slabs_addr: at.slabs,
+        pool_list_addr: at.list,
+        pool_node_addr: at.node,
+        flags: MV_DM_NEXT_POOL,
+        ..DmConfig::default()
+    };
+    if !probe.install(&ask) || probe.run() != Some(1) {
+        return PoolStep::Unknown;
+    }
+    let Some(found) = probe.config() else {
+        return PoolStep::Unknown;
+    };
+    match found.pool_state {
+        MV_DM_POOL_UNSEEN => PoolStep::End,
+        MV_DM_POOL_ONE => PoolStep::Pool(
+            PoolAddresses {
+                start: found.pool_start_addr,
+                end: found.pool_end_addr,
+                slabs: found.pool_slabs_addr,
+                list: at.list,
+                node: found.pool_node_addr,
+            },
+            DmRun {
+                from: found.start,
+                to: found.end,
+            },
+        ),
+        _ => PoolStep::Unknown,
+    }
 }
 
 /// Drive one sweep call by call, with counter snapshot and restore
@@ -2119,6 +2267,24 @@ impl TraversalBackend for NativeTraversal {
 
     fn shared_runs(&mut self) -> Option<SharedRuns> {
         self.runs.take()
+    }
+
+    fn next_pool(&mut self, plan: &SweepPlan, at: PoolAddresses) -> PoolStep {
+        let go = &mut || false;
+        // As the last sweep read.
+        if let Some(bpf) = self.held.as_mut().filter(|_| self.core.is_none()) {
+            let started = std::time::Instant::now();
+            let mut probe = AyaProbe {
+                bpf,
+                stop: go,
+                started,
+            };
+            return step_pool(plan, at, &mut probe);
+        }
+        match &self.core {
+            Some(core) => step_pool(plan, at, &mut KcoreProbe::new(core, go)),
+            None => PoolStep::Unknown,
+        }
     }
 
     fn page_marks(&mut self, first: u64, out: &mut [u64]) -> bool {

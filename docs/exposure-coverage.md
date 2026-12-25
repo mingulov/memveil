@@ -166,8 +166,8 @@ says `read through /proc/kcore`.
 
 A complete sweep that saw the encryption mark also
 records, when it can measure them,
-`shared-pool-slots` and `pool-slots` (the default
-bounce pool, its shared and all pages),
+`shared-pool-slots` and `pool-slots` (the bounce
+pools of the kernel, their shared and all pages),
 `dma-pool-slots` (the size of the DMA pools in
 debugfs, the same before and after the sweep) and
 `image-shared-slots` (the shared pages of the kernel
@@ -175,10 +175,12 @@ image's decrypted section, from a second short sweep
 over the mapping of the image). The probe finds the pool through
 kernel BTF, checks its range against its slot count
 at the start and end of every call, and cuts large
-entries at the pool's ends. With more than one pool
-in the kernel's list, or a range that does not hold,
-there are no pool counts, and session evidence holds a
-`no split` or `bounce pool not found` line with the
+entries at the pool's ends. When the kernel has added
+pools to its list, each one is counted by itself before
+and after one more sweep, and the numbers are those of
+all pools. When these counts differ, or a range does not
+hold, there are no pool counts, and session evidence holds
+a `no split` or `bounce pool not found` line with the
 reason. The other shared pages are counted by the marks
 in `/proc/kpageflags`, read twice with a second sweep in
 between: `shared-free-slots`, `shared-process-slots`,

@@ -287,7 +287,7 @@ def measure_shared(program, module, out, end):
     subprocess.run(["rmmod", WITNESS], stdin=subprocess.DEVNULL, check=True)
 
 
-def measure_tdx(program, module, out, end):
+def measure_tdx(program, module, mapper, out, end):
     """Record as a guest with Intel TDX, whose kernel counts too.
 
     First with the right count, then with one that is wrong by one page.
@@ -307,6 +307,15 @@ def measure_tdx(program, module, out, end):
             kcore_walk(os.path.join(out, "tdx-kcore.txt"), "--tdx")
             witness("miscount")
     shutil.copy(WITNESS_FILES / "ledger", os.path.join(out, "tdx-ledger.txt"))
+    # Last: the kernel makes the pool larger when a request finds no room.
+    script = "insmod %s mv_oracle_arm=1 mv_oracle_scenario=8 && rmmod %s" % (
+        mapper, Path(mapper).stem)
+    run([program, "shared", "--format", "json", "--output",
+         "/tmp/numbers/no-room", "--", "sh", "-c", script],
+        os.path.join(out, "no-room.json"), end)
+    with open(os.path.join(out, "no-room.dmesg"), "w") as sink:
+        subprocess.run(["dmesg"], stdin=subprocess.DEVNULL, stdout=sink,
+                       check=True)
     show_files_again()
 
 
@@ -766,7 +775,8 @@ def measure(argv):
     step("cycles done")
     measure_shared(program, os.path.join(modules, WITNESS + ".ko"), out, end)
     step("sharing done")
-    measure_tdx(program, os.path.join(modules, WITNESS + ".ko"), out, end)
+    measure_tdx(program, os.path.join(modules, WITNESS + ".ko"),
+                os.path.join(modules, "memveil_dma_oracle.ko"), out, end)
     step("tdx done")
     refusals(program, out, end)
     step("refusals done")

@@ -382,6 +382,19 @@ fn run_lifetimes_capture_at(
     let mut config = lifetimes_only_config(out.to_str().unwrap());
     config.direct_map_root = root.to_string();
     config.duration_s = duration_s;
+    let result = run_config(config, lifetimes, clock, signal);
+    assert!(out.join("session.json").is_file());
+    assert!(out.join("events.ndjson").is_file());
+    (out, result)
+}
+
+/// Record with this configuration; the exit code.
+fn run_config(
+    config: CollectorConfig,
+    lifetimes: &mut dyn LifetimesKernel,
+    clock: &mut impl ClockSource,
+    signal: &mut impl SignalSource,
+) -> i64 {
     let mut collector = Collector::new(config);
     let mut kernel = IdleKernel;
     let mut writer = LiveWriter::new();
@@ -397,9 +410,48 @@ fn run_lifetimes_capture_at(
         signal,
         &mut writer,
     );
-    assert!(out.join("session.json").is_file());
-    assert!(out.join("events.ndjson").is_file());
-    (out, result.exit_code)
+    result.exit_code
+}
+
+#[test]
+fn requests_that_found_no_room_are_in_the_last_pool_sample() {
+    let dir = std::env::temp_dir().join(format!("memveil-ltcap-no-room-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let pool = dir.join("root/sys/kernel/debug/swiotlb");
+    std::fs::create_dir_all(&pool).expect("debugfs");
+    let meta = "arch=x86_64\nrelease=7.0.0\neuid=0\n";
+    std::fs::write(dir.join("root/meta.txt"), meta).expect("meta");
+    std::fs::write(pool.join("io_tlb_nslabs"), "32768\n").expect("slots");
+    std::fs::write(pool.join("io_tlb_used"), "16\n").expect("used");
+    for (tag, counted) in [("counted", Some(3)), ("refused", None)] {
+        let out = dir.join(tag);
+        let config = CollectorConfig {
+            has_pool_sample: true,
+            pool_root: dir.join("root").to_str().unwrap().to_string(),
+            ..lifetimes_only_config(out.to_str().unwrap())
+        };
+        let counters = vec![0u64; LIFETIMES_NATIVE_COUNTERS];
+        let mut lifetimes = FixtureLifetimes::new(Vec::new(), counters);
+        if let Some(requests) = counted {
+            lifetimes = lifetimes.with_no_room(requests);
+        }
+        let mut clock = ScriptClock { now_ns: 1_000_000 };
+        let exit = run_config(config, &mut lifetimes, &mut clock, &mut QuietSignal);
+        assert_eq!(exit, 0, "{tag}");
+        let events = std::fs::read_to_string(out.join("events.ndjson")).expect("events");
+        let samples: Vec<&str> = events
+            .lines()
+            .filter(|line| line.contains("\"pool_sample\""))
+            .collect();
+        let (last, before) = samples.split_last().expect("sampled");
+        let field = "\"failed_requests\":\"3\"";
+        assert_eq!(last.contains(field), counted.is_some(), "{last}");
+        assert!(before.iter().all(|line| !line.contains("failed_requests")));
+        let report = String::from_utf8(report_text(&out).stdout).expect("text");
+        let row = "pool_failed_requests{pool=swiotlb-default} = 3 count";
+        assert_eq!(report.contains(row), counted.is_some(), "{report}");
+    }
+    std::fs::remove_dir_all(&dir).expect("cleanup");
 }
 
 fn report_text(dir: &std::path::Path) -> std::process::Output {

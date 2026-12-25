@@ -23,8 +23,9 @@ The scripted traffic covers four operations (512, 1024, 2048,
 mapping held open until unload to model an open mapping at the
 horizon.
 
-Of the scenarios, the number check loads two: 3 asks for 4096
-bytes of a mapping of 1024, and 4 for a copy after the unmap.
+Of the scenarios, the number check loads three: 3 asks for 4096
+bytes of a mapping of 1024, 4 for a copy after the unmap, and 8
+for three mappings that are too large for any bounce pool.
 With `mv_oracle_witness=1` the log says how many bytes the
 kernel really copied.
 

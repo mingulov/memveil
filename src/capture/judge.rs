@@ -123,7 +123,10 @@ impl Ready {
             CAP_ATTEMPT_TRACE => kernel.set_sites(Channel::Attempt, sites),
             CAP_MAPPING_LIFECYCLE => kernel.set_sites(Channel::Lifecycle, sites),
             CAP_COPY_ACTUAL => kernel.set_sites(Channel::Copy, sites),
-            CAP_OBJECT_LIFETIMES => lifetimes.set_sites(sites),
+            CAP_OBJECT_LIFETIMES => {
+                let parts = self.parts.iter().flat_map(|(_, sites)| sites.clone());
+                lifetimes.set_sites(sites, parts.collect());
+            }
             _ => dma.set_sites(sites, self.parts.clone(), self.missing.clone()),
         }
         match self.offsets {
@@ -441,7 +444,7 @@ fn check_kernel(source: &Source, evidence: &Evidence) -> Result<Ready, LiveVerdi
                 .map_err(not_as_read)?;
         }
         CAP_OBJECT_LIFETIMES => {
-            check_copies(evidence, &functions)?;
+            check_copies(evidence, &functions[..ready.hooks.len()])?;
             ready.offsets = Offsets::Birth(checked_birth_offset(&btf)?);
         }
         CAP_DMA_PATHS => {
@@ -451,10 +454,21 @@ fn check_kernel(source: &Source, evidence: &Evidence) -> Result<Ready, LiveVerdi
         }
         _ => {}
     }
-    if source.capability != CAP_OBJECT_LIFETIMES
-        && let Some(symbols) = evidence.symbols()
-    {
-        ready.copies = compiler_copies(symbols, &functions);
+    if source.capability != CAP_OBJECT_LIFETIMES {
+        if let Some(symbols) = evidence.symbols() {
+            ready.copies = compiler_copies(symbols, &functions);
+        }
+        return Ok(ready);
+    }
+    for (part, sites) in std::mem::take(&mut ready.parts) {
+        let own: Vec<_> = sites
+            .iter()
+            .map(|site| (site.target_a.as_str(), site.module.as_deref()))
+            .collect();
+        match check_copies(evidence, &own) {
+            Ok(()) => ready.parts.push((part, sites)),
+            Err(no) => ready.missing.push((part, no.reason)),
+        }
     }
     Ok(ready)
 }

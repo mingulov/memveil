@@ -37,6 +37,10 @@ Not released yet.
 - `doctor` and `record` ask the same questions: what only the loader refused before is now
   refused before anything starts, such as a kernel whose rule for the length of a copy is
   not known.
+- `memveil shared` counts the requests that found no room in the bounce pool. The probe
+  keeps the number only, not the device or the size.
+- When the kernel has made more bounce pools (Linux 6.6 and newer add one when the first
+  is full), all of them are counted. Before, the total was not split then.
 - Where a compiler copy of a DMA function hides releases, the open mappings are withheld
   instead of called `at least`.
 - A dm-crypt volume that was made by hand with `dmsetup` counts as encrypted: as root the

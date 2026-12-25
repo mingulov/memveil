@@ -11,7 +11,9 @@ the others must be within a few pages of it, and shares and returns of
 the module must be recorded with their pages and name the module, loaded
 and unloaded, in a capture (tests/lifetimes_capture.rs). --pool gives the
 guest an I/O bounce pool, which every sweep must find with the size that the
-kernel's own counter in debugfs has. --la57 emulates a CPU with 5-level
+kernel's own counter in debugfs has. --grow gives it a small one and a disk
+whose reads make the kernel add more pools, which must all be counted
+(needs CONFIG_SWIOTLB_DYNAMIC). --la57 emulates a CPU with 5-level
 page tables (slow, no /dev/kvm needed). Needs vng and qemu.
 
 Exit 0 when the tests pass with the asked page-table levels, 1 when
@@ -24,10 +26,24 @@ import os
 import shlex
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 BOOT_TIMEOUT = 900
+# Slots of the pool that --grow starts with, the least the kernel takes.
+SMALL_POOL = 512
+# More reads at once than the small pool has room for.
+GROW = """set -e
+disk=$(lsblk -dno NAME,SERIAL | awk '$2 == "mvgrow" {print $1}')
+for i in $(seq 32); do
+  dd if=/dev/$disk of=/dev/null bs=256k count=64 iflag=direct status=none &
+done
+wait
+slots=$(cat /sys/kernel/debug/swiotlb/io_tlb_nslabs)
+echo "vm-sweep: the pool has $slots slots"
+test $slots -gt %d
+""" % SMALL_POOL
 
 
 def build_test(name):
@@ -52,6 +68,8 @@ def main(argv):
     ap.add_argument("--witness", help="witness module built for that kernel")
     ap.add_argument("--pool", action="store_true",
                     help="boot with swiotlb=force and require its pool")
+    ap.add_argument("--grow", action="store_true",
+                    help="boot with a small pool that has to grow")
     ap.add_argument("--la57", action="store_true",
                     help="emulate a CPU with 5-level page tables")
     ap.add_argument("--append", action="append", default=[],
@@ -64,7 +82,7 @@ def main(argv):
             ap.error("no such file: %s" % path)
     run = "%s --ignored --nocapture --test-threads=1"
     guest = run % shlex.quote(build_test("direct_map_live"))
-    if args.pool:
+    if args.pool or args.grow:
         guest = "MEMVEIL_VM_POOL=1 " + guest
     if args.witness:
         # The second one unloads the module, with pages still shared.
@@ -74,22 +92,38 @@ def main(argv):
     cmd = [args.vng, "-r", os.path.abspath(args.kernel),
            "--disable-microvm", "--memory", args.memory, "--cpus", "2",
            "--user", "root"]
+    qemu = []
     if args.la57:
-        cmd += ["--disable-kvm", "--qemu-opts=-cpu max,la57=on"]
-    if args.pool:
+        cmd += ["--disable-kvm"]
+        qemu.append("-cpu max,la57=on")
+    if args.grow:
+        args.append.append("swiotlb=%d,force" % SMALL_POOL)
+    elif args.pool:
         args.append.append("swiotlb=force")
     for item in args.append:
         cmd += ["--append", item]
-    try:
-        # An inherited socket that closes would hang the guest.
-        proc = subprocess.run(cmd + ["--", guest], cwd=ROOT,
-                              stdin=subprocess.DEVNULL,
-                              stdout=subprocess.PIPE,
-                              stderr=subprocess.STDOUT, text=True,
-                              timeout=BOOT_TIMEOUT)
-    except subprocess.TimeoutExpired:
-        print("vm-sweep: FAIL: boot timed out")
-        return 1
+    with tempfile.TemporaryDirectory(prefix="memveil-sweep-") as work:
+        if args.grow:
+            disk = Path(work, "disk")
+            with open(disk, "wb") as handle:
+                handle.truncate(64 << 20)
+            qemu.append("-drive if=none,id=mv,format=raw,file=%s "
+                        "-device nvme,drive=mv,serial=mvgrow" % disk)
+            script = Path(work, "grow.sh")
+            script.write_text(GROW)
+            guest = "bash %s && %s" % (script, guest)
+        if qemu:
+            cmd.append("--qemu-opts=" + " ".join(qemu))
+        try:
+            # An inherited socket that closes would hang the guest.
+            proc = subprocess.run(cmd + ["--", guest], cwd=ROOT,
+                                  stdin=subprocess.DEVNULL,
+                                  stdout=subprocess.PIPE,
+                                  stderr=subprocess.STDOUT, text=True,
+                                  timeout=BOOT_TIMEOUT)
+        except subprocess.TimeoutExpired:
+            print("vm-sweep: FAIL: boot timed out")
+            return 1
     print(proc.stdout)
     levels = 5 if args.la57 and "no5lvl" not in args.append else 4
     lines = [line for line in proc.stdout.splitlines()
@@ -105,7 +139,7 @@ def main(argv):
           and lines
           and all("levels=%d " % levels in line for line in lines)
           and len(equal) == (1 if args.witness else 0)
-          and (not args.pool or len(pools) == len(lines)))
+          and (not (args.pool or args.grow) or len(pools) == len(lines)))
     print("vm-sweep: %s: %d-level page tables, pool found in %d of %d, %s"
           % ("PASS" if ok else "FAIL", levels, len(pools), len(lines),
              "witness: %s" % (equal or ["no comparison"])[0]

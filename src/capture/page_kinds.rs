@@ -79,6 +79,27 @@ pub struct SharedRuns {
     pub more: bool,
 }
 
+impl SharedRuns {
+    /// The same without the pages of these ranges.
+    pub(super) fn without(mut self, ranges: &[DmRun]) -> Self {
+        for range in ranges {
+            let cut = |run: DmRun| {
+                let before = DmRun {
+                    to: run.to.min(range.from),
+                    ..run
+                };
+                let after = DmRun {
+                    from: run.from.max(range.to),
+                    ..run
+                };
+                [before, after].into_iter().filter(|run| run.from < run.to)
+            };
+            self.runs = self.runs.into_iter().flat_map(cut).collect();
+        }
+        self
+    }
+}
+
 /// Shows no page number.
 impl std::fmt::Debug for SharedRuns {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

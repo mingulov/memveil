@@ -94,9 +94,9 @@ a fault, or whether the host read it.
 
 The lines below the total say where that memory is:
 
-- `I/O bounce pool`: the shared pages of the kernel's default bounce pool
-  (SWIOTLB), counted by the same sweep. Pages of the pool that are private are
-  not in it.
+- `I/O bounce pool`: the shared pages of the kernel's bounce pool (SWIOTLB) and
+  of those that it added when the first was full, counted by the same sweep.
+  Pages of the pool that are private are not in it.
 - `DMA pools`: the kernel's pools for DMA memory taken in atomic context, as
   the kernel reports their size in debugfs. When debugfs is not mounted or
   kernel lockdown hides it, the line says `not measured` and these pages are in
@@ -118,7 +118,7 @@ reason and only the total and the kernel image are shown:
 
 | Reason | Meaning |
 |---|---|
-| `more-than-one-pool` | The kernel uses more than one bounce pool. It can add some when the first is full. |
+| `more-than-one-pool` | The kernel uses more than one bounce pool: it adds some when the first is full. MemVeil counts them all, but here one was added or could not be read meanwhile. |
 | `pool-range-not-found` | There is no default bounce pool, or the kernel's description of it could not be read or does not add up. The session evidence has a `bounce pool not found` line that says which. |
 | `parts-exceed-total` | The parts together are larger than the memory the sweep found shared. |
 

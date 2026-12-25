@@ -947,6 +947,8 @@ pub struct Collector {
     output_fs: String,
     pool_final: NormalizedPoolSample,
     pool_final_ts: u64,
+    /// Requests that found no room in the bounce pool, when counted.
+    no_room: Option<u64>,
     pool_has_final: bool,
     mapping: Option<MappingStored>,
     context: Option<context_scan::ContextStored>,
@@ -1255,6 +1257,7 @@ impl Collector {
             output_fs: String::new(),
             pool_final: NormalizedPoolSample::default(),
             pool_final_ts: 0,
+            no_room: None,
             pool_has_final: false,
             mapping: None,
             context: None,
@@ -1911,6 +1914,8 @@ impl Collector {
         }
         self.lifetimes_counts = final_counters.values.clone();
         self.lifetimes_base = lifetimes.direct_map_base();
+        // Counted from the attach to the detach, and told in the last sample.
+        self.no_room = lifetimes.no_room();
         self.sharers =
             super::sharer::Sharers::read(lifetimes, &self.lifetimes_data.observations, || {
                 let reader = open_evidence_reader(&self.cfg.direct_map_root).ok()?;
@@ -5083,6 +5088,7 @@ impl Collector {
             unit_bytes: sample.unit_bytes,
             has_hiwater: sample.has_hiwater_bytes,
             hiwater_bytes: sample.hiwater_bytes,
+            failed_requests: sample.failed_requests,
             reason: sample.reason.clone(),
         };
         encode_event_line(&ev)
@@ -6075,7 +6081,8 @@ impl Collector {
             }
         }
         if self.pool_has_final {
-            let fin = self.pool_final.clone();
+            let mut fin = self.pool_final.clone();
+            fin.failed_requests = self.no_room;
             let fin_ts = self.pool_final_ts;
             self.persist_pool_sample(writer, &fin, fin_ts);
             if self.result_state == "unfinalizable" {
@@ -12706,10 +12713,7 @@ mod tests {
             allocator: "swiotlb".to_string(),
             has_unit_bytes: true,
             unit_bytes: 2048,
-            has_hiwater_bytes: false,
-            hiwater_bytes: 0,
-            reason: String::new(),
-            notes: String::new(),
+            ..Default::default()
         };
         let session = collector.assemble().expect("assemble");
         assert!(session.has_exposure);

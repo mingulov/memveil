@@ -62,6 +62,7 @@ and commands can be longer. A script reads `--format json`, not this text.
 |---|---|---|
 | `SHARED AT THE END` | Memory that the guest's own page tables show without the encryption mark, when the recording ended. | Who shared it, or whether the host read it. Memory shared only through another mapping can be missing: see [first run](first-run.md#how-much-memory-is-shared-with-the-host). |
 | `I/O bounce pool` | How much of the kernel's copy buffer for devices is shared, used or not, how much was in use at the last reading, and the highest use: `highest since start` where the kernel counts it, else `highest seen` in the readings of this recording, about one a second. Without a total only the part in use is shown. | Every short peak between two readings. |
+| `failed` | Requests for a buffer in the pool that the kernel refused during the recording, because no free space was large enough. No line means that there was none, or that this kernel does not let them be counted: JSON then has no `failed-requests`. | Which device asked, and requests before the recording. |
 | `its size` | [Advice](#the-size-of-the-bounce-pool), only when the use of the pool speaks clearly. | |
 | `DMA pools` | Shared memory that the kernel keeps ready for device buffers. | |
 | `kernel image` | The part of the kernel's own image that it shares, such as clock data. | |
@@ -84,6 +85,8 @@ and commands can be longer. A script reads `--format json`, not this text.
 All of the pool is shared, used or not. When it is full, a request of a disk or a
 network card fails or waits.
 
+- `too small`: at least one request failed during the recording. The same advice as
+  below.
 - `more than 80% was in use`: make it larger. The advice is twice the size or a little
   more: the kernel takes powers of two.
 - `less than 25% was ever in use`: a smaller pool shares less memory. MemVeil says so

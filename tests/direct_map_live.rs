@@ -127,8 +127,8 @@ fn live_sweep_is_complete_and_matches_the_witness() {
                 assert!(pool.shared <= pool.slots);
                 assert!(at.counts.marked > 0 || pool.shared == pool.slots);
             }
-            (Err(why), Some(1..)) => assert_eq!(why, "more-than-one-pool"),
             (_, None) if pool_asked => panic!("the kernel's pool counter is unreadable"),
+            (Err(why), Some(1..)) => panic!("the pools were not counted: {why}"),
             _ => {}
         }
         if let (Some(before), Some(after)) = (before, after) {

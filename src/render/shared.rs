@@ -147,6 +147,7 @@ pub(crate) fn screen(rep: &Report, session: &Session) -> Screen {
                 ("pool-total-bytes", "pool-bytes"),
                 ("most-used-bytes", "most-used-bytes"),
                 ("most-used-since-start-bytes", "most-used-since-start-bytes"),
+                ("failed-requests", "failed-requests"),
             ],
         ));
         lines.extend(pool_size(row, session));
@@ -377,10 +378,16 @@ fn pool_size(row: &AssessmentRow, session: &Session) -> Option<Fact> {
     let most = ever.max(observation(row, "most-used-bytes"))?;
     // The clock of a recording starts with the machine.
     let days = session.window_end_ns / DAY_NS;
-    let (reason, better) = if most * 5 > size * 4 {
+    let failed = observation(row, "failed-requests").is_some_and(|failed| failed > 0);
+    let (reason, better) = if failed || most * 5 > size * 4 {
         // The kernel takes powers of two.
         let double = (size * 2).checked_next_power_of_two()?;
-        ("nearly-full", double.max(SMALL_POOL))
+        let reason = if failed {
+            "requests-failed"
+        } else {
+            "nearly-full"
+        };
+        (reason, double.max(SMALL_POOL))
     } else if ever.is_some_and(|ever| ever * 4 < size) && size > SMALL_POOL && days > 0 {
         let enough = (most * 4).max(SMALL_POOL).checked_next_power_of_two()?;
         (
@@ -1147,6 +1154,11 @@ fn place_lines(page: &mut Page<'_>) {
             format!("in use {}{}", in_use(f), most(f))
         });
     }
+    let failed = used.and_then(|used| used.number("failed-requests"));
+    if let Some(failed) = failed.filter(|failed| *failed > 0) {
+        let text = plural(failed, "request") + " found no room while recording";
+        page.line("    failed", &text);
+    }
     page.fact("bounce-pool-size", "    its size", |f| {
         let better = size(f.number("new-pool-bytes"));
         let advice = match f.get("option") {
@@ -1159,6 +1171,9 @@ fn place_lines(page: &mut Page<'_>) {
                 "more than 80% was in use. When it is full, requests of disks and \
                  network cards fail or wait. Advice: {advice}"
             ),
+            "requests-failed" => {
+                format!("too small: requests of disks and network cards failed. Advice: {advice}")
+            }
             _ => format!(
                 "less than 25% was ever in use in {days}. Advice: {advice}, and less is shared"
             ),

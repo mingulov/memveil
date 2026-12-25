@@ -550,6 +550,32 @@ fn advice_about_the_pool_only_when_its_use_speaks_clearly() {
     assert!(page.contains("more than 80% was in use"), "{page}");
 }
 
+#[test]
+fn requests_that_found_no_room_are_said_and_the_pool_is_too_small() {
+    let page = |failed: Option<u64>| {
+        let mut pair = pool_of(1, 256, Some(20), 0, "not-set");
+        pair.0.metrics.extend(failed.map(|n| Metric {
+            unit: "count".to_string(),
+            aggregation: "sum".to_string(),
+            ..gauge("pool_failed_requests", n)
+        }));
+        text(&show(&pair))
+    };
+    let failed = page(Some(3));
+    let lines = "    failed            3 requests found no room while recording\n    \
+        its size          too small: requests of disks and network cards failed. Advice: \
+        swiotlb=262144 at boot makes it 512.0 MiB\n";
+    assert!(failed.contains(lines), "{failed}");
+    assert!(page(Some(1)).contains("1 request found no room"));
+    for quiet in [None, Some(0)] {
+        let page = page(quiet);
+        assert!(
+            !page.contains("no room") && !page.contains("too small"),
+            "{page}"
+        );
+    }
+}
+
 fn some(text: &str) -> Option<String> {
     Some(text.to_string())
 }

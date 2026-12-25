@@ -81,9 +81,9 @@ MODULE_PARM_DESC(mv_oracle_inner_probe,
 static unsigned int mv_oracle_scenario;
 module_param(mv_oracle_scenario, uint, 0444);
 MODULE_PARM_DESC(mv_oracle_scenario,
-		 "Fixed canonical script 0..7 (default 0: standard ops loop;"
+		 "Fixed canonical script 0..8 (default 0: standard ops loop;"
 		 " 1 nested, 2 noop-sync, 3 clamp, 4 early-return, 5 reuse,"
-		 " 6 sg-cycles, 7 coherent-cycles)");
+		 " 6 sg-cycles, 7 coherent-cycles, 8 no-room)");
 
 static struct platform_device *mv_pdev;
 static dma_addr_t mv_handle[MV_ORACLE_MAX_OPS];
@@ -657,6 +657,22 @@ static void mv_run_coherent_cycles(struct device *dev)
 	}
 }
 
+/* Canonical scenario 8 (no-room): three mappings larger than
+ * the 256 KiB that one bounce buffer can have, so the pool has
+ * no room for them whatever its size is. */
+static void mv_run_no_room(struct device *dev)
+{
+	unsigned int i;
+
+	mv_nops = 3;
+	for (i = 0; i < mv_nops; i++) {
+		mv_size[i] = 512 * 1024;
+		mv_log("op=%u attempt requested=%zu forced=0", i, mv_size[i]);
+		if (!mv_map_one(dev, i, DMA_TO_DEVICE))
+			mv_unmap_one(dev, i, DMA_TO_DEVICE);
+	}
+}
+
 static int __init mv_oracle_init(void)
 {
 	struct device *dev;
@@ -667,12 +683,13 @@ static int __init mv_oracle_init(void)
 		pr_err("mv-oracle: refusing to load without mv_oracle_arm=1\n");
 		return -EPERM;
 	}
-	if (mv_oracle_scenario > 7) {
+	if (mv_oracle_scenario > 8) {
 		pr_err("mv-oracle: bad mv_oracle_scenario=%u\n",
 		       mv_oracle_scenario);
 		return -EINVAL;
 	}
-	if (mv_oracle_scenario >= 1 && mv_oracle_scenario <= 5 &&
+	if (((mv_oracle_scenario >= 1 && mv_oracle_scenario <= 5) ||
+	     mv_oracle_scenario == 8) &&
 	    (mv_oracle_ops != MV_ORACLE_OPS || mv_oracle_fail_op >= 0 ||
 	     mv_oracle_inner_probe)) {
 		pr_err("mv-oracle: scenario scripts take no ops/fail/inner options\n");
@@ -741,6 +758,9 @@ static int __init mv_oracle_init(void)
 		break;
 	case 7:
 		mv_run_coherent_cycles(dev);
+		break;
+	case 8:
+		mv_run_no_room(dev);
 		break;
 	default:
 		mv_run_standard(dev);

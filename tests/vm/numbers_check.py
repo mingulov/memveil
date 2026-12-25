@@ -987,7 +987,30 @@ def as_tdx(out):
     for name in want:
         if totals[name] != want[name]:
             fails.append(Failure("shared, " + name, want[name], totals[name]))
-    return fails + by_kcore(read(out, "tdx-kcore.txt"), mapped, shared, shared)
+    return (fails + no_room(out)
+            + by_kcore(read(out, "tdx-kcore.txt"), mapped, shared, shared))
+
+
+# A mapping that the last load of the DMA module asked for in vain.
+REFUSED = re.compile(r"mv-oracle: op=\d+ outcome=failure rc=-EIO")
+
+
+def no_room(out):
+    """Failures of the number of requests that found no room in the pool."""
+    code = read(out, "no-room.json.exit").strip()
+    if code != "0":
+        raise Missing("shared", "exit 0 of no-room.json", code)
+    log = read(out, "no-room.dmesg")
+    want = len(REFUSED.findall(log[log.rfind("mv-oracle: op=0 attempt"):]))
+    if want != 3:
+        raise Missing("DMA module", "three mappings refused", want)
+    got = {name: next((fact["values"].get("failed-requests")
+                       for fact in read_json(out, name + ".json")["facts"]
+                       if fact["id"] == "bounce-pool-in-use"), None)
+           for name in ("tdx", "no-room")}
+    right = {"tdx": "0", "no-room": str(want)}
+    return [] if got == right else [
+        Failure("shared, requests that found no room", right, got)]
 
 
 def changed(changes, before, after, other):
