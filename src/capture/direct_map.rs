@@ -38,6 +38,7 @@ use super::shared_places::{
 use crate::bpf::KernelNo;
 use crate::model::exposure::{BaselineSample, ChannelQuality, CoverageSource, UNITS};
 use crate::model::session::SessionExposure;
+use crate::platform::clock::MonoClock;
 use crate::platform::reader::{
     E_ABSENT, E_DENIED, EvidenceError, EvidenceReader, IOMEM_STREAM_CAP, LineSink, file_state,
     read_first_cpu, stream_evidence_lines,
@@ -1570,10 +1571,10 @@ fn against<B: TraversalBackend + ?Sized>(
 /// the last sweep is recorded, with why each one before it failed.
 /// A stop ends the sweep, which is then never complete.
 /// Total: every failure reads as an unavailable row with its
-/// coarse reason plus evidence specifics. The outcome window runs from
-/// the start of the capture to the end of its last sweep over the memory,
-/// on the capture clock (the backend-internal wall time stays
-/// informational only). Over-budget remainders gap explicitly
+/// coarse reason plus evidence specifics. The outcome window is that of the
+/// last sweep over the memory, from before its first read of a table to after
+/// its last one; what is prepared before is outside. Where the kernel's own
+/// list gives the number, the window ends after that list was read again. Over-budget remainders gap explicitly
 /// and gap lists fold past [`TRAVERSAL_MAX_GAPS`] into one
 /// `too-many-gaps` range. The first and the end slot of that last sweep come
 /// back beside the record, which must not hold them.
@@ -1615,9 +1616,10 @@ pub fn capture_traversal(
         .and_then(|found| found.as_ref().err().copied());
     let records = records.and_then(Result::ok);
     let mut repeated: Vec<String> = Vec::new();
-    // Of the last sweep over the memory. The kernel image, whose shared pages do
-    // not change, and the kinds are read after it.
-    let mut end_ns;
+    // Of the last sweep over the memory. What is read after it changes no total:
+    // the kernel image, whose shared pages stay the same, and the kinds and the
+    // comparison with the list, which are dropped when they find another number.
+    let mut span;
     let (plan, mut outcome) = loop {
         let mut plan = match plan_traversal(inputs.ram_min_slot, inputs.ram_max_slot) {
             Ok(plan) => plan,
@@ -1635,7 +1637,8 @@ pub fn capture_traversal(
         plan.pool = fixed.pool.ok();
         plan.list = control.kinds;
         if (control.stopped)() {
-            end_ns = clock.now();
+            let now = clock.now();
+            span = (now, now);
             break (plan.clone(), unusable(&plan, "stopped", 0));
         }
         let pool = plan.pool;
@@ -1664,16 +1667,26 @@ pub fn capture_traversal(
             }
         }
         let dma_before = dma_pool_slots(reader);
+        // The list of before only has to be equal to the one of after, so a call
+        // that ended between it and the sweep is seen there.
+        let before_sweep = clock.now();
         let mut outcome = backend.sweep(&plan, control.stopped);
+        span = match (outcome.start_ns, outcome.end_ns) {
+            // It did not say when it read.
+            (_, 0) => (before_sweep, clock.now()),
+            own => own,
+        };
         // Of this sweep alone.
         let mut opened = None;
         if before.is_some() {
             opened = look(&inputs.ram, backend, control.stopped).filter(|_| outcome.complete);
+            if opened.is_some() {
+                span.1 = clock.now();
+            }
             if opened.is_some() && opened != before {
                 outcome = unusable(&plan, "sharing-changed", outcome.wall_ms);
             }
         }
-        end_ns = clock.now();
         // The DMA pools only grow: equal means the same during the sweep.
         let dma = dma_before.filter(|slots| dma_pool_slots(reader) == Some(*slots));
         outcome.places.dma_pool_slots = dma;
@@ -1730,12 +1743,15 @@ pub fn capture_traversal(
             && !bare_metal
             && opened.is_none()
             && outcome.places.pool == Err(MORE_THAN_ONE_POOL)
+            && let from = clock.now()
             && let Some((mut all, listed, places)) = split_by_list(&plan, backend, control.stopped)
+            && let to = clock.now()
             && read_ram(reader).ok().as_ref() == Some(&inputs.ram)
         {
             all.places.dma_pool_slots = dma.filter(|slots| dma_pool_slots(reader) == Some(*slots));
             (outcome, runs, pools) = (all, listed, places);
-            end_ns = clock.now();
+            // The counts of the pools are part of it.
+            span = (from, to);
             plan.budget = control.budget.saturating_sub(started.elapsed());
         }
         if control.kinds && outcome.complete && outcome.knows_shared() && !bare_metal {
@@ -1766,7 +1782,6 @@ pub fn capture_traversal(
         }
         break (plan, outcome);
     };
-    outcome.start_ns = start_ns;
     if plan.capped {
         // A capped sweep visits the budgeted prefix only: the
         // reported range is the swept span (every backend
@@ -1842,7 +1857,7 @@ pub fn capture_traversal(
         ));
     }
     evidence.splice(0..0, lines);
-    outcome.end_ns = end_ns.max(start_ns);
+    (outcome.start_ns, outcome.end_ns) = (span.0, span.1.max(span.0));
     (
         TraversalRecord {
             outcome,
@@ -1943,9 +1958,9 @@ impl NativeTraversal {
         }
     }
 
-    fn refused(&mut self, plan: &SweepPlan, detail: String) -> TraversalOutcome {
+    fn refused(&mut self, detail: String) -> TraversalOutcome {
         self.note(detail);
-        TraversalOutcome::refused("quarantined", plan.start_slot, plan.start_slot)
+        TraversalOutcome::refused("quarantined", 0, 0)
     }
 
     /// The same sweep through `/proc/kcore`.
@@ -1956,7 +1971,7 @@ impl NativeTraversal {
     ) -> TraversalOutcome {
         let Some(core) = self.core.take().or_else(|| CoreWalk::open(&[])) else {
             let detail = "census.direct-map: /proc/kcore cannot be read either".to_string();
-            return self.refused(plan, detail);
+            return self.refused(detail);
         };
         let mut probe = KcoreProbe::new(&core, stopped);
         let outcome = drive_sweep(plan, &mut probe, &mut |detail| self.note(detail));
@@ -1967,7 +1982,7 @@ impl NativeTraversal {
                 self.note("census.direct-map: read through /proc/kcore".to_string());
                 outcome
             }
-            Err(detail) => self.refused(plan, detail),
+            Err(detail) => self.refused(detail),
         }
     }
 
@@ -1997,6 +2012,10 @@ pub trait SweepProbe: CounterRestore {
     fn elapsed(&mut self) -> std::time::Duration;
     /// True once the recording was asked to stop.
     fn stopped(&mut self) -> bool;
+    /// The time on the clock of the recorded calls.
+    fn now(&mut self) -> u64 {
+        MonoClock::new().now()
+    }
 }
 
 /// Step to the pool after `at` in the kernel's list, see `MV_DM_NEXT_POOL`.
@@ -2112,6 +2131,8 @@ pub fn drive_sweep<P: SweepProbe>(
     let mut cursor = plan.start_slot;
     let mut clean_calls: u64 = 0;
     let mut rest = "over-budget";
+    // Only a call of the probe reads a table.
+    let start_ns = probe.now();
     while cursor < planned_end {
         if probe.stopped() {
             rest = "stopped";
@@ -2177,6 +2198,7 @@ pub fn drive_sweep<P: SweepProbe>(
             return Err(refuse("cursor advance refused"));
         }
     }
+    let end_ns = probe.now();
     let stop = cursor;
     let totals = probe
         .totals()
@@ -2240,8 +2262,8 @@ pub fn drive_sweep<P: SweepProbe>(
         complete: gaps.is_empty(),
         gaps,
         wall_ms,
-        start_ns: 0,
-        end_ns: 0,
+        start_ns,
+        end_ns,
         places: SharedPlaces {
             pool,
             ..SharedPlaces::default()
@@ -2792,8 +2814,9 @@ pub(crate) mod tests {
         );
         assert_eq!(record.evidence_id, "direct-map-baseline");
         assert!(record.outcome.complete);
+        // The times of the sweep itself.
         assert_eq!(record.outcome.start_ns, 1_000);
-        assert_eq!(record.outcome.end_ns, 1_000 + 8_000_000);
+        assert_eq!(record.outcome.end_ns, 10_000_000);
         assert!(record.gap_evidence.is_empty());
     }
 

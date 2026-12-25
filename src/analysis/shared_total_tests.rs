@@ -925,7 +925,7 @@ fn recorded_with_iomem(iomem: &str) -> Pair {
     let reader = open_evidence_reader(root).unwrap();
     let mut clock = crate::capture::collector::script::ScriptClock::new();
     clock.add(90);
-    clock.step = 8;
+    clock.step = 4;
     let (record, _) = capture_traversal(
         &reader,
         &mut Eager,

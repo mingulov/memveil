@@ -675,7 +675,8 @@ fn traversal_window_stamps_both_capture_clock_endpoints() {
         outcome: outcome_at(counts(18_906, 2_011, 0, 262_182, 0), 0, 0),
     };
     let mut clock = ScriptedClock {
-        next: vec![1_000, 9_000],
+        // What is prepared before the sweep is outside.
+        next: vec![500, 1_000, 9_000],
     };
     let (record, _) = capture_traversal(
         &reader,
@@ -1376,6 +1377,9 @@ impl SweepProbe for FakeProbe {
     fn stopped(&mut self) -> bool {
         self.now >= self.stop_at
     }
+    fn now(&mut self) -> u64 {
+        self.now.as_nanos() as u64
+    }
 }
 
 /// The probe's own loop body runs over this.
@@ -1402,6 +1406,23 @@ impl DmEnv for FakeProbe {
     fn piece(&mut self, at: u32) -> Option<&mut DmRun> {
         self.runs.get_mut(at as usize)
     }
+}
+
+#[test]
+fn the_times_of_a_sweep_are_around_all_calls_of_the_probe() {
+    let mut tables = Tables::new(4, 5);
+    for leaf in 0..8 {
+        tables.map(leaf * PAGES_1G, DmLevel::Pud, false);
+    }
+    let mut probe = FakeProbe::new(tables);
+    probe.now = Duration::from_nanos(700);
+    probe.tick = Duration::from_nanos(10);
+    probe.steps = 2;
+    let got = probe.sweep(0, 8 * PAGES_1G);
+    assert!(got.complete);
+    let calls = probe.totals[MV_DM_CNT_CALLS];
+    assert!(calls > 1);
+    assert_eq!((got.start_ns, got.end_ns), (700, 700 + 10 * calls));
 }
 
 #[test]
