@@ -52,6 +52,7 @@ ONLY_PARSER = {
     "two rows for one function": "one caller in two rows",
     "one caller twice": "one caller in two entries",
     "returns out of order": "the order of times",
+    "the number of returns does not fit": "two numbers compared",
 }
 # Another JSON type, or another word, for each value.
 OTHERS = (None, True, False, 0, 7, -1, 1.5, "", "0", "1", "7", "007", "-1",

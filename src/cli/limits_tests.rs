@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use super::*;
 use crate::analysis::changes::tests::guest;
+use crate::capture::shared_places::IMAGE_CLASS as IMAGE;
 use crate::cli::options;
 use crate::cli::shared::VERB;
 use crate::model::sharing::{NAMED, ReturnedBefore, SharedRange, Sharer};
@@ -332,14 +333,152 @@ fn a_failed_return_is_possible_and_not_sure() {
     let old = "not judged: the return of 8 KiB that was shared before the recording failed";
     let session = recording(&[], &[(a(), 0, 2)]);
     expect(&session, &[(K, "0", 4, old), (K, "0:a", 4, old)]);
-    // A driver cannot hide in what the page tables did not test.
+    // The page tables did not test this return: the line says so.
     let mut early = recording(&[(a(), 2, 0, 0)], &[(a(), 2, 0)]);
     let sharing = early.exposure.sharing.as_mut().unwrap();
     let group = &mut sharing.returned_before[0];
     (group.first, group.last) = (Some((5, 6)), Some((5, 6)));
-    let why = "not judged: 8 KiB came back outside the two readings of the page tables, \
-               so it is not known that it was shared";
-    expect(&early, &[(G, "0:a", 4, why)]);
+    let note = format!(
+        "{NOTHING} (8 KiB came back outside the two readings of the page tables, so nothing \
+         shows that it was shared)"
+    );
+    expect(&early, &[(G, "0:a", 0, &note)]);
+}
+
+/// The last reading of `recording` begins at this time.
+fn last_begin(session: &Session) -> u64 {
+    crate::analysis::sharing::last_reading(session).unwrap().0
+}
+
+#[test]
+fn a_total_that_a_call_can_be_missing_in_is_not_green() {
+    let a = || by("a_alloc", Some("a"));
+    // Each case: when it was shared, when it came back, pages that came back,
+    // and the codes for a limit of 0 on the growth and of the total.
+    let probe = recording(&[(a(), 2, 0, 0)], &[]);
+    let late = last_begin(&probe);
+    let between = (20, 21);
+    let missed = "not judged: 8 KiB was shared or given back when a reading of the page \
+                  tables can have missed it";
+    for (opened, back) in [
+        ((5, 6), None),
+        ((12, 13), None),
+        ((late + 1, late + 2), None),
+        (between, Some((late + 1, late + 2))),
+    ] {
+        let returned = if back.is_some() { 2 } else { 0 };
+        let mut session = recording(&[(a(), 2, returned, 0)], &[]);
+        let range = &mut session.exposure.sharing.as_mut().unwrap().ranges[0];
+        (range.opened, range.last_return) = (opened, back);
+        // What the readings then show is no growth, or all of it.
+        let shown = 2 - returned as i128;
+        grow(&mut session, if back.is_some() { 2 } else { -shown });
+        let limit = if back.is_some() { "4K" } else { "0" };
+        expect(&session, &[(G, limit, 4, missed)]);
+    }
+    // In between nothing is missed.
+    expect(&recording(&[(a(), 2, 2, 0)], &[]), &[(G, "0", 0, NOTHING)]);
+    // Old memory that came back while the last reading ran.
+    let mut old = recording(&[], &[(a(), 2, 0)]);
+    let group = &mut old.exposure.sharing.as_mut().unwrap().returned_before[0];
+    group.last = Some((late + 1, late + 2));
+    group.first = group.last;
+    grow(&mut old, 2);
+    expect(&old, &[(G, "0", 0, NOTHING)]);
+    let bounds = |session: &Session| {
+        let check = found(session, &[G, "0"], None, &[]).remove(0);
+        (check.found, check.possible)
+    };
+    assert_eq!(bounds(&old), (Some(-8192), Some(0)));
+    grow(&mut old, 1);
+    expect(&old, &[(G, "0", 4, missed)]);
+    // Shared and given back before the first reading: in neither of them.
+    let mut before = recording(&[(a(), 2, 2, 0)], &[]);
+    let range = &mut before.exposure.sharing.as_mut().unwrap().ranges[0];
+    (range.opened, range.last_return) = ((3, 4), Some((5, 6)));
+    expect(&before, &[(G, "0", 0, NOTHING)]);
+    // The same calls for the whole total: 82 pages, and 2 more perhaps.
+    let mut session = others(&[("", 5)]);
+    let shares = recording(&[(a(), 2, 0, 0)], &[]).exposure.sharing;
+    session.exposure.sharing = shares;
+    let sharing = session.exposure.sharing.as_mut().unwrap();
+    sharing.ranges[0].opened = (late + 1, late + 2);
+    let most = "ok: at most 336 KiB (344064 bytes) is shared";
+    let over = "over: at least 328 KiB (335872 bytes) is shared";
+    expect(
+        &session,
+        &[(OVER, "336K", 0, most), (OVER, "328K", 4, missed)],
+    );
+    let (code, text) = say(&session, &[OVER, "324K"]);
+    assert_eq!((code, text.contains(over)), (EXIT_OVER, true), "{text}");
+}
+
+#[test]
+fn a_total_without_the_kernel_image_says_so() {
+    let unread = |session: &mut Session, handle: &str| {
+        let mut samples = session.exposure.samples.iter_mut();
+        let sample = samples.find(|s| s.sample_id == handle).unwrap();
+        sample.counts.retain(|(key, _)| key != IMAGE);
+    };
+    let close = "direct-map-close";
+    let mut session = others(&[("", 5)]);
+    unread(&mut session, close);
+    let why = "not judged: the size of the kernel image could not be read, so it is not in \
+               the total";
+    let over = "over: at least 320 KiB (327680 bytes) is shared";
+    expect(&session, &[(OVER, "1G", 4, why), (OVER, "0", 5, over)]);
+    // The growth is compared without it, at one end or at both.
+    let note = format!("{NOTHING} (without the kernel image)");
+    let mut session = recording(&[], &[]);
+    unread(&mut session, close);
+    expect(&session, &[(G, "0", 0, &note)]);
+    unread(&mut session, "direct-map-baseline");
+    expect(&session, &[(G, "0", 0, &note)]);
+}
+
+#[test]
+fn a_total_beside_lost_calls_says_that_nothing_else_checks_it() {
+    let mut lost = recording(&[(by("a_alloc", Some("a")), 1, 1, 0)], &[]);
+    let sharing = lost.exposure.sharing.as_mut().unwrap();
+    (sharing.complete, sharing.reason) = (false, "records-lost".into());
+    (sharing.crosscheck, sharing.crosscheck_reason) = ("unknown".into(), "records-lost".into());
+    sharing.crosscheck_pages = None;
+    let note = format!("{NOTHING} (some calls were lost)");
+    expect(&lost, &[(G, "0", 0, &note)]);
+    // What is known still counts: shared after the last reading.
+    let late = last_begin(&lost);
+    let sharing = lost.exposure.sharing.as_mut().unwrap();
+    let range = &mut sharing.ranges[0];
+    (range.opened, range.last_return) = ((late + 1, late + 2), None);
+    (range.returned_pages, sharing.returned_pages) = (0, 0);
+    let why = "not judged: 4 KiB was shared or given back when a reading of the page tables can \
+               have missed it; some calls were lost";
+    expect(&lost, &[(G, "0", 4, why)]);
+    // This can be the call that was missed.
+    let mut edge = recording(&[], &[]);
+    let sharing = edge.exposure.sharing.as_mut().unwrap();
+    (sharing.complete, sharing.reason) = (false, "call-at-the-window-edge".into());
+    (sharing.crosscheck, sharing.crosscheck_reason) = ("unknown".into(), "records-lost".into());
+    sharing.crosscheck_pages = None;
+    let why = "not judged: a call was running when recording started or ended";
+    expect(&edge, &[(G, "0", 4, why), (OVER, "1G", 4, why)]);
+}
+
+#[test]
+fn a_failed_return_can_have_changed_a_total_after_it_was_read() {
+    let a = || by("a_alloc", Some("a"));
+    let mut session = recording(&[(a(), 2, 0, 2)], &[]);
+    // Between the readings it is in the total.
+    expect(
+        &session,
+        &[(G, "0", 5, "over: 8 KiB (8192 bytes) more is shared")],
+    );
+    let sharing = session.exposure.sharing.as_mut().unwrap();
+    (sharing.crosscheck, sharing.crosscheck_reason) =
+        ("unknown".into(), "operation-during-a-sweep".into());
+    sharing.crosscheck_pages = None;
+    let why = "not judged: the return of 8 KiB failed";
+    expect(&session, &[(G, "0", 4, why)]);
 }
 
 #[test]
@@ -351,6 +490,13 @@ fn what_was_not_compared_or_left_out_is_said() {
     let pool = recording(&[(by("swiotlb_dyn_alloc", None), 1024, 0, 0)], &[]);
     let note = format!("{NONE_KEPT} (a pool of the kernel grew and does not count)");
     expect(&pool, &[(K, "0", 0, &note)]);
+    let why = "not judged: vmlinux shared nothing and gave nothing back while recording; a \
+               pool of the kernel grew and does not count";
+    expect(&pool, &[(K, "0:vmlinux", 4, why)]);
+    let grew = (by("swiotlb_dyn_alloc", None), 1024, 0, 0);
+    let both = recording(&[grew, (by("k_alloc", None), 1, 1, 0)], &[]);
+    let note = format!("{NONE_KEPT} (a pool of the kernel grew and does not count)");
+    expect(&both, &[(K, "0:vmlinux", 0, &note)]);
 }
 
 #[test]
@@ -530,15 +676,26 @@ fn json_has_each_answer() {
     assert_eq!(json(&[], &[ended("7")]), "[]");
     assert_eq!(
         json(&[G, "0:driver-b", K, "4K"], &[ended("0")]),
-        r#"[{"option":"--fail-if-grown","name":"driver_b","allowed_bytes":"0","found_bytes":"-4096","verdict":"ok","why":null},{"option":"--fail-if-kept","name":null,"allowed_bytes":"4096","found_bytes":"8192","verdict":"over","why":null}]"#
+        r#"[{"option":"--fail-if-grown","name":"driver_b","allowed_bytes":"0","found_bytes":"-4096","possible_bytes":"-4096","verdict":"ok","why":null},{"option":"--fail-if-kept","name":null,"allowed_bytes":"4096","found_bytes":"8192","possible_bytes":"8192","verdict":"over","why":null}]"#
     );
     assert_eq!(
         json(
             &["--strict"],
             &[Fact::unknown("swap", "x", "not read"), ended("7")]
         ),
-        r#"[{"option":"--strict","name":"swap","allowed_bytes":null,"found_bytes":null,"verdict":"not-judged","why":"not read"},{"option":"command","name":null,"allowed_bytes":null,"found_bytes":null,"verdict":"not-judged","why":"the command ended with exit status 7"}]"#
+        r#"[{"option":"--strict","name":"swap","allowed_bytes":null,"found_bytes":null,"possible_bytes":null,"verdict":"not-judged","why":"not read"},{"option":"command","name":null,"allowed_bytes":null,"found_bytes":null,"possible_bytes":null,"verdict":"not-judged","why":"the command ended with exit status 7"}]"#
     );
+}
+
+#[test]
+fn json_says_what_an_ok_relies_on() {
+    let a = || by("a_alloc", Some("a"));
+    let session = uncompared(recording(&[(a(), 4, 0, 2)], &[]));
+    let checks = found(&session, &[K, "16K"], None, &[]);
+    let why = Some("the page tables were not compared".to_string());
+    let check = &checks[0];
+    assert_eq!((check.verdict, &check.why), (Verdict::Ok, &why));
+    assert_eq!((check.found, check.possible), (Some(8192), Some(16384)));
 }
 
 /// The guest with these shared pages outside the pools, by class. The kernel
@@ -601,10 +758,10 @@ fn memory_that_nobody_shares_on_purpose_is_stray() {
     // Nobody looked at some of them.
     let blind = others(&[("shared-free-slots", 1), ("shared-unread-slots", 2)]);
     let free = "4 KiB (4096 bytes) is shared and free or in use by programs: free memory 4 KiB";
-    let least = format!("over: at least {free}");
+    let least = format!("over: at least {free}, not looked at 8 KiB");
     let why = "not judged: nobody looked at what 8 KiB more is used for";
     let most = "ok: at most 12 KiB (12288 bytes) is shared and free or in use by programs: \
-                free memory 4 KiB";
+                free memory 4 KiB, not looked at 8 KiB";
     expect(
         &blind,
         &[

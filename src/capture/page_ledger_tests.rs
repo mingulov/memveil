@@ -661,7 +661,7 @@ fn bounds_of_small_histories() {
     for (name, tables, steps, kept, grown) in cases {
         assert_eq!(bounds(tables, &steps), (kept, grown), "{name}");
     }
-    // Before the first reading nobody can tell that the old pages were shared.
+    // Before the first reading only the driver says that the old pages were shared.
     let early = settle(
         ledger(&[give(100, 4, 150), share(0, 4, 400)]).with_sweeps(Ok(Sweeps {
             opening: (200, 300),
@@ -681,7 +681,7 @@ fn bounds_of_small_histories() {
         let of = grown(&early, "a", readings).unwrap();
         (of.sure, of.possible, of.untested)
     };
-    assert_eq!(of(Some((200, 5100))), (0, 4, 4));
+    assert_eq!(of(Some((200, 5100))), (0, 0, 4));
     assert_eq!(of(Some((100, 5100))), (0, 0, 0));
 }
 

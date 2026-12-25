@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! What a limit can rely on: how much is shared for certain and at most, for
 //! everybody or for one driver. Each doubt widens the range between the two.
-use super::sharing::{Driver, Readings, kept_pages, proven, settled, tested};
+use super::sharing::{Driver, Readings, failed_returns, kept_pages, proven, settled, tested};
 use crate::model::sharing::{Sharer, Sharing};
 use std::collections::BTreeMap;
 
@@ -25,8 +25,13 @@ pub(crate) struct Bounds {
     /// Pages whose return failed: of new memory, and of older memory.
     pub failed: u64,
     pub failed_old: u64,
-    /// Older pages that came back when no page table was read around it.
+    /// Older pages that came back when no page table was read around it: the
+    /// numbers rely on the driver, as without any comparison.
     pub untested: u64,
+    /// Pages that changed when a reading can have missed it.
+    pub missed: u64,
+    /// The kernel image is shared too, and its size is not known.
+    pub no_image: bool,
     /// Shared pages whose kind nobody looked at.
     pub unread: u64,
     /// A pool of the kernel grew and is not in the numbers.
@@ -40,6 +45,52 @@ impl Bounds {
             possible: pages,
             ..Self::default()
         }
+    }
+}
+
+/// The guest's total, or its change since the reading `first`. A call that ran
+/// during a reading or outside of them can be missing in it. The calls that are
+/// known widen it also when others are not.
+pub(crate) fn whole(
+    pages: i128,
+    s: &Sharing,
+    first: Option<(u64, u64)>,
+    last: Option<(u64, u64)>,
+) -> Bounds {
+    let early = |call: (u64, u64)| first.is_some_and(|read| call.0 <= read.1);
+    let late = |call: (u64, u64)| last.is_some_and(|read| call.1 >= read.0);
+    let gone = |call: (u64, u64)| first.is_some_and(|read| call.1 < read.0);
+    let (mut more, mut less) = (0, 0);
+    for range in &s.ranges {
+        if range.returned_pages == range.pages && range.last_return.is_some_and(gone) {
+            // Shared and given back before the first reading.
+        } else if early(range.opened) {
+            more += range.pages;
+        } else if late(range.opened) {
+            more += range.pages - range.returned_pages;
+        }
+        if range.last_return.is_some_and(late) {
+            less += range.returned_pages;
+        }
+    }
+    for group in &s.returned_before {
+        if group.first.is_some_and(early) || group.last.is_some_and(late) {
+            less += group.pages;
+        }
+    }
+    // When the calls and the page tables agree or differ, all of these ran in
+    // between. Else one can have taken pages away after they were read.
+    let (failed, failed_old) = match s.crosscheck.as_str() {
+        "unknown" => failed_returns(s),
+        _ => (0, 0),
+    };
+    Bounds {
+        sure: pages - i128::from(less + failed + failed_old),
+        possible: pages + i128::from(more),
+        missed: more + less,
+        failed,
+        failed_old,
+        ..Bounds::default()
     }
 }
 
@@ -117,7 +168,6 @@ pub(crate) fn grown(s: &Sharing, name: &str, readings: Readings) -> Result<Bound
         }
         if mine {
             gave += group.pages;
-            // Without any comparison the caller says so for the whole answer.
             if s.crosscheck == "agrees" && !tested(group, readings) {
                 out.untested += group.pages;
             }
@@ -134,7 +184,7 @@ pub(crate) fn grown(s: &Sharing, name: &str, readings: Readings) -> Result<Bound
     } else {
         failed + s.failed_unseen_pages
     };
-    let hidden = gave.min(failed + out.untested);
+    let hidden = gave.min(failed);
     if hidden > 0 && (out.failed, out.failed_old) == (0, 0) {
         out.failed = failed;
     }

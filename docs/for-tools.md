@@ -133,12 +133,13 @@ memveil shared --from run --format json --fail-if-grown 0:hv_netvsc | tail -n 1 
 ```
 
 ```json
-[{"option":"--fail-if-grown","name":"hv_netvsc","allowed_bytes":"0","found_bytes":"0","verdict":"ok","why":null}]
+[{"option":"--fail-if-grown","name":"hv_netvsc","allowed_bytes":"0","found_bytes":"0","possible_bytes":"0","verdict":"ok","why":null}]
 ```
 
-`verdict` is `ok`, `over` or `not-judged`, and `why` says in words why nobody can tell.
-`found_bytes` is what is certain, with a minus sign when less is shared, and null when
-nothing is. An entry can also have the `option` `--strict`, with the unknown fact as
+`verdict` is `ok`, `over` or `not-judged`. `why` says in words why nobody can tell, or what
+the answer relies on, such as page tables that were not compared. `found_bytes` is what is
+certain and `possible_bytes` what is possible, with a minus sign when less is shared, and
+null when nobody can say. An entry can also have the `option` `--strict`, with the unknown fact as
 `name`, `--since` when the two recordings cannot be compared, or `command` when it failed.
 Without such a reason and without a limit the list is empty.
 

@@ -188,24 +188,28 @@ pub(crate) struct Check {
     /// The driver, or the fact that is unknown.
     pub name: Option<String>,
     pub allowed: Option<u64>,
-    /// What is certain, in bytes; less than before has a minus sign.
+    /// What is certain and what is possible, in bytes; less than before has a
+    /// minus sign.
     pub found: Option<i128>,
+    pub possible: Option<i128>,
     pub verdict: Verdict,
+    /// What an answer relies on, or why there is none.
+    pub why: Option<String>,
     pub text: String,
 }
 
 impl Check {
     fn json(&self) -> String {
         let text = |value: Option<String>| value.map_or("null".to_string(), |v| escape_json(&v));
-        let why = (self.verdict == Verdict::NotJudged).then(|| self.text.clone());
         format!(
-            "{{\"option\":{},\"name\":{},\"allowed_bytes\":{},\"found_bytes\":{},\"verdict\":{},\"why\":{}}}",
+            "{{\"option\":{},\"name\":{},\"allowed_bytes\":{},\"found_bytes\":{},\"possible_bytes\":{},\"verdict\":{},\"why\":{}}}",
             escape_json(self.option),
             text(self.name.clone()),
             text(self.allowed.map(|n| n.to_string())),
             text(self.found.map(|n| n.to_string())),
+            text(self.possible.map(|n| n.to_string())),
             escape_json(&self.verdict.words().replace(' ', "-")),
-            text(why),
+            text(self.why.clone()),
         )
     }
 }
