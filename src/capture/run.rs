@@ -25,7 +25,6 @@ use super::lifetimes::NativeLifetimes;
 use super::live::WriterSource;
 use super::loadcheck::{LoadDiag, LoadRefusal, diagnose_load, parse_load_refusal};
 use super::loss_check::{LossCheck, check_live};
-use super::reader::DEFAULT_MAX_EVENTS_BYTES as REPLAY_MAX_EVENTS_BYTES;
 use crate::bpf::Channel;
 use crate::bpf::maps::ring_bytes;
 use crate::cli::report::CliError;
@@ -62,7 +61,7 @@ use crate::platform::trace_offsets::{MAX_FORMAT_BYTES, OffsetProbe};
 /// Default capture duration in seconds.
 pub const DEFAULT_DURATION_S: u64 = 60;
 /// Default events budget: always replays under the report cap.
-pub const DEFAULT_MAX_EVENTS_BYTES: u64 = REPLAY_MAX_EVENTS_BYTES as u64;
+pub const DEFAULT_MAX_EVENTS_BYTES: u64 = 1 << 30;
 /// The capabilities one recording of shared memory takes together.
 pub const SHARED_CAPS: &str = "census,object-lifetimes,mapping-inventory,exposure-context";
 
@@ -612,24 +611,26 @@ fn check_room(
     caps: &[String],
     output: &str,
     live: bool,
-) -> Result<(), RunResult> {
-    let refuse = |why: String, code: &str, fix: &str| RunResult {
-        exit_code: EXIT_REFUSAL,
-        diagnostic: why,
-        code: code.to_string(),
-        fix: fix.to_string(),
-        trusted: true,
-        ..RunResult::default()
+) -> Option<RunResult> {
+    let refuse = |why: String, code: &str, fix: &str| {
+        Some(RunResult {
+            exit_code: EXIT_REFUSAL,
+            diagnostic: why,
+            code: code.to_string(),
+            fix: fix.to_string(),
+            trusted: true,
+            ..RunResult::default()
+        })
     };
     if live && let Err(no) = super::place::check_output(output) {
-        return Err(refuse(no.why, no.code, no.fix));
+        return refuse(no.why, no.code, no.fix);
     }
     let memory = check_memcg(reader, memory_needed(caps));
     if memory.state == "fail" {
         let fix = remedy_for(&memory.code);
-        return Err(refuse(memory.reason, &memory.code, &fix));
+        return refuse(memory.reason, &memory.code, &fix);
     }
-    Ok(())
+    None
 }
 
 /// Admit configured recording and run its bounded capture.
@@ -698,7 +699,7 @@ pub fn run_collector_with<W: WriterSource>(
             };
         }
     };
-    if let Err(refusal) = check_room(&reader, &request.caps, &opts.output, root.is_empty()) {
+    if let Some(refusal) = check_room(&reader, &request.caps, &opts.output, root.is_empty()) {
         return refusal;
     }
     writer.gaps(&request.gaps());

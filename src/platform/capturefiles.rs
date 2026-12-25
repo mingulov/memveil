@@ -164,6 +164,12 @@ pub fn open_directory_os(path: &OsStr) -> Result<i32, CaptureError> {
                 ));
             }
             close_fd(fd);
+            if ![libc::EACCES, libc::EPERM, libc::ELOOP, libc::ENOTDIR].contains(&no) {
+                let why = std::io::Error::from_raw_os_error(no);
+                return Err(CaptureError::new(format!(
+                    "cannot open the capture directory: {why}"
+                )));
+            }
             return Err(CaptureError::new(
                 "capture directory is inaccessible or a symlink".to_string(),
             ));
@@ -236,6 +242,10 @@ impl RecoveryFiles {
                     "{name}: unreadable (permission denied)"
                 )));
             }
+            if no != libc::ENOENT {
+                let why = std::io::Error::from_raw_os_error(no);
+                return Err(CaptureError::new(format!("{name}: cannot open: {why}")));
+            }
             return Err(CaptureError::new(format!(
                 "{name}: cannot open regular capture file"
             )));
@@ -281,8 +291,13 @@ impl RecoveryFiles {
         // SAFETY: live directory fd.
         let locked = unsafe { libc::flock(self.directory, libc::LOCK_SH | libc::LOCK_NB) };
         if locked != 0 {
+            let why = std::io::Error::last_os_error();
             return Err(CaptureError::new(
-                "active writer or unavailable capture lock".to_string(),
+                if why.kind() == std::io::ErrorKind::WouldBlock {
+                    "the recording is still being written".to_string()
+                } else {
+                    format!("cannot lock the capture directory: {why}")
+                },
             ));
         }
         self.directory_ids = file_stat(self.directory)?;
@@ -536,7 +551,7 @@ mod tests {
         assert_eq!(locked, 0);
         let mut files = RecoveryFiles::new();
         let err = files.open_os(tmp.as_str().as_ref()).unwrap_err();
-        assert_eq!(err.message, "active writer or unavailable capture lock");
+        assert_eq!(err.message, "the recording is still being written");
         // SAFETY: closing releases the lock.
         unsafe {
             libc::close(fd);

@@ -456,8 +456,7 @@ details live in `permissions.md`; surprises go to
 
 - `--duration` 60 s, counted from the `ready` line, so the recorded
   window can be longer by the time the start takes;
-  `--max-events-bytes` 1 GiB, the
-  replay default, so a default capture always reports (allowed
+  `--max-events-bytes` 1 GiB (allowed
   128 KiB..4 GiB, minus a 64 KiB closing reserve); at most
   4,194,304 attempt records; ring buffers of 8 MiB for
   attempt and 32 MiB each for lifecycle and copy (72 MiB
@@ -469,12 +468,10 @@ details live in `permissions.md`; surprises go to
   asked for with `--capability`; see
   [lifecycle hooks](lifecycle-hooks.md#choosing-the-sources).
 - Report caps: 64 KiB per record, 16 MiB session file,
-  1 GiB events total by default, 16 MiB rendered output,
-  JSON depth 64, and 4,194,304 tracked identities. Only the
-  events cap is raisable (up to 4 GiB): a capture recorded
-  with a larger `--max-events-bytes` replays with the same
-  value on both replay verbs; the record and
-  session caps accept their default or lower (a higher value
+  4 GiB events total, 16 MiB rendered output,
+  JSON depth 64, and 4,194,304 tracked identities. So
+  everything that `record` stores can be read. The caps
+  accept their default or lower (a higher value
   is refused with exit 2). A finished capture with a cut, removed
   or changed line is refused with exit 2, with and without
   `--allow-partial`. That option only recovers the verified

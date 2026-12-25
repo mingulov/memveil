@@ -52,7 +52,7 @@ pub const DEFAULT_MAX_SESSION_BYTES: usize = 16777216;
 /// Default event-line bound (64 KiB).
 pub const DEFAULT_MAX_LINE_BYTES: usize = 65536;
 /// Default event-stream bound (1 GiB).
-pub const DEFAULT_MAX_EVENTS_BYTES: usize = 1073741824;
+pub const DEFAULT_MAX_EVENTS_BYTES: usize = 4294967296;
 
 /// One capture-read failure. Callers match on code, never text.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -96,6 +96,12 @@ pub fn read_remedy(cause: &str) -> Option<&'static str> {
         "cannot establish absence of final session" => {
             Some("check read access to the capture path and retry")
         }
+        "the recording is still being written" => {
+            Some("wait until it ends; after a crash, try again in a few seconds")
+        }
+        _ if cause.ends_with("(os error 5)") => Some(
+            "the disk cannot be read: the recording may be whole, so keep it and check the disk",
+        ),
         _ => {
             if cause.ends_with(": not owned by reader") {
                 Some(
@@ -433,10 +439,11 @@ impl CaptureReader {
                 )
             } as i64;
             if got < 0 {
+                let why = std::io::Error::last_os_error();
                 return Err(ReadError {
                     code: READ_IO,
                     line_no: 0,
-                    message: "cannot read checkpoint events prefix".to_string(),
+                    message: format!("cannot read events.ndjson: {why}"),
                 });
             }
         } else {
@@ -457,7 +464,10 @@ impl CaptureReader {
                 return Err(ReadError {
                     code: READ_IO,
                     line_no: 0,
-                    message: "cannot read events.ndjson".to_string(),
+                    message: format!(
+                        "cannot read events.ndjson: {}",
+                        std::io::Error::from_raw_os_error(no)
+                    ),
                 });
             }
             got = n as i64;
@@ -954,10 +964,16 @@ fn open_regular_stream_bytes(raw: &[u8], what: &str) -> Result<i32, ReadError> {
                 message: format!("{what}: unreadable (permission denied)"),
             });
         }
+        let message = if no == libc::ENOENT {
+            format!("{what}: cannot open")
+        } else {
+            let why = std::io::Error::from_raw_os_error(no);
+            format!("{what}: cannot open: {why}")
+        };
         return Err(ReadError {
             code: READ_IO,
             line_no: 0,
-            message: format!("{what}: cannot open"),
+            message,
         });
     }
     match file_stat(fd) {
@@ -1004,7 +1020,10 @@ pub(crate) fn read_bounded_bytes(
             return Err(ReadError {
                 code: READ_IO,
                 line_no: 0,
-                message: format!("{what}: cannot read"),
+                message: format!(
+                    "{what}: cannot read: {}",
+                    std::io::Error::from_raw_os_error(no)
+                ),
             });
         }
         if got == 0 {
@@ -1076,10 +1095,16 @@ pub fn read_capture_os(
             });
         }
         if no != libc::ENOENT {
+            let message = if no == libc::EACCES {
+                "cannot establish final session absence".to_string()
+            } else {
+                let why = std::io::Error::from_raw_os_error(no);
+                format!("session.json: cannot open: {why}")
+            };
             return Err(ReadError {
                 code: READ_IO,
                 line_no: 0,
-                message: "cannot establish final session absence".to_string(),
+                message,
             });
         }
         recover = true;
@@ -1100,7 +1125,9 @@ pub fn read_capture_os(
             };
             // A denied member is an I/O failure on both paths,
             // like its finalized twin: same text, same code.
-            let code = if message.ends_with(": unreadable (permission denied)") {
+            let code = if message.ends_with(": unreadable (permission denied)")
+                || message.contains(": cannot open: ")
+            {
                 READ_IO
             } else {
                 READ_INVALID
@@ -1186,7 +1213,21 @@ pub fn read_capture_os(
         // member keeps its own cause: it exists, so the
         // missing-capture wording would lie.
         match open_regular_stream_bytes(&join_member(raw, b"events.ndjson"), "events.ndjson") {
-            Ok(fd) => out.fd = fd,
+            Ok(fd) => {
+                out.fd = fd;
+                // Before the first byte: a long read would end the same way.
+                let size = file_stat(fd).map_or(0, |ids| ids[5]);
+                if size > limits.max_events_bytes as u64 {
+                    return Err(ReadError {
+                        code: READ_TOO_BIG,
+                        line_no: 0,
+                        message: format!(
+                            "events.ndjson too large: {size} bytes, the limit is {}",
+                            limits.max_events_bytes
+                        ),
+                    });
+                }
+            }
             Err(e) if e.message.as_str() == "events.ndjson: cannot open" => {
                 return Err(ReadError {
                     code: READ_INVALID,
@@ -2286,7 +2327,7 @@ mod tests {
     #[test]
     fn recovery_final_precedence_and_active_writer() {
         let (tmp, _) = checkpoint_case(b"");
-        // An exclusively locked directory refuses as an active writer.
+        // An exclusively locked directory is still being written.
         let cpath = std::ffi::CString::new(tmp.as_str()).expect("cstr");
         // SAFETY: live scratch path; the fd closes below.
         let fd = unsafe { libc::open(cpath.as_ptr(), libc::O_RDONLY | libc::O_DIRECTORY) };
@@ -2297,7 +2338,7 @@ mod tests {
         // SAFETY: owned test fd.
         unsafe { libc::close(fd) };
         assert_eq!(err.code, READ_INVALID);
-        assert!(err.message.contains("active writer"), "{}", err.message);
+        assert_eq!(err.message, "the recording is still being written");
         // A broken final session fails closed even with --allow-partial.
         std::fs::write(tmp.path().join("session.json"), b"{broken").expect("break final");
         expect_error(tmp.as_str(), true, default_limits(), READ_PARSE, 0);
@@ -2820,6 +2861,11 @@ mod tests {
         ] {
             assert_eq!(read_remedy(cause), Some(fix), "{cause}");
         }
+        for cause in ["cannot read events.ndjson", "session.json: cannot open"] {
+            let failed = std::io::Error::from_raw_os_error(libc::EIO);
+            let fix = read_remedy(&format!("{cause}: {failed}")).expect("a fix");
+            assert!(fix.contains("check the disk"));
+        }
         for bare in [
             "session.json: x: y",
             "line 1: x: y",
@@ -2844,6 +2890,13 @@ mod tests {
         let err = read_capture(file.to_str().unwrap(), false, default_limits()).unwrap_err();
         assert_eq!(err.message, "capture path is not a directory");
         assert!(read_remedy(&err.message).is_some());
+        // Only a missing file says that this is no recording.
+        let long = tmp.path().join("x".repeat(300));
+        let err = read_capture(long.to_str().unwrap(), true, default_limits()).unwrap_err();
+        assert_eq!(
+            err.message,
+            "session.json: cannot open: File name too long (os error 36)"
+        );
         let empty = tmp.path().join("empty-dir");
         std::fs::create_dir(&empty).expect("mkdir empty");
         let err = read_capture(empty.to_str().unwrap(), false, default_limits()).unwrap_err();

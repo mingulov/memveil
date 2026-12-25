@@ -18,7 +18,13 @@ pub(crate) type Loaded = (Session, Option<u64>);
 
 /// Read a whole finished recording and check its seals.
 pub(crate) fn load(dir: &OsStr) -> Result<Loaded, String> {
-    let mut reader = read_capture_os(dir, false, default_limits()).map_err(|e| e.message)?;
+    let mut reader = read_capture_os(dir, false, default_limits()).map_err(|e| {
+        if e.message.contains("--allow-partial") {
+            "it was cut off, so nothing can be compared with it; what is left of it: memveil report --allow-partial".into()
+        } else {
+            e.message
+        }
+    })?;
     let mut pool = PoolSize::default();
     while reader.has_more().map_err(|e| e.message)? {
         pool.add(&reader.next_event().map_err(|e| e.message)?);

@@ -1607,7 +1607,7 @@ mod tests {
         assert!(!opts.has_output);
         assert_eq!(opts.max_line_bytes, 65536);
         assert_eq!(opts.max_session_bytes, 16777216);
-        assert_eq!(opts.max_events_bytes, 1073741824);
+        assert_eq!(opts.max_events_bytes, 4294967296);
     }
 
     #[test]

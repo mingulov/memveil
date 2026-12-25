@@ -26,7 +26,7 @@ silently evicted, and no refusal corrupts unrelated state.
 | Report metric rows | 4,096 | prefix kept in order; withheld count recorded |
 | Reader line | 64 KiB | `line too large`; capture rejected (exit 2) |
 | Reader session document | 16 MiB | `session.json too large`; capture rejected |
-| Reader events total | 1 GiB default | `events.ndjson too large`; capture rejected |
+| Reader events total | 4 GiB, the most that `record` writes; less with `--max-events-bytes` of `report` and `top` | `events.ndjson too large`, before the first line is read; capture rejected |
 | Reader tracked identities | 4,194,304 | operations plus mappings plus distinct copy/sync references; past budget, `too many tracked identities` and the capture is rejected |
 | Writer tracked identities | 4,194,304 estimate, +2 headroom | `size_limit` latch while the costliest next record (a map plus its mapping) still fits; a finalized capture passes reader admission |
 | Reader JSON depth | 64 | parse error; capture rejected |

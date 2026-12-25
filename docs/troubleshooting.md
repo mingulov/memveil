@@ -97,9 +97,11 @@ What was asked for:
 | `object-lifetimes-not-available` | object lifetimes are not recorded here: this kernel lacks a hook or a field | read the reason |
 | `dma-paths-not-available` | DMA paths are not recorded here: this kernel lacks a hook for page maps or coherent allocations. Virtio that is not loaded does not refuse, see [Virtio and SWIOTLB](ordinary-io.md#virtio-and-swiotlb) | read the reason |
 | `workload-receipt-unavailable` | `--observe-after-ms` cannot be used here | pass the end signal on a stdin pipe |
-| `no-space` | the file system of the output is full | make room, or name a directory on another file system |
+| `no-space` | the file system of the output has less than 18 MiB free | make room, or name a directory on another file system |
+| `memcg-headroom` | a memory limit (`memory.max` of a cgroup) leaves less than the recording needs; files in the cache count as free | raise the limit that the reason names |
+| `output-not-private` | a new directory there would belong to another user or could be read by others: FAT, exFAT, a shared folder, NFS with `root_squash` | name a directory on a local disk |
 | `recorder-killed` | `shared`: the recording process was killed, mostly for lack of memory | raise `memory.max` of the cgroup, or free memory |
-| `output-exists` | the directory for `shared --output` already exists | name a new one |
+| `output-exists` | the directory of `--output` already exists | name a new one |
 | `output-parent-missing` | the directory above it does not exist | create it, or name another one |
 | `output-denied` | the directory cannot be created there | name a directory that you can write to |
 
@@ -132,6 +134,12 @@ Object lifetimes print these names as the reason, usually with a `fix:` line:
   could finish. `report --allow-partial` then shows the part
   up to the last checkpoint, and exits 4 (see
   [capture integrity](capture-integrity.md)).
+- `the recording is still being written`: its writer runs, or was
+  killed a moment ago. Try again when it has ended.
+- A killed recording leaves the file `.finalization-reserve` (17 MiB)
+  in its directory. `report --allow-partial` names it; you can delete it.
+- `(os error 5)`: the disk cannot be read. The recording may be
+  whole: keep it, and check the disk.
 - The check finds accidental changes. It does not find a
   change by someone who also rewrote the digest in
   `session.json`.

@@ -700,6 +700,12 @@ fn run_report_parsed(opts: &ReportOptions) -> i64 {
         return EXIT_INTERNAL;
     }
     if reader.checkpoint_prefix {
+        let dir = std::path::Path::new(dir_os.unwrap_or(OsStr::new(&opts.dir)));
+        if dir.join(".finalization-reserve").exists() {
+            let _ = write_stderr(
+                "memveil report: the recording left the file .finalization-reserve (17 MiB); it can be deleted\n",
+            );
+        }
         return EXIT_INCOMPLETE;
     }
     exit_for_report(&rep, opts.strict)
@@ -728,10 +734,10 @@ mod tests {
         assert_eq!(opts.dir, "capdir");
         assert_eq!(opts.max_line_bytes, 65536);
         assert_eq!(opts.max_session_bytes, 16777216);
-        assert_eq!(opts.max_events_bytes, 1073741824);
+        assert_eq!(opts.max_events_bytes, 4294967296);
         let fresh = ReportOptions::default();
         assert_eq!(fresh.format, "text");
-        assert_eq!(fresh.max_events_bytes, 1073741824);
+        assert_eq!(fresh.max_events_bytes, 4294967296);
     }
 
     #[test]

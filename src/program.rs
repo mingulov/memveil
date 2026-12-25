@@ -13,7 +13,7 @@ use crate::cli::report::{
 use crate::cli::shared::run_shared;
 use crate::cli::top::run_top;
 use crate::platform::runtime::embedded_manifest;
-use crate::platform::signal::{block_stop_signals, ignore_sigpipe};
+use crate::platform::signal::{block_stop_signals, ignore_write_signals};
 use crate::platform::stdout::write_stdout;
 use std::ffi::OsString;
 use std::process::ExitCode;
@@ -120,8 +120,8 @@ fn dispatch(raw: &[OsString]) -> Dispatch {
 
 /// The whole program: one verb per run.
 pub fn main() -> ExitCode {
-    if !ignore_sigpipe() {
-        let _ = write_stderr("memveil: cannot ignore SIGPIPE\n");
+    if !ignore_write_signals() {
+        let _ = write_stderr("memveil: cannot ignore SIGPIPE and SIGXFSZ\n");
         return ExitCode::from(EXIT_INTERNAL as u8);
     }
     let raw: Vec<OsString> = std::env::args_os().skip(1).collect();
