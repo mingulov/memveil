@@ -509,6 +509,148 @@ fn marked_above_mapped_withholds() {
     }
 }
 
+/// The line below the total, after these edits of the opening sweep.
+fn since((mut rep, mut session): Pair, edit: impl Fn(&mut SessionExposure)) -> Option<String> {
+    edit(&mut session.exposure);
+    rep.exposure = session.exposure.clone();
+    let page = text(&screen(&rep, &session));
+    let label = "  since the start     ";
+    let at = page.find(label)? + label.len();
+    // A line that goes on begins below the text.
+    let lines = page[at..].split("\n                      ");
+    let line = lines.collect::<Vec<_>>().join(" ");
+    Some(line.lines().next().unwrap().to_string())
+}
+
+fn since_vbs(edits: &'static [(&str, u64)]) -> Option<String> {
+    since(on_hyperv_with("vbs", None, &VBS), |e| {
+        for (key, n) in edits {
+            set(&mut e.samples[0], key, *n);
+        }
+    })
+}
+
+#[test]
+fn the_line_below_the_total_says_what_changed_since_the_start() {
+    let line = |text: &str| Some(text.to_string());
+    assert_eq!(since_vbs(&[]), line("no change"));
+    // The network device had no buffers yet.
+    assert_eq!(
+        since_vbs(&[
+            ("kernel-shared-slots", 70_619 - 4608),
+            ("vmbus-network-slots", 0),
+            ("vmbus-ring-slots", 344 - 257),
+            ("shared-unmarked-slots", 5083 - 4608),
+        ]),
+        line(
+            "+18.0 MiB (257.9 MiB -> 275.9 MiB): network buffers +17.0 MiB, device messages +1.0 MiB"
+        )
+    );
+    // Equal in total, and elsewhere.
+    assert_eq!(
+        since_vbs(&[
+            ("shared-pool-slots", 65_536),
+            ("dma-pool-slots", 385),
+            ("vmbus-ring-slots", 343)
+        ]),
+        line("no change in total: DMA pools -4 KiB, device messages +4 KiB")
+    );
+    let (rep, session) = edited(|e| {
+        for (sample, pool) in e.samples.iter_mut().zip([65_536, 65_535]) {
+            let counts = REAL.iter().map(|(key, n)| match *key {
+                "shared-pool-slots" => (key.to_string(), pool),
+                _ => (key.to_string(), *n),
+            });
+            sample.counts.extend(counts);
+        }
+    });
+    assert_eq!(
+        since((rep, session), |_| {}),
+        line("no change in total: I/O bounce pool -4 KiB, other +4 KiB")
+    );
+}
+
+#[test]
+fn a_start_that_was_not_read_in_full_is_unknown_and_the_total_stays() {
+    let cases: [(Edit, &str); 3] = [
+        (
+            |e| e.samples[0].bounded = true,
+            "unknown: the page tables could not be read in full",
+        ),
+        (
+            |e| {
+                e.samples.remove(0);
+            },
+            "unknown: the page tables were not read twice",
+        ),
+        (
+            |e| set(&mut e.samples[0], "direct-enc-marked-slots", 0),
+            "unknown: no page is marked as encrypted, so the mark says nothing",
+        ),
+    ];
+    for (edit, want) in cases {
+        assert_eq!(since(guest(), edit).as_deref(), Some(want));
+        let (rep, session) = edited(edit);
+        assert!(shared_total(&rep, &session).is_ok(), "{want}");
+    }
+    // The numbers of the end are not those of the start.
+    let line = since(tdx(Some(65_962)), |e| {
+        set(&mut e.samples[0], "kernel-shared-slots", 65_961);
+    });
+    assert_eq!(
+        line.as_deref(),
+        Some("unknown: the kernel counts another number of shared pages than the page tables show")
+    );
+    // Without a total there is nothing to compare.
+    assert_eq!(since(guest(), |e| e.samples[1].bounded = true), None);
+}
+
+#[test]
+fn an_image_that_one_sweep_read_is_left_out_of_the_change() {
+    // The opening sweep counts five pages of the image more, the closing none.
+    let with_image = |at: usize| {
+        edited(|e| {
+            let image = ("image-shared-slots".to_string(), 5);
+            e.samples[at].counts.push(image);
+        })
+    };
+    for at in [0, 1] {
+        let (rep, session) = with_image(at);
+        let screen = screen(&rep, &session);
+        let start = fact(&screen, "shared-at-start");
+        assert_eq!(start.reason, "compared-without-the-kernel-image");
+        assert_eq!(start.get("change-pages"), Some("0"));
+        assert_eq!(start.get("kernel-image-bytes").is_some(), at == 0);
+        assert_eq!(
+            since((rep, session), |_| {}).as_deref(),
+            Some("no change, without the kernel image")
+        );
+    }
+}
+
+#[test]
+fn a_line_of_the_recorder_counts_for_its_own_sweep() {
+    let both = || {
+        edited(|e| {
+            for sample in &mut e.samples {
+                let counts = REAL.iter().map(|(key, n)| (key.to_string(), *n));
+                sample.counts.extend(counts);
+            }
+        })
+    };
+    let pool_known = |handle: &str| {
+        let line = format!("{handle}: no split: pool-differs");
+        let (rep, session) = with_evidence(both(), &line);
+        let screen = screen(&rep, &session);
+        let start = fact(&screen, "shared-at-start");
+        assert_eq!(start.get("change-pages"), Some("0"));
+        let end = screen.lines.iter().any(|f| f.id == "bounce-pool");
+        (start.get("bounce-pool-bytes").is_some(), end)
+    };
+    assert_eq!(pool_known("direct-map-baseline"), (false, true));
+    assert_eq!(pool_known("direct-map-close"), (true, false));
+}
+
 #[test]
 fn the_screen_opens_with_the_total() {
     let (rep, session) = guest();
@@ -841,7 +983,7 @@ fn fact<'a>(screen: &'a Screen, id: &str) -> &'a Fact {
     found.next().expect("a fact")
 }
 
-/// The lines of the screen below the total, each as `label: text`. The use of
+/// The lines of the screen about the places, each as `label: text`. The use of
 /// the pool is not in these recordings.
 fn part_lines((rep, session): &Pair) -> Vec<String> {
     let page = text(&screen(rep, session));
@@ -854,7 +996,8 @@ fn part_lines((rep, session): &Pair) -> Vec<String> {
             label => out.push(format!("{label}: {text}")),
         }
     }
-    out.retain(|line| !line.starts_with("in use: "));
+    let others = ["in use: ", "since the start: "];
+    out.retain(|line| !others.iter().any(|other| line.starts_with(other)));
     out
 }
 

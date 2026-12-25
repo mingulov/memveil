@@ -356,7 +356,7 @@ fn new_module_and_new_sharer_are_named() {
         texts(&found.sharers),
         [
             "sharer not seen last time: nvme_init, no module in the call stack",
-            "not given back by nvme_init, no module in the call stack: +8 KiB (0 KiB -> 8 KiB)",
+            "still shared by nvme_init, no module in the call stack: +8 KiB (0 KiB -> 8 KiB)",
         ]
     );
 }
@@ -391,7 +391,7 @@ fn not_seen_is_never_gone() {
         texts,
         [
             "sharer not seen this time: ena_setup, called from module ena",
-            "not given back by snp_msg_alloc, called from module sev_guest: +4 KiB (8 KiB -> 12 KiB)",
+            "still shared by snp_msg_alloc, called from module sev_guest: +4 KiB (8 KiB -> 12 KiB)",
         ]
     );
     let text = crate::render::changes::block(&found, &guest(), &guest());

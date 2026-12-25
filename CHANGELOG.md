@@ -11,6 +11,12 @@
   once for each run, and search them once for each source.
 - Root of a user namespace counts as without the right to load programs.
 
+`shared`:
+
+- The opening sweep has a total by the rule of the closing one
+  (`shared_total::total_at_start`), and `sharing::by_driver` sums the calls by module. JSON:
+  `shared_at_start`, `by_driver`, `gave_back`.
+
 Reports:
 
 - `--strict` judges the sources that were asked for and names what is missing.

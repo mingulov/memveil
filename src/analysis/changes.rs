@@ -2,7 +2,8 @@
 //! What changed between two recordings of one guest. Each part is judged on
 //! its own: a gap in one withholds that part only.
 use super::shared_total::{
-    SharedTotal, channels, closing_row, counts_shared, not_supported, pool_pages, total_of,
+    SharedTotal, channels, closing_row, counts_shared, not_supported, pool_pages, total_at_start,
+    total_of,
 };
 use super::sharing::{FAILED_CALL, SOURCE, all_doubtful, kept_pages, settled};
 use crate::capture::pools::POOL_SWIOTLB_POOL_ID;
@@ -451,6 +452,8 @@ fn change(old: u64, new: u64) -> Option<String> {
     Some(format!("{delta} ({} -> {})", size(old), size(new)))
 }
 
+const IMAGE_ONCE: &str = "kernel-image-counted-only-once";
+
 /// Why two totals do not count the same thing.
 pub(crate) fn differ(a: &SharedTotal, b: &SharedTotal) -> Option<&'static str> {
     if (a.listed, a.mark_shared) != (b.listed, b.mark_shared) {
@@ -458,7 +461,7 @@ pub(crate) fn differ(a: &SharedTotal, b: &SharedTotal) -> Option<&'static str> {
     }
     // One total holds a part that the other leaves out.
     let one = a.image_pages.is_some() != b.image_pages.is_some();
-    one.then_some("kernel-image-counted-only-once")
+    one.then_some(IMAGE_ONCE)
 }
 
 fn total(old: &Session, new: &Session) -> PartChange {
@@ -480,19 +483,21 @@ fn total(old: &Session, new: &Session) -> PartChange {
 
 const VMBUS_NOT_READ: &str = "vmbus-devices-not-read";
 
-/// Where the difference is. The total holds without it, but pages can move
-/// between places that were not read, so those are gaps.
-fn places(part: &mut Part, old: &SharedTotal, new: &SharedTotal) {
-    let mut compare = |id: &str, name: &str, a: u64, b: u64| {
-        if let Some(delta) = difference(a, b) {
-            let mut values = vec![("place", id.to_string())];
-            values.extend(sizes(a, b));
-            part.add("shared-in-place", format!("{name}: {delta}"), values);
-        }
-    };
+/// One place of the shared memory in two totals, in pages.
+struct Place {
+    id: &'static str,
+    name: &'static str,
+    old: u64,
+    new: u64,
+}
+
+/// The places that both totals know, and why the others are not compared.
+fn places_of(old: &SharedTotal, new: &SharedTotal) -> (Vec<Place>, Option<&'static str>) {
+    let mut places = Vec::new();
+    let mut add = |id, name, old, new| places.push(Place { id, name, old, new });
     let unread = match (&old.split, &new.split) {
         (Ok(a), Ok(b)) => {
-            compare("bounce-pool", "I/O bounce pool", a.pool, b.pool);
+            add("bounce-pool", "I/O bounce pool", a.pool, b.pool);
             let mut unread = None;
             for (id, name, before, after, why) in [
                 (
@@ -518,7 +523,7 @@ fn places(part: &mut Part, old: &SharedTotal, new: &SharedTotal) {
                 ),
             ] {
                 match (before, after) {
-                    (Some(before), Some(after)) => compare(id, name, before, after),
+                    (Some(before), Some(after)) => add(id, name, before, after),
                     // Not on Hyper-V.
                     (None, None) if why == VMBUS_NOT_READ && !new.listed => {}
                     // They are inside `other` then.
@@ -526,27 +531,95 @@ fn places(part: &mut Part, old: &SharedTotal, new: &SharedTotal) {
                 }
             }
             if unread.is_none() {
-                compare("other", "other", a.other, b.other);
+                add("other", "other", a.other, b.other);
             }
             unread
         }
         (Err(why), _) | (_, Err(why)) => Some(*why),
     };
-    let image = old.image_pages.zip(new.image_pages);
-    if let Some((a, b)) = image {
-        compare("kernel-image", "kernel image", a, b);
+    if let Some((a, b)) = old.image_pages.zip(new.image_pages) {
+        add("kernel-image", "kernel image", a, b);
+    }
+    (places, unread)
+}
+
+/// Where the difference is. The total holds without it, but pages can move
+/// between places that were not read, so those are gaps.
+fn places(part: &mut Part, old: &SharedTotal, new: &SharedTotal) {
+    let (places, unread) = places_of(old, new);
+    for place in places {
+        if let Some(delta) = difference(place.old, place.new) {
+            let mut values = vec![("place", place.id.to_string())];
+            values.extend(sizes(place.old, place.new));
+            part.add(
+                "shared-in-place",
+                format!("{}: {delta}", place.name),
+                values,
+            );
+        }
     }
     if let Some(why) = unread {
         part.gap("where it is", why);
     }
-    if image.is_none() && !(old.listed && new.listed) {
+    let image = old.image_pages.is_some() && new.image_pages.is_some();
+    if !image && !(old.listed && new.listed) {
         part.gap("kernel image", "kernel-image-not-counted");
     }
 }
 
+/// What one recording changed in its own total.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct SinceStart {
+    pub start: SharedTotal,
+    pub change_pages: i128,
+    /// Only one of the totals has the kernel image: both are compared without it.
+    pub without_image: bool,
+    /// The change, and where it is.
+    pub text: String,
+}
+
+/// Compare `end`, the total of this session, with the one at its start.
+pub(crate) fn since_start(
+    session: &Session,
+    end: &SharedTotal,
+) -> Result<SinceStart, &'static str> {
+    let start = total_at_start(session)?;
+    let without_image = match differ(&start, end) {
+        None => false,
+        Some(IMAGE_ONCE) => true,
+        Some(why) => return Err(why),
+    };
+    let [from, to] = [&start, end].map(|total| {
+        let image = total.image_pages.filter(|_| without_image);
+        total.shared_pages - image.unwrap_or(0)
+    });
+    let moved: Vec<String> = places_of(&start, end)
+        .0
+        .iter()
+        .filter_map(|p| Some(format!("{} {}", p.name, difference(p.old, p.new)?)))
+        .collect();
+    let mut text = match change(from, to) {
+        Some(text) => text,
+        None if moved.is_empty() => "no change".to_string(),
+        None => "no change in total".to_string(),
+    };
+    if without_image {
+        text += ", without the kernel image";
+    }
+    if !moved.is_empty() {
+        text = format!("{text}: {}", moved.join(", "));
+    }
+    Ok(SinceStart {
+        change_pages: i128::from(to) - i128::from(from),
+        without_image,
+        text,
+        start,
+    })
+}
+
 /// Everyone seen sharing in one recording.
 struct Seen {
-    /// Pages not given back, by function and module.
+    /// Pages still shared, by function and module.
     named: BTreeMap<(String, Option<String>), u64>,
     /// Some range has no full name.
     unnamed: bool,
@@ -625,7 +698,7 @@ fn sharers(old: &Session, new: &Session) -> PartChange {
     for (key, after) in &b.named {
         let before = a.named.get(key).copied().unwrap_or(0);
         if let Some(text) = change(before, *after) {
-            let text = format!("not given back by {}: {text}", name(key));
+            let text = format!("still shared by {}: {text}", name(key));
             let mut values = values(key);
             values.extend(sizes(before, *after));
             part.add("not-given-back", text, values);

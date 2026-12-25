@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The one-screen answer of `memveil shared`, from a finished capture.
 //! It says nothing that the capture does not hold.
+use crate::analysis::changes::since_start;
 use crate::analysis::first_run::{
     BY_HOST, BY_NETWORK, BY_PROGRAM, BlockDevice, CHANNELS, CIPHER_NOT_READ, DEVICES_NOT_COMPARED,
     DEVICES_STARTED_AGAIN, HIDDEN_BUFFERS, HIDDEN_RINGS, IN_THE_LIST, NEEDS_ROOT, NETWORK_BYTES,
@@ -9,17 +10,18 @@ use crate::analysis::first_run::{
 };
 use crate::analysis::shared_total::{
     Encryption, Machine, OTHER_KINDS, both_counts, counts_shared, encryption,
-    hypervisor_states_isolation, isolated_on_hyperv, machine, on_hyperv, one_answer,
+    hypervisor_states_isolation, isolated_on_hyperv, machine, on_hyperv, one_answer, shared_total,
 };
 use crate::analysis::sharing::{
-    self, DOUBTFUL, DOUBTFUL_UNSEEN, FAILED, FAILED_CALL, FAILED_UNSEEN, SharerGroup,
+    self, Balance, DOUBTFUL, DOUBTFUL_UNSEEN, Driver, FAILED, FAILED_CALL, FAILED_UNSEEN,
+    SharerGroup,
 };
 use crate::model::common::recorded_line;
 use crate::model::exposure::CAP_OBJECT_LIFETIMES;
 use crate::model::fingerprint::{HYPERVISORS, NOT_ARMED, NOT_SET};
 use crate::model::report::Report;
 use crate::model::session::{HYPERVISOR_ISOLATION, Session, not_counted};
-use crate::model::sharing::{NAMED, SharedRange, Sharing, UNKNOWN, says_why};
+use crate::model::sharing::{NAMED, ReturnedBefore, SharedRange, Sharing, UNKNOWN, says_why};
 use crate::platform::hooks::LIFETIMES_REFUSED;
 use crate::render::changes::{NOTE, SHARERS_ID, folded};
 use crate::render::json::{json_head, json_key};
@@ -75,6 +77,17 @@ impl Fact {
     pub(crate) fn with(mut self, key: &'static str, value: impl ToString) -> Self {
         self.values.push((key, value.to_string()));
         self
+    }
+
+    /// A size under two names, exact.
+    fn sized(self, pages: &'static str, bytes: &'static str, n: u128) -> Self {
+        self.with(pages, n).with(bytes, n * u128::from(PAGE_BYTES))
+    }
+
+    /// The same for a change; less has a minus sign.
+    fn change(self, pages: i128) -> Self {
+        self.with(CHANGE_PAGES, pages)
+            .with("change-bytes", pages * i128::from(PAGE_BYTES))
     }
 
     fn pages(self, pages: u64) -> Self {
@@ -135,6 +148,9 @@ pub(crate) struct Screen {
     /// Read from an earlier recording: the text begins with when that was.
     pub past: bool,
     pub lines: Vec<Fact>,
+    /// The change since the start of the recording as text; its fact is in
+    /// `lines` too.
+    pub since_start: Option<String>,
     /// The facts are the same for all; lines, notes and limits are not.
     pub machine: Machine,
     /// The comparison with an earlier recording as text; its facts are in
@@ -147,8 +163,11 @@ pub(crate) fn screen(rep: &Report, session: &Session) -> Screen {
     let rows = project(rep, session);
     let row = |question: &str| rows.iter().find(|row| row.question == question);
     let mut lines = vec![guest(session)];
+    let start = at_start(rep, session);
+    let (start, since_start) = start.map_or((None, None), |(fact, text)| (Some(fact), text));
     if let Some(row) = row(SHARED_WITH_HOST) {
         lines.push(total(row, session));
+        lines.extend(start);
         lines.extend(places(row));
     }
     if let Some(row) = row("pool-occupancy") {
@@ -195,6 +214,7 @@ pub(crate) fn screen(rep: &Report, session: &Session) -> Screen {
         window: (session.window_start_ns, session.window_end_ns),
         past: false,
         lines,
+        since_start,
         machine: machine(session),
         since: None,
     }
@@ -224,16 +244,24 @@ fn settle(lines: &mut [Fact], machine: Machine) {
 }
 
 /// Facts that a screen can have any number of; in JSON they are always lists.
-const REPEATED: [&str; 6] = [
+const REPEATED: [&str; 8] = [
     "disk",
     "not-disk",
     "not-named",
     "other-kind",
     "called-from",
+    BY_DRIVER,
+    "gave-back",
     "change",
 ];
 /// Values that are yes or no.
-const YES_OR_NO: [&str; 3] = ["lower-bound", "module-loaded-at-end", "tested"];
+const YES_OR_NO: [&str; 5] = [
+    "lower-bound",
+    "module-loaded-at-end",
+    "tested",
+    "exact",
+    "built-in",
+];
 
 /// Whether a line that was asked for is unknown.
 pub(crate) fn has_unknown(screen: &Screen) -> bool {
@@ -400,6 +428,40 @@ fn total(row: &Row, session: &Session) -> Fact {
         }
     }
     fact.with("note", row.next_check)
+}
+
+/// The total when the recording started, and in words what changed since. None
+/// without a total at the end.
+fn at_start(rep: &Report, session: &Session) -> Option<(Fact, Option<String>)> {
+    const ID: &str = "shared-at-start";
+    let end = shared_total(rep, session).ok()?;
+    let since = match since_start(session, &end) {
+        Ok(since) => since,
+        Err(why) => return Some((Fact::unknown(ID, why, &words(why, session)), None)),
+    };
+    let start = &since.start;
+    let how = if since.without_image {
+        "compared-without-the-kernel-image"
+    } else {
+        "counted-as-at-the-end"
+    };
+    let mut fact = Fact::known(ID, how)
+        .sized("shared-pages", "shared-bytes", start.shared_pages.into())
+        .change(since.change_pages);
+    let split = start.split.as_ref().ok();
+    for (key, pages) in [
+        ("bounce-pool-bytes", split.map(|s| s.pool)),
+        ("dma-pools-bytes", split.and_then(|s| s.dma_pools)),
+        ("vmbus-network-bytes", split.and_then(|s| s.network)),
+        ("vmbus-rings-bytes", split.and_then(|s| s.rings)),
+        ("kernel-image-bytes", start.image_pages),
+        ("other-bytes", split.map(|s| s.other)),
+    ] {
+        if let Some(pages) = pages {
+            fact = fact.with(key, u128::from(pages) * u128::from(PAGE_BYTES));
+        }
+    }
+    Some((fact, Some(since.text)))
 }
 
 /// Where the shared memory is, or why the total is not split.
@@ -588,6 +650,10 @@ fn calls(rep: &Report, session: &Session) -> Vec<Fact> {
     let doubt = recorded.is_some_and(|s| sharing::all_doubtful(s) > 0);
     let mut out = Vec::new();
 
+    match recorded.map(sharing::by_driver) {
+        Some(Ok(drivers)) => out.extend(drivers.iter().map(driver)),
+        _ => out.push(withheld(BY_DRIVER, &kept, session)),
+    }
     if let (true, Some(s), Some(end)) = (answered(&kept), recorded, end) {
         let open = sharing::not_given_back(s).unwrap_or_default();
         let mut fact = Fact::known("not-given-back", kept.reason).with("ranges", open.len());
@@ -621,6 +687,7 @@ fn calls(rep: &Report, session: &Session) -> Vec<Fact> {
             fact = fact.with("held-at-most-ns", longest);
         }
         out.push(fact.with(BACK_NO_SHARE, s.returned_unseen_pages));
+        out.extend(s.returned_before.iter().map(gave_back));
     } else {
         out.push(withheld("given-back", &back, session));
     }
@@ -660,6 +727,44 @@ fn calls(rep: &Report, session: &Session) -> Vec<Fact> {
     out
 }
 
+/// What one driver shared and what came back of its memory.
+fn driver((driver, of): &(Driver, Balance)) -> Fact {
+    let fact = match driver {
+        Driver::Module(module) => Fact::known(BY_DRIVER, NAMED).with("module", module),
+        Driver::BuiltIn => Fact::known(BY_DRIVER, NAMED).with("built-in", true),
+        Driver::Pool(function) => Fact::known(BY_DRIVER, POOL_GREW).with("function", function),
+        // The pages are certain, only the name is not.
+        Driver::Unknown => Fact::known(BY_DRIVER, "caller-not-known"),
+    };
+    fact.sized("shared-pages", "shared-bytes", of.shared.into())
+        .sized("given-back-pages", "given-back-bytes", of.given_back())
+        .sized(
+            "given-back-old-pages",
+            "given-back-old-bytes",
+            of.old.into(),
+        )
+        .change(of.change())
+        .with("exact", of.exact())
+}
+
+/// Who gave back memory that was shared before the recording. JSON only, so a
+/// caller without a name is no unknown line.
+fn gave_back(group: &ReturnedBefore) -> Fact {
+    let who = &group.caller;
+    let mut fact = Fact::known("gave-back", &who.reason).with("function", &who.function);
+    if let Some(module) = &who.module {
+        fact = fact.with("module", module);
+    }
+    fact = fact.with("calls", group.calls).pages(group.pages);
+    match group.failed_pages {
+        0 => fact,
+        failed => fact.with("failed-pages", failed),
+    }
+}
+
+const BY_DRIVER: &str = "by-driver";
+const POOL_GREW: &str = "pool-grew";
+const CHANGE_PAGES: &str = "change-pages";
 const READ_FINISHED: &str = "memveil report --metrics";
 const BACK_NO_SHARE: &str = "pages-returned-without-a-share-seen";
 const FAILED_NO_SHARE: &str = "of-these-pages-without-a-share-seen";
@@ -970,6 +1075,9 @@ pub(crate) fn words(reason: &str, session: &Session) -> String {
         "kernel-list-not-read" => {
             "the kernel's list of the pages that it shares was empty, could not be read or changed each time"
         }
+        "kernel-count-differs" => {
+            "the kernel counts another number of shared pages than the page tables show"
+        }
         "no-kernel-count" => "the kernel has no count of shared pages to compare with",
         "platform-not-supported" | "guest-type-not-identified" => guest_words(session),
         "capture-or-metadata-unverified" | "mixed-report-and-session" => {
@@ -1151,6 +1259,7 @@ struct Page<'a> {
     width: usize,
     facts: &'a [Fact],
     machine: Machine,
+    since_start: Option<&'a str>,
     out: String,
     notes: Vec<&'a str>,
 }
@@ -1213,6 +1322,7 @@ fn page_text(screen: &Screen, width: usize) -> String {
         width,
         facts: &screen.lines,
         machine: screen.machine,
+        since_start: screen.since_start.as_deref(),
         out: String::new(),
         notes: Vec::new(),
     };
@@ -1386,6 +1496,10 @@ fn place_lines(page: &mut Page<'_>) {
             None => String::new(),
         },
     };
+    let since_start = page.since_start.unwrap_or_default();
+    page.fact("shared-at-start", "  since the start", |_| {
+        since_start.to_string()
+    });
     let used = page.all("bounce-pool-in-use").next();
     if page.all("bounce-pool").next().is_some() {
         page.fact("bounce-pool", "  I/O bounce pool", |f| {
@@ -1459,8 +1573,55 @@ fn place_lines(page: &mut Page<'_>) {
     }
 }
 
+/// `no change`, `+18.0 MiB` or `-4 KiB`.
+fn change_text(f: &Fact) -> String {
+    let pages = f.get(CHANGE_PAGES).and_then(|n| n.parse::<i128>().ok());
+    let pages = pages.unwrap_or(0);
+    let size = size_text(pages.unsigned_abs() * u128::from(PAGE_BYTES));
+    match pages {
+        0 => "no change".to_string(),
+        1.. => format!("+{size}"),
+        _ => format!("-{size}"),
+    }
+}
+
+/// What each driver changed. The line about what is still shared says why
+/// nobody knows.
+fn driver_lines(page: &mut Page<'_>) {
+    let known = page.all(BY_DRIVER).filter(|f| f.status == Status::Known);
+    let drivers: Vec<&Fact> = known.collect();
+    let mut lines: Vec<String> = Vec::new();
+    for fact in drivers.iter().take(NAMED_IN_TEXT) {
+        let grew = fact.get("function").and_then(says_why);
+        let name = match fact.get("module") {
+            Some(module) => module,
+            None if fact.get("built-in").is_some() => "built into the kernel",
+            None => grew.unwrap_or("caller not known"),
+        };
+        let back = fact.number("given-back-bytes");
+        let mut line = format!("{name}: ");
+        // It went to the pool, which keeps it.
+        if grew.is_none() || back != Some(0) {
+            let shared = size(fact.number("shared-bytes"));
+            write!(line, "{shared} shared, {} given back, ", size(back)).unwrap();
+        }
+        line += &change_text(fact);
+        if fact.get("exact") == Some("false") {
+            line += ", not exact: a return failed";
+        }
+        lines.push(line);
+    }
+    if let Some(more @ 1..) = drivers.len().checked_sub(NAMED_IN_TEXT) {
+        lines.push(format!("and {more} more (--format json lists all)"));
+    }
+    for (at, line) in lines.iter().enumerate() {
+        page.line(if at == 0 { "  by driver" } else { "" }, line);
+    }
+}
+
 fn call_lines(page: &mut Page<'_>) {
-    page.fact("not-given-back", "  not given back", |f| {
+    driver_lines(page);
+    page.fact("not-given-back", "  still shared", |f| {
         let ranges = f.number("ranges").unwrap_or(0);
         if ranges == 0 {
             return if f.reason == "nothing-shared-while-recording" {
