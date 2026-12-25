@@ -1236,7 +1236,6 @@ mod tests {
             kind: kind.to_string(),
             source_hook: hook.to_string(),
             source_backend: "test".to_string(),
-            source_measurement: "observed".to_string(),
             source_correlation: "direct".to_string(),
             ..Default::default()
         }
@@ -1261,9 +1260,6 @@ mod tests {
         if ok {
             ev.map_result.has_mapped_bytes = true;
             ev.map_result.mapped_bytes = 4096;
-        } else {
-            ev.map_result.has_return_code = true;
-            ev.map_result.return_code = -12;
         }
         ev
     }

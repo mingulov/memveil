@@ -33,14 +33,15 @@ fn ordinary_timeline_fixture_is_synthetic_and_reproducible() {
     row.status = "partial".into();
     row.reason = "no-safe-source".into();
     row.window_start_ns = start + 20;
-    row.window_end_ns = start + 1600;
+    // The instant of the batch is the last one inside; the fourth tick is outside.
+    row.window_end_ns = start + 1821;
     row.quality = example_quality();
     session.exposure.samples.clear();
 
     let mut stream = CommittedStream::new();
     let mut lines = Vec::new();
     let mut seq = 0;
-    for (tick, offset) in [100, 350, 1300, 1600].into_iter().enumerate() {
+    for (tick, offset) in [100, 350, 1300, 1821].into_iter().enumerate() {
         let mut kinds = vec!["dump-strict", "hibernation-permissive", "module-permissive"];
         if tick == 0 || tick == 2 {
             kinds.push("swap-partition-unknown-resolved-inert");
@@ -63,11 +64,10 @@ fn ordinary_timeline_fixture_is_synthetic_and_reproducible() {
             let event = Event {
                 session_id: session.session_id.clone(),
                 seq,
-                ts_ns: start + 1820, // Entire batch emitted after last observation.
+                ts_ns: start + 1820, // One instant for the entire batch.
                 kind: "exposure_fact".into(),
                 source_hook: "context:snapshot".into(),
                 source_backend: "snapshot".into(),
-                source_measurement: "observed".into(),
                 source_correlation: "direct".into(),
                 has_fact: true,
                 fact,

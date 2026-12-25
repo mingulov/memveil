@@ -158,7 +158,6 @@ fn sealed(path: &Path) -> (Session, Vec<Event>) {
     )
     .expect("read sealed fixture");
     assert!(capture.session.synthetic && capture.session.finalized);
-    assert_eq!(capture.session.capture_mode, "synthetic");
     assert!(
         capture
             .session

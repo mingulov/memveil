@@ -277,7 +277,8 @@ pub trait LifetimesKernel {
 /// ordinal: ring order in production, scripted order in
 /// fixtures and tests.
 pub fn normalize_lifetime(record: &Lifetime, ordinal: u64) -> Option<LifetimeObservation> {
-    if record.token == 0 {
+    // A damaged record can end before it starts. An unseen entry is 0.
+    if record.token == 0 || record.entry_ns > record.exit_ns {
         return None;
     }
     let transition = match record.transition {
@@ -1046,10 +1047,14 @@ impl FixtureLifetimes {
     /// A scripted entry of zero is the unmatched-exit marker,
     /// not offset zero: it survives rebasing as unknown.
     fn rebase(&self, record: &Lifetime) -> Lifetime {
-        if !self.relative {
-            return *record;
-        }
         let mut rebased = *record;
+        if !self.relative {
+            // A scripted 0 is the epoch that the program would write.
+            if record.epoch == 0 {
+                rebased.epoch = self.epoch;
+            }
+            return rebased;
+        }
         rebased.epoch = self.epoch;
         if record.entry_ns != 0 {
             rebased.entry_ns = self.base_ns.saturating_add(record.entry_ns);
@@ -1213,9 +1218,11 @@ impl LifetimesCapture {
     /// retained observation stamps the next capture-wide
     /// ordinal, so cross-CPU records stay distinct even when
     /// their per-CPU wire sequences collide.
-    pub fn consume(&mut self, raw: &[u8]) -> Consumed {
+    pub fn consume(&mut self, raw: &[u8], epoch: u64) -> Consumed {
         let ordinal = self.next_ordinal;
-        match decode_observation(raw, ordinal) {
+        // The program writes the epoch of its control block: another one is damage.
+        let seen = decode_observation(raw, ordinal).filter(|obs| obs.epoch == epoch);
+        match seen {
             Some(obs) => {
                 self.next_ordinal = self.next_ordinal.saturating_add(1);
                 if self.observations.len() >= LIFETIMES_MAX_RETAINED {
@@ -1681,7 +1688,7 @@ mod tests {
             data: raw.clone(),
         };
         let mut capture = LifetimesCapture::new();
-        capture.consume(&raw);
+        capture.consume(&raw, sample_record().epoch);
         for text in [
             format!("{obs:?} {obs:#?}"),
             format!("{poll:?}"),
@@ -1697,6 +1704,24 @@ mod tests {
             assert_page_free(&format!("{:?}", decode_lifetime(&bad).err()));
         }
         assert_page_free(&format!("{:?}", decode_lifetime(&raw[..70]).err()));
+    }
+
+    #[test]
+    fn a_record_of_another_epoch_is_invalid() {
+        let mut capture = LifetimesCapture::new();
+        let (raw, epoch) = (encode_lifetime(&sample_record()), sample_record().epoch);
+        assert_eq!(capture.consume(&raw, epoch), Consumed::Observation);
+        assert_eq!(capture.consume(&raw, epoch + 1), Consumed::Invalid);
+        assert!(capture.transport_loss);
+    }
+
+    #[test]
+    fn a_record_that_ends_before_it_starts_is_lost() {
+        let mut record = sample_record();
+        (record.entry_ns, record.exit_ns) = (40, 40);
+        assert!(normalize_lifetime(&record, 0).is_some());
+        record.exit_ns = 39;
+        assert!(normalize_lifetime(&record, 0).is_none());
     }
 
     #[test]
@@ -1765,11 +1790,11 @@ mod tests {
             ..sample_record()
         };
         assert_eq!(
-            capture.consume(&encode_lifetime(&rewind)),
+            capture.consume(&encode_lifetime(&rewind), sample_record().epoch),
             Consumed::Observation
         );
         assert_eq!(
-            capture.consume(&encode_lifetime(&collide)),
+            capture.consume(&encode_lifetime(&collide), sample_record().epoch),
             Consumed::Observation
         );
         assert_eq!(capture.observations.len(), 2);
@@ -1784,17 +1809,23 @@ mod tests {
         use super::Consumed;
         let mut capture = LifetimesCapture::new();
         assert_eq!(
-            capture.consume(&encode_lifetime(&sample_record())),
+            capture.consume(&encode_lifetime(&sample_record()), sample_record().epoch),
             Consumed::Observation
         );
-        assert_eq!(capture.consume(&[0u8; 10]), Consumed::Invalid);
+        assert_eq!(
+            capture.consume(&[0u8; 10], sample_record().epoch),
+            Consumed::Invalid
+        );
         let marker = Lifetime {
             token: 0,
             generation: 0,
             transition: MV_LT_QUARANTINED,
             ..sample_record()
         };
-        assert_eq!(capture.consume(&encode_lifetime(&marker)), Consumed::Marker);
+        assert_eq!(
+            capture.consume(&encode_lifetime(&marker), sample_record().epoch),
+            Consumed::Marker
+        );
         assert_eq!(capture.observations.len(), 1);
         assert_eq!(capture.invalid_records, 2);
         assert!(capture.transport_loss);
@@ -1814,7 +1845,7 @@ mod tests {
         assert!(capture.records_lost, "the ten bytes");
         // A marker alone is an exit without an entry too.
         let mut late = LifetimesCapture::new();
-        late.consume(&encode_lifetime(&marker));
+        late.consume(&encode_lifetime(&marker), sample_record().epoch);
         assert!(late.transport_loss && !late.records_lost);
         lossy[LT_CNT_RING_DROPS] = 1;
         clean.fold_counters(&LifetimesCounters {

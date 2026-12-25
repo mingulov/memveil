@@ -18,7 +18,6 @@
     "evidence": []
   },
   "capture": {
-    "mode": "synthetic",
     "window": {
       "start_ns": "1000000000",
       "end_ns": "4000000000"
@@ -30,11 +29,11 @@
     "finalized": true,
     "end_reason": "duration",
     "integrity": {
-      "events_bytes": "1522",
+      "events_bytes": "1372",
       "line_count": "4",
       "first_seq": "0",
       "last_seq": "3",
-      "events_sha256": "77bdc8ccfee86f8b99463a4de84f7f781715df719f1060dfb96ee375429d0295",
+      "events_sha256": "efd9e88f5a7ddbf205c9c74adea66fb5c988bb62dd2272ff72696b8df4e443c8",
       "kinds": {
         "bounce_attempt": "0",
         "map_result": "2",
@@ -47,7 +46,7 @@
         "exposure_fact": "0"
       }
     },
-    "commitment": "33dfba1e01161944d22bba47cbea00c16bd6c1878e733f4663e9017431a5dafd"
+    "commitment": "fa9108f5033d5573b76bcf4314eae908760c18392ef03dc45ed3fad47b9b7d0a"
   },
   "device_catalog": {
     "devices": [
@@ -59,21 +58,21 @@
   },
   "capabilities": {
     "bounce_attempts": {
-      "status": "verified",
+      "status": "partial",
       "reason": "Fictional successful state for analyzer tests; this session is synthetic.",
       "hooks": [
         "swiotlb:swiotlb_bounced"
       ]
     },
     "mapping_lifecycle": {
-      "status": "verified",
+      "status": "partial",
       "reason": "Fictional successful state for analyzer tests; this session is synthetic.",
       "hooks": [
         "synthetic-test-adapter:lifecycle"
       ]
     },
     "copy_bytes": {
-      "status": "verified",
+      "status": "partial",
       "reason": "Fictional successful state for analyzer tests; this session is synthetic.",
       "hooks": [
         "synthetic-test-adapter:copy"
@@ -145,6 +144,7 @@
     "admission_closed": false,
     "quiescence_observed": false,
     "drained_records": "0",
+    "drain_completed": true,
     "busy_at_drain": false,
     "counters_valid": false,
     "open_mappings": "0"

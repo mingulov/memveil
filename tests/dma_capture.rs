@@ -450,7 +450,24 @@ fn run_dma_capture_clocked<K: KernelSource, C: ClockSource>(
     assert_eq!(result.exit_code, 0, "{}", result.diagnostic);
     assert!(out.join("session.json").is_file());
     assert!(out.join("events.ndjson").is_file());
+    read_whole(out);
     out.to_path_buf()
+}
+
+/// Read a recording to its end as every command does.
+fn read_whole(out: &std::path::Path) {
+    let limits = memveil::capture::reader::default_limits();
+    let dir = out.to_str().expect("path");
+    let mut reader = memveil::capture::reader::read_capture(dir, false, limits)
+        .unwrap_or_else(|e| panic!("{}", e.message));
+    while reader
+        .has_more()
+        .unwrap_or_else(|e| panic!("{}", e.message))
+    {
+        if let Err(e) = reader.next_event() {
+            panic!("{}", e.message);
+        }
+    }
 }
 
 /// The one event line of a kind, else panic.
@@ -3185,6 +3202,7 @@ fn run_dma_capture_with_writer<K: KernelSource, C: ClockSource, W: WriterSource>
     assert_eq!(result.exit_code, 0, "{}", result.diagnostic);
     assert!(out.join("session.json").is_file());
     assert!(out.join("events.ndjson").is_file());
+    read_whole(out);
     out.to_path_buf()
 }
 

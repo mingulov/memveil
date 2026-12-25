@@ -103,10 +103,7 @@ enum Direction {
     FromBounce,
 }
 
-fn observed_direction(event: &Event) -> Option<Direction> {
-    if event.source_measurement != "observed" {
-        return None;
-    }
+fn copy_direction(event: &Event) -> Option<Direction> {
     match event.copy.direction.as_str() {
         "original_to_bounce" => Some(Direction::ToBounce),
         "bounce_to_original" => Some(Direction::FromBounce),
@@ -202,7 +199,7 @@ impl CopyReplay {
         if event.kind != "copy" || event.ts_ns < self.from || event.ts_ns >= self.through {
             return;
         }
-        let Some(direction) = observed_direction(event) else {
+        let Some(direction) = copy_direction(event) else {
             self.unsupported_copy = true;
             return;
         };
@@ -262,10 +259,7 @@ impl CopyReplay {
             Some(CopyRefusal::SourceMismatch)
         } else if !quality {
             Some(CopyRefusal::CoverageIncomplete)
-        } else if qualifying.is_none()
-            || session.cap_copy_bytes.status != "verified"
-            || session.has_filter_device
-        {
+        } else if qualifying.is_none() || session.has_filter_device {
             Some(CopyRefusal::SourceUnavailable)
         } else {
             None
@@ -301,30 +295,15 @@ fn complete_zero(channel: &Channel) -> bool {
 fn qualifying_source(session: &Session) -> Option<CopySource> {
     let capability = &session.cap_copy_bytes;
     session.workload_boundary.as_ref()?;
-    let backend = match session.capture_mode.as_str() {
-        "synthetic"
-            if session.synthetic
-                && capability.status == "verified"
-                && capability.hooks == [COPY_HOOK] =>
-        {
-            "synthetic"
-        }
-        // Entry and recovery both emit at observation time. The bound
-        // family supports retained observations even when detail is
-        // partial. Strict totals require a separate completeness check.
-        "live"
-            if !session.synthetic
-                && matches!(capability.status.as_str(), "partial" | "verified")
-                && capability.hooks == [COPY_HOOK, HOOK_BOUNCE_EXIT] =>
-        {
-            "tracing"
-        }
-        _ => return None,
-    };
-    Some(CopySource {
-        hook: COPY_HOOK.into(),
-        backend: backend.into(),
-    })
+    // Entry and recovery both emit at observation time. The bound
+    // family supports retained observations even when detail is
+    // partial. Strict totals require a separate completeness check.
+    (capability.status == "partial" && capability.hooks == [COPY_HOOK, HOOK_BOUNCE_EXIT]).then(
+        || CopySource {
+            hook: COPY_HOOK.into(),
+            backend: "tracing".into(),
+        },
+    )
 }
 
 #[cfg(test)]

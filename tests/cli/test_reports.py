@@ -102,9 +102,9 @@ def test_a_count_of_the_events_confirms_the_report(line):
 
 REFUSED = """
 badkind compat-major overflow open-checkpoint valid-no-newline no-such
-f2-unknown-device f2-unknown-snapshot-device f2-duplicate-op
+f2-unknown-device f2-duplicate-op
 f2-duplicate-mapping f2-early-unmap f2-unknown-copy f2-unknown-sync
-f2-double-unmap f2-contradictory-provenance f2-dangling-unmap-denied
+f2-double-unmap f2-dangling-unmap-denied
 f3-sum-overflow f3-span-sync f3-span-transition f3-baseline
 """
 

@@ -20,7 +20,6 @@
   "evidence": []
  },
  "capture": {
-  "mode": "synthetic",
   "window": {
    "start_ns": "6696424709",
    "end_ns": "15457910601",
@@ -31,11 +30,11 @@
   "finalized": true,
   "end_reason": "duration",
   "integrity": {
-   "events_bytes": "20962",
+   "events_bytes": "19424",
    "line_count": "51",
    "first_seq": "0",
    "last_seq": "50",
-   "events_sha256": "cdfbc5cb6c4b3860774513739dbc40ce5e686d10ec534168fcd24529130a74fd",
+   "events_sha256": "4a9723362bf6deaa9702c51da36bb9ccfd6460226379771b509317ed49b93b5d",
    "kinds": {
     "bounce_attempt": "6",
     "map_result": "9",
@@ -48,7 +47,7 @@
     "exposure_fact": "6"
    }
   },
-  "commitment": "3fd73cf246452f7a588e2378e0eb2009d1f4ca3f8fc60cdd14fcc8e256eb7916"
+  "commitment": "32dd42b5b680e8f56015a532e84c1d706c659b00a1ebe43d7601a89d52fc42c9"
  },
  "device_catalog": {
   "devices": [

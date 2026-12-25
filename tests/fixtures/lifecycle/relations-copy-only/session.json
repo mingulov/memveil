@@ -18,7 +18,6 @@
     "evidence": []
   },
   "capture": {
-    "mode": "synthetic",
     "window": {
       "start_ns": "1000000000",
       "end_ns": "2500000000"
@@ -30,11 +29,11 @@
     "finalized": true,
     "end_reason": "duration",
     "integrity": {
-      "events_bytes": "1774",
+      "events_bytes": "1618",
       "line_count": "5",
       "first_seq": "0",
       "last_seq": "4",
-      "events_sha256": "252e67711df699186e8761880d0010d3c75d8e6d08bcc624aa65f5d11ca05805",
+      "events_sha256": "fcf68e523c865bf77b087fe613db673585afae17a5777594887f50089ea397ee",
       "kinds": {
         "bounce_attempt": "1",
         "map_result": "1",
@@ -47,7 +46,7 @@
         "exposure_fact": "0"
       }
     },
-    "commitment": "e342170f93afcc921a3ad959aaa958a6fd45cd43655293cbf58af65fe157a4dc"
+    "commitment": "7af7fcc03ce1fbcf01eb72c86945ec2b7f70ca38b51b4343894315fc8c06f2f8"
   },
   "device_catalog": {
     "devices": [
@@ -59,28 +58,28 @@
   },
   "capabilities": {
     "bounce_attempts": {
-      "status": "verified",
+      "status": "partial",
       "reason": "Fictional successful state for analyzer tests; this session is synthetic.",
       "hooks": [
         "swiotlb:swiotlb_bounced"
       ]
     },
     "mapping_lifecycle": {
-      "status": "verified",
+      "status": "partial",
       "reason": "Fictional successful state for analyzer tests; this session is synthetic.",
       "hooks": [
         "synthetic:map_result"
       ]
     },
     "copy_bytes": {
-      "status": "verified",
+      "status": "partial",
       "reason": "Fictional successful state for analyzer tests; this session is synthetic.",
       "hooks": [
         "synthetic:copy"
       ]
     },
     "sync_requests": {
-      "status": "verified",
+      "status": "partial",
       "reason": "Fictional successful state for analyzer tests; this session is synthetic.",
       "hooks": [
         "synthetic:sync"
@@ -155,6 +154,7 @@
     "admission_closed": false,
     "quiescence_observed": false,
     "drained_records": "0",
+    "drain_completed": true,
     "busy_at_drain": false,
     "counters_valid": false,
     "open_mappings": "1"

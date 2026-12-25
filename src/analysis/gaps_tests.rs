@@ -52,7 +52,6 @@ fn note(session: &mut Session, source: &str, value: &str) {
 /// A live recording whose counters all say that nothing was skipped.
 fn live(session: &mut Session) {
     session.synthetic = false;
-    session.capture_mode = "live".to_string();
     for name in ["map_result", "map_enter", "map_outer", "unmap", "release"] {
         note(session, &format!("lifecycle.mv_{name}_misses"), "0");
     }

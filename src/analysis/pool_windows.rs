@@ -4,7 +4,7 @@
 //! A pool sample closes a time bracket, not ingestion of the copy channel.
 //! The streaming reducer handles both receipt orders without a second source
 //! read. It never uses temporal coincidence as pool or device attribution.
-use crate::capture::pools::{POOL_SWIOTLB_ALLOCATOR, POOL_SWIOTLB_POOL_ID};
+use crate::capture::pools::POOL_SWIOTLB_POOL_ID;
 use crate::model::event::Event;
 use std::collections::BTreeMap;
 
@@ -136,7 +136,7 @@ impl PoolWindows {
         }
         let outcome = match ev.kind.as_str() {
             "pool_sample" => self.sample(ev),
-            "copy" if ev.source_measurement == "observed" => self.copy(ev),
+            "copy" => self.copy(ev),
             "gap" if ev.gap.channel == "detail" => self.gap(ev),
             _ => Ok(()),
         };
@@ -150,10 +150,7 @@ impl PoolWindows {
 
     fn sample(&mut self, ev: &Event) -> Result<(), &'static str> {
         let p = &ev.pool;
-        if p.pool_id != POOL_SWIOTLB_POOL_ID
-            || ev.source_hook != "swiotlb:debugfs"
-            || ev.source_measurement != "observed"
-        {
+        if p.pool_id != POOL_SWIOTLB_POOL_ID || ev.source_hook != "swiotlb:debugfs" {
             return Err("unsupported-pool-sample-series");
         }
         if self.windows.len() == MAX_SAMPLES {
@@ -166,9 +163,7 @@ impl PoolWindows {
         {
             return Err("sample-timestamps-not-increasing");
         }
-        let supported_bytes = p.allocator == POOL_SWIOTLB_ALLOCATOR && p.unit == "bytes";
-        let gauges = (supported_bytes
-            && p.has_used
+        let gauges = (p.has_used
             && p.has_capacity
             && p.capacity_bytes > 0
             && p.used_bytes <= p.capacity_bytes)
@@ -176,7 +171,7 @@ impl PoolWindows {
         let sample = Sample {
             timestamp: ev.ts_ns,
             gauges,
-            hiwater: p.usable_hiwater().filter(|_| supported_bytes),
+            hiwater: p.usable_hiwater(),
         };
 
         // This is the first opportunity to assign copies newer than the
@@ -299,12 +294,9 @@ mod tests {
         Event {
             kind: "pool_sample".into(),
             source_hook: "swiotlb:debugfs".into(),
-            source_measurement: "observed".into(),
             ts_ns: t,
             pool: PoolSample {
                 pool_id: "swiotlb-default".into(),
-                allocator: "swiotlb".into(),
-                unit: "bytes".into(),
                 has_used: true,
                 used_bytes: 4096,
                 has_capacity: true,
@@ -320,7 +312,6 @@ mod tests {
     fn copy(t: u64, bytes: u64, from_bounce: bool) -> Event {
         Event {
             kind: "copy".into(),
-            source_measurement: "observed".into(),
             ts_ns: t,
             copy: CopyPayload {
                 direction: if from_bounce {

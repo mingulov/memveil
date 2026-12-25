@@ -294,7 +294,7 @@ mod tests {
     }
 
     #[test]
-    fn swap_timeline_requires_observed_direct_snapshot_envelopes() {
+    fn swap_timeline_requires_direct_snapshot_envelopes() {
         use crate::analysis::attempts::AttemptAnalyzer;
         use crate::model::{
             encode::encode_event_line,
@@ -310,12 +310,11 @@ mod tests {
             ..Default::default()
         });
         let labels = [
-            ("observed", "direct", "snapshot"),
-            ("derived", "direct", "snapshot"),
-            ("observed", "unpaired", "snapshot"),
-            ("observed", "direct", "other-backend"),
+            ("direct", "snapshot"),
+            ("unpaired", "snapshot"),
+            ("direct", "other-backend"),
         ];
-        for (i, (measurement, correlation, backend)) in labels.into_iter().enumerate() {
+        for (i, (correlation, backend)) in labels.into_iter().enumerate() {
             let tick = i as u64;
             let time = 110 + tick * 10;
             let mut fact = swap_sample(tick, time, "swap-inventory-empty");
@@ -327,7 +326,6 @@ mod tests {
                 kind: "exposure_fact".into(),
                 source_hook: "context:snapshot".into(),
                 source_backend: backend.into(),
-                source_measurement: measurement.into(),
                 source_correlation: correlation.into(),
                 has_fact: true,
                 fact,
@@ -340,12 +338,12 @@ mod tests {
         let report = analyzer.finish(200, false, false).expect("finish");
         assert_eq!(
             report.exposure_facts.len(),
-            4,
+            3,
             "ordinary report keeps all facts"
         );
         let out = render(&report);
         assert!(
-            out.contains("empty reads=1 (first +10 ns, last +10 ns); listed-entry reads=unobserved; unusable ticks=3; unplaced facts=0"),
+            out.contains("empty reads=1 (first +10 ns, last +10 ns); listed-entry reads=unobserved; unusable ticks=2; unplaced facts=0"),
             "{out}"
         );
     }

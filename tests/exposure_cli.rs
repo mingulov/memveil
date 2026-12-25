@@ -100,7 +100,6 @@ fn mint_census_capture(
 // separate observed windows, not a live or confidential-guest claim.
 fn add_two_census_intervals(session: &mut Session) {
     session.synthetic = true;
-    session.capture_mode = "synthetic".to_string();
     let origin = session.window_start_ns;
     for (sample_id, offset, value) in [
         ("direct-map-baseline", 100u64, 10u64),

@@ -9,8 +9,13 @@ Formats:
   session. Another format is refused with the name of the program that made it.
 - Fields and words that could hold only one value are out of recordings and
   reports. Queue events without a queue are named in the evidence.
+- Also out: `source.measurement`, `capture.mode`, the return code of a map result,
+  the unit and allocator of a pool sample, the scope and epoch of a counter
+  reading, and `native_result_reason`. A capability is `partial` or
+  `unavailable`. `stop.drain_completed` is required.
 - A session has its time of day, its sources, the duration that was set and always
-  an end reason. `report` and `activity` show when and by what it was recorded.
+  an end reason. A repeated coverage row or evidence id, a second epoch of a source
+  and a fact without coverage are refused. `report` and `activity` show when and by what it was recorded.
 
 Recording:
 

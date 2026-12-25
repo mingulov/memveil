@@ -462,8 +462,6 @@ pub struct ExposureFact {
     pub length_bytes_reason: String,
     /// Signed native result, or `None` when unobservable.
     pub native_result: Option<i64>,
-    /// Typed reason, required exactly when the result is null.
-    pub native_result_reason: String,
     /// Deferred caller class; never a raw address.
     pub caller_class: String,
     /// Frozen peer class.
@@ -503,7 +501,6 @@ impl ExposureFact {
             length_bytes: Some(4096),
             length_bytes_reason: String::new(),
             native_result: Some(0),
-            native_result_reason: String::new(),
             caller_class: "allocator".to_string(),
             peer_class: "none-observed".to_string(),
             observed_start: 1_000_000_000,
@@ -529,13 +526,6 @@ impl ExposureFact {
         }
         if !self.length_bytes_reason.is_empty() {
             check_id("length_bytes_reason", &self.length_bytes_reason)?;
-        }
-        let null_result = self.native_result.is_none();
-        if null_result != !self.native_result_reason.is_empty() {
-            return Err(ExposureError::new("native_result", "reason shape"));
-        }
-        if !self.native_result_reason.is_empty() {
-            check_id("native_result_reason", &self.native_result_reason)?;
         }
         check_id("caller_class", &self.caller_class)?;
         check_closed("peer_class", &self.peer_class, &PEER_CLASSES)?;

@@ -13,6 +13,8 @@
 //! valid and simply matches no event. Device IDs must be unique within the
 //! catalog.
 
+use std::collections::HashSet;
+
 use super::common::check_utc;
 use super::exposure::{
     BaselineSample, ChannelQuality, CoverageSource, ExposureObject, Quality, Uncertainty,
@@ -183,8 +185,6 @@ pub struct StopState {
     pub drained_records: u64,
     /// True when the drain completed.
     pub drain_completed: bool,
-    /// True when the drain key was present.
-    pub has_drain_completed: bool,
     /// True when the ring was busy at the drain.
     pub busy_at_drain: bool,
     /// True when counters were sampled.
@@ -197,12 +197,11 @@ pub struct StopState {
 
 impl StopState {
     /// Require the committed stop claims and veto contradictory diagnostics.
-    /// Optional drain fields do not independently prove settlement.
     pub(crate) fn consistent_completion(&self) -> bool {
         self.outcome == "complete"
             && self.admission_closed
             && self.quiescence_observed
-            && (!self.has_drain_completed || self.drain_completed)
+            && self.drain_completed
             && !self.busy_at_drain
             && self.counters_valid
             && self.elapsed_ms <= self.budget_ms
@@ -255,8 +254,6 @@ pub struct Session {
     pub env_detection: String,
     /// Environment evidence records.
     pub evidence: Vec<EvidenceItem>,
-    /// Capture mode enum.
-    pub capture_mode: String,
     /// Observation window start in nanoseconds.
     pub window_start_ns: u64,
     /// Observation window end in nanoseconds.
@@ -356,7 +353,6 @@ impl Session {
 
 #[derive(Debug, Clone, Default)]
 struct Capture {
-    mode: String,
     window_start_ns: u64,
     window_end_ns: u64,
     has_baseline_start_ns: bool,
@@ -394,13 +390,6 @@ fn check_detection(value: &str) -> Result<(), ValidationError> {
     Err(ValidationError::new("environment.detection", "bad enum"))
 }
 
-fn check_capture_mode(value: &str) -> Result<(), ValidationError> {
-    if value == "live" || value == "synthetic" {
-        return Ok(());
-    }
-    Err(ValidationError::new("capture.mode", "bad enum"))
-}
-
 fn check_end_reason(value: &str) -> Result<(), ValidationError> {
     if END_REASONS.contains(&value) {
         return Ok(());
@@ -409,7 +398,7 @@ fn check_end_reason(value: &str) -> Result<(), ValidationError> {
 }
 
 fn check_capability_status(value: &str) -> Result<(), ValidationError> {
-    if value == "verified" || value == "partial" || value == "unavailable" {
+    if value == "partial" || value == "unavailable" {
         return Ok(());
     }
     Err(ValidationError::new("capability.status", "bad enum"))
@@ -1017,7 +1006,6 @@ fn parse_filters(scan: &mut Scanner) -> Result<(Option<String>, Option<bool>), V
 fn parse_capture(scan: &mut Scanner) -> Result<Capture, ValidationError> {
     scan.begin_object("capture")?;
     let mut out = Capture::default();
-    let mut has_mode = false;
     let mut has_window = false;
     let mut has_filters = false;
     let mut has_finalized = false;
@@ -1027,15 +1015,7 @@ fn parse_capture(scan: &mut Scanner) -> Result<Capture, ValidationError> {
             scan.skip_ws();
             let key = scan.parse_string("capture")?;
             expect_colon(scan, "capture")?;
-            if key == "mode" {
-                if has_mode {
-                    return Err(ValidationError::new("capture.mode", "duplicate"));
-                }
-                let v = scan.parse_string("capture")?;
-                check_capture_mode(&v)?;
-                out.mode = v;
-                has_mode = true;
-            } else if key == "window" {
+            if key == "window" {
                 if has_window {
                     return Err(ValidationError::new("capture.window", "duplicate"));
                 }
@@ -1118,7 +1098,7 @@ fn parse_capture(scan: &mut Scanner) -> Result<Capture, ValidationError> {
         }
     }
     scan.end_object("capture")?;
-    if !has_mode || !has_window || !has_filters || !has_finalized {
+    if !has_window || !has_filters || !has_finalized {
         return Err(ValidationError::new("capture", "missing field"));
     }
     if !has_reason {
@@ -1717,6 +1697,19 @@ fn parse_exposure(scan: &mut Scanner) -> Result<SessionExposure, ValidationError
     if !has_sources || !has_objects || !has_samples {
         return Err(ValidationError::new(WHAT, "missing field"));
     }
+    let mut seen = HashSet::new();
+    let once = out.sources.iter().all(|row| {
+        seen.insert((
+            &row.source_id,
+            &row.subject_id,
+            &row.phase,
+            row.window_start_ns,
+            row.window_end_ns,
+        ))
+    });
+    if !once {
+        return Err(ValidationError::new("exposure.sources", "duplicate"));
+    }
     Ok(out)
 }
 
@@ -2019,6 +2012,7 @@ fn parse_stop(scan: &mut Scanner) -> Result<(StopState, bool), ValidationError> 
     let mut has_closed = false;
     let mut has_quiesced = false;
     let mut has_drained = false;
+    let mut has_drain_completed = false;
     let mut has_busy = false;
     let mut has_open = false;
     let mut has_counters = false;
@@ -2079,12 +2073,12 @@ fn parse_stop(scan: &mut Scanner) -> Result<(StopState, bool), ValidationError> 
                 out.drained_records = parse_u64_field(scan, "stop.drained_records")?;
                 has_drained = true;
             } else if key == "drain_completed" {
-                if out.has_drain_completed {
+                if has_drain_completed {
                     return Err(ValidationError::new("stop.drain_completed", "duplicate"));
                 }
                 scan.skip_ws();
                 out.drain_completed = scan.parse_bool("stop")?;
-                out.has_drain_completed = true;
+                has_drain_completed = true;
             } else if key == "busy_at_drain" {
                 if has_busy {
                     return Err(ValidationError::new("stop.busy_at_drain", "duplicate"));
@@ -2130,6 +2124,7 @@ fn parse_stop(scan: &mut Scanner) -> Result<(StopState, bool), ValidationError> 
         || !has_closed
         || !has_quiesced
         || !has_drained
+        || !has_drain_completed
         || !has_busy
         || !has_counters
         || !has_open
@@ -2260,7 +2255,6 @@ fn parse_known_session(data: &[u8]) -> Result<Session, ValidationError> {
                     return Err(ValidationError::new("capture", "duplicate"));
                 }
                 let c = parse_capture(&mut scan)?;
-                out.capture_mode = c.mode;
                 out.window_start_ns = c.window_start_ns;
                 out.window_end_ns = c.window_end_ns;
                 out.has_baseline_start_ns = c.has_baseline_start_ns;
@@ -2345,12 +2339,6 @@ fn parse_known_session(data: &[u8]) -> Result<Session, ValidationError> {
     }
     if !has_sources {
         return Err(ValidationError::new("sources", KEY_MISSING));
-    }
-    if out.synthetic != (out.capture_mode == "synthetic") {
-        return Err(ValidationError::new(
-            "synthetic",
-            "contradicts capture mode",
-        ));
     }
     if !has_integrity {
         return Err(ValidationError::new("capture.integrity", "missing"));
@@ -2540,7 +2528,6 @@ mod tests {
         assert_eq!(s.env_mode, "unknown");
         assert_eq!(s.env_detection, "unverified");
         assert!(s.evidence.is_empty());
-        assert_eq!(s.capture_mode, "synthetic");
         assert_eq!(s.window_start_ns, 1000000000);
         assert_eq!(s.window_end_ns, 4000000000);
         assert!(!s.has_baseline_start_ns);
@@ -2552,7 +2539,7 @@ mod tests {
         assert_eq!(s.devices.len(), 1);
         assert_eq!(s.devices[0].device_id, "dev-1");
         assert_eq!(s.devices[0].name, "testdev0");
-        assert_eq!(s.cap_bounce_attempts.status, "verified");
+        assert_eq!(s.cap_bounce_attempts.status, "partial");
         assert_eq!(
             s.cap_bounce_attempts.reason,
             "Fictional successful state for analyzer tests; this session is synthetic."
@@ -2574,7 +2561,6 @@ mod tests {
         assert!(s.stop.admission_closed);
         assert!(s.stop.quiescence_observed);
         assert_eq!(s.stop.drained_records, 3);
-        assert!(s.stop.has_drain_completed);
         assert!(s.stop.drain_completed);
         assert!(!s.stop.busy_at_drain);
         assert!(s.stop.counters_valid);
@@ -2593,7 +2579,16 @@ mod tests {
         assert_eq!(s.window_end_ns, 2500000000);
         assert_eq!(s.devices.len(), 1);
         assert!(!s.has_verdict);
-        assert!(!s.stop.has_drain_completed);
+    }
+
+    #[test]
+    fn a_session_says_whether_the_drain_completed() {
+        let without = SEALED.replace("\"drain_completed\": true,", "");
+        assert_ne!(without, SEALED);
+        assert_eq!(
+            err_of(&without),
+            ("stop".to_string(), "missing field".to_string())
+        );
     }
 
     #[test]
@@ -2610,14 +2605,14 @@ mod tests {
     fn fixture_sealed_complete_carries_integrity() {
         let s = parse(SEALED).unwrap();
         assert_eq!(s.session_id, "attempts-3-session");
-        assert_eq!(s.integrity.events_bytes, 1035);
+        assert_eq!(s.integrity.events_bytes, 954);
         assert_eq!(s.integrity.line_count, 3);
         assert!(s.integrity.has_seq);
         assert_eq!(s.integrity.first_seq, 0);
         assert_eq!(s.integrity.last_seq, 2);
         assert_eq!(
             s.integrity.events_sha256,
-            "e4feeb3f98bb77937cf9c3f0be8fc80868e120b28a86ac152102d084da423c8b"
+            "b239cfdde210166464c53025ba6073ebf0e584906baa580a00e3d2b4eaa7218f"
         );
         assert_eq!(s.integrity.kinds[0], 3);
         assert!(s.integrity.kinds[1..].iter().all(|k| *k == 0));
@@ -2639,7 +2634,7 @@ mod tests {
     #[test]
     fn fixture_sealed_partial_matches_complete_bytes() {
         let s = parse(SEALED_PARTIAL).unwrap();
-        assert_eq!(s.integrity.events_bytes, 1035);
+        assert_eq!(s.integrity.events_bytes, 954);
         assert_eq!(s.integrity.line_count, 3);
         assert_eq!(s.stop.outcome, "partial");
         assert_eq!(s.stop.reason, "fixture predates stop evidence");
@@ -2789,18 +2784,6 @@ mod tests {
     }
 
     #[test]
-    fn synthetic_must_match_capture_mode() {
-        let flipped = EV012.replace("\"synthetic\": true", "\"synthetic\": false");
-        assert_eq!(
-            err_of(&flipped),
-            (
-                "synthetic".to_string(),
-                "contradicts capture mode".to_string()
-            )
-        );
-    }
-
-    #[test]
     fn window_order_is_checked() {
         let swapped = EV012.replace(
             "\"start_ns\": \"1000000000\"",
@@ -2945,7 +2928,7 @@ mod tests {
         );
         let dup = EV012.replace(
             "    \"mapping_lifecycle\": {",
-            "    \"bounce_attempts\": {\"status\": \"verified\", \"reason\": \"x\", \"hooks\": []},\n    \"mapping_lifecycle\": {",
+            "    \"bounce_attempts\": {\"status\": \"partial\", \"reason\": \"x\", \"hooks\": []},\n    \"mapping_lifecycle\": {",
         );
         assert_eq!(
             err_of(&dup),
@@ -2960,8 +2943,8 @@ mod tests {
             ("capabilities".to_string(), "missing field".to_string())
         );
         let bad_status = EV012.replace(
+            "\"status\": \"partial\",\n      \"reason\": \"Fictional",
             "\"status\": \"verified\",\n      \"reason\": \"Fictional",
-            "\"status\": \"bogus\",\n      \"reason\": \"Fictional",
         );
         assert_eq!(
             err_of(&bad_status),
@@ -3108,14 +3091,14 @@ mod tests {
             )
         );
         assert_eq!(
-            err_of(&SEALED.replace("\"events_bytes\": \"1035\"", "\"events_bytes\": \"2\"")),
+            err_of(&SEALED.replace("\"events_bytes\": \"954\"", "\"events_bytes\": \"2\"")),
             (
                 "capture.integrity".to_string(),
                 "invalid sequence bounds or byte count".to_string()
             )
         );
         let upper = SEALED.replace(
-            "e4feeb3f98bb77937cf9c3f0be8fc80868e120b28a86ac152102d084da423c8b",
+            "b239cfdde210166464c53025ba6073ebf0e584906baa580a00e3d2b4eaa7218f",
             "8AE8E11A69F9A51AE5371C6264953D13029D5857D56519B23464C3C46A8438EF",
         );
         assert_eq!(
@@ -3126,7 +3109,7 @@ mod tests {
             )
         );
         let short = SEALED.replace(
-            "e4feeb3f98bb77937cf9c3f0be8fc80868e120b28a86ac152102d084da423c8b",
+            "b239cfdde210166464c53025ba6073ebf0e584906baa580a00e3d2b4eaa7218f",
             "8ae8e11a",
         );
         assert_eq!(
@@ -3214,6 +3197,25 @@ mod tests {
         assert_eq!(
             err_of(&EV012.replace("\"device\": null", "\"matched\": false, \"matched\": false")).0,
             "filters.matched".to_string()
+        );
+    }
+
+    #[test]
+    fn a_coverage_row_is_there_once() {
+        let mut s = parse(EXPOSURE_030).unwrap();
+        let encode = crate::model::encode::encode_session;
+        let row = s.exposure.sources[0].clone();
+        s.exposure.sources.push(row);
+        // Another status does not make it another row.
+        s.exposure.sources[1].status = "partial".into();
+        assert_eq!(
+            err_of(&encode(&s).unwrap()),
+            ("exposure.sources".to_string(), "duplicate".to_string())
+        );
+        s.exposure.sources[1].window_end_ns -= 1;
+        assert_eq!(
+            parse(&encode(&s).unwrap()).unwrap().exposure.sources.len(),
+            2
         );
     }
 
@@ -3363,25 +3365,20 @@ mod tests {
                 "unknown field with a name that cannot be shown",
             ),
             // Bare integer failures: one fixture
-            // per message class through map_result.return_code.
+            // per message class through fact.native_result.
             ("adv-int-bad", 0, "integer", "bad integer"),
             ("adv-int-leading-zero", 0, "integer", "leading zero"),
             ("adv-int-overflow", 0, "integer", "integer overflow"),
         ];
         // Cursor offsets for the bare integer fixtures above.
         let int_offsets: &[(&str, usize, usize)] = &[
-            ("adv-int-bad", 0, 17),
-            ("adv-int-leading-zero", 0, 17),
-            ("adv-int-overflow", 0, 35),
+            ("adv-int-bad", 0, 19),
+            ("adv-int-leading-zero", 0, 19),
+            ("adv-int-overflow", 0, 37),
         ];
         let session_rejects: &[(&str, &str, &str)] = &[
             ("compat-major", "schema_version", OTHER_FORMAT),
             ("baseline-after-window", "window", "baseline after start"),
-            (
-                "f2-contradictory-provenance",
-                "synthetic",
-                "contradicts capture mode",
-            ),
             (
                 "unsanitized-session",
                 "session",

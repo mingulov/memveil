@@ -21,14 +21,13 @@ fn channel() -> Channel {
 fn capture() -> Session {
     Session {
         synthetic: true,
-        capture_mode: "synthetic".into(),
         session_id: "controlled-copy".into(),
         window_start_ns: 1,
         window_end_ns: 101,
         finalized: true,
         cap_copy_bytes: Capability {
-            status: "verified".into(),
-            hooks: vec!["fentry:swiotlb_bounce".into()],
+            status: "partial".into(),
+            hooks: vec![COPY_HOOK.into(), HOOK_BOUNCE_EXIT.into()],
             ..Capability::default()
         },
         q_detail: channel(),
@@ -37,6 +36,7 @@ fn capture() -> Session {
             outcome: "complete".into(),
             admission_closed: true,
             quiescence_observed: true,
+            drain_completed: true,
             counters_valid: true,
             ..StopState::default()
         },
@@ -61,8 +61,7 @@ fn copy(at: u64, direction: &str, bytes: u64) -> Event {
         kind: "copy".into(),
         ts_ns: at,
         source_hook: "fentry:swiotlb_bounce".into(),
-        source_backend: "synthetic".into(),
-        source_measurement: "observed".into(),
+        source_backend: "tracing".into(),
         source_correlation: "unpaired".into(),
         ..Event::default()
     };
@@ -153,12 +152,14 @@ fn qualified_zero_and_missing_source_are_distinct() {
 }
 
 #[test]
-fn changing_an_estimate_does_not_change_executed_copy_bytes() {
-    let measured = copy(31, "original_to_bounce", 4096);
-    let mut estimated = copy(32, "original_to_bounce", u64::MAX);
-    estimated.source_measurement = "inferred".into();
-    let r = replay(&capture(), OK, &[measured, estimated]);
-    assert_eq!(r.capture.retained.unwrap().original_to_bounce_bytes, 4096);
+fn copies_of_two_sources_are_not_one_total() {
+    let mut other = copy(32, "original_to_bounce", 1);
+    other.source_hook = "other".into();
+    let r = replay(
+        &capture(),
+        OK,
+        &[copy(31, "original_to_bounce", 4096), other],
+    );
     assert_eq!(r.capture.refusal, Some(CopyRefusal::SourceMismatch));
 }
 
@@ -243,16 +244,14 @@ fn first_run_retains_repeated_copy_work_without_attributing_pool_state_or_enabli
 fn bound_native_copy_supports_only_retained_observations() {
     let mut s = capture();
     s.synthetic = false;
-    s.capture_mode = "live".into();
-    s.cap_copy_bytes.status = "partial".into();
-    let mut event = copy(19, "original_to_bounce", 81920);
-    event.source_backend = "tracing".into();
+    s.cap_copy_bytes.hooks.pop();
+    let event = copy(19, "original_to_bounce", 81920);
     let read = |s: &Session| replay(s, OK, std::slice::from_ref(&event));
     assert!(!read(&s).positive_capture_bound);
     s.cap_copy_bytes.hooks.push("fexit:swiotlb_bounce".into());
     let bound = read(&s);
     assert!(bound.positive_capture_bound);
-    assert!(bound.capture.refusal.is_some());
+    assert_eq!(bound.capture.refusal, None);
     assert!(!replay(&s, OK, &[]).positive_capture_bound);
     assert!(
         !replay(
@@ -275,7 +274,6 @@ fn bound_native_copy_supports_only_retained_observations() {
         |s: &mut Session| s.cap_copy_bytes.hooks.reverse(),
         |s: &mut Session| s.has_filter_device = true,
         |s: &mut Session| s.cap_copy_bytes.status = "unavailable".into(),
-        |s: &mut Session| s.synthetic = true,
         |s: &mut Session| s.workload_boundary = None,
     ] {
         let mut bad = s.clone();

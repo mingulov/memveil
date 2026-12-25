@@ -129,7 +129,6 @@ fn mixed() -> (Session, Vec<Event>) {
             kind: "exposure_fact".to_string(),
             source_hook: hook.to_string(),
             source_backend: "snapshot".to_string(),
-            source_measurement: "observed".to_string(),
             source_correlation: "direct".to_string(),
             has_fact: true,
             fact,

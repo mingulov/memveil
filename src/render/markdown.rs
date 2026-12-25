@@ -241,7 +241,7 @@ fn exposure_facts_markdown(rep: &Report) -> String {
         out.push_str(" | ");
         match fact.native_result {
             Some(result) => out.push_str(&result.to_string()),
-            None => out.push_str(&escape_text(&fact.native_result_reason)),
+            None => out.push_str("not-applicable"),
         }
         push_unknown_size(&mut out, fact);
         out.push_str(" | ");

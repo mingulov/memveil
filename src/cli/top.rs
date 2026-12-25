@@ -1280,7 +1280,6 @@ fn live_template(requested: &str) -> Session {
         product_version: ENGINE_VERSION.to_string(),
         env_mode: "unknown".to_string(),
         env_detection: "unverified".to_string(),
-        capture_mode: "live".to_string(),
         window_end_ns: u64::MAX,
         live_prefix: true,
         ..Session::default()
@@ -1874,8 +1873,8 @@ mod tests {
     use super::{
         BoundaryCursor, FilterWatch, StdoutSink, TopLiveAnalyzer, TopOptions, WaitSlices,
         diagnose_block, drain, elapsed_label, filter_header_suffix, finish_after_signal,
-        finish_live, live_template, parse_top_args, parse_top_args_os, run_top, snapshot_block,
-        top_usage, wait_interval,
+        finish_live, live_template, parse_top_args, parse_top_args_os, snapshot_block, top_usage,
+        wait_interval,
     };
     use super::{EXIT_INTERNAL, TopOsArgs, TopOsFail};
     use crate::analysis::engine::Analyzer;
@@ -2524,7 +2523,6 @@ mod tests {
             kind: "bounce_attempt".to_string(),
             source_hook: "h".to_string(),
             source_backend: "test".to_string(),
-            source_measurement: "observed".to_string(),
             source_correlation: "direct".to_string(),
             bounce: crate::model::event::BounceAttempt {
                 device_id: "d1".to_string(),
@@ -2802,11 +2800,16 @@ mod tests {
         assert_eq!(live.value, 4096);
 
         // A copy without a mapping says nothing about the mappings.
-        let mut copy = unobserved_copy();
-        copy.seq = 2;
-        copy.ts_ns = 210;
-        copy.source_measurement = "observed".to_string();
-        copy.source_correlation = "unpaired".to_string();
+        let mut copy = Event {
+            session_id: "attempts-3-session".to_string(),
+            seq: 2,
+            ts_ns: 210,
+            kind: "copy".to_string(),
+            source_hook: "synthetic-test-adapter:copy".to_string(),
+            source_backend: "synthetic".to_string(),
+            source_correlation: "unpaired".to_string(),
+            ..Event::default()
+        };
         copy.copy.direction = "original_to_bounce".to_string();
         a.consume(&copy).expect("consume");
         let rep = a.snapshot(300, false).expect("snapshot");
@@ -2917,7 +2920,6 @@ mod tests {
     fn live_template_provisional() {
         let s = live_template("");
         assert_eq!(s.cap_bounce_attempts.status, "partial");
-        assert_eq!(s.capture_mode, "live");
         assert!(!s.synthetic);
         assert!(!s.finalized);
         assert!(!s.has_filter_device);
@@ -3077,7 +3079,6 @@ mod tests {
             product_version: "0.0.0".to_string(),
             env_mode: "unknown".to_string(),
             env_detection: "unverified".to_string(),
-            capture_mode: "replay".to_string(),
             window_start_ns: 100,
             window_end_ns: 1000,
             finalized: true,
@@ -3109,7 +3110,6 @@ mod tests {
             kind: "map_result".to_string(),
             source_hook: "h".to_string(),
             source_backend: "test".to_string(),
-            source_measurement: "observed".to_string(),
             source_correlation: "direct".to_string(),
             map_result: crate::model::event::MapResult {
                 operation_id: op.to_string(),
@@ -3132,7 +3132,6 @@ mod tests {
             kind: "pool_sample".to_string(),
             source_hook: "h".to_string(),
             source_backend: "test".to_string(),
-            source_measurement: "observed".to_string(),
             source_correlation: "direct".to_string(),
             pool: crate::model::event::PoolSample {
                 pool_id: pool.to_string(),
@@ -3140,7 +3139,6 @@ mod tests {
                 used_bytes: 900,
                 has_capacity: true,
                 capacity_bytes: 1000,
-                unit: "bytes".to_string(),
                 ..crate::model::event::PoolSample::default()
             },
             ..Event::default()
@@ -3593,20 +3591,6 @@ mod tests {
         run_child("finish_live_warns_without_prefixes", &scratch);
     }
 
-    fn unobserved_copy() -> Event {
-        Event {
-            session_id: "attempts-3-session".to_string(),
-            seq: 1,
-            ts_ns: 1100000000,
-            kind: "copy".to_string(),
-            source_hook: "synthetic-test-adapter:copy".to_string(),
-            source_backend: "synthetic".to_string(),
-            source_measurement: "derived".to_string(),
-            source_correlation: "direct".to_string(),
-            ..Event::default()
-        }
-    }
-
     /// Reducer stub that fails every consume with a mappings-style message.
     ///
     /// Both replay loops take any reducer behind the module's narrow
@@ -3645,19 +3629,10 @@ mod tests {
 
     #[test]
     fn consume_failure_renders_bare_message() {
-        // The mappings reducer rejects executed copies without an
-        // observed measurement with a bare message, so top's consume arms print
-        // the message without the AnalysisError(...) wrapper the
-        // finish arms use. No capture file can carry that violation
-        // past the event parser, so the stub drives both real arms
-        // (drain and finish_after_signal) with the exact trigger
-        // message pinned below.
-        let mut probe = Analyzer::new(live_template(""));
-        let message = probe
-            .consume(&unobserved_copy())
-            .expect_err("unobserved copy fails")
-            .message;
-        assert_eq!(message, "executed copies require observed measurement");
+        // Top's consume arms print the message of the reducer without the
+        // AnalysisError(...) wrapper the finish arms use. The stub drives
+        // both real arms (drain and finish_after_signal).
+        let message = "counter overflow".to_string();
 
         let scratch = TestDir::create("memveil-top-consume").expect("scratch");
         if std::env::var("MEMVEIL_TOP_CHILD").is_ok() {
@@ -3724,42 +3699,6 @@ mod tests {
             return;
         }
         run_child("consume_failure_renders_bare_message", &scratch);
-    }
-
-    #[test]
-    fn unobserved_copy_rejected_at_read() {
-        // The shared event parser rejects the violating line at read
-        // time (the ported copy gate), so a capture file carrying
-        // an unobserved copy fails the read with the exact bytes
-        // below. The consume arms themselves are pinned by
-        // consume_failure_renders_bare_message.
-        let scratch = TestDir::create("memveil-top-consume").expect("scratch");
-        if std::env::var("MEMVEIL_TOP_CHILD").is_ok() {
-            let dir = child_scratch().expect("scratch env");
-            let cap = format!("{dir}/cap");
-            std::fs::create_dir_all(&cap).expect("capture dir");
-            let session = repo("tests/fixtures/attempts/session.json");
-            std::fs::copy(&session, format!("{cap}/session.json")).expect("session copy");
-            let line = "{\"schema_version\": \"0.7\", \"session_id\": \"attempts-3-session\", \"seq\": \"1\", \"ts_ns\": \"1100000000\", \"kind\": \"copy\", \"source\": {\"hook\": \"synthetic-test-adapter:copy\", \"backend\": \"synthetic\", \"measurement\": \"derived\", \"correlation\": \"direct\"}, \"data\": {\"operation_id\": \"op-10\", \"mapping_id\": \"m-1\", \"direction\": \"original_to_bounce\", \"bytes\": \"4096\"}}\n";
-            std::fs::write(format!("{cap}/events.ndjson"), line).expect("events write");
-            let out = format!("{dir}/out.txt");
-            let err_path = format!("{dir}/err.txt");
-            let saved_out = redirect_fd(1, &out);
-            let saved_err = redirect_fd(2, &err_path);
-            let rc = run_top(std::slice::from_ref(&cap));
-            restore_fd(1, saved_out);
-            restore_fd(2, saved_err);
-            // The shared event parser rejects the violating line at
-            // read time (the ported copy gate), so the consume arm
-            // is unreachable from any capture file: the read fails
-            // with these exact bytes.
-            assert_eq!(rc, crate::cli::report::EXIT_INVALID);
-            let want = "memveil top: cannot read capture: line 1: ValidationError(what=copy.source.measurement, message=executed copies require observed measurement)\n";
-            assert_eq!(read_scratch(&err_path), want);
-            assert_eq!(read_scratch(&out), "");
-            return;
-        }
-        run_child("unobserved_copy_rejected_at_read", &scratch);
     }
 
     #[test]

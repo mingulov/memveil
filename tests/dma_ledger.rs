@@ -127,7 +127,6 @@ fn base(kind: &str, hook: &str, seq: u64) -> Event {
         kind: kind.to_string(),
         source_hook: hook.to_string(),
         source_backend: "test".to_string(),
-        source_measurement: "observed".to_string(),
         source_correlation: "direct".to_string(),
         ..Default::default()
     }
@@ -152,9 +151,6 @@ fn outer_map(op: &str, ok: bool, mapping: &str, seq: u64) -> Event {
     if ok {
         ev.map_result.has_mapped_bytes = true;
         ev.map_result.mapped_bytes = 4096;
-    } else {
-        ev.map_result.has_return_code = true;
-        ev.map_result.return_code = -1;
     }
     ev
 }
@@ -412,7 +408,6 @@ fn dma_silent_device_never_private() {
     assert_eq!(fact.length_bytes, Some(4));
     assert_eq!(fact.peer_class, "device");
     assert_eq!(fact.native_result, None);
-    assert!(!fact.native_result_reason.is_empty());
     fact.validate().expect("use-window fact validates");
     assert!(
         !format!("{fact:?}").contains("private"),

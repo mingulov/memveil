@@ -16,7 +16,6 @@
     "evidence": []
   },
   "capture": {
-    "mode": "synthetic",
     "window": {
       "start_ns": "1000000000",
       "end_ns": "4000000000"
@@ -28,11 +27,11 @@
     "finalized": true,
     "end_reason": "duration",
     "integrity": {
-      "events_bytes": "345",
+      "events_bytes": "318",
       "line_count": "1",
       "first_seq": "0",
       "last_seq": "0",
-      "events_sha256": "c0082bb3579ae79f9d2ff0a747819ccdb5ec0c1fb06229ddb084d17c89496ccb",
+      "events_sha256": "869b9ce9c843b93e34e5b00d33c13ccf8953a97dd61ce8e3b73bb6a855acdac0",
       "kinds": {
         "bounce_attempt": "1",
         "map_result": "0",
@@ -45,7 +44,7 @@
         "exposure_fact": "0"
       }
     },
-    "commitment": "68d4d65127886381abe33e40849876b2264dd5e92d9cda8781c8ee091b47a76b"
+    "commitment": "dfb7b7469babe32be09efc54127d62b6d8373e8c05b1f0869043322117f689ae"
   },
   "device_catalog": {
     "devices": [
@@ -57,7 +56,7 @@
   },
   "capabilities": {
     "bounce_attempts": {
-      "status": "verified",
+      "status": "partial",
       "reason": "Fictional successful state for analyzer tests; this session is synthetic.",
       "hooks": [
         "swiotlb:swiotlb_bounced"
@@ -139,6 +138,7 @@
     "admission_closed": false,
     "quiescence_observed": false,
     "drained_records": "0",
+    "drain_completed": true,
     "busy_at_drain": false,
     "counters_valid": false,
     "open_mappings": "0"

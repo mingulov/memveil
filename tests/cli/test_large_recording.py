@@ -150,8 +150,7 @@ def test_more_devices_than_rows_are_counted_in_a_note(tmp_path, devices):
 def test_many_notes_are_cut_and_the_cut_is_said(tmp_path):
     def counter(event, number):
         event.update(kind="counter_snapshot", data={
-            "counter_id": "vendor.flood-%d" % number, "epoch": "3",
-            "scope": {"device_id": None},
+            "counter_id": "vendor.flood-%d" % number,
             "value": "10", "unit": "count"})
     write(tmp_path / "flood", 300, counter)
     code, out, err, _ = report(tmp_path / "flood", "--format", "json")

@@ -91,11 +91,7 @@ impl MappingLevel {
 
     /// Bounce when the session says that its lifecycle channel ran.
     pub fn recorded(session: &Session) -> Option<Self> {
-        matches!(
-            session.cap_mapping_lifecycle.status.as_str(),
-            "verified" | "partial"
-        )
-        .then_some(Self::Bounce)
+        (session.cap_mapping_lifecycle.status == "partial").then_some(Self::Bounce)
     }
 }
 
@@ -175,7 +171,7 @@ fn direct_generation(
     generation: u64,
     known: bool,
 ) -> Option<NonZeroU64> {
-    if !known || ev.source_measurement != "observed" || ev.source_correlation != "direct" {
+    if !known || ev.source_correlation != "direct" {
         return None;
     }
     let generation = NonZeroU64::new(generation)?;
@@ -657,11 +653,6 @@ impl<
     /// Fold one normalized event into lifecycle state.
     pub fn consume(&mut self, ev: &Event) -> Result<(), MappingError> {
         let kind = ev.kind.as_str();
-        if kind == "copy" && ev.source_measurement != "observed" {
-            return Err(MappingError::new(
-                "executed copies require observed measurement",
-            ));
-        }
         let paired = ev.source_correlation != "unpaired";
         if kind == "bounce_attempt" {
             let device = &ev.bounce.device_id;
@@ -2424,7 +2415,6 @@ mod tests {
             kind: kind.to_string(),
             source_hook: "h".to_string(),
             source_backend: "test".to_string(),
-            source_measurement: "observed".to_string(),
             source_correlation: "direct".to_string(),
             ..Default::default()
         }
@@ -2450,9 +2440,6 @@ mod tests {
         if ok {
             ev.map_result.has_mapped_bytes = true;
             ev.map_result.mapped_bytes = mapped;
-        } else {
-            ev.map_result.has_return_code = true;
-            ev.map_result.return_code = -12;
         }
         ev
     }
@@ -2654,8 +2641,6 @@ mod tests {
     fn extent_time_sums_distinct_overlapping_pairs_but_not_censored_or_unqualified() {
         let mut mismatched = gen_unmap(4, 110, 9);
         mismatched.unmap.wire_generation = 5;
-        let mut inferred = gen_unmap(5, 120, 10);
-        inferred.source_measurement = "derived".into();
         let mut missing_extent = gen_map(7, 0, 40, 6);
         missing_extent.map_result.has_mapped_bytes = false;
         let mut alias_map = gen_map(1, 8192, 170, 15);
@@ -2667,12 +2652,10 @@ mod tests {
             gen_map(2, 200, 20, 2),
             gen_map(3, 4096, 30, 3), // always open
             gen_map(4, 8192, 37, 4),
-            gen_map(5, 8192, 38, 5),
             missing_extent,
             gen_unmap(2, 60, 7),
             gen_unmap(1, 100, 8),
             mismatched,
-            inferred,
             gen_unmap(7, 125, 11),
             gen_map(6, 8192, 150, 12),
             gen_unmap(6, 140, 13), // time-reversed, unresolved
@@ -2696,7 +2679,7 @@ mod tests {
                 .contains("9000 byte-ns from 1 pair(s) at or above 90 ns")
         );
         assert!(result.notes.contains(
-            "2 qualified pair(s), 4 unqualified completed pair(s), 2 unresolved observed birth(s)"
+            "2 qualified pair(s), 3 unqualified completed pair(s), 2 unresolved observed birth(s)"
         ));
         assert_eq!(result.coverage, "partial");
     }
@@ -2730,17 +2713,6 @@ mod tests {
         s.record(u64::MAX, u64::MAX, true);
         assert_eq!(s.tail, None);
         assert_eq!((s.qualified, s.qualified_at_threshold), (4, 2));
-    }
-
-    #[test]
-    fn non_observed_copy_rejected() {
-        for measurement in ["estimated", "derived"] {
-            let mut t: MappingTracker = MappingTracker::new();
-            t.consume(&attempt("op1", "dev1", 1)).unwrap();
-            let mut ev = copy("op1", "", "original_to_bounce", 99, 2);
-            ev.source_measurement = measurement.to_string();
-            assert!(t.consume(&ev).is_err());
-        }
     }
 
     #[test]

@@ -480,7 +480,6 @@ mod tests {
             product_version: "0.0.0".to_string(),
             env_mode: "unknown".to_string(),
             env_detection: "unverified".to_string(),
-            capture_mode: "replay".to_string(),
             window_start_ns: 0,
             window_end_ns: 2300000000,
             finalized: true,
@@ -507,7 +506,6 @@ mod tests {
             kind: kind.to_string(),
             source_hook: "h".to_string(),
             source_backend: "test".to_string(),
-            source_measurement: "observed".to_string(),
             source_correlation: "direct".to_string(),
             ..Default::default()
         }
@@ -566,7 +564,6 @@ mod tests {
         ev.pool.used_bytes = used;
         ev.pool.has_capacity = true;
         ev.pool.capacity_bytes = cap;
-        ev.pool.unit = "bytes".to_string();
         ev
     }
 
@@ -1494,13 +1491,8 @@ mod tests {
         let mut a = Analyzer::new(session());
         a.consume(&attempt("op1", 1)).unwrap();
         for i in 0..300 {
-            let mut ev = base("pool_sample", 10 + i as u64, 700);
-            ev.pool.pool_id = format!("p{i}");
-            ev.pool.has_used = true;
-            ev.pool.used_bytes = 1;
-            ev.pool.has_capacity = true;
-            ev.pool.capacity_bytes = 100;
-            ev.pool.unit = "slots".to_string();
+            let mut ev = base("counter_snapshot", 10 + i as u64, 700);
+            ev.snapshot.counter_id = format!("vendor.c{i}");
             a.consume(&ev).unwrap();
         }
         let rep = a.finish(2300000000, false).unwrap();

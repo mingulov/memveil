@@ -1207,7 +1207,6 @@ fn base_session() -> Session {
         end_reason: "duration".to_string(),
         env_mode: "unknown".to_string(),
         env_detection: "unverified".to_string(),
-        capture_mode: "live".to_string(),
         window_start_ns: 10,
         window_end_ns: 20,
         finalized: true,

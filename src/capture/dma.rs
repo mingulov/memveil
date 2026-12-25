@@ -240,6 +240,10 @@ fn op_size(record: &Dma) -> OpSize {
 /// ring order in production, scripted order in fixtures
 /// and tests.
 pub fn normalize_dma(record: &Dma, ordinal: u64) -> Option<DmaObservation> {
+    // A damaged record can end before it starts. An unseen entry is 0.
+    if record.entry_ns > record.exit_ns {
+        return None;
+    }
     match record.kind {
         MV_DMA_QUEUE_CREATE | MV_DMA_QUEUE_USE | MV_DMA_QUEUE_RETIRE => {
             if record.dir != 0 || record.token == 0 || record.idem == 0 {
@@ -1626,6 +1630,15 @@ mod tests {
         // Loss stays the stronger statement.
         capture.transport_loss = true;
         assert_eq!(row(&capture).reason, "quarantined");
+    }
+
+    #[test]
+    fn a_record_that_ends_before_it_starts_is_lost() {
+        let mut record = sample_op();
+        record.exit_ns = record.entry_ns;
+        assert!(normalize_dma(&record, 0).is_some());
+        record.entry_ns += 1;
+        assert!(normalize_dma(&record, 0).is_none());
     }
 
     #[test]

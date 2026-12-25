@@ -149,15 +149,6 @@ impl<const POOL_N: usize> PoolTracker<POOL_N> {
             }
             self.pools.insert(pool.clone(), PoolState::default());
         }
-        if ev.pool.unit != "bytes" {
-            if let Some(st) = self.pools.get_mut(&pool) {
-                st.samples += 1;
-                st.invalid += 1;
-                st.streak = 0;
-            }
-            self.note_once(&format!("non-byte pool sample ignored for {pool}"));
-            return;
-        }
         let zero_cap = ev.pool.has_capacity && ev.pool.capacity_bytes == 0;
         if zero_cap {
             self.note_once("zero pool capacity cannot form a ratio");
@@ -416,15 +407,7 @@ mod tests {
     use crate::model::event::{Event, Gap, PoolSample};
     use crate::model::metric::Metric;
 
-    fn sample(
-        pool: &str,
-        has_used: bool,
-        used: u64,
-        has_cap: bool,
-        cap: u64,
-        unit: &str,
-        seq: u64,
-    ) -> Event {
+    fn sample(pool: &str, has_used: bool, used: u64, has_cap: bool, cap: u64, seq: u64) -> Event {
         Event {
             session_id: "s1".to_string(),
             seq,
@@ -432,7 +415,6 @@ mod tests {
             kind: "pool_sample".to_string(),
             source_hook: "pool_sampler".to_string(),
             source_backend: "test".to_string(),
-            source_measurement: "observed".to_string(),
             source_correlation: "direct".to_string(),
             pool: PoolSample {
                 pool_id: pool.to_string(),
@@ -440,7 +422,6 @@ mod tests {
                 used_bytes: used,
                 has_capacity: has_cap,
                 capacity_bytes: cap,
-                unit: unit.to_string(),
                 ..Default::default()
             },
             ..Default::default()
@@ -455,7 +436,6 @@ mod tests {
             kind: "gap".to_string(),
             source_hook: "h".to_string(),
             source_backend: "test".to_string(),
-            source_measurement: "observed".to_string(),
             source_correlation: "direct".to_string(),
             gap: Gap {
                 channel: channel.to_string(),
@@ -479,10 +459,10 @@ mod tests {
     #[test]
     fn pressure_vector() {
         let mut t: PoolTracker = PoolTracker::new();
-        t.consume(&sample("p1", true, 900, true, 1000, "bytes", 1));
-        t.consume(&sample("p1", true, 900, true, 1000, "bytes", 2));
+        t.consume(&sample("p1", true, 900, true, 1000, 1));
+        t.consume(&sample("p1", true, 900, true, 1000, 2));
         assert_eq!(t.pressured_pools().len(), 0);
-        t.consume(&sample("p1", true, 900, true, 1000, "bytes", 3));
+        t.consume(&sample("p1", true, 900, true, 1000, 3));
         let hot = t.pressured_pools();
         assert_eq!(hot.len(), 1);
         assert_eq!(hot[0], "p1");
@@ -494,31 +474,31 @@ mod tests {
     #[test]
     fn below_threshold_no_pressure() {
         let mut t: PoolTracker = PoolTracker::new();
-        t.consume(&sample("p1", true, 899, true, 1000, "bytes", 1));
-        t.consume(&sample("p1", true, 900, true, 1000, "bytes", 2));
-        t.consume(&sample("p1", true, 900, true, 1000, "bytes", 3));
+        t.consume(&sample("p1", true, 899, true, 1000, 1));
+        t.consume(&sample("p1", true, 900, true, 1000, 2));
+        t.consume(&sample("p1", true, 900, true, 1000, 3));
         assert_eq!(t.pressured_pools().len(), 0);
     }
 
     #[test]
     fn missing_sample_resets() {
         let mut t: PoolTracker = PoolTracker::new();
-        t.consume(&sample("p1", true, 900, true, 1000, "bytes", 1));
-        t.consume(&sample("p1", true, 900, true, 1000, "bytes", 2));
-        t.consume(&sample("p1", false, 0, true, 1000, "bytes", 3));
-        t.consume(&sample("p1", true, 900, true, 1000, "bytes", 4));
-        t.consume(&sample("p1", true, 900, true, 1000, "bytes", 5));
+        t.consume(&sample("p1", true, 900, true, 1000, 1));
+        t.consume(&sample("p1", true, 900, true, 1000, 2));
+        t.consume(&sample("p1", false, 0, true, 1000, 3));
+        t.consume(&sample("p1", true, 900, true, 1000, 4));
+        t.consume(&sample("p1", true, 900, true, 1000, 5));
         assert_eq!(t.pressured_pools().len(), 0);
-        t.consume(&sample("p1", true, 900, true, 1000, "bytes", 6));
+        t.consume(&sample("p1", true, 900, true, 1000, 6));
         assert_eq!(t.pressured_pools().len(), 1);
     }
 
     #[test]
     fn contemporaneous_capacity() {
         let mut t: PoolTracker = PoolTracker::new();
-        t.consume(&sample("p1", true, 900, true, 1000, "bytes", 1));
-        t.consume(&sample("p1", true, 1800, true, 2000, "bytes", 2));
-        t.consume(&sample("p1", true, 900, true, 1000, "bytes", 3));
+        t.consume(&sample("p1", true, 900, true, 1000, 1));
+        t.consume(&sample("p1", true, 1800, true, 2000, 2));
+        t.consume(&sample("p1", true, 900, true, 1000, 3));
         assert_eq!(t.pressured_pools().len(), 1);
     }
 
@@ -527,9 +507,9 @@ mod tests {
         // Two pool ids for successive generations of one source name
         // keep independent streaks.
         let mut t: PoolTracker = PoolTracker::new();
-        t.consume(&sample("p1g1", true, 900, true, 1000, "bytes", 1));
-        t.consume(&sample("p1g1", true, 900, true, 1000, "bytes", 2));
-        t.consume(&sample("p1g2", true, 900, true, 1000, "bytes", 3));
+        t.consume(&sample("p1g1", true, 900, true, 1000, 1));
+        t.consume(&sample("p1g1", true, 900, true, 1000, 2));
+        t.consume(&sample("p1g2", true, 900, true, 1000, 3));
         assert_eq!(t.pressured_pools().len(), 0);
         assert_eq!(t.streak_of("p1g1").unwrap(), 2);
         assert_eq!(t.streak_of("p1g2").unwrap(), 1);
@@ -538,7 +518,7 @@ mod tests {
     #[test]
     fn zero_capacity_invalid() {
         let mut t: PoolTracker = PoolTracker::new();
-        t.consume(&sample("p1", true, 0, true, 0, "bytes", 1));
+        t.consume(&sample("p1", true, 0, true, 0, 1));
         let rows = t.metrics("window [0,2000)", false);
         let cap = find(&rows, "pool_capacity_bytes", "p1");
         assert!(!cap.has_value);
@@ -546,18 +526,10 @@ mod tests {
     }
 
     #[test]
-    fn unknown_unit_invalid() {
-        let mut t: PoolTracker = PoolTracker::new();
-        t.consume(&sample("p1", true, 900, true, 1000, "slots", 1));
-        assert_eq!(t.streak_of("p1").unwrap(), 0);
-        assert!(!t.limitations().is_empty());
-    }
-
-    #[test]
     fn pool_budget() {
         let mut t = PoolTracker::<1>::new();
-        t.consume(&sample("p1", true, 1, true, 100, "bytes", 1));
-        t.consume(&sample("p2", true, 1, true, 100, "bytes", 2));
+        t.consume(&sample("p1", true, 1, true, 100, 1));
+        t.consume(&sample("p2", true, 1, true, 100, 2));
         assert_eq!(t.streak_of("p1").unwrap(), 0);
         assert!(t.streak_of("p2").is_none());
         assert!(!t.limitations().is_empty());
@@ -566,9 +538,9 @@ mod tests {
     #[test]
     fn pool_table_refusal_visible() {
         let mut t = PoolTracker::<2>::new();
-        t.consume(&sample("p1", true, 900, true, 1000, "bytes", 1));
-        t.consume(&sample("p2", true, 900, true, 1000, "bytes", 2));
-        t.consume(&sample("p3", true, 900, true, 1000, "bytes", 3));
+        t.consume(&sample("p1", true, 900, true, 1000, 1));
+        t.consume(&sample("p2", true, 900, true, 1000, 2));
+        t.consume(&sample("p3", true, 900, true, 1000, 3));
         assert!(!t.limitations().is_empty());
         assert!(t.sees_pools());
     }
@@ -576,8 +548,8 @@ mod tests {
     #[test]
     fn latest_values() {
         let mut t: PoolTracker = PoolTracker::new();
-        t.consume(&sample("p1", true, 100, true, 1000, "bytes", 1));
-        t.consume(&sample("p1", true, 200, true, 1000, "bytes", 2));
+        t.consume(&sample("p1", true, 100, true, 1000, 1));
+        t.consume(&sample("p1", true, 200, true, 1000, 2));
         let rows = t.metrics("window [0,2000)", false);
         assert_eq!(find(&rows, "pool_used_bytes", "p1").value, 200);
         assert_eq!(find(&rows, "pool_capacity_bytes", "p1").value, 1000);
@@ -586,7 +558,7 @@ mod tests {
     #[test]
     fn hiwater_gauge() {
         let mut t: PoolTracker = PoolTracker::new();
-        let mut first = sample("p1", true, 100, true, 1000, "bytes", 1);
+        let mut first = sample("p1", true, 100, true, 1000, 1);
         first.pool.has_hiwater = true;
         first.pool.hiwater_bytes = 400;
         t.consume(&first);
@@ -597,7 +569,7 @@ mod tests {
         assert_eq!(h.unit, "bytes");
         assert_eq!(h.confidence, "high");
         // Latest wins; a sample without hiwater keeps the old mark.
-        t.consume(&sample("p1", true, 100, true, 1000, "bytes", 2));
+        t.consume(&sample("p1", true, 100, true, 1000, 2));
         let rows = t.metrics("window [0,2000)", false);
         assert_eq!(find(&rows, "pool_hiwater_bytes", "p1").value, 400);
         // It is not the latest one when the kernel then gave none.
@@ -606,14 +578,14 @@ mod tests {
                 .notes
                 .contains("Earlier")
         );
-        let mut none = sample("p1", true, 600, true, 1000, "bytes", 2);
+        let mut none = sample("p1", true, 600, true, 1000, 2);
         none.pool.reason = "untracked".into();
         t.consume(&none);
         let rows = t.metrics("window [0,2000)", false);
         let h = find(&rows, "pool_hiwater_bytes", "p1");
         assert_eq!(h.value, 400);
         assert!(h.notes.starts_with("Earlier allocator high-water mark: "));
-        let mut second = sample("p1", true, 100, true, 1000, "bytes", 3);
+        let mut second = sample("p1", true, 100, true, 1000, 3);
         second.pool.has_hiwater = true;
         second.pool.hiwater_bytes = 500;
         t.consume(&second);
@@ -629,7 +601,7 @@ mod tests {
     #[test]
     fn a_peak_that_was_not_tracked_says_not_measured() {
         let mut t: PoolTracker = PoolTracker::new();
-        let mut ev = sample("p1", true, 100, true, 1000, "bytes", 1);
+        let mut ev = sample("p1", true, 100, true, 1000, 1);
         ev.pool.reason = "untracked".into();
         t.consume(&ev);
         let rows = t.metrics("window [0,2000)", false);
@@ -653,7 +625,7 @@ mod tests {
             (8192, 8192, Some(8192)),
         ] {
             let mut t: PoolTracker = PoolTracker::new();
-            let mut ev = sample("p1", true, used, true, 65536, "bytes", 1);
+            let mut ev = sample("p1", true, used, true, 65536, 1);
             ev.pool.has_hiwater = true;
             ev.pool.hiwater_bytes = peak;
             t.consume(&ev);
@@ -669,7 +641,7 @@ mod tests {
     #[test]
     fn detail_gap_degrades_gauges() {
         let mut t: PoolTracker = PoolTracker::new();
-        t.consume(&sample("p1", true, 900, true, 1000, "bytes", 1));
+        t.consume(&sample("p1", true, 900, true, 1000, 1));
         t.consume(&gap("detail", 2));
         let rows = t.metrics("window [0,2000)", false);
         assert_eq!(find(&rows, "pool_used_bytes", "p1").coverage, "partial");
@@ -683,8 +655,8 @@ mod tests {
     #[test]
     fn partial_sample_keeps_known_half() {
         let mut t: PoolTracker = PoolTracker::new();
-        t.consume(&sample("p1", true, 900, false, 0, "bytes", 1));
-        t.consume(&sample("p2", false, 0, true, 1000, "bytes", 2));
+        t.consume(&sample("p1", true, 900, false, 0, 1));
+        t.consume(&sample("p2", false, 0, true, 1000, 2));
         let rows = t.metrics("window [0,2000)", false);
         let used = find(&rows, "pool_used_bytes", "p1");
         assert!(used.has_value);
@@ -699,11 +671,11 @@ mod tests {
     #[test]
     fn partial_sample_resets_streak() {
         let mut t: PoolTracker = PoolTracker::new();
-        t.consume(&sample("p1", true, 900, true, 1000, "bytes", 1));
-        t.consume(&sample("p1", true, 900, true, 1000, "bytes", 2));
+        t.consume(&sample("p1", true, 900, true, 1000, 1));
+        t.consume(&sample("p1", true, 900, true, 1000, 2));
         assert_eq!(t.streak_of("p1").unwrap(), 2);
         // The known half still lands, but pressure needs both halves.
-        t.consume(&sample("p1", true, 950, false, 0, "bytes", 3));
+        t.consume(&sample("p1", true, 950, false, 0, 3));
         assert_eq!(t.streak_of("p1").unwrap(), 0);
         let rows = t.metrics("window [0,2000)", false);
         assert_eq!(find(&rows, "pool_used_bytes", "p1").value, 950);
@@ -712,7 +684,7 @@ mod tests {
     #[test]
     fn unrelated_gap_keeps_gauges_complete() {
         let mut t: PoolTracker = PoolTracker::new();
-        t.consume(&sample("p1", true, 900, true, 1000, "bytes", 1));
+        t.consume(&sample("p1", true, 900, true, 1000, 1));
         t.consume(&gap("aggregate", 2));
         let rows = t.metrics("window [0,2000)", false);
         assert_eq!(
@@ -726,12 +698,12 @@ mod tests {
         // Streaks never cross a detail gap: a hidden sample may
         // sit below the threshold.
         let mut t: PoolTracker = PoolTracker::new();
-        t.consume(&sample("p1", true, 900, true, 1000, "bytes", 1));
-        t.consume(&sample("p1", true, 900, true, 1000, "bytes", 2));
+        t.consume(&sample("p1", true, 900, true, 1000, 1));
+        t.consume(&sample("p1", true, 900, true, 1000, 2));
         assert_eq!(t.streak_of("p1").unwrap(), 2);
         t.consume(&gap("detail", 3));
         assert_eq!(t.streak_of("p1").unwrap(), 0);
-        t.consume(&sample("p1", true, 900, true, 1000, "bytes", 4));
+        t.consume(&sample("p1", true, 900, true, 1000, 4));
         assert_eq!(t.streak_of("p1").unwrap(), 1);
         assert_eq!(t.pressured_pools().len(), 0);
     }
@@ -741,9 +713,9 @@ mod tests {
         // 90% of 1001 is 900.9: the floor-division threshold is
         // 901, so 900 does not qualify but 901 does.
         let mut t: PoolTracker = PoolTracker::new();
-        t.consume(&sample("p1", true, 900, true, 1001, "bytes", 1));
+        t.consume(&sample("p1", true, 900, true, 1001, 1));
         assert_eq!(t.streak_of("p1").unwrap(), 0);
-        t.consume(&sample("p1", true, 901, true, 1001, "bytes", 2));
+        t.consume(&sample("p1", true, 901, true, 1001, 2));
         assert_eq!(t.streak_of("p1").unwrap(), 1);
     }
 
@@ -752,9 +724,9 @@ mod tests {
         // Usage at or above the threshold qualifies, even past
         // nominal capacity: over-capacity is pressure, not a reset.
         let mut t: PoolTracker = PoolTracker::new();
-        t.consume(&sample("p1", true, 1100, true, 1000, "bytes", 1));
-        t.consume(&sample("p1", true, 1100, true, 1000, "bytes", 2));
-        t.consume(&sample("p1", true, 1100, true, 1000, "bytes", 3));
+        t.consume(&sample("p1", true, 1100, true, 1000, 1));
+        t.consume(&sample("p1", true, 1100, true, 1000, 2));
+        t.consume(&sample("p1", true, 1100, true, 1000, 3));
         assert_eq!(t.pressured_pools().len(), 1);
     }
 
@@ -763,11 +735,11 @@ mod tests {
         // Only the sample stream's own channel breaks streaks:
         // an aggregate gap leaves the streak and gauges alone.
         let mut t: PoolTracker = PoolTracker::new();
-        t.consume(&sample("p1", true, 900, true, 1000, "bytes", 1));
-        t.consume(&sample("p1", true, 900, true, 1000, "bytes", 2));
+        t.consume(&sample("p1", true, 900, true, 1000, 1));
+        t.consume(&sample("p1", true, 900, true, 1000, 2));
         t.consume(&gap("aggregate", 3));
         assert_eq!(t.streak_of("p1").unwrap(), 2);
-        t.consume(&sample("p1", true, 900, true, 1000, "bytes", 4));
+        t.consume(&sample("p1", true, 900, true, 1000, 4));
         assert_eq!(t.pressured_pools().len(), 1);
     }
 
@@ -780,7 +752,7 @@ mod tests {
         let mut t: PoolTracker = PoolTracker::new();
         for i in 0..257 {
             let id = format!("pool-{i:03}");
-            t.consume(&sample(&id, true, 900, true, 1000, "bytes", i as u64 + 1));
+            t.consume(&sample(&id, true, 900, true, 1000, i as u64 + 1));
         }
         assert_eq!(t.withheld_from_detail(), 1);
         let rows = t.metrics("window [0,2000)", false);
@@ -799,7 +771,7 @@ mod tests {
         let mut full: PoolTracker = PoolTracker::new();
         for i in 0..256 {
             let id = format!("pool-{i:03}");
-            full.consume(&sample(&id, true, 900, true, 1000, "bytes", i as u64 + 1));
+            full.consume(&sample(&id, true, 900, true, 1000, i as u64 + 1));
         }
         assert_eq!(full.withheld_from_detail(), 0);
         let rows = full.metrics("window [0,2000)", false);
@@ -814,7 +786,7 @@ mod tests {
         let mut t: PoolTracker = PoolTracker::new();
         for i in 0..1025 {
             let id = format!("pool-{i:04}");
-            t.consume(&sample(&id, true, 900, true, 1000, "bytes", i as u64 + 1));
+            t.consume(&sample(&id, true, 900, true, 1000, i as u64 + 1));
         }
         assert_eq!(t.refused_samples(), 1);
         assert_eq!(t.withheld_from_detail(), 768);

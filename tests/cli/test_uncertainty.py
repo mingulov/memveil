@@ -111,16 +111,6 @@ class Uncertainty(unittest.TestCase):
         r = self.report(0)
         self.assertTrue(any(f['code'] == 'POOL_PRESSURE' for f in r['findings']))
 
-    def test_estimated_copy_rejected(self):
-        for strength in ('estimated', 'derived'):
-            for mixed in (False, True):
-                with self.subTest(strength=strength, mixed=mixed):
-                    self.load('lifecycle/lifecycle-nested')
-                    copies = [ev for ev in self.events if ev['kind'] == 'copy']
-                    for ev in copies[:1] if mixed else copies:
-                        ev['source']['measurement'] = strength
-                    self.report(2)
-
     def test_observed_copy_and_occupancy(self):
         self.load('lifecycle/lifecycle-nested')
         r = self.report(0)
@@ -228,7 +218,7 @@ class Uncertainty(unittest.TestCase):
             for i in range(devices)]
         for name in ('mapping_lifecycle', 'pool_stats'):
             session['capabilities'][name].update(
-                status='verified', reason='Independent synthetic diagnostics test.',
+                status='partial', reason='Independent synthetic diagnostics test.',
                 hooks=['synthetic:review'])
         session['quality']['detail']['scope'] = 'Independently authored complete synthetic records'
         session['quality']['correlation']['reason'] = 'No omitted records; one explicitly unpaired map'
@@ -241,7 +231,7 @@ class Uncertainty(unittest.TestCase):
                 'seq': str(n), 'ts_ns': str(1100000000 + n * 1000),
                 'kind': kind, 'source': {
                     'hook': 'synthetic:review', 'backend': 'synthetic',
-                    'measurement': 'observed', 'correlation': correlation},
+                    'correlation': correlation},
                 'data': data})
 
         for i in range(devices):
@@ -251,7 +241,7 @@ class Uncertainty(unittest.TestCase):
         if triggers:
             event('map_result', {
                 'operation_id': 'unpaired-op', 'success': True,
-                'mapping_id': 'm1', 'return_code': None,
+                'mapping_id': 'm1',
                 'mapped_bytes': '4096', 'wire_generation': None,
                 'wire_identity': None}, 'unpaired')
             for pool in pools:
@@ -259,13 +249,13 @@ class Uncertainty(unittest.TestCase):
                 for _ in range(3):
                     event('pool_sample', {
                         'pool_id': pool, 'used_bytes': used,
-                        'capacity_bytes': '1000', 'unit': 'bytes'})
+                        'capacity_bytes': '1000'})
         else:
             for pool in pools:
                 for _ in range(3):
                     event('pool_sample', {
                         'pool_id': pool, 'used_bytes': '100',
-                        'capacity_bytes': '1000', 'unit': 'bytes'})
+                        'capacity_bytes': '1000'})
         raw = seal(session, events)
         (cap / 'session.json').write_text(json.dumps(session))
         (cap / 'events.ndjson').write_bytes(raw)
