@@ -719,7 +719,7 @@ fn dma_transport_loss_voids_direct() {
 
 #[test]
 fn a_seen_bounce_counts_also_when_records_are_missing() {
-    // The bounce is in the call's own thread, so no lost record can own it.
+    // The bounce is in the call's own thread and has its size.
     // Without one, the lost record may have been it.
     let good = op_input(vec![op(9, DM_OP_MAP, 4096, 100, 150, 0, 0)], Vec::new());
     for lossy in [

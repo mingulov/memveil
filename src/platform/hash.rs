@@ -278,6 +278,9 @@ mod tests {
     /// Says something only on a processor with the instructions.
     #[test]
     fn the_processor_and_the_plain_code_agree() {
+        if !std::arch::is_x86_feature_detected!("sha") {
+            eprintln!("this processor has no SHA instructions: nothing is compared");
+        }
         let mut state = 1u64;
         let mut byte = || {
             state = state.wrapping_mul(6364136223846793005).wrapping_add(1);

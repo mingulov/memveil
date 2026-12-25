@@ -134,7 +134,8 @@ const MV_DM_USE_NOTIFY: u16 = 4;
 const MV_DM_DIR_NONE: u16 = 3;
 /// Wire flags bit: queue num saturated.
 const MV_DM_FLAG_NUM_SATURATED: u16 = 1 << 1;
-/// Wire flags bit: a direct physical-range map or unmap.
+/// Wire flags bit: a direct physical-range map or unmap, or an allocation on a
+/// chosen memory node.
 const MV_DM_FLAG_DIRECT: u16 = 1 << 2;
 /// Wire flags bit: a scatter list.
 const MV_DM_FLAG_LIST: u16 = 1 << 5;
@@ -2666,12 +2667,12 @@ pub fn mv_dm_alloc_exit(ctx: FExitContext) -> i32 {
         mv_count(MV_DM_IDENTITY_FAILURE);
         return 0;
     }
-    mv_allocated(&ctx, ctx.arg(1))
+    mv_allocated(&ctx, MV_DM_OP_ALLOC, ctx.arg(1))
 }
 
 /// Match and emit one finished allocation.
 #[inline(always)]
-fn mv_allocated(ctx: &FExitContext, size: u64) -> i32 {
+fn mv_allocated(ctx: &FExitContext, kind: u16, size: u64) -> i32 {
     let ret: u64 = match ctx.ret() {
         Ok(value) => value,
         Err(_) => {
@@ -2681,7 +2682,7 @@ fn mv_allocated(ctx: &FExitContext, size: u64) -> i32 {
             return 0;
         }
     };
-    let token = mv_exit_op(MV_DM_OP_ALLOC, size, MV_DM_DIR_NONE, ret == 0, 0);
+    let token = mv_exit_op(kind, size, MV_DM_DIR_NONE, ret == 0, 0);
     mv_live_add(ctx.arg(0), MV_DM_LIVE_ALLOC, ret, token);
     0
 }
@@ -2719,7 +2720,7 @@ pub fn mv_dm_alloc_node_enter(ctx: FEntryContext) -> i32 {
     let dev: u64 = ctx.arg(0);
     let size: u64 = ctx.arg(1);
     if mv_nested_enter(MV_DM_MARK_ALLOC, dev, size, MV_DM_DIR_NONE) == 0 {
-        mv_enter_op(MV_DM_OP_ALLOC, dev, size, MV_DM_DIR_NONE);
+        mv_enter_op(MV_DM_OP_ALLOC | MV_DM_KIND_DIRECT, dev, size, MV_DM_DIR_NONE);
     }
     0
 }
@@ -2736,7 +2737,7 @@ pub fn mv_dm_alloc_node_exit(ctx: FExitContext) -> i32 {
     if mv_nested_exit(MV_DM_MARK_ALLOC, dev, size, MV_DM_DIR_NONE) != 0 {
         return 0;
     }
-    mv_allocated(&ctx, size)
+    mv_allocated(&ctx, MV_DM_OP_ALLOC | MV_DM_KIND_DIRECT, size)
 }
 
 /// fentry on `dma_free_attrs`: emit one coherent-free release.

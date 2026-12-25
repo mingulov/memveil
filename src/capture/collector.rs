@@ -607,6 +607,12 @@ struct Stored {
     last_ts: u64,
     next_seq: u64,
     stream: CommittedStream,
+    /// Attempts that the join with the DMA calls may name.
+    tapped: usize,
+    /// Whether a pool sample says how much is used, and how many there are.
+    pool_ok: bool,
+    pool_periodic: i64,
+    pool_postcap: i64,
 }
 
 /// The collected lines are written when they have this many bytes.
@@ -978,6 +984,8 @@ pub struct Collector {
     signal_error: String,
     /// Why the recording ends with an error, in words; empty without one.
     fault: String,
+    /// Collected lines could not be written and are not in the file.
+    block_lost: bool,
     output_fs: String,
     pool_final: NormalizedPoolSample,
     pool_final_ts: u64,
@@ -1004,14 +1012,11 @@ pub struct Collector {
     context_samples: u64,
     context_next_ts: u64,
     context_outer_bounded: bool,
-    pool_ok: bool,
     pool_reason: String,
     /// The latest sample had no usable peak.
     pool_untracked: bool,
     pool_next_ts: u64,
-    pool_periodic: i64,
     pool_periodic_capped: bool,
-    pool_postcap: i64,
     pool_postcap_capped: bool,
     stop_ctl: StopController,
     /// Where the ready line goes; stdout when unset.
@@ -1287,6 +1292,7 @@ impl Collector {
             secondary_causes: Vec::new(),
             signal_error: String::new(),
             fault: String::new(),
+            block_lost: false,
             output_fs: String::new(),
             pool_final: NormalizedPoolSample::default(),
             pool_final_ts: 0,
@@ -1306,13 +1312,10 @@ impl Collector {
             context_samples: 0,
             context_next_ts: 0,
             context_outer_bounded: false,
-            pool_ok: false,
             pool_reason: String::new(),
             pool_untracked: false,
             pool_next_ts: 0,
-            pool_periodic: 0,
             pool_periodic_capped: false,
-            pool_postcap: 0,
             pool_postcap_capped: false,
             stop_ctl: StopController::new(),
             ready_out: None,
@@ -1777,6 +1780,11 @@ impl Collector {
         }
         let mut stop = self.poll_loop_with(kernel, lifetimes, dma, clock, signal, writer);
         if stop != "unfinalizable" {
+            if self.block_lost {
+                // They would name records that are not in the file.
+                self.rejected += self.held.len() as u64;
+                self.held = HeldCopies::default();
+            }
             self.flush_held(writer);
             let wrote = self.write_block(writer);
             if !wrote.is_empty() {
@@ -2547,7 +2555,8 @@ impl Collector {
         if !self.attempt_detach_ok {
             return false;
         }
-        if self.attempt_dropped {
+        // The DMA calls of the devices that a filter left out are recorded too.
+        if self.attempt_dropped || self.filtered != 0 {
             return false;
         }
         if self.stop_drain_busy {
@@ -3549,12 +3558,13 @@ impl Collector {
             }
             self.account_line(&line, "pool_sample");
             if base.0.has_used_bytes || base.0.has_capacity_bytes {
-                self.pool_ok = true;
+                self.stored.pool_ok = true;
             }
             if base.1 > self.stored.last_ts {
                 self.stored.last_ts = base.1;
             }
             self.note_pool_reason(&base.0);
+            self.written = self.stored.clone();
         }
         self.pool_next_ts = checked_add(self.attach_ns, POOL_SAMPLE_INTERVAL_NS);
         // The open context sample anchors the resample
@@ -3577,7 +3587,10 @@ impl Collector {
 impl Collector {
     /// Snapshot committed metadata without claiming terminal settlement.
     fn checkpoint<W: WriterSource>(&mut self, writer: &mut W, now: u64) -> String {
-        self.checkpoint_next_ns = sat_add_u64(now, 10000000000).0;
+        // After 1, 2, 4 and 8 s, then every 10 s: a short recording that is
+        // killed has something to recover too.
+        let age = now.saturating_sub(self.ready_ns);
+        self.checkpoint_next_ns = now.saturating_add(age.clamp(1_000_000_000, 10_000_000_000));
         if self.checkpoint_generation == u64::MAX {
             self.checkpoint_failures = sat_add_u64(self.checkpoint_failures, 1).0;
             return "checkpoint generation exhausted".to_string();
@@ -3887,6 +3900,8 @@ impl Collector {
         }
         self.write_failed += self.stored.records - self.written.records;
         self.stored = self.written.clone();
+        self.dma_data.keep_attempts(self.stored.tapped);
+        self.block_lost = true;
         self.lost_write(&wrote)
     }
 
@@ -4115,6 +4130,7 @@ impl Collector {
         if !self.cfg.has_dma || self.cfg.dma_cell.is_empty() {
             return;
         }
+        self.stored.tapped += 1;
         self.dma_data.push_attempt(
             DmaBounceAttempt {
                 operation_id: normalized.operation_id.clone(),
@@ -5251,6 +5267,20 @@ impl Collector {
             let kinds = [("sync", self.stored.syncs > 0)];
             empty_relation_under_loss(&mut health.sync_attribution, &kinds, detail);
         }
+        if self.block_lost {
+            // The registry still counts the lines that were lost.
+            for class in [
+                &mut health.mapping_release,
+                &mut health.copy_attribution,
+                &mut health.sync_attribution,
+            ] {
+                class.status = "unknown".to_string();
+                class.has_loss_count = false;
+                class.loss_count = 0;
+                class.reason = "collected records could not be written".to_string();
+                class.evidence_refs.clear();
+            }
+        }
         out.q_correlation = self.registry.aggregate_of(&health);
         out.q_corr_mapping = health.mapping_release;
         out.q_corr_copy = health.copy_attribution;
@@ -5353,7 +5383,7 @@ impl Collector {
             return String::new();
         }
         self.pool_next_ts = checked_add(now, POOL_SAMPLE_INTERVAL_NS);
-        if self.pool_periodic >= POOL_PERIODIC_MAX {
+        if self.stored.pool_periodic >= POOL_PERIODIC_MAX {
             self.pool_periodic_capped = true;
             return self.maybe_sample_pool_postcap(clock, writer);
         }
@@ -5371,10 +5401,10 @@ impl Collector {
             return verdict;
         }
         if fired.0.has_used_bytes || fired.0.has_capacity_bytes {
-            self.pool_ok = true;
+            self.stored.pool_ok = true;
         }
         self.note_pool_reason(&fired.0);
-        self.pool_periodic += 1;
+        self.stored.pool_periodic += 1;
         String::new()
     }
 
@@ -5404,7 +5434,7 @@ impl Collector {
         if !pool_sample_pressured(&fired.0) {
             return String::new();
         }
-        if self.pool_postcap >= POOL_POSTCAP_MAX {
+        if self.stored.pool_postcap >= POOL_POSTCAP_MAX {
             self.pool_postcap_capped = true;
             return String::new();
         }
@@ -5421,10 +5451,10 @@ impl Collector {
             return verdict;
         }
         if fired.0.has_used_bytes || fired.0.has_capacity_bytes {
-            self.pool_ok = true;
+            self.stored.pool_ok = true;
         }
         self.note_pool_reason(&fired.0);
-        self.pool_postcap += 1;
+        self.stored.pool_postcap += 1;
         String::new()
     }
 
@@ -5485,7 +5515,7 @@ impl Collector {
         if wrote.ok {
             self.account_line(&line, "pool_sample");
             if sample.has_used_bytes || sample.has_capacity_bytes {
-                self.pool_ok = true;
+                self.stored.pool_ok = true;
             }
             if ts_ns > self.stored.last_ts {
                 self.stored.last_ts = ts_ns;
@@ -6338,6 +6368,8 @@ impl Collector {
 
     /// Keep the events file for forensics; no session.
     fn drop_unfinalizable<W: WriterSource>(&mut self, writer: &mut W) -> RunResult {
+        // For whoever looks into the file; nothing else reads them.
+        let _ = writer.flush();
         writer.discard();
         RunResult {
             exit_code: EXIT_ERROR,
@@ -7025,14 +7057,14 @@ impl Collector {
                 out.cap_sync_requests.reason += "; liveness hooks silent";
             }
         }
-        if self.pool_ok {
+        if self.stored.pool_ok {
             let mut pcap = Capability {
                 status: "partial".to_string(),
                 ..Default::default()
             };
             let mut cadence = format!(
                 "default-pool debugfs samples at capture start and close plus {} periodic samples ({}s cadence)",
-                format_u64(self.pool_periodic as u64),
+                format_u64(self.stored.pool_periodic as u64),
                 format_u64(POOL_SAMPLE_INTERVAL_NS / 1000000000),
             );
             if self.pool_periodic_capped {
@@ -7040,10 +7072,10 @@ impl Collector {
                     "; routine sampling stopped at {} (count cap)",
                     format_u64(POOL_PERIODIC_MAX as u64),
                 );
-                if self.pool_postcap > 0 {
+                if self.stored.pool_postcap > 0 {
                     cadence += &format!(
                         "; {} pressurized samples persisted past the cap",
-                        format_u64(self.pool_postcap as u64),
+                        format_u64(self.stored.pool_postcap as u64),
                     );
                 } else {
                     cadence += "; quiet ticks past the cap persist nothing";
@@ -9415,6 +9447,8 @@ pub(crate) mod script {
         /// Write in blocks as a recording does; the signal comes after this
         /// many looks. Else each line is written at once.
         pub(crate) blocks: Option<usize>,
+        /// A pool sample is the first line.
+        pub(crate) pool: bool,
     }
 
     impl Default for RunOpts {
@@ -9445,6 +9479,7 @@ pub(crate) mod script {
                 strict: false,
                 read_files: true,
                 blocks: None,
+                pool: false,
             }
         }
     }
@@ -9550,6 +9585,7 @@ pub(crate) mod script {
             lifecycle_ring_bytes: 8388608,
             has_copy: opts.channels >= 3,
             copy_ring_bytes: 8388608,
+            has_pool_sample: opts.pool,
             attempt_loss_lower_bound: opts.lower_bound,
             strict: opts.strict,
             ..Default::default()
@@ -12970,7 +13006,7 @@ mod tests {
             ..Default::default()
         };
         let mut coll = Collector::new(cfg);
-        coll.pool_periodic = 4096;
+        coll.stored.pool_periodic = 4096;
         coll.pool_periodic_capped = true;
         coll.pool_next_ts = 1000000000;
         coll
@@ -13001,7 +13037,7 @@ mod tests {
             let verdict = drive_tick(&mut coll, &mut writer, 1000000000 + i * 1000000000);
             assert_eq!(verdict, "");
         }
-        assert_eq!(coll.pool_postcap, 0);
+        assert_eq!(coll.stored.pool_postcap, 0);
         assert_eq!(writer.appends, 0);
         assert_eq!(coll.pool_next_ts, 4000000000);
     }
@@ -13017,7 +13053,7 @@ mod tests {
             let verdict = drive_tick(&mut coll, &mut writer, 1000000000 + i * 1000000000);
             assert_eq!(verdict, "");
         }
-        assert_eq!(coll.pool_postcap, 3);
+        assert_eq!(coll.stored.pool_postcap, 3);
         assert_eq!(writer.appends, 3);
         assert!(!coll.pool_postcap_capped);
     }
@@ -13028,11 +13064,11 @@ mod tests {
         // 64 latches exhaustion and persists nothing.
         let tmp = TestDir::create("memveil-pool-timer").expect("mkdtemp");
         let mut coll = capped_collector(&pool_fixture("debugfs-pressure"));
-        coll.pool_postcap = 64;
+        coll.stored.pool_postcap = 64;
         let mut writer = pool_writer(&tmp);
         let verdict = drive_tick(&mut coll, &mut writer, 1000000000);
         assert_eq!(verdict, "");
-        assert_eq!(coll.pool_postcap, 64);
+        assert_eq!(coll.stored.pool_postcap, 64);
         assert_eq!(writer.appends, 0);
         assert!(coll.pool_postcap_capped);
     }
@@ -13042,8 +13078,8 @@ mod tests {
         // The session reason names the thinning: routine stop,
         // post-cap count, exhaustion.
         let mut coll = capped_collector(&pool_fixture("debugfs-ok"));
-        coll.pool_postcap = 2;
-        coll.pool_ok = true;
+        coll.stored.pool_postcap = 2;
+        coll.stored.pool_ok = true;
         let session = coll.assemble().expect("assemble");
         let reason = session.cap_pool_stats.reason.clone();
         assert!(
@@ -13069,7 +13105,7 @@ mod tests {
     #[test]
     fn an_untracked_peak_is_not_a_read_failure() {
         let mut coll = capped_collector(&pool_fixture("debugfs-ok"));
-        coll.pool_ok = true;
+        coll.stored.pool_ok = true;
         let sample = |reason: &str| crate::capture::pools::NormalizedPoolSample {
             reason: reason.into(),
             ..Default::default()
@@ -13088,12 +13124,17 @@ mod tests {
     /// A recording of `count` attempts that writes in blocks, then a signal
     /// after `quiet` looks for one.
     fn run_blocks(count: u64, quiet: usize) -> CaseOut {
+        run_blocks_after(count, quiet, false)
+    }
+
+    fn run_blocks_after(count: u64, quiet: usize, pool: bool) -> CaseOut {
         let tmp = TestDir::create("memveil-blocks").expect("mkdtemp");
         let record = |seq| attempt_payload(seq, 1_000_000 + seq, 64, "dev");
         let bytes = count * 64;
         let opts = RunOpts {
             channels: 1,
             blocks: Some(quiet),
+            pool,
             timeouts: 200,
             ..RunOpts::default()
         };
@@ -13136,17 +13177,26 @@ mod tests {
     fn a_block_that_cannot_be_written_is_lost_whole_and_counted() {
         // The first write is the checkpoint, the next ones are blocks: the last
         // lines go after a tenth of a second.
-        for (fail_from, count) in [(2, 100), (3, 300)] {
+        for (fail_from, count, pool) in [(2, 100, false), (3, 300, false), (3, 100, true)] {
             let _armed = arm(FaultPlan {
                 pwrite_fail_from: Some(fail_from),
                 pwrite_fail_errno: libc::ENOSPC,
                 pwrite_fail_tags: vec!["events.ndjson"],
                 ..FaultPlan::default()
             });
-            let c = run_blocks(count, 17);
-            assert_eq!(c.end_reason, "error");
+            let c = run_blocks_after(count, 17, pool);
+            assert_eq!(
+                (c.end_reason.as_str(), c.outcome.as_str()),
+                ("error", "error")
+            );
+            assert_eq!(
+                c.diagnostic,
+                "cannot write the event file: No space left on device (os error 28); \
+                 what was recorded before is saved"
+            );
+            assert!(c.session.contains("No space left on device"));
             let stored = c.events.matches("bounce_attempt").count();
-            assert_eq!(stored > 0, fail_from == 3);
+            assert_eq!(stored > 0, fail_from == 3 && !pool);
             let lost = c.session.split("write_failed=(").nth(1).expect("the loss");
             let lost = lost.split(')').next().expect("a number");
             let lost: usize = lost.parse().expect("a number");
@@ -13183,13 +13233,14 @@ mod tests {
         let mut collector = Collector::new(cfg);
         let result = collector.run(&mut kernel, &mut clock, &mut signal, &mut writer);
         assert_eq!(result.outcome, "finalized");
-        assert_eq!(writer.checkpoint_calls, 4);
+        // After 0, 1, 2, 4, 8, 16 and 26 s.
+        assert_eq!(writer.checkpoint_calls, 7);
         let first = parse_session(&writer.first_checkpoint).expect("first");
         let last = parse_session(&writer.last_checkpoint).expect("last");
         assert_eq!(first.integrity.line_count, 0);
         assert_eq!(first.checkpoint_generation, 1);
-        assert_eq!(last.checkpoint_generation, 4);
-        assert_eq!(last.window_end_ns - first.window_end_ns, 30000000000);
+        assert_eq!(last.checkpoint_generation, 7);
+        assert_eq!(last.window_end_ns - first.window_end_ns, 26000000000);
         assert_eq!(last.stop.checkpoint_failures, 1);
         let final_text = read_text(&format!("{}/checkpoint-cadence/session.json", tmp.as_str()));
         let final_parsed = parse_session(final_text.as_bytes()).expect("final");
@@ -15951,7 +16002,7 @@ mod tests {
         cfg.pool_root = pool_fixture("debugfs-ok");
         let mut collector = Collector::new(cfg);
         // Four samples below the cap.
-        collector.pool_periodic = POOL_PERIODIC_MAX - 4;
+        collector.stored.pool_periodic = POOL_PERIODIC_MAX - 4;
         let mut signal = ScriptSignal::new();
         let result = collector.run(&mut kernel, &mut clock, &mut signal, &mut writer);
         assert_eq!(result.exit_code, 0);
@@ -15986,7 +16037,7 @@ mod tests {
         cfg.pool_root = pool_fixture("debugfs-pressure");
         let mut collector = Collector::new(cfg);
         // Four samples below the cap.
-        collector.pool_periodic = POOL_PERIODIC_MAX - 4;
+        collector.stored.pool_periodic = POOL_PERIODIC_MAX - 4;
         let mut signal = ScriptSignal::new();
         let result = collector.run(&mut kernel, &mut clock, &mut signal, &mut writer);
         assert_eq!(result.exit_code, 0);

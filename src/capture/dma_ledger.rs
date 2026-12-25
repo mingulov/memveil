@@ -137,7 +137,8 @@ pub struct OpCompletion {
     pub dir: u16,
     /// Mapped nents for op-map, else 0.
     pub nents: u16,
-    /// True for a direct physical-range map or unmap.
+    /// True for a direct physical-range map or unmap, and for an allocation on
+    /// a chosen memory node.
     pub direct: bool,
     /// True for a map or unmap of a scatter list.
     pub list: bool,
@@ -168,6 +169,7 @@ impl OpCompletion {
             (DM_OP_UNMAP, true, _) => "fentry:dma_unmap_sg_attrs",
             (DM_OP_UNMAP, _, true) => "fentry:dma_unmap_phys",
             (DM_OP_UNMAP, ..) => "fentry:dma_unmap_page_attrs",
+            (DM_OP_ALLOC, _, true) => "fexit:dma_alloc_attrs_node",
             (DM_OP_ALLOC, ..) => "fexit:dma_alloc_attrs",
             _ => "fentry:dma_free_attrs",
         }
@@ -314,7 +316,9 @@ pub enum Bounced {
 
 /// The bounces that the thread of each call made while it was in the call.
 ///
-/// A call that interrupts another one ends first and takes its own. A list
+/// A call that interrupts another one ends first and takes its own. When its
+/// record is lost and the other call did not bounce, that one gets the bounce if
+/// the size fits: too rare to withhold all others for. A list
 /// bounces once for each part that needs it, any other call once as a whole.
 pub fn link_attempts(completions: &[OpCompletion], attempts: &[BounceAttempt]) -> Vec<Bounced> {
     let mut bounces: Vec<usize> = (0..attempts.len()).collect();
