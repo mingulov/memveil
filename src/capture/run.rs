@@ -27,6 +27,7 @@ use super::loss_check::{LossCheck, check_live};
 use super::reader::DEFAULT_MAX_EVENTS_BYTES as REPLAY_MAX_EVENTS_BYTES;
 use crate::bpf::Channel;
 use crate::bpf::maps::ring_bytes;
+use crate::cli::report::CliError;
 use crate::model::exposure::{
     CAP_ATTEMPT_TRACE, CAP_CENSUS, CAP_COPY_ACTUAL, CAP_DMA_PATHS, CAP_EXPOSURE_CONTEXT,
     CAP_GROUP_IO, CAP_MAPPING_INVENTORY, CAP_MAPPING_LIFECYCLE, CAP_OBJECT_LIFETIMES,
@@ -60,10 +61,6 @@ use crate::platform::trace_offsets::{MAX_FORMAT_BYTES, OffsetProbe};
 pub const DEFAULT_DURATION_S: u64 = 60;
 /// Default events budget: always replays under the report cap.
 pub const DEFAULT_MAX_EVENTS_BYTES: u64 = REPLAY_MAX_EVENTS_BYTES as u64;
-/// Minimum record budget in bytes.
-pub const MIN_RECORD_BYTES: u64 = 131072;
-/// Maximum record budget in bytes.
-pub const MAX_RECORD_BYTES: u64 = 4294967296;
 /// The capabilities one recording of shared memory takes together.
 pub const SHARED_CAPS: &str = "census,object-lifetimes,mapping-inventory,exposure-context";
 
@@ -120,15 +117,11 @@ pub struct CapsOut {
 
 /// A device filter needs an ordinary channel: hookless exposure
 /// records no attempts to narrow.
-pub fn check_device_selection(
-    caps: &[String],
-    device: bool,
-) -> Result<(), crate::model::validate::ValidationError> {
+pub fn check_device_selection(caps: &[String], device: bool) -> Result<(), CliError> {
     if device && !caps.iter().any(|cap| is_ordinary_capability(cap)) {
-        return Err(crate::model::validate::ValidationError::new(
-            "device",
-            "device selects alongside ordinary channels only",
-        ));
+        return Err(CliError {
+            message: "--device selects alongside ordinary channels only".into(),
+        });
     }
     Ok(())
 }
@@ -357,27 +350,6 @@ pub fn render_provenance(source: &str, v: &LiveValue) -> EvidenceItem {
         item.interpretation = format!("unavailable: {}: {}", v.state, v.detail);
     }
     item
-}
-
-/// Budget bounds of one recording.
-fn check_record_budget(max_events_bytes: u64) -> Option<RunResult> {
-    if max_events_bytes < MIN_RECORD_BYTES {
-        return Some(RunResult {
-            exit_code: EXIT_REFUSAL,
-            diagnostic: format!("budget {max_events_bytes} below 131072"),
-            trusted: true,
-            ..RunResult::default()
-        });
-    }
-    if max_events_bytes > MAX_RECORD_BYTES {
-        return Some(RunResult {
-            exit_code: EXIT_REFUSAL,
-            diagnostic: format!("budget {max_events_bytes} above 4294967296"),
-            trusted: true,
-            ..RunResult::default()
-        });
-    }
-    None
 }
 
 /// Give a refusal for lack of space its code and its advice.
@@ -653,9 +625,6 @@ pub fn run_collector_with<W: WriterSource>(
     } else {
         None
     };
-    if let Some(refusal) = check_record_budget(opts.max_events_bytes) {
-        return refusal;
-    }
     let reader = match open_evidence_reader(root) {
         Ok(reader) => reader,
         Err(e) => {
@@ -1247,20 +1216,6 @@ mod tests {
         RecordOptions {
             output: "/nonexistent-refusal/cap".to_string(),
             ..Default::default()
-        }
-    }
-
-    #[test]
-    fn service_run_bad_budgets_refuse() {
-        // Budgets gate before any resource exists.
-        for budget in [131071u64, 4294967297u64] {
-            let mut opts = run_opts();
-            opts.max_events_bytes = budget;
-            let mut writer = NullWriter;
-            let out = run_collector_with("", opts, &mut writer);
-            assert_eq!(out.exit_code, EXIT_REFUSAL);
-            assert!(out.diagnostic.contains("budget"));
-            assert!(out.trusted);
         }
     }
 

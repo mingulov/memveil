@@ -51,7 +51,7 @@ impl StopError {
 
 impl std::fmt::Display for StopError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "StopError(message={})", self.message)
+        f.write_str(&self.message)
     }
 }
 

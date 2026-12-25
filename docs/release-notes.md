@@ -18,10 +18,10 @@ Not released yet.
   `--capability` word, with a part after a point where it has parts. There are no
   aliases. `--capability all` is refused: it recorded only the three sources of the
   I/O bounce pool, which are now called `io`.
-- `report --format json` and `doctor --format json` begin with `format`,
+- The JSON of `report`, `activity` and `doctor` begins with `format`,
   `format_version` and `program_version`. `doctor --json` is now
-  `doctor --format json`. In both, integers are strings and keys are snake_case.
-  Their schemas allow fields that they do not name.
+  `doctor --format json`. In all, integers are strings and keys are snake_case.
+  The schemas of `report` and `doctor` allow fields that they do not name.
 - No control character of a recording, and no mark that turns text around, reaches the
   terminal: the text outputs show U+FFFD in their place, the JSON outputs an
   escape such as `\u202e`. Before, U+0080 to U+009F and the marks for text direction
@@ -33,6 +33,12 @@ Not released yet.
   the last of two won, and `report` or `doctor` with a word that is not UTF-8 could end
   with status 1 and no message. Only `top --compare-at` can be repeated. The path of a
   recording can have any bytes; a new `--output` must be UTF-8.
+- **A wrong number is told in one way**, with status 2: `--max-events-bytes takes a number
+  from 131072 to 4294967296, not 1`. Before, `record` and `top --output` ended with status
+  3 for this option and did not name it. No number can have a sign, also not `--bins`.
+- Messages have no names of types of the program any more, such as
+  `DurationError(message=...)` or `ValidationError(what=..., message=...)`. The lines of
+  `top --output` about what is not recorded begin with `memveil top:`.
 
 For scripts that read the output of 0.6.1:
 
@@ -59,6 +65,8 @@ For scripts that read the output of 0.6.1:
 | `schema_version`, `engine_version` of a report | `format` and `format_version`, `program_version` |
 | `capabilities` of a report, an object by name | a list of `name`, `status`, `reason` |
 | `capabilities[].id` of `doctor` | `capabilities[].name` |
+| `format` of `activity`, `activity-v1` | `memveil-activity`, with `format_version` |
+| counts in the JSON of `activity`, numbers | strings |
 | `source_declarations[].id` of an assessment | `source_declarations[].source_id` |
 | a counter such as `dax-devices` as a JSON key | `dax_devices` |
 | `privilege.euid` of `doctor`, a number | a string |

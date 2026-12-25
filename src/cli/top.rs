@@ -49,8 +49,8 @@ use crate::cli::options::{self, Misuse, Opt, Verb, Words, flag, misuse, text};
 use crate::cli::record::recording;
 use crate::cli::report::{
     CliError, EXIT_ERROR, EXIT_INTERNAL, EXIT_INVALID, EXIT_OK, EXIT_REFUSAL, MAX_RENDERED_BYTES,
-    analysis_error_text, check_rendered_size, exit_for_report, refusal_stderr_lines,
-    sanitize_diagnostic, set_limit, write_capture_location, write_stderr, write_stderr_trusted,
+    check_rendered_size, exit_for_report, refusal_stderr_lines, sanitize_diagnostic, set_limit,
+    write_capture_location, write_stderr, write_stderr_trusted,
 };
 use crate::model::event::Event;
 use crate::model::exposure::CAP_MAPPING_LIFECYCLE;
@@ -433,7 +433,7 @@ fn parse_duration_opt(text: &str, what: &str) -> Result<u64, CliError> {
     match parse_duration_ns_with_millis(text) {
         Ok(ns) => Ok(ns),
         Err(e) => Err(CliError {
-            message: format!("{what} {e}"),
+            message: format!("{what}: {e}"),
         }),
     }
 }
@@ -520,10 +520,7 @@ pub(crate) fn parse_top_args(args: &[OsString]) -> Result<TopOptions, Misuse> {
         check_device_selection(
             &parse_requested_caps(&opts.live.capabilities).caps,
             opts.has_device,
-        )
-        .map_err(|e| CliError {
-            message: e.to_string(),
-        })?;
+        )?;
     } else {
         set_limit(
             &found,
@@ -568,13 +565,6 @@ fn top_read_failed(detail: &str) -> i64 {
 
 /// Reducer surface behind top's replay loops.
 ///
-/// Finish-path failures render through the shared
-/// [`analysis_error_text`](crate::cli::report::analysis_error_text):
-/// finishing raises a typed analysis error whose default rendering
-/// is `AnalysisError(message=...)`. Consume-path failures stay bare:
-/// consume raises only the generic error whose string form is its
-/// message.
-///
 /// Production runs over [`Analyzer`], mapping its typed errors to
 /// their messages; each arm then renders its own prefix. Tests stub
 /// this trait to fail `consume` on demand: no capture file can
@@ -586,7 +576,7 @@ trait TopReducer {
     fn consume(&mut self, ev: &Event) -> Result<(), String>;
     /// Reduce the stream so far; failures stay internal.
     fn snapshot(&mut self, horizon_ns: u64, partial: bool) -> Result<Report, String>;
-    /// Reduce the whole capture; failures render wrapped.
+    /// Reduce the whole capture.
     fn finish(&mut self, end_ns: u64, partial: bool) -> Result<Report, String>;
 }
 
@@ -884,7 +874,7 @@ impl LiveAnalyzer for TopLiveAnalyzer {
         self.inner
             .borrow_mut()
             .snapshot(horizon_ns, finalized)
-            .map_err(|e| analysis_error_text(&e.message))
+            .map_err(|e| e.message)
     }
 }
 
@@ -1253,7 +1243,7 @@ fn drain<A: TopReducer>(
     seq += 1;
     let mut rep = match analyzer.finish(reader.session.window_end_ns, false) {
         Ok(rep) => rep,
-        Err(message) => return top_failed("memveil top: ", &analysis_error_text(&message)),
+        Err(message) => return top_failed("memveil top: ", &message),
     };
     apply_integrity(
         &mut rep,
@@ -1358,7 +1348,7 @@ fn finish_after_signal<A: TopReducer>(
     }
     let mut rep = match analyzer.finish(reader.session.window_end_ns, false) {
         Ok(rep) => rep,
-        Err(message) => return top_failed("memveil top: ", &analysis_error_text(&message)),
+        Err(message) => return top_failed("memveil top: ", &message),
     };
     apply_integrity(
         &mut rep,
@@ -1576,7 +1566,7 @@ mod tests {
         assert_eq!(opts.device, "d000001");
         let err = parse_top_args(&args(&["--interval=nope", "capdir"]))
             .expect_err("bad eq interval rejects");
-        assert!(err.message.starts_with("--interval "), "{}", err.message);
+        assert!(err.message.starts_with("--interval: "), "{}", err.message);
         // A value-position word never splits, even when it
         // spells a known flag inline.
         let err = parse_top_args(&args(&["--device", "--interval=2s"]))
@@ -1590,7 +1580,7 @@ mod tests {
         assert_eq!(err.message, "missing capture directory");
         let err = parse_top_args(&args(&["--interval", "nope", "capdir"]))
             .expect_err("bad interval rejects");
-        assert!(err.message.starts_with("--interval "), "{}", err.message);
+        assert!(err.message.starts_with("--interval: "), "{}", err.message);
         let err = parse_top_args(&args(&["--nope", "capdir"])).expect_err("unknown rejects");
         assert_eq!(err.message, "unknown option: --nope");
         let err = parse_top_args(&args(&["a", "b"])).expect_err("two dirs reject");
@@ -1598,7 +1588,7 @@ mod tests {
         let err = parse_top_args(&args(&["--long-lived-after", "0s", "capdir"]))
             .expect_err("zero long-lived rejects");
         assert!(
-            err.message.starts_with("--long-lived-after "),
+            err.message.starts_with("--long-lived-after: "),
             "{}",
             err.message
         );
@@ -1632,10 +1622,7 @@ mod tests {
         // one duration grammar, so the error matches report/top.
         let err = parse_top_args(&args(&["--output", "out", "--duration", "nope"]))
             .expect_err("bad live duration rejects");
-        assert_eq!(
-            err.message,
-            "--duration DurationError(message=bad duration: nope)"
-        );
+        assert_eq!(err.message, "--duration: bad duration: nope");
         // --strict flows into the live record options.
         let opts = parse_top_args(&args(&["--output", "out", "--strict"])).expect("parses");
         assert!(opts.strict);
@@ -2893,21 +2880,17 @@ mod tests {
     }
 
     #[test]
-    fn live_snapshot_failure_renders_wrapped() {
-        // The tee bridge wraps typed snapshot failures as
-        // AnalysisError(message=...); consume stays bare.
+    fn live_snapshot_failure_renders_its_message() {
         let mut session = live_template("");
         session.window_end_ns = 100;
         let analyzer = TopLiveAnalyzer::new(session);
         let err = analyzer.snapshot(200, false).unwrap_err();
-        assert_eq!(err, "AnalysisError(message=horizon outside session window)");
+        assert_eq!(err, "horizon outside session window");
     }
 
     #[test]
     fn consume_failure_renders_bare_message() {
-        // Top's consume arms print the message of the reducer without the
-        // AnalysisError(...) wrapper the finish arms use. The stub drives
-        // both real arms (drain and finish_after_signal).
+        // The stub drives both real arms (drain and finish_after_signal).
         let message = "counter overflow".to_string();
 
         let scratch = TestDir::create("memveil-top-consume").expect("scratch");
@@ -2951,7 +2934,6 @@ mod tests {
             assert_eq!(rc, crate::cli::report::EXIT_INVALID);
             let stderr = read_scratch(&err_path);
             assert_eq!(stderr, want);
-            assert!(!stderr.contains("AnalysisError("), "{stderr}");
             assert_eq!(read_scratch(&out), "");
 
             // Finish-after-signal arm: same failure, same bytes.
@@ -2970,7 +2952,6 @@ mod tests {
             assert_eq!(rc, crate::cli::report::EXIT_INVALID);
             let stderr = read_scratch(&err_path);
             assert_eq!(stderr, want);
-            assert!(!stderr.contains("AnalysisError("), "{stderr}");
             assert_eq!(read_scratch(&out), "");
             return;
         }

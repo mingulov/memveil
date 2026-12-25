@@ -18,10 +18,10 @@ from support.seal import sealer
 
 # What the parser refuses and a schema cannot say: part of its message, why.
 ONLY_PARSER = {
-    "message=overflow": "a number above 2^64-1",
+    ": overflow": "a number above 2^64-1",
     "invalid signed count": "a number outside 64 bits with sign",
     "sum differs from line_count": "a sum",
-    "add, message=overflow": "a sum",
+    "add: overflow": "a sum",
     "invalid empty stream": "a sum: no line and no byte go together",
     "invalid sequence bounds or byte count": "a sum",
     "ranges do not add up": "a sum",
@@ -43,7 +43,7 @@ ONLY_PARSER = {
     "invalid list of names": "the order of a list",
     "unknown range id": "the names count up from r-1",
     "duplicate device_id": "one device in two entries",
-    "exposure.sources, message=duplicate": "one coverage row twice",
+    "exposure.sources: duplicate": "one coverage row twice",
 }
 # Another JSON type, or another word, for each value.
 OTHERS = (None, True, False, 0, 7, -1, 1.5, "", "0", "1", "7", "007", "-1",

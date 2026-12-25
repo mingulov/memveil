@@ -13,7 +13,7 @@ use crate::model::report::Report;
 use crate::model::session::Session;
 use crate::model::sharing::{NAMED, UNKNOWN};
 use crate::model::workload::WorkloadBoundary;
-use crate::render::json::{json_key, report_head};
+use crate::render::json::{json_head, json_key};
 use crate::render::{escape_json as q, escape_text};
 use std::fmt::Write as _;
 
@@ -358,7 +358,7 @@ pub(crate) fn render(
             }
         };
         out.push('{');
-        for (key, value) in report_head(&rep.recorded_at, &session.session_id) {
+        for (key, value) in json_head("memveil-report", &rep.recorded_at, &session.session_id) {
             write!(out, "\"{key}\":{value},").unwrap();
         }
         write!(out, concat!("\"kind\":\"first-run-assessment\",",

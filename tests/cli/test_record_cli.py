@@ -34,8 +34,8 @@ def refused(verb, path, args, code, reasons):
     (("--duration", "bogus"), 2, "bad duration: bogus"),
     (("--device", ""), 2, "--device needs a value"),
     (("--device", "d" * 257), 2, "--device must be 1..256 characters"),
-    (("--max-events-bytes", 131071), 3, "below 131072"),
-    (("--max-events-bytes", 4294967297), 3, "above 4294967296"),
+    (("--max-events-bytes", 131071), 2, "from 131072 to 4294967296, not 131071"),
+    (("--max-events-bytes", 4294967297), 2, "from 131072 to 4294967296, not 4294967297"),
     (("--capability", "attempt-trace,nope"), 2, "unknown capability: nope"),
     ((), 3, "code: tracefs-denied")], ids=str)
 def test_record_refuses_and_leaves_nothing(tmp_path, args, code, reason):
@@ -56,7 +56,7 @@ def test_record_needs_an_output_and_has_a_help():
     (("--capability", "conversion-observe"), 2,
      ("unknown capability: conversion-observe",)),
     (("--capability", "census", "--device", "device"), 2,
-     ("device selects alongside ordinary channels only",))], ids=str)
+     ("--device selects alongside ordinary channels only",))], ids=str)
 def test_bad_selections_are_refused(tmp_path, verb, args, code, reasons):
     refused(verb, tmp_path / "out", args, code, reasons)
 

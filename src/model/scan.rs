@@ -15,7 +15,7 @@
 //! colons, truncated input, excessive depth) name the enclosing schema
 //! object in `what`, keep the scanner message verbatim, and carry the
 //! cursor byte offset, so they render as
-//! `ScanError(offset=..., message=...)`. Offsets step exactly like the
+//! `MESSAGE at byte OFFSET`. Offsets step exactly like the
 //! scanner ported: a consumed offending byte reports the position
 //! behind the cursor (`pos - 1`), anything else reports the cursor
 //! itself, and a bad span reports its start. Integer failures are bare
@@ -687,20 +687,14 @@ mod tests {
             assert_eq!(err.what, "observer.cpu");
             assert_eq!(err.message, "bad integer");
             assert_eq!(err.offset, Some(offset));
-            assert_eq!(
-                err.to_string(),
-                format!("ScanError(offset={offset}, message=bad integer)")
-            );
+            assert_eq!(err.to_string(), format!("bad integer at byte {offset}"));
         }
         for (bad, offset) in [("00", 1), ("-01", 2)] {
             let err = scan(bad).parse_int("observer.cpu").unwrap_err();
             assert_eq!(err.what, "observer.cpu");
             assert_eq!(err.message, "leading zero");
             assert_eq!(err.offset, Some(offset));
-            assert_eq!(
-                err.to_string(),
-                format!("ScanError(offset={offset}, message=leading zero)")
-            );
+            assert_eq!(err.to_string(), format!("leading zero at byte {offset}"));
         }
         // Range overflow reports the run end; digit overflow the
         // overflowing digit.
@@ -929,10 +923,7 @@ mod tests {
         assert_eq!(parse_id_field(&mut scan(r#""op-1""#), "f").unwrap(), "op-1");
         let err = parse_id_field(&mut scan(r#""bad id""#), "f").unwrap_err();
         assert_eq!(err.what, "f");
-        assert_eq!(
-            err.message,
-            "ValidationError(what=opaque_id, message=bad character)"
-        );
+        assert_eq!(err.message, "opaque_id: bad character");
         let out = parse_nullable_id(&mut scan("null"), "f").unwrap();
         assert!(!out.has);
         let out = parse_nullable_id(&mut scan(r#""m-1""#), "f").unwrap();
@@ -1055,9 +1046,6 @@ mod tests {
         s.begin_object("c").unwrap();
         let err = s.parse_string("c").unwrap_err();
         assert_eq!(err.what, "c");
-        assert_eq!(
-            err.to_string(),
-            "ScanError(offset=1, message=expected byte 34)"
-        );
+        assert_eq!(err.to_string(), "expected byte 34 at byte 1");
     }
 }

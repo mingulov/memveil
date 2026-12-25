@@ -1791,7 +1791,7 @@ mod tests {
         );
         let err = parse(&bounce).unwrap_err();
         assert_eq!(err.what, "bounce.requested_bytes");
-        assert!(err.message.ends_with("overflow)"), "{err}");
+        assert!(err.message.ends_with("overflow"), "{err}");
         assert!(parse(&base.replace("\"seq\": \"7\"", "\"seq\": \"0\"")).is_ok());
     }
 

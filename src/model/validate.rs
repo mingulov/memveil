@@ -7,11 +7,9 @@
 //!
 //! [`ValidationError`] is the shared scalar-failure type for the whole
 //! model layer: later document parsers reuse it unchanged. Semantic
-//! failures render as
-//! (`ValidationError(what=..., message=...)`), and relabeling sites nest
-//! the inner rendering inside the new message. Structural scanner
-//! failures carry the cursor byte offset and render as
-//! (`ScanError(offset=..., message=...)`).
+//! failures render as `WHAT: MESSAGE`, and relabeling sites nest the inner
+//! rendering inside the new message. Structural scanner failures carry the
+//! cursor byte offset and render as `MESSAGE at byte OFFSET`.
 
 use std::fmt;
 
@@ -39,8 +37,7 @@ impl ValidationError {
     /// Build a structural scanner error at byte `offset`.
     ///
     /// `what` still names the enclosing schema object for diagnostics;
-    /// the rendering drops it
-    /// (`ScanError(offset=..., message=...)`).
+    /// the rendering drops it.
     pub fn scan(offset: usize, what: impl Into<String>, message: impl Into<String>) -> Self {
         Self {
             what: what.into(),
@@ -135,12 +132,8 @@ impl ValidationError {
 impl fmt::Display for ValidationError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self.offset {
-            Some(offset) => write!(f, "ScanError(offset={}, message={})", offset, self.message),
-            None => write!(
-                f,
-                "ValidationError(what={}, message={})",
-                self.what, self.message
-            ),
+            Some(offset) => write!(f, "{} at byte {offset}", self.message),
+            None => write!(f, "{}: {}", self.what, self.message),
         }
     }
 }
@@ -351,23 +344,17 @@ mod tests {
     }
 
     #[test]
-    fn error_display_names_the_type_field_and_message() {
+    fn error_display_names_the_field_and_no_type() {
         let err = ValidationError::new("u64", "leading zero");
         assert_eq!(err.offset, None);
-        assert_eq!(
-            err.to_string(),
-            "ValidationError(what=u64, message=leading zero)"
-        );
+        assert_eq!(err.to_string(), "u64: leading zero");
     }
 
     #[test]
     fn scan_error_renders_the_offset() {
         let err = ValidationError::scan(1, "event", "expected byte 34");
         assert_eq!(err.offset, Some(1));
-        assert_eq!(
-            err.to_string(),
-            "ScanError(offset=1, message=expected byte 34)"
-        );
+        assert_eq!(err.to_string(), "expected byte 34 at byte 1");
     }
 
     #[test]
@@ -377,8 +364,7 @@ mod tests {
         assert_eq!(err.offset, None);
         assert_eq!(
             err.to_string(),
-            "ValidationError(what=event.data, \
-             message=ScanError(offset=309, message=invalid utf-8 in string))"
+            "event.data: invalid utf-8 in string at byte 309"
         );
     }
 }

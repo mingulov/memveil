@@ -134,7 +134,7 @@ pub fn gunzip_member(data: &[u8]) -> GunzipOut {
         return fail("gzip length mismatch");
     }
     if status != TINFLStatus::Done {
-        return fail(&format!("gzip inflate error {status:?}"));
+        return fail("gzip damaged stream");
     }
     if used != payload.len() {
         return fail("gzip data after the stream");

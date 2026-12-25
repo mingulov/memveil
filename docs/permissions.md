@@ -54,7 +54,7 @@ code.
 
 `record` checks in this order and names the first failure:
 
-1. Usage (exit 2), and a `--max-events-bytes` outside its range (exit 3).
+1. Usage, with exit 2.
 2. The kernel gate: tracefs, lockdown, BPF tracing and BTF, with a `code:`
    line. Without root a run usually stops here, with `tracefs-denied`.
 3. The hooks of each requested source: `format unreadable: ...`, `layout: ...`

@@ -45,7 +45,7 @@ impl PoolSamplerError {
 
 impl std::fmt::Display for PoolSamplerError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "PoolSamplerError(message={})", self.message)
+        f.write_str(&self.message)
     }
 }
 

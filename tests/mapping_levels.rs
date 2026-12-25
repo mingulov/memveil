@@ -213,7 +213,7 @@ fn every_view_prints_the_same_level() {
     assert!(!text.contains("DMA API"), "{text}");
     let json = run(&["activity", KNOWN, "--bins", "1", "--format", "json"]);
     assert!(
-        json.contains(r#""map_successes":6,"map_failures":0"#),
+        json.contains(r#""map_successes":"6","map_failures":"0""#),
         "{json}"
     );
     let text = run(&["activity", DMA_ONLY, "--bins", "1"]);

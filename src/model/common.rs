@@ -179,10 +179,7 @@ mod tests {
         assert_eq!(out.value, 42);
         let err = parse_maybe_u64(Some("01")).unwrap_err();
         assert_eq!(err.what, "u64");
-        assert_eq!(
-            err.message,
-            "ValidationError(what=u64, message=leading zero)"
-        );
+        assert_eq!(err.message, "u64: leading zero");
     }
 
     #[test]
@@ -190,9 +187,6 @@ mod tests {
         assert_eq!(parse_u64_field("42", "seq"), Ok(42));
         let err = parse_u64_field("01", "seq").unwrap_err();
         assert_eq!(err.what, "seq");
-        assert_eq!(
-            err.message,
-            "ValidationError(what=u64, message=leading zero)"
-        );
+        assert_eq!(err.message, "u64: leading zero");
     }
 }
