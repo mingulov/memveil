@@ -105,8 +105,8 @@ fn named_counter(source: &str, units: &str, key: &str) -> bool {
 
 pub(super) fn render(rep: &Report) -> String {
     let sources = rows(rep.exposure.sources.iter().map(|s| format!(
-        "{{\"source_id\": {}, \"subject_id\": {}, \"platform_cell\": {}, \"address_namespace\": {}, \"status\": {}, \"reason\": {}, \"start_ns\": \"{}\", \"end_ns\": \"{}\", \"quality\": {}}}",
-        q(&s.source_id), q(&s.subject_id), q(&s.platform_cell), q(&s.address_namespace), q(&s.status), q(&s.reason), s.window_start_ns, s.window_end_ns, quality(&s.quality)
+        "{{\"source_id\": {}, \"platform_cell\": {}, \"status\": {}, \"reason\": {}, \"start_ns\": \"{}\", \"end_ns\": \"{}\", \"quality\": {}}}",
+        q(&s.source_id), q(&s.platform_cell), q(&s.status), q(&s.reason), s.window_start_ns, s.window_end_ns, quality(&s.quality)
     )));
     let samples = rows(rep.exposure.samples.iter().map(|s| {
         let selected: BTreeMap<_, _> = s.counts.iter().filter(|(k,_)| named_counter(&s.source_id,&s.units,k)).map(|(k,v)|(k.as_str(),*v)).collect();
@@ -140,7 +140,7 @@ pub(super) fn render(rep: &Report) -> String {
         )
     }));
     format!(
-        "{{\n    \"scope\": \"capture-wide\",\n    \"sources\": {sources},\n    \"samples\": {samples},\n    \"fact_counts\": {facts},\n    \"object_counts\": {generations},\n    \"withheld_facts\": \"{}\"\n  }}",
+        "{{\n    \"sources\": {sources},\n    \"samples\": {samples},\n    \"fact_counts\": {facts},\n    \"object_counts\": {generations},\n    \"withheld_facts\": \"{}\"\n  }}",
         rep.exposure_facts_withheld
     )
 }

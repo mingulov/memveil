@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Explain the time structure of retained egress-control samples.
+//! Explain the time structure of retained `exposure-context` samples.
 
 use crate::analysis::exposure_timeline::{Mode, Observation, Tick, summarize};
 use crate::capture::exposure_context_scan::SOURCE_ID;
@@ -148,13 +148,13 @@ pub(super) fn render(rep: &Report) -> String {
         return String::new();
     };
     if sources.next().is_some() || !matches!(source.status.as_str(), "available" | "partial") {
-        return "egress control timeline: unavailable (no unique usable source window)\n"
+        return "exposure-context timeline: unavailable (no unique usable source window)\n"
             .to_string();
     }
     let start = rep.window_start_ns.max(source.window_start_ns);
     let end = rep.window_end_ns.min(source.window_end_ns);
     if start >= end {
-        return "egress control timeline: unavailable (no usable source window)\n".to_string();
+        return "exposure-context timeline: unavailable (no usable source window)\n".to_string();
     }
 
     let mut controls: [Vec<Tick>; SINGLETONS.len()] = Default::default();
@@ -204,7 +204,7 @@ pub(super) fn render(rep: &Report) -> String {
     }
 
     let mut out =
-        "egress control timeline (sampled modes; no continuous state inferred):\n".to_string();
+        "exposure-context timeline (sampled modes; no continuous state inferred):\n".to_string();
     if rep.exposure_facts_withheld > 0 {
         out.push_str("  Some facts were withheld; adjacency is not verified.\n");
     }
@@ -295,6 +295,17 @@ mod tests {
             fact.semantics = "inventory".into();
         }
         fact
+    }
+
+    #[test]
+    fn the_title_is_the_name_of_the_source() {
+        let mut rep = input();
+        let title = |rep: &Report| render(rep).split(' ').next().unwrap().to_string();
+        assert_eq!(title(&rep), SOURCE_ID);
+        rep.window_end_ns = rep.window_start_ns;
+        assert_eq!(title(&rep), SOURCE_ID);
+        rep.exposure.sources[0].status = "unavailable".into();
+        assert_eq!(title(&rep), SOURCE_ID);
     }
 
     #[test]

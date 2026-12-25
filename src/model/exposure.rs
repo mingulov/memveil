@@ -41,21 +41,10 @@ pub const CHANNELS: [&str; 5] = ["detail", "aggregate", "identity", "baseline", 
 pub const SEMANTICS: [&str; 4] = ["result", "inventory", "lifecycle", "state"];
 /// Frozen source statuses.
 pub const SOURCE_STATUSES: [&str; 3] = ["available", "partial", "unavailable"];
-/// Frozen address namespaces.
-pub const ADDRESS_NAMESPACES: [&str; 3] = ["guest_physical", "session_token", "not_applicable"];
 /// Frozen object classes.
 pub const OBJECT_CLASSES: [&str; 2] = ["queue", "mapping"];
 /// Frozen lifecycle statuses.
 pub const LIFECYCLE_STATUSES: [&str; 5] = ["created", "live", "released", "quarantined", "unknown"];
-/// Frozen subject classes.
-pub const SUBJECT_CLASSES: [&str; 6] = [
-    "guest-kernel-memory-management",
-    "guest-direct-map",
-    "guest-kernel-allocator",
-    "guest-driver-virtio",
-    "guest-driver-dma",
-    "guest-configuration",
-];
 /// Frozen peer classes.
 pub const PEER_CLASSES: [&str; 2] = ["none-observed", "device"];
 /// Frozen units.
@@ -359,12 +348,8 @@ pub fn validate_quality(quality: &Quality, field: &str) -> Result<(), ExposureEr
 pub struct CoverageSource {
     /// Catalog source entry this record describes.
     pub source_id: String,
-    /// Frozen subject class.
-    pub subject_id: String,
     /// Exact admitted platform cell.
     pub platform_cell: String,
-    /// Namespace of every address-like field from this source.
-    pub address_namespace: String,
     /// Source status.
     pub status: String,
     /// Source reason code, required even when available.
@@ -382,9 +367,7 @@ impl CoverageSource {
     pub fn example() -> Self {
         Self {
             source_id: "census.sharing".to_string(),
-            subject_id: "guest-direct-map".to_string(),
             platform_cell: "none".to_string(),
-            address_namespace: "guest_physical".to_string(),
             status: "unavailable".to_string(),
             reason: "no-safe-source".to_string(),
             window_start_ns: 1_000_000_000,
@@ -406,7 +389,6 @@ impl CoverageSource {
     /// Check every field against the frozen catalog lists.
     pub fn validate(&self) -> Result<(), ExposureError> {
         check_closed("source_id", &self.source_id, &EXPOSURE_SOURCES)?;
-        check_closed("subject_id", &self.subject_id, &SUBJECT_CLASSES)?;
         if !self.is_unverified() {
             if GuestType::parse(&self.platform_cell).is_none() {
                 return Err(ExposureError::new("platform_cell", "bad enum"));
@@ -417,11 +399,6 @@ impl CoverageSource {
                 "capability needs an identified platform",
             ));
         }
-        check_closed(
-            "address_namespace",
-            &self.address_namespace,
-            &ADDRESS_NAMESPACES,
-        )?;
         check_closed("status", &self.status, &SOURCE_STATUSES)?;
         check_closed("reason", &self.reason, &SOURCE_REASONS)?;
         if self.window_start_ns > self.window_end_ns {
@@ -600,8 +577,9 @@ impl ExposureFact {
         if !fits {
             return Err(ExposureError::new("numbers", "wrong for this kind"));
         }
-        if queue && self.length_bytes_reason != LENGTH_NONE {
-            return Err(ExposureError::new("length_bytes", "a queue has none"));
+        let without = queue || self.source_id == "exposure-context";
+        if without != (self.length_bytes_reason == LENGTH_NONE) {
+            return Err(ExposureError::new("length_bytes", "wrong for this kind"));
         }
         Ok(())
     }

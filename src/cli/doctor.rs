@@ -11,7 +11,7 @@
 //! goes to stdout and nothing else does; every diagnostic goes to stderr.
 //! Only a broken standard error escapes as a failure.
 //!
-//! Text and `--json` render the same DoctorReport2; the JSON matches the
+//! Text and `--format json` render the same DoctorReport2; the JSON matches the
 //! doctor-v0.7 schema exactly. Observed preflight facts ride the
 //! existing notes channel as `preflight ...` lines. Every
 //! interpolated evidence fragment is sanitized for its sink.
@@ -59,7 +59,7 @@ use std::path::Path;
 
 /// Unavailable collection: the requested set is not ready.
 pub const EXIT_UNAVAILABLE: i64 = EXIT_REFUSAL;
-/// Value-taking doctor flags: the `--flag=value` set.
+/// The answer to `--json`, the option of 0.6.
 const JSON_FLAG_GONE: &str = "--json is now --format json";
 const CMDLINE_CAP: usize = 65536;
 const NSLABS_CAP: usize = 64;

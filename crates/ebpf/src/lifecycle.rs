@@ -636,7 +636,7 @@ fn try_mv_map_enter(ctx: &FEntryContext) {
 /// nested `mv_map_outer` is lost to the recursion guard does a
 /// stuck filled same-pid entry survive for a later same-key
 /// outer to spend, and that loss is covered by
-/// `lifecycle.mv_map_outer_misses`. Stuck entries persist until
+/// `mapping-lifecycle.mv_map_outer_misses`. Stuck entries persist until
 /// the next same-key arming overwrites them.
 #[fexit(function = "swiotlb_map")]
 pub fn mv_map_outer(ctx: FExitContext) -> i32 {

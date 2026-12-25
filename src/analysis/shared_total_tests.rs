@@ -19,9 +19,7 @@ type Edit = fn(&mut SessionExposure);
 fn sweep(id: &str, from: u64, to: u64) -> (CoverageSource, BaselineSample) {
     let mut row = CoverageSource {
         source_id: "census.direct-map".into(),
-        subject_id: "guest-direct-map".into(),
         platform_cell: "sev-snp".into(),
-        address_namespace: "guest_physical".into(),
         status: "available".into(),
         reason: "none".into(),
         window_start_ns: from,
@@ -242,7 +240,7 @@ fn missing_census_is_named() {
 
 #[test]
 fn partial_close_sweep_withholds() {
-    let edits: [(&str, Edit); 21] = [
+    let edits: [(&str, Edit); 19] = [
         ("row partial", |e| {
             e.sources[1].status = "partial".into();
             e.sources[1].reason = "quarantined".into();
@@ -283,12 +281,6 @@ fn partial_close_sweep_withholds() {
             e.samples[1]
                 .counts
                 .retain(|(k, _)| k != "direct-enc-marked-slots");
-        }),
-        ("other subject", |e| {
-            e.sources[1].subject_id = "guest-kernel-memory-management".into()
-        }),
-        ("other namespace", |e| {
-            e.sources[1].address_namespace = "not_applicable".into()
         }),
         ("other scope", |e| e.samples[1].scope = "direct-map".into()),
         ("other units", |e| e.samples[1].units = "bytes".into()),

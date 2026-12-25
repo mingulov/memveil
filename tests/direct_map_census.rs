@@ -5,10 +5,9 @@
 //! missing module fails the build, by design).
 
 use memveil::capture::direct_map::{
-    ClassCounts, SweepPlan, TRAVERSAL_CLASSES, TRAVERSAL_MAX_SLOTS, TRAVERSAL_NAMESPACE,
-    TRAVERSAL_SCOPE, TRAVERSAL_SOURCE_ID, TRAVERSAL_SUBJECT_ID, TRAVERSAL_UNIT, TraversalBackend,
-    TraversalGap, TraversalOutcome, build_traversal_coverage, build_traversal_sample,
-    plan_traversal, reconcile_traversals,
+    ClassCounts, SweepPlan, TRAVERSAL_CLASSES, TRAVERSAL_MAX_SLOTS, TRAVERSAL_SCOPE,
+    TRAVERSAL_SOURCE_ID, TRAVERSAL_UNIT, TraversalBackend, TraversalGap, TraversalOutcome,
+    build_traversal_coverage, build_traversal_sample, plan_traversal, reconcile_traversals,
 };
 
 fn counts(v4k: u64, v2m: u64, v1g: u64, unmapped: u64, enc: u64) -> ClassCounts {
@@ -41,8 +40,6 @@ fn wire_ids_match_catalog_reservation() {
     // direct-map traversal producer; the implementer does not
     // re-choose them. Distinct from the pool sweep source.
     assert_eq!(TRAVERSAL_SOURCE_ID, "census.direct-map");
-    assert_eq!(TRAVERSAL_SUBJECT_ID, "guest-direct-map");
-    assert_eq!(TRAVERSAL_NAMESPACE, "guest_physical");
     assert_eq!(TRAVERSAL_SCOPE, "guest-view");
     assert_eq!(TRAVERSAL_UNIT, "count");
     assert_eq!(
@@ -404,9 +401,7 @@ fn report_pair_exposure() -> memveil::model::session::SessionExposure {
     use memveil::model::exposure::{BaselineSample, CoverageSource};
     let mut baseline_cov = CoverageSource::example();
     baseline_cov.source_id = "census.direct-map".to_string();
-    baseline_cov.subject_id = "guest-direct-map".to_string();
     baseline_cov.platform_cell = "none".to_string();
-    baseline_cov.address_namespace = "guest_physical".to_string();
     baseline_cov.status = "available".to_string();
     baseline_cov.reason = "none".to_string();
     baseline_cov.window_start_ns = 1_000;
@@ -728,8 +723,6 @@ fn join_keys_present_on_rows() {
     let at = outcome_at(counts(18_906, 2_011, 0, 262_182, 0), 1_000, 2_000);
     let coverage = build_traversal_coverage(&at, "none", "ev-9");
     assert_eq!(coverage.source_id, "census.direct-map");
-    assert_eq!(coverage.subject_id, "guest-direct-map");
-    assert_eq!(coverage.address_namespace, "guest_physical");
     assert_eq!(coverage.platform_cell, "none");
     assert_eq!(coverage.window_start_ns, 1_000);
     assert_eq!(coverage.window_end_ns, 2_000);

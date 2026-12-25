@@ -45,12 +45,14 @@ SHARING = {
     'complete': False, 'reason': 'records-lost',
     'ranges': [
         {'range_id': 'r-1', 'pages': '512', 'returned_pages': '512', 'failed_pages': '0',
-         'opened': {'entry_ns': '0', 'exit_ns': '9007199254740993'},
+         'opened': {'entry_ns': None, 'exit_ns': '9007199254740993'},
          'last_return': {'entry_ns': '9007199254740994', 'exit_ns': '9007199254740995'},
          'sharer': {'function': 'planted_share', 'module': 'planted_mod',
                     'module_loaded_at_end': True, 'reason': 'named'}},
         {'range_id': 'r-2', 'pages': '3', 'returned_pages': '0', 'failed_pages': '1',
-         'opened': {'entry_ns': '7', 'exit_ns': '8'}, 'last_return': None, 'sharer': None}],
+         'opened': {'entry_ns': '7', 'exit_ns': '8'}, 'last_return': None, 'sharer': {
+             'function': None, 'module': None, 'module_loaded_at_end': None,
+             'reason': 'stack-not-read'}}],
     'shared_pages': '515', 'returned_pages': '512', 'returned_unseen_pages': '4',
     'failed_unseen_pages': '5', 'crosscheck': 'differs',
     'crosscheck_reason': 'compared', 'crosscheck_pages': '-6'}

@@ -147,14 +147,7 @@ fn sample<'a>(
     if found.next().is_some() {
         return Err("ambiguous-sample");
     }
-    let (subject, namespace) = if id == "exposure-context" {
-        ("guest-configuration", "not_applicable")
-    } else {
-        ("guest-kernel-memory-management", "guest_physical")
-    };
-    if source.subject_id != subject
-        || source.address_namespace != namespace
-        || sample.units != "count"
+    if sample.units != "count"
         || sample.scope != "guest-view"
         || sample.start_ns < source.window_start_ns.max(rep.window_start_ns)
         || sample.end_ns >= source.window_end_ns.min(rep.window_end_ns)
@@ -600,15 +593,15 @@ fn shared_with_host(rep: &Report, session: &Session) -> AssessmentRow {
 /// Select scoped observations from the existing report; no prior run or
 /// attestation is required.
 pub(crate) fn project(rep: &Report, session: &Session) -> Vec<AssessmentRow> {
-    let egress = sample(rep, session, "exposure-context", "context-resample-count");
+    let context = sample(rep, session, "exposure-context", "context-resample-count");
     let inventory = sample(rep, session, "mapping-inventory", "mapping-sweep-count");
     let mut rows = vec![
         shared_with_host(rep, session),
-        swap_inventory(egress),
-        swap_delta(egress),
-        control(egress, "dump-control", "missing-dump-ticks", "dump-facts",
+        swap_inventory(context),
+        swap_delta(context),
+        control(context, "dump-control", "missing-dump-ticks", "dump-facts",
             "Check the dump setting's guest readability; missing ticks do not mean disabled."),
-        control(egress, "hibernation-control", "missing-hibernation-ticks", "hibernation-facts",
+        control(context, "hibernation-control", "missing-hibernation-ticks", "hibernation-facts",
             "Check the hibernation setting's guest readability; missing ticks do not mean disabled."),
         mapping(inventory, true),
         mapping(inventory, false),

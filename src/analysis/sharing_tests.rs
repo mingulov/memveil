@@ -14,7 +14,7 @@ fn range(pages: u64, returned: u64, opened: (u64, u64), last: Option<(u64, u64)>
         failed_pages: 0,
         opened,
         last_return: last,
-        sharer: None,
+        sharer: Sharer::unnamed("stack-not-read"),
     }
 }
 
@@ -554,12 +554,12 @@ fn shared_by(
     module: Option<&str>,
     reason: &str,
 ) -> SharedRange {
-    range.sharer = Some(Sharer {
+    range.sharer = Sharer {
         function: function.into(),
         module: module.map(str::to_string),
         module_loaded_at_end: module.map(|name| name != "gone_module"),
         reason: reason.into(),
-    });
+    };
     range
 }
 
@@ -661,9 +661,9 @@ fn assessment_says_where_open_ranges_were_called_from() {
 #[test]
 fn module_state_not_known_says_nothing_about_it() {
     let mut one = shared_by(open(1), "f_a", Some("m_a"), "named");
-    one.sharer.as_mut().unwrap().module_loaded_at_end = None;
+    one.sharer.module_loaded_at_end = None;
     let mut inner = shared_by(open(1), "unknown", Some("m_b"), "module-function-not-known");
-    inner.sharer.as_mut().unwrap().module_loaded_at_end = Some(true);
+    inner.sharer.module_loaded_at_end = Some(true);
     let text = rendered(sharing(vec![one, inner]), false);
     assert!(text.contains("called from f_a [m_a]: ranges=1"));
     assert!(text.contains("called from unknown [m_b] (module-function-not-known): ranges=1"));

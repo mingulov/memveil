@@ -1332,7 +1332,7 @@ mod tests {
         assert!(!json(&screen).contains(note) && !text(&screen).contains(note));
         let mut new = guest();
         let sharing = new.exposure.sharing.as_mut().unwrap();
-        sharing.ranges[1].sharer.as_mut().unwrap().function = "other".into();
+        sharing.ranges[1].sharer.function = "other".into();
         let (screen, ..) = since(&guest(), &new, true);
         let words: Vec<_> = text(&screen)
             .split_whitespace()

@@ -3,7 +3,7 @@ use super::*;
 use crate::model::exposure::{BaselineSample, CoverageSource};
 use crate::model::fingerprint::ARMED;
 use crate::model::session::EvidenceItem;
-use crate::model::sharing::{COMPARED, COMPLETE, INCOMPLETE_REASONS, SharedRange, Sharing};
+use crate::model::sharing::{COMPARED, COMPLETE, INCOMPLETE_REASONS, SharedRange, Sharer, Sharing};
 use PartChange::{Changed, Same, Unknown};
 
 type Edit = fn(&mut Session);
@@ -11,9 +11,7 @@ type Edit = fn(&mut Session);
 fn row(source: &str, from: u64, to: u64) -> CoverageSource {
     let mut row = CoverageSource {
         source_id: source.into(),
-        subject_id: "guest-direct-map".into(),
         platform_cell: "sev-snp".into(),
-        address_namespace: "guest_physical".into(),
         status: "available".into(),
         reason: "none".into(),
         window_start_ns: from,
@@ -61,17 +59,17 @@ fn set(s: &mut Session, key: &str, n: u64) {
     counts.iter_mut().find(|(k, _)| k == key).unwrap().1 = n;
 }
 
-fn sharer(function: &str, module: Option<&str>) -> Option<Sharer> {
-    Some(Sharer {
+fn sharer(function: &str, module: Option<&str>) -> Sharer {
+    Sharer {
         function: function.into(),
         module: module.map(str::to_string),
         module_loaded_at_end: module.map(|_| true),
         reason: NAMED.into(),
-    })
+    }
 }
 
 /// Shared by each caller: pages, and how many came back.
-fn sharing(calls: &[(u64, u64, Option<Sharer>)]) -> Sharing {
+fn sharing(calls: &[(u64, u64, Sharer)]) -> Sharing {
     let ranges: Vec<_> = calls
         .iter()
         .enumerate()
@@ -443,7 +441,7 @@ fn a_sharer_without_a_full_name_hides_who_is_missing_or_new() {
     // The first range may be the named sharer's of the other recording.
     let doubt: Edit = |s| {
         let ranges = &mut s.exposure.sharing.as_mut().unwrap().ranges;
-        ranges[0].sharer.as_mut().unwrap().reason = "stack-too-deep".into();
+        ranges[0].sharer.reason = "stack-too-deep".into();
     };
     let mut one = guest();
     doubt(&mut one);
@@ -452,7 +450,7 @@ fn a_sharer_without_a_full_name_hides_who_is_missing_or_new() {
         assert_eq!(found.sharers, Unknown("sharer-not-named"));
     }
     let mut absent = guest();
-    absent.exposure.sharing.as_mut().unwrap().ranges[0].sharer = None;
+    absent.exposure.sharing.as_mut().unwrap().ranges[0].sharer = Sharer::unnamed("stack-not-read");
     let found = changes(&guest(), &absent).unwrap();
     assert_eq!(found.sharers, Unknown("sharer-not-named"));
 }
@@ -462,7 +460,7 @@ fn only_the_side_with_every_name_says_who_was_not_seen() {
     let gap = "not compared: sharers without a full name (sharer-not-named)";
     let ena = || sharer("ena_setup", Some("ena"));
     let mut unnamed = ena();
-    unnamed.as_mut().unwrap().reason = "stack-too-deep".into();
+    unnamed.reason = "stack-too-deep".into();
     // One more named sharer, a larger amount, and a range without a name.
     let mut one = guest();
     one.exposure.sharing = Some(sharing(&[

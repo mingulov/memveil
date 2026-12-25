@@ -51,13 +51,10 @@ fn mixed() -> (Session, Vec<Event>) {
     let end = start + 80;
     let mapping = &mut session.exposure.sources[0];
     mapping.source_id = "mapping-inventory".to_string();
-    mapping.subject_id = "guest-kernel-memory-management".to_string();
     mapping.window_start_ns = start;
     mapping.window_end_ns = end + 1;
     let mut context = mapping.clone();
     context.source_id = "exposure-context".to_string();
-    context.subject_id = "guest-configuration".to_string();
-    context.address_namespace = "not_applicable".to_string();
     context.status = "partial".to_string();
     context.reason = "no-safe-source".to_string();
     session.exposure.sources.push(context);

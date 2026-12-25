@@ -58,8 +58,8 @@ WRITTEN = {
     'verdict': {'name': ANY, 'loss_ratio_bps': ANY, 'delivered': ANY},
     'exposure': {
         'sources': [{
-            'source_id': ANY, 'subject_id': ANY,
-            'platform_cell': ANY, 'address_namespace': ANY,
+            'source_id': ANY,
+            'platform_cell': ANY,
             'status': ANY, 'reason': ANY, 'window': SPAN, 'quality': LOSSES}],
         'objects': [{
             'object_token': ANY, 'generation': ANY, 'object_class': ANY,

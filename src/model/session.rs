@@ -20,7 +20,8 @@ use super::exposure::{
     BaselineSample, ChannelQuality, CoverageSource, ExposureObject, Quality, Uncertainty,
 };
 use super::exposure::{
-    CAP_ATTEMPT_TRACE, CAP_COPY_ACTUAL, CAP_MAPPING_LIFECYCLE, CAP_POOL_STATS, CAP_SYNC_REQUESTS,
+    CAP_ATTEMPT_TRACE, CAP_COPY_ACTUAL, CAP_DMA_PATHS, CAP_MAPPING_LIFECYCLE, CAP_POOL_STATS,
+    CAP_SYNC_REQUESTS,
 };
 use super::fingerprint::{GuestFacts, parse_guest_facts};
 use super::guest::GuestType;
@@ -28,7 +29,7 @@ use super::integrity::{Integrity, check_digest, integrity_kind_index, parse_inte
 use super::scan::parse_nullable_u64;
 use super::scan::{
     Scanner, array_is_empty, array_next, expect_colon, object_is_empty, object_next,
-    parse_id_field, parse_nullable_string, parse_u64_field,
+    parse_id_field, parse_u64_field,
 };
 use super::sharing::{Sharing, parse_sharing};
 use super::validate::{
@@ -682,7 +683,7 @@ fn parse_channel(scan: &mut Scanner, what: &str) -> Result<Channel, ValidationEr
         }
     }
     scan.end_object(what)?;
-    if !has_status || !has_loss || !has_scope || !has_reason {
+    if !has_status || !has_loss || !has_scope || !has_reason || !has_refs {
         return Err(ValidationError::new(what.to_string(), "missing field"));
     }
     Ok(out)
@@ -837,7 +838,7 @@ fn parse_correlation_channel(scan: &mut Scanner, out: &mut Session) -> Result<()
         }
     }
     scan.end_object("quality.correlation")?;
-    if !has_status || !has_loss || !has_scope || !has_reason {
+    if !has_status || !has_loss || !has_scope || !has_reason || !has_refs {
         return Err(ValidationError::new("quality.correlation", "missing field"));
     }
     out.q_correlation = channel;
@@ -970,11 +971,9 @@ fn parse_filters(scan: &mut Scanner) -> Result<(Option<String>, Option<bool>), V
                 if has_device {
                     return Err(ValidationError::new("filters.device", "duplicate"));
                 }
-                let m = parse_nullable_string(scan, "filters")?;
-                if let Some(v) = m {
-                    check_bounded_text(&v, 1, 256, "filters.device")?;
-                    out = Some(v);
-                }
+                let v = scan.parse_string("filters")?;
+                check_bounded_text(&v, 1, 256, "filters.device")?;
+                out = Some(v);
                 has_device = true;
             } else if key == "matched" {
                 if has_matched {
@@ -992,11 +991,8 @@ fn parse_filters(scan: &mut Scanner) -> Result<(Option<String>, Option<bool>), V
         }
     }
     scan.end_object("filters")?;
-    if out.is_some() && matched == Some(false) {
-        return Err(ValidationError::new(
-            "filters.matched",
-            "contradicts device",
-        ));
+    if out.is_some() && matched.is_some() {
+        return Err(ValidationError::new("filters.matched", "beside device"));
     }
     Ok((out, matched))
 }
@@ -1191,9 +1187,7 @@ fn parse_coverage_source(scan: &mut Scanner) -> Result<CoverageSource, Validatio
     scan.begin_object(WHAT)?;
     let mut out = CoverageSource {
         source_id: String::new(),
-        subject_id: String::new(),
         platform_cell: String::new(),
-        address_namespace: String::new(),
         status: String::new(),
         reason: String::new(),
         window_start_ns: 0,
@@ -1221,7 +1215,7 @@ fn parse_coverage_source(scan: &mut Scanner) -> Result<CoverageSource, Validatio
             },
         ],
     };
-    let mut seen = [false; 8];
+    let mut seen = [false; 6];
     if !object_is_empty(scan, WHAT)? {
         loop {
             scan.skip_ws();
@@ -1229,13 +1223,11 @@ fn parse_coverage_source(scan: &mut Scanner) -> Result<CoverageSource, Validatio
             expect_colon(scan, WHAT)?;
             let slot = match key.as_str() {
                 "source_id" => 0,
-                "subject_id" => 1,
-                "platform_cell" => 2,
-                "address_namespace" => 3,
-                "status" => 4,
-                "reason" => 5,
-                "window" => 6,
-                "quality" => 7,
+                "platform_cell" => 1,
+                "status" => 2,
+                "reason" => 3,
+                "window" => 4,
+                "quality" => 5,
                 _ => return Err(scan.unknown_field(WHAT)),
             };
             if seen[slot] {
@@ -1249,25 +1241,17 @@ fn parse_coverage_source(scan: &mut Scanner) -> Result<CoverageSource, Validatio
                 }
                 1 => {
                     scan.skip_ws();
-                    out.subject_id = scan.parse_string(WHAT)?;
+                    out.platform_cell = scan.parse_string(WHAT)?;
                 }
                 2 => {
                     scan.skip_ws();
-                    out.platform_cell = scan.parse_string(WHAT)?;
+                    out.status = scan.parse_string(WHAT)?;
                 }
                 3 => {
                     scan.skip_ws();
-                    out.address_namespace = scan.parse_string(WHAT)?;
-                }
-                4 => {
-                    scan.skip_ws();
-                    out.status = scan.parse_string(WHAT)?;
-                }
-                5 => {
-                    scan.skip_ws();
                     out.reason = scan.parse_string(WHAT)?;
                 }
-                6 => {
+                4 => {
                     scan.begin_object(WHAT)?;
                     let mut has_start = false;
                     let mut has_end = false;
@@ -1676,14 +1660,10 @@ fn parse_exposure(scan: &mut Scanner) -> Result<SessionExposure, ValidationError
         return Err(ValidationError::new(WHAT, "missing field"));
     }
     let mut seen = HashSet::new();
-    let once = out.sources.iter().all(|row| {
-        seen.insert((
-            &row.source_id,
-            &row.subject_id,
-            row.window_start_ns,
-            row.window_end_ns,
-        ))
-    });
+    let once = out
+        .sources
+        .iter()
+        .all(|row| seen.insert((&row.source_id, row.window_start_ns, row.window_end_ns)));
     if !once {
         return Err(ValidationError::new("exposure.sources", "duplicate"));
     }
@@ -2372,6 +2352,18 @@ fn parse_known_session(data: &[u8]) -> Result<Session, ValidationError> {
             "exposure facts require an exposure block",
         ));
     }
+    if out.stop.open_mappings.is_some() {
+        let known = out.q_detail.has_loss_count && out.q_detail.loss_count == 0;
+        let seen = out.sources.iter().any(|source| {
+            source.ran && matches!(source.name.as_str(), CAP_MAPPING_LIFECYCLE | CAP_DMA_PATHS)
+        });
+        if !(known && seen && out.finalized()) {
+            return Err(ValidationError::new(
+                "stop.open_mappings",
+                "not known in this recording",
+            ));
+        }
+    }
     if out.has_checkpoint_generation && (out.finalized() || out.checkpoint_generation == 0) {
         return Err(ValidationError::new(
             "capture.checkpoint_generation",
@@ -2952,7 +2944,7 @@ mod tests {
             ("quality".to_string(), "unknown field zzz".to_string())
         );
         let dropped = EV012.replace(
-            ",\n    \"terminal\": {\n      \"status\": \"complete_for_scope\",\n      \"loss_count\": \"0\",\n      \"scope\": \"authored fixture finalization\",\n      \"reason\": \"Authored fixture: finalized.\"\n    }",
+            ",\n    \"terminal\": {\n      \"status\": \"complete_for_scope\",\n      \"loss_count\": \"0\",\n      \"scope\": \"authored fixture finalization\",\n      \"reason\": \"Authored fixture: finalized.\",\n      \"evidence_refs\": []\n    }",
             "",
         );
         assert_eq!(
@@ -3156,37 +3148,58 @@ mod tests {
 
     #[test]
     fn filters_matched_tracks_selector_outcome() {
-        let unmatched = EV012.replace("\"device\": null", "\"matched\": false");
+        let unmatched = EV012.replace("\"filters\": {}", "\"filters\": {\"matched\": false}");
         let s = parse(&unmatched).unwrap();
         assert!(s.has_filter_device);
         assert!(s.filter_device.is_empty());
         assert!(!s.filter_matched);
-        let nameless = EV012.replace("\"device\": null", "\"matched\": true");
+        let nameless = EV012.replace("\"filters\": {}", "\"filters\": {\"matched\": true}");
         let s = parse(&nameless).unwrap();
         assert!(s.has_filter_device);
         assert!(s.filter_device.is_empty());
         assert!(s.filter_matched);
-        let redundant = EV012.replace(
-            "\"device\": null",
-            "\"device\": \"dev-9\", \"matched\": true",
-        );
-        let s = parse(&redundant).unwrap();
+        let named = EV012.replace("\"filters\": {}", "\"filters\": {\"device\": \"dev-9\"}");
+        let s = parse(&named).unwrap();
         assert!(s.has_filter_device);
         assert_eq!(s.filter_device, "dev-9");
         assert_eq!(
             err_of(&EV012.replace(
-                "\"device\": null",
-                "\"device\": \"dev-9\", \"matched\": false"
+                "\"filters\": {}",
+                "\"filters\": {\"device\": \"dev-9\", \"matched\": true}"
             )),
-            (
-                "filters.matched".to_string(),
-                "contradicts device".to_string()
-            )
+            ("filters.matched".to_string(), "beside device".to_string())
         );
         assert_eq!(
-            err_of(&EV012.replace("\"device\": null", "\"matched\": false, \"matched\": false")).0,
+            err_of(&EV012.replace(
+                "\"filters\": {}",
+                "\"filters\": {\"matched\": false, \"matched\": false}"
+            ))
+            .0,
             "filters.matched".to_string()
         );
+    }
+
+    #[test]
+    fn open_mappings_are_known_only_without_loss() {
+        let encode = crate::model::encode::encode_session;
+        let mut s = parse(EV012).unwrap();
+        s.sources[0].name = "mapping-lifecycle".into();
+        s.stop.open_mappings = Some(2);
+        assert_eq!(
+            parse(&encode(&s).unwrap()).unwrap().stop.open_mappings,
+            Some(2)
+        );
+        let edits: [fn(&mut Session); 4] = [
+            |s| s.q_detail.loss_count = 1,
+            |s| s.q_detail.has_loss_count = false,
+            |s| s.sources[0].ran = false,
+            |s| s.sources[0].name = "attempt-trace".into(),
+        ];
+        for edit in edits {
+            let mut s = s.clone();
+            edit(&mut s);
+            assert_eq!(err_of(&encode(&s).unwrap()).0, "stop.open_mappings");
+        }
     }
 
     #[test]
@@ -3267,12 +3280,12 @@ mod tests {
 
     #[test]
     fn filters_end_reason_and_env_enums_match() {
-        let filtered = EV012.replace("\"device\": null", "\"device\": \"dev-9\"");
+        let filtered = EV012.replace("\"filters\": {}", "\"filters\": {\"device\": \"dev-9\"}");
         let s = parse(&filtered).unwrap();
         assert!(s.has_filter_device);
         assert_eq!(s.filter_device, "dev-9");
         assert_eq!(
-            err_of(&EV012.replace("\"device\": null", "\"device\": \"\"")),
+            err_of(&EV012.replace("\"filters\": {}", "\"filters\": {\"device\": \"\"}")),
             ("filters.device".to_string(), "too short".to_string())
         );
         let ended = |word: &str| {

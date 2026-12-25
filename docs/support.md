@@ -143,7 +143,7 @@ Incomplete or contradicting evidence is `unknown`, never a guess:
   a hypervisor is reported and `sev_status` was not read. SEV and SEV-ES guests have
   no such device, and a host can also offer SEV to a guest that starts encrypted
   guests. The mapping
-  inventory, the egress context and the census still record, with the platform
+  inventory, `exposure-context` and the census still record, with the platform
   label `unknown`; sources that need a guest type refuse.
 - SNP evidence together with TDX evidence, or beside a `sev_status` that says less.
 - An evidence file this user cannot read. Run the command as root.
@@ -189,7 +189,7 @@ not attested, so it never identifies a guest as SNP or TDX:
 What such a guest can record:
 
 - Attempts, lifecycle and copies, as on any Hyper-V guest.
-- Exposure sources, among them egress context and mapping inventory, under the
+- Exposure sources, among them `exposure-context` and `mapping-inventory`, under the
   platform label `hyper-v`; their conditions are the ones of an
   ordinary guest. Swap page counts are recorded on ordinary guests only. The
   census reads the page-table encryption mark, which a guest behind a paravisor
@@ -396,7 +396,7 @@ On mainline 6.0 through 6.10 some lifecycle hooks are missing and
 refuse and name the hook. Whether attempt loss counts are exact is also checked
 live: before the window, `record` loads a small trial program that makes the
 kernel skip one probe the way it would skip the attempt hook, then reads whether
-the skip was counted (`attempt.loss_check`). Counts are exact only when it was;
+the skip was counted (`attempt-trace.loss-check`). Counts are exact only when it was;
 otherwise they are a lower bound and the quality rows say so. Mainline counts
 these skips from 6.7.
 

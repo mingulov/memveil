@@ -28,9 +28,7 @@ impl Sampling {
         let row = rows.next()?.clone();
         let reason = if rows.next().is_some() {
             Some("ambiguous-source-window")
-        } else if row.subject_id != "guest-configuration"
-            || row.platform_cell != "none"
-            || row.address_namespace != "not_applicable"
+        } else if row.platform_cell != "none"
             || !matches!(row.status.as_str(), "available" | "partial")
             || row.window_start_ns >= row.window_end_ns
         {
@@ -278,8 +276,6 @@ mod tests {
     fn row() -> CoverageSource {
         CoverageSource {
             source_id: SOURCE_ID.into(),
-            subject_id: "guest-configuration".into(),
-            address_namespace: "not_applicable".into(),
             status: "partial".into(),
             window_start_ns: 100,
             window_end_ns: 140,

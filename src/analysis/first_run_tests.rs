@@ -9,18 +9,6 @@ use crate::model::{
 fn site() -> (Report, Session) {
     let source = |name: &str, from, to| CoverageSource {
         source_id: name.into(),
-        subject_id: if name == "exposure-context" {
-            "guest-configuration"
-        } else {
-            "guest-kernel-memory-management"
-        }
-        .into(),
-        address_namespace: if name == "exposure-context" {
-            "not_applicable"
-        } else {
-            "guest_physical"
-        }
-        .into(),
         status: "partial".into(),
         reason: "no-safe-source".into(),
         window_start_ns: from,

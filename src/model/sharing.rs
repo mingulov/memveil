@@ -14,7 +14,7 @@ pub const MAX_SHARED_RANGES: usize = 4096;
 const MAX_FUNCTION: usize = 128;
 /// Longest module name kept.
 const MAX_MODULE: usize = 64;
-/// `function` of a sharer that has no name.
+/// `function` of a sharer that has no name; null in the file.
 pub const UNKNOWN: &str = "unknown";
 /// `reason` of a sharer whose function is named; without a module there is
 /// none in its call stack.
@@ -109,12 +109,12 @@ pub struct SharedRange {
     pub returned_pages: u64,
     /// Of those, pages not returned whose return was tried and failed.
     pub failed_pages: u64,
-    /// Entry and exit of the call; entry 0 is unknown.
+    /// Entry and exit of the call; entry 0 is unknown, null in the file.
     pub opened: (u64, u64),
     /// Entry and exit of the last return, of any part.
     pub last_return: Option<(u64, u64)>,
     /// Who shared it.
-    pub sharer: Option<Sharer>,
+    pub sharer: Sharer,
 }
 
 /// Where a share was called from.
@@ -232,14 +232,21 @@ impl SharedRange {
             }
             _ => {}
         }
-        match &self.sharer {
-            Some(sharer) => sharer.validate(),
-            None => Ok(()),
-        }
+        self.sharer.validate()
     }
 }
 
 impl Sharer {
+    /// A sharer without a name, and why.
+    pub(crate) fn unnamed(reason: &str) -> Self {
+        Self {
+            function: UNKNOWN.to_string(),
+            module: None,
+            module_loaded_at_end: None,
+            reason: reason.to_string(),
+        }
+    }
+
     pub(crate) fn validate(&self) -> Result<(), ValidationError> {
         let module = self.module.as_deref().is_none_or(plain_module);
         if !plain_function(&self.function) || !module {
@@ -311,11 +318,13 @@ fn parse_optional<T>(
 fn parse_interval(scan: &mut Scanner) -> Result<(u64, u64), ValidationError> {
     let mut out = (0, 0);
     parse_object(scan, &["entry_ns", "exit_ns"], |scan, index| {
-        let value = parse_u64_field(scan, FIELD)?;
-        if index == 0 {
-            out.0 = value;
-        } else {
-            out.1 = value;
+        if index == 1 {
+            out.1 = parse_u64_field(scan, FIELD)?;
+        } else if let Some(entry) = parse_optional(scan, |scan| parse_u64_field(scan, FIELD))? {
+            if entry == 0 {
+                return Err(bad("unknown entry is null"));
+            }
+            out.0 = entry;
         }
         Ok(())
     })?;
@@ -332,16 +341,18 @@ fn parse_signed(scan: &mut Scanner) -> Result<i64, ValidationError> {
 }
 
 fn parse_sharer(scan: &mut Scanner) -> Result<Sharer, ValidationError> {
-    let mut out = Sharer {
-        function: String::new(),
-        module: None,
-        module_loaded_at_end: None,
-        reason: String::new(),
-    };
+    let mut out = Sharer::unnamed("");
     let keys = ["function", "module", "module_loaded_at_end", "reason"];
     parse_object(scan, &keys, |scan, index| {
         match index {
-            0 => out.function = scan.parse_string(FIELD)?,
+            0 => {
+                if let Some(name) = parse_optional(scan, |scan| scan.parse_string(FIELD))? {
+                    if name == UNKNOWN {
+                        return Err(bad("unknown function is null"));
+                    }
+                    out.function = name;
+                }
+            }
             1 => out.module = parse_optional(scan, |scan| scan.parse_string(FIELD))?,
             2 => out.module_loaded_at_end = parse_optional(scan, |scan| scan.parse_bool(FIELD))?,
             _ => out.reason = scan.parse_string(FIELD)?,
@@ -359,7 +370,7 @@ fn parse_range(scan: &mut Scanner) -> Result<SharedRange, ValidationError> {
         failed_pages: 0,
         opened: (0, 0),
         last_return: None,
-        sharer: None,
+        sharer: Sharer::unnamed(""),
     };
     let keys = [
         "range_id",
@@ -378,7 +389,7 @@ fn parse_range(scan: &mut Scanner) -> Result<SharedRange, ValidationError> {
             3 => out.failed_pages = parse_u64_field(scan, FIELD)?,
             4 => out.opened = parse_interval(scan)?,
             5 => out.last_return = parse_optional(scan, parse_interval)?,
-            _ => out.sharer = parse_optional(scan, parse_sharer)?,
+            _ => out.sharer = parse_sharer(scan)?,
         }
         Ok(())
     })?;
@@ -459,7 +470,7 @@ impl Sharing {
                     failed_pages: 0,
                     opened: (1100, 1200),
                     last_return: Some((1300, 1400)),
-                    sharer: None,
+                    sharer: Sharer::unnamed("stack-not-read"),
                 },
                 SharedRange {
                     range_id: "r-2".to_string(),
@@ -468,12 +479,12 @@ impl Sharing {
                     failed_pages: 1,
                     opened: (1500, 1600),
                     last_return: None,
-                    sharer: Some(Sharer {
+                    sharer: Sharer {
                         function: "example_alloc".to_string(),
                         module: Some("example".to_string()),
                         module_loaded_at_end: Some(false),
                         reason: "named".to_string(),
-                    }),
+                    },
                 },
             ],
             shared_pages: 7,
@@ -529,34 +540,32 @@ mod tests {
                 s.crosscheck_reason = "why".into()
             }),
             ("offset in a name", |s| {
-                s.ranges[1].sharer.as_mut().unwrap().function = "f+0x10".into()
+                s.ranges[1].sharer.function = "f+0x10".into()
             }),
             ("address as a name", |s| {
-                s.ranges[1].sharer.as_mut().unwrap().function = "ffffffff81000000".into()
+                s.ranges[1].sharer.function = "ffffffff81000000".into()
             }),
             ("path as a module", |s| {
-                s.ranges[1].sharer.as_mut().unwrap().module = Some("/lib/a".into())
+                s.ranges[1].sharer.module = Some("/lib/a".into())
             }),
-            ("state of no module", |s| {
-                s.ranges[1].sharer.as_mut().unwrap().module = None
-            }),
+            ("state of no module", |s| s.ranges[1].sharer.module = None),
             ("module with a dot", |s| {
-                s.ranges[1].sharer.as_mut().unwrap().module = Some("a.b".into())
+                s.ranges[1].sharer.module = Some("a.b".into())
             }),
             ("function with a dash", |s| {
-                s.ranges[1].sharer.as_mut().unwrap().function = "a-b".into()
+                s.ranges[1].sharer.function = "a-b".into()
             }),
             ("function too long", |s| {
-                s.ranges[1].sharer.as_mut().unwrap().function = "f".repeat(129)
+                s.ranges[1].sharer.function = "f".repeat(129)
             }),
             ("module too long", |s| {
-                s.ranges[1].sharer.as_mut().unwrap().module = Some("m".repeat(65))
+                s.ranges[1].sharer.module = Some("m".repeat(65))
             }),
             ("free reason for a name", |s| {
-                s.ranges[1].sharer.as_mut().unwrap().reason = "why".into()
+                s.ranges[1].sharer.reason = "why".into()
             }),
             ("named without a name", |s| {
-                s.ranges[1].sharer.as_mut().unwrap().function = UNKNOWN.into()
+                s.ranges[1].sharer.function = UNKNOWN.into()
             }),
         ];
         for (what, edit) in edits {

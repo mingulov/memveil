@@ -25,7 +25,7 @@ use super::mappings::MappingLevel;
 use crate::ENGINE_VERSION;
 use crate::analysis::gaps::{DmaShare, StreamGaps, known_loss, says_no_loss};
 use crate::capture::correlation::{empty_relation_under_loss, rollup_correlation};
-use crate::capture::exposure_context_scan::SOURCE_ID as EGRESS_CONTEXT_SOURCE;
+use crate::capture::exposure_context_scan::SOURCE_ID as EXPOSURE_CONTEXT_SOURCE;
 use crate::model::event::Event;
 use crate::model::exposure::{
     CAP_ATTEMPT_TRACE, CAP_COPY_ACTUAL, CAP_MAPPING_LIFECYCLE, CAP_POOL_STATS, CAP_SYNC_REQUESTS,
@@ -501,7 +501,7 @@ impl AttemptAnalyzer {
             if self.facts.len() < MAX_EXPOSURE_FACTS {
                 self.observed_swap_snapshot_witnesses.push(
                     ev.has_fact
-                        && ev.fact.source_id == EGRESS_CONTEXT_SOURCE
+                        && ev.fact.source_id == EXPOSURE_CONTEXT_SOURCE
                         && ev.fact.kind.starts_with("swap-")
                         && ev.source_correlation == "direct"
                         && ev.source_hook == "exposure-context:snapshot"
@@ -511,7 +511,7 @@ impl AttemptAnalyzer {
                             .exposure
                             .sources
                             .iter()
-                            .any(|source| source.source_id == EGRESS_CONTEXT_SOURCE),
+                            .any(|source| source.source_id == EXPOSURE_CONTEXT_SOURCE),
                 );
                 self.facts.push(ev.fact.clone());
             } else {

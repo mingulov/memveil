@@ -16,7 +16,8 @@ Formats:
   head; their schemas are open to new fields.
 - The doctor schema is `doctor-v0.7.schema.json`. The evidence names that begin with
   a source have hyphens: `attempt-trace.liveness-masking`, `dma-paths.not-recorded`,
-  `copy-actual.unknown-layout`.
+  `copy-actual.unknown-layout`. `lifecycle.mv_*_misses` are
+  `mapping-lifecycle.mv_*_misses`, and `attempt.loss_check` is `attempt-trace.loss-check`.
 - One session, event and report format, `0.7`. The commitment covers the whole
   session. Another format is refused with the name of the program that made it.
 - Fields and words that could hold only one value are out of recordings and
@@ -25,12 +26,20 @@ Formats:
   the unit and allocator of a pool sample, the scope and epoch of a counter
   reading, and `native_result_reason`. A capability is `partial` or
   `unavailable`. `stop.drain_completed` is required.
-- Also out: `capture.finalized` (see `end_reason`), `capability` and `phase` of a
-  coverage row, the offset of a sync request, `channel` of a gap and `uncertainty`
-  of an interval. `product.version` is the number alone.
+- Also out: `capture.finalized` (see `end_reason`), the offset of a sync request,
+  `channel` of a gap, `uncertainty` of an interval, and `capability`, `phase`,
+  `subject_id` and `address_namespace` of a coverage row: they follow from its
+  `source_id`. The last two leave the report too. `product.version` is the number alone.
 - `wire_generation` and `wire_identity` of a mapping are `generation` and `identity`.
   A mapping without a generation has null, never 0, and the reader refuses a mapping
   ID that names another generation.
+- The reader refuses what the recorder never writes: a null device filter, `matched`
+  beside a device, a quality channel without `evidence_refs`, a pool peak that is null,
+  0 or below the use, `stop.open_mappings` with lost or no records of mappings, and
+  `no-length` for a fact that has a length.
+- In `exposure.sharing` the entry of a call and a function that are not known are null
+  (they were `0` and `unknown`), and each range has a `sharer` (it could be null).
+  `observations.scope` of a report is gone: it had one value.
 - Facts have no `offset`. The numbers of a DMA call or a queue have their own keys:
   `entries`, `device_index`, `queue_index`, `queue_size` and `uses`.
 - A fact without a known length has `length_bytes: null` and one of five reasons.

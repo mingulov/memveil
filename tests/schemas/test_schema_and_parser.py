@@ -31,6 +31,7 @@ ONLY_PARSER = {
     "mapping_id names another generation": "two numbers compared",
     "invalid interval": "the order of two times",
     "start after end": "the order of two times",
+    "below the use": "two numbers compared",
     "start past end": "the order of two times",
     "baseline after start": "the order of two times",
     "invalid active window or follow-up": "the order of times, and a limit",
@@ -47,7 +48,7 @@ ONLY_PARSER = {
 # Another JSON type, or another word, for each value.
 OTHERS = (None, True, False, 0, 7, -1, 1.5, "", "0", "1", "7", "007", "-1",
           "9999999999999999999", "18446744073709551615",
-          "99999999999999999999", "2026-02-30T00:00:00Z", "no-such-word",
+          "99999999999999999999", "2026-02-30T00:00:00Z", "no-such-word", "unknown",
           "a b", "x" * 2000, "deadbeefdeadbeef", "0xffffffff", "a:b", "A:b",
           [], ["no-such-word"], [7], {}, {"no_such_field": "1"})
 # How often one change of one field is tried, over all recordings.
@@ -89,8 +90,9 @@ def _made_up(sessions, events):
              "failed_pages": "1", "opened": call, "last_return": call,
              "sharer": names},
             {"range_id": "r-2", "pages": "1", "returned_pages": "0",
-             "failed_pages": "0", "opened": call, "last_return": None,
-             "sharer": {"function": "unknown", "module": None,
+             "failed_pages": "0", "opened": {"entry_ns": None, "exit_ns": "20"},
+             "last_return": None,
+             "sharer": {"function": None, "module": None,
                         "module_loaded_at_end": None,
                         "reason": "stack-not-read"}}]}
     session["exposure"]["guest_facts"] = {
@@ -112,7 +114,7 @@ def _made_up(sessions, events):
                 events_sha256=hashlib.sha256(b"").hexdigest(),
                 kinds=dict.fromkeys(seal["kinds"], "0"))
     pool = copy.deepcopy(next(doc for doc in events if doc["kind"] == "pool_sample"))
-    pool["data"].update(refused_requests="3", hiwater_bytes=None, reason="untracked",
+    pool["data"].update(refused_requests="3", reason="untracked",
                         unit_bytes="2048")
     hooks = []
     for hook in ("dma-paths:operations", "fexit:dma_map_page_attrs", "fentry:dma_unmap_phys"):

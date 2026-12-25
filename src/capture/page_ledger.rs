@@ -305,7 +305,7 @@ impl Book {
                 failed_pages: 0,
                 opened: (call.entry, call.exit),
                 last_return: None,
-                sharer: Some(sharers.of(call.stack)),
+                sharer: sharers.of(call.stack),
             });
             self.places.push(call.place);
             self.shared += pages;

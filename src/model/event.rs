@@ -145,15 +145,6 @@ pub struct PoolSample {
     pub reason: String,
 }
 
-impl PoolSample {
-    /// The recorded peak, if it can be one: a kernel that does not track it
-    /// shows 0, and 0.6.0 recorded that as a peak.
-    pub fn usable_hiwater(&self) -> Option<u64> {
-        let below_use = self.has_used && self.hiwater_bytes < self.used_bytes;
-        (self.has_hiwater && self.hiwater_bytes > 0 && !below_use).then_some(self.hiwater_bytes)
-    }
-}
-
 /// One producer-attested loss window.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Gap {
@@ -743,11 +734,14 @@ fn parse_pool(scan: &mut Scanner, out: &mut Event) -> Result<(), ValidationError
                 if has_hiwater {
                     return Err(ValidationError::new("hiwater_bytes", "duplicate"));
                 }
-                let h = parse_nullable_u64(scan, "pool_sample")?;
-                if h.has {
-                    out.pool.hiwater_bytes = h.value;
-                    out.pool.has_hiwater = true;
+                out.pool.hiwater_bytes = parse_u64_field(scan, "pool.hiwater_bytes")?;
+                if out.pool.hiwater_bytes == 0 {
+                    return Err(ValidationError::new(
+                        "pool.hiwater_bytes",
+                        "must be positive",
+                    ));
                 }
+                out.pool.has_hiwater = true;
                 has_hiwater = true;
             } else if key == "refused_requests" {
                 if out.pool.refused_requests.is_some() {
@@ -775,6 +769,9 @@ fn parse_pool(scan: &mut Scanner, out: &mut Event) -> Result<(), ValidationError
     scan.end_object("pool_sample")?;
     if !has_pool || !has_used || !has_cap {
         return Err(ValidationError::new("pool_sample", "missing field"));
+    }
+    if has_hiwater && out.pool.has_used && out.pool.hiwater_bytes < out.pool.used_bytes {
+        return Err(ValidationError::new("pool.hiwater_bytes", "below the use"));
     }
     Ok(())
 }
@@ -1506,12 +1503,25 @@ mod tests {
         ] {
             assert_eq!(err_of(&bad).1, "wrong for this kind", "{bad}");
         }
-        let sized = "\"length_bytes\":\"3\"";
-        let bad = used.replace(
+        let (sized, none) = (
+            "\"length_bytes\":\"3\"",
             "\"length_bytes\":null,\"length_bytes_reason\":\"no-length\"",
-            sized,
         );
-        assert_eq!(err_of(&bad).1, "a queue has none");
+        let value = mapped
+            .split("\"length_bytes\":")
+            .nth(1)
+            .and_then(|rest| rest.split(',').next());
+        let length = format!("\"length_bytes\":{}", value.expect("a length"));
+        let context = mapped.replace("\"dma-paths\"", "\"exposure-context\"");
+        assert!(context.contains("\"length_bytes\":\""));
+        for bad in [
+            used.replace(none, sized),
+            used.replace("no-length", "withheld"),
+            mapped.replace(&length, none),
+            context,
+        ] {
+            assert_eq!(err_of(&bad).1, "wrong for this kind", "{bad}");
+        }
     }
 
     #[test]
@@ -1973,7 +1983,7 @@ mod tests {
     fn pool_gap_accept_paths() {
         let pool = doc(
             "pool_sample",
-            r#"{"pool_id": "p", "used_bytes": "3", "capacity_bytes": null, "unit_bytes": "512", "hiwater_bytes": null, "reason": "denied"}"#,
+            r#"{"pool_id": "p", "used_bytes": "3", "capacity_bytes": null, "unit_bytes": "512", "reason": "denied"}"#,
         );
         let event = parse(&pool).unwrap();
         assert_eq!(event.pool.pool_id, "p");
@@ -1986,6 +1996,16 @@ mod tests {
         assert_eq!(event.pool.reason, "denied");
         let untracked = pool.replace("denied", "untracked");
         assert_eq!(parse(&untracked).unwrap().pool.reason, "untracked");
+        let peak = |bytes| {
+            let key = format!("\"unit_bytes\": \"512\", \"hiwater_bytes\": {bytes}");
+            parse(&pool.replace("\"unit_bytes\": \"512\"", &key))
+        };
+        assert_eq!(peak("\"3\"").unwrap().pool.hiwater_bytes, 3);
+        for (bytes, why) in [("\"0\"", "must be positive"), ("\"2\"", "below the use")] {
+            let err = peak(bytes).unwrap_err();
+            assert_eq!((&*err.what, &*err.message), ("pool.hiwater_bytes", why));
+        }
+        assert!(peak("null").is_err());
         // Unit size, high-water, and reason stay optional.
         let minimal = doc(
             "pool_sample",

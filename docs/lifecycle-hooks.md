@@ -196,8 +196,8 @@ program except `mv_bounce`, `mv_bounce_exit`, `mv_map_enter`, `mv_map_outer`,
 `mv_unmap` and `mv_release`, plus the misses of `mv_bounce` and the deferred
 copies, less the recovered ones. A missed exit program never loses a copy. A
 missed call of the outer and unmap programs can hide at most one record that
-MemVeil would have made itself. All raw counts, `copy.deferred` and
-`copy.recovered` are kept in the capture; a negative result means that the
+MemVeil would have made itself. All raw counts, `copy-actual.deferred` and
+`copy-actual.recovered` are kept in the capture; a negative result means that the
 counters disagree, and the loss is then unknown.
 
 A measured lifecycle loss is always a lower bound, also when it is 0: with
@@ -208,12 +208,12 @@ release, or a full internal table. So the number never overstates the loss. The
 loss reads unknown when the counters cannot be read or changed after the last
 reading.
 
-The persisted counter names are `copy.mv_bounce_misses`,
-`copy.mv_bounce_exit_misses`, `copy.mv_sync_device_misses`,
-`copy.mv_sync_cpu_misses`, `lifecycle.mv_map_result_misses`,
-`lifecycle.mv_map_enter_misses`, `lifecycle.mv_map_outer_misses`,
-`lifecycle.mv_unmap_misses`, `lifecycle.mv_release_misses`, `copy.deferred` and
-`copy.recovered`. Misses count from the start: the counters are read right before
+The persisted counter names are `copy-actual.mv_bounce_misses`,
+`copy-actual.mv_bounce_exit_misses`, `copy-actual.mv_sync_device_misses`,
+`copy-actual.mv_sync_cpu_misses`, `mapping-lifecycle.mv_map_result_misses`,
+`mapping-lifecycle.mv_map_enter_misses`, `mapping-lifecycle.mv_map_outer_misses`,
+`mapping-lifecycle.mv_unmap_misses`, `mapping-lifecycle.mv_release_misses`, `copy-actual.deferred` and
+`copy-actual.recovered`. Misses count from the start: the counters are read right before
 the first program starts recording and subtracted at the end. A miss between the
 two is counted as loss. If the first reading fails, the misses are unknown. One
 limit: a copy that is running at the start, whose entry was skipped before that

@@ -185,36 +185,21 @@
           "additionalProperties": false,
           "properties": {
             "device": {
-              "type": [
-                "string",
-                "null"
-              ],
+              "type": "string",
               "minLength": 1,
               "maxLength": 256,
-              "description": "Literal exact device selector, or null for no filter."
+              "description": "Literal exact device selector. Absent without a filter."
             },
             "matched": {
               "type": "boolean",
-              "description": "Whether the asked device was found. Without a device: the name that was asked for is not kept."
+              "description": "Only when a device was asked for and its name is not kept: whether it was found."
             }
           },
-          "if": {
+          "not": {
             "required": [
               "device",
               "matched"
-            ],
-            "properties": {
-              "matched": {
-                "const": false
-              }
-            }
-          },
-          "then": {
-            "properties": {
-              "device": {
-                "type": "null"
-              }
-            }
+            ]
           }
         },
         "requested_duration_ns": {
@@ -610,6 +595,59 @@
         ]
       },
       "description": "Exposure facts need their coverage."
+    },
+    {
+      "if": {
+        "properties": {
+          "stop": {
+            "properties": {
+              "open_mappings": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "quality": {
+            "properties": {
+              "detail": {
+                "properties": {
+                  "loss_count": {
+                    "const": "0"
+                  }
+                }
+              }
+            }
+          },
+          "capture": {
+            "properties": {
+              "end_reason": {
+                "not": {
+                  "const": "in_progress"
+                }
+              }
+            }
+          },
+          "sources": {
+            "contains": {
+              "properties": {
+                "name": {
+                  "enum": [
+                    "mapping-lifecycle",
+                    "dma-paths"
+                  ]
+                },
+                "ran": {
+                  "const": true
+                }
+              }
+            }
+          }
+        }
+      },
+      "description": "Open mappings are known only at the end, without a lost detail record, when a source of mappings ran."
     }
   ],
   "$defs": {
@@ -719,7 +757,8 @@
         "status",
         "loss_count",
         "scope",
-        "reason"
+        "reason",
+        "evidence_refs"
       ],
       "additionalProperties": false,
       "description": "One independent quality channel. loss_count is null when unobservable, zero only when measured as zero.",
@@ -770,6 +809,7 @@
         "loss_count",
         "scope",
         "reason",
+        "evidence_refs",
         "relations"
       ],
       "additionalProperties": false,
@@ -1027,9 +1067,7 @@
       "type": "object",
       "required": [
         "source_id",
-        "subject_id",
         "platform_cell",
-        "address_namespace",
         "status",
         "reason",
         "window",
@@ -1048,16 +1086,6 @@
             "exposure-context"
           ]
         },
-        "subject_id": {
-          "enum": [
-            "guest-kernel-memory-management",
-            "guest-direct-map",
-            "guest-kernel-allocator",
-            "guest-driver-virtio",
-            "guest-driver-dma",
-            "guest-configuration"
-          ]
-        },
         "platform_cell": {
           "enum": [
             "none",
@@ -1069,13 +1097,6 @@
             "unknown"
           ],
           "description": "The type of the guest. unknown: it could not be read; only for sources that do not depend on it."
-        },
-        "address_namespace": {
-          "enum": [
-            "guest_physical",
-            "session_token",
-            "not_applicable"
-          ]
         },
         "status": {
           "enum": [
@@ -1670,13 +1691,21 @@
           "additionalProperties": false,
           "properties": {
             "entry_ns": {
-              "$ref": "#/$defs/u64"
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/positive"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Null when the entry was not seen."
             },
             "exit_ns": {
               "$ref": "#/$defs/u64"
             }
           },
-          "description": "Entry and exit of the share; entry 0 is unknown."
+          "description": "Entry and exit of the share."
         },
         "last_return": {
           "anyOf": [
@@ -1689,7 +1718,15 @@
               "additionalProperties": false,
               "properties": {
                 "entry_ns": {
-                  "$ref": "#/$defs/u64"
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/positive"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "description": "Null when the entry was not seen."
                 },
                 "exit_ns": {
                   "$ref": "#/$defs/u64"
@@ -1702,14 +1739,7 @@
           ]
         },
         "sharer": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/sharer"
-            },
-            {
-              "type": "null"
-            }
-          ]
+          "$ref": "#/$defs/sharer"
         }
       },
       "allOf": [
@@ -1750,10 +1780,21 @@
       "description": "Where the share was called from: plain names, never an offset or address.",
       "properties": {
         "function": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 128,
-          "pattern": "^(?![0-9A-Fa-f]{8,}$)[A-Za-z_][A-Za-z0-9_.]*$"
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128,
+              "pattern": "^(?![0-9A-Fa-f]{8,}$)[A-Za-z_][A-Za-z0-9_.]*$",
+              "not": {
+                "const": "unknown"
+              }
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Null when it is not known; the reason says why."
         },
         "module": {
           "anyOf": [
@@ -1801,9 +1842,7 @@
           "then": {
             "properties": {
               "function": {
-                "not": {
-                  "const": "unknown"
-                }
+                "type": "string"
               }
             }
           }
@@ -1825,6 +1864,11 @@
           }
         }
       ]
+    },
+    "positive": {
+      "type": "string",
+      "pattern": "^[1-9][0-9]{0,19}$",
+      "description": "Like u64, but never 0."
     }
   }
 }

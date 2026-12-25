@@ -45,6 +45,7 @@ For scripts that read the output of 0.6.1:
 | `sharing-census`, `direct-map-census` | `census.sharing`, `census.direct-map` |
 | `object-lineage`, `dma-virtio-paths` | `object-lifetimes`, `dma-paths` |
 | `mapping-inventory-scan`, `egress-controls` | `mapping-inventory`, `exposure-context` |
+| `egress control timeline`, in the text of a report | `exposure-context timeline` |
 | `object.*`, `lc.*`, `cp.*`, in the evidence | `attempt-trace.*`, `mapping-lifecycle.*`, `copy-actual.*` |
 | `copy_attribution`, `liveness.attempt_masking`, in the evidence | `copy-actual.attribution`, `attempt-trace.liveness-masking` |
 | `doctor-v0.1.1.schema.json` | `doctor-v0.7.schema.json` |
@@ -61,6 +62,8 @@ For scripts that read the output of 0.6.1:
 | `source_declarations[].id` of an assessment | `source_declarations[].source_id` |
 | a counter such as `dax-devices` as a JSON key | `dax_devices` |
 | `privilege.euid` of `doctor`, a number | a string |
+| evidence `lifecycle.mv_*_misses` | `mapping-lifecycle.mv_*_misses` |
+| evidence `attempt.loss_check` | `attempt-trace.loss-check` |
 
 The names of metrics, such as `bounce_attempts`, did not change.
 
@@ -193,6 +196,7 @@ The names of metrics, such as `bounce_attempts`, did not change.
 | `--journal-object` | Nothing: the probes are inside the program |
 | `--object`, `--lc-object` and `--cp-object` of `record`, `doctor` and `top`, and the reason code `object-missing` | Nothing: `memveil` loads only the probes that it was built with. Build the program to try a changed probe |
 | `--exercise-sev-guest` | Nothing: it checked only the probes of the conversion journal |
+| `observations.scope` of a report, `subject_id` and `address_namespace` of its `observations.sources` | Nothing: the scope had one value, the others follow from `source_id` |
 | The key `journal` in the JSON of `report --assessment` | Nothing: it described the conversion journal |
 | Session 0.2.0 and 0.3.3, event 0.2.0, report 0.2.0 | Format `0.7`, like every recording |
 | The code `mixed-envelope-unsupported` | Nothing: only the conversion journal and `host-interfaces` could not record with other sources |

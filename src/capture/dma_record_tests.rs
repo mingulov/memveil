@@ -374,7 +374,6 @@ fn page_maps_and_allocations_record_without_queues_and_lists() {
         assert_eq!(source.source_id, DMA_SOURCE_ID);
         assert!(session.exposure.objects.is_empty());
         assert!(session.exposure.samples.is_empty());
-        assert_eq!(source.subject_id, "guest-driver-dma");
         assert_eq!(source.status, "partial");
         assert_eq!(
             source.reason,

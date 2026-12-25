@@ -1357,7 +1357,7 @@ mod tests {
             ),
             (
                 r#""source_id":"mapping-inventory""#,
-                r#""source_id":"exposure-context""#,
+                r#""source_id":"census.sharing""#,
                 "exposure fact without a coverage row",
             ),
             // The row of its source ends at 2000000100.
