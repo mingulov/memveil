@@ -36,7 +36,7 @@ A passing check proves only what its row says. All of them run in CI, except
 - A real confidential guest: no CI machine is one. The number check makes an
   ordinary guest look like one of AMD and like one of Intel, which tests how pages
   are counted and not how a processor marks them. What was tested on real guests is in
-  [support](../support.md#what-06x-was-tested-on).
+  [support](../support.md#what-was-tested).
 - What a recording costs the workload. See [performance](performance.md).
 - That a recording survives a power cut. A recording has a SHA-256 seal, so one
   that is not whole is refused.

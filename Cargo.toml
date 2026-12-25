@@ -1,6 +1,6 @@
 [package]
 name = "memveil"
-version = "0.7.0-dev"
+version = "0.7.0"
 edition = "2024"
 rust-version = "1.100"
 license = "GPL-3.0-or-later"
@@ -25,7 +25,7 @@ miniz_oxide = "=0.9.1"
 memveil-ebpf-common = { version = "0.0.0", path = "crates/ebpf-common", features = ["user"] }
 
 [dev-dependencies]
-memveil = { version = "0.7.0-dev", path = ".", features = ["test-door"] }
+memveil = { version = "0.7.0", path = ".", features = ["test-door"] }
 
 [workspace]
 members = ["crates/ebpf-common"]

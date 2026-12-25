@@ -29,7 +29,7 @@ VERSION = r"\d+\.\d+\.\d+(?:[-~](?:dev|pre(?:\.\d+)?|rc\.\d+))?"
 # text names while the tree is a pre-release. A final
 # version in Cargo.toml supersedes it, so every published
 # copy must then move to that version.
-LAST_PUBLISHED = "0.6.1"
+LAST_PUBLISHED = "0.7.0"
 
 # Copies of the tree's own version.
 VERSION_COPIES = (

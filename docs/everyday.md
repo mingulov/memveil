@@ -229,7 +229,7 @@ It works in a privileged container of root, with the debug and tracing files of 
 sudo podman run --rm --privileged \
   -v /sys/kernel/debug:/sys/kernel/debug -v /sys/kernel/tracing:/sys/kernel/tracing \
   -v /sys/fs/bpf:/sys/fs/bpf -v "$PWD:/work" -w /work \
-  docker.io/library/debian:13 ./memveil-0.6.1-linux-x86_64-musl \
+  docker.io/library/debian:13 ./memveil-0.7.0-linux-x86_64-musl \
   shared --output from-container
 ```
 

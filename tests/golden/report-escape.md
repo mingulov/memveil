@@ -6,7 +6,7 @@
 - summary scope: proves bounce attempts were counted; does not prove bytes were copied or DMA succeeded
 - synthetic: yes
 - recorded  2026-12-25 04:10:00 UTC by memveil 0.1.0
-- engine: memveil-0.7.0-dev
+- engine: memveil-0.7.0
 - integrity: verified (verified bytes=317, events=1); literal capture bytes match SHA-256; no authenticity claim
 - verdict: partial_unknown_loss (loss not known, 1 delivered)
 - window: [1000000000,4000000000)

@@ -1,12 +1,12 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
-# What MemVeil supports (0.6.1)
+# What MemVeil supports (0.7.0)
 
 Tested on AMD SEV-SNP on AWS, and on Hyper-V with VBS isolation. AMD SEV, SEV-ES and Intel TDX are counted too, and Azure confidential VMs whose kernel lists the memory it shares, but nobody has tested them on a real guest.
 
-0.6.1 is a full release with the limits on this page. It is not a certificate
+0.7.0 is a full release with the limits on this page. It is not a certificate
 for any machine or kernel.
 
-## What 0.6.x was tested on
+## What was tested
 
 | Version | Place | System | Kernel | Date | What was checked |
 | --- | --- | --- | --- | --- | --- |
