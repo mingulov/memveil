@@ -51,7 +51,8 @@ have numbers, and they say how large the part is that nobody could judge: the by
   but a virtual machine can hide it, so these facts are `unknown`.
 
 These are lists, also when they are empty, because there can be several: `disk`,
-`not_disk`, `not_named`, `other_kind`, `called_from`, `by_driver`, `gave_back`, `change`.
+`not_disk`, `not_named`, `other_kind`, `called_from`, `by_driver`, `gave_back`, `change`,
+`device_channels`.
 
 ```sh
 jq -r '.facts.disk[] | [.values.device, .reason] | @tsv' shared.json
@@ -65,15 +66,19 @@ privilege level of an AMD SEV-SNP guest, `"0"` to `"3"`. It is null when the ker
 show it, and on every other guest.
 
 On Hyper-V `list_and_page_tables` compares the kernel's list of shared pages with the marks in
-the page tables, page by page: `both`, `only_list` and `only_tables`, in pages. All three are
-null, and the status is `not_measured`, when the guest does not have both (VBS isolation has no
-mark) or they could not be compared. When the two totals differ there is no total; when only the
+the page tables, page by page: `both_pages`, `only_list_pages` and `only_tables_pages`. All three
+are null, and the status is `not_measured`, with one of these reasons:
+`no-mark-in-the-page-tables` (VBS isolation has none), or `not-compared` when there was no time
+for it or the reading had a gap. When the two totals differ there is no total; when only the
 pages differ, the total holds and `places` is unknown.
 
 The list `device_channels` has the open channels to the host by `class` of device, such as
 `network`, `scsi` or `other`, only on Hyper-V: `vmbus_channels`, and of how many the host cannot
 read the messages (`vmbus_hidden_rings`) and the data (`vmbus_hidden_buffers`, left out when the
-kernel does not say it). The sums are in `vmbus_rings`.
+kernel does not say it). The sums are in `vmbus_rings`. An empty list means that there are no
+channels, or no Hyper-V. When nobody could count them, the list has one entry with the status
+`not_measured` and a reason: the one of the missing total, `devices-not-read`, or
+`classes-not-recorded` for a recording of an older version.
 
 Three facts say what this recording changed:
 
@@ -141,7 +146,7 @@ A test of one driver needs no earlier recording. This one passes when the driver
 more after the change than before it:
 
 ```sh
-sudo memveil shared --fail-if-grown 0:hv_netvsc -- sh -c 'ethtool -G eth0 rx 4096; ethtool -G eth0 rx 9362'
+sudo memveil shared --fail-if-grown 0:hv_netvsc -- sudo sh -c 'ethtool -G eth0 rx 4096; ethtool -G eth0 rx 9362'
 ```
 
 One look at a guest that runs, without a change to test:
@@ -290,8 +295,9 @@ from lisa.executable import Tool
 from lisa.util.process import ExecutableResult
 ```
 
-Run in December 2026 with LISA at commit 9211210b and a test driver in a local guest, in place
-of `hv_netvsc`. **Nobody has run it on Azure**; [what to expect there](support.md#azure).
+A longer form of this suite ran in December 2026 with LISA at commit 9211210b and a test driver in
+a local guest, in place of `hv_netvsc`; the short form above did not run yet. **Nobody has run it
+on Azure**; [what to expect there](support.md#azure).
 
 <!-- waiting: the result of the four tests of the example with the final program -->
 

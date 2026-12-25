@@ -59,14 +59,17 @@ before? The example is the receive buffer of the Hyper-V network driver. Three r
 order:
 
 ```sh
-sudo memveil shared --output same --fail-if-grown 0:hv_netvsc -- ethtool -G eth0 rx 9362
+sudo memveil shared --output same --fail-if-grown 0:hv_netvsc -- sudo ethtool -G eth0 rx 9362
 ```
+
+The second `sudo` is needed: memveil runs the command as you, not as root. In a root shell leave
+it away.
 
 A change to the value that is set already. Nothing happens, so this **must** end with 4. It
 shows that the test can fail to judge.
 
 ```sh
-sudo memveil shared --output back --after 5 --fail-if-grown 0:hv_netvsc -- sh -c \
+sudo memveil shared --output back --after 5 --fail-if-grown 0:hv_netvsc -- sudo sh -c \
   'ethtool -G eth0 rx 4096 && ethtool -G eth0 rx 9362'
 ```
 
@@ -125,7 +128,7 @@ On an AMD SEV-SNP guest the tool `snpguest` can ask for the certificates of the 
 kernel shares a buffer for them and must take it back:
 
 ```sh
-sudo memveil shared --fail-if-kept 0:sev_guest -- snpguest certificates pem /tmp/certs
+sudo memveil shared --fail-if-kept 0:sev_guest -- sudo snpguest certificates pem /tmp/certs
 ```
 
 <!-- waiting: the output of this command on AWS, and whether this is the syntax of snpguest there -->
@@ -178,8 +181,8 @@ sudo systemctl enable --now memveil.timer
 
 Each run is a new directory in `/var/lib/memveil`, with the date in its name and usually
 smaller than 200 KiB. The screen and the line of each limit are in
-`journalctl -u memveil.service`. A limit that is over makes the service `failed`, so your
-monitoring sees it.
+`journalctl -u memveil.service`. A limit that is over (5) or that nobody can judge (4) makes the
+service `failed`, so your monitoring sees it.
 
 These recordings belong to root. `sudo memveil` reads files with the rights of the user who
 called `sudo`, and is refused. Read them in a root shell:
@@ -201,13 +204,13 @@ sudo podman run --rm --privileged \
 ```
 
 With `docker` it is the same line. The single file lies in the current directory, and the
-recording comes there too. This was tried without root only, with `doctor` in place of
-`shared`.
+recording comes there too and belongs to root. Run in December 2026 with podman on Fedora 44, on
+Hyper-V with VBS isolation: the total and its parts were the same as on the machine itself.
 
 - A container without `--privileged`, and one of rootless podman, cannot load the programs.
   Then only a part of the screen is there, and it says so.
-- `DISKS` and `NOT DISKS` show the mounts of the container, not those of the machine. Run the
-  program on the machine for them.
+- `DISKS`, `NOT DISKS` and `NETWORK` show the mounts and network devices of the container, not
+  those of the machine. Run the program on the machine for them.
 - Memory: `shared` needs about 52 MiB of the limit of the container, and recording I/O
   [more](recording.md#how-large-how-much-memory-how-fast). With less it refuses with
   `memcg-headroom` before it starts.
@@ -275,7 +278,12 @@ maintainer of a driver:
 ```sh
 memveil version
 sudo memveil doctor
-tar -czf memveil-report.tar.gz DIR
+```
+
+Pack the recording without the name of your user:
+
+```sh
+tar --owner=0 --group=0 --numeric-owner -czf memveil-report.tar.gz DIR
 ```
 
 What is in the directory of a recording:

@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 # What MemVeil supports (0.6.1)
 
-Tested on AMD SEV-SNP on AWS, and on Hyper-V with VBS isolation. AMD SEV, SEV-ES, Intel TDX and Azure confidential VMs are counted too, but nobody has tested them on a real guest.
+Tested on AMD SEV-SNP on AWS, and on Hyper-V with VBS isolation. AMD SEV, SEV-ES and Intel TDX are counted too, and Azure confidential VMs from Linux 6.18 on, but nobody has tested them on a real guest.
 
 0.6.1 is a full release with the limits on this page. It is not a certificate
 for any machine or kernel.
@@ -98,7 +98,8 @@ reads `partial`. `memveil help record` has the names in one table, and
 
 - **Without type data (BTF)**, as in many kernels for Kata, Confidential Containers, Contrast
   and AKS, these sources can work: `attempt-trace`, `census`, `mapping-inventory` and
-  `exposure-context`. So the total is possible, but not who shared. In a VM without BTF the
+  `exposure-context`. So the total is possible, but not who shared. On Hyper-V, and so on AKS,
+  the total needs BTF too. In a VM without BTF the
   page tables and `mapping-inventory` were available; 0.6.x was not tested on a real kernel of
   this kind. Some of them also lack `FTRACE` or `KPROBES`. MemVeil does not read BTF from a file
   and has no kprobe fallback.
