@@ -16,7 +16,7 @@ RECORDINGS = sorted({path.parent.relative_to(ROOT).as_posix()
 
 
 def test_the_recorded_examples_are_found():
-    assert {"examples/lifecycle-copy",
+    assert {"examples/lifecycle-copy", "examples/shared",
             "examples/real-capture"} <= set(RECORDINGS)
 
 

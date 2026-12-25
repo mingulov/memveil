@@ -83,9 +83,18 @@ sudo memveil shared --from back --strict
 
 The same recording again, with what was not known.
 
-<!-- waiting: the output of these three runs with the final program, from the guest with VBS isolation -->
+On a real guest, Hyper-V with VBS isolation, the three runs ended with 4, 0 and 0. The last lines
+of the first two:
 
-From a real recording of the second run, on Hyper-V with VBS isolation:
+```text
+memveil shared: --fail-if-grown 0:hv_netvsc: not judged: hv_netvsc shared nothing and gave nothing back while recording
+```
+
+```text
+memveil shared: --fail-if-grown 0:hv_netvsc: ok: nothing more is shared
+```
+
+From the screen of the second:
 
 ```text
 SHARED AT THE END     275.9 MiB of 3.95 GiB mapped RAM (6.8%)
@@ -93,12 +102,12 @@ SHARED AT THE END     275.9 MiB of 3.95 GiB mapped RAM (6.8%)
 SHARED DURING THE RECORDING
   by driver           hv_netvsc: 27.0 MiB shared, 27.0 MiB given back, no
                       change
-  still shared        18.0 MiB in 13 ranges, each open for at least 5.93 s
-  given back          9.0 MiB, held for at most 2.06 s; 18.0 MiB more that was
+  still shared        18.0 MiB in 13 ranges, each open for at least 5.86 s
+  given back          9.0 MiB, held for at most 50 ms; 18.0 MiB more that was
                       shared before the recording
 ```
 
-The limits say about this recording:
+With both limits, `--from back --fail-if-grown 0:hv_netvsc --fail-if-kept 0:hv_netvsc` says:
 
 ```text
 memveil shared: --fail-if-grown 0:hv_netvsc: ok: nothing more is shared
@@ -134,7 +143,25 @@ kernel shares a buffer for them and must take it back:
 sudo memveil shared --fail-if-kept 0:sev_guest -- sudo snpguest certificates pem /tmp/certs
 ```
 
-<!-- waiting: the output of this command on AWS, and whether this is the syntax of snpguest there -->
+From a run on AWS, with `snpguest` 0.12.0:
+
+```text
+SHARED DURING THE RECORDING
+  by driver           sev_guest: 4 KiB shared, 4 KiB given back, no change
+  still shared        none
+  given back          4 KiB, held for at most 9 ms
+  could not be undone none seen
+  page tables         agree with the recorded calls
+
+GIVEN BACK LATE       none in the 262 ms after the workload ended
+COMMAND               ended with exit status 0, recorded for 262 ms more of at
+                      most 10.0 s
+
+memveil shared: --fail-if-kept 0:sev_guest: ok: nothing that was shared while recording is still shared
+```
+
+A report without certificates, `snpguest report`, shares nothing new: there the limit is not judged,
+exit code 4.
 
 It shows that the program sees a short sharing. It also shows that **shared does not mean
 disclosed**: the certificates are public. Often shared memory holds data that is encrypted

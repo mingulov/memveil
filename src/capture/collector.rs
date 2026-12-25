@@ -7260,13 +7260,6 @@ impl Collector {
             out.q_terminal.scope = "capture finalization".to_string();
             out.q_terminal.reason = format!("stop {}: {}", stop.outcome, stop.reason);
         }
-        let record_verdict = verdict_for_session(&out, self.persisted_detail_total());
-        out.has_verdict = true;
-        out.verdict_loss_bps = record_verdict
-            .ratio_known()
-            .then_some(record_verdict.loss_ratio_bps);
-        out.verdict_name = record_verdict.name;
-        out.verdict_delivered = self.persisted_detail_total();
         for item in &self.cfg.evidence {
             let mut source = truncate_text(&item.source, 128);
             if source.is_empty() {
@@ -7962,6 +7955,14 @@ impl Collector {
                 &format!("{dropped} items dropped; limit {MAX_EVIDENCE_ITEMS}"),
             );
         }
+        // Last: it judges what every source wrote above.
+        let record_verdict = verdict_for_session(&out, self.persisted_detail_total());
+        out.has_verdict = true;
+        out.verdict_loss_bps = record_verdict
+            .ratio_known()
+            .then_some(record_verdict.loss_ratio_bps);
+        out.verdict_name = record_verdict.name;
+        out.verdict_delivered = self.persisted_detail_total();
         Ok(out)
     }
 
@@ -11748,6 +11749,8 @@ mod tests {
         };
         let mut cfg = base_config("/tmp/x", 1 << 20);
         cfg.mapping_cell = "none".to_string();
+        cfg.requested = vec!["mapping-inventory".to_string()];
+        cfg.has_attempt = false;
         let mut collector = Collector::new(cfg);
         collector.attach_ns = 100;
         collector.end_ns = 200;
@@ -11759,7 +11762,12 @@ mod tests {
             emitted: true,
             residual: "none".to_string(),
         });
-        let exposure = collector.assemble().expect("assemble").exposure;
+        collector.stop_reason = "duration".to_string();
+        let session = collector.assemble().expect("assemble");
+        // The file says what the report says of a source without event records.
+        assert_eq!(session.verdict_name, "complete");
+        assert_eq!(session.verdict_loss_bps, Some(0));
+        let exposure = session.exposure;
         assert_eq!(exposure.sources[0].status, "available");
         assert!(exposure.samples[0].end_ns < exposure.sources[0].window_end_ns);
     }
