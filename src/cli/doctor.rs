@@ -42,7 +42,7 @@ use crate::platform::evidence::{
     guest_source_unread, platform_cell_for_capability, stated_isolation, undefined_isolation,
     unknown_cell_remedy,
 };
-use crate::platform::kernelgate::{BtfFacts, LockdownState, kernel_gate, remedy_for};
+use crate::platform::kernelgate::{BtfFacts, LockdownState, remedy_for};
 use crate::platform::prechecks::{PreCheck, check_memcg, check_privilege, check_unprivileged_bpf};
 use crate::platform::preflight::collect_preflight;
 use crate::platform::reader::{
@@ -483,7 +483,9 @@ fn traversal_readiness_lines(reader: &EvidenceReader, lockdown_mode: &str) -> Ve
             "traversal refused under lockdown=confidentiality: BPF is blocked".to_string(),
         ];
     }
-    vec![traversal_line(&direct_map::resolve_inputs_here(reader))]
+    vec![traversal_line(&direct_map::resolve_inputs_here(
+        reader, None,
+    ))]
 }
 
 fn traversal_line(found: &Result<TraversalInputs, TraversalRefusal>) -> String {
@@ -536,9 +538,20 @@ pub fn assess_doctor(opts: &DoctorOptions) -> DoctorReport2 {
     out.example = std::env::current_exe().map_or_else(|_| String::new(), |exe| find_example(&exe));
     out.program = typed_program();
     out.requested.clone_from(&ask.caps);
-    let gated = kernel_gate(&reader, &env.kernel.release, &ask.caps);
-    out.btf = gated.btf.clone();
-    out.lockdown = gated.lockdown.clone();
+    // The clock belongs to this process: a fixture is judged without it.
+    let live = out.origin == "live";
+    let timens = if live {
+        check_timens()
+    } else {
+        TimensOut {
+            ok: true,
+            offset: false,
+            message: String::new(),
+        }
+    };
+    let evidence = Evidence::new(&reader, &env, &timens);
+    out.btf = evidence.gate().btf.clone();
+    out.lockdown = evidence.gate().lockdown.clone();
     out.preflight = collect_preflight(&reader, &env.kernel.release, &out.lockdown);
     let privc = check_privilege(&reader);
     let mem = check_memcg(&reader, memory_needed(&ask.caps, mapping_room(&reader)));
@@ -566,18 +579,6 @@ pub fn assess_doctor(opts: &DoctorOptions) -> DoctorReport2 {
     if unp.state != "pass" && plines.len() < 64 {
         plines.push(clip_n(&precheck_line(&unp), 512));
     }
-    // The clock belongs to this process: a fixture is judged without it.
-    let live = out.origin == "live";
-    let timens = if live {
-        check_timens()
-    } else {
-        TimensOut {
-            ok: true,
-            offset: false,
-            message: String::new(),
-        }
-    };
-    let evidence = Evidence::new(&reader, &env, &timens);
     // The verdict judges the requested set as one record admission;
     // per-capability rows are display only.
     let whole = judge_request(&ask.caps, ask.every, &evidence);

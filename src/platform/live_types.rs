@@ -12,8 +12,8 @@ use crate::platform::btf::{
 };
 use crate::platform::hooks::{Item, Layout};
 use crate::platform::reader::{
-    E_ABSENT, E_TOO_BIG, EVIDENCE_ABSENT, EVIDENCE_DENIED, EVIDENCE_OK, EvidenceReader,
-    bytes_to_text, file_state, preflight_device_segment, read_evidence, read_host_file,
+    E_ABSENT, E_TOO_BIG, EVIDENCE_ABSENT, EVIDENCE_DENIED, EvidenceReader, file_state,
+    preflight_device_segment, read_evidence, read_host_file,
 };
 
 /// Symbol-table read cap: 64 MiB.
@@ -446,18 +446,14 @@ fn kallsyms_symbol(field: &str) -> String {
 /// virtio function the listing also shows whether virtio
 /// is there at all, built in or as a loaded module.
 pub(crate) fn live_kallsyms_split(
-    reader: &EvidenceReader,
+    symbols: Option<&str>,
     hook: &str,
     function: &str,
 ) -> LiveVerdict {
     let is_virtio = |name: &str| name.starts_with("virtqueue_") || name.starts_with("vring_");
     let base = format!("{hook}: function {function} not found");
-    if file_state(reader, "/proc/kallsyms") != EVIDENCE_OK {
+    let Some(text) = symbols else {
         return live_refuse_code(base, "btf-hook-missing");
-    }
-    let text = match read_evidence(reader, "/proc/kallsyms", MAX_KALLSYMS_BYTES) {
-        Ok(raw) => bytes_to_text(&raw),
-        Err(_) => return live_refuse_code(base, "btf-hook-missing"),
     };
     let present = |symbol: &str, field: &str| {
         // A module's symbols end with its name in brackets.
@@ -706,7 +702,6 @@ pub fn verify_core_layouts(
 mod tests {
     use super::*;
     use crate::platform::hooks::DMA;
-    use crate::platform::reader::open_evidence_reader;
     use crate::platform::test_support::{capabilities_fixture, repo_root};
 
     /// Kernel type data of the test tree, and made-up types.
@@ -965,22 +960,8 @@ mod tests {
 
     #[test]
     fn a_missing_virtio_function_says_where_virtio_is() {
-        let tmp =
-            crate::platform::test_support::TestDir::create("memveil-virtio").expect("scratch");
-        std::fs::write(
-            tmp.path().join("meta.txt"),
-            "arch=x86_64\nrelease=7.0.0\neuid=0\n",
-        )
-        .expect("meta");
-        std::fs::create_dir_all(tmp.path().join("proc")).expect("proc");
         let split = |symbols: Option<&str>, function: &str| {
-            let path = tmp.path().join("proc/kallsyms");
-            match symbols {
-                Some(text) => std::fs::write(path, text).expect("kallsyms"),
-                None => std::fs::remove_file(path).expect("removed"),
-            }
-            let reader = open_evidence_reader(tmp.as_str()).expect("tree opens");
-            live_kallsyms_split(&reader, "fentry:x", function)
+            live_kallsyms_split(symbols, "fentry:x", function)
         };
         let module = "0 t virtqueue_add_sgs\t[virtio_ring]\n";
         for (symbols, function, code, reason) in [

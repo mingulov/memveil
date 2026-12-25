@@ -6,7 +6,7 @@
 /// Names of the functions, each with the module that has it, as `[name]`.
 fn functions_of(symbols: &str) -> impl Iterator<Item = (&str, Option<&str>)> {
     symbols.lines().filter_map(|line| {
-        let mut fields = line.split_whitespace().skip(1);
+        let mut fields = line.split_ascii_whitespace().skip(1);
         let (kind, name, owner) = (fields.next()?, fields.next()?, fields.next());
         matches!(kind, "t" | "T" | "w" | "W").then_some((name, owner))
     })
@@ -49,18 +49,26 @@ pub(crate) fn exported(symbols: &str) -> impl Iterator<Item = &str> {
 }
 
 /// A second copy would run without the probe, so one is required.
-pub(crate) fn check_symbol(symbols: &str, function: &str) -> Result<(), String> {
-    if let Some((_, copy)) = compiler_copies(symbols, &[(function, None)]).first() {
-        return Err(format!("{function}: the compiler made a copy ({copy})"));
+pub(crate) fn check_symbols(symbols: &str, functions: &[&str]) -> Result<(), String> {
+    let built_in: Vec<(&str, Option<&str>)> = functions.iter().map(|f| (*f, None)).collect();
+    let copies = compiler_copies(symbols, &built_in);
+    let mut counts = vec![0; functions.len()];
+    for found in functions_of(symbols) {
+        for (count, wanted) in counts.iter_mut().zip(&built_in) {
+            *count += usize::from(found == *wanted);
+        }
     }
-    match functions_of(symbols)
-        .filter(|found| *found == (function, None))
-        .count()
-    {
-        1 => Ok(()),
-        0 => Err(format!("{function}: not in the kernel symbol table")),
-        n => Err(format!("{function}: {n} functions have this name")),
+    for (function, count) in functions.iter().zip(counts) {
+        if let Some((_, copy)) = copies.iter().find(|(copied, _)| copied == function) {
+            return Err(format!("{function}: the compiler made a copy ({copy})"));
+        }
+        match count {
+            1 => {}
+            0 => return Err(format!("{function}: not in the kernel symbol table")),
+            n => return Err(format!("{function}: {n} functions have this name")),
+        }
     }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -73,7 +81,7 @@ mod tests {
 
     #[test]
     fn one_symbol_with_a_cold_part_passes() {
-        assert_eq!(check_symbol(ONE, "set_memory_decrypted"), Ok(()));
+        assert_eq!(check_symbols(ONE, &["set_memory_decrypted"]), Ok(()));
     }
 
     #[test]
@@ -93,11 +101,11 @@ mod tests {
                 "(set_memory_decrypted.part.0.cold)",
             ),
         ] {
-            let got = check_symbol(&format!("{ONE}{extra}"), "set_memory_decrypted")
+            let got = check_symbols(&format!("{ONE}{extra}"), &["set_memory_decrypted"])
                 .expect_err("a copy must refuse");
             assert!(got.contains(want), "{got}");
         }
-        let got = check_symbol(ONE, "set_memory_encrypted").expect_err("absent");
+        let got = check_symbols(ONE, &["set_memory_encrypted"]).expect_err("absent");
         assert!(got.contains("not in the kernel symbol table"), "{got}");
     }
 

@@ -34,10 +34,10 @@ use crate::platform::hooks::{
     DMA_LISTS, DMA_NEW_QUEUES, DMA_QUEUES, Hook, Part, SOURCES, Source, Target,
 };
 use crate::platform::kernelgate::{
-    MAX_FILTER_FUNCS_BYTES, filter_line, kernel_gate, read_ftrace_enabled, read_ftrace_text,
-    remedy_for,
+    GateFacts, MAX_FILTER_FUNCS_BYTES, filter_line, judge_gate, read_ftrace_enabled,
+    read_ftrace_text, read_gate, remedy_for,
 };
-use crate::platform::live_hooks::{check_symbol, compiler_copies};
+use crate::platform::live_hooks::{check_symbols, compiler_copies};
 use crate::platform::live_types::{
     CANNOT_RUN, LiveVerdict, MAX_KALLSYMS_BYTES, frozen_sig_matches, live_kallsyms_split,
     live_refuse, live_refuse_code, live_unknown, live_unknown_code, read_live_btf, read_module_btf,
@@ -47,16 +47,20 @@ use crate::platform::reader::{E_ABSENT, E_DENIED, EvidenceReader, bytes_to_text,
 use crate::platform::trace_offsets::{MAX_FORMAT_BYTES, OffsetProbe, probe_trace_offsets};
 use crate::platform::tracefs::{probe_tracefs, tracefs_translate};
 use crate::say::Refusal;
-use std::cell::OnceCell;
+use std::cell::{OnceCell, RefCell};
 
 /// What the judge reads. The caller reads the guest and the clock once for
-/// all sources, and the judge the symbols and the types of the kernel once.
+/// all sources, and the judge every large file of the kernel once: some take
+/// the kernel a second.
 pub(crate) struct Evidence<'a> {
     pub reader: &'a EvidenceReader,
     pub env: &'a EnvironmentEvidence,
     pub clock: &'a TimensOut,
     symbols: OnceCell<Option<String>>,
     types: OnceCell<Result<BtfFunctions, LiveVerdict>>,
+    traced: OnceCell<Result<String, LiveVerdict>>,
+    gate: OnceCell<GateFacts>,
+    judged: RefCell<Vec<(&'static str, Result<Ready, Refusal>)>>,
 }
 
 impl<'a> Evidence<'a> {
@@ -71,11 +75,14 @@ impl<'a> Evidence<'a> {
             clock,
             symbols: OnceCell::new(),
             types: OnceCell::new(),
+            traced: OnceCell::new(),
+            gate: OnceCell::new(),
+            judged: RefCell::new(Vec::new()),
         }
     }
 
     /// The kernel symbol table, or `None` when it cannot be read.
-    fn symbols(&self) -> Option<&str> {
+    pub(crate) fn symbols(&self) -> Option<&str> {
         let read = || read_evidence(self.reader, "/proc/kallsyms", MAX_KALLSYMS_BYTES).ok();
         let text = || Some(String::from_utf8_lossy(&read()?).into_owned());
         self.symbols.get_or_init(text).as_deref()
@@ -83,8 +90,24 @@ impl<'a> Evidence<'a> {
 
     /// The type data of the kernel, or why it cannot be used.
     fn types(&self) -> Result<&BtfFunctions, LiveVerdict> {
-        let read = || read_live_btf(self.reader).map(BtfFunctions::new);
+        let read = || match self.gate().types.take() {
+            Some(types) => Ok(BtfFunctions::new(types)),
+            None => read_live_btf(self.reader).map(BtfFunctions::new),
+        };
         self.types.get_or_init(read).as_ref().map_err(Clone::clone)
+    }
+
+    /// The functions that the kernel can trace, or why nobody knows.
+    fn traced(&self) -> Result<&str, LiveVerdict> {
+        let read = || read_traced(self.reader);
+        let list = self.traced.get_or_init(read).as_ref();
+        list.map(String::as_str).map_err(Clone::clone)
+    }
+
+    /// What the checks before any source read.
+    pub(crate) fn gate(&self) -> &GateFacts {
+        let read = || read_gate(self.reader, &self.env.kernel.release);
+        self.gate.get_or_init(read)
     }
 }
 
@@ -331,7 +354,7 @@ fn judge_sources(
         );
         return Err(no(false, reason, "", ""));
     }
-    let gate = kernel_gate(evidence.reader, &kernel.release, caps);
+    let gate = judge_gate(evidence.gate(), caps);
     if !gate.ok {
         return Err(no(gate.unknown, gate.reason, gate.code, gate.remedy));
     }
@@ -345,8 +368,20 @@ fn judge_sources(
     }
 }
 
-/// The kernel and the guest, for one source.
+/// The kernel and the guest, for one source: judged once.
 fn judge_source(source: &Source, evidence: &Evidence) -> Result<Ready, Refusal> {
+    let cap = source.capability;
+    let before = evidence.judged.borrow();
+    if let Some((_, judged)) = before.iter().find(|(known, _)| *known == cap) {
+        return judged.clone();
+    }
+    drop(before);
+    let judged = judge_new(source, evidence);
+    evidence.judged.borrow_mut().push((cap, judged.clone()));
+    judged
+}
+
+fn judge_new(source: &Source, evidence: &Evidence) -> Result<Ready, Refusal> {
     let ready = check_kernel(source, evidence).map_err(|no| {
         // These two sources have one code for everything the kernel lacks.
         let code = match source.capability {
@@ -388,7 +423,7 @@ fn check_kernel(source: &Source, evidence: &Evidence) -> Result<Ready, LiveVerdi
             ready.offsets = Offsets::Attempt(check_tracepoint(reader, target.name)?);
             ready.hooks.push(hook.at(target));
         } else {
-            let target = find_function(btf, hook)?.ok_or_else(|| absent(reader, hook))?;
+            let target = find_function(btf, hook)?.ok_or_else(|| absent(evidence, hook))?;
             ready.hooks.push(hook.at(target));
         }
     }
@@ -396,20 +431,20 @@ fn check_kernel(source: &Source, evidence: &Evidence) -> Result<Ready, LiveVerdi
     if !read.ok {
         return Err(read);
     }
-    let mut traced = String::new();
+    let mut traced = "";
     if !source.hooks.iter().all(traces) {
-        traced = read_traced(reader)?;
-        check_traced(&traced, &ready.hooks)?;
+        traced = evidence.traced()?;
+        check_traced(traced, &ready.hooks)?;
     }
     let mut offsets = [0; DMA_OFFSETS];
     for part in source.parts {
         if part.is_pointless(&ready.missing) {
             continue;
         }
-        let sites = check_part(part, evidence, btf, &traced, &mut offsets);
+        let sites = check_part(part, evidence, btf, traced, &mut offsets);
         match sites {
             Ok(sites) => ready.parts.push((part, sites)),
-            Err(_) if nothing_to_count(part, btf, &traced) => {}
+            Err(_) if nothing_to_count(part, btf, traced) => {}
             Err(no) => ready.missing.push((part, no.reason)),
         }
     }
@@ -440,7 +475,9 @@ fn check_kernel(source: &Source, evidence: &Evidence) -> Result<Ready, LiveVerdi
         _ => {}
     }
     if source.capability != CAP_OBJECT_LIFETIMES {
-        if let Some(symbols) = evidence.symbols() {
+        if !functions.is_empty()
+            && let Some(symbols) = evidence.symbols()
+        {
             ready.copies = compiler_copies(symbols, &functions);
         }
         return Ok(ready);
@@ -487,7 +524,7 @@ fn check_part(
                 module,
             )?);
         } else {
-            return Err(absent(evidence.reader, hook));
+            return Err(absent(evidence, hook));
         }
     }
     check_traced(traced, &sites)?;
@@ -628,9 +665,9 @@ fn find_function(btf: &BtfFunctions, hook: &Hook) -> Result<Option<&'static Targ
 }
 
 /// Why no type data has a function of the hook.
-fn absent(reader: &EvidenceReader, hook: &Hook) -> LiveVerdict {
+fn absent(evidence: &Evidence, hook: &Hook) -> LiveVerdict {
     let name = hook.first().name;
-    live_kallsyms_split(reader, &label(hook.kind, name), name)
+    live_kallsyms_split(evidence.symbols(), &label(hook.kind, name), name)
 }
 
 /// Where the kernel describes one tracepoint.
@@ -721,14 +758,19 @@ fn ambiguous(name: &str, function: &str, count: usize) -> LiveVerdict {
 /// The kernel can trace exactly one function of each name, in the image or in
 /// the module where the hook goes.
 fn check_traced(text: &str, sites: &[AttachSpec]) -> Result<(), LiveVerdict> {
-    for site in sites {
+    let wanted: Vec<(&str, Option<&str>)> = sites
+        .iter()
+        .map(|site| (site.target_a.as_str(), site.module.as_deref()))
+        .collect();
+    let mut counts = vec![0; sites.len()];
+    for line in text.split('\n').map(filter_line) {
+        for (count, wanted) in counts.iter_mut().zip(&wanted) {
+            *count += usize::from(line == *wanted);
+        }
+    }
+    for (site, count) in sites.iter().zip(counts) {
         let function = site.target_a.as_str();
         let name = label(site.kind, function);
-        let wanted = (function, site.module.as_deref());
-        let count = text
-            .split('\n')
-            .filter(|line| filter_line(line) == wanted)
-            .count();
         if count == 0 {
             return Err(live_refuse(format!(
                 "{name}: function {function} not listed in {TRACED}"
@@ -752,10 +794,8 @@ fn check_copies(
             "the kernel symbol table is not readable (/proc/kallsyms)".to_string(),
         ))
     })?;
-    for (function, _) in functions {
-        check_symbol(symbols, function).map_err(|reason| live_refuse(words(reason)))?;
-    }
-    Ok(())
+    let names: Vec<&str> = functions.iter().map(|(function, _)| *function).collect();
+    check_symbols(symbols, &names).map_err(|reason| live_refuse(words(reason)))
 }
 
 /// Conversions mean something only in an identified AMD SEV or TDX guest, or

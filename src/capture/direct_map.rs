@@ -1131,15 +1131,17 @@ fn read_ram(reader: &EvidenceReader) -> Result<Vec<(u64, u64)>, TraversalRefusal
 /// values from kallsyms. First failure wins with its coarse
 /// reason; specifics ride the detail for session evidence.
 pub fn resolve_inputs(reader: &EvidenceReader) -> Result<TraversalInputs, TraversalRefusal> {
-    resolve_inputs_or(reader, &mut |_| None)
+    resolve_inputs_or(reader, None, &mut |_| None)
 }
 
 /// The same as a recording finds it on this machine, which also asks
-/// `/proc/kcore`. A saved tree of files has none.
+/// `/proc/kcore`. A saved tree of files has none. `symbols` is the symbol list
+/// if it was read before.
 pub(crate) fn resolve_inputs_here(
     reader: &EvidenceReader,
+    symbols: Option<&str>,
 ) -> Result<TraversalInputs, TraversalRefusal> {
-    resolve_inputs_or(reader, &mut |ram| {
+    resolve_inputs_or(reader, symbols, &mut |ram| {
         reader
             .root
             .is_empty()
@@ -1153,6 +1155,7 @@ type CoreAddresses<'a> = dyn FnMut(&[(u64, u64)]) -> Option<WalkAddresses> + 'a;
 /// The same; what the symbol list does not say comes from `core`.
 fn resolve_inputs_or(
     reader: &EvidenceReader,
+    listed: Option<&str>,
     core: &mut CoreAddresses<'_>,
 ) -> Result<TraversalInputs, TraversalRefusal> {
     let ram = read_ram(reader)?;
@@ -1166,9 +1169,15 @@ fn resolve_inputs_or(
         tdx: has_cpu_flag(&cpuinfo, b"tdx_guest"),
         ..SymbolScan::default()
     };
-    let read = read_input(reader, P_KALLSYMS, || {
-        stream_evidence_lines(reader, P_KALLSYMS, KALLSYMS_CAP, &mut symbols)
-    });
+    let read = if let Some(text) = listed {
+        let mut lines = text.lines().filter(|line| !line.is_empty());
+        lines.find(|line| !symbols.feed(line.as_bytes().to_vec()).is_empty());
+        Ok(())
+    } else {
+        read_input(reader, P_KALLSYMS, || {
+            stream_evidence_lines(reader, P_KALLSYMS, KALLSYMS_CAP, &mut symbols)
+        })
+    };
     if read.is_err() {
         // A list that was not read to its end cannot say what is missing.
         symbols.places = PlaceSymbols::default();
@@ -1526,7 +1535,7 @@ pub fn capture_traversal(
         )
     };
     let started = std::time::Instant::now();
-    let mut inputs = match resolve_inputs_or(reader, &mut |ram| backend.core_addresses(ram)) {
+    let mut inputs = match resolve_inputs_or(reader, None, &mut |ram| backend.core_addresses(ram)) {
         Ok(inputs) => inputs,
         Err(refusal) => return refused(refusal.reason, refusal.detail, clock.now()),
     };
