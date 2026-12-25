@@ -8,7 +8,7 @@
 - An answer to an issue can take weeks.
 - **MemVeil looks at the running kernel itself.** A new kernel needs no new version to be tried:
   what cannot be recorded there is named, with the reason. What was really tested is in
-  [support](support.md#what-06x-was-tested-on), and no other kernel is claimed to be.
+  [support](support.md#what-was-tested), and no other kernel is claimed to be.
 - Report a vulnerability [in private](https://github.com/mingulov/memveil/blob/main/SECURITY.md).
 
 An update is the installation of the newer package, and the way back that of the older one. A

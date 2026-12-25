@@ -11,7 +11,7 @@ To ask what your host can read now, run [`memveil shared`](../shared.md). You ne
 this page when you choose single sources with `record --capability`.
 
 Tested on AMD SEV-SNP on AWS, and on Hyper-V with VBS isolation. AMD SEV, SEV-ES and Intel TDX are counted too, and Azure confidential VMs whose kernel lists the memory it shares, but nobody has tested them on a real guest.
-[Support](../support.md#what-06x-was-tested-on) lists the kernels.
+[Support](../support.md#what-was-tested) lists the kernels.
 
 ## The sources
 

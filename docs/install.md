@@ -6,18 +6,18 @@ package and no network. No account is needed to download it.
 
 | File | For | Also has |
 |---|---|---|
-| `memveil-0.6.1-linux-x86_64-musl` | Any distribution, nothing to install | Nothing: the probes are inside |
-| `memveil-0.6.1-linux-x86_64-musl.tar.gz` | The same | Pages, examples, schemas, man pages, completions, licences |
-| `memveil_0.6.1-1_amd64.deb` | Debian, Ubuntu | The same |
-| `memveil-0.6.1-1.x86_64.rpm` | Fedora, Enterprise Linux 9 or newer | The same |
+| `memveil-0.7.0-linux-x86_64-musl` | Any distribution, nothing to install | Nothing: the probes are inside |
+| `memveil-0.7.0-linux-x86_64-musl.tar.gz` | The same | Pages, examples, schemas, man pages, completions, licences |
+| `memveil_0.7.0-1_amd64.deb` | Debian, Ubuntu | The same |
+| `memveil-0.7.0-1.x86_64.rpm` | Fedora, Enterprise Linux 9 or newer | The same |
 
 ## Download and check
 
 Set `file` to the name that you want:
 
 ```sh
-file=memveil_0.6.1-1_amd64.deb
-url=https://github.com/mingulov/memveil/releases/download/v0.6.1
+file=memveil_0.7.0-1_amd64.deb
+url=https://github.com/mingulov/memveil/releases/download/v0.7.0
 curl -fsSLO "$url/$file" &&
 curl -fsSLO "$url/SHA256SUMS" &&
 sha256sum -c --ignore-missing SHA256SUMS
@@ -33,7 +33,7 @@ The GitHub CLI `gh` shows which workflow and commit built the file:
 
 ```sh
 gh attestation verify "$file" --repo mingulov/memveil \
-  --source-ref refs/tags/v0.6.1
+  --source-ref refs/tags/v0.7.0
 ```
 
 It needs `gh` 2.49 or newer, a network and a GitHub login. The `gh` packages of
@@ -62,7 +62,7 @@ sudo "./$file" shared
 ## Archive
 
 ```sh
-version=0.6.1
+version=0.7.0
 tar -xzf "memveil-${version}-linux-x86_64-musl.tar.gz"
 cd "memveil-${version}-linux-x86_64-musl"
 sudo ./bin/memveil shared
@@ -73,11 +73,11 @@ The directory has the name of the single file, so do not unpack the archive besi
 ## .deb and .rpm
 
 ```sh
-sudo apt install ./memveil_0.6.1-1_amd64.deb
+sudo apt install ./memveil_0.7.0-1_amd64.deb
 ```
 
 ```sh
-sudo dnf install ./memveil-0.6.1-1*.x86_64.rpm
+sudo dnf install ./memveil-0.7.0-1*.x86_64.rpm
 ```
 
 | Path | Contents |

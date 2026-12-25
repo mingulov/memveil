@@ -10,8 +10,8 @@ Tested on AMD SEV-SNP on AWS, and on Hyper-V with VBS isolation. AMD SEV, SEV-ES
 ## Get it
 
 ```sh
-file=memveil-0.6.1-linux-x86_64-musl
-url=https://github.com/mingulov/memveil/releases/download/v0.6.1
+file=memveil-0.7.0-linux-x86_64-musl
+url=https://github.com/mingulov/memveil/releases/download/v0.7.0
 curl -fsSLO "$url/$file" &&
 curl -fsSLO "$url/SHA256SUMS" &&
 sha256sum -c --ignore-missing SHA256SUMS &&

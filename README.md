@@ -152,7 +152,7 @@ Tested on AMD SEV-SNP on AWS, and on Hyper-V with VBS isolation. AMD SEV, SEV-ES
   AlmaLinux 9 and 10, and Amazon Linux 2023. The total was the same as an
   independent count on each. Every system was tested with 4 GiB of memory, and
   Ubuntu 24.04 also with 128 GiB. 0.6.1 was tested again on Ubuntu 24.04 and
-  AlmaLinux 9, 0.7.0 on Ubuntu 26.04, with the same result.
+  AlmaLinux 9, 0.7.0 on Ubuntu 26.04 and AlmaLinux 9, with the same result.
 - **Not tested:** AMD SEV and SEV-ES, Intel TDX and Azure on a real guest, more than
   128 GiB, and guests with several memory nodes (NUMA).
 - **On Hyper-V** the total is the list that the guest's kernel keeps of all memory it
@@ -192,8 +192,8 @@ disks.
 One static file, no account, nothing to install:
 
 ```sh
-file=memveil-0.6.1-linux-x86_64-musl
-url=https://github.com/mingulov/memveil/releases/download/v0.6.1
+file=memveil-0.7.0-linux-x86_64-musl
+url=https://github.com/mingulov/memveil/releases/download/v0.7.0
 curl -fsSLO "$url/$file" &&
 curl -fsSLO "$url/SHA256SUMS" &&
 sha256sum -c --ignore-missing SHA256SUMS &&
@@ -206,12 +206,12 @@ broken download, not a changed release. To see who built the file, use the GitHu
 
 ```sh
 gh attestation verify "$file" --repo mingulov/memveil \
-  --source-ref refs/tags/v0.6.1
+  --source-ref refs/tags/v0.7.0
 ```
 
 [All downloads](docs/install.md) has more on this, and the archive with examples, the DEB
-(`memveil_0.6.1-1_amd64.deb`) and the RPM (`memveil-0.6.1-1.x86_64.rpm`) of the
-[release](https://github.com/mingulov/memveil/releases/tag/v0.6.1).
+(`memveil_0.7.0-1_amd64.deb`) and the RPM (`memveil-0.7.0-1.x86_64.rpm`) of the
+[release](https://github.com/mingulov/memveil/releases/tag/v0.7.0).
 
 ## Next
 

@@ -1,9 +1,29 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 # MemVeil release notes
 
-## 0.7.0 (in development)
+## 0.7.0 - Which driver keeps memory, a total on Hyper-V, and one lasting format
 
-Not released yet.
+`sudo memveil shared` shows what the host can read of a confidential VM. New in this version:
+
+- It says what each driver shared and gave back, and **it can fail a test** when a driver keeps
+  memory: `--fail-if-grown`, `--fail-if-kept`, `--fail-if-plain` and more, with a file for CI.
+- It has **a total on Hyper-V**, tested with VBS isolation, not on Azure.
+- `memveil doctor` says in its first lines what works on this machine.
+- A recording says which code causes the bounces, and `--one-of N` records a busy machine
+  without losing the totals.
+- Options, exit codes, names and the format of recordings
+  [stay as they are](policy.md#what-is-stable-from-070-on) in every 0.7.x.
+
+### What you must do
+
+- **Recordings of 0.6.1 and earlier are not read.** Keep the program that made them, or record
+  again.
+- **Scripts** that read the JSON, or use an option that is gone: the two tables below have the old
+  and the new name of each.
+- **Exit code 5** means now that a limit of `memveil shared` was passed, 4 that it could not be
+  judged or that `--strict` found something missing. [All codes](support.md#exit-codes).
+
+### What is new
 
 - **The pages are fewer and shorter.** [Start here](README.md). New: [everyday use](everyday.md)
   with CI, a change of a driver, a timer, a container, an update and the removal, and
@@ -218,7 +238,7 @@ Not released yet.
   no such command.
 - `activity` and `doctor` say when standard output cannot be written.
 
-For scripts that read the output of 0.6.1:
+### New names, for scripts that read the output of 0.6.1
 
 | 0.6.1 | 0.7.0 |
 | --- | --- |
@@ -245,6 +265,7 @@ For scripts that read the output of 0.6.1:
 | `capabilities[].id` of `doctor` | `capabilities[].name` |
 | `reason_code`, `reason` and `remedy` in `capabilities[]` of `doctor` | `reason`, `why` and `fix` |
 | `loss_ratio_bps` `"0"` in the `verdict` of `session.json`, when nobody knows whether records were lost | `null` |
+| `partial_unknown_loss` in the `verdict` of `session.json`, for a healthy recording without event records, such as one of `shared` | `complete` |
 | `format` of `activity`, `activity-v1` | `memveil-activity`, with `format_version` |
 | counts in the JSON of `activity`, numbers | strings |
 | a counter such as `dax-devices` as a JSON key | `dax_devices` |
@@ -329,7 +350,7 @@ The names of metrics, such as `bounce_attempts`, did not change.
   there. Tested with VBS isolation.
 - A recording says which hooks it used and that they were `checked on this running
   kernel` (`hooks.check` in the evidence).
-- One missing function no longer stops everything. `--capability all` records each of
+- One missing function no longer stops everything. `--capability io` records each of
   the three ordinary sources that can run, names the others with the reason and exits
   with 0. A refusal of sources that were asked for by name ends with what works:
   `without copy-actual: --capability attempt-trace,mapping-lifecycle`. `doctor` says
@@ -473,7 +494,7 @@ The names of metrics, such as `bounce_attempts`, did not change.
 | The scripts in `examples/ordinary-storage-io/` | `memveil shared -- COMMAND`, or `record` and a [read with `dd iflag=direct`](recording.md#dma-calls-and-virtio-queues) |
 | The targets for replay rate and recording overhead in [performance](https://github.com/mingulov/memveil/blob/main/docs/dev/performance.md) | Nothing: no job measured them. A report of 600,000 attempts in at most 60 seconds and 256 MiB is still tested |
 | `report --policy`, policy files of versions 0.2.0 and 0.3.0, their schemas and page, `examples/policies/`, and `policy_results` in the JSON report | `memveil report --format json` with `jq -e`: [a limit on the JSON report](recording.md#set-a-limit-on-the-json-report) |
-| Exit status 5 (a proved policy violation) | The exit status of `jq -e`. `memveil` exits with 0, 1, 2, 3 or 4 |
+| Exit status 5 for a policy violation | The exit status of `jq -e`. 5 means now that a limit of `memveil shared` was passed |
 | Report 0.3.0 and its schema | Report `0.7` |
 | `report --format conversion-timing` | [`memveil shared`](shared.md) says how much was returned and how long it was open. Nothing replaces the duration of each call |
 | `report --format virtio-hook-mix`, and its counts in `exposure.baseline_samples` | Nothing: a report still says how many calls each queue had and in which interval |
@@ -488,6 +509,31 @@ The names of metrics, such as `bounce_attempts`, did not change.
 | The kernel programs as files: `bpf/` in the archive, `/usr/lib/memveil/` in the packages | Nothing: `memveil` always used the copy inside it |
 | `MANIFEST.json` and the licence directories `licenses/` | `BUILD.json`, and one file with every licence text: `THIRD-PARTY-LICENSES.txt` |
 | The made-up examples `ordinary-dma-synthetic`, `observations-compare` and `copy-profile-050` | `examples/real-capture` and `examples/lifecycle-copy`, recorded on a kernel |
+
+### What was tested
+
+Development builds of 0.7.0, in December 2026. The [table in support](support.md#what-was-tested)
+has each place and kernel.
+
+- AMD SEV-SNP on AWS, on Ubuntu 24.04 and 26.04 and on AlmaLinux 9 with FIPS mode and SELinux. The
+  shared total was the same as the count of a test module.
+- Hyper-V with VBS isolation, on Fedora 44. The total was the same as an independent reader of the
+  kernel's list, page for page.
+- Every change: all probe programs load on seven kernels from 5.14 to 7.4, and on Linux 6.12 and
+  7.4 the numbers equal the kernel's own counters and the count of a test driver.
+- Once, a daily build of the kernel after 7.4: the same checks passed.
+
+### Known limits of 0.7.0
+
+- **Nobody has tested it on Azure, Intel TDX, AMD SEV or SEV-ES**, with more than 128 GiB or
+  with several memory nodes. What the program does there comes from the source of the kernel and
+  from made-up data.
+- It believes the kernel of the guest. [What that means](support.md#trust-model).
+- When many programs do I/O at once on Linux 7.0 to 7.4, the kernel skips the probe for some
+  mappings. The report says how many, and `at least` before these numbers.
+- A machine that is too fast loses records of single mappings and copies, and the report says how
+  many. The totals of the bounce buffers stay right.
+- Memory that the kernel maps as shared with `memremap()` can be missing from the total.
 
 ## 0.6.1 - Corrected disks and numbers, and Linux 7.3 and 7.4
 
@@ -622,7 +668,7 @@ are no longer written.
 - 0.6.1 was tested on AWS SEV-SNP, on Ubuntu 24.04 and on AlmaLinux 9 with FIPS mode
   and SELinux. The shared totals were the same as an independent count.
 - 0.6.1 was not tested again on Hyper-V: the results there are of 0.6.0. The table
-  in [support](support.md#what-06x-was-tested-on) names the version for each test
+  in [support](support.md#what-was-tested) names the version for each test
   on AWS and elsewhere.
 
 ### Known limits of 0.6.1
@@ -673,7 +719,7 @@ This is a full release with the limits named below, not a certificate.
 - **The total.** How much of its memory the guest shares, and where that is: the
   I/O bounce pool, the DMA pools, the kernel image, and the rest. On every
   system tested on AWS the total was the same as an independent count. See
-  [what was tested](support.md#what-06x-was-tested-on).
+  [what was tested](support.md#what-was-tested).
 - **Who shared it.** The kernel function and module that called for memory which
   was shared during the recording and is still shared at its end. Memory shared
   earlier, for example at boot, is in the total without a name.
