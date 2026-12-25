@@ -46,13 +46,13 @@ Formats:
   Its `generation` is there only with an `object_token`.
 - Each thing is said once: no `stop.open_mappings` (the report counts them), no `scope`
   of a baseline sample, no `commitment` in the integrity of a report. The JSON of
-  `activity` has no `commitment_verified` and no `finalized`, an assessment no
-  `commitment` and no `provenance`. A function that is not known is null everywhere.
+  `activity` has no `commitment_verified` and no `finalized`. A function that is not known is null everywhere.
 - The reader refuses a session that does not agree with itself: a capability of a source
   that did not run, a `platform_cell` that is not the guest type, and an object whose
   class its source cannot have.
 - The JSON of `memveil shared` is `memveil-shared` 0.7: facts are an object by id, and it
   has a schema, `shared-v0.7.schema.json`. All JSON of a recording has `duration_ns`.
+- The JSON of `shared` always has the fact `swap`; the schema requires it.
 - `workload_boundary.receipt` has `exit_status` and `signal`, both null when nobody said
   them. The line on stdin of `--observe-after-ms` can end in ` exit N` or ` signal N`.
 - All times end in `_ns`. A lifetime call without a seen entry has `start_ns: null`.
@@ -174,6 +174,8 @@ Removed:
   `source-quality`.
 - The commands `compare` and `profile`, stored references and declared context.
   `report --since` and `shared --since` stay.
+- `report --assessment` and its JSON. `report` prints the screen of `shared` for a
+  recording of `shared`, and `report --metrics` the metrics of any recording.
 - `--long-lived-after`, `--max-line-bytes` and `--max-session-bytes` of `report` and
   `top`, `top --compare-at`, two findings and six rows about mapping lifetimes.
 - The made-up examples. `real-capture` and `lifecycle-copy` stay.

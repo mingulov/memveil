@@ -12,7 +12,7 @@ use crate::model::{
     session::Session,
     sharing::{NAMED, UNKNOWN},
 };
-use crate::render::assessment::size_text;
+use crate::render::words::size_text;
 use std::collections::{BTreeMap, BTreeSet};
 
 const PAGE_BYTES: u64 = 4096;

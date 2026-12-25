@@ -52,8 +52,8 @@ ALLOWED_FLAGS = {
     # Existing public selectors of the replay presentation.
     "--bins", "--no-wait", "--pool-windows", "--refresh-range",
     # observe-after is bounded guest time via a checked local pipe.
-    # --assessment renders scoped observations from the existing checked report.
-    "--assessment", "--observe-after-ms",
+    # --metrics chooses the text of the same checked report.
+    "--metrics", "--observe-after-ms",
     # How long `shared` records after its command ended. The command itself
     # comes after `--` and reaches no capture.
     "--after",

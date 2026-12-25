@@ -17861,9 +17861,9 @@ mod tests {
     }
 
     #[test]
-    fn marked_native_copy_reaches_verified_reader_as_a_retained_observation() {
+    fn marked_native_copy_reaches_the_report() {
         use super::script::{LiveOpts, live_attach, live_clock_values, run_live_case};
-        use crate::analysis::copy_replay::{CopyReplay, Verification};
+        use crate::analysis::engine::Analyzer;
         use crate::capture::reader::{default_limits, read_capture};
         let tmp = TestDir::create("memveil-marked-copy").unwrap();
         let times = live_clock_values(1000000000, false, true);
@@ -17887,23 +17887,18 @@ mod tests {
         assert_eq!(c.exit_code, 0, "{}", c.diagnostic);
         let path = format!("{}/cap", tmp.as_str());
         let mut reader = read_capture(&path, false, default_limits()).unwrap();
-        let mut replay = CopyReplay::new(&reader.session);
+        let mut analyzer = Analyzer::new(reader.session.clone());
         while reader.has_more().unwrap() {
-            replay.observe(&reader.next_event().unwrap());
+            analyzer.consume(&reader.next_event().unwrap()).unwrap();
         }
-        let measured = replay.finish(
-            &reader.session,
-            Verification {
-                intact: reader.integrity_verified,
-                recovered: reader.partial || reader.checkpoint_prefix,
-            },
-        );
-        assert!(measured.positive_capture_bound, "{measured:?}");
-        assert!(measured.capture.refusal.is_some());
-        assert_eq!(
-            measured.capture.retained.unwrap().original_to_bounce_bytes,
-            4096
-        );
+        assert!(reader.integrity_verified && !reader.partial);
+        let end = reader.session.window_end_ns;
+        let rep = analyzer.finish(end, false).unwrap();
+        let mut rows = rep.metrics.iter();
+        let bytes = rows
+            .find(|m| m.name == "copy_original_to_bounce_bytes" && !m.has_device_id)
+            .expect("a row");
+        assert_eq!((bytes.has_value, bytes.value), (true, 4096));
     }
 
     #[test]

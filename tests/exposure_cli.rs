@@ -4,7 +4,7 @@
 use memveil::model::encode::{canonical_commitment, encode_session};
 use memveil::model::exposure::{BaselineSample, CoverageSource, example_quality};
 use memveil::model::integrity::integrity_kind_index;
-use memveil::model::session::{EvidenceItem, Session, parse_session};
+use memveil::model::session::{EvidenceItem, RecordedSource, Session, parse_session};
 use memveil::model::validate::COMMITMENT_MISSING;
 use memveil::platform::hash::sha256_hex;
 use std::path::PathBuf;
@@ -131,12 +131,28 @@ fn add_two_census_intervals(session: &mut Session) {
     }
 }
 
-#[test]
-fn assessment_command_states_the_shared_total() {
-    let capture = mint_census_capture("shared-total", true, true, |session| {
+/// Name the sources; the attempts have a field of their own.
+fn record_only(session: &mut Session, sources: &[&str]) {
+    session.sources = sources
+        .iter()
+        .map(|name| RecordedSource {
+            name: name.to_string(),
+            requested: true,
+            ran: true,
+        })
+        .collect();
+    if !sources.contains(&"attempt-trace") {
+        session.cap_attempt_trace.status = "unavailable".to_string();
+        session.cap_attempt_trace.hooks.clear();
+    }
+}
+
+/// A recording of an SEV-SNP guest with a total and these sources.
+fn mint_snp_capture(tag: &str, sources: &[&str]) -> PathBuf {
+    mint_census_capture(tag, true, true, |session| {
         add_two_census_intervals(session);
         session.env_mode = "sev-snp".to_string();
-        session.env_detection = "kernel_reported".to_string();
+        record_only(session, sources);
         for row in &mut session.exposure.sources {
             row.platform_cell = "sev-snp".to_string();
             if row.source_id == "census.direct-map" {
@@ -166,33 +182,107 @@ fn assessment_command_states_the_shared_total() {
         ]
         .map(|(name, n)| (name.to_string(), n))
         .to_vec();
+    })
+}
+
+/// Standard output and the exit code of a run that says nothing else.
+fn output(words: &[&str], dir: &std::path::Path) -> (String, Option<i32>) {
+    let out = Command::new(bin()).args(words).arg(dir).output();
+    let out = out.expect("runs");
+    let errors = String::from_utf8_lossy(&out.stderr).into_owned();
+    assert_eq!(errors, "", "{words:?}");
+    (
+        String::from_utf8(out.stdout).expect("utf8"),
+        out.status.code(),
+    )
+}
+
+const TOTAL: &str = "SHARED AT THE END     257.7 MiB of 3.85 GiB mapped RAM (6.5%)\n";
+
+#[test]
+fn report_shows_the_screen_of_a_recording_of_shared() {
+    let dir = mint_snp_capture("screen", &["census"]);
+    let path = dir.display().to_string();
+    let (screen, code) = output(&["shared", "--from"], &dir);
+    assert_eq!(code, Some(0));
+    assert!(screen.contains(TOTAL), "{screen}");
+    let (report, code) = output(&["report"], &dir);
+    let want = format!("{screen}\nMetrics: memveil report --metrics {path}\n");
+    assert_eq!((report, code), (want, Some(0)));
+    // The formats for programs and --metrics are about the metrics.
+    let (metrics, _) = output(&["report", "--metrics"], &dir);
+    assert!(metrics.starts_with("summary: "), "{metrics}");
+    assert!(!metrics.contains("SHARED AT") && !metrics.contains("--from"));
+    let (json, _) = output(&["report", "--format", "json"], &dir);
+    assert!(json.starts_with("{\n  \"format\": \"memveil-report\""));
+    assert_eq!(
+        output(&["report", "--format", "json", "--metrics"], &dir).0,
+        json
+    );
+    let (markdown, _) = output(&["report", "--format", "markdown"], &dir);
+    assert!(markdown.starts_with("# ") && !markdown.contains("SHARED AT"));
+    // The exit code is the one of the metrics.
+    let (strict, code) = output(&["report", "--strict"], &dir);
+    assert_eq!(output(&["report", "--strict", "--metrics"], &dir).1, code);
+    assert!(strict.contains(TOTAL));
+    let (json, _) = output(&["shared", "--format", "json", "--from"], &dir);
+    let exact = r#""shared_bytes":"270180352","shared_pages":"65962","mapped_bytes":"4133892096""#;
+    assert!(json.contains(exact), "{json}");
+}
+
+#[test]
+fn a_changed_recording_gets_no_answer() {
+    use std::io::Write as _;
+    let dir = mint_snp_capture("changed", &["census"]);
+    let events = std::fs::OpenOptions::new()
+        .append(true)
+        .open(dir.join("events.ndjson"));
+    events
+        .expect("opens")
+        .write_all(b"tamper\n")
+        .expect("writes");
+    for words in [
+        &["report"][..],
+        &["report", "--metrics"],
+        &["shared", "--from"],
+    ] {
+        let out = Command::new(bin()).args(words).arg(&dir).output();
+        let out = out.expect("runs");
+        assert_eq!(out.status.code(), Some(2), "{words:?}");
+        assert!(out.stdout.is_empty(), "{words:?}");
+        assert!(!out.stderr.is_empty(), "{words:?}");
+    }
+}
+
+#[test]
+fn report_shows_the_metrics_of_any_other_recording() {
+    let dir = mint_snp_capture("both", &["attempt-trace", "census"]);
+    let path = dir.display().to_string();
+    let (report, _) = output(&["report"], &dir);
+    let (metrics, _) = output(&["report", "--metrics"], &dir);
+    let hint = format!("\nWhat the host can read: memveil shared --from {path}\n");
+    assert_eq!(report, metrics.clone() + &hint);
+    assert!(metrics.starts_with("summary: "));
+    // The line is right.
+    assert!(output(&["shared", "--from"], &dir).0.contains(TOTAL));
+    // Without a source of the screen there is no line.
+    let attempts = repo_root().join("tests/fixtures/attempts");
+    let (report, _) = output(&["report"], &attempts);
+    assert_eq!(report, output(&["report", "--metrics"], &attempts).0);
+}
+
+#[test]
+fn report_shows_the_metrics_of_a_recording_that_was_cut_off() {
+    let dir = mint_checkpoint_capture("cut-off-screen", |session| {
+        record_only(session, &["census"]);
     });
-    let assess = |extra: &[&str]| {
-        let out = Command::new(bin())
-            .args(["report", "--assessment"])
-            .args(extra)
-            .arg(&capture)
-            .output()
-            .expect("run binary");
-        let errors = String::from_utf8_lossy(&out.stderr).into_owned();
-        assert_eq!(out.status.code(), Some(0), "{errors}");
-        String::from_utf8(out.stdout).expect("utf8")
-    };
-    let text = assess(&[]);
-    assert!(
-        text.contains("257.7 MiB of 3.85 GiB mapped RAM (6.5%) at the end of the recording"),
-        "{text}"
-    );
-    assert!(text.contains(" census.direct-map=available "), "{text}");
-    assert!(
-        text.contains("the kernel image's decrypted section"),
-        "{text}"
-    );
-    let json = assess(&["--format", "json"]);
-    assert!(
-        json.contains("\"shared_bytes\":\"270180352\",\"mapped_bytes\":\"4133892096\""),
-        "{json}"
-    );
+    let (report, code) = output(&["report", "--allow-partial"], &dir);
+    assert_eq!(code, Some(4));
+    let words = ["report", "--allow-partial", "--metrics"];
+    assert_eq!((report.clone(), Some(4)), output(&words, &dir));
+    assert!(report.contains("\nsummary: "), "{report}");
+    // The screen refuses it, so no line names that command.
+    assert!(!report.contains("SHARED AT") && !report.contains("--from"));
 }
 
 fn run_since(words: &[&std::ffi::OsStr]) -> (Option<i32>, String, String) {
@@ -304,7 +394,7 @@ fn report_since_refuses_what_it_cannot_compare() {
         (vec![since, old, old, old], "too many arguments"),
         (vec![since, old, since, old, old], "only once"),
         (
-            vec![since, old, old, word("--assessment")],
+            vec![since, old, old, word("--metrics")],
             "only with --strict",
         ),
         (vec![since, nowhere.as_os_str(), old], "earlier capture"),
@@ -454,9 +544,9 @@ fn report_recovery_never_reads_a_bad_tail_byte() {
 }
 
 // Two copies of u64::MAX bytes each: the report's u64 counter is withheld,
-// never wrapped, and the assessment states the exact sum.
+// never wrapped.
 #[test]
-fn copy_sums_above_two_to_the_64_are_withheld_or_exact() {
+fn copy_sums_above_two_to_the_64_are_withheld() {
     let dir = repo_root().join("tests/fixtures/copy-recordings/baseline");
     let text = std::fs::read(dir.join("session.json")).expect("session");
     let mut session = parse_session(&text).expect("base parses");
@@ -500,7 +590,5 @@ fn copy_sums_above_two_to_the_64_are_withheld_or_exact() {
         .expect("the copy row");
     assert!(row.contains(r#""value": null"#), "{row}");
     assert!(report.contains("Total exceeds u64 range; withheld."));
-    let exact = (u128::from(u64::MAX) * 2).to_string();
-    assert!(run(&["--assessment"]).contains(&exact), "{exact}");
     std::fs::remove_dir_all(&out).expect("remove only the generated capture");
 }

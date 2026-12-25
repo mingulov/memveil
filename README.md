@@ -41,7 +41,7 @@ DEVICE MEMORY         8 ranges listed, outside RAM and not in the total
 
 This shows what the host CAN read. It cannot show what the host DID read.
 It trusts the guest kernel. It is not attestation and not a verdict.
-Saved in /home/ec2-user/mvcmd1   Details: memveil report --assessment /home/ec2-user/mvcmd1
+Saved in /home/ec2-user/mvcmd1   Details: memveil report --metrics /home/ec2-user/mvcmd1
 ```
 
 The test command used a kernel module made for this test, so `called from` names
@@ -175,7 +175,7 @@ sudo memveil shared --since monday       # say what changed since then
 
 The command runs as the user who called `sudo`. Its name and arguments are never
 stored. Each recording is a directory that the other commands can read, for
-example `memveil report --assessment DIR`. It holds no memory contents, keys or
+example `memveil report DIR`. It holds no memory contents, keys or
 addresses, but it does hold names of kernel functions and modules, and facts
 about the VM. [Read what is stored](docs/privacy.md) before you share one.
 

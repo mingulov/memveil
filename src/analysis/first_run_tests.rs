@@ -93,55 +93,99 @@ fn site() -> (Report, Session) {
     (report, session)
 }
 
-fn row<'a>(rows: &'a [AssessmentRow], question: &str) -> &'a AssessmentRow {
+fn row<'a>(rows: &'a [Row], question: &str) -> &'a Row {
     rows.iter().find(|row| row.question == question).unwrap()
 }
 
+/// The swap row after the same edit of both copies.
+fn swap_after(edit: impl FnOnce(&mut SessionExposure)) -> Row {
+    let (mut rep, mut session) = site();
+    edit(&mut session.exposure);
+    rep.exposure = session.exposure.clone();
+    row(&project(&rep, &session), "swap").clone()
+}
+
+fn without(exposure: &mut SessionExposure, keys: &[&str]) {
+    let counts = &mut exposure.samples[0].counts;
+    counts.retain(|(key, _)| !keys.iter().any(|gone| key.starts_with(gone)));
+}
+
 #[test]
-fn quiet_retained_counter_pairs_do_not_enable_dump_or_hibernation() {
-    let (rep, session) = site();
-    let rows = project(&rep, &session);
-    let delta = row(&rows, "swap-counter-delta");
-    assert_eq!(delta.outcome, "measured-zero");
-    assert_eq!(delta.time_ns, Some((4, 94)));
-    assert!(delta.observations.contains(&("swap-counter-pairs", 3)));
-    assert!(delta.observations.contains(&("swap-pages-in", 0)));
-    assert!(delta.observations.contains(&("swap-pages-out", 0)));
-    assert_eq!(row(&rows, "swap-inventory").outcome, "observed");
-    for id in ["dump-control", "hibernation-control"] {
-        let control = row(&rows, id);
-        assert_eq!(control.outcome, "unknown");
-        assert_eq!(control.reason, "scheduled-reads-unusable");
-        assert_eq!(control.observations, vec![("missing-ticks", 4)]);
+fn a_quiet_pair_of_counters_is_a_counted_zero() {
+    let swap = swap_after(|_| ());
+    assert_eq!(
+        (swap.outcome, swap.reason),
+        ("observed", "counted-by-the-kernel")
+    );
+    assert_eq!(
+        swap.observations,
+        [(SWAP_LISTED, 0), (WRITTEN_PAGES, 0), (READ_PAGES, 0)]
+    );
+}
+
+#[test]
+fn counters_that_do_not_count_never_create_a_zero() {
+    type Edit = fn(&mut SessionExposure);
+    let cases: [(Edit, &str); 9] = [
+        (
+            |e| without(e, &["swap-pages-out", "swap-empty"]),
+            "no-comparable-counter-pairs",
+        ),
+        (
+            // Each pair was a reset: the recorder writes no pages then.
+            |e| {
+                without(e, &["swap-pages", "swap-counter-pairs", "swap-empty"]);
+                e.samples[0].counts.push(("swap-counter-pairs".into(), 0));
+            },
+            "no-comparable-counter-pairs",
+        ),
+        (
+            |e| {
+                without(e, &["swap-counter-reads", "swap-empty"]);
+                e.samples[0].counts.push(("swap-counter-reads".into(), 3));
+            },
+            "no-comparable-counter-pairs",
+        ),
+        (|e| without(e, &["swap-"]), "swap-counters-not-read"),
+        (
+            |e| {
+                without(e, &["swap-"]);
+                e.sources[0].platform_cell = "sev-snp".into();
+            },
+            NOT_COUNTED_HERE,
+        ),
+        (
+            |e| e.samples[0].quality[AGGREGATE].loss = Some(2),
+            "swap-readings-lost",
+        ),
+        (
+            |e| e.sources[0].quality[AGGREGATE].loss = None,
+            "swap-readings-lost",
+        ),
+        (|e| e.samples[0].end_ns = 98, "sample-unverified"),
+        (|e| e.samples.push(e.samples[0].clone()), "ambiguous-sample"),
+    ];
+    for (edit, why) in cases {
+        let swap = swap_after(edit);
+        assert_eq!((swap.outcome, swap.reason), ("unknown", why));
+        assert_eq!(swap.observations, [], "{why}");
     }
 }
 
 #[test]
-fn remove_one_counter_or_move_the_pair_out_of_window_never_creates_zero() {
-    let (rep, session) = site();
-    let mut missing = rep.clone();
-    missing.exposure.samples[0]
-        .counts
-        .retain(|(n, _)| n != "swap-pages-out");
-    let mut out_of_window = rep.clone();
-    out_of_window.exposure.samples[0].end_ns = 98;
-    let mut ambiguous = rep.clone();
-    ambiguous
-        .exposure
-        .samples
-        .push(rep.exposure.samples[0].clone());
-    for candidate in [missing, out_of_window, ambiguous] {
-        let mut s = session.clone();
-        s.exposure = candidate.exposure.clone();
-        let rows = project(&candidate, &s);
-        let delta = row(&rows, "swap-counter-delta");
-        assert_eq!(delta.outcome, "unknown");
-        assert!(
-            delta
-                .observations
-                .iter()
-                .all(|(key, _)| !matches!(*key, "swap-pages-in" | "swap-pages-out"))
-        );
+fn an_empty_list_of_swap_areas_needs_no_counters() {
+    let swap = swap_after(|e| without(e, &["swap-counter", "swap-pages"]));
+    assert_eq!((swap.outcome, swap.reason), ("observed", NO_SWAP_AREA));
+    assert_eq!(swap.observations, [(SWAP_LISTED, 0)]);
+    // Not when a reading of the list is missing, or an area was there.
+    for (key, listed) in [("missing-swap-ticks", None), ("swap-facts", Some(1))] {
+        let swap = swap_after(|e| {
+            without(e, &["swap-counter", "swap-pages"]);
+            e.samples[0].counts.push((key.into(), 1));
+        });
+        assert_eq!(swap.reason, "swap-counters-not-read");
+        let seen = swap.observations.first().map(|(_, n)| *n);
+        assert_eq!(seen, listed, "{key}");
     }
 }
 
@@ -158,10 +202,6 @@ fn device_memory_that_the_kernel_hides_needs_root() {
     rep.exposure = session.exposure.clone();
     let mmio = row(&project(&rep, &session), "mmio-extents").clone();
     assert_eq!((mmio.outcome, mmio.reason), ("unknown", "needs-root"));
-    assert!(
-        mmio.next_check
-            .starts_with("Needs root outside a container: ")
-    );
     // Another failure is not a matter of rights.
     session.exposure.sources[1].reason = "source-error".into();
     rep.exposure = session.exposure.clone();
@@ -182,7 +222,6 @@ fn redacted_mmio_retains_labels_but_not_extent_or_access_claim() {
     assert_eq!(mmio.time_ns, Some((92, 95)));
     assert!(mmio.observations.contains(&("labels", 24)));
     assert!(mmio.observations.contains(&("redacted-extents", 24)));
-    assert_eq!(row(&rows, "dax-extents").outcome, "unknown");
 }
 
 #[test]
@@ -226,36 +265,11 @@ fn unverified_events_leave_every_outcome_unknown() {
     );
 }
 
-#[test]
-fn unchanged_guest_history_cannot_distinguish_an_unobservable_host_action() {
-    let (rep, session) = site();
-    let model_action_not_observed_by_guest = [false, true];
-    let projected: Vec<_> = model_action_not_observed_by_guest
-        .iter()
-        .map(|_| project(&rep, &session))
-        .collect();
-    assert_eq!(projected[0], projected[1]);
-    let row = row(&projected[0], "host-access");
-    assert_eq!(row.outcome, "unknown");
-    assert!(row.observations.is_empty());
-}
-
-#[test]
-fn aggregate_loss_is_not_a_measured_quiet_pair() {
-    let (mut rep, mut session) = site();
-    rep.exposure.samples[0].quality[AGGREGATE].loss = Some(2);
-    session.exposure = rep.exposure.clone();
-    assert_eq!(
-        row(&project(&rep, &session), "swap-counter-delta").outcome,
-        "unknown"
-    );
-}
-
-fn with_block(facts: &[&str], counts: &[(&str, u64)]) -> AssessmentRow {
+fn with_block(facts: &[&str], counts: &[(&str, u64)]) -> Row {
     with_block_of(facts, counts, true)
 }
 
-fn with_block_of(facts: &[&str], counts: &[(&str, u64)], cipher_read: bool) -> AssessmentRow {
+fn with_block_of(facts: &[&str], counts: &[(&str, u64)], cipher_read: bool) -> Row {
     let (mut rep, mut session) = site();
     let mut sample = session.exposure.samples[0].clone();
     sample.sample_id = "block-stack-count".into();

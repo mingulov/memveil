@@ -729,7 +729,7 @@ fn a_killed_recorder_leaves_no_false_answer() {
     let read = memveil().args(words).output().expect("runs");
     // 4: the report was printed, from a recording that did not finish.
     assert_eq!(read.status.code(), Some(4), "{command}: {}", err(&read));
-    assert!(out(&read).contains("shared-with-host: "), "{}", out(&read));
+    assert!(out(&read).contains("\nsummary: "), "{}", out(&read));
 }
 
 #[test]

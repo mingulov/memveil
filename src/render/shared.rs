@@ -2,10 +2,10 @@
 //! The one-screen answer of `memveil shared`, from a finished capture.
 //! It says nothing that the capture does not hold.
 use crate::analysis::first_run::{
-    AssessmentRow, BY_HOST, BY_NETWORK, BY_PROGRAM, BlockDevice, CHANNELS, CIPHER_NOT_READ,
-    DEVICES_NOT_COMPARED, HIDDEN_BUFFERS, HIDDEN_RINGS, IN_THE_LIST, NEEDS_ROOT, NETWORK_BYTES,
-    NETWORK_DEVICES, NULL_CIPHER, RECEIVED_BYTES, RING_BYTES, SENT_BYTES, SHARED_WITH_HOST,
-    ServedMount, project,
+    BY_HOST, BY_NETWORK, BY_PROGRAM, BlockDevice, CHANNELS, CIPHER_NOT_READ, DEVICES_NOT_COMPARED,
+    HIDDEN_BUFFERS, HIDDEN_RINGS, IN_THE_LIST, NEEDS_ROOT, NETWORK_BYTES, NETWORK_DEVICES,
+    NOT_COUNTED_HERE, NULL_CIPHER, READ_PAGES, RECEIVED_BYTES, RING_BYTES, Row, SENT_BYTES,
+    SHARED_WITH_HOST, SWAP_LISTED, ServedMount, WRITTEN_PAGES, project,
 };
 use crate::analysis::shared_total::{
     Encryption, Machine, OTHER_KINDS, both_counts, counts_shared, encryption,
@@ -21,12 +21,12 @@ use crate::model::report::Report;
 use crate::model::session::{HYPERVISOR_ISOLATION, Session, not_counted};
 use crate::model::sharing::{NAMED, SharedRange, Sharing, UNKNOWN, says_why};
 use crate::platform::hooks::LIFETIMES_REFUSED;
-use crate::render::assessment::{
+use crate::render::changes::{NOTE, SHARERS_ID, folded};
+use crate::render::json::{json_head, json_key};
+use crate::render::words::{
     channels_text, kind_code, kind_text, no_kinds_text, no_split_text, size_rounded, size_text,
     total_text,
 };
-use crate::render::changes::{NOTE, SHARERS_ID, folded};
-use crate::render::json::{json_head, json_key};
 use crate::render::{escape_json, escape_text};
 use std::fmt::Write as _;
 
@@ -172,6 +172,9 @@ pub(crate) fn screen(rep: &Report, session: &Session) -> Screen {
     lines.extend(host_devices(session));
     if let Some(row) = row("block-io-protection") {
         lines.extend(disks(row, session));
+    }
+    if let Some(row) = row("swap") {
+        lines.push(swap(row, session));
     }
     if let Some(row) = row("network-io-protection") {
         lines.push(network(row));
@@ -348,16 +351,16 @@ fn guest_words(session: &Session) -> &'static str {
     }
 }
 
-/// An assessment row that says nothing, with its reason in words.
-fn withheld(id: &'static str, row: &AssessmentRow, session: &Session) -> Fact {
+/// A row that says nothing, with its reason in words.
+fn withheld(id: &'static str, row: &Row, session: &Session) -> Fact {
     Fact::unknown(id, row.reason, &words(row.reason, session)).with("note", row.next_check)
 }
 
-fn answered(row: &AssessmentRow) -> bool {
+fn answered(row: &Row) -> bool {
     row.outcome != "unknown"
 }
 
-fn observation(row: &AssessmentRow, key: &str) -> Option<u128> {
+fn observation(row: &Row, key: &str) -> Option<u128> {
     let found = row.observations.iter().find(|(k, _)| *k == key);
     found.map(|(_, n)| *n)
 }
@@ -365,7 +368,7 @@ fn observation(row: &AssessmentRow, key: &str) -> Option<u128> {
 /// A row whose numbers go to the screen under other names.
 fn counted(
     id: &'static str,
-    row: &AssessmentRow,
+    row: &Row,
     session: &Session,
     keys: &[(&'static str, &'static str)],
 ) -> Fact {
@@ -382,7 +385,7 @@ fn counted(
     fact
 }
 
-fn total(row: &AssessmentRow, session: &Session) -> Fact {
+fn total(row: &Row, session: &Session) -> Fact {
     const ID: &str = "shared-at-end";
     if !answered(row) {
         return withheld(ID, row, session);
@@ -400,7 +403,7 @@ fn total(row: &AssessmentRow, session: &Session) -> Fact {
 }
 
 /// Where the shared memory is, or why the total is not split.
-fn places(row: &AssessmentRow) -> Vec<Fact> {
+fn places(row: &Row) -> Vec<Fact> {
     if !answered(row) {
         return Vec::new();
     }
@@ -471,7 +474,7 @@ fn places(row: &AssessmentRow) -> Vec<Fact> {
 
 /// Requests for a buffer that the kernel refused, where they were counted or
 /// where this kernel did not let them be.
-fn refused_requests(row: &AssessmentRow, session: &Session) -> Option<Fact> {
+fn refused_requests(row: &Row, session: &Session) -> Option<Fact> {
     const ID: &str = "bounce-pool-refused";
     if let Some(refused) = observation(row, "refused-requests") {
         return Some(Fact::known(ID, "counted-while-recording").with("requests", refused));
@@ -492,7 +495,7 @@ const SMALL_POOL: u128 = 2 * DEFAULT_POOL;
 const DAY_NS: u64 = 86_400_000_000_000;
 
 /// Advice about the size of the bounce pool, only when its use speaks clearly.
-fn pool_size(row: &AssessmentRow, session: &Session) -> Option<Fact> {
+fn pool_size(row: &Row, session: &Session) -> Option<Fact> {
     let size = observation(row, "pool-total-bytes")?;
     let ever = observation(row, "most-used-since-start-bytes");
     let most = ever.max(observation(row, "most-used-bytes"))?;
@@ -661,7 +664,7 @@ fn calls(rep: &Report, session: &Session) -> Vec<Fact> {
     out
 }
 
-const READ_FINISHED: &str = "memveil report --assessment";
+const READ_FINISHED: &str = "memveil report --metrics";
 const FAILED_NO_SHARE: &str = "of-these-pages-without-a-share-seen";
 const BACK_AT_END: &str = "ranges-returned-as-the-workload-ended";
 const BACK_AT_END_PAGES: &str = "pages-returned-as-the-workload-ended-at-most";
@@ -670,7 +673,7 @@ const SHARED_AT_END: &str = "ranges-shared-as-the-workload-ended";
 const SHARED_AT_END_PAGES: &str = "returned-pages-in-ranges-shared-as-the-workload-ended";
 const LATE_PAGES: &str = "pages-in-late-ranges-at-most";
 
-fn late_fact(late: &AssessmentRow, session: &Session) -> Fact {
+fn late_fact(late: &Row, session: &Session) -> Fact {
     const ID: &str = "given-back-late";
     let Some(boundary) = &session.workload_boundary else {
         return Fact::not_measured(ID, "no-workload-was-given");
@@ -802,9 +805,44 @@ pub(crate) fn cipher_needs_root(screen: &mut Screen) {
     }
 }
 
+/// How much the kernel wrote to swap and read back. JSON always has it.
+fn swap(row: &Row, session: &Session) -> Fact {
+    const ID: &str = "swap";
+    let mut fact = if answered(row) {
+        Fact::known(ID, row.reason)
+    } else if row.reason == NOT_COUNTED_HERE {
+        Fact::not_measured(ID, row.reason)
+    } else {
+        Fact::unknown(ID, row.reason, &swap_words(row.reason, session))
+    };
+    for (pages, bytes) in [(WRITTEN_PAGES, "written-bytes"), (READ_PAGES, "read-bytes")] {
+        if let Some(n) = observation(row, pages) {
+            fact = fact.with(pages, n).with(bytes, n * u128::from(PAGE_BYTES));
+        }
+    }
+    match observation(row, SWAP_LISTED) {
+        Some(0) => fact.with("area", "none"),
+        Some(_) => fact.with("area", "in-use"),
+        None => fact,
+    }
+}
+
+fn swap_words(reason: &str, session: &Session) -> String {
+    let known = match reason {
+        "source-not-recorded" => "it was not read in this recording",
+        "swap-counters-not-read" => "the kernel's counters could not be read",
+        "swap-readings-lost" => "some readings were lost",
+        "no-comparable-counter-pairs" => {
+            "the kernel's counters were not read twice in a row, or were reset"
+        }
+        other => return words(other, session),
+    };
+    known.to_string()
+}
+
 /// How much passed the network devices. The row itself stays unknown: nobody
 /// here can see whether a program encrypted it.
-fn network(row: &AssessmentRow) -> Fact {
+fn network(row: &Row) -> Fact {
     const ID: &str = "network";
     let count = |key| observation(row, key);
     let (Some(received), Some(sent)) = (count(RECEIVED_BYTES), count(SENT_BYTES)) else {
@@ -830,7 +868,7 @@ fn network(row: &AssessmentRow) -> Fact {
         .with(DEVICES_NOT_COMPARED, open)
 }
 
-fn disks(row: &AssessmentRow, session: &Session) -> Vec<Fact> {
+fn disks(row: &Row, session: &Session) -> Vec<Fact> {
     let count = |key| observation(row, key).unwrap_or(0);
     // A disk that was not followed is still there and has its line.
     if !answered(row) && count("unknown") == 0 {
@@ -870,7 +908,7 @@ fn disks(row: &AssessmentRow, session: &Session) -> Vec<Fact> {
 }
 
 /// Disks and mounts that are in the counts and have no name.
-fn not_named(row: &AssessmentRow) -> Option<Fact> {
+fn not_named(row: &Row) -> Option<Fact> {
     let unnamed = observation(row, "not-named")?;
     // Without a name nobody sees which ones were not judged.
     let judged = [CIPHER_NOT_READ, "unknown"]
@@ -885,7 +923,7 @@ fn not_named(row: &AssessmentRow) -> Option<Fact> {
 }
 
 /// Disks or lists of disks that nobody judged.
-fn not_listed(row: &AssessmentRow) -> Option<Fact> {
+fn not_listed(row: &Row) -> Option<Fact> {
     let count = |key| observation(row, key).unwrap_or(0);
     let missing = count("not-listed") + count("tables-unread");
     let why = "some disks or lists of disks could not be read";
@@ -894,7 +932,7 @@ fn not_listed(row: &AssessmentRow) -> Option<Fact> {
 }
 
 /// Mounted storage that is on no disk of this guest.
-fn not_disks(row: &AssessmentRow) -> Vec<Fact> {
+fn not_disks(row: &Row) -> Vec<Fact> {
     let count = |key| observation(row, key).unwrap_or(0);
     let kinds = [BY_HOST, BY_NETWORK, BY_PROGRAM];
     if kinds.iter().all(|by| count(by) == 0) {
@@ -1210,6 +1248,7 @@ fn page_text(screen: &Screen, width: usize) -> String {
         });
     }
     disk_lines(&mut page);
+    swap_line(&mut page);
     network_line(&mut page);
     let with_total = page.machine == Machine::Other;
     page.fact("device-memory", "DEVICE MEMORY", |f| {
@@ -1692,6 +1731,46 @@ fn disk_lines(page: &mut Page<'_>) {
     }
 }
 
+/// Only where a swap area is in use, pages moved, or nobody can tell.
+fn swap_line(page: &mut Page<'_>) {
+    let Some(fact) = page.all("swap").next() else {
+        return;
+    };
+    let areas: Vec<_> = page
+        .all("disk")
+        .filter(|f| f.get("use") == Some("swap"))
+        .collect();
+    let (written, read) = (fact.number("written-bytes"), fact.number("read-bytes"));
+    let moved = written.max(read) > Some(0);
+    let in_use = !areas.is_empty() || fact.get("area") == Some("in-use");
+    if !in_use && !moved {
+        // An unknown one is never silent.
+        if fact.status == Status::Unknown {
+            page.fact("swap", "SWAP", |_| String::new());
+        }
+        return;
+    }
+    let open = ["no-dm-crypt", NULL_CIPHER];
+    let host_reads = match page.machine {
+        _ if !areas.iter().any(|f| open.contains(&&*f.reason)) => "",
+        Machine::NoHypervisor => ": a host, if there is one, can read what is in swap",
+        _ => ": the host can read what is in swap",
+    };
+    let moved = match (written.zip(read), fact.status) {
+        (Some((written, read)), _) => format!(
+            "{} written to swap and {} read back while recording",
+            size_text(written),
+            size_text(read)
+        ),
+        (_, Status::Unknown) => format!(
+            "in use, unknown how much was written: {}",
+            fact.get("why").unwrap_or_default()
+        ),
+        _ => "in use, how much was written is not counted on this guest".to_string(),
+    };
+    page.line("SWAP", &(moved + host_reads));
+}
+
 fn network_line(page: &mut Page<'_>) {
     let host_reads = match page.machine {
         Machine::NoHypervisor => "a host, if there is one, can read",
@@ -1760,7 +1839,7 @@ fn not_disk_lines(page: &mut Page<'_>) {
 }
 
 /// A path as a shell takes it.
-fn quoted(path: &str) -> String {
+pub(crate) fn quoted(path: &str) -> String {
     let plain = |b: u8| b.is_ascii_alphanumeric() || b"/._-+:=@%,".contains(&b);
     let path = escape_text(path);
     if !path.is_empty() && path.bytes().all(plain) {

@@ -483,7 +483,7 @@ fn refused_requests_are_in_the_last_pool_sample() {
 
 fn report_text(dir: &std::path::Path) -> std::process::Output {
     std::process::Command::new(bin())
-        .arg("report")
+        .args(["report", "--metrics"])
         .arg(dir)
         .current_dir(repo_root())
         .output()
@@ -2888,8 +2888,7 @@ fn planted_page_number_never_leaves_memory() {
             &["text"][..],
             &["json"],
             &["markdown"],
-            &["text", "--assessment"],
-            &["json", "--assessment"],
+            &["text", "--metrics"],
         ] {
             let out = std::process::Command::new(bin())
                 .args(["report", "--format"])
@@ -2905,7 +2904,7 @@ fn planted_page_number_never_leaves_memory() {
             }
         }
     }
-    assert_eq!(read, 5);
+    assert_eq!(read, 4);
     let _ = std::fs::remove_dir_all(&dir);
 }
 

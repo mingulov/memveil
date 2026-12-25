@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! What the guest took back of the memory it shared, from a sealed capture.
-use super::first_run::{AssessmentRow, sealed, source};
+use super::first_run::{Row, sealed, source};
 use super::shared_total::{counts_shared, next_step, not_supported};
 use crate::model::{
     report::Report,
@@ -202,8 +202,6 @@ pub(crate) const FAILED: &str = "pages-with-a-failed-return";
 pub(crate) const FAILED_UNSEEN: &str = "pages-with-a-failed-return-and-no-share-seen";
 pub(crate) const DOUBTFUL_UNSEEN: &str =
     "pages-with-a-failed-return-and-no-share-seen-state-not-known";
-const RECORDED: &str = "guest-wide.pages-shared-while-recording";
-const CALLS: &str = "object-lifetimes/sharing";
 
 /// What to do about a withheld row.
 fn advice(why: &str, session: &Session) -> &'static str {
@@ -243,11 +241,12 @@ fn advice(why: &str, session: &Session) -> &'static str {
 }
 
 /// The four questions about returned memory.
-pub(crate) fn rows(rep: &Report, session: &Session) -> [AssessmentRow; 4] {
+pub(crate) fn rows(rep: &Report, session: &Session) -> [Row; 4] {
     let section = section(rep, session);
-    let row = |question, scope, answer: Result<(), &'static str>, next| {
+    let row = |question, answer: Result<(), &'static str>, next| {
         let next = answer.map_or_else(|why| advice(why, session), |()| next);
-        let mut row = AssessmentRow::new(question, scope, CALLS, next);
+        let mut row = Row::new(question);
+        row.next_check = next;
         match answer {
             Err(why) => row.unknown(why),
             Ok(()) => {
@@ -262,7 +261,6 @@ pub(crate) fn rows(rep: &Report, session: &Session) -> [AssessmentRow; 4] {
     let kept = section.and_then(not_given_back);
     let mut not_given_back = row(
         "not-given-back",
-        RECORDED,
         kept.as_ref().map(|_| ()).map_err(|why| *why),
         "A fact, not a fault: a driver keeps shared memory while it works. Memory shared before the recording is not counted.",
     );
@@ -290,7 +288,6 @@ pub(crate) fn rows(rep: &Report, session: &Session) -> [AssessmentRow; 4] {
                 unseen,
             );
         }
-        not_given_back.sharers = by_sharer(s).ok();
         not_given_back.observed("shared-while-recording-and-not-returned");
         if kept.is_empty() {
             not_given_back.outcome = "measured-zero";
@@ -305,7 +302,6 @@ pub(crate) fn rows(rep: &Report, session: &Session) -> [AssessmentRow; 4] {
     let counts = section.and_then(|s| settled(s).map(|_| s));
     let mut given_back = row(
         "given-back",
-        RECORDED,
         counts.map(|_| ()),
         "Pages returned without a share seen are counted apart: they were shared before the recording, or never.",
     );
@@ -339,7 +335,6 @@ pub(crate) fn rows(rep: &Report, session: &Session) -> [AssessmentRow; 4] {
     });
     let mut given_back_late = row(
         "given-back-late",
-        "guest-wide.pages-shared-while-recording-and-before-the-workload-ended",
         delay.map(|_| ()),
         "Any part of the guest can share memory: the range need not belong to the workload. Some of its pages can have come back earlier.",
     );
@@ -399,7 +394,6 @@ pub(crate) fn rows(rep: &Report, session: &Session) -> [AssessmentRow; 4] {
     });
     let mut check = row(
         "page-table-check",
-        "guest-page-tables.between-the-two-sweeps",
         compared.map(|_| ()),
         match compared {
             Ok(0) => "The recorded calls explain the net change in the page tables.",

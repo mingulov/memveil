@@ -48,6 +48,7 @@
       "required": [
         "guest",
         "shared_at_end",
+        "swap",
         "disk",
         "not_disk",
         "not_named",
@@ -105,6 +106,9 @@
           "$ref": "#/$defs/fact"
         },
         "not_disks": {
+          "$ref": "#/$defs/fact"
+        },
+        "swap": {
           "$ref": "#/$defs/fact"
         },
         "network": {
