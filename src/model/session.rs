@@ -99,6 +99,9 @@ pub const SECOND_COPY: &str = "hooks.second_copy";
 pub const SAVED_AT_END: &str = "sources.saved_at_end";
 pub const OBJECTS_LEFT_OUT: &str = "exposure.objects_left_out";
 
+/// How many calls of the shared objects are not in a recording that was cut off.
+pub const CALLS_LEFT_OUT: &str = "exposure.calls_left_out";
+
 /// The words for a part of a source that is not recorded.
 pub fn not_counted(capability: &str, part: &str, reason: &str) -> String {
     format!("{capability}: {part} are not counted: {reason}")
@@ -119,9 +122,16 @@ pub fn gap_lines(evidence: &[EvidenceItem]) -> Vec<String> {
             "{}: saved only when a recording ends, and this one was cut off",
             item.interpretation
         )),
-        OBJECTS_LEFT_OUT => Some(
-            "the list of shared objects is not in this recording; each of their calls is".into(),
-        ),
+        OBJECTS_LEFT_OUT => {
+            let left = evidence.iter().find(|item| item.source == CALLS_LEFT_OUT);
+            let calls = match left {
+                Some(left) => format!(", nor are the last {} of their calls", left.interpretation),
+                None => "; each of their calls is".to_string(),
+            };
+            Some(format!(
+                "the list of shared objects is not in this recording{calls}"
+            ))
+        }
         _ => None,
     };
     evidence.iter().filter_map(line).collect()
