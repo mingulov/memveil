@@ -153,8 +153,8 @@ SHARED DURING THE RECORDING
   could not be undone none seen
   page tables         agree with the recorded calls
 
-GIVEN BACK LATE       none in the 262 ms after the workload ended
-COMMAND               ended with exit status 0, recorded for 262 ms more of at
+GIVEN BACK LATE       none in the 264 ms after the workload ended
+COMMAND               ended with exit status 0, recorded for 264 ms more of at
                       most 10.0 s
 
 memveil shared: --fail-if-kept 0:sev_guest: ok: nothing that was shared while recording is still shared

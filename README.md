@@ -21,7 +21,7 @@ State at the end of the recording, as the guest kernel sees it.
 
 SHARED AT THE END     257.7 MiB of 3.85 GiB mapped RAM (6.5%)
   since the start     no change
-  I/O bounce pool     256.0 MiB: in use 7.8 MiB, highest since start 11.8 MiB
+  I/O bounce pool     256.0 MiB: in use 7.7 MiB, highest since start 11.8 MiB
   DMA pools           1.5 MiB, kernel reserve for device buffers
   kernel image        20 KiB
   other               192 KiB, owner not identified
@@ -46,7 +46,7 @@ DISKS                 3 not encrypted by dm-crypt: the host can read their
                       blocks unless encrypted higher up
   no dm-crypt         root on nvme0n1p1 (ext4), boot on nvme0n1p13 (ext4),
                       boot on nvme0n1p15 (vfat)
-NETWORK               8 KiB received and 8 KiB sent while recording, by 1
+NETWORK               7 KiB received and 5 KiB sent while recording, by 1
                       device: the host can read what programs do not encrypt
 DEVICE MEMORY         9 ranges listed, outside RAM and not in the total
 
@@ -81,7 +81,7 @@ SHARED AT THE END     257.7 MiB of 3.85 GiB mapped RAM (6.5%)
 SHARED DURING THE RECORDING
   by driver           memveil_shared_witness: 28 KiB shared, 20 KiB given
                       back, +8 KiB
-  still shared        8 KiB in 2 ranges, each open for at least 8.02 s
+  still shared        8 KiB in 2 ranges, each open for at least 7.97 s
     called from       witness_decrypt, module memveil_shared_witness, 8 KiB in
                       2 ranges
   given back          20 KiB, held for at most 2.83 s
