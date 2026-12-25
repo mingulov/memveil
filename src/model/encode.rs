@@ -468,6 +468,10 @@ fn put_data(buf: &mut Vec<u8>, ev: &Event) -> Result<(), EncodeError> {
             buf.extend_from_slice(b",\"hiwater_bytes\":");
             put_qu64(buf, p.hiwater_bytes);
         }
+        if let Some(failed) = p.failed_requests {
+            buf.extend_from_slice(b",\"failed_requests\":");
+            put_qu64(buf, failed);
+        }
         if !p.reason.is_empty() {
             buf.extend_from_slice(b",\"reason\":");
             put_str(buf, &p.reason)?;
@@ -2479,6 +2483,9 @@ mod tests {
             if p.has_hiwater {
                 parts.push(ref_member("hiwater_bytes", ref_ju64(p.hiwater_bytes)));
             }
+            if let Some(failed) = p.failed_requests {
+                parts.push(ref_member("failed_requests", ref_ju64(failed)));
+            }
             if !p.reason.is_empty() {
                 parts.push(ref_member("reason", ref_quote(&p.reason)));
             }
@@ -2727,6 +2734,7 @@ mod tests {
         ev.pool.has_unit_bytes = bit(mask, 3);
         ev.pool.unit_bytes = p.u();
         ev.pool.has_hiwater = bit(mask, 4);
+        ev.pool.failed_requests = bit(mask, 5).then_some(mask as u64);
         ev.pool.hiwater_bytes = p.u();
         ev.pool.reason = if bit(mask, 5) { p.s() } else { String::new() };
         ev.gap.channel = p.s();

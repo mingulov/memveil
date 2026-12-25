@@ -222,6 +222,7 @@ fn fixture_btf_full() -> Vec<u8> {
         "__swiotlb_sync_single_for_device",
         "__swiotlb_sync_single_for_cpu",
         "swiotlb_bounce",
+        "pad_slots",
     ];
     let mut str_offs = Vec::new();
     let mut strtab = vec![0u8];
@@ -273,15 +274,15 @@ fn fixture_btf_full() -> Vec<u8> {
     u32(0x0400_0002, &mut types);
     u32(16, &mut types);
     u32(str_offs[9], &mut types);
-    u32(10, &mut types);
+    u32(36, &mut types);
     u32(0, &mut types);
     u32(str_offs[10], &mut types);
     u32(10, &mut types);
     u32(64, &mut types);
-    // 10: PTR (device member target).
+    // 10: PTR to struct device_dma_parameters.
     u32(0, &mut types);
     u32(0x0200_0000, &mut types);
-    u32(1, &mut types);
+    u32(11, &mut types);
     // 11: STRUCT device_dma_parameters.
     u32(str_offs[11], &mut types);
     u32(0x0400_0001, &mut types);
@@ -312,20 +313,23 @@ fn fixture_btf_full() -> Vec<u8> {
     u32(str_offs[19], &mut types);
     u32(14, &mut types);
     u32(192, &mut types);
-    // 14: PTR (pool member target).
+    // 14: PTR to struct io_tlb_slot.
     u32(0, &mut types);
     u32(0x0200_0000, &mut types);
-    u32(1, &mut types);
+    u32(15, &mut types);
     // 15: STRUCT io_tlb_slot.
     u32(str_offs[20], &mut types);
-    u32(0x0400_0002, &mut types);
-    u32(16, &mut types);
+    u32(0x0400_0003, &mut types);
+    u32(24, &mut types);
     u32(str_offs[21], &mut types);
     u32(4, &mut types);
     u32(0, &mut types);
     u32(str_offs[22], &mut types);
     u32(4, &mut types);
     u32(64, &mut types);
+    u32(str_offs[50], &mut types);
+    u32(2, &mut types);
+    u32(128, &mut types);
     // 16: ENUM dma_data_direction.
     u32(str_offs[23], &mut types);
     u32(0x0600_0003, &mut types);
@@ -479,6 +483,10 @@ fn fixture_btf_full() -> Vec<u8> {
     u32(str_offs[49], &mut types);
     u32(0x0c00_0000, &mut types);
     u32(34, &mut types);
+    // 36: PTR to struct io_tlb_mem.
+    u32(0, &mut types);
+    u32(0x0200_0000, &mut types);
+    u32(12, &mut types);
     let mut out = Vec::new();
     u16(0xeb9f, &mut out);
     out.push(1);

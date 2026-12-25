@@ -135,7 +135,9 @@ for `copy_private_pool_bytes`.
 A change to the direct-map sweep also needs
 `tools/vm-sweep`: it runs a live sweep in a guest,
 with `--pool` in one that has an I/O bounce pool to
-find, with `--la57` on an emulated CPU with 5-level
+find, with `--grow` in one whose kernel adds more pools
+(needs `CONFIG_SWIOTLB_DYNAMIC`, as in Ubuntu's kernels
+since 6.6), with `--la57` on an emulated CPU with 5-level
 page tables, and with `--witness` against the count
 of an independent kernel module. With `--witness`
 it also checks that a recording names that module as

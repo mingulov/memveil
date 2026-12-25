@@ -23,6 +23,10 @@
 //! that refuses it, or a run that is skipped, costs a name and never
 //! a record: it counts nothing and touches no pairing state.
 //!
+//! A sixth one, `mv_lt_no_room`, counts the requests that found no
+//! room in the I/O bounce pool, and nothing else: it keeps neither
+//! the device nor the size. It is optional as well.
+//!
 //! Emission bans: NO_FRAMES (stack addresses stay in the probe's
 //! scratch; a symbol the kernel does not find is printed as an
 //! address, and the host drops that text unseen), NO_TASK_NAMES
@@ -337,6 +341,10 @@ static MV_LT_SYMBOL: [u8; 4] = *b"%ps\0";
 /// Slot 2: its value, filled by the first admitted entry.
 #[map(name = "mv_lt_offs")]
 static MV_LT_OFFS: Array<u64> = Array::with_max_entries(3, 0);
+
+/// Requests that got no room in the bounce pool, see `mv_lt_no_room`.
+#[map(name = "mv_lt_refused")]
+static MV_LT_REFUSED: Array<u64> = Array::with_max_entries(1, 0);
 
 /// Set the sticky overflow bit for one counter.
 #[inline(never)]
@@ -1299,6 +1307,19 @@ pub fn mv_lt_enc_exit(ctx: FExitContext) -> i32 {
         }
     };
     mv_exit(MV_LT_DIR_RESTORE, addr, pages, result);
+    0
+}
+
+/// fexit on `swiotlb_tbl_map_single`: count the requests that failed. It reads
+/// the result only: older kernels have one argument more.
+#[fexit(function = "swiotlb_tbl_map_single")]
+pub fn mv_lt_no_room(ctx: FExitContext) -> i32 {
+    // `DMA_MAPPING_ERROR`
+    if ctx.ret::<u64>() == Ok(u64::MAX) {
+        if let Some(count) = MV_LT_REFUSED.get_ptr_mut(0) {
+            unsafe { count_fetch_add(count, 1) };
+        }
+    }
     0
 }
 

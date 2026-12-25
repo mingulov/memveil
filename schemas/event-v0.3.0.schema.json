@@ -719,6 +719,9 @@
                 "$ref": "#/$defs/u64",
                 "description": "Verified slot size in bytes used for the slot-to-byte conversion. Must be positive when present."
               },
+              "failed_requests": {
+                "$ref": "#/$defs/u64"
+              },
               "hiwater_bytes": {
                 "anyOf": [
                   {

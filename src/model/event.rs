@@ -149,6 +149,8 @@ pub struct PoolSample {
     pub has_hiwater: bool,
     /// High-water bytes; zero unless `has_hiwater`.
     pub hiwater_bytes: u64,
+    /// Requests that found no room in the pool while recording, when counted.
+    pub failed_requests: Option<u64>,
     /// Absence reason enum; empty unless reported.
     pub reason: String,
 }
@@ -792,6 +794,11 @@ fn parse_pool(scan: &mut Scanner, out: &mut Event) -> Result<(), ValidationError
                     out.pool.has_hiwater = true;
                 }
                 has_hiwater = true;
+            } else if key == "failed_requests" {
+                if out.pool.failed_requests.is_some() {
+                    return Err(ValidationError::new("failed_requests", "duplicate"));
+                }
+                out.pool.failed_requests = Some(parse_u64_field(scan, "pool.failed_requests")?);
             } else if key == "reason" {
                 if has_reason {
                     return Err(ValidationError::new("reason", "duplicate"));

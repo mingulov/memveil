@@ -23,7 +23,9 @@
 //! range and list links of the default bounce pool. That range stays
 //! on the stack: userspace gets its size and state only. The page numbers of
 //! other shared memory go to `mv_dm_runs` when the config asks for them;
-//! userspace looks up what these pages are and forgets the numbers.
+//! userspace looks up what these pages are and forgets the numbers. Where the
+//! kernel made more pools, a call can step through their list instead of
+//! sweeping, and userspace gets the range of each one to sweep it by itself.
 //! Every class counts base pages; the walk rules are `dm_call_open`,
 //! `dm_advance` and `dm_call_step`, which host tests and the walk over
 //! `/proc/kcore` run too.

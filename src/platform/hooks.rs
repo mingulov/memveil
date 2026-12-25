@@ -137,6 +137,16 @@ const SWIOTLB_TBL_MAP_SINGLE: [Target; 1] = [Target {
         "phys_addr_t swiotlb_tbl_map_single(struct device *dev, phys_addr_t orig_addr, size_t mapping_size, unsigned int alloc_align_mask, enum dma_data_direction dir, unsigned long *attrs)",
     ],
 }];
+/// The same function where only its result counts: up to Linux 6.9 it had one
+/// argument more.
+const SWIOTLB_TBL_MAP_SINGLE_RESULT: [Target; 1] = [Target {
+    name: "swiotlb_tbl_map_single",
+    signatures: &[
+        "phys_addr_t swiotlb_tbl_map_single(struct device *dev, phys_addr_t orig_addr, size_t mapping_size, unsigned int alloc_align_mask, enum dma_data_direction dir, unsigned long attrs)",
+        "phys_addr_t swiotlb_tbl_map_single(struct device *dev, phys_addr_t orig_addr, size_t mapping_size, unsigned int alloc_align_mask, enum dma_data_direction dir, unsigned long *attrs)",
+        "phys_addr_t swiotlb_tbl_map_single(struct device *dev, phys_addr_t orig_addr, size_t mapping_size, size_t alloc_size, unsigned int alloc_align_mask, enum dma_data_direction dir, unsigned long attrs)",
+    ],
+}];
 const SWIOTLB_MAP: [Target; 1] = [Target {
     name: "swiotlb_map",
     signatures: &[
@@ -366,6 +376,25 @@ pub static COPY: Source = Source {
     ],
 };
 
+/// Who shares: the call stack of each share.
+pub const LIFETIMES_CALLERS: Part = Part {
+    name: "callers",
+    hooks: &[entry("mv_lt_dec_name", &SET_MEMORY_DECRYPTED)],
+    counts: &[],
+    in_module: false,
+    adds_to: None,
+};
+
+/// Requests for a bounce buffer that failed. Kernels before 6.6 cannot trace
+/// the function while it has one argument more.
+pub const LIFETIMES_NO_ROOM: Part = Part {
+    name: "requests that found no room in the I/O bounce pool",
+    hooks: &[exit("mv_lt_no_room", &SWIOTLB_TBL_MAP_SINGLE_RESULT)],
+    counts: &["swiotlb_tbl_map_single"],
+    in_module: false,
+    adds_to: None,
+};
+
 /// Conversions of memory. Exits come before entries, so no entry can strand
 /// an operation its exit never sees. The part names the caller.
 pub static LIFETIMES: Source = Source {
@@ -376,13 +405,7 @@ pub static LIFETIMES: Source = Source {
         entry("mv_lt_dec_enter", &SET_MEMORY_DECRYPTED),
         entry("mv_lt_enc_enter", &SET_MEMORY_ENCRYPTED),
     ],
-    parts: &[Part {
-        name: "callers",
-        hooks: &[entry("mv_lt_dec_name", &SET_MEMORY_DECRYPTED)],
-        counts: &[],
-        in_module: false,
-        adds_to: None,
-    }],
+    parts: &[LIFETIMES_CALLERS, LIFETIMES_NO_ROOM],
     layouts: &[],
 };
 

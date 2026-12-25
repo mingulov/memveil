@@ -66,7 +66,7 @@ fn over_budget_refuses_without_loader_markers() {
     // lifetimes keeps its own, and per-CPU
     // charges scale by the live count the line prints.
     let cpus = guard_field(&stderr, "over-budget", "cpus");
-    let expected = 2147483648 + 11321628 + 2336 * cpus;
+    let expected = 2147483648 + 11321640 + 2336 * cpus;
     assert_eq!(guard_total(&stderr, "over-budget"), expected);
     assert!(expected > 1073741824);
     assert!(

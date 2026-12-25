@@ -66,7 +66,7 @@ const POLL_STEP: Duration = Duration::from_millis(2);
 const VMLINUX_BTF: &str = "/sys/kernel/btf/vmlinux";
 
 /// Expected live geometry: (name, type, key, value, max entries).
-pub const EXPECTED_LT_MAPS: [(&str, u32, u32, u32, u32); 11] = [
+pub const EXPECTED_LT_MAPS: [(&str, u32, u32, u32, u32); 12] = [
     ("mv_lt_control", BPF_MAP_TYPE_ARRAY, 4, 48, 1),
     ("mv_lt_counts", BPF_MAP_TYPE_ARRAY, 4, 8, 15),
     ("mv_lt_sequence", BPF_MAP_TYPE_PERCPU_ARRAY, 4, 8, 1),
@@ -75,6 +75,7 @@ pub const EXPECTED_LT_MAPS: [(&str, u32, u32, u32, u32); 11] = [
     ("mv_lt_ranges", BPF_MAP_TYPE_HASH, 16, 24, 4096),
     ("mv_lifetimes", BPF_MAP_TYPE_RINGBUF, 0, 0, 8388608),
     ("mv_lt_offs", BPF_MAP_TYPE_ARRAY, 4, 8, 3),
+    ("mv_lt_refused", BPF_MAP_TYPE_ARRAY, 4, 8, 1),
     ("mv_lt_stacks", BPF_MAP_TYPE_HASH, 8, 2184, 1024),
     ("mv_lt_scratch", BPF_MAP_TYPE_PERCPU_ARRAY, 4, 2328, 1),
     (".rodata", BPF_MAP_TYPE_ARRAY, 4, 4, 1),
@@ -118,10 +119,11 @@ pub fn lifetimes_attach_specs() -> Vec<AttachSpec> {
     hooks::specs(hooks::LIFETIMES.hooks)
 }
 
-/// The optional program that names the caller of a share.
-fn name_spec() -> AttachSpec {
-    let hook = &hooks::LIFETIMES.parts[0].hooks[0];
-    hook.at(hook.first())
+/// The optional programs: one names the caller of a share, one counts the
+/// requests that found no room in the bounce pool.
+fn optional_specs() -> Vec<AttachSpec> {
+    let parts = hooks::LIFETIMES.parts.iter();
+    parts.flat_map(|part| hooks::specs(part.hooks)).collect()
 }
 
 /// Stands for a frame whose text was cut; no name looks like it.
@@ -254,6 +256,11 @@ pub trait LifetimesKernel {
     /// True when this kernel refused the program that reads the stacks.
     fn names_refused(&self) -> bool {
         false
+    }
+    /// Requests that found no room in the I/O bounce pool since the attach;
+    /// `None` where this kernel does not let them be counted.
+    fn no_room(&self) -> Option<u64> {
+        None
     }
 }
 
@@ -398,6 +405,8 @@ struct NativeSession {
     links: Vec<LifetimesLink>,
     /// True once the name program could not be loaded or attached.
     names_refused: bool,
+    /// True once the program that counts refused requests is attached.
+    counts_no_room: bool,
     /// Read once, when the first stack is.
     stack_limit: StackLimit,
 }
@@ -424,7 +433,7 @@ pub fn resolve_birth_offset(btf: &[u8]) -> Option<u64> {
 }
 
 /// Parse-check the lifetimes object geometry without
-/// loading: the five frozen programs plus the eleven frozen
+/// loading: the six frozen programs plus the twelve frozen
 /// maps at their exact geometry, nothing more.
 #[cfg(test)]
 fn check_lifetimes_object_geometry(elf: &[u8]) -> bool {
@@ -433,10 +442,11 @@ fn check_lifetimes_object_geometry(elf: &[u8]) -> bool {
         Err(_) => return false,
     };
     let specs = lifetimes_attach_specs();
-    if object.programs.len() != specs.len() + 1 {
+    let optional = optional_specs();
+    if object.programs.len() != specs.len() + optional.len() {
         return false;
     }
-    for spec in specs.iter().chain([&name_spec()]) {
+    for spec in specs.iter().chain(&optional) {
         if !object.programs.contains_key(spec.program.as_str()) {
             return false;
         }
@@ -511,6 +521,8 @@ pub struct NativeLifetimes {
     pub(crate) preflighted_offset: Option<u64>,
     /// Where the programs attach, in order.
     pub(crate) sites: Vec<AttachSpec>,
+    /// Where the programs attach that can be missing.
+    pub(crate) optional: Vec<AttachSpec>,
     /// Owned session while open.
     session: Option<NativeSession>,
 }
@@ -522,6 +534,7 @@ impl NativeLifetimes {
             elf: Vec::new(),
             preflighted_offset: None,
             sites: lifetimes_attach_specs(),
+            optional: optional_specs(),
             session: None,
         }
     }
@@ -531,9 +544,16 @@ impl NativeLifetimes {
         self.elf = elf;
     }
 
-    /// Attach where the check of the kernel found the hooks.
-    pub fn set_sites(&mut self, sites: Vec<AttachSpec>) {
-        self.sites = sites;
+    /// Attach where the check of the kernel found the hooks, and the programs
+    /// that can be missing.
+    pub fn set_sites(&mut self, sites: Vec<AttachSpec>, optional: Vec<AttachSpec>) {
+        (self.sites, self.optional) = (sites, optional);
+    }
+
+    /// Where an optional program attaches, if it does.
+    fn optional(&self, program: &str) -> Option<AttachSpec> {
+        let mut all = self.optional.iter();
+        all.find(|site| site.program == program).cloned()
     }
 
     /// Carry the admission-preflighted birth offset into the
@@ -637,6 +657,7 @@ impl LifetimesKernel for NativeLifetimes {
             consumer,
             links: Vec::new(),
             names_refused: false,
+            counts_no_room: false,
             stack_limit: StackLimit::default(),
         };
         for index in 0..LIFETIMES_NATIVE_COUNTERS {
@@ -650,6 +671,10 @@ impl LifetimesKernel for NativeLifetimes {
     }
 
     fn attach(&mut self) -> OpOut {
+        let (name, no_room) = (
+            self.optional("mv_lt_dec_name"),
+            self.optional("mv_lt_no_room"),
+        );
         let Some(session) = self.session.as_mut() else {
             return refused("lifetimes not open");
         };
@@ -665,22 +690,16 @@ impl LifetimesKernel for NativeLifetimes {
             // what the entry program after it retained. Refused, it costs the
             // names only.
             if spec.program == "mv_lt_dec_enter" {
-                let name = name_spec();
-                let id = session
-                    .bpf
-                    .program_mut(&name.program)
-                    .and_then(|raw| <&mut FEntry>::try_from(raw).ok())
-                    .and_then(|typed| {
-                        typed.load(&name.target_a, &live_btf).ok()?;
-                        typed.attach().ok()
-                    });
-                match id {
-                    Some(id) => session.links.push(LifetimesLink::Enter {
-                        program: name.program,
-                        id,
-                    }),
-                    None => session.names_refused = true,
-                }
+                let link = name.as_ref().and_then(|name| {
+                    let raw = session.bpf.program_mut(&name.program)?;
+                    let typed = <&mut FEntry>::try_from(raw).ok()?;
+                    typed.load(&name.target_a, &live_btf).ok()?;
+                    let id = typed.attach().ok()?;
+                    let program = name.program.clone();
+                    Some(LifetimesLink::Enter { program, id })
+                });
+                session.names_refused = link.is_none();
+                session.links.extend(link);
             }
             let loaded = match spec.kind {
                 AttachKind::FEntry => session
@@ -740,6 +759,16 @@ impl LifetimesKernel for NativeLifetimes {
                 }
             }
         }
+        let link = no_room.and_then(|spec| {
+            let raw = session.bpf.program_mut(&spec.program)?;
+            let typed = <&mut FExit>::try_from(raw).ok()?;
+            typed.load(&spec.target_a, &live_btf).ok()?;
+            let id = typed.attach().ok()?;
+            let program = spec.program;
+            Some(LifetimesLink::Exit { program, id })
+        });
+        session.counts_no_room = link.is_some();
+        session.links.extend(link);
         OpOut {
             ok: true,
             message: String::new(),
@@ -841,6 +870,11 @@ impl LifetimesKernel for NativeLifetimes {
         self.session.as_ref().is_some_and(|s| s.names_refused)
     }
 
+    fn no_room(&self) -> Option<u64> {
+        let session = self.session.as_ref().filter(|s| s.counts_no_room)?;
+        read_array_u64(&session.bpf, "mv_lt_refused", 0)
+    }
+
     fn detach(&mut self) -> OpOut {
         let Some(session) = self.session.as_mut() else {
             return OpOut {
@@ -906,6 +940,8 @@ pub struct FixtureLifetimes {
     direct_map: Option<u64>,
     /// Scripted stacks by key; `None` for a kernel that refuses them.
     stacks: Option<Vec<(u64, Vec<String>)>>,
+    /// Scripted number of requests that found no room.
+    no_room: Option<u64>,
 }
 
 #[cfg(feature = "test-door")]
@@ -921,6 +957,7 @@ impl FixtureLifetimes {
             base_ns: 0,
             direct_map: None,
             stacks: Some(Vec::new()),
+            no_room: None,
         }
     }
 
@@ -937,6 +974,7 @@ impl FixtureLifetimes {
             base_ns: 0,
             direct_map: None,
             stacks: Some(Vec::new()),
+            no_room: None,
         }
     }
 
@@ -949,6 +987,12 @@ impl FixtureLifetimes {
     /// Script the kept stacks, or a kernel that refuses to read them.
     pub fn with_stacks(mut self, stacks: Option<Vec<(u64, Vec<String>)>>) -> Self {
         self.stacks = stacks;
+        self
+    }
+
+    /// Script the requests that found no room in the bounce pool.
+    pub fn with_no_room(mut self, requests: u64) -> Self {
+        self.no_room = Some(requests);
         self
     }
 
@@ -1046,6 +1090,10 @@ impl LifetimesKernel for FixtureLifetimes {
     fn share_stack(&mut self, key: u64) -> Option<Vec<String>> {
         let mut stacks = self.stacks.iter().flatten();
         stacks.find(|(k, _)| *k == key).map(|(_, f)| f.clone())
+    }
+
+    fn no_room(&self) -> Option<u64> {
+        self.no_room
     }
 
     fn names_refused(&self) -> bool {
@@ -1350,7 +1398,7 @@ mod tests {
     #[test]
     fn declared_charge_matches_frozen_formula() {
         // The map-set aggregate accounting rule applied to the
-        // fixed eleven-map geometry: ringbuf at byte size; array
+        // fixed twelve-map geometry: ringbuf at byte size; array
         // and hash at max entries times key plus value (keys
         // count); per-CPU values times the possible-CPU count.
         // Any geometry drift breaks this pin, and the catalog
@@ -1371,8 +1419,8 @@ mod tests {
                 panic!("{name} has an unchargeable map type {map_type}");
             }
         }
-        assert_eq!(EXPECTED_LT_MAPS.len(), 11);
-        assert_eq!(nonpercpu, 11321628);
+        assert_eq!(EXPECTED_LT_MAPS.len(), 12);
+        assert_eq!(nonpercpu, 11321640);
         assert_eq!(percpu_per_cpu, 2336);
         let guard = crate::capture::budget::BudgetLoader::Lifetimes;
         assert_eq!(guard.declared_nonpercpu(), nonpercpu);
@@ -1778,8 +1826,8 @@ mod tests {
     #[test]
     fn embedded_object_parses_with_frozen_inventory() {
         // Offline loadable-shape proof (no kernel needed):
-        // the embedded object parses, carries the five
-        // frozen programs and eleven frozen maps, and keeps
+        // the embedded object parses, carries the six
+        // frozen programs and twelve frozen maps, and keeps
         // BTF for the verifier.
         let bytes = crate::platform::runtime::object::LIFETIMES;
         let object = aya_obj::Object::parse(bytes).expect("object parses");
@@ -1789,14 +1837,15 @@ mod tests {
             "mv_lt_enc_enter",
             "mv_lt_enc_exit",
             "mv_lt_dec_name",
+            "mv_lt_no_room",
         ] {
             assert!(object.programs.contains_key(program), "program {program}");
         }
-        assert_eq!(object.programs.len(), 5);
+        assert_eq!(object.programs.len(), 6);
         for (name, _, _, _, _) in EXPECTED_LT_MAPS {
             assert!(object.maps.contains_key(name), "map {name}");
         }
-        assert_eq!(object.maps.len(), 11);
+        assert_eq!(object.maps.len(), 12);
         assert!(object.btf.is_some(), "object keeps BTF");
     }
 }

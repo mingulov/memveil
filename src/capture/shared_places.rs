@@ -112,6 +112,20 @@ pub struct PoolAddresses {
     pub node: u64,
 }
 
+impl PoolAddresses {
+    /// The head of the list as if it were a pool: the one before the first.
+    pub(super) fn before_first(self) -> Option<Self> {
+        let by = self.list.wrapping_sub(self.node);
+        (self.list != 0).then(|| Self {
+            start: self.start.wrapping_add(by),
+            end: self.end.wrapping_add(by),
+            slabs: self.slabs.wrapping_add(by),
+            list: self.list,
+            node: self.list,
+        })
+    }
+}
+
 /// Shows no address.
 impl std::fmt::Debug for PoolAddresses {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

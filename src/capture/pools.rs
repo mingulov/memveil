@@ -194,6 +194,8 @@ pub struct NormalizedPoolSample {
     pub has_hiwater_bytes: bool,
     /// High-water bytes; zero unless `has_hiwater_bytes`.
     pub hiwater_bytes: u64,
+    /// Requests that found no room, when the recording counted them.
+    pub failed_requests: Option<u64>,
     /// Absence reason enum; empty unless reported.
     pub reason: String,
     /// Human notes.
@@ -214,6 +216,7 @@ impl Default for NormalizedPoolSample {
             unit_bytes: 0,
             has_hiwater_bytes: false,
             hiwater_bytes: 0,
+            failed_requests: None,
             reason: String::new(),
             notes: String::new(),
         }

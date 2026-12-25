@@ -532,6 +532,10 @@ fn pool(rep: &Report, session: &Session) -> AssessmentRow {
                 r.add(key, found.value);
             }
         }
+        let mut rows = rep.metrics.iter();
+        if let Some(failed) = rows.find(|m| m.name == "pool_failed_requests" && m.has_value) {
+            r.add("failed-requests", failed.value);
+        }
         r.observed("gauge-not-continuous-state-or-copy-activity");
         // The native metric has no exact timestamp. Never substitute
         // either the capture end or the last unrelated sampler tick.

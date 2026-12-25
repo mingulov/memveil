@@ -35,6 +35,7 @@ struct PoolState {
     cap: u64,
     has_hiwater: bool,
     hiwater: u64,
+    failed: Option<u64>,
     /// A sample came without a usable peak.
     untracked: bool,
     samples: usize,
@@ -179,6 +180,7 @@ impl<const POOL_N: usize> PoolTracker<POOL_N> {
             } else if ev.pool.has_hiwater || ev.pool.reason == "untracked" {
                 st.untracked = true;
             }
+            st.failed = ev.pool.failed_requests.or(st.failed);
             let mut usable_cap = false;
             let mut cap = 0u64;
             if ev.pool.has_capacity && !zero_cap {
@@ -362,6 +364,24 @@ impl<const POOL_N: usize> PoolTracker<POOL_N> {
                 scope: format!("{scope}; allocator lifetime, reset epoch unproved"),
                 ..Default::default()
             });
+            if let Some(failed) = st.failed {
+                out.push(Metric {
+                    name: "pool_failed_requests".to_string(),
+                    has_value: true,
+                    value: failed,
+                    unit: "count".to_string(),
+                    confidence: "high".to_string(),
+                    measurement: "observed".to_string(),
+                    coverage: cov,
+                    has_aggregation: true,
+                    aggregation: "sum".to_string(),
+                    notes: "Requests for a bounce buffer that failed while recording.".to_string(),
+                    has_pool_id: true,
+                    pool_id: pool.clone(),
+                    scope,
+                    ..Default::default()
+                });
+            }
         }
         out
     }
