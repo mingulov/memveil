@@ -12,7 +12,7 @@
 The recording has one version for its three files, and there is one kind of
 recording: `exposure` and `workload_boundary` in the session and `observations`
 in the report are there when the recording has something for them. No 0.7.x
-changes these formats. [Format compatibility](../docs/format-compatibility.md)
+changes the files of a recording. [Format compatibility](../docs/format-compatibility.md)
 says which release wrote and reads what.
 
 The schemas of the three outputs, report, doctor and shared, allow fields that they do

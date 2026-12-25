@@ -1010,7 +1010,6 @@
         "missed_calls",
         "rows"
       ],
-      "additionalProperties": false,
       "description": "Which code asked for the bounce buffers, counted in the kernel by device and function: plain names, never an offset or address. The most bytes first.",
       "properties": {
         "missed_calls": {
@@ -1037,7 +1036,6 @@
               "attempts",
               "bytes"
             ],
-            "additionalProperties": false,
             "properties": {
               "device_id": {
                 "anyOf": [

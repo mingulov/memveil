@@ -59,7 +59,7 @@ impl ValidationError {
     }
 }
 
-/// The version of the session, event and report formats. No 0.7.x changes it.
+/// The version of all formats. No 0.7.x changes the files of a recording.
 pub const FORMAT_VERSION: &str = "0.7";
 
 /// Why a session or an event of another format version is refused.
