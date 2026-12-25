@@ -35,6 +35,11 @@ Not released yet.
   [`bounce-callers`](https://github.com/mingulov/memveil/blob/main/docs/dev/lifecycle-hooks.md#callers) counts them in the kernel. It runs by
   default beside `attempt-trace`. Alone it writes nothing for each bounce, so a recording
   of days stays small.
+- **A busy machine can be recorded without loss**: `record --one-of N` stores 1 of N
+  mappings, each with its copies and its release, and counts the others in the kernel. The
+  [totals stay exact](recording.md#a-machine-that-is-too-fast); the lifetimes are of the kept
+  mappings and say so; what was open at one moment has no value. A report of a recording
+  that lost records names the option.
 - **How long written files wait in memory before they go to a disk**: the new experimental
   source [`writeback-delay`](recording.md#how-long-files-wait-for-a-disk) of `record`. The
   report says for disks with dm-crypt and without it how many writes there were, and after how

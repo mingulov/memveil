@@ -7,6 +7,7 @@
 //! versus the admitted size).
 
 use super::session::{Channel, SessionError};
+use memveil_ebpf_common::MV_SAMPLE_LEN;
 
 /// `BPF_MAP_TYPE_HASH` (`linux/bpf.h`).
 pub const BPF_MAP_TYPE_HASH: u32 = 1;
@@ -75,6 +76,7 @@ impl MapSpec {
 pub fn expected_maps(channel: Channel) -> Vec<MapSpec> {
     let counts = || MapSpec::named("mv_counts", BPF_MAP_TYPE_ARRAY, 4, 8, 6);
     let gate = || MapSpec::named("mv_gate", BPF_MAP_TYPE_ARRAY, 4, 8, 1);
+    let sample = || MapSpec::named("mv_sample", BPF_MAP_TYPE_ARRAY, 4, 8, MV_SAMPLE_LEN);
     match channel {
         Channel::Attempt => vec![
             counts(),
@@ -94,7 +96,7 @@ pub fn expected_maps(channel: Channel) -> Vec<MapSpec> {
                 MapSpec::named("mv_map_fb", BPF_MAP_TYPE_ARRAY, 4, 8, 5),
             ];
             maps.extend(shared_identity_maps().into_iter().skip(2));
-            maps.push(gate());
+            maps.extend([gate(), sample()]);
             maps
         }
         Channel::Copy => {
@@ -106,7 +108,7 @@ pub fn expected_maps(channel: Channel) -> Vec<MapSpec> {
                 MapSpec::named("mv_copy_offs", BPF_MAP_TYPE_ARRAY, 4, 112, 1),
             ];
             maps.extend(shared_identity_maps());
-            maps.push(gate());
+            maps.extend([gate(), sample()]);
             maps
         }
     }

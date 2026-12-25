@@ -77,6 +77,7 @@ const FROZEN_FLAGS: [(&str, &[&str]); 6] = [
             "--hooks",
             "--max-events-bytes",
             "--observe-after-ms",
+            "--one-of",
             "--output",
             "--strict",
             "-h",
@@ -692,11 +693,13 @@ fn one_table_of_exit_codes() {
         let name = format!("memveil {verb}");
         assert!(on_page.iter().any(|row| row.0 == name), "{name}");
     }
-    let since = |verb: &str, code: &str| {
+    // Each verb with --since says what its code means when the two do not fit.
+    let since = |verb: &str, code: &str, says: &str| {
         let row = on_page.iter().find(|row| row.0 == verb && row.1 == code);
-        row.expect("the row").2.contains("cannot be compared")
+        row.expect("the row").2.contains(says)
     };
-    assert!(since("memveil shared", "4") && since("memveil report", "2"));
+    assert!(since("memveil shared", "4", "--since cannot be judged"));
+    assert!(since("memveil report", "2", "cannot be compared"));
     let mut pages = 0;
     for entry in std::fs::read_dir(dir.join("man")).expect("the pages") {
         let path = entry.expect("a page").path();

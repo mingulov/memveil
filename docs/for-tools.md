@@ -383,6 +383,24 @@ low, so a difference says nothing. A `value` of null is not known, never 0. The 
 differ in length; divide by `duration_ns` first to compare rates. Match devices by their
 `name` in `device_catalog`, not by `device_id`, which each recording numbers anew.
 
+## A recording of 1 of N mappings
+
+`session.json` of a recording with `record --one-of N` has `capture.sample`. A program that
+counts the lines of `events.ndjson` itself must add these numbers:
+
+| Key | Meaning |
+| --- | --- |
+| `one_of` | N: 1 of N mappings is in the file, with its copies, sync requests and release |
+| `left_out` | What was counted and not stored. `null` in a checkpoint, or when the counters could not be read: then the lines are a lower bound |
+| `maps`, `map_bytes`, `unmaps` | Successful mappings, their bytes, and releases. A failed mapping is always in the file |
+| `copies_to_device`, `copies_from_device`, each also with `_bytes` | Copies into and out of the bounce buffer |
+| `private_pool_bytes`, `past_allocation` | The bytes in private pools and the copies past their allocation; the copies above have them too |
+| `syncs` | Sync requests |
+| `unknown_length` | Copies whose length could not be read, in none of the others |
+
+The totals of `memveil report --format json` have these numbers already; its rows about
+lifetimes are of the kept mappings only. Without `--one-of` the key is not there.
+
 ## Why a fact is unknown
 
 A `reason` is one of these codes. The screen says the same in words.

@@ -49,6 +49,8 @@ ONLY_PARSER = {
     "generation is not the one in mapping_id": "two fields compared",
     "device is not in the catalog": "two lists compared",
     "rows are not in order": "the order of a list",
+    "bytes without a call": "two numbers compared",
+    "a part is more than all": "two numbers compared",
     "two rows for one function": "one caller in two rows",
     "one caller twice": "one caller in two entries",
     "returns out of order": "the order of times",

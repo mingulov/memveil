@@ -18,6 +18,7 @@ pub mod mappings;
 pub mod metrics;
 pub(crate) mod pool_windows;
 pub mod pools;
+pub(crate) mod sampled;
 pub(crate) mod shared_total;
 pub(crate) mod sharing;
 

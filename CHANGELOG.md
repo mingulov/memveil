@@ -13,6 +13,7 @@ In short; the [release notes](docs/release-notes.md#070-in-development) have the
 - `memveil record`: the source `bounce-callers`; the group `io`; the running kernel alone
   decides what can be recorded, and one missing function no longer stops everything.
 - `memveil record`: the experimental source `writeback-delay`, how long files wait for a disk.
+- `memveil record --one-of N`: 1 of N mappings with their copies, and exact totals.
 - `--hooks FILE` of `shared`, `record` and `doctor`: other names of hooked functions.
 - `memveil report`: the screen for recordings of `shared`; `--since` compares the traffic.
 - `memveil pack DIR -o FILE`: a recording and the answer of `doctor` in one file.

@@ -39,6 +39,7 @@ use super::metrics::{QuantileBuckets, floor_mean};
 use crate::model::event::Event;
 use crate::model::identity::{ACTIVE_MAX, DEVICE_MAX_ID, PENDING_MAX, RESOLVED_MAX, RETIRED_MAX};
 use crate::model::metric::Metric;
+use crate::model::sample::LeftOut;
 use crate::model::session::Session;
 use crate::model::validate::{checked_add, format_u64};
 
@@ -339,6 +340,49 @@ impl<
     /// True once any lifecycle-kind event was consumed.
     pub fn sees_lifecycle(&self) -> bool {
         self.lifecycle_events > 0
+    }
+
+    /// Add what `--one-of` left out to the totals. Copies of unknown length
+    /// stay out, like recorded ones; no row of lifetimes or state uses these.
+    pub(crate) fn add_left_out(&mut self, left: &LeftOut) {
+        let add = |total: &mut u64, more: u64, over: &mut bool| match total.checked_add(more) {
+            Some(sum) => *total = sum,
+            None => *over = true,
+        };
+        self.saw_map |= left.maps > 0;
+        self.saw_unmap |= left.unmaps > 0;
+        self.saw_copy |= left.copies_to_device > 0 || left.copies_from_device > 0;
+        self.saw_sync |= left.syncs > 0;
+        self.allocations = self.allocations.saturating_add(left.maps);
+        self.releases = self.releases.saturating_add(left.unmaps);
+        self.syncs = self.syncs.saturating_add(left.syncs);
+        self.o2b_count = self.o2b_count.saturating_add(left.copies_to_device);
+        self.b2o_count = self.b2o_count.saturating_add(left.copies_from_device);
+        add(
+            &mut self.mapped_total,
+            left.map_bytes,
+            &mut self.mapped_overflow,
+        );
+        add(
+            &mut self.o2b,
+            left.copies_to_device_bytes,
+            &mut self.o2b_overflow,
+        );
+        add(
+            &mut self.b2o,
+            left.copies_from_device_bytes,
+            &mut self.b2o_overflow,
+        );
+        add(
+            &mut self.priv_bytes,
+            left.private_pool_bytes,
+            &mut self.priv_overflow,
+        );
+        add(
+            &mut self.opast,
+            left.past_allocation,
+            &mut self.opast_overflow,
+        );
     }
 
     /// Observed unpaired lifecycle events.

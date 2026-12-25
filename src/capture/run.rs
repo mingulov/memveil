@@ -88,6 +88,8 @@ pub struct RecordOptions {
     pub device: String,
     /// True when --device was passed.
     pub has_device: bool,
+    /// Keep 1 of so many mappings with their copies; `None` keeps all.
+    pub one_of: Option<u64>,
     /// Strict exit mode.
     pub strict: bool,
     /// Say whether the disks below these are encrypted.
@@ -108,6 +110,7 @@ impl Default for RecordOptions {
             capabilities: String::new(),
             device: String::new(),
             has_device: false,
+            one_of: None,
             strict: false,
             folders: Vec::new(),
             hooks_file: None,
@@ -115,6 +118,10 @@ impl Default for RecordOptions {
         }
     }
 }
+
+/// Why `--one-of` is refused.
+pub const ONE_OF_NEEDS_MAPPINGS: &str =
+    "--one-of needs mapping-lifecycle: the number of a mapping decides what is kept";
 
 /// Parsed capability request: caps in order, or err.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -527,6 +534,7 @@ fn collector_config(
         copy_ring_bytes: ring_bytes(Channel::Copy),
         has_device_filter: opts.has_device,
         device_filter: opts.device.clone(),
+        one_of: opts.one_of,
         strict: opts.strict,
         census_cell: cells.census,
         mapping_cell: cells.mapping,
@@ -640,6 +648,11 @@ pub fn run_collector_with<W: WriterSource>(
     };
     // The files of the kernel need no memory while recording.
     drop(evidence);
+    // `io` goes on without a source that cannot run here.
+    let mappings = request.caps.iter().any(|cap| cap == CAP_MAPPING_LIFECYCLE);
+    if opts.one_of.is_some() && !mappings {
+        return RunResult::refused(EXIT_REFUSAL, ONE_OF_NEEDS_MAPPINGS.into());
+    }
     if root.is_empty()
         && let Err(no) = super::place::check_output(&opts.output)
     {

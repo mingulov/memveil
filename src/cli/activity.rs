@@ -75,8 +75,8 @@ struct View<'a> {
     /// Kinds with a value. Without one a 0 would prove nothing.
     has: Shown,
     loss: Lost,
-    /// What is known to be too low, and why.
-    low: Vec<(&'static str, String)>,
+    /// What is known to be too low, and why. Without a reason: the sample.
+    low: Vec<(&'static str, Option<String>)>,
 }
 struct Shown {
     attempts: bool,
@@ -99,19 +99,21 @@ impl<'a> View<'a> {
         let dma = a.map_level() == Some(MappingLevel::DmaApi);
         let loss = a.detail.loss(&c.session, c.partial);
         let gaps = Gaps::of(&c.session, loss, a.dma_operations);
+        // Only the kept mappings and copies are in the bins.
+        let sampled = c.session.sample.is_some();
         let low = [
             ("attempts", gaps.of_attempts().filter(|_| attempt)),
             ("copies", gaps.of_copies().filter(|_| copy)),
             ("maps", gaps.of_maps(dma).filter(|_| map)),
         ];
         let sum = &a.total;
-        let copies = |n: u128| copy && (n > 0 || low[1].1.is_none());
+        let copies = |n: u128| copy && (n > 0 || low[1].1.is_none() && !sampled);
         let has = Shown {
             attempts: attempt && (sum.attempts > 0 || low[0].1.is_none()),
             outbound: copies(sum.outbound),
             inbound: copies(sum.inbound),
             copies: copies(sum.copies.into()),
-            maps: map && (sum.maps_ok > 0 || low[2].1.is_none()),
+            maps: map && (sum.maps_ok > 0 || low[2].1.is_none() && !sampled),
             failures: map && (sum.maps_failed > 0 || gaps.of_failures(dma).is_none()),
         };
         Self {
@@ -124,7 +126,9 @@ impl<'a> View<'a> {
             loss,
             low: low
                 .into_iter()
-                .filter_map(|(what, why)| Some((what, why?)))
+                .zip([false, sampled && copy, sampled && map && !dma])
+                .filter(|((_, why), part)| why.is_some() || *part)
+                .map(|(row, _)| row)
                 .collect(),
         }
     }
@@ -272,8 +276,13 @@ impl<'a> View<'a> {
         if let Some(end) = stopped_early(s) {
             writeln!(out, "End of the recording: {end}.").unwrap();
         }
+        if let Some(sample) = &s.sample {
+            writeln!(out, "mappings and copies: 1 of {}", sample.one_of).unwrap();
+        }
         for (what, why) in &self.low {
-            writeln!(out, "The {what} are at least so many; {why}.").unwrap();
+            if let Some(why) = why {
+                writeln!(out, "The {what} are at least so many; {why}.").unwrap();
+            }
         }
         if let Some(i) = a.peak(|b| u128::from(b.attempts)) {
             writeln!(

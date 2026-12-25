@@ -10,6 +10,7 @@ silently evicted, and no refusal corrupts unrelated state.
 | Store | Budget | Overflow behavior |
 |---|---|---|
 | Ring reservation (live) | 8 MiB attempt, 32 MiB lifecycle and copy | submit fails count in `submit_fail`; detail degrades, counters survive |
+| What `--one-of N` leaves out (live) | one counter for each kind of call and of bytes, 64 bits | none: the counters are read once the probes are off; unreadable, the totals are lower bounds and `capture.sample.left_out` is null |
 | Native staging (live) | loader bound | malformed counts |
 | Probe recursion (live) | kernel | runs the kernel skips while a probe already runs on that CPU count in `recursion_missed` (mappings and copies each have a second program: misses + deferred - recovered; the sync programs have none); detail degrades; unreadable or contradictory makes detail loss unknown |
 | Pending operations | 65,536 | `pending table exhausted`; event unpaired |

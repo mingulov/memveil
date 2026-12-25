@@ -1015,6 +1015,7 @@ pub fn summary_lines<E: Fn(&str) -> String>(rep: &Report, esc: E) -> Vec<String>
         ),
     });
     lines.extend(part_line(rep));
+    lines.extend(rep.sample.clone());
     if rep.devices.is_empty() {
         lines.push("summary devices: none recorded".to_string());
     } else {

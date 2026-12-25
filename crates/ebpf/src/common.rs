@@ -25,6 +25,7 @@
 //! - a function without `#[inline(always)]` returns at most 8 bytes; more
 //!   goes through a pointer argument. Else it says "R2 !read_ok".
 
+use aya_ebpf::maps::Array;
 use core::ffi::c_void;
 
 /// Fetching atomic add of `v` to the counter at `ptr`; returns the
@@ -232,3 +233,20 @@ pub const MV_GEN_TABLE_ENTRIES: u32 = 32768;
 pub const MV_PREMAP_ENTRIES: u32 = 4096;
 /// Generations being unmapped: live only between unmap entry and release.
 pub const MV_UNMAPPING_ENTRIES: u32 = 4096;
+
+/// Whether `--one-of` keeps the records of this mapping.
+#[inline(always)]
+pub fn kept(sample: &Array<u64>, gen: u64) -> bool {
+    match sample.get(memveil_ebpf_common::MV_SAMPLE_LIMIT) {
+        Some(limit) => memveil_ebpf_common::mv_keep(gen, *limit),
+        None => true,
+    }
+}
+
+/// Count what it left out: the totals are the records and these.
+#[inline(always)]
+pub fn left_out(sample: &Array<u64>, slot: u32, n: u64) {
+    if let Some(count) = sample.get_ptr_mut(slot) {
+        unsafe { count_fetch_add(count, n) };
+    }
+}

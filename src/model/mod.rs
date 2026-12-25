@@ -14,6 +14,7 @@ pub mod identity;
 pub mod integrity;
 pub mod metric;
 pub mod report;
+pub mod sample;
 pub(crate) mod scan;
 pub mod session;
 pub mod sharing;

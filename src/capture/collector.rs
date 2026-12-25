@@ -84,6 +84,7 @@ use crate::model::exposure::{
 use crate::model::fingerprint::GuestFacts;
 use crate::model::guest::GuestType;
 use crate::model::report::{LIFECYCLE_LOWER_BOUND_LABEL, verdict_for_session};
+use crate::model::sample::{LeftOut, Sample};
 use crate::model::session::{
     CALLS_LEFT_OUT, Capability, Channel, DeviceEntry, END_IN_PROGRESS, EvidenceItem,
     MAX_EVIDENCE_ITEMS, NOT_COUNTED, OBJECTS_LEFT_OUT, RecordedSource, SAVED_AT_END, Session,
@@ -328,6 +329,17 @@ pub trait KernelSource {
     /// Start or end the recording of every attached channel at once. Nothing
     /// is recorded or counted behind a closed gate; misses count from the start.
     fn set_gate(&mut self, open: bool) -> OpOut;
+    /// Before the gate opens: record 1 of `n` mappings with their copies.
+    fn keep_one_of(&mut self, _n: u64) -> OpOut {
+        OpOut {
+            ok: false,
+            message: "this source records every mapping".to_string(),
+        }
+    }
+    /// After it is closed: what was left out for that. `None`: not known.
+    fn left_out(&mut self) -> Option<LeftOut> {
+        None
+    }
     /// Remember how many runs the kernel has skipped until now.
     fn note_misses(&mut self) {}
     /// Wait until every program that runs now has ended; false when that
@@ -465,6 +477,8 @@ pub struct CollectorConfig {
     pub has_device_filter: bool,
     /// Device selector.
     pub device_filter: String,
+    /// Keep 1 of so many mappings with their copies; `None` keeps all.
+    pub one_of: Option<u64>,
     /// True when attempt loss counts are a lower bound
     /// (the live check saw skipped programs go uncounted).
     pub attempt_loss_lower_bound: bool,
@@ -580,6 +594,7 @@ impl Default for CollectorConfig {
             copy_ring_bytes: 0,
             has_device_filter: false,
             device_filter: String::new(),
+            one_of: None,
             attempt_loss_lower_bound: false,
             attempt_loss_reason: String::new(),
             strict: false,
@@ -1039,6 +1054,8 @@ pub struct Collector {
     rejected: u64,
     unknown_copy_first: String,
     unknown_copy_slot_read: u64,
+    /// What `--one-of` left out; `None` until the end, or when unreadable.
+    left_out: Option<LeftOut>,
     unknown_copy_mask_read: u64,
     unknown_copy_bounds: u64,
     unknown_copy_layout: u64,
@@ -1418,6 +1435,7 @@ impl Collector {
             rejected: 0,
             unknown_copy_first: String::new(),
             unknown_copy_slot_read: 0,
+            left_out: None,
             unknown_copy_mask_read: 0,
             unknown_copy_bounds: 0,
             unknown_copy_layout: 0,
@@ -3357,6 +3375,12 @@ impl Collector {
             }
             Self::check_second(kernel, 2, CAP_COPY_ACTUAL, ["mv_copy_fb", "mv_claims"], 4)?;
         }
+        if let Some(n) = self.cfg.one_of {
+            let set = kernel.keep_one_of(n);
+            if !set.ok {
+                return Err(format!("--one-of: {}", set.message));
+            }
+        }
         if !self.stable_pair_at(kernel, clock, 0) {
             return Err(format!(
                 "{CAP_ATTEMPT_TRACE}: the counters change before the start"
@@ -4624,6 +4648,9 @@ impl Collector {
         if self.cfg.has_attempt {
             // What the second programs count changes until all have ended.
             self.read_misses(kernel);
+            if self.cfg.one_of.is_some() {
+                self.left_out = kernel.left_out();
+            }
         }
         if self.cfg.has_pool_sample {
             let (sample, _) = self.sample_pool_now(clock);
@@ -6094,17 +6121,25 @@ impl Collector {
     }
 
     fn gave_nothing(&self, session: &Session) -> Vec<Empty> {
+        // What `--one-of` left out was seen.
+        let left = self.left_out.unwrap_or_default();
+        let maps = left.maps.saturating_add(left.unmaps);
+        let copies = left.copies().saturating_add(left.syncs);
         let of = |name: &str| match name {
             CAP_ATTEMPT_TRACE => Some(self.stored.attempts),
-            CAP_MAPPING_LIFECYCLE => Some(self.persisted_bounce_maps()),
-            CAP_COPY_ACTUAL => Some(self.stored.copies + self.stored.syncs),
+            CAP_MAPPING_LIFECYCLE => Some(self.persisted_bounce_maps().saturating_add(maps)),
+            CAP_COPY_ACTUAL => {
+                Some((self.stored.copies + self.stored.syncs).saturating_add(copies))
+            }
             CAP_DMA_PATHS => Some(self.stored.dma + self.stored.dma_facts),
             CAP_WRITEBACK_DELAY => super::writeback::writes_in(session),
             _ => None,
         };
         // The loss count of the recording does not have that of the DMA calls.
         let lost = |name: &str| {
+            let uncounted = self.cfg.one_of.is_some() && self.left_out.is_none();
             !says_no_loss(&session.q_detail)
+                || uncounted && matches!(name, CAP_MAPPING_LIFECYCLE | CAP_COPY_ACTUAL)
                 || name == CAP_DMA_PATHS && self.dma_data.transport_loss
         };
         let all_counted = |source: &str| {
@@ -6520,7 +6555,24 @@ impl Collector {
         if base > top - misses.0.0 || base > top - misses.0.1 {
             return ((0, 0), false);
         }
-        ((base + misses.0.0, base + misses.0.1), true)
+        let lost = (base + misses.0.0, base + misses.0.1);
+        if self.cfg.one_of.is_none() {
+            return (lost, true);
+        }
+        // What was left out was seen, so no hook was silent for it.
+        let Some(left) = self.left_out else {
+            return ((0, 0), false);
+        };
+        let left = if is_copy {
+            (left.copies(), left.syncs)
+        } else {
+            (left.maps, left.unmaps)
+        };
+        let sum = (lost.0.checked_add(left.0), lost.1.checked_add(left.1));
+        match sum {
+            (Some(first), Some(second)) => ((first, second), true),
+            _ => ((0, 0), false),
+        }
     }
 
     /// Judge hook liveness from the tally and end cuts.
@@ -6774,6 +6826,10 @@ impl Collector {
         {
             out.filter_device = self.cfg.device_filter.clone();
         }
+        out.sample = self.cfg.one_of.map(|one_of| Sample {
+            one_of,
+            left_out: self.left_out,
+        });
         out.end_reason = self.stop_reason.clone();
         if self.result_state == "error" {
             out.end_reason = "error".to_string();
@@ -7431,11 +7487,13 @@ impl Collector {
             // (never requested bytes: failed attempts bounce
             // nothing). Overflow latches to unobserved with
             // the overflow flag so the sweep quarantines.
-            let bounced_bytes = if lifecycle_ran && !self.stored.bounced_overflowed {
-                Some(self.stored.bounced_bytes)
-            } else {
-                None
-            };
+            // What `--one-of` left out counts too; not read, nothing is known.
+            let known = self.cfg.one_of.is_none() || self.left_out.is_some();
+            let (lifecycle_ran, copy_ran) = (lifecycle_ran && known, self.cfg.has_copy && known);
+            let left = self.left_out.unwrap_or_default();
+            let bounced_bytes = (lifecycle_ran && !self.stored.bounced_overflowed)
+                .then(|| self.stored.bounced_bytes.checked_add(left.map_bytes))
+                .flatten();
             // Loss and closure reach the sweep from the
             // resolved session detail, never recomputed:
             // later downgrades (unverified liveness, silent
@@ -7461,10 +7519,10 @@ impl Collector {
                 pool_residual: pool.reason.clone(),
                 attempts: attempt_ran.then_some(self.stored.attempts),
                 bounced_bytes,
-                bounced_overflowed: lifecycle_ran && self.stored.bounced_overflowed,
-                maps: lifecycle_ran.then_some(self.stored.maps),
-                unmaps: lifecycle_ran.then_some(self.stored.unmaps),
-                copies: self.cfg.has_copy.then_some(self.stored.copies),
+                bounced_overflowed: lifecycle_ran && bounced_bytes.is_none(),
+                maps: lifecycle_ran.then_some(self.stored.maps.saturating_add(left.maps)),
+                unmaps: lifecycle_ran.then_some(self.stored.unmaps.saturating_add(left.unmaps)),
+                copies: copy_ran.then_some(self.stored.copies.saturating_add(left.copies())),
                 loss_measured,
                 session_detail_complete,
                 terminal_status: out.q_terminal.status.clone(),
@@ -7982,6 +8040,7 @@ pub(crate) mod script {
     use super::{StatsOut, WriterSource};
     use crate::capture::live::{AppendOut, CreateOut, FinalOut, GroupOut, append_out};
     use crate::capture::writer::{EventWriter, WriteError};
+    use crate::model::sample::LeftOut;
     use crate::platform::outcome::OpOut;
     use crate::platform::signal::SignalOut;
 
@@ -8030,6 +8089,10 @@ pub(crate) mod script {
         pub(crate) on_gate: Option<Box<dyn FnMut()>>,
         /// gate outcome.
         pub(crate) gate_out: OpOut,
+        /// The answer to `--one-of`, and the N that it was asked for.
+        pub(crate) keep_out: OpOut,
+        /// What was left out for it.
+        pub(crate) left_out: Option<LeftOut>,
         /// The answer when the gates are closed.
         pub(crate) shut_out: OpOut,
         held: Vec<PollOut>,
@@ -8123,6 +8186,8 @@ pub(crate) mod script {
                 on_attach: None,
                 on_gate: None,
                 gate_out: ok.clone(),
+                keep_out: ok.clone(),
+                left_out: None,
                 shut_out: ok.clone(),
                 held: Vec::new(),
                 at_shut: Vec::new(),
@@ -8320,6 +8385,16 @@ pub(crate) mod script {
                 hook();
             }
             self.gate_out.clone()
+        }
+
+        fn keep_one_of(&mut self, n: u64) -> OpOut {
+            self.calls.push(format!("keep 1 of {n}"));
+            self.keep_out.clone()
+        }
+
+        fn left_out(&mut self) -> Option<LeftOut> {
+            self.calls.push("read the sample".to_string());
+            self.left_out
         }
 
         fn arm_second(&mut self, armed: bool) -> OpOut {
@@ -9615,6 +9690,9 @@ pub(crate) mod script {
         pub(crate) timeouts: i64,
         /// First misses read.
         pub(crate) misses: MissOut,
+        /// `--one-of`, and what it left out.
+        pub(crate) one_of: Option<u64>,
+        pub(crate) left_out: Option<LeftOut>,
     }
 
     impl Default for LiveOpts {
@@ -9632,6 +9710,8 @@ pub(crate) mod script {
                     has_lc_detail: true,
                     ..Default::default()
                 },
+                one_of: None,
+                left_out: None,
             }
         }
     }
@@ -9693,6 +9773,7 @@ pub(crate) mod script {
             lifecycle_ring_bytes: 8388608,
             has_copy: opts.has_copy,
             copy_ring_bytes: 8388608,
+            one_of: opts.one_of,
             ..Default::default()
         };
         let mut kernel = ScriptKernel::new();
@@ -9702,6 +9783,7 @@ pub(crate) mod script {
             kernel.channels = 2;
         }
         kernel.misses_out = opts.misses.clone();
+        kernel.left_out = opts.left_out;
         let zero_snap = snap_ok(0, 0, 0, 0, 0, 0);
         kernel.add_snap(zero_snap.clone());
         kernel.add_snap(zero_snap.clone());
@@ -9927,6 +10009,7 @@ mod tests {
         CAP_ATTEMPT_TRACE, CAP_CENSUS, CAP_COPY_ACTUAL, DETAIL, TERMINAL,
     };
     use crate::model::guest::GuestType;
+    use crate::model::sample::{LeftOut, Sample};
     use crate::model::session::{Session, parse_session};
     use crate::platform::hooks::source_names;
     use crate::platform::outcome::OpOut;
@@ -10649,6 +10732,32 @@ mod tests {
         }
         zero_stats(&mut kernel);
         (cfg, kernel)
+    }
+
+    #[test]
+    fn the_sample_is_set_before_any_probe_records() {
+        let tmp = TestDir::create("memveil-collector-ts").expect("mkdtemp");
+        for (keeps, want, calls) in [
+            (true, "", &["keep 1 of 10", "attach", "gate", "arm"][..]),
+            (false, "--one-of: map write denied", &["keep 1 of 10"]),
+        ] {
+            let (mut cfg, mut kernel) = start_case(&tmp);
+            cfg.one_of = Some(10);
+            if !keeps {
+                kernel.keep_out = OpOut {
+                    ok: false,
+                    message: "map write denied".to_string(),
+                };
+            }
+            let refusal = Collector::new(cfg).startup(
+                &mut kernel,
+                &mut ScriptClock::new(),
+                &mut ScriptSignal::new(),
+                &mut ScriptWriter::new(),
+            );
+            assert_eq!(refusal, want);
+            assert_eq!(kernel.calls, calls);
+        }
     }
 
     #[test]
@@ -12965,6 +13074,39 @@ mod tests {
                 .iter()
                 .any(|(name, _)| name == "copies-observed")
         );
+    }
+
+    #[test]
+    fn the_counts_at_the_end_have_what_a_sample_left_out() {
+        let left = LeftOut {
+            maps: 30,
+            map_bytes: 1000,
+            unmaps: 20,
+            ..LeftOut::default()
+        };
+        for (left_out, want) in [(Some(left), Some([8000, 33, 22])), (None, None)] {
+            let mut cfg = base_config("/tmp/x", 1 << 20);
+            cfg.census_cell = "none".to_string();
+            cfg.has_attempt = true;
+            cfg.has_lifecycle = true;
+            cfg.one_of = Some(10);
+            let mut collector = Collector::new(cfg);
+            collector.attach_ns = 100;
+            collector.end_ns = 200;
+            collector.stored.attempts = 33;
+            collector.stored.maps = 3;
+            collector.stored.maps_ok = 3;
+            collector.stored.unmaps = 2;
+            collector.stored.bounced_bytes = 7000;
+            collector.left_out = left_out;
+            let session = collector.assemble().expect("assemble");
+            let count = |name: &str| {
+                let mut counts = session.exposure.samples.iter().flat_map(|row| &row.counts);
+                counts.find(|(of, _)| of == name).map(|(_, n)| *n)
+            };
+            let names = ["bounced-bytes", "maps-observed", "unmaps-observed"];
+            assert_eq!(names.map(count), want.map_or([None; 3], |n| n.map(Some)));
+        }
     }
 
     #[test]
@@ -18265,6 +18407,103 @@ mod tests {
                 .contains("\"detail\":{\"status\":\"partial\",\"loss_count\":null,")
         );
         assert!(c.session.contains("liveness hooks silent"));
+    }
+
+    /// 200 maps on record and no copy, as above, with `--one-of 8`.
+    fn sampled_run(tmp: &TestDir, left_out: Option<LeftOut>) -> super::script::CaseOut {
+        use super::script::{LiveOpts, live_attach, live_clock_values, run_live_case};
+        let vals = live_clock_values(1000000000, true, true);
+        let attach = live_attach(&vals, true, true);
+        let payloads = (0..200)
+            .map(|i| lc_raw(1, 1, 1, 1000 + i, attach + i * 15000000, 4096, 1000 + i))
+            .collect();
+        let opts = LiveOpts {
+            duration_s: 3600,
+            one_of: Some(8),
+            left_out,
+            ..LiveOpts::default()
+        };
+        run_live_case(
+            tmp.as_str(),
+            payloads,
+            vals,
+            zero_cut(),
+            cut(200, 819200, 200, 819200),
+            200,
+            zero_cut(),
+            0,
+            &opts,
+        )
+    }
+
+    #[test]
+    fn what_a_sample_left_out_was_seen() {
+        let tmp = TestDir::create("memveil-lc").expect("mkdtemp");
+        let left = LeftOut {
+            maps: 1400,
+            map_bytes: 1400 * 4096,
+            copies_to_device: 1600,
+            copies_to_device_bytes: 1600 * 4096,
+            ..LeftOut::default()
+        };
+        let c = sampled_run(&tmp, Some(left));
+        assert_eq!(c.exit_code, 0);
+        assert!(!c.session.contains("hooks silent"), "{}", c.session);
+        assert!(c.session.contains("; liveness verified"));
+        let read = crate::model::session::parse_session(c.session.as_bytes()).expect("reads");
+        let want = Sample {
+            one_of: 8,
+            left_out: Some(left),
+        };
+        assert_eq!(read.sample, Some(want));
+        assert_eq!(
+            (read.q_detail.has_loss_count, read.q_detail.loss_count),
+            (true, 0),
+            "left out is not lost"
+        );
+        assert_eq!(c.events.matches("\"kind\":\"map_result\"").count(), 200);
+    }
+
+    #[test]
+    fn without_the_option_nothing_is_said_of_a_sample() {
+        let tmp = TestDir::create("memveil-lc").expect("mkdtemp");
+        let misses = MissOut {
+            ok: true,
+            has_copy_detail: true,
+            has_lc_detail: true,
+            ..Default::default()
+        };
+        let c = run_copy_liveness(&tmp, 0, 100, 100, misses);
+        assert!(c.session.contains("; liveness verified"));
+        assert!(!c.session.contains("\"sample\""), "{}", c.session);
+        assert!(!c.calls.iter().any(|call| call.contains("sample")));
+    }
+
+    #[test]
+    fn a_sample_hides_no_silent_hook() {
+        let tmp = TestDir::create("memveil-lc").expect("mkdtemp");
+        let left = LeftOut {
+            maps: 1400,
+            map_bytes: 1400 * 4096,
+            ..LeftOut::default()
+        };
+        let c = sampled_run(&tmp, Some(left));
+        assert!(c.session.contains("hooks silent: map->copy"));
+    }
+
+    #[test]
+    fn a_sample_that_nobody_counted_is_not_whole() {
+        let tmp = TestDir::create("memveil-lc").expect("mkdtemp");
+        let c = sampled_run(&tmp, None);
+        let read = crate::model::session::parse_session(c.session.as_bytes()).expect("reads");
+        let want = Sample {
+            one_of: 8,
+            left_out: None,
+        };
+        assert_eq!(read.sample, Some(want));
+        assert_ne!(read.q_detail.status, "complete_for_scope");
+        assert!(!c.session.contains("hooks silent"));
+        assert!(!c.session.contains("; liveness verified"));
     }
 
     #[test]

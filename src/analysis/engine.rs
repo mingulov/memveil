@@ -14,6 +14,7 @@
 use super::attempts::{AttemptAnalyzer, window_label};
 use super::mappings::{MappingLevel, MappingTracker};
 use super::pools::PoolTracker;
+use super::sampled;
 use super::shared_total::private_pools;
 use crate::analysis::complete::Shortfall;
 use crate::analysis::gaps::{Gaps, dma_results, dma_share, note_recording};
@@ -331,7 +332,11 @@ impl Analyzer {
             }
         }
         let window = window_label(self.session.window_start_ns, end_ns);
-        if self.mappings.sees_lifecycle() {
+        let sample = self.session.sample;
+        if let Some(left) = sample.and_then(|sample| sample.left_out) {
+            self.mappings.add_left_out(&left);
+        }
+        if self.mappings.sees_lifecycle() || sample.is_some() {
             let mrows = self
                 .mappings
                 .metrics_horizon(&window, end_ns, partial)
@@ -381,6 +386,10 @@ impl Analyzer {
         let loss = self.attempts.detail.loss(&self.session, partial);
         let gaps = Gaps::of(&self.session, loss, self.dma_operations);
         gaps.mark(&mut rep.metrics);
+        if let Some(sample) = sample {
+            sampled::mark(sample, &mut rep.metrics);
+        }
+        rep.sample = sampled::line(&self.session, gaps.records_lost());
         rep.record_counts = self.mappings.record_counts();
         gaps.mark(&mut rep.record_counts);
         if rep.verdict.name == "complete"
