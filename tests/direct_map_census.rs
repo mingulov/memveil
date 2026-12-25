@@ -2543,6 +2543,23 @@ fn every_pool_of_the_list_is_counted() {
         slots: 1024 + 1024,
     };
     assert_eq!(record.outcome.places.pool, Ok(pools));
+    // The slots beside the record are those of the whole sweep, not of a pool.
+    let mut backend = TwoPools::default();
+    let (_, slots) = memveil::capture::direct_map::capture_traversal(
+        &guest.reader(),
+        &mut backend,
+        "sev-snp",
+        "direct-map-baseline",
+        &mut Ticks(0),
+        &mut SweepControl {
+            budget: TRAVERSAL_BUDGET,
+            stopped: &mut || false,
+            kinds: false,
+        },
+    );
+    assert_eq!(backend.ranges, [all, first, second, all, first, second]);
+    let slots = slots.expect("a sweep");
+    assert_eq!((slots.0, slots.1.min(PAGES_1G)), all);
     let outside = all.1 - all.0 - 412 - 512 - pools.shared;
     let free = ("shared-free-slots".to_string(), outside);
     assert!(classes(&record).contains(&free), "{:?}", classes(&record));

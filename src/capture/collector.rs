@@ -5356,8 +5356,8 @@ impl Collector {
                 return;
             }
         };
-        let mut backend = page_ledger::SpanNoted::new(direct_map::NativeTraversal::new());
-        let (record, _) = direct_map::capture_traversal(
+        let mut backend = direct_map::NativeTraversal::new();
+        let (record, slots) = direct_map::capture_traversal(
             &reader,
             &mut backend,
             &self.cfg.census_cell,
@@ -5373,7 +5373,7 @@ impl Collector {
                 kinds: !baseline,
             },
         );
-        self.swept[usize::from(!baseline)] = backend.span;
+        self.swept[usize::from(!baseline)] = slots;
         self.store_direct_map(record, baseline);
     }
 
