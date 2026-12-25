@@ -400,7 +400,8 @@ counts the lines of `events.ndjson` itself must add these numbers:
 
 Do not multiply the lines by N instead. Records without the number of a mapping are always in
 the file: of a failed mapping, of one from before the recording, and of one that found no room
-in the probes' table. When the evidence `copy-actual.attribution` is not `shared`, every copy
+in the probes' table. A copy to the device that belongs to no open mapping has a number of its
+own, so 1 of N of these is there. When the evidence `copy-actual.attribution` is not `shared`, every copy
 is there.
 
 The totals of `memveil report --format json` have these numbers already; its rows about

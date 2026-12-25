@@ -6615,6 +6615,7 @@ impl Collector {
                 copies_to: left
                     .copies_to_device
                     .saturating_add(left.copies_of_unknown_length),
+                copies_from: left.copies_from_device,
                 lost: loss_lc.0.0.saturating_sub(left.maps),
             }),
             _ => None,

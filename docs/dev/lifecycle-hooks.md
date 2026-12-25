@@ -372,7 +372,8 @@ fixed pattern does not always lose the same kind of buffer.
 - A copy whose length the probe could not read is in `copies_of_unknown_length` alone. With one
   of them the bytes of the copies are a lower bound.
 - A record without a generation is always kept: a failed map, a mapping from before the
-  recording, or one that found no room in `mv_gen_table`. When the identity maps are not
+  recording, or one that found no room in `mv_gen_table`. A copy to the device that finds
+  no open mapping reserves a number of its own, so 1 of N of these is kept. When the identity maps are not
   shared (`copy_attribution` is not `shared`) every copy is kept.
 - What is left out is no loss. The loss counters and the check below count it as seen. The
   check compares left-out maps with left-out copies to the device; copies back it compares

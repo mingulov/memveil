@@ -403,13 +403,16 @@ pub struct Sampled {
     pub maps: u64,
     /// Copies to the device, and those whose length is not known.
     pub copies_to: u64,
+    pub copies_from: u64,
     /// Records of kept maps that can be missing.
     pub lost: u64,
 }
 
-/// How far the kept maps of any stretch of time can be from one N-th of all:
-/// the numbers of the mappings are spread that evenly (6 at most, measured).
+/// How far the kept maps near the start and the end can be from one N-th of
+/// all: below 8 for each, calculated for 10^9 mappings numbered in a row.
 const SPREAD: u64 = 16;
+/// More map calls than can be between their copy and their record at once.
+const UNDER_WAY: u64 = 64;
 
 impl Sampled {
     /// At least so many left-out maps lie in a window: `all` maps were kept
@@ -615,13 +618,18 @@ pub fn evaluate_liveness(
         loss.known_cp && lc_known,
         sat_f || sat_r,
     );
-    let copies_missing = state == "hooks_silent";
-    states.push(if copies_missing && proven <= rhs {
+    // The gate of the copies opens first and closes last, so all maps have a
+    // copy but those under way at the start.
+    let all = sat_sum2(tally.all.maps_ok, tally.all.syncd_to);
+    let all = loss.sampled.map_or(0, |s| sat_sum2(all, s.maps));
+    let too_few = state == "verified" && all > sat_sum2(rhs, UNDER_WAY);
+    let copies_missing = too_few || state == "hooks_silent";
+    states.push(if copies_missing && (too_few || proven <= rhs) {
         "unverified"
     } else {
         state
     });
-    lhs_s.push(lhs);
+    lhs_s.push(if too_few { all } else { lhs });
     rhs_s.push(rhs);
     // E2r copy->map. Bounce loss sits on the cause side
     // here, so it is tolerated, never absorbed (absorbing
@@ -660,7 +668,8 @@ pub fn evaluate_liveness(
     // As above, without any copy every unmap and sync counts, however
     // short the run. Its copy follows, so one in flight at the end can
     // lack it: only those before the guard prove silent hooks.
-    let no_copy = tally.all.copies_from == 0;
+    let left_copies = loss.sampled.map_or(0, |s| s.copies_from);
+    let no_copy = tally.all.copies_from == 0 && left_copies == 0;
     let causes = if no_copy { &tally.all } else { &win_f };
     let lhs = sat_sum2(causes.unmaps_from, causes.syncc_from);
     let proven = sat_sum2(win_f.unmaps_from, win_f.syncc_from);
@@ -1073,6 +1082,7 @@ mod tests {
                 one_of: 10,
                 maps,
                 copies_to,
+                copies_from: 0,
                 lost: 0,
             }),
             ..loss4(maps, 0, 0, 0)
@@ -1113,6 +1123,7 @@ mod tests {
                     one_of: 10,
                     maps: 540,
                     copies_to,
+                    copies_from: 0,
                     lost,
                 }),
                 ..loss4(540, 0, 0, 0)
@@ -1121,10 +1132,37 @@ mod tests {
         };
         assert_eq!(judged(540, 0), "verified");
         // The spread takes 160 more: only 80 are certain in the window.
-        assert_eq!(judged(240, 0), "verified");
+        // Many copies are missing, but nobody knows where: 600 maps, 300 copies.
+        assert_eq!(judged(240, 0), "unverified");
         assert_eq!(judged(40, 0), "hooks_silent");
         // A lost record can have been outside, with 10 more.
-        assert_eq!(judged(40, 6), "verified");
+        assert_eq!(judged(40, 6), "unverified");
+        // Some were under way at the start.
+        assert_eq!(judged(476, 0), "verified");
+        assert_eq!(judged(475, 0), "unverified");
+    }
+
+    #[test]
+    fn a_release_at_the_end_without_its_copy_is_no_silent_hook() {
+        let mut t = tally();
+        t.note_map(4_000_000_000, true);
+        t.note_copy(4_000_000_000, 1);
+        t.note_unmap(9_999_999_999, 2, false);
+        let judged = |copies_from| {
+            let loss = LivenessLoss {
+                sampled: Some(Sampled {
+                    one_of: 1000,
+                    maps: 900,
+                    copies_to: 900,
+                    copies_from,
+                    lost: 0,
+                }),
+                ..loss4(900, 900, 0, 0)
+            };
+            evaluate_liveness(&t, td(), true, true, true, &loss).state
+        };
+        assert_eq!(judged(899), "verified");
+        assert_eq!(judged(0), "unverified");
     }
 
     #[test]
@@ -1152,6 +1190,7 @@ mod tests {
                 one_of: 10,
                 maps: 900,
                 copies_to: 900,
+                copies_from: 0,
                 lost: 0,
             }),
             ..loss4(900, 900, 0, 0)

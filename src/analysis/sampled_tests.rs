@@ -146,6 +146,8 @@ fn no_device_gets_a_part_as_its_total() {
         + row(&rep, "copy_bounce_to_original_bytes").value;
     let want = format!("{left} copy bytes lack device");
     assert!(bytes(&rep).is_some_and(|line| line.starts_with(&want)));
+    let rep = report(Some(&some), |_| None);
+    assert!(bytes(&rep).is_none_or(|line| line.starts_with("At least ")));
 }
 
 #[test]
