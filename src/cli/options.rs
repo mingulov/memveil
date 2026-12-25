@@ -28,10 +28,25 @@ pub(crate) struct Opt {
     pub takes: Takes,
     /// One line.
     pub help: &'static str,
+    /// It can be given several times.
+    pub many: bool,
+}
+
+impl Opt {
+    /// The same option, but any number of them.
+    pub(crate) const fn many(mut self) -> Self {
+        self.many = true;
+        self
+    }
 }
 
 const fn option(name: &'static str, takes: Takes, help: &'static str) -> Opt {
-    Opt { name, takes, help }
+    Opt {
+        name,
+        takes,
+        help,
+        many: false,
+    }
 }
 
 pub(crate) const fn flag(name: &'static str, help: &'static str) -> Opt {
@@ -223,6 +238,16 @@ impl<'a> Found<'a> {
         same.next().map(|(_, value)| *value)
     }
 
+    /// Each of these options with its value, in the order of the command line.
+    pub(crate) fn each(&self, names: &[&str]) -> Result<Vec<(&'static str, &'a str)>, Misuse> {
+        let wanted = self.options.iter().filter(|(name, _)| names.contains(name));
+        let text = |(name, value): &(&'static str, &'a OsStr)| {
+            let value = value.to_str().ok_or_else(|| not_text(name))?;
+            Ok((*name, value))
+        };
+        wanted.map(text).collect()
+    }
+
     /// The value of an option as UTF-8 text, or refused.
     pub(crate) fn text(&self, name: &'static str) -> Result<Option<&'a str>, Misuse> {
         let value = self.path(name);
@@ -316,7 +341,7 @@ pub(crate) fn parse<'a>(verb: &Verb, args: &'a [OsString]) -> Result<Found<'a>, 
                 value.ok_or_else(|| misuse(format!("{name} needs a value")))?
             }
         };
-        if out.options.iter().any(|(found, _)| *found == name) {
+        if !opt.many && out.options.iter().any(|(found, _)| *found == name) {
             return Err(misuse(format!("{name} can be given only once")));
         }
         if let Takes::Text(what) = opt.takes {
@@ -474,6 +499,8 @@ mod tests {
                     Takes::Nothing => format!("[{}]", opt.name),
                     Takes::Text(word) | Takes::Path(word) => format!("{} {word}", opt.name),
                 };
+                let more = synopsis.contains(&format!("[{shown}]..."));
+                assert_eq!(more, opt.many, "{}: {shown}", verb.name);
                 assert!(synopsis.contains(&shown), "{}: {shown}", verb.name);
             }
             let named = synopsis.split([' ', '[', ']']);

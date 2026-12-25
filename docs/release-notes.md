@@ -118,7 +118,8 @@ Not released yet.
   total grew by more since the start of the recording, or since the recording of `--since`.
   `--fail-if-grown SIZE:MODULE` asks it of one driver, and `--fail-if-kept SIZE[:MODULE]`
   counts new memory that is still shared. When nobody can tell, the status is 4, also when
-  the module did nothing, so a wrong name is never green. A line on stderr and the list
+  the module did nothing, so a wrong name is never green. Both can be given again for
+  another module, and each has its own verdict. A line on stderr and the list
   `checks` in the JSON say what each limit found.
 - **Two limits need no earlier recording and no change.** `--fail-if-stray SIZE` ends with 5
   when more shared memory is free or in use by programs, files, kernel objects or page

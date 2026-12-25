@@ -226,7 +226,7 @@
     },
     "checks": {
       "type": "array",
-      "description": "What the options that can fail a test found. Exit status 5 when one is over, else 4 when one is not-judged. Empty without such an option.",
+      "description": "What the options that can fail a test found. Exit status 5 when one is over, else 4 when one is not-judged. The limits come first, in the order of the command line, each with its own entry. Empty without such an option.",
       "items": {
         "type": "object",
         "required": ["option", "name", "allowed_bytes", "found_bytes", "possible_bytes", "verdict", "why"],

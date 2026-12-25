@@ -479,6 +479,10 @@ MODULE can be `vmlinux`: all code that is built into the kernel, as many drivers
 kernels of cloud images. `-` and `_` are the same in a name. A pool of the kernel that grew
 does not count for a driver and not for `--fail-if-kept`: it stays for its next user.
 
+`--fail-if-grown` and `--fail-if-kept` can be given several times, once for the whole guest and
+once for each module: `--fail-if-grown 0:hv_netvsc --fail-if-grown 1M:hv_storvsc`. Each is judged
+by itself. The same limit twice is a wrong option: exit code 2.
+
 One line on stderr says what each limit found, also when it holds. The reason for the exit
 code is the last line:
 

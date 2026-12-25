@@ -53,6 +53,8 @@ class Verb:
         if len(self.options) < 3:
             fail("a help text has no options")
         usage = text.split("\n\n")[0]
+        # `[--name WORD]...` can be given again.
+        self.again = set(re.findall(r"\[(--[a-z-]+) \S+\]\.\.\.", usage))
         # A directory that belongs to no option.
         self.takes_dir = bool(re.search(r"\] DIR$", usage, re.M))
         self.takes_command = "[-- COMMAND" in usage
@@ -212,7 +214,8 @@ def zsh_option(surface, verb, option):
         action = "directory:_files -/"
     else:
         action = "%s: " % re.sub(r"[^A-Za-z]+", " ", word).strip()
-    return "'%s=[%s]:%s'" % (option, says, action)
+    star = "*" if option in verb.again else ""
+    return "'%s%s=[%s]:%s'" % (star, option, says, action)
 
 
 def render_zsh(surface):

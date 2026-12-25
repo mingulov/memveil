@@ -152,7 +152,7 @@ fn a_limit_is_a_size_and_perhaps_a_driver() {
         bytes: 4096,
         name: Some("nvme_core".into()),
     };
-    assert_eq!((both.grown, both.kept), (Some(grown), Some(kept)));
+    assert_eq!(both, Limits(vec![(G, grown), (K, kept)]));
     for (list, want) in [
         ([K, "much"], "--fail-if-kept: much is no size"),
         ([K, "0:"], "like 0:hv_netvsc or 0:vmlinux"),
@@ -887,5 +887,89 @@ fn the_whole_total_has_a_limit() {
     for option in [STRAY, OVER] {
         let message = limits(&[option, "0:nvme"]).unwrap_err();
         assert_eq!(message, format!("{option} takes SIZE, like 64M"));
+    }
+}
+
+#[test]
+fn limits_of_one_kind_are_judged_one_by_one() {
+    let session = recording(
+        &[
+            (by("a_alloc", Some("driver_a")), 2, 0, 0),
+            (by("b_alloc", Some("driver_b")), 1, 0, 0),
+        ],
+        &[],
+    );
+    let list = [
+        "--fail-if-over",
+        "1G",
+        K,
+        "4K:driver_b",
+        G,
+        "0:driver_c",
+        G,
+        "1M",
+        G,
+        "0:driver_a",
+        K,
+        "8K:driver_a",
+    ];
+    let checks = found(&session, &list, None, &[]);
+    let seen = checks
+        .iter()
+        .map(|c| (c.option, c.name.as_deref(), c.verdict));
+    let seen: Vec<_> = seen.collect();
+    let want = [
+        ("--fail-if-over", None, Verdict::Ok),
+        (K, Some("driver_b"), Verdict::Ok),
+        (G, Some("driver_c"), Verdict::NotJudged),
+        (G, None, Verdict::Ok),
+        (G, Some("driver_a"), Verdict::Over),
+        (K, Some("driver_a"), Verdict::Ok),
+    ];
+    assert_eq!(seen, want);
+    // One line for each, and what decided is last.
+    let lines = report(&checks);
+    let starts = [
+        "--fail-if-over 1G: ok",
+        "--fail-if-kept 4K:driver_b: ok",
+        "--fail-if-grown 1M: ok",
+        "--fail-if-kept 8K:driver_a: ok",
+        "--fail-if-grown 0:driver_c: not judged",
+        "--fail-if-grown 0:driver_a: over",
+    ];
+    assert_eq!(lines.len(), starts.len());
+    for (line, start) in lines.iter().zip(starts) {
+        assert!(line.starts_with(start), "{line}");
+    }
+    let code = |list: &[&str]| say(&session, list).0;
+    assert_eq!(code(&list), EXIT_OVER);
+    assert_eq!(code(&list[..8]), EXIT_INCOMPLETE);
+    assert_eq!(code(&list[..4]), EXIT_OK);
+}
+
+#[test]
+fn the_same_limit_twice_is_refused() {
+    for (list, want) in [
+        (
+            [G, "0", G, "4K"],
+            "--fail-if-grown 4K: the same limit is there already, as 0",
+        ),
+        (
+            [K, "0:nvme_core", K, "0:nvme-core"],
+            "--fail-if-kept 0:nvme-core: the same limit is there already, as 0:nvme_core",
+        ),
+        (
+            ["--fail-if-over", "1M", "--fail-if-over", "2M"],
+            "--fail-if-over can be given only once",
+        ),
+    ] {
+        assert_eq!(limits(&list).unwrap_err(), want);
+    }
+    for list in [
+        [G, "0", G, "0:a"],
+        [G, "0:a", K, "0:a"],
+        [K, "0:a", K, "0:b"],
+    ] {
+        assert_eq!(limits(&list).expect("two questions").0.len(), 2);
     }
 }
