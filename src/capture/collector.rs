@@ -308,6 +308,8 @@ pub trait KernelSource {
     /// Start or end the recording of every attached channel at once. Nothing
     /// is recorded or counted behind a closed gate; misses count from the start.
     fn set_gate(&mut self, open: bool) -> OpOut;
+    /// Remember how many runs the kernel has skipped until now.
+    fn note_misses(&mut self) {}
     /// Wait until every program that runs now has ended; false when that
     /// cannot be known.
     fn wait_programs(&mut self) -> bool {
@@ -325,7 +327,8 @@ pub trait KernelSource {
     fn read_full_at(&mut self, channel: i64) -> SnapOut;
     /// Remove the hooks of every present channel.
     fn detach(&mut self) -> OpOut;
-    /// Runs the kernel skipped (trampoline recursion), summed.
+    /// Runs the kernel skipped (trampoline recursion), summed, and what the
+    /// second programs made of them.
     fn recursion_misses(&mut self) -> MissOut;
     /// Release everything; idempotent.
     fn close(&mut self) -> OpOut;
@@ -4392,7 +4395,7 @@ impl Collector {
         self.attempt_closed = self.cfg.has_attempt && closed;
         if self.cfg.has_attempt {
             // The kernel counts skipped runs behind a closed gate too.
-            self.read_misses(kernel);
+            kernel.note_misses();
         }
     }
 
@@ -4402,6 +4405,10 @@ impl Collector {
         self.programs_ended = kernel.wait_programs();
         if !self.programs_ended && self.cfg.has_attempt {
             clock.sleep_ms(SETTLE_MS);
+        }
+        if self.cfg.has_attempt {
+            // What the second programs count changes until all have ended.
+            self.read_misses(kernel);
         }
         if self.cfg.has_pool_sample {
             let (sample, _) = self.sample_pool_now(clock);
@@ -4950,7 +4957,7 @@ impl Collector {
             let kinds = [("sync", self.stored.syncs > 0)];
             empty_relation_under_loss(&mut health.sync_attribution, &kinds, detail);
         }
-        if self.block_lost {
+        if self.block_lost || self.dma_emit_failed {
             // The registry still counts the lines that were lost.
             for class in [
                 &mut health.mapping_release,
@@ -7413,11 +7420,12 @@ impl Collector {
                     &mut out,
                     "dma-paths.totals",
                     &format!(
-                        "results={} direct_phys_results={} open_calls={} emitted={} ring_drops={} not_retained={}",
+                        "results={} direct_phys_results={} open_calls={} emitted={} unread={} ring_drops={} not_retained={}",
                         count(d::DM_CNT_EXITS),
                         count(d::DM_CNT_PHYS_EXITS),
                         count(d::DM_CNT_ACTIVE),
                         count(d::DM_CNT_EMITTED),
+                        count(d::DM_CNT_EMITTED).saturating_sub(self.dma_data.drained),
                         count(d::DM_CNT_RING_DROPS),
                         self.dma_data.not_retained,
                     ),
@@ -8092,6 +8100,10 @@ pub(crate) mod script {
         fn detach(&mut self) -> OpOut {
             self.calls.push("detach".to_string());
             self.detach_out.clone()
+        }
+
+        fn note_misses(&mut self) {
+            self.calls.push("note".to_string());
         }
 
         fn recursion_misses(&mut self) -> MissOut {
@@ -13654,7 +13666,7 @@ mod tests {
         assert_eq!(result.exit_code, 1, "{}", result.diagnostic);
         assert_eq!(result.outcome, "unfinalizable");
         assert_eq!(writer.discards, 1);
-        assert_eq!(kernel.calls, ["attach", "gate", "shut"]);
+        assert_eq!(kernel.calls, ["attach", "gate", "shut", "note"]);
         let ready = order.iter().position(|call| call == "ready");
         for source in ["lifetimes:control", "dma:control"] {
             let mut after = order[ready.expect("ready")..].iter();
@@ -17051,7 +17063,7 @@ mod tests {
         // The arm write lands after attach, the disarm before detach.
         let tmp = TestDir::create("memveil-lc").expect("mkdtemp");
         let c = one_copy_run(&tmp, misses_of(0, 0));
-        assert_eq!(c.calls, ["attach", "gate", "arm", "disarm", "shut"]);
+        assert_eq!(c.calls, ["attach", "gate", "arm", "disarm", "shut", "note"]);
     }
 
     #[test]
@@ -17060,7 +17072,7 @@ mod tests {
         let tmp = TestDir::create("memveil-lc").expect("mkdtemp");
         let c = error_copy_run(&tmp, misses_of(0, 0));
         assert_eq!(c.outcome, "error");
-        assert_eq!(c.calls, ["attach", "gate", "arm", "disarm", "shut"]);
+        assert_eq!(c.calls, ["attach", "gate", "arm", "disarm", "shut", "note"]);
     }
 
     #[test]
@@ -17091,10 +17103,14 @@ mod tests {
             if !gates {
                 calls.push("detach");
             }
+            // Skipped runs behind the closed gates are no loss: noted now.
+            calls.push("note");
             assert_eq!(kernel.calls, calls);
             assert_eq!(collector.close_ns, 500);
             assert_eq!(collector.attempt_closed, closed);
-            // Skipped runs behind the closed gates are no loss: one look, now.
+            // The second programs still count until all have ended.
+            assert_eq!(kernel.misses_reads, 0);
+            collector.settle(&mut kernel, &mut clock);
             assert_eq!(kernel.misses_reads, 1);
         }
     }
