@@ -40,7 +40,8 @@ impl HookNames {
     pub(crate) fn read(path: &OsStr) -> Result<Self, Refusal> {
         let unread = |why: String| {
             let fix = "name a file that this user can read";
-            Refusal::new(format!("--hooks: {why}"), "hooks-file-unreadable", fix)
+            let reason = format!("--hooks: {why}");
+            Refusal::new(reason, "hooks-file-unreadable", fix)
         };
         let mut open = std::fs::OpenOptions::new();
         let opened = open.read(true).custom_flags(libc::O_NONBLOCK).open(path);
@@ -59,7 +60,8 @@ impl HookNames {
             .map_err(|e| unread(format!("the file cannot be read: {e}")))?;
         Self::parse(&raw).map_err(|why| {
             let fix = "write {\"HOOK\": [\"NAME\", ...]} as docs/troubleshooting.md shows";
-            Refusal::new(format!("--hooks: {why}"), "hooks-file-wrong", fix)
+            let reason = format!("--hooks: {why}");
+            Refusal::new(reason, "hooks-file-wrong", fix)
         })
     }
 

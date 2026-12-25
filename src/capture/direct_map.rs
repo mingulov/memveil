@@ -1574,9 +1574,9 @@ fn against<B: TraversalBackend + ?Sized>(
 /// coarse reason plus evidence specifics. The outcome window is that of the
 /// last sweep over the memory, from before its first read of a table to after
 /// its last one; what is prepared before is outside. Where the kernel's own
-/// list gives the number, the window ends after that list was read again. Over-budget remainders gap explicitly
-/// and gap lists fold past [`TRAVERSAL_MAX_GAPS`] into one
-/// `too-many-gaps` range. The first and the end slot of that last sweep come
+/// list gives the number, the window ends after that list was read again.
+/// Over-budget remainders gap explicitly and gap lists fold past
+/// [`TRAVERSAL_MAX_GAPS`] into one `too-many-gaps` range. The first and the end slot of that last sweep come
 /// back beside the record, which must not hold them.
 pub fn capture_traversal(
     reader: &EvidenceReader,
