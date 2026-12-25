@@ -550,6 +550,54 @@ fn a_recording_shows_the_same_facts_again() {
     assert!(out(&cut).is_empty() && err(&cut).contains("cannot read the recording: "));
 }
 
+/// A real recording of a Hyper-V guest with VBS: `ethtool -G eth0 rx 4096`, then
+/// back to the old size. The driver shared new buffers and gave the old ones back.
+#[test]
+fn a_driver_that_was_changed_and_changed_back() {
+    let recording = "tests/fixtures/shared/driver-there-and-back";
+    let from = |more: &[&str]| {
+        let mut command = memveil();
+        command.args(["shared", "--from", recording]).args(more);
+        command.output().expect("runs")
+    };
+    let page = from(&[]);
+    assert_eq!(page.status.code(), Some(0), "{}", err(&page));
+    let page = out(&page);
+    for want in [
+        "  since the start     no change\n",
+        "  by driver           hv_netvsc: 27.0 MiB shared, 27.0 MiB given back, no\n",
+        "  still shared        18.0 MiB in 13 ranges, each open for at least 5.93 s\n",
+        "  given back          9.0 MiB, held for at most 2.06 s; 18.0 MiB more that was\n",
+        "GIVEN BACK LATE       none in the 5.00 s after the workload ended\n",
+    ] {
+        assert!(page.contains(want), "{want}{page}");
+    }
+    let json = out(&from(&["--format", "json"]));
+    let [shared, old] = [6910, 4607].map(|pages: u64| pages * 4096);
+    let start = json
+        .split_once("\"shared_at_start\":")
+        .expect("the start")
+        .1;
+    assert!(
+        start
+            .split_once('}')
+            .expect("its end")
+            .0
+            .contains("\"change_pages\":\"0\"")
+    );
+    let driver = json.split_once("\"by_driver\":[").expect("drivers").1;
+    let driver = driver.split_once(']').expect("their end").0;
+    for want in [
+        format!("\"shared_bytes\":\"{shared}\""),
+        format!("\"given_back_bytes\":\"{shared}\""),
+        format!("\"given_back_old_bytes\":\"{old}\""),
+        "\"change_pages\":\"0\"".to_string(),
+        "\"exact\":true".to_string(),
+    ] {
+        assert!(driver.contains(&want), "{want}\n{driver}");
+    }
+}
+
 #[test]
 fn json_is_the_last_line_of_the_output() {
     let cap = dir("json").join("cap");

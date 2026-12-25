@@ -176,16 +176,14 @@ impl Answer {
         self.lacks_for(parts, no.code, &no.reason, &no.fix);
     }
 
-    fn lacks_for(&mut self, parts: &[&str], code: &str, reason: &str, fix: &str) {
+    fn lacks_for(&mut self, parts: &[&str], mut code: &str, reason: &str, fix: &str) {
         self.missing
             .extend(parts.iter().map(|part| part.to_string()));
         let why = say_why(code, reason);
         let fix = say_fix(code, reason, fix);
-        let code = if code.is_empty() {
-            "not-available"
-        } else {
-            code
-        };
+        if code.is_empty() {
+            code = "not-available";
+        }
         let known = self.reason.iter().zip(&self.why);
         if !known
             .into_iter()
