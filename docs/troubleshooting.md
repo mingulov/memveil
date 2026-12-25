@@ -114,9 +114,9 @@ What was asked for:
 | `memcg-headroom` | a memory limit (`memory.max` of a cgroup) leaves less than the recording needs; cached files count as free | raise the limit that the reason names |
 | `output-not-private` | a new directory there would belong to another user or could be read by others: FAT, exFAT, a shared folder, NFS with `root_squash` | name a directory on a local disk |
 | `recorder-killed` | `shared`: the recording process was killed, mostly for lack of memory | raise `memory.max` of the cgroup, or free memory |
-| `output-exists` | the directory of `--output` already exists | name a new one |
+| `output-exists` | the directory or the file that was named already exists | name a new one |
 | `output-parent-missing` | the directory above it does not exist | create it, or name another one |
-| `output-denied` | the directory cannot be created there | name a directory that you can write to |
+| `output-denied` | the directory or the file cannot be created there | name a directory that you can write to |
 | `folder-missing` | a folder of `--fail-if-plain` or `--folder` is not there, or it is a file | name a directory that is there |
 | `folder-denied` | such a folder cannot be opened | name a directory that this user can reach, or use root |
 | `hooks-file-unreadable` | the file of `--hooks` is not there, cannot be read or is no regular file | name a file that this user can read |

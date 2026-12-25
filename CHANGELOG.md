@@ -14,6 +14,7 @@ In short; the [release notes](docs/release-notes.md#070-in-development) have the
   decides what can be recorded, and one missing function no longer stops everything.
 - `--hooks FILE` of `shared`, `record` and `doctor`: other names of hooked functions.
 - `memveil report`: the screen for recordings of `shared`; `--since` compares the traffic.
+- `memveil pack DIR -o FILE`: a recording and the answer of `doctor` in one file.
 - `memveil doctor` answers whether `memveil shared` works here.
 - One table of exit codes, one form for all help texts and messages, and a list of what is
   stable from now on.

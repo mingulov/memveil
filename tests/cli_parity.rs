@@ -97,7 +97,7 @@ fn no_verb_prints_usage_to_stderr() {
     assert!(out.stdout.is_empty());
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(err.starts_with(
-        "usage: memveil <shared|record|report|activity|doctor|help|version> [args]\n"
+        "usage: memveil <shared|record|report|activity|doctor|pack|help|version> [args]\n"
     ));
 }
 
@@ -386,7 +386,7 @@ fn help_flag_wins_anywhere() {
 fn help_bytes_pinned_rust() {
     // Every --help plus --version byte-pinned; any wording
     // change re-pins here deliberately.
-    const TOP_HELP: &str = r#"usage: memveil <shared|record|report|activity|doctor|help|version> [args]
+    const TOP_HELP: &str = r#"usage: memveil <shared|record|report|activity|doctor|pack|help|version> [args]
 
 Show what memory of this Linux guest the host can read, and what moves
 through it.
@@ -403,6 +403,7 @@ Commands:
   report    show a recording, or what changed between two
   activity  find the busiest times of a recording (experimental)
   doctor    say what works on this machine and what helps
+  pack      put a recording in one file, to send it to somebody
   help      this text, or that of a command: memveil help record
   version   the version; also -V and --version
 
@@ -665,6 +666,34 @@ Exit codes:
 MemVeil performs no attestation and cannot observe host reads.
 https://github.com/mingulov/memveil/blob/main/docs/recording.md
 "#;
+    const PACK_HELP: &str = r#"usage: memveil pack --output FILE DIR
+
+Put a recording in one new file, to send it to somebody or to keep it. The
+file also has what memveil doctor says about this machine, and a list of what
+is inside. The list is printed before the file is written. Nothing is sent.
+
+  memveil pack ./rec --output rec.tar.gz  the recording in ./rec
+
+  --output FILE  the new file, a .tar.gz; also -o FILE
+
+There are no memory contents, memory addresses or keys inside. It is not
+anonymous: it names the kernel, its modules and the devices. Read it before
+you send it.
+
+Pack on the machine that recorded, with sudo: root sees more for doctor. A
+recording that was cut off or changed is packed too, and the list says so. To
+read one, unpack it: tar -xzf FILE, then memveil report
+memveil-pack/recording.
+
+Exit codes:
+  0  the file is there, also when the recording is not whole
+  1  an error while writing; no part of the file is left
+  2  wrong options, no recording there, or one that cannot be opened
+  3  the file exists already, or cannot be made there
+
+MemVeil performs no attestation and cannot observe host reads.
+https://github.com/mingulov/memveil/blob/main/docs/recording.md
+"#;
     const VERSION_OUT: &str = concat!("memveil-", env!("CARGO_PKG_VERSION"), "\n");
     let cases: &[(&[&str], &str, i32)] = &[
         (&["--help"], TOP_HELP, 0),
@@ -674,6 +703,7 @@ https://github.com/mingulov/memveil/blob/main/docs/recording.md
         (&["report", "--help"], REPORT_HELP, 0),
         (&["doctor", "--help"], DOCTOR_HELP, 0),
         (&["activity", "--help"], ACTIVITY_HELP, 0),
+        (&["pack", "--help"], PACK_HELP, 0),
         (&["help", "activity"], ACTIVITY_HELP, 0),
         (&["-V"], VERSION_OUT, 0),
         (&["--version"], VERSION_OUT, 0),

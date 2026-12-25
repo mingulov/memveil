@@ -12,6 +12,7 @@ mod doctor_page;
 pub mod durations;
 mod limits;
 pub(crate) mod options;
+pub(crate) mod pack;
 pub mod record;
 pub mod report;
 pub mod shared;

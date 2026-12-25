@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Single-member gzip inflation.
+//! Single-member gzip: inflation, and a writer.
 //!
 //! `/proc/config.gz` is gzip-framed deflate; the config
 //! binding hashes the INFLATED bytes. The program is static,
@@ -8,10 +8,14 @@
 //! name/comment terminators, header CRC when present, stream
 //! CRC32, ISIZE), and the stream must fill the whole member.
 
+use miniz_oxide::deflate::core::{
+    CompressorOxide, TDEFLFlush, TDEFLStatus, compress_to_output, create_comp_flags_from_zip_params,
+};
 use miniz_oxide::inflate::TINFLStatus;
 use miniz_oxide::inflate::core::DecompressorOxide;
 use miniz_oxide::inflate::core::decompress;
 use miniz_oxide::inflate::core::inflate_flags::TINFL_FLAG_USING_NON_WRAPPING_OUTPUT_BUF;
+use std::io::{self, Write};
 
 const MAX_GUNZIP_BYTES: u32 = 16_777_216;
 
@@ -150,9 +154,93 @@ pub fn gunzip_member(data: &[u8]) -> GunzipOut {
     }
 }
 
+/// Writes one gzip member without a name or a time.
+pub(crate) struct GzipWriter<W: Write> {
+    to: W,
+    deflate: Box<CompressorOxide>,
+    crc: crc32fast::Hasher,
+    /// Bytes that came in; the format keeps the low half.
+    size: u32,
+}
+
+impl<W: Write> GzipWriter<W> {
+    pub(crate) fn new(mut to: W) -> io::Result<Self> {
+        // Deflate, no flags, no time, no word about the level, Unix.
+        to.write_all(&[0x1F, 0x8B, 8, 0, 0, 0, 0, 0, 0, 3])?;
+        let raw = create_comp_flags_from_zip_params(6, 0, 0);
+        Ok(Self {
+            to,
+            deflate: Box::new(CompressorOxide::new(raw)),
+            crc: crc32fast::Hasher::new(),
+            size: 0,
+        })
+    }
+
+    fn feed(&mut self, bytes: &[u8], flush: TDEFLFlush) -> io::Result<()> {
+        let mut result = Ok(());
+        let to = &mut self.to;
+        let (status, _) = compress_to_output(&mut self.deflate, bytes, flush, |out| {
+            result = to.write_all(out);
+            result.is_ok()
+        });
+        result?;
+        match status {
+            TDEFLStatus::Okay | TDEFLStatus::Done => Ok(()),
+            _ => Err(io::Error::other("cannot compress")),
+        }
+    }
+
+    /// Write the end; gives back what was written to.
+    pub(crate) fn finish(mut self) -> io::Result<W> {
+        self.feed(&[], TDEFLFlush::Finish)?;
+        self.to.write_all(&self.crc.finalize().to_le_bytes())?;
+        self.to.write_all(&self.size.to_le_bytes())?;
+        Ok(self.to)
+    }
+}
+
+impl<W: Write> Write for GzipWriter<W> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.feed(bytes, TDEFLFlush::None)?;
+        self.crc.update(bytes);
+        self.size = self.size.wrapping_add(bytes.len() as u32);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.to.flush()
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::gunzip_member;
+    use super::{GzipWriter, gunzip_member};
+    use std::io::Write;
+
+    #[test]
+    fn what_is_written_is_read_again() {
+        let mut long = Vec::new();
+        for n in 0..200_000_u32 {
+            long.extend_from_slice(&n.wrapping_mul(2_654_435_761).to_le_bytes());
+        }
+        for (data, chunk) in [(&b""[..], 1), (b"a", 1), (&long, 65_536), (&long, 7_001)] {
+            let mut gzip = GzipWriter::new(Vec::new()).unwrap();
+            for part in data.chunks(chunk) {
+                gzip.write_all(part).unwrap();
+            }
+            let out = gunzip_member(&gzip.finish().unwrap());
+            assert!(out.ok, "{}", out.message);
+            assert!(out.data == data);
+        }
+    }
+
+    #[test]
+    fn a_failed_write_is_an_error() {
+        let mut room = [0_u8; 12];
+        let mut gzip = GzipWriter::new(&mut room[..]).unwrap();
+        let done = gzip.write_all(b"text");
+        assert!(done.and_then(|()| gzip.finish().map(|_| ())).is_err());
+    }
     use crate::platform::hash::sha256_hex;
 
     /// CPython-gzip blob inflating to 51 bytes (sha c7fae0d6...).

@@ -18,6 +18,7 @@ pub mod kernelgate;
 pub mod live_config;
 pub mod live_hooks;
 pub mod live_types;
+pub(crate) mod new_file;
 pub mod outcome;
 pub mod prechecks;
 pub mod preflight;

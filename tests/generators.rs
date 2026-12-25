@@ -15,8 +15,8 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-const FROZEN_VERBS: [&str; 7] = [
-    "shared", "record", "report", "activity", "doctor", "help", "version",
+const FROZEN_VERBS: [&str; 8] = [
+    "shared", "record", "report", "activity", "doctor", "pack", "help", "version",
 ];
 const FROZEN_TOP_FLAGS: [&str; 4] = ["--help", "--version", "-V", "-h"];
 /// The option of an example in the top --help.
@@ -43,7 +43,7 @@ const FROZEN_DIRECTORIES: [(&str, &str); 7] = [
     ("record", "--folder"),
     ("report", "--since"),
 ];
-const FROZEN_FLAGS: [(&str, &[&str]); 5] = [
+const FROZEN_FLAGS: [(&str, &[&str]); 6] = [
     (
         "shared",
         &[
@@ -115,6 +115,7 @@ const FROZEN_FLAGS: [(&str, &[&str]); 5] = [
             "-h",
         ],
     ),
+    ("pack", &["--help", "--output", "-h"]),
 ];
 const FROZEN_FORMAT_VALUES: [(&str, &[&str]); 4] = [
     ("doctor", &["text", "json"]),
@@ -131,7 +132,7 @@ const FROZEN_NOVALUE_FLAGS: [&str; 7] = [
     "-h",
     "--pool-windows",
 ];
-const MAN_VERBS: [&str; 5] = ["shared", "record", "report", "activity", "doctor"];
+const MAN_VERBS: [&str; 6] = ["shared", "record", "report", "activity", "doctor", "pack"];
 
 fn frozen_flags(verb: &str) -> &'static [&'static str] {
     FROZEN_FLAGS

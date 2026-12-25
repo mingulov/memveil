@@ -186,6 +186,13 @@ paths whole, those that you gave and those of the system, and
 replace control characters. Look at them before you share them:
 a path can hold a user name.
 
+## In a file of `memveil pack`
+
+The files of the recording as they are, the JSON of `memveil doctor` of the machine where it was
+packed, and `CONTENTS.txt`, the list that was printed. The archive has no owner, no path of yours
+and no other file of the directory. A recording that was changed is packed as it is, and the list
+says that nobody checked its files.
+
 ## Doctor preflight facts
 
 The `preflight ...` notes in the JSON of `doctor`, and the
@@ -206,7 +213,7 @@ resolved topology, never that any bytes are plaintext.
 - A report has the same bounds: it prints what the recording holds, computed numbers and its
   own version.
 - MemVeil makes no network connections and runs no daemon;
-  copying a capture directory is the only export path.
+  copying a capture directory or a file of `memveil pack` is the only export path.
 - Captures contain no secrets, but do contain a per-boot
   identifier and kernel/hardware fingerprints; treat a
   capture like a `dmesg`: fine to share deliberately,
