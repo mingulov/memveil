@@ -55,3 +55,21 @@ def test_the_schema_refuses_another_form(edit):
     doc["facts"]["later"] = {"status": "known"}
     doc["more"] = 1
     assert SCHEMA.is_valid(doc)
+
+
+def test_each_limit_has_an_entry_of_the_schema():
+    name = "tests/fixtures/shared/driver-there-and-back"
+    done = shared(name, "--format", "json", "--strict", "--fail-if-grown", "0:hv_netvsc",
+                  "--fail-if-kept", "0:nvme", "--fail-if-stray", "0", "--fail-if-over", "1M")
+    assert done.returncode == 5, done.stderr
+    doc = recording.parse(done.stdout.encode())
+    SCHEMA.validate(doc)
+    got = [(c["option"], c["name"], c["found_bytes"], c["verdict"]) for c in doc["checks"]]
+    assert got == [
+        ("--fail-if-grown", "hv_netvsc", "0", "ok"),
+        ("--fail-if-kept", "nvme", None, "not-judged"),
+        ("--fail-if-stray", None, "0", "ok"),
+        ("--fail-if-over", None, "289255424", "over"),
+    ]
+    doc["checks"][0]["verdict"] = "fine"
+    assert not SCHEMA.is_valid(doc)

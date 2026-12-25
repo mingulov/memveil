@@ -12,6 +12,7 @@
     "session_id",
     "duration_ns",
     "facts",
+    "checks",
     "limits"
   ],
   "properties": {
@@ -69,6 +70,18 @@
           "$ref": "#/$defs/fact"
         },
         "places": {
+          "$ref": "#/$defs/fact"
+        },
+        "bounce_pool": {
+          "$ref": "#/$defs/fact"
+        },
+        "dma_pools": {
+          "$ref": "#/$defs/fact"
+        },
+        "kernel_image": {
+          "$ref": "#/$defs/fact"
+        },
+        "other": {
           "$ref": "#/$defs/fact"
         },
         "bounce_pool_in_use": {
@@ -203,6 +216,38 @@
           "type": "array",
           "items": {
             "$ref": "#/$defs/fact"
+          }
+        }
+      }
+    },
+    "checks": {
+      "type": "array",
+      "description": "What the options that can fail a test found. Exit status 5 when one is over, else 4 when one is not-judged. Empty without such an option.",
+      "items": {
+        "type": "object",
+        "required": ["option", "name", "allowed_bytes", "found_bytes", "verdict", "why"],
+        "properties": {
+          "option": {
+            "type": "string",
+            "description": "The option, or command: it did not end with exit status 0. --since: the two recordings cannot be compared. --strict has an entry for each unknown fact."
+          },
+          "name": {
+            "type": ["string", "null"],
+            "description": "The module of the limit, vmlinux for code built into the kernel, or for --strict the fact that is unknown."
+          },
+          "allowed_bytes": {
+            "type": ["string", "null"],
+            "pattern": "^(0|[1-9][0-9]*)$"
+          },
+          "found_bytes": {
+            "type": ["string", "null"],
+            "pattern": "^(0|-?[1-9][0-9]*)$",
+            "description": "What is certain; with a verdict of ok or not-judged more is possible. Negative when less is shared than before."
+          },
+          "verdict": { "enum": ["ok", "over", "not-judged"] },
+          "why": {
+            "type": ["string", "null"],
+            "description": "Why it is not judged, in words."
           }
         }
       }

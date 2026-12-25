@@ -102,8 +102,18 @@ Not released yet.
 - **`memveil shared --from DIR` shows a recording again**, without root, also on another
   machine. A recording now has the exit status or the signal of the command.
 - **`memveil shared` can fail a test.** `--fail-if-grown SIZE` ends with status 5 when the
-  total grew by more since the recording of `--since`, and `--fail-if-kept SIZE[:MODULE]`
-  when more was shared and not given back. When nobody can tell, the status is 4.
+  total grew by more since the start of the recording, or since the recording of `--since`.
+  `--fail-if-grown SIZE:MODULE` asks it of one driver, and `--fail-if-kept SIZE[:MODULE]`
+  counts new memory that is still shared. When nobody can tell, the status is 4, also when
+  the module did nothing, so a wrong name is never green. A line on stderr and the list
+  `checks` in the JSON say what each limit found.
+- **Two limits need no earlier recording and no change.** `--fail-if-stray SIZE` ends with 5
+  when more shared memory is free or in use by programs, files, kernel objects or page
+  tables: what a driver gave away without making it private first. `--fail-if-over SIZE`
+  limits the whole total.
+- `memveil shared --strict` ends with 4 also when the command failed, and names what is
+  unknown. `memveil shared --since` with a recording that cannot be compared ends with 4,
+  not 2, when the screen was printed.
 - No control character of a recording, and no mark that turns text around, reaches the
   terminal: the text outputs show U+FFFD in their place, the JSON outputs an
   escape such as `\u202e`. Before, U+0080 to U+009F and the marks for text direction

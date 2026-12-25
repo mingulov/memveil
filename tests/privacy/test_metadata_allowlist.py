@@ -63,6 +63,7 @@ ALLOWED_FLAGS = {
     "--from",
     # Limits for the exit status: a size, and the name of a module to compare.
     "--fail-if-grown", "--fail-if-kept",
+    "--fail-if-over", "--fail-if-stray",
 }
 
 # SUDO_UID/SUDO_GID reviewed 2026-10-11: read once by

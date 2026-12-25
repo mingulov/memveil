@@ -21,6 +21,9 @@ Disks:
 - The opening sweep has a total by the rule of the closing one
   (`shared_total::total_at_start`), and `sharing::by_driver` sums the calls by module. JSON:
   `shared_at_start`, `by_driver`, `gave_back`.
+- Limits are in `src/cli/limits.rs` and judge the recording, not the screen.
+  `analysis::bounds` has what is certain and what is possible. JSON: `checks`.
+- `--fail-if-stray` and `--fail-if-over`: `shared_total::stray` has the kinds.
 
 Reports:
 

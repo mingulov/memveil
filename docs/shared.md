@@ -163,17 +163,17 @@ The kernel marks what it uses a page for (`/proc/kpageflags`). MemVeil lists the
 shared pages that are in no pool, reads their marks, lists them again and reads the
 marks again. Only kinds with pages have a line. In JSON each one is a fact `other-kind`:
 
-| Line | The pages are | `kind` in JSON |
-|---|---|---|
-| `free memory` | On the kernel's list of free memory. What the last owner left in them is readable, and so is what the next owner writes. | `free` |
-| `process memory` | Memory of a program, or a buffer of a driver that a program has mapped. | `process` |
-| `cached files` | File contents, or memory that processes share. | `file-cache` |
-| `kernel objects` | A slab: small objects of the kernel. | `slab` |
-| `page tables` | Page tables. | `page-table` |
-| `reserved` | Set aside by the kernel, or not usable as memory. | `reserved` |
-| `kernel` | Without a mark. Buffers of drivers look like this, and so does a page that was given back a moment ago. | `unmarked` |
-| `changed` | Of another kind at the second look, or not shared any more. | `changed` |
-| `not known` | Not looked at: MemVeil looks at up to 4096 pieces and 1 GiB. The DMA pools can be among them, so pages without a mark are counted here too. | `unread` |
+| Line | The pages are | `kind` in JSON | [Stray](#options) |
+|---|---|---|---|
+| `free memory` | On the kernel's list of free memory. What the last owner left in them is readable, and so is what the next owner writes. | `free` | yes |
+| `process memory` | Memory of a program, or a buffer of a driver that a program has mapped. | `process` | yes |
+| `cached files` | File contents, or memory that processes share. | `file-cache` | yes |
+| `kernel objects` | A slab: small objects of the kernel. | `slab` | yes |
+| `page tables` | Page tables. | `page-table` | yes |
+| `reserved` | Set aside by the kernel, or not usable as memory. | `reserved` | no |
+| `kernel` | Without a mark. Buffers of drivers look like this, and so does a page that was given back a moment ago. | `unmarked` | no |
+| `changed` | Of another kind at the second look, or not shared any more. | `changed` | no |
+| `not known` | Not looked at: MemVeil looks at up to 4096 pieces and 1 GiB. The DMA pools can be among them, so pages without a mark are counted here too. | `unread` | perhaps |
 
 `kernel` and `reserved` are usual: buffers of drivers, and pages that each processor
 uses to talk to the host. Free memory, process memory or files here mean, as a rule,
@@ -413,7 +413,7 @@ machine of the same type looks like the same one, and its differences like chang
 - The block says what changed, not why, and not whether it is good or bad.
 - Recordings that cannot be compared, for example of another guest or with
   another RAM size, keep the rest of the screen. The block says why, and the exit
-  code is 2.
+  code is 4. `memveil report --since` has nothing else to show and ends with 2.
 
 DIR is checked before anything is recorded and before the command starts. Under
 `sudo` it is read with the rights of the user who called `sudo`. That also holds
@@ -479,23 +479,63 @@ are the same as when it was recorded, but for the advice about root and where th
 recording is. Of a command that never started, or still ran when the program gave up, the
 recording says only that its end was not recorded.
 
-`--fail-if-grown SIZE` exits 5 when the total is more than SIZE larger than in the
-recording of `--since`.
+`--fail-if-grown SIZE` exits 5 when the total is more than SIZE larger than when this
+recording started, or with `--since` than in that recording.
 
-`--fail-if-kept SIZE` exits 5 when more than SIZE was shared while recording and is not
-given back. `--fail-if-kept SIZE:MODULE` counts only what that kernel module shared. A
-pool of the kernel that grew does not count: it stays for its next user. SIZE is a number
-of bytes, or a number with `K`, `M` or `G`: `64M`. `0` allows nothing.
+`--fail-if-grown SIZE:MODULE` asks the same of one kernel module, always about this
+recording: what it shared, less what came back. It needs no total. One driver cannot hide
+behind another here, and a driver that shares new buffers and gives the old ones back
+passes with `0`.
 
-When a limit cannot be judged, the exit code is 4 and a line on stderr says why: the total
-is unknown, the two recordings cannot be compared, a caller has no name, or the command did
-not end with exit status 0. A limit
-that is certainly passed is 5, whatever else is unknown.
+`--fail-if-kept SIZE` exits 5 when more than SIZE of new memory is still shared: shared
+while recording and not given back. `--fail-if-kept SIZE:MODULE` counts only what that
+kernel module shared. A driver that replaced its buffers does not pass with `0`, because
+the new ones are new memory; `--fail-if-grown` is the limit for it.
+
+`--fail-if-stray SIZE` exits 5 when more than SIZE of the shared memory is of a kind that,
+as a rule, nobody shares on purpose: the kinds with `yes` in the [table of
+kinds](#what-the-other-pages-are). It needs no earlier recording and no change, so it finds
+what a driver leaked before anybody looked. A driver that maps its shared buffer into a
+program is counted as `process memory`: allow its size. Pages that nobody looked at can be
+stray, so a limit that they can pass is not judged.
+
+`--fail-if-over SIZE` exits 5 when the total at the end is more than SIZE. It is for those
+who plan the memory of a guest: a large bounce pool shows here.
+
+SIZE is a number of bytes, or a number with `K`, `M` or `G`: `64M`. `0` allows nothing.
+MODULE can be `vmlinux`: all code that is built into the kernel, as many drivers are in the
+kernels of cloud images. `-` and `_` are the same in a name. A pool of the kernel that grew
+does not count for a driver and not for `--fail-if-kept`: it stays for its next user.
+
+One line on stderr says what each limit found, also when it holds. The reason for the exit
+code is the last line:
+
+```text
+memveil shared: --fail-if-grown 0:hv_netvsc: ok: nothing more is shared
+memveil shared: --fail-if-kept 0:hv_netvsc: over: 18.0 MiB (18870272 bytes) that was shared while recording is still shared
+```
+
+`not judged` and exit code 4 mean that nobody can tell. The line says why:
+
+- The total is unknown, calls were lost, or the two recordings cannot be compared.
+- The module shared nothing and gave nothing back. Most often the change did not happen,
+  the name is wrong, or the driver is built into the kernel.
+- Code without a module name shared or gave back memory that can belong to MODULE.
+- The return of memory failed, and the numbers with and without it lie on two sides of SIZE.
+  Pages from before the recording whose return failed are never certain to count: nobody
+  saw that they were shared.
+- The command did not end with exit status 0.
+
+A limit that is certainly passed is 5, whatever else is unknown. `at least` and `at most`
+stand in a line when only that is certain. Two things are taken as given. A driver gives
+back only pages that are shared; the page tables check this, and `the page tables were not
+compared` stands in the line where they could not. And pages whose return failed are not
+shared again by somebody else.
 
 `--format json` prints the same facts as one line of JSON, each under its id:
 
 ```json
-{"format":"memveil-shared","format_version":"0.7","facts":{"shared_at_end":{"status":"known","reason":"...","values":{"shared_bytes":"270180352","shared_pages":"65962"}},"disk":[]},"limits":["..."]}
+{"format":"memveil-shared","format_version":"0.7","facts":{"shared_at_end":{"status":"known","reason":"...","values":{"shared_bytes":"270180352","shared_pages":"65962"}},"disk":[]},"checks":[],"limits":["..."]}
 ```
 
 This one is cut short. [Use MemVeil from a program](for-tools.md) says what is certain
@@ -524,17 +564,18 @@ entry that could not be compared is `unknown`:
 If the two cannot be compared at all, there is one fact `changed_since_last`
 with the reason instead.
 
-`--strict` exits 4 when any line is `unknown`. `not measured` does not count.
+`--strict` exits 4 when any line is `unknown`, or when the command did not end with exit
+status 0. `not measured` does not count. A line on stderr names each unknown fact and why,
+at most five lines.
 
 | Exit | Meaning |
 |---|---|
-| 0 | The screen was printed. This never means that all is fine. It is also 0 when the command failed; its exit status is on the screen. |
+| 0 | The screen was printed. This never means that all is fine. Without a limit or `--strict` it is also 0 when the command failed; its exit status is on the screen. |
 | 1 | An error: the command could not be started after all, or the recording could not be read. |
 | 2 | Wrong options, the command does not exist or cannot be executed, or `--since` or `--from` names no usable recording. Nothing was recorded. |
-| 2, with a screen | The recording of `--since` cannot be compared, for example another guest or RAM size. The new recording is good and kept. |
 | 3 | Recording is not possible, or the output exists. |
-| 4 | With `--strict`: at least one line is unknown. With `--fail-if-grown` or `--fail-if-kept`: it could not be judged. |
-| 5 | More than `--fail-if-grown` or `--fail-if-kept` allows. |
+| 4 | A limit could not be judged. With `--strict`: at least one line is unknown, or the command failed. With `--since`: the two recordings cannot be compared, for example another guest or RAM size; the new one is good and kept. |
+| 5 | More than a limit allows: `--fail-if-grown`, `--fail-if-kept`, `--fail-if-stray` or `--fail-if-over`. |
 
 ## The command
 

@@ -157,6 +157,57 @@ pub(crate) struct Screen {
     /// The comparison with an earlier recording as text; its facts are in
     /// `lines` too.
     pub since: Option<String>,
+    /// What the limits of the caller say. JSON only: people read it on stderr.
+    pub checks: Vec<Check>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Verdict {
+    Ok,
+    /// Nobody can tell.
+    NotJudged,
+    Over,
+}
+
+impl Verdict {
+    pub(crate) fn words(self) -> &'static str {
+        match self {
+            Self::Ok => "ok",
+            Self::NotJudged => "not judged",
+            Self::Over => "over",
+        }
+    }
+}
+
+/// One limit, or another reason why a limit or `--strict` cannot pass.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Check {
+    pub option: &'static str,
+    /// The value of the option as it was typed.
+    pub typed: String,
+    /// The driver, or the fact that is unknown.
+    pub name: Option<String>,
+    pub allowed: Option<u64>,
+    /// What is certain, in bytes; less than before has a minus sign.
+    pub found: Option<i128>,
+    pub verdict: Verdict,
+    pub text: String,
+}
+
+impl Check {
+    fn json(&self) -> String {
+        let text = |value: Option<String>| value.map_or("null".to_string(), |v| escape_json(&v));
+        let why = (self.verdict == Verdict::NotJudged).then(|| self.text.clone());
+        format!(
+            "{{\"option\":{},\"name\":{},\"allowed_bytes\":{},\"found_bytes\":{},\"verdict\":{},\"why\":{}}}",
+            escape_json(self.option),
+            text(self.name.clone()),
+            text(self.allowed.map(|n| n.to_string())),
+            text(self.found.map(|n| n.to_string())),
+            escape_json(&self.verdict.words().replace(' ', "-")),
+            text(why),
+        )
+    }
 }
 
 /// Project the capture; reads nothing else.
@@ -218,6 +269,7 @@ pub(crate) fn screen(rep: &Report, session: &Session) -> Screen {
         since_start,
         machine: machine(session),
         since: None,
+        checks: Vec::new(),
     }
 }
 
@@ -776,7 +828,7 @@ fn gave_back(group: &ReturnedBefore) -> Fact {
     }
 }
 
-const BY_DRIVER: &str = "by-driver";
+pub(crate) const BY_DRIVER: &str = "by-driver";
 const POOL_GREW: &str = "pool-grew";
 const CHANGE_PAGES: &str = "change-pages";
 const READ_FINISHED: &str = "memveil report --metrics";
@@ -2192,8 +2244,13 @@ pub(crate) fn json(screen: &Screen) -> String {
     for (key, value) in head {
         write!(out, "\"{key}\":{value},").unwrap();
     }
-    let (facts, limits) = (facts.join(","), limits.join(","));
-    writeln!(out, "\"facts\":{{{facts}}},\"limits\":[{limits}]}}").unwrap();
+    let checks: Vec<String> = screen.checks.iter().map(Check::json).collect();
+    let (facts, checks, limits) = (facts.join(","), checks.join(","), limits.join(","));
+    writeln!(
+        out,
+        "\"facts\":{{{facts}}},\"checks\":[{checks}],\"limits\":[{limits}]}}"
+    )
+    .unwrap();
     out
 }
 

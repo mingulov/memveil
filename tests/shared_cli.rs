@@ -370,9 +370,11 @@ fn since_another_guest_still_prints_the_screen() {
     let new = at.join("new");
     let got = run(&new, &["--duration", "1", "--since", since]);
     let report = report_since(&other, &new);
-    // The same exit code as the report.
+    // The report has nothing else to show; here the screen holds.
     assert_eq!(report.status.code(), Some(2), "{}", err(&report));
-    assert_eq!(got.status.code(), Some(2), "{}", err(&got));
+    assert_eq!(got.status.code(), Some(4), "{}", err(&got));
+    let last = "memveil shared: --since: not compared: the guests have different CPU families\n";
+    assert!(err(&got).ends_with(last), "{}", err(&got));
     let text = out(&got);
     one_answer(&text);
     for part in ["DEVICE MEMORY", "Saved in "] {
@@ -384,7 +386,7 @@ fn since_another_guest_still_prints_the_screen() {
     assert!(err(&report).contains(why), "{}", err(&report));
     let args = ["--duration", "1", "--since", since, "--format", "json"];
     let got = run(&at.join("json"), &args);
-    assert_eq!(got.status.code(), Some(2), "{}", err(&got));
+    assert_eq!(got.status.code(), Some(4), "{}", err(&got));
     let want = "\"changed_since_last\":{\"status\":\"unknown\",\"reason\":\"other-cpu-family\",";
     assert!(out(&got).contains(want), "{}", out(&got));
 }
@@ -540,6 +542,11 @@ fn a_recording_shows_the_same_facts_again() {
     let judged = from(&["--fail-if-kept", "0"]);
     assert_eq!(judged.status.code(), Some(4), "{}", err(&judged));
     assert!(err(&judged).contains("not judged: the command ended with exit status 7"));
+    // Neither does `--strict` pass then.
+    let strict = from(&["--strict"]);
+    assert_eq!(strict.status.code(), Some(4), "{}", err(&strict));
+    let last = "memveil shared: not judged: the command ended with exit status 7\n";
+    assert!(err(&strict).ends_with(last), "{}", err(&strict));
     // It wrote nothing.
     assert_eq!(std::fs::read(cap.join("session.json")).unwrap(), before);
     assert_eq!(std::fs::read_dir(&at).unwrap().count(), 1);
@@ -595,6 +602,25 @@ fn a_driver_that_was_changed_and_changed_back() {
         "\"exact\":true".to_string(),
     ] {
         assert!(driver.contains(&want), "{want}\n{driver}");
+    }
+    let more = "over: 18.0 MiB (18870272 bytes) that was shared while recording is still shared";
+    let idle = "shared nothing and gave nothing back while recording";
+    for (option, value, code, words) in [
+        ("grown", "0:hv_netvsc", 0, "ok: nothing more is shared"),
+        ("grown", "0", 0, "ok: nothing more is shared"),
+        ("kept", "0:hv_netvsc", 5, more),
+        ("grown", "0:nvme", 4, &format!("not judged: nvme {idle}")),
+        (
+            "grown",
+            "0:vmlinux",
+            4,
+            &format!("not judged: vmlinux {idle}"),
+        ),
+    ] {
+        let option = format!("--fail-if-{option}");
+        let got = from(&[&option, value]);
+        let line = format!("memveil shared: {option} {value}: {words}\n");
+        assert_eq!((got.status.code(), err(&got)), (Some(code), line));
     }
 }
 

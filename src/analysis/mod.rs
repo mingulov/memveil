@@ -6,6 +6,7 @@
 //! live readers; diagnosis reads finished reports only.
 
 pub mod attempts;
+pub(crate) mod bounds;
 pub(crate) mod changes;
 pub mod complete;
 pub mod diagnostics;
