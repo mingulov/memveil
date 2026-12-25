@@ -352,11 +352,15 @@ from lisa.executable import Tool
 from lisa.util.process import ExecutableResult
 ```
 
-A longer form of this suite ran in December 2026 with LISA at commit 9211210b and a test driver in
-a local guest, in place of `hv_netvsc`; the short form above did not run yet. **Nobody has run it
-on Azure**; [what to expect there](support.md#azure).
+This tool class and a longer form of the suite ran in December 2026 with LISA at commit 9211210b in
+a local guest, with a test driver in place of `hv_netvsc`. **Nobody has run it on Azure**;
+[what to expect there](support.md#azure). A driver that gave everything back passed, both as one
+command and as steps. A driver that kept 32 KiB failed, and a change that did nothing was skipped:
 
-<!-- waiting: the result of the four tests of the example with the final program -->
+```text
+memveil shared: --fail-if-grown 0:driver_a: over: 32 KiB (32768 bytes) more is shared
+memveil shared: --fail-if-grown 0:driver_a: not judged: driver_a shared nothing and gave nothing back while recording
+```
 
 ## How long files wait for a disk
 

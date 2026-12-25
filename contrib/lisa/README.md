@@ -26,4 +26,4 @@ last line of stderr. A whole test suite, and what each code means, is in
 [Use MemVeil from a program](../../docs/for-tools.md#in-a-test-framework).
 
 The tool downloads only that one file to the machine under test, and a file with another hash is not
-used. Nothing is sent anywhere. A longer form of this class ran in a local guest, never on Azure.
+used. Nothing is sent anywhere. This class ran in a local guest, never on Azure.

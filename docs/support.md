@@ -21,6 +21,7 @@ for any machine or kernel.
 | 0.6.0 | AWS SEV-SNP | Amazon Linux 2023 | 6.1.193 | 2026-12-23 | shared totals: all equal |
 | 0.6.1 | AWS SEV-SNP | Ubuntu 24.04 | 7.0.0-1021-aws | 2026-12-24 | shared totals: all equal; which disks are reported as encrypted |
 | 0.6.1 | AWS SEV-SNP | AlmaLinux 9, FIPS mode, SELinux enforcing | 5.14.0-741.27.1.el9_9 | 2026-12-24 | shared totals: all equal (RPM) |
+| 0.7.0, development build | AWS SEV-SNP | Ubuntu 26.04 | 7.0.0-1021-aws | 2026-12-25 | shared totals: all equal; memory that a test module, the network driver and the driver for attestation shared and gave back; an encrypted and a plain disk; all other sources record |
 | 0.6.0 | local VM | CentOS Stream 9 and Rocky Linux 9 | 5.14 | 2026-12-21 | attempts, lifecycle and copies are recorded |
 | 0.6.0 | Hyper-V, ordinary VM | Ubuntu 26.04 | 7.0.0-48-generic | 2026-12-21 | all probe programs load there; how the guest is identified |
 | 0.6.0 and 0.6.1 | local VM, on every change | mainline kernels | 6.0, 6.12, 7.2 | since 2026-12-21 | the kernel accepts every probe program; nothing is recorded |

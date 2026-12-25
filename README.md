@@ -12,99 +12,107 @@ shows what is shared, with one command:
 sudo memveil shared
 ```
 
-<!-- waiting: the screen of a healthy SEV-SNP guest on AWS goes here, in place of this one from Hyper-V -->
-
-A healthy guest, a real one on Hyper-V with VBS isolation. The command behind `--` changed the
-receive buffer of its network card and changed it back:
+A healthy guest, a real one with AMD SEV-SNP on AWS:
 
 ```text
 Memory this guest shares with the host
-Hyper-V with VBS isolation, memory is not encrypted, stated by the hypervisor,
-not attested, kernel 7.3.4-200.fc44.x86_64
+AMD SEV-SNP, VMPL 0, kernel 7.0.0-1021-aws
 State at the end of the recording, as the guest kernel sees it.
 
-SHARED AT THE END     275.9 MiB of 3.95 GiB mapped RAM (6.8%)
+SHARED AT THE END     257.7 MiB of 3.85 GiB mapped RAM (6.5%)
   since the start     no change
-  I/O bounce pool     256.0 MiB: in use 36 KiB, highest seen 36 KiB
+  I/O bounce pool     256.0 MiB: in use 7.8 MiB, highest since start 11.8 MiB
   DMA pools           1.5 MiB, kernel reserve for device buffers
-  network buffers     17.0 MiB, receive and send buffers of the Hyper-V
-                      network device
-  device messages     1.3 MiB, 5 device channels, readable by the host
-  other               16 KiB, owner not identified
-    kernel            16 KiB, in use by it or given back a moment ago
+  kernel image        20 KiB
+  other               192 KiB, owner not identified
+    reserved          16 KiB, set aside by the kernel or not usable as memory
+    kernel            176 KiB, in use by it or given back a moment ago
 
 SHARED DURING THE RECORDING
-  by driver           hv_netvsc: 27.0 MiB shared, 27.0 MiB given back, no
-                      change
-  still shared        18.0 MiB in 13 ranges, each open for at least 5.93 s
-    called from       netvsc_init_buf, module hv_netvsc, 17.0 MiB in 12 ranges
-    called from       netvsc_device_add, module hv_netvsc, 1.0 MiB in 1 range
-  given back          9.0 MiB, held for at most 2.06 s; 18.0 MiB more that was
-                      shared before the recording
+  still shared        none: no new sharing was seen
+  given back          none
   could not be undone none seen
   page tables         agree with the recorded calls
 
-GIVEN BACK LATE       none in the 5.00 s after the workload ended
-COMMAND               ended with exit status 0
+GIVEN BACK LATE       not measured: no workload was given
 
-HOST DEVICES          vmbus-heartbeat, vmbus-network, vmbus-scsi,
-                      vmbus-shutdown, vmbus-time: their drivers here take data
-                      from the host
+CONSOLE               the kernel's messages go to ttyS0: the host can read
+                      them
+HOST DEVICES          pci-bridge-0600, pci-bridge-0601, pci-display-0300,
+                      pci-network-0200, pci-storage-0108,
+                      pci-unclassified-0000: their drivers here take data from
+                      the host
 DISKS                 3 not encrypted by dm-crypt: the host can read their
                       blocks unless encrypted higher up
-  no dm-crypt         root on sda3 (btrfs), boot on sda1 (vfat), boot on sda2
-                      (ext4)
-SWAP                  0 KiB written to swap and 0 KiB read back while
-                      recording
-NETWORK               at least 1 KiB received and at least 2 KiB sent while
-                      recording, by 1 device whose counters started again: the
-                      host can read what programs do not encrypt
-DEVICE MEMORY         no range with a known label is listed
+  no dm-crypt         root on nvme0n1p1 (ext4), boot on nvme0n1p13 (ext4),
+                      boot on nvme0n1p15 (vfat)
+NETWORK               8 KiB received and 8 KiB sent while recording, by 1
+                      device: the host can read what programs do not encrypt
+DEVICE MEMORY         9 ranges listed, outside RAM and not in the total
 
 This shows what the host CAN read. It cannot show what the host DID read.
 It trusts the guest kernel. It is not attestation and not a verdict.
 ```
 
 Most of the total is usually the I/O bounce pool: the kernel shares it at boot
-and copies disk and network data through it. That is normal, and `no change` for the driver
-says that it shares no more than before. [What the host can read](docs/shared.md) explains
+and copies disk and network data through it. That is normal, and so is what the kernel itself
+and its device drivers hold. [What the host can read](docs/shared.md) explains
 every line.
 
 ### What a problem looks like
 
-<!-- waiting: this screen again, recorded with the final program: the lines have changed since -->
-
-A real AMD SEV-SNP guest on AWS, recorded with an earlier version. A kernel module made for this test kept
-memory shared and gave a part of it back too late:
+The same guest. A kernel module made for this test kept memory shared and gave a part of it back
+too late:
 
 ```text
-Memory this guest shares with the host        AMD SEV-SNP, kernel 5.14.0-741.27.1.el9_9.x86_64
+Memory this guest shares with the host
+AMD SEV-SNP, VMPL 0, kernel 7.0.0-1021-aws
 State at the end of the recording, as the guest kernel sees it.
 
-SHARED AT THE END     258.2 MiB of 3.85 GiB mapped RAM (6.6%)
-  I/O bounce pool     256.0 MiB (8.0 MiB in use at the last reading)
-  DMA pools           2.0 MiB, kernel reserve for device buffers
+SHARED AT THE END     257.7 MiB of 3.85 GiB mapped RAM (6.5%)
+  since the start     +8 KiB (257.7 MiB -> 257.7 MiB): other +8 KiB
+  I/O bounce pool     256.0 MiB: in use 7.8 MiB, highest since start 19.2 MiB
+  DMA pools           1.5 MiB, kernel reserve for device buffers
   kernel image        20 KiB
-  other               192 KiB, owner not identified
+  other               200 KiB, owner not identified
+    reserved          16 KiB, set aside by the kernel or not usable as memory
+    kernel            184 KiB, in use by it or given back a moment ago
 
 SHARED DURING THE RECORDING
-  still shared        8 KiB in 2 ranges, each open for at least 7.20 s
-    called from       witness_share, module memveil_shared_witness, 8 KiB in 2 ranges
-  given back          20 KiB, held for at most 2.82 s
+  by driver           memveil_shared_witness: 28 KiB shared, 20 KiB given
+                      back, +8 KiB
+  still shared        8 KiB in 2 ranges, each open for at least 8.02 s
+    called from       witness_decrypt, module memveil_shared_witness, 8 KiB in
+                      2 ranges
+  given back          20 KiB, held for at most 2.83 s
   could not be undone none seen
   page tables         agree with the recorded calls
 
-GIVEN BACK LATE       1 range, at most 4 KiB, 1.99-2.01 s after the workload ended
-COMMAND               ended with exit status 7
+GIVEN BACK LATE       1 range, at most 4 KiB, 1.99-2.01 s after the workload
+                      ended
+COMMAND               ended with exit status 0, recorded for 6.00 s more
 
-DISKS                 3 not encrypted by dm-crypt: the host can read their blocks unless encrypted higher up
-  no dm-crypt         root on nvme0n1p4 (xfs), boot on nvme0n1p2 (vfat), boot on nvme0n1p3 (xfs)
-DEVICE MEMORY         8 ranges listed, outside RAM and not in the total
+CONSOLE               the kernel's messages go to ttyS0: the host can read
+                      them
+HOST DEVICES          pci-bridge-0600, pci-bridge-0601, pci-display-0300,
+                      pci-network-0200, pci-storage-0108,
+                      pci-unclassified-0000: their drivers here take data from
+                      the host
+DISKS                 3 not encrypted by dm-crypt: the host can read their
+                      blocks unless encrypted higher up
+  no dm-crypt         root on nvme0n1p1 (ext4), boot on nvme0n1p13 (ext4),
+                      boot on nvme0n1p15 (vfat)
+NETWORK               0 KiB received and 0 KiB sent while recording, by 1
+                      device: the host can read what programs do not encrypt
+DEVICE MEMORY         9 ranges listed, outside RAM and not in the total
 
 This shows what the host CAN read. It cannot show what the host DID read.
 It trusts the guest kernel. It is not attestation and not a verdict.
-Saved in /home/ec2-user/mvcmd1   Details: memveil report --metrics /home/ec2-user/mvcmd1
 ```
+
+With `--fail-if-kept 0` this ends with exit code 5. This recording is in
+[examples/shared](examples/shared/README.md): `memveil shared --from examples/shared` shows it on
+any computer, without root.
 
 Look at what is `still shared` or `GIVEN BACK LATE`, at who did it (`called from`), and at
 disks that dm-crypt, the disk encryption of the Linux kernel, does not encrypt. These are facts
@@ -144,7 +152,7 @@ Tested on AMD SEV-SNP on AWS, and on Hyper-V with VBS isolation. AMD SEV, SEV-ES
   AlmaLinux 9 and 10, and Amazon Linux 2023. The total was the same as an
   independent count on each. Every system was tested with 4 GiB of memory, and
   Ubuntu 24.04 also with 128 GiB. 0.6.1 was tested again on Ubuntu 24.04 and
-  AlmaLinux 9, with the same result.
+  AlmaLinux 9, 0.7.0 on Ubuntu 26.04, with the same result.
 - **Not tested:** AMD SEV and SEV-ES, Intel TDX and Azure on a real guest, more than
   128 GiB, and guests with several memory nodes (NUMA).
 - **On Hyper-V** the total is the list that the guest's kernel keeps of all memory it

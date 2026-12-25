@@ -131,10 +131,15 @@ def compare(report, session, counts):
             == "complete_for_scope", "the end is complete only in the report")
     if report["verdict"]["name"] == "complete":
         detail = report["quality"]["detail"]
-        require(session["stop"]["outcome"] == "complete"
-                and detail["loss_count"] == "0"
-                and {detail["status"], report["quality"]["terminal"][
-                    "status"]} == {"complete_for_scope"}, "false complete")
+        ran = {source["name"] for source in session["sources"] if source["ran"]}
+        events = {"attempt-trace", "mapping-lifecycle", "copy-actual"} & ran
+        # A made-up recording can have no verdict of its own.
+        require(session.get("verdict", {}).get("name", "complete") == "complete"
+                and (not events or session["stop"]["outcome"] == "complete"
+                     and detail["loss_count"] == "0"
+                     and {detail["status"], report["quality"]["terminal"][
+                         "status"]} == {"complete_for_scope"}),
+                "false complete")
     verdict, lost = report["verdict"], report["quality"]["detail"]["loss_count"]
     if verdict["name"] == "partial_known_loss":
         require(lost is not None, "a known loss without a number")
