@@ -30,6 +30,10 @@ The main compiler can move at any time. The rest belongs together:
   alone while they build. An old set goes on working.
 - To move them: first the nightly, to the oldest one that the new crates
   accept, then the crates, both `aya` and `aya-ebpf`.
+- Aya cannot attach to a function of a kernel module; `src/bpf/module.rs` does it
+  with the parser `aya-obj`. Both crates move together. When `FEntry::load` and
+  `FExit::load` of `aya` take the type data of a module, remove that file, use them
+  in `attach_spec` of `src/capture/dma.rs`, and run `tools/vm-probe-load debian12`.
 - The linker only when it cannot read what the nightly writes. A linker for
   another LLVM may not build with `cargo install`: it then asks for
   `llvm-config`, and the text of that error is no fault of MemVeil.

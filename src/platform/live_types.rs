@@ -7,12 +7,12 @@
 use crate::platform::artifact_files::join_root;
 use crate::platform::btf::{
     BtfFuncSig, BtfResolved, MAX_KERNEL_BTF_BYTES, check_btf_health, classify_btf_message,
-    resolve_btf_enumerator, resolve_btf_member, resolve_btf_type,
+    join_split_btf, resolve_btf_enumerator, resolve_btf_member, resolve_btf_type,
 };
 use crate::platform::hooks::{Item, Layout};
 use crate::platform::reader::{
-    E_TOO_BIG, EVIDENCE_ABSENT, EVIDENCE_DENIED, EVIDENCE_OK, EvidenceReader, bytes_to_text,
-    file_state, read_evidence, read_host_file,
+    E_ABSENT, E_TOO_BIG, EVIDENCE_ABSENT, EVIDENCE_DENIED, EVIDENCE_OK, EvidenceReader,
+    bytes_to_text, file_state, preflight_device_segment, read_evidence, read_host_file,
 };
 
 /// Symbol-table read cap: 64 MiB.
@@ -384,6 +384,30 @@ pub(crate) fn read_live_btf(reader: &EvidenceReader, btf: &mut Vec<u8>) -> LiveV
     }
 }
 
+/// The type data of a loaded module, joined with the kernel's own `btf`.
+pub(crate) fn read_module_btf(
+    reader: &EvidenceReader,
+    btf: &[u8],
+    module: &str,
+) -> Result<Vec<u8>, LiveVerdict> {
+    let path = module_btf_path(module).ok_or_else(|| {
+        live_unknown("a loaded module has a name that is no file name".to_string())
+    })?;
+    let split = read_evidence(reader, &path, MAX_KERNEL_BTF_BYTES).map_err(|e| match e.code {
+        E_ABSENT => live_refuse(format!("the module {module} has no type data ({path})")),
+        _ => live_unknown(format!(
+            "the type data of the module {module} is unreadable: {e}"
+        )),
+    })?;
+    join_split_btf(btf, &split)
+        .map_err(|why| live_unknown(format!("the type data of the module {module}: {why}")))
+}
+
+/// Where the kernel shows the type data of a loaded module.
+pub(crate) fn module_btf_path(module: &str) -> Option<String> {
+    preflight_device_segment(module).then(|| format!("/sys/kernel/btf/{module}"))
+}
+
 /// True when sym is a dotted compiler clone of function.
 ///
 /// Only .isra, .constprop, and .cold clones count; any
@@ -424,24 +448,14 @@ fn kallsyms_symbol(field: &str) -> String {
 /// listing lacks is absent from this kernel. Absent,
 /// denied, or unreadable kallsyms cannot arbitrate, so
 /// it keeps the BTF verdict with a missing code. For a
-/// virtio function the listing also shows whether the
-/// kernel image holds virtio at all.
+/// virtio function the listing also shows whether virtio
+/// is there at all, built in or as a loaded module.
 pub(crate) fn live_kallsyms_split(
     reader: &EvidenceReader,
     hook: &str,
     function: &str,
 ) -> LiveVerdict {
     let is_virtio = |name: &str| name.starts_with("virtqueue_") || name.starts_with("vring_");
-    let outside = |plain: String| {
-        if is_virtio(function) {
-            format!(
-                "{hook}: virtio is a module or not present on this kernel (no {function} \
-                 in the kernel's own BTF)"
-            )
-        } else {
-            plain
-        }
-    };
     let base = format!("{hook}: function {function} not found");
     if file_state(reader, "/proc/kallsyms") != EVIDENCE_OK {
         return live_refuse_code(base, "btf-hook-missing");
@@ -451,24 +465,25 @@ pub(crate) fn live_kallsyms_split(
         Err(_) => return live_refuse_code(base, "btf-hook-missing"),
     };
     let present = |symbol: &str, field: &str| {
-        let plain = format!("{hook}: function {function} present but not in BTF ({symbol})");
         // A module's symbols end with its name in brackets.
-        let reason = if field.contains("\t[") {
-            outside(plain)
-        } else {
-            plain
+        let reason = match field.split_once("\t[") {
+            Some((_, module)) if is_virtio(function) => format!(
+                "{hook}: function {function} of the module {} cannot be traced here",
+                module.trim_end_matches(']')
+            ),
+            _ => format!("{hook}: function {function} present but not in BTF ({symbol})"),
         };
         live_refuse_code(reason, "btf-hook-not-in-btf")
     };
     let mut clone: Option<(String, &str)> = None;
-    let mut virtio_built_in = false;
+    let mut virtio_there = false;
     for line in text.split('\n') {
         let fields: Vec<&str> = line.split(' ').collect();
         if fields.len() < 3 {
             continue;
         }
         let sym = kallsyms_symbol(fields[2]);
-        virtio_built_in |= is_virtio(&sym) && !fields[2].contains("\t[");
+        virtio_there |= is_virtio(&sym);
         if sym == function {
             return present(&sym, fields[2]);
         }
@@ -479,15 +494,15 @@ pub(crate) fn live_kallsyms_split(
     if let Some((sym, field)) = clone {
         return present(&sym, field);
     }
-    let absent = format!("{hook}: function {function} absent from this kernel");
-    live_refuse_code(
-        if virtio_built_in {
-            absent
-        } else {
-            outside(absent)
-        },
-        "btf-hook-absent",
-    )
+    let reason = if is_virtio(function) && !virtio_there {
+        format!(
+            "{hook}: virtio is not in the kernel image, and its module virtio_ring was not \
+             loaded at the start (no {function})"
+        )
+    } else {
+        format!("{hook}: function {function} absent from this kernel")
+    };
+    live_refuse_code(reason, "btf-hook-absent")
 }
 
 /// One item's display name: S.F, or S for a type target.
@@ -954,7 +969,7 @@ mod tests {
     }
 
     #[test]
-    fn a_missing_virtio_function_says_that_virtio_is_not_in_the_kernel() {
+    fn a_missing_virtio_function_says_where_virtio_is() {
         let tmp =
             crate::platform::test_support::TestDir::create("memveil-virtio").expect("scratch");
         std::fs::write(
@@ -972,20 +987,32 @@ mod tests {
             let reader = open_evidence_reader(tmp.as_str()).expect("tree opens");
             live_kallsyms_split(&reader, "fentry:x", function)
         };
-        let words = |function: &str| {
-            format!(
-                "fentry:x: virtio is a module or not present on this kernel (no {function} \
-                 in the kernel's own BTF)"
-            )
-        };
         let module = "0 t virtqueue_add_sgs\t[virtio_ring]\n";
-        for (symbols, code) in [
-            (Some(module), "btf-hook-not-in-btf"),
-            (Some("0 T other\n"), "btf-hook-absent"),
+        for (symbols, function, code, reason) in [
+            (
+                module,
+                "virtqueue_add_sgs",
+                "btf-hook-not-in-btf",
+                "function virtqueue_add_sgs of the module virtio_ring cannot be traced here",
+            ),
+            (
+                "0 T other\n",
+                "virtqueue_add_sgs",
+                "btf-hook-absent",
+                "virtio is not in the kernel image, and its module virtio_ring was not loaded \
+                 at the start (no virtqueue_add_sgs)",
+            ),
+            // The module is loaded and only this function is missing.
+            (
+                module,
+                "virtqueue_kick",
+                "btf-hook-absent",
+                "function virtqueue_kick absent from this kernel",
+            ),
         ] {
-            let got = split(symbols, "virtqueue_add_sgs");
+            let got = split(Some(symbols), function);
             assert_eq!(got.code, code);
-            assert_eq!(got.reason, words("virtqueue_add_sgs"));
+            assert_eq!(got.reason, format!("fentry:x: {reason}"));
         }
         // In the image and only missing from BTF: virtio is not a module.
         let got = split(Some("0 T vring_del_virtqueue\n"), "vring_del_virtqueue");

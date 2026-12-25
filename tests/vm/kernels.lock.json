@@ -1,13 +1,18 @@
 {
   "schema": "memveil-kernels/1",
   "archive": "https://kernel.ubuntu.com/mainline",
-  "note": "The archive has kept so far x.y.0, the multiples of 5 and the last ten of a series, and deleted the rest; nobody promises more. So add a row only as x.y.0 or x.y.(multiple of 5); any other one needs the key kept_because with the reason why it stays (and only such a row may have it), and a CI job may use it only if its series is finished. tools/kernel-row writes a row. probe_load has what tools/vm-probe-load --update-lock found on 2026-12-24: how many programs load and the names of the others. CI loads el9, 6.0, 6.1, 6.12, el10, 7.2 and 7.4, the weekly run the other rows; refresh those by hand after a change of the programs. load_only rows are booted by tools/vm-probe-load alone; their packages come from vault.almalinux.org, which keeps old releases. CentOS Stream 10 is not a row: its kernel leaves CONFIG_NET_9P unset and guests mount root over 9p.",
+  "note": "The archive has kept so far x.y.0, the multiples of 5 and the last ten of a series, and deleted the rest; nobody promises more. So add a row only as x.y.0 or x.y.(multiple of 5); any other one needs the key kept_because with the reason why it stays (and only such a row may have it), and a CI job may use it only if its series is finished. tools/kernel-row writes a row. probe_load has what tools/vm-probe-load --update-lock found on 2026-12-24: how many programs load and the names of the others. CI loads el9, 6.0, 6.1, debian12, 6.12, el10, 7.2 and 7.4, the weekly run the other rows; refresh those by hand after a change of the programs. load_only rows are booted by tools/vm-probe-load alone; their packages come from vault.almalinux.org and snapshot.debian.org, which keep old releases. debian12 has virtio as a module, all others have it built in. CentOS Stream 10 is not a row: its kernel leaves CONFIG_NET_9P unset and guests mount root over 9p.",
   "kernels": [
     {
       "id": "6.0",
       "release": "6.0.19-060019-generic",
       "probe_load": {
-        "loaded": 32,
+        "loaded": 29,
+        "detached": [
+          "dma mv_dm_create_enter",
+          "dma mv_dm_create_exit",
+          "lifecycle mv_map_result"
+        ],
         "absent": [
           "copy mv_sync_cpu",
           "copy mv_sync_device",
@@ -34,7 +39,12 @@
       "id": "6.1",
       "release": "6.1.195-0601195-generic",
       "probe_load": {
-        "loaded": 32,
+        "loaded": 29,
+        "detached": [
+          "dma mv_dm_create_enter",
+          "dma mv_dm_create_exit",
+          "lifecycle mv_map_result"
+        ],
         "absent": [
           "copy mv_sync_cpu",
           "copy mv_sync_device",
@@ -61,6 +71,7 @@
       "release": "6.6.160-0606160-generic",
       "probe_load": {
         "loaded": 33,
+        "detached": [],
         "absent": [
           "copy mv_sync_cpu",
           "copy mv_sync_device",
@@ -86,6 +97,7 @@
       "release": "6.11.11-061111-generic",
       "probe_load": {
         "loaded": 38,
+        "detached": [],
         "absent": [
           "dma mv_dm_map_phys_enter",
           "dma mv_dm_map_phys_exit",
@@ -106,6 +118,7 @@
       "release": "6.12.120-0612120-generic",
       "probe_load": {
         "loaded": 38,
+        "detached": [],
         "absent": [
           "dma mv_dm_map_phys_enter",
           "dma mv_dm_map_phys_exit",
@@ -135,6 +148,7 @@
       "release": "6.18.70-061870-generic",
       "probe_load": {
         "loaded": 41,
+        "detached": [],
         "absent": [],
         "differs": []
       },
@@ -150,6 +164,7 @@
       "release": "7.0.14-070014-generic",
       "probe_load": {
         "loaded": 41,
+        "detached": [],
         "absent": [],
         "differs": []
       },
@@ -166,6 +181,7 @@
       "release": "7.2.10-070210-generic",
       "probe_load": {
         "loaded": 41,
+        "detached": [],
         "absent": [],
         "differs": []
       },
@@ -181,6 +197,7 @@
       "release": "7.3.10-070310-generic",
       "probe_load": {
         "loaded": 41,
+        "detached": [],
         "absent": [],
         "differs": []
       },
@@ -196,6 +213,7 @@
       "release": "7.4.0-070400-generic",
       "probe_load": {
         "loaded": 41,
+        "detached": [],
         "absent": [],
         "differs": []
       },
@@ -223,6 +241,7 @@
       "release": "5.14.0-611.55.1.el9_7.x86_64",
       "probe_load": {
         "loaded": 38,
+        "detached": [],
         "absent": [
           "dma mv_dm_map_phys_enter",
           "dma mv_dm_map_phys_exit",
@@ -241,6 +260,7 @@
       "release": "6.12.0-124.56.5.el10_1.x86_64",
       "probe_load": {
         "loaded": 38,
+        "detached": [],
         "absent": [
           "dma mv_dm_map_phys_enter",
           "dma mv_dm_map_phys_exit",
@@ -252,6 +272,39 @@
         "kind": "rpm",
         "url": "https://vault.almalinux.org/10.1/BaseOS/x86_64/os/Packages/kernel-core-6.12.0-124.56.5.el10_1.x86_64.rpm",
         "sha256": "70618f6e743d47eba67a0a0c7243a507548065bdb63ddd2ace1704984858fcf9"
+      }
+    },
+    {
+      "id": "debian12",
+      "release": "6.1.0-50-amd64",
+      "probe_load": {
+        "loaded": 29,
+        "detached": [
+          "dma mv_dm_create_enter",
+          "dma mv_dm_create_exit",
+          "lifecycle mv_map_result"
+        ],
+        "absent": [
+          "copy mv_sync_cpu",
+          "copy mv_sync_device",
+          "dma mv_dm_map_phys_enter",
+          "dma mv_dm_map_phys_exit",
+          "dma mv_dm_unmap_phys",
+          "lifecycle mv_release",
+          "lifecycle mv_unmap"
+        ],
+        "differs": [
+          "copy mv_bounce",
+          "copy mv_bounce_exit"
+        ]
+      },
+      "modules": [
+        "kernel/drivers/virtio/virtio_ring.ko"
+      ],
+      "source": {
+        "kind": "deb",
+        "url": "https://snapshot.debian.org/file/ab49acaac82ed54455b384f861eac71d080f5e4a",
+        "sha256": "7b5597492a0a65aee61985a492e6bcc3f2cde830072a0e3b3d8c7e1b90279bd3"
       }
     }
   ]

@@ -58,6 +58,19 @@ pub struct Part {
     /// A kernel with none of these functions has nothing that this part
     /// would count, so the part is not missing there.
     pub counts: &'static [&'static str],
+    /// Its functions can be in a loaded module where the kernel has none.
+    pub in_module: bool,
+    /// The part that this one adds to: without that it is left out as well.
+    pub adds_to: Option<&'static str>,
+}
+
+impl Part {
+    /// Whether the part that this one adds to is among the missing ones.
+    pub fn is_pointless(&self, missing: &[(&'static Part, String)]) -> bool {
+        missing
+            .iter()
+            .any(|(part, _)| self.adds_to == Some(part.name))
+    }
 }
 
 /// One source: a capability with its hooks in attach order.
@@ -367,6 +380,8 @@ pub static LIFETIMES: Source = Source {
         name: "callers",
         hooks: &[entry("mv_lt_dec_name", &SET_MEMORY_DECRYPTED)],
         counts: &[],
+        in_module: false,
+        adds_to: None,
     }],
     layouts: &[],
 };
@@ -375,15 +390,28 @@ pub static LIFETIMES: Source = Source {
 pub const DMA_QUEUES: Part = Part {
     name: "virtio queues",
     hooks: &[
-        exit("mv_dm_create_exit", &VRING_CREATE_VIRTQUEUE),
         exit("mv_dm_get_buf", &VIRTQUEUE_GET_BUF),
-        entry("mv_dm_create_enter", &VRING_CREATE_VIRTQUEUE),
         entry("mv_dm_del", &VRING_DEL_VIRTQUEUE),
         entry("mv_dm_add", &VIRTQUEUE_ADD_SGS),
         entry("mv_dm_kick", &VIRTQUEUE_KICK),
         entry("mv_dm_notify", &VIRTQUEUE_NOTIFY),
     ],
     counts: &[],
+    in_module: true,
+    adds_to: None,
+};
+
+/// Queues made while recording. Kernels before 6.6 cannot trace a function
+/// with so many arguments; there such a queue counts as one that was there.
+pub const DMA_NEW_QUEUES: Part = Part {
+    name: "new virtio queues",
+    hooks: &[
+        exit("mv_dm_create_exit", &VRING_CREATE_VIRTQUEUE),
+        entry("mv_dm_create_enter", &VRING_CREATE_VIRTQUEUE),
+    ],
+    counts: &[],
+    in_module: true,
+    adds_to: Some(DMA_QUEUES.name),
 };
 
 /// Maps of whole scatter lists.
@@ -395,6 +423,8 @@ pub const DMA_LISTS: Part = Part {
         entry("mv_dm_unmap_sg", &DMA_UNMAP_SG_ATTRS),
     ],
     counts: &[],
+    in_module: false,
+    adds_to: None,
 };
 
 /// Drivers that map physical ranges themselves. The page marks come before
@@ -411,6 +441,8 @@ pub const DMA_DIRECT: Part = Part {
         entry("mv_dm_unmap_phys", &DMA_UNMAP_PHYS),
     ],
     counts: &["dma_map_phys", "dma_unmap_phys"],
+    in_module: false,
+    adds_to: None,
 };
 
 /// DMA maps and allocations, exits before entries in each group.
@@ -424,7 +456,7 @@ pub static DMA: Source = Source {
         entry("mv_dm_alloc_enter", &DMA_ALLOC_ATTRS),
         entry("mv_dm_free", &DMA_FREE_ATTRS),
     ],
-    parts: &[DMA_QUEUES, DMA_LISTS, DMA_DIRECT],
+    parts: &[DMA_QUEUES, DMA_LISTS, DMA_DIRECT, DMA_NEW_QUEUES],
     layouts: &[],
 };
 

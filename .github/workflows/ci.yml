@@ -234,7 +234,7 @@ jobs:
       - name: Load every probe on pinned kernels in VMs
         run: |
           tools/vm-probe-load $ACCEL --log-dir probes-logs \
-            el9 6.0 6.1 6.12 el10 7.2 7.4
+            el9 6.0 6.1 debian12 6.12 el10 7.2 7.4
       - name: Run the tests that need root in a VM
         if: ${{ !cancelled() }}
         run: tools/vm-root-tests $ACCEL --log-dir probes-logs

@@ -8,13 +8,14 @@ attempt-loss check; on lock rows its verdict must match mainline, which
 counts skipped tracepoint programs from 6.7. Rows come from
 tests/vm/kernels.lock.json (vng downloads them and the lock hashes are
 checked before boot), or from its load_only list:
-enterprise kernels, which have no filesystem that vng can use as root
-without modules. They boot with a small root of their own, made of
-busybox, the test and its libraries. --kernel adds any other kernel
+kernels of distributions, which have no filesystem that vng can use as
+root without modules. They boot with a small root of their own, made of
+busybox, the test, its libraries and the modules that the row names.
+--kernel adds any other kernel
 image, or a version of the archive such as v7.5-rc3; its hashes are not
 checked, and a version must load what the newest row loads. Needs vng, qemu and /dev/kvm, so it also runs
 from a container that has them and the device; for load_only rows also
-busybox (static), rpm2cpio, cpio and strip.
+busybox (static), cpio and strip, with rpm2cpio or dpkg-deb and tar.
 
 Every row names the programs that have no function to attach to there, or
 one with other arguments, and says how many load; anything else fails.
@@ -43,20 +44,22 @@ sys.path.insert(0, str(ROOT / "tests" / "vm"))
 import vm_kernels as vk
 
 # From the oldest to the newest release.
-DEFAULT_ROWS = ("el9", "6.0", "6.1", "6.6", "6.11", "6.12", "el10", "6.18",
+DEFAULT_ROWS = ("el9", "6.0", "6.1", "debian12", "6.6", "6.11", "6.12", "el10", "6.18",
                 "7.0", "7.2", "7.3", "7.4")
 BOOT_TIMEOUT = 900
-TOTAL = re.compile(r"^probe-load: total loaded (\d+) absent (\d+) "
-                   r"differs (\d+) refused (\d+)$", re.M)
-COUNTS = ("loaded", "absent", "differs", "refused")
+TOTAL = re.compile(r"^probe-load: total loaded (\d+) detached (\d+) "
+                   r"absent (\d+) differs (\d+) refused (\d+)$", re.M)
+COUNTS = ("loaded", "detached", "absent", "differs", "refused")
 PROGRAM = re.compile(r"^probe-load: (\S+ \S+) \S*: "
-                     r"(loaded|absent|differs|refused)\b", re.M)
+                     r"(loaded|detached|absent|differs|refused)\b", re.M)
 UPDATE = ("when it is right, write it with tools/vm-probe-load --update-lock "
           "and read the difference")
 RULE = ("A program that loaded before and is now absent is a fault, unless "
         "this kernel lacks the function: look for its name in the type data "
-        "(/sys/kernel/btf/vmlinux). One that differs now is a fault, unless "
-        "the kernel changed the arguments. A program that loads now is fine. "
+        "(/sys/kernel/btf). One that differs now is a fault, unless "
+        "the kernel changed the arguments. One that is detached loads but "
+        "cannot be attached: the kernel cannot trace that function. "
+        "A program that loads now is fine. "
         "For what is fine, " + UPDATE)
 LOSS = re.compile(r"\bloss-check: (exact|lower bound)\b")
 TESTS = 2
@@ -65,6 +68,9 @@ INIT = """#!/bin/busybox sh
 /bin/busybox mount -t sysfs sysfs /sys
 /bin/busybox mount -t devtmpfs devtmpfs /dev
 /bin/busybox mount -t tracefs tracefs /sys/kernel/tracing
+for module in /modules/*.ko; do
+    [ ! -f "$module" ] || /bin/busybox insmod "$module"
+done
 %s --ignored --nocapture --test-threads=1
 echo "guest-exit: $?"
 /bin/busybox poweroff -f
@@ -99,20 +105,29 @@ def build_test():
     raise SystemExit("vm-probe-load: test binary not found")
 
 
-def rpm_kernel(row, work):
-    """The kernel image of a load_only row, from its pinned package."""
-    package = vk.packages() / (row["source"]["sha256"] + ".rpm")
-    vk.fetch_package(row["source"]["url"], row["source"]["sha256"],
-                     str(package))
-    member = "./lib/modules/%s/vmlinuz" % row["release"]
-    subprocess.run("rpm2cpio %s | cpio -id --quiet %s" % (
-        shlex.quote(str(package)), shlex.quote(member)),
-        shell=True, cwd=work, check=True)
-    return os.path.join(work, member)
+def package_files(row, work):
+    """The kernel image and the modules of a load_only row, from its pinned
+    package."""
+    source, release = row["source"], row["release"]
+    package = vk.packages() / (source["sha256"] + "." + source["kind"])
+    vk.fetch_package(source["url"], source["sha256"], str(package))
+    folder = "./lib/modules/" + release
+    if source["kind"] == "deb":
+        image = "./boot/vmlinuz-" + release
+        unpack = "dpkg-deb --fsys-tarfile %s | tar -x %s"
+    else:
+        image = folder + "/vmlinuz"
+        unpack = "rpm2cpio %s | cpio -id --quiet %s"
+    modules = ["%s/%s" % (folder, name) for name in row.get("modules", ())]
+    subprocess.run(unpack % (shlex.quote(str(package)),
+                             shlex.join([image, *modules])),
+                   shell=True, cwd=work, check=True)
+    return (os.path.join(work, image),
+            [os.path.join(work, name) for name in modules])
 
 
-def small_root(binary, work):
-    """An initramfs with busybox, the test and its libraries."""
+def small_root(binary, modules, work):
+    """An initramfs with busybox, the test, its libraries and modules."""
     root = Path(work, "root")
     for name in ("bin", "proc", "sys", "dev", "tmp"):
         (root / name).mkdir(parents=True)
@@ -125,6 +140,9 @@ def small_root(binary, work):
         target = Path(str(root) + path)
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy(path, target)
+    (root / "modules").mkdir()
+    for path in modules:
+        shutil.copy(path, root / "modules")
     init = root / "init"
     init.write_text(INIT % "/bin/test")
     init.chmod(0o755)
@@ -140,12 +158,13 @@ def boot_small(row, binary, kvm=True):
     """Run the test as root on a load_only row; return (ok, output)."""
     timeout = BOOT_TIMEOUT if kvm else 4 * BOOT_TIMEOUT
     with tempfile.TemporaryDirectory(prefix="memveil-load-") as work:
+        kernel, modules = package_files(row, work)
         cmd = ["qemu-system-x86_64", "-machine",
                "q35,accel=%s" % ("kvm" if kvm else "tcg"),
                "-cpu", "host" if kvm else "max", "-m", "2G", "-smp", "2",
                "-nographic", "-no-reboot", "-nic", "none",
-               "-kernel", rpm_kernel(row, work),
-               "-initrd", small_root(binary, work),
+               "-kernel", kernel,
+               "-initrd", small_root(binary, modules, work),
                "-append", "console=ttyS0 quiet panic=-1"]
         try:
             proc = subprocess.run(cmd, stdin=subprocess.DEVNULL,
@@ -167,9 +186,8 @@ def outcomes(out):
     names = {kind: [] for kind in COUNTS}
     for name, what in PROGRAM.findall(out):
         names[what].append(name)
-    return {"loaded": len(names["loaded"]), "absent": sorted(names["absent"]),
-            "differs": sorted(names["differs"]),
-            "refused": sorted(names["refused"])}
+    return {"loaded": len(names["loaded"]),
+            **{kind: sorted(names[kind]) for kind in COUNTS[1:]}}
 
 
 def judge(row, out):
@@ -194,7 +212,7 @@ def judge(row, out):
             text.append("now %s: %s" % (kind, ", ".join(sorted(new))))
     gone = known.difference(*(got[kind] for kind in COUNTS[1:]))
     if gone:
-        text.append("no longer absent or different: " +
+        text.append("no longer detached, absent or different: " +
                     ", ".join(sorted(gone)))
     if text or got["loaded"] != want["loaded"]:
         return ("expected %d loaded; %s. %s" % (
@@ -205,7 +223,7 @@ def judge(row, out):
 def update_lock(path, ident, got):
     """Write the outcome of one row into the text of the lock file."""
     text = Path(path).read_text()
-    value = {kind: got[kind] for kind in ("loaded", "absent", "differs")}
+    value = {kind: got[kind] for kind in COUNTS[:-1]}
     lines = json.dumps(value, indent=2).replace("\n", "\n      ")
     row = re.compile(r'("id": "%s",\n +"release": "[^"]+",\n)'
                      r'(?: +"probe_load": (?:"[^"]*"|\{[^}]*\}),\n)?'
@@ -262,7 +280,7 @@ def main(argv):
     targets += [(path, None) for path in args.kernel]
     results = []
     for label, row in targets:
-        small = row is not None and row["source"]["kind"] == "rpm"
+        small = row is not None and row["source"]["kind"] in ("rpm", "deb")
         if row is not None:
             try:
                 if small:
@@ -301,7 +319,7 @@ def main(argv):
             name = re.sub(r"[^A-Za-z0-9._-]", "_", label) + ".log"
             Path(args.log_dir, name).write_text(out)
         totals = TOTAL.search(out)
-        summary = ("loaded %s absent %s differs %s refused %s"
+        summary = ("loaded %s detached %s absent %s differs %s refused %s"
                    % totals.groups() if totals
                    else "no totals; " + " / ".join(out.strip().splitlines()[-3:]))
         loss = LOSS.search(out)

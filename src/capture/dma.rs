@@ -18,6 +18,7 @@ use super::dma_ledger::{
 };
 use crate::bpf::attach::{AttachKind, AttachSpec};
 use crate::bpf::maps::{BPF_MAP_TYPE_ARRAY, BPF_MAP_TYPE_HASH, BPF_MAP_TYPE_RINGBUF};
+use crate::bpf::module::{self, ModulePrograms, map_data};
 use crate::bpf::poll::open_consumer;
 use crate::model::exposure::{ChannelQuality, CoverageSource};
 use crate::platform::btf::MAX_KERNEL_BTF_BYTES;
@@ -28,7 +29,7 @@ use crate::platform::hooks::{self, DMA_LISTS, DMA_QUEUES, DMA_UNRECORDED, Part};
 use crate::platform::outcome::OpOut;
 use crate::platform::reader::read_host_file;
 use crate::platform::runtime::object;
-use aya::maps::{Array, Map, MapData, RingBuf};
+use aya::maps::{Array, MapData, RingBuf};
 use aya::programs::fentry::FEntryLinkId;
 use aya::programs::fexit::FExitLinkId;
 use aya::programs::{FEntry, FExit};
@@ -39,6 +40,7 @@ use memveil_ebpf_common::{
     MV_DMA_QUEUE_USE, MV_DMA_SIZE_SHIFT, MV_DMA_USE_ADD, MV_DMA_USE_COMPLETE, MV_DMA_USE_KICK,
     MV_DMA_USE_NOTIFY, MV_SG_ENDED, MV_SG_LONG, MV_SG_WHOLE, decode_dma, mv_dm_offset_usable,
 };
+use std::os::fd::OwnedFd;
 use std::time::{Duration, Instant};
 
 /// Per-CPU array map type id (absent from the shared map table).
@@ -322,15 +324,6 @@ fn refused(message: &str) -> OpOut {
     }
 }
 
-fn map_data(map: &Map) -> Option<&MapData> {
-    match map {
-        Map::Array(data) | Map::HashMap(data) | Map::PerCpuArray(data) | Map::RingBuf(data) => {
-            Some(data)
-        }
-        _ => None,
-    }
-}
-
 /// Live geometry of one loaded map.
 fn live_geometry(bpf: &Ebpf, name: &str) -> Option<(u32, u32, u32, u32)> {
     let map = bpf.map(name)?;
@@ -387,6 +380,8 @@ enum DmaLink {
     Enter { program: String, id: FEntryLinkId },
     /// Exit program with its link id.
     Exit { program: String, id: FExitLinkId },
+    /// Program on a module's function; it detaches when this closes.
+    Module(OwnedFd),
 }
 
 /// Load and attach one program; `None` on any failure.
@@ -408,6 +403,20 @@ fn attach_spec(bpf: &mut Ebpf, spec: &AttachSpec, live_btf: &Btf) -> Option<DmaL
         }
         AttachKind::Tracepoint => None,
     }
+}
+
+/// The same for a function of a loaded module.
+fn attach_in_module(
+    programs: &mut Option<ModulePrograms>,
+    elf: &[u8],
+    bpf: &Ebpf,
+    spec: &AttachSpec,
+) -> Option<DmaLink> {
+    if programs.is_none() {
+        *programs = Some(ModulePrograms::new(elf, bpf).ok()?);
+    }
+    let program = programs.as_mut()?.load(spec).ok()?;
+    Some(DmaLink::Module(module::attach(&program).ok()?))
 }
 
 /// One owned native dma session.
@@ -624,6 +633,10 @@ impl NativeDma {
                         typed.ok()
                     })
                     .is_some_and(|typed| typed.detach(id).is_ok()),
+                DmaLink::Module(link) => {
+                    drop(link);
+                    true
+                }
             };
             if !detached {
                 ok = false;
@@ -716,12 +729,19 @@ impl DmaKernel for NativeDma {
         // The kernel decides, not its version. A part that it refuses comes
         // off whole, and the rest records.
         let mut direct = false;
+        let mut in_module = None;
         for (part, sites) in &self.parts {
+            if part.is_pointless(&self.missing) {
+                continue;
+            }
             let before = session.links.len();
             let attached = sites.iter().all(|spec| {
-                attach_spec(&mut session.bpf, spec, &live_btf)
-                    .map(|link| session.links.push(link))
-                    .is_some()
+                let link = if spec.module.is_some() {
+                    attach_in_module(&mut in_module, &self.elf, &session.bpf, spec)
+                } else {
+                    attach_spec(&mut session.bpf, spec, &live_btf)
+                };
+                link.map(|link| session.links.push(link)).is_some()
             });
             if attached {
                 direct |= !part.counts.is_empty();
@@ -1434,14 +1454,16 @@ mod tests {
         assert_eq!(
             names(DMA_QUEUES.hooks),
             [
-                "mv_dm_create_exit",
                 "mv_dm_get_buf",
-                "mv_dm_create_enter",
                 "mv_dm_del",
                 "mv_dm_add",
                 "mv_dm_kick",
                 "mv_dm_notify",
             ]
+        );
+        assert_eq!(
+            names(hooks::DMA_NEW_QUEUES.hooks),
+            ["mv_dm_create_exit", "mv_dm_create_enter"]
         );
         assert_eq!(
             names(DMA_LISTS.hooks),

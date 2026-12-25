@@ -3,25 +3,34 @@
 //!
 //! The symbol table must hold exactly one copy of each function.
 
-/// Names of the functions in the kernel image. Module symbols name their
-/// owner; the hooks are in the image.
-fn functions_of(symbols: &str) -> impl Iterator<Item = &str> {
+/// Names of the functions, each with the module that has it, as `[name]`.
+fn functions_of(symbols: &str) -> impl Iterator<Item = (&str, Option<&str>)> {
     symbols.lines().filter_map(|line| {
         let mut fields = line.split_whitespace().skip(1);
         let (kind, name, owner) = (fields.next()?, fields.next()?, fields.next());
-        (owner.is_none() && matches!(kind, "t" | "T" | "w" | "W")).then_some(name)
+        matches!(kind, "t" | "T" | "w" | "W").then_some((name, owner))
     })
 }
 
-/// Copies that the compiler made of these functions, as (function, copy). A
-/// cold part is none: it is reached only through the function itself.
-pub(crate) fn compiler_copies(symbols: &str, functions: &[&str]) -> Vec<(String, String)> {
+fn same_owner(owner: Option<&str>, module: Option<&str>) -> bool {
+    owner.map(|name| name.trim_matches(['[', ']'])) == module
+}
+
+/// Copies that the compiler made of these functions, as (function, copy).
+/// Each function comes with the module that has it. A cold part is no copy:
+/// it is reached only through the function itself.
+pub(crate) fn compiler_copies(
+    symbols: &str,
+    functions: &[(&str, Option<&str>)],
+) -> Vec<(String, String)> {
     let mut found: Vec<(String, String)> = Vec::new();
-    for name in functions_of(symbols) {
+    for (name, owner) in functions_of(symbols) {
         let Some((function, suffix)) = name.split_once('.') else {
             continue;
         };
-        if functions.contains(&function)
+        if functions
+            .iter()
+            .any(|(hooked, module)| *hooked == function && same_owner(owner, *module))
             && suffix.split('.').next() != Some("cold")
             && !found.iter().any(|(seen, _)| seen == function)
         {
@@ -33,11 +42,11 @@ pub(crate) fn compiler_copies(symbols: &str, functions: &[&str]) -> Vec<(String,
 
 /// A second copy would run without the probe, so one is required.
 pub(crate) fn check_symbol(symbols: &str, function: &str) -> Result<(), String> {
-    if let Some((_, copy)) = compiler_copies(symbols, &[function]).first() {
+    if let Some((_, copy)) = compiler_copies(symbols, &[(function, None)]).first() {
         return Err(format!("{function}: the compiler made a copy ({copy})"));
     }
     match functions_of(symbols)
-        .filter(|name| *name == function)
+        .filter(|found| *found == (function, None))
         .count()
     {
         1 => Ok(()),
@@ -82,5 +91,14 @@ mod tests {
         }
         let got = check_symbol(ONE, "set_memory_encrypted").expect_err("absent");
         assert!(got.contains("not in the kernel symbol table"), "{got}");
+    }
+
+    #[test]
+    fn a_copy_counts_only_where_the_hooked_function_is() {
+        let symbols = "0 t virtqueue_kick.part.0\t[virtio_ring]\n";
+        let copies = |module| compiler_copies(symbols, &[("virtqueue_kick", module)]).len();
+        assert_eq!(copies(Some("virtio_ring")), 1);
+        assert_eq!(copies(Some("other")), 0);
+        assert_eq!(copies(None), 0);
     }
 }

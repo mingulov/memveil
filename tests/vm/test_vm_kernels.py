@@ -105,9 +105,9 @@ def test_each_row_says_what_loads(row):
     if isinstance(want, str):
         assert want
         return
-    assert set(want) == {"loaded", "absent", "differs"}
+    assert set(want) == {"loaded", "detached", "absent", "differs"}
     assert want["loaded"] > 0
-    for names in (want["absent"], want["differs"]):
+    for names in (want["detached"], want["absent"], want["differs"]):
         assert names == sorted(set(names)) and all(names)
 
 
@@ -223,7 +223,8 @@ def test_probe_load_defaults_reach_the_newest_archive_row():
     assert _version(rows[-1]) == max(map(_version, LOCK["kernels"]))
 
 
-LOADS = {"loaded": 2, "absent": ["dma mv_c"], "differs": ["copy mv_d"]}
+LOADS = {"loaded": 2, "detached": [], "absent": ["dma mv_c"],
+         "differs": ["copy mv_d"]}
 LOSS_LINE = "loss-check: exact: this kernel counted it\n"
 
 
@@ -236,9 +237,11 @@ def _load_log(**changes):
              % (kinds.get(name, "dma"), name, name, state)
              for name, state in what.items() if state]
     counts = [list(what.values()).count(state)
-              for state in ("loaded", "absent", "differs", "refused")]
+              for state in ("loaded", "detached", "absent", "differs",
+                            "refused")]
     return "".join(lines) + (
-        "probe-load: total loaded %d absent %d differs %d refused %d\n"
+        "probe-load: total loaded %d detached %d absent %d differs %d "
+        "refused %d\n"
         % tuple(counts)) + LOSS_LINE
 
 
@@ -248,10 +251,11 @@ def test_the_names_of_the_programs_decide():
     assert tool.judge(row, _load_log()) is None
     # The sums are the same: one program for another.
     text = tool.judge(row, _load_log(a="absent", c="loaded"))
-    assert "now absent: dma mv_a; no longer absent or different: dma mv_c" \
-        in text
+    assert "now absent: dma mv_a; no longer detached, absent or different: " \
+        "dma mv_c" in text
     assert "is a fault, unless this kernel lacks the function" in text
     assert "now differs: dma mv_b" in tool.judge(row, _load_log(b="differs"))
+    assert "now detached: dma mv_b" in tool.judge(row, _load_log(b="detached"))
     assert "now refused: dma mv_b" in tool.judge(row, _load_log(b="refused"))
     # One more program that loads.
     text = tool.judge(row, _load_log(e="loaded"))
@@ -270,7 +274,7 @@ def test_the_names_of_the_programs_decide():
     ("", 1, "no line with the totals"),
     (_load_log().replace("mv_a fentry/f_a: loaded", ""), 1, "do not add up"),
     (_load_log().replace(LOSS_LINE, ""), 1, "loss check missing")])
-@pytest.mark.parametrize("kind", ["archive", "rpm"])
+@pytest.mark.parametrize("kind", ["archive", "rpm", "deb"])
 def test_the_probe_load_fails_on_another_count(
         monkeypatch, capsys, kind, out, code, word):
     tool = _load("tools/vm-probe-load")
