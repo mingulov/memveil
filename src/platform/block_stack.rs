@@ -17,6 +17,7 @@ use super::reader::{
     E_ABSENT, E_DENIED, EvidenceReader, bytes_to_text, list_preflight_dir,
     preflight_device_segment, read_evidence,
 };
+use crate::model::folder::FolderDisk;
 use std::collections::BTreeMap;
 
 /// Largest mount table read; a longer one is unreadable, not cut.
@@ -84,6 +85,7 @@ pub struct BlockStack {
 }
 
 struct Mount<'a> {
+    id: &'a str,
     number: &'a str,
     point: &'a str,
     fstype: &'a str,
@@ -95,10 +97,12 @@ struct Mount<'a> {
 fn parse_mount(line: &str) -> Option<Mount<'_>> {
     let (left, right) = line.split_once(" - ")?;
     let mut left = left.split(' ');
-    let number = left.nth(2)?;
+    let id = left.next()?;
+    let number = left.nth(1)?;
     let point = left.nth(1)?;
     let mut right = right.split(' ');
     Some(Mount {
+        id,
         number,
         point,
         fstype: right.next()?,
@@ -347,6 +351,58 @@ fn mount_consumer(
     ("none".to_string(), unknown("backing_unresolved"))
 }
 
+/// The same with a log or a journal on another device.
+fn whole_mount(
+    reader: &EvidenceReader,
+    tables: &dyn TableSource,
+    mount: &Mount<'_>,
+) -> (String, Protection) {
+    let (device, protection) = mount_consumer(reader, tables, mount);
+    let open = matches!(protection, Protection::Plain | Protection::NullCipher);
+    if has_second_device(mount) && !open {
+        return (device, unknown("second_device"));
+    }
+    (device, protection)
+}
+
+/// What is below the mount with this number of the kernel's own table.
+pub(crate) fn below_mount(
+    reader: &EvidenceReader,
+    tables: &dyn TableSource,
+    id: u64,
+) -> FolderDisk {
+    let no = |why: &str| FolderDisk::Unknown(why.to_string());
+    let Ok(raw) = read_evidence(reader, "/proc/self/mountinfo", MOUNTS_CAP) else {
+        return no("mounts-unread");
+    };
+    let mounts = bytes_to_text(&raw);
+    let id = id.to_string();
+    let Some(mount) = mounts.lines().filter_map(parse_mount).find(|m| m.id == id) else {
+        return no("mount-not-listed");
+    };
+    match served_by(&mount) {
+        Some(ServedBy::Host) => return no("served-by-the-host"),
+        Some(ServedBy::Network) => return no("served-by-the-network"),
+        Some(ServedBy::Program) => return no("served-by-a-program"),
+        None if block_backed(&mount) => {}
+        None => {
+            return no(match mount.fstype {
+                "tmpfs" | "ramfs" | "devtmpfs" | "hugetlbfs" => "in-memory",
+                "overlay" | "aufs" | "ecryptfs" => "on-other-folders",
+                _ => "on-no-disk",
+            });
+        }
+    }
+    match whole_mount(reader, tables, &mount) {
+        (_, Protection::Crypt) => FolderDisk::Encrypted,
+        (_, Protection::Plain | Protection::NullCipher) => FolderDisk::Plain,
+        (_, Protection::CryptUnread) => no("cipher-unread"),
+        (_, Protection::Unknown(why)) => no(&why),
+        (name, Protection::Skipped) if is_loop(name.as_bytes()) => no("loop-file"),
+        (_, Protection::Skipped) => no("in-memory"),
+    }
+}
+
 impl BlockStack {
     fn add(&mut self, consumer: Consumer) {
         if consumer.protection == Protection::Skipped {
@@ -409,11 +465,7 @@ pub fn read_block_stack(reader: &EvidenceReader, tables: &dyn TableSource) -> Bl
             });
             continue;
         }
-        let (device, mut protection) = mount_consumer(reader, tables, mount);
-        let open = matches!(protection, Protection::Plain | Protection::NullCipher);
-        if has_second_device(mount) && !open {
-            protection = unknown("second_device");
-        }
+        let (device, protection) = whole_mount(reader, tables, mount);
         seen.insert(mount.number, (device.clone(), protection.clone()));
         out.add(Consumer {
             role: rank(mount.point).1,
@@ -555,6 +607,64 @@ mod tests {
             let reader = open_evidence_reader(self.dir.as_str()).expect("opens");
             read_block_stack(&reader, &self.tables)
         }
+    }
+
+    /// A folder is judged by its own mount, by the rules of the list of disks.
+    #[test]
+    fn a_folder_has_the_answer_of_its_mount() {
+        let mut g = Guest::new();
+        g.node("8:0", "sda", None, &[]);
+        g.node("8:16", "sdb", None, &[]);
+        g.node("7:0", "loop0", None, &[]);
+        g.crypt("252:0", "dm-0", &["sda"], Layer::Encrypts);
+        g.crypt("252:1", "dm-1", &["sdb"], Layer::NullCipher);
+        g.crypt("252:2", "dm-2", &["sdb"], Layer::Unread);
+        g.node("252:3", "dm-3", Some("LVM-root"), &["dm-0"]);
+        g.node("252:4", "dm-4", Some("LVM-span"), &["dm-0", "sdb"]);
+        g.write("sys/fs/btrfs/f1/devices/dm-0", "");
+        g.write("sys/fs/btrfs/f1/devices/sdb", "");
+        g.write("sys/block/zram1/backing_dev", "none\n");
+        g.number("253:1", "zram1");
+        g.number("1:0", "ram0");
+        let unknown = |why: &str| FolderDisk::Unknown(why.to_string());
+        let cases = [
+            ("8:0", "ext4", "/dev/sda", FolderDisk::Plain),
+            ("252:0", "xfs", "/dev/mapper/a", FolderDisk::Encrypted),
+            ("252:1", "xfs", "/dev/mapper/b", FolderDisk::Plain),
+            ("252:2", "xfs", "/dev/mapper/c", unknown("cipher-unread")),
+            ("252:3", "xfs", "/dev/mapper/d", FolderDisk::Encrypted),
+            // One open disk is enough.
+            ("252:4", "xfs", "/dev/mapper/e", FolderDisk::Plain),
+            ("0:50", "btrfs", "/dev/dm-0", FolderDisk::Plain),
+            ("7:0", "ext4", "/dev/loop0", unknown("loop-file")),
+            ("253:1", "ext4", "/dev/zram1", unknown("in-memory")),
+            ("1:0", "ext4", "/dev/ram0", unknown("in-memory")),
+            ("9:9", "ext4", "/dev/gone", unknown("unresolved")),
+            ("0:51", "tmpfs", "tmpfs", unknown("in-memory")),
+            ("0:52", "overlay", "overlay", unknown("on-other-folders")),
+            (
+                "0:53",
+                "nfs4",
+                "server:/x",
+                unknown("served-by-the-network"),
+            ),
+            ("0:54", "virtiofs", "tag", unknown("served-by-the-host")),
+            ("0:55", "fuse.x", "x", unknown("served-by-a-program")),
+            ("0:56", "zfs", "tank", unknown("backing_unresolved")),
+            ("0:57", "proc", "proc", unknown("on-no-disk")),
+        ];
+        for ((number, fstype, source, _), id) in cases.iter().zip(100..) {
+            g.mounts += &format!("{id} 20 {number} /sub /m{id} rw - {fstype} {source} rw\n");
+        }
+        g.mounts += "200 20 252:0 / /log rw - xfs /dev/mapper/a rw,logdev=/dev/sdb\n";
+        g.read();
+        let reader = open_evidence_reader(g.dir.as_str()).expect("opens");
+        let of = |id| below_mount(&reader, &g.tables, id);
+        for ((_, fstype, source, want), id) in cases.iter().zip(100..) {
+            assert_eq!(of(id), *want, "{fstype} {source}");
+        }
+        assert_eq!(of(200), unknown("second_device"));
+        assert_eq!(of(999), unknown("mount-not-listed"));
     }
 
     fn rows(stack: &BlockStack) -> Vec<(&str, &str, String)> {

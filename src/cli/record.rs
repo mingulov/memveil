@@ -21,15 +21,17 @@
 //! error escapes as a failure.
 
 use crate::capture::collector::{Empty, Nothing};
+use crate::capture::folders;
 use crate::capture::live::LiveWriter;
 use crate::capture::run::{
     RecordOptions, check_device_selection, hand_over, parse_requested_caps, run_collector_with,
 };
 use crate::capture::writer::{MAX_EVENTS_BUDGET, MIN_EVENTS_BUDGET};
 use crate::cli::durations::parse_duration_s;
-use crate::cli::options::{self, Misuse, Verb, Words, flag, misuse, text};
-use crate::cli::report::{CliError, invalid_capability_message, stdout_failed};
-use crate::model::exposure::{CAP_COPY_ACTUAL, CAP_MAPPING_LIFECYCLE};
+use crate::cli::options::{self, Misuse, Verb, Words, flag, misuse, path, text};
+use crate::cli::report::{CliError, EXIT_INVALID, invalid_capability_message, stdout_failed};
+use crate::model::exposure::{CAP_COPY_ACTUAL, CAP_EXPOSURE_CONTEXT, CAP_MAPPING_LIFECYCLE};
+use crate::model::folder::MAX_FOLDERS;
 use crate::platform::stdout::write_stdout;
 use crate::say::{note, refuse as end_with};
 use std::ffi::OsString;
@@ -40,7 +42,7 @@ pub(crate) const VERB: Verb = Verb {
     usage: concat!(
         "usage: memveil record --output DIR [--duration DURATION] [--capability LIST]\n",
         "       [--device NAME] [--strict] [--max-events-bytes N]\n",
-        "       [--observe-after-ms N]\n",
+        "       [--observe-after-ms N] [--folder DIR]...\n",
     ),
     about: "Record what this guest does with its bounce buffers and with the memory that it \
         shares. Needs root. memveil report shows the recording.",
@@ -86,6 +88,12 @@ pub(crate) const VERB: Verb = Verb {
             "N",
             "go on for N ms after a workload that stdin tells of",
         ),
+        path(
+            "--folder",
+            "DIR",
+            "say whether the disk below DIR is encrypted",
+        )
+        .many(),
     ],
     sources: true,
     more: &[
@@ -105,6 +113,9 @@ pub(crate) const VERB: Verb = Verb {
          SESSION EARLIEST_NS LATEST_NS, then close the pipe. The times are of \
          CLOCK_MONOTONIC of this guest: the workload ended between them. --duration still \
          ends the recording.",
+        "--folder needs the source exposure-context. The recording has the answer at the start \
+         and at the end: encrypted by dm-crypt, plain, or unknown and why. It has the number of \
+         the folder on the command line, never its path.",
     ],
     exits: &[
         (
@@ -172,6 +183,16 @@ pub(crate) fn parse_record_args(args: &[OsString]) -> Result<RecordOptions, Misu
         }
         opts.observe_after_ms = Some(ms);
     }
+    let folders = found.each(&["--folder"]);
+    opts.folders = folders.iter().map(|(_, dir)| dir.into()).collect();
+    if !opts.folders.is_empty() && !has(CAP_EXPOSURE_CONTEXT) {
+        return Err(refuse("--folder needs --capability exposure-context"));
+    }
+    if opts.folders.len() > MAX_FOLDERS {
+        return Err(refuse(&format!(
+            "--folder can be given {MAX_FOLDERS} times at most"
+        )));
+    }
     if let Some(value) = found.text("--device")? {
         if value.chars().count() > 256 {
             return Err(refuse("--device must be 1..256 characters"));
@@ -194,6 +215,9 @@ fn record_done_line(end_reason: &str, outcome: &str, exit_code: i64) -> String {
 /// diagnostic and exit 3 before any BPF or output
 /// resource exists.
 pub fn run_record_with(root: &str, opts: RecordOptions) -> i64 {
+    if let Err(no) = folders::check("--folder", &opts.folders) {
+        return end_with("record", no, EXIT_INVALID);
+    }
     let mut writer = LiveWriter::new();
     let output = opts.output.clone();
     let result = run_collector_with(root, opts, &mut writer);
@@ -509,6 +533,19 @@ mod tests {
         assert_eq!(
             parse_record_args(&base(&[])).unwrap().observe_after_ms,
             None
+        );
+        let of = |rest: &[&str]| parse_record_args(&base(rest)).map_err(|no| no.message);
+        let context = [
+            "--folder",
+            "/a",
+            "--capability",
+            "exposure-context",
+            "--folder=/b",
+        ];
+        assert_eq!(of(&context).unwrap().folders, ["/a", "/b"]);
+        assert_eq!(
+            of(&["--folder", "/secret"]).unwrap_err(),
+            "--folder needs --capability exposure-context"
         );
         let valid = base(&["--observe-after-ms=100", "--duration", "1"]);
         assert_eq!(

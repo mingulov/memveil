@@ -582,9 +582,10 @@ impl Recorder {
     /// Start `memveil record` with these arguments. The stop signals must be
     /// blocked already. It leaves the terminal's group, so a stop reaches it
     /// once, through [`Recorder::signal`].
-    pub(crate) fn spawn(args: &[&str]) -> Result<Self, String> {
+    pub(crate) fn spawn(args: &[&OsStr]) -> Result<Self, String> {
         let exe = c"/proc/self/exe";
-        let words = ["memveil", "record"].iter().chain(args);
+        let own = ["memveil", "record"].map(OsStr::new);
+        let words = own.iter().chain(args);
         let words = Words::new(words.map(|word| word.as_bytes().to_vec()))?;
         let vars = Words::environment(std::env::vars_os().collect())?;
         let (stdin, receipt) = pipe()?;

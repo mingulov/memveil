@@ -34,6 +34,7 @@ use super::dma_ledger::{
 };
 use super::exposure_census::{SWEEP_SOURCE_ID, SweepInput, sweep_census};
 use super::exposure_context_scan as context_scan;
+use super::folders;
 use super::kernel::LifecycleProgs;
 use super::lifecycle::{
     CP_KIND_COPY, CP_LEN, CP_REASON_BOUNDS, CP_REASON_LAYOUT, CP_REASON_MASK_READ, CP_REASON_SHIFT,
@@ -102,6 +103,7 @@ use crate::platform::stdout::write_stdout;
 use crate::platform::trace_offsets::{encode_offsets_table, validate_table_extents};
 use crate::say::{Refusal, note};
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use std::ffi::OsString;
 use std::io::Write as _;
 
 /// Most names of devices in one line.
@@ -493,6 +495,8 @@ pub struct CollectorConfig {
     /// Empty reads the live host; tests point it at
     /// fixture roots. Mirrors the mapping root.
     pub context_root: String,
+    /// Folders whose disks the context reads look at.
+    pub folders: Vec<OsString>,
     /// Evidence root override for direct-map traversal
     /// reads (iomem, cpuinfo, kallsyms).
     ///
@@ -573,6 +577,7 @@ impl Default for CollectorConfig {
             mapping_root: String::new(),
             context_cell: String::new(),
             context_root: String::new(),
+            folders: Vec::new(),
             direct_map_root: String::new(),
             guest_facts_root: None,
             has_attempt: true,
@@ -1123,6 +1128,8 @@ pub struct Collector {
     context: Option<context_scan::ContextStored>,
     /// Block stack read with the open context sample.
     context_block: BlockReadings,
+    /// At the start and at the end.
+    context_folders: [Option<folders::Reading>; 2],
     /// The network devices at the open and at the close sample.
     context_network: [Option<network::Reading>; 2],
     direct_map: Option<direct_map::DirectMapStored>,
@@ -1469,6 +1476,7 @@ impl Collector {
             guest_facts: None,
             context_records: Vec::new(),
             context_block: BlockReadings::default(),
+            context_folders: [None, None],
             context_network: [None, None],
             context_samples: 0,
             context_next_ts: 0,
@@ -5564,6 +5572,7 @@ impl Collector {
         if let Ok(reader) = open_evidence_reader(&self.cfg.context_root) {
             self.context_block.open = Some(Self::read_blocks(&reader, now));
             self.context_network[0] = network::read(&reader, now);
+            self.context_folders[0] = Some(folders::read(&reader, &self.cfg.folders, now));
         }
         self.context_samples += record.samples.len() as u64;
         self.context_records.push(record);
@@ -5660,6 +5669,7 @@ impl Collector {
             // What the command did to the disks is there now.
             self.context_block.close = Some(Self::read_blocks(&reader, now));
             self.context_network[1] = network::read(&reader, now);
+            self.context_folders[1] = Some(folders::read(&reader, &self.cfg.folders, now));
         }
         let computed = match self.context_records.first() {
             Some(first) => now.saturating_sub(first.ts_ns) / 1_000_000_000,
@@ -7520,6 +7530,8 @@ impl Collector {
                 out.exposure
                     .samples
                     .extend(blocks.into_iter().chain(network));
+                let below = folders::samples(&self.context_folders);
+                out.exposure.samples.extend(below);
             }
         } else if let Some(ctx) = self.unended_ctx(&self.cfg.context_cell) {
             let row = context_scan::build_unavailable_coverage(UNENDED_REASON, &ctx).0;
@@ -12295,6 +12307,8 @@ mod tests {
             .find(|s| s.sample_id == "block-stack-count")
             .expect("block sample");
         assert!(sample.counts.contains(&("block-plain".to_string(), 1)));
+        let mut below = session.exposure.samples.iter();
+        assert!(below.all(|s| !s.sample_id.starts_with("folder-")));
         // This guest has no list of network devices.
         let samples = &session.exposure.samples;
         assert!(samples.iter().all(|s| s.sample_id != "network-bytes"));

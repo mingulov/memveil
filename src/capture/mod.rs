@@ -12,6 +12,7 @@ pub mod dma;
 pub mod dma_ledger;
 pub mod exposure_census;
 pub mod exposure_context_scan;
+pub mod folders;
 pub(crate) mod guest_facts;
 pub(crate) mod judge;
 pub(crate) mod kcore;

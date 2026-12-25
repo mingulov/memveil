@@ -8,8 +8,8 @@ In short; the [release notes](docs/release-notes.md#070-in-development) have the
 - One format, `0.7`, for recordings and JSON. Recordings of 0.6.1 and earlier are not read.
 - `memveil shared`: a total on Hyper-V, AMD SEV and SEV-ES and Intel TDX; what the recording
   itself changed, by driver; limits for CI (`--fail-if-grown`, `--fail-if-kept`,
-  `--fail-if-stray`, `--fail-if-over`); `--from`; the lines `SWAP`, `NETWORK`, `CONSOLE`,
-  `CRASH DUMP` and `HOST DEVICES`; the disks at the end.
+  `--fail-if-stray`, `--fail-if-over`, `--fail-if-plain`); `--from`; the lines `SWAP`,
+  `NETWORK`, `CONSOLE`, `CRASH DUMP` and `HOST DEVICES`; the disks at the end.
 - `memveil record`: the source `bounce-callers`; the group `io`; the running kernel alone
   decides what can be recorded, and one missing function no longer stops everything.
 - `memveil report`: the screen for recordings of `shared`; `--since` compares the traffic.

@@ -162,6 +162,8 @@ memveil shared --from run --format json --fail-if-grown 0:hv_netvsc | tail -n 1 
 [{"option":"--fail-if-grown","name":"hv_netvsc","allowed_bytes":"0","found_bytes":"0","possible_bytes":"0","verdict":"ok","why":null}]
 ```
 
+`--fail-if-plain FOLDER` has the `name` `folder-1` for its first folder, and no sizes.
+
 `verdict` is `ok`, `over` or `not-judged`. `why` says in words why nobody can tell, or what
 the answer relies on, such as page tables that were not compared. `found_bytes` is what is
 certain and `possible_bytes` what is possible, with a minus sign when less is shared, and

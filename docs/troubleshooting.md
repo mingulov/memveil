@@ -117,6 +117,8 @@ What was asked for:
 | `output-exists` | the directory of `--output` already exists | name a new one |
 | `output-parent-missing` | the directory above it does not exist | create it, or name another one |
 | `output-denied` | the directory cannot be created there | name a directory that you can write to |
+| `folder-missing` | a folder of `--fail-if-plain` or `--folder` is not there, or it is a file | name a directory that is there |
+| `folder-denied` | such a folder cannot be opened | name a directory that this user can reach, or use root |
 
 ## Reports look wrong
 

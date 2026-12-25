@@ -1085,3 +1085,110 @@ fn the_same_limit_twice_is_refused() {
         assert_eq!(limits(&list).expect("two questions").0.len(), 2);
     }
 }
+
+/// The recording of a guest with the answers for its folders: start and end.
+fn with_folders(ends: &[[FolderDisk; 2]]) -> Session {
+    use crate::capture::folders::{Reading, samples};
+    let mut out = guest();
+    let of = |end: usize| {
+        let states = ends.iter().map(|both| both[end].clone()).collect();
+        Some(Reading { ts_ns: 5, states })
+    };
+    out.exposure.samples.extend(samples(&[of(0), of(1)]));
+    out
+}
+
+const P: &str = "--fail-if-plain";
+
+#[test]
+fn a_folder_on_an_open_disk_fails_at_either_end() {
+    let unknown = || FolderDisk::Unknown("served_by_the_network".into());
+    let (plain, crypt) = (|| FolderDisk::Plain, || FolderDisk::Encrypted);
+    let open = "over: the disk below it is not encrypted by dm-crypt";
+    let network = "not judged: nobody can tell whether the disk below it is encrypted";
+    for (ends, code, want) in [
+        (
+            [crypt(), crypt()],
+            0,
+            "ok: the disk below it is encrypted".to_string(),
+        ),
+        (
+            [plain(), plain()],
+            5,
+            format!("{open} at the start and at the end"),
+        ),
+        ([plain(), crypt()], 5, format!("{open} at the start")),
+        ([unknown(), plain()], 5, format!("{open} at the end")),
+        (
+            [crypt(), unknown()],
+            4,
+            format!("{network} at the end: it is on the network"),
+        ),
+    ] {
+        let session = with_folders(&[ends]);
+        // While recording the path is there; later only the answer.
+        let got = say(&session, &[P, "/secret/path"]);
+        assert_eq!(got, (code, format!("{P} folder 1: {want}")));
+        assert_eq!(say(&session, &["--from", "run", P]), got);
+    }
+}
+
+#[test]
+fn each_folder_has_its_own_answer_and_no_path() {
+    let one = |state: FolderDisk| [state.clone(), state];
+    let session = with_folders(&[one(FolderDisk::Encrypted), one(FolderDisk::Plain)]);
+    let list = [K, "1G", P, "/secret/a", P, "/secret/b"];
+    let checks = found(&session, &list, None, &[]);
+    let got: Vec<_> = checks
+        .iter()
+        .map(|c| (c.option, c.name.as_deref(), c.verdict))
+        .collect();
+    assert_eq!(
+        got[1..],
+        [
+            (P, Some("folder-1"), Verdict::Ok),
+            (P, Some("folder-2"), Verdict::Over)
+        ]
+    );
+    assert!(!format!("{checks:?}").contains("secret"));
+    assert_eq!(exit_code(&checks), 5);
+    let later = found(&session, &["--from", "run", P], None, &[]);
+    assert_eq!(later, checks[1..]);
+}
+
+#[test]
+fn a_recording_without_the_answer_is_not_judged() {
+    let none = with_folders(&[]);
+    let (code, line) = say(&none, &["--from", "run", P]);
+    assert_eq!(
+        (code, line.as_str()),
+        (
+            4,
+            "--fail-if-plain: not judged: --fail-if-plain was not given when this was recorded"
+        )
+    );
+    let (code, line) = say(&none, &[P, "/secret"]);
+    let want = "--fail-if-plain folder 1: not judged: the recording has no answer for this folder";
+    assert_eq!((code, line.as_str()), (4, want));
+}
+
+#[test]
+fn a_folder_is_only_for_a_new_recording() {
+    let no = "--fail-if-plain takes no value beside --from";
+    for (list, want) in [
+        (&["--from", "run", P, "/secret"][..], no),
+        (&[P, "/secret", "--from", "run"], no),
+        (&["--from=run", "--fail-if-plain=/secret"], no),
+        (
+            &["--from", "run", P, P],
+            "--fail-if-plain can be given only once with --from",
+        ),
+        (&[P], "--fail-if-plain needs a value"),
+        (
+            &[P, "/secret"].repeat(17),
+            "--fail-if-plain can be given 16 times at most",
+        ),
+    ] {
+        assert_eq!(limits(list).unwrap_err(), want);
+    }
+}

@@ -477,6 +477,22 @@ that they can pass is not judged.
 
 `--fail-if-over SIZE` exits 5 when the total at the end is more than SIZE.
 
+`--fail-if-plain FOLDER` exits 5 when the disk below FOLDER is not encrypted by dm-crypt, at the
+start or at the end of the recording. It is judged as the [disks](#disks-and-other-storage) are, for one folder:
+
+- The mount that holds the folder counts, also a bind mount or a btrfs subvolume. All layers down
+  to the last disk are followed: LVM, RAID, partitions. One open disk among several is enough.
+  A null cipher counts as not encrypted.
+- `not judged` is what is on no disk or cannot be followed: a network share, a shared folder of
+  the host, FUSE, a file system in memory, overlay, ZFS, a disk that is a file (loop), a file
+  system with a log on a second device, or a cipher that was not read, which needs root.
+- The recording keeps only `encrypted`, `plain` or `unknown` with the reason, never the path. On
+  stderr and in the JSON the folders are `folder-1`, `folder-2` and so on, in the order of the
+  command line. Like every argument, the path is in the list of processes while it records.
+- A folder that does not exist is refused with exit code 2 before the recording begins.
+- `--from DIR --fail-if-plain`, without FOLDER, judges the answers that the recording has. A
+  recording that was made without the option is `not judged`.
+
 SIZE is a number of bytes, or a number with `K`, `M` or `G`: `64M`. `0` allows nothing.
 MODULE can be `vmlinux`: all code that is built into the kernel, as many drivers are in the
 kernels of cloud images. `-` and `_` are the same in a name. A pool of the kernel that grew
@@ -522,6 +538,7 @@ memveil shared: --fail-if-kept 0:hv_netvsc: over: 18.0 MiB (18870272 bytes) that
   last one: a limit on the total then has two possible answers. What a list with too many
   ranges leaves out can have been such memory.
 - A call to share memory failed, and the page tables do not show that it shared nothing.
+- For `--fail-if-plain`, nobody can tell what is below the folder.
 - For `--fail-if-over`, the size of the kernel image could not be read.
 - The command did not end with exit status 0.
 

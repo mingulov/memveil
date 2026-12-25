@@ -110,6 +110,9 @@ memveil report ./rec
   `/dev/shm`. Under a memory limit it then counts as memory.
 - A program that runs the workload can say when it ended: `--observe-after-ms`, in
   `memveil help record`.
+- `--folder DIR`, together with the source `exposure-context`, adds whether the disk below DIR is
+  encrypted by dm-crypt, at the start and at the end. `memveil shared --from RECORDING
+  --fail-if-plain` turns it into an exit code. The recording has no path.
 - Bounces need a reason. A confidential guest bounces most of its device traffic. An ordinary
   VM hardly does: with `swiotlb=force` at boot every device uses the pool.
 - Is the pool used at all? `sudo cat /sys/kernel/debug/swiotlb/io_tlb_used` is enough for that.

@@ -245,7 +245,7 @@
           },
           "name": {
             "type": ["string", "null"],
-            "description": "The module of the limit, vmlinux for code built into the kernel, fn= and the name of a kernel function, or for --strict the fact that is unknown."
+            "description": "The module of the limit, vmlinux for code built into the kernel, fn= and the name of a kernel function, folder-1 for the first folder of --fail-if-plain, or for --strict the fact that is unknown."
           },
           "allowed_bytes": {
             "type": ["string", "null"],

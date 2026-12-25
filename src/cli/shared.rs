@@ -11,11 +11,12 @@ use crate::capture::child::{
     Child, End, Recorder, keep_ends_of_children, spawn_as_caller, with_access_of_caller,
 };
 use crate::capture::collector::{detection_for, env_mode_for};
+use crate::capture::folders;
 use crate::capture::place::check_output;
 use crate::capture::reader::{CaptureReader, default_limits, read_capture, read_capture_os};
 use crate::capture::run::SHARED_CAPS;
 use crate::cli::durations::parse_duration_s;
-use crate::cli::limits::{Earlier, Limits, exit_code, judge, report};
+use crate::cli::limits::{Earlier, Limits, PLAIN, exit_code, judge, report};
 use crate::cli::options::{self, Misuse, Verb, Words, flag, misuse, path, text as value};
 use crate::cli::record::{SAVED_IN, saved_in};
 use crate::cli::report::{
@@ -86,8 +87,8 @@ pub(crate) const VERB: Verb = Verb {
         "usage: memveil shared [--output DIR] [--duration DURATION] [--after DURATION]\n",
         "       [--since DIR] [--fail-if-grown SIZE[:MODULE]]...\n",
         "       [--fail-if-kept SIZE[:MODULE]]... [--fail-if-stray SIZE]\n",
-        "       [--fail-if-over SIZE] [--format text|json] [--strict]\n",
-        "       [-- COMMAND [ARG...]]\n",
+        "       [--fail-if-over SIZE] [--fail-if-plain FOLDER]...\n",
+        "       [--format text|json] [--strict] [-- COMMAND [ARG...]]\n",
         "       memveil shared --from DIR [--since DIR] ...\n",
     ),
     about: "Show on one screen what memory of this guest the host can read, what was given \
@@ -140,6 +141,13 @@ pub(crate) const VERB: Verb = Verb {
             "SIZE",
             "exit 5 when more than that is shared",
         ),
+        path(
+            "--fail-if-plain",
+            "FOLDER",
+            "exit 5 when its disk is not encrypted",
+        )
+        .many()
+        .bare_with("--from"),
         value(
             "--format",
             "text|json",
@@ -152,19 +160,19 @@ pub(crate) const VERB: Verb = Verb {
         "The default of --output is ./memveil-shared-YYYYMMDD-HHMMSS, in UTC. A DURATION is \
          in seconds, or with s, m or h: 90, 2m. The default of --duration is 10, or 1 without \
          memory encryption, where nothing changes. --after shows what comes back late: 1 to \
-         300 seconds, default 10. The JSON has exact numbers.",
+         300 seconds, default 10.",
         "SIZE is in bytes, or with K, M or G: 64M. --fail-if-grown compares with the recording \
          of --since, else with the start of this one. --fail-if-kept counts what was shared \
-         while recording and is still shared. With MODULE both are about that kernel module in \
-         this recording, and can be given again for another one; vmlinux is all code that is \
-         built into the kernel. In place of MODULE, fn=NAME is the kernel function that the \
-         line called from shows: the first one of the call stack that is no common code. Such \
-         names change with the kernel. Stray memory is \
-         free, or in use by programs, files, kernel objects or page tables: as a rule nobody \
-         shares it on purpose. A line on stderr says what each limit found.",
-        "Under sudo the command runs as the user who called sudo, not as root. Its name, \
-         arguments and environment are never stored or shown, only how it ended. Ctrl-C ends \
-         the recording and still prints the screen.",
+         while recording and still is. Stderr says what each limit found. With MODULE both are \
+         about that kernel module in this \
+         recording; vmlinux is all code that is built into the kernel, and fn=NAME one kernel \
+         function: the first of the call stack that is no common code, as in the line called from. \
+         Such names change with the kernel. Stray memory is free, or in use by \
+         programs, files, kernel objects or page tables, rarely on purpose.",
+        "FOLDER is looked at at the start and at the end. The recording keeps the answers, \
+         never the path. With --from, --fail-if-plain has no FOLDER.",
+        "Under sudo the command runs as the user who called sudo. Its words and environment \
+         are never stored or shown. Ctrl-C stops and prints the screen.",
     ],
     exits: &[
         (
@@ -175,7 +183,7 @@ pub(crate) const VERB: Verb = Verb {
         (1, "an error while recording or printing"),
         (
             2,
-            "wrong options, no such command, or --from or --since names a recording that cannot \
+            "wrong options, no such command or folder, or --from or --since names a recording that cannot \
              be read; nothing was recorded",
         ),
         (
@@ -184,9 +192,8 @@ pub(crate) const VERB: Verb = Verb {
         ),
         (
             4,
-            "a limit could not be judged, or the recording of --since cannot be compared, for \
-             example of another guest; with --strict also when a line is unknown or the command \
-             failed",
+            "a limit could not be judged, or the recording of --since cannot be compared; with \
+             --strict also when a line is unknown or the command failed",
         ),
         (5, "more than a limit allows"),
     ],
@@ -204,6 +211,8 @@ struct Options {
     /// The recording to show in place of a new one.
     from: Option<OsString>,
     limits: Limits,
+    /// Those of `--fail-if-plain`.
+    folders: Vec<OsString>,
     /// `None`: the default for this machine.
     duration_s: Option<u64>,
     after_s: u64,
@@ -259,6 +268,9 @@ fn parse(args: &[OsString]) -> Result<Options, Misuse> {
         since: found.path("--since").map(OsStr::to_owned),
         from: found.path("--from").map(OsStr::to_owned),
         limits,
+        folders: (found.each(&[PLAIN]).into_iter())
+            .map(|(_, folder)| folder.to_owned())
+            .collect(),
         duration_s,
         after_s: after_s.unwrap_or(DEFAULT_SECONDS),
         json,
@@ -576,6 +588,10 @@ fn record(
     if with_command {
         args.extend(["--observe-after-ms", &after]);
     }
+    let mut args: Vec<&OsStr> = args.into_iter().map(OsStr::new).collect();
+    for folder in &options.folders {
+        args.extend([OsStr::new("--folder"), folder]);
+    }
     let mut recorder = Recorder::spawn(&args)?;
     if !with_command {
         recorder.receipt = None;
@@ -799,6 +815,9 @@ pub(crate) fn run_shared(args: &[OsString]) -> i64 {
     }
     if options.output.is_empty() {
         options.output = format!("./memveil-shared-{}", stamp(utc_seconds()));
+    }
+    if let Err(why) = folders::check(PLAIN, &options.folders) {
+        return refused(why, EXIT_INVALID);
     }
     if let Err(why) = check_output(&options.output) {
         return refused(why, EXIT_REFUSAL);

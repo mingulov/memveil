@@ -23,7 +23,7 @@ import subprocess
 import sys
 
 # The words after an option in the help that stand for a directory.
-DIRECTORIES = ("DIR", "OLD")
+DIRECTORIES = ("DIR", "OLD", "FOLDER")
 GROUP = "io"
 
 
