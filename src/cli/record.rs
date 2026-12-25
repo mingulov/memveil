@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! memveil record: admitted attempt capture, optional channels.
 //!
-//! `run_record` implements `record --duration SEC --max-events-bytes
-//! N --output DIR [--capability IDS] [--device NAME]
+//! `run_record` implements `record --duration DURATION --max-events-bytes
+//! N --output DIR [--capability LIST] [--device NAME]
 //! [--strict]` against
 //! the live host. `run_record_with` is the same flow against an
 //! explicit evidence root (plus an optional
@@ -37,23 +37,45 @@ use std::ffi::OsString;
 /// The options of the record verb.
 pub(crate) const VERB: Verb = Verb {
     name: "record",
-    before: concat!(
-        "usage: memveil record --output DIR\n",
-        "       [--duration SEC] [--max-events-bytes N] [--observe-after-ms N]\n",
-        "       [--capability IDS] [--device NAME] [--strict]\n",
-        "\n",
-        "Record selected activity of this guest into DIR (needs root): the\n",
-        "common case is sudo memveil record --output DIR --duration 10.\n",
-        "The running kernel decides: each hook is checked in its own\n",
-        "type data before anything attaches. Diagnostics go to stderr.\n",
+    usage: concat!(
+        "usage: memveil record --output DIR [--duration DURATION] [--capability LIST]\n",
+        "       [--device NAME] [--strict] [--max-events-bytes N]\n",
+        "       [--observe-after-ms N]\n",
     ),
+    about: "Record what this guest does with its bounce buffers and with the memory that it \
+        shares. Needs root. memveil report shows the recording.",
+    examples: &[
+        ("sudo memveil record --output ./rec", "for 60 seconds"),
+        (
+            "sudo memveil record --output ./rec --duration 2h",
+            "for two hours",
+        ),
+        (
+            "sudo memveil record --output ./rec --capability io",
+            "copies and buffers too",
+        ),
+    ],
     options: &[
         text(
             "--output",
             "DIR",
             "new directory for the recording (required)",
         ),
-        text("--duration", "SEC", "how long to record, default 60"),
+        text("--duration", "DURATION", "how long to record, default 60"),
+        text(
+            "--capability",
+            "LIST",
+            "the sources, separated by commas without blanks",
+        ),
+        text(
+            "--device",
+            "NAME",
+            "only the bounces of the device with this name",
+        ),
+        flag(
+            "--strict",
+            "exit 4 unless each source asked for is complete",
+        ),
         text(
             "--max-events-bytes",
             "N",
@@ -62,77 +84,42 @@ pub(crate) const VERB: Verb = Verb {
         text(
             "--observe-after-ms",
             "N",
-            "take one completion receipt on stdin",
-        ),
-        text("--capability", "IDS", "the sources, separated by commas"),
-        text(
-            "--device",
-            "NAME",
-            "only the bounce attempts of this device",
-        ),
-        flag(
-            "--strict",
-            "exit 4 if incomplete; copies need mapping-lifecycle",
+            "go on for N ms after a workload that stdin tells of",
         ),
     ],
-    after: concat!(
-        "SEC counts from the ready line, printed once every selected\n",
-        "source listens. The recorded window can start before that\n",
-        "line, so it can be longer than SEC by the time the start takes.\n",
-        "\n",
-        "--max-events-bytes defaults to 1073741824, the replay default,\n",
-        "and must lie in 131072..4294967296; a larger capture replays\n",
-        "with the same --max-events-bytes.\n",
-        "\n",
-        "--observe-after-ms N opts into one completion receipt via stdin pipe.\n",
-        "After readiness, send: complete SESSION EARLIEST_NS LATEST_NS\n",
-        "then close the pipe. Use guest CLOCK_MONOTONIC nanoseconds.\n",
-        "The normal duration and size limits still apply. The marker is\n",
-        "controller-declared, and follow-up does not prove source coverage.\n",
-        "After a stop signal it waits for the receipt until the pipe is closed,\n",
-        "a second signal comes or 15 seconds passed.\n",
-        "\n",
-        "--capability selects the sources as a comma-separated list\n",
-        "without spaces. Without it: attempt-trace, and bounce-callers\n",
-        "where it can run, which counts the bounces by the kernel code\n",
-        "that asked for them. Alone, bounce-callers writes no record for\n",
-        "each bounce: for recordings of hours or days.\n",
-        "Only mapping-lifecycle and copy-actual imply attempt-trace.\n",
-        "Snapshot channels do not add attempt tracing.\n",
-        "A source whose hooks do not fit this kernel refuses the run,\n",
-        "and the last line says what works; memveil doctor shows all.\n",
-        "io records each of attempt-trace, mapping-lifecycle,\n",
-        "copy-actual and bounce-callers that can run, and names the\n",
-        "others. census, mapping-inventory and exposure-context attach\n",
-        "no hook.\n",
-        "\n",
-        "--device NAME keeps only the bounce attempts, and the rows\n",
-        "of bounce-callers, whose observed device name is exactly NAME\n",
-        "(a literal exact match: no glob, prefix, or case folding).\n",
-        "Lifecycle/copy records and global counters, pool\n",
-        "samples, and conversions are always retained, and\n",
-        "the selector is recorded in the session capture\n",
-        "filters with its dropped-attempt count.\n",
-        "\n",
-        "Example:\n",
-        "  sudo memveil record --output /tmp/cap1 --duration 10\n",
-        "  sudo memveil record --output /tmp/cap2 --duration 30 --capability attempt-trace,mapping-lifecycle\n",
-        "\n",
-        "Exit 0 for a finalized capture (including zero-event\n",
-        "and signal stops; completeness rides in the session\n",
-        "verdict), 4 under --strict unless each source that you\n",
-        "asked for is complete, 3 when the run cannot start, 2 on\n",
-        "usage errors, 1 on error or unfinalizable output.\n",
-        "\n",
-        support_line!(),
-        "\n",
-        "MemVeil performs no attestation and cannot observe host reads.\n",
-        "SWIOTLB attempts and executed copies are separate measurements.\n",
-        "Unmapping does not imply erasure. Exit 0 can include partial\n",
-        "evidence. Read `verdict:` or use `--strict`. Metadata includes boot and\n",
-        "kernel fingerprints. See\n",
-        "https://github.com/mingulov/memveil/blob/main/docs/support.md\n",
-    ),
+    sources: true,
+    more: &[
+        "Without --capability: attempt-trace, and bounce-callers where it can run. Alone, \
+         bounce-callers writes no record for each bounce: for recordings of hours or days. \
+         mapping-lifecycle and copy-actual add attempt-trace. A source that cannot run here \
+         refuses the recording, and the last line says what works; io goes on with the \
+         others. BTF is the type data of the kernel. memveil doctor says what can run here.",
+        "A DURATION is in seconds, or with s, m or h: 90, 2m. It counts from the line ready, \
+         when every source listens. Ctrl-C ends the recording and keeps it.",
+        "--device compares the whole name. Everything but the bounces and their callers is \
+         still recorded for all devices. --strict with copy-actual needs mapping-lifecycle.",
+        "--max-events-bytes is 131072 to 4294967296. To read a recording larger than the \
+         default, give report the same limit.",
+        "--observe-after-ms takes one line on a stdin pipe after the line ready: complete \
+         SESSION EARLIEST_NS LATEST_NS, then the end of the pipe. SESSION is the id in the \
+         line ready, and the times are of CLOCK_MONOTONIC of this guest: the workload ended \
+         between them. --duration still ends the recording.",
+    ],
+    exits: &[
+        (
+            0,
+            "the recording is finished, also when it was stopped, has no events or lost some",
+        ),
+        (1, "an error: the recording could not be finished"),
+        (2, "wrong options"),
+        (3, "cannot record here, or the output exists"),
+        (
+            4,
+            "with --strict: a source that you asked for is not complete",
+        ),
+    ],
+    support: true,
+    page: "lifecycle-hooks.md",
     words: Words::None,
 };
 
@@ -282,6 +269,8 @@ pub(crate) fn run_record(args: &[OsString]) -> i64 {
 mod tests {
 
     use super::{VERB, parse_record_args, record_done_line, unmatched};
+    use crate::model::exposure::CAP_GROUP_IO;
+    use crate::platform::hooks::source_names;
 
     fn args(words: &[&str]) -> Vec<std::ffi::OsString> {
         words.iter().map(std::ffi::OsString::from).collect()
@@ -577,13 +566,22 @@ mod tests {
     #[test]
     fn record_usage_shape() {
         let text = VERB.help();
-        assert!(text.starts_with("usage: memveil record --output DIR\n"));
+        assert!(text.starts_with("usage: memveil record --output DIR "));
         assert!(!text.contains("discover"));
         assert!(text.contains("--device NAME"));
-        assert!(text.contains("literal"));
-        assert!(text.contains("Example:"));
-        assert!(text.ends_with(
-            "fingerprints. See\nhttps://github.com/mingulov/memveil/blob/main/docs/support.md\n"
-        ));
+        // The table has every source, in the order of a recording, then `io`.
+        let table = text.split_once("  source ").expect("the table").1;
+        let rows = table.split("\n\n").next().unwrap().lines().skip(1);
+        let names: Vec<_> = rows
+            .filter_map(|row| row.split_whitespace().next())
+            .collect();
+        let all: Vec<_> = source_names().chain([CAP_GROUP_IO]).collect();
+        assert_eq!(names, all);
+        for row in table.split("\n\n").next().unwrap().lines() {
+            assert!(
+                row.split("  ").filter(|cell| !cell.is_empty()).count() >= 2,
+                "{row}"
+            );
+        }
     }
 }

@@ -82,31 +82,34 @@ const ROOTLESS: &str = "mapping-inventory,exposure-context";
 /// The options of the shared verb.
 pub(crate) const VERB: Verb = Verb {
     name: "shared",
-    before: concat!(
-        "usage: memveil shared [--output DIR] [--duration SECONDS] [--after SECONDS]\n",
+    usage: concat!(
+        "usage: memveil shared [--output DIR] [--duration DURATION] [--after DURATION]\n",
         "       [--since DIR] [--fail-if-grown SIZE[:MODULE]]\n",
         "       [--fail-if-kept SIZE[:MODULE]] [--fail-if-stray SIZE]\n",
         "       [--fail-if-over SIZE] [--format text|json] [--strict]\n",
         "       [-- COMMAND [ARG...]]\n",
         "       memveil shared --from DIR [--since DIR] ...\n",
-        "\n",
-        "Show on one screen what memory of this guest the host can read, what was\n",
-        "given back, and what is not known. The total needs root and an AMD SEV\n",
-        "or Intel TDX guest, or one that Hyper-V isolates.\n",
-        "\n",
-        "  sudo memveil shared                    record for 10 seconds\n",
-        "  sudo memveil shared -- ./my-workload   record while a command runs\n",
     ),
+    about: "Show on one screen what memory of this guest the host can read, what was given \
+        back, and what is not known. The total needs root and an AMD SEV or Intel TDX guest, \
+        or one that Hyper-V isolates.",
+    examples: &[
+        ("sudo memveil shared", "record for 10 seconds"),
+        (
+            "sudo memveil shared -- ./my-workload",
+            "record while a command runs",
+        ),
+    ],
     options: &[
         value("--output", "DIR", "new directory for the recording"),
         value(
             "--duration",
-            "SECONDS",
+            "DURATION",
             "how long to record without a command",
         ),
         value(
             "--after",
-            "SECONDS",
+            "DURATION",
             "how long to record after the command ended",
         ),
         path("--from", "DIR", "show this recording again, record nothing"),
@@ -142,31 +145,45 @@ pub(crate) const VERB: Verb = Verb {
         ),
         flag("--strict", "exit 4 when something asked for is unknown"),
     ],
-    after: concat!(
-        "The default of --output is ./memveil-shared-YYYYMMDD-HHMMSS, in UTC. The\n",
-        "default of --duration is 10, or 1 without memory encryption, where nothing\n",
-        "changes. --after shows what comes back late: 1 to 300, default 10. The\n",
-        "recording of --since must be of the same guest. The JSON has exact numbers.\n",
-        "SIZE is in bytes, or with K, M or G: 64M. --fail-if-grown compares with\n",
-        "the recording of --since, else with the start of this one. --fail-if-kept\n",
-        "counts what was shared while recording and is still shared. With MODULE\n",
-        "both are about that kernel module in this recording; vmlinux is all code\n",
-        "that is built into the kernel. Stray memory is free, or in use by programs,\n",
-        "files, kernel objects or page tables: as a rule nobody shares it on\n",
-        "purpose. A line on stderr says what each limit found.\n",
-        "\n",
-        "Under sudo the command runs as the user who called sudo, not as root.\n",
-        "Its name, arguments and environment are never stored or shown, only how\n",
-        "it ended. Ctrl-C ends the recording and still prints the screen.\n",
-        "\n",
-        "Exit 0 means the screen was printed, also when the command failed. It\n",
-        "never means that all is fine. 1: error, 2: usage, 3: cannot record,\n",
-        "4: a limit that could not be judged, unknown lines or a failed command\n",
-        "under --strict, or a recording of --since that cannot be compared, for\n",
-        "example of another guest, 5: more than a limit allows. See\n",
-        "https://github.com/mingulov/memveil/blob/main/docs/shared.md\n",
-        "MemVeil performs no attestation and cannot observe host reads.\n",
-    ),
+    sources: false,
+    more: &[
+        "The default of --output is ./memveil-shared-YYYYMMDD-HHMMSS, in UTC. A DURATION is \
+         in seconds, or with s, m or h: 90, 2m. The default of --duration is 10, or 1 without \
+         memory encryption, where nothing changes. --after shows what comes back late: 1 to \
+         300 seconds, default 10. The JSON has exact numbers.",
+        "SIZE is in bytes, or with K, M or G: 64M. --fail-if-grown compares with the recording \
+         of --since, else with the start of this one. --fail-if-kept counts what was shared \
+         while recording and is still shared. With MODULE both are about that kernel module in \
+         this recording; vmlinux is all code that is built into the kernel. Stray memory is \
+         free, or in use by programs, files, kernel objects or page tables: as a rule nobody \
+         shares it on purpose. A line on stderr says what each limit found.",
+        "Under sudo the command runs as the user who called sudo, not as root. Its name, \
+         arguments and environment are never stored or shown, only how it ended. Ctrl-C ends \
+         the recording and still prints the screen.",
+    ],
+    exits: &[
+        (
+            0,
+            "the screen was printed, also when the command failed; this never means that all is \
+             fine",
+        ),
+        (1, "an error while recording or printing"),
+        (
+            2,
+            "wrong options, no such command, or --from or --since names a recording that cannot \
+             be read; nothing was recorded",
+        ),
+        (3, "cannot record here, or the output exists"),
+        (
+            4,
+            "a limit could not be judged, or the recording of --since cannot be compared, for \
+             example of another guest; with --strict also when a line is unknown or the command \
+             failed",
+        ),
+        (5, "more than a limit allows"),
+    ],
+    support: false,
+    page: "shared.md",
     words: Words::Command,
 };
 
@@ -200,7 +217,7 @@ fn parse(args: &[OsString]) -> Result<Options, Misuse> {
         None => Ok(None),
         Some(value) => match parse_duration_s(value) {
             Ok(seconds) => Ok(Some(seconds)),
-            Err(_) => Err(wrong(format!("{name} needs a number of seconds from 1"))),
+            Err(e) => Err(wrong(format!("{name}: {}", e.message))),
         },
     };
     let (duration_s, after_s) = (seconds("--duration")?, seconds("--after")?);
@@ -240,6 +257,12 @@ fn parse(args: &[OsString]) -> Result<Options, Misuse> {
         strict: found.has("--strict"),
         command: found.command.unwrap_or_default().to_vec(),
     })
+}
+
+/// `1 second`, `2 seconds`; `more` stands before the unit.
+fn seconds(count: u64, more: &str) -> String {
+    let unit = if count == 1 { "second" } else { "seconds" };
+    format!("{count} {more}{unit}")
 }
 
 /// `YYYYMMDD-HHMMSS` in UTC.
@@ -395,11 +418,7 @@ impl Run<'_> {
         let Some(id) = id else { return };
         self.session_id = id.to_string();
         let Some(command) = self.command.as_mut() else {
-            let time = match self.duration_s {
-                1 => "1 second".to_string(),
-                n => format!("{n} seconds"),
-            };
-            say(&format!("recording for {time}"));
+            say(&format!("recording for {}", seconds(self.duration_s, "")));
             return;
         };
         if self.stopped.is_some() {
@@ -441,8 +460,8 @@ impl Run<'_> {
                 let sent = pipe.write_all(line.as_bytes()).is_ok();
                 if sent && self.stopped.is_none() {
                     say(&format!(
-                        "the command ended; recording for {} more seconds",
-                        self.after_s
+                        "the command ended; recording for {}",
+                        seconds(self.after_s, "more ")
                     ));
                 }
             }
@@ -1037,6 +1056,13 @@ mod tests {
     use crate::model::exposure::CoverageSource;
     use crate::model::fingerprint::GuestFacts;
     use crate::model::session::{EvidenceItem, GUEST_SOURCE_UNREAD, HYPERVISOR_ISOLATION};
+
+    #[test]
+    fn one_second_is_no_plural() {
+        assert_eq!(seconds(1, ""), "1 second");
+        assert_eq!(seconds(2, "more "), "2 more seconds");
+        assert_eq!(seconds(1, "more "), "1 more second");
+    }
 
     fn words(list: &[&str]) -> Vec<OsString> {
         list.iter().map(OsString::from).collect()

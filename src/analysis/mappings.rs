@@ -31,8 +31,7 @@
 //!   an unpaired failure still counts, and an unpaired release
 //!   invalidates live state.
 //!
-//! Metrics are a pure function of consumed state, so snapshot and
-//! finish share this one implementation.
+//! Metrics are a pure function of consumed state.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -169,7 +168,7 @@ pub(super) struct MappingQuality {
     detail_lost: bool,
 }
 
-/// Bounded lifecycle state with shared snapshot/finish metrics.
+/// Bounded lifecycle state and its metrics.
 #[derive(Debug, Clone)]
 pub struct MappingTracker<
     const ACTIVE_N: usize = ACTIVE_MAX,

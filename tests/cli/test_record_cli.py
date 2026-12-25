@@ -42,10 +42,11 @@ def test_record_refuses_and_leaves_nothing(tmp_path, args, code, reason):
     refused("record", tmp_path / "out", args, code, [reason])
 
 
-def test_a_refused_record_leaves_a_used_directory_as_it_was(tmp_path):
+def test_a_record_without_rights_leaves_a_used_directory_as_it_was(tmp_path):
+    # Without root it ends before it looks at the place: src/capture/place.rs tests that.
     (tmp_path / "session.json").write_text("{}")
     done = memveil("record", "--output", tmp_path)
-    assert done.returncode == 3, done.stderr
+    assert done.returncode == 3 and "code: tracefs-denied" in done.stderr, done.stderr
     assert [path.name for path in tmp_path.iterdir()] == ["session.json"]
     assert (tmp_path / "session.json").read_text() == "{}"
 

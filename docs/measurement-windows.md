@@ -19,6 +19,11 @@ The `ready` line is printed later, once every selected source listens, and
 `--duration` counts from it. The window can therefore be longer than the
 duration by the time the start takes.
 
+With `--observe-after-ms N` a program that runs the workload can tell `record` when it
+ended: `memveil help record` has the line that it writes. `record` believes this time and
+goes on for N milliseconds. After a stop signal it waits for the line until the pipe is
+closed, a second signal comes or 15 seconds passed.
+
 ## Stop
 
 Every source stops at one moment, however the recording ends: its duration is over,

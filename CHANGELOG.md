@@ -26,6 +26,14 @@ Disks:
 - `--fail-if-stray` and `--fail-if-over`: `shared_total::stray` has the kinds.
 - `tools/vm-numbers` checks the numbers of two test drivers and the exit code of each limit.
 
+Help and man pages:
+
+- `Verb` has the parts of a help text (`src/cli/options.rs`); a test holds width, length and
+  the link. The sources are one table, `SOURCE_WORDS` in `src/model/exposure.rs`.
+- `scripts/gen-completions.py` needs `--binary` and reads all from the help; it has no list of
+  its own. `scripts/gen-man.py` sorts the help under the headings of man.
+- The table of the exit codes in docs/support.md equals that of each man page (a test).
+
 Reports:
 
 - `--strict` judges the sources that were asked for and names what is missing.

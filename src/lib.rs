@@ -12,13 +12,6 @@
 // The commands write through the functions of `cli`, which know a closed pipe.
 #![warn(clippy::print_stdout)]
 
-/// The support sentence as a literal, for `concat!` help texts.
-macro_rules! support_line {
-    () => {
-        "Tested on AMD SEV-SNP on AWS, and on Hyper-V with VBS isolation. AMD SEV, SEV-ES, Intel TDX and Azure confidential VMs are counted too, but nobody has tested them on a real guest."
-    };
-}
-
 // The modules are private to the program, so a build reports code that
 // nothing reaches. `test-door` opens them for the tests; cargo turns it on
 // for tests only (see [dev-dependencies]).

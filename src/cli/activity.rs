@@ -24,30 +24,45 @@ type PoolView = Result<WindowReport, &'static str>;
 /// The options of the activity verb.
 pub(crate) const VERB: Verb = Verb {
     name: "activity",
-    before: concat!(
-        "usage: memveil activity [--bins N] [--format text|json] [--allow-partial]\n",
-        "       [--pool-windows] DIR\n",
-        "\n",
-        "Show when a capture has the most retained bounce requests, executed\n",
-        "copies in each direction and mapping results. The recorded window is\n",
-        "cut into equal time bins. Needs no privileges and records nothing.\n",
+    usage: concat!(
+        "usage: memveil activity [--bins N] [--pool-windows] [--allow-partial]\n",
+        "       [--format text|json] DIR\n",
     ),
-    options: &[
-        text("--bins", "N", "number of time bins, 1 to 128, default 16"),
-        text("--format", "text|json", "text is the default"),
-        flag("--allow-partial", "recover a verified checkpoint prefix"),
-        flag("--pool-windows", "add the copies between pool samples"),
+    about: "Show when a recording has the most bounces, copies and mappings. Experimental: \
+        everything about this command can change in any release. Needs no root when the \
+        files are yours.",
+    examples: &[
+        ("memveil activity ./rec", "the busiest parts"),
+        ("memveil activity --bins 60 ./rec", "in 60 equal parts"),
     ],
-    after: concat!(
-        "Empty bins are not proof of idle hardware; unavailable sources stay\n",
-        "unmeasured. Captures with exposure-context also show the retained control\n",
-        "readings and their spacing. --pool-windows adds retained copy records\n",
-        "bracketed by actual SWIOTLB samples, without attributing them to the\n",
-        "sampled pool.\n",
-        "\n",
-        "Exit 0 when something was measured, 4 when nothing was or for checkpoint\n",
-        "recovery, 2 for invalid input or usage.\n",
-    ),
+    options: &[
+        text("--bins", "N", "number of equal parts, 1 to 128, default 16"),
+        flag("--pool-windows", "add the copies between two pool samples"),
+        flag(
+            "--allow-partial",
+            "read what is left of a cut off recording",
+        ),
+        text("--format", "text|json", "text is the default"),
+    ],
+    sources: false,
+    more: &[
+        "A part without events does not prove that the hardware was idle. What was not \
+         recorded is unavailable, not zero. With exposure-context in the recording it also \
+         shows how the settings were sampled. --pool-windows does not say which pool a copy \
+         used.",
+    ],
+    exits: &[
+        (0, "the parts were printed"),
+        (1, "an error: standard output cannot be written"),
+        (2, "wrong options, or a recording that cannot be read"),
+        (
+            4,
+            "nothing to show was recorded, or the recording was cut off and --allow-partial \
+             read what is left",
+        ),
+    ],
+    support: false,
+    page: "observations-quick-tour.md",
     words: Words::Dir,
 };
 

@@ -127,7 +127,7 @@ fn help_verbs_print_usage_to_stdout() {
             text.starts_with("usage: memveil <shared|record|report"),
             "verb {verb}"
         );
-        assert!(text.contains("Run 'memveil <verb> --help' for verb options."));
+        assert!(text.contains("Every command has -h and --help."));
     }
 }
 
@@ -384,67 +384,61 @@ fn help_flag_wins_anywhere() {
 
 #[test]
 fn help_bytes_pinned_rust() {
-    // Every --help plus
-    // --version byte-pinned. Help prose describes the shipped
-    // product (embedded objects, explicit-only
-    // minting); any wording change re-pins here deliberately.
+    // Every --help plus --version byte-pinned; any wording
+    // change re-pins here deliberately.
     const TOP_HELP: &str = r#"usage: memveil <shared|record|report|activity|doctor|help|version> [args]
 
-Investigate memory sharing and I/O in x86-64 Linux guests. Verbs:
-  shared        show what memory the host can read, on one screen
-  doctor        say whether shared works here and what record can take
-  record        capture selected guest activity (root for eBPF tracing)
-  report        inspect a capture offline
-  activity      find bounce and copy bursts, including between pool samples
-Start: sudo memveil shared, or with a command: sudo memveil shared -- COMMAND
-More: memveil doctor → sudo memveil record --output /tmp/cap1 --duration 10 → memveil report /tmp/cap1
-Run 'memveil <verb> --help' for verb options.
+Show what memory of this Linux guest the host can read, and what moves
+through it.
 
-Tested on AMD SEV-SNP on AWS, and on Hyper-V with VBS isolation. AMD SEV, SEV-ES, Intel TDX and Azure confidential VMs are counted too, but nobody has tested them on a real guest.
+  memveil doctor                    does it work here?
+  sudo memveil shared               what the host can read
+  sudo memveil shared -- COMMAND    the same while a command runs
+  sudo memveil record --output DIR  record the bounces
+  memveil report DIR                show a recording again
+
+Commands:
+  shared    show what memory the host can read, on one screen
+  record    record bounces, copies, shares and more; needs root
+  report    show a recording, or what changed between two
+  activity  find the busiest times of a recording (experimental)
+  doctor    say what works on this machine and what helps
+  help      this text, or that of a command: memveil help record
+  version   the version; also -V and --version
+
+Every command has -h and --help.
+
+Exit codes of all commands:
+  0  done; this never means that all is fine or that nothing is missing
+  1  an error, also when standard output cannot be written
+  2  wrong options, or a recording that cannot be read
+  3  cannot record here
+  4  incomplete, or not judged
+  5  more than a limit allows
+
+Tested on AMD SEV-SNP on AWS, and on Hyper-V with VBS isolation. AMD SEV,
+SEV-ES, Intel TDX and Azure confidential VMs are counted too, but nobody has
+tested them on a real guest.
 MemVeil performs no attestation and cannot observe host reads.
-SWIOTLB attempts and executed copies are separate measurements.
-Unmapping does not imply erasure. Exit 0 can include partial
-evidence. Read `verdict:` or use `--strict`. Metadata includes boot and
-kernel fingerprints. See
 https://github.com/mingulov/memveil/blob/main/docs/support.md
 "#;
-    const HELP_VERB: &str = r#"usage: memveil <shared|record|report|activity|doctor|help|version> [args]
-
-Investigate memory sharing and I/O in x86-64 Linux guests. Verbs:
-  shared        show what memory the host can read, on one screen
-  doctor        say whether shared works here and what record can take
-  record        capture selected guest activity (root for eBPF tracing)
-  report        inspect a capture offline
-  activity      find bounce and copy bursts, including between pool samples
-Start: sudo memveil shared, or with a command: sudo memveil shared -- COMMAND
-More: memveil doctor → sudo memveil record --output /tmp/cap1 --duration 10 → memveil report /tmp/cap1
-Run 'memveil <verb> --help' for verb options.
-
-Tested on AMD SEV-SNP on AWS, and on Hyper-V with VBS isolation. AMD SEV, SEV-ES, Intel TDX and Azure confidential VMs are counted too, but nobody has tested them on a real guest.
-MemVeil performs no attestation and cannot observe host reads.
-SWIOTLB attempts and executed copies are separate measurements.
-Unmapping does not imply erasure. Exit 0 can include partial
-evidence. Read `verdict:` or use `--strict`. Metadata includes boot and
-kernel fingerprints. See
-https://github.com/mingulov/memveil/blob/main/docs/support.md
-"#;
-    const SHARED_HELP: &str = r#"usage: memveil shared [--output DIR] [--duration SECONDS] [--after SECONDS]
+    const SHARED_HELP: &str = r#"usage: memveil shared [--output DIR] [--duration DURATION] [--after DURATION]
        [--since DIR] [--fail-if-grown SIZE[:MODULE]]
        [--fail-if-kept SIZE[:MODULE]] [--fail-if-stray SIZE]
        [--fail-if-over SIZE] [--format text|json] [--strict]
        [-- COMMAND [ARG...]]
        memveil shared --from DIR [--since DIR] ...
 
-Show on one screen what memory of this guest the host can read, what was
-given back, and what is not known. The total needs root and an AMD SEV
-or Intel TDX guest, or one that Hyper-V isolates.
+Show on one screen what memory of this guest the host can read, what was given
+back, and what is not known. The total needs root and an AMD SEV or Intel TDX
+guest, or one that Hyper-V isolates.
 
-  sudo memveil shared                    record for 10 seconds
-  sudo memveil shared -- ./my-workload   record while a command runs
+  sudo memveil shared                   record for 10 seconds
+  sudo memveil shared -- ./my-workload  record while a command runs
 
   --output DIR                   new directory for the recording
-  --duration SECONDS             how long to record without a command
-  --after SECONDS                how long to record after the command ended
+  --duration DURATION            how long to record without a command
+  --after DURATION               how long to record after the command ended
   --from DIR                     show this recording again, record nothing
   --since DIR                    also say what changed since this recording
   --fail-if-grown SIZE[:MODULE]  exit 5 when more is shared than before
@@ -454,176 +448,219 @@ or Intel TDX guest, or one that Hyper-V isolates.
   --format text|json             json: the same facts as one JSON line
   --strict                       exit 4 when something asked for is unknown
 
-The default of --output is ./memveil-shared-YYYYMMDD-HHMMSS, in UTC. The
-default of --duration is 10, or 1 without memory encryption, where nothing
-changes. --after shows what comes back late: 1 to 300, default 10. The
-recording of --since must be of the same guest. The JSON has exact numbers.
-SIZE is in bytes, or with K, M or G: 64M. --fail-if-grown compares with
-the recording of --since, else with the start of this one. --fail-if-kept
-counts what was shared while recording and is still shared. With MODULE
-both are about that kernel module in this recording; vmlinux is all code
-that is built into the kernel. Stray memory is free, or in use by programs,
-files, kernel objects or page tables: as a rule nobody shares it on
-purpose. A line on stderr says what each limit found.
+The default of --output is ./memveil-shared-YYYYMMDD-HHMMSS, in UTC. A
+DURATION is in seconds, or with s, m or h: 90, 2m. The default of --duration
+is 10, or 1 without memory encryption, where nothing changes. --after shows
+what comes back late: 1 to 300 seconds, default 10. The JSON has exact
+numbers.
 
-Under sudo the command runs as the user who called sudo, not as root.
-Its name, arguments and environment are never stored or shown, only how
-it ended. Ctrl-C ends the recording and still prints the screen.
+SIZE is in bytes, or with K, M or G: 64M. --fail-if-grown compares with the
+recording of --since, else with the start of this one. --fail-if-kept counts
+what was shared while recording and is still shared. With MODULE both are
+about that kernel module in this recording; vmlinux is all code that is built
+into the kernel. Stray memory is free, or in use by programs, files, kernel
+objects or page tables: as a rule nobody shares it on purpose. A line on
+stderr says what each limit found.
 
-Exit 0 means the screen was printed, also when the command failed. It
-never means that all is fine. 1: error, 2: usage, 3: cannot record,
-4: a limit that could not be judged, unknown lines or a failed command
-under --strict, or a recording of --since that cannot be compared, for
-example of another guest, 5: more than a limit allows. See
-https://github.com/mingulov/memveil/blob/main/docs/shared.md
+Under sudo the command runs as the user who called sudo, not as root. Its
+name, arguments and environment are never stored or shown, only how it ended.
+Ctrl-C ends the recording and still prints the screen.
+
+Exit codes:
+  0  the screen was printed, also when the command failed; this never means
+     that all is fine
+  1  an error while recording or printing
+  2  wrong options, no such command, or --from or --since names a recording
+     that cannot be read; nothing was recorded
+  3  cannot record here, or the output exists
+  4  a limit could not be judged, or the recording of --since cannot be
+     compared, for example of another guest; with --strict also when a line is
+     unknown or the command failed
+  5  more than a limit allows
+
 MemVeil performs no attestation and cannot observe host reads.
+https://github.com/mingulov/memveil/blob/main/docs/shared.md
 "#;
-    const RECORD_HELP: &str = r#"usage: memveil record --output DIR
-       [--duration SEC] [--max-events-bytes N] [--observe-after-ms N]
-       [--capability IDS] [--device NAME] [--strict]
+    const RECORD_HELP: &str = r#"usage: memveil record --output DIR [--duration DURATION] [--capability LIST]
+       [--device NAME] [--strict] [--max-events-bytes N]
+       [--observe-after-ms N]
 
-Record selected activity of this guest into DIR (needs root): the
-common case is sudo memveil record --output DIR --duration 10.
-The running kernel decides: each hook is checked in its own
-type data before anything attaches. Diagnostics go to stderr.
+Record what this guest does with its bounce buffers and with the memory that
+it shares. Needs root. memveil report shows the recording.
+
+  sudo memveil record --output ./rec                  for 60 seconds
+  sudo memveil record --output ./rec --duration 2h    for two hours
+  sudo memveil record --output ./rec --capability io  copies and buffers too
 
   --output DIR          new directory for the recording (required)
-  --duration SEC        how long to record, default 60
+  --duration DURATION   how long to record, default 60
+  --capability LIST     the sources, separated by commas without blanks
+  --device NAME         only the bounces of the device with this name
+  --strict              exit 4 unless each source asked for is complete
   --max-events-bytes N  size limit of the events, default 1 GiB
-  --observe-after-ms N  take one completion receipt on stdin
-  --capability IDS      the sources, separated by commas
-  --device NAME         only the bounce attempts of this device
-  --strict              exit 4 if incomplete; copies need mapping-lifecycle
+  --observe-after-ms N  go on for N ms after a workload that stdin tells of
 
-SEC counts from the ready line, printed once every selected
-source listens. The recorded window can start before that
-line, so it can be longer than SEC by the time the start takes.
+  source             records                           needs
+  attempt-trace      each request for a bounce buffer  swiotlb tracepoint
+  mapping-lifecycle  each buffer taken and freed       hooks, BTF
+  copy-actual        each copy to or from a buffer     hooks, BTF
+  bounce-callers     which kernel code asks for them   swiotlb tracepoint, BTF
+  census             the amount shared, start and end  any kernel
+  object-lifetimes   each range shared or given back   confidential guest, BTF
+  dma-paths          DMA maps, queues (experimental)   hooks, BTF
+  mapping-inventory  device memory: MMIO and DAX       any kernel
+  exposure-context   swap, dumps, modules, disks       any kernel
+  io                 the first four, each where it can run
 
---max-events-bytes defaults to 1073741824, the replay default,
-and must lie in 131072..4294967296; a larger capture replays
-with the same --max-events-bytes.
+Without --capability: attempt-trace, and bounce-callers where it can run.
+Alone, bounce-callers writes no record for each bounce: for recordings of
+hours or days. mapping-lifecycle and copy-actual add attempt-trace. A source
+that cannot run here refuses the recording, and the last line says what works;
+io goes on with the others. BTF is the type data of the kernel. memveil doctor
+says what can run here.
 
---observe-after-ms N opts into one completion receipt via stdin pipe.
-After readiness, send: complete SESSION EARLIEST_NS LATEST_NS
-then close the pipe. Use guest CLOCK_MONOTONIC nanoseconds.
-The normal duration and size limits still apply. The marker is
-controller-declared, and follow-up does not prove source coverage.
-After a stop signal it waits for the receipt until the pipe is closed,
-a second signal comes or 15 seconds passed.
+A DURATION is in seconds, or with s, m or h: 90, 2m. It counts from the line
+ready, when every source listens. Ctrl-C ends the recording and keeps it.
 
---capability selects the sources as a comma-separated list
-without spaces. Without it: attempt-trace, and bounce-callers
-where it can run, which counts the bounces by the kernel code
-that asked for them. Alone, bounce-callers writes no record for
-each bounce: for recordings of hours or days.
-Only mapping-lifecycle and copy-actual imply attempt-trace.
-Snapshot channels do not add attempt tracing.
-A source whose hooks do not fit this kernel refuses the run,
-and the last line says what works; memveil doctor shows all.
-io records each of attempt-trace, mapping-lifecycle,
-copy-actual and bounce-callers that can run, and names the
-others. census, mapping-inventory and exposure-context attach
-no hook.
+--device compares the whole name. Everything but the bounces and their callers
+is still recorded for all devices. --strict with copy-actual needs
+mapping-lifecycle.
 
---device NAME keeps only the bounce attempts, and the rows
-of bounce-callers, whose observed device name is exactly NAME
-(a literal exact match: no glob, prefix, or case folding).
-Lifecycle/copy records and global counters, pool
-samples, and conversions are always retained, and
-the selector is recorded in the session capture
-filters with its dropped-attempt count.
+--max-events-bytes is 131072 to 4294967296. To read a recording larger than
+the default, give report the same limit.
 
-Example:
-  sudo memveil record --output /tmp/cap1 --duration 10
-  sudo memveil record --output /tmp/cap2 --duration 30 --capability attempt-trace,mapping-lifecycle
+--observe-after-ms takes one line on a stdin pipe after the line ready:
+complete SESSION EARLIEST_NS LATEST_NS, then the end of the pipe. SESSION is
+the id in the line ready, and the times are of CLOCK_MONOTONIC of this guest:
+the workload ended between them. --duration still ends the recording.
 
-Exit 0 for a finalized capture (including zero-event
-and signal stops; completeness rides in the session
-verdict), 4 under --strict unless each source that you
-asked for is complete, 3 when the run cannot start, 2 on
-usage errors, 1 on error or unfinalizable output.
+Exit codes:
+  0  the recording is finished, also when it was stopped, has no events or
+     lost some
+  1  an error: the recording could not be finished
+  2  wrong options
+  3  cannot record here, or the output exists
+  4  with --strict: a source that you asked for is not complete
 
-Tested on AMD SEV-SNP on AWS, and on Hyper-V with VBS isolation. AMD SEV, SEV-ES, Intel TDX and Azure confidential VMs are counted too, but nobody has tested them on a real guest.
+Tested on AMD SEV-SNP on AWS, and on Hyper-V with VBS isolation. AMD SEV,
+SEV-ES, Intel TDX and Azure confidential VMs are counted too, but nobody has
+tested them on a real guest.
 MemVeil performs no attestation and cannot observe host reads.
-SWIOTLB attempts and executed copies are separate measurements.
-Unmapping does not imply erasure. Exit 0 can include partial
-evidence. Read `verdict:` or use `--strict`. Metadata includes boot and
-kernel fingerprints. See
-https://github.com/mingulov/memveil/blob/main/docs/support.md
+https://github.com/mingulov/memveil/blob/main/docs/lifecycle-hooks.md
 "#;
-    const REPORT_HELP: &str = r#"usage: memveil report [--format text|json|markdown] [--allow-partial]
-       [--strict] [--metrics] [--max-events-bytes N] DIR
+    const REPORT_HELP: &str = r#"usage: memveil report [--format text|json|markdown] [--metrics] [--strict]
+       [--allow-partial] [--max-events-bytes N] DIR
        memveil report --since OLD NEW [--strict]
 
-Explain one capture: the common case is memveil report DIR
-(no root needed). For a recording of memveil shared it prints
-that screen. For any other it reads the capture in DIR, reduces
-its events to metrics, and prints one report on stdout.
-Diagnostics go to stderr. Counts always cover the whole capture
-window.
+Show a recording, or say what changed between two. Needs no root when the
+files are yours.
+
+  memveil report ./rec                what was recorded
+  memveil report --format json ./rec  for a program
+  memveil report --since ./old ./new  what changed
 
   --format text|json|markdown  text is the default
-  --allow-partial              recover a verified checkpoint prefix
-  --strict                     exit 4 unless the report verdict is complete
   --metrics                    the metrics, also of a recording of shared
+  --strict                     exit 4 unless the recording is complete
   --since OLD                  say what changed from OLD to NEW
+  --allow-partial              read what is left of a cut off recording
   --max-events-bytes N         limit of all work, at most 4294967296
 
---metrics prints the metrics whatever the recording is. The formats
-json and markdown always do.
+For a recording of memveil shared it prints that screen, for any other the
+metrics. --metrics, json and markdown always give the metrics. The line
+verdict says whether the recording is complete, and why not.
 
---since compares two recordings of one guest: platform, kernel,
-configuration, shared total, sharers, and the traffic of both. Only
---strict can be added: exit 4 when a part, or something in it, could not
-be compared. Recordings of different guests are refused with exit 2.
+--since compares two recordings of one guest: platform, kernel, configuration,
+shared total, sharers, and the traffic of both. Only --strict can be added.
 
-Example:
-  memveil report /tmp/cap1
-  memveil report --format json /tmp/cap1
+--allow-partial reads up to the last checkpoint. A finished recording that was
+changed or cut is always refused.
 
-Exit 0 for a rendered report (completeness rides in the
-verdict field), 4 under --strict unless the verdict is
-complete, and 4 for checkpoint recovery. Invalid input or
-usage exits 2; corrupt final captures are never recovered.
+Exit codes:
+  0  the report was printed, also when the verdict is partial
+  1  an error: standard output cannot be written
+  2  wrong options, or a recording that cannot be read; with --since also when
+     the two cannot be compared, for example of different guests; nothing was
+     printed
+  4  the recording was cut off and --allow-partial read what is left; with
+     --strict also when it is not complete, or something could not be compared
 
-Tested on AMD SEV-SNP on AWS, and on Hyper-V with VBS isolation. AMD SEV, SEV-ES, Intel TDX and Azure confidential VMs are counted too, but nobody has tested them on a real guest.
+Tested on AMD SEV-SNP on AWS, and on Hyper-V with VBS isolation. AMD SEV,
+SEV-ES, Intel TDX and Azure confidential VMs are counted too, but nobody has
+tested them on a real guest.
 MemVeil performs no attestation and cannot observe host reads.
-SWIOTLB attempts and executed copies are separate measurements.
-Unmapping does not imply erasure. Exit 0 can include partial
-evidence. Read `verdict:` or use `--strict`. Metadata includes boot and
-kernel fingerprints. See
-https://github.com/mingulov/memveil/blob/main/docs/support.md
+https://github.com/mingulov/memveil/blob/main/docs/first-run.md
 "#;
-    const DOCTOR_HELP: &str = r#"usage: memveil doctor [--format text|json] [--capability LIST]
-       [--load-check]
+    const DOCTOR_HELP: &str = r#"usage: memveil doctor [--capability LIST] [--load-check]
+       [--format text|json]
 
 Say whether memveil shared works on this machine, what memveil record can
-take, and what cannot be recorded, with the reason and what helps.
-Loads nothing into the kernel. Root sees more.
+take, and what cannot be recorded, with the reason and what helps. Loads
+nothing into the kernel. Root sees more.
 
-Exit 0 when memveil shared works, also in part, and 3 when it cannot.
-With --capability: 0 when `record` runs with this list, 3 when it refuses.
-2 on usage or internal errors.
+  sudo memveil doctor                               does it work here?
+  sudo memveil doctor --capability io --load-check  try these sources
 
+  --capability LIST   judge only these sources, separated by commas
+  --load-check        load the programs without starting them
   --format text|json  text is the default
-  --capability LIST   judge only these sources; ids separated by commas
-  --load-check        load the objects without attaching them
 
---load-check tries the attempt, lifecycle and copy objects.
-DMA and object-lifetimes objects stay load-unchecked.
+memveil help record lists the sources. --load-check tries the programs of
+attempt-trace, mapping-lifecycle and copy-actual. It does not try those of
+bounce-callers, object-lifetimes and dma-paths.
 
-Example:
-  sudo memveil doctor
-  sudo memveil doctor --capability io --load-check
+Exit codes:
+  0  memveil shared works here, also in part; with --capability: memveil
+     record runs with this list
+  1  an error: standard output cannot be written
+  2  wrong options
+  3  memveil shared cannot work here; with --capability: memveil record
+     refuses this list, or nobody can tell
+
+MemVeil performs no attestation and cannot observe host reads.
+https://github.com/mingulov/memveil/blob/main/docs/troubleshooting.md
+"#;
+    const ACTIVITY_HELP: &str = r#"usage: memveil activity [--bins N] [--pool-windows] [--allow-partial]
+       [--format text|json] DIR
+
+Show when a recording has the most bounces, copies and mappings. Experimental:
+everything about this command can change in any release. Needs no root when
+the files are yours.
+
+  memveil activity ./rec            the busiest parts
+  memveil activity --bins 60 ./rec  in 60 equal parts
+
+  --bins N            number of equal parts, 1 to 128, default 16
+  --pool-windows      add the copies between two pool samples
+  --allow-partial     read what is left of a cut off recording
+  --format text|json  text is the default
+
+A part without events does not prove that the hardware was idle. What was not
+recorded is unavailable, not zero. With exposure-context in the recording it
+also shows how the settings were sampled. --pool-windows does not say which
+pool a copy used.
+
+Exit codes:
+  0  the parts were printed
+  1  an error: standard output cannot be written
+  2  wrong options, or a recording that cannot be read
+  4  nothing to show was recorded, or the recording was cut off and
+     --allow-partial read what is left
+
+MemVeil performs no attestation and cannot observe host reads.
+https://github.com/mingulov/memveil/blob/main/docs/observations-quick-tour.md
 "#;
     const VERSION_OUT: &str = concat!("memveil-", env!("CARGO_PKG_VERSION"), "\n");
     let cases: &[(&[&str], &str, i32)] = &[
         (&["--help"], TOP_HELP, 0),
-        (&["help"], HELP_VERB, 0),
+        (&["help"], TOP_HELP, 0),
         (&["shared", "--help"], SHARED_HELP, 0),
         (&["record", "--help"], RECORD_HELP, 0),
         (&["report", "--help"], REPORT_HELP, 0),
         (&["doctor", "--help"], DOCTOR_HELP, 0),
+        (&["activity", "--help"], ACTIVITY_HELP, 0),
+        (&["help", "activity"], ACTIVITY_HELP, 0),
+        (&["-V"], VERSION_OUT, 0),
         (&["--version"], VERSION_OUT, 0),
     ];
     for (args, want, code) in cases {

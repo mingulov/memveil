@@ -1303,8 +1303,8 @@ impl AttemptAnalyzer {
     /// Reduce the consumed stream to one Report.
     ///
     /// end_ns must equal the session window end: counts always
-    /// cover the whole capture, so a narrowed horizon would label
-    /// a scope the measurements do not match. Partial means
+    /// cover the whole capture, and another end would label a
+    /// scope the measurements do not match. Partial means
     /// a checkpoint prefix was read. The composed engine passes
     /// has_pools when it appends pool rows;
     /// lifecycle scope is detected from the consumed stream
@@ -1315,11 +1315,8 @@ impl AttemptAnalyzer {
         partial: bool,
         has_pools: bool,
     ) -> Result<Report, AnalysisError> {
-        if end_ns < self.session.window_start_ns || end_ns > self.session.window_end_ns {
-            return Err(AnalysisError::new("horizon outside session window"));
-        }
         if end_ns != self.session.window_end_ns {
-            return Err(AnalysisError::new("narrowed horizon unsupported"));
+            return Err(AnalysisError::new("not the end of the session window"));
         }
         Ok(self.build(end_ns, partial, has_pools))
     }

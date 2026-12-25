@@ -110,7 +110,7 @@ sudo memveil shared --output after --since before --fail-if-grown 8M --fail-if-k
 
 Exit status 5 means that more memory is shared than you allow, 4 that nobody can tell,
 also because the command itself failed or the module of a limit did nothing.
-[All exit codes](shared.md#options).
+[All exit codes](support.md#exit-codes).
 
 A test of one driver needs no earlier recording. This one passes when the driver shares no
 more after the change than before it:

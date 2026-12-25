@@ -1,15 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Doc-generator gates.
 //!
-//! `scripts/gen-man.py` embeds the exact `--help`
-//! bytes deterministically; `scripts/gen-completions.py`
-//! renders static completions cross-pinned against the live CLI
-//! surface.
+//! `scripts/gen-man.py` has every line of the `--help` texts under
+//! the headings of man; `scripts/gen-completions.py` reads verbs,
+//! options, values and sources from the same texts.
 //!
 //! The `FROZEN_*` pins below are independent literals: the guards
-//! bind them to the live binary first, then to the generator's own
-//! sets, so a CLI change fails naming the exact token until the
-//! generator and these pins move together. The version string is
+//! bind them to the live binary first, then to what the generator
+//! found, so a CLI change fails naming the exact token until these
+//! pins move. The version string is
 //! always read from the binary's own output, never hardcoded.
 
 use std::collections::BTreeSet;
@@ -19,14 +18,29 @@ use std::process::{Command, Output};
 const FROZEN_VERBS: [&str; 7] = [
     "shared", "record", "report", "activity", "doctor", "help", "version",
 ];
-const FROZEN_TOP_FLAGS: [&str; 3] = ["--help", "--version", "-h"];
-/// Long flags top --help names outside the top-level surface:
-/// the Start line's copy-pasteable commands (--output,
-/// --duration) and the disclaimer footer's --strict pointer.
-/// None of these is a top-level flag (the live guard still
-/// binds FROZEN_TOP_FLAGS alone); they are pinned here so a
-/// typo'd example token fails naming it.
-const FROZEN_TOP_EXAMPLE_FLAGS: [&str; 3] = ["--output", "--duration", "--strict"];
+const FROZEN_TOP_FLAGS: [&str; 4] = ["--help", "--version", "-V", "-h"];
+/// The option of an example in the top --help.
+const FROZEN_TOP_EXAMPLE_FLAGS: [&str; 1] = ["--output"];
+/// The words for --capability, in the order of the help; `io` stands alone.
+const FROZEN_SOURCES: [&str; 9] = [
+    "attempt-trace",
+    "mapping-lifecycle",
+    "copy-actual",
+    "bounce-callers",
+    "census",
+    "object-lifetimes",
+    "dma-paths",
+    "mapping-inventory",
+    "exposure-context",
+];
+/// Options that take a directory.
+const FROZEN_DIRECTORIES: [(&str, &str); 5] = [
+    ("shared", "--output"),
+    ("shared", "--from"),
+    ("shared", "--since"),
+    ("record", "--output"),
+    ("report", "--since"),
+];
 const FROZEN_FLAGS: [(&str, &[&str]); 5] = [
     (
         "shared",
@@ -314,14 +328,11 @@ fn frozen_verbs_match_top_help() {
         "new/renamed verb: live {live:?} vs frozen {frozen:?}"
     );
     // Reverse direction: every long flag top --help names must
-    // be frozen, so a newly added top flag fails. --version and
-    // -h are bound by the live guard below, not by --help text:
-    // top --help spells --help (in the verb pointer line) but
-    // never --version, and -h is short. The Start line and the
-    // disclaimer footer name verb-level flags, pinned separately.
+    // be frozen, so a newly added top flag fails. The short ones
+    // are bound by the live guard below.
     let live_flags = long_flags(&top_help);
     let mut want: BTreeSet<String> = FROZEN_TOP_FLAGS.iter().map(ToString::to_string).collect();
-    want.remove("--version");
+    want.remove("-V");
     want.remove("-h");
     want.extend(FROZEN_TOP_EXAMPLE_FLAGS.iter().map(ToString::to_string));
     assert_eq!(
@@ -451,32 +462,41 @@ fn format_guard_catches_extra_value() {
     }
 }
 
-/// Dump the generator's frozen sets through python3 without
+/// What the generator read from the help, through python3 without
 /// importing by module name (the script keeps its CLI filename).
-fn generator_frozen(script: &Path) -> Vec<(String, Vec<String>)> {
+fn generator_surface(script: &Path) -> Vec<(String, Vec<String>)> {
     const PROBE: &str = r#"
 import importlib.util
 import sys
 from importlib.machinery import SourceFileLoader
+sys.dont_write_bytecode = True
 loader = SourceFileLoader("mvgencomp", sys.argv[1])
 spec = importlib.util.spec_from_loader("mvgencomp", loader)
 module = importlib.util.module_from_spec(spec)
 loader.exec_module(module)
-print("VERBS=" + ",".join(module.FROZEN_VERBS))
-print("TOP=" + ",".join(module.FROZEN_TOP_FLAGS))
-for verb in sorted(module.FROZEN_FLAGS):
-    print("FLAGS:" + verb + "=" + ",".join(module.FROZEN_FLAGS[verb]))
-for verb in sorted(module.FROZEN_FORMAT_VALUES):
-    print("FORMAT:" + verb + "=" + ",".join(module.FROZEN_FORMAT_VALUES[verb]))
-print("NOVALUE=" + ",".join(sorted(module.FROZEN_NOVALUE_FLAGS)))
+found = module.Surface(sys.argv[2])
+print("VERBS=" + ",".join(found.names))
+print("TOP=" + ",".join(found.top_flags))
+print("SOURCES=" + ",".join(found.sources))
+for name, verb in found.verbs.items():
+    print("FLAGS:" + name + "=" + ",".join(sorted(verb.options)))
+    if "--format" in verb.options:
+        print("FORMAT:" + name + "=" + ",".join(verb.values("--format")))
+    for option, (word, _) in verb.options.items():
+        if not word:
+            print("NOVALUE=" + option)
+        if word in module.DIRECTORIES:
+            print("DIRECTORY=" + name + " " + option)
 "#;
     let out = Command::new("python3")
         .arg("-c")
         .arg(PROBE)
         .arg(script)
+        .arg(bin())
         .output()
-        .expect("python3 runs the frozen-set probe");
-    assert_eq!(out.status.code(), Some(0), "probe exits");
+        .expect("python3 runs the probe");
+    let noise = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(0), "probe exits: {noise}");
     let text = String::from_utf8(out.stdout).expect("probe prints UTF-8");
     text.lines()
         .map(|line| {
@@ -488,48 +508,35 @@ print("NOVALUE=" + ",".join(sorted(module.FROZEN_NOVALUE_FLAGS)))
 }
 
 #[test]
-fn generator_frozen_matches_pins() {
+fn generator_surface_matches_pins() {
     let script = scripts_dir().join("gen-completions.py");
-    assert!(script.is_file(), "missing {}", script.display());
-    let dumped = generator_frozen(&script);
+    let dumped = generator_surface(&script);
     let get = |key: &str| {
-        dumped
-            .iter()
-            .find(|(name, _)| name == key)
-            .map(|(_, values)| values.clone())
-            .unwrap_or_else(|| panic!("probe lacks {key}"))
+        let mut found = dumped.iter().filter(|(name, _)| name == key);
+        let (_, values) = found.next().unwrap_or_else(|| panic!("probe lacks {key}"));
+        assert!(found.next().is_none(), "{key} twice");
+        values.clone()
     };
-    let verbs: Vec<String> = FROZEN_VERBS.iter().map(ToString::to_string).collect();
-    assert_eq!(get("VERBS"), verbs, "gen-completions verbs drifted");
-    let top: Vec<String> = FROZEN_TOP_FLAGS.iter().map(ToString::to_string).collect();
-    assert_eq!(get("TOP"), top, "gen-completions top flags drifted");
-    for (verb, _) in FROZEN_FLAGS {
-        let key = format!("FLAGS:{verb}");
-        let want: Vec<String> = frozen_flags(verb).iter().map(ToString::to_string).collect();
-        assert_eq!(get(&key), want, "gen-completions flags for {verb} drifted");
+    let all = |key: &str| -> BTreeSet<&str> {
+        let rows = dumped.iter().filter(|(name, _)| name == key);
+        rows.map(|(_, values)| values[0].as_str()).collect()
+    };
+    assert_eq!(get("VERBS"), FROZEN_VERBS, "verbs");
+    assert_eq!(get("TOP"), FROZEN_TOP_FLAGS, "top flags");
+    assert_eq!(get("SOURCES"), FROZEN_SOURCES, "sources");
+    for (verb, flags) in FROZEN_FLAGS {
+        assert_eq!(get(&format!("FLAGS:{verb}")), flags, "flags of {verb}");
     }
-    assert_eq!(
-        dumped
-            .iter()
-            .filter(|(key, _)| key.starts_with("FORMAT:"))
-            .count(),
-        FROZEN_FORMAT_VALUES.len(),
-        "generator has an extra or missing --format enum"
-    );
+    let formats = dumped.iter().filter(|(key, _)| key.starts_with("FORMAT:"));
+    assert_eq!(formats.count(), FROZEN_FORMAT_VALUES.len(), "--format");
     for (verb, formats) in FROZEN_FORMAT_VALUES {
-        let expected: Vec<String> = formats.iter().map(ToString::to_string).collect();
-        assert_eq!(
-            get(&format!("FORMAT:{verb}")),
-            expected,
-            "{verb} --format values drifted"
-        );
+        let found = get(&format!("FORMAT:{verb}"));
+        assert_eq!(found, formats, "{verb} --format values");
     }
-    let mut novalue: Vec<String> = FROZEN_NOVALUE_FLAGS
-        .iter()
-        .map(ToString::to_string)
-        .collect();
-    novalue.sort();
-    assert_eq!(get("NOVALUE"), novalue, "novalue flags drifted");
+    assert_eq!(all("NOVALUE"), BTreeSet::from(FROZEN_NOVALUE_FLAGS));
+    let directories = FROZEN_DIRECTORIES.map(|(verb, option)| format!("{verb} {option}"));
+    let directories: BTreeSet<&str> = directories.iter().map(String::as_str).collect();
+    assert_eq!(all("DIRECTORY"), directories);
 }
 
 fn gen_man(script: &Path, bin: &Path, out: &Path) {
@@ -588,12 +595,100 @@ fn gen_man_embeds_current_help() {
             "{name} provenance"
         );
         for line in run_help(&bin, &verb).lines() {
+            // The heading of man stands for this one.
+            if line.starts_with("Exit codes") {
+                continue;
+            }
             assert!(
                 text.contains(&roff(line)),
                 "{name} drifts from --help at {line:?}"
             );
         }
+        let titles: Vec<&str> = text
+            .lines()
+            .filter_map(|l| l.strip_prefix(".SH "))
+            .collect();
+        for title in [
+            "NAME",
+            "SYNOPSIS",
+            "DESCRIPTION",
+            "EXAMPLES",
+            "EXIT STATUS",
+            "FILES",
+            "SEE ALSO",
+        ] {
+            let found = titles.iter().filter(|found| **found == title);
+            assert_eq!(found.count(), 1, "{name}: {title}");
+        }
+        let own = verb.is_empty() || titles.contains(&"OPTIONS");
+        assert!(own, "{name} has no options");
+        assert_eq!(titles.contains(&"SOURCES"), verb == "record", "{name}");
+        let also = text.split_once(".SH SEE ALSO\n").expect("the last part").1;
+        for other in MAN_VERBS {
+            let line = format!(".BR memveil-{other} (1)");
+            assert_eq!(also.contains(&line), other != verb, "{name}: {other}");
+        }
     }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Verb, code and meaning of each row of the exit codes in a man page.
+fn exits_of_man(page: &str) -> Vec<(String, String, String)> {
+    let part = page
+        .split_once(".SH EXIT STATUS\n.nf\n")
+        .expect("the part")
+        .1;
+    let part = part.split_once("\n.fi").expect("its end").0;
+    let mut rows: Vec<(String, String, String)> = Vec::new();
+    let mut verb = "";
+    for line in part.lines().filter(|line| !line.is_empty()) {
+        if let Some(more) = line.strip_prefix("     ") {
+            let last = rows.last_mut().expect("a row before");
+            last.2 = format!("{} {more}", last.2);
+        } else if let Some(row) = line.strip_prefix("  ") {
+            let (code, text) = row.split_once("  ").expect("two columns");
+            rows.push((verb.into(), code.into(), text.into()));
+        } else {
+            verb = line.strip_suffix(':').expect("a title");
+        }
+    }
+    rows
+}
+
+#[test]
+fn one_table_of_exit_codes() {
+    let dir = tmp_dir("exits");
+    gen_man(&scripts_dir().join("gen-man.py"), &bin(), &dir.join("man"));
+    let page = std::fs::read_to_string(manifest_dir().join("docs/support.md")).expect("the page");
+    let part = page.split_once("\n## Exit codes\n").expect("the part").1;
+    let part = part.split("\n## ").next().expect("its end");
+    let rows = part.lines().filter(|line| line.starts_with("| ")).skip(1);
+    let on_page: Vec<_> = rows
+        .map(|line| {
+            let cells: Vec<&str> = line.trim_matches('|').split('|').map(str::trim).collect();
+            assert_eq!(cells.len(), 3, "{line}");
+            let verb = cells[0].replace('`', "");
+            (verb, cells[1].to_string(), cells[2].to_string())
+        })
+        .collect();
+    // Six codes for all, then those of each verb.
+    for verb in MAN_VERBS {
+        let name = format!("memveil {verb}");
+        assert!(on_page.iter().any(|row| row.0 == name), "{name}");
+    }
+    let since = |verb: &str, code: &str| {
+        let row = on_page.iter().find(|row| row.0 == verb && row.1 == code);
+        row.expect("the row").2.contains("cannot be compared")
+    };
+    assert!(since("memveil shared", "4") && since("memveil report", "2"));
+    let mut pages = 0;
+    for entry in std::fs::read_dir(dir.join("man")).expect("the pages") {
+        let path = entry.expect("a page").path();
+        let text = std::fs::read_to_string(&path).expect("reads");
+        assert_eq!(exits_of_man(&text), on_page, "{}", path.display());
+        pages += 1;
+    }
+    assert_eq!(pages, 1 + MAN_VERBS.len());
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -625,6 +720,8 @@ fn gen_man_deterministic() {
 fn gen_completions(script: &Path, out: &Path) {
     assert!(script.is_file(), "missing {}", script.display());
     let status = Command::new(script)
+        .arg("--binary")
+        .arg(bin())
         .arg("--out")
         .arg(out)
         .status()
@@ -698,12 +795,22 @@ fn gen_completions_zsh_format_action() {
             .and_then(|(_, tail)| tail.split_once("            ;;"))
             .unwrap_or_else(|| panic!("zsh has no {verb} completion branch"))
             .0;
-        let action = format!("'--format[output format]:format:({})'", formats.join(" "));
+        let action = format!("]:value:({})'", formats.join(" "));
+        let branch = branch.lines().find(|line| line.contains("'--format=["));
+        let branch = branch.unwrap_or_else(|| panic!("{verb} has no --format"));
         assert!(
             branch.contains(&action),
             "{verb} zsh --format action: {branch}"
         );
     }
+    // A list with commas; a directory where one is wanted.
+    let list = format!(
+        ":source: _values -s , source {} io'",
+        FROZEN_SOURCES.join(" ")
+    );
+    assert_eq!(zsh.matches(&list).count(), 2, "record and doctor");
+    let directories = zsh.matches("]:directory:_files -/'").count();
+    assert_eq!(directories, FROZEN_DIRECTORIES.len());
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -787,8 +894,47 @@ fn gen_completions_bash_functional() {
         );
     }
     assert!(complete(&["memveil", "record", "--format", ""], 3).is_empty());
-    assert!(complete(&["memveil", "record", "--output", ""], 3).is_empty());
     assert!(complete(&["memveil", "bogus", "--"], 2).is_empty());
+    assert_eq!(complete(&["memveil", "help", "rec"], 2), ["record"]);
+    // Bash makes three words of --format=json.
+    assert_eq!(
+        complete(&["memveil", "shared", "--format", "="], 3),
+        ["json", "text"]
+    );
+    assert_eq!(
+        complete(&["memveil", "shared", "--format", "=", "j"], 4),
+        ["json"]
+    );
+    for verb in ["record", "doctor"] {
+        let list = |word: &str| complete(&["memveil", verb, "--capability", word], 3);
+        let mut all = FROZEN_SOURCES.to_vec();
+        all.push("io");
+        assert_eq!(list(""), sorted(&all), "{verb}");
+        assert_eq!(list("cen"), ["census"]);
+        // After a comma: those that are not there yet, and not io.
+        assert_eq!(
+            list("census,m"),
+            ["census,mapping-inventory", "census,mapping-lifecycle"]
+        );
+        assert_eq!(list("census,").len(), FROZEN_SOURCES.len() - 1);
+        assert!(list("census,cen").is_empty());
+        assert!(list("dma-paths,i").is_empty());
+    }
+    std::fs::create_dir_all(dir.join("place/a dir")).expect("a directory");
+    std::fs::write(dir.join("place/file"), "").expect("a file");
+    let place = format!("{}/", dir.join("place").display());
+    for (verb, option) in FROZEN_DIRECTORIES {
+        let found = complete(&["memveil", verb, option, &place], 3);
+        assert_eq!(found, [format!("{place}a dir")], "{verb} {option}");
+    }
+    for verb in ["report", "activity"] {
+        let found = complete(&["memveil", verb, &place], 2);
+        assert_eq!(found, [format!("{place}a dir")], "{verb}");
+    }
+    // After -- there is a command, not an option of memveil.
+    let command = complete(&["memveil", "shared", "--", "bas"], 3);
+    assert!(command.iter().any(|name| name == "bash"), "{command:?}");
+    assert!(complete(&["memveil", "shared", "--", "x", "--"], 4).is_empty());
     let _ = std::fs::remove_dir_all(&dir);
 }
 

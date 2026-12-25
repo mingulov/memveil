@@ -2,8 +2,10 @@
 //! The one parser of the options of all verbs, and the table that it reads.
 
 use super::report::{CliError, EXIT_INTERNAL, EXIT_INVALID, EXIT_OK, stdout_failed};
+use crate::model::exposure::{CAP_GROUP_IO, SOURCE_WORDS};
 use crate::model::validate::parse_u64;
 use crate::platform::stdout::write_stdout;
+use crate::render::shared::fold;
 use crate::say;
 use std::ffi::{OsStr, OsString};
 use std::fmt::Write as _;
@@ -54,15 +56,52 @@ pub(crate) enum Words {
     Command,
 }
 
+/// What an exit code means.
+pub(crate) type Exit = (u8, &'static str);
+
+/// What the codes mean, whatever the verb.
+pub(crate) const EXITS: &[Exit] = &[
+    (
+        0,
+        "done; this never means that all is fine or that nothing is missing",
+    ),
+    (1, "an error, also when standard output cannot be written"),
+    (2, "wrong options, or a recording that cannot be read"),
+    (3, "cannot record here"),
+    (4, "incomplete, or not judged"),
+    (5, "more than a limit allows"),
+];
+
+/// Where MemVeil was tested; the pages have the same sentence.
+pub(crate) const SUPPORT: &str = "Tested on AMD SEV-SNP on AWS, and on Hyper-V with VBS \
+    isolation. AMD SEV, SEV-ES, Intel TDX and Azure confidential VMs are counted too, but \
+    nobody has tested them on a real guest.";
+
+const NO_ATTESTATION: &str = "MemVeil performs no attestation and cannot observe host reads.";
+const PAGES: &str = "https://github.com/mingulov/memveil/blob/main/docs/";
+/// Every line of the help, for a serial console.
+const WIDTH: usize = 78;
+
 /// One verb: its options and its help.
 #[derive(Debug)]
 pub(crate) struct Verb {
     pub name: &'static str,
-    /// The help before the options; its first paragraph is the synopsis.
-    pub before: &'static str,
+    /// The synopsis, with its line breaks.
+    pub usage: &'static str,
+    /// What it is for.
+    pub about: &'static str,
+    /// Commands, and what each does.
+    pub examples: &'static [(&'static str, &'static str)],
     pub options: &'static [Opt],
-    /// The help after the options.
-    pub after: &'static str,
+    /// The help has the table of the sources.
+    pub sources: bool,
+    /// Paragraphs about what needs more words.
+    pub more: &'static [&'static str],
+    pub exits: &'static [Exit],
+    /// The help has [`SUPPORT`].
+    pub support: bool,
+    /// Its page below `docs/`.
+    pub page: &'static str,
     pub words: Words,
 }
 
@@ -73,14 +112,69 @@ impl Verb {
             Takes::Nothing => opt.name.to_string(),
             Takes::Text(word) | Takes::Path(word) => format!("{} {word}", opt.name),
         };
-        let width = self.options.iter().map(|opt| left(opt).len()).max();
-        let width = width.unwrap_or(0);
-        let mut out = format!("{}\n", self.before);
-        for opt in self.options {
-            writeln!(out, "  {:<width$}  {}", left(opt), opt.help).unwrap();
+        let options: Vec<String> = self.options.iter().map(left).collect();
+        let options = options.iter().map(String::as_str);
+        let options: Vec<_> = options
+            .zip(self.options.iter().map(|opt| opt.help))
+            .collect();
+        let mut out = format!("{}\n", self.usage);
+        out += &paragraph(self.about);
+        out += &columns(self.examples);
+        out += &columns(&options);
+        if self.sources {
+            out += &sources();
         }
-        out + "\n" + self.after
+        for text in self.more {
+            out += &paragraph(text);
+        }
+        out += "Exit codes:\n";
+        out += &exits(self.exits);
+        out + &ending(self.support, self.page)
     }
+}
+
+fn paragraph(text: &str) -> String {
+    fold(text, 0, WIDTH) + "\n\n"
+}
+
+/// Two columns and an empty line.
+pub(crate) fn columns(rows: &[(&str, &str)]) -> String {
+    let width = rows.iter().map(|(left, _)| left.len()).max().unwrap_or(0);
+    let mut out = String::new();
+    for (left, right) in rows {
+        writeln!(out, "  {left:<width$}  {right}").unwrap();
+    }
+    out + "\n"
+}
+
+/// The codes with their meaning and an empty line.
+pub(crate) fn exits(rows: &[Exit]) -> String {
+    let row = |(code, text): &Exit| fold(&format!("  {code}  {text}"), 5, WIDTH) + "\n";
+    rows.iter().map(row).collect::<String>() + "\n"
+}
+
+/// The last lines of a help text.
+pub(crate) fn ending(support: bool, page: &str) -> String {
+    let support = match support {
+        true => fold(SUPPORT, 0, WIDTH) + "\n",
+        false => String::new(),
+    };
+    format!("{support}{NO_ATTESTATION}\n{PAGES}{page}\n")
+}
+
+/// The table of the sources and an empty line.
+fn sources() -> String {
+    let mut out = format!("  {:<19}{:<34}needs\n", "source", "records");
+    for source in SOURCE_WORDS {
+        let experimental = if source.experimental {
+            " (experimental)"
+        } else {
+            ""
+        };
+        let records = format!("{}{experimental}", source.records);
+        writeln!(out, "  {:<19}{records:<34}{}", source.name, source.needs).unwrap();
+    }
+    out + &format!("  {CAP_GROUP_IO:<19}the first four, each where it can run\n\n")
 }
 
 /// A command line that is refused.
@@ -284,13 +378,19 @@ mod tests {
 
     const PLAIN: Verb = Verb {
         name: "plain",
-        before: "usage: memveil plain [--go] [--at N] [--in DIR] DIR\n",
+        usage: "usage: memveil plain [--go] [--at N] [--in DIR] DIR\n",
+        about: "Plain.",
+        examples: &[],
         options: &[
             flag("--go", "go"),
             text("--at", "N", "where"),
             path("--in", "DIR", "from"),
         ],
-        after: "The end.\n",
+        sources: false,
+        more: &[],
+        exits: &[],
+        support: false,
+        page: "plain.md",
         words: Words::Dir,
     };
 
@@ -367,7 +467,7 @@ mod tests {
     #[test]
     fn the_table_and_the_synopsis_name_the_same_options() {
         for verb in VERBS {
-            let synopsis = verb.before.split("\n\n").next().unwrap().replace('\n', " ");
+            let synopsis = verb.usage.replace('\n', " ");
             assert!(synopsis.starts_with(&format!("usage: memveil {}", verb.name)));
             for opt in verb.options {
                 let shown = match opt.takes {
@@ -393,9 +493,56 @@ mod tests {
                 });
                 assert_eq!(lines.count(), 1, "{} {}", verb.name, opt.name);
             }
-            for line in help.lines().filter(|line| line.starts_with("  --")) {
-                assert!(line.len() <= 80, "{line}");
+        }
+    }
+
+    #[test]
+    fn the_help_fits_a_console() {
+        for verb in VERBS {
+            let help = verb.help();
+            let most = if verb.name == "record" { 75 } else { 60 };
+            let lines = help.lines().count();
+            assert!(lines <= most, "{} has {lines} lines", verb.name);
+            assert!(help.is_ascii(), "{}", verb.name);
+            for line in help.lines() {
+                assert!(line.len() <= WIDTH, "{}: {line}", verb.name);
+                assert_eq!(line, line.trim_end(), "{}", verb.name);
             }
+            assert!(!help.contains("\n\n\n"), "{}", verb.name);
+            // One link, and its page is there.
+            assert_eq!(help.matches("https://").count(), 1, "{}", verb.name);
+            assert!(help.ends_with(&format!("{PAGES}{}\n", verb.page)));
+            let docs = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("docs");
+            assert!(docs.join(verb.page).is_file(), "{}", verb.page);
+            assert!(!verb.examples.is_empty() && !verb.exits.is_empty());
+        }
+    }
+
+    #[test]
+    fn the_examples_are_right() {
+        for verb in VERBS {
+            for (line, _) in verb.examples {
+                let words = line.trim_start_matches("sudo ").strip_prefix("memveil ");
+                let words = words.and_then(|rest| rest.strip_prefix(verb.name));
+                let words = words.unwrap_or_else(|| panic!("{line}"));
+                let words: Vec<_> = words.split_whitespace().map(OsString::from).collect();
+                assert!(parse(verb, &words).is_ok(), "{line}");
+            }
+        }
+    }
+
+    #[test]
+    fn every_code_of_a_verb_is_a_code_of_all() {
+        let all: Vec<u8> = EXITS.iter().map(|(code, _)| *code).collect();
+        assert_eq!(all, [0, 1, 2, 3, 4, 5]);
+        for verb in VERBS {
+            let own: Vec<u8> = verb.exits.iter().map(|(code, _)| *code).collect();
+            assert!(
+                own.is_sorted() && own.starts_with(&[0, 1, 2]),
+                "{}",
+                verb.name
+            );
+            assert!(own.iter().all(|code| all.contains(code)), "{}", verb.name);
         }
     }
 }

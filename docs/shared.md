@@ -466,9 +466,10 @@ json` carries them.
 `./memveil-shared-YYYYMMDD-HHMMSS`, in UTC. An existing path, also a link, is
 refused before anything starts. The directory above it must exist.
 
-`--duration SECONDS` is the length of a recording without a command.
+`--duration DURATION` is the length of a recording without a command: a number of seconds,
+or a number with `s`, `m` or `h`, such as `2m`.
 
-`--after SECONDS` is how long to go on after the command ended, from 1 to 300.
+`--after DURATION` is how long to go on after the command ended, from 1 to 300 seconds.
 Memory that comes back later than that is in `still shared`.
 
 `--from DIR` shows a recording that is there, also from another machine. `memveil report
@@ -575,14 +576,12 @@ with the reason instead.
 status 0. `not measured` does not count. A line on stderr names each unknown fact and why,
 at most five lines.
 
-| Exit | Meaning |
-|---|---|
-| 0 | The screen was printed. This never means that all is fine. Without a limit or `--strict` it is also 0 when the command failed; its exit status is on the screen. |
-| 1 | An error: the command could not be started after all, or the recording could not be read. |
-| 2 | Wrong options, the command does not exist or cannot be executed, or `--since` or `--from` names no usable recording. Nothing was recorded. |
-| 3 | Recording is not possible, or the output exists. |
-| 4 | A limit could not be judged. With `--strict`: at least one line is unknown, or the command failed. With `--since`: the two recordings cannot be compared, for example another guest or RAM size; the new one is good and kept. If the new recording itself did not finish, nothing is compared and this needs a limit or `--strict`. |
-| 5 | More than a limit allows: `--fail-if-grown`, `--fail-if-kept`, `--fail-if-stray` or `--fail-if-over`. |
+The exit codes are in [one table for all commands](support.md#exit-codes). 0 means that the
+screen was printed, never that all is fine: without a limit or `--strict` it is also 0 when
+the command failed, and its exit status is on the screen. With `--since` and a recording
+that cannot be compared, for example of another guest or RAM size, the code is 4, and the
+new recording is good and kept. If the new recording itself did not finish, nothing is
+compared, and the code 4 needs a limit or `--strict`.
 
 ## The command
 

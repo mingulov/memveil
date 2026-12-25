@@ -127,9 +127,9 @@ def unsupported_section(text):
     return text[starts[0]:end]
 
 
-EXPECTED_ACTIVITY_ROW = ("  activity      find bounce and copy bursts, including"
-                         " between pool samples")
-EXPECTED_RECORD_ROW = "  record        capture selected guest activity (root for eBPF tracing)"
+EXPECTED_ACTIVITY_ROW = ("  activity  find the busiest times of a recording"
+                         " (experimental)")
+EXPECTED_RECORD_ROW = "  record    record bounces, copies, shares and more; needs root"
 
 
 def verb_line(text, verb):

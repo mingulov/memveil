@@ -3,6 +3,7 @@
 //! `Details`. Plain words, ASCII, 78 columns except for paths and commands.
 
 use crate::cli::doctor::{ANSWER, Answer, CALLERS, DISKS, DoctorReport2, IN_PART, TOTAL, WORKS};
+use crate::model::exposure::SOURCE_WORDS;
 use crate::model::guest::GuestType;
 use crate::platform::evidence::{PreflightFacts, undefined_isolation};
 use crate::render::shared::fold;
@@ -307,6 +308,16 @@ fn details(rep: &DoctorReport2) -> Vec<String> {
         };
         for line in cap.evidence.iter().filter(own) {
             out.push(format!("{}: {line}", cap.id));
+        }
+    }
+    for source in SOURCE_WORDS {
+        if rep
+            .caps
+            .iter()
+            .any(|cap| cap.id == source.name && !cap.runs())
+        {
+            let (name, records, needs) = (source.name, source.records, source.needs);
+            out.push(format!("{name} records {records}; it needs: {needs}"));
         }
     }
     out.extend(live_types(rep));

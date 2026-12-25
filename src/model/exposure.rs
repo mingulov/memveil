@@ -92,6 +92,72 @@ pub const PLANNED_CAPABILITIES: [&str; 5] = [
     CAP_MAPPING_INVENTORY,
     CAP_EXPOSURE_CONTEXT,
 ];
+/// One source in the words of the help.
+#[derive(Debug)]
+pub struct SourceWords {
+    /// The word for `--capability`.
+    pub name: &'static str,
+    /// What it records.
+    pub records: &'static str,
+    /// What the kernel or the guest must have.
+    pub needs: &'static str,
+    /// It can change in any release.
+    pub experimental: bool,
+}
+
+const fn words(name: &'static str, records: &'static str, needs: &'static str) -> SourceWords {
+    SourceWords {
+        name,
+        records,
+        needs,
+        experimental: false,
+    }
+}
+
+/// Every source; the help, `doctor`, the completions and the man pages read it.
+pub const SOURCE_WORDS: [SourceWords; 9] = [
+    words(
+        CAP_ATTEMPT_TRACE,
+        "each request for a bounce buffer",
+        "swiotlb tracepoint",
+    ),
+    words(
+        CAP_MAPPING_LIFECYCLE,
+        "each buffer taken and freed",
+        "hooks, BTF",
+    ),
+    words(
+        CAP_COPY_ACTUAL,
+        "each copy to or from a buffer",
+        "hooks, BTF",
+    ),
+    words(
+        CAP_BOUNCE_CALLERS,
+        "which kernel code asks for them",
+        "swiotlb tracepoint, BTF",
+    ),
+    words(CAP_CENSUS, "the amount shared, start and end", "any kernel"),
+    words(
+        CAP_OBJECT_LIFETIMES,
+        "each range shared or given back",
+        "confidential guest, BTF",
+    ),
+    SourceWords {
+        experimental: true,
+        ..words(CAP_DMA_PATHS, "DMA maps, queues", "hooks, BTF")
+    },
+    words(
+        CAP_MAPPING_INVENTORY,
+        "device memory: MMIO and DAX",
+        "any kernel",
+    ),
+    words(
+        CAP_EXPOSURE_CONTEXT,
+        "swap, dumps, modules, disks",
+        "any kernel",
+    ),
+];
+
 /// Each catalog source with its owning capability.
 pub const SOURCE_CAPABILITIES: [(&str, &str); 6] = [
     (SOURCE_CENSUS_SHARING, CAP_CENSUS),
@@ -762,6 +828,8 @@ mod tests {
             assert!(source_capability(value).is_some());
         }
         assert!(source_capability("conversion-results").is_none());
+        let all = ORDINARY_CAPABILITIES.iter().chain(&PLANNED_CAPABILITIES);
+        assert!(all.eq(SOURCE_WORDS.iter().map(|source| &source.name)));
         for value in ORDINARY_CAPABILITIES {
             assert!(is_ordinary_capability(value));
         }

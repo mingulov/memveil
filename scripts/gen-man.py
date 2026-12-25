@@ -1,24 +1,21 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Render memveil man pages from the live --help texts.
+"""Render the man pages of memveil from its help texts.
 
-The CLI help is the single source of truth: every page embeds
-the exact bytes of `memveil --help` (for memveil.1) or
-`memveil <verb> --help` (for memveil-<verb>.1), so a help
-change without regeneration is impossible -- the pages are
-rebuilt from the binary on every package build. Output is
-deterministic (no dates or timestamps). The version line is
-read from `memveil version` on every run, never frozen here.
+`memveil --help` gives memveil.1 and `memveil VERB --help` gives
+memveil-VERB.1. Every line of a help text is in its page as it stands,
+under the heading where man has it: SYNOPSIS, DESCRIPTION, EXAMPLES,
+OPTIONS or COMMANDS, SOURCES, NOTES. EXIT STATUS is one table of all
+commands, the same in each page; docs/support.md has it too, and a test
+compares them. Only FILES is written here.
 
 Usage: scripts/gen-man.py --binary PATH --out DIR
-  --binary PATH   memveil binary to query (required)
-  --out DIR       directory receiving memveil.1 plus one
-                  memveil-<verb>.1 per help-bearing verb
+  --binary PATH   memveil program to ask (required)
+  --out DIR       directory receiving the pages
 
-Fails closed when the binary is missing or any --help call
-fails. Hyphens stay literal on purpose: the drift guard
-asserts every --help line appears verbatim in its page, so
-only backslashes and leading ./"'" escapes are applied.
+The version is that of `memveil version`. There are no dates, so the
+same program gives the same bytes. A help text without one of its parts
+is an error. Hyphens stay literal, so that a copied command works.
 """
 
 import os
@@ -26,8 +23,17 @@ import re
 import subprocess
 import sys
 
-VERBS = ("shared", "record", "report", "activity",
-         "doctor")
+EXITS = "Exit codes"
+COMMANDS = "Commands:\n"
+FILES = """\
+./memveil-shared-YYYYMMDD-HHMMSS/
+    A recording of memveil shared without --output, in the current directory.
+DIR/session.json
+    When, where and how was recorded, and what is missing.
+DIR/events.ndjson
+    One line for each record.
+/usr/share/memveil/docs/
+    The pages of the documentation, where a package is installed."""
 
 
 def fail(message):
@@ -35,20 +41,16 @@ def fail(message):
     sys.exit(1)
 
 
-def run_help(binary, verb):
-    argv = [binary] if verb == "" else [binary, verb]
+def ask(binary, *args):
+    name = " ".join(("memveil",) + args)
     try:
-        proc = subprocess.run(
-            argv + ["--help"], stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE, text=True, timeout=120)
+        done = subprocess.run([binary, *args], stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE, text=True, timeout=120)
     except OSError as err:
-        fail("cannot run %s: %s" % (" ".join(argv), err))
-    if proc.returncode != 0:
-        fail("%s --help exits %d:\n%s" % (
-            verb or "(top)", proc.returncode, proc.stderr))
-    if not proc.stdout.strip():
-        fail("%s --help printed nothing" % (verb or "(top)"))
-    return proc.stdout
+        fail("cannot run %s: %s" % (name, err))
+    if done.returncode != 0 or not done.stdout.strip():
+        fail("%s failed:\n%s" % (name, done.stderr))
+    return done.stdout
 
 
 def roff_escape(line):
@@ -58,94 +60,107 @@ def roff_escape(line):
     return out
 
 
-def verb_summary(top_help, verb):
-    for line in top_help.splitlines():
-        match = re.match(r"  (%s)\s+(.*)$" % verb, line)
-        if match:
-            return match.group(2)
-    fail("top --help names no %r row" % verb)
+def heading(paragraph):
+    """Where man has this paragraph of a help text."""
+    if paragraph.startswith("usage:"):
+        return "SYNOPSIS"
+    if paragraph.startswith("  --"):
+        return "OPTIONS"
+    if paragraph.startswith(COMMANDS):
+        return "COMMANDS"
+    if re.match(r"  source +records", paragraph):
+        return "SOURCES"
+    if re.match(r"  (sudo )?memveil ", paragraph):
+        return "EXAMPLES"
+    if paragraph.startswith(EXITS):
+        return "EXIT STATUS"
+    return "NOTES"
 
 
-def render_page(title, name, short, version, ref, help_text):
+def parts(name, text):
+    """The help text by heading."""
+    found = {}
+    for paragraph in text.rstrip("\n").split("\n\n"):
+        where = heading(paragraph)
+        if where == "NOTES" and "DESCRIPTION" not in found:
+            where = "DESCRIPTION"
+        found.setdefault(where, []).append(paragraph)
+    for must in ("SYNOPSIS", "DESCRIPTION", "EXAMPLES", "EXIT STATUS"):
+        if must not in found:
+            fail("the help of %s has no part for %s" % (name, must))
+    return found
+
+
+def verb_summary(commands, verb):
+    match = re.search(r"^  %s +(\S.*)$" % verb, commands, re.M)
+    if not match:
+        fail("the main help has no line for %r" % verb)
+    return match.group(1)
+
+
+def render_page(name, short, version, found, exits, others):
     lines = [
-        ".TH %s 1 \"\" \"%s\" \"User Commands\"" % (title, version),
-        ".\\\" Generated by scripts/gen-man.py from '%s'; do not edit."
-        % ref,
+        ".TH %s 1 \"\" \"%s\" \"User Commands\"" % (name.upper(), version),
+        ".\\\" Generated by scripts/gen-man.py; do not edit.",
         ".SH NAME",
         "%s \\- %s" % (name, short),
-        ".SH SYNOPSIS",
-        ".nf",
     ]
-    synopsis = help_text.split("\n\n")[0]
-    if "usage:" not in synopsis:
-        fail("%s has no usage paragraph" % ref)
-    lines.extend(roff_escape(line) for line in synopsis.split("\n"))
-    lines.append(".fi")
-    lines.append(".SH DESCRIPTION")
-    lines.append(".nf")
-    lines.extend(roff_escape(line) for line in
-                 help_text.split("\n"))
-    lines.append(".fi")
+    found = dict(found)
+    found["EXIT STATUS"] = exits
+    found["FILES"] = [FILES]
+    for title in ("SYNOPSIS", "DESCRIPTION", "COMMANDS", "OPTIONS", "SOURCES",
+                  "NOTES", "EXAMPLES", "EXIT STATUS", "FILES"):
+        if title not in found:
+            continue
+        lines += [".SH " + title, ".nf"]
+        text = "\n\n".join(found[title])
+        lines += [roff_escape(line) for line in text.split("\n")]
+        lines.append(".fi")
+    lines.append(".SH SEE ALSO")
+    lines += [".BR %s (1)," % other for other in others[:-1]]
+    lines.append(".BR %s (1)" % others[-1])
     lines.append("")
     return "\n".join(lines)
 
 
 def main(argv):
-    binary = None
-    out_dir = None
+    given = {"--binary": None, "--out": None}
     args = list(argv)
     while args:
         opt = args.pop(0)
         if opt in ("--help", "-h"):
             print(__doc__)
             return 0
-        if opt == "--binary" and args:
-            binary = args.pop(0)
-            continue
-        if opt == "--out" and args:
-            out_dir = args.pop(0)
-            continue
-        fail("unknown option: %s" % opt)
-    if not binary:
-        fail("--binary PATH is required")
-    if not os.path.isfile(binary):
-        fail("binary is not a file: %s" % binary)
-    if not out_dir:
-        fail("--out DIR is required")
+        if opt not in given or not args:
+            fail("unknown option: %s" % opt)
+        given[opt] = args.pop(0)
+    for opt, value in given.items():
+        if not value:
+            fail("%s is required" % opt)
+    binary, out_dir = given["--binary"], given["--out"]
+    version = ask(binary, "version").strip()
+    top = parts("memveil", ask(binary, "--help"))
+    commands = "".join(top.get("COMMANDS", []))
+    verbs = [verb for verb in re.findall(r"^  ([a-z]+) ", commands, re.M)
+             if verb not in ("help", "version")]
+    short = " ".join(top["DESCRIPTION"][0].split()).rstrip(".")
+    pages = {"memveil": (short[0].lower() + short[1:], top)}
+    for verb in verbs:
+        name = "memveil-" + verb
+        pages[name] = (verb_summary(commands, verb),
+                       parts(name, ask(binary, verb, "--help")))
+    exits = []
+    for name, (_, found) in pages.items():
+        title = "Every command:" if name == "memveil" else (
+            "memveil %s:" % name.split("-")[1])
+        rows = "\n".join(found["EXIT STATUS"]).split("\n")[1:]
+        exits.append("\n".join([title] + rows))
     os.makedirs(out_dir, exist_ok=True)
-
-    try:
-        proc = subprocess.run(
-            [binary, "version"], stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE, text=True, timeout=120)
-    except OSError as err:
-        fail("cannot run %s version: %s" % (binary, err))
-    if proc.returncode != 0 or not proc.stdout.strip():
-        fail("%s version failed" % binary)
-    version = proc.stdout.strip()
-
-    top_help = run_help(binary, "")
-    short = None
-    for line in top_help.splitlines():
-        if line.endswith(" Verbs:"):
-            short = line[:-len(" Verbs:")]
-            short = short[:1].lower() + short[1:]
-    if not short:
-        fail("top --help lost its summary line")
-    pages = {"memveil.1": ("MEMVEIL", "memveil", short,
-                           "memveil --help", top_help)}
-    for verb in VERBS:
-        text = run_help(binary, verb)
-        short = verb_summary(top_help, verb)
-        title = "MEMVEIL-" + verb.upper()
-        pages["memveil-%s.1" % verb] = (
-            title, "memveil-" + verb, short,
-            "memveil %s --help" % verb, text)
-    for name in sorted(pages):
-        title, page, short, ref, text = pages[name]
-        with open(os.path.join(out_dir, name), "w") as handle:
-            handle.write(render_page(title, page, short, version,
-                                     ref, text))
+    for name, (short, found) in pages.items():
+        others = [other for other in pages if other != name]
+        with open(os.path.join(out_dir, name + ".1"), "w") as handle:
+            handle.write(render_page(name, short, version, found, exits,
+                                     others))
     print("gen-man: %d pages -> %s" % (len(pages), out_dir))
     return 0
 
