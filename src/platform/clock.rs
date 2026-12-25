@@ -16,6 +16,13 @@ pub struct MonoClock {
     _private: (),
 }
 
+/// The time of day, in seconds since 1970 (UTC); 0 before that.
+pub fn utc_seconds() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.as_secs())
+}
+
 impl MonoClock {
     /// A monotonic clock.
     pub fn new() -> Self {

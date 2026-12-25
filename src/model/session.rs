@@ -13,6 +13,7 @@
 //! valid and simply matches no event. Device IDs must be unique within the
 //! catalog.
 
+use super::common::check_utc;
 use super::exposure::{
     BaselineSample, ChannelQuality, CoverageSource, ExposureObject, Quality, Uncertainty,
 };
@@ -28,6 +29,8 @@ use super::validate::{
     COMMITMENT_MISSING, FORMAT_VERSION, KEY_MISSING, OTHER_FORMAT, ValidationError,
     check_bounded_text, check_opaque_id,
 };
+use crate::platform::hooks::source_names;
+
 use super::workload::{WorkloadBoundary, parse_workload_boundary};
 
 /// Environment evidence list cap.
@@ -206,6 +209,24 @@ impl StopState {
     }
 }
 
+/// The end reason in a checkpoint: the recording goes on.
+pub const END_IN_PROGRESS: &str = "in_progress";
+/// The end reason that the reader gives a recovered recording. No file holds it.
+pub const END_CUT_OFF: &str = "cut_off";
+/// The end reasons in a file.
+pub const END_REASONS: [&str; 5] = [END_IN_PROGRESS, "duration", "size_limit", "signal", "error"];
+
+/// One source that was asked for or that ran.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RecordedSource {
+    /// The name that a user gives it.
+    pub name: String,
+    /// The user asked for it.
+    pub requested: bool,
+    /// It took part in the recording.
+    pub ran: bool,
+}
+
 /// One validated capture session header.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 #[allow(clippy::struct_excessive_bools)]
@@ -224,6 +245,10 @@ pub struct Session {
     pub product_name: String,
     /// Producer version.
     pub product_version: String,
+    /// Time of day of the start: UTC, RFC 3339, whole seconds.
+    pub recorded_at: String,
+    /// The sources that were asked for or that ran.
+    pub sources: Vec<RecordedSource>,
     /// Confidential-environment mode enum.
     pub env_mode: String,
     /// Environment detection enum.
@@ -262,9 +287,9 @@ pub struct Session {
     pub integrity: Integrity,
     /// SHA-256 of the whole session without this field; empty before the seal.
     pub commitment: String,
-    /// True when an end reason was reported.
-    pub has_end_reason: bool,
-    /// End reason; empty unless `has_end_reason`.
+    /// The duration that the recording was to take, when one was set.
+    pub requested_duration_ns: Option<u64>,
+    /// Why the recording ended: one of [`END_REASONS`], or [`END_CUT_OFF`] after a recovery.
     pub end_reason: String,
     /// Catalogued devices.
     pub devices: Vec<DeviceEntry>,
@@ -311,6 +336,13 @@ pub struct Session {
 }
 
 impl Session {
+    /// The program and the version that recorded.
+    pub fn recorded_by(&self) -> String {
+        let version = &self.product_version;
+        let version = version.strip_prefix("memveil-").unwrap_or(version);
+        format!("{PRODUCT_NAME} {version}")
+    }
+
     /// True when any source was recorded without an identified platform.
     pub fn has_unverified_source(&self) -> bool {
         self.has_exposure
@@ -338,7 +370,7 @@ struct Capture {
     has_integrity: bool,
     integrity: Integrity,
     commitment: String,
-    has_end_reason: bool,
+    requested_duration_ns: Option<u64>,
     end_reason: String,
 }
 
@@ -370,13 +402,7 @@ fn check_capture_mode(value: &str) -> Result<(), ValidationError> {
 }
 
 fn check_end_reason(value: &str) -> Result<(), ValidationError> {
-    if value == "checkpoint"
-        || value == "duration"
-        || value == "size_limit"
-        || value == "signal"
-        || value == "error"
-        || value == "unknown"
-    {
+    if END_REASONS.contains(&value) {
         return Ok(());
     }
     Err(ValidationError::new("capture.end_reason", "bad enum"))
@@ -1070,13 +1096,19 @@ fn parse_capture(scan: &mut Scanner) -> Result<Capture, ValidationError> {
                 if has_reason {
                     return Err(ValidationError::new("capture.end_reason", "duplicate"));
                 }
-                let m = parse_nullable_string(scan, "capture")?;
-                if let Some(v) = m {
-                    check_end_reason(&v)?;
-                    out.end_reason = v;
-                    out.has_end_reason = true;
-                }
+                let v = scan.parse_string("capture")?;
+                check_end_reason(&v)?;
+                out.end_reason = v;
                 has_reason = true;
+            } else if key == "requested_duration_ns" {
+                if out.requested_duration_ns.is_some() {
+                    return Err(ValidationError::new(
+                        "capture.requested_duration_ns",
+                        "duplicate",
+                    ));
+                }
+                out.requested_duration_ns =
+                    Some(parse_u64_field(scan, "capture.requested_duration_ns")?);
             } else {
                 return Err(scan.unknown_field("capture"));
             }
@@ -1088,6 +1120,9 @@ fn parse_capture(scan: &mut Scanner) -> Result<Capture, ValidationError> {
     scan.end_object("capture")?;
     if !has_mode || !has_window || !has_filters || !has_finalized {
         return Err(ValidationError::new("capture", "missing field"));
+    }
+    if !has_reason {
+        return Err(ValidationError::new("capture.end_reason", KEY_MISSING));
     }
     if out.window_start_ns > out.window_end_ns {
         return Err(ValidationError::new("window", "start after end"));
@@ -1783,6 +1818,69 @@ fn parse_product(scan: &mut Scanner, out: &mut Session) -> Result<(), Validation
     Ok(())
 }
 
+/// The sources of the recording, each once and in the order of the table.
+fn parse_recorded_sources(scan: &mut Scanner) -> Result<Vec<RecordedSource>, ValidationError> {
+    scan.begin_array("sources")?;
+    let mut out: Vec<RecordedSource> = Vec::new();
+    let mut left = source_names();
+    if !array_is_empty(scan, "sources")? {
+        loop {
+            scan.begin_object("sources")?;
+            let mut name = None;
+            let mut requested = None;
+            let mut ran = None;
+            if !object_is_empty(scan, "sources")? {
+                loop {
+                    scan.skip_ws();
+                    let key = scan.parse_string("sources")?;
+                    expect_colon(scan, "sources")?;
+                    let again = match key.as_str() {
+                        "name" => name.replace(scan.parse_string("sources")?).is_some(),
+                        "requested" => {
+                            scan.skip_ws();
+                            requested.replace(scan.parse_bool("sources")?).is_some()
+                        }
+                        "ran" => {
+                            scan.skip_ws();
+                            ran.replace(scan.parse_bool("sources")?).is_some()
+                        }
+                        _ => return Err(scan.unknown_field("sources")),
+                    };
+                    if again {
+                        return Err(ValidationError::new("sources", "duplicate"));
+                    }
+                    if !object_next(scan, "sources")? {
+                        break;
+                    }
+                }
+            }
+            scan.end_object("sources")?;
+            let (Some(name), Some(requested), Some(ran)) = (name, requested, ran) else {
+                return Err(ValidationError::new("sources", "missing field"));
+            };
+            if !requested && !ran {
+                return Err(ValidationError::new("sources", "neither requested nor ran"));
+            }
+            if !left.any(|known| known == name) {
+                return Err(ValidationError::new(
+                    "sources",
+                    "unknown name, or not in order",
+                ));
+            }
+            out.push(RecordedSource {
+                name,
+                requested,
+                ran,
+            });
+            if !array_next(scan, "sources")? {
+                break;
+            }
+        }
+    }
+    scan.end_array("sources")?;
+    Ok(out)
+}
+
 fn parse_capabilities(scan: &mut Scanner, out: &mut Session) -> Result<(), ValidationError> {
     scan.begin_object("capabilities")?;
     let mut seen: Vec<String> = Vec::new();
@@ -2089,6 +2187,7 @@ fn parse_known_session(data: &[u8]) -> Result<Session, ValidationError> {
     let mut has_boot = false;
     let mut has_synthetic = false;
     let mut has_product = false;
+    let mut has_sources = false;
     let mut has_env = false;
     let mut has_capture = false;
     let mut has_catalog = false;
@@ -2138,6 +2237,18 @@ fn parse_known_session(data: &[u8]) -> Result<Session, ValidationError> {
                 }
                 parse_product(&mut scan, &mut out)?;
                 has_product = true;
+            } else if key == "recorded_at" {
+                if !out.recorded_at.is_empty() {
+                    return Err(ValidationError::new("recorded_at", "duplicate"));
+                }
+                out.recorded_at = scan.parse_string("session")?;
+                check_utc(&out.recorded_at, "recorded_at")?;
+            } else if key == "sources" {
+                if has_sources {
+                    return Err(ValidationError::new("sources", "duplicate"));
+                }
+                out.sources = parse_recorded_sources(&mut scan)?;
+                has_sources = true;
             } else if key == "environment" {
                 if has_env {
                     return Err(ValidationError::new("environment", "duplicate"));
@@ -2163,7 +2274,7 @@ fn parse_known_session(data: &[u8]) -> Result<Session, ValidationError> {
                 has_integrity = c.has_integrity;
                 out.integrity = c.integrity;
                 out.commitment = c.commitment;
-                out.has_end_reason = c.has_end_reason;
+                out.requested_duration_ns = c.requested_duration_ns;
                 out.end_reason = c.end_reason;
                 has_capture = true;
             } else if key == "device_catalog" {
@@ -2229,6 +2340,12 @@ fn parse_known_session(data: &[u8]) -> Result<Session, ValidationError> {
     {
         return Err(ValidationError::new("session", "missing field"));
     }
+    if out.recorded_at.is_empty() {
+        return Err(ValidationError::new("recorded_at", KEY_MISSING));
+    }
+    if !has_sources {
+        return Err(ValidationError::new("sources", KEY_MISSING));
+    }
     if out.synthetic != (out.capture_mode == "synthetic") {
         return Err(ValidationError::new(
             "synthetic",
@@ -2275,14 +2392,14 @@ fn parse_known_session(data: &[u8]) -> Result<Session, ValidationError> {
         ));
     }
     if out.has_checkpoint_generation
-        && (out.finalized || out.end_reason != "checkpoint" || out.checkpoint_generation == 0)
+        && (out.finalized || out.end_reason != END_IN_PROGRESS || out.checkpoint_generation == 0)
     {
         return Err(ValidationError::new(
             "capture.checkpoint_generation",
             "invalid checkpoint",
         ));
     }
-    if out.end_reason == "checkpoint" && !out.has_checkpoint_generation {
+    if out.end_reason == END_IN_PROGRESS && !out.has_checkpoint_generation {
         return Err(ValidationError::new(
             "capture.checkpoint_generation",
             "required for checkpoint",
@@ -2431,7 +2548,6 @@ mod tests {
         assert!(s.finalized);
         assert!(!s.has_checkpoint_generation);
         assert!(!s.commitment.is_empty());
-        assert!(s.has_end_reason);
         assert_eq!(s.end_reason, "duration");
         assert_eq!(s.devices.len(), 1);
         assert_eq!(s.devices[0].device_id, "dev-1");
@@ -2764,7 +2880,7 @@ mod tests {
             .replacen("\"finalized\": true", "\"finalized\": false", 1)
             .replacen(
                 "\"end_reason\": \"duration\"",
-                "\"end_reason\": \"checkpoint\"",
+                "\"end_reason\": \"in_progress\"",
                 1,
             );
         assert_eq!(
@@ -3102,6 +3218,63 @@ mod tests {
     }
 
     #[test]
+    fn a_recording_says_when_how_long_why_and_from_what() {
+        let mut s = parse(EV012).unwrap();
+        s.requested_duration_ns = Some(7_000_000_000);
+        s.sources = vec![
+            RecordedSource {
+                name: "dma-paths".into(),
+                requested: false,
+                ran: true,
+            },
+            RecordedSource {
+                name: "copy-actual".into(),
+                requested: true,
+                ran: false,
+            },
+        ];
+        let text = crate::model::encode::encode_session(&s).unwrap();
+        assert_eq!(parse(&text).unwrap(), s);
+
+        let (at, asked) = (
+            r#","recorded_at":"2026-12-25T04:10:00Z""#,
+            r#","requested_duration_ns":"7000000000""#,
+        );
+        let list = r#","sources":[{"name":"dma-paths","requested":false,"ran":true},{"name":"copy-actual","requested":true,"ran":false}]"#;
+        let end = r#","end_reason":"duration""#;
+        let without = |part: &str| {
+            assert_eq!(text.matches(part).count(), 1, "{part}");
+            text.replace(part, "")
+        };
+        let missing = |what: &str| (what.to_string(), KEY_MISSING.to_string());
+        assert_eq!(err_of(&without(at)), missing("recorded_at"));
+        assert_eq!(err_of(&without(list)), missing("sources"));
+        assert_eq!(err_of(&without(end)), missing("capture.end_reason"));
+        let open = parse(&without(asked)).unwrap();
+        assert_eq!(open.requested_duration_ns, None);
+
+        for bad in [
+            r#"[{"name":"copy-actual","requested":true,"ran":true},{"name":"dma-paths","requested":true,"ran":true}]"#,
+            r#"[{"name":"dma-paths","requested":true,"ran":true},{"name":"dma-paths","requested":true,"ran":true}]"#,
+            r#"[{"name":"other","requested":true,"ran":true}]"#,
+            r#"[{"name":"dma-paths","requested":false,"ran":false}]"#,
+            r#"[{"name":"dma-paths","requested":true}]"#,
+        ] {
+            let bad = text.replace(list, &format!(",\"sources\":{bad}"));
+            assert_eq!(err_of(&bad).0, "sources", "{bad}");
+        }
+        for bad in [
+            "2026-12-25 04:10:00Z",
+            "2026-02-29T00:00:00Z",
+            "2026-12-25T24:00:00Z",
+            "",
+        ] {
+            let bad = text.replace("2026-12-25T04:10:00Z", bad);
+            assert_eq!(err_of(&bad).0, "recorded_at", "{bad}");
+        }
+    }
+
+    #[test]
     fn filters_end_reason_and_env_enums_match() {
         let filtered = EV012.replace("\"device\": null", "\"device\": \"dev-9\"");
         let s = parse(&filtered).unwrap();
@@ -3111,15 +3284,23 @@ mod tests {
             err_of(&EV012.replace("\"device\": null", "\"device\": \"\"")),
             ("filters.device".to_string(), "too short".to_string())
         );
-        assert!(
-            !parse(&EV012.replace("\"end_reason\": \"duration\"", "\"end_reason\": null"))
-                .unwrap()
-                .has_end_reason
-        );
-        assert_eq!(
-            err_of(&EV012.replace("\"end_reason\": \"duration\"", "\"end_reason\": \"bogus\"")),
-            ("capture.end_reason".to_string(), "bad enum".to_string())
-        );
+        let ended = |word: &str| {
+            let text = EV012.replace("\"end_reason\": \"duration\"", word);
+            assert_ne!(text, EV012);
+            text
+        };
+        assert!(parse(&ended("\"end_reason\": null")).is_err());
+        for word in ["none", "unknown", "checkpoint", END_CUT_OFF, ""] {
+            assert_eq!(
+                err_of(&ended(&format!("\"end_reason\": \"{word}\""))),
+                ("capture.end_reason".to_string(), "bad enum".to_string()),
+                "{word}"
+            );
+        }
+        for word in ["size_limit", "signal", "error"] {
+            let s = parse(&ended(&format!("\"end_reason\": \"{word}\""))).unwrap();
+            assert_eq!(s.end_reason, word);
+        }
         assert_eq!(
             err_of(&EV012.replace("\"mode\": \"unknown\"", "\"mode\": \"bogus\"")),
             ("environment.mode".to_string(), "bad enum".to_string())

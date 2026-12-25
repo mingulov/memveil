@@ -12,6 +12,7 @@ use super::context::{hypervisor_isolation, measured_duration, recorded_value};
 use super::filter::resolve_device_filter;
 use crate::analysis::gaps::dma_maps_unseen;
 use crate::capture::lifetime_resolver::{LT_FACT_KIND, LT_FACT_RESTORE, LT_FACT_SHARE};
+use crate::model::common::recorded_line;
 use crate::model::exposure::{DETAIL, ExposureFact, Quality};
 use crate::model::metric::Metric;
 use crate::model::report::{Report, Verdict};
@@ -1107,6 +1108,13 @@ pub fn render_text(rep: &Report, device_filter: &str) -> String {
     }
     out.push_str(&escape_text(&rep.engine_version));
     out.push_str(")\n");
+    if !rep.recorded_at.is_empty() {
+        out.push_str(&escape_text(&recorded_line(
+            &rep.recorded_at,
+            &rep.recorded_by,
+        )));
+        out.push('\n');
+    }
     out.push_str("window: [");
     out.push_str(&format_u64(rep.window_start_ns));
     out.push(',');

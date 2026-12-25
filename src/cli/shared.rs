@@ -20,9 +20,10 @@ use crate::cli::report::{
     write_stderr_trusted,
 };
 use crate::cli::since::{self, Loaded};
+use crate::model::common::utc_text;
 use crate::model::report::{Report, apply_checkpoint, apply_commitment, apply_integrity};
 use crate::model::session::Session;
-use crate::platform::clock::MonoClock;
+use crate::platform::clock::{MonoClock, utc_seconds};
 use crate::platform::evidence::{
     detect_environment, platform_cell_for_capability, root_would_identify_snp, stated_isolation,
 };
@@ -41,7 +42,7 @@ use std::os::fd::AsRawFd;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 const DEFAULT_SECONDS: u64 = 10;
 /// Longest follow-up a recording accepts.
@@ -202,27 +203,8 @@ fn parse(args: &[OsString]) -> Result<Options, CliError> {
 
 /// `YYYYMMDD-HHMMSS` in UTC.
 fn stamp(seconds: u64) -> String {
-    let (days, rest) = (seconds / 86_400, seconds % 86_400);
-    // Civil date from days, with years that start in March.
-    let shifted = days + 719_468;
-    let era = shifted / 146_097;
-    let day = shifted % 146_097;
-    let year = (day - day / 1460 + day / 36_524 - day / 146_096) / 365;
-    let in_year = day - (365 * year + year / 4 - year / 100);
-    let month = (5 * in_year + 2) / 153;
-    let date = in_year - (153 * month + 2) / 5 + 1;
-    let (month, next) = if month < 10 {
-        (month + 3, 0)
-    } else {
-        (month - 9, 1)
-    };
-    let year = year + era * 400 + next;
-    format!(
-        "{year:04}{month:02}{date:02}-{:02}{:02}{:02}",
-        rest / 3600,
-        rest / 60 % 60,
-        rest % 60
-    )
+    let text = utc_text(seconds).replace(['-', ':', 'Z'], "");
+    text.replace('T', "-")
 }
 
 /// Why nothing is recorded, as `record` says it: reason, code and fix.
@@ -686,9 +668,7 @@ pub fn run_shared_os(args: &[OsString]) -> i64 {
         Err(e) => return refused(&e.message, EXIT_INVALID),
     };
     if options.output.is_empty() {
-        let now = SystemTime::now().duration_since(UNIX_EPOCH);
-        let now = now.map_or(0, |since| since.as_secs());
-        options.output = format!("./memveil-shared-{}", stamp(now));
+        options.output = format!("./memveil-shared-{}", stamp(utc_seconds()));
     }
     if let Err(Refusal { why, code, fix }) = check_output(&options.output) {
         for line in refusal_stderr_lines("shared", why, code, fix) {

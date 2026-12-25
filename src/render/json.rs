@@ -185,6 +185,11 @@ pub fn render_json(rep: &Report, device_filter: &str) -> String {
         escape_json(&rep.engine_version)
     ));
     out.push_str(&format!(
+        "  \"recorded_at\": {},\n  \"recorded_by\": {},\n",
+        text_or_null(&rep.recorded_at),
+        text_or_null(&rep.recorded_by)
+    ));
+    out.push_str(&format!(
         "  \"end_reason\": {},\n",
         text_or_null(&rep.end_reason)
     ));

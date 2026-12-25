@@ -190,6 +190,17 @@ fn lost_records_make_the_counts_a_lower_bound() {
 }
 
 #[test]
+fn the_page_says_when_and_by_what_it_was_recorded() {
+    let page = "tests/fixtures/reader/ev012";
+    let text = String::from_utf8(run(page, &[]).stdout).unwrap();
+    let line = "\nrecorded  2026-12-25 04:10:00 UTC by memveil 0.1.0\n";
+    assert!(text.contains(line), "{text}");
+    let json = String::from_utf8(run(page, &["--format", "json"]).stdout).unwrap();
+    let want = r#","recorded_at":"2026-12-25T04:10:00Z","recorded_by":"memveil 0.1.0","#;
+    assert!(json.contains(want), "{json}");
+}
+
+#[test]
 fn gap_records_count_as_in_the_report() {
     let page = |name: &str, extra: &[&str]| {
         let out = run(&format!("tests/fixtures/reader/{name}"), extra);

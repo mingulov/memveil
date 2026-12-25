@@ -176,6 +176,10 @@ mod tests {
 
     struct Clock(u64);
     impl ClockSource for Clock {
+        fn utc_seconds(&mut self) -> u64 {
+            1_798_171_800
+        }
+
         fn now(&mut self) -> u64 {
             self.0
         }

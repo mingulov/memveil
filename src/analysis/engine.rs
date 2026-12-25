@@ -18,7 +18,7 @@ use super::attempts::{AttemptAnalyzer, window_label};
 use super::mappings::{MappingLevel, MappingTracker};
 use super::pools::PoolTracker;
 use super::shared_total::private_pools;
-use crate::analysis::gaps::{Gaps, dma_results, dma_share, note_end};
+use crate::analysis::gaps::{Gaps, dma_results, dma_share, note_recording};
 use crate::capture::correlation::{detail_may_be_lost, rollup_correlation};
 use crate::model::event::Event;
 use crate::model::metric::Metric;
@@ -429,7 +429,7 @@ impl Analyzer {
         rep.dma_sample = gaps.dma_sample();
         if strict {
             rep.dma_results = dma_results(&self.session);
-            note_end(&self.session, &mut rep);
+            note_recording(&self.session, &mut rep);
         }
         let mut withheld_rows = 0;
         if rep.metrics.len() > MAX_REPORT_METRICS {

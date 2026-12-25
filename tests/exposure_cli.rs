@@ -376,8 +376,7 @@ fn mint_checkpoint_capture(tag: &str, edit: impl FnOnce(&mut Session)) -> PathBu
     let base_id = std::mem::replace(&mut session.session_id, format!("w-{tag}"));
     admit_edge_facts(&mut session);
     session.finalized = false;
-    session.has_end_reason = true;
-    session.end_reason = "checkpoint".to_string();
+    session.end_reason = "in_progress".to_string();
     session.has_checkpoint_generation = true;
     session.checkpoint_generation = 1;
     edit(&mut session);

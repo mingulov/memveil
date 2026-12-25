@@ -30,7 +30,7 @@ use crate::model::event::{Event, parse_event};
 use crate::model::integrity::{
     INTEGRITY_KIND_COUNT, Integrity, integrity_kind, integrity_kind_index,
 };
-use crate::model::session::{Session, parse_session};
+use crate::model::session::{END_CUT_OFF, END_IN_PROGRESS, Session, parse_session};
 use crate::model::validate::checked_add;
 use crate::platform::capturefiles::{RecoveryFiles, file_stat};
 use crate::platform::hash::{Sha256, sha256_hex};
@@ -756,7 +756,15 @@ impl CaptureReader {
             });
         }
         // The writer and the verifier share these bytes.
-        let canonical = match canonical_commitment(&self.session) {
+        let canonical = if self.checkpoint_prefix {
+            // The file has the word of the writer.
+            let mut file = self.session.clone();
+            file.end_reason = END_IN_PROGRESS.to_string();
+            canonical_commitment(&file)
+        } else {
+            canonical_commitment(&self.session)
+        };
+        let canonical = match canonical {
             Ok(canonical) => canonical,
             Err(e) => {
                 return Err(ReadError {
@@ -1111,7 +1119,7 @@ pub fn read_capture_os(
     if recover {
         if session.finalized
             || !session.has_checkpoint_generation
-            || session.end_reason != "checkpoint"
+            || session.end_reason != END_IN_PROGRESS
         {
             return Err(ReadError {
                 code: READ_INVALID,
@@ -1138,6 +1146,7 @@ pub fn read_capture_os(
     if recover {
         out.checkpoint_prefix = true;
         out.partial = true;
+        out.session.end_reason = END_CUT_OFF.to_string();
         out.unverified_bytes = files.events_len() - out.session.integrity.events_bytes;
         out.recovery = files;
     }
@@ -2151,7 +2160,7 @@ mod tests {
         let raw = fixture_bytes("reader/sealed-complete/events.ndjson");
         let mut session = parse_session(&original).expect("sealed parses");
         session.finalized = false;
-        session.end_reason = "checkpoint".to_string();
+        session.end_reason = "in_progress".to_string();
         session.has_checkpoint_generation = true;
         session.checkpoint_generation = 7;
         let encoded = encode_session(&session).expect("encode");
@@ -2178,7 +2187,7 @@ mod tests {
         let raw = fixture_bytes("reader/sealed-complete/events.ndjson");
         let mut session = parse_session(&original).expect("sealed parses");
         session.finalized = false;
-        session.end_reason = "checkpoint".to_string();
+        session.end_reason = "in_progress".to_string();
         session.has_checkpoint_generation = true;
         session.checkpoint_generation = 1;
         let encoded = sealed_again(&mut session);
@@ -2326,7 +2335,7 @@ mod tests {
             let mut raw = fixture_bytes("reader/sealed-complete/events.ndjson");
             let mut session = parse_session(&original).expect("sealed parses");
             session.finalized = false;
-            session.end_reason = "checkpoint".to_string();
+            session.end_reason = "in_progress".to_string();
             session.has_checkpoint_generation = true;
             session.checkpoint_generation = 1;
             if mutation == "digest" {
@@ -2384,7 +2393,7 @@ mod tests {
             let raw = fixture_bytes("reader/sealed-complete/events.ndjson");
             let mut session = parse_session(&original).expect("sealed parses");
             session.finalized = false;
-            session.end_reason = "checkpoint".to_string();
+            session.end_reason = "in_progress".to_string();
             session.has_checkpoint_generation = true;
             session.checkpoint_generation = 1;
             // Neither spelling is a valid generation; rewrite at text level.
@@ -2421,7 +2430,7 @@ mod tests {
         let raw = fixture_bytes("reader/sealed-complete/events.ndjson");
         let mut session = parse_session(&original).expect("sealed parses");
         session.finalized = false;
-        session.end_reason = "checkpoint".to_string();
+        session.end_reason = "in_progress".to_string();
         session.has_checkpoint_generation = true;
         session.checkpoint_generation = 1;
         let encoded = sealed_again(&mut session);

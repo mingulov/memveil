@@ -257,6 +257,10 @@ struct ScriptClock {
 }
 
 impl ClockSource for ScriptClock {
+    fn utc_seconds(&mut self) -> u64 {
+        1_798_171_800
+    }
+
     fn now(&mut self) -> u64 {
         self.now_ns += 1_000_000;
         self.now_ns
@@ -2236,6 +2240,10 @@ struct SharedClock {
 }
 
 impl ClockSource for SharedClock {
+    fn utc_seconds(&mut self) -> u64 {
+        1_798_171_800
+    }
+
     fn now(&mut self) -> u64 {
         let next = self.now_ns.get().saturating_add(self.step_ns);
         self.now_ns.set(next);

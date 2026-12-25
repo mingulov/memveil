@@ -7,6 +7,13 @@
   "name": "memveil",
   "version": "memveil-0.6.1-dev"
  },
+  "recorded_at": "2026-12-25T04:10:00Z",
+  "sources": [
+    {"name": "attempt-trace", "requested": true, "ran": true},
+    {"name": "dma-paths", "requested": true, "ran": true},
+    {"name": "mapping-lifecycle", "requested": true, "ran": true},
+    {"name": "copy-actual", "requested": true, "ran": true}
+  ],
  "environment": {
   "mode": "none",
   "detection": "kernel_reported",
@@ -19,6 +26,7 @@
    "end_ns": "15457910601",
    "baseline_start_ns": "6540819586"
   },
+    "requested_duration_ns": "8000000000",
   "filters": {},
   "finalized": true,
   "end_reason": "duration",
@@ -40,7 +48,7 @@
     "exposure_fact": "6"
    }
   },
-  "commitment": "6c111ec31b09aed5f68609135174c4468d48c0f6b4f15708c17bac2d5779d556"
+  "commitment": "3fd73cf246452f7a588e2378e0eb2009d1f4ca3f8fc60cdd14fcc8e256eb7916"
  },
  "device_catalog": {
   "devices": [

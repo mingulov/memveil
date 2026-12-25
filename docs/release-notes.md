@@ -8,6 +8,15 @@ Not released yet.
 - A user who is not root but has the needed capabilities (`CAP_BPF`,
   `CAP_PERFMON`, `CAP_DAC_READ_SEARCH`, `CAP_SYSLOG`) is no longer refused with
   `tracefs-denied`.
+- `session.json` says when it was recorded (`recorded_at`, UTC), which sources were
+  asked for and which ran (`sources`), the duration that was set
+  (`capture.requested_duration_ns`, absent when a workload ended the recording) and
+  always why it ended (`capture.end_reason`). The end reason of a checkpoint is
+  `in_progress`, before `checkpoint`; a report of a recovered recording says
+  `cut_off`.
+- `report` and `activity` say when and by which version a recording was made:
+  `recorded  2026-12-25 04:10:00 UTC by memveil 0.7.0`. JSON has `recorded_at` and
+  `recorded_by`.
 - `stop.open_mappings` in `session.json` counts one level: bounce allocations when
   their channel ran, else DMA calls. Before, unmaps of both were taken from the
   bounce maps.

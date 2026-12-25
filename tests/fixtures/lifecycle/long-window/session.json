@@ -6,6 +6,12 @@
     "name": "memveil",
     "version": "0.1.0"
   },
+  "recorded_at": "2026-12-25T04:10:00Z",
+  "sources": [
+    {"name": "attempt-trace", "requested": true, "ran": true},
+    {"name": "mapping-lifecycle", "requested": true, "ran": true},
+    {"name": "copy-actual", "requested": true, "ran": true}
+  ],
   "environment": {
     "mode": "unknown",
     "detection": "unverified",
@@ -17,6 +23,7 @@
       "start_ns": "1000000000",
       "end_ns": "7201000000000"
     },
+    "requested_duration_ns": "7200000000000",
     "filters": {
       "device": null
     },
@@ -40,7 +47,7 @@
         "exposure_fact": "0"
       }
     },
-    "commitment": "07e941e623947f3416afac70bd13ca8ed2e7568737bc4be12d6050852ef620ec"
+    "commitment": "f3679179d48dc66adda00af68a7d914823314a7aaf2fb4a58153b5d02c320e6e"
   },
   "device_catalog": {
     "devices": [
