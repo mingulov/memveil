@@ -62,7 +62,8 @@ def made(tmp_path_factory):
     (top / "rpm").mkdir()
     with open(rpm, "rb") as package:
         cpio = run("rpm2cpio", stdin=package)
-    run("cpio", "-idm", "--quiet", cwd=top / "rpm", input=cpio)
+    # The package does not name the folders above its own, such as /usr.
+    run("cpio", "-idm", "--quiet", cwd=top / "rpm", input=cpio, umask=0o022)
     return out, top / STATIC, top / "deb", top / "rpm"
 
 
