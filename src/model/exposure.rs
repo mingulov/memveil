@@ -472,13 +472,13 @@ pub struct ExposureFact {
     pub direction: String,
     /// Object token; never a physical address.
     pub object_token: Option<String>,
-    /// Token generation; reuse starts a new lineage.
+    /// From 1 with a token, which each reuse counts on; 0 without one.
     pub generation: u64,
     /// Requested length, or `None` when unknown; effective length stays
     /// separate.
-    pub length_bytes: Option<u64>,
+    pub bytes: Option<u64>,
     /// Typed reason, required exactly when the length is null.
-    pub length_bytes_reason: String,
+    pub bytes_reason: String,
     /// The numbers of its kind.
     pub numbers: FactNumbers,
     /// Signed native result, or `None` when unobservable.
@@ -517,8 +517,8 @@ impl ExposureFact {
             direction: "egress".to_string(),
             object_token: Some("tok-1".to_string()),
             generation: 1,
-            length_bytes: Some(4096),
-            length_bytes_reason: String::new(),
+            bytes: Some(4096),
+            bytes_reason: String::new(),
             numbers: FactNumbers::None,
             native_result: Some(0),
             caller_class: "allocator".to_string(),
@@ -540,15 +540,14 @@ impl ExposureFact {
         if let Some(token) = &self.object_token {
             check_id("object_token", token)?;
         }
-        if self.length_bytes.is_none() == self.length_bytes_reason.is_empty() {
-            return Err(ExposureError::new("length_bytes", "reason shape"));
+        if self.object_token.is_some() != (self.generation != 0) {
+            return Err(ExposureError::new("generation", "needs an object_token"));
         }
-        if !self.length_bytes_reason.is_empty() {
-            check_closed(
-                "length_bytes_reason",
-                &self.length_bytes_reason,
-                &LENGTH_REASONS,
-            )?;
+        if self.bytes.is_none() == self.bytes_reason.is_empty() {
+            return Err(ExposureError::new("bytes", "reason shape"));
+        }
+        if !self.bytes_reason.is_empty() {
+            check_closed("bytes_reason", &self.bytes_reason, &LENGTH_REASONS)?;
         }
         self.check_numbers()?;
         check_id("caller_class", &self.caller_class)?;
@@ -584,8 +583,8 @@ impl ExposureFact {
             return Err(ExposureError::new("numbers", "wrong for this kind"));
         }
         let without = queue || self.source_id == "exposure-context";
-        if without != (self.length_bytes_reason == LENGTH_NONE) {
-            return Err(ExposureError::new("length_bytes", "wrong for this kind"));
+        if without != (self.bytes_reason == LENGTH_NONE) {
+            return Err(ExposureError::new("bytes", "wrong for this kind"));
         }
         Ok(())
     }
@@ -605,12 +604,12 @@ pub struct Uncertainty {
 pub struct ExposureObject {
     /// Session-local token; never a physical address.
     pub object_token: String,
-    /// Lineage generation.
+    /// Counts the reuse of the token, from 1.
     pub generation: u64,
     /// Frozen object class.
     pub object_class: String,
     /// Catalog source that first observed the object.
-    pub origin_source: String,
+    pub source_id: String,
     /// Frozen lifecycle status.
     pub lifecycle_status: String,
     /// Deferred object state; unresolved stays explicit.
@@ -628,7 +627,7 @@ impl ExposureObject {
             object_token: "tok-1".to_string(),
             generation: 1,
             object_class: "mapping".to_string(),
-            origin_source: "object-lifetimes".to_string(),
+            source_id: "object-lifetimes".to_string(),
             lifecycle_status: "live".to_string(),
             state: "shared".to_string(),
             state_evidence: vec!["ev-1".to_string()],
@@ -642,8 +641,19 @@ impl ExposureObject {
     /// Check frozen fields closed and deferred labels bounded.
     pub fn validate(&self) -> Result<(), ExposureError> {
         check_id("object_token", &self.object_token)?;
+        if self.generation == 0 {
+            return Err(ExposureError::new("generation", "zero"));
+        }
         check_closed("object_class", &self.object_class, &OBJECT_CLASSES)?;
-        check_closed("origin_source", &self.origin_source, &EXPOSURE_SOURCES)?;
+        check_closed("source_id", &self.source_id, &EXPOSURE_SOURCES)?;
+        let class = match self.source_id.as_str() {
+            CAP_DMA_PATHS => "queue",
+            CAP_OBJECT_LIFETIMES => "mapping",
+            _ => return Err(ExposureError::new("source_id", "a source without objects")),
+        };
+        if self.object_class != class {
+            return Err(ExposureError::new("object_class", "not of this source"));
+        }
         check_closed(
             "lifecycle_status",
             &self.lifecycle_status,
@@ -668,8 +678,6 @@ pub struct BaselineSample {
     pub start_ns: u64,
     /// Sample end; samples are interval-valued.
     pub end_ns: u64,
-    /// Deferred scan scope.
-    pub scope: String,
     /// Observed counts keyed by deferred counter name.
     pub counts: Vec<(String, u64)>,
     /// Frozen units.
@@ -692,7 +700,6 @@ impl BaselineSample {
             source_id: "census.sharing".to_string(),
             start_ns: 1_000_000_000,
             end_ns: 1_000_500_000,
-            scope: "direct-map".to_string(),
             counts: vec![("shared-pages".to_string(), 12)],
             units: "bytes".to_string(),
             visited: 64,
@@ -709,7 +716,6 @@ impl BaselineSample {
         if self.start_ns > self.end_ns {
             return Err(ExposureError::new("sample_interval", "start past end"));
         }
-        check_id("scope", &self.scope)?;
         let mut names: Vec<&str> = Vec::new();
         for (name, _) in &self.counts {
             check_id("counts", name)?;
@@ -809,6 +815,42 @@ mod tests {
                 item: " census".to_string(),
             })
         );
+    }
+
+    #[test]
+    fn an_object_has_the_class_of_its_source() {
+        for (source, class, fits) in [
+            ("dma-paths", "queue", true),
+            ("object-lifetimes", "mapping", true),
+            ("dma-paths", "mapping", false),
+            ("object-lifetimes", "queue", false),
+            ("census", "mapping", false),
+        ] {
+            let object = ExposureObject {
+                source_id: source.to_string(),
+                object_class: class.to_string(),
+                ..ExposureObject::example()
+            };
+            assert_eq!(object.validate().is_ok(), fits, "{source} {class}");
+        }
+        let mut object = ExposureObject::example();
+        object.generation = 0;
+        assert!(object.validate().is_err());
+    }
+
+    #[test]
+    fn a_generation_comes_with_its_token() {
+        for (token, generation, fits) in [
+            (Some("obj-1"), 1, true),
+            (None, 0, true),
+            (Some("obj-1"), 0, false),
+            (None, 1, false),
+        ] {
+            let mut fact = ExposureFact::example("ev-1", "object-lifetimes", 1);
+            fact.object_token = token.map(str::to_string);
+            fact.generation = generation;
+            assert_eq!(fact.validate().is_ok(), fits, "{token:?} {generation}");
+        }
     }
 
     #[test]

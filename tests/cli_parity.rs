@@ -293,7 +293,7 @@ fn report_checkpoint_recovery_json_counts_the_prefix_only() {
         let text = String::from_utf8_lossy(&out.stdout);
         assert!(text.contains(concat!(
             r#""integrity": {"status": "checkpoint_prefix", "verified_bytes": "954", "#,
-            r#""verified_events": "3", "unverified_bytes": "198", "commitment": "verified"}"#,
+            r#""verified_events": "3", "unverified_bytes": "198"}"#,
         )));
         assert!(text.contains(r#""name": "partial_unknown_loss""#));
         assert!(text.contains(r#"{"name": "bounce_attempts", "value": "3","#));

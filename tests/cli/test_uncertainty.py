@@ -30,8 +30,6 @@ class Uncertainty(unittest.TestCase):
         lost = self.session['quality'][channel]
         for part in (lost, *lost.get('relations', {}).values()):
             part.update(status=status, loss_count='1', reason='Producer evidence lost')
-        if channel == 'detail':
-            self.session['stop']['open_mappings'] = None
 
     def gap(self, template):
         ev = copy.deepcopy(template)
@@ -225,8 +223,7 @@ class Uncertainty(unittest.TestCase):
             event('map_result', {
                 'operation_id': 'unpaired-op', 'success': True,
                 'mapping_id': 'm1',
-                'mapped_bytes': '4096', 'generation': None,
-                'identity': None}, 'unpaired')
+                'mapped_bytes': '4096', 'generation': None}, 'unpaired')
             for pool in pools:
                 used = '900' if pool == 'p1' else '100'
                 for _ in range(3):

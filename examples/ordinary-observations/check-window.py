@@ -40,7 +40,7 @@ def check(output, before, after, duration):
     if (capture["end_reason"] == "in_progress"
             or session["synthetic"] is not False or report["synthetic"] is not False
             or not isinstance(session_id, str) or not session_id or report["session_id"] != session_id
-            or integrity["status"] != "verified" or integrity["commitment"] != "verified"):
+            or integrity["status"] != "verified"):
         return "unverified-active-window", {}
     if capture["end_reason"] != "duration":
         return "unexpected-end-reason", {}

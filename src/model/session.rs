@@ -21,8 +21,7 @@ use super::exposure::{
     BaselineSample, ChannelQuality, CoverageSource, ExposureObject, Quality, Uncertainty,
 };
 use super::exposure::{
-    CAP_ATTEMPT_TRACE, CAP_COPY_ACTUAL, CAP_DMA_PATHS, CAP_MAPPING_LIFECYCLE, CAP_POOL_STATS,
-    CAP_SYNC_REQUESTS,
+    CAP_ATTEMPT_TRACE, CAP_COPY_ACTUAL, CAP_MAPPING_LIFECYCLE, CAP_POOL_STATS, CAP_SYNC_REQUESTS,
 };
 use super::fingerprint::{GuestFacts, parse_guest_facts};
 use super::guest::GuestType;
@@ -216,8 +215,6 @@ pub struct StopState {
     pub busy_at_drain: bool,
     /// True when counters were sampled.
     pub counters_valid: bool,
-    /// Successful maps without an unmap, of one level; `None` when not known.
-    pub open_mappings: Option<u64>,
     /// Checkpoint failures.
     pub checkpoint_failures: u64,
 }
@@ -397,6 +394,44 @@ struct Capture {
     commitment: String,
     requested_duration_ns: Option<u64>,
     end_reason: String,
+}
+
+impl Session {
+    /// Parts that speak of the same thing say the same.
+    fn agrees(&self) -> Result<(), ValidationError> {
+        let ran = |name| self.sources.iter().any(|s| s.ran && s.name == name);
+        for (capability, source) in [
+            (&self.cap_attempt_trace, CAP_ATTEMPT_TRACE),
+            (&self.cap_mapping_lifecycle, CAP_MAPPING_LIFECYCLE),
+            (&self.cap_copy_actual, CAP_COPY_ACTUAL),
+            (&self.cap_sync_requests, CAP_COPY_ACTUAL),
+        ] {
+            if capability.status != "unavailable" && !ran(source) {
+                return Err(ValidationError::new(
+                    "capabilities",
+                    format!("{source} did not run"),
+                ));
+            }
+        }
+        // A guest of Hyper-V can have a type that no guest device proves.
+        let guest = |cell: &str| match cell {
+            "hyper-v" => true,
+            "none" => matches!(self.env_mode.as_str(), "none" | "unknown"),
+            cell => cell == self.env_mode,
+        };
+        if !self
+            .exposure
+            .sources
+            .iter()
+            .all(|s| guest(&s.platform_cell))
+        {
+            return Err(ValidationError::new(
+                "exposure.sources.platform_cell",
+                "not the guest type of environment.mode",
+            ));
+        }
+        Ok(())
+    }
 }
 
 fn check_env_mode(value: &str) -> Result<(), ValidationError> {
@@ -1371,7 +1406,7 @@ fn parse_exposure_object(scan: &mut Scanner) -> Result<ExposureObject, Validatio
         object_token: String::new(),
         generation: 0,
         object_class: String::new(),
-        origin_source: String::new(),
+        source_id: String::new(),
         lifecycle_status: String::new(),
         state: String::new(),
         state_evidence: Vec::new(),
@@ -1409,12 +1444,12 @@ fn parse_exposure_object(scan: &mut Scanner) -> Result<ExposureObject, Validatio
                     out.object_class = scan.parse_string(WHAT)?;
                     seen[2] = true;
                 }
-                "origin_source" => {
+                "source_id" => {
                     if seen[3] {
                         return Err(ValidationError::new(WHAT, "duplicate"));
                     }
                     scan.skip_ws();
-                    out.origin_source = scan.parse_string(WHAT)?;
+                    out.source_id = scan.parse_string(WHAT)?;
                     seen[3] = true;
                 }
                 "lifecycle_status" => {
@@ -1483,7 +1518,6 @@ fn parse_baseline_sample(scan: &mut Scanner) -> Result<BaselineSample, Validatio
         source_id: String::new(),
         start_ns: 0,
         end_ns: 0,
-        scope: String::new(),
         counts: Vec::new(),
         units: String::new(),
         visited: 0,
@@ -1512,7 +1546,7 @@ fn parse_baseline_sample(scan: &mut Scanner) -> Result<BaselineSample, Validatio
             },
         ],
     };
-    let mut seen = [false; 11];
+    let mut seen = [false; 10];
     if !object_is_empty(scan, WHAT)? {
         loop {
             scan.skip_ws();
@@ -1523,13 +1557,12 @@ fn parse_baseline_sample(scan: &mut Scanner) -> Result<BaselineSample, Validatio
                 "source_id" => 1,
                 "start_ns" => 2,
                 "end_ns" => 3,
-                "scope" => 4,
-                "counts" => 5,
-                "units" => 6,
-                "visited" => 7,
-                "returned" => 8,
-                "bounded" => 9,
-                "quality" => 10,
+                "counts" => 4,
+                "units" => 5,
+                "visited" => 6,
+                "returned" => 7,
+                "bounded" => 8,
+                "quality" => 9,
                 _ => return Err(scan.unknown_field(WHAT)),
             };
             if seen[slot] {
@@ -1544,8 +1577,7 @@ fn parse_baseline_sample(scan: &mut Scanner) -> Result<BaselineSample, Validatio
                 }
                 2 => out.start_ns = parse_u64_field(scan, WHAT)?,
                 3 => out.end_ns = parse_u64_field(scan, WHAT)?,
-                4 => out.scope = parse_id_field(scan, WHAT)?,
-                5 => {
+                4 => {
                     scan.begin_object(WHAT)?;
                     if !object_is_empty(scan, WHAT)? {
                         loop {
@@ -1566,13 +1598,13 @@ fn parse_baseline_sample(scan: &mut Scanner) -> Result<BaselineSample, Validatio
                     }
                     scan.end_object(WHAT)?;
                 }
-                6 => {
+                5 => {
                     scan.skip_ws();
                     out.units = scan.parse_string(WHAT)?;
                 }
-                7 => out.visited = parse_u64_field(scan, WHAT)?,
-                8 => out.returned = parse_u64_field(scan, WHAT)?,
-                9 => {
+                6 => out.visited = parse_u64_field(scan, WHAT)?,
+                7 => out.returned = parse_u64_field(scan, WHAT)?,
+                8 => {
                     scan.skip_ws();
                     out.bounded = scan.parse_bool(WHAT)?;
                 }
@@ -1999,7 +2031,6 @@ fn parse_stop(scan: &mut Scanner) -> Result<(StopState, bool), ValidationError> 
     let mut has_drained = false;
     let mut has_drain_completed = false;
     let mut has_busy = false;
-    let mut has_open = false;
     let mut has_counters = false;
     if !object_is_empty(scan, "stop")? {
         loop {
@@ -2087,13 +2118,6 @@ fn parse_stop(scan: &mut Scanner) -> Result<(StopState, bool), ValidationError> 
                 }
                 out.checkpoint_failures = parse_u64_field(scan, "stop.checkpoint_failures")?;
                 has_checkpoint_failures = true;
-            } else if key == "open_mappings" {
-                if has_open {
-                    return Err(ValidationError::new("stop.open_mappings", "duplicate"));
-                }
-                let open = parse_nullable_u64(scan, "stop.open_mappings")?;
-                out.open_mappings = open.has.then_some(open.value);
-                has_open = true;
             } else {
                 return Err(scan.unknown_field("stop"));
             }
@@ -2113,7 +2137,6 @@ fn parse_stop(scan: &mut Scanner) -> Result<(StopState, bool), ValidationError> 
         || !has_drain_completed
         || !has_busy
         || !has_counters
-        || !has_open
     {
         return Err(ValidationError::new("stop", "missing field"));
     }
@@ -2364,6 +2387,7 @@ fn parse_known_session(data: &[u8]) -> Result<Session, ValidationError> {
             KEY_MISSING,
         ));
     }
+    out.agrees()?;
     if let Some(callers) = &out.bounce_callers {
         callers.fits(&out.sources, &out.devices)?;
     }
@@ -2383,18 +2407,6 @@ fn parse_known_session(data: &[u8]) -> Result<Session, ValidationError> {
             "capture.integrity.kinds",
             "exposure facts require an exposure block",
         ));
-    }
-    if out.stop.open_mappings.is_some() {
-        let known = out.q_detail.has_loss_count && out.q_detail.loss_count == 0;
-        let seen = out.sources.iter().any(|source| {
-            source.ran && matches!(source.name.as_str(), CAP_MAPPING_LIFECYCLE | CAP_DMA_PATHS)
-        });
-        if !(known && seen && out.finalized()) {
-            return Err(ValidationError::new(
-                "stop.open_mappings",
-                "not known in this recording",
-            ));
-        }
     }
     if out.has_checkpoint_generation && (out.finalized() || out.checkpoint_generation == 0) {
         return Err(ValidationError::new(
@@ -3212,29 +3224,6 @@ mod tests {
     }
 
     #[test]
-    fn open_mappings_are_known_only_without_loss() {
-        let encode = crate::model::encode::encode_session;
-        let mut s = parse(EV012).unwrap();
-        s.sources[0].name = "mapping-lifecycle".into();
-        s.stop.open_mappings = Some(2);
-        assert_eq!(
-            parse(&encode(&s).unwrap()).unwrap().stop.open_mappings,
-            Some(2)
-        );
-        let edits: [fn(&mut Session); 4] = [
-            |s| s.q_detail.loss_count = 1,
-            |s| s.q_detail.has_loss_count = false,
-            |s| s.sources[0].ran = false,
-            |s| s.sources[0].name = "attempt-trace".into(),
-        ];
-        for edit in edits {
-            let mut s = s.clone();
-            edit(&mut s);
-            assert_eq!(err_of(&encode(&s).unwrap()).0, "stop.open_mappings");
-        }
-    }
-
-    #[test]
     fn a_coverage_row_is_there_once() {
         let mut s = parse(EXPOSURE_030).unwrap();
         let encode = crate::model::encode::encode_session;
@@ -3254,9 +3243,53 @@ mod tests {
     }
 
     #[test]
+    fn a_session_agrees_with_itself() {
+        let encode = crate::model::encode::encode_session;
+        let said = |s: &Session| err_of(&encode(s).unwrap());
+        let whole = parse(EV012).unwrap();
+        assert_ne!(whole.cap_attempt_trace.status, "unavailable");
+        for ran in [false, true] {
+            let mut s = whole.clone();
+            s.sources.retain(|source| source.name != CAP_ATTEMPT_TRACE);
+            s.sources.push(RecordedSource {
+                name: CAP_ATTEMPT_TRACE.into(),
+                requested: true,
+                ran,
+            });
+            if ran {
+                parse(&encode(&s).unwrap()).unwrap();
+            } else {
+                assert_eq!(said(&s).1, "attempt-trace did not run");
+            }
+        }
+        let whole = parse(EXPOSURE_030).unwrap();
+        for (mode, cell, fits) in [
+            ("sev-snp", "sev-snp", true),
+            ("sev-snp", "hyper-v", true),
+            ("sev-snp", "tdx", false),
+            ("sev-snp", "none", false),
+            ("none", "none", true),
+            ("unknown", "none", true),
+            ("none", "sev-snp", false),
+        ] {
+            let mut s = whole.clone();
+            s.env_mode = mode.into();
+            for row in &mut s.exposure.sources {
+                row.platform_cell = cell.into();
+            }
+            if fits {
+                parse(&encode(&s).unwrap()).unwrap();
+            } else {
+                assert_eq!(said(&s).0, "exposure.sources.platform_cell");
+            }
+        }
+    }
+
+    #[test]
     fn a_recording_says_when_how_long_why_and_from_what() {
         let mut s = parse(EV012).unwrap();
         s.requested_duration_ns = Some(7_000_000_000);
+        s.cap_attempt_trace.status = "unavailable".into();
         s.sources = vec![
             RecordedSource {
                 name: "copy-actual".into(),

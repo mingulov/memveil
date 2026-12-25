@@ -264,7 +264,7 @@ pub trait LifetimesKernel {
 /// fixtures and tests.
 pub fn normalize_lifetime(record: &Lifetime, ordinal: u64) -> Option<LifetimeObservation> {
     // A damaged record can end before it starts. An unseen entry is 0.
-    if record.token == 0 || record.entry_ns > record.exit_ns {
+    if record.token == 0 || record.generation == 0 || record.entry_ns > record.exit_ns {
         return None;
     }
     let transition = match record.transition {

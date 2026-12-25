@@ -80,14 +80,10 @@ says why.
 
 ## Mappings still open
 
-An open DMA mapping does not delay the end. `stop.open_mappings` in
-`session.json` is the number of successful map records minus the unmap records,
-not below zero. It counts bounce allocations when their channel ran, else DMA
-calls, never both. It is a balance of records, not an inventory: an unmap
-without its map can hide a mapping that is still open. It is `null` when neither
-source ran, or when it is not known that no detail record was lost. The report's own
-`open_mappings` row has no value when records may be missing, which is normal
-for a live recording.
+An open DMA mapping does not delay the end. The report's `open_mappings` row is the
+number of successful maps without their unmap: bounce allocations when their channel
+ran, else DMA calls, never both. It has no value when neither source ran or when
+records may be missing.
 
 The `drain_closure` evidence says `proven` when the close-out noted no cause
 for unknown loss, else `unknown:` and the cause. It does not claim that the other

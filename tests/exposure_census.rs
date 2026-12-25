@@ -261,15 +261,14 @@ fn sweep_nothing_known_is_unavailable() {
 }
 
 #[test]
-fn sweep_source_and_scope_stay() {
+fn sweep_source_stays() {
     // Frozen meanings: the close-time pool sweep keeps its
-    // historical wire ids (source and scope) byte for
+    // historical wire id byte for
     // byte; only the documented meaning is re-frozen as a
     // close-time interval sweep, never a true pre-attach
     // baseline. The true baseline is census.direct-map.
-    use memveil::capture::exposure_census::{SWEEP_SCOPE, SWEEP_SOURCE_ID};
+    use memveil::capture::exposure_census::SWEEP_SOURCE_ID;
     assert_eq!(SWEEP_SOURCE_ID, "census.sharing");
-    assert_eq!(SWEEP_SCOPE, "guest-view");
 }
 
 #[test]
@@ -332,5 +331,5 @@ fn synthetic_pressure_sweep_is_exact_nonzero() {
         }
     }
     assert_eq!((replayed_attempts, pool_samples), (attempts, 1));
-    assert!(replay.integrity_verified && replay.commitment_verified);
+    assert!(replay.integrity_verified);
 }

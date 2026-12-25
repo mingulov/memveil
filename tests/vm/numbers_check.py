@@ -165,7 +165,7 @@ def event_name(event):
 
 BOUNCE_MAPS = "map_result events, bounce slots"
 SIZE_FIELD = {"bounce_attempt": "requested_bytes", "map_result": "mapped_bytes",
-              "copy": "bytes", "sync_request": "length"}
+              "copy": "bytes", "sync_request": "bytes"}
 
 
 def event_totals(events):
@@ -236,7 +236,7 @@ def call_sizes(events, singles, lists):
                 and data["kind"] == "dma-operation"):
             call, way = data["direction"].split("-", 1)
             got["dma-paths " + call].append(
-                (data["length_bytes"], data.get("length_bytes_reason"), way))
+                (data["bytes"], data.get("bytes_reason"), way))
         elif event_name(event) == "map_result events, DMA calls":
             got["map_result"].append(
                 (data["mapped_bytes"], data.get("mapped_bytes_reason"), None))
@@ -589,19 +589,13 @@ def kept(out):
             and e["data"]["direction"] == "original_to_bounce"],
         "mappings": mapped,
         "sync requests": [
-            int(e["data"]["length"]) for e in events
+            int(e["data"]["bytes"]) for e in events
             if event_name(e) == "sync_request events, for device"],
         "open mappings": list(slots.values())}
     fails = [Failure("kept, bytes of " + name, sorted(want[name]),
                      sorted(got[name]))
              for name in want if sorted(want[name]) != sorted(got[name])]
     session = read_json(out, "kept-session.json")
-    said = session["stop"]["open_mappings"]
-    # Null, never a wrong number, when records can be missing.
-    known = session["quality"]["detail"]["loss_count"] == "0"
-    if said != ("1" if known else None):
-        fails.append(Failure("kept, open mappings of the session",
-                             "1" if known else None, said))
     rows = read_json(out, "kept.json")["metrics"]
     value, text = cell(rows, "copy_original_to_bounce_bytes")
     if value != sum(want["copies to the device"]):

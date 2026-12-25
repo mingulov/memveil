@@ -41,7 +41,6 @@ fn sample(
         source_id: row.source_id.clone(),
         start_ns: at.0,
         end_ns: at.1,
-        scope: "guest-view".into(),
         counts: counts.iter().map(|(k, n)| (k.to_string(), *n)).collect(),
         units: "count".into(),
         visited: 1_310_720,
@@ -197,7 +196,6 @@ fn snp() -> Pair {
         window_start_ns: S,
         window_end_ns: 40 * S,
         integrity_status: "verified".into(),
-        commitment_status: "verified".into(),
         exposure,
         has_exposure: true,
         exposure_facts: vec![

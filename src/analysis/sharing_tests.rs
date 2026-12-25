@@ -290,7 +290,6 @@ fn pair(sharing: Option<Sharing>) -> (Report, Session) {
         window_start_ns: 1,
         window_end_ns: 1000,
         integrity_status: "verified".into(),
-        commitment_status: "verified".into(),
         exposure,
         has_exposure: true,
         ..Report::default()
@@ -509,7 +508,7 @@ fn unproved_captures_and_other_guests_withhold_everything() {
     type Edit = fn(&mut Report, &mut Session);
     let edits: [(&str, Edit); 7] = [
         ("capture-or-metadata-unverified", |r, _| {
-            r.commitment_status = "mismatch".into()
+            r.integrity_status = "unverified".into()
         }),
         ("capture-or-metadata-unverified", |_, s| {
             s.end_reason = "in_progress".into()
@@ -652,7 +651,7 @@ fn assessment_says_where_open_ranges_were_called_from() {
         r#""module_loaded_at_end":false,"reason":"named","ranges":"2","pages":"4"},"#
     )));
     assert!(json.contains(concat!(
-        r#"{"function":"unknown","module":null,"module_loaded_at_end":null,"#,
+        r#"{"function":null,"module":null,"module_loaded_at_end":null,"#,
         r#""reason":"stack-not-read","ranges":"1","pages":"1"}]"#
     )));
     assert_eq!(json.matches("\"sharers\"").count(), 1);

@@ -27,7 +27,7 @@ pub(crate) fn analyze_fixture(rel: &str) -> crate::model::report::Report {
     use crate::analysis::diagnostics::diagnose_report;
     use crate::analysis::engine::Analyzer;
     use crate::capture::reader::{default_limits, read_capture};
-    use crate::model::report::{apply_checkpoint, apply_commitment, apply_integrity};
+    use crate::model::report::{apply_checkpoint, apply_integrity};
 
     let dir = format!("{}/{rel}", env!("CARGO_MANIFEST_DIR"));
     let mut reader = read_capture(&dir, false, default_limits()).expect("read capture");
@@ -53,7 +53,6 @@ pub(crate) fn analyze_fixture(rel: &str) -> crate::model::report::Report {
             reader.unverified_bytes,
         );
     }
-    apply_commitment(&mut rep, reader.commitment_verified);
     diagnose_report(&mut rep, false, 0);
     rep
 }

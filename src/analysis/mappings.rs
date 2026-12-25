@@ -866,10 +866,7 @@ impl<
                 ev,
                 &mapping,
                 birth.generation,
-                birth.has_mapped_bytes
-                    && birth.has_generation
-                    && birth.has_identity
-                    && birth.identity == "known",
+                birth.has_mapped_bytes && birth.has_generation,
             )
         } else {
             None
@@ -1062,12 +1059,8 @@ impl<
             }
             if let Some(generation) = rec.extent_generation {
                 let release = &ev.unmap;
-                let end_generation = direct_generation(
-                    ev,
-                    &mapping,
-                    release.generation,
-                    release.has_generation && release.has_identity && release.identity == "known",
-                );
+                let end_generation =
+                    direct_generation(ev, &mapping, release.generation, release.has_generation);
                 if end_generation == Some(generation) {
                     self.extent_tail.record(mapped, dur, at_threshold);
                 }
@@ -2459,7 +2452,7 @@ mod tests {
         ev.sync.operation_id = op.to_string();
         ev.sync.has_mapping_id = true;
         ev.sync.mapping_id = mapping.to_string();
-        ev.sync.length = length;
+        ev.sync.bytes = length;
         ev
     }
 
@@ -2618,8 +2611,6 @@ mod tests {
         );
         event.map_result.has_generation = true;
         event.map_result.generation = generation;
-        event.map_result.has_identity = true;
-        event.map_result.identity = "known".into();
         event
     }
 
@@ -2627,8 +2618,6 @@ mod tests {
         let mut event = unmap(&format!("gen-{generation}"), ts, seq);
         event.unmap.has_generation = true;
         event.unmap.generation = generation;
-        event.unmap.has_identity = true;
-        event.unmap.identity = "known".into();
         event
     }
 

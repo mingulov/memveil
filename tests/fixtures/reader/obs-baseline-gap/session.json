@@ -42,7 +42,7 @@
         "exposure_fact": "0"
       }
     },
-    "commitment": "fcf3c280ebbcbec61a4a3df22f6078f72d589aa5a6a543d401d3d387cdaad026"
+    "commitment": "3e83ee84994019d47a5a2c2351184d1a06f2c2e60b148572a3ed6deb3d4297b9"
   },
   "device_catalog": {
     "devices": [
@@ -145,7 +145,6 @@
     "drained_records": "0",
     "drain_completed": true,
     "busy_at_drain": false,
-    "counters_valid": false,
-    "open_mappings": null
+    "counters_valid": false
   }
 }

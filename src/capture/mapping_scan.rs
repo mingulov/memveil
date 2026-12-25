@@ -243,8 +243,8 @@ fn project_fact(entry: &MappingEntry, ordinal: usize, start: u64, end: u64) -> E
         kind: format!("{}-entry", entry.class),
         direction: "none".to_string(),
         generation: 0,
-        length_bytes: (!entry.withheld).then_some(entry.size),
-        length_bytes_reason: if entry.withheld { LENGTH_WITHHELD } else { "" }.to_string(),
+        bytes: (!entry.withheld).then_some(entry.size),
+        bytes_reason: if entry.withheld { LENGTH_WITHHELD } else { "" }.to_string(),
         native_result: Some(if entry.withheld {
             NATIVE_DENIED
         } else {
@@ -380,7 +380,6 @@ pub fn build_coverage(scan: &MappingScan, ctx: &CoverageCtx) -> (CoverageSource,
         source_id: "mapping-inventory".to_string(),
         start_ns: ctx.start_ns,
         end_ns: ctx.end_ns,
-        scope: "guest-view".to_string(),
         counts,
         units: "count".to_string(),
         visited: scan.visited,
@@ -448,7 +447,6 @@ pub fn build_unavailable_coverage(
         source_id: "mapping-inventory".to_string(),
         start_ns: ctx.start_ns,
         end_ns: ctx.end_ns,
-        scope: "guest-view".to_string(),
         counts: Vec::new(),
         units: "count".to_string(),
         visited: 0,

@@ -235,7 +235,7 @@ fn platform(old: &Platform, new: &Platform) -> Result<PartChange, &'static str> 
 
 /// The closing sweeps must count the same thing in the same unit.
 fn same_units(old: &Session, new: &Session) -> Result<(), &'static str> {
-    let close = |s| closing_row(s).map(|(_, sample)| (&sample.units, &sample.scope));
+    let close = |s| closing_row(s).map(|(_, sample)| &sample.units);
     match (close(&old.exposure), close(&new.exposure)) {
         (Some(a), Some(b)) if a != b => Err("other-units"),
         _ => Ok(()),

@@ -42,7 +42,7 @@
         "exposure_fact": "0"
       }
     },
-    "commitment": "351dfd927868a59c8a4729c83a8ce55c2260e9e0b15bb226a0739632187ff002"
+    "commitment": "dc22e9140172a969372efd0ba70761f699a5dd7e8af8c7b130831149dc44e341"
   },
   "device_catalog": {
     "devices": [
@@ -145,8 +145,7 @@
     "drained_records": "3",
     "drain_completed": true,
     "busy_at_drain": false,
-    "counters_valid": true,
-    "open_mappings": null
+    "counters_valid": true
   },
   "verdict": {
     "name": "complete",
@@ -195,7 +194,6 @@
         "source_id": "census.sharing",
         "start_ns": "10",
         "end_ns": "20",
-        "scope": "guest-view",
         "counts": {
           "pool-used-bytes": "0"
         },

@@ -129,8 +129,7 @@ class IntegrityTests(unittest.TestCase):
                             self.assertEqual(doc['format_version'], '0.7')
                             self.assertEqual(doc['integrity'], {
                                 'status': 'verified', 'verified_bytes': str(len(raw)),
-                                'verified_events': sealed['line_count'],
-                                'commitment': 'verified'})
+                                'verified_events': sealed['line_count']})
                             recording.compare(doc, session, summary)
                         else:
                             self.assertIn('integrity: verified', proc.stdout)
@@ -323,7 +322,7 @@ class IntegrityTests(unittest.TestCase):
         doc = json.loads(report(path, '--format', 'json').stdout)
         mutations = []
         for field, value in [('status', 'legacy_unverified'), ('verified_bytes', '1'),
-                             ('verified_events', '1'), ('commitment', 'absent')]:
+                             ('verified_events', '1')]:
             altered = copy.deepcopy(doc)
             altered['integrity'][field] = value
             mutations.append(altered)

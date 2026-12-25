@@ -599,59 +599,6 @@
         ]
       },
       "description": "Exposure facts need their coverage."
-    },
-    {
-      "if": {
-        "properties": {
-          "stop": {
-            "properties": {
-              "open_mappings": {
-                "type": "string"
-              }
-            }
-          }
-        }
-      },
-      "then": {
-        "properties": {
-          "quality": {
-            "properties": {
-              "detail": {
-                "properties": {
-                  "loss_count": {
-                    "const": "0"
-                  }
-                }
-              }
-            }
-          },
-          "capture": {
-            "properties": {
-              "end_reason": {
-                "not": {
-                  "const": "in_progress"
-                }
-              }
-            }
-          },
-          "sources": {
-            "contains": {
-              "properties": {
-                "name": {
-                  "enum": [
-                    "mapping-lifecycle",
-                    "dma-paths"
-                  ]
-                },
-                "ran": {
-                  "const": true
-                }
-              }
-            }
-          }
-        }
-      },
-      "description": "Open mappings are known only at the end, without a lost detail record, when a source of mappings ran."
     }
   ],
   "$defs": {
@@ -892,7 +839,6 @@
         "drain_completed",
         "busy_at_drain",
         "counters_valid",
-        "open_mappings",
         "checkpoint_failures"
       ],
       "additionalProperties": false,
@@ -967,17 +913,6 @@
         "counters_valid": {
           "type": "boolean"
         },
-        "open_mappings": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/u64"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "description": "Successful maps without an unmap: bounce allocations when their channel ran, else DMA calls. A balance of the records, not below zero. Null when neither source ran, or when the loss of its detail records is not known to be 0."
-        },
         "checkpoint_failures": {
           "$ref": "#/$defs/u64"
         }
@@ -1030,10 +965,21 @@
                 "description": "Null for calls that found no room in the table of the kernel."
               },
               "function": {
-                "type": "string",
-                "minLength": 1,
-                "maxLength": 128,
-                "pattern": "^(?![0-9A-Fa-f]{8,}$)[A-Za-z_][A-Za-z0-9_.]*$"
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 128,
+                    "pattern": "^(?![0-9A-Fa-f]{8,}$)[A-Za-z_][A-Za-z0-9_.]*$",
+                    "not": {
+                      "const": "unknown"
+                    }
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Null when it is not known; the reason says why."
               },
               "module": {
                 "anyOf": [
@@ -1080,9 +1026,7 @@
             "then": {
               "properties": {
                 "function": {
-                  "not": {
-                    "const": "unknown"
-                  }
+                  "type": "string"
                 }
               }
             }
@@ -1276,7 +1220,7 @@
         "object_token",
         "generation",
         "object_class",
-        "origin_source",
+        "source_id",
         "lifecycle_status",
         "state",
         "state_evidence",
@@ -1289,7 +1233,8 @@
           "$ref": "#/$defs/opaque_id"
         },
         "generation": {
-          "$ref": "#/$defs/u64"
+          "$ref": "#/$defs/positive",
+          "description": "Counts the reuse of the object_token."
         },
         "object_class": {
           "enum": [
@@ -1297,14 +1242,10 @@
             "mapping"
           ]
         },
-        "origin_source": {
+        "source_id": {
           "enum": [
-            "census.sharing",
-            "census.direct-map",
             "object-lifetimes",
-            "dma-paths",
-            "mapping-inventory",
-            "exposure-context"
+            "dma-paths"
           ]
         },
         "lifecycle_status": {
@@ -1344,6 +1285,27 @@
             }
           }
         }
+      },
+      "if": {
+        "properties": {
+          "source_id": {
+            "const": "dma-paths"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "object_class": {
+            "const": "queue"
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "object_class": {
+            "const": "mapping"
+          }
+        }
       }
     },
     "baseline_sample": {
@@ -1353,7 +1315,6 @@
         "source_id",
         "start_ns",
         "end_ns",
-        "scope",
         "counts",
         "units",
         "visited",
@@ -1382,10 +1343,6 @@
         },
         "end_ns": {
           "$ref": "#/$defs/u64"
-        },
-        "scope": {
-          "$ref": "#/$defs/opaque_id",
-          "description": "What was counted."
         },
         "counts": {
           "type": "object",

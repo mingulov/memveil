@@ -112,7 +112,7 @@ pub(super) fn render(rep: &Report) -> String {
         let selected: BTreeMap<_, _> = s.counts.iter().filter(|(k,_)| named_counter(&s.source_id,&s.units,k)).map(|(k,v)|(k.as_str(),*v)).collect();
         let omitted = s.counts.len() - selected.len();
         let counts = selected.into_iter().map(|(k,v)|format!("{}: \"{v}\"", json_key(k))).collect::<Vec<_>>().join(", ");
-        format!("{{\"source_id\": {}, \"scope\": {}, \"start_ns\": \"{}\", \"end_ns\": \"{}\", \"units\": {}, \"counts\": {{{counts}}}, \"omitted_counters\": \"{omitted}\", \"visited\": \"{}\", \"returned\": \"{}\", \"bounded\": {}, \"quality\": {}}}", q(&s.source_id),q(&s.scope),s.start_ns,s.end_ns,q(&s.units),s.visited,s.returned,s.bounded,quality(&s.quality))
+        format!("{{\"source_id\": {}, \"start_ns\": \"{}\", \"end_ns\": \"{}\", \"units\": {}, \"counts\": {{{counts}}}, \"omitted_counters\": \"{omitted}\", \"visited\": \"{}\", \"returned\": \"{}\", \"bounded\": {}, \"quality\": {}}}", q(&s.source_id),s.start_ns,s.end_ns,q(&s.units),s.visited,s.returned,s.bounded,quality(&s.quality))
     }));
     let mut groups = BTreeMap::new();
     for f in &rep.exposure_facts {
@@ -128,12 +128,12 @@ pub(super) fn render(rep: &Report) -> String {
     let mut objects = BTreeMap::new();
     for o in &rep.exposure.objects {
         *objects
-            .entry((&o.origin_source, &o.object_class, &o.state))
+            .entry((&o.source_id, &o.object_class, &o.state))
             .or_insert(0usize) += 1;
     }
     let generations = rows(objects.into_iter().map(|((source, class, state), n)| {
         format!(
-            "{{\"source_id\": {}, \"class\": {}, \"state\": {}, \"retained\": \"{n}\"}}",
+            "{{\"source_id\": {}, \"object_class\": {}, \"state\": {}, \"retained\": \"{n}\"}}",
             q(source),
             q(class),
             q(state)

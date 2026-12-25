@@ -11,7 +11,7 @@ use crate::capture::page_kinds::{KINDS_DIFFER, KINDS_NO_MARKS, KINDS_NOT_TWICE};
 use crate::model::exposure::{CoverageSource, DETAIL, SOURCE_CAPABILITIES, TERMINAL};
 use crate::model::report::Report;
 use crate::model::session::Session;
-use crate::model::sharing::{NAMED, UNKNOWN};
+use crate::model::sharing::{NAMED, UNKNOWN, known};
 use crate::model::workload::WorkloadBoundary;
 use crate::render::json::{json_head, json_key};
 use crate::render::{escape_json as q, escape_text};
@@ -62,7 +62,7 @@ fn sharers_json(groups: &[SharerGroup]) -> String {
             let at_least = if g.at_least { "_at_least" } else { "" };
             format!(
                 "{{\"function\":{},\"module\":{},\"module_loaded_at_end\":{},\"reason\":{},\"ranges{at_least}\":\"{}\",\"pages{at_least}\":\"{}\"}}",
-                q(&g.sharer.function),
+                known(&g.sharer.function).map_or_else(null, q),
                 g.sharer.module.as_deref().map_or_else(null, q),
                 g.sharer.module_loaded_at_end.map_or_else(null, |b| b.to_string()),
                 q(&g.sharer.reason),
@@ -338,14 +338,7 @@ pub(crate) fn render(
     rows: &[AssessmentRow],
     json: bool,
 ) -> String {
-    let provenance = if rep.integrity_status != "verified" || !session.finalized() {
-        "unverified"
-    } else if rep.commitment_status == "verified" {
-        "committed-declaration"
-    } else {
-        "unbound-declaration"
-    };
-    let workload = (provenance == "committed-declaration")
+    let workload = (rep.integrity_status == "verified" && session.finalized())
         .then_some(session.workload_boundary.as_ref())
         .flatten();
     let mut out = String::new();
@@ -362,12 +355,12 @@ pub(crate) fn render(
             write!(out, "\"{key}\":{value},").unwrap();
         }
         write!(out, concat!("\"kind\":\"first-run-assessment\",",
-            "\"capture\":{{\"integrity\":{},\"commitment\":{},\"coverage_verdict\":{},",
-            "\"synthetic_declared\":{},\"provenance\":{},\"mode_declared\":{},\"detection_declared\":{},",
+            "\"capture\":{{\"integrity\":{},\"coverage_verdict\":{},",
+            "\"synthetic_declared\":{},\"mode_declared\":{},\"detection_declared\":{},",
             "\"end_reason\":{},\"external_appraisal\":\"not-assessed\",\"attestation_used\":false,\"window_ns\":{}}},",
             "\"limitation\":{},\"trust_model\":{},\"workload_boundary\":{},\"source_declarations\":["),
-            empty_null(&rep.integrity_status), empty_null(&rep.commitment_status), q(&rep.verdict.name),
-            session.synthetic, q(provenance), q(&session.env_mode), q(&session.env_detection),
+            empty_null(&rep.integrity_status), q(&rep.verdict.name),
+            session.synthetic, q(&session.env_mode), q(&session.env_detection),
             empty_null(&rep.end_reason), bounds(Some((rep.window_start_ns, rep.window_end_ns))), q(LIMIT), q(TRUST), workload_json(workload)).unwrap();
         optional_sources_json(&mut out, session);
         out.push_str("],\"questions\":[");
@@ -415,8 +408,8 @@ pub(crate) fn render(
         out.push_str("}\n");
     } else {
         let e = escape_text;
-        writeln!(out, "MemVeil first-run assessment\nGuest declaration: {} ({}, synthetic={}; external appraisal not assessed). Report coverage: {}; event integrity: {}.\n{LIMIT}\n{TRUST}",
-            e(&session.env_mode), provenance, session.synthetic, e(&rep.verdict.name), e(&rep.integrity_status)).unwrap();
+        writeln!(out, "MemVeil first-run assessment\nGuest declaration: {} (synthetic={}; external appraisal not assessed). Report coverage: {}; event integrity: {}.\n{LIMIT}\n{TRUST}",
+            e(&session.env_mode), session.synthetic, e(&rep.verdict.name), e(&rep.integrity_status)).unwrap();
         if !rep.stopped_early.is_empty() {
             writeln!(out, "End of the recording: {}.", e(&rep.stopped_early)).unwrap();
         }

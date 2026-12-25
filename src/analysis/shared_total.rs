@@ -3,8 +3,8 @@
 use super::first_run::{count, sealed};
 use super::mappings::PrivatePools;
 use crate::capture::direct_map::{
-    KERNEL_COUNT_CLASS, TRAVERSAL_CLOSE_HANDLE, TRAVERSAL_SCOPE, TRAVERSAL_SHARED_CLASS,
-    TRAVERSAL_SOURCE_ID, TRAVERSAL_UNIT, coverage_for,
+    KERNEL_COUNT_CLASS, TRAVERSAL_CLOSE_HANDLE, TRAVERSAL_SHARED_CLASS, TRAVERSAL_SOURCE_ID,
+    TRAVERSAL_UNIT, coverage_for,
 };
 use crate::capture::page_kinds::{
     KIND_CLASSES, KINDS_DIFFER, KINDS_NO_MARKS, KINDS_NOT_RECORDED, KINDS_NOT_TWICE, NO_KINDS,
@@ -442,8 +442,7 @@ fn finished(session: &Session, row: &CoverageSource, close: &BaselineSample) -> 
         && whole(&close.quality)
         && !close.bounded
         && close.returned == close.visited;
-    let expected = close.scope == TRAVERSAL_SCOPE && close.units == TRAVERSAL_UNIT;
-    if !(inside && complete && expected) {
+    if !(inside && complete && close.units == TRAVERSAL_UNIT) {
         return None;
     }
     let small = count(close, "direct-4k-slots")?;

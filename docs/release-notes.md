@@ -76,6 +76,13 @@ For scripts that read the output of 0.6.1:
 | a counter such as `dax-devices` as a JSON key | `dax_devices` |
 | `privilege.euid` of `doctor`, a number | a string |
 | evidence `lifecycle.mv_*_misses` | `mapping-lifecycle.mv_*_misses` |
+| `length` of a `sync_request`, `length_bytes` and `length_bytes_reason` of an `exposure_fact` | `bytes`, `bytes_reason` |
+| `wire_generation` of a mapping | `generation` |
+| `origin_source` of an object | `source_id` |
+| `class` in `observations.object_counts` of a report | `object_class` |
+| `verified-prefix` in `activity` | `checkpoint_prefix` |
+| `program_version` of `memveil-0.6.1` | the number alone, `0.7.0` |
+| a function `unknown` in JSON | `null` |
 | evidence `attempt.loss_check` | `attempt-trace.loss-check` |
 
 The names of metrics, such as `bounce_attempts`, did not change.
@@ -98,9 +105,6 @@ The names of metrics, such as `bounce_attempts`, did not change.
 - `report` and `activity` say when and by which version a recording was made:
   `recorded  2026-12-25 04:10:00 UTC by memveil 0.7.0`. JSON has `recorded_at` and
   `recorded_by`.
-- `stop.open_mappings` in `session.json` counts one level: bounce allocations when
-  their channel ran, else DMA calls. Before, unmaps of both were taken from the
-  bounce maps. It is `null` when neither ran or records can be missing; it was 0.
 - The memory check of `doctor` counts the maps of the programs that it would
   load. Before, it counted only files named with an option, so it could not
   report too little memory.
@@ -275,8 +279,11 @@ The names of metrics, such as `bounce_attempts`, did not change.
 | In `session.json`: `capture.finalized` | `capture.end_reason`: any word but `in_progress` is a finished recording |
 | In `session.json` and in `observations.sources` of a JSON report: `capability` and `phase` of a coverage row | `source_id` says both |
 | In events: `offset_known` and `offset` of a `sync_request`, `channel` of a `gap`, `uncertainty` of an `observed_interval`, the word `request` of `semantics` | Nothing: the offset was never known, a gap is always of the detail records, and the time of a reading lies between the start and the end of its interval, also for `mapping-inventory` |
-| In an `exposure_fact`: `offset`, and other numbers in `length_bytes` | `entries` (scatter/gather entries of a map or unmap call), `device_index`, `queue_index` and `queue_size` (a virtio queue), `uses` (calls that used a queue). `length_bytes` of a queue is `null` with the reason `no-length` |
-| In an `exposure_fact`: `length_bytes` of `"0"` for a thing without a length, or one that the kernel hid | `null`, with `length_bytes_reason` `no-length` or `withheld`. A report shows `size=unknown (withheld)` |
+| In an `exposure_fact`: `offset`, and other numbers in `length_bytes` | `entries` (scatter/gather entries of a map or unmap call), `device_index`, `queue_index` and `queue_size` (a virtio queue), `uses` (calls that used a queue). `bytes` of a queue is `null` with the reason `no-length` |
+| In an `exposure_fact`: `length_bytes` of `"0"` for a thing without a length, or one that the kernel hid | `bytes` is `null`, with `bytes_reason` `no-length` or `withheld`. A report shows `size=unknown (withheld)` |
+| `stop.open_mappings` in `session.json` | The row `open_mappings` of a report. The two could disagree, because only the report knows which records can be missing |
+| `wire_identity` of a `map_result` and an `unmap`; `generation` of `"0"` in an `exposure_fact` | `generation` is absent or `null` when there is none |
+| `scope` of a baseline sample, `commitment` in the `integrity` of a JSON report, `commitment_verified` and `finalized` in the JSON of `activity`, `commitment` and `provenance` in the JSON of `report --assessment` | Nothing: each had one possible value, or repeated another field |
 | `start_time` and `end_time` of a baseline sample, `start` and `end` of the `observed_interval` of a fact | `start_ns` and `end_ns`. The start of a sharing call whose entry was not seen is `null`; it was `0` |
 | The name in `product.version` (`memveil-0.6.1`) | `product.version` is the number alone (`0.7.0`), `product.name` the name |
 | `dropped=` in the reason of `quality.detail` | Nothing: it was always 0. Records that found no room in the ring are `submit_fail=` |

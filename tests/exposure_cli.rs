@@ -121,7 +121,6 @@ fn add_two_census_intervals(session: &mut Session) {
             source_id: "census.direct-map".to_string(),
             start_ns: start,
             end_ns: end,
-            scope: "guest-view".to_string(),
             counts: vec![("direct-4k-slots".to_string(), value)],
             units: "count".to_string(),
             visited: value,
@@ -289,7 +288,12 @@ fn report_since_says_how_the_guests_or_the_order_differ() {
 fn report_since_refuses_what_it_cannot_compare() {
     let old = mint_census_capture("refuse-a", false, true, |_| ());
     let bare = mint_census_capture("refuse-b", false, false, |_| ());
-    let other = mint_census_capture("refuse-c", false, true, |s| s.env_mode = "tdx".into());
+    let other = mint_census_capture("refuse-c", false, true, |s| {
+        s.env_mode = "tdx".into();
+        for row in &mut s.exposure.sources {
+            row.platform_cell = "tdx".into();
+        }
+    });
     let nowhere = old.join("nothing");
     let (old, bare) = (old.as_os_str(), bare.as_os_str());
     let word = std::ffi::OsStr::new;

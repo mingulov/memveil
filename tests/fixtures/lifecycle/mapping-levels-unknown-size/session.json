@@ -29,11 +29,11 @@
   "filters": {},
   "end_reason": "duration",
   "integrity": {
-   "events_bytes": "25293",
+   "events_bytes": "24630",
    "line_count": "65",
    "first_seq": "0",
    "last_seq": "64",
-   "events_sha256": "bd5a14037931c94d1fa064dc4c3ba5729b6c9f3374a8757271aa6814c58aae8f",
+   "events_sha256": "808c10290fe43e177f976fa1a2980b8f4670258526f7488140e015fa3497f504",
    "kinds": {
     "bounce_attempt": "8",
     "map_result": "12",
@@ -46,7 +46,7 @@
     "exposure_fact": "8"
    }
   },
-  "commitment": "5b1849de0755a06fc1660cb0e50753e1003b4d7e322a4b5a8b002d52018477c9"
+  "commitment": "4b282ea7cfd8746c1e9115a7663d50138b5bc9ee7310eee0faba3ad44e927670"
  },
  "device_catalog": {
   "devices": [
@@ -174,8 +174,7 @@
   "drained_records": "0",
   "drain_completed": true,
   "busy_at_drain": false,
-  "counters_valid": true,
-  "open_mappings": "0"
+  "counters_valid": true
  },
  "verdict": {
   "name": "partial_unknown_loss",

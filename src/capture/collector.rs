@@ -641,8 +641,6 @@ struct Stored {
     unmaps: u64,
     /// The part of the maps and unmaps that are DMA calls.
     dma: u64,
-    dma_maps_ok: u64,
-    dma_unmaps: u64,
     copies: u64,
     syncs: u64,
     bytes: u64,
@@ -2731,7 +2729,7 @@ impl Collector {
         }
     }
 
-    /// generation for one dma mapping token: the
+    /// Generation for one dma mapping token: the
     /// probe token partitioned above the lifecycle
     /// generation space, so the shared gphys wire-id
     /// space never collides across channels.
@@ -2846,8 +2844,6 @@ impl Collector {
                             ev.map_result.wire = true;
                             ev.map_result.has_generation = true;
                             ev.map_result.generation = generation;
-                            ev.map_result.has_identity = true;
-                            ev.map_result.identity = "known".to_string();
                         }
                         // Linked success: the pending
                         // path pairs the attempt's op
@@ -2855,8 +2851,7 @@ impl Collector {
                         // no wire fields.
                     }
                 } else if operation.attempt.is_none() {
-                    // Unlinked failure: no generation, no
-                    // identity, never a mapping.
+                    // Unlinked failure: never a mapping.
                     ev.map_result.wire = true;
                 }
                 // Linked failure: the pending failure
@@ -2871,24 +2866,13 @@ impl Collector {
                 ev.source_hook = operation.hook.to_string();
                 ev.source_backend = "tracing".to_string();
                 ev.ts_ns = completion.exit_ns.max(1);
-                match operation.mapping_token {
-                    Some(token) => {
-                        let generation = Self::dma_generation(token);
-                        ev.unmap.has_mapping_id = true;
-                        ev.unmap.mapping_id = format!("gen-{generation}");
-                        ev.unmap.has_generation = true;
-                        ev.unmap.generation = generation;
-                        ev.unmap.has_identity = true;
-                        ev.unmap.identity = "known".to_string();
-                    }
-                    None => {
-                        // Dangling release: the miss
-                        // identity carries no mapping
-                        // and resolves unknown with
-                        // the frozen cause.
-                        ev.unmap.has_identity = true;
-                        ev.unmap.identity = "miss".to_string();
-                    }
+                // Without a token it releases a mapping that no probe saw.
+                if let Some(token) = operation.mapping_token {
+                    let generation = Self::dma_generation(token);
+                    ev.unmap.has_mapping_id = true;
+                    ev.unmap.mapping_id = format!("gen-{generation}");
+                    ev.unmap.has_generation = true;
+                    ev.unmap.generation = generation;
                 }
                 ev
             }
@@ -2905,11 +2889,9 @@ impl Collector {
         self.stored.dma += 1;
         let kind = if event.kind == "map_result" {
             self.stored.maps += 1;
-            self.stored.dma_maps_ok += u64::from(event.map_result.success);
             "map_result"
         } else {
             self.stored.unmaps += 1;
-            self.stored.dma_unmaps += 1;
             "unmap"
         };
         let ts = event.ts_ns;
@@ -3585,7 +3567,6 @@ impl Collector {
             snapshot.stop.quiescence_observed = false;
             snapshot.stop.drain_completed = false;
             snapshot.stop.counters_valid = false;
-            snapshot.stop.open_mappings = None;
             snapshot.q_terminal.status = "partial".to_string();
             // An open window never carries a terminal loss
             // count: production checkpoints assemble before
@@ -3900,26 +3881,6 @@ impl Collector {
     /// Map and unmap lines of the bounce buffer hooks, without those of DMA calls.
     fn persisted_bounce_maps(&self) -> u64 {
         (self.stored.maps + self.stored.unmaps).saturating_sub(self.stored.dma)
-    }
-
-    /// Successful maps without an unmap: bounce allocations when their
-    /// channel ran, else DMA calls. The report picks the same level.
-    /// `None` when neither ran, or records of that level can be missing.
-    fn open_mappings(&self, detail: &Channel) -> Option<u64> {
-        if !(detail.has_loss_count && detail.loss_count == 0) {
-            return None;
-        }
-        if self.cfg.has_lifecycle {
-            let unmaps = self.stored.unmaps - self.stored.dma_unmaps;
-            return Some(self.stored.maps_ok.saturating_sub(unmaps));
-        }
-        let dma = &self.dma_data;
-        let whole = !dma.transport_loss && dma.not_retained == 0 && dma.invalid_records == 0;
-        (self.cfg.has_dma && !self.cfg.dma_cell.is_empty() && whole).then(|| {
-            self.stored
-                .dma_maps_ok
-                .saturating_sub(self.stored.dma_unmaps)
-        })
     }
 
     /// Append one encoded event; "" persisted, else closed/error.
@@ -6893,7 +6854,6 @@ impl Collector {
         out.stop.drain_completed = stop.has_drained;
         out.stop.busy_at_drain = stop.busy_at_drain;
         out.stop.counters_valid = stop.counters_valid;
-        out.stop.open_mappings = self.open_mappings(&out.q_detail);
         if self.stop_complete() {
             out.q_terminal.status = "complete_for_scope".to_string();
             out.q_terminal.has_loss_count = true;
@@ -9634,10 +9594,7 @@ mod tests {
         while reader.has_more().expect(what) {
             reader.next_event().expect(what);
         }
-        assert!(
-            reader.integrity_verified && reader.commitment_verified,
-            "{what}"
-        );
+        assert!(reader.integrity_verified, "{what}");
     }
 
     fn stop_session(cap: &str) -> Session {
@@ -10934,7 +10891,7 @@ mod tests {
                     "{case}: a listing must not invent mapping extents"
                 );
             }
-            assert!(capture.integrity_verified && capture.commitment_verified);
+            assert!(capture.integrity_verified);
             assert!(capture.session.synthetic);
             let [source] = capture.session.exposure.sources.as_slice() else {
                 panic!("one source")
@@ -11007,7 +10964,7 @@ mod tests {
             while capture.has_more().expect("stream") {
                 capture.next_event().expect("record");
             }
-            assert!(capture.commitment_verified);
+            assert!(capture.integrity_verified);
             let facts = capture.session.exposure.guest_facts.clone();
             let modules = facts.map(|facts| facts.modules);
             assert_eq!(modules, named.then(|| vec!["ena".to_string()]));
@@ -11360,6 +11317,7 @@ mod tests {
         let mut cfg = base_config("/tmp/x", 1 << 20);
         cfg.has_lifetimes = true;
         cfg.lifetimes_cell = "sev-snp".into();
+        cfg.guest.tech = GuestType::SevSnp;
         let mut c = Collector::new(cfg);
         c.attach_ns = 100;
         c.end_ns = 220;
@@ -11412,6 +11370,7 @@ mod tests {
         let mut cfg = base_config("/tmp/x", 1 << 20);
         cfg.has_lifetimes = true;
         cfg.lifetimes_cell = "sev-snp".into();
+        cfg.guest.tech = GuestType::SevSnp;
         cfg.census_cell = "sev-snp".into();
         let mut c = Collector::new(cfg);
         c.attach_ns = 900;
@@ -11555,6 +11514,7 @@ mod tests {
         let mut cfg = twin.config(&tmp);
         cfg.has_lifetimes = true;
         cfg.lifetimes_cell = "sev-snp".to_string();
+        cfg.guest.tech = GuestType::SevSnp;
         cfg.census_cell = "sev-snp".to_string();
         cfg.direct_map_root = format!("{}/no-such-root", tmp.as_str());
         let mut collector = Collector::new(cfg);
@@ -11586,6 +11546,7 @@ mod tests {
         cfg.duration_s = 1;
         cfg.has_lifetimes = true;
         cfg.lifetimes_cell = "sev-snp".to_string();
+        cfg.guest.tech = GuestType::SevSnp;
         cfg.census_cell = "sev-snp".to_string();
         cfg.direct_map_root = format!("{}/no-such-root", tmp.as_str());
         let mut clock = twin.clock();
@@ -11641,6 +11602,7 @@ mod tests {
         cfg.has_attempt = false;
         cfg.has_lifetimes = true;
         cfg.lifetimes_cell = "sev-snp".into();
+        cfg.guest.tech = GuestType::SevSnp;
         cfg.duration_s = 1;
         // While recording: two rounds are enough for a hundred records.
         let mut c = Collector::new(cfg.clone());
@@ -12922,8 +12884,8 @@ mod tests {
                 let mut fact = crate::model::exposure::ExposureFact::example("ev-1", sources[0], 1);
                 (fact.observed_start, fact.observed_end) = (Some(500), 600);
                 if sources[0] == "exposure-context" {
-                    fact.length_bytes = None;
-                    fact.length_bytes_reason = crate::model::exposure::LENGTH_NONE.to_string();
+                    fact.bytes = None;
+                    fact.bytes_reason = crate::model::exposure::LENGTH_NONE.to_string();
                 }
                 let line =
                     collector.fact_event(&fact, 600, "exposure-context:snapshot", "snapshot");
@@ -12959,7 +12921,6 @@ mod tests {
             assert_eq!(read, lines, "{what}");
             assert!(reader.checkpoint_prefix && reader.integrity_verified);
             assert_eq!(reader.unverified_bytes, 18, "{what}");
-            assert!(reader.commitment_verified, "{what}");
             let session = parse_session(&saved).expect("parses");
             // The file goes on; what the reader recovers was cut off.
             let ends = [&session.end_reason, &reader.session.end_reason];
@@ -13007,6 +12968,7 @@ mod tests {
         cfg.has_attempt = false;
         cfg.has_lifetimes = true;
         cfg.lifetimes_cell = "sev-snp".to_string();
+        cfg.guest.tech = GuestType::SevSnp;
         let mut collector = Collector::new(cfg);
         collector.attach_ns = 100;
         collector.session_id = "cap-100-4242".to_string();
@@ -13132,7 +13094,7 @@ mod tests {
             &mut collector.cfg.mapping_cell,
             &mut collector.cfg.context_cell,
         ] {
-            *cell = "none".to_string();
+            *cell = "sev-snp".to_string();
         }
         let mut writer = ScriptWriter::new();
         assert!(writer.create(&path, 1 << 20).ok);
@@ -13200,6 +13162,7 @@ mod tests {
         let mut cfg = base_config(&format!("{}/checkpoint-lifetimes", tmp.as_str()), 1 << 20);
         cfg.has_lifetimes = true;
         cfg.lifetimes_cell = "sev-snp".to_string();
+        cfg.guest.tech = GuestType::SevSnp;
         let mut collector = Collector::new(cfg);
         collector.attach_ns = 100;
         collector.session_id = "cap-100-4242".to_string();
@@ -13650,6 +13613,7 @@ mod tests {
         cfg.duration_s = 1;
         cfg.has_lifetimes = true;
         cfg.lifetimes_cell = "sev-snp".to_string();
+        cfg.guest.tech = GuestType::SevSnp;
         cfg.has_dma = true;
         cfg.dma_cell = "sev-snp".to_string();
         let order = Order::default();
@@ -16593,164 +16557,6 @@ mod tests {
     }
 
     #[test]
-    fn stop_open_mappings_exact() {
-        // Two successful maps, one unmap, one failed map:
-        // the stop wire reports exactly one open mapping
-        // (failed maps never count as opened). Maps without the
-        // copies that a copy source should have seen can hide lost
-        // records, so then it is not known.
-        for (channels, open) in [(2, "\"1\""), (3, "null")] {
-            let tmp = TestDir::create("memveil-lc").expect("mkdtemp");
-            let payloads = vec![
-                lc_raw(1, 1, 1, 121, 1021, 4096, 41),
-                lc_raw(1, 1, 1, 122, 1022, 4096, 42),
-                lc_raw(2, 3, 2, 123, 1023, 4096, 41),
-                lc_raw(1, 0, 1, 124, 1024, 4096, 0),
-            ];
-            let c = run_case(
-                tmp.as_str(),
-                payloads,
-                zero_cut(),
-                cut(4, 16384, 4, 16384),
-                4,
-                zero_cut(),
-                0,
-                &RunOpts {
-                    channels,
-                    ..Default::default()
-                },
-            );
-            assert_eq!(c.exit_code, EXIT_OK);
-            assert_eq!(c.outcome, "finalized");
-            assert!(c.session.contains(&format!("\"open_mappings\":{open}")));
-            assert!(c.session.contains("\"outcome\":\"partial\""));
-        }
-    }
-
-    #[test]
-    fn stop_open_mappings_saturate() {
-        // A failed map plus an unpaired unmap: unmaps outrun
-        // successful maps, so open mappings saturate at zero
-        // instead of wrapping.
-        let tmp = TestDir::create("memveil-lc").expect("mkdtemp");
-        let payloads = vec![
-            lc_raw(1, 0, 1, 131, 1031, 4096, 0),
-            lc_raw(2, 3, 2, 132, 1032, 4096, 9),
-        ];
-        let c = run_case(
-            tmp.as_str(),
-            payloads,
-            zero_cut(),
-            cut(2, 8192, 2, 8192),
-            2,
-            zero_cut(),
-            0,
-            &RunOpts::default(),
-        );
-        assert_eq!(c.exit_code, EXIT_OK);
-        assert_eq!(c.outcome, "finalized");
-        assert!(c.session.contains("\"open_mappings\":\"0\""));
-    }
-
-    #[test]
-    fn stop_open_mappings_balance_limit() {
-        // The wire count is a persisted-event balance, not an
-        // inventory: an unpaired unmap masks a still-open map
-        // made after it.
-        let tmp = TestDir::create("memveil-lc").expect("mkdtemp");
-        let payloads = vec![
-            lc_raw(2, 3, 2, 141, 1041, 4096, 9),
-            lc_raw(1, 1, 1, 142, 1042, 4096, 41),
-        ];
-        let c = run_case(
-            tmp.as_str(),
-            payloads,
-            zero_cut(),
-            cut(2, 8192, 2, 8192),
-            2,
-            zero_cut(),
-            0,
-            &RunOpts {
-                channels: 2,
-                ..Default::default()
-            },
-        );
-        assert_eq!(c.exit_code, EXIT_OK);
-        assert_eq!(c.outcome, "finalized");
-        assert!(c.session.contains("\"open_mappings\":\"0\""));
-    }
-
-    #[test]
-    fn stop_open_mappings_churn() {
-        // 500 map/unmap cycles persist as 1000 paired records
-        // plus 4 snapshots; the balance closes at zero.
-        let tmp = TestDir::create("memveil-lc").expect("mkdtemp");
-        let mut payloads = Vec::new();
-        for i in 0..500 {
-            let generation = 100 + i as u64;
-            let seq = 1000 + 2 * i as u64;
-            let ktime = 5000 + 2 * i as u64;
-            payloads.push(lc_raw(1, 1, 1, seq, ktime, 4096, generation));
-            payloads.push(lc_raw(2, 3, 2, seq + 1, ktime + 1, 4096, generation));
-        }
-        let c = run_case(
-            tmp.as_str(),
-            payloads,
-            zero_cut(),
-            cut(1000, 4096000, 1000, 4096000),
-            1000,
-            zero_cut(),
-            0,
-            &RunOpts {
-                channels: 2,
-                ..Default::default()
-            },
-        );
-        assert_eq!(c.exit_code, EXIT_OK);
-        assert_eq!(c.outcome, "finalized");
-        let lines: Vec<&str> = c.events.lines().collect();
-        assert_eq!(lines.len(), 1004);
-        assert!(lines[0].contains("\"mapping_id\":\"gen-100\""));
-        assert!(lines[1].contains("\"mapping_id\":\"gen-100\""));
-        assert!(c.session.contains("\"open_mappings\":\"0\""));
-    }
-
-    #[test]
-    fn stop_open_mappings_count_one_level() {
-        let mut cfg = base_config("/unused", 1 << 20);
-        cfg.has_dma = true;
-        cfg.dma_cell = "none".to_string();
-        let mut dma_only = Collector::new(cfg.clone());
-        cfg.has_lifecycle = true;
-        let mut both = Collector::new(cfg);
-        for c in [&mut dma_only, &mut both] {
-            // DMA calls: 5 maps, 2 unmaps. Bounce pool: 4 maps, 3 unmaps.
-            c.stored.dma_maps_ok = 5;
-            c.stored.dma_unmaps = 2;
-            c.stored.maps_ok = 4;
-            c.stored.unmaps = 5;
-        }
-        let detail = |has_loss_count, loss_count| crate::model::session::Channel {
-            has_loss_count,
-            loss_count,
-            ..Default::default()
-        };
-        assert_eq!(dma_only.open_mappings(&detail(true, 0)), Some(3));
-        assert_eq!(both.open_mappings(&detail(true, 0)), Some(1));
-        // Records can be missing, or no source of mappings ran.
-        for lossy in [detail(false, 0), detail(true, 2)] {
-            assert_eq!(dma_only.open_mappings(&lossy), None);
-            assert_eq!(both.open_mappings(&lossy), None);
-        }
-        dma_only.dma_data.not_retained = 1;
-        both.dma_data.not_retained = 1;
-        assert_eq!(dma_only.open_mappings(&detail(true, 0)), None);
-        assert_eq!(both.open_mappings(&detail(true, 0)), Some(1));
-        let neither = Collector::new(base_config("/unused", 1 << 20));
-        assert_eq!(neither.open_mappings(&detail(true, 0)), None);
-    }
-
-    #[test]
     fn exact_copy_loss_zero_stays_complete() {
         // E=100, D=10, R=110: every skipped or deferred copy
         // recovered, so busy capture stays complete.
@@ -17722,8 +17528,7 @@ mod tests {
         let measured = replay.finish(
             &reader.session,
             Verification {
-                events: reader.integrity_verified,
-                metadata: reader.commitment_verified,
+                intact: reader.integrity_verified,
                 recovered: reader.partial || reader.checkpoint_prefix,
             },
         );
@@ -18244,7 +18049,6 @@ mod tests {
         assert!(writer.create(&path, 1 << 20).ok);
         collector.resolve_emit_dma(&mut writer);
         assert_eq!(collector.stored.maps, 4, "the DMA record is written");
-        assert_eq!(collector.stored.dma_maps_ok, 1);
         let session = collector.assemble().expect("assemble");
         let said = &session.cap_mapping_lifecycle.reason;
         assert!(said.contains(", 5 map_result/unmap events"), "{said}");
@@ -18723,7 +18527,7 @@ mod tests {
 {"schema_version":"0.7","session_id":"cap-0-7","seq":"5","ts_ns":"13000000","kind":"counter_snapshot","source":{"hook":"swiotlb:swiotlb_bounced","backend":"tracepoint","correlation":"direct"},"data":{"counter_id":"swiotlb.requested_bytes","value":"0","unit":"bytes"}}
 "#;
     const GOLDEN_INTEGRITY: &str = r#","integrity":{"events_bytes":"1616","line_count":"6","first_seq":"0","last_seq":"5","events_sha256":"735b073a273bf01fed91c6b21f46915a282f7986f25bd68036b767f6f443abc6","kinds":{"bounce_attempt":"0","map_result":"0","unmap":"0","copy":"2","sync_request":"0","pool_sample":"0","gap":"0","counter_snapshot":"4","exposure_fact":"0"}}"#;
-    const GOLDEN_SESSION: &str = r#"{"schema_version":"0.7","session_id":"cap-0-7","synthetic":false,"product":{"name":"memveil","version":"0.1.1"},"recorded_at":"2026-12-25T04:10:00Z","sources":[{"name":"attempt-trace","requested":false,"ran":true},{"name":"mapping-lifecycle","requested":false,"ran":true},{"name":"copy-actual","requested":false,"ran":true}],"environment":{"mode":"unknown","detection":"unverified","evidence":[{"type":"provenance","source":"attach_ns","interpretation":"7000000"},{"type":"provenance","source":"close_ns","interpretation":"13000000"},{"type":"provenance","source":"drain_closure","interpretation":"proven"},{"type":"provenance","source":"measurement_scope","interpretation":"ordinals below observed at the end cut"},{"type":"provenance","source":"output.fs","interpretation":"FS"},{"type":"provenance","source":"attempt-trace.liveness-masking","interpretation":"0"},{"type":"provenance","source":"mapping-lifecycle.liveness-masking","interpretation":"0"},{"type":"provenance","source":"copy-actual.liveness-masking","interpretation":"0"}]},"capture":{"window":{"start_ns":"7000000","end_ns":"13000001","baseline_start_ns":"2000000"},"filters":{},"requested_duration_ns":"60000000000","end_reason":"signal"},"device_catalog":{"devices":[]},"capabilities":{"attempt-trace":{"status":"partial","reason":"capture ok, 0 attempts persisted; device detail grouped by observed name scope","hooks":["swiotlb:swiotlb_bounced"]},"mapping-lifecycle":{"status":"partial","reason":"capture ok, 0 map_result/unmap events persisted; v2 wire reports opaque mapping generations when observed","hooks":["fexit:swiotlb_tbl_map_single","fentry:swiotlb_map","fexit:swiotlb_map","fentry:__swiotlb_tbl_unmap_single","fentry:swiotlb_release_slots"]},"copy-actual":{"status":"partial","reason":"capture ok, 2 copy events persisted; mapping identity not reported","hooks":["fentry:swiotlb_bounce"]},"copy-actual.sync-requests":{"status":"partial","reason":"capture ok, 0 sync_request events persisted; mapping identity not reported","hooks":["fentry:__swiotlb_sync_single_for_device","fentry:__swiotlb_sync_single_for_cpu"]},"pool-stats":{"status":"unavailable","reason":"No pool source in this capture.","hooks":[]}},"quality":{"detail":{"status":"complete_for_scope","loss_count":"0","scope":"0 bounce_attempt + 0 map_result/unmap + 2 copy/sync_request events","reason":"detail loss 0 (submit_fail=(0) malformed=(0) recursion_missed=(0) size_omitted=(0) duration_omitted=(0) signal_omitted=(0) rejected=(0) write_failed=(0)); channels attempt:(submit_fail=0 malformed=0) lifecycle:(submit_fail=0 malformed=0) copy:(submit_fail=0 malformed=0)","evidence_refs":[]},"aggregate":{"status":"complete_for_scope","loss_count":"0","scope":"counter snapshots (attempt channel) attached [8000000,13000000)","reason":"counter snapshots present (valid cut, identity holds, coverage valid)","evidence_refs":[]},"correlation":{"status":"partial","loss_count":null,"scope":"correlated lifecycle events","reason":"copy_attribution partial (copy without mapping identity)","evidence_refs":["capture:seq=0","capture:seq=1"],"relations":{"mapping_release":{"status":"complete_for_scope","loss_count":"0","scope":"mapping and release pairing","reason":"all mapping and release relationships paired","evidence_refs":[]},"copy_attribution":{"status":"partial","loss_count":null,"scope":"copy attribution","reason":"copy without mapping identity","evidence_refs":["capture:seq=0","capture:seq=1"]},"sync_attribution":{"status":"complete_for_scope","loss_count":"0","scope":"sync attribution","reason":"all sync attribution relationships paired","evidence_refs":[]}}},"terminal":{"status":"partial","loss_count":null,"scope":"capture finalization","reason":"stop partial: quiescence unproven","evidence_refs":[]}},"stop":{"checkpoint_failures":"0","outcome":"partial","reason":"quiescence unproven","budget_ms":"5000","elapsed_ms":"110","admission_closed":true,"quiescence_observed":false,"drained_records":"0","drain_completed":true,"busy_at_drain":false,"counters_valid":true,"open_mappings":"0"},"verdict":{"name":"partial_known_loss","loss_ratio_bps":"0","delivered":"2"}}"#;
+    const GOLDEN_SESSION: &str = r#"{"schema_version":"0.7","session_id":"cap-0-7","synthetic":false,"product":{"name":"memveil","version":"0.1.1"},"recorded_at":"2026-12-25T04:10:00Z","sources":[{"name":"attempt-trace","requested":false,"ran":true},{"name":"mapping-lifecycle","requested":false,"ran":true},{"name":"copy-actual","requested":false,"ran":true}],"environment":{"mode":"unknown","detection":"unverified","evidence":[{"type":"provenance","source":"attach_ns","interpretation":"7000000"},{"type":"provenance","source":"close_ns","interpretation":"13000000"},{"type":"provenance","source":"drain_closure","interpretation":"proven"},{"type":"provenance","source":"measurement_scope","interpretation":"ordinals below observed at the end cut"},{"type":"provenance","source":"output.fs","interpretation":"FS"},{"type":"provenance","source":"attempt-trace.liveness-masking","interpretation":"0"},{"type":"provenance","source":"mapping-lifecycle.liveness-masking","interpretation":"0"},{"type":"provenance","source":"copy-actual.liveness-masking","interpretation":"0"}]},"capture":{"window":{"start_ns":"7000000","end_ns":"13000001","baseline_start_ns":"2000000"},"filters":{},"requested_duration_ns":"60000000000","end_reason":"signal"},"device_catalog":{"devices":[]},"capabilities":{"attempt-trace":{"status":"partial","reason":"capture ok, 0 attempts persisted; device detail grouped by observed name scope","hooks":["swiotlb:swiotlb_bounced"]},"mapping-lifecycle":{"status":"partial","reason":"capture ok, 0 map_result/unmap events persisted; v2 wire reports opaque mapping generations when observed","hooks":["fexit:swiotlb_tbl_map_single","fentry:swiotlb_map","fexit:swiotlb_map","fentry:__swiotlb_tbl_unmap_single","fentry:swiotlb_release_slots"]},"copy-actual":{"status":"partial","reason":"capture ok, 2 copy events persisted; mapping identity not reported","hooks":["fentry:swiotlb_bounce"]},"copy-actual.sync-requests":{"status":"partial","reason":"capture ok, 0 sync_request events persisted; mapping identity not reported","hooks":["fentry:__swiotlb_sync_single_for_device","fentry:__swiotlb_sync_single_for_cpu"]},"pool-stats":{"status":"unavailable","reason":"No pool source in this capture.","hooks":[]}},"quality":{"detail":{"status":"complete_for_scope","loss_count":"0","scope":"0 bounce_attempt + 0 map_result/unmap + 2 copy/sync_request events","reason":"detail loss 0 (submit_fail=(0) malformed=(0) recursion_missed=(0) size_omitted=(0) duration_omitted=(0) signal_omitted=(0) rejected=(0) write_failed=(0)); channels attempt:(submit_fail=0 malformed=0) lifecycle:(submit_fail=0 malformed=0) copy:(submit_fail=0 malformed=0)","evidence_refs":[]},"aggregate":{"status":"complete_for_scope","loss_count":"0","scope":"counter snapshots (attempt channel) attached [8000000,13000000)","reason":"counter snapshots present (valid cut, identity holds, coverage valid)","evidence_refs":[]},"correlation":{"status":"partial","loss_count":null,"scope":"correlated lifecycle events","reason":"copy_attribution partial (copy without mapping identity)","evidence_refs":["capture:seq=0","capture:seq=1"],"relations":{"mapping_release":{"status":"complete_for_scope","loss_count":"0","scope":"mapping and release pairing","reason":"all mapping and release relationships paired","evidence_refs":[]},"copy_attribution":{"status":"partial","loss_count":null,"scope":"copy attribution","reason":"copy without mapping identity","evidence_refs":["capture:seq=0","capture:seq=1"]},"sync_attribution":{"status":"complete_for_scope","loss_count":"0","scope":"sync attribution","reason":"all sync attribution relationships paired","evidence_refs":[]}}},"terminal":{"status":"partial","loss_count":null,"scope":"capture finalization","reason":"stop partial: quiescence unproven","evidence_refs":[]}},"stop":{"checkpoint_failures":"0","outcome":"partial","reason":"quiescence unproven","budget_ms":"5000","elapsed_ms":"110","admission_closed":true,"quiescence_observed":false,"drained_records":"0","drain_completed":true,"busy_at_drain":false,"counters_valid":true},"verdict":{"name":"partial_known_loss","loss_ratio_bps":"0","delivered":"2"}}"#;
     /// Dma mirror: the accounting read on the sibling channel
     /// carries the same deadline — a late read fails the
     /// drain instead of publishing terminal completeness.

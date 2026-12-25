@@ -23,7 +23,7 @@ use crate::cli::report::{
 };
 use crate::cli::since::{self, Loaded};
 use crate::model::common::utc_text;
-use crate::model::report::{Report, apply_checkpoint, apply_commitment, apply_integrity};
+use crate::model::report::{Report, apply_checkpoint, apply_integrity};
 use crate::model::session::Session;
 use crate::platform::clock::{MonoClock, utc_seconds};
 use crate::platform::evidence::{
@@ -545,7 +545,6 @@ fn read_back(output: &str, session_id: &str) -> Result<(Report, Loaded), String>
     if reader.checkpoint_prefix {
         apply_checkpoint(&mut rep, bytes, lines, reader.unverified_bytes);
     }
-    apply_commitment(&mut rep, reader.commitment_verified);
     Ok((rep, (reader.session.clone(), pool.bytes())))
 }
 

@@ -59,8 +59,9 @@ a value that was not measured is `null`.
 | --- | --- |
 | `basis` | `retained-events`: only events that are in the recording count |
 | `recorded_by`, `synthetic` | The program that made the recording, and whether it is made up |
-| `integrity`, `commitment_verified`, `finalized` | `verified`, or `verified-prefix` for a recovered part |
+| `integrity` | `verified`, or `checkpoint_prefix` for a recovered part |
 | `detail`, `detail_loss`, `terminal`, `end_reason` | Quality of the events, events known to be lost, quality of the end, why it ended |
+| `map_level` | What the counts of maps count: `bounce`, `dma-api`, or `null` without a source of mappings |
 | `at_least` | Which of `attempts`, `copies` and `maps` are a lower bound |
 | `peak_attempt_bin`, `peak_copy_bin`, `active_attempt_bins` | The first interval with the most, from 1, and how many intervals have attempts |
 | `unlocated_detail_gaps` | Gaps without a place in time |

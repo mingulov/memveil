@@ -197,7 +197,7 @@ fn dma_bounced_op_pairs_with_attempt() {
     assert_eq!(fact.kind, DM_FACT_DMA_OPERATION);
     assert_eq!(fact.direction, "map-to-device-bounced");
     assert_eq!(fact.native_result, Some(0));
-    assert_eq!(fact.length_bytes, Some(4096));
+    assert_eq!(fact.bytes, Some(4096));
     assert_eq!(fact.caller_class, DM_CALLER_UNOBSERVED);
     assert_eq!(fact.peer_class, "device");
     fact.validate().expect("bounced fact validates");
@@ -280,8 +280,6 @@ fn dma_direct_op_pairs_without_attempt() {
     ev.map_result.wire = true;
     ev.map_result.has_generation = true;
     ev.map_result.generation = 1;
-    ev.map_result.has_identity = true;
-    ev.map_result.identity = "known".to_string();
     let out = registry.normalize(ev, "ring").expect("direct normalizes");
     assert!(paired(&out));
     assert_eq!(registry.active_count(), 1);
@@ -609,7 +607,7 @@ fn a_scatter_list_that_bounced_in_parts_bounced() {
         assert_eq!(out.operations[0].attempt.as_deref(), Some("op-sg-a"));
         assert_eq!(out.operations[0].hook, "fexit:dma_map_sg_attrs");
         assert_eq!(out.facts[0].direction, "map-to-device-bounced");
-        assert_eq!(out.facts[0].length_bytes, size.ok());
+        assert_eq!(out.facts[0].bytes, size.ok());
         out.facts[0].validate().expect("a bounced list validates");
     }
     // More than the list holds.
@@ -655,8 +653,8 @@ fn an_unknown_size_is_never_zero() {
     };
     let out = resolve_dma_operations(&op_input(vec![unknown], Vec::new()));
     assert_eq!(path(&out.facts[0]), DM_PATH_DIRECT);
-    assert_eq!(out.facts[0].length_bytes, None);
-    assert_eq!(out.facts[0].length_bytes_reason, "scatter-list-too-long");
+    assert_eq!(out.facts[0].bytes, None);
+    assert_eq!(out.facts[0].bytes_reason, "scatter-list-too-long");
     out.facts[0].validate().expect("an unknown size validates");
 }
 

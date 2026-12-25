@@ -95,7 +95,7 @@ def test_open_mappings_are_followed_up_to_the_limit(tmp_path, count):
             number -= count
             event.update(kind="unmap", data={
                 "mapping_id": "map-%d" % (number // 3 * 4 + number % 3),
-                "generation": None, "identity": None})
+                "generation": None})
 
     path = tmp_path / "open"
     write(path, count + 3 * left, mapping, session)

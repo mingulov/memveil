@@ -6,7 +6,7 @@ use super::encode::{EncodeError, put_key, put_opt_str, put_opt_u64, put_qu64};
 use super::exposure::CAP_BOUNCE_CALLERS;
 use super::scan::{Scanner, array_is_empty, array_next, parse_nullable_u64, parse_u64_field};
 use super::session::{DeviceEntry, RecordedSource};
-use super::sharing::{Sharer, parse_object, parse_optional};
+use super::sharing::{Sharer, known, parse_function, parse_object, parse_optional};
 use super::validate::{ValidationError, check_opaque_id};
 use std::collections::BTreeSet;
 
@@ -31,7 +31,7 @@ pub struct BounceCallers {
 pub struct BounceCaller {
     /// `None` for calls that the table in the kernel had no room for.
     pub device_id: Option<String>,
-    /// Plain name, or `unknown`.
+    /// Plain name, or `unknown`, which is null in the files.
     pub function: String,
     /// Its module; `None` is none only when `reason` is `named`.
     pub module: Option<String>,
@@ -125,7 +125,7 @@ impl BounceCallers {
             buf.extend_from_slice(if i > 0 { b",{" } else { b"{" });
             for (key, text) in [
                 ("device_id", row.device_id.as_deref()),
-                ("function", Some(row.function.as_str())),
+                ("function", known(&row.function)),
                 ("module", row.module.as_deref()),
                 ("reason", Some(row.reason.as_str())),
             ] {
@@ -194,7 +194,7 @@ impl BounceCaller {
             let text = |scan: &mut Scanner| scan.parse_string(FIELD);
             match index {
                 0 => out.device_id = parse_optional(scan, FIELD, text)?,
-                1 => out.function = text(scan)?,
+                1 => out.function = parse_function(scan, FIELD)?,
                 2 => out.module = parse_optional(scan, FIELD, text)?,
                 3 => out.reason = text(scan)?,
                 4 => out.attempts = parse_u64_field(scan, FIELD)?,

@@ -64,7 +64,7 @@ def window_refusals(out):
     stopped['capture']['end_reason'] = 'signal'
     assert verdict(begin, limit - 1, stopped) == 'unexpected-end-reason'
     unsealed = copy.deepcopy(report)
-    unsealed['integrity']['commitment'] = 'absent'
+    unsealed['integrity']['status'] = 'checkpoint_prefix'
     for changed in unsealed, {**report, 'session_id': 'another'}:
         assert verdict(begin, limit - 1, report=changed) == (
             'unverified-active-window')
@@ -121,7 +121,7 @@ def test_a_snapshot_that_does_not_fit_is_refused(tmp_path):
                     if row['source_id'] == script['SOURCE'])
 
     changes = {
-        'unsealed': lambda s, r, *_: r['integrity'].update(commitment='absent'),
+        'unsealed': lambda s, r, *_: r['integrity'].update(status='checkpoint_prefix'),
         'stopped': lambda s, r, *_: s['capture'].update(end_reason='signal'),
         'another run': lambda s, r, *_: r.update(session_id='another'),
         'two samples': lambda s, r, *_: s['exposure'][

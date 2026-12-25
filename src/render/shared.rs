@@ -809,7 +809,7 @@ pub(crate) fn words(reason: &str, session: &Session) -> String {
             "it could not be read"
         }
         "sample-not-recorded" | "source-unavailable" => "it was not read in this recording",
-        "sample-scope-unverified" => "there is no usable reading in this recording",
+        "sample-unverified" => "there is no usable reading in this recording",
         "no-retained-labels-not-absence" => {
             "none was listed, which does not mean that there is none"
         }

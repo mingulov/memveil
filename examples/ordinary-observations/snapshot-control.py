@@ -87,7 +87,7 @@ def confirm(session, report, ready, phases, duration, listening=0):
             and 0 < ready[1] <= start < end
             and capture["end_reason"] == "duration"
             and session["synthetic"] is False and report["synthetic"] is False
-            and integrity["status"] == integrity["commitment"] == "verified",
+            and integrity["status"] == "verified",
             "expected one finalized live duration capture with verified integrity")
     sample = unique([row for row in session["exposure"]["baseline_samples"]
                      if row["source_id"] == SOURCE and row["sample_id"] == "mapping-sweep-count"],

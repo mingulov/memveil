@@ -25,11 +25,11 @@
     "filters": {},
     "end_reason": "duration",
     "integrity": {
-      "events_bytes": "2272",
+      "events_bytes": "2206",
       "line_count": "3",
       "first_seq": "0",
       "last_seq": "2",
-      "events_sha256": "38cfa5b63bd182729cc5aa3b554aa52a6650fd25cb8b4d1ada63bdc8851b80ed",
+      "events_sha256": "afcf917972a7b93d7bee057ec250a73aaf8603578d89318c9f54d65be10e1615",
       "kinds": {
         "bounce_attempt": "1",
         "map_result": "0",
@@ -42,7 +42,7 @@
         "exposure_fact": "2"
       }
     },
-    "commitment": "b3118921f2a51da1d55e93de80c3cf0cd47dd8bc04ae64e50b84af2daad360ca"
+    "commitment": "cb3dc6a4f592915d76cc573da81d3dbdb5a84315f97e11e1ada25c50c82c920f"
   },
   "device_catalog": {
     "devices": [
@@ -145,8 +145,7 @@
     "drained_records": "3",
     "drain_completed": true,
     "busy_at_drain": false,
-    "counters_valid": true,
-    "open_mappings": null
+    "counters_valid": true
   },
   "verdict": {
     "name": "complete",
@@ -195,7 +194,6 @@
         "source_id": "mapping-inventory",
         "start_ns": "2000000000",
         "end_ns": "2000000100",
-        "scope": "guest-view",
         "counts": {
           "dax-entries": "1",
           "mmio-entries": "1"

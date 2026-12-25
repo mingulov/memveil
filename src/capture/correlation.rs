@@ -473,9 +473,6 @@ impl CorrelationRegistry {
         let op = ev.map_result.operation_id.clone();
         let generation = ev.map_result.generation;
         if !ev.map_result.success {
-            if ev.map_result.has_identity {
-                return Err(CorrelationError::new("failure carries identity"));
-            }
             if ev.map_result.has_generation {
                 return Err(CorrelationError::new("failure carries generation"));
             }
@@ -487,16 +484,9 @@ impl CorrelationRegistry {
                 CLS_MAPPING,
             ));
         }
-        if !ev.map_result.has_identity {
-            return Err(CorrelationError::new("success lacks identity"));
-        }
-        let ident = ev.map_result.identity.clone();
-        if ident != "known" && ident != "unassigned" {
-            return Err(CorrelationError::new("bad identity"));
-        }
-        if ident == "unassigned" {
-            if ev.map_result.has_mapping_id {
-                return Err(CorrelationError::new("unassigned carries mapping"));
+        if !ev.map_result.has_mapping_id {
+            if ev.map_result.has_generation {
+                return Err(CorrelationError::new("generation without a mapping"));
             }
             return Ok(self.unpaired_event(
                 ev,
@@ -505,9 +495,6 @@ impl CorrelationRegistry {
                 source,
                 CLS_MAPPING,
             ));
-        }
-        if !ev.map_result.has_mapping_id {
-            return Err(CorrelationError::new("known identity lacks mapping"));
         }
         if ev.map_result.mapping_id != wire_gen_token(generation) {
             return Err(CorrelationError::new("mapping/generation mismatch"));
@@ -782,32 +769,17 @@ impl CorrelationRegistry {
         namespace: &str,
         source: &str,
     ) -> Result<Event, CorrelationError> {
-        if ev.unmap.has_identity {
-            let ident = ev.unmap.identity.clone();
-            if ident != "known" && ident != "miss" {
-                return Err(CorrelationError::new("bad identity"));
-            }
-            if ident == "miss" {
-                if ev.unmap.has_mapping_id {
-                    return Err(CorrelationError::new("miss carries mapping"));
-                }
-                return Ok(self.unpaired_event(
-                    ev,
-                    "release of unknown mapping",
-                    "",
-                    source,
-                    CLS_MAPPING,
-                ));
-            }
-            if !ev.unmap.has_mapping_id {
-                return Err(CorrelationError::new("known identity lacks mapping"));
-            }
-            if ev.unmap.mapping_id != wire_gen_token(ev.unmap.generation) {
-                return Err(CorrelationError::new("mapping/generation mismatch"));
-            }
-        }
         if !ev.unmap.has_mapping_id {
-            return Err(CorrelationError::new("malformed unmap"));
+            return Ok(self.unpaired_event(
+                ev,
+                "release of unknown mapping",
+                "",
+                source,
+                CLS_MAPPING,
+            ));
+        }
+        if ev.unmap.has_generation && ev.unmap.mapping_id != wire_gen_token(ev.unmap.generation) {
+            return Err(CorrelationError::new("mapping/generation mismatch"));
         }
         let key = format!("{namespace}|{}", ev.unmap.mapping_id);
         if let Some(m) = self._active.remove(&key) {
@@ -1280,7 +1252,7 @@ mod tests {
             ev.sync.has_mapping_id = true;
             ev.sync.mapping_id = mapping.to_string();
         }
-        ev.sync.length = 1024;
+        ev.sync.bytes = 1024;
         ev
     }
 
@@ -1304,8 +1276,6 @@ mod tests {
         ev.map_result.wire = true;
         ev.map_result.has_generation = true;
         ev.map_result.generation = generation;
-        ev.map_result.has_identity = true;
-        ev.map_result.identity = "known".to_string();
         ev
     }
 
@@ -1315,8 +1285,6 @@ mod tests {
         ev.unmap.mapping_id = format!("gen-{generation}");
         ev.unmap.has_generation = true;
         ev.unmap.generation = generation;
-        ev.unmap.has_identity = true;
-        ev.unmap.identity = "known".to_string();
         ev
     }
 
@@ -1784,8 +1752,6 @@ mod tests {
         ev.map_result.has_mapped_bytes = true;
         ev.map_result.mapped_bytes = 4096;
         ev.map_result.wire = true;
-        ev.map_result.has_identity = true;
-        ev.map_result.identity = "unassigned".to_string();
         let out = reg.normalize(ev, "ring").unwrap();
         assert!(!paired(&out));
         assert!(reg.health().reason.contains("unassigned mapping identity"));
@@ -1796,9 +1762,7 @@ mod tests {
     fn wire_miss_never_pairs() {
         let mut reg = CorrelationRegistry::new();
         reg.admit_hook("hu", "tlb-phys").unwrap();
-        let mut ev = base("unmap", "hu", 1);
-        ev.unmap.has_identity = true;
-        ev.unmap.identity = "miss".to_string();
+        let ev = base("unmap", "hu", 1);
         let out = reg.normalize(ev, "ring").unwrap();
         assert!(!paired(&out));
         assert!(reg.health().reason.contains("release of unknown mapping"));
