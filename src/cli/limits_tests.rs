@@ -160,6 +160,12 @@ fn a_limit_is_a_size_and_perhaps_a_driver() {
             [G, "0:a b"],
             "--fail-if-grown takes SIZE or SIZE:MODULE, like",
         ),
+        ([K, "0:fn="], "a kernel function after fn=, like 0:fn="),
+        ([K, "0:fn=a-b"], "a kernel function after fn=, like 0:fn="),
+        (
+            [K, "0:fn=unknown"],
+            "a kernel function after fn=, like 0:fn=",
+        ),
     ] {
         let message = limits(&list).unwrap_err();
         assert!(message.contains(want), "{message}");
@@ -291,6 +297,112 @@ fn code_without_a_module_can_be_of_any_driver() {
             (K, "4K:nvme", 4, can),
             (K, "4095:nvme", 5, least),
             (K, "0", 5, two),
+        ],
+    );
+}
+
+/// Drivers that are built into the kernel have one name together: vmlinux.
+#[test]
+fn a_function_is_judged_by_its_name() {
+    let (ring, page) = (
+        || by("ring_alloc", None),
+        || by("page_alloc", Some("mlx5_core")),
+    );
+    let still = "over: 4 KiB (4096 bytes) that was shared while recording is still shared";
+    let session = recording(&[(ring(), 1, 0, 0), (page(), 2, 2, 0)], &[]);
+    let no_module = "not judged: ring_alloc shared nothing and gave nothing back while recording. \
+                     Code that is built into the kernel did: its name here is vmlinux";
+    let absent = "not judged: ring_free is not in this recording: it shared nothing, or the \
+                  kernel renamed it or built it into its caller. Only the function in the line \
+                  called from is recorded";
+    expect(
+        &session,
+        &[
+            (K, "0:fn=ring_alloc", 5, still),
+            (K, "0:fn=ring_alloc.isra.0", 5, still),
+            (
+                K,
+                "4K:fn=ring_alloc",
+                0,
+                "ok: 4 KiB (4096 bytes) that was shared while recording is still shared",
+            ),
+            (
+                G,
+                "0:fn=ring_alloc",
+                5,
+                "over: 4 KiB (4096 bytes) more is shared",
+            ),
+            (K, "0:fn=page_alloc", 0, NONE_KEPT),
+            (K, "0:fn=ring_free", 4, absent),
+            // A module and a function are two names.
+            (K, "0:ring_alloc", 4, no_module),
+        ],
+    );
+    let check = &found(&session, &[K, "0:fn=ring_alloc"], None, &[])[0];
+    assert_eq!(check.name.as_deref(), Some("fn=ring_alloc"));
+}
+
+#[test]
+fn a_stack_without_a_name_can_be_of_any_function() {
+    let ring = || by("ring_alloc", None);
+    let unread = || Sharer::unnamed("stack-not-read");
+    let session = recording(&[(ring(), 1, 1, 0), (unread(), 1, 0, 0)], &[]);
+    let can =
+        "not judged: 4 KiB was shared by a caller that is not known: it can belong to ring_alloc";
+    expect(
+        &session,
+        &[
+            (K, "0:fn=ring_alloc", 4, can),
+            (G, "0:fn=ring_alloc", 4, can),
+            (
+                K,
+                "4K:fn=ring_alloc",
+                0,
+                "ok: at most 4 KiB (4096 bytes) that was shared while recording is still shared",
+            ),
+        ],
+    );
+    // Nothing named it, so it is not green at any size.
+    let session = recording(&[(unread(), 1, 0, 0)], &[]);
+    let absent = "not judged: ring_alloc is not in this recording: it shared nothing, or the \
+                  kernel renamed it or built it into its caller. Only the function in the line \
+                  called from is recorded";
+    expect(&session, &[(K, "1G:fn=ring_alloc", 4, absent)]);
+}
+
+/// One function shares and another gives back: whose the old memory was is open.
+#[test]
+fn old_memory_that_another_function_gave_back_is_a_doubt() {
+    let new = (by("ring_alloc", Some("a")), 2, 0, 0);
+    let swapped =
+        |function, module| recording(std::slice::from_ref(&new), &[(by(function, module), 2, 0)]);
+    let can = "not judged: 8 KiB was given back by another function (ring_free): it can belong \
+               to ring_alloc";
+    let more = "over: 8 KiB (8192 bytes) more is shared";
+    for module in [Some("a"), None] {
+        let session = swapped("ring_free", module);
+        expect(&session, &[(G, "0:fn=ring_alloc", 4, can)]);
+    }
+    expect(
+        &swapped("ring_free", Some("b")),
+        &[(G, "0:fn=ring_alloc", 5, more)],
+    );
+    expect(
+        &swapped("ring_alloc", Some("a")),
+        &[(G, "0:fn=ring_alloc", 0, NOTHING)],
+    );
+}
+
+/// For everybody else the pool is nobody's.
+#[test]
+fn the_function_that_grows_a_pool_counts_when_it_is_named() {
+    let session = recording(&[(by("swiotlb_dyn_alloc", None), 2, 0, 0)], &[]);
+    let still = "over: 8 KiB (8192 bytes) that was shared while recording is still shared";
+    expect(
+        &session,
+        &[
+            (K, "0:fn=swiotlb_dyn_alloc", 5, still),
+            (K, "0", 0, &format!("{NONE_KEPT} ({POOL_GREW})")),
         ],
     );
 }

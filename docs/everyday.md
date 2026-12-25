@@ -24,6 +24,7 @@ sudo memveil shared --output run --strict --fail-if-grown 8M -- ./my-workload
 | `--fail-if-grown 0:MODULE` | This driver shares more after the command than before it | A change of a driver and back: new buffers may replace old ones |
 | `--fail-if-grown 8M` | The total grew by more than 8 MiB since the start, or since the recording of `--since` | The whole guest |
 | `--fail-if-kept 0` | Something that was shared while recording is still shared | What must leave nothing: loading and unloading a module, asking for a report of the guest |
+| `--fail-if-kept 0:fn=NAME` | The kernel function NAME shared something that is still shared | A driver that is built into the kernel; the name can change with the kernel |
 | `--fail-if-stray 0` | Shared memory is free, or belongs to programs, files or kernel objects | One look at a guest that runs, without a change |
 | `--fail-if-over 512M` | The total is more than 512 MiB | A plan for the memory of the guest |
 

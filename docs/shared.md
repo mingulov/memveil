@@ -482,8 +482,23 @@ MODULE can be `vmlinux`: all code that is built into the kernel, as many drivers
 kernels of cloud images. `-` and `_` are the same in a name. A pool of the kernel that grew
 does not count for a driver and not for `--fail-if-kept`: it stays for its next user.
 
+In place of MODULE, `fn=NAME` is a function of the kernel: `--fail-if-kept 0:fn=vring_alloc_queue`.
+It tells drivers apart that are built into the kernel, where `vmlinux` is one name for all of
+them. NAME is compared with one function of each call stack, the one in the line `called from`:
+the first that is not common code such as `dma_alloc_...` or `set_memory_...`. Its callers are not
+recorded. These rules are its own:
+
+- Such a name can change with every kernel: a function is renamed, or the compiler builds it into
+  its caller. A name that the recording does not have is `not judged`, never `ok`.
+- Memory whose call stack was not read or has no plain name can belong to NAME.
+- Memory from before the recording is mostly given back by another function than the one that
+  shared it. For `--fail-if-grown` it can then belong to NAME when the same driver gave it back,
+  or code without a module name.
+- A pool that grew counts only for the function that made it larger, such as
+  `fn=swiotlb_dyn_alloc`.
+
 `--fail-if-grown` and `--fail-if-kept` can be given several times, once for the whole guest and
-once for each module: `--fail-if-grown 0:hv_netvsc --fail-if-grown 1M:hv_storvsc`. Each is judged
+once for each module or function: `--fail-if-grown 0:hv_netvsc --fail-if-grown 1M:hv_storvsc`. Each is judged
 by itself. The same limit twice is a wrong option: exit code 2.
 
 One line on stderr says what each limit found, also when it holds. The reason for the exit

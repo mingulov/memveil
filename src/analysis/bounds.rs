@@ -3,12 +3,15 @@
 //! everybody or for one driver. Each doubt widens the range between the two.
 use super::sharing::{Driver, Readings, failed_returns, kept_pages, proven, settled, tested};
 use crate::model::sharing::{
-    AFTER_THE_LAST_SWEEP, COMPARED, SHARE_FAILED, SharedRange, Sharer, Sharing,
+    AFTER_THE_LAST_SWEEP, COMPARED, SHARE_FAILED, SharedRange, Sharer, Sharing, UNKNOWN,
 };
 use std::collections::BTreeMap;
 
 /// The name of all code that is built into the kernel.
 pub(crate) const BUILT_IN: &str = "vmlinux";
+
+/// Before the name of a function, where else a module stands.
+pub(crate) const FUNCTION: &str = "fn=";
 
 /// Pages of callers that can be the driver, and the function with the most.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -121,6 +124,11 @@ pub(crate) fn whole(
 /// Whether the memory of a caller is that of `name`, and whether it can be. A
 /// caller without a module can be code of one. No name: everybody.
 fn counts(name: Option<&str>, caller: &Sharer) -> (bool, bool) {
+    // Who names the function that grows a pool asks for that.
+    if let Some(function) = name.and_then(|name| name.strip_prefix(FUNCTION)) {
+        let same = caller.function == function;
+        return (same, same || caller.function == UNKNOWN);
+    }
     let driver = Driver::of(caller);
     // A pool stays for its next user.
     if matches!(driver, Driver::Pool(_)) {
@@ -136,11 +144,28 @@ fn counts(name: Option<&str>, caller: &Sharer) -> (bool, bool) {
     }
 }
 
+/// The same for a return of older memory. One function shares and another gives
+/// back, so for a function every return by its driver can be of its memory.
+fn returns(s: &Sharing, name: Option<&str>, caller: &Sharer) -> (bool, bool) {
+    let (mine, maybe) = counts(name, caller);
+    if maybe || !name.is_some_and(|name| name.starts_with(FUNCTION)) {
+        return (mine, maybe);
+    }
+    let of_driver = |known: &Sharer| {
+        let module = known.module.as_deref().unwrap_or(BUILT_IN);
+        counts(name, known).0 && counts(Some(module), caller).1
+    };
+    (false, callers(s).any(of_driver))
+}
+
+fn callers(s: &Sharing) -> impl Iterator<Item = &Sharer> {
+    let ranges = s.ranges.iter().map(|range| &range.sharer);
+    ranges.chain(s.returned_before.iter().map(|group| &group.caller))
+}
+
 /// Whether this driver shared anything or gave anything back.
 pub(crate) fn was_active(s: &Sharing, name: &str) -> bool {
-    let ranges = s.ranges.iter().map(|range| &range.sharer);
-    let mut callers = ranges.chain(s.returned_before.iter().map(|group| &group.caller));
-    callers.any(|caller| counts(Some(name), caller).0)
+    callers(s).any(|caller| counts(Some(name), caller).0)
 }
 
 /// Pages by function.
@@ -167,7 +192,7 @@ impl<'a> Tally<'a> {
 pub(crate) fn kept(s: &Sharing, name: Option<&str>) -> Result<Bounds, &'static str> {
     let mut out = opened(s, name)?;
     for group in &s.returned_before {
-        if counts(name, &group.caller).1 {
+        if returns(s, name, &group.caller).1 {
             out.possible += i128::from(group.failed_pages);
             out.failed_old += group.failed_pages;
         }
@@ -182,7 +207,7 @@ pub(crate) fn grown(s: &Sharing, name: &str, readings: Readings) -> Result<Bound
     let mut others = Tally::default();
     let mut gave = 0;
     for group in &s.returned_before {
-        let (mine, maybe) = counts(Some(name), &group.caller);
+        let (mine, maybe) = returns(s, Some(name), &group.caller);
         if maybe {
             out.sure -= i128::from(group.pages);
             if !proven {
