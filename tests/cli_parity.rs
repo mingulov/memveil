@@ -426,7 +426,7 @@ https://github.com/mingulov/memveil/blob/main/docs/support.md
        [--since DIR] [--fail-if-grown SIZE[:MODULE]]...
        [--fail-if-kept SIZE[:MODULE]]... [--fail-if-stray SIZE]
        [--fail-if-over SIZE] [--fail-if-plain FOLDER]...
-       [--format text|json] [--strict] [-- COMMAND [ARG...]]
+       [--format text|json] [--strict] [--hooks FILE] [-- COMMAND [ARG...]]
        memveil shared --from DIR [--since DIR] ...
 
 Show on one screen what memory of this guest the host can read, what was given
@@ -448,6 +448,7 @@ guest, or one that Hyper-V isolates.
   --fail-if-plain FOLDER         exit 5 when its disk is not encrypted
   --format text|json             json: the same facts as one JSON line
   --strict                       exit 4 when something asked for is unknown
+  --hooks FILE                   names of kernel functions to try first
 
 The default of --output is ./memveil-shared-YYYYMMDD-HHMMSS, in UTC. A
 DURATION is in seconds, or with s, m or h: 90, 2m. The default of --duration
@@ -457,11 +458,10 @@ when all is back that was shared, at most after 1 to 300 seconds, default 10.
 SIZE is in bytes, or with K, M or G: 64M. --fail-if-grown compares with the
 recording of --since, else with the start of this one. --fail-if-kept counts
 what was shared while recording and still is. Stderr says what each limit
-found. With MODULE both are about that kernel module in this recording;
-vmlinux is all code that is built into the kernel, and fn=NAME one kernel
-function: the first of the call stack that is no common code, as in the line
-called from. Such names change with the kernel. Stray memory is free, or in
-use by programs, files, kernel objects or page tables, rarely on purpose.
+found. With MODULE both are about that kernel module; vmlinux is all code
+built into the kernel, and fn=NAME one kernel function: the first of the call
+stack that is no common code. Such names change with the kernel. Stray memory
+is free, or in use by programs, files, kernel objects or page tables.
 
 FOLDER is looked at at the start and at the end. The recording keeps the
 answers, never the path. With --from, --fail-if-plain has no FOLDER.
@@ -473,8 +473,8 @@ Exit codes:
   0  the screen was printed, also when the command failed; this never means
      that all is fine
   1  an error while recording or printing
-  2  wrong options, no such command or folder, or --from or --since names a
-     recording that cannot be read; nothing was recorded
+  2  wrong options, no such command, folder or file, or --from or --since
+     names a recording that cannot be read; nothing was recorded
   3  cannot record here, the output exists, or it was stopped before it began
   4  a limit could not be judged, or the recording of --since cannot be
      compared; with --strict also when a line is unknown or the command failed
@@ -485,7 +485,7 @@ https://github.com/mingulov/memveil/blob/main/docs/shared.md
 "#;
     const RECORD_HELP: &str = r#"usage: memveil record --output DIR [--duration DURATION] [--capability LIST]
        [--device NAME] [--strict] [--max-events-bytes N]
-       [--observe-after-ms N] [--folder DIR]...
+       [--observe-after-ms N] [--folder DIR]... [--hooks FILE]
 
 Record what this guest does with its bounce buffers and with the memory that
 it shares. Needs root. memveil report shows the recording.
@@ -502,6 +502,7 @@ it shares. Needs root. memveil report shows the recording.
   --max-events-bytes N  size limit of the events, default 1 GiB
   --observe-after-ms N  go on for N ms after a workload that stdin tells of
   --folder DIR          say whether the disk below DIR is encrypted
+  --hooks FILE          names of kernel functions to try first
 
   source             records                           needs
   attempt-trace      each request for a bounce buffer  swiotlb tracepoint
@@ -538,15 +539,17 @@ complete SESSION EARLIEST_NS LATEST_NS, then close the pipe. The times are of
 CLOCK_MONOTONIC of this guest: the workload ended between them. --duration
 still ends the recording.
 
---folder needs the source exposure-context. The recording has the answer at
-the start and at the end: encrypted by dm-crypt, plain, or unknown and why. It
-has the number of the folder on the command line, never its path.
+--folder needs exposure-context. The recording has the answer at the start and
+at the end: encrypted by dm-crypt, plain, or unknown and why; never the path.
+
+--hooks is for a kernel that renamed a function; FILE is JSON:
+{"dma_map_phys": ["NEW_NAME"]}. A new version of MemVeil is better.
 
 Exit codes:
   0  the recording is finished, also when it was stopped, has no events or
      lost some
   1  an error while recording; a line says when what came before it is saved
-  2  wrong options
+  2  wrong options, or no such folder or file
   3  cannot record here, or the output exists
   4  with --strict: a source that you asked for is not complete
 
@@ -600,7 +603,7 @@ MemVeil performs no attestation and cannot observe host reads.
 https://github.com/mingulov/memveil/blob/main/docs/recording.md
 "#;
     const DOCTOR_HELP: &str = r#"usage: memveil doctor [--capability LIST] [--load-check]
-       [--format text|json]
+       [--hooks FILE] [--format text|json]
 
 Say whether memveil shared works on this machine, what memveil record can
 take, and what cannot be recorded, with the reason and what helps. Without
@@ -611,11 +614,15 @@ take, and what cannot be recorded, with the reason and what helps. Without
 
   --capability LIST   judge only these sources, separated by commas
   --load-check        load the programs without starting them
+  --hooks FILE        names of kernel functions to try first
   --format text|json  text is the default
 
 memveil help record lists the sources. --load-check tries the programs of
 attempt-trace, mapping-lifecycle and copy-actual. It does not try those of
 bounce-callers, object-lifetimes and dma-paths.
+
+--hooks is for a kernel that renamed a function; FILE is JSON:
+{"dma_map_phys": ["NEW_NAME"]}. A new version of MemVeil is better.
 
 Exit codes:
   0  memveil shared works here, also in part; with --capability: memveil

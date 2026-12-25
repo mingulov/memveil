@@ -526,6 +526,171 @@ fn the_first_name_that_fits_reaches_the_loader() {
     assert!(reason(&none).starts_with("fentry:new_name: "));
 }
 
+/// Judge in an SEV-SNP guest with the names of a file.
+fn judge_named(kernel: &Kernel, source: &'static Source, file: &str) -> Result<Admitted, Refusal> {
+    let reader = open_evidence_reader(kernel.dir.as_str()).expect("tree opens");
+    let mut env = detect_environment(&reader);
+    env.guest.tech = GuestType::SevSnp;
+    env.guest.conflict.clear();
+    env.hyperv.present = "absent".to_string();
+    env.hyperv.conflict.clear();
+    let clock = clock(true, false);
+    let names = HookNames::parse(file.as_bytes()).expect("a file");
+    let evidence = Evidence::new(&reader, &env, &clock).with_names(&names);
+    let ready = judge(source, &evidence)?;
+    let admitted = Admitted {
+        sources: vec![(source, ready)],
+        ..Admitted::default()
+    };
+    Ok(admitted)
+}
+
+fn said(admitted: &Admitted, file: &str) -> String {
+    let names = HookNames::parse(file.as_bytes()).expect("a file");
+    let item = admitted.hook_names(&names).expect("a file was given");
+    assert_eq!(item.source, "hooks.names");
+    item.interpretation
+}
+
+const SHARE: &str = "int set_memory_decrypted(unsigned long addr, int numpages)";
+
+#[test]
+fn a_renamed_function_is_hooked_under_the_name_of_the_file() {
+    let share = SHARE.replace("set_memory_decrypted", "memory_share");
+    let types = || Types::full().without("set_memory_decrypted");
+    let kernel = Kernel::new(&types().with("memory_share", &share));
+    let without = cannot(kernel.judge(&LIFETIMES)).reason;
+    assert!(
+        without.ends_with("set_memory_decrypted absent from this kernel"),
+        "{without}"
+    );
+
+    let file = r#"{"set_memory_decrypted": ["gone", "memory_share"]}"#;
+    let got = judge_named(&kernel, &LIFETIMES, file).expect("runs");
+    let ready = &got.sources[0].1;
+    let sites = ready
+        .hooks
+        .iter()
+        .chain(ready.parts.iter().flat_map(|(_, sites)| sites));
+    let at: Vec<_> = sites
+        .map(|s| (s.program.as_str(), s.target_a.as_str()))
+        .collect();
+    for program in ["mv_lt_dec_exit", "mv_lt_dec_enter", "mv_lt_dec_name"] {
+        assert!(at.contains(&(program, "memory_share")), "{at:?}");
+    }
+    assert!(at.contains(&("mv_lt_enc_exit", "set_memory_encrypted")));
+    let want = "names from a file: set_memory_decrypted is memory_share here";
+    assert_eq!(said(&got, file), want);
+    assert!(got.gaps().is_empty(), "{:?}", got.gaps());
+    assert_eq!(got.hook_names(&HookNames::default()), None);
+
+    // No name that is there: the refusal says that the file did not help.
+    let no = judge_named(&kernel, &LIFETIMES, r#"{"set_memory_decrypted": ["gone"]}"#);
+    let no = no.expect_err("refused").reason;
+    let want = "function set_memory_decrypted absent from this kernel, nor any name of --hooks";
+    assert!(no.ends_with(want), "{no}");
+
+    // Another shape is no candidate, and the refusal names it.
+    let other = Kernel::new(&types().with("memory_share", "int memory_share(int a)"));
+    let no = judge_named(&other, &LIFETIMES, file)
+        .expect_err("refused")
+        .reason;
+    assert!(
+        no.contains("fentry:memory_share: this kernel's")
+            || no.contains("fexit:memory_share: this kernel's"),
+        "{no}"
+    );
+    // One that cannot be traced is refused too.
+    let text = std::fs::read_to_string(kernel.dir.path().join(FILTER)).expect("list");
+    kernel.put(FILTER, text.replace("memory_share\n", ""));
+    let no = judge_named(&kernel, &LIFETIMES, file)
+        .expect_err("refused")
+        .reason;
+    assert!(no.contains("memory_share not listed"), "{no}");
+}
+
+#[test]
+fn a_file_cannot_hide_a_function_that_this_kernel_has() {
+    // The same arguments, and no conversion at all.
+    let other = SHARE.replace("set_memory_decrypted", "set_memory_ro");
+    let kernel = Kernel::new(&Types::full().with("set_memory_ro", &other));
+    let file = r#"{"set_memory_decrypted": ["set_memory_ro"]}"#;
+    let no = judge_named(&kernel, &LIFETIMES, file)
+        .expect_err("refused")
+        .reason;
+    assert!(
+        no.contains("this kernel has set_memory_decrypted too"),
+        "{no}"
+    );
+    // A name that does not fit leaves the usual one.
+    let file = r#"{"set_memory_decrypted": ["gone"]}"#;
+    let got = judge_named(&kernel, &LIFETIMES, file).expect("runs");
+    let want = "names from a file: none is used here";
+    assert_eq!(said(&got, file), want);
+
+    let unmap = DMA_UNMAP.replace("dma_unmap_page_attrs", "dma_map_other");
+    let kernel = Kernel::new(&Types::full().with("dma_map_other", &unmap));
+    let file = r#"{"dma_unmap_page_attrs": ["dma_map_other"]}"#;
+    let got = judge_named(&kernel, &DMA, file).expect("runs");
+    let gaps = got.gaps();
+    assert_eq!((gaps.len(), gaps[0].source.as_str()), (1, SECOND_COPY));
+    assert!(
+        gaps[0]
+            .interpretation
+            .contains("this kernel has dma_unmap_page_attrs too")
+    );
+    // The numbers that miss calls are found by the name in the table.
+    kernel.add("proc/kallsyms", "0 t dma_map_other.part.0\n");
+    let gaps = judge_named(&kernel, &DMA, file).expect("runs").gaps();
+    let copy = "a copy of dma_map_other, in place of dma_unmap_page_attrs, (dma_map_other.part.0)";
+    assert!(gaps[1].interpretation.contains(copy), "{gaps:?}");
+}
+
+const DMA_UNMAP: &str = "void dma_unmap_page_attrs(struct device *dev, dma_addr_t addr, size_t size, enum dma_data_direction dir, unsigned long attrs)";
+
+#[test]
+fn a_name_of_the_file_makes_a_part_missing_and_not_pointless() {
+    let types = Types::full()
+        .without("dma_map_phys")
+        .without("dma_unmap_phys")
+        .with("dma_map_new", "int dma_map_new(int a)");
+    let kernel = Kernel::new(&types);
+    let missing = |file: &str| {
+        let got = judge_named(&kernel, &DMA, file).expect("runs");
+        got.sources[0].1.missing.len()
+    };
+    assert_eq!(missing(r#"{"dma_map_phys": ["gone"]}"#), 0);
+    assert_eq!(missing(r#"{"dma_map_phys": ["dma_map_new"]}"#), 1);
+}
+
+#[test]
+fn a_module_can_have_the_name_of_the_file() {
+    let source = &DMA;
+    let queue = "bool virtqueue_kick(struct virtqueue *vq)";
+    let kick = queue.replace("virtqueue_kick", "virtqueue_ring_bell");
+    let types = Types::full()
+        .without("virtqueue_kick")
+        .with("virtqueue_ring_bell", &kick);
+    let file = r#"{"virtqueue_kick": ["virtqueue_ring_bell"]}"#;
+    let kernel = Kernel::new(&types);
+    let text = std::fs::read_to_string(kernel.dir.path().join(FILTER)).expect("list");
+    kernel.put(
+        FILTER,
+        text.replace(
+            "virtqueue_ring_bell\n",
+            "virtqueue_ring_bell [virtio_ring]\n",
+        ),
+    );
+    let names = HookNames::parse(file.as_bytes()).expect("a file");
+    let text = std::fs::read_to_string(kernel.dir.path().join(FILTER)).expect("list");
+    let part = source.parts[0].hooks.iter();
+    let hook = part
+        .clone()
+        .find(|hook| hook.first().name == "virtqueue_kick");
+    let found = module_of(&text, hook.expect("a hook"), &names).expect("one");
+    assert_eq!(found, Some("virtio_ring"));
+}
+
 #[test]
 fn each_layout_is_checked_in_presence_kind_and_size() {
     for source in SOURCES {
@@ -1267,6 +1432,7 @@ fn the_loaders_attach_where_the_judge_found_the_hooks() {
             parts: vec![(&DMA.parts[0], site("part"))],
             missing: vec![(&DMA.parts[1], "why".to_string())],
             copies: Vec::new(),
+            renamed: Vec::new(),
             offsets: match source.capability {
                 CAP_OBJECT_LIFETIMES => Offsets::Birth(8),
                 CAP_DMA_PATHS => Offsets::Dma([4; DMA_OFFSETS]),

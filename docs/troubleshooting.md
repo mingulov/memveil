@@ -119,6 +119,38 @@ What was asked for:
 | `output-denied` | the directory cannot be created there | name a directory that you can write to |
 | `folder-missing` | a folder of `--fail-if-plain` or `--folder` is not there, or it is a file | name a directory that is there |
 | `folder-denied` | such a folder cannot be opened | name a directory that this user can reach, or use root |
+| `hooks-file-unreadable` | the file of `--hooks` is not there, cannot be read or is no regular file | name a file that this user can read |
+| `hooks-file-wrong` | the file of `--hooks` is no JSON of the [form that is expected](#a-kernel-renamed-a-function), is larger than 64 KiB, or names a hook that MemVeil does not have | correct what the reason names |
+
+## A kernel renamed a function
+
+`this kernel has no set_memory_decrypted`, or another function: the kernel is built without it, or
+a later one gave it a new name. **A new version of MemVeil is the better way**: it knows
+what the new function does. Until there is one, a file can name it:
+
+```json
+{"set_memory_decrypted": ["NEW_NAME", "OTHER_NAME"]}
+```
+
+```sh
+sudo memveil doctor --hooks names.json
+sudo memveil shared --hooks names.json
+```
+
+The left side is one of [the functions that are hooked](dev/lifecycle-hooks.md), the right side
+the names to try before it, in this order. `record` has the option too.
+
+- All checks of the kernel stay. A name that the kernel does not have, or with other arguments, is
+  passed over. The one that is taken must be traceable, or the source is refused with the reason.
+- **What a function does cannot be checked**, only its form: read the source of your kernel first.
+- Is the usual function still there beside the new name? Its calls would not be seen. For
+  `object-lifetimes`, which `shared` uses, this is refused. Elsewhere the numbers are "at least",
+  and `--strict` does not pass.
+- `doctor` and `report` say which hooks have another name, for example `names from a file:
+  set_memory_decrypted is NEW_NAME here`. In a recording it is `hooks.names` in the evidence.
+  Events keep the usual names.
+- The file has at most 64 KiB. An unknown hook, a name that is there twice or an empty list is
+  refused with exit code 2. The tracepoint of the attempts cannot be renamed.
 
 ## Reports look wrong
 

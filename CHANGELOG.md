@@ -12,6 +12,7 @@ In short; the [release notes](docs/release-notes.md#070-in-development) have the
   `NETWORK`, `CONSOLE`, `CRASH DUMP` and `HOST DEVICES`; the disks at the end.
 - `memveil record`: the source `bounce-callers`; the group `io`; the running kernel alone
   decides what can be recorded, and one missing function no longer stops everything.
+- `--hooks FILE` of `shared`, `record` and `doctor`: other names of hooked functions.
 - `memveil report`: the screen for recordings of `shared`; `--since` compares the traffic.
 - `memveil doctor` answers whether `memveil shared` works here.
 - One table of exit codes, one form for all help texts and messages, and a list of what is

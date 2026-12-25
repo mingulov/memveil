@@ -22,7 +22,9 @@ use crate::capture::run::{
     CapsOut, SHARED_CAPS, admit, decision_text, parse_requested_caps, stated_isolation_item,
 };
 use crate::cli::doctor_page::{render_doctor_text2, say_fix, say_why};
-use crate::cli::options::{self, Misuse, Verb, Words, flag, misuse, text};
+use crate::cli::options::{
+    self, HOOKS_HELP, HOOKS_MORE, Misuse, Verb, Words, flag, misuse, path, text,
+};
 use crate::cli::report::{
     CliError, EXIT_INVALID, EXIT_OK, EXIT_REFUSAL, invalid_capability_message, stdout_failed,
 };
@@ -42,6 +44,7 @@ use crate::platform::evidence::{
     EnvironmentEvidence, GuestInfo, KernelInfo, PreflightFacts, detect_environment,
     platform_cell_for_capability, unknown_cell_remedy, unknown_guest_words,
 };
+use crate::platform::hook_names::HookNames;
 use crate::platform::hooks::source_names;
 use crate::platform::kernelgate::{BtfFacts, LockdownState, remedy_for};
 use crate::platform::prechecks::{PreCheck, check_memcg, check_privilege, check_unprivileged_bpf};
@@ -71,7 +74,7 @@ pub(crate) const VERB: Verb = Verb {
     name: "doctor",
     usage: concat!(
         "usage: memveil doctor [--capability LIST] [--load-check]\n",
-        "       [--format text|json]\n",
+        "       [--hooks FILE] [--format text|json]\n",
     ),
     about: "Say whether memveil shared works on this machine, what memveil record can take, \
         and what cannot be recorded, with the reason and what helps. Without --load-check \
@@ -90,6 +93,7 @@ pub(crate) const VERB: Verb = Verb {
             "judge only these sources, separated by commas",
         ),
         flag("--load-check", "load the programs without starting them"),
+        path("--hooks", "FILE", HOOKS_HELP),
         text("--format", "text|json", "text is the default"),
     ],
     sources: false,
@@ -97,6 +101,7 @@ pub(crate) const VERB: Verb = Verb {
         "memveil help record lists the sources. --load-check tries the programs of \
          attempt-trace, mapping-lifecycle and copy-actual. It does not try those of \
          bounce-callers, object-lifetimes and dma-paths.",
+        HOOKS_MORE,
     ],
     exits: &[
         (
@@ -166,6 +171,10 @@ pub struct DoctorOptions {
     pub capabilities: String,
     /// Load every requested object without attaching.
     pub load_check: bool,
+    /// A file with other names of the hooked functions.
+    pub hooks_file: Option<OsString>,
+    /// What that file says.
+    pub hooks: HookNames,
 }
 
 /// What a command can do here.
@@ -795,7 +804,7 @@ pub fn assess_doctor(opts: &DoctorOptions) -> DoctorReport2 {
             message: String::new(),
         }
     };
-    let evidence = Evidence::new(&reader, &env, &timens);
+    let evidence = Evidence::new(&reader, &env, &timens).with_names(&opts.hooks);
     out.btf = evidence.gate().btf.clone();
     out.lockdown = evidence.gate().lockdown.clone();
     out.preflight = collect_preflight(&reader, &env.kernel.release, &out.lockdown);
@@ -933,9 +942,14 @@ pub fn assess_doctor(opts: &DoctorOptions) -> DoctorReport2 {
                 _ => object::COPY,
             }
             .to_vec();
+            let sources = admitted.iter().flat_map(|request| &request.sources);
+            let mut own = sources.filter(|(source, _)| source.capability == cap.id);
             let target = LoadTarget {
                 kind: kind.to_string(),
                 elf,
+                sites: own
+                    .next()
+                    .map_or(Vec::new(), |(_, ready)| ready.hooks.clone()),
             };
             target_for_cap[i] = targets.len() as i64;
             targets.push(target);
@@ -1063,8 +1077,15 @@ pub fn assess_doctor(opts: &DoctorOptions) -> DoctorReport2 {
     }
     gaps.truncate(6);
     out.notes.extend(gaps);
-    // At most 4 existing notes precede 7 fact notes, 6 branch
-    // notes, and 1 truncation note: 18, two over the schema cap of 16.
+    let all = Admitted {
+        sources: admitted.into_iter().flat_map(|r| r.sources).collect(),
+        ..Admitted::default()
+    };
+    let names = all.hook_names(&opts.hooks);
+    out.notes
+        .extend(names.map(|item| clip_n(&item.interpretation, 512)));
+    // What precedes, 7 fact notes, 6 branch notes and 1 truncation note
+    // are more than the schema cap of 16.
     if !out.preflight.is_empty() {
         let room = 16 - out.notes.len();
         out.notes
@@ -1447,7 +1468,14 @@ pub fn run_doctor_opts(opts: &DoctorOptions) -> i64 {
     if let Err(e) = open_evidence_reader(&opts.root) {
         return refuse("doctor", format!("cannot open evidence: {e}"), EXIT_INVALID);
     }
-    let drep = assess_doctor(opts);
+    let mut opts = opts.clone();
+    if let Some(file) = &opts.hooks_file {
+        match HookNames::read(file) {
+            Ok(names) => opts.hooks = names,
+            Err(no) => return refuse("doctor", no, EXIT_INVALID),
+        }
+    }
+    let drep = assess_doctor(&opts);
     let ready = drep.verdict == "ready" || drep.verdict == "ready-load-unchecked";
     let text = if opts.as_json {
         render_doctor_json2(&drep)
@@ -1482,6 +1510,8 @@ fn parse_doctor_args(args: &[OsString]) -> Result<DoctorOptions, Misuse> {
         as_json,
         capabilities: capabilities.to_string(),
         load_check: found.has("--load-check"),
+        hooks_file: found.path("--hooks").map(OsStr::to_owned),
+        hooks: HookNames::default(),
     })
 }
 
@@ -1504,6 +1534,7 @@ mod tests {
     };
     use crate::capture::judge::tests::kernel_like;
 
+    use crate::platform::hook_names::HookNames;
     use crate::platform::kernelgate::remedy_for;
 
     use crate::platform::test_support::{TestDir, capabilities_fixture, gate_fixture};
@@ -1522,6 +1553,7 @@ mod tests {
             as_json: false,
             capabilities: capabilities.to_string(),
             load_check: false,
+            ..DoctorOptions::default()
         }
     }
 
@@ -2041,6 +2073,41 @@ mod tests {
             out.works,
             "without copy-actual: --capability attempt-trace,mapping-lifecycle"
         );
+    }
+
+    #[test]
+    fn a_name_from_a_file_is_a_note() {
+        let kernel = kernel_like("base");
+        for file in [
+            "sys/kernel/tracing/available_filter_functions",
+            "proc/kallsyms",
+        ] {
+            let file = kernel.path().join(file);
+            let text = std::fs::read_to_string(&file).expect("list");
+            std::fs::write(&file, text.replace("dma_free_attrs", "dma_free_other")).expect("cut");
+        }
+        let mut opts = doctor2_opts(kernel.as_str().to_string(), "attempt-trace,dma-paths");
+        let file = r#"{"dma_free_attrs": ["dma_free_other"]}"#;
+        opts.hooks = HookNames::parse(file.as_bytes()).expect("a file");
+        // The type data has the usual name only, so that one is taken.
+        let notes = assess_doctor(&opts).notes;
+        let want = "names from a file: none is used here";
+        assert_eq!(
+            notes.iter().filter(|note| *note == want).count(),
+            1,
+            "{notes:?}"
+        );
+        opts.hooks = HookNames::default();
+        let notes = assess_doctor(&opts).notes;
+        assert!(
+            !notes.iter().any(|note| note.contains("from a file")),
+            "{notes:?}"
+        );
+        let page = super::super::doctor_page::say_why(
+            "object-lifetimes-not-available",
+            "fexit:f: function f absent from this kernel, nor any name of --hooks",
+        );
+        assert_eq!(page, "this kernel has no f, nor any name of --hooks");
     }
 
     #[test]

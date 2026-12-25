@@ -17,7 +17,9 @@ use crate::capture::reader::{CaptureReader, default_limits, read_capture, read_c
 use crate::capture::run::SHARED_CAPS;
 use crate::cli::durations::parse_duration_s;
 use crate::cli::limits::{Earlier, Limits, PLAIN, exit_code, judge, report};
-use crate::cli::options::{self, Misuse, Verb, Words, flag, misuse, path, text as value};
+use crate::cli::options::{
+    self, HOOKS_HELP, Misuse, Verb, Words, flag, misuse, path, text as value,
+};
 use crate::cli::record::{SAVED_IN, saved_in};
 use crate::cli::report::{
     CliError, EXIT_ERROR, EXIT_INVALID, EXIT_OK, EXIT_REFUSAL, stdout_failed,
@@ -33,6 +35,7 @@ use crate::platform::evidence::{
     EnvironmentEvidence, detect_environment, platform_cell_for_capability, root_would_identify_snp,
     stated_isolation,
 };
+use crate::platform::hook_names::HookNames;
 use crate::platform::reader::{EvidenceReader, open_evidence_reader};
 use crate::platform::signal::LiveSignalSource;
 use crate::platform::stdout::write_stdout;
@@ -88,7 +91,7 @@ pub(crate) const VERB: Verb = Verb {
         "       [--since DIR] [--fail-if-grown SIZE[:MODULE]]...\n",
         "       [--fail-if-kept SIZE[:MODULE]]... [--fail-if-stray SIZE]\n",
         "       [--fail-if-over SIZE] [--fail-if-plain FOLDER]...\n",
-        "       [--format text|json] [--strict] [-- COMMAND [ARG...]]\n",
+        "       [--format text|json] [--strict] [--hooks FILE] [-- COMMAND [ARG...]]\n",
         "       memveil shared --from DIR [--since DIR] ...\n",
     ),
     about: "Show on one screen what memory of this guest the host can read, what was given \
@@ -154,6 +157,7 @@ pub(crate) const VERB: Verb = Verb {
             "json: the same facts as one JSON line",
         ),
         flag("--strict", "exit 4 when something asked for is unknown"),
+        path("--hooks", "FILE", HOOKS_HELP),
     ],
     sources: false,
     more: &[
@@ -164,11 +168,10 @@ pub(crate) const VERB: Verb = Verb {
         "SIZE is in bytes, or with K, M or G: 64M. --fail-if-grown compares with the recording \
          of --since, else with the start of this one. --fail-if-kept counts what was shared \
          while recording and still is. Stderr says what each limit found. With MODULE both are \
-         about that kernel module in this \
-         recording; vmlinux is all code that is built into the kernel, and fn=NAME one kernel \
-         function: the first of the call stack that is no common code, as in the line called from. \
+         about that kernel module; vmlinux is all code built into the kernel, and fn=NAME one \
+         kernel function: the first of the call stack that is no common code. \
          Such names change with the kernel. Stray memory is free, or in use by \
-         programs, files, kernel objects or page tables, rarely on purpose.",
+         programs, files, kernel objects or page tables.",
         "FOLDER is looked at at the start and at the end. The recording keeps the answers, \
          never the path. With --from, --fail-if-plain has no FOLDER.",
         "Under sudo the command runs as the user who called sudo. Its words and environment \
@@ -183,7 +186,7 @@ pub(crate) const VERB: Verb = Verb {
         (1, "an error while recording or printing"),
         (
             2,
-            "wrong options, no such command or folder, or --from or --since names a recording that cannot \
+            "wrong options, no such command, folder or file, or --from or --since names a recording that cannot \
              be read; nothing was recorded",
         ),
         (
@@ -213,6 +216,8 @@ struct Options {
     limits: Limits,
     /// Those of `--fail-if-plain`.
     folders: Vec<OsString>,
+    /// Other names of the hooked functions, for the recorder.
+    hooks: Option<OsString>,
     /// `None`: the default for this machine.
     duration_s: Option<u64>,
     after_s: u64,
@@ -241,7 +246,7 @@ fn parse(args: &[OsString]) -> Result<Options, Misuse> {
     let json = found.text("--format")? == Some("json");
     let limits = Limits::read(&found)?;
     if found.path("--from").is_some() {
-        let others = ["--output", "--duration", "--after"];
+        let others = ["--output", "--duration", "--after", "--hooks"];
         let other = others.into_iter().find(|name| found.has(name));
         let other = other.or(found.command.map(|_| "a command"));
         if let Some(other) = other {
@@ -271,6 +276,7 @@ fn parse(args: &[OsString]) -> Result<Options, Misuse> {
         folders: (found.each(&[PLAIN]).into_iter())
             .map(|(_, folder)| folder.to_owned())
             .collect(),
+        hooks: found.path("--hooks").map(OsStr::to_owned),
         duration_s,
         after_s: after_s.unwrap_or(DEFAULT_SECONDS),
         json,
@@ -592,6 +598,9 @@ fn record(
     for folder in &options.folders {
         args.extend([OsStr::new("--folder"), folder]);
     }
+    if let Some(file) = &options.hooks {
+        args.extend([OsStr::new("--hooks"), file]);
+    }
     let mut recorder = Recorder::spawn(&args)?;
     if !with_command {
         recorder.receipt = None;
@@ -835,6 +844,9 @@ pub(crate) fn run_shared(args: &[OsString]) -> i64 {
         options.output = format!("./memveil-shared-{}", stamp(utc_seconds()));
     }
     if let Err(why) = folders::check(PLAIN, &options.folders) {
+        return refused(why, EXIT_INVALID);
+    }
+    if let Some(Err(why)) = options.hooks.as_deref().map(HookNames::read) {
         return refused(why, EXIT_INVALID);
     }
     if let Err(why) = check_output(&options.output) {

@@ -63,6 +63,9 @@ ALLOWED_FLAGS = {
     # A folder whose disk is looked at. The path finds the mount and is never
     # stored; the capture has a number and encrypted, plain or unknown.
     "--fail-if-plain", "--folder",
+    # A file with names of kernel functions. The capture has the names that a
+    # hook used, and they are names that this kernel has.
+    "--hooks",
 }
 
 # SUDO_UID/SUDO_GID reviewed 2026-10-11: read once by

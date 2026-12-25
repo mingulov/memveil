@@ -57,6 +57,7 @@ const FROZEN_FLAGS: [(&str, &[&str]); 5] = [
             "--format",
             "--from",
             "--help",
+            "--hooks",
             "--output",
             "--since",
             "--strict",
@@ -71,6 +72,7 @@ const FROZEN_FLAGS: [(&str, &[&str]); 5] = [
             "--duration",
             "--folder",
             "--help",
+            "--hooks",
             "--max-events-bytes",
             "--observe-after-ms",
             "--output",
@@ -104,7 +106,14 @@ const FROZEN_FLAGS: [(&str, &[&str]); 5] = [
     ),
     (
         "doctor",
-        &["--capability", "--format", "--help", "--load-check", "-h"],
+        &[
+            "--capability",
+            "--format",
+            "--help",
+            "--hooks",
+            "--load-check",
+            "-h",
+        ],
     ),
 ];
 const FROZEN_FORMAT_VALUES: [(&str, &[&str]); 4] = [
@@ -827,6 +836,8 @@ fn gen_completions_zsh_format_action() {
     );
     let directories = zsh.matches("]:directory:_files -/'").count();
     assert_eq!(directories, FROZEN_DIRECTORIES.len());
+    let files = zsh.matches("'--hooks=[names of kernel functions to try first]:file:_files'");
+    assert_eq!(files.count(), 3);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -951,6 +962,12 @@ fn gen_completions_bash_functional() {
     for (verb, option) in FROZEN_DIRECTORIES {
         let found = complete(&["memveil", verb, option, &place], 3);
         assert_eq!(found, [format!("{place}a dir")], "{verb} {option}");
+    }
+    for verb in ["shared", "record", "doctor"] {
+        let mut found = complete(&["memveil", verb, "--hooks", &place], 3);
+        found.sort();
+        let want = ["a dir", "file"].map(|name| format!("{place}{name}"));
+        assert_eq!(found, want, "{verb}");
     }
     for verb in ["report", "activity"] {
         let found = complete(&["memveil", verb, &place], 2);

@@ -70,6 +70,11 @@ pub(crate) const fn path(name: &'static str, word: &'static str, help: &'static 
     option(name, Takes::Path(word), help)
 }
 
+/// `--hooks`, which three verbs have.
+pub(crate) const HOOKS_HELP: &str = "names of kernel functions to try first";
+pub(crate) const HOOKS_MORE: &str = "--hooks is for a kernel that renamed a function; FILE is \
+    JSON: {\"dma_map_phys\": [\"NEW_NAME\"]}. A new version of MemVeil is better.";
+
 /// The words of a verb that are no option.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Words {

@@ -23,6 +23,7 @@ use crate::bpf::module::{self, ModulePrograms, map_data};
 use crate::bpf::poll::open_consumer;
 use crate::bpf::refusal::program_for;
 use crate::bpf::{KernelNo, kernel_types};
+use crate::capture::judge::Renamed;
 use crate::model::exposure::{ChannelQuality, CoverageSource};
 use crate::platform::btf::{MemberNeed, OffsetRefusal, resolve_btf_type, resolve_member};
 use crate::platform::hooks::{self, DMA_CALLS, DMA_LISTS, DMA_NAMES, DMA_QUEUES, Part};
@@ -61,7 +62,7 @@ pub const CONTROL_LEN: usize = 48;
 
 /// DMA entry points that this kernel offers to drivers and that no hook of the
 /// source records, from the list of the kernel's symbols.
-pub(crate) fn unrecorded_paths(symbols: Option<&str>) -> Vec<String> {
+pub(crate) fn unrecorded_paths(symbols: Option<&str>, renamed: &[Renamed]) -> Vec<String> {
     let offered: BTreeSet<&str> = exported(symbols.unwrap_or_default())
         .filter(|name| DMA_NAMES.iter().any(|start| name.starts_with(start)))
         .collect();
@@ -69,6 +70,9 @@ pub(crate) fn unrecorded_paths(symbols: Option<&str>) -> Vec<String> {
         return vec!["unknown".to_string()];
     }
     let recorded = |name: &str| {
+        if let Some(renamed) = renamed.iter().find(|r| r.name == name || r.hook == name) {
+            return renamed.name == name;
+        }
         let hooked = |hook: &hooks::Hook| hook.targets.iter().any(|t| t.name == name);
         let calls = |(outer, inner): &(&str, &str)| *outer == name && offered.contains(inner);
         hooks::DMA.all_hooks().any(hooked) || DMA_CALLS.iter().any(calls)
@@ -491,7 +495,7 @@ fn check_dma_object_geometry(elf: &[u8]) -> bool {
     };
     let specs: Vec<AttachSpec> = hooks::DMA
         .all_hooks()
-        .map(|hook| hook.at(hook.first()))
+        .map(|hook| hook.at(hook.first().name))
         .collect();
     if object.programs.len() != specs.len() {
         return false;
@@ -1407,7 +1411,7 @@ mod tests {
             names.iter().map(line).collect()
         };
         let old = ["dma_map_page_attrs", "dma_map_resource", "dma_map_sgtable"];
-        let left = |names: &[&str]| unrecorded_paths(Some(&kernel(names)));
+        let left = |names: &[&str]| unrecorded_paths(Some(&kernel(names)), &[]);
         assert_eq!(left(&old), ["dma_map_resource", "dma_map_sgtable"]);
         // Where dma_map_phys is there, dma_map_resource calls it.
         let new = [
@@ -1416,17 +1420,28 @@ mod tests {
         ]
         .concat();
         assert_eq!(left(&new), ["dma_iova_link", "dma_map_sgtable"]);
+        // A name of the user is recorded, and the one of the table is not.
+        let renamed = [Renamed {
+            hook: "dma_map_page_attrs",
+            name: "dma_map_new".to_string(),
+            both: true,
+        }];
+        let both = kernel(&["dma_map_page_attrs", "dma_map_new"]);
+        assert_eq!(
+            unrecorded_paths(Some(&both), &renamed),
+            ["dma_map_page_attrs"]
+        );
         // A name that no list here has, and one in a module.
         assert_eq!(
             left(&["dma_map_page_attrs", "dma_map_new"]),
             ["dma_map_new"]
         );
         let ring = "0 r __ksymtab_virtqueue_add_new\t[virtio_ring]\n0 t virtqueue_add_split\n";
-        assert_eq!(unrecorded_paths(Some(ring)), ["virtqueue_add_new"]);
+        assert_eq!(unrecorded_paths(Some(ring), &[]), ["virtqueue_add_new"]);
         assert!(left(&["dma_map_page_attrs", "virtqueue_kick"]).is_empty());
         // Unreadable symbols prove nothing, so that is not "no gap".
         for none in [None, Some("0 T dma_map_page_attrs\n")] {
-            assert_eq!(unrecorded_paths(none), ["unknown"]);
+            assert_eq!(unrecorded_paths(none, &[]), ["unknown"]);
         }
     }
 

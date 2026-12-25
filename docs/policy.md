@@ -37,6 +37,7 @@ say so.
 | The [exit codes](support.md#exit-codes) of these commands | The text on the screen, also of a help text, a message and a report; the order of the lines |
 | The five [schemas](../schemas/README.md): ids, reason codes, units | The words in `why`, `fix` and other sentences inside the JSON |
 | The form `SIZE:fn=NAME` of a limit, and `folder-1` and so on in the JSON for the folders of `--fail-if-plain` | The names of kernel functions themselves: they are those of the running kernel |
+| The form of the file of `--hooks`: a hook, and a list of names | Which functions are hooked, and so which names that file can have on its left side |
 | The names of the sources for `--capability` and of the group `io`, except the experimental ones | The sources that the help of `record` marks as experimental: `dma-paths` |
 | The line `ready session=SESSION start_ns=N` of `record` on standard output, and the line `complete` that `--observe-after-ms` reads | Every other line that is not JSON |
 | The two files of a recording, `session.json` and `events.ndjson` | `memveil-seal`, a tool for the tests of MemVeil, which no download has |

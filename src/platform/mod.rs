@@ -10,6 +10,7 @@ pub mod dm_table;
 pub mod evidence;
 pub mod gzip;
 pub mod hash;
+pub mod hook_names;
 pub mod hooks;
 pub(crate) mod kcore;
 pub mod kernelgate;

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use super::*;
+use crate::bpf::attach::AttachKind;
 use crate::capture::lifetime_resolver::{LT_DIR_RESTORE, LT_DIR_SHARE};
 use crate::capture::lifetimes::FixtureLifetimes;
 use memveil_ebpf_common::{
@@ -357,7 +358,7 @@ fn called(listed: &[&str], caller: &str) -> (String, Option<String>, String) {
         "bpf_trampoline_6442565199",
     ];
     let all = probe.iter().chain(listed);
-    let frames = from_caller(all.map(|s| s.to_string()).collect(), caller);
+    let frames = from_caller(all.map(|s| s.to_string()).collect(), caller, &[]);
     let frames: Vec<&str> = frames.iter().map(String::as_str).collect();
     named(&frames)
 }
@@ -439,7 +440,7 @@ fn a_direct_caller_the_unwinder_skips_is_put_first() {
 #[test]
 fn a_listed_direct_caller_is_not_doubled() {
     let frames = |all: &[&str], caller: &str| {
-        from_caller(all.iter().map(|s| s.to_string()).collect(), caller)
+        from_caller(all.iter().map(|s| s.to_string()).collect(), caller, &[])
     };
     let want = ["f [m]", "g", MORE_FRAMES];
     let called = [
@@ -451,6 +452,12 @@ fn a_listed_direct_caller_is_not_doubled() {
         "...",
     ];
     assert_eq!(frames(&called, "f [m]"), want);
+    // Hooked under another name.
+    let mut other = called;
+    other[2] = "memory_share";
+    let site = AttachSpec::new("p", AttachKind::FEntry, "memory_share", "");
+    let all = other.iter().map(|s| s.to_string()).collect();
+    assert_eq!(from_caller(all, "f [m]", &[site]), want);
     // Entered by a jump: the function itself is not listed.
     let jumped = ["bpf_prog_1", "bpf_trampoline_2", "f [m]", "g", "..."];
     assert_eq!(frames(&jumped, "f [m]"), want);

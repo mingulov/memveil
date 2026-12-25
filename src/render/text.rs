@@ -7,7 +7,7 @@
 //! become literal backslash sequences, every other character of
 //! [`is_harmful`] becomes U+FFFD, and the rest passes through untouched.
 
-use super::context::{hypervisor_isolation, measured_duration, recorded_value};
+use super::context::{hypervisor_isolation, measured_duration, recorded_sources, recorded_value};
 use super::shared::{name_words, quoted};
 use crate::analysis::attempts::NO_DEVICE_MATCHED;
 use crate::analysis::gaps::dma_maps_unseen;
@@ -1174,7 +1174,7 @@ pub fn render_text(rep: &Report) -> String {
     out.push('\n');
     out.push_str(NO_ATTESTATION);
     out.push('\n');
-    for source in ["kernel.release", "hooks.check", "measurement_scope"] {
+    for source in recorded_sources(&rep.env.evidence) {
         out.push_str("recorded ");
         out.push_str(source);
         out.push_str(": ");

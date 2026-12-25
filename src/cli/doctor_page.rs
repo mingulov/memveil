@@ -46,8 +46,11 @@ pub(crate) fn say_why(code: &str, reason: &str) -> String {
     }
     let function = said.strip_prefix("function ");
     if let Some((name, what)) = function.and_then(|rest| rest.split_once(' ')) {
-        if what == "absent from this kernel" || what == "not found" {
-            return format!("{NO_FUNCTION}{name}");
+        let more = ", nor any name of --hooks";
+        let bare = what.strip_suffix(more).unwrap_or(what);
+        if bare == "absent from this kernel" || bare == "not found" {
+            let more = if bare == what { "" } else { more };
+            return format!("{NO_FUNCTION}{name}{more}");
         } else if what.starts_with("present but not in BTF") {
             return format!("{NO_FUNCTION}{name} in its type data");
         } else if what.starts_with("not listed in ") {

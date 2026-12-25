@@ -54,11 +54,16 @@ pub struct LoadTarget {
     pub kind: String,
     /// Object bytes.
     pub elf: Vec<u8>,
+    /// Where the check of the kernel found the hooks; empty: as in the table.
+    pub sites: Vec<AttachSpec>,
 }
 
-/// The programs of one channel kind, where the table wants them.
-fn specs_for_kind(kind: &str) -> Vec<AttachSpec> {
-    specs(match kind {
+/// The programs of one object and their places.
+fn specs_for(target: &LoadTarget) -> Vec<AttachSpec> {
+    if !target.sites.is_empty() {
+        return target.sites.clone();
+    }
+    specs(match target.kind.as_str() {
         "lifecycle" => LIFECYCLE.hooks,
         "copy" => COPY.hooks,
         _ => ATTEMPT.hooks,
@@ -90,7 +95,7 @@ pub fn load_check(objects: &[LoadTarget]) -> Vec<LoadResult> {
             Session::open(&target.elf, ring_for_kind(&target.kind)).and_then(|mut open| {
                 let done = open
                     .load()
-                    .and_then(|()| open.load_programs(&specs_for_kind(&target.kind)));
+                    .and_then(|()| open.load_programs(&specs_for(target)));
                 held.push(open);
                 done
             });
@@ -113,6 +118,7 @@ mod tests {
         LoadTarget {
             kind: "attempt".to_string(),
             elf,
+            sites: Vec::new(),
         }
     }
 
@@ -130,6 +136,7 @@ mod tests {
         let target = LoadTarget {
             kind: "attempt".to_string(),
             elf: vec![0x7F, b'E', b'L', b'F', 9, 9, 9, 9],
+            sites: Vec::new(),
         };
         let results = load_check(&[target]);
         assert_eq!(results.len(), 1);
@@ -225,6 +232,7 @@ mod tests {
         let target = LoadTarget {
             kind: "attempt".to_string(),
             elf,
+            sites: Vec::new(),
         };
         let results = load_check(&[target]);
         assert_eq!(results.len(), 1);
@@ -246,6 +254,7 @@ mod tests {
         let target = LoadTarget {
             kind: "attempt".to_string(),
             elf,
+            sites: Vec::new(),
         };
         let results = load_check(&[target]);
         assert_eq!(results.len(), 1);
@@ -313,6 +322,7 @@ mod tests {
         let target = LoadTarget {
             kind: "attempt".to_string(),
             elf: verifier_rejected_attempt_elf(),
+            sites: Vec::new(),
         };
         let results = load_check(&[target]);
         assert_eq!(results.len(), 1);
@@ -396,6 +406,7 @@ mod tests {
         let target = LoadTarget {
             kind: "attempt".to_string(),
             elf,
+            sites: Vec::new(),
         };
         let results = load_check(&[target]);
         assert_eq!(results.len(), 1);

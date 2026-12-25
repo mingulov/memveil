@@ -133,6 +133,9 @@ not a confidential-guest signal.
     `encrypted`, `plain` or `unknown` with the reason, never its path;
   - the state of swap, crash dumps, hibernation, and whether module loading is restricted.
 
+- With `--hooks`, the names of the kernel functions from that file that a hook used. Other text
+  of the file and its path are not stored.
+
 ## In memory only
 
 Page numbers may be held in memory while recording and are

@@ -43,6 +43,7 @@ use crate::platform::evidence::{
     stated_isolation,
 };
 use crate::platform::hash::sha256_hex;
+use crate::platform::hook_names::HookNames;
 use crate::platform::kernelgate::remedy_for;
 use crate::platform::live_config::{
     LiveValue, MAX_IMAGE_BYTES, read_live_bid, read_live_bytes, read_live_config,
@@ -87,6 +88,10 @@ pub struct RecordOptions {
     pub strict: bool,
     /// Say whether the disks below these are encrypted.
     pub folders: Vec<OsString>,
+    /// A file with other names of the hooked functions.
+    pub hooks_file: Option<OsString>,
+    /// What that file says.
+    pub hooks: HookNames,
 }
 
 impl Default for RecordOptions {
@@ -101,6 +106,8 @@ impl Default for RecordOptions {
             has_device: false,
             strict: false,
             folders: Vec::new(),
+            hooks_file: None,
+            hooks: HookNames::default(),
         }
     }
 }
@@ -615,7 +622,7 @@ pub fn run_collector_with<W: WriterSource>(
     };
     let env = detect_environment(&reader);
     let timens = check_timens();
-    let evidence = Evidence::new(&reader, &env, &timens);
+    let evidence = Evidence::new(&reader, &env, &timens).with_names(&opts.hooks);
     let request = match admit(&precheck, &evidence) {
         Ok(request) => request,
         Err(no) => {
@@ -630,6 +637,10 @@ pub fn run_collector_with<W: WriterSource>(
         return RunResult::refused(EXIT_REFUSAL, no);
     }
     writer.gaps(&request.gaps());
+    let hook_names = request.hook_names(&opts.hooks);
+    if let Some(item) = &hook_names {
+        note("record", &item.interpretation);
+    }
     let format = attempt_format(&reader, &request);
     // The judge has refused what needs a guest that is not known.
     let cell = |capability: &str| {
@@ -666,6 +677,7 @@ pub fn run_collector_with<W: WriterSource>(
         timens.ok && !timens.message.is_empty(),
         loss.as_ref(),
     );
+    cfg.evidence.extend(hook_names);
     // The sites follow with the hand-over below.
     let mut kernel = AyaKernel::with_channels(
         object::ATTEMPT.to_vec(),
@@ -823,6 +835,7 @@ pub(crate) fn largest_mix_evidence() -> Vec<EvidenceItem> {
             parts: Vec::new(),
             missing: Vec::new(),
             copies: Vec::new(),
+            renamed: Vec::new(),
             offsets: Offsets::None,
             layouts,
             unrecorded: Vec::new(),

@@ -94,6 +94,8 @@ pub struct EvidenceItem {
 pub const LEFT_OUT: &str = "capabilities.left_out";
 pub const NOT_COUNTED: &str = "hooks.not_counted";
 pub const SECOND_COPY: &str = "hooks.second_copy";
+/// Source of the item about `--hooks`: which hooks attach to another name.
+pub const HOOK_NAMES: &str = "hooks.names";
 /// Sources of the items that say what is not in the files: a capability of a
 /// recording that was cut off, and the list of shared objects.
 pub const SAVED_AT_END: &str = "sources.saved_at_end";

@@ -131,6 +131,9 @@ Not released yet.
   `recorded_after_ns` in the JSON, say how long it was.
 - **`--fail-if-plain FOLDER`** ends with 5 when the disk below a folder is not encrypted by
   dm-crypt, and with 4 when nobody can tell. The recording keeps the answer and never the path.
+- **`--hooks FILE`** for `shared`, `record` and `doctor` gives other names of kernel functions, for
+  a later kernel that renamed one. All checks of the kernel stay, and the recording says which
+  names were used. [How](troubleshooting.md#a-kernel-renamed-a-function).
 - **Two limits need no earlier recording and no change.** `--fail-if-stray SIZE` ends with 5
   when more shared memory is free or in use by programs, files, kernel objects or page
   tables: what a driver gave away without making it private first. `--fail-if-over SIZE`
