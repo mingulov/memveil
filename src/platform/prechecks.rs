@@ -71,7 +71,7 @@ fn strip_token(raw: &[u8]) -> Vec<u8> {
 }
 
 /// True when raw holds exactly 0, 0, 4294967295 as tokens.
-fn is_init_uidmap(raw: &[u8]) -> bool {
+pub(crate) fn is_init_uidmap(raw: &[u8]) -> bool {
     let mut toks = Vec::new();
     let mut cur = Vec::new();
     for &b in raw {
@@ -286,8 +286,8 @@ fn own_group(reader: &EvidenceReader) -> Result<Vec<String>, String> {
     Ok(names)
 }
 
-/// Bytes of file cache in a group, which the kernel gives back before it ends
-/// a process.
+/// Bytes in a group that the kernel gives back before it ends a process: file
+/// cache, and names and inodes of files.
 fn cached_bytes(reader: &EvidenceReader, dir: &str) -> Option<u64> {
     let raw = read_evidence(reader, &format!("{dir}/memory.stat"), CGROUP_CAP).ok()?;
     let text = bytes_to_text(&raw);
@@ -295,7 +295,8 @@ fn cached_bytes(reader: &EvidenceReader, dir: &str) -> Option<u64> {
         text.lines()
             .find_map(|line| line.strip_prefix(name)?.trim().parse::<u64>().ok())
     };
-    row("inactive_file ")?.checked_add(row("active_file ")?)
+    let files = row("inactive_file ")?.checked_add(row("active_file ")?)?;
+    files.checked_add(row("slab_reclaimable ").unwrap_or(0))
 }
 
 /// Pass iff the own memory group and all groups above it have `need` bytes left.
@@ -571,6 +572,14 @@ mod tests {
         assert_eq!(
             look(41).reason,
             "the memory limit of / leaves 40 MiB, 41 MiB needed"
+        );
+        put(
+            "sys/fs/cgroup/memory.stat",
+            "inactive_file 20971520\nactive_file 8388608\nslab_reclaimable 2097152\n",
+        );
+        assert_eq!(
+            (look(40).state.as_str(), look(41).state.as_str()),
+            ("pass", "fail")
         );
         put("sys/fs/cgroup/memory.max", "max\n");
         assert_eq!(look(41).state, "pass");

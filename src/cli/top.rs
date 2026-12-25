@@ -1021,7 +1021,7 @@ pub fn run_top_live(opts: &TopOptions) -> i64 {
     let mut writer =
         TeeWriter::<StdoutSink, TopLiveAnalyzer>::new(template, opts.interval_ns, sink);
     let result = run_collector_with("", opts.live.clone(), &mut writer);
-    if result.outcome == "finalized" {
+    if result.outcome == "finalized" || result.outcome == "error" {
         // A published capture lands root-owned under sudo; hand it to
         // the invoking user. Warn-only: the capture stands whatever
         // ownership repair does.

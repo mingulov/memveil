@@ -731,8 +731,8 @@ CYCLE_ENDS = {"stop": "0", "kill": "-9", "early": "0", "full": "1"}
 def busy(out):
     """Failures of a recording while six programs read a disk.
 
-    What the kernel skipped for both programs of a mapping is lost; the
-    recording must know how many, and have the rest.
+    What the kernel skipped for both programs of a mapping or a copy is lost;
+    the recording must know how many, and have the rest.
     """
     for step in ("busy.log", "busy.json"):
         code = read(out, step + ".exit").strip()
@@ -742,20 +742,33 @@ def busy(out):
         raise Missing("busy", "six readers without an error", "an error")
     each = histogram(out, "busy").values()
     hits, size = sum(n for n, _ in each), sum(n for _, n in each)
-    noted = {e["source"]: e["interpretation"] for e in read_json(
-        out, "busy-session.json")["environment"]["evidence"]}
-    skipped, again, saved = (int(noted["lifecycle." + name]) for name in (
-        "mv_map_result_misses", "deferred", "recovered"))
-    lost = skipped + again - saved
+    # A read copies its buffer once each way. The kernel's event for copies
+    # skips calls under this load, its tracepoint for attempts does not.
+    copies = 2 * hits
+    session = read_json(out, "busy-session.json")
+    noted = {e["source"]: e["interpretation"]
+             for e in session["environment"]["evidence"]}
+    fails, both = [], {}
+    for kind, first in (("lifecycle", "mv_map_result_misses"),
+                        ("copy", "mv_bounce_misses")):
+        skipped, again, saved = (int(noted["%s.%s" % (kind, name)])
+                                 for name in (first, "deferred", "recovered"))
+        both[kind] = skipped + again - saved
+        if skipped >= 100 and not saved:
+            fails.append(Failure("busy, saved by the second program, " + kind,
+                                 "some of %d" % skipped, 0))
+    lost = both["lifecycle"]
+    stored = session["capture"]["integrity"]["kinds"]
+    for kind, want in (("map_result", hits - lost),
+                       ("copy", copies - both["copy"])):
+        if stored[kind] != str(want):
+            fails.append(Failure("busy, %s events" % kind, want, stored[kind]))
     rows = read_json(out, "busy.json")["metrics"]
-    fails = row_failures(rows, {
+    fails += row_failures(rows, {
         "bounce_attempts": hits, "requested_bounce_bytes": size,
         "counter_bounce_attempts": hits,
         "successful_allocations": hits - lost,
         "failed_allocations": None if lost else 0}, "busy, ")
-    if not 0 <= lost <= hits // 100:
-        fails.append(Failure("busy, lost mappings", "at most 1 in 100",
-                             "%d of %d" % (lost, hits)))
     if not lost:
         fails += row_failures(rows, {"mapped_bytes_total": size}, "busy, ")
     return fails

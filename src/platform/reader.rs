@@ -682,13 +682,13 @@ pub fn stream_host_lines<S: LineSink>(
     sink: &mut S,
 ) -> Result<(), EvidenceError> {
     let file = std::fs::File::open(path)
-        .map_err(|_| EvidenceError::new(E_IO, format!("{what}: cannot open")))?;
+        .map_err(|e| EvidenceError::new(E_IO, format!("{what}: cannot open: {e}")))?;
     let mut lines = BufReader::with_capacity(CHUNK_BYTES, file.take(upto));
     loop {
         let mut line = Vec::new();
         let got = lines
             .read_until(b'\n', &mut line)
-            .map_err(|_| EvidenceError::new(E_IO, format!("{what}: cannot read")))?;
+            .map_err(|e| EvidenceError::new(E_IO, format!("{what}: cannot read: {e}")))?;
         if got == 0 {
             return Ok(());
         }

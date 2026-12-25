@@ -51,7 +51,7 @@ pub const READ_INVALID: u32 = 4;
 pub const DEFAULT_MAX_SESSION_BYTES: usize = 16777216;
 /// Default event-line bound (64 KiB).
 pub const DEFAULT_MAX_LINE_BYTES: usize = 65536;
-/// Default event-stream bound (1 GiB).
+/// Default event-stream bound (4 GiB).
 pub const DEFAULT_MAX_EVENTS_BYTES: usize = 4294967296;
 
 /// One capture-read failure. Callers match on code, never text.
