@@ -16,12 +16,12 @@
 use memveil::capture::correlation::CorrelationRegistry;
 use memveil::capture::dma_ledger::{
     BounceAttempt, DM_CALLER_UNOBSERVED, DM_FACT_DMA_OPERATION, DM_FACT_QUEUE_TRANSITION,
-    DM_FACT_QUEUE_USE_WINDOW, DM_HOOK_NAMES, DM_NAMESPACE_GPHYS, DM_OP_ALLOC, DM_OP_FREE,
-    DM_OP_MAP, DM_OP_UNMAP, DM_PATH_BOUNCED, DM_PATH_DIRECT, DM_PATH_UNKNOWN, DM_QUEUE_CREATE,
-    DM_QUEUE_RETIRE, DM_QUEUE_USE, DM_STATE_ACTIVE, DM_STATE_IDLE, DM_STATE_PRE_EXISTING,
-    DM_STATE_RETIRED, DM_USE_ADD, DM_USE_COMPLETE, DM_USE_KICK, DM_USE_NOTIFY, DMA_JOIN_MAX_PAIRS,
-    DMA_MAX_LINES, OpCompletion, OpInput, QueueInput, QueueObservation, admit_dma_hooks,
-    link_attempts_bounded, resolve_dma_operations, resolve_dma_queues,
+    DM_FACT_QUEUE_USE_WINDOW, DM_NAMESPACE_GPHYS, DM_OP_ALLOC, DM_OP_FREE, DM_OP_MAP, DM_OP_UNMAP,
+    DM_PATH_BOUNCED, DM_PATH_DIRECT, DM_PATH_UNKNOWN, DM_QUEUE_CREATE, DM_QUEUE_RETIRE,
+    DM_QUEUE_USE, DM_STATE_ACTIVE, DM_STATE_IDLE, DM_STATE_PRE_EXISTING, DM_STATE_RETIRED,
+    DM_USE_ADD, DM_USE_COMPLETE, DM_USE_KICK, DM_USE_NOTIFY, DMA_JOIN_MAX_PAIRS, DMA_MAX_LINES,
+    OpCompletion, OpInput, QueueInput, QueueObservation, admit_dma_hooks, link_attempts_bounded,
+    resolve_dma_operations, resolve_dma_queues,
 };
 use memveil::model::event::Event;
 use memveil::model::exposure::{ExposureFact, FactNumbers};
@@ -168,29 +168,8 @@ fn paired(ev: &Event) -> bool {
 }
 
 #[test]
-fn dma_namespace_and_hooks_are_frozen() {
+fn dma_hooks_are_admitted_under_their_namespace() {
     assert_eq!(DM_NAMESPACE_GPHYS, "gphys");
-    assert_eq!(DM_HOOK_NAMES.len(), 16);
-    for want in [
-        "fentry:vring_create_virtqueue",
-        "fexit:vring_create_virtqueue",
-        "fentry:vring_del_virtqueue",
-        "fentry:virtqueue_add_sgs",
-        "fexit:virtqueue_get_buf",
-        "fentry:virtqueue_kick",
-        "fentry:virtqueue_notify",
-        "fentry:dma_map_page_attrs",
-        "fexit:dma_map_page_attrs",
-        "fentry:dma_unmap_page_attrs",
-        "fentry:dma_map_sg_attrs",
-        "fexit:dma_map_sg_attrs",
-        "fentry:dma_unmap_sg_attrs",
-        "fentry:dma_alloc_attrs",
-        "fexit:dma_alloc_attrs",
-        "fentry:dma_free_attrs",
-    ] {
-        assert!(DM_HOOK_NAMES.contains(&want), "hook {want} admitted");
-    }
     let mut registry = CorrelationRegistry::new();
     admit_dma_hooks(&mut registry).expect("dma hooks admit under gphys");
     let out = registry

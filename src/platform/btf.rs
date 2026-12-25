@@ -5,6 +5,8 @@
 //! BTF layout follows `linux/btf.h` (magic 0xeB9F, kind ids 0..19). Records of
 //! newer kinds go through [`known_btf`] first.
 
+use std::collections::HashMap;
+
 const BTF_MAGIC: i64 = 0xEB9F;
 const BTF_VERSION: i64 = 1;
 /// Where the kernel shows its own type data.
@@ -858,35 +860,69 @@ fn func_sig_same(a: &BtfFuncSig, b: &BtfFuncSig) -> bool {
 /// Duplicate FUNC entries are accepted only when every
 /// prototype spells (and widths) identically.
 pub fn read_btf_func_sig(data: &[u8], name: &str) -> BtfFuncSig {
-    let mut out = BtfFuncSig::new();
-    let walk = walk_btf(data, 0, data.len() as i64);
-    if !walk.ok {
-        out.message = walk.message.clone();
-        return out;
-    }
-    let mut found: Vec<i64> = Vec::new();
-    for i in 0..walk.offsets.len() {
-        if walk.kinds[i] != 12 {
-            continue;
+    BtfFunctions::new(data.to_vec()).signature(name)
+}
+
+/// Type data with a list of its functions: a kernel has 170,000 types, and
+/// one source asks for dozens of functions.
+pub struct BtfFunctions {
+    pub data: Vec<u8>,
+    walk: BtfWalk,
+    /// The records of each name, or none when a name cannot be read.
+    by_name: Option<HashMap<String, Vec<i64>>>,
+}
+
+impl BtfFunctions {
+    pub fn new(data: Vec<u8>) -> Self {
+        let walk = walk_btf(&data, 0, data.len() as i64);
+        let mut by_name: HashMap<String, Vec<i64>> = HashMap::new();
+        let mut readable = true;
+        for i in (0..walk.offsets.len()).filter(|i| walk.kinds[*i] == 12) {
+            match walk.type_name(&data, i) {
+                Some(name) => by_name.entry(name).or_default().push(i as i64),
+                None => readable = false,
+            }
         }
-        let Some(text) = walk.type_name(data, i) else {
+        Self {
+            data,
+            walk,
+            by_name: readable.then_some(by_name),
+        }
+    }
+
+    /// Whether this data declares any of `names`, or none when it cannot say.
+    pub fn has_any(&self, names: &[&str]) -> Option<bool> {
+        let there = self.by_name.as_ref().filter(|_| self.walk.ok)?;
+        Some(names.iter().any(|name| there.contains_key(*name)))
+    }
+
+    /// The types of one function; no answer where two of its name differ.
+    pub fn signature(&self, name: &str) -> BtfFuncSig {
+        let mut out = BtfFuncSig::new();
+        if !self.walk.ok {
+            out.message = self.walk.message.clone();
+            return out;
+        }
+        let Some(by_name) = &self.by_name else {
             out.message = "BTF strings corrupt".to_string();
             return out;
         };
-        if text == name {
-            found.push(i as i64);
-        }
+        let Some(found) = by_name.get(name) else {
+            out.message = format!("function {name} not found");
+            return out;
+        };
+        func_sig(&self.walk, &self.data, name, found)
     }
-    if found.is_empty() {
-        out.message = format!("function {name} not found");
-        return out;
-    }
+}
+
+fn func_sig(walk: &BtfWalk, data: &[u8], name: &str, found: &[i64]) -> BtfFuncSig {
+    let mut out = BtfFuncSig::new();
     let first_proto = walk.sizes[found[0] as usize];
     if !walk.rec_valid(first_proto) || walk.kinds[(first_proto - 1) as usize] != 13 {
         out.message = "function has no prototype".to_string();
         return out;
     }
-    let first = spell_proto_sig(&walk, data, first_proto);
+    let first = spell_proto_sig(walk, data, first_proto);
     if !first.ok {
         out.message = first.message.clone();
         return out;
@@ -897,7 +933,7 @@ pub fn read_btf_func_sig(data: &[u8], name: &str) -> BtfFuncSig {
             out.message = "function has no prototype".to_string();
             return out;
         }
-        let sp = spell_proto_sig(&walk, data, proto);
+        let sp = spell_proto_sig(walk, data, proto);
         if !sp.ok {
             out.message = sp.message.clone();
             return out;
@@ -909,23 +945,6 @@ pub fn read_btf_func_sig(data: &[u8], name: &str) -> BtfFuncSig {
         }
     }
     first
-}
-
-/// Which of `names` the BTF blob declares as functions, or `None` when the
-/// blob cannot be walked.
-pub fn btf_funcs_present(data: &[u8], names: &[&str]) -> Option<Vec<bool>> {
-    let walk = walk_btf(data, 0, data.len() as i64);
-    if !walk.ok {
-        return None;
-    }
-    let mut present = vec![false; names.len()];
-    for i in (0..walk.offsets.len()).filter(|i| walk.kinds[*i] == 12) {
-        let name = walk.type_name(data, i)?;
-        if let Some(slot) = names.iter().position(|want| *want == name) {
-            present[slot] = true;
-        }
-    }
-    Some(present)
 }
 
 /// One decoded member offset word.

@@ -16,7 +16,7 @@ use crate::model::session::{
     Channel, END_CUT_OFF, END_IN_PROGRESS, EvidenceItem, NOT_COUNTED, SECOND_COPY, Session,
     not_counted,
 };
-use crate::platform::hooks::{DMA_NEW_QUEUES, DMA_QUEUES};
+use crate::platform::hooks::{self, DMA_QUEUES};
 use crate::render::text::human_seconds;
 
 const DMA: &str = "dma-paths";
@@ -217,7 +217,12 @@ impl Unhooked {
         let noted = |source| rows_of(evidence, source);
         // A part of the DMA calls misses its maps and their releases; the
         // queues do not count towards the numbers of the calls.
-        let queues = [DMA_QUEUES, DMA_NEW_QUEUES].map(|p| not_counted(CAP_DMA_PATHS, p.name, ""));
+        let queues: Vec<String> = hooks::DMA
+            .parts
+            .iter()
+            .filter(|part| **part == DMA_QUEUES || part.adds_to == Some(DMA_QUEUES.name))
+            .map(|part| not_counted(CAP_DMA_PATHS, part.name, ""))
+            .collect();
         let mut parts = noted(NOT_COUNTED)
             .filter(|text| !queues.iter().any(|start| text.starts_with(start)))
             .filter_map(|text| text.split_once(": "))

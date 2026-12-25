@@ -2529,7 +2529,7 @@ mod tests {
         }
         let drep = assess_doctor(&doctor2_opts(kernel.as_str().to_string(), "dma-paths"));
         for want in [
-            "dma-paths: virtio queues are not counted: fentry:virtqueue_kick: function \
+            "dma-paths: virtio queues are not counted: fexit:virtqueue_kick: function \
              virtqueue_kick not listed in available_filter_functions",
             "dma-paths: the compiler made a copy of dma_free_attrs (dma_free_attrs.isra.0) that \
              no probe sees: its numbers are \"at least\"",

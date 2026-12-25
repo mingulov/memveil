@@ -270,7 +270,10 @@ impl Kernel {
                 .collect()
         };
         out.put(FILTER, lines(|name| format!("{name}\n")));
-        out.put("proc/kallsyms", lines(|name| format!("0 T {name}\n")));
+        out.put(
+            "proc/kallsyms",
+            lines(|name| format!("0 T {name}\n0 r __ksymtab_{name}\n")),
+        );
         out
     }
 
@@ -781,7 +784,6 @@ fn a_missing_part_does_not_stop_its_source() {
             let list: Vec<&str> = list.lines().filter(|line| *line != name).collect();
             unlisted.put(FILTER, list.join("\n") + "\n");
             for (kernel, why) in [
-                (Kernel::new(&Types::full().without(name)), name),
                 (Kernel::new(&other), "takes other arguments"),
                 (unlisted, "not listed in"),
             ] {
@@ -793,6 +795,14 @@ fn a_missing_part_does_not_stop_its_source() {
                 assert_eq!(there.len(), DMA.parts.len() - 1 - with.count());
                 assert_eq!(got.hooks.len(), DMA.hooks.len());
                 assert!(got.missing[0].1.contains(why), "{:?}", got.missing);
+            }
+            let got = ready(Kernel::new(&Types::full().without(name)).judge(&DMA));
+            if part.counts == [name] {
+                // Without its only function there is nothing to count.
+                assert!(got.missing.is_empty(), "{:?}", got.missing);
+            } else {
+                assert_eq!(parts(&got).1, [part.name], "{name}");
+                assert!(got.missing[0].1.contains(name), "{:?}", got.missing);
             }
         }
     }
@@ -828,7 +838,8 @@ fn kernel_with_virtio_modules() -> Kernel {
         kernel.put(&format!("sys/kernel/btf/{module}"), own.split(&types));
         for (name, ..) in &own.functions {
             kernel.add(FILTER, &format!("{name} [{module}]\n"));
-            kernel.add("proc/kallsyms", &format!("0 t {name}\t[{module}]\n"));
+            let line = format!("0 t {name}\t[{module}]\n0 r __ksymtab_{name}\t[{module}]\n");
+            kernel.add("proc/kallsyms", &line);
         }
     }
     kernel
@@ -960,15 +971,22 @@ fn virtio_that_is_not_loaded_leaves_the_queues_out() {
 fn direct_maps_are_missing_only_where_the_kernel_has_them() {
     let got = ready(Kernel::new(&Types::full().without("dma_unmap_phys")).judge(&DMA));
     assert_eq!(parts(&got).1, ["direct maps"]);
-    assert_eq!(got.unrecorded, ["dma_map_phys"]);
+    assert!(got.unrecorded.is_empty(), "{:?}", got.unrecorded);
     let older = Types::full()
         .without("dma_unmap_phys")
-        .without("dma_map_phys");
+        .without("dma_map_phys")
+        .without("dma_alloc_attrs_node")
+        .without("virtqueue_add_inbuf_cache_clean");
     let got = ready(Kernel::new(&older).judge(&DMA));
     assert_eq!(
         parts(&got),
         (
-            vec!["virtio queues", "scatter-gather maps", "new virtio queues"],
+            vec![
+                "virtio queues",
+                "scatter-gather maps",
+                "new virtio queues",
+                "buffers that drivers map for a virtio queue"
+            ],
             vec![]
         )
     );

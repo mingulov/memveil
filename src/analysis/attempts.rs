@@ -25,6 +25,7 @@ use super::mappings::MappingLevel;
 use crate::ENGINE_VERSION;
 use crate::analysis::gaps::{DmaShare, StreamGaps, known_loss, says_no_loss};
 use crate::capture::correlation::{empty_relation_under_loss, rollup_correlation};
+use crate::capture::dma_ledger::{DM_FACT_DMA_OPERATION, DM_FACT_QUEUE_USE_WINDOW};
 use crate::capture::exposure_context_scan::SOURCE_ID as EXPOSURE_CONTEXT_SOURCE;
 use crate::model::event::Event;
 use crate::model::exposure::{
@@ -498,6 +499,9 @@ impl AttemptAnalyzer {
             // without feeding the detail verdict. The bound
             // mirrors the reader entry cap; excess is
             // counted, never silently kept.
+            if self.facts.len() == MAX_EXPOSURE_FACTS && ev.fact.kind == DM_FACT_QUEUE_USE_WINDOW {
+                self.make_room();
+            }
             if self.facts.len() < MAX_EXPOSURE_FACTS {
                 self.observed_swap_snapshot_witnesses.push(
                     ev.has_fact
@@ -517,6 +521,17 @@ impl AttemptAnalyzer {
             } else {
                 self.facts_withheld += 1;
             }
+        }
+    }
+
+    /// One row for a whole virtio queue is worth more than the last one of
+    /// thousands for a single DMA call, which comes before it.
+    fn make_room(&mut self) {
+        let call = |fact: &ExposureFact| fact.kind == DM_FACT_DMA_OPERATION;
+        if let Some(at) = self.facts.iter().rposition(call) {
+            self.facts.remove(at);
+            self.observed_swap_snapshot_witnesses.remove(at);
+            self.facts_withheld += 1;
         }
     }
 
@@ -2636,6 +2651,37 @@ mod tests {
         assert!(rep.exposure_facts.is_empty());
         let rep = analyze("tests/fixtures/reader/mapping-030", false);
         assert_eq!(rep.exposure_facts.len(), 2);
+    }
+
+    #[test]
+    fn a_queue_row_takes_the_place_of_a_dma_call() {
+        let session = Session {
+            window_end_ns: 100,
+            ..Default::default()
+        };
+        let mut a = AttemptAnalyzer::new(session);
+        let mut add = |kind: &str, times: usize| {
+            for _ in 0..times {
+                let mut ev = Event {
+                    kind: "exposure_fact".to_string(),
+                    ..Default::default()
+                };
+                ev.fact.kind = kind.to_string();
+                a.consume(&ev);
+            }
+        };
+        add("other", 5);
+        add(DM_FACT_DMA_OPERATION, MAX_EXPOSURE_FACTS);
+        add(DM_FACT_QUEUE_USE_WINDOW, 3);
+        let rep = a.finish(100, false, false).expect("finish");
+        let count = |kind: &str| rep.exposure_facts.iter().filter(|f| f.kind == kind).count();
+        assert_eq!(rep.exposure_facts.len(), MAX_EXPOSURE_FACTS);
+        assert_eq!((count("other"), count(DM_FACT_QUEUE_USE_WINDOW)), (5, 3));
+        assert_eq!(rep.exposure_facts_withheld, 8);
+        assert_eq!(
+            rep.observed_swap_snapshot_witnesses.len(),
+            MAX_EXPOSURE_FACTS
+        );
     }
 
     #[test]

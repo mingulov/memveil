@@ -363,6 +363,22 @@ summary: attempts 7
 """
 
 
+# The network card, the disk, the console, and the disk of the guest itself.
+QUEUE_CALLS = [
+    ["virtqueue_add_inbuf_premapped", 9, 0, 33],
+    ["virtqueue_get_buf_ctx", 9, 0, 51], ["virtqueue_kick_prepare", 9, 0, 1],
+    ["virtqueue_add_outbuf", 9, 1, 51], ["virtqueue_get_buf", 9, 1, 51],
+    ["virtqueue_kick_prepare", 9, 1, 51], ["virtqueue_notify", 9, 1, 51],
+    ["virtqueue_add_sgs", 8, 1, 500], ["virtqueue_get_buf", 8, 1, 500],
+    # On some kernels the one function calls the other.
+    ["virtqueue_get_buf_ctx", 8, 1, 500],
+    ["virtqueue_kick_prepare", 8, 1, 500], ["virtqueue_notify", 8, 1, 500],
+    ["virtqueue_add_outbuf", 3, 5, 1], ["virtqueue_get_buf", 3, 5, 1],
+    ["virtqueue_kick", 3, 5, 1], ["virtqueue_kick_prepare", 3, 5, 1],
+    ["virtqueue_add_sgs", 0, 1, 40],
+]
+
+
 def _lines(events):
     return "".join(json.dumps(event) + "\n" for event in events)
 
@@ -468,6 +484,12 @@ def run(tmp_path):
         "kept.json": json.dumps({"metrics": [
             _row("copy_original_to_bounce_bytes", "9216"),
             *(_row(name, None) for name in nc.WITHHELD)]}),
+        "queues.log.exit": "0\n",
+        "queues.json": json.dumps({"devices": {"net": 9, "block": 8},
+                                   "calls": QUEUE_CALLS}),
+        "queues-events.ndjson": _lines(
+            {"data": {"kind": "queue-use-window", "length_bytes": str(n)}}
+            for n in (85, 204, 77, 2000, 3)),
         "cycles.json": _cycles(),
         "full-disk.json.exit": "0\n",
         **_ended("stopped"), **_ended("killed"), **_refused(),
@@ -826,6 +848,27 @@ def test_a_wrong_number_in_the_overload_report_fails(run, name):
             row["value"] = "71"
     (run / "overload.json").write_text(json.dumps(doc))
     assert _one(run).channel == "overload, " + name
+
+
+@pytest.mark.parametrize("name, queue, more, kind", [
+    ("virtqueue_get_buf_ctx", 0, 1, "net"),
+    ("virtqueue_notify", 1, 499, "net"),
+    ("virtqueue_kick_prepare", 1, 499, "net"),
+    ("virtqueue_kick", 5, 2, "console"),
+])
+def test_a_wrong_number_of_queue_uses_fails(run, name, queue, more, kind):
+    facts = json.loads((run / "queues.json").read_text())
+    row = next(r for r in facts["calls"] if (r[0], r[2]) == (name, queue))
+    row[3] = more
+    (run / "queues.json").write_text(json.dumps(facts))
+    assert "uses of one of " + kind in _one(run).channel
+
+
+def test_devices_that_did_nothing_are_no_test(run):
+    facts = json.loads((run / "queues.json").read_text())
+    facts["calls"] = [r for r in facts["calls"] if r[1] != 9]
+    (run / "queues.json").write_text(json.dumps(facts))
+    assert "queues of net" in _one(run).expected
 
 
 def _change(run, name, **values):
