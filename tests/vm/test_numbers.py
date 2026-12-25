@@ -595,6 +595,60 @@ def _open_rows(*values):
             for name, value in zip(nc.OPEN_ROWS, values)]
 
 
+# What the guest makes for the sample: 80 maps of 512 bytes, 10 on record.
+SAMPLED_HITS, SAMPLED_KEPT = 80, 10
+
+
+def _sampled_events(kept=SAMPLED_KEPT):
+    out = [_event("bounce_attempt", "swiotlb:swiotlb_bounced",
+                  requested_bytes="512") for _ in range(SAMPLED_HITS)]
+    for i in range(kept):
+        name = {"mapping_id": "gen-%d" % (8 * i + 1)}
+        out += [_event("map_result", "fexit:swiotlb_tbl_map_single",
+                       mapped_bytes="512", **name),
+                _event("copy", direction="original_to_bounce", bytes="512",
+                       **name),
+                _event("unmap", "fentry:__swiotlb_tbl_unmap_single", **name)]
+    return out
+
+
+def _sampled():
+    one = "{ %s } hitcount: %d  %s: %d\n\nTotals:\n    Dropped: 0\n"
+    left = SAMPLED_HITS - SAMPLED_KEPT
+    names = ("maps", "map_bytes", "unmaps", "copies_to_device",
+             "copies_to_device_bytes", "copies_from_device",
+             "copies_from_device_bytes", "syncs", "private_pool_bytes",
+             "past_allocation", "unknown_length")
+    counts = dict.fromkeys(names, "0")
+    counts.update(maps=str(left), map_bytes=str(512 * left), unmaps=str(left),
+                  copies_to_device=str(left),
+                  copies_to_device_bytes=str(512 * left))
+    rows = [_row("bounce_attempts", str(SAMPLED_HITS)),
+            _row("successful_allocations", str(SAMPLED_HITS)),
+            _row("mapped_bytes_total", str(512 * SAMPLED_HITS)),
+            _row("copy_original_to_bounce_bytes", str(512 * SAMPLED_HITS)),
+            _row("copy_bounce_to_original_bytes", "0")]
+    rows += [_row(name, None, notes="Not known") for name in nc.OPEN_ROWS]
+    return {
+        "sampled.log.exit": "0\n",
+        "sampled.json.exit": "0\n",
+        "sampled-attempts.hist": one % (
+            "dev_name: memveil-sg-oracle", SAMPLED_HITS, "size",
+            512 * SAMPLED_HITS),
+        "sampled-copies.hist": one % ("dir:   1", SAMPLED_HITS, "len",
+                                      512 * SAMPLED_HITS),
+        # The run before it had other lists.
+        "sampled.dmesg": "mv-sg-oracle: time nents=9 rounds=100 x\n%s\n"
+                         "mv-sg-oracle: time nents=3 rounds=10 x\n"
+                         "mv-sg-oracle: time nents=5 rounds=10 x\n%s\n"
+                         % (nc.SG_END, nc.SG_END),
+        "sampled-session.json": json.dumps({
+            "capture": {"sample": {"one_of": "8", "left_out": counts}},
+            "quality": {"detail": {"loss_count": "0", "reason": "whole"}}}),
+        "sampled-stored.json": json.dumps(nc.stored_calls(_sampled_events())),
+        "sampled.json": json.dumps({"metrics": rows})}
+
+
 @pytest.fixture
 def run(tmp_path):
     """The files of one guest run in which every number is right."""
@@ -651,6 +705,7 @@ def run(tmp_path):
             "quality": {"detail": {"status": "partial", "loss_count": "53"}},
             "metrics": [_row("bounce_attempts", "2000"),
                         _row("counter_bounce_attempts", str(HITS))]}),
+        **_sampled(),
         "witnessed.json.exit": "0\n",
         "witnessed.json": _doc(_shared()),
         "ledger.txt": LEDGER,
@@ -1051,6 +1106,8 @@ def test_witnesses_that_disagree_fail(run):
     "shared.txt", "dmesg.txt", "attempts.hist", "kprobe_profile.txt",
     "capture/session.json", "capture/events.ndjson", "overload.hist",
     "overload.stored", "overload.json", "overload.txt", "witnessed.json",
+    "sampled-attempts.hist", "sampled-copies.hist", "sampled.dmesg",
+    "sampled-session.json", "sampled-stored.json", "sampled.json",
     "ledger.txt", "before.txt", "nslabs.txt"])
 def test_a_missing_file_fails(run, name):
     (run / name).unlink()
@@ -1112,6 +1169,155 @@ def test_an_overload_that_lost_nothing_is_no_overload(run):
     (run / "overload.stored").write_text("%d\n" % HITS)
     assert ("overload", "fewer records than the %d of the kernel" % HITS,
             HITS) in nc.check(run)
+
+
+def _edit_json(path, change):
+    doc = json.loads(path.read_text())
+    change(doc)
+    path.write_text(json.dumps(doc))
+
+
+@pytest.mark.parametrize("name,channel", [
+    ("maps", nc.BOUNCE_MAPS), ("map_bytes", nc.BOUNCE_MAPS),
+    ("unmaps", "unmap events, bounce slots"),
+    ("copies_to_device", "copy events, original_to_bounce"),
+    ("copies_to_device_bytes", "copy events, original_to_bounce"),
+    ("copies_from_device", "copy events, bounce_to_original"),
+    ("copies_from_device_bytes", "copy events, bounce_to_original")])
+def test_a_wrong_count_of_what_was_left_out_fails(run, name, channel):
+    def change(doc):
+        left = doc["capture"]["sample"]["left_out"]
+        left[name] = str(int(left[name]) + 1)
+    _edit_json(run / "sampled-session.json", change)
+    assert _one(run).channel == "sampled, %s and left out" % channel
+
+
+@pytest.mark.parametrize("name", [
+    "bounce_attempts", "successful_allocations", "mapped_bytes_total",
+    "copy_original_to_bounce_bytes", "copy_bounce_to_original_bytes"])
+@pytest.mark.parametrize("value", ["71", None])
+def test_a_wrong_total_of_a_sample_fails(run, name, value):
+    def change(doc):
+        for row in doc["metrics"]:
+            if row["name"] == name:
+                row["value"] = value
+    _edit_json(run / "sampled.json", change)
+    assert _one(run).channel == "sampled, report, " + name
+
+
+def test_a_lower_bound_in_a_whole_sample_fails(run):
+    _edit_json(run / "sampled.json",
+          lambda doc: doc["metrics"][1].update(at_least=True))
+    assert _one(run) == ("sampled, report, lower bounds", [],
+                         ["successful_allocations"])
+
+
+@pytest.mark.parametrize("name", nc.OPEN_ROWS)
+def test_what_is_open_in_a_sample_has_no_number(run, name):
+    def change(doc):
+        for row in doc["metrics"]:
+            if row["name"] == name:
+                row["value"] = "3"
+    _edit_json(run / "sampled.json", change)
+    assert _one(run) == ("sampled, report, " + name, None, 3)
+
+
+def _stored(run, events, kept=SAMPLED_KEPT):
+    """Other events, with the counts of what was left out to match."""
+    (run / "sampled-stored.json").write_text(
+        json.dumps(nc.stored_calls(events)))
+    left = str(SAMPLED_HITS - kept)
+    size = str(512 * (SAMPLED_HITS - kept))
+
+    def change(doc):
+        doc["capture"]["sample"]["left_out"].update(
+            maps=left, unmaps=left, copies_to_device=left, map_bytes=size,
+            copies_to_device_bytes=size)
+    _edit_json(run / "sampled-session.json", change)
+
+
+@pytest.mark.parametrize("kept", [0, 5, 20, SAMPLED_HITS])
+def test_a_share_that_is_not_the_asked_one_fails(run, kept):
+    _stored(run, _sampled_events(kept), kept)
+    assert _one(run) == ("sampled, mappings on record",
+                         "10, or 5 % more or less", kept)
+
+
+def test_a_mapping_that_is_not_whole_fails(run):
+    """Two mappings that share their records, in every kind."""
+    kinds = {"map_result": 0, "copy": 1, "unmap": 2}
+    for kind, at in kinds.items():
+        events = _sampled_events()
+        first, second = [event for event in events
+                         if event["kind"] == kind][:2]
+        second["data"]["mapping_id"] = first["data"]["mapping_id"]
+        _stored(run, events)
+        fail = _one(run)
+        assert fail.channel == ("sampled, mappings without a map, a copy or "
+                                "a release"), kind
+        # Two copies of one mapping are right, none is not.
+        wrong = [0, 2] if kind != "copy" else [0]
+        assert [shape[at] for shape in fail.recorded] == wrong
+
+
+@pytest.mark.parametrize("change", [
+    lambda event: event["data"].pop("mapping_id"),
+    lambda event: event["source"].update(correlation="unpaired")])
+def test_a_release_of_no_known_mapping_fails(run, change):
+    """So it is when the probes forget the number of what they leave out."""
+    events = _sampled_events()
+    change(events[-1])
+    _stored(run, events)
+    assert ("sampled, events without a mapping", 0, 1) in nc.check(run)
+
+
+def test_a_sample_that_lost_records_fails(run):
+    _edit_json(run / "sampled-session.json",
+          lambda doc: doc["quality"]["detail"].update(loss_count="4"))
+    assert _one(run) == ("sampled, lost records", "0", "4")
+    _edit_json(run / "sampled-session.json",
+          lambda doc: doc["quality"]["detail"].update(
+              loss_count="0", reason="; hooks silent: map->copy"))
+    assert _one(run) == ("sampled, silent hooks", 0, 1)
+
+
+def test_a_sample_of_another_size_or_without_counts_fails(run):
+    path = run / "sampled-session.json"
+    right = path.read_text()
+    _edit_json(path, lambda doc: doc["capture"]["sample"].update(one_of="9"))
+    assert _one(run) == ("sampled, one_of", "8", "9")
+    path.write_text(right)
+    _edit_json(path, lambda doc: doc["capture"]["sample"]["left_out"].update(
+        unknown_length="2"))
+    assert _one(run).channel == "sampled, copies of unknown length"
+    for change in (lambda doc: doc["capture"].pop("sample"),
+                   lambda doc: doc["capture"]["sample"].update(left_out=None)):
+        path.write_text(right)
+        _edit_json(path, change)
+        assert ("sampled", "what was left out", "not there") in nc.check(run)
+
+
+def test_the_module_and_the_kernel_agree_on_the_sample(run):
+    path = run / "sampled.dmesg"
+    path.write_text(path.read_text().replace("nents=5", "nents=6"))
+    assert _one(run) == ("sampled, kernel counter attempts, " + nc.SG_DEV,
+                         90, 80)
+    path.write_text("")
+    assert _one(run) == ("list module log", "the lists of the sample", "none")
+
+
+def test_attempts_are_no_sample(run):
+    events = _sampled_events()
+    _stored(run, events[1:])
+    assert _one(run) == ("sampled, attempts on record", (80, 40960),
+                         (79, 40448))
+
+
+def test_a_sample_without_the_option_fails(run):
+    sample = {"one_of": "8", "left_out": None}
+    _edit_json(run / "capture/session.json",
+          lambda doc: doc["capture"].update(sample=sample))
+    assert _one(run) == ("sample", "none without --one-of", sample)
 
 
 @pytest.mark.parametrize("name", ["bounce_attempts",

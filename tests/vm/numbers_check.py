@@ -349,6 +349,9 @@ def compare(out, skipped=0):
     copied = {way: copies.get(way, made[way]) for way, _ in ways}
     session = read_json(out, "capture/session.json")
     fails += losses(session, skipped)
+    if "sample" in session["capture"]:
+        fails.append(Failure("sample", "none without --one-of",
+                             session["capture"]["sample"]))
 
     events = [json.loads(line) for line in
               read(out, "capture/events.ndjson").splitlines()]
@@ -479,6 +482,122 @@ def overload(out):
         value, text = cell(report["metrics"], name)
         if value != want:
             fails.append(Failure("overload, " + name, want, text))
+    return fails
+
+
+# What the guest gives to --one-of.
+ONE_OF = 8
+SG_TIME = re.compile(r"mv-sg-oracle: time nents=(\d+) rounds=(\d+) ")
+WHOLE = (1, 1, 1)
+
+
+def stored_calls(events):
+    """What the events of a recording hold, small enough to leave the guest.
+
+    calls: {name: [events, bytes]}. mappings: [maps, copies, unmaps, how many
+    mappings have so many]. unpaired: events that name no mapping, or that the
+    program could not pair.
+    """
+    hits, size, unpaired = Counter(), Counter(), 0
+    each = {}
+    for event in events:
+        name, kind = event_name(event), event["kind"]
+        hits[name] += 1
+        size[name] += int(event["data"].get(SIZE_FIELD.get(kind)) or 0)
+        if kind not in ("map_result", "copy", "unmap"):
+            continue
+        mapping = event["data"].get("mapping_id")
+        if not mapping or event["source"].get("correlation") == "unpaired":
+            unpaired += 1
+            continue
+        at = ("map_result", "copy", "unmap").index(kind)
+        each.setdefault(mapping, [0, 0, 0])[at] += 1
+    shapes = Counter(map(tuple, each.values()))
+    return {"calls": {name: [hits[name], size[name]] for name in hits},
+            "mappings": [[*shape, n] for shape, n in sorted(shapes.items())],
+            "unpaired": unpaired}
+
+
+def sampled(out):
+    """Failures of the recording that kept 1 of 8 mappings.
+
+    Its totals must be the kernel's, also those that no record has: what is
+    stored and what it says it left out are all calls. A mapping is there with
+    its copy and its release, or not at all.
+    """
+    for step in ("sampled.log", "sampled.json"):
+        code = read(out, step + ".exit").strip()
+        if code != "0":
+            raise Missing("sampled", "exit 0 of " + step, code)
+    attempts = histogram(out, "sampled-attempts")
+    copies = histogram(out, "sampled-copies")
+    run = read(out, "sampled.dmesg").split(SG_END)
+    lists = SG_TIME.findall(run[-2]) if len(run) > 1 else []
+    made = sum(int(n) * int(rounds) for n, rounds in lists)
+    if not made:
+        raise Missing("list module log", "the lists of the sample", "none")
+    fails = []
+
+    def expect(channel, want, got):
+        if got != want:
+            fails.append(Failure("sampled, " + channel, want, got))
+
+    expect("kernel counter attempts, " + SG_DEV, made,
+           attempts.get(SG_DEV, (0, 0))[0])
+    hits = sum(n for n, _ in attempts.values())
+    size = sum(n for _, n in attempts.values())
+    to_bounce = copies.get(TO_DEVICE, (0, 0))
+    back = copies.get(FROM_DEVICE, (0, 0))
+
+    text = read(out, "sampled-session.json")
+    session = read_json(out, "sampled-session.json")
+    sample = session["capture"].get("sample") or {}
+    expect("one_of", str(ONE_OF), sample.get("one_of"))
+    left = sample.get("left_out")
+    if left is None:
+        raise Missing("sampled", "what was left out", "not there")
+    left = {name: int(n) for name, n in left.items()}
+    expect("copies of unknown length", 0, left["unknown_length"])
+    expect("lost records", "0", session["quality"]["detail"]["loss_count"])
+    expect("silent hooks", 0, text.count("hooks silent"))
+
+    stored = read_json(out, "sampled-stored.json")
+    calls = {name: tuple(n) for name, n in stored["calls"].items()}
+    expect("attempts on record", (hits, size),
+           calls.get("bounce_attempt events"))
+    # A release has no size.
+    for name, want, more in (
+            (BOUNCE_MAPS, (hits, size), (left["maps"], left["map_bytes"])),
+            ("unmap events, bounce slots", (hits, 0), (left["unmaps"], 0)),
+            ("copy events, original_to_bounce", to_bounce,
+             (left["copies_to_device"], left["copies_to_device_bytes"])),
+            ("copy events, bounce_to_original", back,
+             (left["copies_from_device"],
+              left["copies_from_device_bytes"]))):
+        have = calls.get(name, (0, 0))
+        expect(name + " and left out", want,
+               (have[0] + more[0], have[1] + more[1]))
+    rows = read_json(out, "sampled.json")["metrics"]
+    for name, want in (("bounce_attempts", hits),
+                       ("successful_allocations", hits),
+                       ("mapped_bytes_total", size),
+                       ("copy_original_to_bounce_bytes", to_bounce[1]),
+                       ("copy_bounce_to_original_bytes", back[1])):
+        value, said = cell(rows, name)
+        expect("report, " + name, want, value if value is not None else said)
+    low = [row["name"] for row in rows if row.get("at_least")]
+    expect("report, lower bounds", [], low)
+    for name in OPEN_ROWS:
+        expect("report, " + name, None, cell(rows, name)[0])
+
+    kept = calls.get(BOUNCE_MAPS, (0, 0))[0]
+    if abs(kept * ONE_OF - hits) * 20 > hits:
+        expect("mappings on record", "%d, or 5 %% more or less"
+               % (hits // ONE_OF), kept)
+    broken = [shape for shape in stored["mappings"]
+              if (shape[0], min(shape[1], 1), shape[2]) != WHOLE]
+    expect("mappings without a map, a copy or a release", [], broken)
+    expect("events without a mapping", 0, stored["unpaired"])
     return fails
 
 
@@ -1467,8 +1586,8 @@ def held(calls, ranges, value):
 
 
 # All but the first recording, which alone may be worth another run.
-PARTS = (overload, edges, kept, pool, queues, busy, ends, cycles, sharing,
-         kinds, drivers, as_tdx, refused)
+PARTS = (overload, sampled, edges, kept, pool, queues, busy, ends, cycles,
+         sharing, kinds, drivers, as_tdx, refused)
 
 
 def kernel_skips(out):
