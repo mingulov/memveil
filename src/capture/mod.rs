@@ -26,6 +26,7 @@ pub mod mapping_scan;
 pub mod normalize;
 pub mod page_kinds;
 pub(crate) mod page_ledger;
+pub(crate) mod place;
 pub mod pools;
 pub mod reader;
 pub mod run;

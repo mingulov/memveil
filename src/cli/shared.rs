@@ -11,6 +11,7 @@ use crate::capture::child::{
     Child, End, Recorder, keep_ends_of_children, spawn_as_caller, with_access_of_caller,
 };
 use crate::capture::collector::{detection_for, env_mode_for};
+use crate::capture::place::{Refusal, check_output};
 use crate::capture::reader::{default_limits, read_capture};
 use crate::capture::run::SHARED_CAPS;
 use crate::cli::durations::parse_duration_s;
@@ -36,11 +37,10 @@ use crate::render::shared::{
     Fact, Screen, Status, cipher_needs_root, has_unknown, json, needs_root_outside, root_helps,
     screen, text, words,
 };
-use std::ffi::{CString, OsStr, OsString};
+use std::ffi::{OsStr, OsString};
 use std::fs::File;
 use std::io::{Read, Write};
 use std::os::fd::AsRawFd;
-use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -198,52 +198,6 @@ fn parse(args: &[OsString]) -> Result<Options, Misuse> {
 fn stamp(seconds: u64) -> String {
     let text = utc_text(seconds).replace(['-', ':', 'Z'], "");
     text.replace('T', "-")
-}
-
-/// Why nothing is recorded, as `record` says it: reason, code and fix.
-struct Refusal {
-    why: &'static str,
-    code: &'static str,
-    fix: &'static str,
-}
-
-/// Refuse at once what the recorder would refuse too. It checks again when
-/// it creates the directory, without following links.
-fn check_output(output: &str) -> Result<(), Refusal> {
-    let path = Path::new(output);
-    if std::fs::symlink_metadata(path).is_ok() {
-        return Err(Refusal {
-            why: "the output already exists",
-            code: "output-exists",
-            fix: "name a new directory with --output",
-        });
-    }
-    let above = match path.parent() {
-        Some(above) if above != Path::new("") => above,
-        _ => Path::new("."),
-    };
-    if !above.is_dir() {
-        return Err(Refusal {
-            why: "cannot create the output: the directory above it does not exist",
-            code: "output-parent-missing",
-            fix: "create that directory, or name another one with --output",
-        });
-    }
-    let name = CString::new(above.as_os_str().as_bytes()).map_err(|_| Refusal {
-        why: "the output has a zero byte",
-        code: "output-denied",
-        fix: "name another directory with --output",
-    })?;
-    let needs = libc::W_OK | libc::X_OK;
-    // SAFETY: a terminated path; asks with the rights that create it later.
-    if unsafe { libc::faccessat(libc::AT_FDCWD, name.as_ptr(), needs, libc::AT_EACCESS) } != 0 {
-        return Err(Refusal {
-            why: "cannot create the output: cannot write to the directory above it",
-            code: "output-denied",
-            fix: "name a directory that you can write to with --output",
-        });
-    }
-    Ok(())
 }
 
 /// One line for stderr. Advice is fixed text and stays whole; a reason can
@@ -603,12 +557,10 @@ fn why_refused(words: String, end: End) -> String {
     if end != End::Signaled(libc::SIGKILL) {
         return "the recorder ended without a word".to_string();
     }
-    let Refusal { why, code, fix } = Refusal {
-        why: "the recorder was killed, as the kernel does when memory runs out",
-        code: "recorder-killed",
-        fix: "raise the memory limit (memory.max of the cgroup) or free memory",
-    };
-    format!("{why}\ncode: {code}\nfix: {fix}\n")
+    "the recorder was killed, as the kernel does when memory runs out\n\
+     code: recorder-killed\n\
+     fix: raise the memory limit (memory.max of the cgroup) or free memory\n"
+        .to_string()
 }
 
 fn refused(message: &str, code: i64) -> i64 {
@@ -657,7 +609,7 @@ pub(crate) fn run_shared(args: &[OsString]) -> i64 {
         options.output = format!("./memveil-shared-{}", stamp(utc_seconds()));
     }
     if let Err(Refusal { why, code, fix }) = check_output(&options.output) {
-        for line in refusal_stderr_lines("shared", why, code, fix) {
+        for line in refusal_stderr_lines("shared", &why, code, fix) {
             let _ = write_stderr_trusted(&line);
         }
         return EXIT_REFUSAL;

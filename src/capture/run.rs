@@ -16,6 +16,7 @@
 //! stays with the calling command. Argument parsing and
 //! presentation stay in the commands.
 
+use super::budget::memory_needed;
 use super::collector::{Collector, CollectorConfig, EXIT_INVALID, EXIT_REFUSAL, RunResult};
 use super::dma::NativeDma;
 use super::judge::{Admitted, Evidence, judge_request, tracepoint_file};
@@ -50,6 +51,7 @@ use crate::platform::kernelgate::remedy_for;
 use crate::platform::live_config::{
     LiveValue, MAX_IMAGE_BYTES, read_live_bid, read_live_bytes, read_live_config,
 };
+use crate::platform::prechecks::check_memcg;
 use crate::platform::reader::{
     EvidenceReader, open_evidence_reader, read_evidence, read_host_file,
 };
@@ -354,7 +356,8 @@ pub fn render_provenance(source: &str, v: &LiveValue) -> EvidenceItem {
 
 /// Give a refusal for lack of space its code and its advice.
 fn name_full_disk(out: &mut RunResult) {
-    if out.code.is_empty() && out.diagnostic.contains(super::writer::NO_SPACE) {
+    let full = [super::writer::NO_SPACE, "(os error 28)", "(os error 122)"];
+    if out.code.is_empty() && full.iter().any(|text| out.diagnostic.contains(text)) {
         out.code = "no-space".to_string();
         out.fix =
             "make room there, or name a directory on another file system with --output".to_string();
@@ -603,6 +606,32 @@ fn spare_recorder() {
     }
 }
 
+/// Refuse what this place cannot hold before anything is loaded.
+fn check_room(
+    reader: &EvidenceReader,
+    caps: &[String],
+    output: &str,
+    live: bool,
+) -> Result<(), RunResult> {
+    let refuse = |why: String, code: &str, fix: &str| RunResult {
+        exit_code: EXIT_REFUSAL,
+        diagnostic: why,
+        code: code.to_string(),
+        fix: fix.to_string(),
+        trusted: true,
+        ..RunResult::default()
+    };
+    if live && let Err(no) = super::place::check_output(output) {
+        return Err(refuse(no.why, no.code, no.fix));
+    }
+    let memory = check_memcg(reader, memory_needed(caps));
+    if memory.state == "fail" {
+        let fix = remedy_for(&memory.code);
+        return Err(refuse(memory.reason, &memory.code, &fix));
+    }
+    Ok(())
+}
+
 /// Admit configured recording and run its bounded capture.
 pub fn run_collector_with<W: WriterSource>(
     root: &str,
@@ -669,6 +698,9 @@ pub fn run_collector_with<W: WriterSource>(
             };
         }
     };
+    if let Err(refusal) = check_room(&reader, &request.caps, &opts.output, root.is_empty()) {
+        return refusal;
+    }
     writer.gaps(&request.gaps());
     let format = attempt_format(&reader, &request);
     // The judge has refused what needs a guest that is not known.

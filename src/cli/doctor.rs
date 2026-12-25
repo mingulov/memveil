@@ -16,9 +16,9 @@
 //! existing notes channel as `preflight ...` lines. Every
 //! interpolated evidence fragment is sanitized for its sink.
 
-use crate::bpf::maps::{expected_maps, map_bytes, shared_identity_maps};
-use crate::bpf::{Channel, SessionError, resolve_copy_offsets, verify_lifecycle_dirs};
+use crate::bpf::{SessionError, resolve_copy_offsets, verify_lifecycle_dirs};
 
+use crate::capture::budget::memory_needed;
 use crate::capture::direct_map::{self, SYMBOLS_MISSING, TraversalInputs, TraversalRefusal};
 use crate::capture::judge::{Evidence, judge_request, with_base};
 use crate::capture::loadcheck::{LoadResult, LoadTarget, load_check, load_code_for};
@@ -550,23 +550,8 @@ pub fn assess_doctor(opts: &DoctorOptions) -> DoctorReport2 {
     out.btf = gated.btf.clone();
     out.lockdown = gated.lockdown.clone();
     out.preflight = collect_preflight(&reader, &env.kernel.release, &out.lockdown);
-    // The memory that the maps of the requested channels take.
-    let wants = |id: &str| ask.caps.iter().any(|cap| cap == id);
-    let mut need: i64 = [
-        (CAP_ATTEMPT_TRACE, Channel::Attempt),
-        (CAP_MAPPING_LIFECYCLE, Channel::Lifecycle),
-        (CAP_COPY_ACTUAL, Channel::Copy),
-    ]
-    .into_iter()
-    .filter(|(id, _)| wants(id))
-    .map(|(_, channel)| map_bytes(&expected_maps(channel)))
-    .sum();
-    // Lifecycle and copy share one instance of the identity maps.
-    if wants(CAP_MAPPING_LIFECYCLE) && wants(CAP_COPY_ACTUAL) {
-        need -= map_bytes(&shared_identity_maps());
-    }
     let privc = check_privilege(&reader);
-    let mem = check_memcg(&reader, need);
+    let mem = check_memcg(&reader, memory_needed(&ask.caps));
     let unp = check_unprivileged_bpf(&reader);
     out.prechecks.push(privc.clone());
     out.prechecks.push(mem.clone());

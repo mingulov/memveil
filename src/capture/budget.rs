@@ -6,10 +6,49 @@
 //! and hashes at entries times key plus value, per-CPU values times the
 //! possible CPU count.
 
+use crate::bpf::Channel;
+use crate::bpf::maps::{expected_maps, map_bytes, shared_identity_maps};
+use crate::model::exposure::{
+    CAP_ATTEMPT_TRACE, CAP_CENSUS, CAP_COPY_ACTUAL, CAP_DMA_PATHS, CAP_MAPPING_LIFECYCLE,
+    CAP_OBJECT_LIFETIMES,
+};
+
 /// 1 GiB aggregate ceiling in bytes.
 pub const BUDGET_CEILING_BYTES: u64 = 1073741824;
 /// Refusal code for an over-budget selection.
 pub const AGGREGATE_OVER_BUDGET: &str = "aggregate-over-budget";
+
+/// Room that the recorder needs besides its maps (measured: 30 to 40 MiB).
+const PROCESS_BYTES: u64 = 40 << 20;
+
+/// Bytes that a recording of these sources needs in its memory group.
+pub fn memory_needed(caps: &[String]) -> u64 {
+    let wants = |id: &str| caps.iter().any(|cap| cap == id);
+    let mut maps: i64 = [
+        (CAP_ATTEMPT_TRACE, Channel::Attempt),
+        (CAP_MAPPING_LIFECYCLE, Channel::Lifecycle),
+        (CAP_COPY_ACTUAL, Channel::Copy),
+    ]
+    .into_iter()
+    .filter(|(id, _)| wants(id))
+    .map(|(_, channel)| map_bytes(&expected_maps(channel)))
+    .sum();
+    // Lifecycle and copy share one instance of the identity maps.
+    if wants(CAP_MAPPING_LIFECYCLE) && wants(CAP_COPY_ACTUAL) {
+        maps -= map_bytes(&shared_identity_maps());
+    }
+    let others = [
+        (CAP_OBJECT_LIFETIMES, BudgetLoader::Lifetimes),
+        (CAP_DMA_PATHS, BudgetLoader::Dma),
+        (CAP_CENSUS, BudgetLoader::DirectMap),
+    ];
+    let others = others.into_iter().filter(|(id, _)| wants(id));
+    PROCESS_BYTES
+        + maps.unsigned_abs()
+        + others
+            .map(|(_, loader)| loader.declared_nonpercpu())
+            .sum::<u64>()
+}
 
 /// Loaders the guard accounts, in canonical order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

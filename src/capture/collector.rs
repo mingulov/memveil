@@ -90,8 +90,10 @@ use crate::platform::hooks::source_names;
 use crate::platform::outcome::OpOut;
 use crate::platform::reader::{fs_type_name, is_valid_utf8, open_evidence_reader, read_evidence};
 use crate::platform::signal::{LiveSignalSource, SignalOut};
+use crate::platform::stdout::write_stdout;
 use crate::platform::trace_offsets::{encode_offsets_table, validate_table_extents};
 use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::io::Write as _;
 
 /// The coverage reason of a scan that had not ended at a checkpoint.
 const UNENDED_REASON: &str = "channel-not-recorded";
@@ -586,6 +588,8 @@ fn write_refused<W: WriterSource>(
     }
 }
 
+const COUNTS_DIFFER: &str = "the counts of the kernel and of the recorder do not fit together";
+
 /// What the lines of the event file hold, counted as they are made.
 #[derive(Debug, Clone, Default)]
 struct Stored {
@@ -972,6 +976,8 @@ pub struct Collector {
     attempt_detach_begin_ns: u64,
     secondary_causes: Vec<String>,
     signal_error: String,
+    /// Why the recording ends with an error, in words; empty without one.
+    fault: String,
     output_fs: String,
     pool_final: NormalizedPoolSample,
     pool_final_ts: u64,
@@ -1165,7 +1171,15 @@ impl Collector {
             Some(out) => {
                 let _ = out.write_all(format!("{line}\n").as_bytes());
             }
-            None => println!("{line}"),
+            // The recording is worth more than the line.
+            None => {
+                if write_stdout(&format!("{line}\n")).is_err() {
+                    let _ = writeln!(
+                        std::io::stderr(),
+                        "memveil record: cannot write stdout; the recording goes on"
+                    );
+                }
+            }
         }
         self.stop_ctl.mark_ready();
     }
@@ -1272,6 +1286,7 @@ impl Collector {
             attempt_detach_begin_ns: 0,
             secondary_causes: Vec::new(),
             signal_error: String::new(),
+            fault: String::new(),
             output_fs: String::new(),
             pool_final: NormalizedPoolSample::default(),
             pool_final_ts: 0,
@@ -1371,10 +1386,31 @@ impl Collector {
         }
     }
 
-    /// Error trigger: immutable latch + monotonic error.
-    fn fail(&mut self, reason: String) {
-        self.latch(reason);
+    /// Keep the first reason in words, for the last message and the session.
+    fn note_fault(&mut self, why: &str) {
+        let why = if why.is_empty() {
+            "the event file cannot be written"
+        } else {
+            why
+        };
+        if self.fault.is_empty() {
+            self.fault = why.to_string();
+            self.note_unknown(format!("error shutdown: {why}"));
+        }
+    }
+
+    /// End the recording with an error; what is recorded so far is saved.
+    fn fail(&mut self, why: &str) {
+        self.note_fault(why);
+        self.latch("error".to_string());
         self.result_state = "error".to_string();
+    }
+
+    /// No session can be written any more.
+    fn broken(&mut self, why: &str) -> String {
+        self.note_fault(why);
+        self.result_state = "unfinalizable".to_string();
+        "unfinalizable".to_string()
     }
 
     /// Record the detach outcome as admission close/fail.
@@ -1821,7 +1857,7 @@ impl Collector {
         let mut close = LifetimesCloseHealth::clean();
         if !closed.ok {
             close.control_ok = false;
-            self.fail("error".to_string());
+            self.fail("object-lifetimes: the kernel refused to close its programs");
         }
         let deadline = sat_add_u64(close_ns, ADMISSION_STOP_NS).0;
         // Settle proves the cutoff: ACTIVE at zero means no
@@ -1910,7 +1946,7 @@ impl Collector {
                 == super::lifetimes::Consumed::Invalid
             {
                 close.drain_ok = false;
-                self.fail("error".to_string());
+                self.fail("object-lifetimes: a record from the kernel could not be read");
                 break;
             }
         }
@@ -1946,7 +1982,7 @@ impl Collector {
         self.lifetimes_done = true;
         if !lifetimes.close().ok {
             self.lifetimes_close.detach_ok = false;
-            self.fail("error".to_string());
+            self.fail("object-lifetimes: the kernel refused to remove its hooks");
         }
         // A failed close leg degrades uncertainty exactly
         // like transport loss: the window and cutoff are
@@ -2045,7 +2081,7 @@ impl Collector {
     fn emit_lifetime_group<W: WriterSource>(&mut self, writer: &mut W, facts: &mut [ExposureFact]) {
         let begun = writer.group_begin();
         if !begun.ok {
-            self.result_state = "unfinalizable".to_string();
+            self.broken("the event file cannot be written any more");
             return;
         }
         let mark = begun.mark;
@@ -2088,7 +2124,7 @@ impl Collector {
                 let wrote = writer.append_closing(line);
                 if !wrote.ok {
                     if wrote.kind == "fatal" || wrote.kind == "misuse" {
-                        self.result_state = "unfinalizable".to_string();
+                        self.broken(&wrote.message);
                         return;
                     }
                     failed = true;
@@ -2103,7 +2139,7 @@ impl Collector {
         if failed {
             let back = writer.group_abort(mark);
             if !back.ok {
-                self.result_state = "unfinalizable".to_string();
+                self.broken(&back.message);
                 return;
             }
             self.stored.next_seq = seq_mark;
@@ -2118,7 +2154,7 @@ impl Collector {
         }
         let ended = writer.group_end();
         if !ended.ok {
-            self.result_state = "unfinalizable".to_string();
+            self.broken(&ended.message);
         }
     }
 
@@ -2153,7 +2189,7 @@ impl Collector {
             // persisted row degrades however the run ends.
             self.lifetimes_data.lose();
             self.lifetimes_close.drain_ok = false;
-            self.fail("error".to_string());
+            self.fail("object-lifetimes: the buffer of the kernel could not be read");
             return "error-path".to_string();
         }
         if polled.data.is_empty() {
@@ -2162,7 +2198,7 @@ impl Collector {
         let now = clock.now();
         if now == u64::MAX {
             self.lifetimes_close.drain_ok = false;
-            self.fail("error".to_string());
+            self.fail("the clock could not be read");
             return "error-path".to_string();
         }
         // Undecodable bytes fail closed;
@@ -2175,7 +2211,7 @@ impl Collector {
             == super::lifetimes::Consumed::Invalid
         {
             self.lifetimes_close.drain_ok = false;
-            self.fail("error".to_string());
+            self.fail("object-lifetimes: a record from the kernel could not be read");
             return "error-path".to_string();
         }
         String::new()
@@ -2284,7 +2320,7 @@ impl Collector {
         let mut close = DmaCloseHealth::clean();
         if !closed.ok {
             close.control_ok = false;
-            self.fail("error".to_string());
+            self.fail("dma-paths: the kernel refused to close its programs");
         }
         let deadline = sat_add_u64(close_ns, ADMISSION_STOP_NS).0;
         // Settle proves the cutoff: ACTIVE at zero means no
@@ -2389,7 +2425,7 @@ impl Collector {
                 super::dma::Consumed::Observation | super::dma::Consumed::Capped => {}
                 super::dma::Consumed::Invalid => {
                     close.drain_ok = false;
-                    self.fail("error".to_string());
+                    self.fail("dma-paths: a record from the kernel could not be read");
                     break;
                 }
             }
@@ -2436,7 +2472,7 @@ impl Collector {
         self.dma_done = true;
         if !dma.close().ok {
             self.dma_close.detach_ok = false;
-            self.fail("error".to_string());
+            self.fail("dma-paths: the kernel refused to remove its hooks");
         }
         // A failed close leg degrades uncertainty exactly
         // like transport loss: the window and cutoff are
@@ -2613,7 +2649,7 @@ impl Collector {
         }
         let begun = writer.group_begin();
         if !begun.ok {
-            self.result_state = "unfinalizable".to_string();
+            self.broken("the event file cannot be written any more");
             return;
         }
         let mark = begun.mark;
@@ -2642,7 +2678,7 @@ impl Collector {
                 let wrote = writer.append_closing(line);
                 if !wrote.ok {
                     if wrote.kind == "fatal" || wrote.kind == "misuse" {
-                        self.result_state = "unfinalizable".to_string();
+                        self.broken(&wrote.message);
                         return;
                     }
                     failed = true;
@@ -2657,7 +2693,7 @@ impl Collector {
         if failed {
             let back = writer.group_abort(mark);
             if !back.ok {
-                self.result_state = "unfinalizable".to_string();
+                self.broken(&back.message);
                 return;
             }
             self.stored.next_seq = seq_mark;
@@ -2673,7 +2709,7 @@ impl Collector {
         }
         let ended = writer.group_end();
         if !ended.ok {
-            self.result_state = "unfinalizable".to_string();
+            self.broken(&ended.message);
         }
     }
 
@@ -2729,7 +2765,7 @@ impl Collector {
         // second open would read `duplicate operation`).
         let begun = writer.group_begin();
         if !begun.ok {
-            self.result_state = "unfinalizable".to_string();
+            self.broken("the event file cannot be written any more");
             return;
         }
         let mark = begun.mark;
@@ -2858,7 +2894,7 @@ impl Collector {
                 let wrote = writer.append_closing(line);
                 if !wrote.ok {
                     if wrote.kind == "fatal" || wrote.kind == "misuse" {
-                        self.result_state = "unfinalizable".to_string();
+                        self.broken(&wrote.message);
                         return;
                     }
                     failed = true;
@@ -2886,7 +2922,7 @@ impl Collector {
         if failed {
             let back = writer.group_abort(mark);
             if !back.ok {
-                self.result_state = "unfinalizable".to_string();
+                self.broken(&back.message);
                 return;
             }
             self.stored.next_seq = seq_mark;
@@ -2901,7 +2937,7 @@ impl Collector {
         }
         let ended = writer.group_end();
         if !ended.ok {
-            self.result_state = "unfinalizable".to_string();
+            self.broken(&ended.message);
         }
         self.dma_ops_resolved = None;
     }
@@ -3804,7 +3840,10 @@ impl Collector {
                 continue;
             }
             if out.kind == "error" {
-                self.fail("error".to_string());
+                self.fail(&format!(
+                    "a buffer of the kernel could not be read: {}",
+                    out.message
+                ));
                 return "error-path".to_string();
             }
             let verdict = self.admit(&out.frame, clock, signal, writer, deadline);
@@ -3834,7 +3873,7 @@ impl Collector {
             return self.admit_copy(payload, clock, signal, writer, deadline);
         }
         self.rejected += 1;
-        self.fail("error".to_string());
+        self.fail("a record of an unknown kind came from the kernel");
         "error-path".to_string()
     }
 
@@ -3848,16 +3887,15 @@ impl Collector {
         }
         self.write_failed += self.stored.records - self.written.records;
         self.stored = self.written.clone();
-        self.lost_write(&wrote.kind)
+        self.lost_write(&wrote)
     }
 
     /// How the recording ends after a failed write.
-    fn lost_write(&mut self, kind: &str) -> String {
-        if kind == "fatal" || kind == "misuse" {
-            self.result_state = "unfinalizable".to_string();
-            return "unfinalizable".to_string();
+    fn lost_write(&mut self, wrote: &super::live::AppendOut) -> String {
+        if wrote.kind == "fatal" || wrote.kind == "misuse" {
+            return self.broken(&wrote.message);
         }
-        self.fail("error".to_string());
+        self.fail(&wrote.message);
         "error-path".to_string()
     }
 
@@ -3913,7 +3951,7 @@ impl Collector {
     fn account_line(&mut self, line: &[u8], kind: &str) {
         if self.stored.stream.commit(line, kind).is_err() {
             // Internal accounting failure cannot authorize a final session.
-            self.result_state = "unfinalizable".to_string();
+            self.broken("the counts of the written lines do not fit");
         }
     }
 
@@ -3979,7 +4017,7 @@ impl Collector {
         }
         self.stored.next_seq -= 1;
         self.write_failed += 1;
-        self.lost_write(&wrote.kind)
+        self.lost_write(&wrote)
     }
 
     fn admit_attempt<C: ClockSource, G: SignalSource, W: WriterSource>(
@@ -3994,7 +4032,7 @@ impl Collector {
             Ok(a) => a,
             Err(_) => {
                 self.rejected += 1;
-                self.fail("error".to_string());
+                self.fail("a record from the kernel could not be read");
                 return "error-path".to_string();
             }
         };
@@ -4028,10 +4066,12 @@ impl Collector {
                 }
                 self.rejected += 1;
                 if e.reason == "INTERNAL" {
-                    self.result_state = "unfinalizable".to_string();
-                    return "unfinalizable".to_string();
+                    return self.broken("a record has numbers that cannot be");
                 }
-                self.fail("error".to_string());
+                self.fail(&format!(
+                    "a record from the kernel could not be read: {}",
+                    e.reason
+                ));
                 return "error-path".to_string();
             }
         };
@@ -4045,8 +4085,7 @@ impl Collector {
             Ok(line) => line,
             Err(_) => {
                 self.stored.next_seq -= 1;
-                self.result_state = "unfinalizable".to_string();
-                return "unfinalizable".to_string();
+                return self.broken("a record could not be written as JSON");
             }
         };
         let requested = normalized.requested_bytes;
@@ -4120,7 +4159,7 @@ impl Collector {
             Ok(d) => d,
             Err(_) => {
                 self.rejected += 1;
-                self.fail("error".to_string());
+                self.fail("a record from the kernel could not be read");
                 return "error-path".to_string();
             }
         };
@@ -4146,7 +4185,7 @@ impl Collector {
             Err(_) => {
                 self.stored.next_seq -= 1;
                 self.rejected += 1;
-                self.fail("error".to_string());
+                self.fail("a record could not be joined to its mapping");
                 return "error-path".to_string();
             }
         };
@@ -4154,8 +4193,7 @@ impl Collector {
             Ok(line) => line,
             Err(_) => {
                 self.stored.next_seq -= 1;
-                self.result_state = "unfinalizable".to_string();
-                return "unfinalizable".to_string();
+                return self.broken("a record could not be written as JSON");
             }
         };
         let ok_map = ev.kind == "map_result" && ev.map_result.success;
@@ -4219,7 +4257,7 @@ impl Collector {
             Ok(d) => d,
             Err(_) => {
                 self.rejected += 1;
-                self.fail("error".to_string());
+                self.fail("a record from the kernel could not be read");
                 return "error-path".to_string();
             }
         };
@@ -4236,7 +4274,10 @@ impl Collector {
                     return String::new();
                 }
                 self.rejected += 1;
-                self.fail("error".to_string());
+                self.fail(&format!(
+                    "a record from the kernel could not be read: {}",
+                    e.reason
+                ));
                 return "error-path".to_string();
             }
         };
@@ -4301,7 +4342,7 @@ impl Collector {
             Err(_) => {
                 self.stored.next_seq -= 1;
                 self.rejected += 1;
-                self.fail("error".to_string());
+                self.fail("a record could not be joined to its mapping");
                 return "error-path".to_string();
             }
         };
@@ -4309,8 +4350,7 @@ impl Collector {
             Ok(line) => line,
             Err(_) => {
                 self.stored.next_seq -= 1;
-                self.result_state = "unfinalizable".to_string();
-                return "unfinalizable".to_string();
+                return self.broken("a record could not be written as JSON");
             }
         };
         let kind = ev.kind.clone();
@@ -5322,7 +5362,7 @@ impl Collector {
             Ok(line) => line,
             Err(_) => {
                 self.stored.next_seq -= 1;
-                self.fail("error".to_string());
+                self.fail("a sample of the bounce pool could not be written as JSON");
                 return "error-path".to_string();
             }
         };
@@ -5372,7 +5412,7 @@ impl Collector {
             Ok(line) => line,
             Err(_) => {
                 self.stored.next_seq -= 1;
-                self.fail("error".to_string());
+                self.fail("a sample of the bounce pool could not be written as JSON");
                 return "error-path".to_string();
             }
         };
@@ -5416,7 +5456,7 @@ impl Collector {
             return "closed".to_string();
         }
         self.stored.next_seq -= 1;
-        self.lost_write(&wrote.kind)
+        self.lost_write(&wrote)
     }
 
     /// Append one pool sample as a closing record.
@@ -5457,7 +5497,7 @@ impl Collector {
         self.closing_error = true;
         self.result_state = "error".to_string();
         if wrote.kind == "fatal" || wrote.kind == "misuse" {
-            self.result_state = "unfinalizable".to_string();
+            self.broken(&wrote.message);
         }
     }
 
@@ -5858,8 +5898,7 @@ impl Collector {
         }
         let begun = writer.group_begin();
         if !begun.ok {
-            self.result_state = "unfinalizable".to_string();
-            return "unfinalizable".to_string();
+            return self.broken("the event file cannot be written any more");
         }
         let mark = begun.mark;
         let seq_mark = self.stored.next_seq;
@@ -5893,8 +5932,7 @@ impl Collector {
                     // (snapshots precedent); plain I/O
                     // failures degrade below.
                     if wrote.kind == "fatal" || wrote.kind == "misuse" {
-                        self.result_state = "unfinalizable".to_string();
-                        return "unfinalizable".to_string();
+                        return self.broken(&wrote.message);
                     }
                     failed = true;
                     break;
@@ -5908,8 +5946,7 @@ impl Collector {
         if failed {
             let back = writer.group_abort(mark);
             if !back.ok {
-                self.result_state = "unfinalizable".to_string();
-                return "unfinalizable".to_string();
+                return self.broken(&back.message);
             }
             self.stored.next_seq = seq_mark;
             self.stored.stream = stream_mark;
@@ -5926,8 +5963,7 @@ impl Collector {
         }
         let ended = writer.group_end();
         if !ended.ok {
-            self.result_state = "unfinalizable".to_string();
-            return "unfinalizable".to_string();
+            return self.broken(&ended.message);
         }
         if let Some(stored) = self.context.as_mut() {
             stored.emitted = true;
@@ -5955,8 +5991,7 @@ impl Collector {
         }
         let begun = writer.group_begin();
         if !begun.ok {
-            self.result_state = "unfinalizable".to_string();
-            return "unfinalizable".to_string();
+            return self.broken("the event file cannot be written any more");
         }
         let mark = begun.mark;
         let seq_mark = self.stored.next_seq;
@@ -5991,8 +6026,7 @@ impl Collector {
                     // (snapshots precedent); plain I/O
                     // failures degrade below.
                     if wrote.kind == "fatal" || wrote.kind == "misuse" {
-                        self.result_state = "unfinalizable".to_string();
-                        return "unfinalizable".to_string();
+                        return self.broken(&wrote.message);
                     }
                     failed = true;
                     break;
@@ -6006,8 +6040,7 @@ impl Collector {
         if failed {
             let back = writer.group_abort(mark);
             if !back.ok {
-                self.result_state = "unfinalizable".to_string();
-                return "unfinalizable".to_string();
+                return self.broken(&back.message);
             }
             self.stored.next_seq = seq_mark;
             self.stored.stream = stream_mark;
@@ -6024,8 +6057,7 @@ impl Collector {
         }
         let ended = writer.group_end();
         if !ended.ok {
-            self.result_state = "unfinalizable".to_string();
-            return "unfinalizable".to_string();
+            return self.broken(&ended.message);
         }
         if let Some(stored) = self.mapping.as_mut() {
             stored.emitted = true;
@@ -6038,8 +6070,7 @@ impl Collector {
         if self.snapshots_eligible() {
             let begun = writer.group_begin();
             if !begun.ok {
-                self.result_state = "unfinalizable".to_string();
-                return "unfinalizable".to_string();
+                return self.broken("the event file cannot be written any more");
             }
             let mark = begun.mark;
             let seq_mark = self.stored.next_seq;
@@ -6079,8 +6110,7 @@ impl Collector {
                         let wrote = writer.append_closing(line);
                         if !wrote.ok {
                             if wrote.kind == "fatal" || wrote.kind == "misuse" {
-                                self.result_state = "unfinalizable".to_string();
-                                return "unfinalizable".to_string();
+                                return self.broken(&wrote.message);
                             }
                             failed = true;
                             break;
@@ -6095,8 +6125,7 @@ impl Collector {
             if failed {
                 let back = writer.group_abort(mark);
                 if !back.ok {
-                    self.result_state = "unfinalizable".to_string();
-                    return "unfinalizable".to_string();
+                    return self.broken(&back.message);
                 }
                 self.stored.next_seq = seq_mark;
                 self.stored.stream = stream_mark;
@@ -6109,8 +6138,7 @@ impl Collector {
                 // that follows never nests.
                 let ended = writer.group_end();
                 if !ended.ok {
-                    self.result_state = "unfinalizable".to_string();
-                    return "unfinalizable".to_string();
+                    return self.broken(&ended.message);
                 }
             }
         }
@@ -6152,8 +6180,7 @@ impl Collector {
                         self.closing_error = true;
                         self.result_state = "error".to_string();
                         if wrote.kind == "fatal" || wrote.kind == "misuse" {
-                            self.result_state = "unfinalizable".to_string();
-                            return "unfinalizable".to_string();
+                            return self.broken(&wrote.message);
                         }
                     }
                 }
@@ -6176,7 +6203,7 @@ impl Collector {
                 || final_stats.delivered < start.delivered
                 || final_stats.malformed < start.malformed
             {
-                return "unfinalizable".to_string();
+                return self.broken(COUNTS_DIFFER);
             }
             let received_d = final_stats.received - start.received;
             let delivered_d = final_stats.delivered - start.delivered;
@@ -6192,11 +6219,11 @@ impl Collector {
                 + self.write_failed
                 + self.filtered;
             if delivered_d != app_total {
-                return "unfinalizable".to_string();
+                return self.broken(COUNTS_DIFFER);
             }
             // A sum that does not fit is not equal either.
             if delivered_d.checked_add(malformed_d) != Some(received_d) {
-                return "unfinalizable".to_string();
+                return self.broken(COUNTS_DIFFER);
             }
         }
         if self.has_end_cut {
@@ -6284,7 +6311,7 @@ impl Collector {
             || final_stats.delivered < start.delivered
             || final_stats.malformed < start.malformed
         {
-            return "unfinalizable".to_string();
+            return self.broken(COUNTS_DIFFER);
         }
         let received_d = final_stats.received - start.received;
         if received_d != vals[CNT_EMITTED] {
@@ -6295,13 +6322,18 @@ impl Collector {
 
     /// Merge the retained signal error with a close note.
     fn diagnostic(&self, note: &str) -> String {
-        if self.signal_error.is_empty() {
-            return note.to_string();
+        let mut signal = String::new();
+        if !self.signal_error.is_empty() {
+            signal = format!("signal: {}", self.signal_error);
         }
-        if note.is_empty() {
-            return format!("signal: {}", self.signal_error);
-        }
-        format!("signal: {}; {note}", self.signal_error)
+        let parts = [&signal, &self.fault, note];
+        let told: Vec<&str> = parts.into_iter().filter(|part| !part.is_empty()).collect();
+        told.join("; ")
+    }
+
+    fn no_session<W: WriterSource>(&mut self, writer: &mut W) -> RunResult {
+        self.note_fault("the session could not be written as JSON");
+        self.drop_unfinalizable(writer)
     }
 
     /// Keep the events file for forensics; no session.
@@ -6311,7 +6343,9 @@ impl Collector {
             exit_code: EXIT_ERROR,
             end_reason: "error".to_string(),
             outcome: "unfinalizable".to_string(),
-            diagnostic: self.diagnostic("local accounting unusable; events kept, no session"),
+            diagnostic: self.diagnostic(
+                "the recording is not finished; memveil report --allow-partial reads it up to the last checkpoint",
+            ),
             ..RunResult::default()
         }
     }
@@ -6336,6 +6370,7 @@ impl Collector {
             }
         }
         if top == u64::MAX {
+            self.note_fault("the clock could not be read");
             return self.drop_unfinalizable(writer);
         }
         self.end_ns = top + 1;
@@ -6346,12 +6381,14 @@ impl Collector {
             return self.drop_unfinalizable(writer);
         }
         if !self.contained() {
+            self.note_fault("a record has a time outside the recording");
             return self.drop_unfinalizable(writer);
         }
         let integrity = self.stored.stream.snapshot();
         if integrity.events_bytes != writer.committed_len()
             || integrity.line_count != self.stored.next_seq
         {
+            self.note_fault("the event file does not hold what was written");
             return self.drop_unfinalizable(writer);
         }
         let assembled: Session = match self.assemble() {
@@ -6371,16 +6408,16 @@ impl Collector {
                 // The commitment covers the integrity too.
                 let canonical = match canonical_commitment(&assembled) {
                     Ok(canonical) => canonical,
-                    Err(_) => return self.drop_unfinalizable(writer),
+                    Err(_) => return self.no_session(writer),
                 };
                 assembled.commitment = sha256_hex(canonical.as_bytes());
                 assembled
             }
-            Err(_) => return self.drop_unfinalizable(writer),
+            Err(_) => return self.no_session(writer),
         };
         let session_text = match encode_session(&assembled) {
             Ok(text) => text,
-            Err(_) => return self.drop_unfinalizable(writer),
+            Err(_) => return self.no_session(writer),
         };
         let done = writer.finalize(session_text.as_bytes());
         let mut reason = self.stop_reason.clone();
@@ -6393,7 +6430,11 @@ impl Collector {
                     exit_code: EXIT_ERROR,
                     end_reason: reason,
                     outcome: "error".to_string(),
-                    diagnostic: self.diagnostic(&done.note),
+                    diagnostic: self.diagnostic(if done.note.is_empty() {
+                        "what was recorded before is saved"
+                    } else {
+                        &done.note
+                    }),
                     ..RunResult::default()
                 };
             }
@@ -16825,7 +16866,7 @@ mod tests {
             assert!(line.contains("\"kind\":\"counter_snapshot\""));
         }
         assert!(lines[4].contains("\"kind\":\"gap\""));
-        assert!(lines[4].contains("\"reason\":\"detail closure unproven: error shutdown\""));
+        assert!(lines[4].contains("\"reason\":\"detail closure unproven: error shutdown: a record of an unknown kind came from the kernel\""));
     }
 
     #[test]
