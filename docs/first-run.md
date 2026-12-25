@@ -217,7 +217,7 @@ Any gap makes a line `unknown` with the reason and no number. The codes in JSON:
 | `call-at-the-window-edge` | A call was running when recording started or ended. |
 | `overlapping-operations` | Two calls named the same page at the same time, so their order is unknown. |
 | `share-failed` | A share failed. The kernel may have shared some of its pages. |
-| `failed-call` | A return failed, and the kernel may have taken back some of its pages. |
+| `failed-call` | A call failed, and the kernel may have changed some of its pages. |
 | `page-count-invalid` | A call named an impossible number of pages. |
 | `other-mapping` | A call named pages outside the direct map, which can be the same memory at another address, or other memory the second time. |
 | `direct-map-unknown` | The start of the direct map could not be read, so other mappings could not be told apart. |

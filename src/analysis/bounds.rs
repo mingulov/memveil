@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! What a limit can rely on: how much is shared for certain and at most, for
 //! everybody or for one driver. Each doubt widens the range between the two.
-use super::sharing::{Driver, Readings, failed_returns, kept_pages, proven, settled, tested};
+use super::sharing::{
+    Driver, FAILED_CALL, Readings, failed_returns, kept_pages, proven, settled, tested,
+};
 use crate::model::sharing::{SHARE_FAILED, SharedRange, Sharer, Sharing};
 use std::collections::BTreeMap;
 
@@ -86,20 +88,23 @@ pub(crate) fn whole(
     let sum = |pages: fn(&SharedRange) -> u64| s.ranges.iter().map(pages).sum::<u64>();
     let cut = s.shared_pages.saturating_sub(sum(|range| range.pages));
     let start = s.ranges.last().is_some_and(|range| early(range.opened));
-    if cut > 0 && (unknown || start) {
+    // Only calls that agree with the page tables did not change them later.
+    if cut > 0 && (s.crosscheck != "agrees" || start) {
         let back = s
             .returned_pages
             .saturating_sub(sum(|range| range.returned_pages));
         more += if start { cut } else { cut.saturating_sub(back) };
-        less += cut;
+        // Nobody counted the failed returns among them.
+        let failed = s.crosscheck_reason == FAILED_CALL;
+        less += if failed { cut } else { back };
     }
     for group in &s.returned_before {
         if group.first.is_some_and(early) || group.last.is_some_and(late) {
             less += group.pages;
         }
     }
-    // When the calls and the page tables agree or differ, all of these ran in
-    // between. Else one can have taken pages away after they were read.
+    // When the calls could be compared, all failed returns ran in between. Else
+    // one can have taken pages away after they were read.
     let (failed, failed_old) = if unknown { failed_returns(s) } else { (0, 0) };
     Bounds {
         sure: pages - i128::from(less + failed + failed_old),
