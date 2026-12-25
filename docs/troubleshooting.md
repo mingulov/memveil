@@ -137,7 +137,7 @@ sudo memveil doctor --hooks names.json
 sudo memveil shared --hooks names.json
 ```
 
-The left side is one of [the functions that are hooked](dev/lifecycle-hooks.md), the right side
+The left side is one of [the functions that are hooked](https://github.com/mingulov/memveil/blob/main/docs/dev/lifecycle-hooks.md), the right side
 the names to try before it, in this order. `record` has the option too.
 
 - All checks of the kernel stay. A name that the kernel does not have, or with other arguments, is

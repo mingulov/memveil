@@ -844,6 +844,75 @@ fn a_mark_that_cannot_be_read_leaves_no_total() {
     assert_eq!(record.gap_evidence, [NOT_USED]);
 }
 
+/// [`Live`] on a clock that only its reads move: a word takes 1, a sweep 1000.
+struct Timed(Live, std::rc::Rc<std::cell::Cell<u64>>);
+
+impl TraversalBackend for Timed {
+    fn sweep(&mut self, plan: &SweepPlan, stop: &mut dyn FnMut() -> bool) -> TraversalOutcome {
+        let mut out = self.0.sweep(plan, stop);
+        // Loading the probe comes before its first read.
+        out.start_ns = self.1.get() + 100;
+        out.end_ns = out.start_ns + 800;
+        self.1.set(self.1.get() + 1000);
+        out
+    }
+    fn word(&mut self, at: u64) -> Option<u64> {
+        self.1.set(self.1.get() + 1);
+        self.0.word(at)
+    }
+}
+
+struct SameClock(std::rc::Rc<std::cell::Cell<u64>>);
+
+impl crate::capture::collector::ClockSource for SameClock {
+    fn now(&mut self) -> u64 {
+        self.0.get()
+    }
+    fn utc_seconds(&mut self) -> u64 {
+        0
+    }
+    fn sleep_ms(&mut self, _: i64) {}
+}
+
+#[test]
+fn the_time_of_a_reading_is_that_of_its_last_sweep_and_of_the_list_after_it() {
+    let times = |live: Live| {
+        let time = std::rc::Rc::new(std::cell::Cell::new(5));
+        let mut backend = Timed(live, time.clone());
+        let (_dir, reader) = guest(SYMBOLS);
+        let mut control = SweepControl {
+            budget: TRAVERSAL_BUDGET,
+            stopped: &mut || false,
+            kinds: false,
+        };
+        let clock = &mut SameClock(time.clone());
+        let record = capture_traversal(&reader, &mut backend, "hyper-v", "x", clock, &mut control);
+        let sweeps = backend.0.plans.len() as u64;
+        (record.0.outcome, sweeps, time.get())
+    };
+    // The first reading of the list is outside, the second one inside.
+    let (got, sweeps, end) = times(Live::new(memory()));
+    assert!(got.complete && got.kernel_count.is_some() && sweeps == 1);
+    let words = end - 1005;
+    assert!(got.start_ns > 105 && got.start_ns < 105 + words, "{got:?}");
+    assert_eq!(got.end_ns, end);
+    // Without a list there is only the sweep.
+    let mut empty = memory();
+    empty.opened(&[]);
+    let (got, ..) = times(Live::new(empty));
+    assert!(got.complete && got.kernel_count.is_none());
+    assert_eq!(got.end_ns - got.start_ns, 800);
+    // The sweep that was repeated is not in it.
+    let mut more = memory();
+    more.opened(&[(0x400, 128)]);
+    let mut live = Live::new(memory());
+    live.then = vec![more];
+    let (got, sweeps, end) = times(live);
+    assert!(got.complete && sweeps == 2);
+    assert!(got.start_ns > 1105, "{got:?}");
+    assert_eq!(got.end_ns, end);
+}
+
 /// [`Live`], whose page tables put these shared pages into the pool.
 struct MarksInPool(Live, u64);
 
