@@ -4,6 +4,7 @@
 
 use super::lifetime_resolver::LifetimeObservation;
 use super::lifetimes::LifetimesKernel;
+use crate::bpf::attach::AttachSpec;
 use crate::model::sharing::{NAMED, Sharer, UNKNOWN, plain_function, plain_module, says_why};
 use memveil_ebpf_common::{MV_LT_STACK_FAILED, MV_LT_STACK_KEY, MV_LT_STACK_NONE};
 use std::collections::{BTreeMap, BTreeSet};
@@ -14,19 +15,23 @@ pub(crate) const MORE_FRAMES: &str = "...";
 /// Frame text that stands for a direct caller nobody can name.
 pub(crate) const NO_CALLER: &str = "!";
 
-/// What the probes attach to; it can be listed below its caller.
+/// What the probes attach to by default; it can be listed below its caller.
 const SHARED: [&str; 2] = ["set_memory_decrypted", "set_memory_encrypted"];
 
 /// The frames from the direct caller on. The unwinder can leave it out, so
 /// `caller` is what the stack itself holds; empty when that is not known.
-pub(crate) fn from_caller(frames: Vec<String>, caller: &str) -> Vec<String> {
+/// `sites` are the places where the probes attached here.
+pub(crate) fn from_caller(frames: Vec<String>, caller: &str, sites: &[AttachSpec]) -> Vec<String> {
     // Without a symbol it is no kernel text.
     if caller.is_empty() || caller.starts_with("0x") {
         return vec![NO_CALLER.to_string()];
     }
     let probe = |f: &String| f.starts_with("bpf_prog_") || f.starts_with("bpf_trampoline_");
     let mut rest = frames.into_iter().skip_while(probe).peekable();
-    rest.next_if(|frame| SHARED.contains(&&**frame));
+    let hooked = |frame: &String| {
+        SHARED.contains(&&**frame) || sites.iter().any(|site| site.target_a == *frame)
+    };
+    rest.next_if(hooked);
     rest.next_if(|frame| frame == caller);
     std::iter::once(caller.to_string()).chain(rest).collect()
 }

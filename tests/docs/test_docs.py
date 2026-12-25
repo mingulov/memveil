@@ -169,6 +169,7 @@ CODE_PATTERNS = (
 UNUSED_CODES = {"load-check", "available", "no-hook"}
 # `doctor` attaches nothing, starts no recorder and writes no recording.
 NOT_IN_DOCTOR = {"attach-failed", "folder-denied", "folder-missing",
+                 "hooks-file-unreadable", "hooks-file-wrong",
                  "recorder-killed", "no-space", "output-denied",
                  "output-exists", "output-not-private", "output-parent-missing",
                  "workload-receipt-unavailable"}

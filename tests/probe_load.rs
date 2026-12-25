@@ -208,7 +208,7 @@ fn declared_differently(btf: &[u8], function: &str) -> bool {
 fn module_site(symbols: &str, program: &str) -> Option<AttachSpec> {
     let mut hooks = DMA.parts.iter().filter(|part| part.in_module);
     let hook = hooks.find_map(|part| part.hooks.iter().find(|h| h.program == program))?;
-    let mut site = hook.at(hook.first());
+    let mut site = hook.at(hook.first().name);
     let module = symbols.lines().find_map(|line| {
         let (symbol, module) = line.split_once("\t[")?;
         let name = symbol.rsplit(' ').next()?;

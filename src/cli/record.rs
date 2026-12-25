@@ -28,13 +28,16 @@ use crate::capture::run::{
 };
 use crate::capture::writer::{MAX_EVENTS_BUDGET, MIN_EVENTS_BUDGET};
 use crate::cli::durations::parse_duration_s;
-use crate::cli::options::{self, Misuse, Verb, Words, flag, misuse, path, text};
+use crate::cli::options::{
+    self, HOOKS_HELP, HOOKS_MORE, Misuse, Verb, Words, flag, misuse, path, text,
+};
 use crate::cli::report::{CliError, EXIT_INVALID, invalid_capability_message, stdout_failed};
 use crate::model::exposure::{CAP_COPY_ACTUAL, CAP_EXPOSURE_CONTEXT, CAP_MAPPING_LIFECYCLE};
 use crate::model::folder::MAX_FOLDERS;
+use crate::platform::hook_names::HookNames;
 use crate::platform::stdout::write_stdout;
 use crate::say::{note, refuse as end_with};
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 
 /// The options of the record verb.
 pub(crate) const VERB: Verb = Verb {
@@ -42,7 +45,7 @@ pub(crate) const VERB: Verb = Verb {
     usage: concat!(
         "usage: memveil record --output DIR [--duration DURATION] [--capability LIST]\n",
         "       [--device NAME] [--strict] [--max-events-bytes N]\n",
-        "       [--observe-after-ms N] [--folder DIR]...\n",
+        "       [--observe-after-ms N] [--folder DIR]... [--hooks FILE]\n",
     ),
     about: "Record what this guest does with its bounce buffers and with the memory that it \
         shares. Needs root. memveil report shows the recording.",
@@ -94,6 +97,7 @@ pub(crate) const VERB: Verb = Verb {
             "say whether the disk below DIR is encrypted",
         )
         .many(),
+        path("--hooks", "FILE", HOOKS_HELP),
     ],
     sources: true,
     more: &[
@@ -113,9 +117,9 @@ pub(crate) const VERB: Verb = Verb {
          SESSION EARLIEST_NS LATEST_NS, then close the pipe. The times are of \
          CLOCK_MONOTONIC of this guest: the workload ended between them. --duration still \
          ends the recording.",
-        "--folder needs the source exposure-context. The recording has the answer at the start \
-         and at the end: encrypted by dm-crypt, plain, or unknown and why. It has the number of \
-         the folder on the command line, never its path.",
+        "--folder needs exposure-context. The recording has the answer at the start and at the \
+         end: encrypted by dm-crypt, plain, or unknown and why; never the path.",
+        HOOKS_MORE,
     ],
     exits: &[
         (
@@ -126,7 +130,7 @@ pub(crate) const VERB: Verb = Verb {
             1,
             "an error while recording; a line says when what came before it is saved",
         ),
-        (2, "wrong options"),
+        (2, "wrong options, or no such folder or file"),
         (3, "cannot record here, or the output exists"),
         (
             4,
@@ -183,6 +187,7 @@ pub(crate) fn parse_record_args(args: &[OsString]) -> Result<RecordOptions, Misu
         }
         opts.observe_after_ms = Some(ms);
     }
+    opts.hooks_file = found.path("--hooks").map(OsStr::to_owned);
     let folders = found.each(&["--folder"]);
     opts.folders = folders.iter().map(|(_, dir)| dir.into()).collect();
     if !opts.folders.is_empty() && !has(CAP_EXPOSURE_CONTEXT) {
@@ -214,7 +219,13 @@ fn record_done_line(end_reason: &str, outcome: &str, exit_code: i64) -> String {
 /// `root` is the evidence root ("" for the live host). Refusals print one
 /// diagnostic and exit 3 before any BPF or output
 /// resource exists.
-pub fn run_record_with(root: &str, opts: RecordOptions) -> i64 {
+pub fn run_record_with(root: &str, mut opts: RecordOptions) -> i64 {
+    if let Some(file) = &opts.hooks_file {
+        match HookNames::read(file) {
+            Ok(names) => opts.hooks = names,
+            Err(no) => return end_with("record", no, EXIT_INVALID),
+        }
+    }
     if let Err(no) = folders::check("--folder", &opts.folders) {
         return end_with("record", no, EXIT_INVALID);
     }
@@ -299,6 +310,7 @@ mod tests {
     use super::{VERB, parse_record_args, record_done_line, unmatched};
     use crate::model::exposure::CAP_GROUP_IO;
     use crate::platform::hooks::source_names;
+    use std::ffi::OsStr;
 
     fn args(words: &[&str]) -> Vec<std::ffi::OsString> {
         words.iter().map(std::ffi::OsString::from).collect()
@@ -547,6 +559,8 @@ mod tests {
             of(&["--folder", "/secret"]).unwrap_err(),
             "--folder needs --capability exposure-context"
         );
+        let hooks = of(&["--hooks", "/a"]).unwrap();
+        assert_eq!(hooks.hooks_file.as_deref(), Some(OsStr::new("/a")));
         let valid = base(&["--observe-after-ms=100", "--duration", "1"]);
         assert_eq!(
             parse_record_args(&valid).unwrap().observe_after_ms,

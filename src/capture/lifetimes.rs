@@ -133,7 +133,7 @@ pub(crate) fn frame_text(frame: &[u8]) -> String {
 
 /// The frames of one kept stack from the direct caller on. A stack of
 /// `limit` frames may go on.
-fn decode_stack(raw: &[u8; MV_LT_STACK_BYTES], limit: u64) -> Vec<String> {
+fn decode_stack(raw: &[u8; MV_LT_STACK_BYTES], limit: u64, sites: &[AttachSpec]) -> Vec<String> {
     let (count, text) = raw.split_at(8);
     let (text, caller) = text.split_at(MV_LT_STACK_FRAMES * MV_LT_FRAME_BYTES);
     let given = count
@@ -151,7 +151,7 @@ fn decode_stack(raw: &[u8; MV_LT_STACK_BYTES], limit: u64) -> Vec<String> {
     if given >= limit {
         frames.push(MORE_FRAMES.to_string());
     }
-    from_caller(frames, &frame_text(caller))
+    from_caller(frames, &frame_text(caller), sites)
 }
 
 /// Frames this kernel reads of one stack at most; 0 when it does not say.
@@ -854,7 +854,7 @@ impl LifetimesKernel for NativeLifetimes {
         stacks
             .get(&key, 0)
             .ok()
-            .map(|raw| decode_stack(&raw, limit))
+            .map(|raw| decode_stack(&raw, limit, &self.sites))
     }
 
     fn names_refused(&self) -> bool {
@@ -1578,7 +1578,7 @@ mod tests {
             // The direct caller has its own place; here it is the first frame.
             let first = texts[0].as_bytes();
             raw[caller_at..caller_at + first.len()].copy_from_slice(first);
-            decode_stack(&raw, limit)
+            decode_stack(&raw, limit, &[])
         };
         let kept = |count, texts: &[&str]| kept_at(17, count, texts);
         assert_eq!(kept(2, &["f", "g [m]"]), ["f", "g [m]"]);
@@ -1601,7 +1601,10 @@ mod tests {
         let mut raw = [0u8; MV_LT_STACK_BYTES];
         raw[0] = 1;
         raw[8] = b'g';
-        assert_eq!(decode_stack(&raw, 17), [crate::capture::sharer::NO_CALLER]);
+        assert_eq!(
+            decode_stack(&raw, 17, &[]),
+            [crate::capture::sharer::NO_CALLER]
+        );
     }
 
     #[test]

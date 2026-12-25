@@ -108,16 +108,19 @@ impl Hook {
         &self.targets[0]
     }
 
-    /// The attach site at one of the places, for the loader.
-    pub fn at(&self, target: &Target) -> AttachSpec {
-        let (a, b) = target.name.split_once(':').unwrap_or((target.name, ""));
+    /// The attach site at the function or tracepoint of this name, for the loader.
+    pub fn at(&self, name: &str) -> AttachSpec {
+        let (a, b) = name.split_once(':').unwrap_or((name, ""));
         AttachSpec::new(self.program, self.kind, a, b)
     }
 }
 
 /// The preferred attach sites of a list of hooks, in order.
 pub fn specs(hooks: &[Hook]) -> Vec<AttachSpec> {
-    hooks.iter().map(|hook| hook.at(hook.first())).collect()
+    hooks
+        .iter()
+        .map(|hook| hook.at(hook.first().name))
+        .collect()
 }
 
 /// How the names of the functions begin that start DMA for a driver. One that

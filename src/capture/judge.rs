@@ -22,7 +22,7 @@ use crate::model::exposure::{
 };
 use crate::model::guest::GuestType;
 use crate::model::session::{
-    EvidenceItem, LEFT_OUT, NOT_COUNTED, SECOND_COPY, clip_gap, not_counted,
+    EvidenceItem, HOOK_NAMES, LEFT_OUT, NOT_COUNTED, SECOND_COPY, clip_gap, not_counted,
 };
 use crate::platform::btf::{BtfFunctions, classify_btf_message, read_btf_func_proto};
 use crate::platform::clock::{TimensOut, timens_problem};
@@ -30,6 +30,7 @@ use crate::platform::evidence::{
     EnvironmentEvidence, platform_cell_for_capability, unknown_cell_reason, unknown_cell_remedy,
     unknown_guest_words,
 };
+use crate::platform::hook_names::HookNames;
 use crate::platform::hooks::{
     DMA_LISTS, DMA_NEW_QUEUES, DMA_QUEUES, Hook, Part, SOURCES, Source, Target,
 };
@@ -56,6 +57,8 @@ pub(crate) struct Evidence<'a> {
     pub reader: &'a EvidenceReader,
     pub env: &'a EnvironmentEvidence,
     pub clock: &'a TimensOut,
+    /// Those of `--hooks`.
+    names: HookNames,
     symbols: OnceCell<Option<String>>,
     types: OnceCell<Result<BtfFunctions, LiveVerdict>>,
     traced: OnceCell<Result<String, LiveVerdict>>,
@@ -73,12 +76,19 @@ impl<'a> Evidence<'a> {
             reader,
             env,
             clock,
+            names: HookNames::default(),
             symbols: OnceCell::new(),
             types: OnceCell::new(),
             traced: OnceCell::new(),
             gate: OnceCell::new(),
             judged: RefCell::new(Vec::new()),
         }
+    }
+
+    /// Try these names of functions first.
+    pub(crate) fn with_names(mut self, names: &HookNames) -> Self {
+        self.names.clone_from(names);
+        self
     }
 
     /// The kernel symbol table, or `None` when it cannot be read.
@@ -123,6 +133,15 @@ pub(crate) enum Offsets {
 /// A part of a source that attaches, and where.
 pub(crate) type PartSites = (&'static Part, Vec<AttachSpec>);
 
+/// A hook at a function that has another name than in the table.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Renamed {
+    pub hook: &'static str,
+    pub name: String,
+    /// The kernel can trace the name of the table too: its calls are not seen.
+    pub both: bool,
+}
+
 /// What the loader and the recording take over.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Ready {
@@ -134,6 +153,8 @@ pub(crate) struct Ready {
     /// Hooked functions of which the compiler made a copy that no probe sees.
     pub copies: Vec<(String, String)>,
     pub offsets: Offsets,
+    /// The hooks that attach to a name of `--hooks`.
+    pub renamed: Vec<Renamed>,
     /// One line for each checked type or member.
     pub layouts: Vec<String>,
     /// Entry points of this kernel that no hook records.
@@ -231,15 +252,46 @@ impl Admitted {
             for (part, reason) in &ready.missing {
                 gaps.push(not_counted_item(cap, part, reason));
             }
-            for (function, copy) in &ready.copies {
+            for Renamed { hook, name, .. } in ready.renamed.iter().filter(|r| r.both) {
                 let text = format!(
-                    "{cap}: the compiler made a copy of {function} ({copy}) that no probe \
+                    "{cap}: --hooks gives {name} for {hook}, and this kernel has {hook} too, \
+                     which no probe sees: its numbers are \"at least\""
+                );
+                gaps.push(item(SECOND_COPY, text));
+            }
+            for (function, copy) in &ready.copies {
+                // The reports know a function by its name in the table.
+                let mut renamed = ready.renamed.iter();
+                let of = renamed.find(|renamed| renamed.name == *function);
+                let of = of.map_or(String::new(), |of| format!(", in place of {},", of.hook));
+                let text = format!(
+                    "{cap}: the compiler made a copy of {function}{of} ({copy}) that no probe \
                      sees: its numbers are \"at least\""
                 );
                 gaps.push(item(SECOND_COPY, text));
             }
         }
         gaps
+    }
+
+    /// Which hooks attach to a name of `--hooks`; `None` without that option.
+    pub(crate) fn hook_names(&self, names: &HookNames) -> Option<EvidenceItem> {
+        if names.is_empty() {
+            return None;
+        }
+        let mut used: Vec<String> = Vec::new();
+        for renamed in self.sources.iter().flat_map(|(_, ready)| &ready.renamed) {
+            let text = format!("{} is {} here", renamed.hook, renamed.name);
+            if !used.contains(&text) {
+                used.push(text);
+            }
+        }
+        let used = if used.is_empty() {
+            "none is used here".to_string()
+        } else {
+            used.join(", ")
+        };
+        Some(gap_item(HOOK_NAMES, format!("names from a file: {used}")))
     }
 }
 
@@ -409,6 +461,7 @@ fn check_kernel(source: &Source, evidence: &Evidence) -> Result<Ready, LiveVerdi
         parts: Vec::new(),
         missing: Vec::new(),
         copies: Vec::new(),
+        renamed: Vec::new(),
         offsets: Offsets::None,
         layouts: Vec::new(),
         unrecorded: Vec::new(),
@@ -421,10 +474,11 @@ fn check_kernel(source: &Source, evidence: &Evidence) -> Result<Ready, LiveVerdi
         if traces(hook) {
             let target = hook.first();
             ready.offsets = Offsets::Attempt(check_tracepoint(reader, target.name)?);
-            ready.hooks.push(hook.at(target));
+            ready.hooks.push(hook.at(target.name));
         } else {
-            let target = find_function(btf, hook)?.ok_or_else(|| absent(evidence, hook))?;
-            ready.hooks.push(hook.at(target));
+            let site = find_function(btf, hook, &evidence.names)?;
+            let site = site.ok_or_else(|| absent(evidence, hook))?;
+            ready.hooks.push(site);
         }
     }
     let read = verify_core_layouts(&btf.data, source.layouts, &mut ready.layouts);
@@ -444,10 +498,11 @@ fn check_kernel(source: &Source, evidence: &Evidence) -> Result<Ready, LiveVerdi
         let sites = check_part(part, evidence, btf, traced, &mut offsets);
         match sites {
             Ok(sites) => ready.parts.push((part, sites)),
-            Err(_) if nothing_to_count(part, btf, traced) => {}
+            Err(_) if nothing_to_count(part, btf, traced, &evidence.names) => {}
             Err(no) => ready.missing.push((part, no.reason)),
         }
     }
+    ready.renamed = renamed(source, &ready, traced);
     let functions: Vec<(&str, Option<&str>)> = ready
         .hooks
         .iter()
@@ -466,11 +521,20 @@ fn check_kernel(source: &Source, evidence: &Evidence) -> Result<Ready, LiveVerdi
         }
         CAP_OBJECT_LIFETIMES => {
             check_copies(evidence, &functions[..ready.hooks.len()])?;
+            let needed = |r: &&Renamed| source.hooks.iter().any(|h| h.first().name == r.hook);
+            if let Some(r) = ready.renamed.iter().filter(needed).find(|r| r.both) {
+                let (hook, name) = (r.hook, &r.name);
+                // Like a second copy: memory would be converted unseen.
+                return Err(live_refuse(format!(
+                    "object-lifetimes hooks not usable: --hooks gives {name} for {hook}, but \
+                     this kernel has {hook} too, and no probe would see its calls"
+                )));
+            }
             ready.offsets = Offsets::Birth(checked_birth_offset(&btf.data)?);
         }
         CAP_DMA_PATHS => {
             ready.offsets = Offsets::Dma(offsets);
-            ready.unrecorded = unrecorded_paths(evidence.symbols());
+            ready.unrecorded = unrecorded_paths(evidence.symbols(), &ready.renamed);
         }
         _ => {}
     }
@@ -511,18 +575,12 @@ fn check_part(
     let mut modules: Vec<(String, BtfFunctions)> = Vec::new();
     let mut sites = Vec::new();
     for hook in part.hooks {
-        if let Some(target) = find_function(btf, hook)? {
-            sites.push(hook.at(target));
+        if let Some(site) = find_function(btf, hook, &evidence.names)? {
+            sites.push(site);
         } else if part.in_module
-            && let Some(module) = module_of(traced, hook)?
+            && let Some(module) = module_of(traced, hook, &evidence.names)?
         {
-            sites.push(find_in_module(
-                evidence.reader,
-                btf,
-                &mut modules,
-                hook,
-                module,
-            )?);
+            sites.push(find_in_module(evidence, btf, &mut modules, hook, module)?);
         } else {
             return Err(absent(evidence, hook));
         }
@@ -547,11 +605,15 @@ fn check_part(
 
 /// The loaded module that has the hook's function, if the image has none of
 /// that name. The kernel lists a module's functions with its name.
-fn module_of<'a>(traced: &'a str, hook: &Hook) -> Result<Option<&'a str>, LiveVerdict> {
-    for target in hook.targets {
+fn module_of<'a>(
+    traced: &'a str,
+    hook: &Hook,
+    names: &HookNames,
+) -> Result<Option<&'a str>, LiveVerdict> {
+    for wanted in names_of(hook, names) {
         let lines = traced.split('\n').map(filter_line);
         let places: Vec<Option<&str>> = lines
-            .filter(|(function, _)| *function == target.name)
+            .filter(|(function, _)| *function == wanted)
             .map(|(_, module)| module)
             .collect();
         match places[..] {
@@ -559,8 +621,8 @@ fn module_of<'a>(traced: &'a str, hook: &Hook) -> Result<Option<&'a str>, LiveVe
             [module] => return Ok(module),
             _ if places.contains(&None) => return Ok(None),
             _ => {
-                let name = label(hook.kind, target.name);
-                return Err(ambiguous(&name, target.name, places.len()));
+                let name = label(hook.kind, wanted);
+                return Err(ambiguous(&name, wanted, places.len()));
             }
         }
     }
@@ -570,7 +632,7 @@ fn module_of<'a>(traced: &'a str, hook: &Hook) -> Result<Option<&'a str>, LiveVe
 /// The site of one hook in a loaded module. `modules` keeps the type data of
 /// those that were read.
 fn find_in_module(
-    reader: &EvidenceReader,
+    evidence: &Evidence,
     btf: &BtfFunctions,
     modules: &mut Vec<(String, BtfFunctions)>,
     hook: &Hook,
@@ -580,32 +642,38 @@ fn find_in_module(
     let at = match known {
         Some(at) => at,
         None => {
-            let types = read_module_btf(reader, &btf.data, module)?;
+            let types = read_module_btf(evidence.reader, &btf.data, module)?;
             modules.push((module.to_string(), BtfFunctions::new(types)));
             modules.len() - 1
         }
     };
-    let target = find_function(&modules[at].1, hook)?.ok_or_else(|| {
+    let site = find_function(&modules[at].1, hook, &evidence.names)?;
+    let mut site = site.ok_or_else(|| {
         let name = hook.first().name;
         live_refuse(format!(
             "{}: function {name} is not in the type data of the module {module}",
             label(hook.kind, name)
         ))
     })?;
-    let mut site = hook.at(target);
     site.module = Some(module.to_string());
     Ok(site)
 }
 
 /// True when this kernel is known to have none of the functions whose calls
 /// the part would count.
-fn nothing_to_count(part: &Part, btf: &BtfFunctions, traced: &str) -> bool {
+fn nothing_to_count(part: &Part, btf: &BtfFunctions, traced: &str, names: &HookNames) -> bool {
+    let given = part
+        .hooks
+        .iter()
+        .flat_map(|hook| names.of(hook.first().name));
+    let mut counts = part.counts.to_vec();
+    counts.extend(given.map(String::as_str));
     let in_module = || {
         let mut names = traced.split('\n').map(|line| filter_line(line).0);
-        names.any(|name| part.counts.contains(&name))
+        names.any(|name| counts.contains(&name))
     };
     !part.counts.is_empty()
-        && btf.has_any(part.counts) == Some(false)
+        && btf.has_any(&counts) == Some(false)
         && !(part.in_module && in_module())
 }
 
@@ -620,17 +688,21 @@ pub(crate) fn label(kind: AttachKind, function: &str) -> String {
 
 /// The first of the hook's functions that this type data declares as the
 /// probe reads it. Else the refusal of one that exists, or none.
-fn find_function(btf: &BtfFunctions, hook: &Hook) -> Result<Option<&'static Target>, LiveVerdict> {
+fn find_function(
+    btf: &BtfFunctions,
+    hook: &Hook,
+    names: &HookNames,
+) -> Result<Option<AttachSpec>, LiveVerdict> {
     let mut other_shape = None;
-    for target in hook.targets {
-        let name = label(hook.kind, target.name);
-        let live = btf.signature(target.name);
+    for function in names_of(hook, names) {
+        let name = label(hook.kind, function);
+        let live = btf.signature(function);
         if !live.ok {
             let code = classify_btf_message(&live.message);
             if !code.is_empty() {
                 return Err(live_unknown_code(format!("{name}: {}", live.message), code));
             }
-            if live.message != format!("function {} not found", target.name) {
+            if live.message != format!("function {function} not found") {
                 other_shape.get_or_insert(live_refuse(format!("{name}: {}", live.message)));
             }
             continue;
@@ -640,14 +712,25 @@ fn find_function(btf: &BtfFunctions, hook: &Hook) -> Result<Option<&'static Targ
             other_shape.get_or_insert(live_refuse_code(width, "signature-width"));
             continue;
         }
-        if target
-            .signatures
+        // A name of the user stands for the function of the table: any of its
+        // shapes will do.
+        let mut own = hook
+            .targets
             .iter()
-            .any(|known| frozen_sig_matches(&live, known, target.name))
-        {
-            return Ok(Some(target));
+            .filter(|t| t.name == function)
+            .peekable();
+        let fits = |target: &Target| {
+            let mut known = target.signatures.iter();
+            known.any(|known| frozen_sig_matches(&live, known, target.name))
+        };
+        let fits = match own.peek() {
+            Some(_) => own.any(fits),
+            None => hook.targets.iter().any(fits),
+        };
+        if fits {
+            return Ok(Some(hook.at(function)));
         }
-        let shape = read_btf_func_proto(&btf.data, target.name);
+        let shape = read_btf_func_proto(&btf.data, function);
         let shape = if shape.ok {
             format!(" (live: {})", shape.canonical)
         } else {
@@ -667,7 +750,45 @@ fn find_function(btf: &BtfFunctions, hook: &Hook) -> Result<Option<&'static Targ
 /// Why no type data has a function of the hook.
 fn absent(evidence: &Evidence, hook: &Hook) -> LiveVerdict {
     let name = hook.first().name;
-    live_kallsyms_split(evidence.symbols(), &label(hook.kind, name), name)
+    let mut no = live_kallsyms_split(evidence.symbols(), &label(hook.kind, name), name);
+    if !evidence.names.of(name).is_empty() {
+        no.reason += ", nor any name of --hooks";
+    }
+    no
+}
+
+/// The names of the function of a hook: those of the user, then its own.
+fn names_of<'a>(hook: &'a Hook, names: &'a HookNames) -> impl Iterator<Item = &'a str> {
+    let own = hook.targets.iter().map(|target| target.name);
+    let given = names.of(hook.first().name).iter().map(String::as_str);
+    given.chain(own)
+}
+
+/// The hooks whose place has a name that is not in the table.
+fn renamed(source: &Source, ready: &Ready, traced: &str) -> Vec<Renamed> {
+    let mut out: Vec<Renamed> = Vec::new();
+    let parts = ready.parts.iter().flat_map(|(_, sites)| sites);
+    for site in ready.hooks.iter().chain(parts) {
+        let mut hooks = source.all_hooks();
+        let Some(hook) = hooks.find(|hook| hook.program == site.program) else {
+            continue;
+        };
+        let known = |target: &Target| target.name == site.target_a;
+        if site.kind == AttachKind::Tracepoint
+            || hook.targets.iter().any(known)
+            || out.iter().any(|seen| seen.name == site.target_a)
+        {
+            continue;
+        }
+        let own = hook.first().name;
+        let mut lines = traced.split('\n').map(filter_line);
+        out.push(Renamed {
+            hook: own,
+            name: site.target_a.clone(),
+            both: lines.any(|(function, _)| function == own),
+        });
+    }
+    out
 }
 
 /// Where the kernel describes one tracepoint.

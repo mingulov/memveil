@@ -169,6 +169,35 @@ fn a_folder_that_is_not_there_refuses_before_recording() {
     std::fs::remove_dir_all(&at).unwrap();
 }
 
+/// As above: a wrong file of names is found before anything records.
+#[test]
+fn a_wrong_file_of_hook_names_refuses_before_recording() {
+    let at = dir("hooks");
+    std::fs::write(at.join("secret"), r#"{"kfree": ["a"]}"#).unwrap();
+    let output = at.join("none/cap");
+    for (name, code) in [
+        ("secret-gone", "hooks-file-unreadable"),
+        ("secret", "hooks-file-wrong"),
+    ] {
+        for verb in ["shared", "record", "doctor"] {
+            let mut command = memveil();
+            command.arg(verb).arg("--hooks").arg(at.join(name));
+            if verb != "doctor" {
+                command.arg("--output").arg(&output);
+            }
+            let got = command.output().unwrap();
+            assert_eq!(got.status.code(), Some(2), "{verb}: {}", err(&got));
+            let text = err(&got);
+            assert!(text.contains(&format!("code: {code}\n")), "{text}");
+            assert!(
+                text.contains(": --hooks: ") && !text.contains("secret"),
+                "{text}"
+            );
+        }
+    }
+    std::fs::remove_dir_all(&at).unwrap();
+}
+
 #[test]
 fn bad_since_or_output_refuses_before_recording() {
     let at = dir("output");

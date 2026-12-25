@@ -12,7 +12,7 @@
 //! coverages, confidences, severities, codes) render verbatim;
 //! their character sets are inert in table cells.
 
-use super::context::{hypervisor_isolation, measured_duration, recorded_value};
+use super::context::{hypervisor_isolation, measured_duration, recorded_sources, recorded_value};
 use super::text::{
     NO_ATTESTATION, escape_text, exposure_operation_marker, integrity_line,
     push_exposure_fact_window, push_unknown_size, summary_lines, verdict_line,
@@ -286,7 +286,7 @@ pub fn render_markdown(rep: &Report) -> String {
     out.push_str(&rep.env.evidence.len().to_string());
     out.push_str("\n- ");
     out.push_str(NO_ATTESTATION);
-    for source in ["kernel.release", "hooks.check", "measurement_scope"] {
+    for source in recorded_sources(&rep.env.evidence) {
         out.push_str("\n- recorded ");
         out.push_str(&escape_markdown(source));
         out.push_str(": ");

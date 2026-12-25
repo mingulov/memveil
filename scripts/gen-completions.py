@@ -24,6 +24,7 @@ import sys
 
 # The words after an option in the help that stand for a directory.
 DIRECTORIES = ("DIR", "OLD", "FOLDER")
+FILE = "FILE"
 GROUP = "io"
 
 
@@ -97,6 +98,10 @@ _memveil_words() {
 }
 _memveil_dirs() {
     mapfile -t COMPREPLY < <(compgen -d -- "$cur")
+    compopt -o filenames 2>/dev/null
+}
+_memveil_files() {
+    mapfile -t COMPREPLY < <(compgen -f -- "$cur")
     compopt -o filenames 2>/dev/null
 }
 _memveil_list() {
@@ -181,6 +186,8 @@ def render_bash(surface):
                 action = '_memveil_words "%s"' % " ".join(verb.values(option))
             elif word in DIRECTORIES:
                 action = "_memveil_dirs"
+            elif word == FILE:
+                action = "_memveil_files"
             else:
                 action = ":"
             values.append('        "%s %s") %s; return 0 ;;'
@@ -212,6 +219,8 @@ def zsh_option(surface, verb, option):
         action = "value:(%s)" % " ".join(verb.values(option))
     elif word in DIRECTORIES:
         action = "directory:_files -/"
+    elif word == FILE:
+        action = "file:_files"
     else:
         action = "%s: " % re.sub(r"[^A-Za-z]+", " ", word).strip()
     star = "*" if option in verb.again else ""

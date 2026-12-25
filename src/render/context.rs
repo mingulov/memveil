@@ -2,7 +2,7 @@
 //! Captured context only; these strings never admit the current host.
 
 use crate::model::report::Report;
-use crate::model::session::{EvidenceItem, HYPERVISOR_ISOLATION};
+use crate::model::session::{EvidenceItem, HOOK_NAMES, HYPERVISOR_ISOLATION};
 use crate::model::validate::format_u64;
 
 /// The environment line's isolation part, `""` when the capture holds
@@ -19,6 +19,15 @@ pub fn hypervisor_isolation(evidence: &[EvidenceItem]) -> String {
     } else {
         String::new()
     }
+}
+
+/// What a report tells of the evidence, one line each.
+pub(crate) fn recorded_sources(evidence: &[EvidenceItem]) -> impl Iterator<Item = &'static str> {
+    // Only a recording with other names of hooks has that line.
+    let named = evidence.iter().any(|item| item.source == HOOK_NAMES);
+    let names = named.then_some(HOOK_NAMES);
+    let first = ["kernel.release", "hooks.check"].into_iter();
+    first.chain(names).chain(["measurement_scope"])
 }
 
 /// Keep conflicting captured interpretations explicit, before escaping.
@@ -95,6 +104,14 @@ mod tests {
             recorded_value(&typed, "kernel.release"),
             "unavailable (no captured provenance)"
         );
+    }
+
+    #[test]
+    fn other_names_of_hooks_have_a_line_only_when_there_are_some() {
+        let of = |item| recorded_sources(&[item]).collect::<Vec<_>>();
+        let usual = ["kernel.release", "hooks.check", "measurement_scope"];
+        assert_eq!(of(provenance("hooks.check", "x")), usual);
+        assert_eq!(of(provenance(HOOK_NAMES, "x"))[2], "hooks.names");
     }
 
     #[test]
