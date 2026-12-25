@@ -78,7 +78,7 @@ Not released yet.
   recording keeps it: `.facts.guest.values.vmpl`, null when it is not known.
 - On a guest of Hyper-V with a mark in the page tables (SEV-SNP or TDX) `memveil shared`
   compares the kernel's list with the page tables page by page: `list_and_page_tables` with
-  `both`, `only_list` and `only_tables`, and a line `kernel's list` when they differ. Tested
+  `both_pages`, `only_list_pages` and `only_tables_pages`, and a line `kernel's list` when they differ. Tested
   with made-up data only.
 - On Hyper-V `memveil shared` tells the device channels apart by class of device when the host
   can read those of one class and not of another; the JSON always has the list `device_channels`.

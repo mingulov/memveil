@@ -3120,16 +3120,19 @@ fn the_first_line_names_the_vmpl_when_it_is_known() {
 fn compared(marked: u64, found: &[(&str, u64)]) -> Pair {
     let mut classes = VBS.to_vec();
     classes.extend(found);
-    edited(listed("sev-snp", &classes), |s| {
-        for sample in &mut s.exposure.samples {
-            for (key, n) in &mut sample.counts {
-                if key == "direct-enc-marked-slots" {
-                    (*key, *n) = ("direct-shared-marked-slots".into(), marked);
-                }
+    edited(listed("sev-snp", &classes), |s| marked_as_shared(s, marked))
+}
+
+/// The page tables mark this many pages as shared.
+fn marked_as_shared(s: &mut Session, marked: u64) {
+    for sample in &mut s.exposure.samples {
+        for (key, n) in &mut sample.counts {
+            if key == "direct-enc-marked-slots" {
+                (*key, *n) = ("direct-shared-marked-slots".into(), marked);
             }
-            sample.counts.sort();
         }
-    })
+        sample.counts.sort();
+    }
 }
 
 fn sizes(both: u64, list: u64, tables: u64) -> [(&'static str, u64); 3] {
@@ -3146,7 +3149,7 @@ fn the_list_of_the_kernel_is_compared_with_the_page_tables() {
     let page = |pair: &Pair| text(&show(pair));
     let same = compared(70_619, &sizes(70_619, 0, 0));
     assert!(!page(&same).contains("kernel's list "));
-    let object = r#""list_and_page_tables":{"status":"known","reason":"compared-page-by-page","values":{"both":"70619","only_list":"0","only_tables":"0"}}"#;
+    let object = r#""list_and_page_tables":{"status":"known","reason":"compared-page-by-page","values":{"both_pages":"70619","only_list_pages":"0","only_tables_pages":"0"}}"#;
     assert!(json(&show(&same)).contains(object));
     // Another number: no total, and the line says where they differ.
     let other = compared(70_618, &sizes(70_617, 2, 1));
@@ -3164,7 +3167,7 @@ fn the_list_of_the_kernel_is_compared_with_the_page_tables() {
         "{moved}"
     );
 
-    let nothing = r#""values":{"both":null,"only_list":null,"only_tables":null}"#;
+    let nothing = r#""values":{"both_pages":null,"only_list_pages":null,"only_tables_pages":null}"#;
     for (pair, reason) in [
         (listed("vbs", &VBS), "no-mark-in-the-page-tables"),
         (listed("vbs", &[]), "no-kernel-list"),
@@ -3276,9 +3279,33 @@ fn channels_are_shown_by_class_only_where_the_classes_differ() {
     let json = |pair: &Pair| json(&show(pair));
     let rows = r#""device_channels":[{"status":"known","reason":"pages-in-the-kernels-list-of-shared-pages","values":{"class":"network","vmbus_channels":"2","vmbus_hidden_rings":"2","vmbus_hidden_buffers":"2"}},"#;
     assert!(json(&of_rows(&with_classes(&mixed))).contains(rows));
-    for pair in [snp(), listed("vbs", &VBS)] {
-        assert!(json(&pair).contains(r#""device_channels":[]"#));
+    assert!(json(&snp()).contains(r#""device_channels":[]"#));
+    // An empty list would say that there are none.
+    let without = |key: &str| {
+        let mut rows = VBS.to_vec();
+        rows.retain(|(name, _)| !name.starts_with(key));
+        rows
+    };
+    for (rows, why) in [
+        (VBS.to_vec(), "classes-not-recorded"),
+        (without("vmbus-"), "devices-not-read"),
+        (vec![], "no-kernel-list"),
+    ] {
+        let want = format!(
+            r#""device_channels":[{{"status":"not_measured","reason":"{why}","values":{{}}}}]"#
+        );
+        let shown = json(&listed("vbs", &rows));
+        assert!(shown.contains(&want), "{want} {shown}");
     }
+    // Without the places there is no line for them, so none for the classes.
+    let mut rows = with_classes(&mixed);
+    let compared = sizes(70_618, 1, 1);
+    rows.extend(compared.map(|(key, n)| (key.to_string(), n)));
+    let shown = text(&show(&edited(of_rows(&rows), |s| {
+        marked_as_shared(s, 70_619)
+    })));
+    assert!(shown.contains("where it is         unknown"), "{shown}");
+    assert!(!shown.contains("device channel"), "{shown}");
 }
 
 #[test]

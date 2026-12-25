@@ -1523,7 +1523,9 @@ fn opened_kinds<B: TraversalBackend + ?Sized>(
 
 /// The kernel's list page by page against the `shared` pages that the page
 /// tables show. The walk lists a limited number of pieces, so it goes on where
-/// the last one ended until it saw all. `None` when it now finds another number.
+/// the last one ended until it saw all, in half of the time that is left. `None`
+/// when it now finds another number. The list of the sweep before does not help:
+/// it has no page of the bounce pool.
 fn against<B: TraversalBackend + ?Sized>(
     plan: &SweepPlan,
     listed: &Look,
@@ -1532,11 +1534,12 @@ fn against<B: TraversalBackend + ?Sized>(
     stopped: &mut dyn FnMut() -> bool,
 ) -> Option<Against> {
     let started = std::time::Instant::now();
+    let budget = plan.budget / 2;
     let (mut from, mut both, mut found) = (plan.start_slot, 0, 0);
     loop {
         let mut rest = plan_traversal(from, plan.end_slot).ok()?;
         rest.levels = plan.levels;
-        rest.budget = plan.budget.saturating_sub(started.elapsed());
+        rest.budget = budget.saturating_sub(started.elapsed());
         rest.at = WalkAddresses {
             count: 0,
             ..plan.at
