@@ -28,34 +28,88 @@ fn rotr(x: u32, n: u32) -> u32 {
     x.rotate_right(n)
 }
 
-/// Compress the 64 bytes at `base` into the running state.
-fn sha256_block(h: &mut [u32; 8], data: &[u8], base: usize) {
-    #[rustfmt::skip]
-    const K: [u32; 64] = [
-        0x428A2F98, 0x71374491, 0xB5C0FBCF, 0xE9B5DBA5,
-        0x3956C25B, 0x59F111F1, 0x923F82A4, 0xAB1C5ED5,
-        0xD807AA98, 0x12835B01, 0x243185BE, 0x550C7DC3,
-        0x72BE5D74, 0x80DEB1FE, 0x9BDC06A7, 0xC19BF174,
-        0xE49B69C1, 0xEFBE4786, 0x0FC19DC6, 0x240CA1CC,
-        0x2DE92C6F, 0x4A7484AA, 0x5CB0A9DC, 0x76F988DA,
-        0x983E5152, 0xA831C66D, 0xB00327C8, 0xBF597FC7,
-        0xC6E00BF3, 0xD5A79147, 0x06CA6351, 0x14292967,
-        0x27B70A85, 0x2E1B2138, 0x4D2C6DFC, 0x53380D13,
-        0x650A7354, 0x766A0ABB, 0x81C2C92E, 0x92722C85,
-        0xA2BFE8A1, 0xA81A664B, 0xC24B8B70, 0xC76C51A3,
-        0xD192E819, 0xD6990624, 0xF40E3585, 0x106AA070,
-        0x19A4C116, 0x1E376C08, 0x2748774C, 0x34B0BCB5,
-        0x391C0CB3, 0x4ED8AA4A, 0x5B9CCA4F, 0x682E6FF3,
-        0x748F82EE, 0x78A5636F, 0x84C87814, 0x8CC70208,
-        0x90BEFFFA, 0xA4506CEB, 0xBEF9A3F7, 0xC67178F2,
-    ];
+#[rustfmt::skip]
+const K: [u32; 64] = [
+    0x428A2F98, 0x71374491, 0xB5C0FBCF, 0xE9B5DBA5,
+    0x3956C25B, 0x59F111F1, 0x923F82A4, 0xAB1C5ED5,
+    0xD807AA98, 0x12835B01, 0x243185BE, 0x550C7DC3,
+    0x72BE5D74, 0x80DEB1FE, 0x9BDC06A7, 0xC19BF174,
+    0xE49B69C1, 0xEFBE4786, 0x0FC19DC6, 0x240CA1CC,
+    0x2DE92C6F, 0x4A7484AA, 0x5CB0A9DC, 0x76F988DA,
+    0x983E5152, 0xA831C66D, 0xB00327C8, 0xBF597FC7,
+    0xC6E00BF3, 0xD5A79147, 0x06CA6351, 0x14292967,
+    0x27B70A85, 0x2E1B2138, 0x4D2C6DFC, 0x53380D13,
+    0x650A7354, 0x766A0ABB, 0x81C2C92E, 0x92722C85,
+    0xA2BFE8A1, 0xA81A664B, 0xC24B8B70, 0xC76C51A3,
+    0xD192E819, 0xD6990624, 0xF40E3585, 0x106AA070,
+    0x19A4C116, 0x1E376C08, 0x2748774C, 0x34B0BCB5,
+    0x391C0CB3, 0x4ED8AA4A, 0x5B9CCA4F, 0x682E6FF3,
+    0x748F82EE, 0x78A5636F, 0x84C87814, 0x8CC70208,
+    0x90BEFFFA, 0xA4506CEB, 0xBEF9A3F7, 0xC67178F2,
+];
+
+/// Compress whole blocks into the running state, with the instructions of the
+/// processor for it where it has them.
+fn sha256_blocks(h: &mut [u32; 8], blocks: &[[u8; 64]]) {
+    #[cfg(target_arch = "x86_64")]
+    if std::arch::is_x86_feature_detected!("sha")
+        && std::arch::is_x86_feature_detected!("ssse3")
+        && std::arch::is_x86_feature_detected!("sse4.1")
+    {
+        // SAFETY: the processor has all three.
+        return unsafe { processor_blocks(h, blocks) };
+    }
+    for block in blocks {
+        plain_block(h, block);
+    }
+}
+
+/// Four rounds for each group of four message words.
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "sha,ssse3,sse4.1")]
+fn processor_blocks(h: &mut [u32; 8], blocks: &[[u8; 64]]) {
+    use std::arch::x86_64::*;
+    let four =
+        |a: u32, b: u32, c: u32, d: u32| _mm_set_epi32(a as i32, b as i32, c as i32, d as i32);
+    let mut abef = four(h[0], h[1], h[4], h[5]);
+    let mut cdgh = four(h[2], h[3], h[6], h[7]);
+    for block in blocks {
+        let before = (abef, cdgh);
+        let word = |i: usize| {
+            let at = 4 * i;
+            u32::from_be_bytes([block[at], block[at + 1], block[at + 2], block[at + 3]])
+        };
+        let mut w = [0, 4, 8, 12].map(|i| four(word(i + 3), word(i + 2), word(i + 1), word(i)));
+        for (i, k) in K.as_chunks::<4>().0.iter().enumerate() {
+            let wk = _mm_add_epi32(w[i % 4], four(k[3], k[2], k[1], k[0]));
+            cdgh = _mm_sha256rnds2_epu32(cdgh, abef, wk);
+            abef = _mm_sha256rnds2_epu32(abef, cdgh, _mm_shuffle_epi32::<0x0E>(wk));
+            // The oldest four words become the ones after the newest.
+            let [w0, w1, w2, w3] = [0, 1, 2, 3].map(|n| w[(i + n) % 4]);
+            let next = _mm_add_epi32(_mm_sha256msg1_epu32(w0, w1), _mm_alignr_epi8::<4>(w3, w2));
+            w[i % 4] = _mm_sha256msg2_epu32(next, w3);
+        }
+        abef = _mm_add_epi32(abef, before.0);
+        cdgh = _mm_add_epi32(cdgh, before.1);
+    }
+    *h = [
+        _mm_extract_epi32::<3>(abef),
+        _mm_extract_epi32::<2>(abef),
+        _mm_extract_epi32::<3>(cdgh),
+        _mm_extract_epi32::<2>(cdgh),
+        _mm_extract_epi32::<1>(abef),
+        _mm_extract_epi32::<0>(abef),
+        _mm_extract_epi32::<1>(cdgh),
+        _mm_extract_epi32::<0>(cdgh),
+    ]
+    .map(|word| word as u32);
+}
+
+/// Compress one block into the running state.
+fn plain_block(h: &mut [u32; 8], block: &[u8; 64]) {
     let mut w = [0u32; 64];
-    for (i, slot) in w.iter_mut().enumerate().take(16) {
-        let o = base + 4 * i;
-        *slot = (u32::from(data[o]) << 24)
-            | (u32::from(data[o + 1]) << 16)
-            | (u32::from(data[o + 2]) << 8)
-            | u32::from(data[o + 3]);
+    for (slot, word) in w.iter_mut().zip(block.as_chunks::<4>().0) {
+        *slot = u32::from_be_bytes(*word);
     }
     for i in 16..64 {
         let s0 = rotr(w[i - 15], 7) ^ rotr(w[i - 15], 18) ^ (w[i - 15] >> 3);
@@ -128,25 +182,20 @@ impl Sha256 {
     /// Feed more bytes into the running state.
     pub fn update(&mut self, data: &[u8]) {
         self.bytes += data.len() as u64;
-        let mut offset = 0;
+        let mut data = data;
         if !self.tail.is_empty() {
-            while offset < data.len() && self.tail.len() < 64 {
-                self.tail.push(data[offset]);
-                offset += 1;
+            let (missing, rest) = data.split_at(data.len().min(64 - self.tail.len()));
+            self.tail.extend_from_slice(missing);
+            data = rest;
+            if self.tail.len() < 64 {
+                return;
             }
-            if self.tail.len() == 64 {
-                let tail = std::mem::take(&mut self.tail);
-                sha256_block(&mut self.h, &tail, 0);
-            }
+            sha256_blocks(&mut self.h, self.tail.as_chunks().0);
+            self.tail.clear();
         }
-        while offset + 64 <= data.len() {
-            sha256_block(&mut self.h, data, offset);
-            offset += 64;
-        }
-        while offset < data.len() {
-            self.tail.push(data[offset]);
-            offset += 1;
-        }
+        let (blocks, tail) = data.as_chunks();
+        sha256_blocks(&mut self.h, blocks);
+        self.tail.extend_from_slice(tail);
     }
 
     /// The hex digest of everything fed so far, state untouched.
@@ -158,18 +207,9 @@ impl Sha256 {
             tail.push(0);
         }
         let bits = self.bytes.wrapping_mul(8);
-        for i in 0..8 {
-            tail.push((bits >> (8 * (7 - i))) as u8);
-        }
-        for offset in (0..tail.len()).step_by(64) {
-            sha256_block(&mut h, &tail, offset);
-        }
-        let mut digest = Vec::with_capacity(32);
-        for word in h {
-            for shift in [24, 16, 8, 0] {
-                digest.push((word >> shift) as u8);
-            }
-        }
+        tail.extend_from_slice(&bits.to_be_bytes());
+        sha256_blocks(&mut h, tail.as_chunks().0);
+        let digest: Vec<u8> = h.iter().flat_map(|word| word.to_be_bytes()).collect();
         bytes_to_hex(&digest)
     }
 }
@@ -182,7 +222,7 @@ impl Default for Sha256 {
 
 #[cfg(test)]
 mod tests {
-    use super::{Sha256, bytes_to_hex, sha256_hex};
+    use super::{Sha256, bytes_to_hex, plain_block, sha256_blocks, sha256_hex};
 
     #[test]
     fn empty_vector() {
@@ -233,6 +273,26 @@ mod tests {
             "cdc76e5c9914fb9281a1c7e284d73e6\
              7f1809a48a497200e046d39ccc7112cd0"
         );
+    }
+
+    /// Says something only on a processor with the instructions.
+    #[test]
+    fn the_processor_and_the_plain_code_agree() {
+        let mut state = 1u64;
+        let mut byte = || {
+            state = state.wrapping_mul(6364136223846793005).wrapping_add(1);
+            (state >> 56) as u8
+        };
+        let blocks: Vec<[u8; 64]> = (0..200).map(|_| std::array::from_fn(|_| byte())).collect();
+        for count in 0..blocks.len() {
+            let mut fast = [0x6A09_E667, 1, 2, 3, u32::MAX, 5, 6, count as u32];
+            let mut plain = fast;
+            sha256_blocks(&mut fast, &blocks[..count]);
+            for block in &blocks[..count] {
+                plain_block(&mut plain, block);
+            }
+            assert_eq!(fast, plain, "{count} blocks");
+        }
     }
 
     #[test]

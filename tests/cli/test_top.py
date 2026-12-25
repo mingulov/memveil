@@ -86,14 +86,17 @@ def replay_navigation_checks():
     # frame in which the pre-window release has explained the class.
     pre_window = os.path.join(REPO, "tests", "fixtures", "lifecycle", "pre-window-releases")
     latch_grid = ["top", "--no-wait", "--interval=50ms", "--full"]
-    latch_all = bodies(run(latch_grid + [pre_window], timeout=120))
+    # A short interval needs a range; without waits, only what a record changed.
+    check("short-interval-needs-a-range", run(latch_grid + [pre_window]).returncode == 2)
+    latch_all = bodies(run(latch_grid + ["--refresh-range=0s:1h", pre_window], timeout=120))
+    check("no-refresh-twice", [frame[0].split(" @ ")[1].split(" ns")[0] for frame in latch_all]
+          == ["1050000000", "1150000000", "1250000000", "1350000000", "4000000000"])
     latch_focus = bodies(run(latch_grid + ["--refresh-range=350ms:450ms", pre_window], timeout=120))
-    check("focus-mapping-coverage-independent-of-hidden-rows", len(latch_focus) == 3
-          and [frame[1] for frame in latch_focus[:-1]]
-          == [frame[1] for frame in latch_all[6:8]]
+    check("focus-mapping-coverage-independent-of-hidden-rows", len(latch_focus) == 2
+          and latch_focus[0][1] == latch_all[3][1]
           and latch_focus[-1][1] == latch_all[-1][1])
-    check("mapping-view-early-prefix-still-unknown", "@ 1250000000 ns" in latch_all[4][0]
-          and "live_observed_allocation_bytes = unavailable" in latch_all[4][1])
+    check("mapping-view-early-prefix-still-unknown", "@ 1250000000 ns" in latch_all[2][0]
+          and "live_observed_allocation_bytes = unavailable" in latch_all[2][1])
     independent_report = run(["report", pre_window], timeout=120)
     check("mapping-view-recovers-when-observed-evidence-explains-loss",
           independent_report.returncode == 0
@@ -109,8 +112,8 @@ def replay_navigation_checks():
 
     sealed = os.path.join(REPO, "tests", "fixtures", "ordinary-dma-synthetic")
     sealed_grid = ["top", "--no-wait", "--interval=1ms", "--full"]
-    sealed_all = bodies(run(sealed_grid + [sealed], timeout=120))
-    sealed_focus = bodies(run(sealed_grid + ["--refresh-range=2ms:5ms", sealed], timeout=120))
+    sealed_all = bodies(run(sealed_grid + ["--refresh-range=0s:1h", sealed], timeout=120))
+    sealed_focus = bodies(run(sealed_grid + ["--refresh-range=498ms:675ms", sealed], timeout=120))
     check("focus-sealed-prefixes", len(sealed_focus) == 4
           and [frame[1] for frame in sealed_focus[:-1]]
           == [frame[1] for frame in sealed_all[1:4]])

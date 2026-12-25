@@ -138,7 +138,9 @@ Object lifetimes print these names as the reason, usually with a `fix:` line:
 - `top` is slow on long windows: it sleeps `--interval`
   (default `1s`) between refreshes, so a ten-second window
   takes about ten seconds. A replay also takes milliseconds,
-  such as `500ms`, and `--no-wait` skips the wait. Recording
+  such as `500ms` (below `100ms` only with `--refresh-range`),
+  and `--no-wait` skips the wait and every refresh without a
+  new record. Recording
   with `top --output` takes whole seconds. The final summary
   matches `report` on the same capture.
 
