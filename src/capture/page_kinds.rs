@@ -114,13 +114,14 @@ fn kind_of(marks: u64) -> u8 {
     let any = |bits: u64| marks & bits != 0;
     if any(BUDDY) {
         0
+    } else if any(SLAB) {
+        // Before ANON: Linux 6.12 can show both, from a count in the slab.
+        3
     } else if any(ANON | HUGE | KSM) {
         1
     } else if any(LRU | UPTODATE) {
         // A page that was just read in is on no list yet.
         2
-    } else if any(SLAB) {
-        3
     } else if any(TABLE) {
         4
     } else if any(RESERVED | OFFLINE | HWPOISON | NOPAGE | ZERO_PAGE) {

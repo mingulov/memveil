@@ -55,6 +55,9 @@ fn each_mark_has_its_kind() {
         (UPTODATE, 2),
         (UPTODATE | ANON, 1),
         (SLAB, 3),
+        // Linux 6.12 counts slabs where the marks of a process are.
+        (SLAB | ANON, 3),
+        (SLAB | ANON | KSM, 3),
         (TABLE, 4),
         (RESERVED, 5),
         (OFFLINE, 5),
