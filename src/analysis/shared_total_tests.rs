@@ -7,7 +7,6 @@ use crate::capture::direct_map::{
 };
 use crate::model::{
     exposure::{BaselineSample, CoverageSource},
-    integrity::Commitment,
     session::SessionExposure,
 };
 use crate::platform::{reader::open_evidence_reader, test_support::TestDir};
@@ -76,11 +75,6 @@ fn guest() -> Pair {
         window_end_ns: 100,
         env_mode: "sev_snp".into(),
         env_detection: "kernel_reported".into(),
-        has_commitment: true,
-        commitment: Commitment {
-            version: "3".into(),
-            ..Commitment::default()
-        },
         has_exposure: true,
         exposure: exposure.clone(),
         ..Session::default()
@@ -333,7 +327,7 @@ fn incomplete_first_sweep_does_not_matter() {
 fn unsealed_capture_withholds() {
     let edits: [fn(&mut Report, &mut Session); 5] = [
         |r, _| r.integrity_status = "unverified".into(),
-        |r, _| r.commitment_status = "absent".into(),
+        |r, _| r.commitment_status = String::new(),
         |_, s| s.finalized = false,
         |r, _| r.session_id = "other".into(),
         |r, _| set(&mut r.exposure.samples[1], "direct-enc-marked-slots", 1),

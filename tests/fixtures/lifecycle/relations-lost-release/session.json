@@ -1,5 +1,5 @@
 {
-  "schema_version": "0.1.7",
+  "schema_version": "0.7",
   "session_id": "relations-lost-release",
   "synthetic": true,
   "product": {
@@ -25,29 +25,24 @@
     "finalized": true,
     "end_reason": "duration",
     "integrity": {
-      "algorithm": "sha256",
-      "events_bytes": "2118",
+      "events_bytes": "2106",
       "line_count": "6",
       "first_seq": "0",
       "last_seq": "5",
-      "events_sha256": "9a7cf3483bcebbd3f3b081f699fb83540755ad2576f97051115ee18b5a67f6b4",
+      "events_sha256": "42dde794e42baaec4f2000f3a81412d849b7da76796d849cc549decf07b5ea23",
       "kinds": {
         "bounce_attempt": "1",
         "map_result": "1",
         "unmap": "1",
         "copy": "2",
         "sync_request": "1",
-        "transition_result": "0",
         "pool_sample": "0",
         "gap": "0",
-        "counter_snapshot": "0"
+        "counter_snapshot": "0",
+        "exposure_fact": "0"
       }
     },
-    "commitment": {
-      "version": "3",
-      "algorithm": "sha256",
-      "sealed_sha256": "4da6f0a94529f34d0171c65adfe3dae521ce95849ae77e9b0ad1a0b68da88173"
-    }
+    "commitment": "e33325d5c977eb479d6204382e4acf1d54179df70c353dde98c5c592e63cf06d"
   },
   "device_catalog": {
     "devices": [

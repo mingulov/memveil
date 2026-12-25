@@ -8,14 +8,6 @@
 use super::scan::{Scanner, expect_colon, object_is_empty, object_next, parse_u64_field};
 use super::validate::ValidationError;
 
-/// Marker contract version, independent of the product and event versions.
-pub const BOUNDARY_VERSION: &str = "1";
-/// Version of the optional executed-copy capability binding.
-pub const COPY_BINDING_VERSION: &str = "1";
-/// All times use the recorder's guest CLOCK_MONOTONIC domain.
-pub const BOUNDARY_CLOCK: &str = "guest_monotonic_active";
-/// The producer is the local pipe controller. This is not authentication.
-pub const BOUNDARY_SUPPLIER: &str = "local-controller";
 /// Maximum requested follow-up, in guest-clock nanoseconds.
 pub const MAX_FOLLOW_UP_NS: u64 = 300_000_000_000;
 const FIELD: &str = "workload_boundary";
@@ -107,7 +99,7 @@ fn parse_receipt(scan: &mut Scanner<'_>) -> Result<Option<WorkloadReceipt>, Vali
             let index = KEYS
                 .iter()
                 .position(|k| *k == key)
-                .ok_or_else(|| ValidationError::new(FIELD, "unknown receipt field"))?;
+                .ok_or_else(|| scan.unknown_field(FIELD))?;
             if fields[index].is_some() {
                 return Err(ValidationError::new(FIELD, "duplicate receipt field"));
             }
@@ -136,17 +128,13 @@ fn parse_receipt(scan: &mut Scanner<'_>) -> Result<Option<WorkloadReceipt>, Vali
 pub(crate) fn parse_workload_boundary(
     scan: &mut Scanner<'_>,
 ) -> Result<WorkloadBoundary, ValidationError> {
-    const KEYS: [&str; 8] = [
-        "version",
-        "clock",
-        "supplier",
+    const KEYS: [&str; 5] = [
         "readiness_ns",
         "active_end_ns",
         "requested_follow_up_ns",
         "rejected",
         "receipt",
     ];
-    const LABELS: [&str; 3] = [BOUNDARY_VERSION, BOUNDARY_CLOCK, BOUNDARY_SUPPLIER];
     scan.begin_object(FIELD)?;
     let mut out = WorkloadBoundary {
         readiness_ns: 0,
@@ -164,27 +152,19 @@ pub(crate) fn parse_workload_boundary(
             let index = KEYS
                 .iter()
                 .position(|k| *k == key)
-                .ok_or_else(|| ValidationError::new(FIELD, "unknown field"))?;
+                .ok_or_else(|| scan.unknown_field(FIELD))?;
             if std::mem::replace(&mut seen[index], true) {
                 return Err(ValidationError::new(FIELD, "duplicate field"));
             }
             match index {
-                0..=2 => {
-                    if scan.parse_string(FIELD)? != LABELS[index] {
-                        return Err(ValidationError::new(
-                            FIELD,
-                            "unknown version, clock or supplier",
-                        ));
-                    }
-                }
-                3 => out.readiness_ns = parse_u64_field(scan, FIELD)?,
-                4 => out.active_end_ns = parse_u64_field(scan, FIELD)?,
-                5 => out.requested_follow_up_ns = parse_u64_field(scan, FIELD)?,
-                6 => {
+                0 => out.readiness_ns = parse_u64_field(scan, FIELD)?,
+                1 => out.active_end_ns = parse_u64_field(scan, FIELD)?,
+                2 => out.requested_follow_up_ns = parse_u64_field(scan, FIELD)?,
+                3 => {
                     scan.skip_ws();
                     out.rejected = scan.parse_bool(FIELD)?;
                 }
-                7 => out.receipt = parse_receipt(scan)?,
+                4 => out.receipt = parse_receipt(scan)?,
                 _ => unreachable!(),
             }
             if !object_next(scan, FIELD)? {

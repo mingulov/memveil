@@ -20,18 +20,13 @@ use super::validate::{ValidationError, checked_add};
 /// because the build script path-includes it.
 pub const EMPTY_SHA256: &str = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
 
-/// Integrity kind table: the nine legacy event kinds plus the
-/// exposure-fact extension key, in census order with the
-/// extension last. Pure legacy streams keep the nine-key
-/// table; the tenth key appears exactly when fact lines
-/// persist.
-pub const INTEGRITY_KINDS: [&str; 10] = [
+/// Integrity kind table: every event kind, zeros included.
+pub const INTEGRITY_KINDS: [&str; 9] = [
     "bounce_attempt",
     "map_result",
     "unmap",
     "copy",
     "sync_request",
-    "transition_result",
     "pool_sample",
     "gap",
     "counter_snapshot",
@@ -69,10 +64,6 @@ pub struct Integrity {
     pub events_sha256: String,
     /// Per-kind line counts in [`integrity_kind`] order.
     pub kinds: [u64; INTEGRITY_KIND_COUNT],
-    /// True when the kinds table carried the
-    /// exposure-fact extension key (even at zero):
-    /// presence, not count, gates the schema check.
-    pub has_exposure_fact: bool,
 }
 
 impl Default for Integrity {
@@ -85,7 +76,6 @@ impl Default for Integrity {
             last_seq: 0,
             events_sha256: EMPTY_SHA256.to_string(),
             kinds: [0; INTEGRITY_KIND_COUNT],
-            has_exposure_fact: false,
         }
     }
 }
@@ -120,123 +110,22 @@ impl Integrity {
                 "invalid sequence bounds or byte count",
             ));
         }
-        if self.events_sha256.len() != 64 {
-            return Err(ValidationError::new(
-                "capture.integrity.events_sha256",
-                "digest length",
-            ));
-        }
-        for b in self.events_sha256.bytes() {
-            if !(b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
-                return Err(ValidationError::new(
-                    "capture.integrity.events_sha256",
-                    "digest must be lowercase hex",
-                ));
-            }
-        }
-        Ok(())
+        check_digest(&self.events_sha256, "capture.integrity.events_sha256")
     }
 }
 
-/// Commitment version: the versioned metadata seal.
-pub const COMMITMENT_VERSION: &str = "3";
-/// Metadata commitment with the opted-in workload boundary and baseline binding.
-pub const WORKLOAD_COMMITMENT_VERSION: &str = "4";
-
-/// Versioned metadata commitment; presence does not establish
-/// verification. Version 3 seals every persisted metadata set
-/// that can authorize evidence (finalization, terminal
-/// settlement, the session detail channel, coverage rows, window bounds with the baseline
-/// cut, session identity, and the schema version, chained to
-/// the v1 event digest) under one digest over fixed-order
-/// canonical bytes.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Commitment {
-    /// Commitment version, always [`COMMITMENT_VERSION`].
-    pub version: String,
-    /// Digest algorithm, always `sha256`.
-    pub algorithm: String,
-    /// Lowercase hex sha256 over the canonical metadata bytes.
-    pub sealed_sha256: String,
-}
-
-impl Default for Commitment {
-    fn default() -> Self {
-        Self {
-            version: COMMITMENT_VERSION.to_string(),
-            algorithm: "sha256".to_string(),
-            sealed_sha256: EMPTY_SHA256.to_string(),
-        }
+/// Check one lowercase hex SHA-256 digest.
+pub(crate) fn check_digest(text: &str, what: &str) -> Result<(), ValidationError> {
+    if text.len() != 64 {
+        return Err(ValidationError::new(what, "digest length"));
     }
-}
-
-impl Commitment {
-    /// Check structural self-consistency: version, algorithm, digest.
-    pub fn validate(&self) -> Result<(), ValidationError> {
-        if self.version != COMMITMENT_VERSION && self.version != WORKLOAD_COMMITMENT_VERSION {
-            return Err(ValidationError::new(
-                "capture.commitment.version",
-                "unsupported version",
-            ));
-        }
-        if self.algorithm != "sha256" {
-            return Err(ValidationError::new(
-                "capture.commitment.algorithm",
-                "unsupported algorithm",
-            ));
-        }
-        if self.sealed_sha256.len() != 64 {
-            return Err(ValidationError::new(
-                "capture.commitment.sealed_sha256",
-                "digest length",
-            ));
-        }
-        for b in self.sealed_sha256.bytes() {
-            if !(b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
-                return Err(ValidationError::new(
-                    "capture.commitment.sealed_sha256",
-                    "digest must be lowercase hex",
-                ));
-            }
-        }
-        Ok(())
+    if !text
+        .bytes()
+        .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    {
+        return Err(ValidationError::new(what, "digest must be lowercase hex"));
     }
-}
-
-/// Parse one commitment object; the cursor must sit on its `{`.
-pub(crate) fn parse_commitment(scan: &mut Scanner) -> Result<Commitment, ValidationError> {
-    scan.begin_object("capture.commitment")?;
-    let mut out = Commitment::default();
-    let mut seen: Vec<String> = Vec::new();
-    if !object_is_empty(scan, "capture.commitment")? {
-        loop {
-            scan.skip_ws();
-            let key = scan.parse_string("capture.commitment")?;
-            if seen.contains(&key) {
-                return Err(ValidationError::new("capture.commitment", "duplicate key"));
-            }
-            seen.push(key.clone());
-            expect_colon(scan, "capture.commitment")?;
-            if key == "version" {
-                out.version = scan.parse_string("capture.commitment")?;
-            } else if key == "algorithm" {
-                out.algorithm = scan.parse_string("capture.commitment")?;
-            } else if key == "sealed_sha256" {
-                out.sealed_sha256 = scan.parse_string("capture.commitment")?;
-            } else {
-                return Err(ValidationError::new("capture.commitment", "unknown field"));
-            }
-            if !object_next(scan, "capture.commitment")? {
-                break;
-            }
-        }
-    }
-    scan.end_object("capture.commitment")?;
-    if seen.len() != 3 {
-        return Err(ValidationError::new("capture.commitment", "missing field"));
-    }
-    out.validate()?;
-    Ok(out)
+    Ok(())
 }
 
 /// Parse one integrity object; the cursor must sit on its `{`.
@@ -255,14 +144,7 @@ pub(crate) fn parse_integrity(scan: &mut Scanner) -> Result<Integrity, Validatio
             }
             seen.push(key.clone());
             expect_colon(scan, "capture.integrity")?;
-            if key == "algorithm" {
-                if scan.parse_string("capture.integrity")? != "sha256" {
-                    return Err(ValidationError::new(
-                        "capture.integrity.algorithm",
-                        "unsupported algorithm",
-                    ));
-                }
-            } else if key == "events_bytes" {
+            if key == "events_bytes" {
                 out.events_bytes = parse_u64_field(scan, "capture.integrity.events_bytes")?;
             } else if key == "line_count" {
                 out.line_count = parse_u64_field(scan, "capture.integrity.line_count")?;
@@ -283,20 +165,17 @@ pub(crate) fn parse_integrity(scan: &mut Scanner) -> Result<Integrity, Validatio
                     loop {
                         scan.skip_ws();
                         let name = scan.parse_string("capture.integrity.kinds")?;
-                        let index = match integrity_kind_index(&name) {
-                            Some(index) if !kinds_seen.contains(&name) => index,
-                            _ => {
-                                return Err(ValidationError::new(
-                                    "capture.integrity.kinds",
-                                    "unknown or duplicate kind",
-                                ));
-                            }
+                        expect_colon(scan, "capture.integrity.kinds")?;
+                        let Some(index) = integrity_kind_index(&name) else {
+                            return Err(scan.unknown_field("capture.integrity.kinds"));
                         };
-                        if name == "exposure_fact" {
-                            out.has_exposure_fact = true;
+                        if kinds_seen.contains(&name) {
+                            return Err(ValidationError::new(
+                                "capture.integrity.kinds",
+                                "duplicate kind",
+                            ));
                         }
                         kinds_seen.push(name);
-                        expect_colon(scan, "capture.integrity.kinds")?;
                         out.kinds[index] = parse_u64_field(scan, "capture.integrity.kinds")?;
                         if !object_next(scan, "capture.integrity.kinds")? {
                             break;
@@ -304,21 +183,14 @@ pub(crate) fn parse_integrity(scan: &mut Scanner) -> Result<Integrity, Validatio
                     }
                 }
                 scan.end_object("capture.integrity.kinds")?;
-                // Every legacy kind stays mandatory; only the
-                // exposure-fact extension key may be absent
-                // (a pure legacy stream keeps the nine-key
-                // table) and defaults to zero. The sum
-                // check still binds any present fact lines.
-                for kind in INTEGRITY_KINDS {
-                    if kind != "exposure_fact" && !kinds_seen.iter().any(|seen| seen == kind) {
-                        return Err(ValidationError::new(
-                            "capture.integrity.kinds",
-                            "missing kind",
-                        ));
-                    }
+                if kinds_seen.len() != INTEGRITY_KIND_COUNT {
+                    return Err(ValidationError::new(
+                        "capture.integrity.kinds",
+                        "missing kind",
+                    ));
                 }
             } else {
-                return Err(ValidationError::new("capture.integrity", "unknown field"));
+                return Err(scan.unknown_field("capture.integrity"));
             }
             if !object_next(scan, "capture.integrity")? {
                 break;
@@ -326,7 +198,7 @@ pub(crate) fn parse_integrity(scan: &mut Scanner) -> Result<Integrity, Validatio
         }
     }
     scan.end_object("capture.integrity")?;
-    if seen.len() != 7 || first_present != last_present {
+    if seen.len() != 6 || first_present != last_present {
         return Err(ValidationError::new(
             "capture.integrity",
             "missing field or mismatched sequence bounds",
@@ -347,19 +219,14 @@ mod tests {
         parse_integrity(&mut Scanner::new(text.as_bytes()))
     }
 
-    fn parse_commitment_doc(text: &str) -> Result<Commitment, ValidationError> {
-        parse_commitment(&mut Scanner::new(text.as_bytes()))
-    }
-
     #[test]
-    fn kind_table_covers_ten_names_in_order() {
+    fn kind_table_covers_nine_names_in_order() {
         let names = [
             "bounce_attempt",
             "map_result",
             "unmap",
             "copy",
             "sync_request",
-            "transition_result",
             "pool_sample",
             "gap",
             "counter_snapshot",
@@ -396,8 +263,7 @@ mod tests {
             first_seq: 0,
             last_seq: 2,
             events_sha256: DIGEST.to_string(),
-            kinds: [2, 0, 0, 0, 0, 0, 0, 1, 0, 0],
-            has_exposure_fact: false,
+            kinds: [2, 0, 0, 0, 0, 0, 0, 1, 0],
         };
         v.validate().unwrap();
     }
@@ -410,7 +276,7 @@ mod tests {
             last_seq: 0,
             events_bytes: 10,
             events_sha256: DIGEST.to_string(),
-            kinds: [1, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+            kinds: [1, 0, 0, 0, 0, 0, 0, 0, 0],
             ..Integrity::default()
         };
         v.validate().unwrap();
@@ -440,7 +306,7 @@ mod tests {
         assert!(noseq.validate().is_err());
 
         let sum = Integrity {
-            kinds: [1, 0, 0, 0, 0, 0, 0, 1, 0, 0],
+            kinds: [1, 0, 0, 0, 0, 0, 0, 1, 0],
             ..v.clone()
         };
         let err = sum.validate().unwrap_err();
@@ -453,8 +319,7 @@ mod tests {
             first_seq: 0,
             last_seq: u64::MAX - 1,
             events_sha256: DIGEST.to_string(),
-            kinds: [u64::MAX, 1, 0, 0, 0, 0, 0, 0, 0, 0],
-            has_exposure_fact: false,
+            kinds: [u64::MAX, 1, 0, 0, 0, 0, 0, 0, 0],
         };
         let err = big.validate().unwrap_err();
         assert_eq!(err.message, "overflow");
@@ -485,7 +350,7 @@ mod tests {
             has_seq: true,
             last_seq: 0,
             events_bytes: 1,
-            kinds: [1, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+            kinds: [1, 0, 0, 0, 0, 0, 0, 0, 0],
             events_sha256: "0123".to_string(),
             ..Integrity::default()
         };
@@ -498,7 +363,7 @@ mod tests {
             has_seq: true,
             last_seq: 0,
             events_bytes: 1,
-            kinds: [1, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+            kinds: [1, 0, 0, 0, 0, 0, 0, 0, 0],
             events_sha256: DIGEST.to_uppercase(),
             ..Integrity::default()
         };
@@ -509,12 +374,12 @@ mod tests {
     #[test]
     fn parse_roundtrip_empty() {
         let doc = [
-            r#"{"algorithm":"sha256","events_bytes":"0","line_count":"0","#,
+            r#"{"events_bytes":"0","line_count":"0","#,
             r#""first_seq":null,"last_seq":null,"events_sha256":""#,
             EMPTY_SHA256,
             r#"","kinds":{"bounce_attempt":"0","map_result":"0","unmap":"0","#,
-            r#""copy":"0","sync_request":"0","transition_result":"0","#,
-            r#""pool_sample":"0","gap":"0","counter_snapshot":"0"}}"#,
+            r#""copy":"0","sync_request":"0","#,
+            r#""pool_sample":"0","gap":"0","counter_snapshot":"0","exposure_fact":"0"}}"#,
         ]
         .concat();
         let v = parse(&doc).unwrap();
@@ -522,38 +387,21 @@ mod tests {
     }
 
     #[test]
-    fn commitment_roundtrip_and_faults() {
-        let doc = format!(r#"{{"version":"3","algorithm":"sha256","sealed_sha256":"{DIGEST}"}}"#);
-        let v = parse_commitment_doc(&doc).unwrap();
-        assert_eq!(v.version, "3");
-        assert_eq!(v.sealed_sha256, DIGEST);
-        v.validate().unwrap();
-        // Version 4 binds a workload boundary; any other refuses.
-        let v4doc = doc.replace(r#""version":"3""#, r#""version":"4""#);
-        parse_commitment_doc(&v4doc).unwrap().validate().unwrap();
-        let cases = [
-            doc.replace(r#""version":"3""#, r#""version":"2""#),
-            doc.replace(r#""version":"3""#, r#""version":"99""#),
-            doc.replace(r#""algorithm":"sha256""#, r#""algorithm":"sha512""#),
-            doc.replace(DIGEST, "0123"),
-            doc.replace(DIGEST, &DIGEST.to_uppercase()),
-            doc.replace(r#"{"version""#, r#"{"extra":1,"version""#),
-            doc.replace(r#","sealed_sha256""#, ""),
-        ];
-        for bad in cases {
-            assert!(parse_commitment_doc(&bad).is_err(), "must refuse {bad}");
+    fn a_digest_is_64_lowercase_hex_digits() {
+        assert!(check_digest(DIGEST, "d").is_ok());
+        for bad in ["", &DIGEST[1..], &DIGEST.to_uppercase()] {
+            assert!(check_digest(bad, "d").is_err(), "{bad}");
         }
     }
 
     #[test]
     fn parse_rejects_structural_faults() {
-        let kinds = r#""kinds":{"bounce_attempt":"1","map_result":"0","unmap":"0","copy":"0","sync_request":"0","transition_result":"0","pool_sample":"0","gap":"0","counter_snapshot":"0"}"#;
+        let kinds = r#""kinds":{"bounce_attempt":"1","map_result":"0","unmap":"0","copy":"0","sync_request":"0","pool_sample":"0","gap":"0","counter_snapshot":"0","exposure_fact":"0"}"#;
         let base = format!(
-            r#"{{"algorithm":"sha256","events_bytes":"10","line_count":"1","first_seq":"0","last_seq":"0","events_sha256":"{DIGEST}",{kinds}}}"#
+            r#"{{"events_bytes":"10","line_count":"1","first_seq":"0","last_seq":"0","events_sha256":"{DIGEST}",{kinds}}}"#
         );
         assert!(parse(&base).is_ok());
         let cases = [
-            base.replace(r#""algorithm":"sha256""#, r#""algorithm":"sha512""#),
             base.replace(r#""line_count":"1""#, r#""line_count":"01""#),
             base.replace(r#""line_count":"1""#, r#""line_count":"2""#),
             base.replace(r#""first_seq":"0""#, r#""first_seq":null"#),
@@ -561,7 +409,7 @@ mod tests {
             base.replace(r#""gap":"0""#, r#""gap":"1""#),
             base.replace(r#""gap":"0""#, r#""gap":"0","gap":"0""#),
             base.replace(r#""gap":"0""#, r#""bogus":"0""#),
-            base.replace(r#"{"algorithm""#, r#"{"extra":1,"algorithm""#),
+            base.replace(r#"{"events_bytes""#, r#"{"extra":1,"events_bytes""#),
         ];
         for bad in cases {
             assert!(parse(&bad).is_err(), "must refuse {bad}");

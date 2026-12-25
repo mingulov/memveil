@@ -320,7 +320,7 @@ pub(crate) fn parse_guest_facts(scan: &mut Scanner) -> Result<GuestFacts, Valida
             "device_types" => out.device_types = parse_names(scan)?,
             "consoles" => out.consoles = parse_list(scan)?,
             "crash_dump" => out.crash_dump = parse_text(scan)?,
-            _ => return Err(bad("unknown field")),
+            _ => return Err(scan.unknown_field(FIELD)),
         }
         Ok(())
     })?;

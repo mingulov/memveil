@@ -278,7 +278,7 @@ fn parse_object(
             let index = keys
                 .iter()
                 .position(|k| *k == key)
-                .ok_or_else(|| bad("unknown field"))?;
+                .ok_or_else(|| scan.unknown_field(FIELD))?;
             if std::mem::replace(&mut seen[index], true) {
                 return Err(bad("duplicate field"));
             }

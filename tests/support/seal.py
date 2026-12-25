@@ -8,7 +8,7 @@ import subprocess
 
 ROOT = Path(__file__).resolve().parents[2]
 KINDS = ('bounce_attempt', 'map_result', 'unmap', 'copy', 'sync_request',
-         'transition_result', 'pool_sample', 'gap', 'counter_snapshot')
+         'pool_sample', 'gap', 'counter_snapshot', 'exposure_fact')
 
 
 RELATIONS = ('mapping_release', 'copy_attribution', 'sync_attribution')
@@ -26,7 +26,7 @@ def integrity(raw):
     for line in raw.splitlines():
         kinds[json.loads(line)['kind']] += 1
         count += 1
-    return {'algorithm': 'sha256', 'events_bytes': str(len(raw)),
+    return {'events_bytes': str(len(raw)),
             'line_count': str(count),
             'first_seq': '0' if count else None,
             'last_seq': str(count - 1) if count else None,
@@ -54,15 +54,13 @@ def commit(session):
     reader stops at the refusal and never compares the digest. Returns
     whether the session was sealed.
     """
-    version = '4' if session.get('schema_version') == '0.3.4' else '3'
-    block = {'version': version, 'algorithm': 'sha256', 'sealed_sha256': '0' * 64}
-    session['capture']['commitment'] = block
+    session['capture']['commitment'] = '0' * 64
     done = subprocess.run([sealer()], input=json.dumps(session).encode(),
                           capture_output=True)
     if done.returncode not in (0, 2):
         raise RuntimeError('memveil-seal failed: %r' % (done.stderr,))
     if done.returncode == 0:
-        block['sealed_sha256'] = done.stdout.decode().strip()
+        session['capture']['commitment'] = done.stdout.decode().strip()
     return done.returncode == 0
 
 
@@ -70,7 +68,7 @@ def seal(session, events):
     """Number the events, seal the session in place, return the event bytes."""
     raw = b''.join(json.dumps(dict(event, seq=str(index))).encode() + b'\n'
                    for index, event in enumerate(events))
-    session['schema_version'] = '0.1.7'
+    session['schema_version'] = '0.7'
     session['capture']['integrity'] = integrity(raw)
     commit(session)
     return raw

@@ -915,11 +915,24 @@ pub fn repair_warning_for<W: WriterSource>(output: &str, writer: &W) -> String {
 #[cfg(test)]
 pub(crate) fn largest_mix_evidence() -> Vec<EvidenceItem> {
     use super::judge::{Offsets, Ready};
-    let example = crate::platform::test_support::repo_root().join("examples/lifecycle-copy");
-    let session = std::fs::read(example.join("session.json")).expect("example");
-    let session = crate::model::session::parse_session(&session).expect("parses");
-    let layouts = session.evidence.iter().filter(|e| e.source == "kernel BTF");
-    let layouts: Vec<String> = layouts.map(|e| e.interpretation.clone()).collect();
+    let layouts = [
+        "dma_data_direction.DMA_BIDIRECTIONAL: size 32 bits",
+        "dma_data_direction.DMA_FROM_DEVICE: size 32 bits",
+        "dma_data_direction.DMA_TO_DEVICE: size 32 bits",
+        "device.dma_io_tlb_mem: offset 5376 bits, size 64 bits",
+        "device.dma_parms: offset 5120 bits, size 64 bits",
+        "device_dma_parameters.min_align_mask: offset 32 bits, size 32 bits",
+        "io_tlb_mem.cc_shared: offset 1296 bits, size 8 bits",
+        "io_tlb_pool.end: offset 64 bits, size 64 bits",
+        "io_tlb_pool.nslabs: offset 192 bits, size 64 bits",
+        "io_tlb_pool.slots: offset 448 bits, size 64 bits",
+        "io_tlb_pool.start: offset 0 bits, size 64 bits",
+        "io_tlb_slot.alloc_size: offset 64 bits, size 64 bits",
+        "io_tlb_slot.orig_addr: offset 0 bits, size 64 bits",
+        "io_tlb_slot: size 192 bits",
+    ]
+    .map(str::to_string)
+    .to_vec();
     let ready = |source, layouts| {
         let ready = Ready {
             hooks: Vec::new(),

@@ -6,7 +6,6 @@
 use crate::capture::lifecycle::{HOOK_BOUNCE as COPY_HOOK, HOOK_BOUNCE_EXIT};
 use crate::model::{
     event::Event,
-    integrity::WORKLOAD_COMMITMENT_VERSION,
     session::{Channel, Session},
 };
 
@@ -51,7 +50,6 @@ pub enum CopyRefusal {
     /// The selected source does not establish copy coverage in this window.
     SourceUnavailable,
     /// A v4 copy capability descriptor was recorded without its optional binding.
-    CapabilityUnbound,
     /// The sources cannot be treated as one measurement series.
     SourceMismatch,
     /// Detail or terminal completeness is not established.
@@ -91,7 +89,6 @@ impl CopyRefusal {
         match self {
             Self::WindowUnverified => "copy-window-unverified",
             Self::SourceUnavailable => "copy-source-unavailable",
-            Self::CapabilityUnbound => "copy-capability-unbound",
             Self::SourceMismatch => "copy-source-mismatch",
             Self::CoverageIncomplete => "copy-coverage-incomplete",
             Self::WindowMismatch => "copy-window-mismatch",
@@ -233,8 +230,7 @@ impl CopyReplay {
     pub fn finish(self, session: &Session, verified: Verification) -> CopyReadout {
         let bound = self.same_header(session)
             && session.finalized
-            && session.has_commitment
-            && session.commitment.version == WORKLOAD_COMMITMENT_VERSION
+            && session.workload_boundary.is_some()
             && verified.events
             && verified.metadata
             && !verified.recovered;
@@ -266,12 +262,9 @@ impl CopyReplay {
             Some(CopyRefusal::SourceMismatch)
         } else if !quality {
             Some(CopyRefusal::CoverageIncomplete)
-        } else if !session.copy_capability_binding {
-            Some(CopyRefusal::CapabilityUnbound)
         } else if qualifying.is_none()
             || session.cap_copy_bytes.status != "verified"
             || session.has_filter_device
-            || session.filter_matched_key
         {
             Some(CopyRefusal::SourceUnavailable)
         } else {
@@ -282,8 +275,8 @@ impl CopyReplay {
                 && bound
                 && qualifying.is_some()
                 && !mismatch
-                && !session.has_filter_device
-                && !session.filter_matched_key,
+                && !session.has_filter_device,
+
             capture: self
                 .captured
                 .window(Some((self.from, self.through)), base_refusal),
@@ -307,11 +300,7 @@ fn complete_zero(channel: &Channel) -> bool {
 
 fn qualifying_source(session: &Session) -> Option<CopySource> {
     let capability = &session.cap_copy_bytes;
-    // The full copy capability must be covered by the same v4 binding
-    // before this source can qualify.
-    if !session.copy_capability_binding || session.workload_boundary.is_none() {
-        return None;
-    }
+    session.workload_boundary.as_ref()?;
     let backend = match session.capture_mode.as_str() {
         "synthetic"
             if session.synthetic

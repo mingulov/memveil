@@ -1710,11 +1710,6 @@ fn drain<A: TopReducer>(
         reader.session.integrity.events_bytes,
         reader.session.integrity.line_count,
     );
-    apply_commitment(
-        &mut rep,
-        reader.session.has_commitment,
-        reader.commitment_verified,
-    );
     if reader.checkpoint_prefix {
         apply_checkpoint(
             &mut rep,
@@ -1722,12 +1717,8 @@ fn drain<A: TopReducer>(
             reader.session.integrity.line_count,
             reader.unverified_bytes,
         );
-        apply_commitment(
-            &mut rep,
-            reader.session.has_commitment,
-            reader.commitment_verified,
-        );
     }
+    apply_commitment(&mut rep, reader.commitment_verified);
     let line = watch.warn_for(&rep);
     if !line.is_empty() {
         let _ = write_stderr(&line);
@@ -1828,11 +1819,6 @@ fn finish_after_signal<A: TopReducer>(
         reader.session.integrity.events_bytes,
         reader.session.integrity.line_count,
     );
-    apply_commitment(
-        &mut rep,
-        reader.session.has_commitment,
-        reader.commitment_verified,
-    );
     if reader.checkpoint_prefix {
         apply_checkpoint(
             &mut rep,
@@ -1840,12 +1826,8 @@ fn finish_after_signal<A: TopReducer>(
             reader.session.integrity.line_count,
             reader.unverified_bytes,
         );
-        apply_commitment(
-            &mut rep,
-            reader.session.has_commitment,
-            reader.commitment_verified,
-        );
     }
+    apply_commitment(&mut rep, reader.commitment_verified);
     let line = watch.warn_for(&rep);
     if !line.is_empty() {
         let _ = write_stderr(&line);
@@ -3771,7 +3753,7 @@ mod tests {
             std::fs::create_dir_all(&cap).expect("capture dir");
             let session = repo("tests/fixtures/attempts/session.json");
             std::fs::copy(&session, format!("{cap}/session.json")).expect("session copy");
-            let line = "{\"schema_version\": \"0.1.2\", \"session_id\": \"attempts-3-session\", \"seq\": \"1\", \"ts_ns\": \"1100000000\", \"kind\": \"copy\", \"source\": {\"hook\": \"synthetic-test-adapter:copy\", \"backend\": \"synthetic\", \"measurement\": \"derived\", \"correlation\": \"direct\"}, \"data\": {\"operation_id\": \"op-10\", \"mapping_id\": \"m-1\", \"direction\": \"original_to_bounce\", \"bytes\": \"4096\"}}\n";
+            let line = "{\"schema_version\": \"0.7\", \"session_id\": \"attempts-3-session\", \"seq\": \"1\", \"ts_ns\": \"1100000000\", \"kind\": \"copy\", \"source\": {\"hook\": \"synthetic-test-adapter:copy\", \"backend\": \"synthetic\", \"measurement\": \"derived\", \"correlation\": \"direct\"}, \"data\": {\"operation_id\": \"op-10\", \"mapping_id\": \"m-1\", \"direction\": \"original_to_bounce\", \"bytes\": \"4096\"}}\n";
             std::fs::write(format!("{cap}/events.ndjson"), line).expect("events write");
             let out = format!("{dir}/out.txt");
             let err_path = format!("{dir}/err.txt");

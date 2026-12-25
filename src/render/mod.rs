@@ -4,8 +4,7 @@
 //! Every renderer takes a finished report plus a display device
 //! filter; analysis and capture never meet rendering here. The text
 //! and Markdown layouts are pinned byte-for-byte by the golden files
-//! under `tests/golden/`; JSON follows the report 0.1.4 key order
-//! with canonical decimal strings for every number.
+//! under `tests/golden/`; JSON has canonical decimal strings for every number.
 
 pub(crate) mod assessment;
 pub(crate) mod changes;
@@ -54,11 +53,7 @@ pub(crate) fn analyze_fixture(rel: &str) -> crate::model::report::Report {
             reader.unverified_bytes,
         );
     }
-    apply_commitment(
-        &mut rep,
-        reader.session.has_commitment,
-        reader.commitment_verified,
-    );
+    apply_commitment(&mut rep, reader.commitment_verified);
     diagnose_report(&mut rep, false, 0);
     rep
 }

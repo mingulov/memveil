@@ -12,17 +12,14 @@
 //! first sight and parsed after the kind is known. JSON integers are
 //! accepted within the int64 domain.
 
-use super::exposure::{ChannelQuality, EXPOSURE_EVENT_VERSION, ExposureFact};
+use super::exposure::{ChannelQuality, ExposureFact};
 use super::scan::{
     Scanner, expect_colon, object_is_empty, object_next, parse_id_field, parse_nullable_id,
     parse_nullable_int, parse_nullable_u64, parse_u64_field,
 };
-use super::validate::{RECORDED_BY_060, ValidationError, check_bounded_text, checked_add};
-
-/// Ordinary event-line schema version.
-pub const EVENT_SCHEMA_VERSION: &str = "0.1.2";
-/// The line version that only an earlier MemVeil wrote.
-const EARLIER_EVENT_VERSION: &str = "0.1.1";
+use super::validate::{
+    FORMAT_VERSION, OTHER_FORMAT, ValidationError, check_bounded_text, checked_add,
+};
 
 /// One bounce-attempt observation.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -237,8 +234,6 @@ pub struct Event {
     pub gap: Gap,
     /// Counter-snapshot payload.
     pub snapshot: CounterSnapshot,
-    /// True when the line carried the exposure schema version.
-    pub exposure_version: bool,
     /// True when a typed exposure-fact payload was present.
     pub has_fact: bool,
     /// Typed exposure-fact payload; default unless `has_fact`.
@@ -326,10 +321,7 @@ fn parse_bounce(scan: &mut Scanner, out: &mut Event) -> Result<(), ValidationErr
                 out.bounce.operation_id = parse_id_field(scan, "bounce.operation_id")?;
                 has_op = true;
             } else {
-                return Err(ValidationError::new(
-                    "bounce_attempt",
-                    "unknown bounce_attempt field",
-                ));
+                return Err(scan.unknown_field("bounce_attempt"));
             }
             if !object_next(scan, "bounce_attempt")? {
                 break;
@@ -343,11 +335,7 @@ fn parse_bounce(scan: &mut Scanner, out: &mut Event) -> Result<(), ValidationErr
     Ok(())
 }
 
-fn parse_map_result(
-    scan: &mut Scanner,
-    out: &mut Event,
-    version: &str,
-) -> Result<(), ValidationError> {
+fn parse_map_result(scan: &mut Scanner, out: &mut Event) -> Result<(), ValidationError> {
     scan.begin_object("map_result")?;
     let mut has_op = false;
     let mut has_success = false;
@@ -404,7 +392,7 @@ fn parse_map_result(
                     out.map_result.has_mapped_bytes = true;
                 }
                 has_bytes = true;
-            } else if key == "mapped_bytes_reason" && version == EXPOSURE_EVENT_VERSION {
+            } else if key == "mapped_bytes_reason" {
                 if !out.map_result.mapped_bytes_reason.is_empty() {
                     return Err(ValidationError::new("mapped_bytes_reason", "duplicate"));
                 }
@@ -432,10 +420,7 @@ fn parse_map_result(
                 }
                 has_wid = true;
             } else {
-                return Err(ValidationError::new(
-                    "map_result",
-                    "unknown map_result field",
-                ));
+                return Err(scan.unknown_field("map_result"));
             }
             if !object_next(scan, "map_result")? {
                 break;
@@ -542,7 +527,7 @@ fn parse_unmap(scan: &mut Scanner, out: &mut Event) -> Result<(), ValidationErro
                 }
                 has_wid = true;
             } else {
-                return Err(ValidationError::new("unmap", "unknown unmap field"));
+                return Err(scan.unknown_field("unmap"));
             }
             if !object_next(scan, "unmap")? {
                 break;
@@ -636,7 +621,7 @@ fn parse_copy(scan: &mut Scanner, out: &mut Event) -> Result<(), ValidationError
                 out.copy.offset_past_allocation = true;
                 has_past = true;
             } else {
-                return Err(ValidationError::new("copy", "unknown copy field"));
+                return Err(scan.unknown_field("copy"));
             }
             if !object_next(scan, "copy")? {
                 break;
@@ -703,10 +688,7 @@ fn parse_sync(scan: &mut Scanner, out: &mut Event) -> Result<(), ValidationError
                 out.sync.length = parse_u64_field(scan, "sync.length")?;
                 has_length = true;
             } else {
-                return Err(ValidationError::new(
-                    "sync_request",
-                    "unknown sync_request field",
-                ));
+                return Err(scan.unknown_field("sync_request"));
             }
             if !object_next(scan, "sync_request")? {
                 break;
@@ -821,10 +803,7 @@ fn parse_pool(scan: &mut Scanner, out: &mut Event) -> Result<(), ValidationError
                 out.pool.reason = r;
                 has_reason = true;
             } else {
-                return Err(ValidationError::new(
-                    "pool_sample",
-                    "unknown pool_sample field",
-                ));
+                return Err(scan.unknown_field("pool_sample"));
             }
             if !object_next(scan, "pool_sample")? {
                 break;
@@ -896,7 +875,7 @@ fn parse_gap(scan: &mut Scanner, out: &mut Event) -> Result<(), ValidationError>
                 out.gap.window_end_ns = parse_u64_field(scan, "gap.window_end_ns")?;
                 has_end = true;
             } else {
-                return Err(ValidationError::new("gap", "unknown gap field"));
+                return Err(scan.unknown_field("gap"));
             }
             if !object_next(scan, "gap")? {
                 break;
@@ -932,14 +911,8 @@ pub(crate) fn parse_snapshot_scope(
                     out.snapshot.has_scope_device = true;
                 }
                 has_device = true;
-            } else if key == "profile_id" {
-                // Goes when the example recordings are made again.
-                scan.skip_value("counter_snapshot.scope")?;
             } else {
-                return Err(ValidationError::new(
-                    "counter_snapshot.scope",
-                    "unknown snapshot scope field",
-                ));
+                return Err(scan.unknown_field("counter_snapshot.scope"));
             }
             if !object_next(scan, "counter_snapshot.scope")? {
                 break;
@@ -997,10 +970,7 @@ fn parse_snapshot(scan: &mut Scanner, out: &mut Event) -> Result<(), ValidationE
                 out.snapshot.unit = v;
                 has_unit = true;
             } else {
-                return Err(ValidationError::new(
-                    "counter_snapshot",
-                    "unknown counter_snapshot field",
-                ));
+                return Err(scan.unknown_field("counter_snapshot"));
             }
             if !object_next(scan, "counter_snapshot")? {
                 break;
@@ -1042,9 +1012,6 @@ pub(crate) fn parse_source(scan: &mut Scanner, out: &mut Event) -> Result<(), Va
                 check_bounded_text(&v, 1, 64, "source.backend")?;
                 out.source_backend = v;
                 has_backend = true;
-            } else if key == "profile_id" {
-                // Goes when the example recordings are made again.
-                scan.skip_value("source")?;
             } else if key == "measurement" {
                 if has_measurement {
                     return Err(ValidationError::new("source.measurement", "duplicate"));
@@ -1062,7 +1029,7 @@ pub(crate) fn parse_source(scan: &mut Scanner, out: &mut Event) -> Result<(), Va
                 out.source_correlation = v;
                 has_correlation = true;
             } else {
-                return Err(ValidationError::new("source", "unknown source field"));
+                return Err(scan.unknown_field("source"));
             }
             if !object_next(scan, "source")? {
                 break;
@@ -1107,7 +1074,7 @@ pub(crate) fn parse_fact_channel(
                 }
                 has_loss = true;
             } else {
-                return Err(ValidationError::new(what, "unknown quality field"));
+                return Err(scan.unknown_field(what));
             }
             if !object_next(scan, what)? {
                 break;
@@ -1148,10 +1115,7 @@ pub(crate) fn parse_fact_interval(scan: &mut Scanner) -> Result<(u64, u64, u64),
                 }
                 uncertainty = Some(parse_u64_field(scan, "fact.observed_interval")?);
             } else {
-                return Err(ValidationError::new(
-                    "fact.observed_interval",
-                    "unknown interval field",
-                ));
+                return Err(scan.unknown_field("fact.observed_interval"));
             }
             if !object_next(scan, "fact.observed_interval")? {
                 break;
@@ -1186,7 +1150,7 @@ pub(crate) fn parse_fact_quality(
                 "baseline" => 3,
                 "terminal" => 4,
                 _ => {
-                    return Err(ValidationError::new("fact.quality", "unknown channel"));
+                    return Err(scan.unknown_field("fact.quality"));
                 }
             };
             if channels[qi].is_some() {
@@ -1259,7 +1223,7 @@ fn parse_exposure_fact(scan: &mut Scanner, out: &mut Event) -> Result<(), Valida
                 "parent_operation_id_reason" => 19,
                 "native_result_reason" => 20,
                 "length_bytes_reason" => 21,
-                _ => return Err(ValidationError::new("exposure_fact", "unknown fact field")),
+                _ => return Err(scan.unknown_field("exposure_fact")),
             };
             if has[slot] {
                 return Err(ValidationError::new(key, "duplicate"));
@@ -1365,7 +1329,6 @@ fn parse_exposure_fact(scan: &mut Scanner, out: &mut Event) -> Result<(), Valida
 pub(crate) fn parse_data_span(
     kind: &str,
     span: &[u8],
-    version: &str,
     out: &mut Event,
 ) -> Result<(), ValidationError> {
     let mut scan = Scanner::new(span);
@@ -1373,7 +1336,7 @@ pub(crate) fn parse_data_span(
     if kind == "bounce_attempt" {
         parse_bounce(&mut scan, out)?;
     } else if kind == "map_result" {
-        parse_map_result(&mut scan, out, version)?;
+        parse_map_result(&mut scan, out)?;
     } else if kind == "unmap" {
         parse_unmap(&mut scan, out)?;
     } else if kind == "copy" {
@@ -1387,15 +1350,6 @@ pub(crate) fn parse_data_span(
     } else if kind == "counter_snapshot" {
         parse_snapshot(&mut scan, out)?;
     } else if kind == "exposure_fact" {
-        // Fact records need the exposure line version:
-        // legacy-labeled fact lines refuse like mislabeled
-        // markers.
-        if version != EXPOSURE_EVENT_VERSION {
-            return Err(ValidationError::new(
-                "exposure_fact",
-                "needs line version 0.3.0",
-            ));
-        }
         parse_exposure_fact(&mut scan, out)?;
     } else {
         return Err(ValidationError::new("kind", "unknown event kind"));
@@ -1416,7 +1370,6 @@ pub fn parse_event(data: &[u8]) -> Result<Event, ValidationError> {
     scan.skip_ws();
     scan.begin_object("event")?;
     let mut out = Event::default();
-    let mut line_version = String::new();
     let mut has_version = false;
     let mut has_session = false;
     let mut has_seq = false;
@@ -1435,13 +1388,9 @@ pub fn parse_event(data: &[u8]) -> Result<Event, ValidationError> {
                     return Err(ValidationError::new("schema_version", "duplicate"));
                 }
                 let v = scan.parse_string("event")?;
-                if v == EARLIER_EVENT_VERSION {
-                    return Err(ValidationError::new("schema_version", RECORDED_BY_060));
+                if v != FORMAT_VERSION {
+                    return Err(ValidationError::new("schema_version", OTHER_FORMAT));
                 }
-                if v != EVENT_SCHEMA_VERSION && v != EXPOSURE_EVENT_VERSION {
-                    return Err(ValidationError::new("schema_version", "bad const"));
-                }
-                line_version = v;
                 has_version = true;
             } else if key == "session_id" {
                 if has_session {
@@ -1486,7 +1435,7 @@ pub fn parse_event(data: &[u8]) -> Result<Event, ValidationError> {
                 data_span = Some((start, end));
                 has_data = true;
             } else {
-                return Err(ValidationError::new("event", "unknown event field"));
+                return Err(scan.unknown_field("event"));
             }
             if !object_next(&mut scan, "event")? {
                 break;
@@ -1494,18 +1443,6 @@ pub fn parse_event(data: &[u8]) -> Result<Event, ValidationError> {
         }
     }
     scan.end_object("event")?;
-    // Fact records exist only on the exposure line
-    // version: a legacy-labeled fact kind refuses here
-    // (not only in the data arm below) so truncated
-    // tails read definitive instead of recoverable.
-    // Both gates need a known version: with the label
-    // itself cut, a 0.3.0 completion stays possible.
-    if has_version && out.kind == "exposure_fact" && line_version != EXPOSURE_EVENT_VERSION {
-        return Err(ValidationError::new(
-            "exposure_fact",
-            "needs line version 0.3.0",
-        ));
-    }
     if !has_version || !has_session || !has_seq || !has_ts || !has_kind || !has_source || !has_data
     {
         return Err(ValidationError::new("event", "missing field"));
@@ -1525,9 +1462,8 @@ pub fn parse_event(data: &[u8]) -> Result<Event, ValidationError> {
             "executed copies require observed measurement",
         ));
     }
-    out.exposure_version = line_version == EXPOSURE_EVENT_VERSION;
     let kind = out.kind.clone();
-    parse_data_span(&kind, span, &line_version, &mut out)?;
+    parse_data_span(&kind, span, &mut out)?;
     Ok(out)
 }
 
@@ -1561,7 +1497,7 @@ mod tests {
 
     fn doc(kind: &str, data: &str) -> String {
         format!(
-            "{{\"schema_version\": \"0.1.2\", \"session_id\": \"s1\", \"seq\": \"7\", \
+            "{{\"schema_version\": \"0.7\", \"session_id\": \"s1\", \"seq\": \"7\", \
              \"ts_ns\": \"50\", \"kind\": \"{kind}\", \"source\": {{\"hook\": \"h\", \
              \"backend\": \"b\", \"measurement\": \"observed\", \
              \"correlation\": \"direct\"}}, \"data\": {data}}}"
@@ -1656,24 +1592,14 @@ mod tests {
     }
 
     #[test]
-    fn event_versions_accept_three_and_refuse_the_rest() {
+    fn one_event_version_is_read() {
         let line = lines_of(EV012)[0].to_string();
         assert!(parse(&line).is_ok());
-        let earlier = line.replace("0.1.2", "0.1.1");
-        assert_eq!(
-            err_of(&earlier),
-            ("schema_version".to_string(), RECORDED_BY_060.to_string())
-        );
-        // A 0.3.0 line of a legacy kind parses with the
-        // exposure mode flag set and no fact payload.
-        let exposure_mode = line.replacen("0.1.2", "0.3.0", 1);
-        let flagged = parse(&exposure_mode).expect("0.3.0 line parses");
-        assert!(flagged.exposure_version && !flagged.has_fact);
-        for bad in ["0.1.0", "0.1.3", "0.2.0", "1.0.0", "9.0.0"] {
-            let mutated = line.replacen("0.1.2", bad, 1);
+        for bad in ["0.1.2", "0.3.0", "0.7.0", "0.8", "7"] {
+            let other = line.replacen("\"0.7\"", &format!("\"{bad}\""), 1);
             assert_eq!(
-                err_of(&mutated),
-                ("schema_version".to_string(), "bad const".to_string()),
+                err_of(&other),
+                ("schema_version".to_string(), OTHER_FORMAT.to_string()),
                 "version {bad} must refuse"
             );
         }
@@ -1685,7 +1611,7 @@ mod tests {
         assert_eq!(lines.len(), 3);
         let first = parse(lines[1]).expect("fact line parses");
         assert_eq!(first.kind, "exposure_fact");
-        assert!(first.exposure_version && first.has_fact);
+        assert!(first.has_fact);
         let fact = &first.fact;
         assert_eq!(fact.evidence_id, "iomem-0001");
         assert_eq!(fact.source_id, "mapping-inventory-scan");
@@ -1734,10 +1660,10 @@ mod tests {
     }
 
     #[test]
-    fn only_an_exposure_line_leaves_a_mapped_size_unknown() {
-        let line = |version: &str, bytes: &str| {
+    fn an_unknown_mapped_size_needs_its_reason() {
+        let line = |bytes: &str| {
             format!(
-                "{{\"schema_version\":\"{version}\",\"session_id\":\"s\",\"seq\":\"1\",\"ts_ns\":\"5\",\
+                "{{\"schema_version\":\"0.7\",\"session_id\":\"s\",\"seq\":\"1\",\"ts_ns\":\"5\",\
                  \"kind\":\"map_result\",\"source\":{{\"hook\":\"h\",\"backend\":\"b\",\
                  \"measurement\":\"observed\",\"correlation\":\"direct\"}},\"data\":{{\"operation_id\":\"o\",\
                  \"success\":true,\"mapping_id\":\"m\",\"return_code\":0,{bytes},\
@@ -1745,18 +1671,16 @@ mod tests {
             )
         };
         let unknown = "\"mapped_bytes\":null,\"mapped_bytes_reason\":\"scatter-list-too-long\"";
-        let parsed = parse(&line("0.3.0", unknown)).expect("an unknown size parses");
+        let parsed = parse(&line(unknown)).expect("an unknown size parses");
         assert!(!parsed.map_result.has_mapped_bytes);
         assert_eq!(
             parsed.map_result.mapped_bytes_reason,
             "scatter-list-too-long"
         );
-        assert!(parse(&line("0.3.0", "\"mapped_bytes\":\"4096\"")).is_ok());
-        assert!(parse(&line("0.1.2", unknown)).is_err());
-        assert!(parse(&line("0.3.0", "\"mapped_bytes\":null")).is_err());
+        assert!(parse(&line("\"mapped_bytes\":\"4096\"")).is_ok());
+        assert!(parse(&line("\"mapped_bytes\":null")).is_err());
         assert!(
             parse(&line(
-                "0.3.0",
                 "\"mapped_bytes\":\"0\",\"mapped_bytes_reason\":\"scatter-list-too-long\""
             ))
             .is_err()
@@ -1795,20 +1719,10 @@ mod tests {
     }
 
     #[test]
-    fn exposure_fact_needs_line_version_030() {
-        // Fact records refuse legacy labels: the kind
-        // exists only on the exposure line version.
-        let line = lines_of(MAPPING_030)[1].to_string();
-        let relabeled = line.replacen("\"0.3.0\"", "\"0.1.2\"", 1);
-        let err = parse(&relabeled).unwrap_err();
-        assert_eq!(err.what, "exposure_fact");
-    }
-
-    #[test]
     fn observer_context_is_an_unknown_field() {
         // No version writes process names; an event that carries them is refused.
         let line = concat!(
-            "{\"schema_version\": \"0.1.2\", \"session_id\": \"s\", \"seq\": \"0\", ",
+            "{\"schema_version\": \"0.7\", \"session_id\": \"s\", \"seq\": \"0\", ",
             "\"ts_ns\": \"1\", \"kind\": \"unmap\", \"source\": {\"hook\": \"h\", ",
             "\"backend\": \"b\", \"measurement\": \"observed\", ",
             "\"correlation\": \"direct\"}, \"observer_context\": ",
@@ -1818,7 +1732,7 @@ mod tests {
         let err = parse_event(line.as_bytes()).unwrap_err();
         assert_eq!(
             (err.what.as_str(), err.message.as_str()),
-            ("event", "unknown event field")
+            ("event", "unknown field observer_context")
         );
         let fact = lines_of(MAPPING_030)[1].replacen(
             ", \"data\":",
@@ -1827,7 +1741,10 @@ mod tests {
         );
         assert_eq!(
             err_of(&fact),
-            ("event".to_string(), "unknown event field".to_string())
+            (
+                "event".to_string(),
+                "unknown field observer_context".to_string()
+            )
         );
     }
 
@@ -1865,13 +1782,10 @@ mod tests {
         let event = parse(&line).unwrap();
         assert!(!event.copy.pool_private);
         assert!(!event.copy.offset_past_allocation);
-        // The 0.3.0 copy shape is byte-identical to 0.1.2,
-        // markers included.
         let marked = r#"{"operation_id": "op", "mapping_id": null, "direction": "original_to_bounce", "bytes": "4", "pool_private": true}"#;
-        let line = doc("copy", marked).replace("0.1.2", "0.3.0");
+        let line = doc("copy", marked);
         let event = parse(&line).expect("0.3.0 markers parse");
         assert!(event.copy.pool_private);
-        assert!(event.exposure_version);
         // Present markers must be true.
         let off = r#"{"operation_id": "op", "mapping_id": null, "direction": "original_to_bounce", "bytes": "4", "pool_private": false}"#;
         let line = doc("copy", off);
@@ -1923,7 +1837,7 @@ mod tests {
         let line = "{\"data\": {\"mapping_id\": \"m\", \"wire_generation\": null, \"wire_identity\": null}, \"source\": {\"hook\": \"h\", \"backend\": \"b\", \
              \"measurement\": \"observed\", \"correlation\": \"direct\"}, \
              \"kind\": \"unmap\", \"ts_ns\": \"50\", \"seq\": \"7\", \
-             \"session_id\": \"s1\", \"schema_version\": \"0.1.2\"}";
+             \"session_id\": \"s1\", \"schema_version\": \"0.7\"}";
         let event = parse(line).unwrap();
         assert_eq!(event.kind, "unmap");
         assert_eq!(event.unmap.mapping_id, "m");
@@ -1961,12 +1875,12 @@ mod tests {
         let line = base.replace("\"seq\": \"7\"", "\"seq\": \"7\", \"zzz\": 1");
         assert_eq!(
             err_of(&line),
-            ("event".to_string(), "unknown event field".to_string())
+            ("event".to_string(), "unknown field zzz".to_string())
         );
         let line = base.replace("\"hook\": \"h\"", "\"hook\": \"h\", \"zzz\": 1");
         assert_eq!(
             err_of(&line),
-            ("source".to_string(), "unknown source field".to_string())
+            ("source".to_string(), "unknown field zzz".to_string())
         );
         let copy = doc(
             "copy",
@@ -1974,7 +1888,7 @@ mod tests {
         );
         assert_eq!(
             err_of(&copy),
-            ("copy".to_string(), "unknown copy field".to_string())
+            ("copy".to_string(), "unknown field zzz".to_string())
         );
         let snap = doc(
             "counter_snapshot",
@@ -1984,7 +1898,7 @@ mod tests {
             err_of(&snap),
             (
                 "counter_snapshot.scope".to_string(),
-                "unknown snapshot scope field".to_string()
+                "unknown field zzz".to_string()
             )
         );
     }
@@ -2389,7 +2303,7 @@ mod tests {
             ("event".to_string(), "expected byte 123".to_string())
         );
         assert_eq!(
-            err_of("{\"schema_version\" \"0.1.2\"}"),
+            err_of("{\"schema_version\" \"0.7\"}"),
             ("event".to_string(), "want : in event".to_string())
         );
     }

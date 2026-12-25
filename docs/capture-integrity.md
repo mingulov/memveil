@@ -20,19 +20,17 @@ Every session requires `capture.integrity` with:
 
 | Field | Meaning |
 | --- | --- |
-| `algorithm` | Exactly `sha256` |
 | `events_bytes` | Number of committed literal event bytes, including newlines |
 | `line_count` | Number of committed event records |
 | `first_seq`, `last_seq` | Nullable canonical u64 strings; null for the empty stream |
 | `events_sha256` | SHA-256 of those literal bytes, never reserialized JSON |
-| `kinds` | Every kind that the capture's event schema allows, and no other, each with a count that may be zero |
+| `kinds` | Every event kind, each with a count that may be zero |
 
 All u64 measurements use canonical decimal strings in the range
 0..18446744073709551615; reject signs, leading zeros, fractions and overflow.
-For ordinary captures the exact kind keys are `bounce_attempt`, `map_result`,
-`unmap`, `copy`, `sync_request`, `transition_result`, `pool_sample`, `gap`,
-and `counter_snapshot`. Unknown, missing and extra kind keys fail.
-`transition_result` is always zero: no source writes it now.
+The kind keys are `bounce_attempt`, `map_result`, `unmap`, `copy`,
+`sync_request`, `pool_sample`, `gap`, `counter_snapshot` and `exposure_fact`.
+Unknown, missing and extra kind keys fail.
 An empty stream has zero bytes, lines and kind counts, null first/last
 sequence, and SHA-256
 `e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855`.
@@ -47,16 +45,11 @@ an actor able to rewrite both stream and digest defeats it.
 It supplies no authenticity, attestation or host-access verdict.
 
 The event digest covers the literal event lines and their kind
-census only. Sessions 0.1.7 and 0.3.2
-also carry `capture.commitment`, the version-3
-metadata seal: SHA-256 over fixed-order canonical bytes
-covering finalization, terminal settlement
-(`stop.outcome`, admission closure, quiescence), the full coverage rows and
-baseline samples used for absence, the window bounds,
-the detail channel, the baseline cut, the session id, the
-schema version, and the event digest itself (chaining
-event bytes to metadata). Any committed-metadata change with fixed
-event bytes fails verification. A file without one was changed, or
+census only. `capture.commitment` is the SHA-256 of the whole session in the
+form that the recorder writes (its key order, no spaces), without the
+`commitment` key itself. It covers the event digest too. Any change of the
+metadata with fixed
+fails verification. A file without one was changed, or
 MemVeil did not write it, and is refused.
 The seal is unkeyed consistency
 evidence, not authenticity: none of this authenticates a
@@ -65,13 +58,8 @@ and both digests together.
 
 ### Workload-bound captures (opt-in)
 
-Session 0.3.4 requires metadata commitment v4. It preserves the v3
-commitment inputs and additionally binds the synthetic flag, capture mode
-and end reason, recorded environment mode and detection labels,
-product version, filter state, the conversion capability descriptor,
-baseline completeness and quality, aggregate and
-correlation quality, and the typed workload boundary. Checkpoint recovery does not claim a committed workload boundary.
-When the executed-copy source is selected, optional `capture.copy_capability_binding: "1"` also binds the full recorded copy capability descriptor. Its absence leaves earlier v4 bytes unchanged and leaves the copy channel unbound.
+A session has `workload_boundary` only when one was asked for, and only when the
+recording is finished. A recovered checkpoint has none.
 
 The boundary records the guest active monotonic clock, pre-publication
 readiness, at most one controller-declared completion interval, the native

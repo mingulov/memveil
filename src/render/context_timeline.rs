@@ -334,7 +334,6 @@ mod tests {
                 source_backend: backend.into(),
                 source_measurement: measurement.into(),
                 source_correlation: correlation.into(),
-                exposure_version: true,
                 has_fact: true,
                 fact,
                 ..Default::default()

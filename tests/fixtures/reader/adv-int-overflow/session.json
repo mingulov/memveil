@@ -1,5 +1,5 @@
 {
-  "schema_version": "0.1.7",
+  "schema_version": "0.7",
   "session_id": "adv-int-overflow",
   "synthetic": true,
   "product": {
@@ -25,7 +25,6 @@
     "finalized": true,
     "end_reason": "duration",
     "integrity": {
-      "algorithm": "sha256",
       "events_bytes": "256",
       "line_count": "1",
       "first_seq": "0",
@@ -33,21 +32,17 @@
       "events_sha256": "b828829367e89bd5ac398e95c949b635940da808b819f40aeb0fb691d5e3540e",
       "kinds": {
         "bounce_attempt": "0",
-        "map_result": "0",
+        "map_result": "1",
         "unmap": "0",
         "copy": "0",
         "sync_request": "0",
-        "transition_result": "1",
         "pool_sample": "0",
         "gap": "0",
-        "counter_snapshot": "0"
+        "counter_snapshot": "0",
+        "exposure_fact": "0"
       }
     },
-    "commitment": {
-      "version": "3",
-      "algorithm": "sha256",
-      "sealed_sha256": "82cc04b9d3f7400a7f3b13de1205f62e2791e130a72f7101d46d2c0d28b29cbb"
-    }
+    "commitment": "387a2a8b683da89e6fcebe66c7dce3c033df0a59b08dc2d7cf8a641d454657dc"
   },
   "device_catalog": {
     "devices": [

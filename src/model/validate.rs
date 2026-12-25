@@ -62,35 +62,68 @@ impl ValidationError {
     }
 }
 
-/// Why a recording in an older format is refused.
-pub const RECORDED_EARLIER: &str = "recorded by an earlier MemVeil, record it again";
+/// The version of the session, event and report formats. No 0.7.x changes it.
+pub const FORMAT_VERSION: &str = "0.7";
 
-/// The same for the formats that MemVeil 0.6.0 reads.
-pub const RECORDED_BY_060: &str =
-    "recorded by an earlier MemVeil, record it again or read it with MemVeil 0.6.0";
+/// Why a session or an event of another format version is refused.
+pub(crate) const OTHER_FORMAT: &str = "another format version";
+
+/// How a refusal of a field starts; its name follows.
+pub(crate) const UNKNOWN_FIELD: &str = "unknown field ";
+
+/// The field name of a refusal that is already a whole sentence.
+const WHOLE_RECORDING: &str = "recording";
 
 /// Why a file without its metadata commitment is refused: the writer
 /// always seals one.
 pub const COMMITMENT_MISSING: &str =
     "the metadata commitment is missing: the file was changed, or MemVeil did not write it";
 
-/// The field name of a refusal for a source that is gone.
-pub const REMOVED_SOURCE: &str = "removed source";
-
 /// Why a file without a key that every recording has is refused.
 pub const KEY_MISSING: &str = "missing: the file was changed, or MemVeil did not write it";
+
+/// The numbers of a plain `memveil-X.Y.Z` with any suffix.
+fn release(program: &str) -> Option<[u64; 3]> {
+    let version = program.strip_prefix("memveil-")?;
+    let plain = |b: u8| b.is_ascii_alphanumeric() || b".+-~".contains(&b);
+    if version.len() > 64 || !version.bytes().all(plain) {
+        return None;
+    }
+    let mut numbers = version.split(['-', '~', '+']).next()?.split('.');
+    let mut next = || numbers.next()?.parse().ok();
+    Some([next()?, next()?, next()?])
+}
 
 impl ValidationError {
     /// The plain sentence of a refusal that needs no field name.
     pub fn plain(&self) -> Option<String> {
-        if self.what == REMOVED_SOURCE {
+        if self.what == WHOLE_RECORDING {
             return Some(self.message.clone());
         }
         match self.message.as_str() {
             KEY_MISSING => Some(format!("{} is {KEY_MISSING}", self.what)),
-            RECORDED_BY_060 | RECORDED_EARLIER | COMMITMENT_MISSING => Some(self.message.clone()),
+            COMMITMENT_MISSING => Some(self.message.clone()),
             _ => None,
         }
+    }
+
+    /// Say which program reads the recording, when its format is not ours.
+    pub fn made_by(self, maker: &str) -> Self {
+        let field = self.message.strip_prefix(UNKNOWN_FIELD);
+        if field.is_none() && self.message != OTHER_FORMAT {
+            return self;
+        }
+        let what = field.map_or_else(String::new, |name| format!("{UNKNOWN_FIELD}{name}: "));
+        let ours = crate::ENGINE_VERSION;
+        let why = match (release(maker), release(ours)) {
+            (Some(theirs), Some(own)) if maker != ours => {
+                let newer = if theirs > own { " or a newer one" } else { "" };
+                format!("made by {maker}, this is {ours}: read it with that version{newer}")
+            }
+            _ if field.is_some() => "the file was changed, or MemVeil did not write it".into(),
+            _ => format!("not a recording that {ours} can read"),
+        };
+        Self::new(WHOLE_RECORDING, format!("{what}{why}"))
     }
 
     /// The plain sentence where there is one, else the full form.

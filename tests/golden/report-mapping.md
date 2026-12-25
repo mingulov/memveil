@@ -6,7 +6,7 @@
 - summary scope: proves bounce attempts were counted; does not prove bytes were copied or DMA succeeded
 - synthetic: yes
 - engine: memveil-0.7.0-dev
-- integrity: verified (verified bytes=2419, events=3); literal capture bytes match SHA-256; no authenticity claim; commitment=verified
+- integrity: verified (verified bytes=2413, events=3); literal capture bytes match SHA-256; no authenticity claim; commitment=verified
 - verdict: complete (loss 0.00%, 1 delivered)
 - window: [1000000000,4000000000)
 - duration: 3.000000000 s (3000000000 ns)

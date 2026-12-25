@@ -4,14 +4,14 @@
 use memveil::model::encode::{canonical_commitment, encode_session};
 use memveil::model::exposure::{BaselineSample, CoverageSource, example_quality};
 use memveil::model::integrity::integrity_kind_index;
-use memveil::model::session::{Session, parse_session};
+use memveil::model::session::{EvidenceItem, Session, parse_session};
 use memveil::model::validate::COMMITMENT_MISSING;
 use memveil::platform::hash::sha256_hex;
 use std::path::PathBuf;
 use std::process::Command;
 
-const LIVE_A_SESSION: &str = include_str!("fixtures/reader/exposure-030-live-a/session.json");
-const LIVE_A_EVENTS: &str = include_str!("fixtures/reader/exposure-030-live-a/events.ndjson");
+const CENSUS_SESSION: &str = include_str!("fixtures/reader/census-pressure-synthetic/session.json");
+const CENSUS_EVENTS: &str = include_str!("fixtures/reader/census-pressure-synthetic/events.ndjson");
 
 fn bin() -> PathBuf {
     PathBuf::from(env!("CARGO_BIN_EXE_memveil"))
@@ -21,9 +21,9 @@ fn repo_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
 }
 
-/// Mint one capture directory from a recorded live session:
+/// Mint one capture directory from a made-up session:
 /// distinct session id, caller edits, settled terminal and
-/// version-3 seal on request, and a recomputed event digest.
+/// a seal on request, and a recomputed event digest.
 /// Every event line carries the base session id exactly once.
 fn mint_capture_from(
     base_session: &str,
@@ -31,13 +31,11 @@ fn mint_capture_from(
     dir_prefix: &str,
     tag: &str,
     settle: bool,
-    seal_v3: bool,
+    seal: bool,
     edit: impl FnOnce(&mut Session),
 ) -> PathBuf {
     let mut session = parse_session(base_session.as_bytes()).expect("base parses");
     let base_id = std::mem::replace(&mut session.session_id, format!("w-{tag}"));
-    // A recording made here holds no ids of an older one.
-    session.old_ids.clear();
     edit(&mut session);
     if settle {
         session.q_terminal.status = "complete_for_scope".to_string();
@@ -52,13 +50,11 @@ fn mint_capture_from(
     events = events.replace(base_id.as_str(), &session.session_id);
     session.integrity.events_bytes = events.len() as u64;
     session.integrity.events_sha256 = sha256_hex(events.as_bytes());
-    if seal_v3 {
-        session.commitment.version = "3".to_string();
-        let bytes = canonical_commitment(&session).expect("v3 bytes");
-        session.commitment.sealed_sha256 = sha256_hex(bytes.as_bytes());
-        session.has_commitment = true;
+    if seal {
+        let bytes = canonical_commitment(&session).expect("canonical bytes");
+        session.commitment = sha256_hex(bytes.as_bytes());
     } else {
-        session.has_commitment = false;
+        session.commitment.clear();
     }
     let text = encode_session(&session).expect("session encodes");
     let dir =
@@ -70,21 +66,33 @@ fn mint_capture_from(
     dir
 }
 
-/// Mint one capture directory from the recorded live census session.
+/// Mint one capture directory from the made-up census session.
 fn mint_census_capture(
     tag: &str,
     settle: bool,
-    seal_v3: bool,
+    seal: bool,
     edit: impl FnOnce(&mut Session),
 ) -> PathBuf {
     mint_capture_from(
-        LIVE_A_SESSION,
-        LIVE_A_EVENTS,
+        CENSUS_SESSION,
+        CENSUS_EVENTS,
         "census",
         tag,
         settle,
-        seal_v3,
-        edit,
+        seal,
+        |s| {
+            // One start of one kernel that was read.
+            s.has_boot_id = true;
+            s.boot_id = "boot-a".into();
+            s.env_mode = "none".into();
+            s.env_detection = "kernel_reported".into();
+            s.evidence.push(EvidenceItem {
+                item_type: "provenance".into(),
+                source: "kernel.release".into(),
+                interpretation: "7.0.0-synthetic".into(),
+            });
+            edit(s);
+        },
     )
 }
 
@@ -315,12 +323,12 @@ fn report_since_refuses_what_it_cannot_compare() {
     }
 }
 
-// Report CLI fixtures over a minted copy of the recorded mapping
+// Report CLI fixtures over a minted copy of the made-up mapping
 // session, which carries inventory fact lines under an available
 // mapping row.
 
-const MAPPING_A_SESSION: &str = include_str!("fixtures/reader/mapping-030-live-a/session.json");
-const MAPPING_A_EVENTS: &str = include_str!("fixtures/reader/mapping-030-live-a/events.ndjson");
+const MAPPING_SESSION: &str = include_str!("fixtures/reader/mapping-030/session.json");
+const MAPPING_EVENTS: &str = include_str!("fixtures/reader/mapping-030/events.ndjson");
 
 /// Admit boundary-stamped facts: the recorded inventory
 /// scanner stamps every fact at its scan end, which is also
@@ -343,16 +351,16 @@ fn admit_edge_facts(session: &mut Session) {
 fn mint_mapping_capture(
     tag: &str,
     settle: bool,
-    seal_v3: bool,
+    seal: bool,
     edit: impl FnOnce(&mut Session),
 ) -> PathBuf {
     mint_capture_from(
-        MAPPING_A_SESSION,
-        MAPPING_A_EVENTS,
+        MAPPING_SESSION,
+        MAPPING_EVENTS,
         "mapping",
         tag,
         settle,
-        seal_v3,
+        seal,
         |session| {
             admit_edge_facts(session);
             edit(session);
@@ -365,7 +373,7 @@ fn mint_mapping_capture(
 /// written as checkpoint.json with no session.json, sealed
 /// over the prefix events.
 fn mint_checkpoint_capture(tag: &str, edit: impl FnOnce(&mut Session)) -> PathBuf {
-    let mut session = parse_session(MAPPING_A_SESSION.as_bytes()).expect("base parses");
+    let mut session = parse_session(MAPPING_SESSION.as_bytes()).expect("base parses");
     let base_id = std::mem::replace(&mut session.session_id, format!("w-{tag}"));
     admit_edge_facts(&mut session);
     session.finalized = false;
@@ -373,15 +381,12 @@ fn mint_checkpoint_capture(tag: &str, edit: impl FnOnce(&mut Session)) -> PathBu
     session.end_reason = "checkpoint".to_string();
     session.has_checkpoint_generation = true;
     session.checkpoint_generation = 1;
-    session.old_ids.clear();
     edit(&mut session);
-    let events = MAPPING_A_EVENTS.replace(base_id.as_str(), &session.session_id);
+    let events = MAPPING_EVENTS.replace(base_id.as_str(), &session.session_id);
     session.integrity.events_bytes = events.len() as u64;
     session.integrity.events_sha256 = sha256_hex(events.as_bytes());
-    session.commitment.version = "3".to_string();
-    let bytes = canonical_commitment(&session).expect("v3 bytes");
-    session.commitment.sealed_sha256 = sha256_hex(bytes.as_bytes());
-    session.has_commitment = true;
+    let bytes = canonical_commitment(&session).expect("canonical bytes");
+    session.commitment = sha256_hex(bytes.as_bytes());
     let text = encode_session(&session).expect("session encodes");
     let dir = std::env::temp_dir().join(format!("memveil-checkpoint-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -471,7 +476,7 @@ fn copy_sums_above_two_to_the_64_are_withheld_or_exact() {
     session.integrity.last_seq = 1;
     session.integrity.kinds[copy] = 2;
     let bytes = canonical_commitment(&session).expect("commitment bytes");
-    session.commitment.sealed_sha256 = sha256_hex(bytes.as_bytes());
+    session.commitment = sha256_hex(bytes.as_bytes());
     let out = std::env::temp_dir().join(format!("memveil-copy-sum-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&out);
     std::fs::create_dir_all(&out).expect("tmpdir");
@@ -501,32 +506,4 @@ fn copy_sums_above_two_to_the_64_are_withheld_or_exact() {
     let exact = (u128::from(u64::MAX) * 2).to_string();
     assert!(run(&["--assessment"]).contains(&exact), "{exact}");
     std::fs::remove_dir_all(&out).expect("remove only the generated capture");
-}
-
-// The real recordings still have the id of a document and a grade. The seal
-// covers the ids, and no view shows them. Goes when they are recorded again.
-#[test]
-fn old_ids_are_sealed_and_never_shown() {
-    let dir = repo_root().join("examples/real-capture");
-    let session = std::fs::read_to_string(dir.join("session.json")).expect("session");
-    assert!(session.contains("\"profile_id\""));
-    for format in ["text", "json", "markdown"] {
-        let args = ["--format", format, dir.to_str().expect("utf-8")];
-        let out = run_report(&args.map(String::from));
-        assert_eq!(out.status.code(), Some(0), "{format}");
-        let text = String::from_utf8(out.stdout).expect("utf-8");
-        assert!(!text.contains("profile_id"), "{format}");
-        assert!(!text.contains("grade\""), "{format}");
-    }
-    let other = session.replacen("\"profile_id\":\"", "\"profile_id\":\"x", 1);
-    assert_ne!(other, session);
-    let copy = std::env::temp_dir().join(format!("memveil-old-ids-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&copy);
-    std::fs::create_dir_all(&copy).expect("directory");
-    std::fs::write(copy.join("session.json"), other).expect("session");
-    std::fs::copy(dir.join("events.ndjson"), copy.join("events.ndjson")).expect("events");
-    let out = run_report(&[copy.to_string_lossy().into_owned()]);
-    assert_eq!(out.status.code(), Some(2));
-    assert!(String::from_utf8_lossy(&out.stderr).contains("commitment mismatch"));
-    let _ = std::fs::remove_dir_all(&copy);
 }

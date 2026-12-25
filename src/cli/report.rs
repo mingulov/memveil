@@ -1054,11 +1054,6 @@ fn run_report_parsed(opts: &ReportOptions, dir_os: Option<&OsStr>) -> i64 {
         reader.session.integrity.events_bytes,
         reader.session.integrity.line_count,
     );
-    apply_commitment(
-        &mut rep,
-        reader.session.has_commitment,
-        reader.commitment_verified,
-    );
     if reader.checkpoint_prefix {
         apply_checkpoint(
             &mut rep,
@@ -1066,12 +1061,8 @@ fn run_report_parsed(opts: &ReportOptions, dir_os: Option<&OsStr>) -> i64 {
             reader.session.integrity.line_count,
             reader.unverified_bytes,
         );
-        apply_commitment(
-            &mut rep,
-            reader.session.has_commitment,
-            reader.commitment_verified,
-        );
     }
+    apply_commitment(&mut rep, reader.commitment_verified);
     diagnose_report(
         &mut rep,
         opts.has_long_lived_after,

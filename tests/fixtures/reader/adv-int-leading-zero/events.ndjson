@@ -1,1 +1,1 @@
-{"schema_version": "0.1.2", "session_id": "adv-int-leading-zero", "seq": "7", "ts_ns": "50", "kind": "map_result", "source": {"hook": "h", "backend": "b", "measurement": "observed", "correlation": "direct"}, "data": {"return_code": 01}}
+{"schema_version": "0.7", "session_id": "adv-int-leading-zero", "seq": "7", "ts_ns": "50", "kind": "map_result", "source": {"hook": "h", "backend": "b", "measurement": "observed", "correlation": "direct"}, "data": {"return_code": 01}}

@@ -131,7 +131,6 @@ fn mixed() -> (Session, Vec<Event>) {
             source_backend: "snapshot".to_string(),
             source_measurement: "observed".to_string(),
             source_correlation: "direct".to_string(),
-            exposure_version: true,
             has_fact: true,
             fact,
             ..Event::default()
@@ -151,10 +150,8 @@ fn encode(mut session: Session, events: &[Event]) -> (String, Vec<u8>) {
         lines.extend(line);
     }
     session.integrity = stream.snapshot();
-    session.commitment.version = "3".to_string();
     let canonical = canonical_commitment(&session).expect("synthetic metadata canonicalizes");
-    session.commitment.sealed_sha256 = sha256_hex(canonical.as_bytes());
-    session.has_commitment = true;
+    session.commitment = sha256_hex(canonical.as_bytes());
     (
         encode_session(&session).expect("synthetic session encodes"),
         lines,
@@ -194,58 +191,11 @@ fn inert_ordinary_fixtures_are_reproducible_and_verified() {
 }
 
 #[test]
-fn lines_carry_the_version_of_their_session() {
-    let ordinary = "\"bounce_attempt\"";
-    for (name, own, other, why) in [
-        (
-            "exposure-030",
-            "0.3.0",
-            "0.1.2",
-            "event/session schema mode mismatch",
-        ),
-        (
-            "sealed-complete",
-            "0.1.2",
-            "0.3.0",
-            "exposure line without exposure session",
-        ),
-    ] {
-        let from = Path::new("tests/fixtures/reader").join(name);
-        let events = std::fs::read_to_string(from.join("events.ndjson")).expect("events");
-        for version in [own, other] {
-            let lines: Vec<String> = events
-                .lines()
-                .map(|line| match line.contains(ordinary) {
-                    true => line.replacen(own, version, 1),
-                    false => line.to_string(),
-                })
-                .collect();
-            assert_eq!(
-                lines.join("\n") == events.trim_end(),
-                version == own,
-                "{name}"
-            );
-            let dir = std::env::temp_dir().join(format!(
-                "memveil-line-version-{name}-{version}-{}",
-                std::process::id()
-            ));
-            std::fs::create_dir(&dir).expect("directory");
-            std::fs::copy(from.join("session.json"), dir.join("session.json")).expect("session");
-            std::fs::write(dir.join("events.ndjson"), lines.join("\n") + "\n").expect("events");
-            let mut reader =
-                read_capture(dir.to_str().expect("utf8"), false, default_limits()).expect("opens");
-            let mut read = Ok(());
-            while read.is_ok() && reader.has_more().unwrap_or(false) {
-                read = reader.next_event().map(|_| ());
-            }
-            std::fs::remove_dir_all(&dir).expect("removed");
-            match read {
-                Ok(()) => assert_eq!(version, own, "{name}"),
-                Err(err) => {
-                    assert_eq!(version, other, "{name}: {}", err.message);
-                    assert!(err.message.contains(why), "{name}: {}", err.message);
-                }
-            }
-        }
-    }
+fn a_fact_needs_an_exposure_block() {
+    let (mut session, events) = mixed();
+    session.has_exposure = false;
+    let fact = events.iter().find(|event| event.has_fact).expect("fact");
+    let (encoded, _) = encode(session, std::slice::from_ref(fact));
+    let why = memveil::model::session::parse_session(encoded.as_bytes()).unwrap_err();
+    assert!(why.message.contains("require an exposure block"), "{why}");
 }

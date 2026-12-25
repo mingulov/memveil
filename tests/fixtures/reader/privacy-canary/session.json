@@ -1,5 +1,5 @@
 {
-  "schema_version": "0.1.7",
+  "schema_version": "0.7",
   "session_id": "privacy-canary",
   "synthetic": true,
   "product": {
@@ -25,29 +25,24 @@
     "finalized": true,
     "end_reason": "duration",
     "integrity": {
-      "algorithm": "sha256",
-      "events_bytes": "686",
+      "events_bytes": "682",
       "line_count": "2",
       "first_seq": "0",
       "last_seq": "1",
-      "events_sha256": "13537304e85c29698a89f9717d1c1ddf95e4ff8ce0f57c2cac028f6493125ae4",
+      "events_sha256": "6d11fb7a245e646f32963c21876d1ee74280683b6723d3e1c853c41850154d5c",
       "kinds": {
         "bounce_attempt": "2",
         "map_result": "0",
         "unmap": "0",
         "copy": "0",
         "sync_request": "0",
-        "transition_result": "0",
         "pool_sample": "0",
         "gap": "0",
-        "counter_snapshot": "0"
+        "counter_snapshot": "0",
+        "exposure_fact": "0"
       }
     },
-    "commitment": {
-      "version": "3",
-      "algorithm": "sha256",
-      "sealed_sha256": "2134a2eb650045b282c882cee0e0aa98e96dc56fd8be1b3b47c75f1b162df4d4"
-    }
+    "commitment": "27e976c6b97342b456cd93cc4987d94db0ec61c320d96f1be6b7b7602825885c"
   },
   "device_catalog": {
     "devices": [

@@ -425,7 +425,6 @@ fn empty_swap_inventory_requires_successful_unambiguous_metadata() {
     let event = Event {
         session_id: "cap-1".into(),
         seq: 1,
-        exposure_version: true,
         source_hook: "context:snapshot".into(),
         source_backend: "snapshot".into(),
         source_measurement: "observed".into(),

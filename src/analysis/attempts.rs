@@ -3050,12 +3050,13 @@ mod tests {
         let raw = std::fs::read(fixture("tests/fixtures/reader/exposure-030/session.json"))
             .expect("read fixture");
         let text = String::from_utf8(raw).expect("utf-8");
-        let patched = text.replacen(
-            "\"bounce_attempts\": {\n      \"status\": \"verified\"",
-            "\"bounce_attempts\": {\n      \"status\": \"disabled\"",
-            1,
-        );
-        assert_ne!(patched, text);
+        let mut session =
+            crate::model::session::parse_session(text.as_bytes()).expect("fixture parses");
+        assert_eq!(session.cap_bounce_attempts.status, "verified");
+        session.cap_bounce_attempts.status = "disabled".into();
+        let sealed = crate::model::encode::canonical_commitment(&session).expect("canonical");
+        session.commitment = crate::platform::hash::sha256_hex(sealed.as_bytes());
+        let patched = crate::model::encode::encode_session(&session).expect("encodes");
         std::fs::write(format!("{}/session.json", tmp.as_str()), &patched).expect("write");
         std::fs::copy(
             fixture("tests/fixtures/reader/exposure-030/events.ndjson"),

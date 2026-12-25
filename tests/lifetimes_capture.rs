@@ -1542,8 +1542,9 @@ fn a_capture_that_lost_its_commitment_shows_nothing() {
     let out = run_one_share("no-commitment");
     let path = out.join("session.json");
     let text = std::fs::read_to_string(&path).expect("session reads");
-    let start = text.find(",\"commitment\":{").expect("commitment");
-    let end = start + text[start..].find('}').expect("closes") + 1;
+    let key = ",\"commitment\":\"";
+    let start = text.find(key).expect("commitment");
+    let end = start + key.len() + 65;
     std::fs::write(&path, format!("{}{}", &text[..start], &text[end..])).expect("writes");
     let report = report_text(&out);
     assert_eq!(report.status.code(), Some(2));
@@ -2422,11 +2423,10 @@ fn seal_fixture(name: &str, tag: &str) -> PathBuf {
         parse_session(&std::fs::read(fixture.join("session.json")).expect("fixture session reads"))
             .expect("fixture parses");
     let canonical = canonical_commitment(&session).expect("canonical seals");
-    session.has_commitment = true;
-    session.commitment.sealed_sha256 = sha256_hex(canonical.as_bytes());
+    session.commitment = sha256_hex(canonical.as_bytes());
     let text = encode_session(&session).expect("sealed encodes");
     let back = parse_session(text.as_bytes()).expect("sealed parses");
-    assert!(back.has_commitment);
+    assert!(!back.commitment.is_empty());
     std::fs::write(dir.join("session.json"), text).expect("sealed writes");
     std::fs::copy(fixture.join("events.ndjson"), dir.join("events.ndjson")).expect("events copy");
     dir

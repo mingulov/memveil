@@ -592,11 +592,7 @@ fn read_back(output: &str, session_id: &str) -> Result<(Report, Loaded), String>
     if reader.checkpoint_prefix {
         apply_checkpoint(&mut rep, bytes, lines, reader.unverified_bytes);
     }
-    apply_commitment(
-        &mut rep,
-        reader.session.has_commitment,
-        reader.commitment_verified,
-    );
+    apply_commitment(&mut rep, reader.commitment_verified);
     Ok((rep, (reader.session.clone(), pool.bytes())))
 }
 

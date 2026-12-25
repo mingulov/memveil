@@ -1,5 +1,5 @@
 {
-  "schema_version": "0.1.7",
+  "schema_version": "0.7",
   "session_id": "lifecycle-dangling-session",
   "synthetic": true,
   "product": {
@@ -25,29 +25,24 @@
     "finalized": true,
     "end_reason": "duration",
     "integrity": {
-      "algorithm": "sha256",
-      "events_bytes": "2956",
+      "events_bytes": "2940",
       "line_count": "8",
       "first_seq": "0",
       "last_seq": "7",
-      "events_sha256": "767f5122a274e9caeda347b5352ccc3002457b870c752455e46552f5ad278ab5",
+      "events_sha256": "74544c4838689109f44a016b694adcc674292b5dabe06b72bdaa3481667b4ee4",
       "kinds": {
         "bounce_attempt": "2",
         "map_result": "2",
         "unmap": "2",
         "copy": "1",
         "sync_request": "1",
-        "transition_result": "0",
         "pool_sample": "0",
         "gap": "0",
-        "counter_snapshot": "0"
+        "counter_snapshot": "0",
+        "exposure_fact": "0"
       }
     },
-    "commitment": {
-      "version": "3",
-      "algorithm": "sha256",
-      "sealed_sha256": "15aebc87647318d3f365daa06fba1a35eb0927302a749864846cfea1fa675b4f"
-    }
+    "commitment": "eaee7fff06de8943d2f592751c0faa2cc42e4eb06dccca57b6c21a89e0e50def"
   },
   "device_catalog": {
     "devices": [
