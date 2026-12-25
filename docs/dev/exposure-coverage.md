@@ -22,6 +22,7 @@ Tested on AMD SEV-SNP on AWS, and on Hyper-V with VBS isolation. AMD SEV, SEV-ES
 | `dma-paths` | Which DMA mappings, virtio queues and driver paths the kernel used |
 | `mapping-inventory` | Device memory that is mapped into the guest (MMIO and DAX) |
 | `exposure-context` | Settings for swap, dumps, hibernation and modules |
+| `writeback-delay` | How long written files wait in memory before they go to a disk |
 
 The [support table](../support.md#capabilities-by-mode) says where each one
 records, and the tables below which records each one makes.
@@ -267,7 +268,7 @@ repeated name is refused. The two groups behave differently:
 | Group | Ids | Attempt hook | Outcome |
 | --- | --- | --- | --- |
 | Ordinary | `attempt-trace`, `mapping-lifecycle`, `copy-actual`, `bounce-callers` | `attempt-trace` is the base of `mapping-lifecycle` and `copy-actual` and is added when the list does not name it; `bounce-callers` runs without it | Selects |
-| Exposure | `census`, `mapping-inventory`, `exposure-context`, `object-lifetimes`, `dma-paths` | Hookless sweep, scan, or resample attaches nothing and needs no attempt base; `object-lifetimes` attaches conversion-wrapper hooks and `dma-paths` attaches dm-trace hooks | The first three work on any kernel, the others where the running kernel has their hooks; exposure-only runs record no attempts |
+| Exposure | `census`, `mapping-inventory`, `exposure-context`, `object-lifetimes`, `dma-paths`, `writeback-delay` | Hookless sweep, scan, or resample attaches nothing and needs no attempt base; `object-lifetimes` attaches conversion-wrapper hooks and `dma-paths` attaches dm-trace hooks; `writeback-delay` attaches [one tracepoint](lifecycle-hooks.md#writeback) | The first three work on any kernel, the others where the running kernel has their hooks; exposure-only runs record no attempts |
 
 A literal device filter selects alongside ordinary channels:
 a request with exposure channels alone refuses it.

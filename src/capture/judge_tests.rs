@@ -4,13 +4,33 @@
 use super::*;
 use crate::model::guest::GuestType;
 use crate::platform::evidence::detect_environment;
-use crate::platform::hooks::{ATTEMPT, COPY, DMA, Item, LIFECYCLE, LIFETIMES, SOURCES};
+use crate::platform::hooks::{ATTEMPT, COPY, DMA, Item, LIFECYCLE, LIFETIMES, SOURCES, WRITEBACK};
 use crate::platform::reader::open_evidence_reader;
 use crate::platform::test_support::{TestDir, capabilities_fixture, gate_fixture};
 
 const VMLINUX: &str = "sys/kernel/btf/vmlinux";
 const FILTER: &str = "sys/kernel/tracing/available_filter_functions";
 const SITE: &str = "sys/kernel/tracing/events/swiotlb/swiotlb_bounced";
+const WRITES: &str = "sys/kernel/tracing/events/writeback/writeback_single_inode";
+/// Name, type, offset and size of the fields that Linux 6.12 has there.
+const WRITE_FIELDS: [(&str, &str, u32, u32); 8] = [
+    ("common_type", "unsigned short", 0, 2),
+    ("name[32]", "char", 8, 32),
+    ("ino", "ino_t", 40, 8),
+    ("state", "unsigned long", 48, 8),
+    ("dirtied_when", "unsigned long", 56, 8),
+    ("writeback_index", "unsigned long", 64, 8),
+    ("nr_to_write", "long", 72, 8),
+    ("wrote", "unsigned long", 80, 8),
+];
+
+fn format_of(fields: &[(&str, &str, u32, u32)]) -> String {
+    let line = |(name, ftype, at, size): &(&str, &str, u32, u32)| {
+        format!("\tfield:{ftype} {name};\toffset:{at};\tsize:{size};\tsigned:0;\n")
+    };
+    let fields: String = fields.iter().map(line).collect();
+    format!("name: writeback_single_inode\nID: 400\nformat:\n{fields}")
+}
 
 type Verdict = Result<Ready, Refusal>;
 
@@ -262,6 +282,8 @@ impl Kernel {
                 std::fs::read(from).expect("model"),
             );
         }
+        out.put(&format!("{WRITES}/id"), "400\n");
+        out.put(&format!("{WRITES}/format"), format_of(&WRITE_FIELDS));
         let lines = |line: fn(&str) -> String| -> String {
             types
                 .functions
@@ -436,6 +458,7 @@ fn a_kernel_with_everything_runs_every_source() {
             "attempt-trace" | "bounce-callers" => {
                 assert!(matches!(got.offsets, Offsets::Attempt(_)))
             }
+            CAP_WRITEBACK_DELAY => assert_eq!(got.offsets, Offsets::Writeback([8, 56, 80])),
             _ => assert_eq!(got.offsets, Offsets::None),
         }
     }
@@ -866,6 +889,84 @@ fn the_tracepoint_needs_its_id_and_the_format_the_probe_reads() {
     assert_eq!(no.reason, want);
     // The other sources never look at it.
     ready(kernel.judge(&COPY));
+}
+
+#[test]
+fn the_writeback_probe_reads_its_fields_where_they_are() {
+    let kernel = Kernel::new(&Types::full());
+    let with = |fields: &[(&str, &str, u32, u32)]| {
+        kernel.put(&format!("{WRITES}/format"), format_of(fields));
+        kernel.judge(&WRITEBACK)
+    };
+    // Linux 7.4 has another order.
+    let mut later = WRITE_FIELDS.to_vec();
+    (later[2].1, later[4].2, later[5].2, later[7].2) = ("u64", 64, 72, 80);
+    (later[3].2, later[6].2) = (56, 88);
+    assert_eq!(ready(with(&later)).offsets, Offsets::Writeback([8, 64, 80]));
+    for (at, field, want) in [
+        (1, ("title[32]", "char", 8, 32), "missing field name[32]"),
+        (1, ("name[16]", "char", 8, 16), "missing field name[32]"),
+        (
+            4,
+            ("since", "unsigned long", 56, 8),
+            "missing field dirtied_when",
+        ),
+        (
+            4,
+            ("dirtied_when", "unsigned int", 56, 4),
+            "field dirtied_when: want unsigned long of 8 bytes, live unsigned int of 4",
+        ),
+        (
+            7,
+            ("written", "unsigned long", 80, 8),
+            "missing field wrote",
+        ),
+        (
+            7,
+            ("wrote", "unsigned long", 56, 8),
+            "field wrote overlaps another one",
+        ),
+        (
+            7,
+            ("wrote", "unsigned long", 84, 8),
+            "field wrote: unusable place 84",
+        ),
+        (
+            7,
+            ("wrote", "unsigned long", 0, 8),
+            "field wrote: unusable place 0",
+        ),
+        (
+            7,
+            ("wrote", "unsigned long", 128, 8),
+            "field wrote: unusable place 128",
+        ),
+        (
+            7,
+            ("wrote", "unsigned long", 9999999, 8),
+            "field wrote: unusable place 9999999",
+        ),
+    ] {
+        let mut fields = WRITE_FIELDS;
+        fields[at] = field;
+        let no = cannot(with(&fields));
+        assert_eq!(no.reason, format!("layout: {want}"));
+        assert_eq!(no.code, "layout-missing");
+        assert!(!no.fix.is_empty());
+    }
+    ready(with(&WRITE_FIELDS));
+    kernel.remove(&format!("{WRITES}/id"));
+    let no = cannot(kernel.judge(&WRITEBACK));
+    let want = "tracepoint writeback:writeback_single_inode id absent";
+    assert_eq!((no.reason.as_str(), no.unknown), (want, false));
+    kernel.remove(&format!("{WRITES}/format"));
+    let no = cannot(kernel.judge(&WRITEBACK));
+    assert_eq!(
+        no.reason,
+        format!("format unreadable: /{WRITES}/format: absent")
+    );
+    // The other sources never look at it.
+    ready(kernel.judge(&ATTEMPT));
 }
 
 #[test]

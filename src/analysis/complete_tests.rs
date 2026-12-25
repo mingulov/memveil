@@ -115,6 +115,17 @@ fn healthy(sources: &[&str]) -> Session {
                     rows: Vec::new(),
                 });
             }
+            "writeback-delay" => {
+                rows.push(row(name, "available", "none"));
+                out.exposure.samples.push(sample(
+                    name,
+                    &[
+                        ("encrypted-writes", 1),
+                        ("writes-past-table", 0),
+                        ("writes-not-counted", 0),
+                    ],
+                ));
+            }
             "census" => rows.extend([
                 row("census.sharing", "partial", "no-safe-source"),
                 row("census.direct-map", "available", "none"),
@@ -206,7 +217,7 @@ fn missing(session: &Session) -> Vec<String> {
     why.iter().map(known).collect()
 }
 
-const EACH: [&[&str]; 13] = [
+const EACH: [&[&str]; 14] = [
     &["attempt-trace"],
     &["mapping-lifecycle"],
     &["mapping-lifecycle", "copy-actual"],
@@ -224,6 +235,7 @@ const EACH: [&[&str]; 13] = [
     &["mapping-inventory"],
     &["exposure-context"],
     &["object-lifetimes"],
+    &["writeback-delay"],
     &SHARED,
     &["attempt-trace", "census", "dma-paths"],
 ];
@@ -388,6 +400,13 @@ fn each_other_source_has_its_own_losses() {
                 .as_mut()
                 .expect("a table")
                 .missed_calls = missed_calls;
+        }
+    };
+    let written = |key: &'static str, n: Option<u64>| {
+        move |session: &mut Session| {
+            let counts = &mut session.exposure.samples[0].counts;
+            counts.retain(|(name, _)| name != key);
+            counts.extend(n.map(|n| (key.to_string(), n)));
         }
     };
     let says = |source: &'static str, text: &'static str| {
@@ -596,6 +615,21 @@ fn each_other_source_has_its_own_losses() {
             "object-lifetimes",
             Box::new(says("exposure.objects_left_out", "too large")),
             "the list of shared objects",
+        ),
+        (
+            "writeback-delay",
+            Box::new(written("writes-not-counted", Some(4))),
+            "4 writes were not counted",
+        ),
+        (
+            "writeback-delay",
+            Box::new(written("writes-not-counted", None)),
+            "this kernel does not say how many",
+        ),
+        (
+            "writeback-delay",
+            Box::new(written("writes-past-table", Some(2))),
+            "its table of disks was full",
         ),
         (
             "bounce-callers",

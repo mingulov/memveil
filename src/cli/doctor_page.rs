@@ -57,6 +57,12 @@ pub(crate) fn say_why(code: &str, reason: &str) -> String {
             return format!("{NO_TRACE}{name}");
         }
     }
+    // The path of its format is too long for a line.
+    let format = said.strip_prefix("format unreadable: ");
+    if let Some(path) = format.and_then(|rest| rest.strip_suffix("/format: absent")) {
+        let name = path.rsplit('/').next().unwrap_or(path);
+        return format!("this kernel lacks the tracepoint {name}");
+    }
     // The types of the kernel are for the one who repairs this program.
     let said = said.split_once(LIVE_TYPES).map_or(said, |(said, _)| said);
     said.to_string()
@@ -677,6 +683,12 @@ mod tests {
                 "run as root",
             ),
             ("ftrace-disabled", "it is off", "it is off", "advice"),
+            (
+                "",
+                "format unreadable: /sys/kernel/tracing/events/writeback/writeback_single_inode/format: absent",
+                "this kernel lacks the tracepoint writeback_single_inode",
+                "advice",
+            ),
         ] {
             assert_eq!(super::say_why(code, reason), why);
             assert_eq!(super::say_fix(code, reason, "advice"), fix, "{code}");

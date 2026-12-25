@@ -67,6 +67,8 @@ pub const CAP_DMA_PATHS: &str = "dma-paths";
 pub const CAP_MAPPING_INVENTORY: &str = "mapping-inventory";
 /// Capability id: planned exposure context.
 pub const CAP_EXPOSURE_CONTEXT: &str = "exposure-context";
+/// Capability id: how long written data waits before it goes to a disk.
+pub const CAP_WRITEBACK_DELAY: &str = "writeback-delay";
 /// Part of copy-actual: the sync requests. Not selectable on its own.
 pub const CAP_SYNC_REQUESTS: &str = "copy-actual.sync-requests";
 /// Samples of the bounce pool, taken whatever is selected.
@@ -85,12 +87,13 @@ pub const ORDINARY_CAPABILITIES: [&str; 4] = [
     CAP_BOUNCE_CALLERS,
 ];
 /// Exposure channels.
-pub const PLANNED_CAPABILITIES: [&str; 5] = [
+pub const PLANNED_CAPABILITIES: [&str; 6] = [
     CAP_CENSUS,
     CAP_OBJECT_LIFETIMES,
     CAP_DMA_PATHS,
     CAP_MAPPING_INVENTORY,
     CAP_EXPOSURE_CONTEXT,
+    CAP_WRITEBACK_DELAY,
 ];
 /// One source in the words of the help.
 #[derive(Debug)]
@@ -115,7 +118,7 @@ const fn words(name: &'static str, records: &'static str, needs: &'static str) -
 }
 
 /// Every source; the help, `doctor`, the completions and the man pages read it.
-pub const SOURCE_WORDS: [SourceWords; 9] = [
+pub const SOURCE_WORDS: [SourceWords; 10] = [
     words(
         CAP_ATTEMPT_TRACE,
         "each request for a bounce buffer",
@@ -160,16 +163,25 @@ pub const SOURCE_WORDS: [SourceWords; 9] = [
         "swap, dumps, modules, disks",
         "any kernel",
     ),
+    SourceWords {
+        experimental: true,
+        ..words(
+            CAP_WRITEBACK_DELAY,
+            "disk write delay",
+            "writeback tracepoint",
+        )
+    },
 ];
 
 /// Each catalog source with its owning capability.
-pub const SOURCE_CAPABILITIES: [(&str, &str); 6] = [
+pub const SOURCE_CAPABILITIES: [(&str, &str); 7] = [
     (SOURCE_CENSUS_SHARING, CAP_CENSUS),
     (SOURCE_CENSUS_DIRECT_MAP, CAP_CENSUS),
     (CAP_OBJECT_LIFETIMES, CAP_OBJECT_LIFETIMES),
     (CAP_DMA_PATHS, CAP_DMA_PATHS),
     (CAP_MAPPING_INVENTORY, CAP_MAPPING_INVENTORY),
     (CAP_EXPOSURE_CONTEXT, CAP_EXPOSURE_CONTEXT),
+    (CAP_WRITEBACK_DELAY, CAP_WRITEBACK_DELAY),
 ];
 
 /// Owning capability for a catalog source, or `None` when unknown.
@@ -181,13 +193,14 @@ pub fn source_capability(source_id: &str) -> Option<&'static str> {
 }
 
 /// Planned exposure source identifiers.
-pub const EXPOSURE_SOURCES: [&str; 6] = [
+pub const EXPOSURE_SOURCES: [&str; 7] = [
     SOURCE_CENSUS_SHARING,
     SOURCE_CENSUS_DIRECT_MAP,
     CAP_OBJECT_LIFETIMES,
     CAP_DMA_PATHS,
     CAP_MAPPING_INVENTORY,
     CAP_EXPOSURE_CONTEXT,
+    CAP_WRITEBACK_DELAY,
 ];
 /// Coverage recorded without an identified platform: the guest device
 /// node exists but this user cannot read it, or the kernel shows only the
@@ -258,10 +271,13 @@ pub fn split_capability_items(want: &str) -> Result<Vec<String>, CapShapeError> 
     Ok(items)
 }
 
-/// True for the hookless scanners whose meaning does not depend on
-/// the guest technology.
+/// True for the sources whose meaning does not depend on the guest
+/// technology.
 pub fn is_platform_independent(capability: &str) -> bool {
-    matches!(capability, CAP_MAPPING_INVENTORY | CAP_EXPOSURE_CONTEXT)
+    matches!(
+        capability,
+        CAP_MAPPING_INVENTORY | CAP_EXPOSURE_CONTEXT | CAP_WRITEBACK_DELAY
+    )
 }
 
 /// True for the sources that may record [`UNKNOWN_CELL`]: those above,

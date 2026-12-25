@@ -2,6 +2,8 @@
 //! Capture-wide summaries of validated source metadata. Never include a raw
 //! fact, object identity, address, offset, or arbitrary producer counter.
 use super::json::{escape_json as q, json_key};
+use crate::capture::writeback;
+use crate::model::exposure::CAP_WRITEBACK_DELAY;
 use crate::model::{
     exposure::{CHANNELS, Quality},
     report::Report,
@@ -32,6 +34,9 @@ fn quality(ch: &Quality) -> String {
 // Some extensible counter maps include internal window boundaries or
 // implementation-specific labels; they stay only in the original sample.
 fn named_counter(source: &str, units: &str, key: &str) -> bool {
+    if source == CAP_WRITEBACK_DELAY {
+        return units == "count" && writeback::names(key);
+    }
     matches!(
         (source, units, key),
         (
@@ -121,7 +126,8 @@ pub(super) fn render(rep: &Report) -> String {
         let selected: BTreeMap<_, _> = s.counts.iter().filter(|(k,_)| named_counter(&s.source_id,&s.units,k)).map(|(k,v)|(k.as_str(),*v)).collect();
         let omitted = s.counts.len() - selected.len();
         let counts = selected.into_iter().map(|(k,v)|format!("{}: \"{v}\"", json_key(k))).collect::<Vec<_>>().join(", ");
-        format!("{{\"source_id\": {}, \"start_ns\": \"{}\", \"end_ns\": \"{}\", \"units\": {}, \"counts\": {{{counts}}}, \"omitted_counters\": \"{omitted}\", \"visited\": \"{}\", \"returned\": \"{}\", \"bounded\": {}, \"quality\": {}}}", q(&s.source_id),s.start_ns,s.end_ns,q(&s.units),s.visited,s.returned,s.bounded,quality(&s.quality))
+        let note = if s.source_id == CAP_WRITEBACK_DELAY { format!("\"note\": {}, ", q(writeback::SCOPE)) } else { String::new() };
+        format!("{{\"source_id\": {}, {note}\"start_ns\": \"{}\", \"end_ns\": \"{}\", \"units\": {}, \"counts\": {{{counts}}}, \"omitted_counters\": \"{omitted}\", \"visited\": \"{}\", \"returned\": \"{}\", \"bounded\": {}, \"quality\": {}}}", q(&s.source_id),s.start_ns,s.end_ns,q(&s.units),s.visited,s.returned,s.bounded,quality(&s.quality))
     }));
     let mut groups = BTreeMap::new();
     for f in &rep.exposure_facts {

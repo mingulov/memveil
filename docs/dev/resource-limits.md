@@ -18,6 +18,7 @@ silently evicted, and no refusal corrupts unrelated state.
 | Open bounce mappings that the probes remember | as many as the pool has slots, 32,768 to 1,048,576; about 80 bytes each | a further one is counted, its end is not known; `mapping-lifecycle.without_id` |
 | Live mappings that the probes of `dma-paths` remember | 32,768 made while recording | the release of a further one is unpaired |
 | Pairs of device and call stack that `bounce-callers` counts | 1,024 | a further one is counted in one row without a device and with the function `unknown` |
+| Backing devices that `writeback-delay` counts | 256 | writes to a further one are in `not known`, counted in `writes_past_table`; the recording is not complete |
 | Nested copies per operation | 8 | `nesting budget exceeded`; event unpaired |
 | Calls that one shared object names in `session.json` | the newest 4,096 | none: every call is in `events.ndjson` |
 | Share and return calls of one recording (`object-lifetimes`) | the first 65,536 | the rest is counted as lost, and the lines about shared memory say `some calls were lost` |

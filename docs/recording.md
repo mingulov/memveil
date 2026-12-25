@@ -67,6 +67,7 @@ directions is work of the processor, not the number of bytes that left the guest
 | `mapping-inventory` | Device memory that the guest lists: MMIO and DAX | Only entries with a known label |
 | `exposure-context` | Swap, crash dump, hibernation and module settings, disks, network bytes | One reading a second |
 | `dma-paths` | DMA calls and virtio queues (experimental) | [See below](#dma-calls-and-virtio-queues) |
+| `writeback-delay` | How long written files wait in memory before they go to a disk (experimental) | [See below](#how-long-files-wait-for-a-disk). Databases are missing |
 | `io` | The first four, each where it can run | Stands alone in the list; names what is left out |
 
 - Without `--capability`: `attempt-trace`, and `bounce-callers` where it can run.
@@ -188,6 +189,36 @@ was tested on ordinary guests only.
 - The size of a scatter/gather call is the sum of its list, or `unknown` for more than 2,560
   entries. Reading a list slows the driver's call: 1 to 2 microseconds for one entry, about
   240 for 2,048, measured in a VM.
+
+### How long files wait for a disk
+
+In a confidential guest a file that was written is only in encrypted memory until the kernel
+writes it to a disk. From then on the host has it, encrypted by dm-crypt or not.
+`writeback-delay` counts these writes and how long the data waited. It is experimental: it can
+change in any release.
+
+```sh
+sudo memveil record --output ./waits --duration 10m --capability writeback-delay
+```
+
+`memveil report ./waits` then has one line for each kind of disk: how many writes there were, half of them after
+at most so many seconds, 9 of 10 after at most so many, and the longest.
+
+- **It is about files that the kernel wrote out by itself or for `sync`.** What a program
+  writes out itself, with `fsync`, `O_SYNC` or `O_DIRECT`, is not counted. So databases are
+  missing, and their data can be on the disk at once.
+- A write is one file going to the disk once. A large file, or one that is written all the
+  time, can count several times, and each time its wait begins again. A filesystem's own
+  tables can count as a file.
+- The time is that of the oldest data in the write. It is rounded up, by at most an eighth and
+  one tick of the kernel.
+- `encrypted by dm-crypt` and `not encrypted` are said of the disk as it is at the end of the
+  recording. What has no disk of its own there, such as btrfs, NFS and FUSE, or a disk that is
+  gone, is `not known`. A loop device counts as not encrypted, and the file behind it counts
+  again on its own disk.
+- The recording has the sums of each kind of disk. No name of a file, a device or a program is
+  in it. There is room for 256 devices; writes to further ones are in `not known`, and the
+  recording is then not complete.
 
 ## Read the numbers
 

@@ -8,7 +8,7 @@
 use crate::bpf::attach::{AttachKind, AttachSpec};
 use crate::model::exposure::{
     CAP_ATTEMPT_TRACE, CAP_BOUNCE_CALLERS, CAP_COPY_ACTUAL, CAP_DMA_PATHS, CAP_MAPPING_LIFECYCLE,
-    CAP_OBJECT_LIFETIMES, ORDINARY_CAPABILITIES, PLANNED_CAPABILITIES,
+    CAP_OBJECT_LIFETIMES, CAP_WRITEBACK_DELAY, ORDINARY_CAPABILITIES, PLANNED_CAPABILITIES,
 };
 
 /// One kernel function, or one tracepoint as `system:event`.
@@ -85,7 +85,9 @@ pub struct Source {
 }
 
 /// Every source that attaches a hook, in the order in which a request meets them.
-pub const SOURCES: [&Source; 6] = [&ATTEMPT, &CALLERS, &LIFETIMES, &DMA, &LIFECYCLE, &COPY];
+pub const SOURCES: [&Source; 7] = [
+    &ATTEMPT, &CALLERS, &LIFETIMES, &DMA, &LIFECYCLE, &COPY, &WRITEBACK,
+];
 
 /// Every source by name, in the order of the help and of a recording.
 pub fn source_names() -> impl Iterator<Item = &'static str> {
@@ -394,6 +396,21 @@ pub static CALLERS: Source = Source {
         program: "mv_bounce_caller",
         kind: AttachKind::Tracepoint,
         targets: &BOUNCED,
+    }],
+    parts: &[],
+    layouts: &[],
+};
+
+/// How long written data waits in memory before it goes to a disk.
+pub static WRITEBACK: Source = Source {
+    capability: CAP_WRITEBACK_DELAY,
+    hooks: &[Hook {
+        program: "mv_writeback",
+        kind: AttachKind::Tracepoint,
+        targets: &[Target {
+            name: "writeback:writeback_single_inode",
+            signatures: &[],
+        }],
     }],
     parts: &[],
     layouts: &[],

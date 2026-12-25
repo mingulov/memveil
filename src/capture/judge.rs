@@ -19,6 +19,7 @@ use crate::capture::lifetimes::{
 use crate::model::exposure::{
     CAP_ATTEMPT_TRACE, CAP_BOUNCE_CALLERS, CAP_CENSUS, CAP_COPY_ACTUAL, CAP_DMA_PATHS,
     CAP_EXPOSURE_CONTEXT, CAP_MAPPING_INVENTORY, CAP_MAPPING_LIFECYCLE, CAP_OBJECT_LIFETIMES,
+    CAP_WRITEBACK_DELAY,
 };
 use crate::model::guest::GuestType;
 use crate::model::session::{
@@ -46,9 +47,12 @@ use crate::platform::live_types::{
     sig_width_refusal, verify_core_layouts,
 };
 use crate::platform::reader::{E_ABSENT, E_DENIED, EvidenceReader, bytes_to_text, read_evidence};
-use crate::platform::trace_offsets::{MAX_FORMAT_BYTES, OffsetProbe, probe_trace_offsets};
+use crate::platform::trace_offsets::{
+    MAX_FORMAT_BYTES, OffsetProbe, probe_trace_offsets, probe_writeback_offsets,
+};
 use crate::platform::tracefs::{probe_tracefs, tracefs_translate};
 use crate::say::Refusal;
+use memveil_ebpf_common::MV_WB_OFFSETS;
 use std::cell::{OnceCell, RefCell};
 
 /// What the judge reads. The caller reads the guest and the clock once for
@@ -129,6 +133,7 @@ pub(crate) enum Offsets {
     Attempt(OffsetProbe),
     Birth(u64),
     Dma([u64; DMA_OFFSETS]),
+    Writeback([u64; MV_WB_OFFSETS]),
 }
 
 /// A part of a source that attaches, and where.
@@ -173,7 +178,7 @@ impl Ready {
         match source.capability {
             CAP_ATTEMPT_TRACE => kernel.set_sites(Channel::Attempt, sites),
             // One tracepoint, which needs no other name anywhere.
-            CAP_BOUNCE_CALLERS => {}
+            CAP_BOUNCE_CALLERS | CAP_WRITEBACK_DELAY => {}
             CAP_MAPPING_LIFECYCLE => kernel.set_sites(Channel::Lifecycle, sites),
             CAP_COPY_ACTUAL => kernel.set_sites(Channel::Copy, sites),
             CAP_OBJECT_LIFETIMES => {
@@ -189,7 +194,7 @@ impl Ready {
             Offsets::Birth(offset) => lifetimes.set_preflighted_offset(offset),
             Offsets::Dma(offsets) => dma.set_preflighted_offsets(offsets),
             // The collector writes them, see `attempt_offsets`.
-            Offsets::Attempt(_) | Offsets::None => {}
+            Offsets::Attempt(_) | Offsets::Writeback(_) | Offsets::None => {}
         }
     }
 
@@ -200,6 +205,16 @@ impl Ready {
             _ => None,
         }
     }
+}
+
+/// The offsets that the probe of the writeback needs, for the collector.
+pub(crate) fn writeback_offsets(request: &Admitted) -> [u64; MV_WB_OFFSETS] {
+    let mut all = request.sources.iter().map(|(_, ready)| &ready.offsets);
+    let found = all.find_map(|offsets| match offsets {
+        Offsets::Writeback(found) => Some(*found),
+        _ => None,
+    });
+    found.unwrap_or_default()
 }
 
 fn no(unknown: bool, reason: String, code: &'static str, fix: impl Into<String>) -> Refusal {
@@ -371,6 +386,7 @@ fn check_cells(caps: &[String], env: &EnvironmentEvidence) -> Result<(), Refusal
         CAP_MAPPING_INVENTORY,
         CAP_EXPOSURE_CONTEXT,
         CAP_DMA_PATHS,
+        CAP_WRITEBACK_DELAY,
     ] {
         if caps.iter().any(|asked| asked == cap)
             && platform_cell_for_capability(cap, guest, hyperv).is_none()
@@ -470,7 +486,7 @@ fn check_kernel(source: &Source, evidence: &Evidence) -> Result<Ready, LiveVerdi
     for hook in source.hooks {
         if traces(hook) {
             let target = hook.first();
-            ready.offsets = Offsets::Attempt(check_tracepoint(reader, target.name)?);
+            ready.offsets = check_tracepoint(reader, target.name, offsets_of(source))?;
             ready.hooks.push(hook.at(target.name));
         } else {
             let site = find_function(btf, hook, &evidence.names)?;
@@ -816,9 +832,26 @@ pub(crate) fn tracepoint_file(reader: &EvidenceReader, site: &str, name: &str) -
     tracefs_translate(&probe_tracefs(reader), &path)
 }
 
+/// How the format of the tracepoint of this source is read.
+type ReadFormat = fn(&[u8]) -> Result<Offsets, String>;
+
+fn offsets_of(source: &Source) -> ReadFormat {
+    if source.capability == CAP_WRITEBACK_DELAY {
+        return |raw| probe_writeback_offsets(raw).map(Offsets::Writeback);
+    }
+    |raw| match probe_trace_offsets(raw) {
+        probe if probe.ok => Ok(Offsets::Attempt(probe)),
+        probe => Err(probe.message),
+    }
+}
+
 /// The format of the tracepoint as the probe reads it, and the id with which
 /// the kernel attaches it.
-fn check_tracepoint(reader: &EvidenceReader, site: &str) -> Result<OffsetProbe, LiveVerdict> {
+fn check_tracepoint(
+    reader: &EvidenceReader,
+    site: &str,
+    read: ReadFormat,
+) -> Result<Offsets, LiveVerdict> {
     let file = |name: &str| tracepoint_file(reader, site, name);
     let failed = |reason: String, code: u32| {
         if code == E_ABSENT {
@@ -830,11 +863,8 @@ fn check_tracepoint(reader: &EvidenceReader, site: &str) -> Result<OffsetProbe, 
     let path = file("format");
     let raw = read_evidence(reader, &path, MAX_FORMAT_BYTES)
         .map_err(|e| failed(format!("format unreadable: {e}"), e.code))?;
-    let probe = probe_trace_offsets(&raw);
-    if !probe.ok {
-        let why = format!("layout: {}", probe.message);
-        return Err(live_refuse_code(why, "layout-missing"));
-    }
+    let offsets =
+        read(&raw).map_err(|why| live_refuse_code(format!("layout: {why}"), "layout-missing"))?;
     read_evidence(reader, &file("id"), MAX_FORMAT_BYTES).map_err(|e| {
         let what = match e.code {
             E_ABSENT => "absent",
@@ -843,7 +873,7 @@ fn check_tracepoint(reader: &EvidenceReader, site: &str) -> Result<OffsetProbe, 
         };
         failed(format!("tracepoint {site} id {what}"), e.code)
     })?;
-    Ok(probe)
+    Ok(offsets)
 }
 
 const TRACED: &str = "available_filter_functions";

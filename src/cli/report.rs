@@ -446,7 +446,7 @@ mod tests {
         assert_eq!(
             msg,
             "unknown capability: bogus; valid capabilities: attempt-trace, mapping-lifecycle, \
-             copy-actual, bounce-callers, census, object-lifetimes, dma-paths, mapping-inventory, exposure-context, io"
+             copy-actual, bounce-callers, census, object-lifetimes, dma-paths, mapping-inventory, exposure-context, writeback-delay, io"
         );
     }
 

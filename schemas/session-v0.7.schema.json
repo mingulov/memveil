@@ -83,7 +83,8 @@
               "object-lifetimes",
               "dma-paths",
               "mapping-inventory",
-              "exposure-context"
+              "exposure-context",
+              "writeback-delay"
             ]
           },
           "requested": {
@@ -1187,7 +1188,8 @@
             "object-lifetimes",
             "dma-paths",
             "mapping-inventory",
-            "exposure-context"
+            "exposure-context",
+            "writeback-delay"
           ]
         },
         "platform_cell": {
@@ -1255,7 +1257,8 @@
                   "census.sharing",
                   "census.direct-map",
                   "mapping-inventory",
-                  "exposure-context"
+                  "exposure-context",
+                  "writeback-delay"
                 ]
               }
             }
@@ -1384,7 +1387,8 @@
             "object-lifetimes",
             "dma-paths",
             "mapping-inventory",
-            "exposure-context"
+            "exposure-context",
+            "writeback-delay"
           ]
         },
         "start_ns": {

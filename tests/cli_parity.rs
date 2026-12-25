@@ -515,14 +515,14 @@ it shares. Needs root. memveil report shows the recording.
   dma-paths          DMA maps, queues (experimental)   hooks, BTF
   mapping-inventory  device memory: MMIO and DAX       any kernel
   exposure-context   swap, dumps, modules, disks       any kernel
+  writeback-delay    disk write delay (experimental)   writeback tracepoint
   io                 the first four, each where it can run
 
 Without --capability: attempt-trace, and bounce-callers where it can run.
 Alone, bounce-callers writes no record for each bounce: for recordings of
 hours or days. mapping-lifecycle and copy-actual add attempt-trace. A source
 that cannot run here refuses the recording, and the last line says what works;
-io goes on with the others. BTF is the type data of the kernel. memveil doctor
-says what can run here.
+io goes on with the others; memveil doctor says which. BTF: kernel type data.
 
 A DURATION is in seconds, or with s, m or h: 90, 2m. It counts from the line
 ready, when every source listens. Ctrl-C ends the recording and keeps it.
@@ -620,7 +620,7 @@ take, and what cannot be recorded, with the reason and what helps. Without
 
 memveil help record lists the sources. --load-check tries the programs of
 attempt-trace, mapping-lifecycle and copy-actual. It does not try those of
-bounce-callers, object-lifetimes and dma-paths.
+bounce-callers, object-lifetimes, dma-paths and writeback-delay.
 
 --hooks is for a kernel that renamed a function; FILE is JSON:
 {"dma_map_phys": ["NEW_NAME"]}. A new version of MemVeil is better.
@@ -792,6 +792,6 @@ fn doctor_usage_errors() {
     let out = run(&bin(), &["doctor", "--capability", "attempt-trace,nope"]);
     assert_eq!(
         out.stderr,
-        b"memveil doctor: unknown capability: nope; valid capabilities: attempt-trace, mapping-lifecycle, copy-actual, bounce-callers, census, object-lifetimes, dma-paths, mapping-inventory, exposure-context, io\n"
+        b"memveil doctor: unknown capability: nope; valid capabilities: attempt-trace, mapping-lifecycle, copy-actual, bounce-callers, census, object-lifetimes, dma-paths, mapping-inventory, exposure-context, writeback-delay, io\n"
     );
 }

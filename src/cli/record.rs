@@ -105,7 +105,7 @@ pub(crate) const VERB: Verb = Verb {
          bounce-callers writes no record for each bounce: for recordings of hours or days. \
          mapping-lifecycle and copy-actual add attempt-trace. A source that cannot run here \
          refuses the recording, and the last line says what works; io goes on with the \
-         others. BTF is the type data of the kernel. memveil doctor says what can run here.",
+         others; memveil doctor says which. BTF: kernel type data.",
         "A DURATION is in seconds, or with s, m or h: 90, 2m. It counts from the line ready, \
          when every source listens. Ctrl-C ends the recording and keeps it.",
         "--device compares the whole name. Everything but the bounces and their callers is \
@@ -501,7 +501,7 @@ mod tests {
         assert_eq!(
             err.message,
             "unknown capability: bogus; valid capabilities: attempt-trace, mapping-lifecycle, \
-             copy-actual, bounce-callers, census, object-lifetimes, dma-paths, mapping-inventory, exposure-context, io"
+             copy-actual, bounce-callers, census, object-lifetimes, dma-paths, mapping-inventory, exposure-context, writeback-delay, io"
         );
         // Ordinary channels without the base resolve it implicitly.
         let opts = parse_record_args(&base(&["--capability", "copy-actual"]))

@@ -496,6 +496,51 @@ pub fn probe_trace_offsets(data: &[u8]) -> OffsetProbe {
     out
 }
 
+/// Name as in the format file, type and size of what the writeback probe reads.
+const WRITEBACK_FIELDS: [(&str, &str, i64); memveil_ebpf_common::MV_WB_OFFSETS] = [
+    (
+        "name[32]",
+        "char",
+        memveil_ebpf_common::MV_WB_NAME_BYTES as i64,
+    ),
+    ("dirtied_when", "unsigned long", 8),
+    ("wrote", "unsigned long", 8),
+];
+
+/// Where these fields are in the record of `writeback_single_inode`, or what
+/// is not as the probe reads it.
+pub fn probe_writeback_offsets(
+    data: &[u8],
+) -> Result<[u64; memveil_ebpf_common::MV_WB_OFFSETS], String> {
+    let format = parse_trace_format(data);
+    if !format.ok {
+        return Err(format.message);
+    }
+    let mut out = [0; memveil_ebpf_common::MV_WB_OFFSETS];
+    let mut last: Vec<(i64, i64)> = Vec::new();
+    for (slot, (name, ftype, size)) in out.iter_mut().zip(WRITEBACK_FIELDS) {
+        let field = format.fields.iter().find(|field| field.name == name);
+        let field = field.ok_or_else(|| format!("missing field {name}"))?;
+        if field.ftype != ftype || field.size != size {
+            return Err(format!(
+                "field {name}: want {ftype} of {size} bytes, live {} of {}",
+                field.ftype, field.size
+            ));
+        }
+        // The first 8 bytes are not of the event.
+        if field.offset < 8 || field.offset % 8 != 0 || field.offset + size > MV_FIXED_MAX {
+            return Err(format!("field {name}: unusable place {}", field.offset));
+        }
+        let overlaps = |(at, len): &(i64, i64)| extents_overlap(*at, *len, field.offset, size);
+        if last.iter().any(overlaps) {
+            return Err(format!("field {name} overlaps another one"));
+        }
+        last.push((field.offset, size));
+        *slot = field.offset.unsigned_abs();
+    }
+    Ok(out)
+}
+
 fn append_le32(buf: &mut Vec<u8>, v: i64) {
     for i in 0..4 {
         buf.push(((v >> (8 * i)) & 0xFF) as u8);

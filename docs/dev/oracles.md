@@ -21,6 +21,7 @@ A passing check proves only what its row says. All of them run in CI, except
 | `record` refuses where it cannot work, and says why; `doctor` says the same | a guest that takes these things away | `tools/vm-numbers` |
 | No BPF program, map or link stays after a recording that was stopped, killed or ran out of disk space | the kernel's list of them | `tools/vm-numbers` |
 | Every probe loads, on kernels from Linux 5.14 to 7.4 | the kernel's verifier | `tools/vm-probe-load` |
+| A 2 MiB file waits until `sync` and counts as one write of 512 pages; one written with `fsync` does not count (`writeback-delay`) | the size of the file and the time that the test waits | `tools/vm-root-tests` |
 | Attaching, sharing calls and hash checks that need root | the running kernel | `tools/vm-root-tests` |
 | A report says what its recording says: events, attempts, bytes, seal | a second count of `events.ndjson` | `tests/cli/test_reports.py`, `tests/cli/test_large_recording.py`, `tests/schemas` |
 | A changed or cut recording is never read as a good one | the same second count | `tests/fuzz`, `tests/cli/test_capture_integrity.py` |

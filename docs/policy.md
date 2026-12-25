@@ -39,7 +39,7 @@ say so.
 | The form `SIZE:fn=NAME` of a limit, and `folder-1` and so on in the JSON for the folders of `--fail-if-plain` | The names of kernel functions themselves: they are those of the running kernel |
 | The names of the test cases of `--junit`: `recording`, and each limit as it was typed | The sentences in that file |
 | The form of the file of `--hooks`: a hook, and a list of names | Which functions are hooked, and so which names that file can have on its left side |
-| The names of the sources for `--capability` and of the group `io`, except the experimental ones | The sources that the help of `record` marks as experimental: `dma-paths` |
+| The names of the sources for `--capability` and of the group `io`, except the experimental ones | The sources that the help of `record` marks as experimental: `dma-paths` and `writeback-delay` |
 | The line `ready session=SESSION start_ns=N` of `record` on standard output, and the line `complete` that `--observe-after-ms` reads | Every other line that is not JSON |
 | The two files of a recording, `session.json` and `events.ndjson`; that a file of `pack` is a `.tar.gz` with `memveil-pack/recording/` and `memveil-pack/doctor.json` | `memveil-seal`, a tool for the tests of MemVeil, which no download has |
 
