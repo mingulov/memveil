@@ -938,20 +938,14 @@ SHARERS = {True: "witness_decrypt_large", False: "witness_decrypt"}
 
 
 def shared_facts(out):
-    """The facts of the screen by id; those that repeat as lists."""
+    """The facts of the screen by id, and those that repeat."""
     for name in ("before.txt", "witnessed.json"):
         code = read(out, name + ".exit").strip()
         if code != "0":
             raise Missing("shared", "exit 0 of " + name, code)
-    facts, callers, changes = {}, [], []
-    for fact in read_json(out, "witnessed.json")["facts"]:
-        if fact["id"] == "called-from":
-            callers.append(fact)
-        elif fact["id"] == "change":
-            changes.append(fact["values"])
-        else:
-            facts[fact["id"]] = fact
-    return facts, callers, changes
+    facts = read_json(out, "witnessed.json")["facts"]
+    return (facts, facts["called_from"],
+            [change["values"] for change in facts["change"]])
 
 
 def size_text(pages):
@@ -1030,29 +1024,29 @@ def sharing(out):
     other = shared - pool - DMA_POOL_PAGES
     for fact, key, want in (
             ("guest", "platform", "AMD SEV-SNP"),
-            ("shared-at-end", "shared-pages", shared + image),
-            ("shared-at-end", "shared-bytes", (shared + image) * PAGE),
-            ("bounce-pool", "pages", pool),
-            ("dma-pools", "pages", DMA_POOL_PAGES),
+            ("shared_at_end", "shared_pages", shared + image),
+            ("shared_at_end", "shared_bytes", (shared + image) * PAGE),
+            ("bounce_pool", "pages", pool),
+            ("dma_pools", "pages", DMA_POOL_PAGES),
             ("other", "pages", other),
-            ("not-given-back", "ranges", len(kept)),
-            ("not-given-back", "pages", sum(kept.values())),
-            ("given-back", "pages", returned),
-            ("given-back", "pages-returned-without-a-share-seen",
+            ("not_given_back", "ranges", len(kept)),
+            ("not_given_back", "pages", sum(kept.values())),
+            ("given_back", "pages", returned),
+            ("given_back", "pages_returned_without_a_share_seen",
              sum(back[ident] for ident in old)),
-            ("failed-returns", "pages", 0),
-            ("page-table-check", "pages-more-shared-than-the-calls-say", 0),
-            ("given-back-late", "ranges", 1),
-            ("given-back-late", "pages-at-most", calls[-1][2]),
-            ("command", "exit-status", 0)):
+            ("failed_returns", "pages", 0),
+            ("page_table_check", "pages_more_shared_than_the_calls_say", 0),
+            ("given_back_late", "ranges", 1),
+            ("given_back_late", "pages_at_most", calls[-1][2]),
+            ("command", "exit_status", 0)):
         got = value(fact, key)
         if got != str(want):
             fails.append(Failure("shared, %s %s" % (fact, key), want, got))
     if image:
-        got = value("kernel-image", "pages")
+        got = value("kernel_image", "pages")
         if got != str(image):
             fails.append(Failure("shared, kernel-image pages", image, got))
-    got = value("shared-at-end", "mapped-pages")
+    got = value("shared_at_end", "mapped_pages")
     if not got.isdigit() or abs(int(got) - mapped) > MAPPED_NEAR:
         fails.append(Failure("shared, mapped pages", "%d, give or take %d"
                              % (mapped, MAPPED_NEAR), got))
@@ -1060,10 +1054,10 @@ def sharing(out):
     by_name = {}
     for ident, pages in kept.items():
         by_name.setdefault(names[ident], []).append(pages)
-    want = sorted((name, WITNESS, "true", str(len(pages)), str(sum(pages)))
+    want = sorted((name, WITNESS, "True", str(len(pages)), str(sum(pages)))
                   for name, pages in by_name.items())
-    got = sorted(tuple(fact["values"].get(key, "none") for key in (
-        "function", "module", "module-loaded-at-end", "ranges", "pages"))
+    got = sorted(tuple(str(fact["values"].get(key)) for key in (
+        "function", "module", "module_loaded_at_end", "ranges", "pages"))
         for fact in callers)
     if got != want:
         fails.append(Failure("shared, called from", want, got))
@@ -1108,7 +1102,7 @@ def kinds(out):
     facts = read_json(out, "kinds.json")["facts"]
     got = {fact["values"].get("kind", fact["reason"]):
            int(fact["values"].get("pages", 0))
-           for fact in facts if fact["id"] == "other-kind"}
+           for fact in facts["other_kind"]}
     fails = []
     for kind, want in OWNED.items():
         if got.get(kind) != want:
@@ -1145,15 +1139,14 @@ def as_tdx(out):
                              "the pool and all shares", shared))
     totals = {}
     for name in ("tdx", "tdx-miscount"):
-        facts = {fact["id"]: fact
-                 for fact in read_json(out, name + ".json")["facts"]}
-        total = facts["shared-at-end"]
+        facts = read_json(out, name + ".json")["facts"]
+        total = facts["shared_at_end"]
         totals[name] = (facts["guest"]["values"].get("platform"),
                         facts["guest"]["values"].get("tested"),
-                        total["status"], total["values"].get("shared-pages"),
+                        total["status"], total["values"].get("shared_pages"),
                         total["reason"] if total["status"] != "known" else "")
-    want = {"tdx": ("Intel TDX", "no", "known", str(shared), ""),
-            "tdx-miscount": ("Intel TDX", "no", "unknown", None,
+    want = {"tdx": ("Intel TDX", False, "known", str(shared), ""),
+            "tdx-miscount": ("Intel TDX", False, "unknown", None,
                              "kernel-count-differs")}
     for name in want:
         if totals[name] != want[name]:
@@ -1175,9 +1168,8 @@ def refused_maps(out):
     want = len(REFUSED.findall(log[log.rfind("mv-oracle: op=0 attempt"):]))
     if want != 3:
         raise Missing("DMA module", "three mappings refused", want)
-    got = {name: next((fact["values"].get("requests")
-                       for fact in read_json(out, name + ".json")["facts"]
-                       if fact["id"] == "bounce-pool-refused"), None)
+    got = {name: read_json(out, name + ".json")["facts"].get(
+        "bounce_pool_refused", {"values": {}})["values"].get("requests")
            for name in ("tdx", "refused-maps")}
     right = {"tdx": "0", "refused-maps": str(want)}
     return [] if got == right else [
@@ -1189,8 +1181,8 @@ def changed(changes, before, after, other):
     grown = after - before
     want = [("shared-total", None, before, after),
             ("shared-total", "other", other, other + grown)]
-    got = [(change["part"], change.get("place"), change.get("from-bytes"),
-            change.get("to-bytes")) for change in changes
+    got = [(change["part"], change.get("place"), change.get("from_bytes"),
+            change.get("to_bytes")) for change in changes
            if change["part"] == "shared-total"]
     want = [(part, place, str(a * PAGE), str(b * PAGE))
             for part, place, a, b in want]
@@ -1221,7 +1213,7 @@ def held(calls, ranges, value):
               if kind == "return" and ident in ranges}
     least = max(closed[i][0] - opened[i][1] for i in closed)
     most = max(closed[i][1] - opened[i][0] for i in closed)
-    got = value("given-back", "held-at-most-ns")
+    got = value("given_back", "held_at_most_ns")
     if got.isdigit() and least <= int(got) <= most:
         return []
     return [Failure("shared, held at most ns", "%d to %d" % (least, most),

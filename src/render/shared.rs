@@ -12,6 +12,7 @@ use crate::analysis::shared_total::{
 use crate::analysis::sharing::{
     self, DOUBTFUL, DOUBTFUL_UNSEEN, FAILED, FAILED_CALL, FAILED_UNSEEN, SharerGroup,
 };
+use crate::model::common::recorded_line;
 use crate::model::exposure::CAP_OBJECT_LIFETIMES;
 use crate::model::fingerprint::{HYPERVISORS, NOT_ARMED, NOT_SET};
 use crate::model::report::Report;
@@ -22,10 +23,11 @@ use crate::render::assessment::{
     kind_code, kind_text, no_kinds_text, no_split_text, size_rounded, size_text, total_text,
 };
 use crate::render::changes::{NOTE, SHARERS_ID, folded};
+use crate::render::json::{json_head, json_key};
 use crate::render::{escape_json, escape_text};
 use std::fmt::Write as _;
 
-const PAGE_BYTES: u64 = 4096;
+pub(crate) const PAGE_BYTES: u64 = 4096;
 /// Most disks or callers named in the text; JSON has all.
 const NAMED_IN_TEXT: usize = 6;
 const LIMITS: [&str; 2] = [
@@ -87,7 +89,7 @@ impl Fact {
         }
     }
 
-    fn is_lower_bound(&self) -> bool {
+    pub(crate) fn is_lower_bound(&self) -> bool {
         self.get("lower-bound").is_some()
     }
 
@@ -101,12 +103,12 @@ impl Fact {
         }
     }
 
-    fn get(&self, key: &str) -> Option<&str> {
+    pub(crate) fn get(&self, key: &str) -> Option<&str> {
         let found = self.values.iter().find(|(k, _)| *k == key);
         found.map(|(_, value)| value.as_str())
     }
 
-    fn number(&self, key: &str) -> Option<u128> {
+    pub(crate) fn number(&self, key: &str) -> Option<u128> {
         self.get(key)?.parse().ok()
     }
 }
@@ -122,6 +124,13 @@ pub(crate) enum Status {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Screen {
+    /// Which recording it is.
+    pub recorded_at: String,
+    pub recorded_by: String,
+    pub session_id: String,
+    pub window: (u64, u64),
+    /// Read from an earlier recording: the text begins with when that was.
+    pub past: bool,
     pub lines: Vec<Fact>,
     /// The facts are the same for all; lines, notes and limits are not.
     pub machine: Machine,
@@ -168,12 +177,47 @@ pub(crate) fn screen(rep: &Report, session: &Session) -> Screen {
             &[("labels", "ranges")],
         ));
     }
+    settle(&mut lines, machine(session));
     Screen {
+        recorded_at: session.recorded_at.clone(),
+        recorded_by: session.recorded_by(),
+        session_id: session.session_id.clone(),
+        window: (session.window_start_ns, session.window_end_ns),
+        past: false,
         lines,
         machine: machine(session),
         since: None,
     }
 }
+
+/// Without memory encryption the questions about sharing have one answer, and
+/// it needs no number. Without a hypervisor nobody can tell: a VM can hide it.
+fn settle(lines: &mut [Fact], machine: Machine) {
+    let Some(answer) = one_answer(machine) else {
+        return;
+    };
+    let open = ["no-memory-encryption", "encryption-not-known"];
+    for fact in lines {
+        if fact.status == Status::Unknown && open.contains(&&*fact.reason) {
+            *fact = match answer.strip_prefix("unknown: ") {
+                Some(why) => Fact::unknown(fact.id, "no-host-reported", why),
+                None => Fact::known(fact.id, "no-memory-encryption").with("answer", answer),
+            };
+        }
+    }
+}
+
+/// Facts that a screen can have any number of; in JSON they are always lists.
+const REPEATED: [&str; 6] = [
+    "disk",
+    "not-disk",
+    "not-named",
+    "other-kind",
+    "called-from",
+    "change",
+];
+/// Values that are yes or no.
+const YES_OR_NO: [&str; 3] = ["lower-bound", "module-loaded-at-end", "tested"];
 
 /// Whether a line that was asked for is unknown.
 pub(crate) fn has_unknown(screen: &Screen) -> bool {
@@ -227,10 +271,11 @@ fn guest(session: &Session) -> Fact {
     let fact = match session.env_detection.as_str() {
         "kernel_reported" if session.env_mode != "unknown" => {
             let fact = Fact::known("guest", "reported-by-the-guest-kernel");
+            let fact = fact.with("type", &session.env_mode);
             let fact = fact.with("platform", platform);
             // Nobody had one of the others.
             match counts_shared(session) && session.env_mode != "sev-snp" {
-                true => fact.with("tested", "no"),
+                true => fact.with("tested", false),
                 false => fact,
             }
         }
@@ -251,9 +296,9 @@ fn guest(session: &Session) -> Fact {
 }
 
 fn guest_words(session: &Session) -> &'static str {
-    // Their pages are marked by the rules of the hypervisor.
+    // Their page tables need not have a mark.
     if on_hyperv(session) || hypervisor_states_isolation(session) {
-        return "Hyper-V and Azure guests are not supported: nobody has tested them";
+        return "not supported on Hyper-V, which includes Azure";
     }
     match session.env_detection.as_str() {
         "conflicting" => "the kernel reports more than one guest type",
@@ -1002,6 +1047,12 @@ fn page_text(screen: &Screen, width: usize) -> String {
         out: String::new(),
         notes: Vec::new(),
     };
+    if screen.past {
+        let line = recorded_line(&screen.recorded_at, &screen.recorded_by);
+        let tenths = screen.window.1.saturating_sub(screen.window.0) / 100_000_000;
+        let line = format!("{line}, for {}.{} s", tenths / 10, tenths % 10);
+        writeln!(page.out, "{}\n", escape_text(&line)).unwrap();
+    }
     header(&mut page);
     match one_answer(page.machine) {
         None => sharing_lines(&mut page),
@@ -1117,7 +1168,7 @@ fn header(page: &mut Page<'_>) {
         page.out
             .push_str("State at the end of the recording, as the guest kernel sees it.\n");
     }
-    if get("tested") == Some("no") {
+    if get("tested") == Some("false") {
         let platform = get("platform").unwrap_or_default();
         let line = format!("Not tested on a real {platform} guest. {TELL_US}");
         let line = fold(&escape_text(&line), 0, page.width);
@@ -1551,30 +1602,38 @@ fn quoted(path: &str) -> String {
     }
 }
 
-/// The same facts as one JSON line; every value is a string.
+fn fact_json(fact: &Fact) -> String {
+    let value = |(key, value): &(&str, String)| {
+        let value = match YES_OR_NO.contains(key) {
+            true => value.clone(),
+            false => escape_json(value),
+        };
+        format!("{}:{value}", json_key(key))
+    };
+    let values: Vec<String> = fact.values.iter().map(value).collect();
+    let status = match fact.status {
+        Status::Known => "known",
+        Status::Unknown => "unknown",
+        Status::NotMeasured => "not_measured",
+    };
+    format!(
+        "{{\"status\":\"{status}\",\"reason\":{},\"values\":{{{}}}}}",
+        escape_json(&fact.reason),
+        values.join(",")
+    )
+}
+
+/// The same facts as one line of JSON, each under its id. Numbers are strings.
 pub(crate) fn json(screen: &Screen) -> String {
-    let facts: Vec<String> = screen
-        .lines
-        .iter()
-        .map(|fact| {
-            let values: Vec<String> = fact
-                .values
-                .iter()
-                .map(|(key, value)| format!("{}:{}", escape_json(key), escape_json(value)))
-                .collect();
-            let status = match fact.status {
-                Status::Known => "known",
-                Status::Unknown => "unknown",
-                Status::NotMeasured => "not_measured",
-            };
-            format!(
-                "{{\"id\":\"{}\",\"status\":\"{status}\",\"reason\":{},\"values\":{{{}}}}}",
-                fact.id,
-                escape_json(&fact.reason),
-                values.join(",")
-            )
-        })
-        .collect();
+    let mut facts = Vec::new();
+    for fact in screen.lines.iter().filter(|f| !REPEATED.contains(&f.id)) {
+        facts.push(format!("{}:{}", json_key(fact.id), fact_json(fact)));
+    }
+    for id in REPEATED {
+        let all = screen.lines.iter().filter(|f| f.id == id);
+        let all: Vec<String> = all.map(fact_json).collect();
+        facts.push(format!("{}:[{}]", json_key(id), all.join(",")));
+    }
     let sharers = |f: &Fact| f.id == SHARERS_ID && f.reason == "changed";
     let note = screen.lines.iter().any(sharers).then_some(&NOTE);
     let limits: Vec<String> = LIMITS
@@ -1582,11 +1641,19 @@ pub(crate) fn json(screen: &Screen) -> String {
         .chain(note)
         .map(|limit| escape_json(limit))
         .collect();
-    format!(
-        "{{\"screen_version\":\"1\",\"facts\":[{}],\"limits\":[{}]}}\n",
-        facts.join(","),
-        limits.join(",")
-    )
+    let mut out = String::from("{");
+    let head = json_head(
+        "memveil-shared",
+        &screen.recorded_at,
+        &screen.session_id,
+        screen.window,
+    );
+    for (key, value) in head {
+        write!(out, "\"{key}\":{value},").unwrap();
+    }
+    let (facts, limits) = (facts.join(","), limits.join(","));
+    writeln!(out, "\"facts\":{{{facts}}},\"limits\":[{limits}]}}").unwrap();
+    out
 }
 
 #[cfg(test)]

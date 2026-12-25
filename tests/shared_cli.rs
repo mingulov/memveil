@@ -461,7 +461,8 @@ fn command_line_is_not_stored() {
         out(&got)
     );
     let session = std::fs::read_to_string(cap.join("session.json")).unwrap();
-    // Its end was accepted as the end of the workload.
+    // Its end was accepted as the end of the workload, with its status.
+    assert!(session.contains("\"exit_status\":\"3\""), "{session}");
     assert!(session.contains("\"completion_latest_ns\""), "{session}");
     assert!(session.contains("\"rejected\":false"), "{session}");
     let events = std::fs::read_to_string(cap.join("events.ndjson")).unwrap();
@@ -470,6 +471,62 @@ fn command_line_is_not_stored() {
             assert!(!text.contains(private), "{private}: {text}");
         }
     }
+}
+
+/// The JSON without what only the run itself knows.
+fn told_twice(line: &str) -> String {
+    let mut line = line.to_string();
+    for only in ["\"root\":{", "\"saved_in\":{"] {
+        let Some(at) = line.find(only) else { continue };
+        let end = at + line[at..].find("}}").expect("its end") + 2;
+        let end = end + usize::from(line[end..].starts_with(','));
+        line.replace_range(at..end, "");
+    }
+    line.replace(",\"disk\":", "\"disk\":")
+}
+
+#[test]
+fn a_recording_shows_the_same_facts_again() {
+    let at = dir("again");
+    let cap = at.join("cap");
+    let list = [
+        "--format", "json", "--after", "1", "--", "sh", "-c", "exit 7",
+    ];
+    let live = run(&cap, &list);
+    assert_eq!(live.status.code(), Some(0), "{}", err(&live));
+    let before = std::fs::read(cap.join("session.json")).unwrap();
+    let from = |more: &[&str]| {
+        let mut command = memveil();
+        command.args(["shared", "--from"]).arg(&cap).args(more);
+        command.current_dir(&at).output().expect("runs")
+    };
+    let again = from(&["--format", "json"]);
+    assert_eq!(again.status.code(), Some(0), "{}", err(&again));
+    // The words about the cipher and the device memory ask who runs it now.
+    if is_root() {
+        assert_eq!(told_twice(&out(&again)), told_twice(&out(&live)));
+    }
+    let want = "\"command\":{\"status\":\"known\",\"reason\":\"ended\",\"values\":{\"exit_status\":\"7\"}}";
+    assert!(out(&again).contains(want), "{}", out(&again));
+    let page = out(&from(&[]));
+    assert!(page.starts_with("recorded  20"), "{page}");
+    assert!(
+        page.contains(", for 1.") && page.contains("exit status 7"),
+        "{page}"
+    );
+    assert!(!page.contains("Saved in"), "{page}");
+    // A limit is not judged after a command that failed.
+    let judged = from(&["--fail-if-kept", "0"]);
+    assert_eq!(judged.status.code(), Some(4), "{}", err(&judged));
+    assert!(err(&judged).contains("not judged: the command ended with exit status 7"));
+    // It wrote nothing.
+    assert_eq!(std::fs::read(cap.join("session.json")).unwrap(), before);
+    assert_eq!(std::fs::read_dir(&at).unwrap().count(), 1);
+    // A recording that was cut off is not shown as a whole one.
+    std::fs::remove_file(cap.join("session.json")).unwrap();
+    let cut = from(&[]);
+    assert_eq!(cut.status.code(), Some(2), "{}", err(&cut));
+    assert!(out(&cut).is_empty() && err(&cut).contains("cannot read the recording: "));
 }
 
 #[test]
@@ -493,10 +550,10 @@ fn json_is_the_last_line_of_the_output() {
     assert_eq!(lines.next(), Some("no newline"));
     let last = lines.next_back().unwrap();
     assert!(
-        last.starts_with("{\"screen_version\":\"1\",\"facts\":["),
+        last.starts_with("{\"format\":\"memveil-shared\",\"format_version\":\"0.7\","),
         "{text}"
     );
-    let want = "{\"id\":\"command\",\"status\":\"known\",\"reason\":\"ended\",\"values\":{\"exit-status\":\"0\"}}";
+    let want = "\"command\":{\"status\":\"known\",\"reason\":\"ended\",\"values\":{\"exit_status\":\"0\"}}";
     assert!(last.contains(want), "{text}");
 }
 

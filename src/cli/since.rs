@@ -3,7 +3,7 @@
 
 use super::report::{EXIT_INCOMPLETE, EXIT_INVALID, EXIT_OK, stdout_failed};
 use crate::analysis::changes::{PoolSize, changes};
-use crate::capture::reader::{default_limits, read_capture_os};
+use crate::capture::reader::{ReadError, default_limits, read_capture_os};
 use crate::model::session::Session;
 use crate::platform::stdout::write_stdout;
 use crate::render::changes::{block, folded, has_unknown, refusal};
@@ -17,17 +17,8 @@ pub(crate) type Loaded = (Session, Option<u64>);
 
 /// Read a whole finished recording and check its seals.
 pub(crate) fn load(dir: &OsStr) -> Result<Loaded, Refusal> {
-    let mut reader = read_capture_os(dir, false, default_limits()).map_err(|e| {
-        if e.message.contains("--allow-partial") {
-            Refusal::new(
-                "it was cut off, so nothing can be compared with it",
-                "",
-                "memveil report --allow-partial shows what is left of it",
-            )
-        } else {
-            e.into()
-        }
-    })?;
+    let mut reader = read_capture_os(dir, false, default_limits())
+        .map_err(|e| not_whole(e, "memveil report --allow-partial shows what is left of it"))?;
     let mut pool = PoolSize::default();
     while reader.has_more()? {
         pool.add(&reader.next_event()?);
@@ -37,6 +28,15 @@ pub(crate) fn load(dir: &OsStr) -> Result<Loaded, Refusal> {
         return Err("the recording is not finished".into());
     }
     Ok((std::mem::take(&mut reader.session), pool.bytes()))
+}
+
+/// A recording that was cut off has a way to read the rest.
+pub(crate) fn not_whole(error: ReadError, advice: &str) -> Refusal {
+    if error.message.contains("--allow-partial") {
+        Refusal::new("it was cut off", "", advice)
+    } else {
+        error.into()
+    }
 }
 
 fn refused(why: impl Into<Refusal>) -> i64 {

@@ -111,7 +111,7 @@ def screen(memveil, name, as_nobody=False):
 def reasons(facts):
     """Reason by device; the swap area shares its device with nobody."""
     return {fact["values"]["device"]: (fact["status"], fact["reason"])
-            for fact in facts if fact["id"] == "disk"}
+            for fact in facts["disk"]}
 
 
 def guest(memveil):
@@ -190,7 +190,7 @@ def guest(memveil):
           KEY in run("dmsetup", "table", "--showkeys", "dc-key"))
 
     root = run("findmnt", "-no", "FSTYPE", "/").split()[-1]
-    served = [fact["values"] for fact in facts if fact["id"] == "not-disk"]
+    served = [fact["values"] for fact in facts["not_disk"]]
     print("root filesystem: %s" % root)
     if root in ("virtiofs", "9p"):
         check("the root filesystem is named as served by the host",

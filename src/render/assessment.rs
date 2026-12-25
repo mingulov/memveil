@@ -351,7 +351,14 @@ pub(crate) fn render(
             }
         };
         out.push('{');
-        for (key, value) in json_head("memveil-report", &rep.recorded_at, &session.session_id) {
+        let window = (rep.window_start_ns, rep.window_end_ns);
+        let head = json_head(
+            "memveil-report",
+            &rep.recorded_at,
+            &session.session_id,
+            window,
+        );
+        for (key, value) in head {
             write!(out, "\"{key}\":{value},").unwrap();
         }
         write!(out, concat!("\"kind\":\"first-run-assessment\",",

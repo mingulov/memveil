@@ -161,7 +161,21 @@ walk start_ns=70 end_ns=80 mapped=1004 shared=1544 ram_mapped=990 ram_shared=9
 
 def _fact(name, /, **values):
     return {"id": name, "status": "known", "reason": "", "values": {
-        key.replace("_", "-"): str(value) for key, value in values.items()}}
+        key: value if isinstance(value, bool) else str(value)
+        for key, value in values.items()}}
+
+
+def _doc(facts):
+    """The JSON of the screen: facts by id, and those that repeat as lists."""
+    doc = {name: [] for name in ("called_from", "change", "other_kind")}
+    for fact in facts:
+        fact = dict(fact)
+        name = fact.pop("id")
+        if name in ("called_from", "change", "other_kind"):
+            doc[name].append(fact)
+        else:
+            doc[name] = fact
+    return json.dumps({"facts": doc})
 
 
 # 1087 pages outside the pool and the DMA pools.
@@ -175,19 +189,19 @@ def _kinds(**change):
     pages = {"free": 1024, "process": 3, "file-cache": 2, "slab": 1,
              "page-table": 1, "unmarked": 56}
     pages.update({k.replace("_", "-"): v for k, v in change.items()})
-    return json.dumps({"facts": [
-        {"id": "other-kind", "status": "known", "reason": "marked-by-the-kernel",
+    return _doc([
+        {"id": "other_kind", "status": "known", "reason": "marked-by-the-kernel",
          "values": {"kind": kind, "pages": str(n)}}
-        for kind, n in pages.items() if n is not None]})
+        for kind, n in pages.items() if n is not None])
 
 
 def _tdx(failed=0, **total):
     """The screen that fits TDX_LEDGER, or one with another total."""
-    known = _fact("shared-at-end", shared_pages=1544)
-    return json.dumps({"facts": [
-        _fact("guest", platform="Intel TDX", tested="no"),
-        _fact("bounce-pool-refused", requests=failed),
-        {**known, **total}]})
+    known = _fact("shared_at_end", shared_pages=1544)
+    return _doc([
+        _fact("guest", platform="Intel TDX", tested=False),
+        _fact("bounce_pool_refused", requests=failed),
+        {**known, **total}])
 
 
 REFUSED = "".join("[1.0] mv-oracle: op=%d attempt requested=524288 forced=0\n"
@@ -196,31 +210,31 @@ REFUSED = "".join("[1.0] mv-oracle: op=%d attempt requested=524288 forced=0\n"
 
 
 def _caller(**changes):
-    return _fact("called-from", **{
+    return _fact("called_from", **{
         "function": "witness_decrypt", "module": nc.WITNESS,
-        "module_loaded_at_end": "true", "ranges": 2, "pages": 3, **changes})
+        "module_loaded_at_end": True, "ranges": 2, "pages": 3, **changes})
 
 
 def _shared():
     """The screen that fits LEDGER."""
     return [
         _fact("guest", platform="AMD SEV-SNP"),
-        _fact("shared-at-end", shared_pages=2063, shared_bytes=2063 * 4096,
+        _fact("shared_at_end", shared_pages=2063, shared_bytes=2063 * 4096,
               mapped_pages=1000),
-        _fact("bounce-pool", pages=1024), _fact("dma-pools", pages=5),
-        _fact("kernel-image", pages=5), _fact("other", pages=1029),
-        _fact("not-given-back", ranges=3, pages=515), _caller(),
+        _fact("bounce_pool", pages=1024), _fact("dma_pools", pages=5),
+        _fact("kernel_image", pages=5), _fact("other", pages=1029),
+        _fact("not_given_back", ranges=3, pages=515), _caller(),
         _caller(function="witness_decrypt_large", ranges=1, pages=512),
         _fact("change", part="shared-total", from_bytes=1551 * 4096,
               to_bytes=2063 * 4096),
         _fact("change", part="shared-total", place="other",
               from_bytes=517 * 4096, to_bytes=1029 * 4096),
         _fact("change", part="sharers", function="witness_decrypt"),
-        _fact("given-back", pages=7, pages_returned_without_a_share_seen=3,
+        _fact("given_back", pages=7, pages_returned_without_a_share_seen=3,
               held_at_most_ns=415),
-        _fact("failed-returns", pages=0),
-        _fact("given-back-late", ranges=1, pages_at_most=5),
-        _fact("page-table-check", pages_more_shared_than_the_calls_say=0),
+        _fact("failed_returns", pages=0),
+        _fact("given_back_late", ranges=1, pages_at_most=5),
+        _fact("page_table_check", pages_more_shared_than_the_calls_say=0),
         _fact("command", exit_status=0)]
 
 
@@ -516,7 +530,7 @@ def run(tmp_path):
             "metrics": [_row("bounce_attempts", "2000"),
                         _row("counter_bounce_attempts", str(HITS))]}),
         "witnessed.json.exit": "0\n",
-        "witnessed.json": json.dumps({"facts": _shared()}),
+        "witnessed.json": _doc(_shared()),
         "ledger.txt": LEDGER,
         "kcore.txt": "mapped=1002 shared=2058\n",
         "kinds.json": _kinds(),
@@ -1187,12 +1201,12 @@ def test_a_wrong_refusal_fails(run, reason, file, text):
 
 
 def _facts(run, facts):
-    (run / "witnessed.json").write_text(json.dumps({"facts": facts}))
+    (run / "witnessed.json").write_text(_doc(facts))
 
 
 @pytest.mark.parametrize("name,key", [
     (fact["id"], key) for fact in _shared()
-    if fact["id"] not in ("called-from", "change")
+    if fact["id"] not in ("called_from", "change")
     for key in fact["values"]])
 def test_each_number_of_shared_is_compared(run, name, key):
     facts = _shared()
@@ -1209,7 +1223,7 @@ def test_each_number_of_shared_is_compared(run, name, key):
 
 @pytest.mark.parametrize("change", [
     {"pages": 4}, {"ranges": 1}, {"module": "other"}, {"function": "0x1"},
-    {"module_loaded_at_end": "false"}])
+    {"module_loaded_at_end": False}])
 def test_a_wrong_caller_fails(run, change):
     facts = [f for f in _shared()
              if f["values"].get("function") != "witness_decrypt"]
@@ -1222,7 +1236,7 @@ def test_a_wrong_caller_fails(run, change):
 
 
 @pytest.mark.parametrize("key,value", [
-    ("from-bytes", "0"), ("to-bytes", "4096"), ("place", "dma-pools")])
+    ("from_bytes", "0"), ("to_bytes", "4096"), ("place", "dma-pools")])
 @pytest.mark.parametrize("which", [0, 1])
 def test_a_wrong_difference_fails(run, which, key, value):
     facts = _shared()
@@ -1282,9 +1296,9 @@ def test_a_wrong_kind_fails(run, kind, pages):
 def test_a_block_that_was_used_again_is_no_failure(run):
     (run / "kinds.json").write_text(_kinds(free=1000, process=3, unmarked=80))
     assert nc.check(run) == []
-    (run / "kinds.json").write_text(json.dumps({"facts": [
-        {"id": "other-kind", "status": "unknown", "values": {},
-         "reason": "no-page-marks"}]}))
+    (run / "kinds.json").write_text(_doc([
+        {"id": "other_kind", "status": "unknown", "values": {},
+         "reason": "no-page-marks"}]))
     assert len(nc.check(run)) == 6
 
 

@@ -175,6 +175,14 @@ pub(crate) fn says_why(function: &str) -> Option<&'static str> {
     }
 }
 
+/// The kernel makes a pool larger there and keeps it for the next user.
+pub(crate) fn grows_a_pool(function: &str) -> bool {
+    matches!(
+        function,
+        "swiotlb_dyn_alloc" | "atomic_pool_expand" | "atomic_pool_work_fn"
+    )
+}
+
 /// A kernel function's name, without offset or address.
 pub(crate) fn plain_function(name: &str) -> bool {
     plain(name, MAX_FUNCTION, b"_.") && !name.starts_with(|c: char| c == '.' || c.is_ascii_digit())

@@ -42,7 +42,7 @@ WRITTEN = {
         'readiness_ns': ANY, 'active_end_ns': ANY, 'requested_follow_up_ns': ANY,
         'rejected': ANY, 'receipt': {
             'completion_earliest_ns': ANY, 'completion_latest_ns': ANY,
-            'received_ns': ANY}},
+            'received_ns': ANY, 'exit_status': ANY, 'signal': ANY}},
     'device_catalog': {'devices': [{'device_id': ANY, 'name': ANY}]},
     'capabilities': dict.fromkeys(('attempt-trace', 'mapping-lifecycle', 'copy-actual',
                                    'copy-actual.sync-requests', 'pool-stats'), CAPABILITY),

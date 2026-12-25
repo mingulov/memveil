@@ -84,9 +84,8 @@ not a confidential-guest signal.
   Addresses and offsets are not stored. The names tell which
   drivers the guest uses, including modules of your own.
 
-- With `shared -- COMMAND`: when the command ended, never what it was. Its exit
-  status is on the screen only.
-
+- With `shared -- COMMAND`: when the command ended and its exit status or signal, never
+  what it was.
 - With any exposure source, what the guest is and how it is
   configured, read once at the end, for a later comparison
   (`exposure.guest_facts`):

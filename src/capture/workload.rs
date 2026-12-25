@@ -2,7 +2,7 @@
 //! One bounded, optional controller-to-recorder completion receipt.
 //! No caller text is persisted; only an accepted interval and native clock stamps are.
 use super::collector::ClockSource;
-use crate::model::workload::{WorkloadBoundary, WorkloadReceipt};
+use crate::model::workload::{CommandEnd, WorkloadBoundary, WorkloadReceipt};
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read};
 use std::os::unix::fs::{FileTypeExt, OpenOptionsExt};
@@ -147,6 +147,12 @@ fn parse_receipt(
     }
     let earliest = decimal(parts.next()?)?;
     let latest = decimal(parts.next()?)?;
+    let ended = match (parts.next(), parts.next()) {
+        (None, _) => None,
+        (Some("exit"), Some(n)) => Some(CommandEnd::Status(byte(n)?)),
+        (Some("signal"), Some(n)) => Some(CommandEnd::Signal(byte(n).filter(|n| *n > 0)?)),
+        _ => return None,
+    };
     if parts.next().is_some() || !(ready <= earliest && earliest <= latest && latest <= received) {
         return None;
     }
@@ -154,7 +160,13 @@ fn parse_receipt(
         completion_earliest_ns: earliest,
         completion_latest_ns: latest,
         received_ns: received,
+        ended,
     })
+}
+
+fn byte(input: &str) -> Option<u8> {
+    let n: u8 = input.parse().ok()?;
+    (n.to_string() == input).then_some(n)
 }
 
 fn decimal(input: &str) -> Option<u64> {
@@ -189,7 +201,12 @@ mod tests {
     #[test]
     fn exact_id_readiness_and_receive_bounds() {
         let id = "cap-7-8";
-        assert!(parse_receipt(b"complete cap-7-8 20 32\n", id, 11, 33).is_some());
+        let ended = |packet: &[u8]| parse_receipt(packet, id, 11, 33).map(|r| r.ended);
+        assert_eq!(ended(b"complete cap-7-8 20 32\n"), Some(None));
+        let status = Some(CommandEnd::Status(0));
+        assert_eq!(ended(b"complete cap-7-8 20 32 exit 0\n"), Some(status));
+        let signal = Some(CommandEnd::Signal(9));
+        assert_eq!(ended(b"complete cap-7-8 20 32 signal 9\n"), Some(signal));
         for packet in [
             &b"complete cap-7-9 20 32\n"[..],
             b"complete cap-7-8 10 32\n",
@@ -197,6 +214,12 @@ mod tests {
             b"complete cap-7-8 32 20\n",
             b"complete cap-7-8 20 32",
             b"complete cap-7-8 020 32\n",
+            b"complete cap-7-8 20 32 \n",
+            b"complete cap-7-8 20 32 exit\n",
+            b"complete cap-7-8 20 32 exit 256\n",
+            b"complete cap-7-8 20 32 exit 07\n",
+            b"complete cap-7-8 20 32 signal 0\n",
+            b"complete cap-7-8 20 32 exit 7 8\n",
             b"complete cap-7-8 20 18446744073709551616\n",
             b"complete cap-7-8 20 32\ncomplete cap-7-8 20 32\n",
         ] {

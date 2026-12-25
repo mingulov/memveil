@@ -49,6 +49,7 @@ fn ended() -> WorkloadBoundary {
             completion_earliest_ns: 500,
             completion_latest_ns: 520,
             received_ns: 530,
+            ended: None,
         }),
     }
 }
@@ -126,6 +127,7 @@ fn a_return_at_the_end_hides_no_late_one() {
             completion_earliest_ns: 177_659_879_275,
             completion_latest_ns: 177_670_294_308,
             received_ns: 177_670_300_000,
+            ended: None,
         }),
         ..ended()
     };

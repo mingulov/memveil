@@ -29,7 +29,7 @@ use super::session::{
 };
 use super::sharing::{SharedRange, Sharer, Sharing, known};
 use super::validate::FORMAT_VERSION;
-use super::workload::WorkloadBoundary;
+use super::workload::{CommandEnd, WorkloadBoundary};
 use std::fmt;
 
 /// Typical event lines are 300-400 bytes; longer ones grow the buffer.
@@ -566,6 +566,16 @@ fn put_workload_boundary(
         put_qu64(buf, receipt.completion_latest_ns);
         buf.extend_from_slice(b",\"received_ns\":");
         put_qu64(buf, receipt.received_ns);
+        let (status, signal) = match receipt.ended {
+            Some(CommandEnd::Status(n)) => (Some(n), None),
+            Some(CommandEnd::Signal(n)) => (None, Some(n)),
+            None => (None, None),
+        };
+        for (key, value) in [("exit_status", status), ("signal", signal)] {
+            buf.push(b',');
+            put_key(buf, key)?;
+            put_opt_u64(buf, value.is_some(), value.unwrap_or(0).into());
+        }
         buf.push(b'}');
     } else {
         buf.extend_from_slice(b"null");
@@ -1540,7 +1550,7 @@ mod tests {
 
     #[test]
     fn workload_commitment_round_trips_and_binds_decision_inputs() {
-        use crate::model::workload::{WorkloadBoundary, WorkloadReceipt};
+        use crate::model::workload::{CommandEnd, WorkloadBoundary, WorkloadReceipt};
         use crate::platform::hash::sha256_hex;
         let mut s = base_session();
         s.window_start_ns = 1_000_000_000;
@@ -1555,6 +1565,7 @@ mod tests {
                 completion_earliest_ns: 1_009_000_000,
                 completion_latest_ns: 1_010_000_000,
                 received_ns: 1_011_000_000,
+                ended: Some(CommandEnd::Status(7)),
             }),
         });
         let digest = |x: &Session| sha256_hex(canonical_commitment(x).unwrap().as_bytes());
