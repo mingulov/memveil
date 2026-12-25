@@ -112,7 +112,7 @@ fn an_unknown_command_is_named_before_the_usage() {
     let out = run(&bin(), &["a\u{1b}[2J\nusage\u{9b}x"]);
     assert_eq!(out.status.code(), Some(2));
     let err = String::from_utf8_lossy(&out.stderr);
-    let first = "memveil: unknown command: a\u{fffd}[2J\u{fffd}usage\u{fffd}x\nusage: memveil ";
+    let first = "memveil: unknown command: a\u{fffd}[2J\\nusage\u{fffd}x\nusage: memveil ";
     assert!(err.starts_with(first), "{err}");
 }
 

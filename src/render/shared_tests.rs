@@ -2251,3 +2251,27 @@ fn every_reason_of_a_comparison_has_words() {
         no_split_text("parts-exceed-total")
     );
 }
+
+#[test]
+fn no_text_of_a_recording_is_harmful_on_the_screen() {
+    use crate::render::text::is_harmful;
+    let hostile: String = ('\0'..='\u{ffff}').filter(|c| is_harmful(*c)).collect();
+    let pair = edited(snp(), |s| {
+        for item in &mut s.evidence {
+            item.interpretation.push_str(&hostile);
+        }
+        let sharing = s.exposure.sharing.as_mut().unwrap();
+        let sharer = sharing.ranges[0].sharer.as_mut().unwrap();
+        sharer.function = format!("Zq{hostile}");
+        sharer.module = Some(format!("Zq{hostile}"));
+        s.exposure.guest_facts.as_mut().unwrap().consoles = Some(vec![format!("Zq{hostile}")]);
+    });
+    let mut screen = show(&pair);
+    let saved = Fact::known("saved-in", "named").with("directory", format!("Zq{hostile}"));
+    screen.lines.push(saved);
+    let (text, json) = (text(&screen), json(&screen));
+    assert!(text.matches("Zq").count() >= 4, "{text}");
+    assert!(json.matches("Zq").count() >= 4, "{json}");
+    assert!(!text.contains(|c| c != '\n' && is_harmful(c)), "{text:?}");
+    assert!(!json.trim_end().contains(is_harmful), "{json:?}");
+}
