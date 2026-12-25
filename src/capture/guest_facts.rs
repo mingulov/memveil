@@ -51,6 +51,25 @@ const PCI_CLASSES: [(&str, &str); 14] = [
     ("40", "coprocessor"),
 ];
 
+/// Device classes of Hyper-V, as the kernel's modules name them.
+const VMBUS_TYPES: [(&str, &str); 15] = [
+    ("635161f83edfc546913ff2d2f965ed0e", "network"),
+    ("d96361baa104294db60572e2ffb1dc7f", "scsi"),
+    ("32264132cb86a2449b5c50d1417354f5", "ide"),
+    ("4acc9b2f6900f34ab76b6fd0be528cda", "fibre-channel"),
+    ("02780ada77e3ac4a8e770558eb1073f8", "video"),
+    ("6dad12f9172bea48bd65f927a61c7684", "keyboard"),
+    ("9eb6a8cf4a5bc04cb98b8ba1a1f3f95a", "mouse"),
+    ("dc7450528589e2468057a307dc18a502", "balloon"),
+    ("1df6c444444400449d52802e27ede19f", "pci"),
+    ("292efa3523ea364296ae3a6ebacba440", "backup"),
+    ("e7f4a0a9455a964db8278a841e8c03e6", "key-value"),
+    ("394f16571591784eab55382f3bd5422d", "heartbeat"),
+    ("30e62795aed07b49adcee80ab0175caf", "time"),
+    ("31600b0e13523449818b38d90ced39db", "shutdown"),
+    ("e34bd134e4dec8419ae76b174977c192", "file-copy"),
+];
+
 /// Device ids of the virtio specification.
 const VIRTIO_TYPES: [(u32, &str); 14] = [
     (1, "net"),
@@ -248,14 +267,15 @@ fn loaded(text: &str) -> Option<Vec<String>> {
     sorted(names)
 }
 
-/// Kinds of PCI and virtio devices, never which or how many. A device that
+/// Kinds of PCI, virtio and Hyper-V devices, never which or how many. A device that
 /// cannot be read withholds the list.
 fn device_types(reader: &EvidenceReader) -> Option<Vec<String>> {
     let mut types = BTreeSet::new();
-    type Kind = fn(u32) -> String;
-    let buses: [(&str, &str, Kind); 2] = [
+    type Kind = fn(&str) -> Option<String>;
+    let buses: [(&str, &str, Kind); 3] = [
         ("/sys/bus/pci/devices", "class", pci_type),
         ("/sys/bus/virtio/devices", "device", virtio_type),
+        ("/sys/bus/vmbus/devices", "modalias", vmbus_type),
     ];
     for (bus, file, kind) in buses {
         let devices = match list_preflight_dir(reader, bus, MAX_DEVICES) {
@@ -268,25 +288,37 @@ fn device_types(reader: &EvidenceReader) -> Option<Vec<String>> {
                 return None;
             }
             let text = read_text(reader, &format!("{bus}/{device}/{file}"), 64)?;
-            let code = text.trim().strip_prefix("0x")?;
-            types.insert(kind(u32::from_str_radix(code, 16).ok()?));
+            types.insert(kind(text.trim())?);
         }
     }
     sorted(types)
 }
 
-/// Class and subclass; the programming interface is left out.
-fn pci_type(class: u32) -> String {
-    let code = format!("{:04x}", class >> 8 & 0xffff);
-    let word = PCI_CLASSES.iter().find(|(base, _)| *base == &code[..2]);
-    format!("pci-{}-{code}", word.map_or("other", |(_, word)| word))
+fn code(text: &str) -> Option<u32> {
+    u32::from_str_radix(text.strip_prefix("0x")?, 16).ok()
 }
 
-fn virtio_type(id: u32) -> String {
-    match VIRTIO_TYPES.iter().find(|(known, _)| *known == id) {
+/// Class and subclass; the programming interface is left out.
+fn pci_type(text: &str) -> Option<String> {
+    let class = code(text)?;
+    let code = format!("{:04x}", class >> 8 & 0xffff);
+    let word = PCI_CLASSES.iter().find(|(base, _)| *base == &code[..2]);
+    let word = word.map_or("other", |(_, word)| word);
+    Some(format!("pci-{word}-{code}"))
+}
+
+fn virtio_type(text: &str) -> Option<String> {
+    let id = code(text)?;
+    Some(match VIRTIO_TYPES.iter().find(|(known, _)| *known == id) {
         Some((_, word)) => format!("virtio-{word}"),
         None => format!("virtio-type-{id}"),
-    }
+    })
+}
+
+fn vmbus_type(text: &str) -> Option<String> {
+    let id = text.strip_prefix("vmbus:")?;
+    let word = VMBUS_TYPES.iter().find(|(known, _)| *known == id);
+    Some(format!("vmbus-{}", word.map_or("other", |(_, word)| word)))
 }
 
 #[cfg(test)]

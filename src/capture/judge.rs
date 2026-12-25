@@ -28,7 +28,7 @@ use crate::platform::btf::{BtfFunctions, classify_btf_message, read_btf_func_pro
 use crate::platform::clock::{TimensOut, timens_problem};
 use crate::platform::evidence::{
     EnvironmentEvidence, platform_cell_for_capability, unknown_cell_reason, unknown_cell_remedy,
-    unknown_guest_fix,
+    unknown_guest_words,
 };
 use crate::platform::hooks::{
     DMA_LISTS, DMA_NEW_QUEUES, DMA_QUEUES, Hook, Part, SOURCES, Source, Target,
@@ -768,21 +768,32 @@ fn check_guest(env: &EnvironmentEvidence) -> Option<Refusal> {
     );
     if !known || !guest.conflict.is_empty() {
         let found = guest.tech.word();
-        let fix = unknown_guest_fix(guest, hyperv);
+        let (why, fix) = unknown_guest_words(guest, hyperv);
+        let why = if why.is_empty() {
+            why
+        } else {
+            format!(": {why}")
+        };
         return Some(if known {
-            let reason = format!("the signs of the {found} guest contradict each other");
+            let reason = format!("the signs of the {found} guest contradict each other{why}");
             Refusal::new(reason, GUEST_SIGNS_CONFLICT, fix)
         } else {
-            let reason = format!("needs an identified AMD SEV or Intel TDX guest (found: {found})");
-            let inside = "run inside an AMD SEV or Intel TDX guest".to_string();
-            let fix = if found == "unknown" { fix } else { inside };
-            Refusal::new(reason, GUEST_NOT_SUPPORTED, fix)
+            let needs = "needs an identified AMD SEV or Intel TDX guest";
+            let (why, fix) = match found {
+                "unknown" => (why, fix),
+                _ => (String::new(), "run inside an AMD SEV or Intel TDX guest"),
+            };
+            Refusal::new(
+                format!("{needs} (found: {found}{why})"),
+                GUEST_NOT_SUPPORTED,
+                fix,
+            )
         });
     }
     if !hyperv.conflict.is_empty() {
-        let reason = "the signs of Hyper-V contradict each other";
-        let fix = hyperv.conflict.as_str();
-        return Some(Refusal::new(reason, GUEST_SIGNS_CONFLICT, fix));
+        let why = &hyperv.conflict;
+        let reason = format!("the signs of Hyper-V contradict each other: {why}");
+        return Some(Refusal::new(reason, GUEST_SIGNS_CONFLICT, ""));
     }
     // The recording names the platform, and without a name nothing runs.
     if platform_cell_for_capability(CAP_OBJECT_LIFETIMES, guest, hyperv).is_none() {

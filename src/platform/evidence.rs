@@ -742,19 +742,25 @@ pub fn unknown_cell_reason(cap: &str, guest: &GuestInfo, hyperv: &HypervInfo) ->
 
 const SEV_FLAG_WORDS: &str = "the kernel shows cpu flag sev and no guest node";
 
-/// [`unknown_guest_hint`], or what the kernel shows when root cannot help.
-pub fn unknown_guest_fix(guest: &GuestInfo, hyperv: &HypervInfo) -> String {
+/// Why the type of this guest is not known, or what helps; the other is empty.
+pub fn unknown_guest_words(guest: &GuestInfo, hyperv: &HypervInfo) -> (String, &'static str) {
     if has_sev_flag_alone(guest)
         && !root_can_read_status(guest)
         && !guest_source_unread(guest)
         && hyperv.conflict.is_empty()
         && !hyperv.isolation_stated
     {
-        format!("{SEV_FLAG_WORDS}, so the type of this guest is not known")
+        return (SEV_FLAG_WORDS.to_string(), "");
+    }
+    let hint = unknown_guest_hint(&guest_conflict_detail(guest), hyperv);
+    if hint == ROOT_HINT {
+        (String::new(), ROOT_HINT)
     } else {
-        unknown_guest_hint(&guest_conflict_detail(guest), hyperv)
+        (hint, "")
     }
 }
+
+const ROOT_HINT: &str = "run as root (sudo) so the guest can be identified";
 
 /// How a source that needs SNP or TDX names a guest whose type is unknown.
 ///
@@ -772,10 +778,10 @@ pub fn unknown_guest_hint(conflict: &str, hyperv: &HypervInfo) -> String {
             name => name,
         };
         format!(
-            "the hypervisor states {what} isolation, not attested, and this guest's kernel does not show it"
+            "the hypervisor states {what} isolation, not attested, and the guest kernel shows no SEV or TDX"
         )
     } else {
-        "run as root (sudo) so the guest can be identified".to_string()
+        ROOT_HINT.to_string()
     }
 }
 
@@ -2847,7 +2853,7 @@ mod tests {
     fn the_sev_flag_alone_records_without_a_guest_type() {
         use super::{
             platform_cell_for_capability, unknown_cell_reason, unknown_cell_remedy,
-            unknown_guest_fix,
+            unknown_guest_words,
         };
         use crate::model::exposure::PLANNED_CAPABILITIES;
         let r = open_evidence_reader(&gate("cc-sev-nonode")).expect("fixture opens");
@@ -2870,17 +2876,18 @@ mod tests {
         }
         // Root could not read it either.
         assert_eq!(unknown_cell_remedy(&env.guest, &env.hyperv), "");
-        assert!(!unknown_guest_fix(&env.guest, &env.hyperv).contains("sudo"));
+        let (why, fix) = unknown_guest_words(&env.guest, &env.hyperv);
+        assert!(why.contains("cpu flag sev") && fix.is_empty(), "{why}");
         let mut user = r.clone();
         user.euid = 1000;
         let user = detect_environment(&user);
-        for hint in [unknown_cell_remedy, unknown_guest_fix] {
-            assert!(hint(&user.guest, &user.hyperv).contains("sudo"));
-        }
+        assert!(unknown_cell_remedy(&user.guest, &user.hyperv).contains("sudo"));
+        let (why, fix) = unknown_guest_words(&user.guest, &user.hyperv);
+        assert!(why.is_empty() && fix.contains("sudo"), "{why}");
         // It can where this user could not read the device.
         let mut unread = env.guest.clone();
         unread.signals.push("sev-device:denied".to_string());
-        assert!(unknown_guest_fix(&unread, &env.hyperv).contains("sudo"));
+        assert!(unknown_guest_words(&unread, &env.hyperv).1.contains("sudo"));
         let reason = unknown_cell_reason("dma-paths", &env.guest, &env.hyperv);
         assert!(reason.contains("cpu flag sev"), "{reason}");
     }
