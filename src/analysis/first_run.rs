@@ -1,12 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! First-run questions over the already checked native report. These rows
-//! do not turn local consistency into producer authenticity.
-use super::copy_replay::{CopyReadout, CopyRefusal};
+//! The questions of the screen, over an already checked report. An answer
+//! does not turn local consistency into producer authenticity.
 use super::shared_total::{
     FROM_THE_LIST, NOT_COUNTED, NOT_COUNTED_ELSEWHERE, next_step, shared_total,
 };
-use super::sharing;
-use super::sharing::SharerGroup;
 use crate::capture::{block_facts, network};
 use crate::model::{
     exposure::{AGGREGATE, BLOCK_SCANNER, BaselineSample, CoverageSource, DETAIL, SOURCE_REASONS},
@@ -37,12 +34,11 @@ pub(crate) struct ServedMount {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct AssessmentRow {
+pub(crate) struct Row {
     pub question: &'static str,
     pub outcome: &'static str,
     pub reason: &'static str,
-    pub scope: &'static str,
-    pub evidence: &'static str,
+    /// Set where the screen says it.
     pub next_check: &'static str,
     pub observations: Vec<(&'static str, u128)>,
     pub time_ns: Option<(u64, u64)>,
@@ -56,24 +52,15 @@ pub(crate) struct AssessmentRow {
     pub listed: bool,
     /// Why nobody can say what the pages of `other` are.
     pub no_kinds: Option<&'static str>,
-    /// Set only on `not-given-back`.
-    pub sharers: Option<Vec<SharerGroup>>,
 }
 
-impl AssessmentRow {
-    pub(super) fn new(
-        question: &'static str,
-        scope: &'static str,
-        evidence: &'static str,
-        next_check: &'static str,
-    ) -> Self {
+impl Row {
+    pub(super) fn new(question: &'static str) -> Self {
         Self {
             question,
             outcome: "unknown",
             reason: "no-usable-observation",
-            scope,
-            evidence,
-            next_check,
+            next_check: "",
             observations: Vec::new(),
             time_ns: None,
             devices: None,
@@ -81,7 +68,6 @@ impl AssessmentRow {
             no_split: None,
             listed: false,
             no_kinds: None,
-            sharers: None,
         }
     }
 
@@ -181,91 +167,57 @@ pub(crate) fn cipher_was_read(sample: &BaselineSample) -> bool {
 
 type Sample<'a> = Result<(&'a CoverageSource, &'a BaselineSample), &'static str>;
 
-fn with_sample(row: &mut AssessmentRow, sample: &BaselineSample) {
+fn with_sample(row: &mut Row, sample: &BaselineSample) {
     row.time_ns = Some((sample.start_ns, sample.end_ns));
 }
 
-fn swap_inventory(input: Sample<'_>) -> AssessmentRow {
-    let mut r = AssessmentRow::new(
-        "swap-inventory",
-        "guest-view.sampled-reads",
-        "exposure-context/context-resample-count",
-        "Inspect subsequent swap inventory points if continuity matters.",
-    );
-    let pair = match input {
-        Ok(pair) => pair,
-        Err(why) => return r.unknown(why),
-    };
-    with_sample(&mut r, pair.1);
-    let empty = count(pair.1, "swap-empty-ticks").filter(|n| *n > 0);
-    let listed = count(pair.1, "swap-facts").filter(|n| *n > 0);
-    if let Some(n) = empty {
-        r.add("empty-inventory-reads", n);
-        r.observed("empty-at-recorded-reads-only");
-    }
-    if let Some(n) = listed {
-        r.add("retained-swap-entry-facts", n);
-        r.observed("inventory-evidence-retained");
-    }
-    r
-}
+pub(crate) const SWAP_LISTED: &str = "swap-area-listed";
+pub(crate) const WRITTEN_PAGES: &str = "written-pages";
+pub(crate) const READ_PAGES: &str = "read-pages";
+pub(crate) const NO_SWAP_AREA: &str = "no-swap-area";
+/// The recorder reads these counters only without memory encryption.
+pub(crate) const NOT_COUNTED_HERE: &str = "counted-on-ordinary-guests-only";
 
-fn swap_delta(input: Sample<'_>) -> AssessmentRow {
-    let mut r = AssessmentRow::new(
-        "swap-counter-delta",
-        "guest-view.eligible-vmstat-counter-pairs",
-        "exposure-context/context-resample-count",
-        "Check /proc/vmstat readability; these pairs do not cover unsampled or reset intervals.",
-    );
-    let pair = match input {
+/// Pages that went to swap and came back, and whether an area was listed.
+fn swap(input: Sample<'_>) -> Row {
+    let mut r = Row::new("swap");
+    let (source, b) = match input {
         Ok(pair) => pair,
         Err(why) => return r.unknown(why),
     };
-    with_sample(&mut r, pair.1);
-    let b = pair.1;
-    if b.quality[AGGREGATE].loss != Some(0) || pair.0.quality[AGGREGATE].loss != Some(0) {
-        return r.unknown("counter-pair-aggregate-loss-unknown-or-nonzero");
+    with_sample(&mut r, b);
+    let get = |key| count(b, key);
+    let some = |key| get(key).is_some_and(|n| n > 0);
+    let whole = b.quality[AGGREGATE].loss == Some(0) && source.quality[AGGREGATE].loss == Some(0);
+    let none =
+        whole && some("swap-empty-ticks") && !some("swap-facts") && !some("missing-swap-ticks");
+    if none || some("swap-facts") {
+        r.add(SWAP_LISTED, u64::from(!none));
     }
-    let reads = count(b, "swap-counter-reads");
-    let pairs = count(b, "swap-counter-pairs");
-    for key in [
-        "swap-counter-reads",
-        "swap-counter-pairs",
-        "swap-counter-reset-pairs",
-        "swap-counter-censored-pairs",
-    ] {
-        if let Some(n) = count(b, key) {
-            r.add(key, n);
-        }
+    let pairs = get("swap-counter-pairs").zip(get("swap-counter-reads"));
+    let pairs = pairs.filter(|(n, reads)| *n > 0 && n < reads && b.start_ns < b.end_ns);
+    let pages = get("swap-pages-in").zip(get("swap-pages-out"));
+    if let (true, Some(_), Some((read, written))) = (whole, pairs, pages) {
+        r.add(WRITTEN_PAGES, written);
+        r.add(READ_PAGES, read);
+        r.observed("counted-by-the-kernel");
+        return r;
     }
-    let (Some(n), Some(reads), Some(page_in), Some(page_out)) = (
-        pairs,
-        reads,
-        count(b, "swap-pages-in"),
-        count(b, "swap-pages-out"),
-    ) else {
-        return r.unknown("no-comparable-counter-pairs");
-    };
-    if n == 0 || n >= reads || b.start_ns == b.end_ns {
-        return r.unknown("no-comparable-counter-pairs");
+    if none {
+        r.observed(NO_SWAP_AREA);
+        return r;
     }
-    r.add("swap-pages-in", page_in);
-    r.add("swap-pages-out", page_out);
-    r.observed("delta-over-eligible-pairs-only");
-    if page_in == 0 && page_out == 0 {
-        r.outcome = "measured-zero";
-    }
-    r
+    r.unknown(match get("swap-counter-reads") {
+        None if source.platform_cell != "none" => NOT_COUNTED_HERE,
+        None => "swap-counters-not-read",
+        Some(_) if !whole => "swap-readings-lost",
+        Some(_) => "no-comparable-counter-pairs",
+    })
 }
 
 /// What passed the host, but never whether a program encrypted it.
-fn network_io(input: Sample<'_>) -> AssessmentRow {
-    let mut r = AssessmentRow::new(
-        "network-io-protection",
-        "outside-kernel-visible-evidence",
-        "exposure-context/network-bytes",
-        "Check that each application encrypts its own connections, for example with TLS.",
-    );
+fn network_io(input: Sample<'_>) -> Row {
+    let mut r = Row::new("network-io-protection");
     if let Ok(pair) = input {
         with_sample(&mut r, pair.1);
         for (key, shown) in [
@@ -280,37 +232,6 @@ fn network_io(input: Sample<'_>) -> AssessmentRow {
         }
     }
     r.unknown("transport-protection-unknown")
-}
-
-fn control(
-    input: Sample<'_>,
-    question: &'static str,
-    missing: &str,
-    records: &str,
-    next: &'static str,
-) -> AssessmentRow {
-    let mut r = AssessmentRow::new(
-        question,
-        "guest-view.sampled-reads",
-        "exposure-context/context-resample-count",
-        next,
-    );
-    let pair = match input {
-        Ok(pair) => pair,
-        Err(why) => return r.unknown(why),
-    };
-    with_sample(&mut r, pair.1);
-    if let Some(n) = count(pair.1, missing).filter(|n| *n > 0) {
-        r.add("missing-ticks", n);
-        r.reason = "scheduled-reads-unusable";
-    }
-    if let Some(n) = count(pair.1, records).filter(|n| *n > 0) {
-        // The summary counter does not distinguish every retained
-        // unsupported mode from a readable strict/permissive point.
-        r.add("retained-control-facts", n);
-        r.reason = "control-state-needs-point-review";
-    }
-    r
 }
 
 pub(crate) const NULL_CIPHER: &str = "null-cipher";
@@ -355,13 +276,8 @@ fn served_mount(kind: &str) -> Option<ServedMount> {
 /// Guest-reported storage layers: which mounts and swap areas reach a
 /// device as plain text, and which mounts are on no disk. Never a
 /// verdict on the strength of a cipher or on who holds its key.
-fn block_io(rep: &Report, input: Sample<'_>) -> AssessmentRow {
-    let mut r = AssessmentRow::new(
-        "block-io-protection",
-        "guest-view.mounts-and-swap-at-open",
-        "exposure-context/block-stack-count",
-        "Blocks without dm-crypt, or with a null cipher, are readable by the host. dm-crypt alone does not detect changed blocks.",
-    );
+fn block_io(rep: &Report, input: Sample<'_>) -> Row {
+    let mut r = Row::new("block-io-protection");
     let pair = match input {
         Ok(pair) => pair,
         Err(why) => return r.unknown(why),
@@ -438,34 +354,8 @@ fn block_io(rep: &Report, input: Sample<'_>) -> AssessmentRow {
 /// The kernel hides what the recorder asked for from other users.
 pub(crate) const NEEDS_ROOT: &str = "needs-root";
 
-fn mapping(input: Sample<'_>, mmio: bool) -> AssessmentRow {
-    let (question, keys) = if mmio {
-        (
-            "mmio-extents",
-            [
-                "mmio-entries",
-                "mmio-extents-measured",
-                "mmio-extents-redacted",
-                "mmio-extents-unqualified",
-            ],
-        )
-    } else {
-        (
-            "dax-extents",
-            [
-                "dax-entries",
-                "dax-extents-measured",
-                "dax-extents-redacted",
-                "dax-extents-unqualified",
-            ],
-        )
-    };
-    let mut r = AssessmentRow::new(
-        question,
-        "guest-view.single-inventory-sweep",
-        "mapping-inventory/mapping-sweep-count",
-        "Review guest inventory readability; labels and extents cannot show device or host access.",
-    );
+fn device_memory(input: Sample<'_>) -> Row {
+    let mut r = Row::new("mmio-extents");
     let pair = match input {
         Ok(pair) => pair,
         Err(why) => return r.unknown(why),
@@ -476,10 +366,15 @@ fn mapping(input: Sample<'_>, mmio: bool) -> AssessmentRow {
         Some(measured),
         Some(redacted),
         Some(unqualified),
-    ] = keys.map(|k| count(pair.1, k))
+    ] = [
+        "mmio-entries",
+        "mmio-extents-measured",
+        "mmio-extents-redacted",
+        "mmio-extents-unqualified",
+    ]
+    .map(|key| count(pair.1, key))
     else {
         if pair.0.reason == "access-denied" {
-            r.next_check = "Needs root outside a container: the kernel hides the addresses from everybody else. Record again as root of the machine.";
             return r.unknown(NEEDS_ROOT);
         }
         return r.unknown("extent-breakdown-unavailable");
@@ -492,7 +387,7 @@ fn mapping(input: Sample<'_>, mmio: bool) -> AssessmentRow {
         return r.unknown("inconsistent-extent-breakdown");
     }
     let whole = !pair.1.bounded && pair.1.quality[DETAIL].loss == Some(0);
-    if labels == 0 && mmio && whole {
+    if labels == 0 && whole {
         r.add("labels", 0);
         r.outcome = "measured-zero";
         r.reason = "no-range-with-a-known-label";
@@ -515,13 +410,8 @@ fn mapping(input: Sample<'_>, mmio: bool) -> AssessmentRow {
     r
 }
 
-fn pool(rep: &Report, session: &Session) -> AssessmentRow {
-    let mut r = AssessmentRow::new(
-        "pool-occupancy",
-        "default-pool.latest-retained-gauge",
-        "metrics/pool_used_bytes",
-        "Check the latest valid pool sample and compare it separately from copy activity.",
-    );
+fn pool(rep: &Report, session: &Session) -> Row {
+    let mut r = Row::new("pool-occupancy");
     if !sealed(rep, session) {
         return r.unknown("capture-or-metadata-unverified");
     }
@@ -576,7 +466,7 @@ pub(crate) const DEVICES_NOT_COMPARED: &str = "devices-not-compared";
 pub(crate) const HIDDEN_BUFFERS: &str = "vmbus-hidden-buffers";
 const PAGE_BYTES: u128 = 4096;
 
-fn shared_with_host(rep: &Report, session: &Session) -> AssessmentRow {
+fn shared_with_host(rep: &Report, session: &Session) -> Row {
     let total = shared_total(rep, session);
     let next = match &total {
         Ok(total) if total.listed => FROM_THE_LIST,
@@ -584,12 +474,8 @@ fn shared_with_host(rep: &Report, session: &Session) -> AssessmentRow {
         Ok(_) => NOT_COUNTED,
         Err(why) => next_step(why, session),
     };
-    let mut r = AssessmentRow::new(
-        SHARED_WITH_HOST,
-        "guest-page-tables.end-of-recording",
-        "census.direct-map/close",
-        next,
-    );
+    let mut r = Row::new(SHARED_WITH_HOST);
+    r.next_check = next;
     let total = match total {
         Ok(total) => total,
         Err(why) => return r.unknown(why),
@@ -641,78 +527,22 @@ fn shared_with_host(rep: &Report, session: &Session) -> AssessmentRow {
     r
 }
 
-/// Select scoped observations from the existing report; no prior run or
-/// attestation is required.
-pub(crate) fn project(rep: &Report, session: &Session) -> Vec<AssessmentRow> {
-    let context = sample(rep, session, "exposure-context", "context-resample-count");
-    let inventory = sample(rep, session, "mapping-inventory", "mapping-sweep-count");
-    let mut rows = vec![
+/// Every question except those about the calls: see [`super::sharing::rows`].
+pub(crate) fn project(rep: &Report, session: &Session) -> Vec<Row> {
+    let context = |id| sample(rep, session, "exposure-context", id);
+    vec![
         shared_with_host(rep, session),
-        swap_inventory(context),
-        swap_delta(context),
-        control(context, "dump-control", "missing-dump-ticks", "dump-facts",
-            "Check the dump setting's guest readability; missing ticks do not mean disabled."),
-        control(context, "hibernation-control", "missing-hibernation-ticks", "hibernation-facts",
-            "Check the hibernation setting's guest readability; missing ticks do not mean disabled."),
-        mapping(inventory, true),
-        mapping(inventory, false),
+        swap(context("context-resample-count")),
+        device_memory(sample(
+            rep,
+            session,
+            "mapping-inventory",
+            "mapping-sweep-count",
+        )),
         pool(rep, session),
-        block_io(rep, sample(rep, session, "exposure-context", block_facts::SAMPLE_ID)),
-        network_io(sample(rep, session, "exposure-context", network::SAMPLE_ID)),
-        AssessmentRow::new("host-access", "outside-guest-visible-evidence", "none",
-            "No guest-only follow-up can observe a host action that leaves no guest-visible evidence.")
-            .unknown("not-observable-from-this-guest-history"),
-    ];
-    if session
-        .exposure
-        .sources
-        .iter()
-        .any(|s| s.source_id == sharing::SOURCE)
-    {
-        rows.extend(sharing::rows(rep, session));
-    }
-    rows
-}
-
-/// Show positive directional work separately from sampled occupancy and
-/// optional path exercise. Even an otherwise comparable quiet capture
-/// cannot prove this path was exercised or that no data moved elsewhere.
-pub(crate) fn project_copy(
-    rep: &Report,
-    session: &Session,
-    readout: Option<&CopyReadout>,
-) -> [AssessmentRow; 2] {
-    ["cpu-copy-original-to-bounce", "cpu-copy-bounce-to-original"].map(|question| {
-        let mut r = AssessmentRow::new(
-            question, "guest-wide.retained-copy-records", "events.ndjson/copy",
-            "Check the native copy hook and a path-specific witness; global work is not workload attribution.",
-        );
-        let Some(copy) = readout.filter(|_| matched(rep, session)) else {
-            return r.unknown("copy-source-unavailable");
-        };
-        r.time_ns = copy.capture.bounds_ns;
-        let Some(retained) = copy.capture.retained else {
-            return r.unknown(copy.capture.refusal.map_or("copy-source-unavailable", CopyRefusal::code));
-        };
-        let (records, bytes) = if question == "cpu-copy-original-to-bounce" {
-            (retained.original_to_bounce_records, retained.original_to_bounce_bytes)
-        } else {
-            (retained.bounce_to_original_records, retained.bounce_to_original_bytes)
-        };
-        if records == 0 {
-            return r.unknown(copy.capture.refusal.map_or("direction-unexercised", CopyRefusal::code));
-        }
-        r.add("retained-records", records);
-        r.observations.push(("retained-copy-bytes", bytes));
-        if copy.positive_capture_bound && sealed(rep, session) {
-            r.outcome = "retained-lower-bound";
-            r.reason = "qualified-records-count-repeated-work-not-unique-data";
-        } else {
-            r.outcome = "observed";
-            r.reason = "retained-records-descriptive-only";
-        }
-        r
-    })
+        block_io(rep, context(block_facts::SAMPLE_ID)),
+        network_io(context(network::SAMPLE_ID)),
+    ]
 }
 
 #[cfg(test)]

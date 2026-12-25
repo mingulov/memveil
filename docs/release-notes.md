@@ -18,6 +18,11 @@ Not released yet.
   `--capability` word, with a part after a point where it has parts. There are no
   aliases. `--capability all` is refused: it recorded only the sources of the
   I/O bounce pool, which are now called `io`.
+- **`memveil report DIR` answers.** For a recording that `memveil shared` made it prints
+  the same screen as `memveil shared --from DIR`. For any other it prints the metrics as
+  before, and when the screen can say something too, the last line names that command. The
+  new `--metrics` prints the metrics of any recording. `--format json` and
+  `--format markdown` are the report as before.
 - **A recording says which code causes the bounces**: the kernel function, its module and
   the device, with attempts and bytes. The new source
   [`bounce-callers`](lifecycle-hooks.md#callers) counts them in the kernel. It runs by
@@ -43,6 +48,9 @@ Not released yet.
   reader. Not tested on Azure. See [on Hyper-V](shared.md#on-hyper-v).
 - `memveil shared` shows how many bytes the network devices received and sent while
   recording, and which kinds of devices the host gives the guest.
+- `memveil shared` has a line `SWAP` where a swap area is in use: how much was written to
+  swap and read back while recording, and whether the host can read it. The amounts are
+  counted on ordinary guests only. In JSON the fact `swap` is always there.
 - **`memveil shared --from DIR` shows a recording again**, without root, also on another
   machine. A recording now has the exit status or the signal of the command.
 - **`memveil shared` can fail a test.** `--fail-if-grown SIZE` ends with status 5 when the
@@ -114,7 +122,6 @@ For scripts that read the output of 0.6.1:
 | `capabilities[].id` of `doctor` | `capabilities[].name` |
 | `format` of `activity`, `activity-v1` | `memveil-activity`, with `format_version` |
 | counts in the JSON of `activity`, numbers | strings |
-| `source_declarations[].id` of an assessment | `source_declarations[].source_id` |
 | a counter such as `dax-devices` as a JSON key | `dax_devices` |
 | `privilege.euid` of `doctor`, a number | a string |
 | evidence `lifecycle.mv_*_misses` | `mapping-lifecycle.mv_*_misses` |
@@ -138,9 +145,6 @@ The names of metrics, such as `bounce_attempts`, did not change.
 - A recording with a repeated coverage row, a repeated evidence id, two epochs of
   one source or a fact outside the coverage of its source is refused. Before,
   `report` read it.
-- `report --assessment` says `direction-unexercised` for a copy direction without
-  records in a complete recording of a workload. Before, it said
-  `copy-source-unavailable`, which was wrong.
 - One damaged record of `object-lifetimes` or `dma-paths` that ended before it
   started made the whole recording unreadable. It is refused now, and the recording
   says that its records are not complete.
@@ -310,7 +314,6 @@ The names of metrics, such as `bounce_attempts`, did not change.
 | `profile` in the JSON of `doctor`, its lines `profile`, `profile-source` and `profile-sha256`, the status `unsupported` and the code `profile` | `capabilities` has the status, the reason and the code of each source |
 | The codes `lifetimes_profile_not_admitted` and `dma_profile_not_admitted` | `lifetimes-not-available` and `dma-paths-not-available` |
 | `profile_id` and `grade` (`validated`, `candidate`, `partial`) in recordings and reports, and `profile.decision` in the evidence | `hooks` of each capability, and `hooks.check` in the evidence |
-| `profile` in the JSON of `report --assessment` | Nothing |
 | In reports: `region_state`, `task_context`, `known_shared_region_bytes`, `known_private_region_bytes`, `unknown_region_bytes` | Nothing: no recorder wrote the data for them. [`memveil shared`](shared.md) shows what is shared |
 | In ordinary reports: `conversion_requests`, `conversion_failures`, the finding `CONVERSION_FAILED` | Nothing: only a conversion journal had the data |
 | `attestation` in `session.json` and the JSON report, `attestation_declared` in the first-run JSON | Nothing: the value was always the same. Text and Markdown reports still say that MemVeil performs no attestation |
@@ -325,16 +328,15 @@ The names of metrics, such as `bounce_attempts`, did not change.
 | In an `exposure_fact`: `length_bytes` of `"0"` for a thing without a length, or one that the kernel hid | `bytes` is `null`, with `bytes_reason` `no-length` or `withheld`. A report shows `size=unknown (withheld)` |
 | `stop.open_mappings` in `session.json` | The row `open_mappings` of a report. The two could disagree, because only the report knows which records can be missing |
 | `wire_identity` of a `map_result` and an `unmap`; `generation` of `"0"` in an `exposure_fact` | `generation` is absent or `null` when there is none |
-| `scope` of a baseline sample, `commitment` in the `integrity` of a JSON report, `commitment_verified` and `finalized` in the JSON of `activity`, `commitment` and `provenance` in the JSON of `report --assessment` | Nothing: each had one possible value, or repeated another field |
+| `scope` of a baseline sample, `commitment` in the `integrity` of a JSON report, `commitment_verified` and `finalized` in the JSON of `activity` | Nothing: each had one possible value, or repeated another field |
 | `start_time` and `end_time` of a baseline sample, `start` and `end` of the `observed_interval` of a fact | `start_ns` and `end_ns`. The start of a sharing call whose entry was not seen is `null`; it was `0` |
 | The name in `product.version` (`memveil-0.6.1`) | `product.version` is the number alone (`0.7.0`), `product.name` the name |
 | `dropped=` in the reason of `quality.detail` | Nothing: it was always 0. Records that found no room in the ring are `submit_fail=` |
 | Recordings of earlier releases (sessions 0.1.7, 0.3.2 and 0.3.4, events 0.1.2 and 0.3.0) | One format, `0.7`, for every kind of recording. The refusal (exit 2) names the program that made the recording: read it with that version |
 | Reports 0.1.4 and 0.4.0 | One report format, `0.7`; `observations` is there when the recording has exposure sources |
 | In `session.json`: `capture.commitment.version`, `capture.commitment.algorithm`, `capture.integrity.algorithm`, `capture.copy_capability_binding`, `transition_result` in the kinds, and `version`, `clock` and `supplier` of `workload_boundary` | Nothing: each had one possible value. `capture.commitment` is now the digest itself and covers the whole session |
-| The refusal `copy-capability-unbound` in `report --assessment` | Nothing: the commitment now covers every capability |
 | `--capability conversion-observe` | Nothing: it never recorded anything. The name is unknown now (exit 2) |
-| `--capability shared-buffers` (the life of each DMA-BUF), its two profiles `linux-7.0.14-x86-buffers-*`, the source `heap-dmabuf-objects`, the question `dma-buf-handoff` of `report --assessment` and the example `ordinary-buffers-synthetic` | Nothing: no other source names a DMA-BUF. On a confidential guest [`memveil shared`](shared.md) still counts shared memory. To read an old recording of this source, keep the program that made it |
+| `--capability shared-buffers` (the life of each DMA-BUF), its two profiles `linux-7.0.14-x86-buffers-*`, the source `heap-dmabuf-objects` and the example `ordinary-buffers-synthetic` | Nothing: no other source names a DMA-BUF. On a confidential guest [`memveil shared`](shared.md) still counts shared memory. To read an old recording of this source, keep the program that made it |
 | `--capability host-interfaces` (GHCB calls, TDX conversions and #VE records, Hyper-V VMBus channels), its options `--host-object` and `--host-profile`, its profiles `linux-7.0.14-x86-host-*`, its four sources and the example `tdx-interfaces` | Nothing: no other source records these calls. `memveil shared` and `doctor` still say on which platform they run. To read an old recording of this source, keep the program that made it |
 | `--capability conversion-journal` (each call that shares memory or makes it private), its source `conversion-requests`, its page and its profiles `linux-7.0.14-x86-journal-*` | `--capability object-lifetimes` records the same calls, and [`memveil shared`](shared.md) gives the sum. To read an old recording of this source, keep the program that made it |
 | `--journal-callers` | `memveil shared` names the function and the module that shared the memory |
@@ -343,7 +345,6 @@ The names of metrics, such as `bounce_attempts`, did not change.
 | `--object`, `--lc-object` and `--cp-object` of `record`, `doctor` and `top`, and the reason code `object-missing` | Nothing: `memveil` loads only the probes that it was built with. Build the program to try a changed probe |
 | `--exercise-sev-guest` | Nothing: it checked only the probes of the conversion journal |
 | `observations.scope` of a report, `subject_id` and `address_namespace` of its `observations.sources` | Nothing: the scope had one value, the others follow from `source_id` |
-| The key `journal` in the JSON of `report --assessment` | Nothing: it described the conversion journal |
 | Session 0.2.0 and 0.3.3, event 0.2.0, report 0.2.0 | Format `0.7`, like every recording |
 | The code `mixed-envelope-unsupported` | Nothing: only the conversion journal and `host-interfaces` could not record with other sources |
 | The scripts in `examples/ordinary-storage-io/` | `memveil shared -- COMMAND`, or `record` and a [read with `dd iflag=direct`](ordinary-io.md#virtio-and-swiotlb) |
@@ -351,12 +352,12 @@ The names of metrics, such as `bounce_attempts`, did not change.
 | `report --policy`, policy files of versions 0.2.0 and 0.3.0, their schemas and page, `examples/policies/`, and `policy_results` in the JSON report | `memveil report --format json` with `jq -e`: [a limit on the JSON report](observations-quick-tour.md#set-a-limit-on-the-json-report) |
 | Exit status 5 (a proved policy violation) | The exit status of `jq -e`. `memveil` exits with 0, 1, 2, 3 or 4 |
 | Report 0.3.0 and its schema | Report `0.7` |
-| The `policy` key in the JSON of `report --assessment` | Nothing |
 | `report --format conversion-timing` | [`memveil shared`](shared.md) says how much was returned and how long it was open. Nothing replaces the duration of each call |
 | `report --format virtio-hook-mix`, and its counts in `exposure.baseline_samples` | Nothing: a report still says how many calls each queue had and in which interval |
 | `report --format source-quality` and `--source`, `--source-profile`, `--require-channels` | `observations.sources` in `report --format json` has the quality of each source |
 | `compare`, with the roles, workload names and epochs that it asked for | `memveil report --since OLD NEW` [says what changed](comparison-context.md), and `shared --since OLD` records and says it. For one number, two JSON reports and `jq` |
 | `profile save` and `profile compare`, stored references, and the declared context (`--context`, `--vary`, `--completed-bytes`, `--input-class`) | Keep the directory of the earlier recording and give it to `--since`. Write your settings down yourself |
+| `report --assessment`, and its JSON with `kind` `first-run-assessment` | `memveil report DIR` for a recording of `memveil shared`, and `memveil shared --from DIR` for any other: the same questions as one screen, with `--format json` too. The bytes copied each way are in `memveil report --format json` (`copy_original_to_bounce_bytes`, `copy_bounce_to_original_bytes`). What it said about the crash-dump and hibernation settings and about DAX is in the samples of that JSON (`observations`) |
 | `--long-lived-after` of `report` and `top`, the findings `LONG_LIVED_ALLOCATION` and `LONG_LIVED_NOT_EVALUATED`, and the rows `mapping_lifetime_threshold_ns`, `mapping_lifetime_observed_births`, `mapping_lifetime_at_least_lower_count`, `mapping_lifetime_at_least_upper_count`, `mapping_lifetime_unresolved_count` and `mapping_extent_time_qualified_pairs` | The rows `oldest_open_mapping_age_ns` and `open_mappings` of every report with mappings. On a confidential guest `memveil shared` says what was not given back and who shared it |
 | `--max-line-bytes` and `--max-session-bytes` of `report` and `top` | Nothing: a lower limit could only make a good recording unreadable. The limits themselves stay: 65536 bytes for a line, 16777216 for `session.json` |
 | `top --compare-at` | `top --no-wait --refresh-range START:END` shows the totals up to a time in the recording |

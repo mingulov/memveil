@@ -30,29 +30,28 @@ caps=mapping-inventory,exposure-context
 work=$(mktemp -d)
 "$MV" doctor --format json --capability "$caps"
 "$MV" record --capability "$caps" --duration 3 --output "$work/first"
-"$MV" report --assessment "$work/first"
-"$MV" report --assessment --format json "$work/first"
+"$MV" report "$work/first"
+"$MV" shared --from "$work/first" --format json
 ```
 
 On a confidential guest the guest device (`/dev/sev-guest` or
 `/dev/tdx_guest`) is usually readable only by root. Without root, `doctor`
 then reports `guest: unknown` and these two sources still work, because they
 do not depend on the guest type. The capture records its platform as
-`unknown` and the assessment says so. A denied device is never treated as
+`unknown` and the screen says so. A denied device is never treated as
 proof of SNP or TDX. To identify the platform, or to use a source that needs
 it, run the same commands with `sudo`; the refusal of such a source says this.
 `report --since` then says that the platform is unknown, and compares the
 rest.
 
-Look at the question, evidence, guest-clock bounds and next check, not just
-the exit code. For example, two valid counter readings with no increase
-can establish **zero increments in that interval**. An unreadable dump
-control is **unknown**, not disabled. Counted MMIO labels with all ranges
-redacted do not say how many bytes they cover. Copy records can show a least
-number of bytes; having none does not show that there was no traffic.
+`report` prints the screen of `shared` here, because all that was recorded is about what
+the host can read. A recording that also traces I/O gets its metrics, and the last line
+names the command for the screen. `report --metrics` prints the metrics of any recording.
 
-The source list separates what the capture declared from what was observed.
-`not-recorded` does not mean this kernel lacks the feature. Run a separate
+`unknown` never means zero, and an unreadable control is not a disabled one. Listed device
+ranges whose addresses are hidden do not say how many bytes they cover.
+
+That a source was not recorded does not mean this kernel lacks the feature. Run a separate
 passive check, such as `"$MV" doctor --format json --capability attempt-trace,copy-actual`,
 to see current readiness and its reason. A passive match is not attachment;
 attachment is not proof that this workload used the path. A partial mapping
@@ -60,36 +59,36 @@ inventory of an ordinary guest says nothing about a confidential one. The seal
 of a recording shows that its files belong together, not that anybody outside
 the guest has checked the guest or the host.
 
-Exit 0 means the descriptive report rendered. On a partial capture,
+Exit 0 means the report was printed. On a partial capture,
 `--strict` exits 4. To hold a recording to a number of your own, see
 [a limit on the JSON report](observations-quick-tour.md#set-a-limit-on-the-json-report).
 
 ## How much memory is shared with the host?
 
 On an AMD SEV, SEV-ES, SEV-SNP or Intel TDX guest, record the page tables and read
-the first row. This source needs root:
+the first line. This source needs root:
 
 ```sh
 sudo "$MV" record --capability census --duration 3 --output "$work/census"
-sudo "$MV" report --assessment "$work/census"
+sudo "$MV" report "$work/census"
 ```
 
 ```text
-shared-with-host: observed [guest-page-tables.end-of-recording] 257.7 MiB of 3.85 GiB mapped RAM (6.5%) at the end of the recording
-  I/O bounce pool: 256.0 MiB
-  DMA pools: 1.5 MiB
-  kernel image: 20 KiB
-  other: 168 KiB, owner not identified
-  other, kernel: 168 KiB, in use by it or given back a moment ago
+SHARED AT THE END     257.7 MiB of 3.85 GiB mapped RAM (6.5%)
+  I/O bounce pool     256.0 MiB
+  DMA pools           1.5 MiB, kernel reserve for device buffers
+  kernel image        20 KiB
+  other               168 KiB, owner not identified
+    kernel            168 KiB, in use by it or given back a moment ago
 ```
 
 The total is the memory mapped in the kernel's direct map that the mark in the
 page tables says the host can read, counted by the sweep that closes the recording,
 plus the decrypted section of the kernel image. On AMD the mark means private and
 shared pages lack it; on Intel TDX it means shared, and the number is shown only when
-the kernel counts the same. JSON carries the exact `shared_bytes`
-and `mapped_bytes`. The sweep takes some time, so memory shared or taken back
-while it runs can be missed or counted. The row does not say whether sharing is
+the kernel counts the same. `memveil shared --from DIR --format json` has the exact
+`shared_bytes` and `mapped_bytes`. The sweep takes some time, so memory shared or taken back
+while it runs can be missed or counted. The line does not say whether sharing is
 a fault, or whether the host read it.
 
 The lines below the total say where that memory is:
@@ -99,21 +98,16 @@ The lines below the total say where that memory is:
   Pages of the pool that are private are not in it.
 - `DMA pools`: the kernel's pools for DMA memory taken in atomic context, as
   the kernel reports their size in debugfs. When debugfs is not mounted or
-  kernel lockdown hides it, the line says `not measured` and these pages are in
+  kernel lockdown hides it, the line says `unknown` and these pages are in
   `other`.
 - `kernel image`: the shared pages of the image's decrypted section, counted by a
   second short sweep over the mapping of the kernel image. They look private in the
   direct map, so they add to the first count. When the symbols are missing or hidden, the line says
-  `not counted` and the total does not hold them.
+  `unknown` and the total does not hold them.
 - `other`: what is left. The evidence does not say who shared it, but the kernel's
   marks say [what the pages are](shared.md#what-the-other-pages-are).
 
-JSON carries them as `bounce_pool_bytes`, `dma_pool_bytes`,
-`kernel_image_bytes` and `other_bytes`, and the kinds of the last one as
-`other_free_bytes`, `other_process_bytes` and so on, or `no_kinds` with the reason.
-A part that was not measured is absent, never zero.
-
-When a part cannot be trusted, a `no split` line, `no_split` in JSON, gives the
+When a part cannot be trusted, the line `where it is`, the fact `places` in JSON, gives the
 reason and only the total and the kernel image are shown:
 
 | Reason | Meaning |
@@ -122,22 +116,22 @@ reason and only the total and the kernel image are shown:
 | `pool-range-not-found` | There is no default bounce pool, or the kernel's description of it could not be read or does not add up. The session evidence has a `bounce pool not found` line that says which. |
 | `parts-exceed-total` | The parts together are larger than the memory the sweep found shared. |
 
-The row does not cover everything the host can read:
+The total does not cover everything the host can read:
 
 - Memory shared only through another mapping than the direct map and the kernel
   image is not counted. An example is memory that the kernel maps as shared with
   `memremap()`; it makes no call that MemVeil watches either.
 - The slots of the bounce pool that are not in use are shared too, and still hold
   old data until something overwrites them.
-- The row reads the guest's own page tables, not the host's page state.
+- It reads the guest's own page tables, not the host's page state.
 
-When the evidence does not carry a total, the row is `unknown` with one of
-these reasons and no number:
+When the evidence does not carry a total, the line is `unknown` with no number. The
+screen says why in words, and JSON has one of these codes as the `reason`:
 
 | Reason | Meaning |
 |---|---|
 | `capture-or-metadata-unverified` | The capture is not finished or its integrity data does not verify. |
-| `no-memory-encryption` | The kernel reports no memory encryption. The next check says what the host can read: all memory of an ordinary VM. |
+| `no-memory-encryption` | The kernel reports no memory encryption. The host can read all memory of an ordinary VM. |
 | `platform-not-supported` | The recording did not identify an AMD SEV or Intel TDX guest, and Hyper-V states no isolation. |
 | `no-kernel-list` | A guest on Hyper-V whose kernel keeps no list of the memory it shares (mainline has one since Linux 6.18), or hides it. |
 | `kernel-list-not-read` | A guest on Hyper-V whose kernel has that list, but it could not be read, was empty, or changed during each reading. Record again. |
@@ -154,7 +148,7 @@ the memory of the guest changed under it, and gives no number when that does
 not help.
 
 Recording again does not help with `sweep-incomplete` when the guest is outside
-the limits of the sweep. The next check in the row tells these cases apart:
+the limits of the sweep. The line below the reason tells these cases apart:
 
 - The physical memory of the guest spans more than 16 TiB including holes, or
   30 seconds were not enough to read its page tables.
@@ -166,53 +160,28 @@ the limits of the sweep. The next check in the row tells these cases apart:
 
 ## What was given back?
 
-A recording with `object-lifetimes` on such a guest adds four rows about
+A recording with `object-lifetimes` on such a guest adds lines about
 the calls that share memory with the host and take it back. Record `census` too,
 so that the calls can be compared with the page tables:
 
 ```sh
 caps=census,object-lifetimes,mapping-inventory,exposure-context
 sudo "$MV" record --capability "$caps" --duration 60 --output "$work/shared"
-sudo "$MV" report --assessment "$work/shared"
+sudo "$MV" report "$work/shared"
 ```
 
-| Row | Says |
-|---|---|
-| `not-given-back` | Ranges and pages shared while recording and still shared at the end. `pages-with-a-failed-return` counts those whose return was tried and failed. Without a comparison with the page tables such pages are not counted as kept: `pages-with-a-failed-return-state-not-known` lists them apart, and the other numbers, also those of the callers, end in `-at-least`. `pages-with-a-failed-return-and-no-share-seen` counts pages whose return failed and that were shared before the recording, or never. |
-| `given-back` | Pages shared and returned. Pages returned without a share seen are counted apart: they were shared before the recording, or never. |
-| `given-back-late` | Ranges shared while recording and before the workload ended whose last return came after it, with bounds on the longest delay. When a call ran just as the workload ended, `late-ranges-at-least` and `late-pages-at-least` count what is certainly late, and the ranges that cannot be sorted are counted apart: see below. Pages returned without a share seen are listed, but nobody knows when they came back. It needs a recording with a workload boundary. |
-| `page-table-check` | Whether the calls explain the net change in the page tables between the first and the last sweep, or by how many pages they differ. |
-
-The end of a workload is known only to some milliseconds, and programs return
-memory as they exit. So `given-back-late` can also hold:
-
-| Number | Meaning |
-|---|---|
-| `ranges-returned-as-the-workload-ended` | The last return overlaps that end. It came at most `longest-delay-as-the-workload-ended-upper-ns` after it. `pages-returned-as-the-workload-ended-at-most` counts what came back of these ranges; some of it can have come earlier. |
-| `ranges-shared-as-the-workload-ended` | The share overlaps that end, and `returned-pages-in-ranges-shared-as-the-workload-ended` pages came back, the last of them then or later. |
-| `longest-certain-delay-lower-ns`, `longest-certain-delay-upper-ns` | Bounds on the longest delay among the ranges that are certainly late. Another one can have come back later still. |
-
-`late-ranges-at-least=0` with only returned ranges beside it means that nothing came
-back later than `longest-delay-as-the-workload-ended-upper-ns` after the workload ended.
+[The lines](shared.md#the-lines) says what each one means, and
+[late, or just at the end](shared.md#late-or-just-at-the-end) how the end of a workload is
+judged.
 
 "Not given back" is a fact, not a fault: a driver keeps shared memory while it
-works. Memory shared before the recording that did not come back appears only in
-`shared-with-host`.
+works. Memory shared before the recording that did not come back appears only in the
+total.
 
-`not-given-back` also lists where the shares were called from, most pages first:
-
-```text
-not-given-back: observed [guest-wide.pages-shared-while-recording] ranges=3 pages=11 pages-with-a-failed-return=0
-  called from example_ring_alloc [example_net]: ranges=2 pages=8
-    the module in this call stack is no longer loaded
-  called from vring_alloc_queue: ranges=1 pages=3
-```
-
-The name is the first kernel function in the call stack that is not a common
-layer such as `dma_alloc_attrs` or `set_memory_decrypted`. In brackets is the
-first module in the stack; without brackets there is none. It says where the
-call came from, not why. The text lists ten callers, the JSON all of them in
-`sharers`. A module that was unloaded and loaded again counts as loaded.
+`called from` names the first kernel function in the call stack that is not a common
+layer such as `dma_alloc_attrs` or `set_memory_decrypted`, and the first module in the
+stack. It says where the call came from, not why. A module that was unloaded and loaded
+again counts as loaded.
 
 A name that is in doubt is `unknown`, with a reason. The pages are counted all
 the same:
@@ -234,11 +203,11 @@ module further up may be missing.
 
 For a function without a symbol of its own the kernel prints the function before
 it, so the name can be that of a neighbour. This happens in modules stripped of
-their symbols. The module in brackets is right all the same. Start-up code is
+their symbols. The module is right all the same. Start-up code is
 named while its module loads, when the module has the symbols. A function whose
 last step is the call can have left the stack already; then its caller is named.
 
-Any gap makes a row `unknown` with the reason and no number:
+Any gap makes a line `unknown` with the reason and no number. The codes in JSON:
 
 | Reason | Meaning |
 |---|---|
@@ -252,11 +221,11 @@ Any gap makes a row `unknown` with the reason and no number:
 | `other-mapping` | A call named pages outside the direct map, which can be the same memory at another address, or other memory the second time. |
 | `direct-map-unknown` | The start of the direct map could not be read, so other mappings could not be told apart. |
 | `too-many-ranges` | More than 4096 ranges were shared. |
-| `page-tables-differ` | The page tables changed in a way the calls do not explain. `page-table-check` has the number of pages. |
+| `page-tables-differ` | The page tables changed in a way the calls do not explain. The line `page tables` has the number of pages. |
 | `workload-end-not-recorded`, `workload-end-rejected` | There is no usable end of a workload to compare with. |
 | `shared-while-the-workload-ended` | A share overlaps the end of the workload and came back, so nobody knows whether it was shared before that end. No other range was certainly late. |
 
-`page-table-check` is also `unknown` when a sweep is missing, incomplete or
+The line `page tables` is also `unknown` when a sweep is missing, incomplete or
 covers other memory (`sweep-missing`, `sweep-incomplete`,
 `sweeps-differ-in-extent`, `sweep-outside-the-window`), when no page carries the
 encryption mark (`no-encrypted-pages-seen`), when a call ran during a sweep
@@ -264,45 +233,6 @@ encryption mark (`no-encrypted-pages-seen`), when a call ran during a sweep
 sweep, so that the total misses it too (`changed-after-the-last-sweep`), and
 when a failed call could explain a difference or came before or after both
 sweeps (`failed-call`).
-
-## Which disks can the host read?
-
-A confidential guest keeps its memory private, but disk blocks leave it. The
-host can read every block that the guest did not encrypt first. The
-`block-io-protection` row lists the mounted filesystems and swap areas:
-
-```text
-block-io-protection: observed [guest-view.mounts-and-swap-at-open] no-dm-crypt=1 null-cipher=0 dm-crypt=1 cipher-not-read=0 unknown=0
-  no-dm-crypt: root on nvme0n1p1 (ext4)
-  dm-crypt: data on dm-0 (xfs)
-```
-
-A filesystem counts as `dm-crypt` only when every path that was seen below it
-passes a dm-crypt layer whose cipher the kernel names, and that is not the null
-cipher.
-dm-verity and dm-integrity do not encrypt. With a null cipher dm-crypt writes
-plain text: such a volume is `null-cipher`, and the host can read it. Without
-root, or on a kernel that does not name the cipher, the volume is
-`cipher-not-read`. A stack that could not be followed to the last device is
-`unknown`, with the reason. The reason `second-device` means that the mount
-options name another device for a log, a journal or real-time data; it is not
-followed, and only a main device that is already open stays the answer. Second
-devices that the mount table does not show are missed: f2fs on several devices,
-and an ext4 journal on another device that the options do not name.
-
-Storage that is on no disk has its own names: `served-by-the-host` (such as
-virtiofs or 9p), `over-the-network` (such as NFS or SMB) and
-`served-by-a-program` (other FUSE filesystems, only counted).
-
-The row reports what the guest kernel says at the start of the recording. What
-stays unknown: who holds the key, whether something encrypts inside a filesystem
-(fscrypt, ZFS) or on the network, and whether the host changed blocks. The host
-still sees sizes, positions and timing, and can change blocks unnoticed unless
-the guest also checks integrity. Devices that are not mounted are not listed.
-
-`network-io-protection` is always `unknown`: the kernel cannot see whether an
-application uses TLS. The row has the bytes that the network devices received and sent
-during the recording.
 
 ## Did anything stay shared?
 

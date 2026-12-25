@@ -6,7 +6,6 @@
 //! and Markdown layouts are pinned byte-for-byte by the golden files
 //! under `tests/golden/`; JSON has canonical decimal strings for every number.
 
-pub(crate) mod assessment;
 pub(crate) mod changes;
 pub mod context;
 mod context_timeline;
@@ -18,6 +17,7 @@ mod observations;
 pub mod render;
 pub(crate) mod shared;
 pub mod text;
+pub(crate) mod words;
 
 pub use json::escape_json;
 pub use text::escape_text;

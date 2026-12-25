@@ -62,10 +62,10 @@ const FROZEN_FLAGS: [(&str, &[&str]); 6] = [
         "report",
         &[
             "--allow-partial",
-            "--assessment",
             "--format",
             "--help",
             "--max-events-bytes",
+            "--metrics",
             "--since",
             "--strict",
             "-h",
@@ -112,11 +112,11 @@ const FROZEN_FORMAT_VALUES: [(&str, &[&str]); 4] = [
     ("activity", &["text", "json"]),
 ];
 const FROZEN_NOVALUE_FLAGS: [&str; 9] = [
-    "--assessment",
     "--help",
     "--allow-partial",
     "--full",
     "--load-check",
+    "--metrics",
     "--strict",
     "-h",
     "--no-wait",

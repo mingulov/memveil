@@ -89,7 +89,7 @@ fn every_verb_says_which_words_do_not_belong() {
         ("report", &[b"a", b"b"], "too many arguments"),
         (
             "report",
-            &[b"--since", b"a", b"b", b"--assessment"],
+            &[b"--since", b"a", b"b", b"--metrics"],
             "--since can be combined only with --strict",
         ),
         ("report", &[b"--since", b"a"], "missing capture directory"),

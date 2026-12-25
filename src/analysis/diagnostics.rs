@@ -232,19 +232,6 @@ mod tests {
         }
     }
 
-    fn missing_metric(name: &str, notes: &str) -> Metric {
-        Metric {
-            name: name.to_string(),
-            has_value: false,
-            unit: "nanoseconds".to_string(),
-            measurement: "unavailable".to_string(),
-            coverage: "unavailable".to_string(),
-            scope: "window [0,1000)".to_string(),
-            notes: notes.to_string(),
-            ..Default::default()
-        }
-    }
-
     fn codes(findings: &[Finding], code: &str) -> usize {
         findings.iter().filter(|f| f.code == code).count()
     }
@@ -333,7 +320,6 @@ mod tests {
         let eng = DiagnosisEngine::new();
         let p = DiagnosticPolicy {
             requested: vec!["lifecycle".to_string()],
-            ..Default::default()
         };
         let out = eng.evaluate(&report(), &p);
         assert_eq!(codes(&out, "PROBE_UNAVAILABLE"), 1);
@@ -344,7 +330,6 @@ mod tests {
         let eng = DiagnosisEngine::new();
         let p = DiagnosticPolicy {
             requested: vec!["pools".to_string()],
-            ..Default::default()
         };
         let out = eng.evaluate(&report(), &p);
         assert_eq!(codes(&out, "PROBE_UNAVAILABLE"), 1);

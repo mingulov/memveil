@@ -11,14 +11,13 @@
 //! failure on an accepted report is an internal error and exits 1.
 //! An oversized render exits 2, like invalid input.
 
-use crate::analysis::copy_replay::{CopyReadout, CopyReplay, Verification};
 use crate::analysis::diagnostics::diagnose_report;
 use crate::analysis::engine::Analyzer;
 use crate::capture::reader::{
-    CaptureReader, DEFAULT_MAX_EVENTS_BYTES, ReadError, ReaderLimits, default_limits,
-    read_capture_os,
+    DEFAULT_MAX_EVENTS_BYTES, ReadError, ReaderLimits, default_limits, read_capture_os,
 };
 use crate::cli::options::{self, Found, Misuse, Verb, Words, flag, misuse, path, text};
+use crate::cli::shared::{Shown, shown};
 use crate::model::exposure::{CAP_GROUP_IO, ORDINARY_CAPABILITIES, PLANNED_CAPABILITIES};
 use crate::model::report::{Report, apply_checkpoint, apply_integrity};
 use crate::platform::stdout::write_stdout;
@@ -76,8 +75,8 @@ pub struct ReportOptions {
     pub allow_partial: bool,
     /// Exit 4 unless the report verdict is complete.
     pub strict: bool,
-    /// Explain evidence and remaining questions for a single capture.
-    pub assessment: bool,
+    /// Print the metrics, also of a recording that has a screen.
+    pub metrics: bool,
     /// Capture directory to read.
     pub dir: OsString,
     /// An earlier capture directory to compare with.
@@ -92,7 +91,7 @@ impl Default for ReportOptions {
             format: "text".to_string(),
             allow_partial: false,
             strict: false,
-            assessment: false,
+            metrics: false,
             dir: OsString::new(),
             since: None,
             max_events_bytes: DEFAULT_MAX_EVENTS_BYTES,
@@ -114,22 +113,21 @@ pub(crate) const VERB: Verb = Verb {
     name: "report",
     before: concat!(
         "usage: memveil report [--format text|json|markdown] [--allow-partial]\n",
-        "       [--strict] [--assessment] [--max-events-bytes N] DIR\n",
+        "       [--strict] [--metrics] [--max-events-bytes N] DIR\n",
         "       memveil report --since OLD NEW [--strict]\n",
         "\n",
         "Explain one capture: the common case is memveil report DIR\n",
-        "(no root needed). Read the capture in DIR, reduce its events\n",
-        "to metrics, and print one report on stdout. Diagnostics go to\n",
-        "stderr. Counts always cover the whole capture window.\n",
+        "(no root needed). For a recording of memveil shared it prints\n",
+        "that screen. For any other it reads the capture in DIR, reduces\n",
+        "its events to metrics, and prints one report on stdout.\n",
+        "Diagnostics go to stderr. Counts always cover the whole capture\n",
+        "window.\n",
     ),
     options: &[
         text("--format", "text|json|markdown", "text is the default"),
         flag("--allow-partial", "recover a verified checkpoint prefix"),
         flag("--strict", "exit 4 unless the report verdict is complete"),
-        flag(
-            "--assessment",
-            "observations, gaps and next checks in short",
-        ),
+        flag("--metrics", "the metrics, also of a recording of shared"),
         path("--since", "OLD", "say what changed from OLD to NEW"),
         text(
             "--max-events-bytes",
@@ -138,8 +136,8 @@ pub(crate) const VERB: Verb = Verb {
         ),
     ],
     after: concat!(
-        "--assessment summarizes guest-visible observations, as text or json,\n",
-        "with unchanged exits.\n",
+        "--metrics prints the metrics whatever the recording is. The formats\n",
+        "json and markdown always do.\n",
         "\n",
         "--since compares two recordings of one guest: platform, kernel,\n",
         "configuration, shared total, sharers. Only --strict can be added: exit 4\n",
@@ -183,15 +181,6 @@ pub fn invalid_capability_message(err: &str) -> String {
     format!("{err}; valid capabilities: {}", capability_ids())
 }
 
-fn validate_report_view(opts: &ReportOptions) -> Result<(), CliError> {
-    if opts.assessment && !matches!(opts.format.as_str(), "text" | "json") {
-        return Err(CliError {
-            message: "--assessment requires text or json".into(),
-        });
-    }
-    Ok(())
-}
-
 /// Read a size limit where it is given.
 pub(crate) fn set_limit(
     found: &Found,
@@ -211,7 +200,7 @@ pub(crate) fn parse_report_args(args: &[OsString]) -> Result<ReportOptions, Misu
     let mut opts = ReportOptions {
         allow_partial: found.has("--allow-partial"),
         strict: found.has("--strict"),
-        assessment: found.has("--assessment"),
+        metrics: found.has("--metrics"),
         since: found.path("--since").map(OsStr::to_owned),
         dir: found.dir.to_owned(),
         ..ReportOptions::default()
@@ -231,7 +220,6 @@ pub(crate) fn parse_report_args(args: &[OsString]) -> Result<ReportOptions, Misu
     if opts.dir.is_empty() {
         return Err(misuse("missing capture directory"));
     }
-    validate_report_view(&opts)?;
     Ok(opts)
 }
 
@@ -282,21 +270,6 @@ pub(crate) fn stdout_failed(verb: &str) -> i64 {
     EXIT_INTERNAL
 }
 
-fn render_assessment(
-    rep: &Report,
-    reader: &CaptureReader,
-    opts: &ReportOptions,
-    copy: Option<CopyReadout>,
-) -> String {
-    let mut rows = crate::analysis::first_run::project(rep, &reader.session);
-    rows.extend(crate::analysis::first_run::project_copy(
-        rep,
-        &reader.session,
-        copy.as_ref(),
-    ));
-    crate::render::assessment::render(rep, &reader.session, &rows, opts.format == "json")
-}
-
 /// Run the report pipeline over parsed options; return the exit code.
 fn run_report_parsed(opts: &ReportOptions) -> i64 {
     let opened = read_capture_os(&opts.dir, opts.allow_partial, opts.limits());
@@ -305,7 +278,6 @@ fn run_report_parsed(opts: &ReportOptions) -> i64 {
         Err(e) => return read_failed("report", e),
     };
     let mut analyzer = Analyzer::new(reader.session.clone());
-    let mut copy_replay = opts.assessment.then(|| CopyReplay::new(&reader.session));
     loop {
         let more = match reader.has_more() {
             Ok(more) => more,
@@ -318,9 +290,6 @@ fn run_report_parsed(opts: &ReportOptions) -> i64 {
             Ok(ev) => ev,
             Err(e) => return read_failed("report", e),
         };
-        if let Some(copy) = &mut copy_replay {
-            copy.observe(&ev);
-        }
         if let Err(e) = analyzer.consume(&ev) {
             let why = Refusal::from(e.message).after("cannot reduce capture: ");
             return refuse("report", why, EXIT_INVALID);
@@ -345,19 +314,15 @@ fn run_report_parsed(opts: &ReportOptions) -> i64 {
         );
     }
     diagnose_report(&mut rep);
-    let text = if opts.assessment {
-        let copy = copy_replay.map(|replay| {
-            replay.finish(
-                &reader.session,
-                Verification {
-                    intact: reader.integrity_verified,
-                    recovered: reader.checkpoint_prefix || reader.partial,
-                },
-            )
-        });
-        render_assessment(&rep, &reader, opts, copy)
+    let shown = if opts.metrics || opts.format != "text" {
+        Shown::Nothing
     } else {
-        render(&rep, &opts.format, "")
+        shown(&rep, &reader.session, &opts.dir)
+    };
+    let text = match shown {
+        Shown::Screen(screen) => screen,
+        Shown::Hint(hint) => render(&rep, &opts.format, "") + "\n" + &hint,
+        Shown::Nothing => render(&rep, &opts.format, ""),
     };
     if let Err(e) = check_rendered_size(&text, MAX_RENDERED_BYTES) {
         return refuse("report", e.message, EXIT_INVALID);
@@ -591,21 +556,6 @@ mod tests {
         assert!(text.ends_with(
             "fingerprints. See\nhttps://github.com/mingulov/memveil/blob/main/docs/support.md\n"
         ));
-    }
-
-    #[test]
-    fn assessment_rejects_competing_views() {
-        let words = args(&["--assessment", "--format", "json", "--strict", "capture"]);
-        let parsed = parse_report_args(&words).unwrap();
-        assert!(parsed.assessment);
-        assert_eq!(parsed.format, "json");
-        assert!(parsed.strict);
-        for extra in [vec!["--format", "markdown"]] {
-            let mut request = vec!["--assessment", "capture"];
-            request.extend(extra);
-            assert!(parse_report_args(&args(&request)).is_err());
-        }
-        assert!(!parse_report_args(&args(&["capture"])).unwrap().assessment);
     }
 
     #[test]

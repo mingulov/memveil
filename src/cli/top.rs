@@ -4,7 +4,7 @@
 //! Top replays the capture's events through the shared composed analyzer
 //! and prints one short headline block per refresh: at each interval
 //! boundary of capture time plus a final full-window report. The final
-//! block renders the same rows and findings as `report` with the same
+//! block renders the same rows and findings as `report --metrics` with the same
 //! policy, so replay-prefix equivalence holds by construction; pass
 //! --full for the full report at every refresh instead of headlines.
 //!

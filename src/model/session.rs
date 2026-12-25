@@ -219,19 +219,6 @@ pub struct StopState {
     pub checkpoint_failures: u64,
 }
 
-impl StopState {
-    /// Require the committed stop claims and veto contradictory diagnostics.
-    pub(crate) fn consistent_completion(&self) -> bool {
-        self.outcome == "complete"
-            && self.admission_closed
-            && self.quiescence_observed
-            && self.drain_completed
-            && !self.busy_at_drain
-            && self.counters_valid
-            && self.elapsed_ms <= self.budget_ms
-    }
-}
-
 /// The end reason in a checkpoint: the recording goes on.
 pub const END_IN_PROGRESS: &str = "in_progress";
 /// The end reason that the reader gives a recovered recording. No file holds it.

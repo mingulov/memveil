@@ -10,7 +10,8 @@ use crate::model::{
     session::SessionExposure,
 };
 use crate::platform::{reader::open_evidence_reader, test_support::TestDir};
-use crate::render::assessment::render;
+use crate::render::shared::{Fact, Screen, screen, text};
+use std::fmt::Write as _;
 
 type Pair = (Report, Session);
 type Edit = fn(&mut SessionExposure);
@@ -283,11 +284,11 @@ fn on_hyperv_the_total_is_the_kernels_own_list() {
         part_lines(&pair),
         [
             "I/O bounce pool: 256.0 MiB",
-            "DMA pools: 1.5 MiB",
-            "network buffers of Hyper-V: 17.0 MiB",
-            "device messages of Hyper-V: 1.3 MiB, 5 device channels, readable by the host",
+            "DMA pools: 1.5 MiB, kernel reserve for device buffers",
+            "network buffers: 17.0 MiB, receive and send buffers of the Hyper-V network device",
+            "device messages: 1.3 MiB, 5 device channels, readable by the host",
             "other: 16 KiB, owner not identified",
-            "other, kernel: 16 KiB, in use by it or given back a moment ago",
+            "kernel: 16 KiB, in use by it or given back a moment ago",
         ]
     );
     let row = &project(&pair.0, &pair.1)[0];
@@ -299,11 +300,11 @@ fn on_hyperv_the_total_is_the_kernels_own_list() {
     let total = shared_total(&pair.0, &pair.1).expect("a total");
     assert_eq!(total.split.expect("a split").other, 4 + 344 + 4351);
     let lines = part_lines(&pair);
-    let line = "devices of Hyper-V: not measured, part of other";
+    let line = "device messages: unknown: it could not be read and is part of other";
     assert!(lines.iter().any(|l| l == line), "{lines:?}");
     // Another driver has the network device.
     let lines = part_lines(&vbs_but("vmbus-network-slots", None));
-    let line = "network buffers of Hyper-V: not measured, part of other";
+    let line = "network buffers: unknown: it could not be read and is part of other";
     assert!(lines.iter().any(|l| l == line), "{lines:?}");
     // Parts that do not fit.
     let pair = vbs_but("vmbus-ring-slots", Some(5000));
@@ -509,14 +510,12 @@ fn marked_above_mapped_withholds() {
 }
 
 #[test]
-fn assessment_opens_with_the_total() {
+fn the_screen_opens_with_the_total() {
     let (rep, session) = guest();
     let rows = project(&rep, &session);
     let row = &rows[0];
     assert_eq!(row.question, "shared-with-host");
     assert_eq!(row.outcome, "observed");
-    assert_eq!(row.scope, "guest-page-tables.end-of-recording");
-    assert_eq!(row.evidence, "census.direct-map/close");
     assert_eq!(
         row.observations,
         vec![
@@ -526,18 +525,17 @@ fn assessment_opens_with_the_total() {
     );
     assert_eq!(row.time_ns, Some((90, 98)));
 
-    let text = render(&rep, &session, &rows, false);
-    assert!(
-        text.contains("257.7 MiB of 3.85 GiB mapped RAM (6.5%) at the end of the recording"),
-        "{text}"
-    );
+    let screen = screen(&rep, &session);
+    let page = text(&screen);
+    let total = "SHARED AT THE END     257.7 MiB of 3.85 GiB mapped RAM (6.5%)\n";
+    assert!(page.contains(total), "{page}");
     assert_eq!(row.next_check, NOT_COUNTED);
     assert!(NOT_COUNTED.contains("not the host's page state"));
     assert!(NOT_COUNTED.contains("the kernel image's decrypted section"));
-    assert!(text.contains(NOT_COUNTED), "{text}");
-    let json = render(&rep, &session, &rows, true);
-    assert!(json.contains(NOT_COUNTED), "{json}");
-    assert!(json.contains("\"shared_bytes\":\"270180352\",\"mapped_bytes\":\"4133892096\""));
+    let fact = fact(&screen, "shared-at-end");
+    assert_eq!(fact.get("note"), Some(NOT_COUNTED));
+    let exact = ["shared-bytes", "mapped-bytes"].map(|key| fact.number(key));
+    assert_eq!(exact, [Some(270_180_352), Some(4_133_892_096)]);
 }
 
 #[test]
@@ -547,9 +545,9 @@ fn refused_total_has_a_reason_and_no_number() {
     assert_eq!(rows[0].outcome, "unknown");
     assert_eq!(rows[0].reason, "sweep-incomplete");
     assert!(rows[0].observations.is_empty());
-    let text = render(&rep, &session, &rows, false);
-    assert!(text.contains("reason: sweep-incomplete"), "{text}");
-    assert!(!text.contains("mapped RAM"), "{text}");
+    let screen = screen(&rep, &session);
+    assert_eq!(fact(&screen, "shared-at-end").reason, "sweep-incomplete");
+    assert!(!text(&screen).contains("mapped RAM"));
 }
 
 fn next((rep, session): &Pair) -> &'static str {
@@ -799,48 +797,6 @@ fn masked_iomem_recording_has_no_total() {
 }
 
 #[test]
-fn census_declaration_is_the_closing_sweep() {
-    let declared = |edit: Edit| {
-        let (rep, session) = edited(edit);
-        let rows = project(&rep, &session);
-        let text = render(&rep, &session, &rows, false);
-        let json = render(&rep, &session, &rows, true);
-        let from = |all: &str, key: &str, end: char| {
-            let rest = all.split_once(key).unwrap().1;
-            rest.split(end).next().unwrap().trim().to_string()
-        };
-        let text = from(&text, " census.direct-map=", ' ');
-        let json = from(
-            &json,
-            "\"source_id\":\"census.direct-map\",\"capability\":\"census\",\"declared_status\":\"",
-            '"',
-        );
-        assert_eq!(text, json);
-        text
-    };
-    let first_failed: Edit = |e| e.sources[0].status = "unavailable".into();
-    let last_partial: Edit = |e| {
-        e.sources[1].status = "partial".into();
-        e.sources[1].reason = "quarantined".into();
-    };
-    let no_close: Edit = |e| {
-        e.samples.pop();
-    };
-    let twice: Edit = |e| {
-        let row = e.sources[1].clone();
-        e.sources.push(row);
-    };
-    assert_eq!(declared(first_failed), "available");
-    assert_eq!(declared(last_partial), "partial");
-    assert_eq!(declared(no_close), "ambiguous-source");
-    assert_eq!(declared(twice), "ambiguous-source");
-    assert_eq!(
-        declared(|e| *e = SessionExposure::default()),
-        "not-recorded"
-    );
-}
-
-#[test]
 fn unit_is_chosen_after_rounding() {
     // 262,136 pages are 1023.97 MiB.
     let (rep, session) = edited(|e| {
@@ -850,19 +806,19 @@ fn unit_is_chosen_after_rounding() {
             1_009_251 - 262_136,
         )
     });
-    let text = render(&rep, &session, &project(&rep, &session), false);
-    assert!(text.contains("1.00 GiB of 3.85 GiB"), "{text}");
+    let page = text(&screen(&rep, &session));
+    assert!(page.contains("1.00 GiB of 3.85 GiB"), "{page}");
 }
 
 #[test]
 fn rounding_never_turns_a_share_into_none_or_all() {
-    let text = |marked| {
+    let page = |marked| {
         let (rep, session) = edited(|e| set(&mut e.samples[1], "direct-enc-marked-slots", marked));
-        render(&rep, &session, &project(&rep, &session), false)
+        text(&screen(&rep, &session))
     };
-    assert!(text(1_009_251).contains("0 KiB of 3.85 GiB mapped RAM (0.0%)"));
-    assert!(text(1_009_250).contains("4 KiB of 3.85 GiB mapped RAM (<0.1%)"));
-    assert!(text(1).contains("3.85 GiB of 3.85 GiB mapped RAM (>99.9%)"));
+    assert!(page(1_009_251).contains("0 KiB of 3.85 GiB mapped RAM (0.0%)"));
+    assert!(page(1_009_250).contains("4 KiB of 3.85 GiB mapped RAM (<0.1%)"));
+    assert!(page(1).contains("3.85 GiB of 3.85 GiB mapped RAM (>99.9%)"));
 }
 
 /// The guest with these optional classes in its closing sweep.
@@ -880,15 +836,26 @@ const REAL: [(&str, u64); 3] = [
     ("dma-pool-slots", 384),
 ];
 
-/// The lines under the first row that name a part.
+fn fact<'a>(screen: &'a Screen, id: &str) -> &'a Fact {
+    let mut found = screen.lines.iter().filter(|fact| fact.id == id);
+    found.next().expect("a fact")
+}
+
+/// The lines of the screen below the total, each as `label: text`. The use of
+/// the pool is not in these recordings.
 fn part_lines((rep, session): &Pair) -> Vec<String> {
-    let text = render(rep, session, &project(rep, session), false);
-    let row = text.split_once("shared-with-host: ").unwrap().1;
-    row.lines()
-        .skip(1)
-        .take_while(|line| !line.starts_with("  Evidence:"))
-        .map(|line| line.trim().to_string())
-        .collect()
+    let page = text(&screen(rep, session));
+    let below = page.split_once("SHARED AT THE END").unwrap().1;
+    let mut out: Vec<String> = Vec::new();
+    for line in below.lines().skip(1).take_while(|line| !line.is_empty()) {
+        let (label, text) = line.split_at(22);
+        match label.trim() {
+            "" => write!(out.last_mut().unwrap(), " {text}").unwrap(),
+            label => out.push(format!("{label}: {text}")),
+        }
+    }
+    out.retain(|line| !line.starts_with("in use: "));
+    out
 }
 
 #[test]
@@ -919,10 +886,10 @@ fn real_guest_split() {
         part_lines(&pair),
         [
             "I/O bounce pool: 256.0 MiB",
-            "DMA pools: 1.5 MiB",
+            "DMA pools: 1.5 MiB, kernel reserve for device buffers",
             "kernel image: 20 KiB",
             "other: 168 KiB, owner not identified",
-            "other, what it is: not known, this recording does not say",
+            "what it is: unknown: this recording does not say",
         ]
     );
     let row = &project(&pair.0, &pair.1)[0];
@@ -961,7 +928,7 @@ fn the_rest_is_named_by_kind_without_the_dma_pools() {
     // 426 pages outside the bounce pool, 384 of them in the DMA pools.
     assert_eq!(
         kinds(&[("shared-unmarked-slots", 426)]),
-        ["other, kernel: 168 KiB, in use by it or given back a moment ago"]
+        ["kernel: 168 KiB, in use by it or given back a moment ago"]
     );
     assert_eq!(
         kinds(&[
@@ -971,10 +938,10 @@ fn the_rest_is_named_by_kind_without_the_dma_pools() {
             ("shared-changed-slots", 3),
         ]),
         [
-            "other, free memory: 4 KiB, the host can read what is left in it",
-            "other, process memory: 8 KiB, the host can read it",
-            "other, kernel: 144 KiB, in use by it or given back a moment ago",
-            "other, changed: 12 KiB while it was looked at",
+            "free memory: 4 KiB, the host can read what is left in it",
+            "process memory: 8 KiB, the host can read it",
+            "kernel: 144 KiB, in use by it or given back a moment ago",
+            "changed: 12 KiB while it was looked at",
         ]
     );
     // Not all was looked at: the DMA pools can be on either side.
@@ -985,13 +952,12 @@ fn the_rest_is_named_by_kind_without_the_dma_pools() {
             ("shared-unread-slots", 400),
         ]),
         [
-            "other, kernel objects: 4 KiB, the host can read them",
-            "other, not known: 164 KiB, more than MemVeil looks at",
+            "kernel objects: 4 KiB, the host can read them",
+            "not known: 164 KiB, more than MemVeil looks at",
         ]
     );
     // Kinds that do not add up are not shown, and the total stands.
-    let differ =
-        ["other, what it is: not known, the pages do not add up, perhaps they changed meanwhile"];
+    let differ = ["what it is: unknown: the pages do not add up, perhaps they changed meanwhile"];
     assert_eq!(kinds(&[("shared-unmarked-slots", 425)]), differ);
     assert_eq!(kinds(&[("shared-free-slots", 426)]), differ);
 }
@@ -1003,8 +969,8 @@ fn the_recorder_says_why_there_are_no_kinds() {
         let pair = with_evidence(placed(&REAL), &line);
         let row = project(&pair.0, &pair.1).remove(0);
         let code = row.no_kinds.expect("a reason");
-        let json = render(&pair.0, &pair.1, &[row], true);
-        assert!(json.contains(&format!("\"no_kinds\":\"{code}\"")), "{json}");
+        let screen = screen(&pair.0, &pair.1);
+        assert_eq!(fact(&screen, "other-kind").reason, code);
         (part_lines(&pair)[4].clone(), code)
     };
     for (why, text) in [
@@ -1018,7 +984,7 @@ fn the_recorder_says_why_there_are_no_kinds() {
             "the pages do not add up, perhaps they changed meanwhile",
         ),
     ] {
-        let line = format!("other, what it is: not known, {text}");
+        let line = format!("what it is: unknown: {text}");
         assert_eq!(words(why), (line, why));
     }
     // Words that no recorder writes are not repeated.
@@ -1039,19 +1005,18 @@ fn no_split(pair: &Pair) -> &'static str {
     let row = &project(&pair.0, &pair.1)[0];
     let why = total.split.unwrap_err();
     assert_eq!(row.no_split, Some(why));
-    let parts = part_lines(pair);
+    let screen = screen(&pair.0, &pair.1);
+    assert_eq!(fact(&screen, "places").reason, why);
+    let parts = ["bounce-pool", "dma-pools", "other", "other-kind"];
+    let named = screen.lines.iter().find(|fact| parts.contains(&fact.id));
+    assert_eq!(named, None);
+    let lines = part_lines(pair);
     assert!(
-        parts[0].starts_with(&format!("no split: {why}")),
-        "{parts:?}"
+        lines
+            .iter()
+            .any(|line| line.starts_with("where it is: unknown: ")),
+        "{lines:?}"
     );
-    let named = |name: &str| parts.iter().any(|line| line.starts_with(name));
-    assert!(
-        !named("I/O") && !named("DMA") && !named("other"),
-        "{parts:?}"
-    );
-    let json = render(&pair.0, &pair.1, &project(&pair.0, &pair.1), true);
-    assert!(json.contains(&format!("\"no_split\":\"{why}\"")), "{json}");
-    assert!(!json.contains("bounce-pool-bytes") && !json.contains("other-bytes"));
     why
 }
 
@@ -1151,7 +1116,7 @@ fn missing_image_symbols_say_not_counted() {
     let pair = placed(&REAL);
     assert_eq!(
         part_lines(&pair)[2],
-        "kernel image: not counted, its size could not be read"
+        "kernel image: unknown: its size could not be read, so it is not in the total"
     );
     let row = &project(&pair.0, &pair.1)[0];
     assert!(
@@ -1166,7 +1131,7 @@ fn missing_image_symbols_say_not_counted() {
         shared_total(&known.0, &known.1).unwrap().shared_pages,
         65_967
     );
-    assert_eq!(part_lines(&known)[1], "kernel image: 20 KiB");
+    assert!(part_lines(&known).contains(&"kernel image: 20 KiB".to_string()));
     // A section larger than the private memory is not a measurement.
     assert_eq!(
         why(&placed(&[("image-shared-slots", 943_290)])),
@@ -1180,7 +1145,10 @@ fn dma_pools_absent_is_not_zero() {
     let split = shared_total(&pair.0, &pair.1).unwrap().split.unwrap();
     assert_eq!((split.dma_pools, split.other), (None, 426));
     let parts = part_lines(&pair);
-    assert_eq!(parts[1], "DMA pools: not measured, part of other");
+    assert_eq!(
+        parts[1],
+        "DMA pools: unknown: they could not be read and are part of other"
+    );
     assert_eq!(parts[3], "other: 1.7 MiB, owner not identified");
     let row = &project(&pair.0, &pair.1)[0];
     assert!(
@@ -1196,7 +1164,15 @@ fn a_refused_total_has_no_parts() {
     pair.1.exposure.samples[1].bounded = true;
     pair.0.exposure = pair.1.exposure.clone();
     assert_eq!(why(&pair), "sweep-incomplete");
-    assert!(part_lines(&pair).is_empty());
+    let screen = screen(&pair.0, &pair.1);
+    let parts = [
+        "places",
+        "bounce-pool",
+        "dma-pools",
+        "kernel-image",
+        "other",
+    ];
+    assert!(!screen.lines.iter().any(|fact| parts.contains(&fact.id)));
     assert_eq!(project(&pair.0, &pair.1)[0].no_split, None);
 }
 

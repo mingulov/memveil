@@ -23,13 +23,12 @@ FIXTURES = ('attempts', 'lifecycle/lifecycle-nested', 'reader/exposure-030',
             'ordinary-dma-synthetic')
 OUTPUTS = (
     ('report',), ('report', '--format', 'markdown'), ('report', '--format', 'json'),
-    ('report', '--assessment'), ('report', '--assessment', '--format', 'json'),
+    ('report', '--metrics'), ('shared', '--from'), ('shared', '--format', 'json', '--from'),
     ('report', '--since', 'FIRST'), ('activity',), ('activity', '--format', 'json'),
     ('top', '--no-wait'), ('top', '--no-wait', '--full'))
 
 # These show only words that the parser checks, no free text of a recording.
-SILENT = {output for output in OUTPUTS
-          if '--assessment' in output or output[0] == 'activity'}
+SILENT = {output for output in OUTPUTS if output[0] == 'activity'}
 
 
 def leaves(value, path=()):

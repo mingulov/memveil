@@ -556,23 +556,25 @@ kernel fingerprints. See
 https://github.com/mingulov/memveil/blob/main/docs/support.md
 "#;
     const REPORT_HELP: &str = r#"usage: memveil report [--format text|json|markdown] [--allow-partial]
-       [--strict] [--assessment] [--max-events-bytes N] DIR
+       [--strict] [--metrics] [--max-events-bytes N] DIR
        memveil report --since OLD NEW [--strict]
 
 Explain one capture: the common case is memveil report DIR
-(no root needed). Read the capture in DIR, reduce its events
-to metrics, and print one report on stdout. Diagnostics go to
-stderr. Counts always cover the whole capture window.
+(no root needed). For a recording of memveil shared it prints
+that screen. For any other it reads the capture in DIR, reduces
+its events to metrics, and prints one report on stdout.
+Diagnostics go to stderr. Counts always cover the whole capture
+window.
 
   --format text|json|markdown  text is the default
   --allow-partial              recover a verified checkpoint prefix
   --strict                     exit 4 unless the report verdict is complete
-  --assessment                 observations, gaps and next checks in short
+  --metrics                    the metrics, also of a recording of shared
   --since OLD                  say what changed from OLD to NEW
   --max-events-bytes N         limit of all work, at most 4294967296
 
---assessment summarizes guest-visible observations, as text or json,
-with unchanged exits.
+--metrics prints the metrics whatever the recording is. The formats
+json and markdown always do.
 
 --since compares two recordings of one guest: platform, kernel,
 configuration, shared total, sharers. Only --strict can be added: exit 4

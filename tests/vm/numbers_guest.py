@@ -370,7 +370,7 @@ def measure_overload(program, module, out, end):
         Path(out, "overload.hist").write_text((event / "hist").read_text())
     Path(log + ".exit").write_text(code)
     for name, args in (("overload.json", ["--format", "json"]),
-                       ("overload.txt", [])):
+                       ("overload.txt", ["--metrics"])):
         run([program, "report", *args, capture], os.path.join(out, name), end)
     stored = 0
     with open(os.path.join(capture, "events.ndjson")) as events:
@@ -493,7 +493,7 @@ def measure_top(program, module, keeper, out, end):
     Path(out, "top.pool").write_text("%d %d %d\n" % (
         pool_slots("io_tlb_nslabs"), min(used), max(used)))
     subprocess.run(["rmmod", Path(keeper).stem], check=True)
-    run([program, "report", "/tmp/numbers/top"],
+    run([program, "report", "--metrics", "/tmp/numbers/top"],
         os.path.join(out, "top-report.txt"), end)
 
 
@@ -603,7 +603,7 @@ def measure_queues(program, out, end):
                    stdin=subprocess.DEVNULL)
     shutil.copy("/tmp/numbers/queues/events.ndjson",
                 os.path.join(out, "queues-events.ndjson"))
-    run([program, "report", "/tmp/numbers/queues"],
+    run([program, "report", "--metrics", "/tmp/numbers/queues"],
         os.path.join(out, "queues-report.txt"), end)
 
 
@@ -711,7 +711,7 @@ def measure_stop(program, module, out, end, kill):
     facts["stored"] = (events.read_bytes().count(b"\n")
                        if events.exists() else 0)
     Path(out, name + ".json").write_text(json.dumps(facts))
-    run([program, "report", str(capture)],
+    run([program, "report", "--metrics", str(capture)],
         os.path.join(out, name + "-whole.txt"), end)
     run([program, "report", "--format", "json", "--allow-partial",
          str(capture)], os.path.join(out, name + "-report.json"), end)

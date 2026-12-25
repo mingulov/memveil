@@ -475,24 +475,6 @@ fn a_failed_return_without_a_share_seen_is_in_the_row() {
 }
 
 #[test]
-fn a_lower_bound_says_so_in_text_and_json() {
-    let mut part = shared_by(open(5), "f_a", None, "named");
-    part.failed_pages = 1;
-    let s = uncompared(vec![part], "sweep-missing");
-    let text = rendered(s.clone(), false);
-    assert!(
-        text.contains(" ranges-at-least=1 pages-at-least=4 "),
-        "{text}"
-    );
-    assert!(text.contains("called from f_a: ranges-at-least=1 pages-at-least=4\n"));
-    let json = rendered(s, true);
-    assert!(
-        json.contains(r#""ranges_at_least":"1","pages_at_least":"4"}]"#),
-        "{json}"
-    );
-}
-
-#[test]
 fn a_difference_withholds_the_ranges_and_shows_the_pages() {
     let mut s = sharing(vec![range(4, 0, (100, 110), None)]);
     s.crosscheck = "differs".into();
@@ -623,88 +605,6 @@ fn open_ranges_are_grouped_by_who_shared_them() {
     let mut s = sharing(several());
     s.crosscheck = "differs".into();
     assert_eq!(by_sharer(&s), Err("page-tables-differ"));
-}
-
-fn rendered(sharing: Sharing, json: bool) -> String {
-    let (rep, session) = pair(Some(sharing));
-    crate::render::assessment::render(&rep, &session, &rows(&rep, &session), json)
-}
-
-#[test]
-fn assessment_says_where_open_ranges_were_called_from() {
-    let text = rendered(sharing(several()), false);
-    let from = text.find("not-given-back:").expect("row");
-    let row = &text[from..from + text[from..].find("Evidence:").expect("end")];
-    let lines: Vec<&str> = row.lines().skip(1).map(str::trim_start).collect();
-    assert_eq!(
-        lines[..6],
-        [
-            "called from gve_alloc [gone_module]: ranges=2 pages=4",
-            "the module in this call stack is no longer loaded",
-            "called from snp_msg_alloc [sev_guest]: ranges=1 pages=3",
-            "called from vring_alloc_queue: ranges=1 pages=2",
-            "called from vring_alloc_queue (module unknown: stack-too-deep): ranges=1 pages=2",
-            "called from unknown (stack-not-read): ranges=1 pages=1",
-        ]
-    );
-    let json = rendered(sharing(several()), true);
-    assert!(json.contains(concat!(
-        r#""sharers":[{"function":"gve_alloc","module":"gone_module","#,
-        r#""module_loaded_at_end":false,"reason":"named","ranges":"2","pages":"4"},"#
-    )));
-    assert!(json.contains(concat!(
-        r#"{"function":null,"module":null,"module_loaded_at_end":null,"#,
-        r#""reason":"stack-not-read","ranges":"1","pages":"1"}]"#
-    )));
-    assert_eq!(json.matches("\"sharers\"").count(), 1);
-}
-
-#[test]
-fn module_state_not_known_says_nothing_about_it() {
-    let mut one = shared_by(open(1), "f_a", Some("m_a"), "named");
-    one.sharer.module_loaded_at_end = None;
-    let mut inner = shared_by(open(1), "unknown", Some("m_b"), "module-function-not-known");
-    inner.sharer.module_loaded_at_end = Some(true);
-    let text = rendered(sharing(vec![one, inner]), false);
-    assert!(text.contains("called from f_a [m_a]: ranges=1"));
-    assert!(text.contains("called from unknown [m_b] (module-function-not-known): ranges=1"));
-    assert!(!text.contains("no longer loaded"));
-}
-
-#[test]
-fn a_long_list_of_sharers_is_cut_in_the_text_only() {
-    let many: Vec<_> = (0..12)
-        .map(|i| shared_by(open(20 - i), &format!("caller_{i}"), None, "named"))
-        .collect();
-    let text = rendered(sharing(many.clone()), false);
-    assert_eq!(text.matches("called from").count(), 10);
-    assert!(text.contains("and 2 more callers: ranges=2 pages=19\n"));
-    let json = rendered(sharing(many), true);
-    assert_eq!(json.matches("\"function\"").count(), 12);
-}
-
-#[test]
-fn names_are_untrusted_text() {
-    // The parser refuses such a name; the renderer does not rely on it.
-    let mut row = AssessmentRow::new("not-given-back", RECORDED, CALLS, "");
-    row.sharers = Some(vec![SharerGroup {
-        sharer: Sharer {
-            function: "f\u{1b}[2J\nx\"".into(),
-            module: Some("m\u{1b}]0;t\u{7}".into()),
-            module_loaded_at_end: Some(false),
-            reason: "named".into(),
-        },
-        ranges: 1,
-        pages: 1,
-        at_least: false,
-    }]);
-    let (rep, session) = pair(None);
-    for json in [false, true] {
-        let out = crate::render::assessment::render(&rep, &session, &[row.clone()], json);
-        assert!(out.contains("[2J"), "shown: {out}");
-        assert!(!out.contains(['\u{1b}', '\u{7}']) && !out.contains("[2J\n"));
-        assert!(!json || out.contains(r#"[2J\nx\""#));
-    }
 }
 
 #[test]

@@ -36,8 +36,8 @@ FROZEN_FLAGS = {
                "--device", "--duration", "--help",
                "--max-events-bytes", "--observe-after-ms", "--output",
                "--strict", "-h"),
-    "report": ("--allow-partial", "--assessment", "--format", "--help",
-               "--max-events-bytes", "--since", "--strict", "-h"),
+    "report": ("--allow-partial", "--format", "--help",
+               "--max-events-bytes", "--metrics", "--since", "--strict", "-h"),
     "activity": ("--allow-partial", "--bins", "--format", "--help",
                  "--pool-windows", "-h"),
     "top": ("--allow-partial", "--capability",
@@ -56,8 +56,8 @@ FROZEN_FORMAT_VALUES = {
     "report": ("text", "json", "markdown"),
     "activity": ("text", "json"),
 }
-FROZEN_NOVALUE_FLAGS = ("--assessment", "--help", "--allow-partial", "--full",
-                          "--load-check", "--strict",
+FROZEN_NOVALUE_FLAGS = ("--help", "--allow-partial", "--full",
+                          "--load-check", "--metrics", "--strict",
                           "--no-wait", "--pool-windows", "-h")
 
 # One-line zsh descriptions; flag presence (not these words)
@@ -65,7 +65,6 @@ FROZEN_NOVALUE_FLAGS = ("--assessment", "--help", "--allow-partial", "--full",
 _ZSH_DESC = {
     "-h": "show help",
     "--after": "seconds to record after the command ended",
-    "--assessment": "summarize the guest evidence and remaining questions",
     "--allow-partial": "drop a truncated final record",
     "--bins": "number of equal time bins",
     "--capability": "extra channel ids",
@@ -80,6 +79,7 @@ _ZSH_DESC = {
     "--interval": "refresh interval",
     "--load-check": "load objects without attaching",
     "--max-events-bytes": "total work cap",
+    "--metrics": "metrics, also of a recording of shared",
     "--no-wait": "skip replay refresh waits",
     "--observe-after-ms": "requested observation time after the workload receipt",
     "--output": "capture directory",

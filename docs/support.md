@@ -196,8 +196,8 @@ What such a guest can record:
   ordinary guest. Swap page counts are recorded on ordinary guests only.
 - Object lifetimes: what was shared and given back, and by which driver.
 - The total of the memory that the host can read, from the list that the guest's
-  kernel keeps of it. Mainline Linux has it since 6.18; without it the assessment says
-  `no-kernel-list`. Where the page tables have a mark too, both must be equal. See
+  kernel keeps of it. Mainline Linux has it since 6.18; without it the screen gives
+  no total, with the reason `no-kernel-list`. Where the page tables have a mark too, both must be equal. See
   [the lines on Hyper-V](shared.md#on-hyper-v).
 
 This was tested on ordinary Hyper-V guests, on one with VBS isolation and no

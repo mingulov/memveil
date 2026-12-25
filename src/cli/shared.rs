@@ -25,6 +25,7 @@ use crate::cli::report::{
 use crate::cli::since::{self, Loaded};
 use crate::cli::sizes::parse_size;
 use crate::model::common::utc_text;
+use crate::model::exposure::{CAP_CENSUS, CAP_OBJECT_LIFETIMES};
 use crate::model::report::{Report, apply_checkpoint, apply_integrity};
 use crate::model::session::Session;
 use crate::model::sharing::{UNKNOWN, grows_a_pool, plain_module};
@@ -36,12 +37,12 @@ use crate::platform::evidence::{
 use crate::platform::reader::{EvidenceReader, open_evidence_reader};
 use crate::platform::signal::LiveSignalSource;
 use crate::platform::stdout::write_stdout;
-use crate::render::assessment::size_text;
 use crate::render::changes::{block, facts, no_block, no_facts, refusal};
 use crate::render::shared::{
     Fact, PAGE_BYTES, Screen, Status, cipher_needs_root, has_unknown, json, needs_root_outside,
-    root_helps, screen, signal_text, text, words,
+    quoted, root_helps, screen, signal_text, text, words,
 };
+use crate::render::words::size_text;
 use crate::say::{Refusal, note, refuse};
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
@@ -687,6 +688,45 @@ fn ended(end: CommandEnd) -> Fact {
     }
 }
 
+/// The screen of a recording that is finished.
+fn past_screen(rep: &Report, session: &Session) -> Screen {
+    let mut screen = screen(rep, session);
+    screen.past = true;
+    screen.lines.extend(command_of(session));
+    screen
+}
+
+/// What `report DIR` adds to the metrics, or shows in place of them.
+pub(crate) enum Shown {
+    /// All of it is about what the host can read.
+    Screen(String),
+    /// The screen can say something about it too.
+    Hint(String),
+    Nothing,
+}
+
+/// How this recording is shown without an option, by its content alone.
+pub(crate) fn shown(rep: &Report, session: &Session, dir: &OsStr) -> Shown {
+    let asked = || session.sources.iter().map(|source| source.name.as_str());
+    let of_shared = |name| SHARED_CAPS.split(',').any(|cap| cap == name);
+    let sharing = |name| matches!(name, CAP_CENSUS | CAP_OBJECT_LIFETIMES);
+    // The screen refuses every other one.
+    if !sealed(rep, session) {
+        return Shown::Nothing;
+    }
+    let dir = quoted(&dir.to_string_lossy());
+    if asked().next().is_some() && asked().all(of_shared) {
+        let screen = text(&past_screen(rep, session));
+        Shown::Screen(format!(
+            "{screen}\nMetrics: memveil report --metrics {dir}\n"
+        ))
+    } else if asked().any(sharing) {
+        Shown::Hint(format!("What the host can read: {OLD_RECORDING} {dir}\n"))
+    } else {
+        Shown::Nothing
+    }
+}
+
 /// Show a finished recording once more. Loads and writes nothing.
 fn show_again(options: &Options, dir: &OsStr) -> i64 {
     let earlier = match earlier(options.since.as_deref(), OLD_RECORDING) {
@@ -712,9 +752,7 @@ fn show_again(options: &Options, dir: &OsStr) -> i64 {
         Ok(Err(why)) => return refused(why.after("cannot read the recording: "), EXIT_INVALID),
         Err(why) => return refused(why, EXIT_INVALID),
     };
-    let mut screen = screen(&rep, &loaded.0);
-    screen.past = true;
-    screen.lines.extend(command_of(&loaded.0));
+    let mut screen = past_screen(&rep, &loaded.0);
     let comparable = match &earlier {
         Some(old) => add_since(&mut screen, old, &loaded, true),
         None => true,
@@ -979,7 +1017,7 @@ fn saved(directory: &str, finished: bool, under_sudo: bool) -> Fact {
     }
     // Only a finished recording is handed to the user who called sudo.
     let sudo = if under_sudo { "sudo " } else { "" };
-    let read = format!("{sudo}memveil report --allow-partial --assessment");
+    let read = format!("{sudo}memveil report --allow-partial --metrics");
     Fact::known("saved-in", "not-finished")
         .with("directory", directory)
         .with("read-with", read)
@@ -1702,11 +1740,11 @@ mod tests {
                 ..Screen::default()
             })
         };
-        let whole = "Saved in './a b'\nDetails: memveil report --assessment './a b'\n";
+        let whole = "Saved in './a b'\nDetails: memveil report --metrics './a b'\n";
         assert!(last(true, true).ends_with(whole));
-        let part = "Details: memveil report --allow-partial --assessment './a b'\n";
+        let part = "Details: memveil report --allow-partial --metrics './a b'\n";
         assert!(last(false, false).ends_with(part));
-        let part = "Details: sudo memveil report --allow-partial --assessment './a b'\n";
+        let part = "Details: sudo memveil report --allow-partial --metrics './a b'\n";
         assert!(last(false, true).ends_with(part));
     }
 
