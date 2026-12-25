@@ -28,11 +28,11 @@
 
 | capability | status | reason |
 | --- | --- | --- |
-| bounce\_attempts | partial | Fictional successful state for analyzer tests; this session is synthetic. |
-| mapping\_lifecycle | unavailable | No map\_result source in this fixture. |
-| copy\_bytes | unavailable | No copy source in this fixture. |
-| sync\_requests | unavailable | No sync source in this fixture. |
-| pool\_stats | unavailable | No pool source in this fixture. |
+| attempt-trace | partial | Fictional successful state for analyzer tests; this session is synthetic. |
+| mapping-lifecycle | unavailable | No map\_result source in this fixture. |
+| copy-actual | unavailable | No copy source in this fixture. |
+| copy-actual.sync-requests | unavailable | No sync source in this fixture. |
+| pool-stats | unavailable | No pool source in this fixture. |
 
 ## Quality
 
@@ -48,14 +48,14 @@
 
 | source | capability | status | reason | cell | window | detail |
 | --- | --- | --- | --- | --- | --- | --- |
-| sharing-census | census | available | none | ordinary-linux | [10,20) | complete_for_scope/0 |
+| census.sharing | census | available | none | none | [10,20) | complete_for_scope/0 |
 
 | object | generation | class | lifecycle | state |
 | --- | --- | --- | --- | --- |
 
 | sample | source | units | counts | visited | returned | detail |
 | --- | --- | --- | --- | --- | --- | --- |
-| sample-1 | sharing-census | bytes | pool-used-bytes=0 | 7 | 1 | partial/unknown |
+| sample-1 | census.sharing | bytes | pool-used-bytes=0 | 7 | 1 | partial/unknown |
 
 ## Metrics
 

@@ -91,7 +91,7 @@ def _calls(sizes=SIZES, calls=("map", "unmap"), ways=WAYS):
     out = []
     for size, way in zip(sizes, ways):
         why = {} if size else {"length_bytes_reason": "scatter-list-too-long"}
-        out += [_event("exposure_fact", "dma:paths", kind="dma-operation",
+        out += [_event("exposure_fact", "dma-paths:operations", kind="dma-operation",
                        direction="%s-%s-unknown" % (call, way),
                        length_bytes=size, **why) for call in calls]
     for size in SIZES:
@@ -251,7 +251,7 @@ def _edge_events():
             _event("copy", direction="original_to_bounce", bytes=size),
             _event("map_result", call, success=not result,
                    mapped_bytes=None if result else size),
-            _event("exposure_fact", "dma:paths", kind="dma-operation",
+            _event("exposure_fact", "dma-paths:operations", kind="dma-operation",
                    direction="map-to-device-bounced", native_result=result,
                    length_bytes=size),
             _event("unmap", ends[0])]
@@ -1088,7 +1088,7 @@ def test_a_block_that_was_used_again_is_no_failure(run):
 
 def test_the_second_way_to_the_page_tables_is_a_failure(run):
     (run / "kinds-session.json").write_text(
-        '{"interpretation": "direct-map-census: read through /proc/kcore"}')
+        '{"interpretation": "census.direct-map: read through /proc/kcore"}')
     assert _one(run).channel == "shared, page tables read by"
 
 

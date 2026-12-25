@@ -62,7 +62,7 @@ pub fn record_usage() -> String {
         "Snapshot channels do not add attempt tracing.\n",
         "A source whose hooks do not fit this kernel refuses the run,\n",
         "and the last line says what works; memveil doctor shows all.\n",
-        "all records each of attempt-trace, mapping-lifecycle and\n",
+        "io records each of attempt-trace, mapping-lifecycle and\n",
         "copy-actual that can run, and names the others. census,\n",
         "mapping-inventory and exposure-context attach no hook.\n",
         "\n",
@@ -542,7 +542,7 @@ mod tests {
         assert_eq!(
             err.message,
             "unknown capability: bogus; valid capabilities: attempt-trace, mapping-lifecycle, \
-             copy-actual, census, object-lifetimes, dma-paths, mapping-inventory, exposure-context, all"
+             copy-actual, census, object-lifetimes, dma-paths, mapping-inventory, exposure-context, io"
         );
         // Ordinary channels without the base resolve it implicitly.
         let opts = parse_record_args(&base(&["--capability", "copy-actual"]))
@@ -559,7 +559,7 @@ mod tests {
         // The absent flag (empty default) and wellformed lists parse.
         let opts = parse_record_args(&base(&[])).expect("default parses");
         assert_eq!(opts.capabilities, "");
-        for good in ["all", "attempt-trace", "attempt-trace,copy-actual"] {
+        for good in ["io", "attempt-trace", "attempt-trace,copy-actual"] {
             let opts = parse_record_args(&base(&["--capability", good])).expect("good list parses");
             assert_eq!(opts.capabilities, good);
         }

@@ -33,7 +33,7 @@ fn row(source: &str, from: u64, to: u64) -> CoverageSource {
 fn close() -> BaselineSample {
     BaselineSample {
         sample_id: "direct-map-close".into(),
-        source_id: "direct-map-census".into(),
+        source_id: "census.direct-map".into(),
         start_time: 90,
         end_time: 98,
         scope: "guest-view".into(),
@@ -54,7 +54,7 @@ fn close() -> BaselineSample {
         visited: 1000,
         returned: 1000,
         bounded: false,
-        quality: row("direct-map-census", 90, 98).quality,
+        quality: row("census.direct-map", 90, 98).quality,
     }
 }
 
@@ -112,7 +112,7 @@ pub(crate) fn guest() -> Session {
         finalized: true,
         window_start_ns: 1,
         window_end_ns: 100,
-        env_mode: "sev_snp".into(),
+        env_mode: "sev-snp".into(),
         env_detection: "kernel_reported".into(),
         has_exposure: true,
         ..Session::default()
@@ -133,7 +133,7 @@ pub(crate) fn guest() -> Session {
         (2, 0, sharer("snp_msg_alloc", Some("sev_guest"))),
         (4, 4, sharer("ena_setup", Some("ena"))),
     ];
-    out.exposure.sources = vec![row("direct-map-census", 90, 98), row(SOURCE, 2, 99)];
+    out.exposure.sources = vec![row("census.direct-map", 90, 98), row(SOURCE, 2, 99)];
     out.exposure.samples = vec![close()];
     out.exposure.sharing = Some(sharing(&calls));
     out.exposure.guest_facts = Some(GuestFacts::example());

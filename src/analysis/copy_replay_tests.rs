@@ -25,7 +25,7 @@ fn capture() -> Session {
         window_start_ns: 1,
         window_end_ns: 101,
         finalized: true,
-        cap_copy_bytes: Capability {
+        cap_copy_actual: Capability {
             status: "partial".into(),
             hooks: vec![COPY_HOOK.into(), HOOK_BOUNCE_EXIT.into()],
             ..Capability::default()
@@ -108,7 +108,7 @@ fn recorded_copy_rows_supply_directional_descriptions() {
 #[test]
 fn unsupported_ordinary_source_is_unavailable_not_zero() {
     let mut s = capture();
-    s.cap_copy_bytes = Capability::default();
+    s.cap_copy_actual = Capability::default();
     let out = replay(&s, OK, &[]);
     assert_eq!(out.capture.retained, None);
     assert_eq!(out.capture.refusal, Some(CopyRefusal::SourceUnavailable));
@@ -244,11 +244,11 @@ fn first_run_retains_repeated_copy_work_without_attributing_pool_state_or_enabli
 fn bound_native_copy_supports_only_retained_observations() {
     let mut s = capture();
     s.synthetic = false;
-    s.cap_copy_bytes.hooks.pop();
+    s.cap_copy_actual.hooks.pop();
     let event = copy(19, "original_to_bounce", 81920);
     let read = |s: &Session| replay(s, OK, std::slice::from_ref(&event));
     assert!(!read(&s).positive_capture_bound);
-    s.cap_copy_bytes.hooks.push("fexit:swiotlb_bounce".into());
+    s.cap_copy_actual.hooks.push("fexit:swiotlb_bounce".into());
     let bound = read(&s);
     assert!(bound.positive_capture_bound);
     assert_eq!(bound.capture.refusal, None);
@@ -271,9 +271,9 @@ fn bound_native_copy_supports_only_retained_observations() {
     bad.source_hook = "other".into();
     assert!(!replay(&s, OK, &[bad]).positive_capture_bound);
     for change in [
-        |s: &mut Session| s.cap_copy_bytes.hooks.reverse(),
+        |s: &mut Session| s.cap_copy_actual.hooks.reverse(),
         |s: &mut Session| s.has_filter_device = true,
-        |s: &mut Session| s.cap_copy_bytes.status = "unavailable".into(),
+        |s: &mut Session| s.cap_copy_actual.status = "unavailable".into(),
         |s: &mut Session| s.workload_boundary = None,
     ] {
         let mut bad = s.clone();

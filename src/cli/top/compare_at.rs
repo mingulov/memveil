@@ -218,8 +218,8 @@ pub(super) fn run(reader: &mut CaptureReader, offsets_ns: &[u64]) -> i64 {
         }
     }
     let source_ran = |status: &str| status == "partial";
-    let attempts = batch.saw_attempts || source_ran(&reader.session.cap_bounce_attempts.status);
-    let copies = batch.saw_copies || source_ran(&reader.session.cap_copy_bytes.status);
+    let attempts = batch.saw_attempts || source_ran(&reader.session.cap_attempt_trace.status);
+    let copies = batch.saw_copies || source_ran(&reader.session.cap_copy_actual.status);
     // The capture was drained, so its digest was checked.
     let integrity = if reader.checkpoint_prefix {
         "verified checkpoint prefix"

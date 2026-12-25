@@ -264,7 +264,7 @@ fn check_wire_identity_unmap(value: &str) -> Result<(), ValidationError> {
     Err(ValidationError::new("unmap.wire_identity", "bad enum"))
 }
 
-/// `dma:paths` or `fexit:dma_map_page_attrs`: a kind, and a name without an address.
+/// `dma-paths:operations` or `fexit:dma_map_page_attrs`: a kind, and a name without an address.
 fn plain_place(hook: &str) -> bool {
     hook.split_once(':').is_some_and(|(kind, name)| {
         kind.starts_with(|c: char| c.is_ascii_lowercase())
@@ -1465,7 +1465,7 @@ mod tests {
         assert!(first.has_fact);
         let fact = &first.fact;
         assert_eq!(fact.evidence_id, "iomem-0001");
-        assert_eq!(fact.source_id, "mapping-inventory-scan");
+        assert_eq!(fact.source_id, "mapping-inventory");
         assert_eq!(fact.epoch, 0);
         assert_eq!(fact.operation_id, "inventory-scan");
         assert_eq!(fact.kind, "mmio-entry");

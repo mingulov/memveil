@@ -19,9 +19,9 @@ fn envelope(id: &str) -> Session {
     assert!(session.synthetic && !session.has_boot_id);
     session.session_id = id.to_string();
     session.devices.clear();
-    session.cap_bounce_attempts.status = "unavailable".to_string();
-    session.cap_bounce_attempts.reason = "not recorded in this synthetic fixture".to_string();
-    session.cap_bounce_attempts.hooks.clear();
+    session.cap_attempt_trace.status = "unavailable".to_string();
+    session.cap_attempt_trace.reason = "not recorded in this synthetic fixture".to_string();
+    session.cap_attempt_trace.hooks.clear();
     session
 }
 
@@ -36,7 +36,7 @@ fn denied() -> (Session, Vec<Event>) {
         session
             .exposure
             .sources
-            .push(build_traversal_coverage(&outcome, "ordinary-linux", sample));
+            .push(build_traversal_coverage(&outcome, "none", sample));
         session
             .exposure
             .samples
@@ -50,14 +50,14 @@ fn mixed() -> (Session, Vec<Event>) {
     let start = session.window_start_ns + 700;
     let end = start + 80;
     let mapping = &mut session.exposure.sources[0];
-    mapping.source_id = "mapping-inventory-scan".to_string();
+    mapping.source_id = "mapping-inventory".to_string();
     mapping.capability = "mapping-inventory".to_string();
     mapping.subject_id = "guest-kernel-memory-management".to_string();
     mapping.phase = "observed".to_string();
     mapping.window_start_ns = start;
     mapping.window_end_ns = end + 1;
     let mut context = mapping.clone();
-    context.source_id = "egress-controls".to_string();
+    context.source_id = "exposure-context".to_string();
     context.capability = "exposure-context".to_string();
     context.subject_id = "guest-configuration".to_string();
     context.address_namespace = "not_applicable".to_string();
@@ -67,7 +67,7 @@ fn mixed() -> (Session, Vec<Event>) {
 
     let mapping = &mut session.exposure.samples[0];
     mapping.sample_id = "mapping-sweep-count".to_string();
-    mapping.source_id = "mapping-inventory-scan".to_string();
+    mapping.source_id = "mapping-inventory".to_string();
     mapping.start_time = start;
     mapping.end_time = end;
     mapping.scope = "guest-view".to_string();
@@ -80,7 +80,7 @@ fn mixed() -> (Session, Vec<Event>) {
     mapping.returned = 3;
     let mut context = mapping.clone();
     context.sample_id = "context-resample-count".to_string();
-    context.source_id = "egress-controls".to_string();
+    context.source_id = "exposure-context".to_string();
     context.returned = 2;
     context.counts = vec![("swap-facts".to_string(), 1), ("dump-facts".to_string(), 1)];
     session.exposure.samples.push(context);
@@ -88,26 +88,26 @@ fn mixed() -> (Session, Vec<Event>) {
     let mut events = Vec::new();
     for (source, hook, kind, semantics) in [
         (
-            "mapping-inventory-scan",
-            "mapping:snapshot",
+            "mapping-inventory",
+            "mapping-inventory:snapshot",
             "mmio-entry",
             "inventory",
         ),
         (
-            "mapping-inventory-scan",
-            "mapping:snapshot",
+            "mapping-inventory",
+            "mapping-inventory:snapshot",
             "mmio-entry",
             "inventory",
         ),
         (
-            "egress-controls",
-            "context:snapshot",
+            "exposure-context",
+            "exposure-context:snapshot",
             "swap-observed",
             "state",
         ),
         (
-            "egress-controls",
-            "context:snapshot",
+            "exposure-context",
+            "exposure-context:snapshot",
             "dump-observed",
             "state",
         ),

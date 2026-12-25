@@ -9,7 +9,7 @@
 //! transition records from the ring; fixtures script decoded
 //! records and counters. Normalization decodes wire bytes
 //! into resolver observations (unattributable markers drop
-//! counted), and the builders assemble the `object-lineage`
+//! counted), and the builders assemble the `object-lifetimes`
 //! coverage row. Identity resolution itself lives in
 //! [`lifetime_resolver`](super::lifetime_resolver).
 
@@ -43,7 +43,7 @@ use std::time::{Duration, Instant};
 const BPF_MAP_TYPE_PERCPU_ARRAY: u32 = 6;
 
 /// Catalog source this producer observes.
-pub const LIFETIMES_SOURCE_ID: &str = "object-lineage";
+pub const LIFETIMES_SOURCE_ID: &str = "object-lifetimes";
 /// Owning capability of the producer.
 pub const LIFETIMES_CAPABILITY: &str = "object-lifetimes";
 /// Subject class of the producer (frozen catalog entry).
@@ -54,7 +54,7 @@ pub const LIFETIMES_NAMESPACE: &str = "session_token";
 pub const LIFETIMES_PHASE: &str = "observed";
 
 /// Refusal code: this kernel lacks a hook or a field.
-pub const LIFETIMES_NOT_AVAILABLE: &str = "lifetimes-not-available";
+pub const LIFETIMES_NOT_AVAILABLE: &str = "object-lifetimes-not-available";
 /// Refusal code: no identified AMD SEV or TDX guest.
 pub const LIFETIMES_RUNTIME_TECHNOLOGY_NOT_BOUND: &str = "lifetimes_runtime_technology_not_bound";
 /// Refusal code: the signs of Hyper-V contradict each other.
@@ -494,35 +494,38 @@ pub(crate) fn checked_birth_offset(btf: &[u8]) -> Result<u64, LiveVerdict> {
     let resolved = resolve_btf_member(btf, "task_struct", "start_boottime");
     if !resolved.ok {
         return Err(live_unknown(format!(
-            "lifetimes offsets unavailable: {}",
+            "object-lifetimes offsets unavailable: {}",
             resolved.message
         )));
     }
     if resolved.ambiguous {
         return Err(live_refuse(
-            "lifetimes offsets unavailable: task_struct.start_boottime ambiguous".to_string(),
+            "object-lifetimes offsets unavailable: task_struct.start_boottime ambiguous"
+                .to_string(),
         ));
     }
     if resolved.bitfield {
         return Err(live_refuse(
-            "lifetimes offsets unavailable: task_struct.start_boottime is a bitfield".to_string(),
+            "object-lifetimes offsets unavailable: task_struct.start_boottime is a bitfield"
+                .to_string(),
         ));
     }
     if !resolved.found {
         return Err(live_refuse(
-            "lifetimes offsets unavailable: task_struct.start_boottime not found".to_string(),
+            "object-lifetimes offsets unavailable: task_struct.start_boottime not found"
+                .to_string(),
         ));
     }
     if resolved.bit_size != 64 || resolved.bit_offset < 0 || resolved.bit_offset % 8 != 0 {
         return Err(live_refuse(format!(
-            "lifetimes offsets unavailable: task_struct.start_boottime size {}",
+            "object-lifetimes offsets unavailable: task_struct.start_boottime size {}",
             resolved.bit_size
         )));
     }
     // What is left is the usability rule that the probe enforces too.
     resolve_birth_offset(btf).ok_or_else(|| {
         live_refuse(
-            "lifetimes offsets unavailable: task_struct.start_boottime unusable".to_string(),
+            "object-lifetimes offsets unavailable: task_struct.start_boottime unusable".to_string(),
         )
     })
 }
@@ -647,38 +650,38 @@ impl Default for NativeLifetimes {
 impl LifetimesKernel for NativeLifetimes {
     fn prepare(&mut self, control: &[u8]) -> OpOut {
         if self.session.is_some() {
-            return refused("lifetimes already open");
+            return refused("object-lifetimes already open");
         }
         if self.elf.len() < 64 || self.elf[0..4] != [0x7f, b'E', b'L', b'F'] {
-            return refused("lifetimes open/load unavailable");
+            return refused("object-lifetimes open/load unavailable");
         }
         let mut loader = EbpfLoader::new();
         let live_btf = Btf::from_sys_fs().ok();
         loader.btf(live_btf.as_ref());
         let mut bpf = match loader.load(&self.elf) {
             Ok(bpf) => bpf,
-            Err(_) => return refused("lifetimes open/load unavailable"),
+            Err(_) => return refused("object-lifetimes open/load unavailable"),
         };
         for (name, want_type, want_key, want_value, want_max) in EXPECTED_LT_MAPS {
             let geometry = live_geometry(&bpf, name);
             if geometry != Some((want_type, want_key, want_value, want_max)) {
-                return refused("lifetimes map geometry");
+                return refused("object-lifetimes map geometry");
             }
         }
         let Some(offset) = self.birth_offset() else {
-            return refused("lifetimes offsets unavailable");
+            return refused("object-lifetimes offsets unavailable");
         };
         if !write_array_u64(&mut bpf, "mv_lt_offs", 0, offset)
             || read_array_u64(&bpf, "mv_lt_offs", 0) != Some(offset)
         {
-            return refused("lifetimes offsets unavailable");
+            return refused("object-lifetimes offsets unavailable");
         }
         let consumer = match bpf.map("mv_lifetimes") {
             Some(map) => match open_consumer(map, "mv_lifetimes") {
                 Ok(consumer) => consumer,
-                Err(_) => return refused("lifetimes open/load unavailable"),
+                Err(_) => return refused("object-lifetimes open/load unavailable"),
             },
-            None => return refused("lifetimes open/load unavailable"),
+            None => return refused("object-lifetimes open/load unavailable"),
         };
         let session = NativeSession {
             bpf,
@@ -691,7 +694,7 @@ impl LifetimesKernel for NativeLifetimes {
         for index in 0..LIFETIMES_NATIVE_COUNTERS {
             match read_array_u64(&session.bpf, "mv_lt_counts", index as u32) {
                 Some(0) => {}
-                _ => return refused("lifetimes initial counters unavailable"),
+                _ => return refused("object-lifetimes initial counters unavailable"),
             }
         }
         self.session = Some(session);
@@ -704,14 +707,14 @@ impl LifetimesKernel for NativeLifetimes {
             self.optional("mv_lt_map_refused"),
         );
         let Some(session) = self.session.as_mut() else {
-            return refused("lifetimes not open");
+            return refused("object-lifetimes not open");
         };
         if !session.links.is_empty() {
-            return refused("lifetimes attach failed");
+            return refused("object-lifetimes attach failed");
         }
         let live_btf = match Btf::from_sys_fs() {
             Ok(btf) => btf,
-            Err(_) => return refused("lifetimes attach failed"),
+            Err(_) => return refused("object-lifetimes attach failed"),
         };
         for spec in self.sites.clone() {
             // The kernel runs the program attached last first: this one names
@@ -750,7 +753,7 @@ impl LifetimesKernel for NativeLifetimes {
             };
             if !loaded {
                 Self::detach_links(session);
-                return refused("lifetimes attach failed");
+                return refused("object-lifetimes attach failed");
             }
             let link = match spec.kind {
                 AttachKind::FEntry => session
@@ -783,7 +786,7 @@ impl LifetimesKernel for NativeLifetimes {
                 Some(link) => session.links.push(link),
                 None => {
                     Self::detach_links(session);
-                    return refused("lifetimes attach failed");
+                    return refused("object-lifetimes attach failed");
                 }
             }
         }
@@ -807,22 +810,22 @@ impl LifetimesKernel for NativeLifetimes {
 
     fn control(&mut self, value: &[u8]) -> OpOut {
         let Some(session) = self.session.as_mut() else {
-            return refused("lifetimes control unavailable");
+            return refused("object-lifetimes control unavailable");
         };
         if value.len() != CONTROL_LEN {
-            return refused("lifetimes control unavailable");
+            return refused("object-lifetimes control unavailable");
         }
         let mut block = [0u8; CONTROL_LEN];
         block.copy_from_slice(value);
         if !write_array_bytes(&mut session.bpf, "mv_lt_control", 0, block) {
-            return refused("lifetimes control write/readback failed");
+            return refused("object-lifetimes control write/readback failed");
         }
         match read_array_bytes::<CONTROL_LEN>(&session.bpf, "mv_lt_control", 0) {
             Some(actual) if actual == block => OpOut {
                 ok: true,
                 message: String::new(),
             },
-            _ => refused("lifetimes control write/readback failed"),
+            _ => refused("object-lifetimes control write/readback failed"),
         }
     }
 
@@ -922,7 +925,7 @@ impl LifetimesKernel for NativeLifetimes {
                 message: String::new(),
             }
         } else {
-            refused("lifetimes detach failed")
+            refused("object-lifetimes detach failed")
         }
     }
 
@@ -938,7 +941,7 @@ impl LifetimesKernel for NativeLifetimes {
             None => true,
         };
         if !detach_ok {
-            return refused("lifetimes close failed");
+            return refused("object-lifetimes close failed");
         }
         self.session = None;
         OpOut {
@@ -1321,7 +1324,7 @@ impl LifetimesCloseHealth {
     }
 }
 
-/// Build the `object-lineage` coverage row for one capture.
+/// Build the `object-lifetimes` coverage row for one capture.
 pub fn build_lifetimes_coverage(
     platform_cell: &str,
     window_start_ns: u64,
@@ -1391,7 +1394,7 @@ pub fn build_lifetimes_coverage(
     }
 }
 
-/// Build an unavailable `object-lineage` coverage row: unwritten
+/// Build an unavailable `object-lifetimes` coverage row: unwritten
 /// facts stay visible as quarantined, never a silent skip.
 pub fn build_unavailable_lifetimes_coverage(
     platform_cell: &str,

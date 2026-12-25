@@ -237,10 +237,10 @@ pub fn render_json(rep: &Report, device_filter: &str) -> String {
         out.push_str("    ]\n");
     }
     out.push_str("  },\n");
-    out.push_str("  \"capabilities\": {\n");
+    out.push_str("  \"capabilities\": [\n");
     for (i, c) in rep.caps.iter().enumerate() {
         out.push_str(&format!(
-            "    {}: {{\"status\": {}",
+            "    {{\"name\": {}, \"status\": {}",
             escape_json(&c.name),
             escape_json(&c.status)
         ));
@@ -250,7 +250,7 @@ pub fn render_json(rep: &Report, device_filter: &str) -> String {
         }
         out.push('\n');
     }
-    out.push_str("  },\n");
+    out.push_str("  ],\n");
     out.push_str("  \"quality\": {\n");
     out.push_str(&channel_json("detail", &rep.q_detail, 2));
     out.push_str(",\n");
@@ -561,21 +561,21 @@ mod tests {
     fn capabilities_matrix_json() {
         let mut rep = Report::default();
         rep.caps.push(ReportCap {
-            name: "bounce_attempts".to_string(),
+            name: "attempt-trace".to_string(),
             status: "partial".to_string(),
             reason: "capture ok".to_string(),
         });
         rep.caps.push(ReportCap {
-            name: "mapping_lifecycle".to_string(),
+            name: "mapping-lifecycle".to_string(),
             status: "unavailable".to_string(),
             reason: "no source".to_string(),
         });
         let doc = render_json(&rep, "");
         assert!(doc.contains(
-            "\"bounce_attempts\": {\"status\": \"partial\", \"reason\": \"capture ok\"}"
+            "{\"name\": \"attempt-trace\", \"status\": \"partial\", \"reason\": \"capture ok\"}"
         ));
         assert!(doc.contains(
-            "\"mapping_lifecycle\": {\"status\": \"unavailable\", \"reason\": \"no source\"}"
+            "{\"name\": \"mapping-lifecycle\", \"status\": \"unavailable\", \"reason\": \"no source\"}"
         ));
     }
 

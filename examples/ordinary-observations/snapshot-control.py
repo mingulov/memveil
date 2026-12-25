@@ -17,7 +17,7 @@ import tempfile
 import time
 
 NS = 1_000_000_000
-SOURCE = "mapping-inventory-scan"
+SOURCE = "mapping-inventory"
 COUNTS = ("mmio-entries", "dax-entries", "pci-devices", "dax-devices")
 PHASES = (
     ("processed", (True, True)),

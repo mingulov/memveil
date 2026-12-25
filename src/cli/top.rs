@@ -1296,11 +1296,11 @@ fn live_template(requested: &str) -> Session {
         true
     };
     if attempt_selected {
-        s.cap_bounce_attempts.status = "partial".to_string();
-        s.cap_bounce_attempts.reason = "provisional: live prefix".to_string();
+        s.cap_attempt_trace.status = "partial".to_string();
+        s.cap_attempt_trace.reason = "provisional: live prefix".to_string();
     } else {
-        s.cap_bounce_attempts.status = "unavailable".to_string();
-        s.cap_bounce_attempts.reason = "Attempt source not selected.".to_string();
+        s.cap_attempt_trace.status = "unavailable".to_string();
+        s.cap_attempt_trace.reason = "Attempt source not selected.".to_string();
     }
     // Which level the mapping rows count: bounce allocations
     // when their channel runs, else DMA API calls.
@@ -2135,7 +2135,7 @@ mod tests {
             assert_eq!(
                 err.message,
                 "unknown capability: bogus; valid capabilities: attempt-trace, \
-                 mapping-lifecycle, copy-actual, census, object-lifetimes, dma-paths, mapping-inventory, exposure-context, all"
+                 mapping-lifecycle, copy-actual, census, object-lifetimes, dma-paths, mapping-inventory, exposure-context, io"
             );
         }
     }
@@ -2919,7 +2919,7 @@ mod tests {
     #[test]
     fn live_template_provisional() {
         let s = live_template("");
-        assert_eq!(s.cap_bounce_attempts.status, "partial");
+        assert_eq!(s.cap_attempt_trace.status, "partial");
         assert!(!s.synthetic);
         assert!(!s.finalized);
         assert!(!s.has_filter_device);
@@ -2952,12 +2952,12 @@ mod tests {
         // exposure-only refreshes carry unavailable, never
         // valued zeros off an empty row.
         let census = live_template("census");
-        assert_eq!(census.cap_bounce_attempts.status, "unavailable");
+        assert_eq!(census.cap_attempt_trace.status, "unavailable");
         let mixed = live_template("attempt-trace,census");
-        assert_eq!(mixed.cap_bounce_attempts.status, "partial");
+        assert_eq!(mixed.cap_attempt_trace.status, "partial");
         assert_eq!(mixed.cap_mapping_lifecycle.status, "");
-        let all = live_template("all");
-        assert_eq!(all.cap_bounce_attempts.status, "partial");
+        let all = live_template("io");
+        assert_eq!(all.cap_attempt_trace.status, "partial");
         assert_eq!(all.cap_mapping_lifecycle.status, "partial");
     }
 

@@ -509,7 +509,7 @@ Only mapping-lifecycle and copy-actual imply attempt-trace.
 Snapshot channels do not add attempt tracing.
 A source whose hooks do not fit this kernel refuses the run,
 and the last line says what works; memveil doctor shows all.
-all records each of attempt-trace, mapping-lifecycle and
+io records each of attempt-trace, mapping-lifecycle and
 copy-actual that can run, and names the others. census,
 mapping-inventory and exposure-context attach no hook.
 
@@ -693,8 +693,8 @@ A ready census does not prove its optional direct-map traversal.
 
   --json            print the doctor-v0.1.1 JSON report.
   --capability LIST
-                    comma-separated capability ids, or all
-                    (default all).
+                    comma-separated capability ids, or io
+                    (default io).
   --load-check      try the attempt, lifecycle and copy
                     loads without attaching. Other requested
                     probe objects remain load-unchecked.
@@ -1042,6 +1042,6 @@ fn doctor_usage_errors() {
     let out = run(&bin(), &["doctor", "--capability", "attempt-trace,nope"]);
     assert_eq!(
         out.stderr,
-        b"memveil doctor: unknown capability: nope; valid capabilities: attempt-trace, mapping-lifecycle, copy-actual, census, object-lifetimes, dma-paths, mapping-inventory, exposure-context, all\n"
+        b"memveil doctor: unknown capability: nope; valid capabilities: attempt-trace, mapping-lifecycle, copy-actual, census, object-lifetimes, dma-paths, mapping-inventory, exposure-context, io\n"
     );
 }

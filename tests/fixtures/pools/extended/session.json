@@ -42,7 +42,7 @@
         "exposure_fact": "0"
       }
     },
-    "commitment": "58289005f00fed0e166bd2065a73d9228ca80e151ad28a0a1bc57c9eeefa41e9"
+    "commitment": "1b7b89e3feffb665dc4bc01f5abb32a55704da96028b2dfa1c30a86446a306ea"
   },
   "device_catalog": {
     "devices": [
@@ -53,27 +53,27 @@
     ]
   },
   "capabilities": {
-    "bounce_attempts": {
+    "attempt-trace": {
       "status": "unavailable",
       "reason": "No attempt source in this fixture.",
       "hooks": []
     },
-    "mapping_lifecycle": {
+    "mapping-lifecycle": {
       "status": "unavailable",
       "reason": "No lifecycle source in this fixture.",
       "hooks": []
     },
-    "copy_bytes": {
+    "copy-actual": {
       "status": "unavailable",
       "reason": "No copy source in this fixture.",
       "hooks": []
     },
-    "sync_requests": {
+    "copy-actual.sync-requests": {
       "status": "unavailable",
       "reason": "No sync source in this fixture.",
       "hooks": []
     },
-    "pool_stats": {
+    "pool-stats": {
       "status": "partial",
       "reason": "Authored pool samples.",
       "hooks": [

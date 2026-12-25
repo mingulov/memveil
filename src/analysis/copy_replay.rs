@@ -251,7 +251,7 @@ impl CopyReplay {
             Some(CopyRefusal::SourceMismatch)
         } else if self.from >= self.through {
             Some(CopyRefusal::WindowMismatch)
-        } else if !self.captured.has_rows() && session.cap_copy_bytes.hooks.is_empty() {
+        } else if !self.captured.has_rows() && session.cap_copy_actual.hooks.is_empty() {
             Some(CopyRefusal::SourceUnavailable)
         } else if !bound {
             Some(CopyRefusal::WindowUnverified)
@@ -293,7 +293,7 @@ fn complete_zero(channel: &Channel) -> bool {
 }
 
 fn qualifying_source(session: &Session) -> Option<CopySource> {
-    let capability = &session.cap_copy_bytes;
+    let capability = &session.cap_copy_actual;
     session.workload_boundary.as_ref()?;
     // Entry and recovery both emit at observation time. The bound
     // family supports retained observations even when detail is

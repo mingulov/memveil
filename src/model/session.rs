@@ -19,7 +19,11 @@ use super::common::check_utc;
 use super::exposure::{
     BaselineSample, ChannelQuality, CoverageSource, ExposureObject, Quality, Uncertainty,
 };
+use super::exposure::{
+    CAP_ATTEMPT_TRACE, CAP_COPY_ACTUAL, CAP_MAPPING_LIFECYCLE, CAP_POOL_STATS, CAP_SYNC_REQUESTS,
+};
 use super::fingerprint::{GuestFacts, parse_guest_facts};
+use super::guest::GuestType;
 use super::integrity::{Integrity, check_digest, integrity_kind_index, parse_integrity};
 use super::scan::parse_nullable_u64;
 use super::scan::{
@@ -291,11 +295,11 @@ pub struct Session {
     /// Catalogued devices.
     pub devices: Vec<DeviceEntry>,
     /// Bounce-attempt capability.
-    pub cap_bounce_attempts: Capability,
+    pub cap_attempt_trace: Capability,
     /// Mapping-lifecycle capability.
     pub cap_mapping_lifecycle: Capability,
     /// Copy-bytes capability.
-    pub cap_copy_bytes: Capability,
+    pub cap_copy_actual: Capability,
     /// Sync-request capability.
     pub cap_sync_requests: Capability,
     /// Pool-statistics capability.
@@ -371,16 +375,10 @@ struct Capture {
 }
 
 fn check_env_mode(value: &str) -> Result<(), ValidationError> {
-    if value == "none"
-        || value == "sev"
-        || value == "sev_es"
-        || value == "sev_snp"
-        || value == "tdx"
-        || value == "unknown"
-    {
-        return Ok(());
+    match GuestType::parse(value) {
+        Some(_) => Ok(()),
+        None => Err(ValidationError::new("environment.mode", "bad enum")),
     }
-    Err(ValidationError::new("environment.mode", "bad enum"))
 }
 
 fn check_detection(value: &str) -> Result<(), ValidationError> {
@@ -1886,17 +1884,18 @@ fn parse_capabilities(scan: &mut Scanner, out: &mut Session) -> Result<(), Valid
                 return Err(ValidationError::new("capabilities", "duplicate member"));
             }
             seen.push(key.clone());
-            if key == "bounce_attempts" {
-                out.cap_bounce_attempts = parse_capability(scan, "capabilities.bounce_attempts")?;
-            } else if key == "mapping_lifecycle" {
+            if key == CAP_ATTEMPT_TRACE {
+                out.cap_attempt_trace = parse_capability(scan, "capabilities.attempt-trace")?;
+            } else if key == CAP_MAPPING_LIFECYCLE {
                 out.cap_mapping_lifecycle =
-                    parse_capability(scan, "capabilities.mapping_lifecycle")?;
-            } else if key == "copy_bytes" {
-                out.cap_copy_bytes = parse_capability(scan, "capabilities.copy_bytes")?;
-            } else if key == "sync_requests" {
-                out.cap_sync_requests = parse_capability(scan, "capabilities.sync_requests")?;
-            } else if key == "pool_stats" {
-                out.cap_pool_stats = parse_capability(scan, "capabilities.pool_stats")?;
+                    parse_capability(scan, "capabilities.mapping-lifecycle")?;
+            } else if key == CAP_COPY_ACTUAL {
+                out.cap_copy_actual = parse_capability(scan, "capabilities.copy-actual")?;
+            } else if key == CAP_SYNC_REQUESTS {
+                out.cap_sync_requests =
+                    parse_capability(scan, "capabilities.copy-actual.sync-requests")?;
+            } else if key == CAP_POOL_STATS {
+                out.cap_pool_stats = parse_capability(scan, "capabilities.pool-stats")?;
             } else {
                 return Err(scan.unknown_field("capabilities"));
             }
@@ -2443,7 +2442,7 @@ mod tests {
         assert!(s.has_exposure);
         assert_eq!(s.exposure.sources.len(), 1);
         let source = &s.exposure.sources[0];
-        assert_eq!(source.source_id, "sharing-census");
+        assert_eq!(source.source_id, "census.sharing");
         assert_eq!(source.capability, "census");
         assert_eq!(source.status, "available");
         assert_eq!(source.reason, "none");
@@ -2453,7 +2452,7 @@ mod tests {
         assert_eq!(s.exposure.samples.len(), 1);
         let sample = &s.exposure.samples[0];
         assert_eq!(sample.sample_id, "sample-1");
-        assert_eq!(sample.source_id, "sharing-census");
+        assert_eq!(sample.source_id, "census.sharing");
         assert_eq!(sample.counts, vec![("pool-used-bytes".to_string(), 0)]);
         assert_eq!(sample.units, "bytes");
         assert_eq!(sample.visited, 7);
@@ -2539,12 +2538,12 @@ mod tests {
         assert_eq!(s.devices.len(), 1);
         assert_eq!(s.devices[0].device_id, "dev-1");
         assert_eq!(s.devices[0].name, "testdev0");
-        assert_eq!(s.cap_bounce_attempts.status, "partial");
+        assert_eq!(s.cap_attempt_trace.status, "partial");
         assert_eq!(
-            s.cap_bounce_attempts.reason,
+            s.cap_attempt_trace.reason,
             "Fictional successful state for analyzer tests; this session is synthetic."
         );
-        assert_eq!(s.cap_bounce_attempts.hooks, ["swiotlb:swiotlb_bounced"]);
+        assert_eq!(s.cap_attempt_trace.hooks, ["swiotlb:swiotlb_bounced"]);
         assert_eq!(s.q_detail.status, "complete_for_scope");
         assert!(s.q_detail.has_loss_count);
         assert_eq!(s.q_detail.loss_count, 0);
@@ -2677,7 +2676,7 @@ mod tests {
         assert_eq!(s.evidence[0].item_type, "provenance");
         assert_eq!(s.evidence[0].source, "kernel.release");
         assert_eq!(s.evidence[0].interpretation, "7.0.0-test");
-        assert_eq!(s.evidence[1].source, "object.sha256");
+        assert_eq!(s.evidence[1].source, "attempt-trace.object.sha256");
     }
 
     #[test]
@@ -2919,23 +2918,23 @@ mod tests {
     #[test]
     fn capability_membership_is_exact() {
         let unknown = EV012.replace(
-            "    \"pool_stats\": {",
-            "    \"zzz\": {},\n    \"pool_stats\": {",
+            "    \"pool-stats\": {",
+            "    \"zzz\": {},\n    \"pool-stats\": {",
         );
         assert_eq!(
             err_of(&unknown),
             ("capabilities".to_string(), "unknown field zzz".to_string())
         );
         let dup = EV012.replace(
-            "    \"mapping_lifecycle\": {",
-            "    \"bounce_attempts\": {\"status\": \"partial\", \"reason\": \"x\", \"hooks\": []},\n    \"mapping_lifecycle\": {",
+            "    \"mapping-lifecycle\": {",
+            "    \"attempt-trace\": {\"status\": \"partial\", \"reason\": \"x\", \"hooks\": []},\n    \"mapping-lifecycle\": {",
         );
         assert_eq!(
             err_of(&dup),
             ("capabilities".to_string(), "duplicate member".to_string())
         );
         let dropped = EV012.replace(
-            ",\n    \"pool_stats\": {\n      \"status\": \"unavailable\",\n      \"reason\": \"No pool source in this fixture.\",\n      \"hooks\": []\n    }",
+            ",\n    \"pool-stats\": {\n      \"status\": \"unavailable\",\n      \"reason\": \"No pool source in this fixture.\",\n      \"hooks\": []\n    }",
             "",
         );
         assert_eq!(

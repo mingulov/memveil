@@ -238,7 +238,7 @@ fn project_fact(entry: &MappingEntry, ordinal: usize, start: u64, end: u64) -> E
     };
     ExposureFact {
         evidence_id: format!("iomem-{ordinal:04}"),
-        source_id: "mapping-inventory-scan".to_string(),
+        source_id: "mapping-inventory".to_string(),
         epoch: 0,
         operation_id: "inventory-scan".to_string(),
         kind: format!("{}-entry", entry.class),
@@ -343,7 +343,7 @@ pub fn build_coverage(scan: &MappingScan, ctx: &CoverageCtx) -> (CoverageSource,
         mapping_channel(&ctx.terminal_status, ctx.terminal_loss),
     ];
     let coverage = CoverageSource {
-        source_id: "mapping-inventory-scan".to_string(),
+        source_id: "mapping-inventory".to_string(),
         capability: "mapping-inventory".to_string(),
         subject_id: "guest-kernel-memory-management".to_string(),
         platform_cell: ctx.cell.clone(),
@@ -384,7 +384,7 @@ pub fn build_coverage(scan: &MappingScan, ctx: &CoverageCtx) -> (CoverageSource,
     }
     let sample = BaselineSample {
         sample_id: "mapping-sweep-count".to_string(),
-        source_id: "mapping-inventory-scan".to_string(),
+        source_id: "mapping-inventory".to_string(),
         start_time: ctx.start_ns,
         end_time: ctx.end_ns,
         scope: "guest-view".to_string(),
@@ -443,7 +443,7 @@ pub fn build_unavailable_coverage(
         mapping_channel(&ctx.terminal_status, ctx.terminal_loss),
     ];
     let coverage = CoverageSource {
-        source_id: "mapping-inventory-scan".to_string(),
+        source_id: "mapping-inventory".to_string(),
         capability: "mapping-inventory".to_string(),
         subject_id: "guest-kernel-memory-management".to_string(),
         platform_cell: ctx.cell.clone(),
@@ -457,7 +457,7 @@ pub fn build_unavailable_coverage(
     };
     let sample = BaselineSample {
         sample_id: "mapping-sweep-count".to_string(),
-        source_id: "mapping-inventory-scan".to_string(),
+        source_id: "mapping-inventory".to_string(),
         start_time: ctx.start_ns,
         end_time: ctx.end_ns,
         scope: "guest-view".to_string(),

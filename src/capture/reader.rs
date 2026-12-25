@@ -1359,8 +1359,8 @@ mod tests {
                 "second epoch of a source",
             ),
             (
-                "mapping-inventory-scan",
-                "egress-controls",
+                r#""source_id":"mapping-inventory""#,
+                r#""source_id":"exposure-context""#,
                 "exposure fact without a coverage row",
             ),
             // The row of its source ends at 2000000100.

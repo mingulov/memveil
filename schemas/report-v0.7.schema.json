@@ -75,9 +75,10 @@
           "enum": [
             "none",
             "sev",
-            "sev_es",
-            "sev_snp",
+            "sev-es",
+            "sev-snp",
             "tdx",
+            "hyper-v",
             "unknown"
           ]
         },
@@ -101,31 +102,10 @@
       "$ref": "#/$defs/device_catalog"
     },
     "capabilities": {
-      "type": "object",
-      "required": [
-        "bounce_attempts",
-        "mapping_lifecycle",
-        "copy_bytes",
-        "sync_requests",
-        "pool_stats"
-      ],
-      "additionalProperties": false,
-      "properties": {
-        "bounce_attempts": {
-          "$ref": "#/$defs/capability"
-        },
-        "mapping_lifecycle": {
-          "$ref": "#/$defs/capability"
-        },
-        "copy_bytes": {
-          "$ref": "#/$defs/capability"
-        },
-        "sync_requests": {
-          "$ref": "#/$defs/capability"
-        },
-        "pool_stats": {
-          "$ref": "#/$defs/capability"
-        }
+      "type": "array",
+      "maxItems": 16,
+      "items": {
+        "$ref": "#/$defs/capability"
       }
     },
     "quality": {
@@ -887,12 +867,19 @@
     "capability": {
       "type": "object",
       "required": [
+        "name",
         "status",
         "reason"
       ],
       "additionalProperties": false,
       "description": "As in the session, without the hooks.",
       "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "description": "The name of the source as --capability takes it; a part of a source follows a point."
+        },
         "status": {
           "enum": [
             "partial",

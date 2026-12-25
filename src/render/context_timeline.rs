@@ -21,14 +21,14 @@ fn label(mode: Mode) -> &'static str {
 
 fn tick_ordinal(fact: &ExposureFact) -> Option<u64> {
     fact.operation_id
-        .strip_prefix("egress-sample-")
+        .strip_prefix("exposure-context-sample-")
         .filter(|s| s.bytes().all(|b| b.is_ascii_digit()))
         .and_then(|s| s.parse().ok())
 }
 
 fn usable_point(fact: &ExposureFact, semantics: &str, start: u64, end: u64) -> bool {
     fact.semantics == semantics
-        && fact.caller_class == "egress-scanner"
+        && fact.caller_class == "exposure-context-scanner"
         && fact.native_result == Some(0)
         && fact.observed_uncertainty == 0
         && fact.observed_start == fact.observed_end
@@ -255,10 +255,10 @@ mod tests {
 
     fn sample(tick: u64, time: u64, mode: &str) -> ExposureFact {
         ExposureFact {
-            source_id: "egress-controls".into(),
-            operation_id: format!("egress-sample-{tick}"),
+            source_id: "exposure-context".into(),
+            operation_id: format!("exposure-context-sample-{tick}"),
             length_bytes: Some(0),
-            caller_class: "egress-scanner".into(),
+            caller_class: "exposure-context-scanner".into(),
             semantics: "state".into(),
             kind: format!("dump-{mode}"),
             native_result: Some(0),
@@ -277,7 +277,7 @@ mod tests {
             ..Default::default()
         };
         rep.exposure.sources.push(CoverageSource {
-            source_id: "egress-controls".into(),
+            source_id: "exposure-context".into(),
             status: "partial".into(),
             window_start_ns: 100,
             window_end_ns: 200,
@@ -328,7 +328,7 @@ mod tests {
                 seq: tick,
                 ts_ns: time,
                 kind: "exposure_fact".into(),
-                source_hook: "context:snapshot".into(),
+                source_hook: "exposure-context:snapshot".into(),
                 source_backend: backend.into(),
                 source_correlation: correlation.into(),
                 has_fact: true,

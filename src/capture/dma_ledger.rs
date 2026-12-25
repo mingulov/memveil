@@ -92,7 +92,7 @@ pub const DM_CALLER_UNOBSERVED: &str = "unobserved";
 /// Registry namespace for dma hooks.
 pub const DM_NAMESPACE_GPHYS: &str = "gphys";
 /// Exposure source for dma facts and objects.
-pub const DM_SOURCE: &str = "dma-virtio-paths";
+pub const DM_SOURCE: &str = "dma-paths";
 
 /// The sixteen dma hook names admitted under gphys.
 pub const DM_HOOK_NAMES: [&str; 16] = [

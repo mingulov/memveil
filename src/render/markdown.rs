@@ -530,18 +530,18 @@ mod tests {
     fn capabilities_matrix_markdown() {
         let mut rep = Report::default();
         rep.caps.push(ReportCap {
-            name: "bounce_attempts".to_string(),
+            name: "attempt-trace".to_string(),
             status: "partial".to_string(),
             reason: "capture ok".to_string(),
         });
         rep.caps.push(ReportCap {
-            name: "mapping_lifecycle".to_string(),
+            name: "mapping-lifecycle".to_string(),
             status: "unavailable".to_string(),
             reason: "no source".to_string(),
         });
         let md = render_markdown(&rep, "");
         assert!(md.contains(
-            "| bounce\\_attempts | partial | capture ok |\n| mapping\\_lifecycle | unavailable | no source |\n"
+            "| attempt-trace | partial | capture ok |\n| mapping-lifecycle | unavailable | no source |\n"
         ));
     }
 

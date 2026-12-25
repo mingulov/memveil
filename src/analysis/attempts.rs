@@ -27,7 +27,10 @@ use crate::analysis::gaps::{DmaShare, StreamGaps, known_loss, says_no_loss};
 use crate::capture::correlation::{empty_relation_under_loss, rollup_correlation};
 use crate::capture::exposure_context_scan::SOURCE_ID as EGRESS_CONTEXT_SOURCE;
 use crate::model::event::Event;
-use crate::model::exposure::ExposureFact;
+use crate::model::exposure::{
+    CAP_ATTEMPT_TRACE, CAP_COPY_ACTUAL, CAP_MAPPING_LIFECYCLE, CAP_POOL_STATS, CAP_SYNC_REQUESTS,
+    ExposureFact,
+};
 use crate::model::metric::{Finding, Metric};
 use crate::model::report::{
     LIFECYCLE_LOWER_BOUND_LABEL, Report, ReportCap, ReportEnv, detail_loss_is_lower_bound,
@@ -517,7 +520,7 @@ impl AttemptAnalyzer {
                         && ev.fact.source_id == EGRESS_CONTEXT_SOURCE
                         && ev.fact.kind.starts_with("swap-")
                         && ev.source_correlation == "direct"
-                        && ev.source_hook == "context:snapshot"
+                        && ev.source_hook == "exposure-context:snapshot"
                         && ev.source_backend == "snapshot"
                         && self
                             .session
@@ -728,10 +731,7 @@ impl AttemptAnalyzer {
                     .to_string(),
             );
         }
-        let ran = attempt_channel_ran(
-            &self.session.cap_bounce_attempts.status,
-            self.total_count > 0,
-        );
+        let ran = attempt_channel_ran(&self.session.cap_attempt_trace.status, self.total_count > 0);
         let mut scope = if ran {
             plural(
                 self.total_count,
@@ -1024,7 +1024,7 @@ impl AttemptAnalyzer {
             let kinds = [("map", self.saw_map), ("unmap", self.saw_unmap)];
             empty_relation_under_loss(&mut rel_mapping, &kinds, detail);
         }
-        if selected(&self.session.cap_copy_bytes) {
+        if selected(&self.session.cap_copy_actual) {
             empty_relation_under_loss(&mut rel_copy, &[("copy", self.saw_copy)], detail);
         }
         if selected(&self.session.cap_sync_requests) {
@@ -1152,10 +1152,8 @@ impl AttemptAnalyzer {
         // evidence, so valued zeros would claim unrun
         // counts. The unavailable rows keep the gap
         // explicit like the lifecycle placeholders below.
-        let attempt_ran = attempt_channel_ran(
-            &self.session.cap_bounce_attempts.status,
-            self.total_count > 0,
-        );
+        let attempt_ran =
+            attempt_channel_ran(&self.session.cap_attempt_trace.status, self.total_count > 0);
         if !attempt_ran {
             let ascope = self.bounded_device_scope(window, "");
             out.metrics.push(unavailable_metric(
@@ -1536,23 +1534,16 @@ impl AttemptAnalyzer {
             devices: self.session.devices.clone(),
             ..Default::default()
         };
-        echo_cap(
-            &mut out,
-            "bounce_attempts",
-            &self.session.cap_bounce_attempts.clone(),
-        );
-        echo_cap(
-            &mut out,
-            "mapping_lifecycle",
-            &self.session.cap_mapping_lifecycle.clone(),
-        );
-        echo_cap(&mut out, "copy_bytes", &self.session.cap_copy_bytes.clone());
-        echo_cap(
-            &mut out,
-            "sync_requests",
-            &self.session.cap_sync_requests.clone(),
-        );
-        echo_cap(&mut out, "pool_stats", &self.session.cap_pool_stats.clone());
+        let session = &self.session;
+        for (name, cap) in [
+            (CAP_ATTEMPT_TRACE, &session.cap_attempt_trace),
+            (CAP_MAPPING_LIFECYCLE, &session.cap_mapping_lifecycle),
+            (CAP_COPY_ACTUAL, &session.cap_copy_actual),
+            (CAP_SYNC_REQUESTS, &session.cap_sync_requests),
+            (CAP_POOL_STATS, &session.cap_pool_stats),
+        ] {
+            echo_cap(&mut out, name, cap);
+        }
         let window = window_label(self.session.window_start_ns, end_ns);
         let mut noun = "capture";
         if self.session.synthetic {
@@ -2802,8 +2793,8 @@ mod tests {
         let text = String::from_utf8(raw).expect("utf-8");
         let mut session =
             crate::model::session::parse_session(text.as_bytes()).expect("fixture parses");
-        assert_eq!(session.cap_bounce_attempts.status, "partial");
-        session.cap_bounce_attempts.status = "unavailable".into();
+        assert_eq!(session.cap_attempt_trace.status, "partial");
+        session.cap_attempt_trace.status = "unavailable".into();
         let sealed = crate::model::encode::canonical_commitment(&session).expect("canonical");
         session.commitment = crate::platform::hash::sha256_hex(sealed.as_bytes());
         let patched = crate::model::encode::encode_session(&session).expect("encodes");
@@ -2949,7 +2940,7 @@ mod tests {
             q_aggregate: channel("complete_for_scope", true),
             q_correlation: channel("not_applicable", false),
             q_terminal: channel("partial", false),
-            cap_bounce_attempts: Capability {
+            cap_attempt_trace: Capability {
                 status: "partial".to_string(),
                 ..Default::default()
             },
@@ -3186,7 +3177,7 @@ mod tests {
             },
             q_correlation: channel("not_applicable", false),
             q_terminal: channel("partial", false),
-            cap_bounce_attempts: Capability {
+            cap_attempt_trace: Capability {
                 status: "partial".to_string(),
                 ..Default::default()
             },

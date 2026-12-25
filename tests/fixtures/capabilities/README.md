@@ -28,7 +28,7 @@ flag tokens.
 | `unavailable-evidence/` | no cpuinfo, no nodes; hooks present |
 | `conflicting-evidence/` | both guest nodes present |
 | `conflicting-flags/` | sev-guest node with flags lacking `sev` |
-| `user-asserted-snp/` | no cpuinfo, no nodes, `asserted_guest_tech=snp` |
+| `user-asserted-snp/` | no cpuinfo, no nodes, `asserted_guest_tech=sev-snp` |
 | `user-asserted-agree/` | SNP evidence plus matching assertion |
 | `user-asserted-conflict/` | SNP evidence plus `tdx` assertion |
 | `missing-btf/` | ordinary without the BTF file |

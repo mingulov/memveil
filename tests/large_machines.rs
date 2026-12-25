@@ -131,13 +131,13 @@ fn a_file_past_its_bound_is_refused_and_not_cut() {
     tree.write("proc/iomem", "00100000-3fffffff : System RAM\n");
     assert_eq!(cpu_signal(&tree), "cpu-flags:read-error");
     let refused = resolve_inputs(&tree.reader()).expect_err("cpuinfo over the bound");
-    assert_eq!(refused.detail, "direct-map-census: cpuinfo unreadable");
+    assert_eq!(refused.detail, "census.direct-map: cpuinfo unreadable");
 
     tree.write("proc/cpuinfo", "flags\t\t: fpu pse\n");
     let line = "00100000-001fffff : System RAM\n";
     tree.write("proc/iomem", &line.repeat((16 << 20) / line.len() + 1));
     let refused = resolve_inputs(&tree.reader()).expect_err("iomem over the bound");
-    assert_eq!(refused.detail, "direct-map-census: iomem unreadable");
+    assert_eq!(refused.detail, "census.direct-map: iomem unreadable");
     let found = scan(&read_inputs(&tree.reader()));
     assert!(!found.iomem_read);
     assert_eq!(found.residual, "quarantined");

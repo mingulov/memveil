@@ -108,7 +108,7 @@ fn t31_top_raw_live_usage_equals_top_help() {
 
 // --- T3.5: parser core ---
 
-const VALID_IDS: &str = "attempt-trace, mapping-lifecycle, copy-actual, census, object-lifetimes, dma-paths, mapping-inventory, exposure-context, all";
+const VALID_IDS: &str = "attempt-trace, mapping-lifecycle, copy-actual, census, object-lifetimes, dma-paths, mapping-inventory, exposure-context, io";
 
 #[test]
 fn t35_report_flag_eq() {

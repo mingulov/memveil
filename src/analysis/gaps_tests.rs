@@ -62,7 +62,7 @@ fn live(session: &mut Session) {
         "deferred",
         "recovered",
     ] {
-        note(session, &format!("copy.{name}"), "0");
+        note(session, &format!("copy-actual.{name}"), "0");
     }
 }
 
@@ -155,19 +155,19 @@ fn each_probe_marks_its_own_rows() {
             !row(&rep, "open_mappings").has_value,
         ]
     };
-    let none = rows("copy.deferred", "0");
+    let none = rows("copy-actual.deferred", "0");
     let with = |at: usize| {
         let mut want = none;
         want[at] = true;
         want
     };
-    assert_eq!(rows("copy.mv_bounce_misses", "5"), with(2));
+    assert_eq!(rows("copy-actual.mv_bounce_misses", "5"), with(2));
     assert_eq!(
-        rows("copy.recovered", "5"),
+        rows("copy-actual.recovered", "5"),
         with(2),
         "the counters disagree"
     );
-    assert_eq!(rows("copy.mv_sync_cpu_misses", "5"), with(3));
+    assert_eq!(rows("copy-actual.mv_sync_cpu_misses", "5"), with(3));
     assert_eq!(rows("lifecycle.mv_map_outer_misses", "5"), with(4));
     assert_eq!(rows("lifecycle.mv_unmap_misses", "5"), with(5));
 }
@@ -177,8 +177,8 @@ fn each_probe_marks_its_own_rows() {
 fn a_recovered_copy_is_not_missing() {
     let rep = report(BOUNCE, |s| {
         live(s);
-        set(s, "copy.mv_bounce_misses", "5");
-        set(s, "copy.recovered", "5");
+        set(s, "copy-actual.mv_bounce_misses", "5");
+        set(s, "copy-actual.recovered", "5");
     });
     assert!(!row(&rep, "copy_original_to_bounce_bytes").at_least);
 }
@@ -334,7 +334,7 @@ fn a_loss_that_nobody_counted_touches_every_row() {
     let uncounted = |copies: &'static str| {
         report(BOUNCE, move |s| {
             live(s);
-            set(s, "copy.mv_bounce_misses", copies);
+            set(s, "copy-actual.mv_bounce_misses", copies);
             s.q_detail.status = "partial".to_string();
             s.q_detail.has_loss_count = false;
             s.q_detail.loss_count = 0;

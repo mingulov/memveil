@@ -46,13 +46,13 @@ struct Shown {
 impl<'a> View<'a> {
     fn new(a: &'a Activity, c: &'a CaptureReader) -> Self {
         let ran = |status: &str, n: u64| n > 0 || status == "partial";
-        let copy = ran(&c.session.cap_copy_bytes.status, a.total.copies);
+        let copy = ran(&c.session.cap_copy_actual.status, a.total.copies);
         let map = !a.only_other_maps()
             && ran(
                 &c.session.cap_mapping_lifecycle.status,
                 a.total.maps_ok + a.total.maps_failed,
             );
-        let attempt = ran(&c.session.cap_bounce_attempts.status, a.total.attempts);
+        let attempt = ran(&c.session.cap_attempt_trace.status, a.total.attempts);
         let dma = a.map_level() == Some(MappingLevel::DmaApi);
         let loss = a.detail.loss(&c.session, c.partial);
         let gaps = Gaps::of(&c.session, loss, a.dma_operations, true);

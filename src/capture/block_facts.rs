@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The block stack reading as facts and one count sample of the
-//! `egress-controls` source. Mount paths are never carried.
+//! `exposure-context` source. Mount paths are never carried.
 
 use crate::capture::exposure_context_scan::{NATIVE_OBSERVED, SOURCE_ID};
 use crate::model::exposure::{

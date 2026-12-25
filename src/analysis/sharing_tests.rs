@@ -279,7 +279,7 @@ fn pair(sharing: Option<Sharing>) -> (Report, Session) {
         finalized: true,
         window_start_ns: 1,
         window_end_ns: 1000,
-        env_mode: "sev_snp".into(),
+        env_mode: "sev-snp".into(),
         env_detection: "kernel_reported".into(),
         has_exposure: true,
         exposure: exposure.clone(),

@@ -74,7 +74,7 @@ pub(crate) fn is_blank(value: &str) -> bool {
 }
 
 /// Catalog source this sweep observes.
-pub const SWEEP_SOURCE_ID: &str = "sharing-census";
+pub const SWEEP_SOURCE_ID: &str = "census.sharing";
 /// Owning capability of the sweep.
 pub const SWEEP_CAPABILITY: &str = "census";
 /// Subject class of the sweep.

@@ -13,6 +13,8 @@
 //! The module declares no parent items and takes no live input;
 //! parsing and transport stay with the owning reader and writer.
 
+use super::guest::GuestType;
+
 /// Visited entries per scan: the largest admitted scan (the
 /// direct-map traversal visited cap); smaller scans use small
 /// fractions, and corrupt huge values still refuse.
@@ -76,6 +78,16 @@ pub const CAP_DMA_PATHS: &str = "dma-paths";
 pub const CAP_MAPPING_INVENTORY: &str = "mapping-inventory";
 /// Capability id: planned exposure context.
 pub const CAP_EXPOSURE_CONTEXT: &str = "exposure-context";
+/// Part of copy-actual: the sync requests. Not selectable on its own.
+pub const CAP_SYNC_REQUESTS: &str = "copy-actual.sync-requests";
+/// Samples of the bounce pool, taken whatever is selected.
+pub const CAP_POOL_STATS: &str = "pool-stats";
+/// Source of one census sweep over the sharing state.
+pub const SOURCE_CENSUS_SHARING: &str = "census.sharing";
+/// Source of the census of the direct map.
+pub const SOURCE_CENSUS_DIRECT_MAP: &str = "census.direct-map";
+/// The word for every source that collects from the I/O bounce pool path.
+pub const CAP_GROUP_IO: &str = "io";
 /// Implemented collection channels; the selection stage admits these.
 pub const ORDINARY_CAPABILITIES: [&str; 3] =
     [CAP_ATTEMPT_TRACE, CAP_MAPPING_LIFECYCLE, CAP_COPY_ACTUAL];
@@ -89,12 +101,12 @@ pub const PLANNED_CAPABILITIES: [&str; 5] = [
 ];
 /// Each catalog source with its owning capability.
 pub const SOURCE_CAPABILITIES: [(&str, &str); 6] = [
-    ("sharing-census", CAP_CENSUS),
-    ("direct-map-census", CAP_CENSUS),
-    ("object-lineage", CAP_OBJECT_LIFETIMES),
-    ("dma-virtio-paths", CAP_DMA_PATHS),
-    ("mapping-inventory-scan", CAP_MAPPING_INVENTORY),
-    ("egress-controls", CAP_EXPOSURE_CONTEXT),
+    (SOURCE_CENSUS_SHARING, CAP_CENSUS),
+    (SOURCE_CENSUS_DIRECT_MAP, CAP_CENSUS),
+    (CAP_OBJECT_LIFETIMES, CAP_OBJECT_LIFETIMES),
+    (CAP_DMA_PATHS, CAP_DMA_PATHS),
+    (CAP_MAPPING_INVENTORY, CAP_MAPPING_INVENTORY),
+    (CAP_EXPOSURE_CONTEXT, CAP_EXPOSURE_CONTEXT),
 ];
 
 /// Owning capability for a catalog source, or `None` when unknown.
@@ -107,26 +119,17 @@ pub fn source_capability(source_id: &str) -> Option<&'static str> {
 
 /// Planned exposure source identifiers.
 pub const EXPOSURE_SOURCES: [&str; 6] = [
-    "sharing-census",
-    "direct-map-census",
-    "object-lineage",
-    "dma-virtio-paths",
-    "mapping-inventory-scan",
-    "egress-controls",
-];
-/// Exact platform cells.
-pub const PLATFORM_CELLS: [&str; 6] = [
-    "ordinary-linux",
-    "sev",
-    "sev-es",
-    "sev-snp",
-    "tdx-standalone",
-    "hyper-v",
+    SOURCE_CENSUS_SHARING,
+    SOURCE_CENSUS_DIRECT_MAP,
+    CAP_OBJECT_LIFETIMES,
+    CAP_DMA_PATHS,
+    CAP_MAPPING_INVENTORY,
+    CAP_EXPOSURE_CONTEXT,
 ];
 /// Coverage recorded without an identified platform: the guest device
 /// node exists but this user cannot read it, or the kernel shows only the
-/// `sev` flag. Not a platform cell.
-pub const UNVERIFIED_CELL: &str = "unverified";
+/// `sev` flag.
+pub const UNKNOWN_CELL: &str = GuestType::Unknown.word();
 /// Source reason codes.
 pub const SOURCE_REASONS: [&str; 5] = [
     "none",
@@ -198,7 +201,7 @@ pub fn is_platform_independent(capability: &str) -> bool {
     matches!(capability, CAP_MAPPING_INVENTORY | CAP_EXPOSURE_CONTEXT)
 }
 
-/// True for the sources that may record [`UNVERIFIED_CELL`]: those above,
+/// True for the sources that may record [`UNKNOWN_CELL`]: those above,
 /// and the census, which shows the encryption mark of any type.
 pub fn may_be_unverified(capability: &str) -> bool {
     is_platform_independent(capability) || capability == CAP_CENSUS
@@ -384,10 +387,10 @@ impl CoverageSource {
     /// A valid census source on the ordinary reference cell.
     pub fn example() -> Self {
         Self {
-            source_id: "sharing-census".to_string(),
+            source_id: "census.sharing".to_string(),
             capability: "census".to_string(),
             subject_id: "guest-direct-map".to_string(),
-            platform_cell: "ordinary-linux".to_string(),
+            platform_cell: "none".to_string(),
             address_namespace: "guest_physical".to_string(),
             phase: "pre_attach".to_string(),
             status: "unavailable".to_string(),
@@ -400,7 +403,7 @@ impl CoverageSource {
 
     /// True when the guest type was unreadable at collection.
     pub fn is_unverified(&self) -> bool {
-        self.platform_cell == UNVERIFIED_CELL
+        self.platform_cell == UNKNOWN_CELL
     }
 
     /// Check every field against the frozen catalog lists.
@@ -412,7 +415,9 @@ impl CoverageSource {
         }
         check_closed("subject_id", &self.subject_id, &SUBJECT_CLASSES)?;
         if !self.is_unverified() {
-            check_closed("platform_cell", &self.platform_cell, &PLATFORM_CELLS)?;
+            if GuestType::parse(&self.platform_cell).is_none() {
+                return Err(ExposureError::new("platform_cell", "bad enum"));
+            }
         } else if !may_be_unverified(&self.capability) {
             return Err(ExposureError::new(
                 "platform_cell",
@@ -574,7 +579,7 @@ impl ExposureObject {
             object_token: "tok-1".to_string(),
             generation: 1,
             object_class: "mapping".to_string(),
-            origin_source: "object-lineage".to_string(),
+            origin_source: "object-lifetimes".to_string(),
             lifecycle_status: "live".to_string(),
             state: "shared".to_string(),
             state_evidence: vec!["ev-1".to_string()],
@@ -635,7 +640,7 @@ impl BaselineSample {
     /// not track it shows 0, and 0.6.0 recorded that.
     pub fn is_untracked_peak(&self, name: &str, value: u64) -> bool {
         let used = self.counts.iter().find(|(key, _)| key == "pool-used-bytes");
-        self.source_id == "sharing-census"
+        self.source_id == "census.sharing"
             && name == "pool-hiwater-bytes"
             && (value == 0 || used.is_some_and(|(_, used)| value < *used))
     }
@@ -644,7 +649,7 @@ impl BaselineSample {
     pub fn example() -> Self {
         Self {
             sample_id: "sample-1".to_string(),
-            source_id: "sharing-census".to_string(),
+            source_id: "census.sharing".to_string(),
             start_time: 1_000_000_000,
             end_time: 1_000_500_000,
             scope: "direct-map".to_string(),
@@ -816,7 +821,7 @@ mod tests {
         source.window_start_ns = 2;
         source.window_end_ns = 1;
         assert!(source.validate().is_err());
-        let mut fact = ExposureFact::example("ev-1", "sharing-census", 7);
+        let mut fact = ExposureFact::example("ev-1", "census.sharing", 7);
         fact.observed_start = 2;
         fact.observed_end = 1;
         assert!(fact.validate().is_err());

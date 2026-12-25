@@ -20,6 +20,7 @@ use crate::model::exposure::{
     CAP_ATTEMPT_TRACE, CAP_CENSUS, CAP_COPY_ACTUAL, CAP_DMA_PATHS, CAP_EXPOSURE_CONTEXT,
     CAP_MAPPING_INVENTORY, CAP_MAPPING_LIFECYCLE, CAP_OBJECT_LIFETIMES,
 };
+use crate::model::guest::GuestType;
 use crate::model::session::{
     EvidenceItem, LEFT_OUT, NOT_COUNTED, SECOND_COPY, clip_gap, not_counted,
 };
@@ -758,7 +759,7 @@ fn check_copies(
     evidence: &Evidence,
     functions: &[(&str, Option<&str>)],
 ) -> Result<(), LiveVerdict> {
-    let words = |reason: String| format!("lifetimes hooks not usable: {reason}");
+    let words = |reason: String| format!("object-lifetimes hooks not usable: {reason}");
     let symbols = evidence.symbols().ok_or_else(|| {
         live_unknown(words(
             "the kernel symbol table is not readable (/proc/kallsyms)".to_string(),
@@ -775,14 +776,11 @@ fn check_copies(
 fn check_guest(env: &EnvironmentEvidence) -> Option<Refusal> {
     let (guest, hyperv) = (&env.guest, &env.hyperv);
     let known = matches!(
-        guest.tech.as_str(),
-        "sev-classic" | "sev-es" | "snp" | "tdx"
+        guest.tech,
+        GuestType::Sev | GuestType::SevEs | GuestType::SevSnp | GuestType::Tdx
     );
     if !known || !guest.conflict.is_empty() {
-        let found = match guest.tech.as_str() {
-            "" => "unknown",
-            tech => tech,
-        };
+        let found = guest.tech.word();
         let reason = if known {
             format!("the signs of the {found} guest contradict each other")
         } else {

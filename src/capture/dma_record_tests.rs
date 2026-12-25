@@ -141,7 +141,7 @@ fn make_dma_fixture(path: &Path, uses: &[(u64, u16)], counter_overrides: &[(usiz
             has_ring_bytes: true,
             ring_bytes: 8 * 1024 * 1024,
             has_dma: true,
-            dma_cell: "ordinary-linux".into(),
+            dma_cell: "none".into(),
             ..configuration(path)
         },
         base,
@@ -203,7 +203,7 @@ fn queue_events_without_a_place_are_named() {
         assert!(session.exposure.samples.is_empty());
         let texts = session.evidence.iter();
         let texts: Vec<&str> = texts
-            .filter(|item| item.source == "dma-virtio-paths")
+            .filter(|item| item.source == "dma-paths")
             .map(|item| item.interpretation.as_str())
             .filter(|text| text.contains("queue") || text.contains("window"))
             .collect();
@@ -361,7 +361,7 @@ fn page_maps_and_allocations_record_without_queues_and_lists() {
             CollectorConfig {
                 has_attempt: false,
                 has_dma: true,
-                dma_cell: "ordinary-linux".into(),
+                dma_cell: "none".into(),
                 ..configuration(&output)
             },
             2_000 * MS,
@@ -474,15 +474,17 @@ fn any_two_sources_record_together() {
     let scratch = TestDir::create("memveil-pairs").expect("scratch");
     type Pick = fn(&mut CollectorConfig);
     let sources: [(&str, Pick); 4] = [
-        ("mapping-inventory-scan", |cfg| {
+        ("mapping-inventory", |cfg| {
             cfg.mapping_cell = "sev-snp".into()
         }),
-        ("egress-controls", |cfg| cfg.context_cell = "sev-snp".into()),
-        ("object-lineage", |cfg| {
+        ("exposure-context", |cfg| {
+            cfg.context_cell = "sev-snp".into()
+        }),
+        ("object-lifetimes", |cfg| {
             cfg.has_lifetimes = true;
             cfg.lifetimes_cell = "sev-snp".into();
         }),
-        ("dma-virtio-paths", |cfg| {
+        ("dma-paths", |cfg| {
             cfg.has_dma = true;
             cfg.dma_cell = "sev-snp".into();
         }),

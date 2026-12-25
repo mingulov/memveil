@@ -558,7 +558,7 @@ fn passing_runtime_failing_binding_refuses_before_startup() {
     let guest = snp_failing_binding_root("binding-fails");
     let reader = open_evidence_reader(guest.to_str().expect("utf-8")).expect("reader opens");
     let env = detect_environment(&reader);
-    assert_eq!(env.guest.tech, "snp", "fixture runtime passes");
+    assert_eq!(env.guest.tech.word(), "sev-snp", "fixture runtime passes");
     assert!(env.guest.conflict.is_empty(), "fixture runtime clean");
     let out = guest.parent().expect("scratch parent").join("cap");
     let opts = RecordOptions {
@@ -630,7 +630,7 @@ fn missing_task_member_refuses_binding_before_loader() {
     let guest = snp_good_binding_root("missing-member", false);
     let reader = open_evidence_reader(guest.to_str().expect("utf-8")).expect("reader opens");
     let env = detect_environment(&reader);
-    assert_eq!(env.guest.tech, "snp", "fixture runtime passes");
+    assert_eq!(env.guest.tech.word(), "sev-snp", "fixture runtime passes");
     assert!(env.guest.conflict.is_empty(), "fixture runtime clean");
     let out = guest.parent().expect("scratch parent").join("cap");
     let opts = RecordOptions {
@@ -643,7 +643,9 @@ fn missing_task_member_refuses_binding_before_loader() {
     assert_eq!(result.exit_code, 3, "{}", result.diagnostic);
     assert_eq!(result.code, LIFETIMES_NOT_AVAILABLE);
     assert!(
-        result.diagnostic.contains("lifetimes offsets unavailable"),
+        result
+            .diagnostic
+            .contains("object-lifetimes offsets unavailable"),
         "layout leg refuses: {}",
         result.diagnostic
     );
@@ -664,7 +666,11 @@ fn unusable_task_member_refuses_binding_before_loader() {
         let guest = snp_btf_root(&format!("unusable-{tag}"), fixture_btf_member(Some(bits)));
         let reader = open_evidence_reader(guest.to_str().expect("utf-8")).expect("reader opens");
         let env = detect_environment(&reader);
-        assert_eq!(env.guest.tech, "snp", "{tag}: fixture runtime passes");
+        assert_eq!(
+            env.guest.tech.word(),
+            "sev-snp",
+            "{tag}: fixture runtime passes"
+        );
         assert!(
             env.guest.conflict.is_empty(),
             "{tag}: fixture runtime clean"
@@ -684,7 +690,9 @@ fn unusable_task_member_refuses_binding_before_loader() {
             result.diagnostic
         );
         assert!(
-            result.diagnostic.contains("lifetimes offsets unavailable"),
+            result
+                .diagnostic
+                .contains("object-lifetimes offsets unavailable"),
             "{tag}: layout leg refuses: {}",
             result.diagnostic
         );
@@ -698,7 +706,7 @@ fn an_ordinary_guest_with_the_functions_is_refused_for_its_technology() {
     let guest = ordinary_good_binding_root("ordinary-guest");
     let reader = open_evidence_reader(guest.to_str().expect("utf-8")).expect("reader opens");
     let env = detect_environment(&reader);
-    assert_ne!(env.guest.tech, "snp", "fixture runtime ordinary");
+    assert_ne!(env.guest.tech.word(), "sev-snp", "fixture runtime ordinary");
     let out = guest.parent().expect("scratch parent").join("cap");
     let opts = RecordOptions {
         output: out.to_str().expect("utf-8").to_string(),
@@ -781,7 +789,7 @@ const SELECTIONS: [&str; 10] = [
     "attempt-trace",
     "mapping-lifecycle",
     "copy-actual",
-    "all",
+    "io",
     "census",
     "mapping-inventory",
     "exposure-context",
@@ -825,10 +833,10 @@ fn default_selection_follows_the_running_kernel() {
     const CONTEXT: &str =
         "refused guest-unknown: platform cell unknown for exposure-context: guest tech unknown";
     const LAYOUT: &str = "refused layout-missing: layout: dma_data_direction.DMA_BIDIRECTIONAL absent from kernel BTF";
-    const WRAPPER: &str = "refused lifetimes-not-available: fexit:set_memory_decrypted: function set_memory_decrypted not found";
+    const WRAPPER: &str = "refused object-lifetimes-not-available: fexit:set_memory_decrypted: function set_memory_decrypted not found";
     const FORMAT: &str = "refused : layout: missing field common_type";
     const NO_DMA: &str = "refused dma-paths-not-available: fexit:dma_map_page_attrs: function dma_map_page_attrs absent from this kernel";
-    const NO_BTF: &str = "refused lifetimes-not-available: bad BTF header";
+    const NO_BTF: &str = "refused object-lifetimes-not-available: bad BTF header";
     let guest = packaged_binding_root("selection");
     let fixture = |name: &str| {
         let path = repo_root().join("tests/fixtures").join(name);

@@ -367,7 +367,7 @@ pub fn remedy_for(code: &str) -> String {
     if code == "verifier-rejected" {
         return "the kernel verifier rejected the object; see the verifier lines above".to_string();
     }
-    if code == "lifetimes-not-available" {
+    if code == "object-lifetimes-not-available" {
         return "object lifetimes are not recorded here; the reason says why. On the kernel side they need set_memory_decrypted and set_memory_encrypted in its types and symbol table"
             .to_string();
     }
@@ -885,7 +885,7 @@ mod tests {
     #[test]
     fn source_codes_do_not_blame_the_kernel() {
         // They stand for everything that the source needs.
-        for leg in ["lifetimes", "dma-paths"] {
+        for leg in ["object-lifetimes", "dma-paths"] {
             let got = remedy_for(&format!("{leg}-not-available"));
             assert!(got.contains("the reason says why"), "{got}");
             assert!(got.len() <= 512, "{got}");

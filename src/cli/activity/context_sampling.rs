@@ -30,7 +30,7 @@ impl Sampling {
             Some("ambiguous-source-window")
         } else if row.capability != "exposure-context"
             || row.subject_id != "guest-configuration"
-            || row.platform_cell != "ordinary-linux"
+            || row.platform_cell != "none"
             || row.phase != "observed"
             || row.address_namespace != "not_applicable"
             || !matches!(row.status.as_str(), "available" | "partial")
@@ -58,7 +58,7 @@ impl Sampling {
         }
         let tick = f
             .operation_id
-            .strip_prefix("egress-sample-")
+            .strip_prefix("exposure-context-sample-")
             .filter(|s| {
                 !s.is_empty()
                     && s.bytes().all(|b| b.is_ascii_digit())
@@ -66,10 +66,10 @@ impl Sampling {
             })
             .and_then(|s| s.parse::<u64>().ok());
         let valid = ev.kind == "exposure_fact"
-            && ev.source_hook == "context:snapshot"
+            && ev.source_hook == "exposure-context:snapshot"
             && ev.source_backend == "snapshot"
             && ev.source_correlation == "direct"
-            && f.caller_class == "egress-scanner"
+            && f.caller_class == "exposure-context-scanner"
             && f.peer_class == "none-observed"
             && f.direction == "none"
             && f.native_result == Some(0)
@@ -295,15 +295,15 @@ mod tests {
         Event {
             kind: "exposure_fact".into(),
             has_fact: true,
-            source_hook: "context:snapshot".into(),
+            source_hook: "exposure-context:snapshot".into(),
             source_backend: "snapshot".into(),
             source_correlation: "direct".into(),
             fact: ExposureFact {
                 source_id: SOURCE_ID.into(),
-                operation_id: format!("egress-sample-{tick}"),
+                operation_id: format!("exposure-context-sample-{tick}"),
                 kind: "swap-inventory-empty".into(),
                 semantics: "inventory".into(),
-                caller_class: "egress-scanner".into(),
+                caller_class: "exposure-context-scanner".into(),
                 peer_class: "none-observed".into(),
                 direction: "none".into(),
                 length_bytes: Some(0),
@@ -395,7 +395,7 @@ mod tests {
                 3 => e.fact.observed_uncertainty = 1,
                 4 => e.fact.kind = "other-unknown".into(),
                 5 => e.source_backend = "other".into(),
-                6 => e.fact.operation_id = "egress-sample-01".into(),
+                6 => e.fact.operation_id = "exposure-context-sample-01".into(),
                 7 => e.fact.quality[DETAIL].loss = None,
                 8 => e.fact.peer_class = "other".into(),
                 _ => e.fact.direction = "to-device".into(),

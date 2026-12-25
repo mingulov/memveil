@@ -17,7 +17,7 @@
 //! - `sev-guest` and `tdx-guest` nodes both readable: unknown plus
 //!   a conflict. The nodes contradict each other.
 //! - One node readable: the matching cpu flag corroborates it
-//!   (`sev_snp` for snp, `sev` without `sev_snp` for sev-classic,
+//!   (`sev_snp` for snp, `sev` without `sev_snp` for sev,
 //!   `tdx_guest` for tdx). A flag token for the *other* technology
 //!   contradicts the node and means unknown plus a conflict, as do
 //!   readable flags that lack the node's own token. The tdx verdict
@@ -85,7 +85,8 @@ use super::reader::{
     EVIDENCE_ABSENT, EVIDENCE_DENIED, EVIDENCE_OK, EvidenceReader, bytes_to_text, cpuid,
     exists_f_ok, file_state, read_evidence, read_first_cpu, sev_status,
 };
-use crate::model::exposure::{UNVERIFIED_CELL, is_platform_independent, may_be_unverified};
+use crate::model::exposure::{UNKNOWN_CELL, is_platform_independent, may_be_unverified};
+use crate::model::guest::GuestType;
 
 /// cpuinfo evidence path.
 pub const P_CPUINFO: &str = "/proc/cpuinfo";
@@ -135,15 +136,16 @@ pub struct KernelInfo {
 /// Guest-technology verdict.
 ///
 /// `tech` is one of `ordinary`, `snp`, `tdx`,
-/// `sev-classic`, `sev-es`, `unknown`. `signals` names every evidence
+/// `tech` is a [`GuestType`]; never `hyper-v`, which is the topology of
+/// [`HypervInfo`]. `signals` names every evidence
 /// source behind the verdict (`info:`-prefixed entries are
 /// environment context, not verdict sources). `asserted` is true
 /// when a fixture-only user assertion contributed.
 /// `conflict` is `""` when nothing contradicts.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GuestInfo {
-    /// The verdict token.
-    pub tech: String,
+    /// The verdict.
+    pub tech: GuestType,
     /// Every evidence source behind the verdict.
     pub signals: Vec<String>,
     /// True when a fixture assertion contributed.
@@ -157,7 +159,10 @@ impl GuestInfo {
     /// memory is encrypted.
     pub fn memory_encrypted(&self) -> bool {
         self.conflict.is_empty()
-            && matches!(self.tech.as_str(), "snp" | "tdx" | "sev-classic" | "sev-es")
+            && matches!(
+                self.tech,
+                GuestType::SevSnp | GuestType::Tdx | GuestType::Sev | GuestType::SevEs
+            )
     }
 }
 
@@ -170,14 +175,7 @@ pub fn platform_cell_for_guest(guest: &GuestInfo) -> Option<&'static str> {
     if !guest.conflict.is_empty() {
         return None;
     }
-    match guest.tech.as_str() {
-        "ordinary" => Some("ordinary-linux"),
-        "snp" => Some("sev-snp"),
-        "tdx" => Some("tdx-standalone"),
-        "sev-classic" => Some("sev"),
-        "sev-es" => Some("sev-es"),
-        _ => None,
-    }
+    (guest.tech != GuestType::Unknown).then(|| guest.tech.word())
 }
 
 /// VMBus evidence path: the bus directory itself classifies
@@ -224,7 +222,7 @@ impl HypervIsolation {
         match self.kind {
             0 if !self.isolated => "none",
             1 => "vbs",
-            2 => "snp",
+            2 => "sev-snp",
             3 => "tdx",
             _ => "unknown",
         }
@@ -345,9 +343,9 @@ impl Default for HypervInfo {
 /// is unreachable defense.
 fn split_topology_assertion(value: &str) -> (&'static str, &'static str) {
     match value {
-        "hyperv-snp-paravisor" => ("snp", "present"),
-        "hyperv-snp-host" => ("snp", "absent"),
-        "hyperv-snp-unknown" => ("snp", "unknown"),
+        "hyperv-snp-paravisor" => ("sev-snp", "present"),
+        "hyperv-snp-host" => ("sev-snp", "absent"),
+        "hyperv-snp-unknown" => ("sev-snp", "unknown"),
         "hyperv-tdx-paravisor" => ("tdx", "present"),
         "hyperv-tdx-host" => ("tdx", "absent"),
         "hyperv-tdx-unknown" => ("tdx", "unknown"),
@@ -361,14 +359,14 @@ fn split_topology_assertion(value: &str) -> (&'static str, &'static str) {
 
 /// The frozen cross-assertion text, when an asserted SNP or
 /// TDX presence meets a guest assertion of a different
-/// technology (including `sev-classic`): differing fixture
+/// technology (including `sev`): differing fixture
 /// assertions contradict both verdicts with this one text.
 fn cross_assertion_conflict(hyperv_asserted: &str, guest_asserted: &str) -> Option<String> {
     if hyperv_asserted.is_empty() || guest_asserted.is_empty() {
         return None;
     }
     let (isolation, _) = split_topology_assertion(hyperv_asserted);
-    if isolation != "snp" && isolation != "tdx" {
+    if isolation != "sev-snp" && isolation != "tdx" {
         return None;
     }
     if isolation == guest_asserted {
@@ -443,17 +441,16 @@ fn detect_hyperv(
         conflict = guest.conflict.clone();
     } else {
         present = "present";
-        match guest.tech.as_str() {
+        match guest.tech {
             // E5/E6: proven isolation over matching tech.
-            "snp" => isolation = "snp",
-            "tdx" => isolation = "tdx",
+            GuestType::SevSnp | GuestType::Tdx => isolation = guest.tech.word(),
             // E7: the none row.
-            "ordinary" => {
+            GuestType::None => {
                 isolation = "none";
                 signals.push("hyperv:ordinary-hyperv-guest".to_string());
             }
-            // E8: sev-classic has no isolation mapping.
-            "sev-classic" | "sev-es" => {
+            // E8: sev has no isolation mapping.
+            GuestType::Sev | GuestType::SevEs => {
                 conflict = format!(
                     "{} guest technology has no Hyper-V isolation mapping",
                     guest.tech
@@ -577,8 +574,8 @@ pub fn platform_cell_for_environment(
     }
     if hyperv.present == "present" {
         return match hyperv.isolation.as_str() {
-            "snp" | "tdx" | "vbs" => Some("hyper-v"),
-            "none" if !has_sev_flag_alone(guest) => Some("ordinary-linux"),
+            "sev-snp" | "tdx" | "vbs" => Some("hyper-v"),
+            "none" if !has_sev_flag_alone(guest) => Some("none"),
             _ => None,
         };
     }
@@ -600,9 +597,9 @@ fn sev_type(status: u64) -> &'static str {
     match status {
         s if s & 8 != 0 => "vtom",
         s if s & 1 == 0 => "none",
-        s if s & 4 != 0 => "snp",
+        s if s & 4 != 0 => "sev-snp",
         s if s & 2 != 0 => "sev-es",
-        _ => "sev-classic",
+        _ => "sev",
     }
 }
 
@@ -611,7 +608,7 @@ const SEV_FLAG_ALONE: &str = "cc-flags:without-node:sev";
 
 /// True when the type is unknown because only [`SEV_FLAG_ALONE`] is there.
 fn has_sev_flag_alone(guest: &GuestInfo) -> bool {
-    guest.tech == "unknown"
+    guest.tech == GuestType::Unknown
         && guest.conflict.is_empty()
         && guest.signals.iter().any(|s| s == SEV_FLAG_ALONE)
 }
@@ -626,7 +623,8 @@ fn root_can_read_status(guest: &GuestInfo) -> bool {
 /// `None` when the verdict resolved, contradicts itself, or is
 /// unknown for any other reason.
 fn denied_guest_node(guest: &GuestInfo, hyperv: &HypervInfo) -> Option<&'static str> {
-    if guest.tech != "unknown" || !guest.conflict.is_empty() || !hyperv.conflict.is_empty() {
+    if guest.tech != GuestType::Unknown || !guest.conflict.is_empty() || !hyperv.conflict.is_empty()
+    {
         return None;
     }
     let denied = |signal: &str| guest.signals.iter().any(|s| s == signal);
@@ -646,7 +644,7 @@ fn denied_guest_node(guest: &GuestInfo, hyperv: &HypervInfo) -> Option<&'static 
 /// Every capability takes the exact cell when the platform is
 /// identified. The two hookless scanners read no guest type, so a
 /// device node this user cannot read leaves them usable under
-/// [`UNVERIFIED_CELL`]: the denied node is never promoted to a
+/// [`UNKNOWN_CELL`]: the denied node is never promoted to a
 /// technology. Behind the `sev` flag alone the page-table census is
 /// usable too: it shows the encryption mark. Anything else refuses.
 pub fn platform_cell_for_capability(
@@ -660,7 +658,7 @@ pub fn platform_cell_for_capability(
         let sev_flag = may_be_unverified(capability)
             && has_sev_flag_alone(guest)
             && hyperv.conflict.is_empty();
-        (denied || sev_flag).then_some(UNVERIFIED_CELL)
+        (denied || sev_flag).then_some(UNKNOWN_CELL)
     })
 }
 
@@ -1433,7 +1431,7 @@ fn detect_guest(reader: &EvidenceReader, scan: &CpuScan, sev: i32) -> GuestInfo 
         }
         signals.push(summary);
     }
-    let mut tech = "unknown".to_string();
+    let mut tech = GuestType::Unknown;
     let mut conflict = String::new();
     if sev == EVIDENCE_OK && tdx == EVIDENCE_OK {
         conflict = "sev-guest and tdx-guest nodes both present".to_string();
@@ -1445,14 +1443,14 @@ fn detect_guest(reader: &EvidenceReader, scan: &CpuScan, sev: i32) -> GuestInfo 
         } else if has_tdx {
             conflict = "sev-guest node present with tdx_guest cpu flag".to_string();
         } else if has_snp {
-            tech = "snp".to_string();
+            tech = GuestType::SevSnp;
         } else if has_sev {
-            tech = "sev-classic".to_string();
+            tech = GuestType::Sev;
         } else if vmpl_is_level(&vmpl_sig) {
-            tech = "snp".to_string();
+            tech = GuestType::SevSnp;
             signals.push(vmpl_sig.clone());
         } else if vmpl_sig.is_empty() && device_present {
-            tech = "snp".to_string();
+            tech = GuestType::SevSnp;
             signals.push(device_sig.to_string());
         } else {
             conflict = "sev-guest node present but cpu flags lack sev".to_string();
@@ -1478,7 +1476,7 @@ fn detect_guest(reader: &EvidenceReader, scan: &CpuScan, sev: i32) -> GuestInfo 
         } else if has_sev || has_snp {
             conflict = "tdx-guest node present with sev cpu flags".to_string();
         } else if has_tdx && has_hypervisor {
-            tech = "tdx".to_string();
+            tech = GuestType::Tdx;
         } else if has_tdx {
             // A guest attestation device with no hypervisor
             // underneath is contradictory: withhold the tdx
@@ -1489,7 +1487,7 @@ fn detect_guest(reader: &EvidenceReader, scan: &CpuScan, sev: i32) -> GuestInfo 
             conflict = "tdx-guest node present but cpu flags lack tdx_guest".to_string();
         }
     } else if !vmpl_sig.is_empty() {
-        tech = "unknown".to_string();
+        tech = GuestType::Unknown;
         conflict = missing_node_conflict(reader, scan, "sev vmpl node");
         signals.push(vmpl_sig.clone());
         if !device_sig.is_empty() {
@@ -1500,21 +1498,21 @@ fn detect_guest(reader: &EvidenceReader, scan: &CpuScan, sev: i32) -> GuestInfo 
         signals.push(device_sig.to_string());
     } else if flags_ok {
         if has_hypervisor && has_snp {
-            tech = "unknown".to_string();
+            tech = GuestType::Unknown;
             conflict = "cpu flag sev_snp without guest node:\
                  \u{20}confidential guest with attestation device\
                  \u{20}absent, or flags spoofed"
                 .to_string();
             signals.push("cc-flags:without-node:sev_snp".to_string());
         } else if has_hypervisor && has_tdx {
-            tech = "unknown".to_string();
+            tech = GuestType::Unknown;
             conflict = "cpu flag tdx_guest without guest node:\
                  \u{20}confidential guest with attestation device\
                  \u{20}absent, or flags spoofed"
                 .to_string();
             signals.push("cc-flags:without-node:tdx_guest".to_string());
         } else if has_hypervisor && has_sev {
-            tech = "unknown".to_string();
+            tech = GuestType::Unknown;
             // No contradiction: SEV and SEV-ES guests have no node. No
             // proof either: a host can offer SEV for nested guests.
             signals.push(SEV_FLAG_ALONE.to_string());
@@ -1530,9 +1528,9 @@ fn detect_guest(reader: &EvidenceReader, scan: &CpuScan, sev: i32) -> GuestInfo 
         } else if scan.isolation.is_some_and(|stated| stated.isolated) {
             // Isolation is stated: never ordinary, and no technology
             // the guest kernel does not show.
-            tech = "unknown".to_string();
+            tech = GuestType::Unknown;
         } else {
-            tech = "ordinary".to_string();
+            tech = GuestType::None;
             signals.push("ordinary:absent-nodes-inference".to_string());
             // The kernel hides the flag when the host hides a register.
             if has_hypervisor && !scan.intel {
@@ -1553,43 +1551,44 @@ fn detect_guest(reader: &EvidenceReader, scan: &CpuScan, sev: i32) -> GuestInfo 
         signals.push(format!("sev-status:{says}"));
         signals.retain(|s| s != SEV_NOT_EXCLUDED && s != SEV_STATUS_UNREADABLE);
         // A flag alone can come from the host; these come from the kernel.
-        let snp_shown = tech == "snp" || vmpl_present || device_present;
+        let snp_shown = tech == GuestType::SevSnp || vmpl_present || device_present;
         let tdx_shown = has_tdx || tdx != EVIDENCE_ABSENT;
         let isolated = scan.isolation.is_some_and(|stated| stated.isolated);
         match says {
-            "vtom" => tech = "unknown".to_string(),
+            "vtom" => tech = GuestType::Unknown,
             "none" if snp_shown || sev == EVIDENCE_OK => {
                 conflict = "the kernel shows AMD SEV and its sev_status says none".to_string();
-                tech = "unknown".to_string();
+                tech = GuestType::Unknown;
             }
             "none" if tdx_shown || isolated => {}
             "none" => {
                 conflict = String::new();
-                tech = "ordinary".to_string();
+                tech = GuestType::None;
             }
             _ if tdx_shown => {
                 conflict = format!("sev_status says {says} beside evidence of TDX");
-                tech = "unknown".to_string();
+                tech = GuestType::Unknown;
             }
-            _ if snp_shown && says != "snp" => {
+            _ if snp_shown && says != "sev-snp" => {
                 conflict = format!("the kernel shows SEV-SNP and its sev_status says {says}");
-                tech = "unknown".to_string();
+                tech = GuestType::Unknown;
             }
             _ => {
                 conflict = String::new();
-                tech = says.to_string();
+                tech = GuestType::parse(says).unwrap_or_default();
             }
         }
     }
     let mut used_assertion = false;
     if !asserted.is_empty() {
         signals.push(format!("asserted:{asserted}"));
-        if conflict.is_empty() && (tech == "unknown" || tech == asserted) {
-            tech = asserted.clone();
+        let claimed = GuestType::parse(&asserted).unwrap_or_default();
+        if conflict.is_empty() && (tech == GuestType::Unknown || tech == claimed) {
+            tech = claimed;
             used_assertion = true;
         } else if conflict.is_empty() {
             conflict = format!("evidence says {tech}, asserted {asserted}");
-            tech = "unknown".to_string();
+            tech = GuestType::Unknown;
             used_assertion = true;
         } else {
             conflict = format!("{conflict}; asserted {asserted} unresolved");
@@ -1599,15 +1598,15 @@ fn detect_guest(reader: &EvidenceReader, scan: &CpuScan, sev: i32) -> GuestInfo 
     // The stated type contradicts any other known technology.
     if let Some(stated) = scan.isolation
         && conflict.is_empty()
-        && tech != "unknown"
-        && matches!(stated.name(), "snp" | "tdx" | "vbs")
-        && tech != stated.name()
+        && tech != GuestType::Unknown
+        && matches!(stated.name(), "sev-snp" | "tdx" | "vbs")
+        && tech.word() != stated.name()
     {
         conflict = format!(
             "guest kernel shows {tech} but the hypervisor states {} isolation",
             stated.name()
         );
-        tech = "unknown".to_string();
+        tech = GuestType::Unknown;
     }
     GuestInfo {
         tech,
@@ -1635,7 +1634,7 @@ fn detect_with_node(
         // A guest carrying its own contradiction keeps
         // its more specific text (its tech is already
         // unknown there).
-        guest.tech = "unknown".to_string();
+        guest.tech = GuestType::Unknown;
         if guest.conflict.is_empty() {
             guest.conflict = cross;
         }
@@ -1755,6 +1754,7 @@ mod tests {
         CpuScan, FlagHits, GuestInfo, HypervInfo, P_SEV_DEVICE, cross_assertion_conflict,
         detect_environment, detect_hyperv, platform_cell_for_environment, platform_cell_for_guest,
     };
+    use crate::model::guest::GuestType;
     use crate::platform::reader::{
         EVIDENCE_ABSENT, EVIDENCE_OK, EvidenceReader, open_evidence_reader,
     };
@@ -1797,7 +1797,7 @@ mod tests {
     /// Constructed finished guest verdict.
     fn hyperv_guest(tech: &str, conflict: &str) -> GuestInfo {
         GuestInfo {
-            tech: tech.to_string(),
+            tech: GuestType::parse(tech).expect("guest type"),
             signals: Vec::new(),
             asserted: false,
             conflict: conflict.to_string(),
@@ -1817,34 +1817,24 @@ mod tests {
     #[test]
     fn platform_cell_maps_exact_techs_only() {
         let guest = |tech: &str, conflict: &str| GuestInfo {
-            tech: tech.to_string(),
+            tech: GuestType::parse(tech).expect("guest type"),
             signals: Vec::new(),
             asserted: false,
             conflict: conflict.to_string(),
         };
+        assert_eq!(platform_cell_for_guest(&guest("none", "")), Some("none"));
         assert_eq!(
-            platform_cell_for_guest(&guest("ordinary", "")),
-            Some("ordinary-linux")
+            platform_cell_for_guest(&guest("sev-snp", "")),
+            Some("sev-snp")
         );
-        assert_eq!(platform_cell_for_guest(&guest("snp", "")), Some("sev-snp"));
-        assert_eq!(
-            platform_cell_for_guest(&guest("tdx", "")),
-            Some("tdx-standalone")
-        );
-        assert_eq!(
-            platform_cell_for_guest(&guest("sev-classic", "")),
-            Some("sev")
-        );
+        assert_eq!(platform_cell_for_guest(&guest("tdx", "")), Some("tdx"));
+        assert_eq!(platform_cell_for_guest(&guest("sev", "")), Some("sev"));
         assert_eq!(
             platform_cell_for_guest(&guest("sev-es", "")),
             Some("sev-es")
         );
         assert_eq!(platform_cell_for_guest(&guest("unknown", "")), None);
-        assert_eq!(
-            platform_cell_for_guest(&guest("ordinary", "snp-vs-tdx")),
-            None
-        );
-        assert_eq!(platform_cell_for_guest(&guest("bogus", "")), None);
+        assert_eq!(platform_cell_for_guest(&guest("none", "snp-vs-tdx")), None);
     }
 
     fn hyperv(present: &str, isolation: &str, paravisor: &str, asserted: bool) -> HypervInfo {
@@ -1866,7 +1856,7 @@ mod tests {
             (
                 "hyperv-snp-7.0",
                 "present",
-                "snp",
+                "sev-snp",
                 "present",
                 true,
                 Some("hyper-v"),
@@ -1885,7 +1875,7 @@ mod tests {
                 "none",
                 "unknown",
                 false,
-                Some("ordinary-linux"),
+                Some("none"),
             ),
             (
                 "hyperv-denied-7.0",
@@ -1935,7 +1925,7 @@ mod tests {
         let env = detect_environment(&reader);
         assert_eq!(
             env.hyperv.conflict,
-            "sev-classic guest technology has no Hyper-V isolation mapping"
+            "sev guest technology has no Hyper-V isolation mapping"
         );
         // The denied root lists the bus path, exactly like the
         // guest node denials.
@@ -1951,8 +1941,8 @@ mod tests {
         // signals name the absent bus.
         for (root, cell) in [
             ("snp-7.0", Some("sev-snp")),
-            ("tdx-7.0", Some("tdx-standalone")),
-            ("ordinary-7.0", Some("ordinary-linux")),
+            ("tdx-7.0", Some("tdx")),
+            ("ordinary-7.0", Some("none")),
         ] {
             let reader = open_evidence_reader(&fx(root)).expect("root opens");
             let env = detect_environment(&reader);
@@ -1985,7 +1975,7 @@ mod tests {
                 "hyperv-denied-7.0",
                 true,
                 true,
-                "snp",
+                "sev-snp",
                 "",
                 "unknown",
                 "unknown",
@@ -1997,7 +1987,7 @@ mod tests {
                 "hyperv-ordinary-7.0",
                 false,
                 false,
-                "snp",
+                "sev-snp",
                 "",
                 "unknown",
                 "unknown",
@@ -2007,7 +1997,7 @@ mod tests {
                 "ordinary-7.0",
                 false,
                 false,
-                "ordinary",
+                "none",
                 "",
                 "unknown",
                 "unknown",
@@ -2020,7 +2010,7 @@ mod tests {
                 "ordinary-7.0",
                 true,
                 false,
-                "snp",
+                "sev-snp",
                 "nodes disagree",
                 "absent",
                 "unknown",
@@ -2030,7 +2020,7 @@ mod tests {
                 "ordinary-7.0",
                 true,
                 true,
-                "sev-classic",
+                "sev",
                 "",
                 "absent",
                 "unknown",
@@ -2041,7 +2031,7 @@ mod tests {
                 "hyperv-ordinary-7.0",
                 true,
                 false,
-                "ordinary",
+                "none",
                 "",
                 "unknown",
                 "unknown",
@@ -2052,10 +2042,10 @@ mod tests {
                 "hyperv-ordinary-7.0",
                 true,
                 true,
-                "snp",
+                "sev-snp",
                 "",
                 "present",
-                "snp",
+                "sev-snp",
                 "",
             ),
             (
@@ -2073,7 +2063,7 @@ mod tests {
                 "hyperv-ordinary-7.0",
                 true,
                 true,
-                "ordinary",
+                "none",
                 "",
                 "present",
                 "none",
@@ -2084,11 +2074,11 @@ mod tests {
                 "hyperv-ordinary-7.0",
                 true,
                 true,
-                "sev-classic",
+                "sev",
                 "",
                 "present",
                 "unknown",
-                "sev-classic guest technology has no Hyper-V isolation mapping",
+                "sev guest technology has no Hyper-V isolation mapping",
             ),
             // E9: unknown tech proves presence only.
             (
@@ -2107,7 +2097,7 @@ mod tests {
                 "hyperv-ordinary-7.0",
                 true,
                 true,
-                "snp",
+                "sev-snp",
                 "nodes disagree",
                 "present",
                 "unknown",
@@ -2117,7 +2107,7 @@ mod tests {
                 "hyperv-ordinary-7.0",
                 true,
                 true,
-                "ordinary",
+                "none",
                 "flags disagree",
                 "present",
                 "unknown",
@@ -2138,11 +2128,8 @@ mod tests {
         }
         // E7 carries the none-row signal in frozen order.
         let reader = hyperv_reader("hyperv-ordinary-7.0", "", "");
-        let (_, signals) = detect_hyperv(
-            &reader,
-            &hyperv_guest("ordinary", ""),
-            &hyperv_scan(true, true),
-        );
+        let (_, signals) =
+            detect_hyperv(&reader, &hyperv_guest("none", ""), &hyperv_scan(true, true));
         assert_eq!(
             signals,
             vec![
@@ -2156,7 +2143,7 @@ mod tests {
         let reader = hyperv_reader("hyperv-ordinary-7.0", "", "");
         let (_, signals) = detect_hyperv(
             &reader,
-            &hyperv_guest("snp", ""),
+            &hyperv_guest("sev-snp", ""),
             &hyperv_scan(false, false),
         );
         assert_eq!(
@@ -2191,7 +2178,7 @@ mod tests {
             (
                 "hyperv-ordinary-7.0",
                 true,
-                "snp",
+                "sev-snp",
                 "nodes disagree",
                 "hyperv-snp-paravisor",
                 "nodes disagree; asserted hyperv-snp-paravisor unresolved",
@@ -2199,7 +2186,7 @@ mod tests {
             (
                 "hyperv-ordinary-7.0",
                 false,
-                "ordinary",
+                "none",
                 "",
                 "hyperv-tdx-host",
                 "vmbus bus present but hypervisor cpu flag absent; \
@@ -2227,25 +2214,25 @@ mod tests {
         for (root, tech, value, conflict) in [
             (
                 "hyperv-ordinary-7.0",
-                "ordinary",
+                "none",
                 "hyperv-snp-paravisor",
                 "evidence says present/none/unknown, asserted hyperv-snp-paravisor",
             ),
             (
                 "ordinary-7.0",
-                "snp",
+                "sev-snp",
                 "hyperv-snp-paravisor",
                 "evidence says absent/unknown/unknown, asserted hyperv-snp-paravisor",
             ),
             (
                 "hyperv-ordinary-7.0",
-                "snp",
+                "sev-snp",
                 "hyperv-none",
-                "evidence says present/snp/unknown, asserted hyperv-none",
+                "evidence says present/sev-snp/unknown, asserted hyperv-none",
             ),
             (
                 "ordinary-7.0",
-                "ordinary",
+                "none",
                 "hyperv-none",
                 "evidence says absent/unknown/unknown, asserted hyperv-none",
             ),
@@ -2267,7 +2254,13 @@ mod tests {
         // fills an unknown axis, including the
         // hyperv-none present triple.
         for (tech, value, present, isolation, paravisor) in [
-            ("snp", "hyperv-snp-paravisor", "present", "snp", "present"),
+            (
+                "sev-snp",
+                "hyperv-snp-paravisor",
+                "present",
+                "sev-snp",
+                "present",
+            ),
             ("unknown", "hyperv-tdx-host", "present", "tdx", "absent"),
             ("unknown", "hyperv-none", "present", "none", "unknown"),
         ] {
@@ -2286,9 +2279,9 @@ mod tests {
         }
         // A4: fully agreeing triples keep the evidence.
         for (tech, value) in [
-            ("snp", "hyperv-snp-unknown"),
+            ("sev-snp", "hyperv-snp-unknown"),
             ("tdx", "hyperv-tdx-unknown"),
-            ("ordinary", "hyperv-none"),
+            ("none", "hyperv-none"),
         ] {
             let reader = hyperv_reader("hyperv-ordinary-7.0", value, "");
             let (verdict, _) =
@@ -2297,10 +2290,13 @@ mod tests {
             assert!(verdict.conflict.is_empty(), "A4 {value}");
         }
         let reader = hyperv_reader("hyperv-ordinary-7.0", "hyperv-snp-unknown", "");
-        let (verdict, _) =
-            detect_hyperv(&reader, &hyperv_guest("snp", ""), &hyperv_scan(true, true));
+        let (verdict, _) = detect_hyperv(
+            &reader,
+            &hyperv_guest("sev-snp", ""),
+            &hyperv_scan(true, true),
+        );
         assert_eq!(verdict.present, "present");
-        assert_eq!(verdict.isolation, "snp");
+        assert_eq!(verdict.isolation, "sev-snp");
         assert_eq!(verdict.paravisor, "unknown");
     }
 
@@ -2321,7 +2317,7 @@ mod tests {
             env.hyperv.conflict,
             "asserted guest tech tdx contradicts asserted hyperv topology hyperv-snp-paravisor"
         );
-        assert_eq!(env.guest.tech, "unknown");
+        assert_eq!(env.guest.tech.word(), "unknown");
         assert!(env.guest.asserted);
         assert_eq!(
             env.guest.conflict,
@@ -2345,16 +2341,16 @@ mod tests {
         for (topology, guest_asserted, tech, present, isolation, paravisor, asserted) in [
             (
                 "hyperv-snp-paravisor",
-                "snp",
-                "snp",
+                "sev-snp",
+                "sev-snp",
                 "present",
-                "snp",
+                "sev-snp",
                 "present",
                 true,
             ),
             (
                 "hyperv-vbs-paravisor",
-                "snp",
+                "sev-snp",
                 "unknown",
                 "present",
                 "vbs",
@@ -2364,7 +2360,7 @@ mod tests {
             (
                 "hyperv-none",
                 "tdx",
-                "ordinary",
+                "none",
                 "present",
                 "none",
                 "unknown",
@@ -2373,9 +2369,9 @@ mod tests {
             (
                 "hyperv-snp-paravisor",
                 "",
-                "snp",
+                "sev-snp",
                 "present",
-                "snp",
+                "sev-snp",
                 "present",
                 true,
             ),
@@ -2415,7 +2411,7 @@ mod tests {
         // bus defers to the guest mapping; anything unproven maps
         // to nothing.
         let guest = |tech: &str, conflict: &str| GuestInfo {
-            tech: tech.to_string(),
+            tech: GuestType::parse(tech).expect("guest type"),
             signals: Vec::new(),
             asserted: false,
             conflict: conflict.to_string(),
@@ -2426,9 +2422,9 @@ mod tests {
         };
         for (tech, gconf, hv, cell) in [
             (
-                "snp",
+                "sev-snp",
                 "",
-                hyperv("present", "snp", "present", true),
+                hyperv("present", "sev-snp", "present", true),
                 Some("hyper-v"),
             ),
             (
@@ -2438,19 +2434,19 @@ mod tests {
                 Some("hyper-v"),
             ),
             (
-                "ordinary",
+                "none",
                 "",
                 hyperv("present", "vbs", "present", true),
                 Some("hyper-v"),
             ),
             (
-                "ordinary",
+                "none",
                 "",
                 hyperv("present", "none", "unknown", false),
-                Some("ordinary-linux"),
+                Some("none"),
             ),
             (
-                "snp",
+                "sev-snp",
                 "",
                 hyperv("absent", "unknown", "unknown", false),
                 Some("sev-snp"),
@@ -2459,17 +2455,17 @@ mod tests {
                 "tdx",
                 "",
                 hyperv("absent", "unknown", "unknown", false),
-                Some("tdx-standalone"),
+                Some("tdx"),
             ),
             (
-                "ordinary",
+                "none",
                 "",
                 hyperv("absent", "unknown", "unknown", false),
-                Some("ordinary-linux"),
+                Some("none"),
             ),
-            ("snp", "", HypervInfo::default(), None),
+            ("sev-snp", "", HypervInfo::default(), None),
             (
-                "snp",
+                "sev-snp",
                 "",
                 hyperv("present", "unknown", "unknown", false),
                 None,
@@ -2481,9 +2477,9 @@ mod tests {
                 None,
             ),
             (
-                "snp",
+                "sev-snp",
                 "nodes disagree",
-                hyperv("present", "snp", "present", true),
+                hyperv("present", "sev-snp", "present", true),
                 None,
             ),
         ] {
@@ -2496,7 +2492,7 @@ mod tests {
             );
         }
         assert_eq!(
-            platform_cell_for_environment(&guest("snp", ""), &conflicted),
+            platform_cell_for_environment(&guest("sev-snp", ""), &conflicted),
             None
         );
     }
@@ -2515,20 +2511,20 @@ mod tests {
             )
         );
         assert_eq!(
-            cross_assertion_conflict("hyperv-tdx-host", "snp").as_deref(),
-            Some("asserted guest tech snp contradicts asserted hyperv topology hyperv-tdx-host")
-        );
-        assert_eq!(
-            cross_assertion_conflict("hyperv-snp-unknown", "sev-classic").as_deref(),
+            cross_assertion_conflict("hyperv-tdx-host", "sev-snp").as_deref(),
             Some(
-                "asserted guest tech sev-classic contradicts asserted hyperv topology hyperv-snp-unknown"
+                "asserted guest tech sev-snp contradicts asserted hyperv topology hyperv-tdx-host"
             )
         );
+        assert_eq!(
+            cross_assertion_conflict("hyperv-snp-unknown", "sev").as_deref(),
+            Some("asserted guest tech sev contradicts asserted hyperv topology hyperv-snp-unknown")
+        );
         for (hyperv_asserted, guest_asserted) in [
-            ("hyperv-snp-paravisor", "snp"),
+            ("hyperv-snp-paravisor", "sev-snp"),
             ("hyperv-tdx-host", "tdx"),
-            ("hyperv-snp-unknown", "snp"),
-            ("hyperv-vbs-paravisor", "snp"),
+            ("hyperv-snp-unknown", "sev-snp"),
+            ("hyperv-vbs-paravisor", "sev-snp"),
             ("hyperv-vbs-host", "tdx"),
             ("hyperv-none", "tdx"),
             ("hyperv-snp-paravisor", ""),
@@ -2559,7 +2555,7 @@ mod tests {
     fn guest_ordinary() {
         let r = open_evidence_reader(&fx("ordinary-7.0")).expect("fixture opens");
         let env = detect_environment(&r);
-        assert_eq!(env.guest.tech, "ordinary");
+        assert_eq!(env.guest.tech.word(), "none");
         assert!(!env.guest.asserted);
         assert_eq!(env.guest.conflict, "");
         assert_eq!(env.guest.signals.len(), 10);
@@ -2579,7 +2575,7 @@ mod tests {
     fn guest_snp() {
         let r = open_evidence_reader(&fx("snp-7.0")).expect("fixture opens");
         let env = detect_environment(&r);
-        assert_eq!(env.guest.tech, "snp");
+        assert_eq!(env.guest.tech.word(), "sev-snp");
         assert!(!env.guest.asserted);
         assert!(has_signal(&env.guest.signals, "sev-node:present"));
         assert!(has_signal(&env.guest.signals, "cpu-flags:ok:sev+sev_snp"));
@@ -2589,7 +2585,7 @@ mod tests {
     fn guest_tdx() {
         let r = open_evidence_reader(&fx("tdx-7.0")).expect("fixture opens");
         let env = detect_environment(&r);
-        assert_eq!(env.guest.tech, "tdx");
+        assert_eq!(env.guest.tech.word(), "tdx");
         assert!(has_signal(&env.guest.signals, "cpu-flags:ok:tdx_guest"));
     }
 
@@ -2601,7 +2597,7 @@ mod tests {
         // verdict stops requiring hypervisor evidence.
         let r = open_evidence_reader(&fx("tdx-no-hypervisor-7.0")).expect("fixture opens");
         let env = detect_environment(&r);
-        assert_eq!(env.guest.tech, "unknown");
+        assert_eq!(env.guest.tech.word(), "unknown");
         assert!(!env.guest.conflict.is_empty());
         assert!(has_signal(&env.guest.signals, "tdx-node:present"));
         assert!(has_signal(&env.guest.signals, "cpu-flags:ok:tdx_guest"));
@@ -2614,16 +2610,16 @@ mod tests {
         // keeps the tdx label and its exact cell.
         let r = open_evidence_reader(&fx("tdx-7.0")).expect("fixture opens");
         let env = detect_environment(&r);
-        assert_eq!(env.guest.tech, "tdx");
+        assert_eq!(env.guest.tech.word(), "tdx");
         assert_eq!(env.guest.conflict, "");
-        assert_eq!(platform_cell_for_guest(&env.guest), Some("tdx-standalone"));
+        assert_eq!(platform_cell_for_guest(&env.guest), Some("tdx"));
     }
 
     #[test]
     fn guest_sev_classic() {
         let r = open_evidence_reader(&fx("sev-classic-7.0")).expect("fixture opens");
         let env = detect_environment(&r);
-        assert_eq!(env.guest.tech, "sev-classic");
+        assert_eq!(env.guest.tech.word(), "sev");
         assert!(has_signal(&env.guest.signals, "cpu-flags:ok:sev"));
     }
 
@@ -2631,7 +2627,7 @@ mod tests {
     fn guest_unavailable() {
         let r = open_evidence_reader(&fx("unavailable-evidence")).expect("fixture opens");
         let env = detect_environment(&r);
-        assert_eq!(env.guest.tech, "unknown");
+        assert_eq!(env.guest.tech.word(), "unknown");
         assert_eq!(env.guest.conflict, "");
         assert!(has_signal(&env.guest.signals, "cpu-flags:absent"));
     }
@@ -2640,7 +2636,7 @@ mod tests {
     fn guest_conflict_nodes() {
         let r = open_evidence_reader(&fx("conflicting-evidence")).expect("fixture opens");
         let env = detect_environment(&r);
-        assert_eq!(env.guest.tech, "unknown");
+        assert_eq!(env.guest.tech.word(), "unknown");
         assert_eq!(
             env.guest.conflict,
             "sev-guest and tdx-guest nodes both present"
@@ -2651,7 +2647,7 @@ mod tests {
     fn guest_conflict_flags() {
         let r = open_evidence_reader(&fx("conflicting-flags")).expect("fixture opens");
         let env = detect_environment(&r);
-        assert_eq!(env.guest.tech, "unknown");
+        assert_eq!(env.guest.tech.word(), "unknown");
         assert_eq!(
             env.guest.conflict,
             "sev-guest node present but cpu flags lack sev"
@@ -2662,7 +2658,7 @@ mod tests {
     fn guest_conflict_mixed_sev() {
         let r = open_evidence_reader(&fx("conflicting-flags-sev-tdx")).expect("fixture opens");
         let env = detect_environment(&r);
-        assert_eq!(env.guest.tech, "unknown");
+        assert_eq!(env.guest.tech.word(), "unknown");
         assert_eq!(
             env.guest.conflict,
             "sev-guest node present with tdx_guest cpu flag"
@@ -2673,7 +2669,7 @@ mod tests {
     fn guest_conflict_mixed_tdx() {
         let r = open_evidence_reader(&fx("conflicting-flags-tdx-sev")).expect("fixture opens");
         let env = detect_environment(&r);
-        assert_eq!(env.guest.tech, "unknown");
+        assert_eq!(env.guest.tech.word(), "unknown");
         assert_eq!(
             env.guest.conflict,
             "tdx-guest node present with sev cpu flags"
@@ -2684,16 +2680,16 @@ mod tests {
     fn asserted_tiebreak() {
         let r = open_evidence_reader(&fx("user-asserted-snp")).expect("fixture opens");
         let env = detect_environment(&r);
-        assert_eq!(env.guest.tech, "snp");
+        assert_eq!(env.guest.tech.word(), "sev-snp");
         assert!(env.guest.asserted);
-        assert!(has_signal(&env.guest.signals, "asserted:snp"));
+        assert!(has_signal(&env.guest.signals, "asserted:sev-snp"));
     }
 
     #[test]
     fn asserted_agree() {
         let r = open_evidence_reader(&fx("user-asserted-agree")).expect("fixture opens");
         let env = detect_environment(&r);
-        assert_eq!(env.guest.tech, "snp");
+        assert_eq!(env.guest.tech.word(), "sev-snp");
         assert!(env.guest.asserted);
         assert_eq!(env.guest.conflict, "");
     }
@@ -2702,16 +2698,16 @@ mod tests {
     fn asserted_conflict() {
         let r = open_evidence_reader(&fx("user-asserted-conflict")).expect("fixture opens");
         let env = detect_environment(&r);
-        assert_eq!(env.guest.tech, "unknown");
+        assert_eq!(env.guest.tech.word(), "unknown");
         assert!(env.guest.asserted);
-        assert_eq!(env.guest.conflict, "evidence says snp, asserted tdx");
+        assert_eq!(env.guest.conflict, "evidence says sev-snp, asserted tdx");
     }
 
     #[test]
     fn denied_guest_node() {
         let r = open_evidence_reader(&fx("denied-guest-node")).expect("fixture opens");
         let env = detect_environment(&r);
-        assert_eq!(env.guest.tech, "unknown");
+        assert_eq!(env.guest.tech.word(), "unknown");
         assert_eq!(env.denied.len(), 1);
         assert_eq!(env.denied[0], "/dev/sev-guest");
         assert!(has_signal(&env.guest.signals, "sev-node:denied"));
@@ -2720,17 +2716,17 @@ mod tests {
     #[test]
     fn denied_guest_node_admits_only_hookless_sources_unverified() {
         use super::{platform_cell_for_capability, unknown_cell_remedy};
-        use crate::model::exposure::{PLANNED_CAPABILITIES, UNVERIFIED_CELL};
+        use crate::model::exposure::{PLANNED_CAPABILITIES, UNKNOWN_CELL};
         let r = open_evidence_reader(&fx("denied-guest-node")).expect("fixture opens");
         let env = detect_environment(&r);
         // The denied node is never promoted to a technology.
-        assert_eq!(env.guest.tech, "unknown");
+        assert_eq!(env.guest.tech.word(), "unknown");
         assert_eq!(platform_cell_for_environment(&env.guest, &env.hyperv), None);
         for cap in PLANNED_CAPABILITIES {
             let hookless = matches!(cap, "mapping-inventory" | "exposure-context");
             assert_eq!(
                 platform_cell_for_capability(cap, &env.guest, &env.hyperv),
-                hookless.then_some(UNVERIFIED_CELL),
+                hookless.then_some(UNKNOWN_CELL),
                 "{cap}"
             );
         }
@@ -2744,7 +2740,7 @@ mod tests {
         use super::{platform_cell_for_capability, unknown_cell_remedy};
         let absent = hyperv("absent", "unknown", "unknown", false);
         let guest = |signal: &str, conflict: &str| GuestInfo {
-            tech: "unknown".to_string(),
+            tech: GuestType::parse("unknown").expect("guest type"),
             signals: vec![signal.to_string()],
             asserted: false,
             conflict: conflict.to_string(),
@@ -2769,13 +2765,13 @@ mod tests {
             let tdx = guest("tdx-node:denied", "");
             assert_eq!(
                 platform_cell_for_capability(cap, &tdx, &absent),
-                Some("unverified")
+                Some("unknown")
             );
             assert!(unknown_cell_remedy(&tdx, &absent).contains("/dev/tdx_guest"));
         }
         // A resolved guest keeps its exact cell.
         let snp = GuestInfo {
-            tech: "snp".to_string(),
+            tech: GuestType::parse("sev-snp").expect("guest type"),
             ..guest("sev-node:present", "")
         };
         assert_eq!(
@@ -2811,7 +2807,7 @@ mod tests {
         let snp = detect_environment(
             &open_evidence_reader(&gate("cc-flags-nonode")).expect("fixture opens"),
         );
-        assert_eq!(snp.guest.tech, "unknown");
+        assert_eq!(snp.guest.tech.word(), "unknown");
         assert_eq!(
             snp.guest.conflict,
             "cpu flag sev_snp without guest node: confidential guest\
@@ -2824,7 +2820,7 @@ mod tests {
         let tdx = detect_environment(
             &open_evidence_reader(&gate("cc-tdx-nonode")).expect("fixture opens"),
         );
-        assert_eq!(tdx.guest.tech, "unknown");
+        assert_eq!(tdx.guest.tech.word(), "unknown");
         assert_eq!(
             tdx.guest.conflict,
             "cpu flag tdx_guest without guest node: confidential guest\
@@ -2833,14 +2829,14 @@ mod tests {
         let sev = detect_environment(
             &open_evidence_reader(&gate("cc-sev-nonode")).expect("fixture opens"),
         );
-        assert_eq!(sev.guest.tech, "unknown");
+        assert_eq!(sev.guest.tech.word(), "unknown");
         // Such a guest never has a node: nothing is missing.
         assert_eq!(sev.guest.conflict, "");
         assert!(has_signal(&sev.guest.signals, "cc-flags:without-node:sev"));
         let host = detect_environment(
             &open_evidence_reader(&gate("cc-flags-host")).expect("fixture opens"),
         );
-        assert_eq!(host.guest.tech, "ordinary");
+        assert_eq!(host.guest.tech.word(), "none");
         assert_eq!(host.guest.conflict, "");
         let tsm =
             detect_environment(&open_evidence_reader(&gate("cc-tsm")).expect("fixture opens"));
@@ -2867,7 +2863,7 @@ mod tests {
                     matches!(cap, "census" | "mapping-inventory" | "exposure-context");
                 assert_eq!(
                     platform_cell_for_capability(cap, &env.guest, hyperv),
-                    reads_no_type.then_some("unverified"),
+                    reads_no_type.then_some("unknown"),
                     "{cap}"
                 );
             }
@@ -2903,15 +2899,15 @@ mod tests {
         // Nothing shown, and flags alone.
         for root in ["cc-amd-noflags", "cc-sev-nonode", "cc-flags-nonode"] {
             for (status, tech, cell) in [
-                (SEV, "sev-classic", "sev"),
+                (SEV, "sev", "sev"),
                 (SEV | ES, "sev-es", "sev-es"),
-                (SEV | ES | SNP, "snp", "sev-snp"),
-                (SEV | ES | SNP | 1 << 20, "snp", "sev-snp"),
-                (0, "ordinary", "ordinary-linux"),
+                (SEV | ES | SNP, "sev-snp", "sev-snp"),
+                (SEV | ES | SNP | 1 << 20, "sev-snp", "sev-snp"),
+                (0, "none", "none"),
             ] {
                 let env = of(gate(root), Some(status));
                 assert_eq!(
-                    (&*env.guest.tech, &*env.guest.conflict),
+                    (env.guest.tech.word(), &*env.guest.conflict),
                     (tech, ""),
                     "{root}"
                 );
@@ -2923,14 +2919,14 @@ mod tests {
         // An SNP guest without the module that makes its node.
         let no_node = fx("snp-device-no-node");
         let guest = of(no_node.clone(), Some(SEV | ES | SNP)).guest;
-        assert_eq!((&*guest.tech, &*guest.conflict), ("snp", ""));
+        assert_eq!((guest.tech.word(), &*guest.conflict), ("sev-snp", ""));
         // With vTOM the marks belong to a paravisor.
         for root in ["cc-amd-noflags", "cc-sev-nonode"] {
-            assert_eq!(of(gate(root), Some(VTOM)).guest.tech, "unknown");
+            assert_eq!(of(gate(root), Some(VTOM)).guest.tech.word(), "unknown");
         }
         let contradicts = |root: String, status: u64| {
             let guest = of(root.clone(), Some(status)).guest;
-            assert_eq!(guest.tech, "unknown", "{root}");
+            assert_eq!(guest.tech.word(), "unknown", "{root}");
             assert!(guest.conflict.contains("sev_status says"), "{root}");
         };
         contradicts(gate("cc-snp-vmpl"), 0);
@@ -2939,8 +2935,11 @@ mod tests {
         contradicts(gate("cc-snp-vmpl"), SEV | ES);
         contradicts(gate("cc-snp-vmpl-tdx"), SEV | ES | SNP);
         // An Intel CPU and a host have none, whatever was read.
-        assert_eq!(of(fx("ordinary-7.0"), Some(SEV)).guest.tech, "ordinary");
-        assert_eq!(of(gate("cc-flags-host"), Some(SEV)).guest.tech, "ordinary");
+        assert_eq!(of(fx("ordinary-7.0"), Some(SEV)).guest.tech.word(), "none");
+        assert_eq!(
+            of(gate("cc-flags-host"), Some(SEV)).guest.tech.word(),
+            "none"
+        );
     }
 
     #[test]
@@ -2950,13 +2949,13 @@ mod tests {
             detect_environment(&open_evidence_reader(&root).expect("fixture opens")).guest
         };
         let amd = of(gate("cc-amd-noflags"));
-        assert_eq!((&*amd.tech, &*amd.conflict), ("ordinary", ""));
+        assert_eq!((amd.tech.word(), &*amd.conflict), ("none", ""));
         assert!(has_signal(&amd.signals, "ordinary:absent-nodes-inference"));
         assert!(has_signal(&amd.signals, SIGNAL));
         // Intel has no SEV, and a host is no guest.
         for root in [fx("ordinary-7.0"), gate("cc-flags-host")] {
             let guest = of(root.clone());
-            assert_eq!(guest.tech, "ordinary", "{root}");
+            assert_eq!(guest.tech.word(), "none", "{root}");
             assert!(!has_signal(&guest.signals, SIGNAL), "{root}");
         }
     }
@@ -2965,13 +2964,13 @@ mod tests {
     fn cc_sev_vmpl_affirms_snp() {
         let vmpl =
             detect_environment(&open_evidence_reader(&gate("cc-snp-vmpl")).expect("fixture opens"));
-        assert_eq!(vmpl.guest.tech, "snp");
+        assert_eq!(vmpl.guest.tech.word(), "sev-snp");
         assert_eq!(vmpl.guest.conflict, "");
         assert!(has_signal(&vmpl.guest.signals, "sev-vmpl:0"));
         let tdx = detect_environment(
             &open_evidence_reader(&gate("cc-snp-vmpl-tdx")).expect("fixture opens"),
         );
-        assert_eq!(tdx.guest.tech, "unknown");
+        assert_eq!(tdx.guest.tech.word(), "unknown");
         assert_eq!(
             tdx.guest.conflict,
             "sev-guest node present with tdx_guest cpu flag"
@@ -2979,7 +2978,7 @@ mod tests {
         let bad = detect_environment(
             &open_evidence_reader(&gate("cc-snp-vmpl-bad")).expect("fixture opens"),
         );
-        assert_eq!(bad.guest.tech, "unknown");
+        assert_eq!(bad.guest.tech.word(), "unknown");
         assert_eq!(
             bad.guest.conflict,
             "sev-guest node present but cpu flags lack sev"
@@ -2988,7 +2987,7 @@ mod tests {
         let nonode = detect_environment(
             &open_evidence_reader(&gate("cc-vmpl-nonode")).expect("fixture opens"),
         );
-        assert_eq!(nonode.guest.tech, "unknown");
+        assert_eq!(nonode.guest.tech.word(), "unknown");
         assert_eq!(
             nonode.guest.conflict,
             "sev vmpl node present without sev-guest node:\
@@ -2998,7 +2997,7 @@ mod tests {
         let denied = detect_environment(
             &open_evidence_reader(&gate("cc-vmpl-denied-nonode")).expect("fixture opens"),
         );
-        assert_eq!(denied.guest.tech, "unknown");
+        assert_eq!(denied.guest.tech.word(), "unknown");
         assert_eq!(
             denied.guest.conflict,
             "sev vmpl node present without sev-guest node:\
@@ -3011,7 +3010,7 @@ mod tests {
     fn snp_without_vmpl_is_identified_by_the_platform_device() {
         let r = open_evidence_reader(&fx("snp-device-6.1")).expect("fixture opens");
         let env = detect_environment(&r);
-        assert_eq!(env.guest.tech, "snp");
+        assert_eq!(env.guest.tech.word(), "sev-snp");
         assert_eq!(env.guest.conflict, "");
         assert!(has_signal(&env.guest.signals, "sev-device:present"));
         assert!(has_signal(&env.guest.signals, "cpu-flags:ok:none"));
@@ -3028,7 +3027,7 @@ mod tests {
         r.denied.push(P_SEV_DEVICE.to_string());
         let denied = detect_environment(&r);
         for env in [&bare, &denied] {
-            assert_eq!(env.guest.tech, "unknown");
+            assert_eq!(env.guest.tech.word(), "unknown");
             assert_eq!(
                 env.guest.conflict,
                 "sev-guest node present but cpu flags lack sev"
@@ -3049,7 +3048,7 @@ mod tests {
     fn platform_device_without_node_is_never_ordinary() {
         let mut r = open_evidence_reader(&fx("snp-device-no-node")).expect("fixture opens");
         let env = detect_environment(&r);
-        assert_eq!(env.guest.tech, "unknown");
+        assert_eq!(env.guest.tech.word(), "unknown");
         assert_eq!(
             env.guest.conflict,
             "sev-guest platform device present without sev-guest node:\
@@ -3061,7 +3060,7 @@ mod tests {
         let both = detect_environment(
             &open_evidence_reader(&fx("snp-device-vmpl-no-node")).expect("fixture opens"),
         );
-        assert_eq!(both.guest.tech, "unknown");
+        assert_eq!(both.guest.tech.word(), "unknown");
         assert!(
             both.guest.conflict.contains("load the sev-guest module"),
             "{}",
@@ -3072,7 +3071,7 @@ mod tests {
         // Unreadable flags do not hide it either.
         r.denied.push(super::P_CPUINFO.to_string());
         let blind = detect_environment(&r);
-        assert_eq!(blind.guest.tech, "unknown");
+        assert_eq!(blind.guest.tech.word(), "unknown");
         assert_eq!(blind.guest.conflict, env.guest.conflict);
     }
 
@@ -3099,7 +3098,7 @@ mod tests {
             )
             .expect("cpuinfo");
             let env = detect_environment(&open_evidence_reader(root).expect("root opens"));
-            assert_eq!(env.guest.tech, "unknown");
+            assert_eq!(env.guest.tech.word(), "unknown");
             env.guest.conflict
         };
         let hint = "load the sev-guest module";
@@ -3130,7 +3129,7 @@ mod tests {
             ),
             (
                 "hyperv-sev-classic-7.0",
-                "sev-classic guest technology has no Hyper-V isolation mapping",
+                "sev guest technology has no Hyper-V isolation mapping",
             ),
         ] {
             let env = detect_environment(&open_evidence_reader(&fx(root)).expect("opens"));
@@ -3147,20 +3146,20 @@ mod tests {
         let mut r = open_evidence_reader(&fx("ordinary-7.0")).expect("fixture opens");
         r.denied.push(P_SEV_DEVICE.to_string());
         let env = detect_environment(&r);
-        assert_eq!(env.guest.tech, "unknown");
+        assert_eq!(env.guest.tech.word(), "unknown");
         assert_eq!(env.guest.conflict, "");
         assert!(has_signal(&env.guest.signals, "sev-device:denied"));
         assert_eq!(env.denied, [P_SEV_DEVICE]);
         assert_eq!(platform_cell_for_environment(&env.guest, &env.hyperv), None);
         assert_eq!(
             platform_cell_for_capability("mapping-inventory", &env.guest, &env.hyperv),
-            Some("unverified")
+            Some("unknown")
         );
         assert!(unknown_cell_remedy(&env.guest, &env.hyperv).contains(P_SEV_DEVICE));
         // Reported beside unreadable flags too.
         r.denied.push(super::P_CPUINFO.to_string());
         let blind = detect_environment(&r);
-        assert_eq!(blind.guest.tech, "unknown");
+        assert_eq!(blind.guest.tech.word(), "unknown");
         assert!(has_signal(&blind.guest.signals, "sev-device:denied"));
     }
 
@@ -3177,7 +3176,7 @@ mod tests {
             ),
         ] {
             let env = detect_environment(&open_evidence_reader(&fx(root)).expect("fixture opens"));
-            assert_eq!(env.guest.tech, "unknown", "{root}");
+            assert_eq!(env.guest.tech.word(), "unknown", "{root}");
             assert_eq!(env.guest.conflict, conflict, "{root}");
             assert!(has_signal(&env.guest.signals, "sev-device:present"));
         }
@@ -3196,7 +3195,7 @@ mod tests {
             ),
         ] {
             let env = detect_environment(&open_evidence_reader(&fx(root)).expect("fixture opens"));
-            assert_eq!(env.guest.tech, "unknown", "{root}");
+            assert_eq!(env.guest.tech.word(), "unknown", "{root}");
             assert_eq!(env.guest.conflict, conflict, "{root}");
             assert!(has_signal(&env.guest.signals, "sev-vmpl:0"), "{root}");
         }
@@ -3212,7 +3211,7 @@ mod tests {
             (malformed, "sev-vmpl:malformed"),
             (denied, "sev-vmpl:denied"),
         ] {
-            assert_eq!(env.guest.tech, "unknown", "{signal}");
+            assert_eq!(env.guest.tech.word(), "unknown", "{signal}");
             assert_eq!(
                 env.guest.conflict,
                 "sev-guest node present but cpu flags lack sev"
@@ -3261,8 +3260,8 @@ mod tests {
     fn platform_device_on_hyperv_is_never_the_plain_snp_cell() {
         let r = open_evidence_reader(&fx("snp-device-hyperv")).expect("fixture opens");
         let env = detect_environment(&r);
-        assert_eq!(env.guest.tech, "snp");
-        assert_eq!(env.hyperv.isolation, "snp");
+        assert_eq!(env.guest.tech.word(), "sev-snp");
+        assert_eq!(env.hyperv.isolation, "sev-snp");
         assert_eq!(
             platform_cell_for_environment(&env.guest, &env.hyperv),
             Some("hyper-v")
@@ -3286,13 +3285,13 @@ mod tests {
     #[test]
     fn isolated_guest_is_never_ordinary() {
         for (root, isolation) in [
-            ("hyperv-isolated-snp", "snp"),
+            ("hyperv-isolated-snp", "sev-snp"),
             ("hyperv-isolated-tdx", "tdx"),
         ] {
             let mut r = open_evidence_reader(&fx(root)).expect("fixture opens");
             let env = detect_environment(&r);
             // The guest kernel shows nothing, so no technology is claimed.
-            assert_eq!(env.guest.tech, "unknown", "{root}");
+            assert_eq!(env.guest.tech.word(), "unknown", "{root}");
             assert_eq!(env.guest.conflict, "", "{root}");
             assert_eq!(env.hyperv, hyperv("present", isolation, "present", false));
             for signal in [
@@ -3315,7 +3314,7 @@ mod tests {
             // No paravisor is named as well.
             r.cpuid[2].1[0] = 0;
             let bare = detect_environment(&r);
-            assert_eq!(bare.guest.tech, "unknown", "{root}");
+            assert_eq!(bare.guest.tech.word(), "unknown", "{root}");
             assert_eq!(bare.hyperv.paravisor, "absent", "{root}");
             assert!(has_signal(&bare.guest.signals, "hyperv-paravisor:absent"));
         }
@@ -3324,15 +3323,15 @@ mod tests {
     #[test]
     fn isolated_guest_without_the_vmbus_directory_is_not_ordinary() {
         let env = detect_environment(&stating(&fx("ordinary-7.0"), 1, 2));
-        assert_eq!(env.guest.tech, "unknown");
-        assert_eq!(env.hyperv, hyperv("present", "snp", "present", false));
+        assert_eq!(env.guest.tech.word(), "unknown");
+        assert_eq!(env.hyperv, hyperv("present", "sev-snp", "present", false));
         assert_eq!(
             platform_cell_for_environment(&env.guest, &env.hyperv),
             Some("hyper-v")
         );
         // A bus this user cannot read still withholds the cell.
         let env = detect_environment(&stating(&fx("hyperv-denied-7.0"), 1, 2));
-        assert_eq!(env.guest.tech, "unknown");
+        assert_eq!(env.guest.tech.word(), "unknown");
         assert_eq!(platform_cell_for_environment(&env.guest, &env.hyperv), None);
     }
 
@@ -3340,7 +3339,7 @@ mod tests {
     fn vbs_isolation_is_named() {
         let r = open_evidence_reader(&fx("hyperv-isolated-vbs")).expect("fixture opens");
         let env = detect_environment(&r);
-        assert_eq!(env.guest.tech, "unknown");
+        assert_eq!(env.guest.tech.word(), "unknown");
         assert_eq!(env.guest.conflict, "");
         assert_eq!(env.hyperv, hyperv("present", "vbs", "present", false));
         assert!(has_signal(&env.guest.signals, "hyperv-isolation:vbs"));
@@ -3361,11 +3360,11 @@ mod tests {
         for r in [no_bit, stating(&fx("hyperv-ordinary-7.0"), 0, 0)] {
             let mut env = detect_environment(&r);
             assert!(has_signal(&env.guest.signals, "hyperv-isolation:none"));
-            assert_eq!(env.guest.tech, "ordinary");
+            assert_eq!(env.guest.tech.word(), "none");
             assert_eq!(env.hyperv.isolation, "none");
             assert_eq!(
                 platform_cell_for_environment(&env.guest, &env.hyperv),
-                Some("ordinary-linux")
+                Some("none")
             );
             // The added signal is the only difference.
             env.guest.signals.retain(|s| s != "hyperv-isolation:none");
@@ -3421,7 +3420,7 @@ mod tests {
         for kind in 4..16 {
             // Bits above the type field do not change it.
             let env = detect_environment(&stating(&fx("hyperv-ordinary-7.0"), 1, 0xFF0 | kind));
-            assert_eq!(env.guest.tech, "unknown", "{kind}");
+            assert_eq!(env.guest.tech.word(), "unknown", "{kind}");
             assert_eq!(env.hyperv, hyperv("present", "unknown", "present", false));
             assert!(has_signal(
                 &env.guest.signals,
@@ -3436,10 +3435,10 @@ mod tests {
         let mut r = stating(&fx("hyperv-ordinary-7.0"), 1, 2);
         r.cpuid[0].1[0] = 0x4000_000B;
         let env = detect_environment(&r);
-        assert_eq!(env.hyperv, hyperv("present", "snp", "present", false));
+        assert_eq!(env.hyperv, hyperv("present", "sev-snp", "present", false));
         // Within the maximum, type 0 is Hyper-V's word for none.
         let mut r = stating(&fx("hyperv-ordinary-7.0"), 0, 0);
-        assert_eq!(detect_environment(&r).guest.tech, "ordinary");
+        assert_eq!(detect_environment(&r).guest.tech.word(), "none");
         // Past it, zeros are no statement; a leaf a fixture lacks neither.
         r.cpuid[0].1[0] = 0x4000_000B;
         let mut missing = stating(&fx("hyperv-ordinary-7.0"), 0, 0);
@@ -3476,7 +3475,7 @@ mod tests {
     ) -> super::EnvironmentEvidence {
         use super::{unknown_cell_reason, unknown_guest_hint};
         let env = detect_environment(r);
-        assert_eq!(env.guest.tech, "unknown", "{code}");
+        assert_eq!(env.guest.tech.word(), "unknown", "{code}");
         assert_eq!(env.guest.conflict, "", "{code}");
         assert!(has_signal(
             &env.guest.signals,
@@ -3504,26 +3503,26 @@ mod tests {
             (
                 "snp-device-hyperv",
                 3,
-                "guest kernel shows snp but the hypervisor states tdx isolation",
+                "guest kernel shows sev-snp but the hypervisor states tdx isolation",
             ),
             (
                 "snp-device-hyperv",
                 1,
-                "guest kernel shows snp but the hypervisor states vbs isolation",
+                "guest kernel shows sev-snp but the hypervisor states vbs isolation",
             ),
             (
                 "tdx-7.0",
                 2,
-                "guest kernel shows tdx but the hypervisor states snp isolation",
+                "guest kernel shows tdx but the hypervisor states sev-snp isolation",
             ),
             (
                 "sev-classic-7.0",
                 2,
-                "guest kernel shows sev-classic but the hypervisor states snp isolation",
+                "guest kernel shows sev but the hypervisor states sev-snp isolation",
             ),
         ] {
             let env = detect_environment(&stating(&fx(root), 0, kind));
-            assert_eq!(env.guest.tech, "unknown", "{root}");
+            assert_eq!(env.guest.tech.word(), "unknown", "{root}");
             assert_eq!(env.guest.conflict, conflict, "{root}");
             assert_eq!(platform_cell_for_environment(&env.guest, &env.hyperv), None);
         }
@@ -3532,13 +3531,13 @@ mod tests {
     #[test]
     fn stated_isolation_places_an_identified_guest_on_hyperv() {
         for (root, tech, plain, kind) in [
-            ("snp-7.0", "snp", "sev-snp", 2),
-            ("snp-device-6.1", "snp", "sev-snp", 2),
-            ("tdx-7.0", "tdx", "tdx-standalone", 3),
+            ("snp-7.0", "sev-snp", "sev-snp", 2),
+            ("snp-device-6.1", "sev-snp", "sev-snp", 2),
+            ("tdx-7.0", "tdx", "tdx", 3),
         ] {
             let read = |paravisor, kind| {
                 let env = detect_environment(&stating(&fx(root), paravisor, kind));
-                assert_eq!(env.guest.tech, tech, "{root}");
+                assert_eq!(env.guest.tech.word(), tech, "{root}");
                 assert_eq!(env.guest.conflict, "", "{root}");
                 (
                     platform_cell_for_environment(&env.guest, &env.hyperv),
@@ -3599,23 +3598,23 @@ mod tests {
         };
         assert_eq!(
             read("hyperv-snp-paravisor"),
-            hyperv("present", "snp", "present", true)
+            hyperv("present", "sev-snp", "present", true)
         );
         let open = read("hyperv-snp-unknown");
-        assert_eq!(open, hyperv("present", "snp", "unknown", true));
+        assert_eq!(open, hyperv("present", "sev-snp", "unknown", true));
         for topology in ["hyperv-snp-host", "hyperv-tdx-paravisor", "hyperv-none"] {
             let verdict = read(topology);
             assert_eq!(verdict.present, "unknown", "{topology}");
             assert_eq!(
                 verdict.conflict,
-                format!("evidence says present/snp/present, asserted {topology}")
+                format!("evidence says present/sev-snp/present, asserted {topology}")
             );
         }
         // An asserted technology the statement contradicts is a conflict.
         let mut r = open_evidence_reader(&fx("hyperv-isolated-snp")).expect("fixture opens");
         r.asserted_guest_tech = "tdx".to_string();
         let env = detect_environment(&r);
-        assert_eq!(env.guest.tech, "unknown");
+        assert_eq!(env.guest.tech.word(), "unknown");
         assert!(!env.guest.conflict.is_empty());
     }
 

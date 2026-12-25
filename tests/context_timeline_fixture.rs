@@ -18,14 +18,14 @@ fn ordinary_timeline_fixture_is_synthetic_and_reproducible() {
     assert!(session.synthetic && !session.has_boot_id);
     session.session_id = "synthetic-context-timeline".into();
     session.devices.clear();
-    session.cap_bounce_attempts.status = "unavailable".into();
-    session.cap_bounce_attempts.reason = "not sampled by this synthetic control fixture".into();
-    session.cap_bounce_attempts.hooks.clear();
+    session.cap_attempt_trace.status = "unavailable".into();
+    session.cap_attempt_trace.reason = "not sampled by this synthetic control fixture".into();
+    session.cap_attempt_trace.hooks.clear();
     session.has_baseline_start_ns = false;
     let start = session.window_start_ns;
     session.window_end_ns = start + 2100;
     let row = &mut session.exposure.sources[0];
-    row.source_id = "egress-controls".into();
+    row.source_id = "exposure-context".into();
     row.capability = "exposure-context".into();
     row.subject_id = "guest-configuration".into();
     row.address_namespace = "not_applicable".into();
@@ -49,14 +49,14 @@ fn ordinary_timeline_fixture_is_synthetic_and_reproducible() {
         for kind in kinds {
             let at = start + offset;
             let mut fact =
-                ExposureFact::example(&format!("synthetic-context-{seq}"), "egress-controls", 1);
-            fact.operation_id = format!("egress-sample-{tick}");
+                ExposureFact::example(&format!("synthetic-context-{seq}"), "exposure-context", 1);
+            fact.operation_id = format!("exposure-context-sample-{tick}");
             fact.kind = kind.into();
             fact.direction = "none".into();
             fact.object_token = Default::default();
             fact.generation = 0;
             fact.length_bytes = Some(0);
-            fact.caller_class = "egress-scanner".into();
+            fact.caller_class = "exposure-context-scanner".into();
             fact.observed_start = at;
             fact.observed_end = at;
             fact.observed_uncertainty = 0;
@@ -66,7 +66,7 @@ fn ordinary_timeline_fixture_is_synthetic_and_reproducible() {
                 seq,
                 ts_ns: start + 1820, // One instant for the entire batch.
                 kind: "exposure_fact".into(),
-                source_hook: "context:snapshot".into(),
+                source_hook: "exposure-context:snapshot".into(),
                 source_backend: "snapshot".into(),
                 source_correlation: "direct".into(),
                 has_fact: true,

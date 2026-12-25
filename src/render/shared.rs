@@ -204,9 +204,9 @@ pub(crate) fn root_helps(session: &Session) -> bool {
 fn guest(session: &Session) -> Fact {
     let hyperv = on_hyperv(session);
     let platform = match session.env_mode.as_str() {
-        "sev_snp" => "AMD SEV-SNP",
+        "sev-snp" => "AMD SEV-SNP",
         "sev" => "AMD SEV",
-        "sev_es" => "AMD SEV-ES",
+        "sev-es" => "AMD SEV-ES",
         "tdx" => "Intel TDX",
         "none" if machine(session) == Machine::NoHypervisor => NO_HYPERVISOR,
         "none" => match encryption(session) {
@@ -229,7 +229,7 @@ fn guest(session: &Session) -> Fact {
             let fact = Fact::known("guest", "reported-by-the-guest-kernel");
             let fact = fact.with("platform", platform);
             // Nobody had one of the others.
-            match counts_shared(session) && session.env_mode != "sev_snp" {
+            match counts_shared(session) && session.env_mode != "sev-snp" {
                 true => fact.with("tested", "no"),
                 false => fact,
             }

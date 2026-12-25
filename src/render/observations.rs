@@ -35,15 +35,15 @@ fn named_counter(source: &str, units: &str, key: &str) -> bool {
     matches!(
         (source, units, key),
         (
-            "sharing-census",
+            "census.sharing",
             "bytes",
             "pool-capacity-bytes" | "pool-used-bytes" | "pool-hiwater-bytes" | "bounced-bytes"
         ) | (
-            "sharing-census",
+            "census.sharing",
             "count",
             "bounce-attempts" | "maps-observed" | "unmaps-observed" | "copies-observed"
         ) | (
-            "direct-map-census",
+            "census.direct-map",
             "count",
             "direct-1g-leaves"
                 | "direct-2m-leaves"
@@ -66,7 +66,7 @@ fn named_counter(source: &str, units: &str, key: &str) -> bool {
                 | "shared-changed-slots"
                 | "shared-unread-slots"
         ) | (
-            "mapping-inventory-scan",
+            "mapping-inventory",
             "count",
             "dax-devices"
                 | "dax-entries"
@@ -79,7 +79,7 @@ fn named_counter(source: &str, units: &str, key: &str) -> bool {
                 | "mmio-extents-redacted"
                 | "mmio-extents-unqualified"
         ) | (
-            "egress-controls",
+            "exposure-context",
             "count",
             "dump-facts"
                 | "swap-facts"
@@ -154,7 +154,7 @@ mod tests {
     fn mapping_extent_count_buckets_are_visible_but_absence_stays_absent() {
         let mut rep = Report::default();
         rep.exposure.samples.push(BaselineSample {
-            source_id: "mapping-inventory-scan".into(),
+            source_id: "mapping-inventory".into(),
             units: "count".into(),
             counts: vec![
                 ("mmio-extents-measured".into(), 0),
@@ -177,7 +177,7 @@ mod tests {
     fn swap_activity_zero_is_rendered_but_unapproved_names_are_omitted() {
         let mut rep = Report::default();
         rep.exposure.samples.push(BaselineSample {
-            source_id: "egress-controls".into(),
+            source_id: "exposure-context".into(),
             units: "count".into(),
             counts: vec![
                 ("swap-pages-in".into(), 0),
@@ -208,7 +208,7 @@ mod tests {
             .into_iter()
             .chain(crate::capture::page_kinds::KIND_CLASSES);
         rep.exposure.samples.push(BaselineSample {
-            source_id: "direct-map-census".into(),
+            source_id: "census.direct-map".into(),
             units: "count".into(),
             counts: names.clone().map(|name| (name.to_string(), 7)).collect(),
             ..BaselineSample::example()

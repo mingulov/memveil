@@ -391,7 +391,7 @@ fn dma_config(output: &str, attempts: bool) -> CollectorConfig {
         max_events_bytes: 1 << 27,
         has_attempt: attempts,
         has_dma: true,
-        dma_cell: "ordinary-linux".to_string(),
+        dma_cell: "none".to_string(),
         duration_s: 1,
         ..Default::default()
     }
@@ -490,7 +490,7 @@ fn dma_coverage(
         .exposure
         .sources
         .iter()
-        .find(|source| source.source_id == "dma-virtio-paths")
+        .find(|source| source.source_id == "dma-paths")
         .expect("dma coverage row persists")
 }
 
@@ -626,7 +626,7 @@ fn a_busy_device_at_close_is_loss_not_failure() {
     let totals = session
         .evidence
         .iter()
-        .find(|item| item.source == "dma-virtio-paths.totals")
+        .find(|item| item.source == "dma-paths.totals")
         .expect("totals persist");
     assert!(
         totals.interpretation.ends_with("not_retained=8"),
@@ -673,10 +673,10 @@ fn direct_maps_name_their_own_hook_and_gaps_stay_visible() {
             .expect("provenance persists")
     };
     assert_eq!(
-        noted("dma-virtio-paths.not_recorded"),
+        noted("dma-paths.not_recorded"),
         "dma_map_sgtable, dma_iova_link"
     );
-    assert!(noted("dma-virtio-paths.totals").contains("emitted=3 ring_drops=0 not_retained=0"));
+    assert!(noted("dma-paths.totals").contains("emitted=3 ring_drops=0 not_retained=0"));
     let events = std::fs::read_to_string(out.join("events.ndjson")).expect("events read");
     let count = |text: &str| events.matches(text).count();
     assert_eq!(count("\"hook\":\"fexit:dma_map_phys\""), 1);
@@ -1242,7 +1242,7 @@ fn dma_copy_then_outer_failure_retains_without_mapping() {
         "replay leaves the record-local copy unattributed: {text}"
     );
     assert!(
-        text.contains("dmo-9-0 [dma-virtio-paths] dma-operation result peer=device result=-1"),
+        text.contains("dmo-9-0 [dma-paths] dma-operation result peer=device result=-1"),
         "replay shows the failed outer result: {text}"
     );
     assert!(
@@ -1318,7 +1318,7 @@ fn dma_gap_record_drops_counted_at_confirmed_open() {
         session
             .evidence
             .iter()
-            .any(|item| item.source == "dma-virtio-paths"
+            .any(|item| item.source == "dma-paths"
                 && item.interpretation == "dropped_out_of_window=1"),
         "gap record drops counted"
     );
@@ -1355,7 +1355,7 @@ fn dma_gap_record_drops_counted_at_confirmed_open() {
         "replay retains exactly one operation: {text}"
     );
     assert!(
-        text.contains("dmo-10-1 [dma-virtio-paths] dma-operation"),
+        text.contains("dmo-10-1 [dma-paths] dma-operation"),
         "replay retains the post-boundary op: {text}"
     );
     assert!(

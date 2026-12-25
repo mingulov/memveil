@@ -302,7 +302,7 @@ fn classify_zero_swap_rows_persists_positive_empty_inventory_only_on_success() {
     );
     assert_eq!(empty[0].semantics, "inventory");
     assert_eq!(empty[0].native_result, Some(0));
-    assert_eq!(empty[0].operation_id, "egress-sample-3");
+    assert_eq!(empty[0].operation_id, "exposure-context-sample-3");
     assert_eq!(empty[0].observed_start, 3_000_001_000);
     let (_, sample) = build_coverage(&scan, &coverage_ctx());
     assert!(sample.counts.contains(&("swap-empty-ticks".into(), 1)));
@@ -844,8 +844,8 @@ fn scan_clean_ticks_build_exact_facts() {
     }
     assert_eq!(facts[0].evidence_id, "swap-0-0");
     assert_eq!(facts[0].kind, "swap-file-unknown-resolved-swapfile");
-    assert_eq!(facts[0].source_id, "egress-controls");
-    assert_eq!(facts[0].caller_class, "egress-scanner");
+    assert_eq!(facts[0].source_id, "exposure-context");
+    assert_eq!(facts[0].caller_class, "exposure-context-scanner");
     assert_eq!(facts[0].peer_class, "none-observed");
     assert_eq!(facts[0].direction, "none");
     assert_eq!(facts[0].semantics, "state");
@@ -855,13 +855,13 @@ fn scan_clean_ticks_build_exact_facts() {
         (facts[0].observed_start, facts[0].observed_end),
         (5000, 5000)
     );
-    assert_eq!(facts[0].operation_id, "egress-sample-0");
+    assert_eq!(facts[0].operation_id, "exposure-context-sample-0");
     assert_eq!(facts[4].evidence_id, "swap-1-0");
     assert_eq!(
         (facts[4].observed_start, facts[4].observed_end),
         (1_000_005_000, 1_000_005_000)
     );
-    assert_eq!(facts[4].operation_id, "egress-sample-1");
+    assert_eq!(facts[4].operation_id, "exposure-context-sample-1");
 }
 
 fn assert_one_gap_per_control(scan: &ContextScan) {
@@ -917,14 +917,18 @@ fn scan_between_samples_change_proves_gap_handling() {
     assert_eq!(
         swaps,
         [
-            ("egress-sample-0", listed, "state"),
-            ("egress-sample-2", "swap-inventory-empty", "inventory"),
+            ("exposure-context-sample-0", listed, "state"),
+            (
+                "exposure-context-sample-2",
+                "swap-inventory-empty",
+                "inventory"
+            ),
         ]
     );
     assert!(
         scan.facts
             .iter()
-            .all(|fact| fact.operation_id != "egress-sample-1"),
+            .all(|fact| fact.operation_id != "exposure-context-sample-1"),
         "no fact is fabricated for the missed tick"
     );
     assert_one_gap_per_control(&scan);
@@ -1020,7 +1024,7 @@ fn scan_swap_extras_hold_out_bounded() {
 
 fn coverage_ctx() -> CoverageCtx {
     CoverageCtx {
-        cell: "ordinary-linux".to_string(),
+        cell: "none".to_string(),
         start_ns: 100,
         end_ns: 200,
         terminal_status: "partial".to_string(),
@@ -1040,10 +1044,10 @@ fn build_coverage_pins_row_and_sample() {
     let (coverage, sample) = build_coverage(&scan, &coverage_ctx());
     coverage.validate().expect("coverage validates");
     sample.validate().expect("sample validates");
-    assert_eq!(coverage.source_id, "egress-controls");
+    assert_eq!(coverage.source_id, "exposure-context");
     assert_eq!(coverage.capability, "exposure-context");
     assert_eq!(coverage.subject_id, "guest-configuration");
-    assert_eq!(coverage.platform_cell, "ordinary-linux");
+    assert_eq!(coverage.platform_cell, "none");
     assert_eq!(coverage.address_namespace, "not_applicable");
     assert_eq!(coverage.phase, "observed");
     assert_eq!(coverage.status, "partial");
@@ -1060,7 +1064,7 @@ fn build_coverage_pins_row_and_sample() {
     assert_eq!(coverage.quality[3].status, "complete_for_scope");
     assert_eq!(coverage.quality[4].status, "partial");
     assert_eq!(sample.sample_id, "context-resample-count");
-    assert_eq!(sample.source_id, "egress-controls");
+    assert_eq!(sample.source_id, "exposure-context");
     assert_eq!(sample.scope, "guest-view");
     assert_eq!(sample.units, "count");
     let counts: Vec<(&str, u64)> = sample
@@ -1115,7 +1119,7 @@ fn build_unavailable_coverage_omits_unknown_counts() {
     let (coverage, sample) = build_unavailable_coverage("quarantined", &ctx);
     coverage.validate().expect("coverage validates");
     sample.validate().expect("sample validates");
-    assert_eq!(coverage.source_id, "egress-controls");
+    assert_eq!(coverage.source_id, "exposure-context");
     assert_eq!(coverage.capability, "exposure-context");
     assert_eq!(coverage.status, "unavailable");
     assert_eq!(coverage.reason, "quarantined");
@@ -1186,11 +1190,11 @@ fn base_session() -> Session {
         finalized: true,
         ..Session::default()
     };
-    s.cap_bounce_attempts.status = "partial".to_string();
-    s.cap_bounce_attempts.reason = "r".to_string();
+    s.cap_attempt_trace.status = "partial".to_string();
+    s.cap_attempt_trace.reason = "r".to_string();
     for cap in [
         &mut s.cap_mapping_lifecycle,
-        &mut s.cap_copy_bytes,
+        &mut s.cap_copy_actual,
         &mut s.cap_sync_requests,
         &mut s.cap_pool_stats,
     ] {
