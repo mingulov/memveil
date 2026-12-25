@@ -467,6 +467,12 @@ says when it was recorded and for how long. `memveil report DIR` prints the same
 command that never started, or still ran when the program gave up, the recording says only that
 its end was not recorded.
 
+`--junit FILE` writes a new file for test frameworks: a test suite in the XML form of JUnit, with
+one test case for the recording and one for each entry of `checks`, so for each limit. Over the
+limit is a failure, not judged an error, each with the words of stderr. The file is there with
+every exit code but 2. With 2 there was no test. When it exists already nothing is recorded, and
+the exit code is 3. It also works with `--from`. Under `sudo` it belongs to you.
+
 [Which limit for which question](everyday.md#in-ci) is on another page.
 
 `--fail-if-grown SIZE` exits 5 when the total is more than SIZE larger than when this

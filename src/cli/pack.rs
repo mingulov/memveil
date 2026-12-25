@@ -15,7 +15,7 @@ use crate::platform::signal::LiveSignalSource;
 use crate::platform::stdout::write_stdout;
 use crate::render::shared::quoted;
 use crate::render::text::escape_text;
-use crate::say::{Refusal, refuse};
+use crate::say::{Refusal, Stop, stop};
 use std::ffi::{OsStr, OsString};
 use std::fmt::Write as _;
 use std::fs::File;
@@ -303,29 +303,14 @@ fn write_pack<W: Write>(
 /// Run the pack verb; return the process exit code.
 pub(crate) fn run_pack(args: &[OsString]) -> i64 {
     match options::read(&VERB, args, parse) {
-        Ok(options) => {
-            pack(&options).unwrap_or_else(|stop| refuse(VERB.name, *stop.why, stop.code))
-        }
+        Ok(options) => pack(&options).unwrap_or_else(|stop| stop.tell(VERB.name)),
         Err(code) => code,
-    }
-}
-
-/// Why there is no pack, and the exit code.
-struct Stop {
-    why: Box<Refusal>,
-    code: i64,
-}
-
-fn stop(code: i64) -> impl Fn(Refusal) -> Stop {
-    move |why| Stop {
-        why: Box::new(why),
-        code,
     }
 }
 
 fn pack(options: &Options) -> Result<i64, Stop> {
     let output = Path::new(&options.output);
-    let error = |why: String| stop(EXIT_ERROR)(why.into());
+    let error = stop::<String>(EXIT_ERROR);
     // Under sudo the files are read and written as the user who called it.
     let look = |who| {
         // Gone again at once: is there a place for it?
@@ -334,7 +319,7 @@ fn pack(options: &Options) -> Result<i64, Stop> {
             .map_err(|why| closed_to(who, &options.dir, "memveil pack").unwrap_or(why))
             .map_err(stop(EXIT_INVALID))
     };
-    let mut found = with_access_of_caller(look).map_err(error)??;
+    let mut found = with_access_of_caller(look).map_err(&error)??;
     let doctor = doctor::json_of_this_machine().map_err(stop(EXIT_ERROR))?;
     let says = "what memveil doctor says about the machine where this was packed";
     found.members.push(Member::text(DOCTOR, says, doctor));
@@ -355,7 +340,7 @@ fn pack(options: &Options) -> Result<i64, Stop> {
             .and_then(NewFile::publish)
             .map_err(|e| error(format!("cannot write the file of {OUTPUT}: {e}")))
     };
-    with_access_of_caller(write).map_err(error)??;
+    with_access_of_caller(write).map_err(&error)??;
     let name = quoted(&options.output.to_string_lossy());
     let done = format!("\nPacked in {name}\n");
     if write_stdout(&done).is_err() {

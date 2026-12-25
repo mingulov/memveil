@@ -10,6 +10,7 @@
 pub mod doctor;
 mod doctor_page;
 pub mod durations;
+mod junit;
 mod limits;
 pub(crate) mod options;
 pub(crate) mod pack;

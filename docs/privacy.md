@@ -186,6 +186,11 @@ paths whole, those that you gave and those of the system, and
 replace control characters. Look at them before you share them:
 a path can hold a user name.
 
+## In a file of `shared --junit`
+
+When and how long was recorded, the limits as they were typed, and their answers, as on stderr. A
+folder has its number, never its path. The path of the file is stored nowhere.
+
 ## In a file of `memveil pack`
 
 The files of the recording as they are, the JSON of `memveil doctor` of the machine where it was
