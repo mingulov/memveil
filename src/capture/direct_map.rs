@@ -1625,7 +1625,8 @@ pub fn capture_traversal(
         let mut runs = backend.shared_runs();
         let mut pools = Vec::new();
         opened = opened.filter(|_| outcome.complete);
-        if records.is_some() && opened.is_none() {
+        let from_list = opened.is_some();
+        if records.is_some() && !from_list {
             no_list = Some(LIST_NOT_READ);
         }
         if let Some(opened) = &opened {
@@ -1660,7 +1661,7 @@ pub fn capture_traversal(
         }
         // The kernel's list has the pages of its image too.
         if let Some(slots) = fixed.image
-            && records.is_none()
+            && !from_list
             && outcome.complete
         {
             plan.budget = control.budget.saturating_sub(started.elapsed());

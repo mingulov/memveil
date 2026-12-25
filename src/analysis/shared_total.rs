@@ -601,7 +601,7 @@ pub(crate) fn next_step(why: &str, session: &Session) -> &'static str {
             "On Hyper-V the total comes from the kernel's own list of these pages. This kernel has none, or hides it."
         }
         LIST_NOT_USED => {
-            "On Hyper-V the total comes from the kernel's own list of these pages, and it must be the same before and after the reading of the page tables. Record again, best while little is shared and given back."
+            "On Hyper-V the total comes from the kernel's own list of these pages, and it must be the same before and after the reading of the page tables. Record again, best while little is shared and given back. A kernel that never fills its list has no total here."
         }
         "no-kernel-count" => {
             "The total of an Intel TDX guest is shown only when the kernel counts the same. This kernel does not list such a count, or hides its symbols."

@@ -558,6 +558,8 @@ struct Live {
     plans: Vec<SweepPlan>,
     /// How often the list can still be read.
     looks: usize,
+    /// The kernel's count of shared pages.
+    counted: Option<u64>,
 }
 
 impl TraversalBackend for Live {
@@ -577,6 +579,7 @@ impl TraversalBackend for Live {
             range_slots: slots,
             complete: true,
             mark_shared: plan.at.mark_shared,
+            kernel_count: self.counted,
             ..TraversalOutcome::default()
         }
     }
@@ -601,6 +604,7 @@ impl Live {
             marked: 0,
             plans: Vec::new(),
             looks: usize::MAX,
+            counted: None,
         }
     }
 
@@ -710,6 +714,19 @@ fn the_list_of_an_earlier_sweep_is_never_used() {
     assert_eq!(classes(&record), []);
     let retried = "direct-map-close: sweep retries: 1 (sharing-changed)";
     assert_eq!(record.gap_evidence, [NOT_USED, retried]);
+}
+
+/// Intel TDX without a paravisor: the list stays empty, the kernel counts.
+#[test]
+fn an_empty_list_leaves_the_count_of_the_kernel() {
+    let mut empty = memory();
+    empty.put(LIST, 8, LIST);
+    empty.put(LIST + 8, 8, LIST);
+    let mut live = Live::new(empty);
+    live.counted = Some(66);
+    let record = live.close();
+    assert_eq!(record.outcome.kernel_count, Some(66));
+    assert_eq!(record.gap_evidence[0], NOT_USED);
 }
 
 #[test]

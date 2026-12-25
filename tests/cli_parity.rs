@@ -427,7 +427,7 @@ Start: sudo memveil shared, or with a command: sudo memveil shared -- COMMAND
 More: memveil doctor → sudo memveil record --output /tmp/cap1 --duration 10 → memveil report /tmp/cap1
 Run 'memveil <verb> --help' for verb options.
 
-Tested on AMD SEV-SNP on AWS. AMD SEV, SEV-ES and Intel TDX are counted too, but nobody has tested them on a real guest. Hyper-V and Azure confidential VMs get no shared total.
+Tested on AMD SEV-SNP on AWS, and on Hyper-V with VBS isolation. AMD SEV, SEV-ES, Intel TDX and Azure confidential VMs are counted too, but nobody has tested them on a real guest.
 MemVeil performs no attestation and cannot observe host reads.
 SWIOTLB attempts and executed copies are separate measurements.
 Unmapping does not imply erasure. Exit 0 can include partial
@@ -448,7 +448,7 @@ Start: sudo memveil shared, or with a command: sudo memveil shared -- COMMAND
 More: memveil doctor → sudo memveil record --output /tmp/cap1 --duration 10 → memveil report /tmp/cap1
 Run 'memveil <verb> --help' for verb options.
 
-Tested on AMD SEV-SNP on AWS. AMD SEV, SEV-ES and Intel TDX are counted too, but nobody has tested them on a real guest. Hyper-V and Azure confidential VMs get no shared total.
+Tested on AMD SEV-SNP on AWS, and on Hyper-V with VBS isolation. AMD SEV, SEV-ES, Intel TDX and Azure confidential VMs are counted too, but nobody has tested them on a real guest.
 MemVeil performs no attestation and cannot observe host reads.
 SWIOTLB attempts and executed copies are separate measurements.
 Unmapping does not imply erasure. Exit 0 can include partial
@@ -527,6 +527,8 @@ After readiness, send: complete SESSION EARLIEST_NS LATEST_NS
 then close the pipe. Use guest CLOCK_MONOTONIC nanoseconds.
 The normal duration and size limits still apply. The marker is
 controller-declared, and follow-up does not prove source coverage.
+After a stop signal it waits for the receipt until the pipe is closed,
+a second signal comes or 15 seconds passed.
 
 --capability selects the sources as a comma-separated list
 without spaces. Without it: attempt-trace, and bounce-callers
@@ -560,7 +562,7 @@ verdict), 4 under --strict unless the verdict is
 complete, 3 when the run cannot start, 2 on
 usage errors, 1 on error or unfinalizable output.
 
-Tested on AMD SEV-SNP on AWS. AMD SEV, SEV-ES and Intel TDX are counted too, but nobody has tested them on a real guest. Hyper-V and Azure confidential VMs get no shared total.
+Tested on AMD SEV-SNP on AWS, and on Hyper-V with VBS isolation. AMD SEV, SEV-ES, Intel TDX and Azure confidential VMs are counted too, but nobody has tested them on a real guest.
 MemVeil performs no attestation and cannot observe host reads.
 SWIOTLB attempts and executed copies are separate measurements.
 Unmapping does not imply erasure. Exit 0 can include partial
@@ -610,7 +612,7 @@ verdict field), 4 under --strict unless the verdict is
 complete, and 4 for checkpoint recovery. Invalid input or
 usage exits 2; corrupt final captures are never recovered.
 
-Tested on AMD SEV-SNP on AWS. AMD SEV, SEV-ES and Intel TDX are counted too, but nobody has tested them on a real guest. Hyper-V and Azure confidential VMs get no shared total.
+Tested on AMD SEV-SNP on AWS, and on Hyper-V with VBS isolation. AMD SEV, SEV-ES, Intel TDX and Azure confidential VMs are counted too, but nobody has tested them on a real guest.
 MemVeil performs no attestation and cannot observe host reads.
 SWIOTLB attempts and executed copies are separate measurements.
 Unmapping does not imply erasure. Exit 0 can include partial
@@ -696,7 +698,7 @@ verdict field), 4 under --strict unless the verdict is
 complete, 2 for invalid input or usage. Live mode
 adds 3 for unavailable collection and 1 for errors.
 
-Tested on AMD SEV-SNP on AWS. AMD SEV, SEV-ES and Intel TDX are counted too, but nobody has tested them on a real guest. Hyper-V and Azure confidential VMs get no shared total.
+Tested on AMD SEV-SNP on AWS, and on Hyper-V with VBS isolation. AMD SEV, SEV-ES, Intel TDX and Azure confidential VMs are counted too, but nobody has tested them on a real guest.
 MemVeil performs no attestation and cannot observe host reads.
 SWIOTLB attempts and executed copies are separate measurements.
 Unmapping does not imply erasure. Exit 0 can include partial

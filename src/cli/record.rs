@@ -85,6 +85,8 @@ pub(crate) const VERB: Verb = Verb {
         "then close the pipe. Use guest CLOCK_MONOTONIC nanoseconds.\n",
         "The normal duration and size limits still apply. The marker is\n",
         "controller-declared, and follow-up does not prove source coverage.\n",
+        "After a stop signal it waits for the receipt until the pipe is closed,\n",
+        "a second signal comes or 15 seconds passed.\n",
         "\n",
         "--capability selects the sources as a comma-separated list\n",
         "without spaces. Without it: attempt-trace, and bounce-callers\n",
