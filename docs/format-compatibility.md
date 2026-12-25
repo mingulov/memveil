@@ -92,7 +92,7 @@ BTF, opens the network, or requires privileges.
   duplicated key: refused, exit 2. There is no last-wins and no
   silent field drop.
 - Exact byte bounds: session document 16 MiB, single line
-  64 KiB including its newline, events total 1 GiB by default, JSON
+  64 KiB including its newline, events total 4 GiB, JSON
   depth 64. Over-bound input is refused before it is parsed.
 - Cross-record rules: every event matches the session id,
   sequence numbers have no hole, timestamps land inside

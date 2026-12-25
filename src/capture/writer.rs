@@ -350,7 +350,7 @@ fn sys_renameat2(
     _new_tag: &'static str,
 ) -> i32 {
     #[cfg(test)]
-    if let Some(outcome) = faults::rename_hook(dir_fd, old, new, _new_tag) {
+    if let Some(outcome) = faults::rename_hook(dir_fd, old, new, flags, _new_tag) {
         return outcome;
     }
     // Keep libc interposition on GNU for the writer's native fault tests.
@@ -366,12 +366,54 @@ fn sys_renameat2(
         )
     }
     // The pinned musl target has no libc symbol for this Linux syscall.
-    // Preserve the same kernel flags and errno; do not fall back to rename.
+    // Preserve the same kernel flags and errno.
     #[cfg(target_env = "musl")]
     // SAFETY: NUL-terminated names on a live dir fd; syscall returns 0/-1.
     unsafe {
         libc::syscall(libc::SYS_renameat2, dir_fd, old, dir_fd, new, flags) as i32
     }
+}
+
+/// Give the file `old` the name `new`. With `exchange` the file that has it gets
+/// the old name, else no file may have it. A file system that does not know
+/// these two forms, as NFS, gets a plain rename: the directory is private and
+/// locked. Returns whether two files were exchanged.
+fn take_name(
+    dir_fd: i32,
+    old: *const u8,
+    new: *const u8,
+    exchange: bool,
+    tag: &'static str,
+) -> Result<bool, i32> {
+    let flags = if exchange {
+        RENAME_EXCHANGE
+    } else {
+        RENAME_NOREPLACE
+    };
+    if sys_renameat2(dir_fd, old, new, flags, tag) == 0 {
+        return Ok(exchange);
+    }
+    let refused = errno_now();
+    if refused != libc::EINVAL {
+        return Err(refused);
+    }
+    if !exchange {
+        // SAFETY: an all-zero stat is valid; a terminated name on a live dir fd.
+        let found = unsafe {
+            let mut there: libc::stat = std::mem::zeroed();
+            libc::fstatat(dir_fd, new.cast(), &mut there, libc::AT_SYMLINK_NOFOLLOW)
+        };
+        if found == 0 {
+            return Err(libc::EEXIST);
+        }
+        if errno_now() != libc::ENOENT {
+            return Err(errno_now());
+        }
+    }
+    if sys_renameat2(dir_fd, old, new, 0, tag) != 0 {
+        return Err(errno_now());
+    }
+    Ok(false)
 }
 
 fn sys_fallocate(fd: i32, offset: i64, len: i64) -> i32 {
@@ -713,22 +755,24 @@ impl EventWriter {
         if !name_matches(self.dir_fd, "checkpoint.json.tmp", &pin) {
             return Err(WriteError::new("io", "checkpoint staging replaced"));
         }
-        let flags = if had_previous {
-            RENAME_EXCHANGE
-        } else {
-            RENAME_NOREPLACE
-        };
-        if sys_renameat2(
+        let exchanged = match take_name(
             self.dir_fd,
             old.as_ptr(),
             dest.as_ptr(),
-            flags,
+            had_previous,
             "checkpoint.json",
-        ) != 0
-        {
-            self.remove_tmp_if_owned("checkpoint.json.tmp", &pin);
-            return Err(WriteError::new("io", "checkpoint rename failed"));
-        }
+        ) {
+            Ok(exchanged) => exchanged,
+            Err(no) => {
+                self.remove_tmp_if_owned("checkpoint.json.tmp", &pin);
+                let why = format!("checkpoint rename failed: {}", words(no));
+                return Err(WriteError::new("io", why));
+            }
+        };
+        // After a plain rename the previous one is gone.
+        let replaced = had_previous && !exchanged;
+        let previous_ids = previous_ids.filter(|_| exchanged);
+        let had_previous = previous_ids.is_some();
         let expected_swap = !had_previous
             || previous_ids.is_some_and(|p| name_matches(self.dir_fd, "checkpoint.json.tmp", &p));
         let ours = name_matches(self.dir_fd, "checkpoint.json", &pin);
@@ -737,6 +781,11 @@ impl EventWriter {
             synced = sys_fsync(self.dir_fd, "dir") == 0 && sys_fsync(self.parent_fd, "parent") == 0;
         }
         if !synced {
+            if ours && replaced {
+                // Nothing to go back to: the new one stays.
+                self.checkpoint_ids = Some(pin);
+                return Err(WriteError::new("io", "checkpoint directory sync failed"));
+            }
             let mut restored = false;
             if ours {
                 if had_previous {
@@ -1071,15 +1120,13 @@ impl EventWriter {
                 message: "NUL byte in path".to_string(),
             });
         };
-        if sys_renameat2(
+        if let Err(no) = take_name(
             self.dir_fd,
             old_name.as_ptr(),
             new_name.as_ptr(),
-            RENAME_NOREPLACE,
+            false,
             "session.json",
-        ) != 0
-        {
-            let no = errno_now();
+        ) {
             let mut msg = format!("rename failed: {}", words(no));
             if !self.remove_tmp_if_owned(stage_name, &tmp_ids) {
                 msg.push_str("; tmp replacement left in place");
@@ -1294,6 +1341,8 @@ impl EventWriter {
         if sys_ftruncate(self.reserve_fd, 0, ".finalization-reserve") != 0 {
             return Err(WriteError::new("io", "reserve release failed"));
         }
+        // A network share keeps a file that is open under another name.
+        close_quiet(std::mem::replace(&mut self.reserve_fd, -1));
         if !self.remove_tmp_if_owned(".finalization-reserve", &reserve) {
             return Err(WriteError::new("io", "reserve removal failed"));
         }
@@ -1718,6 +1767,8 @@ pub(crate) mod faults {
         pub truncate_fail: bool,
         /// Every renameat2 fails with EACCES.
         pub rename_fail: bool,
+        /// Only a plain rename works, as on NFS.
+        pub rename_plain_only: bool,
         /// The published session.json is swapped for a FIFO.
         pub fifo_after_publish: bool,
         /// Errno posix_fallocate reports (None means success).
@@ -1754,6 +1805,7 @@ pub(crate) mod faults {
             fsync_errno: 0,
             truncate_fail: false,
             rename_fail: false,
+            rename_plain_only: false,
             fifo_after_publish: false,
             fallocate_errno: None,
             sparse_blocks: false,
@@ -1899,6 +1951,7 @@ pub(crate) mod faults {
         dir_fd: i32,
         old: *const u8,
         new: *const u8,
+        flags: u32,
         new_tag: &'static str,
     ) -> Option<i32> {
         let inj = lock();
@@ -1912,6 +1965,13 @@ pub(crate) mod faults {
             // SAFETY: as above.
             unsafe {
                 *libc::__errno_location() = libc::EACCES;
+            }
+            return Some(-1);
+        }
+        if inj.plan.rename_plain_only && flags != 0 {
+            // SAFETY: as above.
+            unsafe {
+                *libc::__errno_location() = libc::EINVAL;
             }
             return Some(-1);
         }
@@ -2580,6 +2640,43 @@ mod tests {
     }
 
     #[test]
+    fn a_share_that_knows_only_a_plain_rename_stores_a_recording() {
+        let tmp = scratch();
+        let target = tmp.path().join("cap");
+        let mut w = EventWriter::new(target.to_str().unwrap(), MIN_EVENTS_BUDGET).expect("create");
+        w.put(&line(0x41, 100)).expect("append");
+        let plain = || FaultPlan {
+            rename_plain_only: true,
+            ..Default::default()
+        };
+        let armed = arm(plain());
+        let stored = || read_bytes(&target.join("checkpoint.json"));
+        for text in [b"one".as_slice(), b"two", b"three"] {
+            w.checkpoint(text).expect("checkpoint");
+            assert_eq!(stored(), text);
+            assert!(!target.join("checkpoint.json.tmp").exists());
+        }
+        // The sync fails once: the new one stays, as the old one is gone.
+        drop(armed);
+        let armed = arm(FaultPlan {
+            fsync_fail_once_tags: vec!["dir"],
+            fsync_errno: libc::EIO,
+            ..plain()
+        });
+        assert_eq!(w.checkpoint(b"four").unwrap_err().kind, "io");
+        assert_eq!(stored(), b"four");
+        w.checkpoint(b"five").expect("goes on");
+        drop(armed);
+        // A final session that somebody else put there is not replaced.
+        let _armed = arm(plain());
+        std::fs::write(target.join("session.json"), b"foreign").expect("write");
+        let out = w.finalize(b"session").expect("outcome");
+        assert_eq!(out.status, "unfinalized");
+        assert!(out.message.contains("File exists"), "{}", out.message);
+        assert_eq!(read_bytes(&target.join("session.json")), b"foreign");
+    }
+
+    #[test]
     fn checkpoint_refuses_a_replaced_checkpoint_and_keeps_it() {
         let tmp = scratch();
         let target = tmp.path().join("cap");
@@ -2588,7 +2685,7 @@ mod tests {
         w.checkpoint(b"one").expect("ckpt1");
         let mut reader = RecoveryFiles::new();
         let err = reader.open_os(target.as_os_str()).unwrap_err();
-        assert_eq!(err.message, "active writer or unavailable capture lock");
+        assert_eq!(err.message, "the recording is still being written");
         std::fs::rename(
             target.join("checkpoint.json"),
             tmp.path().join("stolen.json"),

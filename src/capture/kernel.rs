@@ -938,6 +938,32 @@ const BPF_FS_MAGIC: i64 = 0xcafe_4a11;
 /// Where the shared identity maps are pinned while the objects load.
 const BPF_FS_ROOT: &str = "/sys/fs/bpf";
 
+/// Longer than any start takes.
+const LEFT_AFTER_NS: u128 = 60_000_000_000;
+
+/// Remove what a killed start left: maps stay in the kernel while they have a
+/// name. A process of another container has a number that is not known here, so
+/// a new directory stays.
+fn remove_left_pins(root: &std::path::Path, now_ns: u128) {
+    let Ok(found) = std::fs::read_dir(root) else {
+        return;
+    };
+    for entry in found.flatten() {
+        let name = entry.file_name();
+        let parts = name.to_str().and_then(|name| name.strip_prefix("memveil-"));
+        let Some((pid, made)) = parts.and_then(|parts| parts.split_once('-')) else {
+            continue;
+        };
+        let (Ok(pid), Ok(made)) = (pid.parse::<u32>(), made.parse::<u128>()) else {
+            continue;
+        };
+        let runs = std::path::Path::new(&format!("/proc/{pid}")).exists();
+        if !runs && now_ns.saturating_sub(made) > LEFT_AFTER_NS {
+            remove_pin_dir(&entry.path());
+        }
+    }
+}
+
 /// A fresh private directory on bpffs for this load, or why not. The
 /// name is per process and per call, created exclusively with mode 0700.
 fn make_pin_dir() -> Result<std::path::PathBuf, &'static str> {
@@ -955,6 +981,7 @@ fn make_pin_dir() -> Result<std::path::PathBuf, &'static str> {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_nanos())
         .unwrap_or(0);
+    remove_left_pins(std::path::Path::new(BPF_FS_ROOT), nanos);
     let dir =
         std::path::Path::new(BPF_FS_ROOT).join(format!("memveil-{}-{nanos}", std::process::id()));
     std::fs::DirBuilder::new()
@@ -2970,6 +2997,30 @@ mod tests {
             "load-eperm"
         );
         let _ = kernel.close();
+    }
+
+    #[test]
+    fn only_old_pins_of_processes_that_are_gone_are_removed() {
+        let tmp =
+            crate::platform::test_support::TestDir::create("memveil-left-pins").expect("mkdtemp");
+        let (now, gone) = (1_000_000_000_000u128, u32::MAX);
+        let old = now - super::LEFT_AFTER_NS - 1;
+        let own = std::process::id();
+        let names = [
+            format!("memveil-{gone}-{old}"),
+            format!("memveil-{gone}-{}", now - 1),
+            format!("memveil-{own}-{old}"),
+            format!("memveil-{gone}-x"),
+            format!("other-{gone}-{old}"),
+        ];
+        for name in &names {
+            let dir = tmp.path().join(name);
+            std::fs::create_dir(&dir).expect("directory");
+            std::fs::write(dir.join("mv_premap"), b"").expect("pin");
+        }
+        super::remove_left_pins(tmp.path(), now);
+        let stays = names.each_ref().map(|name| tmp.path().join(name).exists());
+        assert_eq!(stays, [false, true, true, true, true]);
     }
 
     #[test]

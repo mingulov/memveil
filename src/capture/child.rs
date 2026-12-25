@@ -554,11 +554,13 @@ fn find(places: &[CString]) -> Result<&CString, Fault> {
     Err(fault)
 }
 
-/// Undo what this program changed: the broken-pipe signal and the mask.
+/// Undo what this program changed: the signals of a failed write and the mask.
 fn default_signals() {
     // SAFETY: valid disposition and an initialized empty set.
     unsafe {
-        libc::signal(libc::SIGPIPE, libc::SIG_DFL);
+        for signal in crate::platform::signal::WRITE_SIGNALS {
+            libc::signal(signal, libc::SIG_DFL);
+        }
         let mut none: libc::sigset_t = std::mem::zeroed();
         libc::sigemptyset(&mut none);
         libc::sigprocmask(libc::SIG_SETMASK, &none, std::ptr::null_mut());

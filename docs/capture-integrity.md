@@ -169,7 +169,8 @@ directory that is still being written.
 
 Commit order is append events, sync the prefix, write and sync a private
 temporary checkpoint, atomically rename it, and sync its containing
-directory. Also sync the capture directory's parent before announcing
+directory. A file system that cannot exchange two names, such as NFS, gets a
+plain rename: the old checkpoint is then gone when the new one has its name. Also sync the capture directory's parent before announcing
 readiness. A failed checkpoint preserves the last durable checkpoint and
 increments `stop.checkpoint_failures` when a later checkpoint/final session
 can persist that counter. It never upgrades quality.
@@ -190,7 +191,9 @@ syncs the directory and its parent, and only then removes the checkpoint. If an
 I/O failure still prevents this, `record` fails and keeps the last checkpoint.
 No file system is promised to survive a storage failure.
 
-SIGHUP stops a recording like SIGINT and SIGTERM. SIGPIPE is ignored. When the
+SIGHUP stops a recording like SIGINT and SIGTERM. SIGPIPE is ignored, and
+so is SIGXFSZ: at the size limit of a file (`ulimit -f`) the write fails, and the
+recording ends with that reason. When the
 final summary cannot be written to stdout after the capture was published, the
 path is reported on stderr and the exit is that of the capture.
 

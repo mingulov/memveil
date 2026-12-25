@@ -173,6 +173,25 @@ The names of metrics, such as `bounce_attempts`, did not change.
   quiet guest it wakes up 40 times a second and not 380 times.
 - While `record` or `top` records as root, the kernel ends other processes first when
   memory runs out (`oom_score_adj` -500).
+- `record`, `top` and `shared` look at the place before they load anything: whether the
+  directory can be made and kept private, 18 MiB of room, and enough memory under the
+  memory limits of its cgroup and all above it. Before, a refusal came after seconds of
+  loading, left an empty directory, and could say `output exists` for a FAT disk.
+- A recording can be stored on NFS and other file systems that know only a plain rename.
+- A recording that ends with an error says why, in words, in its last line and in
+  `session.json`: `cannot write the event file: No space left on device (os error 28);
+  what was recorded before is saved`. With a file size limit (`ulimit -f`) too: before,
+  the signal of the limit killed the program without a word.
+- A recording goes on when its `ready` line cannot be written (a closed pipe, a full
+  disk behind stdout), and says so. Before, `record` crashed.
+- `report`, `top`, `activity` and `--since` read everything that `record` can write, up
+  to 4 GiB. Before, the default was 1 GiB, and `activity` could not go beyond it.
+- `not a memveil capture` is said only when the files are missing. A disk that cannot be
+  read is named as such.
+- What a killed start leaves in `/sys/fs/bpf` is removed by the next recording of
+  mappings or copies, one minute later at the earliest.
+- `record --device` with `dma-paths`: a DMA call is no longer called `direct` when its
+  bounce may be one that the filter left out.
 - `top --no-wait` prints only refreshes that a new record precedes, and an `--interval`
   below 100 ms needs `--refresh-range`.
 - `dma-paths` finds the map of each unmap, so its report has open mappings and how long

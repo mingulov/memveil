@@ -69,10 +69,16 @@ pub fn blocked_mask() -> [u8; SIGSET_BYTES] {
     mask
 }
 
+/// The signals that a failed write sends beside its error: a closed pipe and
+/// the size limit of a file.
+pub const WRITE_SIGNALS: [libc::c_int; 2] = [libc::SIGPIPE, libc::SIGXFSZ];
+
 /// Ignored dispositions survive exec and apply to every runtime thread.
-pub fn ignore_sigpipe() -> bool {
-    // SAFETY: SIG_IGN is a valid disposition; SIG_ERR means failure.
-    unsafe { libc::signal(libc::SIGPIPE, libc::SIG_IGN) != libc::SIG_ERR }
+pub fn ignore_write_signals() -> bool {
+    WRITE_SIGNALS.into_iter().all(|signal| {
+        // SAFETY: SIG_IGN is a valid disposition; SIG_ERR means failure.
+        unsafe { libc::signal(signal, libc::SIG_IGN) != libc::SIG_ERR }
+    })
 }
 
 /// Block the stop signals in the calling thread, before any other thread
