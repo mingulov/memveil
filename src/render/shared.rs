@@ -4,8 +4,8 @@
 use crate::analysis::first_run::{
     BY_HOST, BY_NETWORK, BY_PROGRAM, BlockDevice, CHANNELS, CIPHER_NOT_READ, DEVICES_NOT_COMPARED,
     HIDDEN_BUFFERS, HIDDEN_RINGS, IN_THE_LIST, NEEDS_ROOT, NETWORK_BYTES, NETWORK_DEVICES,
-    NOT_COUNTED_HERE, NULL_CIPHER, READ_PAGES, RECEIVED_BYTES, RING_BYTES, Row, SENT_BYTES,
-    SHARED_WITH_HOST, SWAP_LISTED, ServedMount, WRITTEN_PAGES, project,
+    NULL_CIPHER, READ_PAGES, RECEIVED_BYTES, RING_BYTES, Row, SENT_BYTES, SHARED_WITH_HOST,
+    SWAP_LISTED, ServedMount, WRITTEN_PAGES, project,
 };
 use crate::analysis::shared_total::{
     Encryption, Machine, OTHER_KINDS, both_counts, counts_shared, encryption,
@@ -810,8 +810,6 @@ fn swap(row: &Row, session: &Session) -> Fact {
     const ID: &str = "swap";
     let mut fact = if answered(row) {
         Fact::known(ID, row.reason)
-    } else if row.reason == NOT_COUNTED_HERE {
-        Fact::not_measured(ID, row.reason)
     } else {
         Fact::unknown(ID, row.reason, &swap_words(row.reason, session))
     };
@@ -1756,17 +1754,16 @@ fn swap_line(page: &mut Page<'_>) {
         Machine::NoHypervisor => ": a host, if there is one, can read what is in swap",
         _ => ": the host can read what is in swap",
     };
-    let moved = match (written.zip(read), fact.status) {
-        (Some((written, read)), _) => format!(
+    let moved = match written.zip(read) {
+        Some((written, read)) => format!(
             "{} written to swap and {} read back while recording",
             size_text(written),
             size_text(read)
         ),
-        (_, Status::Unknown) => format!(
+        _ => format!(
             "in use, unknown how much was written: {}",
             fact.get("why").unwrap_or_default()
         ),
-        _ => "in use, how much was written is not counted on this guest".to_string(),
     };
     page.line("SWAP", &(moved + host_reads));
 }

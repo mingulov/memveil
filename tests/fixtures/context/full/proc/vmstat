@@ -1,0 +1,4 @@
+nr_free_pages 100
+pswpin 7
+pswpout 12
+pgfault 5

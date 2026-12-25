@@ -5501,17 +5501,10 @@ impl Collector {
     /// neighbors span it as an explicit gap.
     fn context_tick_record(&self, tick: u64, now: u64) -> context_scan::TickRecord {
         let (outcome, swap_pages) = match open_evidence_reader(&self.cfg.context_root) {
-            Ok(reader) => {
-                let swap_pages = if self.cfg.context_cell == "none" {
-                    context_scan::read_swap_pages(&reader)
-                } else {
-                    None
-                };
-                (
-                    context_scan::classify_tick(&context_scan::read_inputs(&reader), tick),
-                    swap_pages,
-                )
-            }
+            Ok(reader) => (
+                context_scan::classify_tick(&context_scan::read_inputs(&reader), tick),
+                context_scan::read_swap_pages(&reader),
+            ),
             Err(_) => (
                 context_scan::TickOutcome {
                     samples: Vec::new(),
@@ -12123,6 +12116,19 @@ mod tests {
         assert!(session.has_exposure);
         assert_eq!(session.exposure.sources.len(), 1);
         assert_unended(&session, &session.exposure.sources[0]);
+    }
+
+    #[test]
+    fn swap_counters_are_read_on_every_kind_of_guest() {
+        for cell in ["none", "sev-snp", "tdx", "hyper-v"] {
+            let mut cfg = base_config("/tmp/x", 1 << 20);
+            cfg.context_cell = cell.to_string();
+            cfg.context_root = context_fixture("full");
+            let mut collector = Collector::new(cfg);
+            collector.sample_context_open(&mut ScriptClock::new());
+            let pages = collector.context_records[0].swap_pages.expect(cell);
+            assert_eq!((pages.into_swap, pages.out_of_swap), (12, 7), "{cell}");
+        }
     }
 
     #[test]

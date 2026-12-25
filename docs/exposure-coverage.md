@@ -63,7 +63,7 @@ A read that is denied stays unknown. A missed second is stored as a gap for that
 setting (`gap-intervals`, `gap-ticks` and `gap-{control}-{index}-from/to` in the
 count sample). Network channels, NICs and devices have no source and stay gaps.
 
-On ordinary Linux, `swap-pages-in` and `swap-pages-out` in the
+`swap-pages-in` and `swap-pages-out` in the
 `exposure-context` observation count kernel-reported pages across adjacent
 valid reads. A missing read or a counter decrease censors the corresponding
 interval, so these are totals only over the accepted pairs. They describe the
