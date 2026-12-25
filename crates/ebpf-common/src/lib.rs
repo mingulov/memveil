@@ -2888,7 +2888,7 @@ mod tests {
     }
 
     #[test]
-    fn dma_direct_flag_belongs_to_maps_and_unmaps() {
+    fn dma_direct_flag_belongs_to_maps_unmaps_and_allocations() {
         let flagged = |mut bytes: [u8; MV_DMA_LEN], kind: u16, token: u64| {
             bytes[MV_DMA_OFF_KIND..MV_DMA_OFF_KIND + 2].copy_from_slice(&kind.to_le_bytes());
             bytes[MV_DMA_OFF_TOKEN..MV_DMA_OFF_TOKEN + 8].copy_from_slice(&token.to_le_bytes());
@@ -2906,6 +2906,10 @@ mod tests {
         );
         assert_eq!(
             flagged(dma_op_bytes(), MV_DMA_OP_ALLOC, 9),
+            Ok(MV_DMA_FLAG_DIRECT)
+        );
+        assert_eq!(
+            flagged(dma_op_bytes(), MV_DMA_OP_FREE, 9),
             Err(DecodeError::Flags)
         );
         assert_eq!(
