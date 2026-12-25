@@ -174,7 +174,7 @@ fn known(words: &[&'static str], reason: &str) -> &'static str {
 }
 
 /// Ranges with pages known to be still shared when the recording ended.
-pub(crate) fn not_given_back(s: &Sharing) -> Result<Vec<&SharedRange>, &'static str> {
+pub(crate) fn still_shared(s: &Sharing) -> Result<Vec<&SharedRange>, &'static str> {
     let open = |r: &&SharedRange| kept_pages(s, r) > 0;
     let kept: Vec<_> = settled(s)?.iter().filter(open).collect();
     if kept.is_empty() && all_doubtful(s) > 0 {
@@ -183,11 +183,11 @@ pub(crate) fn not_given_back(s: &Sharing) -> Result<Vec<&SharedRange>, &'static 
     Ok(kept)
 }
 
-/// [`not_given_back`] grouped by function and module, most pages first. The
+/// [`still_shared`] grouped by function and module, most pages first. The
 /// order does not depend on the order of the calls.
 pub(crate) fn by_sharer(s: &Sharing) -> Result<Vec<SharerGroup>, &'static str> {
     let mut groups: BTreeMap<_, SharerGroup> = BTreeMap::new();
-    for range in not_given_back(s)? {
+    for range in still_shared(s)? {
         let sharer = range.sharer.clone();
         let key = (
             sharer.function.clone(),
@@ -438,9 +438,9 @@ pub(crate) fn rows(rep: &Report, session: &Session) -> [Row; 4] {
         }
     };
 
-    let kept = section.and_then(not_given_back);
-    let mut not_given_back = row(
-        "not-given-back",
+    let kept = section.and_then(still_shared);
+    let mut still_shared = row(
+        "still-shared",
         kept.as_ref().map(|_| ()).map_err(|why| *why),
         "A fact, not a fault: a driver keeps shared memory while it works. Memory shared before the recording is not counted.",
     );
@@ -450,15 +450,15 @@ pub(crate) fn rows(rep: &Report, session: &Session) -> [Row; 4] {
             0 => ("ranges", "pages"),
             _ => ("ranges-at-least", "pages-at-least"),
         };
-        not_given_back.add(ranges, kept.len() as u64);
-        not_given_back.add(pages, kept.iter().map(|r| kept_pages(s, r)).sum());
+        still_shared.add(ranges, kept.len() as u64);
+        still_shared.add(pages, kept.iter().map(|r| kept_pages(s, r)).sum());
         let (failed, unseen) = failed_returns(s);
         match doubtful {
-            0 => not_given_back.add(FAILED, failed),
-            pages => not_given_back.add(DOUBTFUL, pages),
+            0 => still_shared.add(FAILED, failed),
+            pages => still_shared.add(DOUBTFUL, pages),
         }
         if unseen > 0 {
-            not_given_back.add(
+            still_shared.add(
                 if proven(s) {
                     FAILED_UNSEEN
                 } else {
@@ -467,10 +467,10 @@ pub(crate) fn rows(rep: &Report, session: &Session) -> [Row; 4] {
                 unseen,
             );
         }
-        not_given_back.observed("shared-while-recording-and-not-returned");
+        still_shared.observed("shared-while-recording-and-not-returned");
         if kept.is_empty() {
-            not_given_back.outcome = "measured-zero";
-            not_given_back.reason = if s.shared_pages == 0 {
+            still_shared.outcome = "measured-zero";
+            still_shared.reason = if s.shared_pages == 0 {
                 "nothing-shared-while-recording"
             } else {
                 "every-page-shared-while-recording-was-returned"
@@ -598,7 +598,7 @@ pub(crate) fn rows(rep: &Report, session: &Session) -> [Row; 4] {
         };
         check.add(key, pages.unsigned_abs());
     }
-    [not_given_back, given_back, given_back_late, check]
+    [still_shared, given_back, given_back_late, check]
 }
 
 #[cfg(test)]

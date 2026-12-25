@@ -331,7 +331,7 @@ def _shared():
               mapped_pages=1000),
         _fact("bounce_pool", pages=1024), _fact("dma_pools", pages=5),
         _fact("kernel_image", pages=5), _fact("other", pages=1029),
-        _fact("not_given_back", ranges=3, pages=515), _caller(),
+        _fact("still_shared", ranges=3, pages=515), _caller(),
         _caller(function="witness_decrypt_large", ranges=1, pages=512),
         _fact("change", part="shared-total", from_bytes=1551 * 4096,
               to_bytes=2063 * 4096),

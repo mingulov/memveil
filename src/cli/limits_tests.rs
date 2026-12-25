@@ -725,7 +725,7 @@ fn strict_names_each_unknown_line() {
     let unknown = |id| Fact::unknown(id, "records-lost", "some calls were lost");
     let ids = [
         BY_DRIVER,
-        "not-given-back",
+        "still-shared",
         "given-back",
         "failed-returns",
         "given-back-late",
@@ -741,7 +741,7 @@ fn strict_names_each_unknown_line() {
     // The callers have no unknown line on the screen.
     let (code, lines) = judged(&ids[..3], &["--strict"]);
     assert_eq!(code, EXIT_INCOMPLETE);
-    assert_eq!(lines, [line("not_given_back"), line("given_back")]);
+    assert_eq!(lines, [line("still_shared"), line("given_back")]);
     // But they never pass without a word.
     let (code, lines) = judged(&ids[..1], &["--strict"]);
     assert_eq!((code, lines), (EXIT_INCOMPLETE, vec![line("by_driver")]));

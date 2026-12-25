@@ -93,7 +93,7 @@
         "bounce_pool_size": {
           "$ref": "#/$defs/fact"
         },
-        "not_given_back": {
+        "still_shared": {
           "$ref": "#/$defs/fact"
         },
         "given_back": {

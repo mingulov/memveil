@@ -93,7 +93,7 @@ Not released yet.
   module, with what it shared and gave back. So a driver that shares more is seen also when
   another one shares less. `not given back` is now called `still shared`: it is new memory,
   and no fault. In the JSON `shared_at_start`, `by_driver` and `gave_back` are new, and
-  `not_given_back` keeps its name. With `--strict` the status is also 4 when the total at the
+  `not_given_back` is now `still_shared`. With `--strict` the status is also 4 when the total at the
   start is not known. [What this recording changed](shared.md#what-this-recording-changed).
 - **Two recordings of a guest on Hyper-V can be compared.** `--since` takes the type of the
   guest from what the hypervisor states, so `platform` is no longer `unknown` there and
