@@ -69,6 +69,26 @@ impl From<&str> for Refusal {
 }
 
 /// One line of a command; `verb` is empty for the program itself.
+/// A refusal that ends the program, with the exit code.
+pub(crate) struct Stop {
+    pub why: Box<Refusal>,
+    pub code: i64,
+}
+
+pub(crate) fn stop<T: Into<Refusal>>(code: i64) -> impl Fn(T) -> Stop {
+    move |why| Stop {
+        why: Box::new(why.into()),
+        code,
+    }
+}
+
+impl Stop {
+    /// Print it; return the exit code.
+    pub(crate) fn tell(self, verb: &str) -> i64 {
+        refuse(verb, *self.why, self.code)
+    }
+}
+
 fn line(verb: &str, text: &str) -> String {
     let space = if verb.is_empty() { "" } else { " " };
     format!("memveil{space}{verb}: {}\n", escape_text(text))

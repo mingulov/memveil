@@ -678,23 +678,40 @@ pub(super) fn judge(
     out
 }
 
+/// Every limit without an answer: nothing was recorded.
+pub(super) fn unjudged(limits: &Limits, why: &str) -> Vec<Check> {
+    let one = |(option, limit): &(&'static str, Limit)| match *option {
+        PLAIN => folder_check(limit.name.clone(), Verdict::NotJudged, why.to_string()),
+        option => limit.check(option, not_judged(why)),
+    };
+    limits.0.iter().map(one).collect()
+}
+
+/// What an entry is about, as it was typed.
+pub(super) fn title(check: &Check) -> String {
+    let name = check.name.as_deref().unwrap_or_default();
+    let more = match check.option {
+        PLAIN => name.replace(FOLDER, "folder "),
+        STRICT => name.to_string(),
+        _ => check.typed.clone(),
+    };
+    format!("{} {more}", check.option).trim_end().to_string()
+}
+
 /// One line for each answer. The reason for the exit code is the last one: a
 /// log ends with it.
 pub(super) fn report(checks: &[Check]) -> Vec<String> {
     let of = |verdict| {
         let mut all = Vec::new();
         for check in checks.iter().filter(|c| c.verdict == verdict) {
-            let (option, typed, text) = (check.option, &check.typed, &check.text);
-            match option {
+            let (title, text) = (title(check), &check.text);
+            match check.option {
                 STRICT => {}
-                PLAIN => {
-                    let folder = check.name.as_deref().unwrap_or_default();
-                    let folder = folder.replace(FOLDER, " folder ");
-                    all.push(format!("{option}{folder}: {}: {text}", verdict.words()));
-                }
                 COMMAND => all.push(format!("not judged: {text}")),
-                _ if typed.is_empty() => all.push(format!("{option}: {text}")),
-                _ => all.push(format!("{option} {typed}: {}: {text}", verdict.words())),
+                option if option != PLAIN && check.typed.is_empty() => {
+                    all.push(format!("{title}: {text}"));
+                }
+                _ => all.push(format!("{title}: {}: {text}", verdict.words())),
             }
         }
         all

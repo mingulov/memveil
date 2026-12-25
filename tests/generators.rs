@@ -58,6 +58,7 @@ const FROZEN_FLAGS: [(&str, &[&str]); 6] = [
             "--from",
             "--help",
             "--hooks",
+            "--junit",
             "--output",
             "--since",
             "--strict",

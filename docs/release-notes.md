@@ -136,6 +136,10 @@ Not released yet.
   before the file is written. [How](recording.md#send-a-recording-to-somebody).
 - **Anybody can build the released program again** and compare the bytes: `tools/reproduce`.
   [How](install.md#who-built-it).
+- **For test frameworks:** `--junit FILE` writes each limit as a test case. There is a
+  [GitHub Action](for-tools.md#in-github-actions) that downloads a release, checks it and records
+  while a command runs, and a tool class for LISA in
+  [contrib/lisa](https://github.com/mingulov/memveil/tree/main/contrib/lisa).
 - **`--hooks FILE`** for `shared`, `record` and `doctor` gives other names of kernel functions, for
   a later kernel that renamed one. All checks of the kernel stay, and the recording says which
   names were used. [How](troubleshooting.md#a-kernel-renamed-a-function).

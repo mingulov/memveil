@@ -169,6 +169,45 @@ fn a_folder_that_is_not_there_refuses_before_recording() {
     std::fs::remove_dir_all(&at).unwrap();
 }
 
+/// A limit that nobody can judge, a recording that is refused, and a file that
+/// is there already.
+#[test]
+fn a_file_for_test_frameworks_has_every_limit() {
+    let at = dir("junit");
+    let file = at.join("limits.xml");
+    let words = ["--junit", file.to_str().unwrap(), "--fail-if-over", "0"];
+    let none = run(&at.join("none/cap"), &words);
+    assert_eq!(none.status.code(), Some(3), "{}", err(&none));
+    let text = std::fs::read_to_string(&file).expect("written");
+    assert!(
+        text.contains(" tests=\"2\" failures=\"0\" errors=\"2\" "),
+        "{text}"
+    );
+    assert!(
+        text.contains("the directory above it does not exist"),
+        "{text}"
+    );
+    let there = run(&at.join("cap"), &words);
+    assert_eq!(there.status.code(), Some(3), "{}", err(&there));
+    assert!(err(&there).contains("code: output-exists\n"));
+    assert!(!at.join("cap").exists());
+    std::fs::remove_file(&file).unwrap();
+    let mut command = shared(&at.join("cap"), &words);
+    let got = command
+        .args(["--after", "1", "--", "false"])
+        .output()
+        .unwrap();
+    assert!(matches!(got.status.code(), Some(4 | 5)), "{}", err(&got));
+    let text = std::fs::read_to_string(&file).expect("written");
+    // The recording, the limit, and the command that failed.
+    assert!(text.contains(" tests=\"3\" "), "{text}");
+    assert!(text.contains("name=\"--fail-if-over 0\""), "{text}");
+    let last = err(&got).lines().last().unwrap_or_default().to_string();
+    let reason = last.rsplit(": ").next().unwrap().to_string();
+    assert!(text.contains(&reason), "{last}\n{text}");
+    std::fs::remove_dir_all(&at).unwrap();
+}
+
 /// As above: a wrong file of names is found before anything records.
 #[test]
 fn a_wrong_file_of_hook_names_refuses_before_recording() {
@@ -943,7 +982,9 @@ fn runs_as_the_sudo_caller() {
     std::fs::set_permissions(&at, std::fs::Permissions::from_mode(0o777)).unwrap();
     let script = "id -u; id -g; id -G; grep -E '^(Uid|Gid|Cap(Inh|Prm|Eff|Amb))' /proc/self/status; \
                   echo home=$HOME user=$USER sudo=${SUDO_UID-unset}; touch mine; exit 4";
-    let mut command = shared(&at.join("cap"), &["--after", "1", "--", "sh", "-c", script]);
+    let junit = at.join("limits.xml");
+    let mut command = shared(&at.join("cap"), &["--junit", junit.to_str().unwrap()]);
+    command.args(["--after", "1", "--", "sh", "-c", script]);
     // SAFETY: plain system calls between fork and exec.
     unsafe { command.pre_exec(raise_capabilities) };
     let got = command
@@ -979,6 +1020,20 @@ fn runs_as_the_sudo_caller() {
     assert_eq!(std::fs::metadata(at.join("mine")).unwrap().uid(), 54321);
     // The capture is his too.
     assert_eq!(std::fs::metadata(at.join("cap")).unwrap().uid(), 54321);
+    assert_eq!(std::fs::metadata(&junit).unwrap().uid(), 54321);
+    // And so is a pack of it.
+    let packed = at.join("cap.tar.gz");
+    let got = memveil()
+        .arg("pack")
+        .arg(at.join("cap"))
+        .arg("-o")
+        .arg(&packed)
+        .env("SUDO_UID", "54321")
+        .env("SUDO_GID", "54322")
+        .output()
+        .expect("runs");
+    assert_eq!(got.status.code(), Some(0), "{}", err(&got));
+    assert_eq!(std::fs::metadata(&packed).unwrap().uid(), 54321);
 
     // Nonsense in the sudo variables never runs the command as root.
     for (uid, gid) in [("-1", "0"), ("4294967295", "1"), ("1000", ""), ("01", "1")] {
@@ -1039,6 +1094,20 @@ fn since_is_read_as_the_sudo_caller() {
     ] {
         assert!(err(&got).contains(part), "{part}: {}", err(&got));
     }
+    // Nor does root pack it for him.
+    let packed = at.join("old.tar.gz");
+    let got = memveil()
+        .arg("pack")
+        .arg(&old)
+        .arg("-o")
+        .arg(&packed)
+        .env("SUDO_UID", "54321")
+        .env("SUDO_GID", "54322")
+        .output()
+        .expect("runs");
+    assert_eq!(got.status.code(), Some(2), "{}", err(&got));
+    assert!(err(&got).contains("cannot open it"), "{}", err(&got));
+    assert!(!packed.exists());
     // The same when a directory above it is closed.
     let home = at.join("home");
     std::fs::create_dir(&home).unwrap();

@@ -16,7 +16,8 @@ use crate::capture::place::check_output;
 use crate::capture::reader::{CaptureReader, default_limits, read_capture, read_capture_os};
 use crate::capture::run::SHARED_CAPS;
 use crate::cli::durations::parse_duration_s;
-use crate::cli::limits::{Earlier, Limits, PLAIN, exit_code, judge, report};
+use crate::cli::junit::{self, JUNIT, Recorded};
+use crate::cli::limits::{Earlier, Limits, PLAIN, exit_code, judge, report, unjudged};
 use crate::cli::options::{
     self, HOOKS_HELP, Misuse, Verb, Words, flag, misuse, path, text as value,
 };
@@ -36,6 +37,7 @@ use crate::platform::evidence::{
     stated_isolation,
 };
 use crate::platform::hook_names::HookNames;
+use crate::platform::new_file::NewFile;
 use crate::platform::reader::{EvidenceReader, open_evidence_reader};
 use crate::platform::signal::LiveSignalSource;
 use crate::platform::stdout::write_stdout;
@@ -44,7 +46,7 @@ use crate::render::shared::{
     Check, Fact, Screen, Status, WAIT_AT_MOST, WAITED, cipher_needs_root, json, needs_root_outside,
     quoted, root_helps, screen, text, words,
 };
-use crate::say::{Refusal, note, refuse};
+use crate::say::{Refusal, Stop, note, refuse, stop};
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
 use std::io::{Read, Write};
@@ -90,7 +92,7 @@ pub(crate) const VERB: Verb = Verb {
         "usage: memveil shared [--output DIR] [--duration DURATION] [--after DURATION]\n",
         "       [--since DIR] [--fail-if-grown SIZE[:MODULE]]...\n",
         "       [--fail-if-kept SIZE[:MODULE]]... [--fail-if-stray SIZE]\n",
-        "       [--fail-if-over SIZE] [--fail-if-plain FOLDER]...\n",
+        "       [--fail-if-over SIZE] [--fail-if-plain FOLDER]... [--junit FILE]\n",
         "       [--format text|json] [--strict] [--hooks FILE] [-- COMMAND [ARG...]]\n",
         "       memveil shared --from DIR [--since DIR] ...\n",
     ),
@@ -157,6 +159,7 @@ pub(crate) const VERB: Verb = Verb {
             "json: the same facts as one JSON line",
         ),
         flag("--strict", "exit 4 when something asked for is unknown"),
+        path(JUNIT, "FILE", "new file with a test case for each limit"),
         path("--hooks", "FILE", HOOKS_HELP),
     ],
     sources: false,
@@ -167,11 +170,9 @@ pub(crate) const VERB: Verb = Verb {
          when all is back that was shared, at most after 1 to 300 seconds, default 10.",
         "SIZE is in bytes, or with K, M or G: 64M. --fail-if-grown compares with the recording \
          of --since, else with the start of this one. --fail-if-kept counts what was shared \
-         while recording and still is. Stderr says what each limit found. With MODULE both are \
-         about that kernel module; vmlinux is all code built into the kernel, and fn=NAME one \
-         kernel function: the first of the call stack that is no common code. \
-         Such names change with the kernel. Stray memory is free, or in use by \
-         programs, files, kernel objects or page tables.",
+         meanwhile. Stderr says what each limit found. MODULE is a kernel module, vmlinux all \
+         code built into the kernel, fn=NAME one kernel function. Stray memory is free, or in \
+         use by programs, files, kernel objects or page tables.",
         "FOLDER is checked at the start and at the end. The recording keeps the answers, \
          never the path. With --from, --fail-if-plain has no FOLDER.",
         "Under sudo the command runs as the user who called sudo, not as root. Its words and \
@@ -218,6 +219,8 @@ struct Options {
     folders: Vec<OsString>,
     /// Other names of the hooked functions, for the recorder.
     hooks: Option<OsString>,
+    /// The new file for test frameworks.
+    junit: Option<OsString>,
     /// `None`: the default for this machine.
     duration_s: Option<u64>,
     after_s: u64,
@@ -277,6 +280,7 @@ fn parse(args: &[OsString]) -> Result<Options, Misuse> {
             .map(|(_, folder)| folder.to_owned())
             .collect(),
         hooks: found.path("--hooks").map(OsStr::to_owned),
+        junit: found.path(JUNIT).map(OsStr::to_owned),
         duration_s,
         after_s: after_s.unwrap_or(DEFAULT_SECONDS),
         json,
@@ -815,8 +819,8 @@ fn show_again(options: &Options, dir: &OsStr) -> i64 {
         Ok(Err(why)) => return refused(why.after("cannot read the recording: "), EXIT_INVALID),
         Err(why) => return refused(why, EXIT_INVALID),
     };
-    let mut screen = past_screen(&rep, &loaded.0);
     let earlier = earlier.as_ref();
+    let mut screen = past_screen(&rep, &loaded.0);
     let refusal = earlier.and_then(|old| add_since(&mut screen, old, &loaded, true));
     let whole = (&rep, &loaded.0);
     screen.checks = checks(&screen, options, whole, earlier, refusal.as_deref());
@@ -825,10 +829,39 @@ fn show_again(options: &Options, dir: &OsStr) -> i64 {
     } else {
         text(&screen)
     };
+    let written = write_junit(options, &recorded(&loaded.0, true), &screen.checks);
     if write_stdout(&body).is_err() {
         return stdout_failed("shared");
     }
-    end(&screen)
+    end(&screen, written)
+}
+
+fn recorded(session: &Session, finished: bool) -> Recorded {
+    let why = "the recording did not finish cleanly";
+    Recorded {
+        at: session.recorded_at.clone(),
+        duration_ns: session
+            .window_end_ns
+            .saturating_sub(session.window_start_ns),
+        problem: (!finished).then(|| why.to_string()),
+    }
+}
+
+/// Whether the file of `--junit` can be made, before anything is recorded.
+fn check_junit(options: &Options) -> Result<(), Refusal> {
+    let Some(path) = &options.junit else {
+        return Ok(());
+    };
+    // Under sudo it belongs to the user who called it. The trial is gone again.
+    with_access_of_caller(|_| NewFile::create(Path::new(path), JUNIT).map(drop))?
+}
+
+fn write_junit(options: &Options, recorded: &Recorded, checks: &[Check]) -> Result<(), Refusal> {
+    let Some(path) = &options.junit else {
+        return Ok(());
+    };
+    let text = junit::suite(recorded, checks);
+    with_access_of_caller(|_| junit::write(Path::new(path), &text))?
 }
 
 /// Run the shared verb; return the process exit code.
@@ -837,40 +870,59 @@ pub(crate) fn run_shared(args: &[OsString]) -> i64 {
         Ok(options) => options,
         Err(code) => return code,
     };
+    if let Err(why) = check_junit(&options) {
+        return refused(why, EXIT_REFUSAL);
+    }
     if let Some(dir) = options.from.take() {
         return show_again(&options, &dir);
     }
     if options.output.is_empty() {
         options.output = format!("./memveil-shared-{}", stamp(utc_seconds()));
     }
-    if let Err(why) = folders::check(PLAIN, &options.folders) {
-        return refused(why, EXIT_INVALID);
-    }
-    if let Some(Err(why)) = options.hooks.as_deref().map(HookNames::read) {
-        return refused(why, EXIT_INVALID);
-    }
-    if let Err(why) = check_output(&options.output) {
-        return refused(why, EXIT_REFUSAL);
-    }
-    let earlier = match earlier(options.since.as_deref(), NEW_RECORDING) {
-        Ok(earlier) => earlier,
-        Err(why) => {
-            return refused(why.after("cannot read the earlier capture: "), EXIT_INVALID);
-        }
+    let why = match record_and_show(&mut options) {
+        Ok(code) => return code,
+        Err(why) => why,
     };
+    let written = junit_of_nothing(&options, &why);
+    let code = why.tell("shared");
+    written.map_or_else(|why| refused(why, EXIT_ERROR), |()| code)
+}
+
+/// The file of a run without a recording. A command line that is wrong gets
+/// none: there was no test.
+fn junit_of_nothing(options: &Options, stop: &Stop) -> Result<(), Refusal> {
+    if stop.code == EXIT_INVALID {
+        return Ok(());
+    }
+    let recorded = Recorded {
+        at: utc_text(utc_seconds()),
+        duration_ns: 0,
+        problem: Some(stop.why.reason.clone()),
+    };
+    let why = "there is no recording to judge";
+    write_junit(options, &recorded, &unjudged(&options.limits, why))
+}
+
+fn record_and_show(options: &mut Options) -> Result<i64, Stop> {
+    let invalid = stop::<Refusal>(EXIT_INVALID);
+    let error = stop::<String>(EXIT_ERROR);
+    folders::check(PLAIN, &options.folders).map_err(&invalid)?;
+    if let Some(file) = &options.hooks {
+        HookNames::read(file).map_err(&invalid)?;
+    }
+    check_output(&options.output).map_err(stop(EXIT_REFUSAL))?;
+    let earlier = earlier(options.since.as_deref(), NEW_RECORDING)
+        .map_err(|why| invalid(why.after("cannot read the earlier capture: ")))?;
     // Before any child: they inherit the mask, so no stop gets lost.
     let mut signals = LiveSignalSource::new();
     let armed = signals.setup();
     if !armed.ok {
-        return refused(armed.message, EXIT_ERROR);
+        return Err(error(armed.message));
     }
     keep_ends_of_children();
     let mut command = None;
     if !options.command.is_empty() {
-        match spawn_as_caller(&options.command) {
-            Ok(child) => command = Some(child),
-            Err(why) => return refused(why, EXIT_INVALID),
-        }
+        command = Some(spawn_as_caller(&options.command).map_err(stop(EXIT_INVALID))?);
     }
     let plain = open_evidence_reader("")
         .is_ok_and(|reader| without_encryption(&detect_environment(&reader)));
@@ -879,16 +931,15 @@ pub(crate) fn run_shared(args: &[OsString]) -> i64 {
     }
     let mut refusals: Vec<String> = Vec::new();
     for selection in selections(is_root(), plain) {
-        match record(&options, selection, command.as_mut(), &mut signals) {
-            Err(why) => return refused(why, EXIT_ERROR),
-            Ok(Outcome::NotStarted(why)) => {
+        match record(options, selection, command.as_mut(), &mut signals).map_err(&error)? {
+            Outcome::NotStarted(why) => {
                 say("the recording without the command was kept");
-                return refused(why, EXIT_ERROR);
+                return Err(error(why));
             }
-            Ok(Outcome::Stopped) => {
-                return refused("stopped before the recording began", EXIT_REFUSAL);
+            Outcome::Stopped => {
+                return Err(stop(EXIT_REFUSAL)("stopped before the recording began"));
             }
-            Ok(Outcome::Refused(words)) => {
+            Outcome::Refused(words) => {
                 refusals.push(words);
                 // The recorder made the directory and could not use it: the
                 // next one would only say that it exists.
@@ -896,18 +947,20 @@ pub(crate) fn run_shared(args: &[OsString]) -> i64 {
                     break;
                 }
             }
-            Ok(Outcome::Recorded(ran)) => {
+            Outcome::Recorded(ran) => {
                 for line in narrowed(&refusals) {
                     say(&line);
                 }
-                return show(&options, ran, earlier.as_ref());
+                return show(options, ran, earlier.as_ref());
             }
         }
     }
-    for line in all_refused(&refusals) {
-        say(&line);
-    }
-    EXIT_REFUSAL
+    let mut lines = all_refused(&refusals).into_iter();
+    Err(stop(EXIT_REFUSAL)(Refusal {
+        reason: lines.next().unwrap_or_default(),
+        log: lines.collect(),
+        ..Refusal::default()
+    }))
 }
 
 const LATE: &str = "given-back-late";
@@ -1040,12 +1093,16 @@ fn checks(
     judge(&options.limits, options.strict, screen, recording, earlier)
 }
 
-/// Say what the limits say, and end with the exit code.
-fn end(screen: &Screen) -> i64 {
+/// Say what the limits say, and end with the exit code. A file that is
+/// missing at the end is an error, whatever the limits say.
+fn end(screen: &Screen, written: Result<(), Refusal>) -> i64 {
     for line in report(&screen.checks) {
         say(&line);
     }
-    exit_code(&screen.checks)
+    match written {
+        Ok(()) => exit_code(&screen.checks),
+        Err(why) => refused(why, EXIT_ERROR),
+    }
 }
 
 /// Add what changed. Returns why the two cannot be compared. A recording that
@@ -1071,16 +1128,9 @@ fn add_since(screen: &mut Screen, old: &Loaded, new: &Loaded, finished: bool) ->
 }
 
 /// Print the screen of a finished recording.
-fn show(options: &Options, ran: Ran, earlier: Option<&Loaded>) -> i64 {
-    let (rep, loaded) = match read_back(&options.output, &ran.session_id) {
-        Ok(pair) => pair,
-        Err(why) => {
-            return refused(
-                why.after("cannot read the finished recording: "),
-                EXIT_ERROR,
-            );
-        }
-    };
+fn show(options: &Options, ran: Ran, earlier: Option<&Loaded>) -> Result<i64, Stop> {
+    let (rep, loaded) = read_back(&options.output, &ran.session_id)
+        .map_err(|why| stop(EXIT_ERROR)(why.after("cannot read the finished recording: ")))?;
     let session = &loaded.0;
     let mut screen = screen(&rep, session);
     // The command can have left the cursor in the middle of a line.
@@ -1099,11 +1149,12 @@ fn show(options: &Options, ran: Ran, earlier: Option<&Loaded>) -> i64 {
     } else {
         text(&screen)
     };
+    let written = write_junit(options, &recorded(session, finished), &screen.checks);
     if write_stdout(&format!("{gap}{body}")).is_err() {
         say(&saved_in(&options.output));
-        return stdout_failed("shared");
+        return Ok(stdout_failed("shared"));
     }
-    end(&screen)
+    Ok(end(&screen, written))
 }
 
 #[cfg(test)]
@@ -1156,6 +1207,41 @@ mod tests {
             let message = parse(&words(&list)).unwrap_err().message;
             assert!(message.contains("only for a new one"), "{message}");
         }
+    }
+
+    #[test]
+    fn a_run_without_a_recording_has_a_case_for_each_limit() {
+        let tmp = crate::platform::test_support::TestDir::create("memveil-junit").expect("dir");
+        let file = format!("{}/x.xml", tmp.as_str());
+        let list = [
+            "--junit",
+            &file,
+            "--fail-if-kept",
+            "0",
+            "--fail-if-plain",
+            "/secret",
+        ];
+        let options = parse(&words(&list)).unwrap();
+        check_junit(&options).unwrap();
+        let wrong = stop(EXIT_INVALID)("no such command");
+        junit_of_nothing(&options, &wrong).unwrap();
+        assert!(!Path::new(&file).exists());
+        let why = stop(EXIT_REFUSAL)("no <hook>");
+        junit_of_nothing(&options, &why).unwrap();
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert!(
+            text.contains("tests=\"3\" failures=\"0\" errors=\"3\""),
+            "{text}"
+        );
+        assert!(text.contains("name=\"recording\" time=\"0.000\"><error type=\"not-judged\" message=\"no &lt;hook&gt;\"/>"));
+        assert!(text.contains("name=\"--fail-if-kept 0\" time=\"0\"><error "));
+        assert!(text.contains("name=\"--fail-if-plain folder 1\""));
+        assert!(!text.contains("secret"));
+        // Now it is there: nothing is recorded, and nothing replaced.
+        assert_eq!(check_junit(&options).unwrap_err().code, "output-exists");
+        assert!(junit_of_nothing(&options, &why).is_err());
+        let with_from = ["--from", "d", "--junit", &file];
+        assert!(parse(&words(&with_from)).is_ok());
     }
 
     #[test]

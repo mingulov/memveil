@@ -41,6 +41,8 @@ Never take 4 for a pass. [All codes](support.md#exit-codes) are in one table, an
 - One recording can answer many limits, later and without root:
   `memveil shared --from run --fail-if-kept 0`.
 - Keep the directory `run` as an artifact of the job.
+- `--junit limits.xml` writes each limit as a test case, for the page of your CI. For GitHub there
+  is [an action](for-tools.md#in-github-actions).
 
 A work folder must be on an encrypted disk:
 

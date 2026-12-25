@@ -66,6 +66,9 @@ ALLOWED_FLAGS = {
     # A file with names of kernel functions. The capture has the names that a
     # hook used, and they are names that this kernel has.
     "--hooks",
+    # A new file for test frameworks with the verdicts of the limits. The
+    # path is never stored.
+    "--junit",
 }
 
 # SUDO_UID/SUDO_GID reviewed 2026-10-11: read once by

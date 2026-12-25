@@ -205,7 +205,43 @@ It gives the same facts, needs no root when the files are yours, and changes not
 things only the first run knows: where the recording is, whether root would show more, and
 what a command did that did not end. In the recording that is `end-not-recorded`.
 
+## In GitHub Actions
+
+The runner must be a confidential guest of your own. On the runners of GitHub there is no memory
+encryption, so no limit can be judged and the step fails with 4.
+
+```yaml
+- uses: mingulov/memveil@v0.7.0
+  id: record
+  with:
+    version: 0.7.0
+    command: ./my-workload --fast
+    limits: --strict --fail-if-grown 8M
+- uses: actions/upload-artifact@v7
+  if: ${{ !cancelled() }}
+  with:
+    name: recording
+    path: |
+      memveil-recording
+      memveil-recording.xml
+```
+
+It needs x86-64 Linux, `sudo` without a password, `curl` and `gh`. It downloads the release, checks
+its SHA-256 and who built it, and runs `sudo memveil shared` with your command.
+
+| Input | Meaning |
+|---|---|
+| `version` | The release, from 0.7.0 on |
+| `command` | A line for `bash`. It runs as the user of the runner, not as root |
+| `limits` | `--strict` and any `--fail-if-...`, with blanks or new lines between the words; no word can have a blank inside |
+| `output` | The new directory of the recording, else `memveil-recording`; the JUnit file has its name with `.xml` |
+
+The exit code of the step is that of `memveil shared`. The outputs `recording`, `junit` and
+`exit-code` are there also when a limit fails.
+
 ## In a test framework
+
+A framework that reads JUnit files needs only `--junit FILE`: each limit is a test case.
 
 [LISA](https://github.com/microsoft/lisa) is the example here. MemVeil needs no adapter: it is
 one static file of about 7 MB, no package, no new start of the machine, and `sudo`. A run takes
@@ -263,7 +299,8 @@ class SharedMemory(TestSuite):
         self._judge(node, log_path, folder, recording.wait_result(timeout=60))
 ```
 
-The tool gets the file. Take its hash from `SHA256SUMS` of the release, because the download of
+The tool gets the file; [contrib/lisa](https://github.com/mingulov/memveil/tree/main/contrib/lisa)
+has it as a module. Take its hash from `SHA256SUMS` of the release, because the download of
 LISA does not check certificates:
 
 ```python

@@ -426,7 +426,7 @@ https://github.com/mingulov/memveil/blob/main/docs/support.md
     const SHARED_HELP: &str = r#"usage: memveil shared [--output DIR] [--duration DURATION] [--after DURATION]
        [--since DIR] [--fail-if-grown SIZE[:MODULE]]...
        [--fail-if-kept SIZE[:MODULE]]... [--fail-if-stray SIZE]
-       [--fail-if-over SIZE] [--fail-if-plain FOLDER]...
+       [--fail-if-over SIZE] [--fail-if-plain FOLDER]... [--junit FILE]
        [--format text|json] [--strict] [--hooks FILE] [-- COMMAND [ARG...]]
        memveil shared --from DIR [--since DIR] ...
 
@@ -449,6 +449,7 @@ guest, or one that Hyper-V isolates.
   --fail-if-plain FOLDER         exit 5 when its disk is not encrypted
   --format text|json             json: the same facts as one JSON line
   --strict                       exit 4 when something asked for is unknown
+  --junit FILE                   new file with a test case for each limit
   --hooks FILE                   names of kernel functions to try first
 
 The default of --output is ./memveil-shared-YYYYMMDD-HHMMSS, in UTC. A
@@ -458,11 +459,10 @@ when all is back that was shared, at most after 1 to 300 seconds, default 10.
 
 SIZE is in bytes, or with K, M or G: 64M. --fail-if-grown compares with the
 recording of --since, else with the start of this one. --fail-if-kept counts
-what was shared while recording and still is. Stderr says what each limit
-found. With MODULE both are about that kernel module; vmlinux is all code
-built into the kernel, and fn=NAME one kernel function: the first of the call
-stack that is no common code. Such names change with the kernel. Stray memory
-is free, or in use by programs, files, kernel objects or page tables.
+what was shared meanwhile. Stderr says what each limit found. MODULE is a
+kernel module, vmlinux all code built into the kernel, fn=NAME one kernel
+function. Stray memory is free, or in use by programs, files, kernel objects
+or page tables.
 
 FOLDER is checked at the start and at the end. The recording keeps the
 answers, never the path. With --from, --fail-if-plain has no FOLDER.

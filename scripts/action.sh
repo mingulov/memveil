@@ -1,0 +1,54 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-3.0-or-later
+# The work of action.yml: download a release, check it, and record while a
+# command runs. Takes VERSION, COMMAND, LIMITS and OUTPUT from the
+# environment. Exits as `memveil shared` does; a download that fails its
+# checks is never started.
+set -euo pipefail
+
+wrong() {
+  echo "memveil action: $*" >&2
+  exit 2
+}
+
+version=${VERSION#v}
+[[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || wrong "version must be like 0.7.0"
+case $version in
+  0.[0-6].*) wrong "version must be 0.7.0 or newer" ;;
+esac
+[ "$(uname -sm)" = "Linux x86_64" ] || wrong "only Linux on x86-64 has a release"
+[ -n "$COMMAND" ] || wrong "command is empty"
+[[ $OUTPUT =~ ^[^-] && $OUTPUT != *$'\n'* ]] || wrong "output must be the name of a directory"
+output=${OUTPUT%/}
+
+# Words, without what the shell does to them. No other option gets in.
+read -r -d '' -a limits <<<"$LIMITS" || true
+for word in "${limits[@]}"; do
+  case $word in
+    --strict | --fail-if-*) ;;
+    -*) wrong "limits takes --strict and --fail-if-... only, not $word" ;;
+  esac
+done
+
+work=$(mktemp -d "${RUNNER_TEMP:-/tmp}/memveil.XXXXXX")
+name=memveil-$version-linux-x86_64-musl
+base=https://github.com/mingulov/memveil/releases/download/v$version
+for file in "$name" SHA256SUMS memveil.attestation.json; do
+  curl -fsSL --retry 5 --retry-all-errors --connect-timeout 30 --max-time 300 \
+    -o "$work/$file" "$base/$file"
+done
+(cd "$work" && sha256sum -c --strict --ignore-missing SHA256SUMS)
+# The tag marks a release: test builds are attested too.
+gh attestation verify "$work/$name" --repo mingulov/memveil \
+  --source-ref "refs/tags/v$version" --bundle "$work/memveil.attestation.json"
+chmod 0755 "$work" "$work/$name"
+
+code=0
+sudo "$work/$name" shared --output "$output" --junit "$output.xml" \
+  "${limits[@]}" -- bash -c "$COMMAND" || code=$?
+{
+  echo "recording=$output"
+  echo "junit=$output.xml"
+  echo "exit-code=$code"
+} >>"$GITHUB_OUTPUT"
+exit "$code"

@@ -1,0 +1,41 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# docs/for-tools.md says how to use it. Every input reaches the script as a
+# variable: no text of a workflow becomes a part of a shell line.
+name: MemVeil
+description: Record what memory of this confidential guest the host can read while a command runs
+inputs:
+  version:
+    description: The release of MemVeil, 0.7.0 or newer
+    required: true
+  command:
+    description: A line for bash, run as the user of the runner
+    required: true
+  limits:
+    description: "--strict and any --fail-if-... option with its value"
+    default: ""
+  output:
+    description: The new directory for the recording; the JUnit file is beside it, with .xml
+    default: memveil-recording
+outputs:
+  recording:
+    description: The directory of the recording
+    value: ${{ steps.run.outputs.recording }}
+  junit:
+    description: The file with a test case for each limit
+    value: ${{ steps.run.outputs.junit }}
+  exit-code:
+    description: The exit code of memveil shared
+    value: ${{ steps.run.outputs.exit-code }}
+runs:
+  using: composite
+  steps:
+    - name: Record while the command runs
+      id: run
+      shell: bash
+      env:
+        VERSION: ${{ inputs.version }}
+        COMMAND: ${{ inputs.command }}
+        LIMITS: ${{ inputs.limits }}
+        OUTPUT: ${{ inputs.output }}
+        GH_TOKEN: ${{ github.token }}
+      run: '"$GITHUB_ACTION_PATH/scripts/action.sh"'
