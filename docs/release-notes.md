@@ -168,7 +168,7 @@ The names of metrics, such as `bounce_attempts`, did not change.
   of each DMA function bounced. Before, the two were matched by time and size, and most
   calls of a busy guest stayed unknown.
 - The recorder keeps up better: records are written in blocks of up to 64 KiB, each at
-  most 100 ms old, and checkpoints come after 1, 2, 4 and 8 seconds, then every 10. In a test with more
+  most 100 ms old, and checkpoints come often in the first seconds, then every 10. In a test with more
   records than can be stored it stored between 1.6 and 13 times as many as 0.6.1. On a
   quiet guest it wakes up 40 times a second and not 380 times.
 - While `record` or `top` records as root, the kernel ends other processes first when

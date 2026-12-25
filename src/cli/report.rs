@@ -281,12 +281,14 @@ fn is_system_path(word: &[u8]) -> bool {
         && rest.iter().all(|part| *part != ".." && !own.contains(part))
 }
 
+/// The words of the system for a disk that fails: no path, for all its slash.
+const DISK_FAILS: &[u8] = b"I/O error (os error 5)";
+
 /// Whether the next word goes on with a path that has a space in it.
 fn next_is_a_part(rest: &[u8]) -> bool {
-    let next = rest
-        .split(|&b| is_scrub_sep(b))
-        .find(|word| !word.is_empty());
-    next.is_some_and(|word| word[0] != b'/' && word.contains(&b'/'))
+    let next = rest.trim_ascii_start();
+    let word = next.split(|&b| is_scrub_sep(b)).next().unwrap_or_default();
+    !next.starts_with(DISK_FAILS) && !word.starts_with(b"/") && word.contains(&b'/')
 }
 
 /// Drop directory components from stderr diagnostics.
@@ -313,6 +315,11 @@ pub fn scrub_paths(text: &str) -> String {
             continue;
         }
         let start = i;
+        if raw[start..].starts_with(DISK_FAILS) {
+            i += DISK_FAILS.len();
+            out.extend_from_slice(DISK_FAILS);
+            continue;
+        }
         while i < raw.len() && !is_scrub_sep(raw[i]) {
             i += 1;
         }
@@ -336,7 +343,7 @@ pub fn scrub_paths(text: &str) -> String {
             }
             let mut m = k;
             let mut next_slash = false;
-            while m < raw.len() && !is_scrub_sep(raw[m]) {
+            while !raw[k..].starts_with(DISK_FAILS) && m < raw.len() && !is_scrub_sep(raw[m]) {
                 if raw[m] == 0x2f {
                     next_slash = true;
                     break;
@@ -976,6 +983,16 @@ mod tests {
         assert_eq!(scrub_paths(""), "");
         assert_eq!(scrub_paths("/"), "");
         assert_eq!(scrub_paths("reads/writes"), "writes");
+        let fails = "I/O error (os error 5)";
+        assert_eq!(scrub_paths(fails), fails);
+        assert_eq!(
+            scrub_paths(&format!("open /home/alice/x: {fails}")),
+            format!("open x: {fails}")
+        );
+        assert_eq!(
+            scrub_paths(&format!("open /proc/iomem: {fails}")),
+            format!("open /proc/iomem: {fails}")
+        );
     }
 
     #[test]
