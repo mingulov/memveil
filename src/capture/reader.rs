@@ -2892,10 +2892,9 @@ mod tests {
         // Only a missing file says that this is no recording.
         let long = tmp.path().join("x".repeat(300));
         let err = read_capture(long.to_str().unwrap(), true, default_limits()).unwrap_err();
-        assert_eq!(
-            err.message,
-            "session.json: cannot open: File name too long (os error 36)"
-        );
+        // The words are those of the C library.
+        let why = std::io::Error::from_raw_os_error(libc::ENAMETOOLONG);
+        assert_eq!(err.message, format!("session.json: cannot open: {why}"));
         let empty = tmp.path().join("empty-dir");
         std::fs::create_dir(&empty).expect("mkdir empty");
         let err = read_capture(empty.to_str().unwrap(), false, default_limits()).unwrap_err();

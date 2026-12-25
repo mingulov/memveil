@@ -828,7 +828,7 @@ fn default_selection_follows_the_running_kernel() {
         "refused guest-unknown: platform cell unknown for exposure-context: guest tech unknown";
     const LAYOUT: &str = "refused layout-missing: layout: dma_data_direction.DMA_BIDIRECTIONAL absent from kernel BTF";
     const WRAPPER: &str = "refused object-lifetimes-not-available: fexit:set_memory_decrypted: function set_memory_decrypted not found";
-    const FORMAT: &str = "refused : layout: missing field common_type";
+    const FORMAT: &str = "refused layout-missing: layout: missing field common_type";
     const NO_DMA: &str = "refused dma-paths-not-available: fexit:dma_map_page_attrs: function dma_map_page_attrs absent from this kernel";
     const NO_BTF: &str = "refused object-lifetimes-not-available: bad BTF header";
     let guest = packaged_binding_root("selection");
