@@ -75,6 +75,9 @@ fn a_source_that_stored_something_is_not_named() {
 fn a_filter_and_a_refusal_have_their_own_words() {
     let mut collector = Collector::new(CollectorConfig::default());
     collector.cfg.has_device_filter = true;
+    // Another line names the devices that there were.
+    assert_eq!(said(&collector, &quiet()), all(Nothing::OfTheDevice)[1..]);
+    collector.filter_matched = true;
     assert_eq!(said(&collector, &quiet()), all(Nothing::OfTheDevice));
     let mut denied = quiet();
     denied.exposure.sources.push(CoverageSource {

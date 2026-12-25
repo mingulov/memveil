@@ -65,8 +65,9 @@ and names the first one that failed, in this order:
 7. `stop budget exhausted`: stopping took more than 5,000 ms.
 
 The terminal quality of such a capture is `partial` with `stop partial: ...`; it
-still exits 0, and `--strict` exits 4. A recording without attempts is always
-`partial` at its end.
+still exits 0. `--strict` exits 4 when a source that writes a record for each event was
+asked for. A recording of other sources only is judged by those sources: its terminal
+quality is still `partial`, its verdict need not be.
 
 The 5,000 ms budget is the time from the end of the window until everything was read
 (`elapsed_ms`); it bounds the claim, not the wait. It does not include the last writes,

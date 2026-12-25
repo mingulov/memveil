@@ -246,7 +246,10 @@ fn report_sealed_exits() {
     for (name, extra, code) in cases {
         let out = run_report(&bin(), extra, &fixture(name));
         assert_eq!(out.status.code(), Some(code), "{name} {extra:?}");
-        assert!(out.stderr.is_empty(), "{name} {extra:?}");
+        let told = String::from_utf8_lossy(&out.stderr);
+        let why = "memveil report: not complete: attempt-trace: ";
+        assert_eq!(told.is_empty(), code == 0, "{name} {extra:?}");
+        assert!(told.lines().all(|line| line.starts_with(why)), "{told}");
         assert!(out.stdout.ends_with(b"\n"), "{name} ends with newline");
     }
 }
@@ -497,7 +500,7 @@ type data before anything attaches. Diagnostics go to stderr.
   --observe-after-ms N  take one completion receipt on stdin
   --capability IDS      the sources, separated by commas
   --device NAME         only the bounce attempts of this device
-  --strict              exit 4 unless the record verdict is complete
+  --strict              exit 4 if incomplete; copies need mapping-lifecycle
 
 SEC counts from the ready line, printed once every selected
 source listens. The recorded window can start before that
@@ -543,8 +546,8 @@ Example:
 
 Exit 0 for a finalized capture (including zero-event
 and signal stops; completeness rides in the session
-verdict), 4 under --strict unless the verdict is
-complete, 3 when the run cannot start, 2 on
+verdict), 4 under --strict unless each source that you
+asked for is complete, 3 when the run cannot start, 2 on
 usage errors, 1 on error or unfinalizable output.
 
 Tested on AMD SEV-SNP on AWS, and on Hyper-V with VBS isolation. AMD SEV, SEV-ES, Intel TDX and Azure confidential VMs are counted too, but nobody has tested them on a real guest.
@@ -577,9 +580,9 @@ window.
 json and markdown always do.
 
 --since compares two recordings of one guest: platform, kernel,
-configuration, shared total, sharers. Only --strict can be added: exit 4
-when a part, or something in it, could not be compared. Recordings of
-different guests are refused with exit 2.
+configuration, shared total, sharers, and the traffic of both. Only
+--strict can be added: exit 4 when a part, or something in it, could not
+be compared. Recordings of different guests are refused with exit 2.
 
 Example:
   memveil report /tmp/cap1

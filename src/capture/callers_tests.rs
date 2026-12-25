@@ -158,6 +158,49 @@ fn a_device_filter_keeps_the_rows_of_its_device() {
     // What found no room can be of any device.
     assert_eq!(only("0000:00:06.0"), (true, 1, vec![1, 2]));
     assert_eq!(only("0000:00:07.0"), (false, 0, vec![2]));
+    let seen = |rows: Vec<CallerCount>, name: &str| {
+        let mut probe = two_disks("");
+        probe.table.rows = rows;
+        let (result, session) = record(probe, |cfg| {
+            cfg.has_device_filter = true;
+            cfg.device_filter = name.to_string();
+        });
+        let kept = session.evidence.into_iter();
+        let mut kept = kept.filter(|item| item.source == "filter.devices_seen");
+        let kept = kept.next().map(|item| item.interpretation);
+        (result.unmatched.map(|(_, seen)| seen), kept)
+    };
+    let disks = || two_disks("").table.rows;
+    let both = Some("0000:00:05.0, 0000:00:06.0".to_string());
+    assert_eq!(seen(disks(), "nvme0n1"), (both.clone(), both));
+    assert_eq!(seen(disks(), "0000:00:06.0"), (None, None));
+    let none = (Some(String::new()), Some("none".to_string()));
+    assert_eq!(seen(Vec::new(), "nvme0n1"), none);
+    let many = (0..11).map(|n| row(&format!("0000:00:{n:02}.0"), "f", (1, 1)));
+    let (many, _) = seen(many.collect(), "nvme0n1");
+    let many = many.expect("no match");
+    assert!(many.ends_with("0000:00:07.0 and 3 more"), "{many}");
+}
+
+#[test]
+fn a_strict_recording_of_the_callers_passes_unless_calls_are_missing() {
+    let strict = |missed, full: bool| {
+        let mut probe = two_disks("");
+        probe.table.missed = missed;
+        if !full {
+            probe.table.rows.pop();
+        }
+        let (result, _) = record(probe, |cfg| {
+            cfg.strict = true;
+            cfg.requested = vec!["bounce-callers".to_string()];
+        });
+        (result.exit_code, result.not_complete)
+    };
+    assert_eq!(strict(0, false), (0, vec![]));
+    let full = "not complete: bounce-callers: its table was full".to_string();
+    assert_eq!(strict(0, true), (4, vec![full]));
+    let missed = "not complete: bounce-callers: 1 call was not counted".to_string();
+    assert_eq!(strict(1, false), (4, vec![missed]));
 }
 
 #[test]

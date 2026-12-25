@@ -29,6 +29,7 @@ use crate::capture::writer::{MAX_EVENTS_BUDGET, MIN_EVENTS_BUDGET};
 use crate::cli::durations::parse_duration_s;
 use crate::cli::options::{self, Found, Misuse, Verb, Words, flag, misuse, text};
 use crate::cli::report::{CliError, invalid_capability_message, stdout_failed};
+use crate::model::exposure::{CAP_COPY_ACTUAL, CAP_MAPPING_LIFECYCLE};
 use crate::platform::stdout::write_stdout;
 use crate::say::{note, refuse as end_with};
 use std::ffi::OsString;
@@ -69,7 +70,10 @@ pub(crate) const VERB: Verb = Verb {
             "NAME",
             "only the bounce attempts of this device",
         ),
-        flag("--strict", "exit 4 unless the record verdict is complete"),
+        flag(
+            "--strict",
+            "exit 4 if incomplete; copies need mapping-lifecycle",
+        ),
     ],
     after: concat!(
         "SEC counts from the ready line, printed once every selected\n",
@@ -116,8 +120,8 @@ pub(crate) const VERB: Verb = Verb {
         "\n",
         "Exit 0 for a finalized capture (including zero-event\n",
         "and signal stops; completeness rides in the session\n",
-        "verdict), 4 under --strict unless the verdict is\n",
-        "complete, 3 when the run cannot start, 2 on\n",
+        "verdict), 4 under --strict unless each source that you\n",
+        "asked for is complete, 3 when the run cannot start, 2 on\n",
         "usage errors, 1 on error or unfinalizable output.\n",
         "\n",
         support_line!(),
@@ -158,6 +162,12 @@ pub(crate) fn recording(found: &Found) -> Result<RecordOptions, Misuse> {
         return Err(refuse(&invalid_capability_message(&ask.err)));
     }
     opts.strict = found.has("--strict");
+    let has = |name| ask.caps.iter().any(|cap| cap == name);
+    if opts.strict && has(CAP_COPY_ACTUAL) && !has(CAP_MAPPING_LIFECYCLE) {
+        return Err(refuse(
+            "--strict cannot pass with copy-actual alone; add mapping-lifecycle",
+        ));
+    }
     Ok(opts)
 }
 
@@ -216,6 +226,10 @@ pub fn run_record_with(root: &str, opts: RecordOptions) -> i64 {
         for line in nothing_from(&result.empty) {
             note("record", &line);
         }
+        let unmatched = result.unmatched.as_ref().map(unmatched);
+        for line in unmatched.iter().chain(&result.not_complete) {
+            note("record", line);
+        }
     }
     if result.end_reason.is_empty() {
         return result.exit_code;
@@ -244,6 +258,15 @@ pub(crate) fn nothing_from(empty: &[Empty]) -> impl Iterator<Item = String> {
     })
 }
 
+/// A filter that matched nothing, beside the devices that there were.
+pub(crate) fn unmatched((filter, seen): &(String, String)) -> String {
+    let seen = match seen.as_str() {
+        "" => "no device was seen".to_string(),
+        seen => format!("seen: {seen}"),
+    };
+    format!("--device {filter} matched no device; {seen}")
+}
+
 /// Where a recording is, and how to read it.
 pub(crate) fn saved_in(output: &str) -> String {
     format!("{SAVED_IN}{output}; read it with: memveil report {output}")
@@ -265,7 +288,7 @@ pub(crate) fn run_record(args: &[OsString]) -> i64 {
 #[cfg(test)]
 mod tests {
 
-    use super::{VERB, parse_record_args, record_done_line};
+    use super::{VERB, parse_record_args, record_done_line, unmatched};
 
     fn args(words: &[&str]) -> Vec<std::ffi::OsString> {
         words.iter().map(std::ffi::OsString::from).collect()
@@ -312,6 +335,39 @@ mod tests {
         assert!(opts.strict);
         let err = parse_record_args(&base(&["--output", ""])).expect_err("empty rejects");
         assert_eq!(err.message, "--output needs a value");
+    }
+
+    #[test]
+    fn a_strict_recording_that_cannot_pass_is_refused() {
+        let caps = |caps: &str, more: &[&str]| {
+            let words = [&["--capability", caps], more].concat();
+            parse_record_args(&base(&words)).map_err(|no| no.message)
+        };
+        let why = "--strict cannot pass with copy-actual alone; add mapping-lifecycle";
+        for alone in [
+            "copy-actual",
+            "attempt-trace,copy-actual",
+            "census,copy-actual",
+        ] {
+            assert_eq!(caps(alone, &["--strict"]).expect_err("refused"), why);
+            assert!(caps(alone, &[]).is_ok(), "{alone}");
+        }
+        for fine in ["io", "copy-actual,mapping-lifecycle", "census", "dma-paths"] {
+            assert!(caps(fine, &["--strict"]).is_ok(), "{fine}");
+        }
+    }
+
+    #[test]
+    fn a_filter_without_a_match_names_the_devices() {
+        let said = |seen: &str| unmatched(&("nvme0n1".to_string(), seen.to_string()));
+        assert_eq!(
+            said("0000:00:03.0, 0000:00:1f.2"),
+            "--device nvme0n1 matched no device; seen: 0000:00:03.0, 0000:00:1f.2"
+        );
+        assert_eq!(
+            said(""),
+            "--device nvme0n1 matched no device; no device was seen"
+        );
     }
 
     #[test]

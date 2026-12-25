@@ -17,6 +17,7 @@ mod observations;
 pub mod render;
 pub(crate) mod shared;
 pub mod text;
+pub(crate) mod traffic;
 pub(crate) mod words;
 
 pub use json::escape_json;

@@ -3,6 +3,15 @@
 
 ## Unreleased
 
+Reports:
+
+- `--strict` judges the sources that were asked for and names what is missing.
+- `record --strict` with `copy-actual` alone is refused with exit 2.
+- `record --device` without a match names the devices that it saw (`filter.devices_seen`).
+- `report --since` has a block `TRAFFIC`.
+- Metric rows of the JSON report have `at_least`; the schema requires it.
+- The text report cuts the lists of exposure facts, objects and samples after 20 rows of a source.
+
 Formats:
 
 - One schema file for each format; a test changes every field and asks the schema

@@ -2,32 +2,37 @@
 //! `memveil report --since OLD NEW`: what changed between two recordings.
 
 use super::report::{EXIT_INCOMPLETE, EXIT_INVALID, EXIT_OK, stdout_failed};
-use crate::analysis::changes::{PoolSize, changes};
+use super::shared::{analyzed, has_sharing};
+use crate::analysis::changes::changes;
+use crate::analysis::first_run::sealed;
 use crate::capture::reader::{ReadError, default_limits, read_capture_os};
+use crate::model::report::Report;
 use crate::model::session::Session;
 use crate::platform::stdout::write_stdout;
 use crate::render::changes::{block, folded, has_unknown, refusal};
 use crate::render::escape_text;
-use crate::render::shared::WIDTH;
+use crate::render::shared::{WIDTH, quoted};
+use crate::render::traffic::{Side, traffic};
 use crate::say::{Refusal, refuse};
 use std::ffi::OsStr;
 
-/// A recording and the size of its bounce pool by [`PoolSize`].
+/// A recording and the size of its bounce pool by [`PoolSize`](crate::analysis::changes::PoolSize).
 pub(crate) type Loaded = (Session, Option<u64>);
 
 /// Read a whole finished recording and check its seals.
 pub(crate) fn load(dir: &OsStr) -> Result<Loaded, Refusal> {
-    let mut reader = read_capture_os(dir, false, default_limits())
+    Ok(load_report(dir)?.1)
+}
+
+/// The same with the numbers that `report` prints.
+fn load_report(dir: &OsStr) -> Result<(Report, Loaded), Refusal> {
+    let reader = read_capture_os(dir, false, default_limits())
         .map_err(|e| not_whole(e, "memveil report --allow-partial shows what is left of it"))?;
-    let mut pool = PoolSize::default();
-    while reader.has_more()? {
-        pool.add(&reader.next_event()?);
-    }
-    let whole = reader.session.finalized() && !reader.partial && !reader.checkpoint_prefix;
-    if !whole || !reader.integrity_verified {
+    let (rep, loaded) = analyzed(reader)?;
+    if !sealed(&rep, &loaded.0) {
         return Err("the recording is not finished".into());
     }
-    Ok((std::mem::take(&mut reader.session), pool.bytes()))
+    Ok((rep, loaded))
 }
 
 /// A recording that was cut off has a way to read the rest.
@@ -55,11 +60,12 @@ fn header(label: &str, session: &Session) -> String {
 }
 
 pub(crate) fn run(old: &OsStr, new: &OsStr, strict: bool) -> i64 {
-    let (old, old_pool) = match load(old) {
+    let dirs = [new, old].map(|dir| quoted(&dir.to_string_lossy()));
+    let (old_rep, (old, old_pool)) = match load_report(old) {
         Ok(loaded) => loaded,
         Err(why) => return refused(why.after("cannot read the earlier capture: ")),
     };
-    let (new, new_pool) = match load(new) {
+    let (new_rep, (new, new_pool)) = match load_report(new) {
         Ok(loaded) => loaded,
         Err(why) => return refused(why.after("cannot read the later capture: ")),
     };
@@ -72,14 +78,21 @@ pub(crate) fn run(old: &OsStr, new: &OsStr, strict: bool) -> i64 {
             ));
         }
     };
-    let text = header("earlier", &old)
+    let traffic = traffic(&Side::of(&old_rep, &old), &Side::of(&new_rep, &new));
+    let mut text = header("earlier", &old)
         + &header("later", &new)
         + "\n"
-        + &folded(&block(&found, &old, &new), WIDTH);
+        + &folded(&block(&found, &old, &new), WIDTH)
+        + "\n"
+        + &traffic.text;
+    if has_sharing(&old) && has_sharing(&new) {
+        let [new, old] = dirs;
+        text += &format!("\nSharing: memveil shared --from {new} --since {old}\n");
+    }
     if write_stdout(&text).is_err() {
         return stdout_failed("report");
     }
-    if strict && has_unknown(&found) {
+    if strict && (has_unknown(&found) || traffic.unknown) {
         return EXIT_INCOMPLETE;
     }
     EXIT_OK

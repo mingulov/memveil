@@ -5,7 +5,7 @@
 use aya::maps::{Array, HashMap};
 use aya::programs::TracePoint;
 use memveil_ebpf_common::{MV_BC_DEVICE_BYTES, MV_BC_FRAMES, MV_BC_ROW_BYTES, MV_LT_FRAME_BYTES};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::os::fd::{AsFd, AsRawFd};
 
 use super::kernel::prog_info;
@@ -140,6 +140,8 @@ pub(crate) struct CallerWatch {
     /// The kernel says how many calls it did not show the probe.
     pub(crate) counts_misses: bool,
     refused: Option<KernelNo>,
+    /// The devices that a filter left out.
+    pub(crate) others: BTreeSet<String>,
 }
 
 impl CallerWatch {
@@ -191,7 +193,9 @@ impl CallerWatch {
         let rows = table.rows.into_iter();
         // What has no device can be of any.
         let of = |row: &CallerCount, only| row.device == only || row.device.is_empty();
-        let rows = rows.filter(|row| only.is_none_or(|only| of(row, only)));
+        let (rows, others): (Vec<_>, Vec<_>) =
+            rows.partition(|row| only.is_none_or(|only| of(row, only)));
+        self.others.extend(others.into_iter().map(|row| row.device));
         let mut lost = 0;
         let mut out = Vec::new();
         for row in rows {

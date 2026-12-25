@@ -56,7 +56,12 @@ arbitrary untrusted text (the user may have typed
 anything, including address-shaped input), so the
 session records `capture.filters.matched: false` with
 no `device` key instead, and the scope says `device
-selection matched no devices`. A matched non-PCI
+selection matched no devices`. At its end `record` says which devices it saw:
+`--device nvme0n1 matched no device; seen: 0000:00:1f.2, 0000:00:03.0`, at most eight
+names; devices that are no PCI devices are only counted. The session keeps this
+in the evidence item `filter.devices_seen`. Such a recording is never complete, and
+the report begins with `no device matched the filter, so nothing was counted`.
+A matched non-PCI
 selector likewise keeps no literal (only PCI scope
 names verbatim, as in the device catalog) and records
 `capture.filters.matched: true` with no `device` key.

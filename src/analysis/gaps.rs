@@ -6,7 +6,7 @@
 //! be wrong in both directions, or a 0 that proves nothing, has no value.
 
 use crate::analysis::attempts::windows_overlap;
-use crate::analysis::mappings::DMA_API_NOTE;
+use crate::analysis::mappings::{DMA_API_NOTE, RELEASE_COUNT};
 use crate::capture::dma::DMA_MAX_RETAINED;
 use crate::model::event::Gap;
 use crate::model::exposure::{CAP_COPY_ACTUAL, CAP_DMA_PATHS};
@@ -267,7 +267,7 @@ fn rows_of<'a>(rows: &'a [EvidenceItem], source: &'a str) -> impl Iterator<Item 
 }
 
 /// `key=N` in the words of a source.
-fn counted(session: &Session, source: &str, key: &str) -> Option<u64> {
+pub(crate) fn counted(session: &Session, source: &str, key: &str) -> Option<u64> {
     noted(session, source)
         .flat_map(str::split_whitespace)
         .filter_map(|word| word.split_once('='))
@@ -402,7 +402,8 @@ impl Gaps {
         }
     }
 
-    fn lost_words(&self) -> Option<String> {
+    /// Lost records that belong to no kind of call.
+    pub fn lost_words(&self) -> Option<String> {
         match (self.lost.known, self.lost.exact) {
             (0, true) => None,
             (0, false) => Some("it is not known how many records were lost".to_string()),
@@ -424,7 +425,34 @@ impl Gaps {
         ])
     }
 
-    fn of_dma(&self) -> Option<String> {
+    fn without_id_words(&self) -> Option<String> {
+        (self.without_id > 0).then(|| {
+            format!(
+                "{} mappings found no room in the probes' table of open mappings (mv_gen_table)",
+                self.without_id
+            )
+        })
+    }
+
+    /// Calls that the probes of the mappings missed.
+    pub fn of_lifecycle(&self) -> Option<String> {
+        join([
+            self.skipped.maps.words("map"),
+            self.skipped.outer.words("outer map"),
+            self.skipped.releases.words("release"),
+            self.without_id_words(),
+        ])
+    }
+
+    /// Calls that the probes of the copies missed.
+    pub fn of_copy_source(&self) -> Option<String> {
+        join([
+            self.skipped.copies.words("copy"),
+            self.skipped.syncs.words("sync"),
+        ])
+    }
+
+    pub fn of_dma(&self) -> Option<String> {
         match &self.dma {
             Dma::Whole => None,
             Dma::Sample { .. } => self.dma_sample(),
@@ -458,12 +486,7 @@ impl Gaps {
 
     /// Mark or withhold every row that a gap touches.
     pub fn mark(&self, rows: &mut [Metric]) {
-        let without_id = (self.without_id > 0).then(|| {
-            format!(
-                "{} mappings found no room in the probes' table of open mappings (mv_gen_table)",
-                self.without_id
-            )
-        });
+        let without_id = self.without_id_words();
         if let Some(why) = &without_id {
             let open = |row: &&mut Metric| !row.has_value && STATE.contains(&row.name.as_str());
             for row in rows.iter_mut().filter(open) {
@@ -500,6 +523,7 @@ impl Gaps {
                 }
                 "successful_allocations" | "mapped_bytes_total" => mark_low(row, maps),
                 "failed_allocations" => mark_low(row, self.of_failures(dma)),
+                RELEASE_COUNT => mark_low(row, releases),
                 _ if name.starts_with("copy_") => mark_low(row, self.of_copies()),
                 "sync_requests" => {
                     mark_low(

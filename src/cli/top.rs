@@ -45,10 +45,10 @@ use crate::capture::run::{
 use crate::capture::tee::{LiveAnalyzer, RefreshSink, TeeWriter};
 use crate::cli::durations::parse_duration_ns_with_millis;
 use crate::cli::options::{self, Misuse, Verb, Words, flag, misuse, text};
-use crate::cli::record::{nothing_from, recording, saved_in};
+use crate::cli::record::{nothing_from, recording, saved_in, unmatched};
 use crate::cli::report::{
     CliError, EXIT_ERROR, EXIT_INTERNAL, EXIT_INVALID, EXIT_REFUSAL, MAX_RENDERED_BYTES,
-    check_rendered_size, exit_for_report, read_failed, set_limit, stdout_failed,
+    check_rendered_size, finish, read_failed, set_limit, stdout_failed,
 };
 use crate::model::event::Event;
 use crate::model::exposure::CAP_MAPPING_LIFECYCLE;
@@ -98,6 +98,17 @@ pub struct TopOptions {
     pub has_output: bool,
     /// Live collection options.
     pub live: RecordOptions,
+}
+
+impl TopOptions {
+    /// The directory of the recording that is shown.
+    fn recording(&self) -> String {
+        if self.dir.is_empty() {
+            self.live.output.clone()
+        } else {
+            self.dir.to_string_lossy().into_owned()
+        }
+    }
 }
 
 impl Default for TopOptions {
@@ -875,7 +886,8 @@ pub fn run_top_live(opts: &TopOptions) -> i64 {
     if matches!(result.outcome.as_str(), "finalized" | "error") {
         hand_over(&opts.live.output, &writer);
         note("top", &saved_in(&opts.live.output));
-        for line in nothing_from(&result.empty) {
+        let unmatched = result.unmatched.as_ref().map(unmatched);
+        for line in nothing_from(&result.empty).chain(unmatched) {
             note("top", &line);
         }
     }
@@ -1110,6 +1122,7 @@ fn drain<A: TopReducer>(
     }
     watch.warn(&rep);
     diagnose_report(&mut rep);
+    rep.dir = opts.recording();
     // The final block is always the full report, whatever the
     // refreshes printed.
     let text = render_text(&rep, &watch.filt);
@@ -1131,7 +1144,7 @@ fn drain<A: TopReducer>(
     if reader.checkpoint_prefix {
         return 4;
     }
-    exit_for_report(&rep, opts.strict)
+    finish("top", &rep, opts.strict)
 }
 
 /// Handle a pending stop signal; None means keep going.
@@ -1198,6 +1211,7 @@ fn finish_after_signal<A: TopReducer>(
     }
     watch.warn(&rep);
     diagnose_report(&mut rep);
+    rep.dir = opts.recording();
     // The final block is always the full report, whatever the
     // refreshes printed.
     let text = render_text(&rep, &watch.filt);
@@ -1219,7 +1233,7 @@ fn finish_after_signal<A: TopReducer>(
     if reader.checkpoint_prefix {
         return 4;
     }
-    exit_for_report(&rep, opts.strict)
+    finish("top", &rep, opts.strict)
 }
 
 #[cfg(test)]

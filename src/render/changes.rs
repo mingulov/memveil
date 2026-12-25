@@ -11,7 +11,7 @@ use crate::render::{
 /// Where the text of a row begins.
 const CHANGE_AT: usize = 26;
 /// In place of all rows.
-const NOT_COMPARED: &str = "  not compared: ";
+pub(super) const NOT_COMPARED: &str = "  not compared: ";
 /// Most entries of one part in the text.
 const SHOWN: usize = 12;
 const TITLE: &str = "CHANGED SINCE LAST";

@@ -8,7 +8,7 @@
 - recorded  2026-12-25 04:10:00 UTC by memveil 0.1.0
 - engine: memveil-0.7.0-dev
 - integrity: verified (verified bytes=954, events=3); literal capture bytes match SHA-256; no authenticity claim
-- verdict: complete (loss 0.00%, 3 delivered)
+- verdict: partial_unknown_loss (loss not known, 3 delivered)
 - window: [1000000000,4000000000)
 - duration: 3.000000000 s (3000000000 ns)
 - environment: mode=unknown detection=unverified evidence=0
@@ -77,7 +77,9 @@
 
 ## Findings
 
-none
+| severity | code | explanation | scope | limitations | refs |
+| --- | --- | --- | --- | --- | --- |
+| warning | CAPTURE_INCOMPLETE | Capture incomplete: census: a sweep of the page tables is missing. | window \[1000000000,4000000000) | Counts exclude missing evidence. Terminal completeness requires a proven settlement protocol; repeating a capture does not by itself establish settlement. | source:census |
 
 ## Limitations
 

@@ -8,7 +8,7 @@
 - recorded  2026-12-25 04:10:00 UTC by memveil 0.4.0
 - engine: memveil-0.7.0-dev
 - integrity: verified (verified bytes=0, events=0); literal capture bytes match SHA-256; no authenticity claim
-- verdict: partial_unknown_loss (loss not known, 0 delivered)
+- verdict: complete
 - window: [10000000,20000000)
 - duration: 0.010000000 s (10000000 ns)
 - environment: mode=unknown detection=unverified evidence=0
@@ -86,7 +86,6 @@
 
 | severity | code | explanation | scope | limitations | refs |
 | --- | --- | --- | --- | --- | --- |
-| warning | CAPTURE_INCOMPLETE | Capture incomplete: Detail evidence incomplete: Producer detail status unavailable (loss unknown); attempt source did not run.; Terminal evidence incomplete: Synthetic control does not assert live settlement.. | window \[10000000,20000000) | Counts exclude missing evidence. Terminal completeness requires a proven settlement protocol; repeating a capture does not by itself establish settlement. | channel:detail, channel:terminal |
 | warning | PROBE_UNAVAILABLE | Detail probe unavailable: Producer detail status unavailable (loss unknown); attempt source did not run. | window \[10000000,20000000) | The detail channel carries no measurements; rerun with the probe attached. |  |
 
 ## Limitations

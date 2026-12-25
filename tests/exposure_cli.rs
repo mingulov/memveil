@@ -312,11 +312,29 @@ fn report_since_says_what_changed() {
     assert!(text.contains("\nlater: w-since-b, "), "{text}");
     assert!(text.contains("\nCHANGED SINCE LAST\n"), "{text}");
     assert!(text.contains(" -> 9.9.9-later\n"), "{text}");
+    let hint = format!(
+        "\nSharing: memveil shared --from {} --since {}\n",
+        new.display(),
+        old.display()
+    );
+    assert!(text.ends_with(&hint), "{text}");
     // Recorded before these facts were: unknown, never the same.
     assert!(text.contains("platform       unknown"), "{text}");
     assert!(text.contains("configuration  unknown"), "{text}");
     let (code, same, _) = run_since(&[new.as_os_str(), strict, since, old.as_os_str()]);
     assert_eq!((code, same), (Some(4), text));
+}
+
+#[test]
+fn report_since_shows_the_traffic_of_both() {
+    let dir = std::ffi::OsStr::new("tests/fixtures/reader/f2-lifecycle-ok");
+    let (code, text, _) = run_since(&[std::ffi::OsStr::new("--since"), dir, dir]);
+    assert_eq!(code, Some(0));
+    let (changed, traffic) = text.split_once("\nTRAFFIC\n").expect("the block");
+    assert!(changed.contains("\nCHANGED SINCE LAST\n"));
+    assert!(traffic.starts_with("  attempts                   2 (0.7/s) -> 2 (0.7/s)\n"));
+    assert!(traffic.contains("  unmappings                 2 (0.7/s) -> 2 (0.7/s)\n"));
+    assert!(!traffic.contains("Sharing:"), "{traffic}");
 }
 
 /// The parts about sharing are left out on such a machine, never silently.

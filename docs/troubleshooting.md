@@ -112,9 +112,10 @@ What was asked for:
 ## Reports look wrong
 
 - Normal exit 0 means a valid capture/report was produced; inspect the
-  verdict for completeness. A recording with lifecycle or copy records always
-  ends partial (see `measurement-windows.md`), so `--strict` returns 4 on such a
-  healthy capture. Exit 2 means invalid input.
+  verdict for completeness. With `--strict` the exit is 4 when a source that you
+  asked for is not complete, and stderr names the source and the reason:
+  `memveil report: not complete: exposure-context: some records were lost`.
+  A healthy recording of any source is complete. Exit 2 means invalid input.
   A report recovered with `--allow-partial` returns 4 even without `--strict`.
 - Zeros versus unavailable: a valid empty capture replays
   `bounce_attempts = 0`; rows without usable evidence

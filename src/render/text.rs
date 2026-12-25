@@ -9,7 +9,8 @@
 
 use super::context::{hypervisor_isolation, measured_duration, recorded_value};
 use super::filter::resolve_device_filter;
-use super::shared::name_words;
+use super::shared::{name_words, quoted};
+use crate::analysis::attempts::NO_DEVICE_MATCHED;
 use crate::analysis::gaps::dma_maps_unseen;
 use crate::capture::lifetime_resolver::{LT_FACT_KIND, LT_FACT_RESTORE, LT_FACT_SHARE};
 use crate::model::callers::BounceCaller;
@@ -23,6 +24,7 @@ use crate::model::session::{Channel, NOT_COUNTED, gap_lines, not_counted};
 use crate::model::sharing::NAMED;
 use crate::model::validate::format_u64;
 use crate::platform::hooks::{DMA_QUEUES, Part};
+use std::collections::BTreeMap;
 
 /// Whether a terminal or a viewer can obey this character, or turn or break
 /// the text around it. Every output asks here.
@@ -135,6 +137,38 @@ fn mapping_read_offsets(rep: &Report) -> Option<(u64, u64)> {
         ))
 }
 
+/// Most rows of one source in a list of the text.
+const MOST_ROWS: usize = 20;
+
+/// A list that shows the first rows of each source and counts the others.
+#[derive(Default)]
+struct Capped<'a> {
+    shown: BTreeMap<&'a str, usize>,
+    left: usize,
+}
+
+impl<'a> Capped<'a> {
+    fn shows(&mut self, source: &'a str) -> bool {
+        let shown = self.shown.entry(source).or_default();
+        let room = *shown < MOST_ROWS;
+        *shown += usize::from(room);
+        self.left += usize::from(!room);
+        room
+    }
+
+    /// Markdown has all rows; JSON has only their sums.
+    fn end(self, rep: &Report, out: &mut String) {
+        if self.left > 0 {
+            let dir = match rep.dir.as_str() {
+                "" => "DIR".to_string(),
+                dir => quoted(dir),
+            };
+            let all = format!("memveil report --format markdown {dir}");
+            out.push_str(&format!("  and {} more: {all}\n", self.left));
+        }
+    }
+}
+
 /// Exposure coverage, objects, and baseline samples, or ""
 /// when the session carries no exposure block (older
 /// sessions render byte-identically to before).
@@ -175,7 +209,11 @@ fn exposure_text(rep: &Report) -> String {
     out.push_str("exposure objects (");
     out.push_str(&rep.exposure.objects.len().to_string());
     out.push_str("):\n");
+    let mut list = Capped::default();
     for object in &rep.exposure.objects {
+        if !list.shows(&object.source_id) {
+            continue;
+        }
         out.push_str("  ");
         out.push_str(&escape_text(&object.object_token));
         out.push_str(" gen=");
@@ -188,10 +226,15 @@ fn exposure_text(rep: &Report) -> String {
         out.push_str(&escape_text(&object.state));
         out.push('\n');
     }
+    list.end(rep, &mut out);
     out.push_str("exposure samples (");
     out.push_str(&rep.exposure.samples.len().to_string());
     out.push_str("):\n");
+    let mut list = Capped::default();
     for sample in &rep.exposure.samples {
+        if !list.shows(&sample.source_id) {
+            continue;
+        }
         out.push_str("  ");
         out.push_str(&escape_text(&sample.sample_id));
         out.push_str(" [");
@@ -219,6 +262,7 @@ fn exposure_text(rep: &Report) -> String {
         out.push_str(&quality_loss_text(&sample.quality));
         out.push('\n');
     }
+    list.end(rep, &mut out);
     if let Some((start, end)) = mapping_read_offsets(rep) {
         out.push_str(&format!(
             "  mapping inventory sweep: +{start} to +{end} ns from capture start ({} ns read span; snapshot only)\n",
@@ -320,7 +364,11 @@ fn exposure_facts_text(rep: &Report) -> String {
     out.push_str("exposure facts (");
     out.push_str(&rep.exposure_facts.len().to_string());
     out.push_str("):\n");
+    let mut list = Capped::default();
     for fact in &rep.exposure_facts {
+        if !list.shows(&fact.source_id) {
+            continue;
+        }
         out.push_str("  ");
         out.push_str(&escape_text(&fact.evidence_id));
         out.push_str(" [");
@@ -342,6 +390,7 @@ fn exposure_facts_text(rep: &Report) -> String {
         push_exposure_fact_window(&mut out, fact);
         out.push('\n');
     }
+    list.end(rep, &mut out);
     out
 }
 
@@ -403,6 +452,13 @@ pub fn verdict_line(rep: &Report) -> String {
     }
     let mut out = String::from("verdict: ");
     out.push_str(&rep.verdict.name);
+    // Without records of events there is nothing to count the loss of.
+    if !rep.asks_for_events && rep.detail_delivered == 0 {
+        if rep.verdict.name != "complete" {
+            out.push_str(" (loss not known)");
+        }
+        return out;
+    }
     out.push_str(" (");
     out.push_str(&loss_text(&rep.verdict));
     out.push_str(", ");
@@ -966,7 +1022,11 @@ pub fn summary_lines<E: Fn(&str) -> String>(
     let invalid = "invalid recorded window";
     let mut lines = Vec::new();
     lines.extend(stopped_line(rep));
+    let unmatched = rep.limitations.iter().any(|note| note == NO_DEVICE_MATCHED);
     lines.push(match (unrecorded, window) {
+        _ if unmatched => {
+            "summary: no device matched the filter, so nothing was counted".to_string()
+        }
         (true, Some(window)) => format!("summary: window {window}"),
         (true, None) => format!("summary: window unavailable: {invalid}"),
         (false, Some(window)) => {
@@ -2069,11 +2129,69 @@ mod tests {
     }
 
     #[test]
+    fn a_long_list_shows_the_first_rows_of_each_source() {
+        let fact = |source: &str| ExposureFact {
+            kind: "k".to_string(),
+            ..ExposureFact::example("e", source, 1)
+        };
+        let text = |many: usize, few: usize, dir: &str| {
+            let mut rep = Report {
+                dir: dir.to_string(),
+                ..Report::default()
+            };
+            rep.exposure_facts = vec![fact("dma-paths"); many];
+            rep.exposure_facts
+                .extend(vec![fact("exposure-context"); few]);
+            exposure_text(&rep)
+        };
+        let rows = |text: &str, source: &str| text.matches(&format!("[{source}]")).count();
+        let long = text(4090, 6, "my dir");
+        assert!(long.starts_with("exposure facts (4096):\n"));
+        assert_eq!(
+            (rows(&long, "dma-paths"), rows(&long, "exposure-context")),
+            (20, 6)
+        );
+        let last = "  and 4070 more: memveil report --format markdown 'my dir'\n";
+        assert!(long.ends_with(last), "{long}");
+        let two = text(21, 22, "");
+        assert!(two.ends_with("  and 3 more: memveil report --format markdown DIR\n"));
+        let whole = text(20, 0, "d");
+        assert_eq!(
+            (rows(&whole, "dma-paths"), whole.contains("more")),
+            (20, false)
+        );
+        let mut rep = Report {
+            has_exposure: true,
+            ..Report::default()
+        };
+        let sample = crate::model::exposure::BaselineSample::example();
+        rep.exposure.samples = vec![sample; 23];
+        let object = crate::model::exposure::ExposureObject::example();
+        rep.exposure.objects = vec![object; 25];
+        let text = exposure_text(&rep);
+        assert!(
+            text.contains("  and 3 more: ") && text.contains("  and 5 more: "),
+            "{text}"
+        );
+        assert!(text.contains("exposure objects (25):"));
+    }
+
+    #[test]
+    fn a_filter_that_matched_nothing_counts_nothing() {
+        let rep = analyze_fixture("tests/fixtures/reader/selection-unmatched");
+        let want = "summary: no device matched the filter, so nothing was counted";
+        assert_eq!(render_text(&rep, "").lines().next(), Some(want));
+        assert_ne!(rep.verdict.name, "complete");
+        let whole = analyze_fixture("tests/fixtures/reader/exposure-030");
+        assert!(!render_text(&whole, "").contains("matched the filter"));
+    }
+
+    #[test]
     fn render_compact_exposure() {
         let rep = analyze_fixture("tests/fixtures/reader/exposure-030");
         assert_eq!(
             render_compact(&rep),
-            "verdict: complete (loss 0.00%, 3 delivered)\nintegrity: verified (verified bytes=954, events=3); literal capture bytes match SHA-256; no authenticity claim\nattempts: 3  requested bytes: 9216\ndetail: complete_for_scope, loss 0\nterminal: complete_for_scope\nfindings: none\nexposure: census.sharing/census available, sample-1 1/7\n"
+            "verdict: partial_unknown_loss (loss not known, 3 delivered)\nintegrity: verified (verified bytes=954, events=3); literal capture bytes match SHA-256; no authenticity claim\nattempts: 3  requested bytes: 9216\ndetail: complete_for_scope, loss 0\nterminal: complete_for_scope\nfindings: 1: CAPTURE_INCOMPLETE(warning)\nexposure: census.sharing/census available, sample-1 1/7\n"
         );
     }
 

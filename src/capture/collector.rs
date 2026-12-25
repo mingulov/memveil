@@ -99,9 +99,11 @@ use crate::platform::signal::{LiveSignalSource, SignalOut};
 use crate::platform::stdout::write_stdout;
 use crate::platform::trace_offsets::{encode_offsets_table, validate_table_extents};
 use crate::say::{Refusal, note};
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::io::Write as _;
 
+/// Most names of devices in one line.
+const MOST_SEEN: usize = 8;
 /// The coverage reason of a scan that had not ended at a checkpoint.
 const UNENDED_REASON: &str = "channel-not-recorded";
 /// The evidence line beside that reason.
@@ -605,6 +607,10 @@ pub struct RunResult {
     pub log: Vec<String>,
     /// The sources that ran and gave nothing.
     pub empty: Vec<Empty>,
+    /// The filter, when it matched no device, and which devices there were.
+    pub unmatched: Option<(String, String)>,
+    /// Why a strict recording is not complete, one line for each reason.
+    pub not_complete: Vec<String>,
 }
 
 /// A source that ran and gave nothing.
@@ -1018,6 +1024,8 @@ pub struct Collector {
     unknown_copy_layout: u64,
     unknown_copy_shift: u64,
     filtered: u64,
+    /// The devices of these attempts.
+    others: BTreeSet<String>,
     filter_matched: bool,
     write_failed: u64,
     start_ns: u64,
@@ -1377,6 +1385,7 @@ impl Collector {
             unknown_copy_layout: 0,
             unknown_copy_shift: 0,
             filtered: 0,
+            others: BTreeSet::new(),
             filter_matched: false,
             write_failed: 0,
             start_ns: 0,
@@ -4081,6 +4090,8 @@ impl Collector {
         if self.cfg.has_device_filter && !selection_matches(&attempt.name, &self.cfg.device_filter)
         {
             self.filtered += 1;
+            self.others
+                .insert(String::from_utf8_lossy(&attempt.name).into_owned());
             return String::new();
         }
         if self.cfg.has_device_filter {
@@ -6035,6 +6046,8 @@ impl Collector {
             let denied = rows.next().is_some_and(denied) && rows.all(denied);
             let why = match of(source) {
                 _ if denied => Nothing::Denied,
+                // Its own line names the devices that there were.
+                Some(0) if self.unmatched() && source == CAP_ATTEMPT_TRACE => return None,
                 Some(0) if self.cfg.has_device_filter => Nothing::OfTheDevice,
                 Some(0) if !lost(source) => Nothing::Seen,
                 Some(0) => Nothing::Stored,
@@ -6044,6 +6057,34 @@ impl Collector {
             Some(Empty { source, why })
         };
         session.ran().filter_map(empty).collect()
+    }
+
+    fn unmatched(&self) -> bool {
+        self.cfg.has_device_filter && !self.filter_matched
+    }
+
+    /// The devices that the filter left out, by the names that a recording
+    /// keeps.
+    fn others_seen(&self) -> String {
+        let all = || self.others.union(&self.callers.others);
+        let named: Vec<&str> = all()
+            .map(String::as_str)
+            .filter(|n| is_pci_scope(n))
+            .collect();
+        let shown = named.len().min(MOST_SEEN);
+        let mut parts = Vec::new();
+        if shown > 0 {
+            parts.push(named[..shown].join(", "));
+        }
+        if named.len() > shown {
+            parts.push(format!("{} more", named.len() - shown));
+        }
+        match all().count() - named.len() {
+            0 => {}
+            1 => parts.push("1 that is no PCI device".to_string()),
+            n => parts.push(format!("{n} that are no PCI devices")),
+        }
+        parts.join(" and ")
     }
 
     /// Keep the events file for forensics; no session.
@@ -6167,6 +6208,13 @@ impl Collector {
                 outcome: "finalized".to_string(),
                 diagnostic: self.diagnostic(&late),
                 empty: self.gave_nothing(&assembled),
+                unmatched: (self.cfg.has_device_filter && !assembled.filter_matched)
+                    .then(|| (self.cfg.device_filter.clone(), self.others_seen())),
+                not_complete: if code == EXIT_PARTIAL {
+                    crate::analysis::complete::recorded(&assembled)
+                } else {
+                    Vec::new()
+                },
                 ..RunResult::default()
             };
         }
@@ -7061,6 +7109,13 @@ impl Collector {
         if let Some(no) = self.callers.refused() {
             let left = super::judge::left_out_item(CAP_BOUNCE_CALLERS, &no.message);
             out.evidence.push(left);
+        }
+        if self.unmatched() {
+            let seen = match self.others_seen() {
+                seen if seen.is_empty() => "none".to_string(),
+                seen => seen,
+            };
+            Self::provenance(&mut out, "filter.devices_seen", &seen);
         }
         // These stamps need an attached channel:
         // hookless runs start and stop a window but
@@ -14699,6 +14754,67 @@ mod tests {
         assert!(!p.events.contains("ffff888012345000"));
         assert!(!p.session.contains("ffff888012345000"));
         check_integrity(&p.events, &p.session);
+    }
+
+    #[test]
+    fn a_filter_without_a_match_names_only_pci_devices() {
+        let (tmp, mut kernel) = canary_kernel();
+        let dir = format!("{}/cap", tmp.as_str());
+        let mut cfg = base_config(&dir, 134217728);
+        cfg.has_device_filter = true;
+        cfg.device_filter = "nvme0n1".to_string();
+        cfg.strict = true;
+        let mut writer = ScriptWriter::new();
+        let mut collector = Collector::new(cfg);
+        let result = collector.run(
+            &mut kernel,
+            &mut std_clock(12),
+            &mut ScriptSignal::new(),
+            &mut writer,
+        );
+        let seen = "0000:00:0c.0 and 4 that are no PCI devices".to_string();
+        let filter = "nvme0n1".to_string();
+        assert_eq!(result.unmatched, Some((filter, seen.clone())));
+        assert_eq!(result.exit_code, 4);
+        let why =
+            "not complete: attempt-trace: no device matched the filter, so nothing was counted";
+        assert_eq!(result.not_complete[0], why);
+        let session = read_text(&format!("{dir}/session.json"));
+        assert!(session.contains(&seen) && !session.contains("nvme0n1"));
+        assert!(!session.contains("canary-alice") && !session.contains("ffff888012345000"));
+    }
+
+    #[test]
+    fn a_strict_scan_judges_only_the_scan() {
+        for (root, code, why) in [
+            ("full", 0, vec![]),
+            (
+                "denied-iomem",
+                4,
+                vec!["not complete: mapping-inventory: the kernel refused a read".to_string()],
+            ),
+        ] {
+            let tmp = TestDir::create("memveil-strict-scan").expect("mkdtemp");
+            let mut cfg = base_config(&format!("{}/cap", tmp.as_str()), 134217728);
+            (cfg.has_attempt, cfg.strict) = (false, true);
+            cfg.mapping_cell = "none".to_string();
+            cfg.mapping_root = mapping_fixture(root);
+            let mut clock = ScriptClock::new();
+            clock.add(0);
+            let mut signal = ScriptSignal::new();
+            signal.add("pending");
+            let result = Collector::new(cfg).run(
+                &mut ScriptKernel::new(),
+                &mut clock,
+                &mut signal,
+                &mut ScriptWriter::new(),
+            );
+            assert_eq!(
+                (result.exit_code, result.not_complete),
+                (code, why),
+                "{root}"
+            );
+        }
     }
 
     fn canary_kernel() -> (TestDir, ScriptKernel) {

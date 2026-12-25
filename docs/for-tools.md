@@ -92,3 +92,21 @@ memveil shared --from run --format json
 It gives the same facts, needs no root when the files are yours, and changes nothing. Three
 things only the first run knows: where the recording is, whether root would show more, and
 what a command did that did not end. In the recording that is `end-not-recorded`.
+
+## Compare two recordings
+
+Read the report of each as JSON and subtract the numbers yourself:
+
+```sh
+memveil report --format json OLD >old.json
+memveil report --format json NEW >new.json
+```
+
+```sh
+jq -s 'map([.metrics[] | select((.at_least | not) and .value and .dimensions.device_id == null and .dimensions.pool_id == null) | {(.name): (.value | tonumber)}] | add) | .[0] as $old | .[1] | with_entries(select($old[.key]) | .value -= $old[.key])' old.json new.json
+```
+
+Only rows with `"at_least":false` may be subtracted: another number is known to be too
+low, so a difference says nothing. A `value` of null is not known, never 0. The windows can
+differ in length; divide by `duration_ns` first to compare rates. Match devices by their
+`name` in `device_catalog`, not by `device_id`, which each recording numbers anew.
