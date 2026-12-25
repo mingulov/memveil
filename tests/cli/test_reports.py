@@ -76,7 +76,6 @@ reader/f9-inconclusive-scope 5 3 9216 4
 reader/f9-inconclusive-loss 5 2 5120 4
 reader/f9-unit 5 3 9216 4
 reader/f9-partial-detail 5 3 9216 4
-reader/f9-profile-change 5 3 9216 4
 reader/f9-filtered-global 5 3 9216 4
 reader/complete-stop 3 3 9216 0
 reader/optional-correlation 3 3 9216 4

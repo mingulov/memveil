@@ -24,11 +24,11 @@
   "end_reason": "duration",
   "integrity": {
    "algorithm": "sha256",
-   "events_bytes": "23775",
+   "events_bytes": "21304",
    "line_count": "51",
    "first_seq": "0",
    "last_seq": "50",
-   "events_sha256": "fc5fd25b81c342f8af0198f31956ca808d6a8d80e7dd71aa0efc18705b2a554f",
+   "events_sha256": "98e7478b6a1f8cf7d785857dc3e38a25bcef645ebfc8c695087fa4d1f72c8125",
    "kinds": {
     "bounce_attempt": "6",
     "map_result": "9",
@@ -45,7 +45,7 @@
   "commitment": {
    "version": "3",
    "algorithm": "sha256",
-   "sealed_sha256": "edabf45c5ceee6e8675b4812b3100ec5862f2b2780bcec14299309753c6b78bc"
+   "sealed_sha256": "29f4c6990654b1d75f15f86346ded28751eb25ce5436a332e200b81eae5e963a"
   }
  },
  "device_catalog": {
@@ -73,8 +73,7 @@
    "reason": "cut from a real recording, 6 attempts",
    "hooks": [
     "swiotlb:swiotlb_bounced"
-   ],
-   "profile_id": "linux-7.0.14-x86-dma-ordinary"
+   ]
   },
   "mapping_lifecycle": {
    "status": "partial",
@@ -85,16 +84,14 @@
     "fexit:swiotlb_map",
     "fentry:__swiotlb_tbl_unmap_single",
     "fentry:swiotlb_release_slots"
-   ],
-   "profile_id": "linux-7.0.14-x86-dma-ordinary"
+   ]
   },
   "copy_bytes": {
    "status": "partial",
    "reason": "cut from a real recording, 8 copy events",
    "hooks": [
     "fentry:swiotlb_bounce"
-   ],
-   "profile_id": "linux-7.0.14-x86-dma-ordinary"
+   ]
   },
   "sync_requests": {
    "status": "partial",
@@ -102,8 +99,7 @@
    "hooks": [
     "fentry:__swiotlb_sync_single_for_device",
     "fentry:__swiotlb_sync_single_for_cpu"
-   ],
-   "profile_id": "linux-7.0.14-x86-dma-ordinary"
+   ]
   },
   "conversion_results": {
    "status": "unavailable",
@@ -208,7 +204,6 @@
    {
     "source_id": "dma-virtio-paths",
     "capability": "dma-paths",
-    "profile_id": "linux-7.0.14-x86-dma-ordinary",
     "subject_id": "guest-driver-virtio",
     "platform_cell": "ordinary-linux",
     "address_namespace": "guest_physical",

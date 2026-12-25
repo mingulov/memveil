@@ -214,14 +214,11 @@ pub fn top_usage() -> String {
         "   or: memveil top DIR --compare-at DURATION [--allow-partial]\n",
         "   or: memveil top --output DIR\n",
         "       [--duration SEC] [--max-events-bytes N]\n",
-        "       [--profile ID|PATH]\n",
-        "       [--profiles-dir DIR] [--capability IDS]\n",
-        "       [--interval DURATION] [--device NAME]\n",
-        "       [--strict] [--full] [--long-lived-after DURATION]\n",
+        "       [--capability IDS] [--interval DURATION]\n",
+        "       [--device NAME] [--strict] [--full]\n",
+        "       [--long-lived-after DURATION]\n",
         "\n",
         "Only mapping-lifecycle and copy-actual imply attempt-trace.\n",
-        "--profile takes a shipped id, else a file. Name a file with a\n",
-        "path: ./my-host.json.\n",
         "\n",
         "Replay the capture in DIR: the common case is memveil top DIR,\n",
         "printing one short headline block per interval of capture time\n",
@@ -406,12 +403,7 @@ fn is_option(text: &str) -> bool {
 fn is_live_flag(tok: &str) -> bool {
     matches!(
         tok,
-        "--output"
-            | "--profile"
-            | "--profiles-dir"
-            | "--capability"
-            | "--duration"
-            | "--max-events-bytes"
+        "--output" | "--capability" | "--duration" | "--max-events-bytes"
     )
 }
 
@@ -430,8 +422,6 @@ const TOP_VALUE_FLAGS: &[&str] = &[
     "--max-session-bytes",
     "--max-events-bytes",
     "--output",
-    "--profile",
-    "--profiles-dir",
     "--capability",
     "--duration",
 ];
@@ -447,8 +437,6 @@ const TOP_VALUE_FLAGS_OS: &[&[u8]] = &[
     b"--max-session-bytes",
     b"--max-events-bytes",
     b"--output",
-    b"--profile",
-    b"--profiles-dir",
     b"--capability",
     b"--duration",
 ];
@@ -680,12 +668,7 @@ enum TopOsFail {
 fn is_live_flag_os(tok: &[u8]) -> bool {
     matches!(
         tok,
-        b"--output"
-            | b"--profile"
-            | b"--profiles-dir"
-            | b"--capability"
-            | b"--duration"
-            | b"--max-events-bytes"
+        b"--output" | b"--capability" | b"--duration" | b"--max-events-bytes"
     )
 }
 
@@ -2139,8 +2122,8 @@ mod tests {
         let opts = parse_top_args(&args(&["--full", "capdir"])).expect("full parses");
         assert!(opts.full);
         // Live flags without --output refuse.
-        let err = parse_top_args(&args(&["--profiles-dir", "/alt", "capdir"]))
-            .expect_err("replay profiles-dir rejects");
+        let err = parse_top_args(&args(&["--capability", "census", "capdir"]))
+            .expect_err("replay capability rejects");
         assert_eq!(err.message, "live options need --output DIR");
         // Live --duration errors surface from the shared parser:
         // one duration grammar, so the error matches report/top.
@@ -2177,35 +2160,10 @@ mod tests {
     }
 
     #[test]
-    fn top_live_profiles_dir() {
-        let opts = parse_top_args(&args(&[
-            "--output",
-            "out",
-            "--profiles-dir",
-            "/alt/profiles",
-        ]))
-        .expect("parses");
-        assert!(opts.has_output);
-        assert!(opts.live.has_profiles_dir);
-        assert_eq!(opts.live.profiles_dir, "/alt/profiles");
-    }
-
-    #[test]
-    fn top_replay_refuses_profiles_dir() {
-        let err = parse_top_args(&args(&["--profiles-dir", "/alt/profiles", "capdir"]))
-            .expect_err("replay profiles-dir rejects");
-        assert!(
-            err.message.contains("live options need --output"),
-            "{}",
-            err.message
-        );
-    }
-
-    #[test]
     fn top_usage_shape() {
         let text = top_usage();
         assert!(!text.contains("discover"));
-        assert!(text.contains("[--profiles-dir DIR]"));
+        assert!(text.contains("[--capability IDS]"));
         assert!(text.contains("[--full]"));
         assert!(text.contains("six-line"));
         assert!(text.starts_with("usage: memveil top [--interval DURATION]"));
@@ -2279,7 +2237,7 @@ mod tests {
             vec!["--nope", "capdir"],
             vec!["--compact", "capdir"],
             vec!["a", "b"],
-            vec!["--profiles-dir", "/alt", "capdir"],
+            vec!["--capability", "census", "capdir"],
             vec!["--max-events-bytes", "99999999999", "capdir"],
             vec!["--long-lived-after", "0s", "capdir"],
         ] {
@@ -2584,7 +2542,6 @@ mod tests {
             kind: "bounce_attempt".to_string(),
             source_hook: "h".to_string(),
             source_backend: "test".to_string(),
-            source_profile_id: "p1".to_string(),
             source_measurement: "observed".to_string(),
             source_correlation: "direct".to_string(),
             bounce: crate::model::event::BounceAttempt {
@@ -2932,7 +2889,7 @@ mod tests {
             "duration: 0.000000100 s (100 ns)",
             "environment: mode=unknown detection=unverified evidence=0",
             "recorded kernel.release: unavailable (no captured provenance)",
-            "recorded profile.decision: unavailable (no captured provenance)",
+            "recorded hooks.check: unavailable (no captured provenance)",
             "recorded measurement_scope: unavailable (no captured provenance)",
         ] {
             assert!(text.contains(want), "missing {want}");
@@ -2944,7 +2901,7 @@ mod tests {
             "- duration: 0.000000100 s (100 ns)",
             "- environment: mode=unknown detection=unverified evidence=0",
             "- recorded kernel.release: unavailable (no captured provenance)",
-            "- recorded profile.decision: unavailable (no captured provenance)",
+            "- recorded hooks.check: unavailable (no captured provenance)",
             "- recorded measurement\\_scope: unavailable (no captured provenance)",
         ] {
             assert!(md.contains(want), "missing {want}");
@@ -3178,7 +3135,6 @@ mod tests {
             kind: "map_result".to_string(),
             source_hook: "h".to_string(),
             source_backend: "test".to_string(),
-            source_profile_id: "p1".to_string(),
             source_measurement: "observed".to_string(),
             source_correlation: "direct".to_string(),
             map_result: crate::model::event::MapResult {
@@ -3202,7 +3158,6 @@ mod tests {
             kind: "pool_sample".to_string(),
             source_hook: "h".to_string(),
             source_backend: "test".to_string(),
-            source_profile_id: "p1".to_string(),
             source_measurement: "observed".to_string(),
             source_correlation: "direct".to_string(),
             pool: crate::model::event::PoolSample {
@@ -3674,7 +3629,6 @@ mod tests {
             kind: "copy".to_string(),
             source_hook: "synthetic-test-adapter:copy".to_string(),
             source_backend: "synthetic".to_string(),
-            source_profile_id: "synthetic-lifecycle-1".to_string(),
             source_measurement: "derived".to_string(),
             source_correlation: "direct".to_string(),
             ..Event::default()
@@ -3814,7 +3768,7 @@ mod tests {
             std::fs::create_dir_all(&cap).expect("capture dir");
             let session = repo("tests/fixtures/attempts/session.json");
             std::fs::copy(&session, format!("{cap}/session.json")).expect("session copy");
-            let line = "{\"schema_version\": \"0.1.2\", \"session_id\": \"attempts-3-session\", \"seq\": \"1\", \"ts_ns\": \"1100000000\", \"kind\": \"copy\", \"source\": {\"hook\": \"synthetic-test-adapter:copy\", \"backend\": \"synthetic\", \"profile_id\": \"synthetic-lifecycle-1\", \"measurement\": \"derived\", \"correlation\": \"direct\"}, \"data\": {\"operation_id\": \"op-10\", \"mapping_id\": \"m-1\", \"direction\": \"original_to_bounce\", \"bytes\": \"4096\"}}\n";
+            let line = "{\"schema_version\": \"0.1.2\", \"session_id\": \"attempts-3-session\", \"seq\": \"1\", \"ts_ns\": \"1100000000\", \"kind\": \"copy\", \"source\": {\"hook\": \"synthetic-test-adapter:copy\", \"backend\": \"synthetic\", \"measurement\": \"derived\", \"correlation\": \"direct\"}, \"data\": {\"operation_id\": \"op-10\", \"mapping_id\": \"m-1\", \"direction\": \"original_to_bounce\", \"bytes\": \"4096\"}}\n";
             std::fs::write(format!("{cap}/events.ndjson"), line).expect("events write");
             let out = format!("{dir}/out.txt");
             let err_path = format!("{dir}/err.txt");

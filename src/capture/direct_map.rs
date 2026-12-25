@@ -325,7 +325,6 @@ fn traversal_channel(status: &str, loss: Option<u64>) -> ChannelQuality {
 /// window, unlike the pool sweep's).
 pub fn build_traversal_coverage(
     outcome: &TraversalOutcome,
-    profile_id: &str,
     platform_cell: &str,
     evidence_id: &str,
 ) -> CoverageSource {
@@ -357,7 +356,6 @@ pub fn build_traversal_coverage(
     CoverageSource {
         source_id: TRAVERSAL_SOURCE_ID.to_string(),
         capability: TRAVERSAL_CAPABILITY.to_string(),
-        profile_id: profile_id.to_string(),
         subject_id: TRAVERSAL_SUBJECT_ID.to_string(),
         platform_cell: platform_cell.to_string(),
         address_namespace: TRAVERSAL_NAMESPACE.to_string(),
@@ -593,7 +591,7 @@ fn outcome_from_sample(
 }
 
 /// First pair-level incompatibility between two recorded sides,
-/// in compare order: units, scope, profile, platform cell, then
+/// in compare order: units, scope, platform cell, then
 /// the swept span (sides that scanned different spans never
 /// net, whatever their classes hold).
 fn pair_refusal(
@@ -615,12 +613,6 @@ fn pair_refusal(
         return Some("scope-mismatch");
     }
     if let (Some(left), Some(right)) = (baseline_coverage, close_coverage) {
-        if is_blank(&left.profile_id) || is_blank(&right.profile_id) {
-            return Some("profile-unknown");
-        }
-        if left.profile_id != right.profile_id {
-            return Some("profile-mismatch");
-        }
         if is_blank(&left.platform_cell) || is_blank(&right.platform_cell) {
             return Some("device-binding-unknown");
         }
@@ -663,7 +655,7 @@ fn refused_reconcile_row(
 /// Reconcile the recorded baseline/close pair through the report
 /// path: the production entry point the renderers call (the
 /// collector only persists the two samples). Both samples bind
-/// to one comparable scan scope first (units, scope, profile,
+/// to one comparable scan scope first (units, scope,
 /// cell, swept span); incomparable sides refuse every class
 /// with the first failing check, and incomplete sides yield
 /// nulls with their coverage reason through the shared kernel.
@@ -1043,8 +1035,6 @@ pub fn resolve_inputs(reader: &EvidenceReader) -> Result<TraversalInputs, Traver
 pub struct TraversalRecord {
     /// The traversal outcome.
     pub outcome: TraversalOutcome,
-    /// Semantic profile that admitted the source.
-    pub profile_id: String,
     /// Exact admitted platform cell.
     pub platform_cell: String,
     /// Session-unique sample handle (baseline or close).
@@ -1174,7 +1164,6 @@ pub struct SweepControl<'a> {
 pub fn capture_traversal(
     reader: &EvidenceReader,
     backend: &mut impl TraversalBackend,
-    profile_id: &str,
     platform_cell: &str,
     handle: &str,
     clock: &mut impl ClockSource,
@@ -1188,7 +1177,6 @@ pub fn capture_traversal(
         (
             TraversalRecord {
                 outcome,
-                profile_id: profile_id.to_string(),
                 platform_cell: platform_cell.to_string(),
                 evidence_id: handle.to_string(),
                 gap_evidence: evidence.clone(),
@@ -1322,7 +1310,6 @@ pub fn capture_traversal(
     (
         TraversalRecord {
             outcome,
-            profile_id: profile_id.to_string(),
             platform_cell: platform_cell.to_string(),
             evidence_id: handle.to_string(),
             gap_evidence: evidence.clone(),
@@ -1873,7 +1860,7 @@ mod tests {
     #[test]
     fn refused_sample_validates_with_coarse_reason() {
         let outcome = TraversalOutcome::refused("access-denied", 1_000, 2_000);
-        let coverage = build_traversal_coverage(&outcome, "prof-1", "ordinary-linux", "ev-1");
+        let coverage = build_traversal_coverage(&outcome, "ordinary-linux", "ev-1");
         assert_eq!(coverage.status, "unavailable");
         assert_eq!(coverage.reason, "access-denied");
         coverage.validate().expect("coverage validates");
@@ -1885,7 +1872,7 @@ mod tests {
     #[test]
     fn complete_rows_validate_and_grade_complete() {
         let outcome = complete_outcome();
-        let coverage = build_traversal_coverage(&outcome, "prof-1", "ordinary-linux", "ev-1");
+        let coverage = build_traversal_coverage(&outcome, "ordinary-linux", "ev-1");
         assert_eq!(coverage.status, "available");
         assert_eq!(coverage.reason, "none");
         assert_eq!(coverage.quality[DETAIL].status, "complete_for_scope");
@@ -2031,7 +2018,6 @@ mod tests {
         let (record, evidence) = capture_traversal(
             &reader,
             &mut backend,
-            "prof-1",
             "ordinary-linux",
             "direct-map-baseline",
             &mut clock,
@@ -2040,7 +2026,6 @@ mod tests {
                 stopped: &mut || false,
             },
         );
-        assert_eq!(record.profile_id, "prof-1");
         assert_eq!(record.evidence_id, "direct-map-baseline");
         assert!(record.outcome.complete);
         assert_eq!(record.outcome.start_ns, 1_000);
@@ -2082,7 +2067,6 @@ mod tests {
         let (record, evidence) = capture_traversal(
             &reader,
             &mut backend,
-            "prof-1",
             "ordinary-linux",
             "direct-map-baseline",
             &mut clock,
@@ -2095,8 +2079,7 @@ mod tests {
         assert_eq!(record.outcome.visited_slots, 0);
         assert_eq!(record.outcome.start_ns, 1_000);
         assert_eq!(record.outcome.end_ns, 1_000 + 8_000_000);
-        let coverage =
-            build_traversal_coverage(&record.outcome, "prof-1", "ordinary-linux", "ev-1");
+        let coverage = build_traversal_coverage(&record.outcome, "ordinary-linux", "ev-1");
         assert_eq!(coverage.status, "unavailable");
         assert_eq!(coverage.reason, "access-denied");
         assert_eq!(evidence.len(), 1);
@@ -2168,7 +2151,6 @@ mod tests {
         let (record, _) = capture_traversal(
             &reader,
             &mut backend,
-            "prof-1",
             "ordinary-linux",
             "direct-map-baseline",
             &mut clock,
@@ -2300,7 +2282,6 @@ mod tests {
         let (record, _) = capture_traversal(
             &reader,
             &mut backend,
-            "prof-1",
             "ordinary-linux",
             "direct-map-baseline",
             &mut clock,

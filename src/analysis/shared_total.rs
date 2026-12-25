@@ -40,7 +40,6 @@ pub(crate) struct SharedTotal {
     pub split: Result<Split, &'static str>,
     /// State time of the sweep, start and end.
     pub sample: (u64, u64),
-    pub profile_id: String,
 }
 
 /// The mapped pages without the encryption mark, by owner.
@@ -102,7 +101,6 @@ pub(crate) fn total_of(session: &Session) -> Result<SharedTotal, &'static str> {
         image_pages,
         split: split(&sweep, session, unmarked),
         sample: sweep.sample,
-        profile_id: sweep.profile_id,
     })
 }
 
@@ -306,7 +304,6 @@ struct Sweep {
     dma_pools: Option<u64>,
     image: Option<u64>,
     sample: (u64, u64),
-    profile_id: String,
 }
 
 /// An unknown loss is normal here: a sweep reads state, so there are no events
@@ -380,7 +377,6 @@ fn finished(session: &Session, row: &CoverageSource, close: &BaselineSample) -> 
         dma_pools: count(close, DMA_POOL_CLASS),
         image: count(close, IMAGE_CLASS),
         sample: (close.start_time, close.end_time),
-        profile_id: row.profile_id.clone(),
     })
 }
 

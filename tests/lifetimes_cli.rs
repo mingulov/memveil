@@ -2,8 +2,7 @@
 //! Object-lifetimes CLI pins through the built binary.
 //!
 //! Selection and binding through the real entry path: lifetimes
-//! refuses with its own code, and `record` and `top` both take the
-//! profile that `--profile` names.
+//! refuses with its own code.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};

@@ -26,11 +26,11 @@
     "end_reason": "duration",
     "integrity": {
       "algorithm": "sha256",
-      "events_bytes": "1679",
+      "events_bytes": "1523",
       "line_count": "4",
       "first_seq": "0",
       "last_seq": "3",
-      "events_sha256": "8387500f4f233226a54b2e605a64fe28359485af31130cb1dc98636e09fbdde0",
+      "events_sha256": "e499e637dcecb526558ce3a009bd7be7fce303ecdd6a42da63458b89d3d98ef0",
       "kinds": {
         "bounce_attempt": "1",
         "map_result": "2",
@@ -46,7 +46,7 @@
     "commitment": {
       "version": "3",
       "algorithm": "sha256",
-      "sealed_sha256": "50521d121dcb49ec009241864307c5157bdfb7eaa45425f96aea63ba57c58149"
+      "sealed_sha256": "80e74514d5c45b1a62e2589724b03c9ddb1c4208e6af8ef2eddf34e9cdd0ae53"
     }
   },
   "device_catalog": {
@@ -68,42 +68,36 @@
       "reason": "Fictional successful state for analyzer tests; this session is synthetic.",
       "hooks": [
         "swiotlb:swiotlb_bounced"
-      ],
-      "profile_id": "synthetic-lifecycle-1"
+      ]
     },
     "mapping_lifecycle": {
       "status": "verified",
       "reason": "Fictional successful state for analyzer tests; this session is synthetic.",
       "hooks": [
         "synthetic-test-adapter:lifecycle"
-      ],
-      "profile_id": "synthetic-lifecycle-1"
+      ]
     },
     "copy_bytes": {
       "status": "verified",
       "reason": "Fictional successful state for analyzer tests; this session is synthetic.",
       "hooks": [
         "synthetic-test-adapter:copy"
-      ],
-      "profile_id": "synthetic-lifecycle-1"
+      ]
     },
     "sync_requests": {
       "status": "unavailable",
       "reason": "No sync source in this fixture.",
-      "hooks": [],
-      "profile_id": null
+      "hooks": []
     },
     "conversion_results": {
       "status": "unavailable",
       "reason": "No conversion source in this fixture.",
-      "hooks": [],
-      "profile_id": null
+      "hooks": []
     },
     "pool_stats": {
       "status": "unavailable",
       "reason": "No pool source in this fixture.",
-      "hooks": [],
-      "profile_id": null
+      "hooks": []
     }
   },
   "quality": {

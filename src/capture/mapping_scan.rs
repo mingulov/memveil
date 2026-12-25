@@ -331,8 +331,6 @@ pub fn read_inputs(reader: &EvidenceReader) -> MappingInputs {
 /// Coverage context: record-time identities for the row.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CoverageCtx {
-    /// Admitting profile id.
-    pub profile_id: String,
     /// Mapped platform cell.
     pub cell: String,
     /// Scan read span, strictly inside the capture window.
@@ -376,7 +374,6 @@ pub fn build_coverage(scan: &MappingScan, ctx: &CoverageCtx) -> (CoverageSource,
     let coverage = CoverageSource {
         source_id: "mapping-inventory-scan".to_string(),
         capability: "mapping-inventory".to_string(),
-        profile_id: ctx.profile_id.clone(),
         subject_id: "guest-kernel-memory-management".to_string(),
         platform_cell: ctx.cell.clone(),
         address_namespace: "guest_physical".to_string(),
@@ -512,7 +509,6 @@ pub fn build_unavailable_coverage(
     let coverage = CoverageSource {
         source_id: "mapping-inventory-scan".to_string(),
         capability: "mapping-inventory".to_string(),
-        profile_id: ctx.profile_id.clone(),
         subject_id: "guest-kernel-memory-management".to_string(),
         platform_cell: ctx.cell.clone(),
         address_namespace: "guest_physical".to_string(),

@@ -12,7 +12,7 @@ Recording:
 - `stop.open_mappings` counts one level: bounce allocations when their channel ran,
   else DMA calls.
 - One function judges each source on the running kernel, for `record`, `top` and
-  `doctor`. No profile document is read for it.
+  `doctor`.
 - `object-lifetimes` accepts identified guests on Hyper-V (not tested there), and
   attempts need the id of the tracepoint.
 - The memory check of `doctor` counts the maps of the built-in programs.
@@ -29,6 +29,9 @@ Files of a release:
 
 Removed:
 
+- `--profile`, `--profiles-dir`, the profile documents, their schema and page. The
+  hooks are one table in the program; `profile_id` and `grade` are gone from
+  recordings, reports and `doctor`.
 - The options `--object`, `--lc-object` and `--cp-object`, the reason code
   `object-missing`, and the comparison of a program file's hash and ring size
   with a profile.
@@ -270,7 +273,7 @@ carries the shipped profiles and uses them when it is in no package. `doctor`
 and captures name the source and the digest of the profile. A program reads
 `../profiles` only from a `bin/` directory, and only if its owner or root put
 them there. `--profile` with a shipped id never reads a file of that name in the
-current directory. See [profiles](docs/profiles.md#where-profiles-come-from).
+current directory. 
 
 The first run works without root on confidential guests. When the attestation
 device is readable only by root, `mapping-inventory` and `exposure-context`

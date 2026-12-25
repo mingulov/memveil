@@ -6,8 +6,8 @@ A capture directory holds exactly two files: `session.json`
 record per line). Both are allowlisted metadata; there is no
 free-form payload channel.
 
-**Metadata is not anonymous.** PCI device scopes, queue indices,
-profile names and the capture's boot identity can also distinguish a machine
+**Metadata is not anonymous.** PCI device scopes, queue indices
+and the capture's boot identity can also distinguish a machine
 or workload. The JSON `observations` summary groups facts rather than exporting
 raw handles, but the complete report and the raw
 capture are not anonymized. Check both before sharing them.
@@ -23,7 +23,7 @@ capture are not anonymized. Check both before sharing them.
   canonical `DDDD:BB:DD.F` scope; any other observed name keeps
   its distinct id but persists as `unresolved`. Distinct devices
   never merge; only the human-readable label degrades.
-- Hook identity (`swiotlb:swiotlb_bounced`), backend, profile,
+- Hook identity (`swiotlb:swiotlb_bounced`), backend,
   measurement mode.
 
 `forced` mirrors the kernel's swiotlb force bit for that
@@ -161,7 +161,7 @@ directories into logs. Paths of the system stay whole: those
 below `/sys`, `/proc`, `/dev` and `/usr`, except where a user
 can have files, such as `/dev/shm` or `/proc/PID/cwd`. The fixed
 advice on a `fix:` line stays whole too. (`doctor` stdout keeps the full
-probe paths from the operator's own profile: naming the denied
+probe paths: naming the denied
 path is that report's operational purpose.)
 
 ## Doctor preflight facts

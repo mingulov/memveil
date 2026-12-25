@@ -6,11 +6,10 @@ Run this opt-in helper **inside an authorized disposable ordinary Linux guest** 
 ```sh
 # Run as a user who may record.
 MEMVEIL=/path/to/bin/memveil \
-MEMVEIL_PROFILES_DIR=/path/to/profiles \
 bash ./examples/ordinary-observations/run.sh /path/to/guest-scratch/memveil-observation-example
 ```
 
-The output path must not already exist. Choose an owned disk-backed scratch directory if you intend storage I/O: `/tmp` can be memory-backed. A completed file write alone does not establish block I/O. Omit `MEMVEIL_PROFILES_DIR` when the installed executable can locate its packaged profiles. Set `MEMVEIL_PROFILE` to a profile ID or path only if that explicit binding is required. `DURATION_SECONDS` defaults to 8 and accepts 4 to 300. Each recording caps event data at 8 MiB. The helper requires `bash`, Python 3, `dd`, `timeout`, `grep` and standard Linux utilities. It stops when recording is refused or does not get ready; it never substitutes fixture data. Its artifacts and logs can contain operational metadata, so review them before sharing.
+The output path must not already exist. Choose an owned disk-backed scratch directory if you intend storage I/O: `/tmp` can be memory-backed. A completed file write alone does not establish block I/O. `DURATION_SECONDS` defaults to 8 and accepts 4 to 300. Each recording caps event data at 8 MiB. The helper requires `bash`, Python 3, `dd`, `timeout`, `grep` and standard Linux utilities. It stops when recording is refused or does not get ready; it never substitutes fixture data. Its artifacts and logs can contain operational metadata, so review them before sharing.
 
 Use `doctor.txt`, `idle.report.txt` and `io.report.txt` first. The full captures are in `idle/` and `io/`. `workload-window.json` contains only relative times and the write size or an explicit refusal reason. `contained` means the completed write and sync were bracketed on the same monotonic clock inside the verified active capture's recorded window and before that window's start plus the requested duration. This is stricter than the recorder, which counts the duration from its `ready` line, so a slow start can leave a covered write unproven. It does not show that any source sampled during the write or observed its effects. If that timing cannot be established the helper exits 3 and leaves the available reports and reason; it does not substitute a successful control. The receipt is for timing only; keep raw captures and diagnostics private until reviewed. A missing source is not an observed zero, and separate samples do not imply simultaneous observation. The helper does not assert that these intentionally different workloads are comparable. A partial report is a result, not a successful measurement.
 
@@ -26,7 +25,7 @@ or attach extra probes.
 
 ```sh
 python3.13 ./examples/ordinary-observations/snapshot-control.py \
-  --memveil ./bin/memveil --profiles-dir ./profiles \
+  --memveil ./bin/memveil \
   /path/to/your/guest-scratch
 ```
 

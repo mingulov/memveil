@@ -179,7 +179,6 @@ fn scan_present_dax_devices_count() {
 #[test]
 fn a_whole_dax_listing_is_partial_evidence_even_without_other_inventory_sources() {
     let ctx = CoverageCtx {
-        profile_id: "synthetic-dax-bus".to_string(),
         cell: "ordinary-linux".to_string(),
         start_ns: 100,
         end_ns: 200,
@@ -311,7 +310,6 @@ fn build_coverage_pins_row_and_sample() {
     let inputs = read_inputs(&reader);
     let shot = scan(&inputs, "cap-1").expect("scans");
     let ctx = CoverageCtx {
-        profile_id: "prof-1".to_string(),
         cell: "ordinary-linux".to_string(),
         start_ns: 100,
         end_ns: 200,
@@ -353,7 +351,6 @@ fn extent_counts_separate_positive_redacted_and_unqualified_inventory() {
     // Generic unsupported is not the scanner's zero-bounds redaction marker.
     shot.inventory.facts[4].configuration = "unsupported".to_string();
     let ctx = CoverageCtx {
-        profile_id: "prof-1".into(),
         cell: "ordinary-linux".into(),
         start_ns: 100,
         end_ns: 200,
@@ -422,7 +419,6 @@ fn scan_absent_dax_without_sysfs_stays_unknown() {
     assert_eq!(shot.inventory.dax.presence, "unknown");
     assert_eq!(shot.inventory.dax.support, "unknown");
     let ctx = CoverageCtx {
-        profile_id: "prof-1".to_string(),
         cell: "ordinary-linux".to_string(),
         start_ns: 100,
         end_ns: 200,
@@ -473,7 +469,6 @@ fn scan_capped_listing_marks_bounded() {
     // DAX bus stays unknown too.
     assert!(!shot.dax_known);
     let ctx = CoverageCtx {
-        profile_id: "prof-1".to_string(),
         cell: "ordinary-linux".to_string(),
         start_ns: 100,
         end_ns: 200,
@@ -536,7 +531,6 @@ fn build_coverage_omits_unread_classes() {
     assert_eq!(shot.status, "partial");
     assert_eq!(shot.residual, "access-denied");
     let ctx = CoverageCtx {
-        profile_id: "prof-1".to_string(),
         cell: "ordinary-linux".to_string(),
         start_ns: 100,
         end_ns: 200,
@@ -666,7 +660,6 @@ fn build_unavailable_coverage_omits_unknown_counts() {
     // unmeasured loss, and the terminal still copies
     // the session terminal.
     let ctx = CoverageCtx {
-        profile_id: "prof-1".to_string(),
         cell: "ordinary-linux".to_string(),
         start_ns: 100,
         end_ns: 200,

@@ -13,8 +13,8 @@
 /// - high: directly observed quantity, no platform
 ///   interpretation (attempt counts, allocation bytes,
 ///   pool gauges, completed lifetimes).
-/// - medium: observation interpreted through an admitted
-///   profile.
+/// - medium: observation interpreted through a layout or
+///   signature checked on the running kernel.
 /// - proxy: an ordinary-guest number standing in for a
 ///   confidential-exposure question. No current metric
 ///   emits proxy: exposure-framed claims stay withheld

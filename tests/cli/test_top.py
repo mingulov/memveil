@@ -416,7 +416,7 @@ def test_top():
           "replay" in p.stderr and "live" in p.stderr,
           repr(p.stderr[:160]))
 
-    p = run(["top", "--output", live_out, "--profile", "no-such-profile"],
+    p = run(["top", "--output", live_out],
             env=live_env)
     check("live-unavailable", p.returncode == 3,
           "exit %d" % p.returncode)
@@ -435,10 +435,10 @@ def test_top():
           "--duration DurationError(message=bad duration: nope)" in p.stderr,
           repr(p.stderr[:160]))
 
-    p = run(["top", NESTED, "--profiles-dir", "/alt/profiles"])
-    check("replay-profiles-refused", p.returncode == 2,
+    p = run(["top", NESTED, "--capability", "census"])
+    check("replay-live-option-refused", p.returncode == 2,
           "exit %d" % p.returncode)
-    check("replay-profiles-refused-msg",
+    check("replay-live-option-refused-msg",
           "live options need --output" in p.stderr,
           repr(p.stderr[:160]))
 
@@ -462,7 +462,7 @@ def test_top():
     with open(os.path.join(busy, "session.json"), "w") as fh:
         fh.write("{}")
     before = sorted(os.listdir(busy))
-    p = run(["top", "--output", busy, "--profile", "no-such-profile"],
+    p = run(["top", "--output", busy],
             env=live_env)
     check("live-refusal-no-write", p.returncode == 3,
           "exit %d" % p.returncode)

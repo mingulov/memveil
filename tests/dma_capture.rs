@@ -21,9 +21,9 @@ use memveil::capture::lifetimes::FixtureLifetimes;
 use memveil::capture::live::{AppendOut, CreateOut, FinalOut, GroupOut, LiveWriter, WriterSource};
 use memveil::model::event::parse_event;
 use memveil::model::session::parse_session;
-use memveil::platform::narrow::MV_OFFSETS_TABLE_LEN;
 use memveil::platform::outcome::OpOut;
 use memveil::platform::signal::SignalOut;
+use memveil::platform::trace_offsets::MV_OFFSETS_TABLE_LEN;
 use memveil_ebpf_common::{
     Dma, MV_DMA_OP_ALLOC, MV_DMA_OP_FREE, MV_DMA_OP_MAP, MV_DMA_OP_UNMAP, MV_DMA_QUEUE_CREATE,
     MV_DMA_QUEUE_RETIRE, MV_DMA_QUEUE_USE, MV_DMA_USE_ADD,
@@ -390,10 +390,8 @@ fn dma_config(output: &str, attempts: bool) -> CollectorConfig {
         output: output.to_string(),
         max_events_bytes: 1 << 27,
         has_attempt: attempts,
-        profile_id: "matrix-dma".to_string(),
         has_dma: true,
         dma_cell: "ordinary-linux".to_string(),
-        dma_profile: "matrix-dma".to_string(),
         duration_s: 1,
         ..Default::default()
     }

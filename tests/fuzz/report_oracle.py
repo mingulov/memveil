@@ -39,14 +39,17 @@ def canon_quality(quality):
 
 
 def canon_source(source):
-    return ('{"source_id":%s,"capability":%s,"profile_id":%s,'
+    # The id goes when the example recordings are made again.
+    old = ('"profile_id":%s,' % canon_str(source['profile_id'])
+           if 'profile_id' in source else '')
+    return ('{"source_id":%s,"capability":%s,%s'
             '"subject_id":%s,"platform_cell":%s,'
             '"address_namespace":%s,"phase":%s,"status":%s,'
             '"reason":%s,"window_start_ns":%s,"window_end_ns":%s,'
             '"quality":%s}'
             % (canon_str(source['source_id']),
                canon_str(source['capability']),
-               canon_str(source['profile_id']),
+               old,
                canon_str(source['subject_id']),
                canon_str(source['platform_cell']),
                canon_str(source['address_namespace']),
@@ -181,8 +184,7 @@ def canonical_commitment_v3(session):
 
     Fixed key order, no whitespace, integers as quoted
     canonical decimals: finalization, terminal settlement,
-    the session terminal channel, the eight capability
-    profile bindings, full coverage rows, samples, and
+    the session terminal channel, full coverage rows, samples, and
     objects (explicit empty arrays when absent), the sharing
     and guest facts blocks (left out when absent), an
     explicit null where older versions had a block, window
@@ -191,11 +193,14 @@ def canonical_commitment_v3(session):
     session id, and the schema version the encoder wrote.
     """
     capture = session['capture']
-    caps = ','.join(canon_str(session['capabilities'][name].get('profile_id'))
-                    if session['capabilities'][name].get('profile_id') is not None
-                    else 'null'
-                    for name in CAP_ORDER)
     exposure = session.get('exposure') or {}
+    # The ids go when the example recordings are made again.
+    ids = [session['capabilities'][name].get('profile_id') for name in CAP_ORDER]
+    caps = ''
+    if any(ids) or any('profile_id' in source
+                       for source in exposure.get('sources', [])):
+        caps = '"caps":[%s],' % ','.join('null' if one is None else canon_str(one)
+                                         for one in ids)
     sources = ','.join(canon_source(source)
                        for source in exposure.get('sources', []))
     samples = ','.join(canon_sample(sample)
@@ -212,7 +217,7 @@ def canonical_commitment_v3(session):
     return ('{"v":"3","finalized":%s,'
             '"stop":{"outcome":%s,"admission_closed":%s,'
             '"quiescence_observed":%s},"terminal":%s,'
-            '"caps":[%s],"sources":[%s],"samples":[%s],'
+            '%s"sources":[%s],"samples":[%s],'
             '"objects":[%s]%s,"journal":null,'
             '"window":[%s,%s],"events":%s,"detail":%s,"baseline":%s,'
             '"session_id":%s,"schema_version":%s}'
@@ -288,7 +293,7 @@ def canonical_commitment_v4(session):
 
     def capability(name):
         cap = session['capabilities'][name]
-        return {key: cap[key] for key in ('status', 'reason', 'hooks', 'profile_id', 'grade')
+        return {key: cap[key] for key in ('status', 'reason', 'hooks')
                 if cap.get(key) is not None}
 
     correlation = json.loads(canon_channel(quality['correlation']))

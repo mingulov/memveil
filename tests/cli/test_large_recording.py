@@ -151,7 +151,7 @@ def test_many_notes_are_cut_and_the_cut_is_said(tmp_path):
     def counter(event, number):
         event.update(kind="counter_snapshot", data={
             "counter_id": "vendor.flood-%d" % number, "epoch": "3",
-            "scope": {"device_id": None, "profile_id": "synthetic-attempts-1"},
+            "scope": {"device_id": None},
             "value": "10", "unit": "count"})
     write(tmp_path / "flood", 300, counter)
     code, out, err, _ = report(tmp_path / "flood", "--format", "json")

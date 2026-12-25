@@ -12,7 +12,6 @@ use memveil::model::session::{Session, parse_session};
 use memveil::platform::hash::sha256_hex;
 use std::path::Path;
 
-const PROFILE: &str = "synthetic-ordinary-fixture";
 const SEED: &[u8] = include_bytes!("fixtures/reader/exposure-030/session.json");
 
 fn envelope(id: &str) -> Session {
@@ -23,8 +22,6 @@ fn envelope(id: &str) -> Session {
     session.cap_bounce_attempts.status = "unavailable".to_string();
     session.cap_bounce_attempts.reason = "not recorded in this synthetic fixture".to_string();
     session.cap_bounce_attempts.hooks.clear();
-    session.cap_bounce_attempts.has_profile_id = false;
-    session.exposure.sources[0].profile_id = PROFILE.to_string();
     session
 }
 
@@ -36,12 +33,10 @@ fn denied() -> (Session, Vec<Event>) {
         ("direct-map-close", start + 610, start + 623),
     ] {
         let outcome = TraversalOutcome::refused("access-denied", from, through);
-        session.exposure.sources.push(build_traversal_coverage(
-            &outcome,
-            PROFILE,
-            "ordinary-linux",
-            sample,
-        ));
+        session
+            .exposure
+            .sources
+            .push(build_traversal_coverage(&outcome, "ordinary-linux", sample));
         session
             .exposure
             .samples
@@ -134,7 +129,6 @@ fn mixed() -> (Session, Vec<Event>) {
             kind: "exposure_fact".to_string(),
             source_hook: hook.to_string(),
             source_backend: "snapshot".to_string(),
-            source_profile_id: PROFILE.to_string(),
             source_measurement: "observed".to_string(),
             source_correlation: "direct".to_string(),
             exposure_version: true,

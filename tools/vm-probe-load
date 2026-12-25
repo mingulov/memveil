@@ -112,7 +112,7 @@ def rpm_kernel(row, work):
 
 
 def small_root(binary, work):
-    """An initramfs with busybox, the test, its libraries and the profiles."""
+    """An initramfs with busybox, the test and its libraries."""
     root = Path(work, "root")
     for name in ("bin", "proc", "sys", "dev", "tmp"):
         (root / name).mkdir(parents=True)
@@ -125,7 +125,6 @@ def small_root(binary, work):
         target = Path(str(root) + path)
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy(path, target)
-    shutil.copytree(ROOT / "profiles", str(root) + str(ROOT / "profiles"))
     init = root / "init"
     init.write_text(INIT % "/bin/test")
     init.chmod(0o755)

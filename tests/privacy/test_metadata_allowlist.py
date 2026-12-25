@@ -39,11 +39,6 @@ FORBIDDEN_PROPS = {
     "comm", "pid", "tgid", "observer_context",
 }
 
-# --profiles-dir reviewed 2026-10-11: a profile
-# directory selector (read by doctor/record/top). It adds no data source, no
-# payload/cmdline/environ access, and no exfiltration
-# channel; the invoking operator chooses which profile
-# set to trust, exactly like --profile.
 # --full: cli/top.rs parse_top_args selects full per-refresh
 # reports instead of headlines. It adds no collection,
 # environment or payload source.
@@ -54,10 +49,8 @@ ALLOWED_FLAGS = {
     "--device", "--duration", "--format", "--full", "--help",
     "--interval", "--json", "--load-check",
     "--long-lived-after", "--max-events-bytes", "--max-line-bytes",
-    "--max-session-bytes", "--output", "--profile",
-    "--profiles-dir", "--strict",
-    # Existing public selectors: the profile for a packaged hook and
-    # replay presentation.
+    "--max-session-bytes", "--output", "--strict",
+    # Existing public selectors of the replay presentation.
     "--bins", "--compare-at", "--no-wait", "--pool-windows", "--refresh-range",
     # observe-after is bounded guest time via a checked local pipe.
     # --assessment renders scoped observations from the existing checked report.

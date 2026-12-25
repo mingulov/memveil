@@ -20,11 +20,11 @@ use crate::bpf::attach::{AttachKind, AttachSpec};
 use crate::bpf::maps::{BPF_MAP_TYPE_ARRAY, BPF_MAP_TYPE_HASH, BPF_MAP_TYPE_RINGBUF};
 use crate::bpf::poll::open_consumer;
 use crate::model::exposure::{ChannelQuality, CoverageSource};
+use crate::platform::btf::MAX_KERNEL_BTF_BYTES;
 use crate::platform::btf::{
     MemberNeed, OffsetRefusal, btf_funcs_present, resolve_btf_type, resolve_member,
 };
 use crate::platform::hooks::{self, DMA_UNRECORDED};
-use crate::platform::narrow::MAX_NARROW_BTF_BYTES;
 use crate::platform::outcome::OpOut;
 use crate::platform::reader::read_host_file;
 use crate::platform::runtime::object;
@@ -46,25 +46,16 @@ const BPF_MAP_TYPE_PERCPU_ARRAY: u32 = 6;
 
 /// Coverage source id.
 pub const DMA_SOURCE_ID: &str = "dma-virtio-paths";
-/// The only explicit profile that selects the limited native program set.
-pub(crate) const DMA_PAGE_PROFILE: &str = "linux-x86-64-dma-page-coherent";
 
+/// What of the source records. The limited set is not selectable yet.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) enum DmaScope {
+pub enum DmaScope {
     #[default]
     Full,
     PageCoherent,
 }
 
 impl DmaScope {
-    pub(crate) fn for_profile(profile: &str) -> Self {
-        if profile == DMA_PAGE_PROFILE {
-            Self::PageCoherent
-        } else {
-            Self::Full
-        }
-    }
-
     pub(crate) fn includes_target(self, target: &str) -> bool {
         self == Self::Full
             || matches!(
@@ -79,7 +70,7 @@ impl DmaScope {
     fn subject_id(self) -> &'static str {
         match self {
             Self::Full => DMA_SUBJECT_ID,
-            Self::PageCoherent => "guest-driver-dma",
+            Self::PageCoherent => DMA_PAGE_SUBJECT_ID,
         }
     }
 
@@ -103,13 +94,15 @@ impl DmaScope {
 pub const DMA_CAPABILITY: &str = "dma-paths";
 /// Coverage subject id.
 pub const DMA_SUBJECT_ID: &str = "guest-driver-virtio";
+/// Coverage subject id of a recording without queues and lists.
+pub const DMA_PAGE_SUBJECT_ID: &str = "guest-driver-dma";
 /// Coverage address namespace.
 pub const DMA_NAMESPACE: &str = "guest_physical";
 /// Coverage phase.
 pub const DMA_PHASE: &str = "observed";
 
-/// Admission refusal: no bound dma profile.
-pub const DMA_PROFILE_NOT_ADMITTED: &str = "dma_profile_not_admitted";
+/// Admission refusal: a needed hook or layout is not there.
+pub const DMA_NOT_AVAILABLE: &str = "dma-paths-not-available";
 
 /// Admission control block length in bytes.
 pub const CONTROL_LEN: usize = 48;
@@ -627,7 +620,7 @@ impl NativeDma {
         if let Some(offsets) = self.preflighted_offsets {
             return Some(offsets);
         }
-        let data = read_host_file(VMLINUX_BTF, "btf", MAX_NARROW_BTF_BYTES).ok()?;
+        let data = read_host_file(VMLINUX_BTF, "btf", MAX_KERNEL_BTF_BYTES).ok()?;
         resolve_dma_offsets(&data).ok()
     }
 
@@ -745,7 +738,7 @@ impl DmaKernel for NativeDma {
         }
         // The kernel decides, not its version: distributions backport these
         // functions. A kernel that refuses them keeps the wrappers above.
-        let btf = read_host_file(VMLINUX_BTF, "btf", MAX_NARROW_BTF_BYTES).unwrap_or_default();
+        let btf = read_host_file(VMLINUX_BTF, "btf", MAX_KERNEL_BTF_BYTES).unwrap_or_default();
         let mut phys = self.scope.wants_phys() && !self.optional.is_empty();
         if phys {
             let outer = session.links.len();
@@ -1197,7 +1190,7 @@ impl DmaCloseHealth {
 /// Build one `dma-virtio-paths` coverage row over the dma
 /// observation window.
 pub fn build_dma_coverage(
-    profile_id: &str,
+    scope: DmaScope,
     platform_cell: &str,
     window_start_ns: u64,
     window_end_ns: u64,
@@ -1214,7 +1207,6 @@ pub fn build_dma_coverage(
     // identity and baseline stay complete (each published
     // identity is proved, and no baseline is claimed).
     let lossy = capture.transport_loss || !close.ok();
-    let scope = DmaScope::for_profile(profile_id);
     let limited = scope == DmaScope::PageCoherent;
     // A kernel path without a hook is a gap even when nothing was lost.
     let gaps = limited || !capture.unrecorded.is_empty();
@@ -1241,7 +1233,6 @@ pub fn build_dma_coverage(
     CoverageSource {
         source_id: DMA_SOURCE_ID.to_string(),
         capability: DMA_CAPABILITY.to_string(),
-        profile_id: profile_id.to_string(),
         subject_id: scope.subject_id().to_string(),
         platform_cell: platform_cell.to_string(),
         address_namespace: DMA_NAMESPACE.to_string(),
@@ -1283,16 +1274,14 @@ pub fn build_dma_coverage(
 /// Build an unavailable `dma-virtio-paths` coverage row: unwritten
 /// facts stay visible as quarantined, never a silent skip.
 pub fn build_unavailable_dma_coverage(
-    profile_id: &str,
+    scope: DmaScope,
     platform_cell: &str,
     window_start_ns: u64,
     window_end_ns: u64,
 ) -> CoverageSource {
-    let scope = DmaScope::for_profile(profile_id);
     CoverageSource {
         source_id: DMA_SOURCE_ID.to_string(),
         capability: DMA_CAPABILITY.to_string(),
-        profile_id: profile_id.to_string(),
         subject_id: scope.subject_id().to_string(),
         platform_cell: platform_cell.to_string(),
         address_namespace: DMA_NAMESPACE.to_string(),
@@ -1413,8 +1402,8 @@ mod tests {
 
     #[test]
     fn page_coherent_loader_has_six_original_ordered_hooks_and_no_queue_or_sg() {
-        let scope = DmaScope::for_profile(DMA_PAGE_PROFILE);
-        let full = DmaScope::for_profile("linux-7.0.14-x86-dma-ordinary");
+        let scope = DmaScope::PageCoherent;
+        let full = DmaScope::Full;
         assert_eq!(full.attach_specs(dma_attach_specs()).count(), 16);
         let admitted: Vec<_> = scope
             .attach_specs(dma_attach_specs())
@@ -1557,7 +1546,7 @@ mod tests {
     fn an_unrecorded_path_never_reads_as_complete() {
         let row = |capture: &DmaCapture| {
             build_dma_coverage(
-                "matrix-dma",
+                DmaScope::Full,
                 "ordinary-linux",
                 1,
                 2,
@@ -1643,7 +1632,7 @@ mod tests {
         ] {
             assert!(at(first) < at(then), "{first} before {then}");
         }
-        // The required set stays what profiles bind.
+        // The required set stays what the table names.
         assert_eq!(dma_attach_specs().len(), 16);
     }
 
@@ -2037,7 +2026,14 @@ mod tests {
     #[test]
     fn coverage_grades_close_and_loss() {
         let capture = DmaCapture::default();
-        let clean = build_dma_coverage("p", "cell", 1, 2, &capture, &DmaCloseHealth::clean());
+        let clean = build_dma_coverage(
+            DmaScope::Full,
+            "cell",
+            1,
+            2,
+            &capture,
+            &DmaCloseHealth::clean(),
+        );
         assert_eq!(clean.status, "available");
         assert_eq!(clean.reason, "none");
         assert_eq!(clean.source_id, "dma-virtio-paths");
@@ -2047,8 +2043,14 @@ mod tests {
             transport_loss: true,
             ..DmaCapture::default()
         };
-        let partial =
-            build_dma_coverage("p", "cell", 1, 2, &lossy_capture, &DmaCloseHealth::clean());
+        let partial = build_dma_coverage(
+            DmaScope::Full,
+            "cell",
+            1,
+            2,
+            &lossy_capture,
+            &DmaCloseHealth::clean(),
+        );
         assert_eq!(partial.status, "partial");
         assert_eq!(partial.reason, "quarantined");
         let failed = DmaCloseHealth {
@@ -2056,9 +2058,9 @@ mod tests {
             drain_ok: false,
             detach_ok: true,
         };
-        let unsettled = build_dma_coverage("p", "cell", 1, 2, &capture, &failed);
+        let unsettled = build_dma_coverage(DmaScope::Full, "cell", 1, 2, &capture, &failed);
         assert_eq!(unsettled.status, "partial");
-        let unavailable = build_unavailable_dma_coverage("p", "cell", 1, 2);
+        let unavailable = build_unavailable_dma_coverage(DmaScope::Full, "cell", 1, 2);
         assert_eq!(unavailable.status, "unavailable");
     }
 }

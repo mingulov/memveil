@@ -620,7 +620,6 @@ fn stored_sweeps_compare_only_when_exact() {
             end_ns: at + 10,
             places: Default::default(),
         },
-        profile_id: String::new(),
         platform_cell: String::new(),
         evidence_id: String::new(),
         gap_evidence: Vec::new(),

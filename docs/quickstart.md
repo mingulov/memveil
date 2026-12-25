@@ -41,13 +41,11 @@ lists what was tested.
     ./bin/memveil doctor         # exit 0 ready, 3 unavailable, 2 error
 
 Doctor loads no BPF and changes nothing. It reports the kernel
-release, guest signals, the selected semantic profile, and
+release, guest signals, and
 per-capability reasons, plus bounded preflight facts
 (lockdown, signature enforcement, hibernation, kdump, swap
 backing) when the host exposes them; see the
-[support page](support.md) for their meanings and limits. The shipped reference profiles admit
-kernels through live interface checks; a profile with
-recorded hashes also needs them to match.
+[support page](support.md) for their meanings and limits.
 Each unavailable capability carries a `fix:` line naming the
 next action (`--json` renders the same report as JSON).
 `doctor` attaches nothing, so `available` does not promise that
@@ -73,12 +71,11 @@ it, so it can be longer by the time the start takes.
 Normal exit 0 includes finalized output with partial terminal evidence,
 including zero-event and signal stops; inspect the recorded verdict. With
 `--strict`, partial evidence returns 4. Exit 3 names the refusal reason
-(profile, privilege); exit 2 is a usage error; exit 1 is an error.
+(a hook that this kernel lacks, privilege); exit 2 is a usage error; exit 1 is an error.
 
-The running kernel is checked at every start. When no profile
-passes, attempt-only recording reports partial diagnostics, and
-a request for another channel refuses with exit 3. See
-[profiles](profiles.md).
+The running kernel is checked at every start. A source whose hooks do not fit it
+refuses the recording with exit 3. See
+[what the running kernel decides](support.md#what-the-running-kernel-decides).
 
 To narrow one capture to a single device, pass its exact
 observed name:
@@ -159,7 +156,7 @@ fails is rejected.
 The report shows 30 bounce attempts, 122,880 requested bytes, zero
 recorded detail loss and a complete verdict.
 Copy totals are unavailable because this run only traced attempts.
-The recorded kernel, profile decision and scope describe that
+The recorded kernel, the check of its hooks and the scope describe that
 capture, not the machine that reads it.
 Duration uses the recorded window with exact integer arithmetic; JSON
 retains full provenance hashes. Missing or conflicting values remain explicit.

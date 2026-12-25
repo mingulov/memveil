@@ -8,7 +8,6 @@ own numbers. These versions are read and written:
 | --- | --- | --- |
 | Session | 0.1.7, 0.3.2, 0.3.4 | 0.1.7 (ordinary), 0.3.2 (exposure), 0.3.4 (opt-in workload boundary) |
 | Event | 0.1.2, 0.3.0 | 0.1.2 (lines of an ordinary session), 0.3.0 (lines of an exposure session, and every exposure fact) |
-| Profile | 0.1.3 | Authored profile documents |
 | Report | None (output only) | 0.1.4 (ordinary), 0.4.0 (exposure observations) |
 | Doctor | None (output only) | 0.1.1 |
 

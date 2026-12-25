@@ -260,15 +260,10 @@ pub fn render_json(rep: &Report, device_filter: &str) -> String {
     out.push_str("  \"capabilities\": {\n");
     for (i, c) in rep.caps.iter().enumerate() {
         out.push_str(&format!(
-            "    {}: {{\"status\": {}, \"grade\": ",
+            "    {}: {{\"status\": {}",
             escape_json(&c.name),
             escape_json(&c.status)
         ));
-        if c.has_grade {
-            out.push_str(&escape_json(&c.grade));
-        } else {
-            out.push_str("null");
-        }
         out.push_str(&format!(", \"reason\": {}}}", escape_json(&c.reason)));
         if i + 1 < rep.caps.len() {
             out.push(',');
@@ -601,22 +596,19 @@ mod tests {
         rep.caps.push(ReportCap {
             name: "bounce_attempts".to_string(),
             status: "partial".to_string(),
-            has_grade: true,
-            grade: "candidate".to_string(),
             reason: "capture ok".to_string(),
         });
         rep.caps.push(ReportCap {
             name: "mapping_lifecycle".to_string(),
             status: "unavailable".to_string(),
             reason: "no source".to_string(),
-            ..ReportCap::default()
         });
         let doc = render_json(&rep, "");
         assert!(doc.contains(
-            "\"bounce_attempts\": {\"status\": \"partial\", \"grade\": \"candidate\", \"reason\": \"capture ok\"}"
+            "\"bounce_attempts\": {\"status\": \"partial\", \"reason\": \"capture ok\"}"
         ));
         assert!(doc.contains(
-            "\"mapping_lifecycle\": {\"status\": \"unavailable\", \"grade\": null, \"reason\": \"no source\"}"
+            "\"mapping_lifecycle\": {\"status\": \"unavailable\", \"reason\": \"no source\"}"
         ));
     }
 

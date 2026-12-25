@@ -51,7 +51,7 @@ RUSTUP_TOOLCHAIN cargo ...`).
 | `scripts/` | `package.py` makes the files of a release, with the pages and completions of `gen-man.py` and `gen-completions.py` |
 | `packaging/` | What the DEB and the RPM say about themselves, and the licences of the static runtime |
 | `tools/vm-*` | Checks in virtual machines; see `CONTRIBUTING.md` |
-| `schemas/`, `profiles/` | Capture and report formats, and kernel profiles |
+| `schemas/` | Capture and report formats |
 | `tests/` | Rust and Python tests, fixtures, and test kernel modules |
 
 What each check compares is in [how the numbers are checked](oracles.md).
@@ -98,7 +98,7 @@ release build, `vng`, `/dev/kvm`, `cryptsetup` and `dmsetup`.
   enabled. Explicit input validation never depends on
   debug assertions.
 - Edition 2024, `rust-version 1.100`. Optimization and
-  debug info follow the release profile recorded by
+  debug info follow the release settings of
   `cargo build --release --locked`.
 - No sanitizer lane is wired into CI. `unsafe` is
   confined to FFI boundaries (Aya helpers, libc calls,

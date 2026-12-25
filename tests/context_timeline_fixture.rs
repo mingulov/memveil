@@ -21,14 +21,12 @@ fn ordinary_timeline_fixture_is_synthetic_and_reproducible() {
     session.cap_bounce_attempts.status = "unavailable".into();
     session.cap_bounce_attempts.reason = "not sampled by this synthetic control fixture".into();
     session.cap_bounce_attempts.hooks.clear();
-    session.cap_bounce_attempts.has_profile_id = false;
     session.has_baseline_start_ns = false;
     let start = session.window_start_ns;
     session.window_end_ns = start + 2100;
     let row = &mut session.exposure.sources[0];
     row.source_id = "egress-controls".into();
     row.capability = "exposure-context".into();
-    row.profile_id = "synthetic-context-timeline".into();
     row.subject_id = "guest-configuration".into();
     row.address_namespace = "not_applicable".into();
     row.phase = "observed".into();
@@ -69,7 +67,6 @@ fn ordinary_timeline_fixture_is_synthetic_and_reproducible() {
                 kind: "exposure_fact".into(),
                 source_hook: "context:snapshot".into(),
                 source_backend: "snapshot".into(),
-                source_profile_id: "synthetic-context-timeline".into(),
                 source_measurement: "observed".into(),
                 source_correlation: "direct".into(),
                 exposure_version: true,

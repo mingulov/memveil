@@ -21,7 +21,6 @@ fn sweep(id: &str, from: u64, to: u64) -> (CoverageSource, BaselineSample) {
     let mut row = CoverageSource {
         source_id: "direct-map-census".into(),
         capability: "census".into(),
-        profile_id: "fixture-1".into(),
         subject_id: "guest-direct-map".into(),
         platform_cell: "sev-snp".into(),
         address_namespace: "guest_physical".into(),
@@ -124,7 +123,6 @@ fn census_pair_yields_shared_total() {
     assert_eq!(total.mapped_pages, 1_009_251);
     assert_eq!(total.shared_pages, 65_962);
     assert_eq!(total.sample, (90, 98));
-    assert_eq!(total.profile_id, "fixture-1");
 }
 
 #[test]
@@ -306,7 +304,6 @@ fn assessment_opens_with_the_total() {
         ]
     );
     assert_eq!(row.time_ns, Some((90, 98)));
-    assert_eq!(row.profile.as_deref(), Some("fixture-1"));
 
     let text = render(&rep, &session, &rows, false);
     assert!(
@@ -559,7 +556,6 @@ fn recorded_with_iomem(iomem: &str) -> Pair {
     let (record, _) = capture_traversal(
         &reader,
         &mut Eager,
-        "fixture-1",
         "sev-snp",
         "direct-map-close",
         &mut clock,
@@ -569,12 +565,8 @@ fn recorded_with_iomem(iomem: &str) -> Pair {
         },
     );
     edited(|e| {
-        e.sources[1] = build_traversal_coverage(
-            &record.outcome,
-            &record.profile_id,
-            &record.platform_cell,
-            &record.evidence_id,
-        );
+        e.sources[1] =
+            build_traversal_coverage(&record.outcome, &record.platform_cell, &record.evidence_id);
         e.samples[1] = build_traversal_sample(&record.outcome, &record.evidence_id);
     })
 }

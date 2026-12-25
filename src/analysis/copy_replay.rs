@@ -41,8 +41,6 @@ pub struct CopySource {
     pub hook: String,
     /// Event producer backend.
     pub backend: String,
-    /// Semantic copy profile id.
-    pub profile: String,
 }
 
 /// Reason the retained rows do not qualify, separate from the rows themselves.
@@ -212,17 +210,13 @@ impl CopyReplay {
             return;
         };
         if let Some(s) = &self.source {
-            if s.hook != event.source_hook
-                || s.backend != event.source_backend
-                || s.profile != event.source_profile_id
-            {
+            if s.hook != event.source_hook || s.backend != event.source_backend {
                 self.unsupported_copy = true;
             }
         } else {
             self.source = Some(CopySource {
                 hook: event.source_hook.clone(),
                 backend: event.source_backend.clone(),
-                profile: event.source_profile_id.clone(),
             });
         }
         self.captured.observe(direction, event.copy.bytes);
@@ -264,7 +258,7 @@ impl CopyReplay {
             Some(CopyRefusal::SourceMismatch)
         } else if self.from >= self.through {
             Some(CopyRefusal::WindowMismatch)
-        } else if !self.captured.has_rows() && !session.cap_copy_bytes.has_profile_id {
+        } else if !self.captured.has_rows() && session.cap_copy_bytes.hooks.is_empty() {
             Some(CopyRefusal::SourceUnavailable)
         } else if !bound {
             Some(CopyRefusal::WindowUnverified)
@@ -313,13 +307,9 @@ fn complete_zero(channel: &Channel) -> bool {
 
 fn qualifying_source(session: &Session) -> Option<CopySource> {
     let capability = &session.cap_copy_bytes;
-    // The full copy capability, not just its profile id, must be
-    // covered by the same v4 binding before this source can qualify.
-    if !session.copy_capability_binding
-        || session.workload_boundary.is_none()
-        || !capability.has_profile_id
-        || capability.profile_id.is_empty()
-    {
+    // The full copy capability must be covered by the same v4 binding
+    // before this source can qualify.
+    if !session.copy_capability_binding || session.workload_boundary.is_none() {
         return None;
     }
     let backend = match session.capture_mode.as_str() {
@@ -345,7 +335,6 @@ fn qualifying_source(session: &Session) -> Option<CopySource> {
     Some(CopySource {
         hook: COPY_HOOK.into(),
         backend: backend.into(),
-        profile: capability.profile_id.clone(),
     })
 }
 

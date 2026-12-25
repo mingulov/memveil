@@ -70,7 +70,6 @@ impl Sampling {
             && ev.source_backend == "snapshot"
             && ev.source_measurement == "observed"
             && ev.source_correlation == "direct"
-            && ev.source_profile_id == self.row.profile_id
             && f.caller_class == "egress-scanner"
             && f.peer_class == "none-observed"
             && f.direction == "none"
@@ -298,7 +297,6 @@ mod tests {
         Event {
             kind: "exposure_fact".into(),
             has_fact: true,
-            source_profile_id: row().profile_id,
             source_hook: "context:snapshot".into(),
             source_backend: "snapshot".into(),
             source_measurement: "observed".into(),
@@ -401,7 +399,7 @@ mod tests {
                 2 => e.fact.native_result = Some(-1),
                 3 => e.fact.observed_uncertainty = 1,
                 4 => e.fact.kind = "other-unknown".into(),
-                5 => e.source_profile_id = "other".into(),
+                5 => e.source_backend = "other".into(),
                 6 => e.fact.operation_id = "egress-sample-01".into(),
                 7 => e.fact.quality[DETAIL].loss = None,
                 8 => e.fact.peer_class = "other".into(),

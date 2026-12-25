@@ -3,80 +3,40 @@
 
 This experimental channel describes DMA paths. Start in an
 existing disposable Linux x86-64 guest, not on a production host.
-Use the executable and the `profiles/` directory from the same bundle. With
-the program alone, leave out `--profiles-dir` and give `--profile` the file
-name without its directory and `.json`.
 `doctor` attaches nothing. A kernel version alone does not say that recording
 will work: the live checks decide. If `doctor` reports unavailable, keep the reason and do not interpret a
 missing capture as zero activity.
 
-## Try one narrower source on a test machine
-
-From the unpacked bundle root, use the page/coherent profile. It
-observes page map/unmap and coherent alloc/free only: it does not observe
-scatter/gather, virtio, or SWIOTLB. It is not a fallback for the full
-selection.
-
-```sh
-cap=dma-paths
-profile=profiles/explicit/linux-x86-64-dma-page-coherent.json
-```
-
-```sh
-./bin/memveil doctor --profiles-dir profiles --profile "$profile" --capability "$cap"
-```
-
-A program installed from a package, or downloaded alone, has this
-profile too: give the id and leave `--profiles-dir` out, as in
-`memveil doctor --capability dma-paths --profile linux-x86-64-dma-page-coherent`.
-
-If ready, run in a new private directory. Once `record` prints `ready`,
-perform an ordinary workload you own in a second terminal. Do not treat
-missing observations as measured zero.
-
-```sh
-work=$(mktemp -d)
-./bin/memveil record --profiles-dir profiles --profile "$profile" --capability "$cap" \
-  --duration 20 --max-events-bytes 33554432 --output "$work/capture"
-```
-
-```sh
-./bin/memveil report "$work/capture"
-```
-
 ## Virtio and SWIOTLB
 
-The full `dma-paths` profile needs virtio built into the kernel. Where virtio is
-a module, the page/coherent profile above still records the page mappings and
-coherent allocations of drivers.
+`dma-paths` needs virtio built into the kernel. Where virtio is a module, it
+refuses and says so.
 
 To learn whether a command moves its data through memory that the host can
 read, [`memveil shared -- COMMAND`](shared.md) is the short way. This section is for the
 details of the DMA path.
 
-Use the unpacked bundle root. Write the file to read on the guest disk that
+Run these from the root of the unpacked bundle. Write the file to read on the guest disk that
 you want to test, **before either recording window**. `/tmp` is suitable for
 the recordings, but a file there may never reach the test disk.
 
 ```sh
-profiles="$PWD/profiles"
-profile="$profiles/linux-7.0.14-x86-dma-ordinary.json"
 caps=attempt-trace,dma-paths
 workload=/path/to/your/guest-disk/memveil-read
 dd if=/dev/urandom of="$workload" bs=1M count=64 conv=fsync
 work=$(mktemp -d)
 ```
 
-Use the **same explicit profile and capabilities** for `doctor` and both
+Use the **same capabilities** for `doctor` and both
 recordings. A passive check is not a guarantee of successful attachment.
 If it refuses, do not interpret a missing capture as a negative result.
 
 ```sh
-./bin/memveil doctor --profiles-dir "$profiles" --profile "$profile" --capability "$caps"
+./bin/memveil doctor --capability "$caps"
 ```
 
 ```sh
-./bin/memveil record --profiles-dir "$profiles" --profile "$profile" --capability "$caps" \
+./bin/memveil record --capability "$caps" \
   --duration 20 --max-events-bytes 33554432 --output "$work/dma-idle"
 ```
 
@@ -86,7 +46,7 @@ page cache. If `dd` answers `Invalid input`, as the one of Ubuntu 26.04 can, use
 `gnudd` in its place.
 
 ```sh
-./bin/memveil record --profiles-dir "$profiles" --profile "$profile" --capability "$caps" \
+./bin/memveil record --capability "$caps" \
   --duration 20 --max-events-bytes 33554432 --output "$work/dma-active"
 ```
 

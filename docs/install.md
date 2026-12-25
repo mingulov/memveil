@@ -90,9 +90,9 @@ ready, 3 unavailable). Without root it usually ends with
 `verdict: unavailable`, because only root can read the
 tracing files. That verdict is about I/O tracing, not about
 `shared`. `record` writes a capture directory;
-`report` replays it offline. The [profile](profiles.md)
-is selected automatically; on a host no profile covers,
-`record` refuses with exit 3 and the exact cause, leaving
+`report` replays it offline. The running
+kernel [is checked](support.md#what-the-running-kernel-decides) first. Where it
+lacks a hook, `record` refuses with exit 3 and the exact cause, leaving
 no capture directory.
 
 Uninstall and confirm nothing remains:

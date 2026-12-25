@@ -1,9 +1,0 @@
-linux-x86_64-7.0-reference.json
-linux-x86_64-6plus-reference.json
-linux-7.0.14-x86-lifetimes-snp.json
-linux-7.0.14-x86-dma-ordinary.json
-linux-7.0.14-x86-lifetimes-tdx.json
-linux-7.0.14-x86-lifetimes-hyperv-snp-paravisor.json
-linux-7.0.14-x86-lifetimes-hyperv-snp-host.json
-linux-7.0.14-x86-lifetimes-hyperv-tdx-paravisor.json
-linux-7.0.14-x86-lifetimes-hyperv-tdx-host.json

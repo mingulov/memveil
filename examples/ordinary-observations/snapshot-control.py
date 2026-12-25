@@ -177,10 +177,8 @@ def await_ready(record, path):
     raise ValueError("recorder never confirmed readiness")
 
 
-def run(binary, profiles, scratch, duration):
+def run(binary, scratch, duration):
     common = ["--capability", "mapping-inventory,exposure-context"]
-    if profiles is not None:
-        common.extend(("--profiles-dir", profiles))
     with tempfile.TemporaryDirectory(dir=scratch, prefix="memveil-snapshot-control.") as tmp, ExitStack() as stack:
         root = Path(tmp)
         backing = root / "generated"
@@ -256,7 +254,6 @@ def run(binary, profiles, scratch, duration):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--memveil", type=Path, required=True, help="trusted native executable")
-    parser.add_argument("--profiles-dir", type=Path, help="matching profiles directory")
     parser.add_argument("--duration", type=int, default=3, choices=range(2, 9))
     parser.add_argument("owned_scratch", type=Path, help="existing owned writable scratch directory")
     args = parser.parse_args()
@@ -270,7 +267,7 @@ def main():
         require(scratch.is_dir() and scratch.stat().st_uid == os.geteuid()
                 and os.access(scratch, os.W_OK | os.X_OK), "scratch must be owned and writable")
         signal.signal(signal.SIGTERM, signal.default_int_handler)
-        print(json.dumps(run(args.memveil.resolve(), args.profiles_dir, scratch.resolve(), args.duration),
+        print(json.dumps(run(args.memveil.resolve(), scratch.resolve(), args.duration),
                          sort_keys=True))
     except ValueError as exc:
         print(f"Snapshot control unavailable: {exc}", file=sys.stderr)

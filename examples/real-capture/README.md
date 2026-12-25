@@ -45,5 +45,5 @@ Expected: exit 0, `bounce_attempts = 30`, detail loss 0, verdict
 `complete`. Copy bytes, mapping lifetimes and sharing transitions are
 unavailable, because this run traced attempts only.
 
-The recorded kernel and profile decision describe that guest. Replaying
-the capture says nothing about the machine you replay it on.
+The recorded kernel is the one of that guest. Replaying the capture says nothing
+about the machine you replay it on.

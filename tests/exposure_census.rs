@@ -20,7 +20,6 @@ fn sweep_input() -> SweepInput {
         session_detail_complete: true,
         terminal_status: "complete_for_scope".to_string(),
         terminal_loss: Some(0),
-        profile_id: "prof-1".to_string(),
         platform_cell: "ordinary-linux".to_string(),
         window_start_ns: 100,
         window_end_ns: 200,

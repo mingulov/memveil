@@ -18,7 +18,6 @@ fn source(id: &str, capability: &str, from: u64, to: u64) -> CoverageSource {
     let mut row = CoverageSource {
         source_id: id.into(),
         capability: capability.into(),
-        profile_id: "fixture-1".into(),
         subject_id: "guest-direct-map".into(),
         platform_cell: "sev-snp".into(),
         phase: "observed".into(),

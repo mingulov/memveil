@@ -74,7 +74,17 @@ def valid(family, doc):
         name, fault.json_path, fault.message[:300]))
 
 
-def recount(session, raw):
+def without_old_keys(doc):
+    """No recording has these keys now. Goes when the examples are recorded again."""
+    if isinstance(doc, list):
+        return [without_old_keys(one) for one in doc]
+    if not isinstance(doc, dict):
+        return doc
+    return {key: without_old_keys(value) for key, value in doc.items()
+            if key not in ("profile_id", "grade")}
+
+
+def recount(session, raw, old=False):
     """Check the events against their schema and seal, and count them."""
     lines = raw.splitlines(keepends=True) if b"\r" not in raw else [raw]
     require(not raw or raw.endswith(b"\n"), "the last line has no end")
@@ -82,7 +92,7 @@ def recount(session, raw):
     for number, line in enumerate(lines):
         require(len(line) <= MAX_LINE + 1, "a line is too long")
         event = parse(line)
-        valid("event", event)
+        valid("event", without_old_keys(event) if old else event)
         require(event["session_id"] == session["session_id"],
                 "an event of another recording")
         require(event["seq"] == str(number), "the sequence has a hole")
@@ -101,15 +111,15 @@ def recount(session, raw):
     return out
 
 
-def read_capture(path):
+def read_capture(path, old=False):
     """(session, counts) of a finished recording that is right."""
     data = Path(path, "session.json").read_bytes()
     require(len(data) <= MAX_FILE, "session.json is too large")
     session = parse(data)
-    valid("session", session)
+    valid("session", without_old_keys(session) if old else session)
     require("commitment" in session["capture"]
             or session["schema_version"] == "0.2.0", "no commitment")
-    return session, recount(session, Path(path, "events.ndjson").read_bytes())
+    return session, recount(session, Path(path, "events.ndjson").read_bytes(), old)
 
 
 def compare(report, session, counts):

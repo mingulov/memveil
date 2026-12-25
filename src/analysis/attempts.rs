@@ -7,8 +7,8 @@
 //! - Detail counts and requested bytes come from bounce_attempt events,
 //!   globally and per device. Counter deltas are alternative
 //!   measurements surfaced beside them, never added to them.
-//! - Counter snapshots group by counter, device scope, profile, and
-//!   unit with exact field comparison. A delta needs two readings in
+//! - Counter snapshots group by counter, device scope, and unit with
+//!   exact field comparison. A delta needs two readings in
 //!   one epoch with no reset in between; anything else yields a
 //!   limitation, never a row.
 //! - Report quality echoes the session claims unless the stream
@@ -93,7 +93,6 @@ struct CounterGroup {
     counter_id: String,
     has_device: bool,
     device: String,
-    profile: String,
     unit: String,
     // The remaining source fields join the grouping key at
     // consume time; only the measurement leg is read back.
@@ -250,9 +249,6 @@ fn group_before(a: &CounterGroup, b: &CounterGroup) -> bool {
     if a_dev != b_dev {
         return a_dev < b_dev;
     }
-    if a.profile != b.profile {
-        return a.profile < b.profile;
-    }
     a.unit < b.unit
 }
 
@@ -369,8 +365,6 @@ fn echo_cap(out: &mut Report, name: &str, cap: &Capability) {
     out.caps.push(ReportCap {
         name: name.to_string(),
         status: cap.status.clone(),
-        has_grade: cap.has_grade,
-        grade: cap.grade.clone(),
         reason: cap.reason.clone(),
     });
 }
@@ -561,10 +555,12 @@ impl AttemptAnalyzer {
                         && ev.source_correlation == "direct"
                         && ev.source_hook == "context:snapshot"
                         && ev.source_backend == "snapshot"
-                        && self.session.exposure.sources.iter().any(|source| {
-                            source.source_id == EGRESS_CONTEXT_SOURCE
-                                && source.profile_id == ev.source_profile_id
-                        }),
+                        && self
+                            .session
+                            .exposure
+                            .sources
+                            .iter()
+                            .any(|source| source.source_id == EGRESS_CONTEXT_SOURCE),
                 );
                 self.facts.push(ev.fact.clone());
             } else {
@@ -641,22 +637,18 @@ impl AttemptAnalyzer {
         };
         let counter = &ev.snapshot.counter_id;
         let dev = &ev.snapshot.scope_device_id;
-        let profile = &ev.snapshot.scope_profile_id;
         let unit = &ev.snapshot.unit;
         let hook = &ev.source_hook;
         let backend = &ev.source_backend;
-        let src_profile = &ev.source_profile_id;
         let measurement = &ev.source_measurement;
         let correlation = &ev.source_correlation;
         let key = format!(
-            "{flag}#{}#{counter}#{}#{dev}#{}#{profile}#{}#{unit}#{}#{hook}#{}#{backend}#{}#{src_profile}#{}#{measurement}#{}#{correlation}",
+            "{flag}#{}#{counter}#{}#{dev}#{}#{unit}#{}#{hook}#{}#{backend}#{}#{measurement}#{}#{correlation}",
             counter.len(),
             dev.len(),
-            profile.len(),
             unit.len(),
             hook.len(),
             backend.len(),
-            src_profile.len(),
             measurement.len(),
             correlation.len()
         );
@@ -671,7 +663,6 @@ impl AttemptAnalyzer {
                 counter_id: ev.snapshot.counter_id.clone(),
                 has_device: ev.snapshot.has_scope_device,
                 device: ev.snapshot.scope_device_id.clone(),
-                profile: ev.snapshot.scope_profile_id.clone(),
                 unit: ev.snapshot.unit.clone(),
                 source_measurement: ev.source_measurement.clone(),
                 first_epoch: ev.snapshot.epoch,
@@ -1429,10 +1420,9 @@ impl AttemptAnalyzer {
                 && g.device == prev_device
             {
                 self.note_data(format!(
-                    "Additional {} group ({}, profile {}) excluded from metrics; one row per name and dimensions.",
+                    "Additional {} group ({}) excluded from metrics; one row per name and dimensions.",
                     g.counter_id,
-                    group_scope_label(g.has_device, &g.device),
-                    g.profile
+                    group_scope_label(g.has_device, &g.device)
                 ));
                 continue;
             }
@@ -2244,14 +2234,13 @@ mod tests {
         }
     }
 
-    fn snapshot_event(counter: &str, device: &str, profile: &str, epoch: u64, value: u64) -> Event {
+    fn snapshot_event(counter: &str, device: &str, epoch: u64, value: u64) -> Event {
         Event {
             kind: "counter_snapshot".to_string(),
             snapshot: CounterSnapshot {
                 counter_id: counter.to_string(),
                 has_scope_device: true,
                 scope_device_id: device.to_string(),
-                scope_profile_id: profile.to_string(),
                 epoch,
                 value,
                 unit: "count".to_string(),
@@ -2482,12 +2471,12 @@ mod tests {
         assert_eq!(rep.metrics.len(), 12);
         assert_eq!(
             rep.limitations.last().unwrap(),
-            "Additional swiotlb.bounce_attempts group (all devices, profile synthetic-attempts-2) excluded from metrics; one row per name and dimensions."
+            "Additional swiotlb.bounce_attempts group (all devices) excluded from metrics; one row per name and dimensions."
         );
     }
 
     fn hooked_snapshot(hook: &str, ts: u64, value: u64) -> Event {
-        let mut ev = snapshot_event("swiotlb.bounce_attempts", "dev-1", "p", 3, value);
+        let mut ev = snapshot_event("swiotlb.bounce_attempts", "dev-1", 3, value);
         ev.source_hook = hook.to_string();
         ev.ts_ns = ts;
         ev
@@ -2495,8 +2484,8 @@ mod tests {
 
     #[test]
     fn counter_sort_tie_keeps_insertion_order() {
-        // The sort is stable: groups that tie on all four sort keys
-        // (counter, device, profile, unit) keep insertion order.
+        // The sort is stable: groups that tie on all three sort keys
+        // (counter, device, unit) keep insertion order.
         // The tie is reachable because hook, backend, measurement, and
         // correlation join the grouping key but not the comparator.
         // The first-inserted group wins the single metric row; the
@@ -2525,7 +2514,7 @@ mod tests {
         );
         assert_eq!(
             rep.limitations.last().unwrap(),
-            "Additional swiotlb.bounce_attempts group (device dev-1, profile p) excluded from metrics; one row per name and dimensions."
+            "Additional swiotlb.bounce_attempts group (device dev-1) excluded from metrics; one row per name and dimensions."
         );
         let mut b = AttemptAnalyzer::new(r.session.clone());
         b.consume(&hooked_snapshot("hook-b", 300, 100));
@@ -2543,7 +2532,7 @@ mod tests {
         );
         assert_eq!(
             rep2.limitations.last().unwrap(),
-            "Additional swiotlb.bounce_attempts group (device dev-1, profile p) excluded from metrics; one row per name and dimensions."
+            "Additional swiotlb.bounce_attempts group (device dev-1) excluded from metrics; one row per name and dimensions."
         );
     }
 
@@ -2711,8 +2700,8 @@ mod tests {
         }
         for g in 0..4 {
             let dev = format!("dev-{}", g + 1);
-            a.consume(&snapshot_event("swiotlb.bounce_attempts", &dev, "p", 3, 10));
-            a.consume(&snapshot_event("swiotlb.bounce_attempts", &dev, "p", 3, 13));
+            a.consume(&snapshot_event("swiotlb.bounce_attempts", &dev, 3, 10));
+            a.consume(&snapshot_event("swiotlb.bounce_attempts", &dev, 3, 13));
         }
         let rep = a
             .finish(r.session.window_end_ns, false, false)
@@ -2734,7 +2723,6 @@ mod tests {
             a.consume(&snapshot_event(
                 &format!("vendor.flood-{i}"),
                 "dev-1",
-                "p",
                 3,
                 10,
             ));
@@ -2888,11 +2876,11 @@ mod tests {
         b1.ts_ns = 1100000000;
         b1.source_measurement = "observed".to_string();
         a.consume(&b1);
-        let mut s1 = snapshot_event("swiotlb.bounce_attempts", "dev-1", "p", 3, 0);
+        let mut s1 = snapshot_event("swiotlb.bounce_attempts", "dev-1", 3, 0);
         s1.ts_ns = 1050000000;
         s1.source_measurement = "observed".to_string();
         a.consume(&s1);
-        let mut s2 = snapshot_event("swiotlb.bounce_attempts", "dev-1", "p", 3, 9);
+        let mut s2 = snapshot_event("swiotlb.bounce_attempts", "dev-1", 3, 9);
         s2.ts_ns = 1350000000;
         s2.source_measurement = "observed".to_string();
         a.consume(&s2);
@@ -2906,11 +2894,11 @@ mod tests {
         b2.ts_ns = 1100000000;
         b2.source_measurement = "estimated".to_string();
         c.consume(&b2);
-        let mut s3 = snapshot_event("swiotlb.bounce_attempts", "dev-1", "p", 3, 0);
+        let mut s3 = snapshot_event("swiotlb.bounce_attempts", "dev-1", 3, 0);
         s3.ts_ns = 1050000000;
         s3.source_measurement = "observed".to_string();
         c.consume(&s3);
-        let mut s4 = snapshot_event("swiotlb.bounce_attempts", "dev-1", "p", 3, 9);
+        let mut s4 = snapshot_event("swiotlb.bounce_attempts", "dev-1", 3, 9);
         s4.ts_ns = 1350000000;
         s4.source_measurement = "observed".to_string();
         c.consume(&s4);
@@ -2930,20 +2918,6 @@ mod tests {
         let plain = analyze("tests/fixtures/attempts", false);
         let prow = metric_by_name(&plain, "bounce_attempts", "");
         assert!(prow.scope.contains("all devices"));
-    }
-
-    #[test]
-    fn f9_profile_split() {
-        let rep = analyze("tests/fixtures/reader/f9-profile-change", false);
-        assert!(!rep.counter_disagreement);
-        assert_eq!(rep.findings.len(), 0);
-        let singles = rep
-            .limitations
-            .iter()
-            .filter(|n| n.contains("single snapshot"))
-            .count();
-        assert_eq!(singles, 2);
-        assert_eq!(rep.q_aggregate.status, "partial");
     }
 
     #[test]
@@ -2968,11 +2942,11 @@ mod tests {
         b1.ts_ns = 1100000000;
         b1.source_measurement = "observed".to_string();
         a.consume(&b1);
-        let mut s1 = snapshot_event("swiotlb.bounce_attempts", "dev-2", "p", 3, 0);
+        let mut s1 = snapshot_event("swiotlb.bounce_attempts", "dev-2", 3, 0);
         s1.ts_ns = 1050000000;
         s1.source_measurement = "observed".to_string();
         a.consume(&s1);
-        let mut s2 = snapshot_event("swiotlb.bounce_attempts", "dev-2", "p", 3, 9);
+        let mut s2 = snapshot_event("swiotlb.bounce_attempts", "dev-2", 3, 9);
         s2.ts_ns = 1350000000;
         s2.source_measurement = "observed".to_string();
         a.consume(&s2);
@@ -3248,7 +3222,6 @@ mod tests {
                     snapshot: CounterSnapshot {
                         counter_id: counter.to_string(),
                         has_scope_device: false,
-                        scope_profile_id: "p".to_string(),
                         epoch: 0,
                         unit: unit.to_string(),
                         value,
@@ -3266,7 +3239,6 @@ mod tests {
                 kind: "bounce_attempt".to_string(),
                 source_hook: "h".to_string(),
                 source_backend: "tracepoint".to_string(),
-                source_profile_id: "p".to_string(),
                 source_measurement: "observed".to_string(),
                 source_correlation: "direct".to_string(),
                 bounce: BounceAttempt {

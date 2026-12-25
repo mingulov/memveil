@@ -345,8 +345,7 @@ pub fn scrub_paths(text: &str) -> String {
 /// Refusal stderr lines: diagnostic, reason code, fix.
 ///
 /// Every line carries its verb prefix and newline; the
-/// code line appears only for a classified refusal, so
-/// legacy selection diagnostics keep one line, and the
+/// code line appears only for a classified refusal, and the
 /// fix line only when a remedy applies. Fragments are
 /// escaped; the write boundary decides scrubbing.
 pub fn refusal_stderr_lines(verb: &str, diagnostic: &str, code: &str, fix: &str) -> Vec<String> {
@@ -355,7 +354,7 @@ pub fn refusal_stderr_lines(verb: &str, diagnostic: &str, code: &str, fix: &str)
         "memveil {verb}: {}\n",
         sanitize_diagnostic(diagnostic)
     ));
-    if !code.is_empty() && code != "profile" {
+    if !code.is_empty() {
         out.push(format!(
             "memveil {verb}: code: {}\n",
             sanitize_diagnostic(code)
@@ -1234,20 +1233,17 @@ mod tests {
         // A word in value position never splits, even when it
         // spells another known flag inline.
         let out = expand_flag_eq(
-            &args(&["--profiles-dir", "--device=x"]),
-            &["--profiles-dir", "--device"],
+            &args(&["--output", "--device=x"]),
+            &["--output", "--device"],
         );
-        assert_eq!(out, args(&["--profiles-dir", "--device=x"]));
+        assert_eq!(out, args(&["--output", "--device=x"]));
         // A consumed flag-word does not arm the next word: only
         // genuine flag position does.
         let out = expand_flag_eq(
-            &args(&["--profiles-dir", "--capability", "--device=x"]),
-            &["--profiles-dir", "--capability", "--device"],
+            &args(&["--output", "--capability", "--device=x"]),
+            &["--output", "--capability", "--device"],
         );
-        assert_eq!(
-            out,
-            args(&["--profiles-dir", "--capability", "--device", "x"])
-        );
+        assert_eq!(out, args(&["--output", "--capability", "--device", "x"]));
         // An inline word never arms the next word either.
         let out = expand_flag_eq(
             &args(&["--format=json", "--device=x"]),
@@ -1265,13 +1261,10 @@ mod tests {
         );
         // The raw arm tracks value position the same way.
         let raw = expand_flag_eq_os(
-            &os(&[b"--profiles-dir".as_slice(), b"--device=x".as_slice()]),
-            &[b"--profiles-dir".as_slice(), b"--device".as_slice()],
+            &os(&[b"--output".as_slice(), b"--device=x".as_slice()]),
+            &[b"--output".as_slice(), b"--device".as_slice()],
         );
-        assert_eq!(
-            raw,
-            os(&[b"--profiles-dir".as_slice(), b"--device=x".as_slice()])
-        );
+        assert_eq!(raw, os(&[b"--output".as_slice(), b"--device=x".as_slice()]));
     }
 
     #[test]
@@ -1751,11 +1744,6 @@ mod tests {
         );
         assert_eq!(full[1], "memveil record: code: tracefs-denied\n");
         assert_eq!(full[2], "memveil record: fix: run as root\n");
-        let legacy = refusal_stderr_lines("top", "no profile satisfies", "profile", "");
-        assert_eq!(
-            legacy,
-            vec!["memveil top: no profile satisfies\n".to_string()]
-        );
         let plain = refusal_stderr_lines("record", "budget 1 below 131072", "", "");
         assert_eq!(plain.len(), 1);
     }
@@ -1816,12 +1804,7 @@ mod tests {
 
     #[test]
     fn removed_views_are_refused() {
-        for flag in [
-            "--policy",
-            "--source",
-            "--source-profile",
-            "--require-channels",
-        ] {
+        for flag in ["--policy", "--source", "--require-channels"] {
             let err = parse_report_args(&args(&[flag, "x", "d"])).expect_err("option is gone");
             assert_eq!(err.message, format!("unknown option: {flag}"));
         }

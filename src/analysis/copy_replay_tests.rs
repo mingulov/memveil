@@ -30,8 +30,6 @@ fn capture() -> Session {
         copy_capability_binding: true,
         cap_copy_bytes: Capability {
             status: "verified".into(),
-            has_profile_id: true,
-            profile_id: "controlled-copy-test".into(),
             hooks: vec!["fentry:swiotlb_bounce".into()],
             ..Capability::default()
         },
@@ -68,7 +66,6 @@ fn copy(at: u64, direction: &str, bytes: u64) -> Event {
         ts_ns: at,
         source_hook: "fentry:swiotlb_bounce".into(),
         source_backend: "synthetic".into(),
-        source_profile_id: "controlled-copy-test".into(),
         source_measurement: "observed".into(),
         source_correlation: "unpaired".into(),
         ..Event::default()
@@ -290,7 +287,7 @@ fn bound_native_copy_supports_only_retained_observations() {
     s.stop.quiescence_observed = false;
     assert!(read(&s).positive_capture_bound);
     let mut bad = event.clone();
-    bad.source_profile_id = "other".into();
+    bad.source_hook = "other".into();
     assert!(!replay(&s, OK, &[bad]).positive_capture_bound);
     for change in [
         |s: &mut Session| s.cap_copy_bytes.hooks.reverse(),

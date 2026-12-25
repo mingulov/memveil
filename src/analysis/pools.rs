@@ -397,7 +397,6 @@ mod tests {
             kind: "pool_sample".to_string(),
             source_hook: "pool_sampler".to_string(),
             source_backend: "test".to_string(),
-            source_profile_id: "p1".to_string(),
             source_measurement: "observed".to_string(),
             source_correlation: "direct".to_string(),
             pool: PoolSample {
@@ -421,7 +420,6 @@ mod tests {
             kind: "gap".to_string(),
             source_hook: "h".to_string(),
             source_backend: "test".to_string(),
-            source_profile_id: "p1".to_string(),
             source_measurement: "observed".to_string(),
             source_correlation: "direct".to_string(),
             gap: Gap {

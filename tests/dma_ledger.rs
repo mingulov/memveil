@@ -127,7 +127,6 @@ fn base(kind: &str, hook: &str, seq: u64) -> Event {
         kind: kind.to_string(),
         source_hook: hook.to_string(),
         source_backend: "test".to_string(),
-        source_profile_id: "p1".to_string(),
         source_measurement: "observed".to_string(),
         source_correlation: "direct".to_string(),
         ..Default::default()

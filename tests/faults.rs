@@ -451,7 +451,6 @@ fn base_config(dir: &str) -> CollectorConfig {
         duration_s: 60,
         max_events_bytes: 134217728,
         output: dir.to_string(),
-        profile_id: "probe".to_string(),
         pid: 4242,
         has_boot_id: true,
         boot_id: "probe-boot".to_string(),

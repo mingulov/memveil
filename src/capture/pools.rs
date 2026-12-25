@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Profile-selected pool sampler core.
+//! Pool sampler core.
 //!
-//! The sampler reads only admitted allocator fields on admitted
-//! profiles and converts slots or pages to bytes only with a
+//! The sampler reads only admitted allocator fields
+//! and converts slots or pages to bytes only with a
 //! verified unit size and checked arithmetic. A denied read, an
 //! unknown unit size, or an overflow yields an unavailable sample
 //! with a reason, never a zero that would fake an empty pool.

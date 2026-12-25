@@ -260,7 +260,7 @@ fn report_checkpoint_recovery_exits() {
     assert!(demand.stdout.is_empty());
     assert_eq!(
         demand.stderr,
-        b"memveil report: cannot read capture: no final session; verified checkpoint prefix 1155 bytes; use --allow-partial to recover\n"
+        b"memveil report: cannot read capture: no final session; verified checkpoint prefix 1041 bytes; use --allow-partial to recover\n"
     );
     // With the flag the recovery renders and exits 4.
     let out = run_report(&bin(), &["--allow-partial"], &dir);
@@ -268,14 +268,14 @@ fn report_checkpoint_recovery_exits() {
     assert!(out.stderr.is_empty());
     assert!(out.stdout.ends_with(b"\n"));
     assert!(
-        String::from_utf8_lossy(&out.stdout).contains("checkpoint_prefix (verified bytes=1155")
+        String::from_utf8_lossy(&out.stdout).contains("checkpoint_prefix (verified bytes=1041")
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn report_checkpoint_recovery_json_counts_the_prefix_only() {
-    // The fixture holds 3 events in 1155 bytes and 200 bytes after them.
+    // The fixture holds 3 events in 1041 bytes and 200 bytes after them.
     let dir = checkpoint_capture_dir("json");
     for extra in [
         &["--allow-partial"][..],
@@ -287,7 +287,7 @@ fn report_checkpoint_recovery_json_counts_the_prefix_only() {
         assert_eq!(out.status.code(), Some(4));
         let text = String::from_utf8_lossy(&out.stdout);
         assert!(text.contains(concat!(
-            r#""integrity": {"status": "checkpoint_prefix", "verified_bytes": "1155", "#,
+            r#""integrity": {"status": "checkpoint_prefix", "verified_bytes": "1041", "#,
             r#""verified_events": "3", "unverified_bytes": "200", "commitment": "verified"}"#,
         )));
         assert!(text.contains(r#""name": "partial_unknown_loss""#));
@@ -357,27 +357,6 @@ fn the_removed_bridge_option_is_a_usage_error() {
 }
 
 #[test]
-fn record_refusal_leaves_no_residue() {
-    let tmp = std::env::temp_dir().join(format!("memveil-cli-test-{}", std::process::id()));
-    let outdir = tmp.join("newdir");
-    let _ = std::fs::remove_dir_all(&tmp);
-    let out = run(
-        &bin(),
-        &[
-            "record",
-            "--output",
-            outdir.to_str().expect("tmp path is UTF-8"),
-            "--profiles-dir",
-            "/nonexistent-profiles-dir-xyz",
-        ],
-    );
-    assert_eq!(out.status.code(), Some(3));
-    assert!(!outdir.exists(), "refusal must not create the output dir");
-    assert!(String::from_utf8_lossy(&out.stderr).starts_with("memveil record: "));
-    let _ = std::fs::remove_dir_all(&tmp);
-}
-
-#[test]
 fn record_budget_refusal_is_exact() {
     let tmp = std::env::temp_dir().join(format!("memveil-cli-test-{}", std::process::id()));
     for (value, want) in [
@@ -397,8 +376,6 @@ fn record_budget_refusal_is_exact() {
                 "record",
                 "--output",
                 outdir.to_str().expect("tmp path is UTF-8"),
-                "--profiles-dir",
-                "/nonexistent-profiles-dir-xyz",
                 "--max-events-bytes",
                 value,
             ],
@@ -504,9 +481,7 @@ MemVeil performs no attestation and cannot observe host reads.
 "#;
     const RECORD_HELP: &str = r#"usage: memveil record --output DIR
        [--duration SEC] [--max-events-bytes N] [--observe-after-ms N]
-       [--profile ID|PATH]
-       [--profiles-dir DIR] [--capability IDS]
-       [--device NAME] [--strict]
+       [--capability IDS] [--device NAME] [--strict]
 
 Capture swiotlb bounce attempts into DIR (needs root): the
 common case is sudo memveil record --output DIR --duration 10.
@@ -521,26 +496,16 @@ After readiness, send: complete SESSION EARLIEST_NS LATEST_NS
 then close the pipe. Use guest CLOCK_MONOTONIC nanoseconds.
 The normal duration and size limits still apply. The marker is
 controller-declared, and follow-up does not prove source coverage.
-Without --profile, the first validated profile passing
-full identity binding wins, else the first covering
-reference profile verifies its interfaces live; an
-explicit --profile that fails binding (or the live
-check) refuses. Diagnostics go to stderr.
---profile takes a shipped id, else a file. Name a file with a
-path: ./my-host.json.
+The running kernel decides: each hook is checked in its own
+type data before anything attaches. Diagnostics go to stderr.
 
 --capability selects extra channels as a comma-separated
 list without spaces (default: attempt-trace).
 Only mapping-lifecycle and copy-actual imply attempt-trace.
 Snapshot channels do not add attempt tracing.
-The winning profile must declare each requested
-capability supported (or candidate) and either bind
-or pass the live check, else the run refuses naming
-the capability. census, mapping-inventory and
-exposure-context attach no hook and need no declaration.
-Extra channels never run partial:
-without full narrow binding or a passing live check
-the run refuses.
+A source whose hooks do not fit this kernel refuses the run
+and is named; memveil doctor shows all of them. census,
+mapping-inventory and exposure-context attach no hook.
 
 --device NAME keeps only the bounce attempts whose
 observed device name is exactly NAME (a literal
@@ -629,14 +594,11 @@ https://github.com/mingulov/memveil/blob/main/docs/support.md
    or: memveil top DIR --compare-at DURATION [--allow-partial]
    or: memveil top --output DIR
        [--duration SEC] [--max-events-bytes N]
-       [--profile ID|PATH]
-       [--profiles-dir DIR] [--capability IDS]
-       [--interval DURATION] [--device NAME]
-       [--strict] [--full] [--long-lived-after DURATION]
+       [--capability IDS] [--interval DURATION]
+       [--device NAME] [--strict] [--full]
+       [--long-lived-after DURATION]
 
 Only mapping-lifecycle and copy-actual imply attempt-trace.
---profile takes a shipped id, else a file. Name a file with a
-path: ./my-host.json.
 
 Replay the capture in DIR: the common case is memveil top DIR,
 printing one short headline block per interval of capture time
@@ -708,8 +670,7 @@ evidence. Read `verdict:` or use `--strict`. Metadata includes boot and
 kernel fingerprints. See
 https://github.com/mingulov/memveil/blob/main/docs/support.md
 "#;
-    const DOCTOR_HELP: &str = r#"usage: memveil doctor [--json] [--profiles-dir DIR]
-       [--capability LIST] [--profile ID|PATH]
+    const DOCTOR_HELP: &str = r#"usage: memveil doctor [--json] [--capability LIST]
        [--load-check]
 
 Ask whether this machine can be measured: the common case is
@@ -719,28 +680,18 @@ environment and capability report on stdout.
 Diagnostics go to stderr. Exit 0 when the requested
 capabilities are available, 3 when requested collection
 is unavailable or unknown, 2 on usage or internal errors.
-Profiles come from the package this program is in, else from
-inside the program, never from the caller's working directory.
 Passive by default: no BPF load;
 --load-check checks attempt, lifecycle and copy objects without attaching.
 DMA and object-lifetimes objects stay load-unchecked.
 A ready census does not prove its optional direct-map traversal.
---profile names, like record, the explicit profile of the
-rows and the whole-set verdict.
 
   --json            print the doctor-v0.1.1 JSON report.
-  --profiles-dir DIR
-                    profiles directory (default: the
-                    installed one, else built-in).
   --capability LIST
                     comma-separated capability ids, or all
                     (default all).
   --load-check      try the attempt, lifecycle and copy
                     loads without attaching. Other requested
                     probe objects remain load-unchecked.
-
-  --profile ID|PATH shipped profile id, else a file (name
-                    a file with a path: ./my-host.json).
 
 Example:
   memveil doctor
@@ -996,7 +947,7 @@ fn top_live_mode_refusals() {
             .contains("--duration DurationError(message=bad duration: nope)")
     );
     // Replay refuses live-only flags.
-    let out = run(&bin(), &["top", &nested, "--profiles-dir", "/alt/profiles"]);
+    let out = run(&bin(), &["top", &nested, "--capability", "census"]);
     assert_eq!(out.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&out.stderr).contains("live options need --output"));
     // Collection budgets refuse before any write.
@@ -1006,16 +957,7 @@ fn top_live_mode_refusals() {
     );
     assert_eq!(out.status.code(), Some(3));
     assert_eq!(out.stderr, b"memveil top: budget 5 below 131072\n");
-    assert!(!live_out.exists());
-    // Unavailable collection refuses cleanly with no escape bytes.
-    let out = run(
-        &bin(),
-        &["top", "--output", live_str, "--profile", "no-such-profile"],
-    );
-    assert_eq!(out.status.code(), Some(3));
-    assert!(String::from_utf8_lossy(&out.stderr).contains("memveil top:"));
-    assert!(!out.stdout.contains(&0x1b));
-    assert!(!out.stderr.contains(&0x1b));
+    assert!(out.stdout.is_empty());
     assert!(!live_out.exists());
     let _ = std::fs::remove_dir_all(&tmp);
 }
@@ -1024,7 +966,7 @@ fn top_live_mode_refusals() {
 fn doctor_text_shape() {
     // Live admission depends on host state, so the exit rides in
     // {0, 3} while the report shape and stream split stay exact.
-    let out = run(&bin(), &["doctor", "--profiles-dir", "profiles"]);
+    let out = run(&bin(), &["doctor"]);
     assert!(out.status.code() == Some(0) || out.status.code() == Some(3));
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(stdout.starts_with("memveil doctor (passive, live evidence)\n"));
@@ -1035,7 +977,7 @@ fn doctor_text_shape() {
 
 #[test]
 fn doctor_json_shape_and_schema() {
-    let out = run(&bin(), &["doctor", "--json", "--profiles-dir", "profiles"]);
+    let out = run(&bin(), &["doctor", "--json"]);
     assert!(out.status.code() == Some(0) || out.status.code() == Some(3));
     assert!(out.stderr.is_empty());
     let stdout = String::from_utf8_lossy(&out.stdout);
@@ -1061,18 +1003,27 @@ fn doctor_json_shape_and_schema() {
 }
 
 #[test]
+fn the_options_for_documents_are_unknown() {
+    for verb in ["record", "top", "doctor"] {
+        for option in ["--profile", "--profiles-dir"] {
+            for args in [vec![verb, option, "x"], vec![verb, &format!("{option}=x")]] {
+                let out = run(&bin(), &args);
+                assert_eq!(out.status.code(), Some(2), "{args:?}");
+                assert!(out.stdout.is_empty(), "{args:?}");
+                let err = String::from_utf8_lossy(&out.stderr);
+                let want = format!("memveil {verb}: unknown option: {option}");
+                assert!(err.starts_with(&want), "{args:?} {err}");
+            }
+        }
+    }
+}
+
+#[test]
 fn doctor_usage_errors() {
     for args in [
         vec!["doctor", "--bogus"],
-        vec!["doctor", "--profiles-dir"],
         vec!["doctor", "--capability"],
-        vec![
-            "doctor",
-            "--capability",
-            "attempt-trace,nope",
-            "--profiles-dir",
-            "profiles",
-        ],
+        vec!["doctor", "--capability", "attempt-trace,nope"],
     ] {
         let out = run(&bin(), &args);
         assert_eq!(out.status.code(), Some(2), "{args:?}");
@@ -1082,16 +1033,7 @@ fn doctor_usage_errors() {
             "{args:?}"
         );
     }
-    let out = run(
-        &bin(),
-        &[
-            "doctor",
-            "--capability",
-            "attempt-trace,nope",
-            "--profiles-dir",
-            "profiles",
-        ],
-    );
+    let out = run(&bin(), &["doctor", "--capability", "attempt-trace,nope"]);
     assert_eq!(
         out.stderr,
         b"memveil doctor: unknown capability: nope; valid capabilities: attempt-trace, mapping-lifecycle, copy-actual, census, object-lifetimes, dma-paths, mapping-inventory, exposure-context, all\n"

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Host identity and guest-technology evidence for the passive doctor.
 //!
-//! [`detect_environment`] gathers every profile-independent fact the
+//! [`detect_environment`] gathers every fact about the guest the
 //! doctor needs: kernel release/arch, the
 //! guest-technology verdict, BTF/config states, and the
 //! privilege-denied path list. Scanning is byte-level over capped reads.
@@ -73,8 +73,6 @@
 //!     may see Hyper-V leaves without isolation.
 //!   - Beside a denied guest source it is a signal only: `sudo`
 //!     settles that guest.
-//!   - A stated paravisor never binds a profile's peer topology
-//!     ([`topology_matches`]).
 //!   - VBS is isolation without memory encryption.
 
 use super::btf::MAX_KERNEL_BTF_BYTES;
@@ -756,7 +754,7 @@ pub fn stated_isolation(guest: &GuestInfo) -> Option<String> {
     Some(format!("{isolation} paravisor={paravisor}"))
 }
 
-/// All profile-independent doctor evidence for one reader.
+/// All doctor evidence for one reader.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EnvironmentEvidence {
     /// Kernel identity.
@@ -1567,7 +1565,7 @@ fn detect_with_node(
     (guest, hyperv, hyperv_signals)
 }
 
-/// Gather all profile-independent doctor evidence. Never fails.
+/// Gather all doctor evidence. Never fails.
 pub fn detect_environment(reader: &EvidenceReader) -> EnvironmentEvidence {
     let kernel = kernel_info(&reader.release, &reader.arch);
     let scan = scan_cpu(reader);

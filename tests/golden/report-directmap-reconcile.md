@@ -13,7 +13,7 @@
 - environment: mode=unknown detection=unverified evidence=0
 - MemVeil performs no attestation.
 - recorded kernel.release: unavailable (no captured provenance)
-- recorded profile.decision: unavailable (no captured provenance)
+- recorded hooks.check: unavailable (no captured provenance)
 - recorded measurement\_scope: unavailable (no captured provenance)
 - devices: 0
 
@@ -24,14 +24,14 @@
 
 ## Capabilities
 
-| capability | status | grade | reason |
-| --- | --- | --- | --- |
-| bounce\_attempts | unavailable | none | Synthetic control did not select this source. |
-| mapping\_lifecycle | unavailable | none | Synthetic control did not select this source. |
-| copy\_bytes | unavailable | none | Synthetic control did not select this source. |
-| sync\_requests | unavailable | none | Synthetic control did not select this source. |
-| conversion\_results | unavailable | none | Synthetic control did not select this source. |
-| pool\_stats | unavailable | none | Synthetic control did not select this source. |
+| capability | status | reason |
+| --- | --- | --- |
+| bounce\_attempts | unavailable | Synthetic control did not select this source. |
+| mapping\_lifecycle | unavailable | Synthetic control did not select this source. |
+| copy\_bytes | unavailable | Synthetic control did not select this source. |
+| sync\_requests | unavailable | Synthetic control did not select this source. |
+| conversion\_results | unavailable | Synthetic control did not select this source. |
+| pool\_stats | unavailable | Synthetic control did not select this source. |
 
 ## Quality
 
@@ -45,10 +45,10 @@
 
 ## Exposure
 
-| source | capability | status | reason | profile | cell | window | detail |
-| --- | --- | --- | --- | --- | --- | --- | --- |
-| direct-map-census | census | available | none | synthetic-census-directmap | ordinary-linux | [11000000,12000000) | complete_for_scope/unknown |
-| direct-map-census | census | available | none | synthetic-census-directmap | ordinary-linux | [18000000,19000000) | complete_for_scope/unknown |
+| source | capability | status | reason | cell | window | detail |
+| --- | --- | --- | --- | --- | --- | --- |
+| direct-map-census | census | available | none | ordinary-linux | [11000000,12000000) | complete_for_scope/unknown |
+| direct-map-census | census | available | none | ordinary-linux | [18000000,19000000) | complete_for_scope/unknown |
 
 | object | generation | class | lifecycle | state |
 | --- | --- | --- | --- | --- |

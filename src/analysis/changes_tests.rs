@@ -11,7 +11,6 @@ fn row(source: &str, from: u64, to: u64) -> CoverageSource {
     let mut row = CoverageSource {
         source_id: source.into(),
         capability: "census".into(),
-        profile_id: "fixture-1".into(),
         subject_id: "guest-direct-map".into(),
         platform_cell: "sev-snp".into(),
         address_namespace: "guest_physical".into(),
@@ -589,9 +588,6 @@ fn boot_id_and_serials_are_not_compared() {
         s.session_id = "another".into();
         s.window_end_ns = 9000;
         s.product_version = "later".into();
-        for row in &mut s.exposure.sources {
-            row.profile_id = "fixture-2".into();
-        }
         // More calls by the same sharers, all returned.
         let ena = sharer("ena_setup", Some("ena"));
         s.exposure.sharing = Some(sharing(&[

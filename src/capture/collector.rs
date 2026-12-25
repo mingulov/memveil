@@ -82,10 +82,10 @@ use crate::platform::clock::MonoClock;
 use crate::platform::dm_table::tables;
 use crate::platform::evidence::GuestInfo;
 use crate::platform::hash::sha256_hex;
-use crate::platform::narrow::{encode_offsets_table, validate_table_extents};
 use crate::platform::outcome::OpOut;
 use crate::platform::reader::{fs_type_name, is_valid_utf8, open_evidence_reader, read_evidence};
 use crate::platform::signal::{LiveSignalSource, SignalOut};
+use crate::platform::trace_offsets::{encode_offsets_table, validate_table_extents};
 
 /// The coverage reason of a scan that had not ended at a checkpoint.
 const UNENDED_REASON: &str = "channel-not-recorded";
@@ -376,10 +376,6 @@ pub struct CollectorConfig {
     pub max_events_bytes: u64,
     /// Output capture directory.
     pub output: String,
-    /// Admitted profile id.
-    pub profile_id: String,
-    /// Admission grade.
-    pub grade: String,
     /// Producer pid.
     pub pid: i64,
     /// Probed dev_name offset.
@@ -482,8 +478,6 @@ pub struct CollectorConfig {
     /// prepare, attach, poll, and assembly run if and only
     /// if it is set.
     pub lifetimes_cell: String,
-    /// Lifetimes source profile identity.
-    pub lifetimes_profile: String,
     /// True when the dma channel runs.
     pub has_dma: bool,
     /// Admitted dma cell; empty disables the channel.
@@ -492,8 +486,8 @@ pub struct CollectorConfig {
     /// cell: prepare, attach, poll, and assembly run if
     /// and only if it is set.
     pub dma_cell: String,
-    /// Dma source profile identity.
-    pub dma_profile: String,
+    /// Which part of the dma source records.
+    pub dma_scope: super::dma::DmaScope,
 }
 
 impl Default for CollectorConfig {
@@ -502,8 +496,6 @@ impl Default for CollectorConfig {
             duration_s: 60,
             max_events_bytes: 1073741824,
             output: String::new(),
-            profile_id: String::new(),
-            grade: String::new(),
             pid: 0,
             off_loc: 8,
             off_size: 32,
@@ -541,10 +533,9 @@ impl Default for CollectorConfig {
             has_attempt: true,
             has_lifetimes: false,
             lifetimes_cell: String::new(),
-            lifetimes_profile: String::new(),
             has_dma: false,
+            dma_scope: super::dma::DmaScope::default(),
             dma_cell: String::new(),
-            dma_profile: String::new(),
         }
     }
 }
@@ -1157,7 +1148,7 @@ impl Collector {
 
     /// Construct a collector over an admitted configuration.
     pub fn new(cfg: CollectorConfig) -> Self {
-        let dma_scope = super::dma::DmaScope::for_profile(&cfg.dma_profile);
+        let dma_scope = cfg.dma_scope;
         Self {
             cfg,
             stop_reason: String::new(),
@@ -2038,11 +2029,6 @@ impl Collector {
         let max_mark = self.max_persisted_ts;
         let mut failed = false;
         let mut event = self.fact_envelope("lifetimes:transitions", "fentry_fexit");
-        // Bind closing facts to their own coverage document, which may
-        // differ from the ordinary capture profile stamped by fact_envelope.
-        event
-            .source_profile_id
-            .clone_from(&self.cfg.lifetimes_profile);
         // The envelope is constant apart from seq and timestamp. Maximal
         // decimals and the dummy fact give a conservative bound on just
         // its envelope bytes. If even that line doesn't fit, check each
@@ -3209,7 +3195,7 @@ impl Collector {
         if !offgeom.ok {
             return Err(format!("map mv_offsets: {}", offgeom.message));
         }
-        let offsets_len = crate::platform::narrow::MV_OFFSETS_TABLE_LEN as u32;
+        let offsets_len = crate::platform::trace_offsets::MV_OFFSETS_TABLE_LEN as u32;
         if offgeom.map_type != MAP_TYPE_ARRAY
             || offgeom.key_size != 4
             || offgeom.value_size != offsets_len
@@ -3352,8 +3338,7 @@ impl Collector {
     }
 
     fn startup_dma_prepare(&mut self, dma: &mut dyn DmaKernel) -> Result<(), String> {
-        self.dma_data =
-            DmaCapture::for_scope(super::dma::DmaScope::for_profile(&self.cfg.dma_profile));
+        self.dma_data = DmaCapture::for_scope(self.cfg.dma_scope);
         let epoch = self.start_ns.max(1);
         let prepared = dma.prepare(&encode_dma_control(epoch, 0, 0, false, false));
         if !prepared.ok {
@@ -4059,7 +4044,6 @@ impl Collector {
             kind: "bounce_attempt".to_string(),
             source_hook: "fentry:dma_map_page_attrs".to_string(),
             source_backend: "tracepoint".to_string(),
-            source_profile_id: self.cfg.profile_id.clone(),
             source_measurement: "observed".to_string(),
             bounce: crate::model::event::BounceAttempt {
                 device_id: normalized.device_id.clone(),
@@ -4986,7 +4970,6 @@ impl Collector {
         self.next_seq += 1;
         ev.source_hook = "swiotlb:swiotlb_bounced".to_string();
         ev.source_backend = "tracepoint".to_string();
-        ev.source_profile_id = self.cfg.profile_id.clone();
         ev.source_measurement = "observed".to_string();
         ev.source_correlation = "direct".to_string();
     }
@@ -5006,7 +4989,6 @@ impl Collector {
     fn fill_source_hook_static(&self, ev: &mut Event) {
         ev.exposure_version = self.exposure_lines();
         ev.session_id = self.session_id.clone();
-        ev.source_profile_id = self.cfg.profile_id.clone();
         ev.source_measurement = "observed".to_string();
     }
 
@@ -5070,7 +5052,6 @@ impl Collector {
             exposure_version: true,
             source_hook: hook.to_string(),
             source_backend: backend.to_string(),
-            source_profile_id: self.cfg.profile_id.clone(),
             source_measurement: "observed".to_string(),
             source_correlation: "direct".to_string(),
             kind: "exposure_fact".to_string(),
@@ -5105,7 +5086,6 @@ impl Collector {
             exposure_version: self.exposure_lines(),
             source_hook: "swiotlb:debugfs".to_string(),
             source_backend: "debugfs".to_string(),
-            source_profile_id: self.cfg.profile_id.clone(),
             source_measurement: "observed".to_string(),
             source_correlation: "direct".to_string(),
             ts_ns,
@@ -5145,7 +5125,6 @@ impl Collector {
             epoch: 0,
             has_scope_device: false,
             scope_device_id: String::new(),
-            scope_profile_id: self.cfg.profile_id.clone(),
             value,
             unit: unit.to_string(),
         };
@@ -5475,7 +5454,6 @@ impl Collector {
                 );
                 let record = direct_map::TraversalRecord {
                     outcome,
-                    profile_id: self.cfg.profile_id.clone(),
                     platform_cell: self.cfg.census_cell.clone(),
                     evidence_id: handle.to_string(),
                     gap_evidence: vec!["direct-map-census: evidence root unopenable".to_string()],
@@ -5488,7 +5466,6 @@ impl Collector {
         let (record, _) = direct_map::capture_traversal(
             &reader,
             &mut backend,
-            &self.cfg.profile_id,
             &self.cfg.census_cell,
             handle,
             clock,
@@ -6949,20 +6926,13 @@ impl Collector {
             let mut cap = Capability {
                 status: "partial".to_string(),
                 reason: format!(
-                    "capture {}, {} attempts persisted; admitted under {}; device detail grouped by observed name scope",
+                    "capture {}, {} attempts persisted; device detail grouped by observed name scope",
                     self.result_state,
                     format_u64(self.persisted_attempt),
-                    self.cfg.profile_id,
                 ),
-                has_profile_id: true,
-                profile_id: self.cfg.profile_id.clone(),
                 ..Default::default()
             };
             cap.hooks.push("swiotlb:swiotlb_bounced".to_string());
-            if !self.cfg.grade.is_empty() {
-                cap.has_grade = true;
-                cap.grade = self.cfg.grade.clone();
-            }
             out.cap_bounce_attempts = cap;
         } else {
             Self::unavailable_cap(&mut out.cap_bounce_attempts, "Attempt source not selected.");
@@ -6971,13 +6941,10 @@ impl Collector {
             let mut lc_cap = Capability {
                 status: "partial".to_string(),
                 reason: format!(
-                    "capture {}, {} map_result/unmap events persisted; admitted under {}; v2 wire reports opaque mapping generations when observed",
+                    "capture {}, {} map_result/unmap events persisted; v2 wire reports opaque mapping generations when observed",
                     self.result_state,
                     format_u64(self.persisted_bounce_maps()),
-                    self.cfg.profile_id,
                 ),
-                has_profile_id: true,
-                profile_id: self.cfg.profile_id.clone(),
                 ..Default::default()
             };
             lc_cap.hooks.push(HOOK_MAP_RESULT.to_string());
@@ -6985,10 +6952,6 @@ impl Collector {
             lc_cap.hooks.push(HOOK_MAP_OUTER.to_string());
             lc_cap.hooks.push(HOOK_UNMAP.to_string());
             lc_cap.hooks.push(HOOK_RELEASE.to_string());
-            if !self.cfg.grade.is_empty() {
-                lc_cap.has_grade = true;
-                lc_cap.grade = self.cfg.grade.clone();
-            }
             out.cap_mapping_lifecycle = lc_cap;
         } else {
             Self::unavailable_cap(
@@ -7000,41 +6963,27 @@ impl Collector {
             let mut cp_cap = Capability {
                 status: "partial".to_string(),
                 reason: format!(
-                    "capture {}, {} copy events persisted; admitted under {}; {}",
+                    "capture {}, {} copy events persisted; {}",
                     self.result_state,
                     format_u64(self.persisted_copy),
-                    self.cfg.profile_id,
                     self.copy_identity_note(),
                 ),
-                has_profile_id: true,
-                profile_id: self.cfg.profile_id.clone(),
                 ..Default::default()
             };
             cp_cap.hooks.push(HOOK_BOUNCE.to_string());
-            if !self.cfg.grade.is_empty() {
-                cp_cap.has_grade = true;
-                cp_cap.grade = self.cfg.grade.clone();
-            }
             out.cap_copy_bytes = cp_cap;
             let mut sy_cap = Capability {
                 status: "partial".to_string(),
                 reason: format!(
-                    "capture {}, {} sync_request events persisted; admitted under {}; {}",
+                    "capture {}, {} sync_request events persisted; {}",
                     self.result_state,
                     format_u64(self.persisted_sync),
-                    self.cfg.profile_id,
                     self.copy_identity_note(),
                 ),
-                has_profile_id: true,
-                profile_id: self.cfg.profile_id.clone(),
                 ..Default::default()
             };
             sy_cap.hooks.push(HOOK_SYNC_DEVICE.to_string());
             sy_cap.hooks.push(HOOK_SYNC_CPU.to_string());
-            if !self.cfg.grade.is_empty() {
-                sy_cap.has_grade = true;
-                sy_cap.grade = self.cfg.grade.clone();
-            }
             out.cap_sync_requests = sy_cap;
         } else {
             Self::unavailable_cap(&mut out.cap_copy_bytes, "No copy source in this capture.");
@@ -7099,8 +7048,6 @@ impl Collector {
             }
             pcap.reason = cadence;
             pcap.hooks.push("swiotlb:debugfs".to_string());
-            pcap.has_profile_id = true;
-            pcap.profile_id = self.cfg.profile_id.clone();
             out.cap_pool_stats = pcap;
         } else if self.cfg.has_pool_sample {
             let mut why = self.pool_reason.clone();
@@ -7625,7 +7572,6 @@ impl Collector {
                 session_detail_complete,
                 terminal_status: out.q_terminal.status.clone(),
                 terminal_loss,
-                profile_id: self.cfg.profile_id.clone(),
                 platform_cell: self.cfg.census_cell.clone(),
                 window_start_ns: self.attach_ns,
                 window_end_ns: self.end_ns,
@@ -7645,7 +7591,6 @@ impl Collector {
             if let Some(baseline) = stored.baseline.as_ref() {
                 let coverage = direct_map::build_traversal_coverage(
                     &baseline.outcome,
-                    &baseline.profile_id,
                     &baseline.platform_cell,
                     &baseline.evidence_id,
                 );
@@ -7663,7 +7608,6 @@ impl Collector {
             {
                 let coverage = direct_map::build_traversal_coverage(
                     &close.outcome,
-                    &close.profile_id,
                     &close.platform_cell,
                     &close.evidence_id,
                 );
@@ -7693,7 +7637,6 @@ impl Collector {
                 None
             };
             let ctx = CoverageCtx {
-                profile_id: self.cfg.profile_id.clone(),
                 cell: self.cfg.mapping_cell.clone(),
                 start_ns: stored.start_ns,
                 end_ns: stored.end_ns,
@@ -7736,7 +7679,6 @@ impl Collector {
                 None
             };
             let ctx = CoverageCtx {
-                profile_id: self.cfg.profile_id.clone(),
                 cell: self.cfg.context_cell.clone(),
                 start_ns: stored.start_ns,
                 end_ns: stored.end_ns,
@@ -7779,7 +7721,6 @@ impl Collector {
         {
             if self.lifetimes_emit_failed {
                 let coverage = build_unavailable_lifetimes_coverage(
-                    &self.cfg.lifetimes_profile,
                     &self.cfg.lifetimes_cell,
                     self.attach_ns,
                     self.end_ns,
@@ -7850,7 +7791,6 @@ impl Collector {
                 // session: stamped control transitions while
                 // they exist, session frame only before.
                 let coverage = build_lifetimes_coverage(
-                    &self.cfg.lifetimes_profile,
                     &self.cfg.lifetimes_cell,
                     self.lifetimes_window_start(),
                     self.lifetimes_window_end(self.end_ns),
@@ -7901,7 +7841,7 @@ impl Collector {
             && self.end_ns >= self.attach_ns
             && (self.cfg.has_dma || self.dma_done)
         {
-            if self.cfg.dma_profile == super::dma::DMA_PAGE_PROFILE {
+            if self.cfg.dma_scope == super::dma::DmaScope::PageCoherent {
                 Self::provenance(
                     &mut out,
                     "dma-virtio-paths.observation_scope",
@@ -7934,7 +7874,7 @@ impl Collector {
             }
             if self.dma_emit_failed {
                 let coverage = build_unavailable_dma_coverage(
-                    &self.cfg.dma_profile,
+                    self.cfg.dma_scope,
                     &self.cfg.dma_cell,
                     self.attach_ns,
                     self.end_ns,
@@ -7955,7 +7895,7 @@ impl Collector {
                 // session: stamped control transitions while
                 // they exist, session frame only before.
                 let coverage = build_dma_coverage(
-                    &self.cfg.dma_profile,
+                    self.cfg.dma_scope,
                     &self.cfg.dma_cell,
                     self.dma_window_start(),
                     self.dma_window_end(self.end_ns),
@@ -8019,7 +7959,7 @@ impl Collector {
         if !self.assembling_checkpoint
             && self.dma_done
             && !self.dma_emit_failed
-            && self.cfg.dma_profile != super::dma::DMA_PAGE_PROFILE
+            && self.cfg.dma_scope == super::dma::DmaScope::Full
             && out.exposure.samples.len() < MAX_BASELINE_SAMPLES
             && let Some(queues) = &self.dma_queues_resolved
             && let Some(source) = out
@@ -8070,7 +8010,6 @@ impl Collector {
     /// checked: a missing scan must leave a row, never a gap.
     fn unended_ctx(&self, cell: &str) -> Option<CoverageCtx> {
         (!cell.is_empty() && self.end_ns >= self.attach_ns).then(|| CoverageCtx {
-            profile_id: self.cfg.profile_id.clone(),
             cell: cell.to_string(),
             start_ns: self.attach_ns,
             end_ns: self.end_ns,
@@ -8093,7 +8032,6 @@ impl Collector {
     fn unavailable_cap(cap: &mut Capability, reason: &str) {
         cap.status = "unavailable".to_string();
         cap.reason = reason.to_string();
-        cap.has_profile_id = false;
     }
 
     fn provenance(out: &mut Session, key: &str, value: &str) {
@@ -9420,7 +9358,6 @@ pub(crate) mod script {
             duration_s: 60,
             max_events_bytes: budget,
             output: dir.to_string(),
-            profile_id: "probe".to_string(),
             pid: 4242,
             has_boot_id: true,
             boot_id: "probe-boot".to_string(),
@@ -9458,8 +9395,6 @@ pub(crate) mod script {
 
     /// Options for [`run_case`].
     pub(crate) struct RunOpts {
-        /// Admission grade.
-        pub(crate) grade: String,
         /// First misses read.
         pub(crate) misses: MissOut,
         /// Later misses reads when armed.
@@ -9500,7 +9435,6 @@ pub(crate) mod script {
                 message: String::new(),
             };
             Self {
-                grade: String::new(),
                 misses: MissOut {
                     ok: true,
                     ..Default::default()
@@ -9596,8 +9530,6 @@ pub(crate) mod script {
             duration_s: 60,
             max_events_bytes: 1073741824,
             output: format!("{tmp}/cap"),
-            profile_id: "test-profile-1".to_string(),
-            grade: opts.grade.clone(),
             pid: 7,
             has_ring_bytes: true,
             ring_bytes: 8388608,
@@ -9866,7 +9798,6 @@ pub(crate) mod script {
             duration_s: opts.duration_s,
             max_events_bytes: opts.max_events_bytes,
             output: out_dir.clone(),
-            profile_id: "test-profile-1".to_string(),
             pid: 7,
             has_ring_bytes: true,
             ring_bytes: 8388608,
@@ -10548,7 +10479,6 @@ mod tests {
         let cfg = CollectorConfig {
             output: format!("{}/cap", tmp.as_str()),
             max_events_bytes: 134217728,
-            profile_id: "ts-probe".to_string(),
             pid: 4242,
             has_copy: true,
             copy_ring_bytes: 8388608,
@@ -10581,7 +10511,6 @@ mod tests {
         let cfg = CollectorConfig {
             output: format!("{}/cap", tmp.as_str()),
             max_events_bytes: 134217728,
-            profile_id: "ts-probe".to_string(),
             pid: 4242,
             has_lifecycle: true,
             lifecycle_ring_bytes: 8388608,
@@ -10666,7 +10595,6 @@ mod tests {
         let cfg = CollectorConfig {
             output: format!("{}/cap", tmp.as_str()),
             max_events_bytes: 134217728,
-            profile_id: "ts-probe".to_string(),
             pid: 4242,
             ..Default::default()
         };
@@ -10848,7 +10776,6 @@ mod tests {
             duration_s: 0,
             max_events_bytes: 134217728,
             output: format!("{}/cap", tmp.as_str()),
-            profile_id: "stop-evidence-probe".to_string(),
             pid: 4242,
             strict,
             ..Default::default()
@@ -10913,7 +10840,6 @@ mod tests {
             duration_s: 0,
             max_events_bytes: 134217728,
             output: format!("{}/cap", tmp.as_str()),
-            profile_id: "stop-detach-probe".to_string(),
             pid: 4242,
             ..Default::default()
         };
@@ -10952,7 +10878,6 @@ mod tests {
             duration_s: 60,
             max_events_bytes: 134217728,
             output: format!("{}/cap", tmp.as_str()),
-            profile_id: "stop-storm-probe".to_string(),
             pid: 4242,
             ..Default::default()
         };
@@ -11000,7 +10925,6 @@ mod tests {
             duration_s: 60,
             max_events_bytes: 134217728,
             output: format!("{}/cap", tmp.as_str()),
-            profile_id: "stop-refuse-probe".to_string(),
             pid: 4242,
             ..Default::default()
         };
@@ -11036,7 +10960,6 @@ mod tests {
             duration_s: 0,
             max_events_bytes: 134217728,
             output: format!("{}/cap", tmp.as_str()),
-            profile_id: "stop-closing-probe".to_string(),
             pid: 4242,
             ..Default::default()
         };
@@ -11166,7 +11089,6 @@ mod tests {
             duration_s: 1,
             max_events_bytes: 134217728,
             output: format!("{}/cap", tmp.as_str()),
-            profile_id: "test-profile-1".to_string(),
             pid: 4242,
             has_pool_sample: true,
             pool_root: tmp.as_str().to_string(),
@@ -11229,7 +11151,6 @@ mod tests {
             duration_s: 1,
             max_events_bytes: 134217728,
             output: format!("{}/cap", tmp.as_str()),
-            profile_id: "test-profile-1".to_string(),
             pid: 4242,
             has_pool_sample: true,
             pool_root: tmp.as_str().to_string(),
@@ -11342,7 +11263,6 @@ mod tests {
                 duration_s: 1,
                 max_events_bytes: 134217728,
                 output: output.clone(),
-                profile_id: "test-profile-1".to_string(),
                 pid: 4242,
                 has_pool_sample: true,
                 pool_root: tmp.as_str().to_string(),
@@ -11415,7 +11335,6 @@ mod tests {
                 duration_s: 1,
                 max_events_bytes: 8 << 20,
                 output: output.to_str().expect("utf-8 path").into(),
-                profile_id: "synthetic-dax-only".into(),
                 has_attempt: false,
                 mapping_cell: "ordinary-linux".into(),
                 mapping_root: root.to_str().expect("utf-8 root").into(),
@@ -11499,7 +11418,6 @@ mod tests {
                 duration_s: 1,
                 max_events_bytes: 8 << 20,
                 output: output.to_str().expect("utf-8 path").into(),
-                profile_id: "synthetic-facts".into(),
                 has_attempt: false,
                 mapping_cell: "ordinary-linux".into(),
                 mapping_root: root.clone(),
@@ -11544,7 +11462,6 @@ mod tests {
             duration_s: 1,
             max_events_bytes: 134217728,
             output: format!("{}/cap", tmp.as_str()),
-            profile_id: "test-profile-1".to_string(),
             pid: 4242,
             has_pool_sample: true,
             pool_root: tmp.as_str().to_string(),
@@ -11853,8 +11770,7 @@ mod tests {
             let path = format!("{}/{}", tmp.as_str(), case);
             let mut writer = ScriptWriter::new();
             assert!(writer.create(&path, 4 << 20).ok);
-            let mut cfg = base_config(&path, 4 << 20);
-            cfg.lifetimes_profile = "probe-lifetimes".into();
+            let cfg = base_config(&path, 4 << 20);
             let mut c = Collector::new(cfg);
             c.session_id = "cap-bounded".into();
             c.attach_ns = 100;
@@ -11884,7 +11800,6 @@ mod tests {
             let mut expected = Vec::new();
             for (seq, f) in facts.iter().enumerate() {
                 let mut event = c.fact_envelope("lifetimes:transitions", "fentry_fexit");
-                event.source_profile_id = "probe-lifetimes".into();
                 event.seq = seq as u64;
                 event.ts_ns = f.observed_end;
                 event.fact = f.clone();
@@ -11943,7 +11858,6 @@ mod tests {
         let mut cfg = base_config("/tmp/x", 1 << 20);
         cfg.has_lifetimes = true;
         cfg.lifetimes_cell = "sev-snp".into();
-        cfg.lifetimes_profile = "matrix-lifetimes".into();
         let mut c = Collector::new(cfg);
         c.attach_ns = 100;
         c.end_ns = 220;
@@ -11996,7 +11910,6 @@ mod tests {
         let mut cfg = base_config("/tmp/x", 1 << 20);
         cfg.has_lifetimes = true;
         cfg.lifetimes_cell = "sev-snp".into();
-        cfg.lifetimes_profile = "matrix-lifetimes".into();
         cfg.census_cell = "sev-snp".into();
         let mut c = Collector::new(cfg);
         c.attach_ns = 900;
@@ -12025,7 +11938,6 @@ mod tests {
                 end_ns: at + 100,
                 places: Default::default(),
             },
-            profile_id: "probe".to_string(),
             platform_cell: "sev-snp".to_string(),
             evidence_id: handle.to_string(),
             gap_evidence: Vec::new(),
@@ -12140,7 +12052,6 @@ mod tests {
         let mut cfg = twin.config(&tmp);
         cfg.has_lifetimes = true;
         cfg.lifetimes_cell = "sev-snp".to_string();
-        cfg.lifetimes_profile = "matrix-lifetimes".to_string();
         cfg.census_cell = "sev-snp".to_string();
         cfg.direct_map_root = format!("{}/no-such-root", tmp.as_str());
         let mut collector = Collector::new(cfg);
@@ -12172,7 +12083,6 @@ mod tests {
         cfg.duration_s = 1;
         cfg.has_lifetimes = true;
         cfg.lifetimes_cell = "sev-snp".to_string();
-        cfg.lifetimes_profile = "matrix-lifetimes".to_string();
         cfg.census_cell = "sev-snp".to_string();
         cfg.direct_map_root = format!("{}/no-such-root", tmp.as_str());
         let mut clock = twin.clock();
@@ -12816,8 +12726,6 @@ mod tests {
     #[test]
     fn assemble_attempt_capability_does_not_report_unselected_hooks() {
         let mut cfg = CollectorConfig {
-            profile_id: "attempt-fixture-profile".to_string(),
-            grade: "admitted".to_string(),
             ..Default::default()
         };
         let ordinary = Collector::new(cfg.clone())
@@ -12828,20 +12736,12 @@ mod tests {
             ordinary.cap_bounce_attempts.hooks,
             ["swiotlb:swiotlb_bounced"]
         );
-        assert!(ordinary.cap_bounce_attempts.has_profile_id);
-        assert_eq!(
-            ordinary.cap_bounce_attempts.profile_id,
-            "attempt-fixture-profile"
-        );
-        assert!(ordinary.cap_bounce_attempts.has_grade);
         cfg.has_attempt = false;
         let exposure = Collector::new(cfg)
             .assemble()
             .expect("exposure-only session");
         assert_eq!(exposure.cap_bounce_attempts.status, "unavailable");
         assert!(exposure.cap_bounce_attempts.hooks.is_empty());
-        assert!(!exposure.cap_bounce_attempts.has_profile_id);
-        assert!(!exposure.cap_bounce_attempts.has_grade);
     }
 
     #[test]
@@ -12965,7 +12865,6 @@ mod tests {
             duration_s,
             max_events_bytes: 134217728,
             output: format!("{}/cap", tmp.as_str()),
-            profile_id: "pool-timer-probe".to_string(),
             pid: 4242,
             has_pool_sample: has_pool,
             pool_root: pool_root.to_string(),
@@ -13253,7 +13152,6 @@ mod tests {
         let tmp = TestDir::create("memveil-pool-timer").expect("mkdtemp");
         let cfg = CollectorConfig {
             output: format!("{}/checkpoint-count", tmp.as_str()),
-            profile_id: "checkpoint-count-probe".to_string(),
             pid: 4242,
             ..Default::default()
         };
@@ -13303,7 +13201,6 @@ mod tests {
         let cfg = CollectorConfig {
             duration_s: 35,
             output: format!("{}/checkpoint-cadence", tmp.as_str()),
-            profile_id: "checkpoint-timer-probe".to_string(),
             pid: 4242,
             ..Default::default()
         };
@@ -13446,9 +13343,6 @@ mod tests {
             }
             cfg.has_lifetimes = has("lifetimes");
             cfg.has_dma = has("dma");
-            for profile in [&mut cfg.lifetimes_profile, &mut cfg.dma_profile] {
-                *profile = "probe".to_string();
-            }
             let mut collector = Collector::new(cfg);
             collector.attach_ns = 100;
             collector.session_id = "cap-100-4242".to_string();
@@ -13559,7 +13453,6 @@ mod tests {
         let mut cfg = base_config(&format!("{}/checkpoint-lifetimes", tmp.as_str()), 1 << 20);
         cfg.has_lifetimes = true;
         cfg.lifetimes_cell = "sev-snp".to_string();
-        cfg.lifetimes_profile = "matrix-lifetimes".to_string();
         let mut collector = Collector::new(cfg);
         collector.attach_ns = 100;
         collector.session_id = "cap-100-4242".to_string();
@@ -13656,7 +13549,6 @@ mod tests {
                     end_ns: 3_000_100,
                     places: Default::default(),
                 },
-                profile_id: "probe".to_string(),
                 platform_cell: "ordinary-linux".to_string(),
                 evidence_id: TRAVERSAL_BASELINE_HANDLE.to_string(),
                 gap_evidence: Vec::new(),
@@ -13698,7 +13590,6 @@ mod tests {
             baseline: None,
             close: Some(TraversalRecord {
                 outcome: TraversalOutcome::refused("quarantined", 100, 200),
-                profile_id: "probe".to_string(),
                 platform_cell: "ordinary-linux".to_string(),
                 evidence_id: TRAVERSAL_CLOSE_HANDLE.to_string(),
                 gap_evidence: Vec::new(),
@@ -13759,7 +13650,6 @@ mod tests {
                     end_ns: 3_000_100,
                     places: Default::default(),
                 },
-                profile_id: "probe".to_string(),
                 platform_cell: "ordinary-linux".to_string(),
                 evidence_id: TRAVERSAL_BASELINE_HANDLE.to_string(),
                 gap_evidence: Vec::new(),
@@ -14014,10 +13904,8 @@ mod tests {
         cfg.duration_s = 1;
         cfg.has_lifetimes = true;
         cfg.lifetimes_cell = "sev-snp".to_string();
-        cfg.lifetimes_profile = "matrix-lifetimes".to_string();
         cfg.has_dma = true;
         cfg.dma_cell = "sev-snp".to_string();
-        cfg.dma_profile = "matrix-dma".to_string();
         let order = Order::default();
         let mut kernel = ScriptKernel::new();
         let gate = order.clone();
@@ -14211,7 +14099,6 @@ mod tests {
                     end_ns: 40_000_100,
                     places: Default::default(),
                 },
-                profile_id: "probe".to_string(),
                 platform_cell: "ordinary-linux".to_string(),
                 evidence_id: handle.to_string(),
                 gap_evidence,
@@ -14468,7 +14355,6 @@ mod tests {
         // Sweeps with many notes stay within the same limit.
         let sweep = direct_map::TraversalRecord {
             outcome: direct_map::TraversalOutcome::refused("chunk-read-failed", 100, 200),
-            profile_id: "probe".to_string(),
             platform_cell: "sev-snp".to_string(),
             evidence_id: direct_map::TRAVERSAL_BASELINE_HANDLE.to_string(),
             gap_evidence: vec!["direct-map-census: x".to_string(); 20],
@@ -15931,18 +15817,18 @@ mod tests {
         let mut kernel = ScriptKernel::new();
         kernel.seq_patch = true;
         let base = 1000000000u64;
-        kernel.add_poll(record_batch(0, base + 10, 64), 190);
+        kernel.add_poll(record_batch(0, base + 10, 64), 260);
         kernel.add_poll(timeout_poll(), 102);
         kernel.add_stats(stats_ok(0, 0, 0, 0, 0));
-        let flow = stats_ok(190, 190, 0, 0, 0);
+        let flow = stats_ok(260, 260, 0, 0, 0);
         for _ in 0..4 {
             kernel.add_stats(flow.clone());
         }
-        cuts(&mut kernel, 190, 12160, 190, 12160, 0, 0);
+        cuts(&mut kernel, 260, 16640, 260, 16640, 0, 0);
         let p = run_probe(
             &tmp,
             &mut kernel,
-            std_clock(380),
+            std_clock(520),
             ScriptSignal::new(),
             131072,
         );
@@ -16223,7 +16109,6 @@ mod tests {
             fail_confirm_stats: base.fail_confirm_stats,
             lower_bound: base.lower_bound,
             strict: base.strict,
-            grade: base.grade.clone(),
             ..RunOpts::default()
         };
         run_case(
@@ -16426,40 +16311,6 @@ mod tests {
         assert!(lines[0].contains("\"kind\":\"copy\""));
         assert!(lines[0].contains("\"operation_id\":\"lc-101\""));
         assert!(lines[1].contains("\"operation_id\":\"lc-102\""));
-    }
-
-    #[test]
-    fn admitted_caps_carry_grade() {
-        // The admission grade lands on every qualified
-        // channel (bounce, lifecycle, copy, sync) and on no
-        // auxiliary one (pool, conversion, task).
-        let tmp = TestDir::create("memveil-lc").expect("mkdtemp");
-        let payloads = vec![cp_raw(1, 1, 1, 201, 2001, 4096, 0, 4)];
-        let opts = RunOpts {
-            grade: "candidate".to_string(),
-            ..RunOpts::default()
-        };
-        let c = run_case(
-            tmp.as_str(),
-            payloads,
-            zero_cut(),
-            zero_cut(),
-            0,
-            cut(1, 4096, 1, 4096),
-            1,
-            &opts,
-        );
-        let s = parse_session(c.session.as_bytes()).expect("parse");
-        assert!(s.cap_bounce_attempts.has_grade);
-        assert_eq!(s.cap_bounce_attempts.grade, "candidate");
-        assert!(s.cap_mapping_lifecycle.has_grade);
-        assert_eq!(s.cap_mapping_lifecycle.grade, "candidate");
-        assert!(s.cap_copy_bytes.has_grade);
-        assert_eq!(s.cap_copy_bytes.grade, "candidate");
-        assert!(s.cap_sync_requests.has_grade);
-        assert_eq!(s.cap_sync_requests.grade, "candidate");
-        assert!(!s.cap_pool_stats.has_grade);
-        assert!(!s.cap_conversion_results.has_grade);
     }
 
     /// Correlation label of the first event line naming `needle`.
@@ -16838,7 +16689,6 @@ mod tests {
             duration_s: 60,
             max_events_bytes: 1073741824,
             output: format!("{}/cap", tmp.as_str()),
-            profile_id: "test-profile-1".to_string(),
             pid: 7,
             ..Default::default()
         };
@@ -17027,7 +16877,6 @@ mod tests {
             duration_s: 60,
             max_events_bytes: 1073741824,
             output: format!("{}/cap", tmp.as_str()),
-            profile_id: "test-profile-1".to_string(),
             pid: 7,
             has_ring_bytes: true,
             ring_bytes: 8388608,
@@ -17330,7 +17179,6 @@ mod tests {
             duration_s: 60,
             max_events_bytes: 1073741824,
             output: format!("{}/cap", tmp.as_str()),
-            profile_id: "test-profile-1".to_string(),
             pid: 7,
             has_ring_bytes: true,
             ring_bytes: 8388608,
@@ -19701,7 +19549,6 @@ mod tests {
         // Without both attached-interval stamps the aggregate
         // is partial, never complete_for_scope.
         let cfg = CollectorConfig {
-            profile_id: "test-profile-1".to_string(),
             pid: 7,
             ..Default::default()
         };
@@ -19782,15 +19629,15 @@ mod tests {
         session.replace(field, r#""stop":{"#)
     }
 
-    const GOLDEN_EVENTS: &str = r#"{"schema_version":"0.1.2","session_id":"cap-0-7","seq":"0","ts_ns":"1001","kind":"copy","source":{"hook":"fentry:swiotlb_bounce","backend":"tracing","profile_id":"test-profile-1","measurement":"observed","correlation":"unpaired"},"data":{"operation_id":"lc-101","mapping_id":null,"direction":"original_to_bounce","bytes":"4096"}}
-{"schema_version":"0.1.2","session_id":"cap-0-7","seq":"1","ts_ns":"1002","kind":"copy","source":{"hook":"fentry:swiotlb_bounce","backend":"tracing","profile_id":"test-profile-1","measurement":"observed","correlation":"unpaired"},"data":{"operation_id":"lc-102","mapping_id":null,"direction":"original_to_bounce","bytes":"1024"}}
-{"schema_version":"0.1.2","session_id":"cap-0-7","seq":"2","ts_ns":"2000000","kind":"counter_snapshot","source":{"hook":"swiotlb:swiotlb_bounced","backend":"tracepoint","profile_id":"test-profile-1","measurement":"observed","correlation":"direct"},"data":{"counter_id":"swiotlb.bounce_attempts","epoch":"0","scope":{"profile_id":"test-profile-1"},"value":"0","unit":"count"}}
-{"schema_version":"0.1.2","session_id":"cap-0-7","seq":"3","ts_ns":"2000000","kind":"counter_snapshot","source":{"hook":"swiotlb:swiotlb_bounced","backend":"tracepoint","profile_id":"test-profile-1","measurement":"observed","correlation":"direct"},"data":{"counter_id":"swiotlb.requested_bytes","epoch":"0","scope":{"profile_id":"test-profile-1"},"value":"0","unit":"bytes"}}
-{"schema_version":"0.1.2","session_id":"cap-0-7","seq":"4","ts_ns":"121000000","kind":"counter_snapshot","source":{"hook":"swiotlb:swiotlb_bounced","backend":"tracepoint","profile_id":"test-profile-1","measurement":"observed","correlation":"direct"},"data":{"counter_id":"swiotlb.bounce_attempts","epoch":"0","scope":{"profile_id":"test-profile-1"},"value":"0","unit":"count"}}
-{"schema_version":"0.1.2","session_id":"cap-0-7","seq":"5","ts_ns":"121000000","kind":"counter_snapshot","source":{"hook":"swiotlb:swiotlb_bounced","backend":"tracepoint","profile_id":"test-profile-1","measurement":"observed","correlation":"direct"},"data":{"counter_id":"swiotlb.requested_bytes","epoch":"0","scope":{"profile_id":"test-profile-1"},"value":"0","unit":"bytes"}}
+    const GOLDEN_EVENTS: &str = r#"{"schema_version":"0.1.2","session_id":"cap-0-7","seq":"0","ts_ns":"1001","kind":"copy","source":{"hook":"fentry:swiotlb_bounce","backend":"tracing","measurement":"observed","correlation":"unpaired"},"data":{"operation_id":"lc-101","mapping_id":null,"direction":"original_to_bounce","bytes":"4096"}}
+{"schema_version":"0.1.2","session_id":"cap-0-7","seq":"1","ts_ns":"1002","kind":"copy","source":{"hook":"fentry:swiotlb_bounce","backend":"tracing","measurement":"observed","correlation":"unpaired"},"data":{"operation_id":"lc-102","mapping_id":null,"direction":"original_to_bounce","bytes":"1024"}}
+{"schema_version":"0.1.2","session_id":"cap-0-7","seq":"2","ts_ns":"2000000","kind":"counter_snapshot","source":{"hook":"swiotlb:swiotlb_bounced","backend":"tracepoint","measurement":"observed","correlation":"direct"},"data":{"counter_id":"swiotlb.bounce_attempts","epoch":"0","scope":{},"value":"0","unit":"count"}}
+{"schema_version":"0.1.2","session_id":"cap-0-7","seq":"3","ts_ns":"2000000","kind":"counter_snapshot","source":{"hook":"swiotlb:swiotlb_bounced","backend":"tracepoint","measurement":"observed","correlation":"direct"},"data":{"counter_id":"swiotlb.requested_bytes","epoch":"0","scope":{},"value":"0","unit":"bytes"}}
+{"schema_version":"0.1.2","session_id":"cap-0-7","seq":"4","ts_ns":"121000000","kind":"counter_snapshot","source":{"hook":"swiotlb:swiotlb_bounced","backend":"tracepoint","measurement":"observed","correlation":"direct"},"data":{"counter_id":"swiotlb.bounce_attempts","epoch":"0","scope":{},"value":"0","unit":"count"}}
+{"schema_version":"0.1.2","session_id":"cap-0-7","seq":"5","ts_ns":"121000000","kind":"counter_snapshot","source":{"hook":"swiotlb:swiotlb_bounced","backend":"tracepoint","measurement":"observed","correlation":"direct"},"data":{"counter_id":"swiotlb.requested_bytes","epoch":"0","scope":{},"value":"0","unit":"bytes"}}
 "#;
-    const GOLDEN_INTEGRITY: &str = r#","integrity":{"algorithm":"sha256","events_bytes":"2168","line_count":"6","first_seq":"0","last_seq":"5","events_sha256":"b1a23b8bc126b83f074174b5efc00c681c11758138c601db8dac4c6ebfdfefe4","kinds":{"bounce_attempt":"0","map_result":"0","unmap":"0","copy":"2","sync_request":"0","transition_result":"0","pool_sample":"0","gap":"0","counter_snapshot":"4"}}"#;
-    const GOLDEN_SESSION: &str = r#"{"schema_version":"0.1.3","session_id":"cap-0-7","synthetic":false,"product":{"name":"memveil","version":"memveil-0.1.1"},"environment":{"mode":"unknown","detection":"unverified","evidence":[{"type":"provenance","source":"attach_ns","interpretation":"7000000"},{"type":"provenance","source":"detach_ns","interpretation":"16000000"},{"type":"provenance","source":"drain_closure","interpretation":"proven"},{"type":"provenance","source":"measurement_scope","interpretation":"ordinals below observed at the end cut"},{"type":"provenance","source":"output.fs","interpretation":"btrfs"},{"type":"provenance","source":"liveness.attempt_masking","interpretation":"0"},{"type":"provenance","source":"liveness.lc_base_masking","interpretation":"0"},{"type":"provenance","source":"liveness.cp_base_masking","interpretation":"0"}]},"capture":{"mode":"live","window":{"start_ns":"7000000","end_ns":"127000001","baseline_start_ns":"2000000"},"filters":{},"finalized":true,"end_reason":"signal"},"device_catalog":{"devices":[]},"baseline":{"complete":false},"capabilities":{"bounce_attempts":{"status":"partial","reason":"capture ok, 0 attempts persisted; admitted under test-profile-1; device detail grouped by observed name scope","hooks":["swiotlb:swiotlb_bounced"],"profile_id":"test-profile-1"},"mapping_lifecycle":{"status":"partial","reason":"capture ok, 0 map_result/unmap events persisted; admitted under test-profile-1; v2 wire reports opaque mapping generations when observed","hooks":["fexit:swiotlb_tbl_map_single","fentry:swiotlb_map","fexit:swiotlb_map","fentry:__swiotlb_tbl_unmap_single","fentry:swiotlb_release_slots"],"profile_id":"test-profile-1"},"copy_bytes":{"status":"partial","reason":"capture ok, 2 copy events persisted; admitted under test-profile-1; mapping identity not reported","hooks":["fentry:swiotlb_bounce"],"profile_id":"test-profile-1"},"sync_requests":{"status":"partial","reason":"capture ok, 0 sync_request events persisted; admitted under test-profile-1; mapping identity not reported","hooks":["fentry:__swiotlb_sync_single_for_device","fentry:__swiotlb_sync_single_for_cpu"],"profile_id":"test-profile-1"},"conversion_results":{"status":"unavailable","reason":"No conversion source in this capture.","hooks":[]},"pool_stats":{"status":"unavailable","reason":"No pool source in this capture.","hooks":[]}},"quality":{"detail":{"status":"partial","loss_count":"0","scope":"0 bounce_attempt + 0 map_result/unmap + 2 copy/sync_request events","reason":"detail loss 0 (submit_fail=(0) malformed=(0) dropped=(0) recursion_missed=(0) size_omitted=(0) duration_omitted=(0) signal_omitted=(0) rejected=(0) write_failed=(0)); channels attempt:(submit_fail=0 malformed=0 dropped=0) lifecycle:(submit_fail=0 malformed=0 dropped=0) copy:(submit_fail=0 malformed=0 dropped=0); lifecycle loss counts are a lower bound","evidence_refs":[]},"aggregate":{"status":"complete_for_scope","loss_count":"0","scope":"counter snapshots (attempt channel) attached [8000000,15000000)","reason":"counter snapshots present (valid cut, identity holds, coverage valid)","evidence_refs":[]},"correlation":{"status":"partial","loss_count":null,"scope":"correlated lifecycle events","reason":"copy_attribution partial (copy without mapping identity)","evidence_refs":["capture:seq=0","capture:seq=1"],"relations":{"mapping_release":{"status":"complete_for_scope","loss_count":"0","scope":"mapping and release pairing","reason":"all mapping and release relationships paired","evidence_refs":[]},"copy_attribution":{"status":"partial","loss_count":null,"scope":"copy attribution","reason":"copy without mapping identity","evidence_refs":["capture:seq=0","capture:seq=1"]},"sync_attribution":{"status":"complete_for_scope","loss_count":"0","scope":"sync attribution","reason":"all sync attribution relationships paired","evidence_refs":[]}}},"baseline":{"status":"not_applicable","loss_count":null,"scope":"attempt metrics","reason":"Attempt metrics need no baseline.","evidence_refs":[]},"terminal":{"status":"partial","loss_count":null,"scope":"capture finalization","reason":"stop partial: quiescence unproven","evidence_refs":[]}},"stop":{"outcome":"partial","reason":"quiescence unproven","budget_ms":"5000","elapsed_ms":"110","admission_closed":true,"quiescence_observed":false,"drained_records":"0","drain_completed":true,"busy_at_drain":false,"counters_valid":true,"open_mappings":"0"},"verdict":{"name":"partial_unknown_loss","loss_ratio_bps":"0","delivered":"2"}}"#;
+    const GOLDEN_INTEGRITY: &str = r#","integrity":{"algorithm":"sha256","events_bytes":"1872","line_count":"6","first_seq":"0","last_seq":"5","events_sha256":"c54a0bae4361c9406e3bd7596ab716c4c46bf3ebcc312841819c7585feec9c66","kinds":{"bounce_attempt":"0","map_result":"0","unmap":"0","copy":"2","sync_request":"0","transition_result":"0","pool_sample":"0","gap":"0","counter_snapshot":"4"}}"#;
+    const GOLDEN_SESSION: &str = r#"{"schema_version":"0.1.3","session_id":"cap-0-7","synthetic":false,"product":{"name":"memveil","version":"memveil-0.1.1"},"environment":{"mode":"unknown","detection":"unverified","evidence":[{"type":"provenance","source":"attach_ns","interpretation":"7000000"},{"type":"provenance","source":"detach_ns","interpretation":"16000000"},{"type":"provenance","source":"drain_closure","interpretation":"proven"},{"type":"provenance","source":"measurement_scope","interpretation":"ordinals below observed at the end cut"},{"type":"provenance","source":"output.fs","interpretation":"btrfs"},{"type":"provenance","source":"liveness.attempt_masking","interpretation":"0"},{"type":"provenance","source":"liveness.lc_base_masking","interpretation":"0"},{"type":"provenance","source":"liveness.cp_base_masking","interpretation":"0"}]},"capture":{"mode":"live","window":{"start_ns":"7000000","end_ns":"127000001","baseline_start_ns":"2000000"},"filters":{},"finalized":true,"end_reason":"signal"},"device_catalog":{"devices":[]},"baseline":{"complete":false},"capabilities":{"bounce_attempts":{"status":"partial","reason":"capture ok, 0 attempts persisted; device detail grouped by observed name scope","hooks":["swiotlb:swiotlb_bounced"]},"mapping_lifecycle":{"status":"partial","reason":"capture ok, 0 map_result/unmap events persisted; v2 wire reports opaque mapping generations when observed","hooks":["fexit:swiotlb_tbl_map_single","fentry:swiotlb_map","fexit:swiotlb_map","fentry:__swiotlb_tbl_unmap_single","fentry:swiotlb_release_slots"]},"copy_bytes":{"status":"partial","reason":"capture ok, 2 copy events persisted; mapping identity not reported","hooks":["fentry:swiotlb_bounce"]},"sync_requests":{"status":"partial","reason":"capture ok, 0 sync_request events persisted; mapping identity not reported","hooks":["fentry:__swiotlb_sync_single_for_device","fentry:__swiotlb_sync_single_for_cpu"]},"conversion_results":{"status":"unavailable","reason":"No conversion source in this capture.","hooks":[]},"pool_stats":{"status":"unavailable","reason":"No pool source in this capture.","hooks":[]}},"quality":{"detail":{"status":"partial","loss_count":"0","scope":"0 bounce_attempt + 0 map_result/unmap + 2 copy/sync_request events","reason":"detail loss 0 (submit_fail=(0) malformed=(0) dropped=(0) recursion_missed=(0) size_omitted=(0) duration_omitted=(0) signal_omitted=(0) rejected=(0) write_failed=(0)); channels attempt:(submit_fail=0 malformed=0 dropped=0) lifecycle:(submit_fail=0 malformed=0 dropped=0) copy:(submit_fail=0 malformed=0 dropped=0); lifecycle loss counts are a lower bound","evidence_refs":[]},"aggregate":{"status":"complete_for_scope","loss_count":"0","scope":"counter snapshots (attempt channel) attached [8000000,15000000)","reason":"counter snapshots present (valid cut, identity holds, coverage valid)","evidence_refs":[]},"correlation":{"status":"partial","loss_count":null,"scope":"correlated lifecycle events","reason":"copy_attribution partial (copy without mapping identity)","evidence_refs":["capture:seq=0","capture:seq=1"],"relations":{"mapping_release":{"status":"complete_for_scope","loss_count":"0","scope":"mapping and release pairing","reason":"all mapping and release relationships paired","evidence_refs":[]},"copy_attribution":{"status":"partial","loss_count":null,"scope":"copy attribution","reason":"copy without mapping identity","evidence_refs":["capture:seq=0","capture:seq=1"]},"sync_attribution":{"status":"complete_for_scope","loss_count":"0","scope":"sync attribution","reason":"all sync attribution relationships paired","evidence_refs":[]}}},"baseline":{"status":"not_applicable","loss_count":null,"scope":"attempt metrics","reason":"Attempt metrics need no baseline.","evidence_refs":[]},"terminal":{"status":"partial","loss_count":null,"scope":"capture finalization","reason":"stop partial: quiescence unproven","evidence_refs":[]}},"stop":{"outcome":"partial","reason":"quiescence unproven","budget_ms":"5000","elapsed_ms":"110","admission_closed":true,"quiescence_observed":false,"drained_records":"0","drain_completed":true,"busy_at_drain":false,"counters_valid":true,"open_mappings":"0"},"verdict":{"name":"partial_unknown_loss","loss_ratio_bps":"0","delivered":"2"}}"#;
     /// Dma mirror: the accounting read on the sibling channel
     /// carries the same deadline — a late read fails the
     /// drain instead of publishing terminal completeness.
@@ -20044,7 +19891,6 @@ mod tests {
                 duration_s: 0,
                 max_events_bytes: 134217728,
                 output: format!("{}/cap", tmp.as_str()),
-                profile_id: format!("b8s1-{}", self.tag),
                 pid: 4242,
                 has_attempt: self.has_attempt,
                 has_ring_bytes: true,
@@ -20502,7 +20348,6 @@ mod tests {
             duration_s: 0,
             max_events_bytes: 134217728,
             output: format!("{}/cap", tmp.as_str()),
-            profile_id: "b8s1-s2-error".to_string(),
             pid: 4242,
             has_ring_bytes: true,
             ring_bytes: 8388608,
@@ -20583,7 +20428,6 @@ mod tests {
             duration_s: 0,
             max_events_bytes: 134217728,
             output: format!("{}/cap", tmp.as_str()),
-            profile_id: "b8s1-s3-drain".to_string(),
             pid: 4242,
             has_ring_bytes: true,
             ring_bytes: 8388608,
@@ -20717,7 +20561,6 @@ mod tests {
         let mut cfg = base_config(&format!("{}/s6", tmp.as_str()), 1 << 20);
         cfg.census_cell = "ordinary-linux".to_string();
         cfg.lifetimes_cell = "ordinary-linux".to_string();
-        cfg.lifetimes_profile = "test".to_string();
         cfg.has_lifetimes = true;
         let mut collector = Collector::new(cfg);
         collector.attach_ns = 100;

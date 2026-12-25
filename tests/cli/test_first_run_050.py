@@ -42,7 +42,7 @@ class FirstRunAcceptance(unittest.TestCase):
             self.assertIn(q['outcome'], {'observed', 'measured-zero',
                                          'retained-lower-bound', 'unknown'})
             for field in ('question', 'reason', 'scope', 'evidence',
-                          'profile', 'next_check', 'time_ns', 'observations'):
+                          'next_check', 'time_ns', 'observations'):
                 self.assertIn(field, q)
 
     def test_every_view_states_that_a_hostile_kernel_can_fake_it(self):

@@ -19,8 +19,7 @@ refuses it with exit 2. A version is never reinterpreted, and
 no schema number may be reused.
 
 The current release reads sessions 0.1.7, 0.3.2
-and 0.3.4, events 0.1.2 and 0.3.0, and
-profiles 0.1.3. See the [integrity/recovery contract](capture-integrity.md)
+and 0.3.4, and events 0.1.2 and 0.3.0. See the [integrity/recovery contract](capture-integrity.md)
 for the normal/strict exit table.
 
 A test reads one capture for each accepted session version and one with
@@ -92,7 +91,7 @@ without a home is removed, not shipped.
 | Verb | Help | Doc home |
 | --- | --- | --- |
 | `shared` | `shared --help` | [what the host can read](shared.md) |
-| `record` | `record --help` | [recording selection](recording-selection.md), [profiles](profiles.md) |
+| `record` | `record --help` | [recording selection](recording-selection.md) |
 | `report` | `report --help` | [format compatibility](format-compatibility.md), [checks](oracles.md) |
 | `top` | `top --help` | [quickstart](quickstart.md), [recording selection](recording-selection.md) |
 | `doctor` | `doctor --help` | [support](support.md), [troubleshooting](troubleshooting.md) |
@@ -102,7 +101,6 @@ without a home is removed, not shipped.
 | session | `schemas/session-v*.schema.json` | [format compatibility](format-compatibility.md) |
 | event | `schemas/event-v*.schema.json` | [format compatibility](format-compatibility.md) |
 | report | `schemas/report-v*.schema.json` | [format compatibility](format-compatibility.md), [checks](oracles.md) |
-| profile | `schemas/profile-v*.schema.json` | [profiles](profiles.md) |
 | doctor | `schemas/doctor-v*.schema.json` | [support](support.md) |
 
 ## Shipped licences

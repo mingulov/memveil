@@ -3,7 +3,7 @@
 //!
 //! The record verb and live top share
 //! this one narrow boundary: run options with fixed
-//! defaults, capability parsing, profile admission
+//! defaults, capability parsing, admission
 //! ([`decide_record`]), artifact discovery, and
 //! [`run_collector_with`], which runs admission plus
 //! collection and returns the raw outcome. Pre-run
@@ -35,6 +35,7 @@ use crate::model::exposure::{
 use crate::model::session::{EvidenceItem, GUEST_SOURCE_UNREAD, HYPERVISOR_ISOLATION};
 use crate::model::validate::check_opaque_id;
 use crate::platform::artifact_files::{join_root, restore_capture_ownership};
+use crate::platform::btf::MAX_KERNEL_BTF_BYTES;
 use crate::platform::clock::{MonoClock, check_timens};
 use crate::platform::evidence::{
     GuestInfo, HypervInfo, detect_environment, guest_source_unread, platform_cell_for_capability,
@@ -42,15 +43,15 @@ use crate::platform::evidence::{
 };
 use crate::platform::hash::sha256_hex;
 use crate::platform::kernelgate::remedy_for;
-use crate::platform::narrow::{
-    LiveValue, MAX_NARROW_BTF_BYTES, MAX_NARROW_FORMAT_BYTES, MAX_NARROW_IMAGE_BYTES, NarrowLive,
-    OffsetProbe, read_live_bid, read_live_bytes, read_live_config,
+use crate::platform::live_config::{
+    LiveValue, MAX_IMAGE_BYTES, read_live_bid, read_live_bytes, read_live_config,
 };
 use crate::platform::reader::{
     EvidenceReader, open_evidence_reader, read_evidence, read_host_file,
 };
 use crate::platform::runtime::object;
 use crate::platform::signal::LiveSignalSource;
+use crate::platform::trace_offsets::{MAX_FORMAT_BYTES, OffsetProbe};
 
 /// Default capture duration in seconds.
 pub const DEFAULT_DURATION_S: u64 = 60;
@@ -74,14 +75,6 @@ pub struct RecordOptions {
     pub max_events_bytes: u64,
     /// Output capture directory.
     pub output: String,
-    /// Explicit profile id or path.
-    pub profile: String,
-    /// True when --profile was passed.
-    pub has_profile: bool,
-    /// Profiles directory.
-    pub profiles_dir: String,
-    /// True when --profiles-dir was passed.
-    pub has_profiles_dir: bool,
     /// Requested capabilities list.
     pub capabilities: String,
     /// Device selector.
@@ -99,10 +92,6 @@ impl Default for RecordOptions {
             observe_after_ms: None,
             max_events_bytes: DEFAULT_MAX_EVENTS_BYTES,
             output: String::new(),
-            profile: String::new(),
-            has_profile: false,
-            profiles_dir: String::new(),
-            has_profiles_dir: false,
             capabilities: String::new(),
             device: String::new(),
             has_device: false,
@@ -286,10 +275,9 @@ fn load_fail_channel(refusal: Option<&LoadRefusal>) -> i64 {
     refusal.map(|parsed| parsed.channel).unwrap_or(0)
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct BindingOut {
-    ok: bool,
-    reason: String,
+/// What identifies the running kernel, as the recording names it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct KernelIdentity {
     config: LiveValue,
     config_src: String,
     btf: LiveValue,
@@ -298,46 +286,11 @@ struct BindingOut {
     image_bid: LiveValue,
 }
 
-fn live_value_empty() -> LiveValue {
-    LiveValue {
-        state: String::new(),
-        value: String::new(),
-        detail: String::new(),
-    }
-}
-
-impl Default for BindingOut {
-    fn default() -> Self {
-        Self {
-            ok: false,
-            reason: String::new(),
-            config: live_value_empty(),
-            config_src: String::new(),
-            btf: live_value_empty(),
-            format: live_value_empty(),
-            image: live_value_empty(),
-            image_bid: live_value_empty(),
-        }
-    }
-}
-
-/// Measure live narrow identities without comparing.
-///
-/// Reads the same live sources `check_binding`
-/// hashes (config plus source, btf, format, image,
-/// image build-id) for live-path candidates, which
-/// carry no parsed note to compare against. No format
-/// text comparison runs here. Hookless requests pass
-/// no format bytes, and the format identity records
-/// unmeasured instead of hashing empty input.
-fn measure_binding(root: &str, release: &str, format_bytes: Option<&[u8]>) -> BindingOut {
-    let mut out = BindingOut::default();
-    let mut live = NarrowLive::new();
-    let cfg = read_live_config(root, release);
-    live.config = cfg.value;
-    live.config_src = cfg.src;
-    live.btf = read_live_bytes(root, "/sys/kernel/btf/vmlinux", "btf", MAX_NARROW_BTF_BYTES);
-    live.format = match format_bytes {
+/// Read the running kernel's identity. Without attempts there is no format
+/// text, and its hash is said to be unmeasured.
+fn measure_kernel(root: &str, release: &str, format_bytes: Option<&[u8]>) -> KernelIdentity {
+    let config = read_live_config(root, release);
+    let format = match format_bytes {
         Some(bytes) => LiveValue {
             state: "value".to_string(),
             value: sha256_hex(bytes),
@@ -349,22 +302,19 @@ fn measure_binding(root: &str, release: &str, format_bytes: Option<&[u8]>) -> Bi
             detail: "no attempt hook selected".to_string(),
         },
     };
-    live.image = read_live_bytes(
-        root,
-        &format!("/boot/vmlinuz-{release}"),
-        "image",
-        MAX_NARROW_IMAGE_BYTES,
-    );
-    live.image_bid = read_live_bid(root);
-    out.config = live.config.clone();
-    out.config_src = live.config_src.clone();
-    out.btf = live.btf.clone();
-    out.format = live.format.clone();
-    out.image = live.image.clone();
-    out.image_bid = live.image_bid.clone();
-    out.ok = true;
-    out.reason = String::new();
-    out
+    KernelIdentity {
+        config: config.value,
+        config_src: config.src,
+        btf: read_live_bytes(root, "/sys/kernel/btf/vmlinux", "btf", MAX_KERNEL_BTF_BYTES),
+        format,
+        image: read_live_bytes(
+            root,
+            &format!("/boot/vmlinuz-{release}"),
+            "image",
+            MAX_IMAGE_BYTES,
+        ),
+        image_bid: read_live_bid(root),
+    }
 }
 
 /// Live boot id when present and well-formed, else None.
@@ -433,7 +383,7 @@ fn append_layout_evidence(evidence: &mut Vec<EvidenceItem>, lines: &[String]) {
 ///
 /// Valued reads render their bare hex; anything else is
 /// an explicit unavailable marker, never empty or zero.
-/// Empty states mean no binding ran (partial decisions);
+/// Empty states mean that nothing was read;
 /// other states carry the read failure reason.
 pub fn render_provenance(source: &str, v: &LiveValue) -> EvidenceItem {
     let mut item = EvidenceItem {
@@ -444,7 +394,7 @@ pub fn render_provenance(source: &str, v: &LiveValue) -> EvidenceItem {
     if v.state == "value" {
         item.interpretation = v.value.clone();
     } else if v.state.is_empty() {
-        item.interpretation = "unavailable: narrow identity unverified".to_string();
+        item.interpretation = "unavailable: not measured".to_string();
     } else if v.detail.is_empty() {
         item.interpretation = format!("unavailable: {}", v.state);
     } else {
@@ -496,7 +446,7 @@ struct Admission {
     sources: Admitted,
     /// The requested capabilities in order.
     selected_caps: String,
-    measured: BindingOut,
+    measured: KernelIdentity,
 }
 
 impl Admission {
@@ -524,7 +474,7 @@ fn attempt_format(reader: &EvidenceReader, sources: &Admitted) -> Option<Vec<u8>
     let site = ready.hooks.first()?;
     let name = format!("{}:{}", site.target_a, site.target_b);
     let path = tracepoint_file(reader, &name, "format");
-    read_evidence(reader, &path, MAX_NARROW_FORMAT_BYTES).ok()
+    read_evidence(reader, &path, MAX_FORMAT_BYTES).ok()
 }
 
 /// Admission evidence of one ordinary run, in capture order.
@@ -537,7 +487,7 @@ fn run_evidence(
 ) -> Vec<EvidenceItem> {
     let mut evidence = Vec::new();
     evidence.push(value_item(
-        "profile.decision".to_string(),
+        "hooks.check".to_string(),
         decision_text(&admission.sources).to_string(),
     ));
     if no_timens {
@@ -594,11 +544,7 @@ fn run_evidence(
     let measured = &admission.measured;
     evidence.push(render_provenance("kernel.build_id", &measured.image_bid));
     evidence.push(render_provenance("config.sha256", &measured.config));
-    let mut config_src = LiveValue {
-        state: String::new(),
-        value: String::new(),
-        detail: String::new(),
-    };
+    let mut config_src = LiveValue::default();
     if !measured.config_src.is_empty() {
         config_src.state = "value".to_string();
         config_src.value = measured.config_src.clone();
@@ -657,9 +603,6 @@ struct ExposureCells {
     dma: String,
 }
 
-/// What stands in the recorded fields for the id of a profile.
-const RUNNING_KERNEL: &str = "running-kernel";
-
 /// Collector settings for one admitted selection: every channel records
 /// the platform cell the guest maps to.
 fn collector_config(
@@ -681,8 +624,6 @@ fn collector_config(
         duration_s: opts.duration_s,
         max_events_bytes: opts.max_events_bytes,
         output: opts.output.clone(),
-        profile_id: RUNNING_KERNEL.to_string(),
-        grade: "candidate".to_string(),
         off_loc: offset(|probe| probe.loc_off),
         off_size: offset(|probe| probe.size_off),
         off_force: offset(|probe| probe.force_off),
@@ -716,10 +657,8 @@ fn collector_config(
         has_attempt: has(CAP_ATTEMPT_TRACE),
         has_lifetimes: has(CAP_OBJECT_LIFETIMES),
         lifetimes_cell: cells.lifetimes,
-        lifetimes_profile: RUNNING_KERNEL.to_string(),
         has_dma: has(CAP_DMA_PATHS),
         dma_cell: cells.dma,
-        dma_profile: RUNNING_KERNEL.to_string(),
         ..Default::default()
     }
 }
@@ -800,7 +739,7 @@ pub fn run_collector_with<W: WriterSource>(
     let env = detect_environment(&reader);
     // Exposure coverage names an exact platform cell: refuse
     // requests the guest verdict cannot map before
-    // profiles, attach, or output. Other channels proceed;
+    // attach, or output. Other channels proceed;
     // a mixed request still refuses as a whole, never
     // records its wired half alone.
     let cell_fix = unknown_cell_remedy(&env.guest, &env.hyperv);
@@ -813,7 +752,7 @@ pub fn run_collector_with<W: WriterSource>(
                 outcome: String::new(),
                 diagnostic,
                 fix: cell_fix.clone(),
-                code: "profile".to_string(),
+                code: "guest-unknown".to_string(),
                 unknown: false,
                 trusted: true,
             };
@@ -833,7 +772,7 @@ pub fn run_collector_with<W: WriterSource>(
                 outcome: String::new(),
                 diagnostic,
                 fix: cell_fix.clone(),
-                code: "profile".to_string(),
+                code: "guest-unknown".to_string(),
                 unknown: false,
                 trusted: true,
             };
@@ -853,7 +792,7 @@ pub fn run_collector_with<W: WriterSource>(
                 outcome: String::new(),
                 diagnostic,
                 fix: cell_fix.clone(),
-                code: "profile".to_string(),
+                code: "guest-unknown".to_string(),
                 unknown: false,
                 trusted: true,
             };
@@ -868,7 +807,7 @@ pub fn run_collector_with<W: WriterSource>(
                 outcome: String::new(),
                 diagnostic,
                 fix: cell_fix.clone(),
-                code: "profile".to_string(),
+                code: "guest-unknown".to_string(),
                 unknown: false,
                 trusted: true,
             };
@@ -909,7 +848,7 @@ pub fn run_collector_with<W: WriterSource>(
     let admission = Admission {
         sources,
         selected_caps: precheck.caps.join(","),
-        measured: measure_binding(root, &env.kernel.release, format.as_deref()),
+        measured: measure_kernel(root, &env.kernel.release, format.as_deref()),
     };
     let cells = ExposureCells {
         census: census_cell,
@@ -1107,7 +1046,7 @@ pub(crate) fn largest_mix_evidence() -> Vec<EvidenceItem> {
             ready(&crate::platform::hooks::COPY, Vec::new()),
         ],
         selected_caps: ORDINARY_CAPABILITIES.join(","),
-        measured: BindingOut::default(),
+        measured: KernelIdentity::default(),
     };
     let guest = GuestInfo {
         tech: "snp".to_string(),
@@ -1143,7 +1082,7 @@ mod tests {
     use crate::capture::loadcheck::parse_load_refusal;
     use crate::cli::report::refusal_stderr_lines;
 
-    use crate::platform::narrow::LiveValue;
+    use crate::platform::live_config::LiveValue;
     use crate::platform::outcome::OpOut;
 
     use crate::platform::test_support::{TestDir, repo_root};
@@ -1331,7 +1270,7 @@ mod tests {
         let v = render_provenance("k", &live_value("value", "ab12", ""));
         assert_eq!(v.interpretation, "ab12");
         let u = render_provenance("k", &live_value("", "", ""));
-        assert_eq!(u.interpretation, "unavailable: narrow identity unverified");
+        assert_eq!(u.interpretation, "unavailable: not measured");
         let s = render_provenance("k", &live_value("mismatch", "", ""));
         assert_eq!(s.interpretation, "unavailable: mismatch");
         let d = render_provenance("k", &live_value("uncheckable", "", "denied"));
@@ -1448,7 +1387,7 @@ mod tests {
     #[test]
     fn service_run_census_cell_unknown_refuses() {
         // Census on a contradicted guest verdict refuses
-        // naming the gap before profiles, attach, or output:
+        // naming the gap before attach, or output:
         // coverage names an exact cell or nothing.
         let mut opts = run_opts();
         opts.capabilities = "census".to_string();
@@ -1459,7 +1398,7 @@ mod tests {
             &mut writer,
         );
         assert_eq!(out.exit_code, EXIT_REFUSAL);
-        assert_eq!(out.code, "profile");
+        assert_eq!(out.code, "guest-unknown");
         assert!(
             out.diagnostic.contains("platform cell unknown for census"),
             "{}",
@@ -1471,7 +1410,7 @@ mod tests {
     #[test]
     fn service_run_mapping_cell_unknown_refuses() {
         // Mapping on a contradicted guest verdict refuses
-        // naming the gap before profiles, attach, or output:
+        // naming the gap before attach, or output:
         // coverage names an exact cell or nothing.
         let mut opts = run_opts();
         opts.capabilities = "mapping-inventory".to_string();
@@ -1482,7 +1421,7 @@ mod tests {
             &mut writer,
         );
         assert_eq!(out.exit_code, EXIT_REFUSAL);
-        assert_eq!(out.code, "profile");
+        assert_eq!(out.code, "guest-unknown");
         assert!(
             out.diagnostic
                 .contains("platform cell unknown for mapping-inventory"),
@@ -1495,7 +1434,7 @@ mod tests {
     #[test]
     fn service_run_context_cell_unknown_refuses() {
         // Context on a contradicted guest verdict refuses
-        // naming the gap before profiles, attach, or
+        // naming the gap before attach, or
         // output: coverage names an exact cell or nothing.
         let mut opts = run_opts();
         opts.capabilities = "exposure-context".to_string();
@@ -1506,7 +1445,7 @@ mod tests {
             &mut writer,
         );
         assert_eq!(out.exit_code, EXIT_REFUSAL);
-        assert_eq!(out.code, "profile");
+        assert_eq!(out.code, "guest-unknown");
         assert!(
             out.diagnostic
                 .contains("platform cell unknown for exposure-context"),
@@ -1550,7 +1489,7 @@ mod tests {
     #[test]
     fn service_run_denied_node_hooked_caps_name_the_remedy() {
         // Sources that need an identified platform refuse and
-        // say how to identify it, before profiles or output.
+        // say how to identify it, before output.
         for cap in ["census", "dma-paths"] {
             let mut opts = run_opts();
             opts.capabilities = cap.to_string();
@@ -1594,7 +1533,7 @@ mod tests {
             let admission = Admission {
                 sources,
                 selected_caps: caps.join(","),
-                measured: measure_binding(kernel.as_str(), "7.0.0", format.as_deref()),
+                measured: measure_kernel(kernel.as_str(), "7.0.0", format.as_deref()),
             };
             let cells = ExposureCells {
                 census: "c".to_string(),
@@ -1626,7 +1565,7 @@ mod tests {
             if attempts {
                 assert_eq!(text("format.sha256"), measured);
                 let want = "checked on this running kernel";
-                assert_eq!(text("profile.decision").as_deref(), Some(want));
+                assert_eq!(text("hooks.check").as_deref(), Some(want));
             }
         }
     }
@@ -1758,7 +1697,6 @@ mod tests {
             duration_s: 60,
             max_events_bytes: 134217728,
             output: format!("{}/cap", tmp.as_str()),
-            profile_id: "refuse-probe".to_string(),
             pid: 4242,
             ..Default::default()
         };

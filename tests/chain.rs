@@ -82,7 +82,7 @@ fn capture_report_top_chain() {
     );
     assert!(text.contains("attempts-3-session"), "text session id");
     assert!(
-        text.contains("verified bytes=1155, events=3"),
+        text.contains("verified bytes=1041, events=3"),
         "text verified bytes"
     );
     // Leg 2: the JSON render of the same capture.
@@ -97,7 +97,7 @@ fn capture_report_top_chain() {
         "json session id"
     );
     assert!(
-        json.contains("\"verified_bytes\": \"1155\""),
+        json.contains("\"verified_bytes\": \"1041\""),
         "json verified bytes"
     );
     assert!(
@@ -137,15 +137,13 @@ fn capture_report_top_chain() {
         ),
     ] {
         assert!(body.contains("attempts-3-session"), "{what} session id");
-        assert!(body.contains("1155"), "{what} verified bytes");
+        assert!(body.contains("1041"), "{what} verified bytes");
     }
 }
 
 #[test]
 #[ignore = "needs root: tools/vm-root-tests runs it"]
 fn record_report_top_live_chain() {
-    let root = repo_root();
-    let profiles = root.join("profiles");
     let work = workdir("live");
     let cap = work.join("cap");
     // Leg 0: record a real 2 s capture.
@@ -155,8 +153,6 @@ fn record_report_top_live_chain() {
         "2",
         "--output",
         cap.to_str().expect("tmp path is UTF-8"),
-        "--profiles-dir",
-        profiles.to_str().expect("profiles path is UTF-8"),
     ]);
     if record.status.code() != Some(0) {
         eprintln!(

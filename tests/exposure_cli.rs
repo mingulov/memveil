@@ -36,6 +36,8 @@ fn mint_capture_from(
 ) -> PathBuf {
     let mut session = parse_session(base_session.as_bytes()).expect("base parses");
     let base_id = std::mem::replace(&mut session.session_id, format!("w-{tag}"));
+    // A recording made here holds no ids of an older one.
+    session.old_ids.clear();
     edit(&mut session);
     if settle {
         session.q_terminal.status = "complete_for_scope".to_string();
@@ -91,14 +93,6 @@ fn mint_census_capture(
 fn add_two_census_intervals(session: &mut Session) {
     session.synthetic = true;
     session.capture_mode = "synthetic".to_string();
-    let profile = session
-        .exposure
-        .sources
-        .iter()
-        .find(|row| row.source_id == "sharing-census")
-        .expect("base source")
-        .profile_id
-        .clone();
     let origin = session.window_start_ns;
     for (sample_id, offset, value) in [
         ("direct-map-baseline", 100u64, 10u64),
@@ -109,7 +103,6 @@ fn add_two_census_intervals(session: &mut Session) {
         session.exposure.sources.push(CoverageSource {
             source_id: "direct-map-census".to_string(),
             capability: "census".to_string(),
-            profile_id: profile.clone(),
             subject_id: "guest-direct-map".to_string(),
             platform_cell: "ordinary-linux".to_string(),
             address_namespace: "guest_physical".to_string(),
@@ -380,6 +373,7 @@ fn mint_checkpoint_capture(tag: &str, edit: impl FnOnce(&mut Session)) -> PathBu
     session.end_reason = "checkpoint".to_string();
     session.has_checkpoint_generation = true;
     session.checkpoint_generation = 1;
+    session.old_ids.clear();
     edit(&mut session);
     let events = MAPPING_A_EVENTS.replace(base_id.as_str(), &session.session_id);
     session.integrity.events_bytes = events.len() as u64;
@@ -507,4 +501,32 @@ fn copy_sums_above_two_to_the_64_are_withheld_or_exact() {
     let exact = (u128::from(u64::MAX) * 2).to_string();
     assert!(run(&["--assessment"]).contains(&exact), "{exact}");
     std::fs::remove_dir_all(&out).expect("remove only the generated capture");
+}
+
+// The real recordings still have the id of a document and a grade. The seal
+// covers the ids, and no view shows them. Goes when they are recorded again.
+#[test]
+fn old_ids_are_sealed_and_never_shown() {
+    let dir = repo_root().join("examples/real-capture");
+    let session = std::fs::read_to_string(dir.join("session.json")).expect("session");
+    assert!(session.contains("\"profile_id\""));
+    for format in ["text", "json", "markdown"] {
+        let args = ["--format", format, dir.to_str().expect("utf-8")];
+        let out = run_report(&args.map(String::from));
+        assert_eq!(out.status.code(), Some(0), "{format}");
+        let text = String::from_utf8(out.stdout).expect("utf-8");
+        assert!(!text.contains("profile_id"), "{format}");
+        assert!(!text.contains("grade\""), "{format}");
+    }
+    let other = session.replacen("\"profile_id\":\"", "\"profile_id\":\"x", 1);
+    assert_ne!(other, session);
+    let copy = std::env::temp_dir().join(format!("memveil-old-ids-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&copy);
+    std::fs::create_dir_all(&copy).expect("directory");
+    std::fs::write(copy.join("session.json"), other).expect("session");
+    std::fs::copy(dir.join("events.ndjson"), copy.join("events.ndjson")).expect("events");
+    let out = run_report(&[copy.to_string_lossy().into_owned()]);
+    assert_eq!(out.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("commitment mismatch"));
+    let _ = std::fs::remove_dir_all(&copy);
 }

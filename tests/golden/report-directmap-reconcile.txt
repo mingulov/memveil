@@ -10,7 +10,7 @@ duration: 0.010000000 s (10000000 ns)
 environment: mode=unknown detection=unverified evidence=0
 MemVeil performs no attestation.
 recorded kernel.release: unavailable (no captured provenance)
-recorded profile.decision: unavailable (no captured provenance)
+recorded hooks.check: unavailable (no captured provenance)
 recorded measurement_scope: unavailable (no captured provenance)
 devices (0):
 capabilities:
@@ -37,8 +37,8 @@ quality:
     scope: capture finalization
     reason: Synthetic control does not assert live settlement.
 exposure coverage (2):
-  direct-map-census/census: available [none] profile=synthetic-census-directmap cell=ordinary-linux window=[11000000,12000000) detail=complete_for_scope/unknown
-  direct-map-census/census: available [none] profile=synthetic-census-directmap cell=ordinary-linux window=[18000000,19000000) detail=complete_for_scope/unknown
+  direct-map-census/census: available [none] cell=ordinary-linux window=[11000000,12000000) detail=complete_for_scope/unknown
+  direct-map-census/census: available [none] cell=ordinary-linux window=[18000000,19000000) detail=complete_for_scope/unknown
 exposure objects (0):
 exposure samples (2):
   direct-map-baseline [direct-map-census] count interval: direct-1g-leaves=1, direct-2m-leaves=1, direct-4k-slots=19, direct-enc-marked-slots=5, direct-unmapped-slots=3 (visited 262678, returned 262678) detail=complete_for_scope/unknown

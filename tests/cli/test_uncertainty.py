@@ -229,7 +229,7 @@ class Uncertainty(unittest.TestCase):
         for name in ('mapping_lifecycle', 'pool_stats'):
             session['capabilities'][name].update(
                 status='verified', reason='Independent synthetic diagnostics test.',
-                hooks=['synthetic:review'], profile_id='synthetic-regions-1')
+                hooks=['synthetic:review'])
         session['quality']['detail']['scope'] = 'Independently authored complete synthetic records'
         session['quality']['correlation']['reason'] = 'No omitted records; one explicitly unpaired map'
         events = []
@@ -241,7 +241,6 @@ class Uncertainty(unittest.TestCase):
                 'seq': str(n), 'ts_ns': str(1100000000 + n * 1000),
                 'kind': kind, 'source': {
                     'hook': 'synthetic:review', 'backend': 'synthetic',
-                    'profile_id': 'synthetic-regions-1',
                     'measurement': 'observed', 'correlation': correlation},
                 'data': data})
 

@@ -19,11 +19,11 @@ use crate::bpf::attach::{AttachKind, AttachSpec};
 use crate::bpf::maps::{BPF_MAP_TYPE_ARRAY, BPF_MAP_TYPE_HASH, BPF_MAP_TYPE_RINGBUF};
 use crate::bpf::poll::open_consumer;
 use crate::model::exposure::{ChannelQuality, CoverageSource};
+use crate::platform::btf::MAX_KERNEL_BTF_BYTES;
 use crate::platform::btf::resolve_btf_member;
 use crate::platform::hooks;
-use crate::platform::narrow::MAX_NARROW_BTF_BYTES;
+use crate::platform::live_types::{LiveVerdict, live_refuse, live_unknown};
 use crate::platform::outcome::OpOut;
-use crate::platform::profiles::{LiveVerdict, live_refuse, live_unknown};
 use crate::platform::reader::read_host_file;
 use crate::platform::runtime::object;
 use aya::maps::{Array, HashMap, Map, MapData, RingBuf};
@@ -52,12 +52,11 @@ pub const LIFETIMES_NAMESPACE: &str = "session_token";
 /// Capture phase of the producer.
 pub const LIFETIMES_PHASE: &str = "observed";
 
-/// Refusal code: default or otherwise unbound selection.
-pub const LIFETIMES_PROFILE_NOT_ADMITTED: &str = "lifetimes_profile_not_admitted";
-/// Refusal code: explicit SNP profile without runtime SNP evidence.
+/// Refusal code: this kernel lacks a hook or a field.
+pub const LIFETIMES_NOT_AVAILABLE: &str = "lifetimes-not-available";
+/// Refusal code: no identified SEV-SNP or TDX guest.
 pub const LIFETIMES_RUNTIME_TECHNOLOGY_NOT_BOUND: &str = "lifetimes_runtime_technology_not_bound";
-/// Refusal code: the observed peer topology is not bound by
-/// the lifetimes profile.
+/// Refusal code: the signs of Hyper-V contradict each other.
 pub const LIFETIMES_PEER_TOPOLOGY_NOT_BOUND: &str = "lifetimes_peer_topology_not_bound";
 /// Lifetimes control block length in bytes.
 pub const CONTROL_LEN: usize = 48;
@@ -556,7 +555,7 @@ impl NativeLifetimes {
         if let Some(offset) = self.preflighted_offset {
             return Some(offset);
         }
-        let data = read_host_file(VMLINUX_BTF, "btf", MAX_NARROW_BTF_BYTES).ok()?;
+        let data = read_host_file(VMLINUX_BTF, "btf", MAX_KERNEL_BTF_BYTES).ok()?;
         resolve_birth_offset(&data)
     }
 
@@ -1215,7 +1214,6 @@ impl LifetimesCloseHealth {
 
 /// Build the `object-lineage` coverage row for one capture.
 pub fn build_lifetimes_coverage(
-    profile_id: &str,
     platform_cell: &str,
     window_start_ns: u64,
     window_end_ns: u64,
@@ -1251,7 +1249,6 @@ pub fn build_lifetimes_coverage(
     CoverageSource {
         source_id: LIFETIMES_SOURCE_ID.to_string(),
         capability: LIFETIMES_CAPABILITY.to_string(),
-        profile_id: profile_id.to_string(),
         subject_id: LIFETIMES_SUBJECT_ID.to_string(),
         platform_cell: platform_cell.to_string(),
         address_namespace: LIFETIMES_NAMESPACE.to_string(),
@@ -1288,7 +1285,6 @@ pub fn build_lifetimes_coverage(
 /// Build an unavailable `object-lineage` coverage row: unwritten
 /// facts stay visible as quarantined, never a silent skip.
 pub fn build_unavailable_lifetimes_coverage(
-    profile_id: &str,
     platform_cell: &str,
     window_start_ns: u64,
     window_end_ns: u64,
@@ -1296,7 +1292,6 @@ pub fn build_unavailable_lifetimes_coverage(
     CoverageSource {
         source_id: LIFETIMES_SOURCE_ID.to_string(),
         capability: LIFETIMES_CAPABILITY.to_string(),
-        profile_id: profile_id.to_string(),
         subject_id: LIFETIMES_SUBJECT_ID.to_string(),
         platform_cell: platform_cell.to_string(),
         address_namespace: LIFETIMES_NAMESPACE.to_string(),
@@ -1731,13 +1726,13 @@ mod tests {
     fn coverage_row_validates() {
         let clean = LifetimesCapture::new();
         let close = LifetimesCloseHealth::clean();
-        let row = build_lifetimes_coverage("synthetic-lt-1", "sev-snp", 100, 200, &clean, &close);
+        let row = build_lifetimes_coverage("sev-snp", 100, 200, &clean, &close);
         assert_eq!(row.status, "available");
         assert_eq!(row.reason, "none");
         row.validate().expect("clean row validates");
         let mut lossy = LifetimesCapture::new();
         lossy.transport_loss = true;
-        let row = build_lifetimes_coverage("synthetic-lt-1", "sev-snp", 100, 200, &lossy, &close);
+        let row = build_lifetimes_coverage("sev-snp", 100, 200, &lossy, &close);
         assert_eq!(row.status, "partial");
         assert_eq!(row.reason, "quarantined");
         row.validate().expect("lossy row validates");
@@ -1752,7 +1747,7 @@ mod tests {
         use crate::model::exposure::{AGGREGATE, DETAIL, TERMINAL};
         let clean = LifetimesCapture::new();
         let close = LifetimesCloseHealth::clean();
-        let row = build_lifetimes_coverage("synthetic-lt-1", "sev-snp", 100, 200, &clean, &close);
+        let row = build_lifetimes_coverage("sev-snp", 100, 200, &clean, &close);
         assert_eq!(row.quality[TERMINAL].status, "complete_for_scope");
         assert_eq!(row.quality[TERMINAL].loss, Some(0));
         for failed in [
@@ -1769,8 +1764,7 @@ mod tests {
                 ..LifetimesCloseHealth::clean()
             },
         ] {
-            let row =
-                build_lifetimes_coverage("synthetic-lt-1", "sev-snp", 100, 200, &clean, &failed);
+            let row = build_lifetimes_coverage("sev-snp", 100, 200, &clean, &failed);
             assert_eq!(row.status, "partial");
             assert_eq!(row.reason, "quarantined");
             assert_eq!(row.quality[DETAIL].status, "partial");

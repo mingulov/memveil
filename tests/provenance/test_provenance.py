@@ -64,7 +64,6 @@ STATIC_INPUTS = [
     "examples/real-capture/session.json",
     "examples/lifecycle-copy/events.ndjson",
     "examples/lifecycle-copy/session.json",
-    "profiles/manifest.txt",
     "Cargo.toml", "Cargo.lock",
     "deny.toml",
     "build.rs", "src/lib.rs", "src/main.rs", "src/program.rs",
@@ -182,8 +181,6 @@ def spdx_of(path):
 # its current contract.
 SCHEMA_FAMILIES = (
     ("event-v", "event_schema_version", "event_retained_versions"),
-    ("profile-v", "profile_schema_version",
-     "profile_retained_versions"),
     ("doctor-v", "doctor_schema_version",
      "doctor_retained_versions"),
     ("report-v", "report_schema_version",
@@ -205,8 +202,6 @@ SCHEMA_CONTRACTS = {
     "schema_version": "0.3.4",
     "event_schema_version": "0.3.0",
     "event_retained_versions": ["0.1.2"],
-    "profile_schema_version": "0.1.3",
-    "profile_retained_versions": [],
     "doctor_schema_version": "0.1.1",
     "doctor_retained_versions": [],
     "report_schema_version": "0.4.0",
@@ -782,15 +777,6 @@ def main(argv):
     missing = [rel for rel in STATIC_INPUTS
                if not os.path.isfile(os.path.join(ROOT, rel))]
     check("package-static-inputs", not missing, "; ".join(missing))
-    with open(os.path.join(ROOT, "profiles", "manifest.txt")) as handle:
-        listed = [line.strip() for line in handle if line.strip()]
-    check("profiles-manifest-nonempty", len(listed) >= 1)
-    for name in listed:
-        path = os.path.join(ROOT, "profiles", name)
-        check("profile-%s" % name, os.path.isfile(path))
-        with open(path) as handle:
-            json.load(handle)
-
     print("provenance: all checks passed")
     return 0
 

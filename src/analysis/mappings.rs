@@ -2424,7 +2424,6 @@ mod tests {
             kind: kind.to_string(),
             source_hook: "h".to_string(),
             source_backend: "test".to_string(),
-            source_profile_id: "p1".to_string(),
             source_measurement: "observed".to_string(),
             source_correlation: "direct".to_string(),
             ..Default::default()

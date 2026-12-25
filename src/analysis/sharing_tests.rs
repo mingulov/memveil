@@ -267,7 +267,6 @@ fn pair(sharing: Option<Sharing>) -> (Report, Session) {
             capability: "object-lifetimes".into(),
             platform_cell: "sev-snp".into(),
             status: "available".into(),
-            profile_id: "fixture-1".into(),
             window_start_ns: 5,
             window_end_ns: 950,
             ..CoverageSource::example()

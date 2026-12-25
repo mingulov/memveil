@@ -1130,7 +1130,6 @@ pub fn build_coverage(scan: &ContextScan, ctx: &CoverageCtx) -> (CoverageSource,
     let coverage = CoverageSource {
         source_id: SOURCE_ID.to_string(),
         capability: "exposure-context".to_string(),
-        profile_id: ctx.profile_id.clone(),
         subject_id: "guest-configuration".to_string(),
         platform_cell: ctx.cell.clone(),
         address_namespace: "not_applicable".to_string(),
@@ -1220,7 +1219,6 @@ pub fn build_unavailable_coverage(
     let coverage = CoverageSource {
         source_id: SOURCE_ID.to_string(),
         capability: "exposure-context".to_string(),
-        profile_id: ctx.profile_id.clone(),
         subject_id: "guest-configuration".to_string(),
         platform_cell: ctx.cell.clone(),
         address_namespace: "not_applicable".to_string(),

@@ -1282,10 +1282,10 @@ pub fn list_preflight_dir(
     list_dir_contained(&reader.root, path, cap)
 }
 
-/// Read one small host file (profile, manifest), capped at `cap` bytes.
+/// Read one small host file capped at `cap` bytes.
 ///
-/// Unlike `read_evidence` this never maps a fixture root: profile
-/// and manifest paths are taken literally. Fails with E_IO on open/read
+/// Unlike `read_evidence` this never maps a fixture root:
+/// the path is taken literally. Fails with E_IO on open/read
 /// failure and E_TOO_BIG past the cap.
 pub fn read_host_file(path: &str, what: &str, cap: usize) -> Result<Vec<u8>, EvidenceError> {
     read_bounded_local(path, what, cap)
@@ -1377,7 +1377,7 @@ mod tests {
 
     #[test]
     fn meta_missing() {
-        let err = open_evidence_reader(&fx("profiles-test")).unwrap_err();
+        let err = open_evidence_reader(&fx("no-such-tree")).unwrap_err();
         assert_eq!(err.code, E_META_MISSING);
     }
 

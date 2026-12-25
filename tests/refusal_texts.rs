@@ -194,7 +194,7 @@ fn names_a_release(lower: &str) -> bool {
     })
 }
 
-/// True when the text holds a profile id with a release in it.
+/// True when the text holds the name of a kernel with a release in it.
 fn names_a_release_in_an_id(lower: &str) -> bool {
     lower.split_whitespace().any(|word| {
         word.find("linux-").is_some_and(|at| {
@@ -204,19 +204,17 @@ fn names_a_release_in_an_id(lower: &str) -> bool {
     })
 }
 
-const ID_WITH_RELEASE: &str = "a profile id with a release in it";
+const ID_WITH_RELEASE: &str = "a name with a release in it";
 
 fn why_refused(text: &str) -> Option<&'static str> {
     let lower = text.to_ascii_lowercase();
     if names_a_release(&lower) {
         return Some("a kernel release as a condition");
     }
-    let removed = [
-        "memveil qualify",
-        "bind-profile",
-        "profile residence",
-        "profile cleanup",
-    ];
+    let removed = ["memveil qualify", "bind-profile"];
+    if lower.contains("profile") && lower != "profile_id" {
+        return Some("a document that is gone");
+    }
     if removed.iter().any(|word| lower.contains(word)) {
         return Some("a removed command");
     }
@@ -249,19 +247,20 @@ fn the_search_sees_what_it_must() {
         "needs 6.11 or newer",
         "needs 6.11 or later",
         "a kernel >= 6.11",
-        "--profile linux-7.0.14-x86-dma-ordinary records the events",
-        "try --profile linux-x86_64-6plus-reference",
+        "linux-7.0.14-x86-dma-ordinary records the events",
+        "try linux-x86_64-6plus-reference",
+        "--profile takes a shipped id",
         "needs Linux 7.3",
         "re-prove with memveil qualify",
         "tracefs reads follow libbpf's order",
-        "a signature that the profile does not record",
+        "a signature that the program does not record",
         "binds no frozen {cap} hook",
     ] {
         assert!(why_refused(bad).is_some(), "{bad}");
     }
     for good in [
         "version 0.6.1+ of nothing",
-        "--profile linux-x86-64-dma-page-coherent records page mappings",
+        "--capability dma-paths records page mappings",
         "older captures need memveil 0.5.0 or older",
     ] {
         assert_eq!(why_refused(good), None, "{good}");

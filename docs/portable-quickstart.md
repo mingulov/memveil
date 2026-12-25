@@ -9,7 +9,7 @@ pages, shell completions and licences.
 
 ## One file
 
-The single file needs nothing beside it: the reference profiles are inside.
+The single file needs nothing beside it: the probes are inside.
 
 ```sh
 file=memveil-0.6.1-linux-x86_64-musl
@@ -29,9 +29,6 @@ changed release, because the list comes from the same place: see
 `"./$file" doctor` checks whether this machine allows I/O tracing.
 Without root it usually ends with `verdict: unavailable`, because only root can
 read the tracing files. That verdict is about I/O tracing, not about `shared`.
-
-It prints `profile-source: built-in`. See
-[where profiles come from](profiles.md#where-profiles-come-from).
 
 ## The bundle
 
@@ -112,10 +109,9 @@ The first report replays a real attempt-only capture and shows
 30 attempts with zero recorded detail loss and verified integrity. A replay says
 nothing about whether this machine can record.
 
-Tracing needs root and a
-kernel that passes the live checks, and some experimental capabilities need a
-profile made for the machine. See `docs/support.md` and `docs/quickstart.md`. Use
-`--profiles-dir DIR` to select another profile tree.
-Offline `version`, `report`, and `top` need no kernel profile.
+Tracing needs root and a kernel that
+[passes the checks](support.md#what-the-running-kernel-decides). `memveil doctor`
+says which sources can record here. Offline `version`, `report`, and `top DIR`
+need nothing of the kernel.
 On ordinary Linux the hookless `mapping-inventory,exposure-context`
 capabilities can also run without root. These sources can be partial.
