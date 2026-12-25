@@ -10,7 +10,9 @@ For the person who keeps MemVeil alive without changing its code.
    distributions. GitHub stops it after 60 days without a commit: start it by
    hand under *Actions*, then it goes on. A run by hand on a branch tries all of it and
    opens nothing.
-2. Merge the pull requests of Dependabot that are green.
+2. Merge the pull requests of Dependabot that are green. `main` takes nothing without
+   `build`, `tests`, `packages`, `probes` and `numbers`: a rule under *Settings*, *Rules*
+   has these names.
 3. `tools/kernel-row --newest` names the newest kernel. If the tests do not
    have it: `tools/kernel-row v7.5 --numbers`, and a pull request.
 4. If something changed for users, release: [RELEASING.md](https://github.com/mingulov/memveil/blob/main/RELEASING.md).
@@ -50,7 +52,7 @@ The main compiler can move at any time. The rest belongs together:
 | `probes` or `kernels`: now absent or different, on a new kernel | The kernel changed a function. Recording goes on without this part and says so. If that is right, `tools/vm-probe-load --update-lock` |
 | `kernels`: a release candidate does not start | Wait for the next one |
 | `NOT CHECKED` | A download failed: run the job again. A kernel that is gone from the archive: `tools/kernel-row` with a newer one of the same series |
-| `numbers` | Do not release. A number of the program is wrong on this kernel |
+| `numbers on` a kernel, and with it `numbers` | Do not release. A number of the program is wrong on this kernel |
 | `install` | A distribution changed its image or its package tool. The files of the release may still be good: try one by hand |
 | `reproduce`: NOT the same | A build in a clean container gave other bytes than `ci` on the same commit. `tools/reproduce --out FILE PROGRAM` keeps the other one: compare them before the next release. When the build failed, run the job again |
 | `next-compiler` | Nothing now. Do not move the nightly past the last good one |

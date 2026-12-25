@@ -250,7 +250,8 @@ jobs:
   # The program records known traffic, too much traffic and known sharing;
   # its numbers must equal those of three test modules and of the kernel's
   # own histograms.
-  numbers:
+  numbers-on:
+    name: numbers on ${{ matrix.kernel }}
     needs: build
     if: ${{ !cancelled() && needs.build.result == 'success' }}
     strategy:
@@ -285,3 +286,16 @@ jobs:
           path: numbers-logs/
           if-no-files-found: warn
           retention-days: 7
+
+  # One name for the rule that guards main, whatever the kernels above are.
+  # always(): a skipped job would pass there, also after a stopped run.
+  numbers:
+    needs: [build, numbers-on]
+    if: ${{ always() && needs.build.result == 'success' }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    steps:
+      - name: Every kernel passed
+        env:
+          RESULT: ${{ needs.numbers-on.result }}
+        run: test "$RESULT" = success
