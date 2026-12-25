@@ -740,54 +740,6 @@ fn random_calls_match_a_page_by_page_model() {
 }
 
 #[test]
-fn the_span_is_the_one_of_the_last_sweep() {
-    struct Nothing;
-    impl TraversalBackend for Nothing {
-        fn sweep(&mut self, _: &SweepPlan, _: &mut dyn FnMut() -> bool) -> TraversalOutcome {
-            TraversalOutcome::refused("memory-changed", 0, 0)
-        }
-    }
-    let mut noted = SpanNoted::new(Nothing);
-    assert_eq!(noted.span, None);
-    for (from, to) in [(1, 9), (1, 17)] {
-        let plan = crate::capture::direct_map::plan_traversal(from, to).unwrap();
-        noted.sweep(&plan, &mut || false);
-        assert_eq!(noted.span, Some((from, to)));
-    }
-}
-
-/// The trait answers for a backend that does not, so nothing else notices a
-/// question that stops here.
-#[test]
-fn every_question_goes_through_to_the_backend() {
-    struct Speaks;
-    impl TraversalBackend for Speaks {
-        fn sweep(&mut self, _: &SweepPlan, _: &mut dyn FnMut() -> bool) -> TraversalOutcome {
-            TraversalOutcome::default()
-        }
-        fn drain_evidence(&mut self) -> Vec<String> {
-            vec!["said".into()]
-        }
-        fn shared_runs(&mut self) -> Option<SharedRuns> {
-            Some(SharedRuns::default())
-        }
-        fn page_marks(&mut self, first: u64, out: &mut [u64]) -> bool {
-            out.fill(first);
-            true
-        }
-        fn core_addresses(&mut self, _: &[(u64, u64)]) -> Option<WalkAddresses> {
-            Some(WalkAddresses::default())
-        }
-    }
-    let mut noted = SpanNoted::new(Speaks);
-    let mut marks = [0; 2];
-    assert_eq!(noted.drain_evidence(), ["said"]);
-    assert!(noted.shared_runs().is_some());
-    assert!(noted.page_marks(7, &mut marks) && marks == [7; 2]);
-    assert!(noted.core_addresses(&[]).is_some());
-}
-
-#[test]
 fn any_records_give_a_section_that_can_be_stored() {
     let mut seed = 0x1234_5678_9abc_def1u64;
     let mut next = |n: u64| {

@@ -4,11 +4,8 @@
 //! Page numbers live here only. No type in this file prints them, and what
 //! [`PageLedger::finish`] returns holds counts and times.
 
-use super::direct_map::{
-    DirectMapStored, SweepPlan, TraversalBackend, TraversalOutcome, WalkAddresses,
-};
+use super::direct_map::{DirectMapStored, TraversalOutcome};
 use super::lifetime_resolver::{LT_DIR_SHARE, LifetimeObservation};
-use super::page_kinds::SharedRuns;
 use super::sharer::Sharers;
 use crate::model::sharing::{COMPARED, COMPLETE, MAX_SHARED_RANGES, SharedRange, Sharing};
 use std::cmp::Reverse;
@@ -88,45 +85,6 @@ impl Sweeps {
             gained: i64::try_from(i128::from(after) - i128::from(before))
                 .map_err(|_| "sweep-incomplete")?,
         })
-    }
-}
-
-/// Remembers the slots of the last sweep: a repeated one can read others.
-pub(crate) struct SpanNoted<B> {
-    inner: B,
-    /// First and end slot.
-    pub span: Option<(u64, u64)>,
-}
-
-impl<B> SpanNoted<B> {
-    pub(crate) fn new(inner: B) -> Self {
-        Self { inner, span: None }
-    }
-}
-
-impl<B: TraversalBackend> TraversalBackend for SpanNoted<B> {
-    fn sweep(&mut self, plan: &SweepPlan, stopped: &mut dyn FnMut() -> bool) -> TraversalOutcome {
-        // Not the short one over the kernel image.
-        if plan.at.image == 0 {
-            self.span = Some((plan.start_slot, plan.end_slot));
-        }
-        self.inner.sweep(plan, stopped)
-    }
-
-    fn shared_runs(&mut self) -> Option<SharedRuns> {
-        self.inner.shared_runs()
-    }
-
-    fn page_marks(&mut self, first: u64, out: &mut [u64]) -> bool {
-        self.inner.page_marks(first, out)
-    }
-
-    fn core_addresses(&mut self, ram: &[(u64, u64)]) -> Option<WalkAddresses> {
-        self.inner.core_addresses(ram)
-    }
-
-    fn drain_evidence(&mut self) -> Vec<String> {
-        self.inner.drain_evidence()
     }
 }
 

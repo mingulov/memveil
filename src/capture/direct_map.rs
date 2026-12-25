@@ -1463,7 +1463,8 @@ fn kinds_outside_pool<B: TraversalBackend + ?Sized>(
 /// on the capture clock (the backend-internal wall time stays
 /// informational only). Over-budget remainders gap explicitly
 /// and gap lists fold past [`TRAVERSAL_MAX_GAPS`] into one
-/// `too-many-gaps` range.
+/// `too-many-gaps` range. The first and the end slot of that last sweep come
+/// back beside the record, which must not hold them.
 pub fn capture_traversal(
     reader: &EvidenceReader,
     backend: &mut impl TraversalBackend,
@@ -1471,7 +1472,7 @@ pub fn capture_traversal(
     handle: &str,
     clock: &mut impl ClockSource,
     control: &mut SweepControl,
-) -> (TraversalRecord, Vec<String>) {
+) -> (TraversalRecord, Option<(u64, u64)>) {
     let start_ns = clock.now();
     let mut evidence = Vec::new();
     let mut refused = |reason: &'static str, detail: String, end_ns: u64| {
@@ -1482,9 +1483,9 @@ pub fn capture_traversal(
                 outcome,
                 platform_cell: platform_cell.to_string(),
                 evidence_id: handle.to_string(),
-                gap_evidence: evidence.clone(),
+                gap_evidence: std::mem::take(&mut evidence),
             },
-            evidence.clone(),
+            None,
         )
     };
     let started = std::time::Instant::now();
@@ -1653,9 +1654,9 @@ pub fn capture_traversal(
             outcome,
             platform_cell: platform_cell.to_string(),
             evidence_id: handle.to_string(),
-            gap_evidence: evidence.clone(),
+            gap_evidence: evidence,
         },
-        evidence,
+        Some((plan.start_slot, plan.end_slot)),
     )
 }
 
@@ -2545,7 +2546,7 @@ pub(crate) mod tests {
         let mut clock = crate::capture::collector::script::ScriptClock::new();
         clock.step = 8_000_000;
         clock.add(1_000);
-        let (record, evidence) = capture_traversal(
+        let (record, _) = capture_traversal(
             &reader,
             &mut backend,
             "none",
@@ -2561,7 +2562,6 @@ pub(crate) mod tests {
         assert!(record.outcome.complete);
         assert_eq!(record.outcome.start_ns, 1_000);
         assert_eq!(record.outcome.end_ns, 1_000 + 8_000_000);
-        assert!(evidence.is_empty());
         assert!(record.gap_evidence.is_empty());
     }
 
@@ -2595,7 +2595,7 @@ pub(crate) mod tests {
         let mut clock = crate::capture::collector::script::ScriptClock::new();
         clock.step = 8_000_000;
         clock.add(1_000);
-        let (record, evidence) = capture_traversal(
+        let (record, _) = capture_traversal(
             &reader,
             &mut backend,
             "none",
@@ -2614,8 +2614,8 @@ pub(crate) mod tests {
         let coverage = build_traversal_coverage(&record.outcome, "none", "ev-1");
         assert_eq!(coverage.status, "unavailable");
         assert_eq!(coverage.reason, "access-denied");
-        assert_eq!(evidence.len(), 1);
-        assert!(evidence[0].contains("kallsyms denied"));
+        assert_eq!(record.gap_evidence.len(), 1);
+        assert!(record.gap_evidence[0].contains("kallsyms denied"));
     }
 
     #[test]

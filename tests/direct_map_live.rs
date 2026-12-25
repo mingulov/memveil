@@ -98,7 +98,7 @@ fn live_sweep_is_complete_and_matches_the_witness() {
     for _ in 0..5 {
         let before = witness.then(witness_walk);
         let mut clock = Uptime(std::time::Instant::now());
-        let (record, notes) = capture_traversal(
+        let (record, _) = capture_traversal(
             &reader,
             &mut backend,
             "live",
@@ -111,7 +111,7 @@ fn live_sweep_is_complete_and_matches_the_witness() {
             },
         );
         let after = witness.then(witness_walk);
-        let at = &record.outcome;
+        let (at, notes) = (&record.outcome, &record.gap_evidence);
         let mapped = at.counts.slots_4k + at.counts.leaves_2m * 512 + at.counts.leaves_1g * 262_144;
         println!(
             "vm-sweep: levels={levels} mapped={mapped} 2m={} 1g={} marked={} unmapped={} wall_ms={} witness={before:?}..{after:?} {notes:?}",
@@ -149,7 +149,7 @@ fn live_sweep_is_complete_and_matches_the_witness() {
 
 /// Mapped and shared pages of one complete sweep, and how it was read.
 fn sweep_now(backend: &mut NativeTraversal) -> (Pages, bool) {
-    let (record, notes) = capture_traversal(
+    let (record, _) = capture_traversal(
         &open_evidence_reader("").expect("live reader"),
         backend,
         "live",
@@ -161,7 +161,7 @@ fn sweep_now(backend: &mut NativeTraversal) -> (Pages, bool) {
             kinds: true,
         },
     );
-    let at = record.outcome;
+    let (at, notes) = (record.outcome, record.gap_evidence);
     assert!(at.complete, "{notes:?}");
     let mapped = at.mapped_pages().expect("mapped");
     let shared = mapped - at.counts.marked;
