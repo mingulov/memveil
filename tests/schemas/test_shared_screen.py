@@ -1,12 +1,15 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """The JSON of `memveil shared` passes its schema, and the schema names every
 fact, for each made-up recording that ended."""
+import json
+import shutil
 import subprocess
 
 import pytest
 
 from support import recording
 from support.program import PROGRAM, ROOT
+from support.seal import commit
 
 RECORDINGS = sorted(path.parent.relative_to(ROOT).as_posix() for path in
                     (ROOT / "tests/fixtures").rglob("session.json"))
@@ -73,3 +76,43 @@ def test_each_limit_has_an_entry_of_the_schema():
     ]
     doc["checks"][0]["verdict"] = "fine"
     assert not SCHEMA.is_valid(doc)
+
+
+def test_the_facts_of_a_guest_with_a_mark_and_hidden_channels(tmp_path):
+    """Made up from a recording with VBS isolation, which has neither."""
+    source = ROOT / "tests/fixtures/shared/driver-there-and-back"
+    shutil.copytree(source, tmp_path / "made-up")
+    session = json.loads((source / "session.json").read_text())
+    session["environment"].update(mode="sev-snp", detection="kernel_reported")
+    session["exposure"]["guest_facts"]["vmpl"] = "2"
+    for sample in session["exposure"]["baseline_samples"]:
+        counts = sample["counts"]
+        if "kernel-shared-slots" not in counts:
+            continue
+        listed, channels = (int(counts[key]) for key in
+                            ("kernel-shared-slots", "vmbus-channels"))
+        del counts["direct-enc-marked-slots"]
+        counts.update({
+            "direct-shared-marked-slots": str(listed),
+            "listed-and-marked-slots": str(listed - 1),
+            "only-listed-slots": "1", "only-marked-slots": "1",
+            "vmbus-hidden-rings": "1", "vmbus-hidden-buffers": "0"})
+        for word, number, hidden in (("network", 1, 1), ("other", channels - 1, 0)):
+            counts.update({"vmbus-channels-" + word: str(number),
+                           "vmbus-hidden-rings-" + word: str(hidden),
+                           "vmbus-hidden-buffers-" + word: "0"})
+    assert commit(session)
+    (tmp_path / "made-up/session.json").write_text(json.dumps(session))
+    done = shared(tmp_path / "made-up", "--format", "json")
+    assert done.returncode == 0, done.stderr
+    doc = recording.parse(done.stdout.encode())
+    SCHEMA.validate(doc)
+    facts = doc["facts"]
+    assert facts["guest"]["values"]["vmpl"] == "2"
+    assert facts["list_and_page_tables"]["values"] == {
+        "both": str(listed - 1), "only_list": "1", "only_tables": "1"}
+    assert [row["values"]["class"] for row in facts["device_channels"]] == [
+        "network", "other"]
+    for value in ("4", 2):
+        facts["guest"]["values"]["vmpl"] = value
+        assert not SCHEMA.is_valid(doc)
