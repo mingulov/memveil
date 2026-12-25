@@ -38,26 +38,26 @@ pub(super) struct Limit {
     name: Option<String>,
 }
 
+/// The limits with their options, in the order of the command line.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(super) struct Limits {
-    grown: Option<Limit>,
-    kept: Option<Limit>,
-    stray: Option<Limit>,
-    over: Option<Limit>,
-}
+pub(super) struct Limits(Vec<(&'static str, Limit)>);
 
 impl Limits {
     pub(super) fn read(found: &Found<'_>) -> Result<Self, Misuse> {
-        let limit = |option| {
-            let text = found.text(option)?;
-            text.map(|text| Limit::read(option, text)).transpose()
-        };
-        Ok(Self {
-            grown: limit(GROWN)?,
-            kept: limit(KEPT)?,
-            stray: limit(STRAY)?,
-            over: limit(OVER)?,
-        })
+        let mut out: Vec<(&'static str, Limit)> = Vec::new();
+        for (option, typed) in found.each(&[GROWN, KEPT, STRAY, OVER])? {
+            let limit = Limit::read(option, typed)?;
+            // Two sizes for one question: one of them says nothing.
+            let same = |(other, had): &&(&str, Limit)| *other == option && had.name == limit.name;
+            if let Some((_, had)) = out.iter().find(same) {
+                return Err(misuse(format!(
+                    "{option} {typed}: the same limit is there already, as {}",
+                    had.typed
+                )));
+            }
+            out.push((option, limit));
+        }
+        Ok(Self(out))
     }
 }
 
@@ -429,7 +429,7 @@ fn did_nothing(calls: &Sharing, name: &str, pool_grew: bool) -> String {
     format!("{name} shared nothing and gave nothing back while recording{hint}")
 }
 
-/// Judge what the caller asked for, in the order of the options.
+/// Judge what the caller asked for, in the order of the command line.
 pub(super) fn judge(
     limits: &Limits,
     strict: bool,
@@ -443,21 +443,15 @@ pub(super) fn judge(
         calls: sharing::section(rep, session),
     };
     let mut out = Vec::new();
-    if let Some(limit) = &limits.grown {
-        let answer = match limit.name {
-            Some(_) => recording.of_calls(limit, What::Grown),
-            None => recording.of_total(limit, earlier),
+    for (option, limit) in &limits.0 {
+        let answer = match (*option, &limit.name) {
+            (GROWN, None) => recording.of_total(limit, earlier),
+            (GROWN, Some(_)) => recording.of_calls(limit, What::Grown),
+            (KEPT, _) => recording.of_calls(limit, What::Kept),
+            (STRAY, _) => recording.stray(limit),
+            _ => recording.total(limit),
         };
-        out.push(limit.check(GROWN, answer));
-    }
-    if let Some(limit) = &limits.kept {
-        out.push(limit.check(KEPT, recording.of_calls(limit, What::Kept)));
-    }
-    if let Some(limit) = &limits.stray {
-        out.push(limit.check(STRAY, recording.stray(limit)));
-    }
-    if let Some(limit) = &limits.over {
-        out.push(limit.check(OVER, recording.total(limit)));
+        out.push(limit.check(option, answer));
     }
     let asked = strict || !out.is_empty();
     let reason = |option, name: Option<&str>, why: &str| Check {

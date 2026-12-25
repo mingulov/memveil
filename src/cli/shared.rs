@@ -84,8 +84,8 @@ pub(crate) const VERB: Verb = Verb {
     name: "shared",
     usage: concat!(
         "usage: memveil shared [--output DIR] [--duration DURATION] [--after DURATION]\n",
-        "       [--since DIR] [--fail-if-grown SIZE[:MODULE]]\n",
-        "       [--fail-if-kept SIZE[:MODULE]] [--fail-if-stray SIZE]\n",
+        "       [--since DIR] [--fail-if-grown SIZE[:MODULE]]...\n",
+        "       [--fail-if-kept SIZE[:MODULE]]... [--fail-if-stray SIZE]\n",
         "       [--fail-if-over SIZE] [--format text|json] [--strict]\n",
         "       [-- COMMAND [ARG...]]\n",
         "       memveil shared --from DIR [--since DIR] ...\n",
@@ -122,12 +122,14 @@ pub(crate) const VERB: Verb = Verb {
             "--fail-if-grown",
             "SIZE[:MODULE]",
             "exit 5 when more is shared than before",
-        ),
+        )
+        .many(),
         value(
             "--fail-if-kept",
             "SIZE[:MODULE]",
             "exit 5 when more new memory is still shared",
-        ),
+        )
+        .many(),
         value(
             "--fail-if-stray",
             "SIZE",
@@ -154,7 +156,8 @@ pub(crate) const VERB: Verb = Verb {
         "SIZE is in bytes, or with K, M or G: 64M. --fail-if-grown compares with the recording \
          of --since, else with the start of this one. --fail-if-kept counts what was shared \
          while recording and is still shared. With MODULE both are about that kernel module in \
-         this recording; vmlinux is all code that is built into the kernel. Stray memory is \
+         this recording, and can be given again for another one; vmlinux is all code that is \
+         built into the kernel. Stray memory is \
          free, or in use by programs, files, kernel objects or page tables: as a rule nobody \
          shares it on purpose. A line on stderr says what each limit found.",
         "Under sudo the command runs as the user who called sudo, not as root. Its name, \

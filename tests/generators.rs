@@ -811,6 +811,13 @@ fn gen_completions_zsh_format_action() {
         FROZEN_SOURCES.join(" ")
     );
     assert_eq!(zsh.matches(&list).count(), 2, "record and doctor");
+    // Limits for several modules: offered again.
+    let again: Vec<_> = zsh
+        .lines()
+        .filter_map(|line| line.trim_start().strip_prefix("'*--"))
+        .filter_map(|line| line.split('=').next())
+        .collect();
+    assert_eq!(again, ["fail-if-grown", "fail-if-kept"]);
     let directories = zsh.matches("]:directory:_files -/'").count();
     assert_eq!(directories, FROZEN_DIRECTORIES.len());
     let _ = std::fs::remove_dir_all(&dir);
@@ -881,6 +888,14 @@ fn gen_completions_bash_functional() {
     assert_eq!(
         complete(&["memveil", "report", "--for"], 2),
         vec!["--format".to_string()]
+    );
+    assert!(
+        complete(
+            &["memveil", "shared", "--fail-if-kept", "0:a", "--fail-if-k"],
+            4
+        )
+        .iter()
+        .eq(["--fail-if-kept"])
     );
     // Pin the report --allow-partial token through the live
     // completion table, not just file tokens.

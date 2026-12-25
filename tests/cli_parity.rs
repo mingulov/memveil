@@ -423,8 +423,8 @@ MemVeil performs no attestation and cannot observe host reads.
 https://github.com/mingulov/memveil/blob/main/docs/support.md
 "#;
     const SHARED_HELP: &str = r#"usage: memveil shared [--output DIR] [--duration DURATION] [--after DURATION]
-       [--since DIR] [--fail-if-grown SIZE[:MODULE]]
-       [--fail-if-kept SIZE[:MODULE]] [--fail-if-stray SIZE]
+       [--since DIR] [--fail-if-grown SIZE[:MODULE]]...
+       [--fail-if-kept SIZE[:MODULE]]... [--fail-if-stray SIZE]
        [--fail-if-over SIZE] [--format text|json] [--strict]
        [-- COMMAND [ARG...]]
        memveil shared --from DIR [--since DIR] ...
@@ -457,10 +457,10 @@ numbers.
 SIZE is in bytes, or with K, M or G: 64M. --fail-if-grown compares with the
 recording of --since, else with the start of this one. --fail-if-kept counts
 what was shared while recording and is still shared. With MODULE both are
-about that kernel module in this recording; vmlinux is all code that is built
-into the kernel. Stray memory is free, or in use by programs, files, kernel
-objects or page tables: as a rule nobody shares it on purpose. A line on
-stderr says what each limit found.
+about that kernel module in this recording, and can be given again for another
+one; vmlinux is all code that is built into the kernel. Stray memory is free,
+or in use by programs, files, kernel objects or page tables: as a rule nobody
+shares it on purpose. A line on stderr says what each limit found.
 
 Under sudo the command runs as the user who called sudo, not as root. Its
 name, arguments and environment are never stored or shown, only how it ended.
